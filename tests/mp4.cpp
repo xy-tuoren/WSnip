@@ -114,6 +114,9 @@ void verify_original(const std::filesystem::path& path, RecordingFormat format, 
     require(file_bytes(destination.path) == old_file, "Cancelled export must preserve the existing file");
     check(export_clip(path, destination.path, format, {0, duration}, duration), "Export the full range");
     require(file_bytes(destination.path) == file_bytes(path), "Full-range export must be byte-identical");
+    const std::array split{ClipRange{0, duration / 2}, ClipRange{duration / 2, duration}};
+    check(export_clip(path, destination.path, format, split, duration), "Export two adjacent, untrimmed segments");
+    require(file_bytes(destination.path) == file_bytes(path), "An untrimmed split must not re-encode the original");
 }
 
 void verify_trimmed_mp4(const std::filesystem::path& path, bool with_audio) {
@@ -198,8 +201,54 @@ void verify_single_held_mp4(const std::filesystem::path& path) {
     require(frames == 1, "Held-frame clip must have one video sample");
 }
 
+void verify_joined_mp4(const std::filesystem::path& path) {
+    const ScratchFile destination;
+    const std::array ranges{ClipRange{0, media_second / 5}, ClipRange{media_second * 19 / 20, media_second * 6 / 5}};
+    const auto join = ranges[0].duration();
+    const auto duration = join + ranges[1].duration();
+    check(export_clip(path, destination.path, RecordingFormat::Mp4, ranges, 2 * media_second), "Join disjoint MP4 segments");
+    Mp4ClipReader reader;
+    check(reader.open(destination.path, true), "Open joined MP4");
+    constexpr auto tolerance = media_second / 20;
+    require(reader.info().audio && std::abs(reader.info().duration - duration) <= tolerance, "Joined clip duration and AAC track");
+    ClipSample sample;
+    Image frame;
+    std::vector<int16_t> pcm;
+    int frames = 0;
+    int64_t energy_before = 0, energy_after = 0;
+    size_t samples_before = 0, samples_after = 0;
+    for (int attempts = 0; attempts < 128; ++attempts) {
+        check(reader.read(sample, true), "Decode joined clips");
+        if (sample.kind == ClipSample::Kind::End) break;
+        if (sample.kind == ClipSample::Kind::Video) {
+            require(frames < 2 && std::abs(sample.time - (frames == 0 ? 0 : join)) < media_second / 100,
+                "Joined video must have a frame at each retained boundary");
+            check(reader.image(sample, frame), "Read joined video pixels");
+            const auto pixel = frame.row(72)[96];
+            const auto red = (pixel >> 16) & 0xff, blue = pixel & 0xff;
+            require(frames == 0 ? blue > red + 45 : red > blue + 45, "MP4 joins must keep the original frame at each cut");
+            ++frames;
+        } else if (sample.kind == ClipSample::Kind::Audio) {
+            check(reader.audio(sample, pcm), "Read joined audio");
+            const auto first = audio_frame_at(sample.time);
+            for (size_t i = 0; i < pcm.size(); i += audio_channels) {
+                const auto at = first + static_cast<int64_t>(i / audio_channels);
+                if (at >= audio_rate / 16 && at < audio_rate / 8) {
+                    energy_before += std::abs(static_cast<int>(pcm[i]));
+                    ++samples_before;
+                } else if (at >= audio_rate * 3 / 10 && at < audio_rate * 2 / 5) {
+                    energy_after += std::abs(static_cast<int>(pcm[i]));
+                    ++samples_after;
+                }
+            }
+        }
+    }
+    require(frames == 2 && samples_before && samples_after && energy_before / static_cast<int64_t>(samples_before) < 100 &&
+        energy_after / static_cast<int64_t>(samples_after) > 400, "The second audio segment must move to the edited time");
+}
+
 void verify_gif_trim() {
-    const ScratchFile source(L".gif"), destination(L".gif"), rounded(L".gif");
+    const ScratchFile source(L".gif"), destination(L".gif"), rounded(L".gif"), joined(L".gif");
     constexpr auto tick = media_second / 100;
     constexpr auto gray = 0xff222831u, red = 0xffc44940u, blue = 0xff284e89u;
     Image frame(24, 16, gray);
@@ -240,6 +289,16 @@ void verify_gif_trim() {
             "Round GIF boundaries to representable delays without dropping a visible frame");
         require(reader.frame(1) && reader.image().row(4)[7] == red, "Rounded GIF trim must include the following delta");
     }
+    const std::array ranges{ClipRange{2 * tick, 17 * tick}, ClipRange{57 * tick, 82 * tick}};
+    check(export_clip(source.path, joined.path, RecordingFormat::Gif, ranges, 90 * tick), "Join GIF fragments across removed tiles");
+    {
+        GifClipReader reader;
+        check(reader.open(joined.path), "Read joined GIF");
+        require(reader.count() == 2 && reader.start(1) == 15 * tick && reader.info().duration == 40 * tick,
+            "GIF joins must remove the deleted time");
+        require(reader.image().row(4)[7] == gray && reader.frame(1) && reader.image().row(4)[7] == red &&
+            reader.image().row(1)[2] == blue, "A GIF fragment inherits source delta tiles from the removed portion");
+    }
     verify_original(source.path, RecordingFormat::Gif, 90 * tick);
 }
 } // namespace
@@ -272,7 +331,7 @@ int main() {
             if (!audio) {
                 verify_single_held_mp4(file.path);
                 verify_original(file.path, RecordingFormat::Mp4, 2 * media_second);
-            }
+            } else verify_joined_mp4(file.path);
         }
         verify_gif_trim();
         std::cout << "WSnip MP4 and GIF recording and trim tests passed\n";

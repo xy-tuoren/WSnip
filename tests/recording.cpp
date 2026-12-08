@@ -1,5 +1,6 @@
 #include "core/gif_writer.hpp"
 #include "core/audio_timeline.hpp"
+#include "core/clip_timeline.hpp"
 #include "core/recording_overlay.hpp"
 
 #include <filesystem>
@@ -13,6 +14,24 @@ using namespace wsnip;
 namespace {
 void check(bool condition, const char* reason) {
     if (!condition) throw std::runtime_error(reason);
+}
+
+void clip_timeline() {
+    const auto second = media_second;
+    ClipTimeline clip(5 * second);
+    check(clip.ranges() == std::vector{ClipRange{0, 5 * second}}, "A fresh clip retains the source");
+    check(!clip.split(second / 12) && !clip.erase(0), "Splits need two viable pieces and deletion retains at least one");
+    check(clip.split(second) && clip.split(3 * second) && !clip.split(3 * second), "Split records unique interior boundaries");
+    check(clip.erase(1) && clip.duration() == 3 * second, "Removing a fragment closes the edited gap");
+    check(clip.edited_range(1) == ClipRange{second, 3 * second}, "The right clip moves immediately after the left clip");
+    check(clip.position(second - 1).source == second - 1 && clip.position(second).source == 3 * second &&
+          clip.position(second).index == 1, "The following source clip owns a shared edited boundary");
+    check(clip.position(10 * second).source == 5 * second - 1, "The last preview position remains inside the source");
+    check(clip.trim(0, false, 4 * second) && clip.ranges()[0].end == 3 * second &&
+          !clip.trim(1, true, second), "Trimming into a deleted gap cannot cross another retained clip");
+    check(clip.trim(1, true, 4 * second) && clip.duration() == 4 * second, "Trimming a selected clip changes the edited duration");
+    ClipTimeline brief(5);
+    check(!brief.trim(0, true, 5) && !brief.split(2) && brief.duration() == 5, "Very short captures remain valid");
 }
 
 void timing_and_pixels() {
@@ -228,6 +247,7 @@ void gif(const std::filesystem::path& fixture_dir) {
 
 int main(int argc, char** argv) {
     try {
+        clip_timeline();
         timing_and_pixels();
         audio_timing();
         recording_overlay();

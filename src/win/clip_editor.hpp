@@ -20,8 +20,13 @@ public:
     HWND window() const { return window_; }
 
 private:
-    enum Control { Play, Mute, Reset, Save, Close, Seek, Start, End, Status, SeekLabel, StartLabel, EndLabel, Count };
+    enum Control { Undo, Redo, Split, Delete, Play, Mute, Reset, Save, Close, Seek, Start, End, Status, SeekLabel, StartLabel, EndLabel, Count };
     enum class Drag { None, Start, End, Playhead };
+    struct EditPoint {
+        ClipTimeline timeline;
+        int64_t playhead;
+        size_t selected;
+    };
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(HWND, UINT, WPARAM, LPARAM);
     bool controls();
@@ -32,7 +37,12 @@ private:
     void previews_ready();
     void update();
     void change_range(Drag part, int64_t time);
-    void seek(int64_t time);
+    void move_drag(int x);
+    EditPoint edit_point() const;
+    void remember(EditPoint prior);
+    void commit_gesture();
+    void edit_segments(Control command);
+    void seek(int64_t time, std::optional<size_t> segment = {});
     void send_pending_seek();
     void playback_failed();
     void play_pause();
@@ -44,7 +54,7 @@ private:
     void show_save_error(HRESULT result);
     int64_t at_x(int x) const;
     int frame_x(int64_t time) const;
-    int slider_position(int64_t time) const;
+    int slider_position(int64_t time, int64_t duration) const;
     int64_t slider_time(HWND control) const;
 
     HWND host_{};
@@ -67,9 +77,16 @@ private:
     ClipPreviewWorker preview_worker_;
     std::optional<ClipPlayback> playback_;
     std::jthread exporter_;
-    ClipRange range_;
+    ClipTimeline edit_timeline_;
     Rect timeline_;
+    std::vector<EditPoint> undo_, redo_;
+    std::optional<EditPoint> before_gesture_;
     Drag drag_{Drag::None};
+    int drag_x_{};
+    int64_t drag_value_{};
+    int64_t drag_duration_{};
+    size_t selected_{};
+    size_t preview_segment_{};
     int64_t playhead_{};
     int64_t playback_start_{};
     std::optional<int64_t> pending_seek_;

@@ -17,6 +17,7 @@ constexpr UINT_PTR playback_timer = 1;
 constexpr int slider_steps = 10000;
 constexpr UINT export_done = WM_APP + 38;
 constexpr int button_base = 700;
+constexpr size_t edit_history_limit = 50;
 
 COLORREF rgb(D2D1_COLOR_F value) {
     return RGB(static_cast<int>(255 * value.r + 0.5f), static_cast<int>(255 * value.g + 0.5f), static_cast<int>(255 * value.b + 0.5f));
@@ -105,6 +106,10 @@ bool ClipEditor::controls() {
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(button_base + index)), GetModuleHandleW(nullptr), nullptr);
         return controls_[index] != nullptr;
     };
+    for (auto [id, zh, en] : {std::tuple{Undo, L"撤销", L"Undo"}, {Redo, L"重做", L"Redo"},
+            {Split, L"分割", L"Split"}, {Delete, L"删除片段", L"Delete clip"}}) {
+        if (!make(id, L"BUTTON", prefs_.label(zh, en), WS_TABSTOP | BS_PUSHBUTTON)) return false;
+    }
     const auto slider = [&](Control id, Control label, const wchar_t* caption) {
         if (!make(label, L"STATIC", caption, SS_CENTERIMAGE | SS_NOPREFIX) ||
             !make(id, TRACKBAR_CLASSW, caption, WS_TABSTOP | TBS_NOTICKS | TBS_TRANSPARENTBKGND)) return false;
@@ -135,7 +140,12 @@ void ClipEditor::layout() {
     const auto place = [](HWND control, Rect r) {
         SetWindowPos(control, nullptr, r.left, r.top, std::max(1, r.width()), std::max(1, r.height()), SWP_NOACTIVATE | SWP_NOZORDER);
     };
-    place(viewport_, {edge, edge, width - edge, timeline_.top - s(12)});
+    const auto tool_top = timeline_.top - s(34);
+    place(viewport_, {edge, edge, width - edge, tool_top - s(8)});
+    place(controls_[Undo], {edge, tool_top, edge + s(62), tool_top + s(26)});
+    place(controls_[Redo], {edge + s(68), tool_top, edge + s(130), tool_top + s(26)});
+    place(controls_[Split], {edge + s(142), tool_top, edge + s(218), tool_top + s(26)});
+    place(controls_[Delete], {edge + s(224), tool_top, edge + s(321), tool_top + s(26)});
     const int divider = width / 2;
     place(controls_[StartLabel], {edge, timeline_.bottom + s(2), edge + s(48), timeline_.bottom + s(24)});
     place(controls_[Start], {edge + s(52), timeline_.bottom + s(1), divider - s(10), timeline_.bottom + s(25)});
@@ -161,21 +171,38 @@ void ClipEditor::layout() {
 void ClipEditor::paint_timeline(Painter& pen) {
     if (timeline_.empty()) return;
     pen.round(timeline_, 4 * dpi_ / 96.0f, palette_.hover);
+    if (!ready_) return;
+    const auto& ranges = edit_timeline_.ranges();
+    const auto source_duration = edit_timeline_.source_duration();
     for (size_t i = 0; i < filmstrip_.size(); ++i) {
         if (!filmstrip_[i] && previews_.thumbnails[i]) filmstrip_[i] = make_bitmap(pen.target(), *previews_.thumbnails[i]);
-        if (!filmstrip_[i]) continue;
-        Rect slice = {timeline_.left + static_cast<int>(i) * timeline_.width() / static_cast<int>(filmstrip_.size()), timeline_.top,
-            timeline_.left + static_cast<int>(i + 1) * timeline_.width() / static_cast<int>(filmstrip_.size()), timeline_.bottom};
-        const auto size = filmstrip_[i]->GetPixelSize();
-        const auto whole = fit(slice, {static_cast<int>(size.width), static_cast<int>(size.height)});
-        const auto dest = box(whole);
-        pen.target().DrawBitmap(filmstrip_[i].Get(), &dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     }
-    if (!ready_) return;
-    const auto start = frame_x(range_.start), end = frame_x(range_.end);
+    int64_t offset = 0;
+    for (size_t clip = 0; clip < ranges.size(); ++clip) {
+        const auto range = ranges[clip];
+        for (size_t i = 0; i < filmstrip_.size(); ++i) {
+            if (!filmstrip_[i]) continue;
+            const auto tile_start = static_cast<int64_t>(static_cast<long double>(source_duration) * i / filmstrip_.size());
+            const auto tile_end = i + 1 == filmstrip_.size() ? source_duration
+                : static_cast<int64_t>(static_cast<long double>(source_duration) * (i + 1) / filmstrip_.size());
+            const auto left = std::max(tile_start, range.start), right = std::min(tile_end, range.end);
+            if (left >= right) continue;
+            const Rect slice{frame_x(offset + left - range.start), timeline_.top,
+                             frame_x(offset + right - range.start), timeline_.bottom};
+            if (slice.empty()) continue;
+            const auto size = filmstrip_[i]->GetPixelSize();
+            const auto dest = box(fit(slice, {static_cast<int>(size.width), static_cast<int>(size.height)}));
+            pen.target().DrawBitmap(filmstrip_[i].Get(), &dest, clip == selected_ ? 1.0f : 0.64f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
+        if (clip > 0) {
+            const auto x = frame_x(offset);
+            pen.line({x, timeline_.top}, {x, timeline_.bottom}, palette_.edge, static_cast<float>(dip(2, dpi_)));
+        }
+        offset += range.duration();
+    }
+    const auto selected = edit_timeline_.edited_range(selected_);
+    const auto start = frame_x(selected.start), end = frame_x(selected.end);
     const auto r = std::max(2, dip(5, dpi_));
-    pen.fill({timeline_.left, timeline_.top, start, timeline_.bottom}, color(0x88000000));
-    pen.fill({end, timeline_.top, timeline_.right, timeline_.bottom}, color(0x88000000));
     pen.border({start, timeline_.top, end, timeline_.bottom}, palette_.blue, static_cast<float>(dip(2, dpi_)));
     for (auto x : {start, end}) {
         pen.round({x - r, timeline_.top, x + r, timeline_.bottom}, 3.0f, palette_.blue);
@@ -225,7 +252,7 @@ void ClipEditor::previews_ready() {
     previews_ = std::move(latest);
     if (first_info) {
         ready_ = true;
-        range_ = {0, previews_.info->duration};
+        edit_timeline_ = ClipTimeline(previews_.info->duration);
         if (format_ == RecordingFormat::Gif) can_play_ = SUCCEEDED(previews_.status);
         if (playback_) layout();
     }
@@ -247,60 +274,133 @@ void ClipEditor::update() {
     ShowWindow(controls_[Mute], format_ == RecordingFormat::Mp4 ? SW_SHOWNA : SW_HIDE);
     for (auto id : {Seek, Start, End, Reset}) EnableWindow(controls_[id], ready_ && !exporting_);
     EnableWindow(controls_[Save], (ready_ || preview_error_) && !exporting_);
+    EnableWindow(controls_[Undo], !undo_.empty() && !exporting_);
+    EnableWindow(controls_[Redo], !redo_.empty() && !exporting_);
+    EnableWindow(controls_[Split], edit_timeline_.can_split(playhead_) && !exporting_);
+    EnableWindow(controls_[Delete], edit_timeline_.ranges().size() > 1 && !exporting_);
     SetWindowTextW(controls_[Play], playing_ ? prefs_.label(L"暂停", L"Pause") : prefs_.label(L"播放", L"Play"));
-    SendMessageW(controls_[Seek], TBM_SETPOS, TRUE, slider_position(playhead_));
-    SendMessageW(controls_[Start], TBM_SETPOS, TRUE, slider_position(range_.start));
-    SendMessageW(controls_[End], TBM_SETPOS, TRUE, slider_position(range_.end));
+    SendMessageW(controls_[Seek], TBM_SETPOS, TRUE, slider_position(playhead_, edit_timeline_.duration()));
+    if (ready_) {
+        const auto selected = edit_timeline_.ranges()[selected_];
+        const auto source = edit_timeline_.source_duration();
+        SendMessageW(controls_[Start], TBM_SETPOS, TRUE, slider_position(selected.start, source));
+        SendMessageW(controls_[End], TBM_SETPOS, TRUE, slider_position(selected.end, source));
+    }
     std::wstring status;
     if (exporting_) status = prefs_.label(L"正在导出…", L"Exporting…");
     else if (preview_error_ && !ready_) status = prefs_.label(L"预览不可用，可以保存原始录屏。", L"Preview unavailable. You can save the original.");
     else if (!ready_) status = prefs_.label(L"正在读取录屏…", L"Loading recording…");
     else {
-        status = time_label(range_.start) + L"  →  " + time_label(range_.end) + L"  ·  " + time_label(range_.end - range_.start);
+        const auto selected = edit_timeline_.ranges()[selected_];
+        status = time_label(selected.start) + L"  →  " + time_label(selected.end) + L"  ·  " + time_label(edit_timeline_.duration());
         if (preview_error_) status += prefs_.label(L"  ·  播放不可用", L"  ·  Playback unavailable");
     }
     SetWindowTextW(controls_[Status], status.c_str());
     InvalidateRect(window_, nullptr, FALSE);
 }
 
-int ClipEditor::slider_position(int64_t time) const {
-    return ready_ ? static_cast<int>(std::clamp(static_cast<double>(time) / previews_.info->duration * slider_steps, 0.0,
-                                               static_cast<double>(slider_steps)) + 0.5) : 0;
+int ClipEditor::slider_position(int64_t time, int64_t duration) const {
+    if (duration <= 0) return 0;
+    return static_cast<int>(std::clamp(static_cast<double>(time) / duration * slider_steps, 0.0,
+                                       static_cast<double>(slider_steps)) + 0.5);
 }
 
 int64_t ClipEditor::slider_time(HWND control) const {
     const auto position = SendMessageW(control, TBM_GETPOS, 0, 0);
-    return ready_ ? static_cast<int64_t>(static_cast<double>(position) * previews_.info->duration / slider_steps + 0.5) : 0;
+    const auto duration = control == controls_[Seek] ? edit_timeline_.duration() : edit_timeline_.source_duration();
+    return static_cast<int64_t>(static_cast<double>(position) * duration / slider_steps + 0.5);
 }
 
 int64_t ClipEditor::at_x(int x) const {
     if (!ready_ || timeline_.empty()) return 0;
     const auto offset = std::clamp(x, timeline_.left, timeline_.right) - timeline_.left;
-    return static_cast<int64_t>(static_cast<double>(offset) * previews_.info->duration / timeline_.width() + 0.5);
+    return static_cast<int64_t>(static_cast<double>(offset) * edit_timeline_.duration() / timeline_.width() + 0.5);
 }
 
 int ClipEditor::frame_x(int64_t time) const {
-    return ready_ ? timeline_.left + static_cast<int>(static_cast<double>(time) * timeline_.width() / previews_.info->duration + 0.5) : timeline_.left;
+    return ready_ ? timeline_.left + static_cast<int>(static_cast<double>(time) * timeline_.width() / edit_timeline_.duration() + 0.5)
+                  : timeline_.left;
 }
 
 void ClipEditor::change_range(Drag part, int64_t time) {
     if (!ready_ || exporting_) return;
     pause();
-    const auto duration = previews_.info->duration;
-    const auto minimum = std::min<int64_t>(duration, media_second / 50);
-    if (part == Drag::Start) { range_.start = std::clamp(time, int64_t{0}, range_.end - minimum); time = range_.start; }
-    if (part == Drag::End) { range_.end = std::clamp(time, range_.start + minimum, duration); time = range_.end; }
-    seek(time);
+    if (part == Drag::Playhead) { seek(time); return; }
+    const bool start = part == Drag::Start;
+    edit_timeline_.trim(selected_, start, time);
+    const auto clip = edit_timeline_.edited_range(selected_);
+    seek(start ? clip.start : clip.end, selected_);
 }
 
-void ClipEditor::seek(int64_t time) {
+void ClipEditor::move_drag(int x) {
+    if (drag_ == Drag::Playhead) { change_range(drag_, at_x(x)); return; }
+    if (drag_ == Drag::None || timeline_.empty()) return;
+    const auto delta = static_cast<long double>(x - drag_x_) * drag_duration_ / timeline_.width();
+    const auto time = std::clamp(drag_value_ + delta, 0.0L, static_cast<long double>(edit_timeline_.source_duration()));
+    change_range(drag_, static_cast<int64_t>(time));
+}
+
+ClipEditor::EditPoint ClipEditor::edit_point() const { return {edit_timeline_, playhead_, selected_}; }
+
+void ClipEditor::remember(EditPoint prior) {
+    if (prior.timeline == edit_timeline_) return;
+    if (undo_.size() == edit_history_limit) undo_.erase(undo_.begin());
+    undo_.push_back(std::move(prior));
+    redo_.clear();
+    update();
+}
+
+void ClipEditor::commit_gesture() {
+    if (!before_gesture_) return;
+    auto prior = std::exchange(before_gesture_, std::nullopt);
+    remember(std::move(*prior));
+}
+
+void ClipEditor::edit_segments(Control command) {
+    if (exporting_ || !ready_) return;
+    commit_gesture();
+    pause();
+    auto prior = edit_point();
+    if (command == Undo || command == Redo) {
+        auto& from = command == Undo ? undo_ : redo_;
+        auto& to = command == Undo ? redo_ : undo_;
+        if (from.empty()) return;
+        to.push_back(std::move(prior));
+        auto restored = std::move(from.back());
+        from.pop_back();
+        edit_timeline_ = std::move(restored.timeline);
+        selected_ = restored.selected;
+        seek(restored.playhead, edit_timeline_.position(restored.playhead).index);
+        return;
+    }
+    if (command == Split) {
+        if (!edit_timeline_.split(playhead_)) return;
+        seek(playhead_);
+    } else if (command == Delete) {
+        const auto removed = edit_timeline_.edited_range(selected_);
+        if (!edit_timeline_.erase(selected_)) return;
+        seek(removed.start);
+    } else if (command == Reset) {
+        edit_timeline_ = ClipTimeline(edit_timeline_.source_duration());
+        seek(0);
+    }
+    remember(std::move(prior));
+}
+
+void ClipEditor::seek(int64_t time, std::optional<size_t> segment) {
     if (!ready_) return;
-    playhead_ = std::clamp(time, int64_t{0}, previews_.info->duration - 1);
+    playhead_ = std::clamp(time, int64_t{0}, edit_timeline_.duration());
+    const auto position = edit_timeline_.position(playhead_);
+    preview_segment_ = segment.value_or(position.index);
+    if (!segment) selected_ = position.index;
+    const auto clip = edit_timeline_.ranges()[preview_segment_];
+    const auto edited = edit_timeline_.edited_range(preview_segment_);
+    const auto source = clip.start + std::clamp(playhead_ - edited.start, int64_t{0}, clip.duration() - 1);
     if (playback_) {
-        pending_seek_ = active_seek_ == playhead_ ? std::nullopt : std::optional{playhead_};
+        pending_seek_ = active_seek_ == source ? std::nullopt : std::optional{source};
         send_pending_seek();
     }
-    if (format_ == RecordingFormat::Gif) preview_worker_.request(playhead_);
+    if (format_ == RecordingFormat::Gif) preview_worker_.request(source);
     update();
 }
 
@@ -326,7 +426,8 @@ void ClipEditor::playback_failed() {
 void ClipEditor::play_pause() {
     if (playing_) { pause(); return; }
     if (!ready_ || !can_play_ || exporting_) return;
-    if (playhead_ < range_.start || playhead_ >= range_.end - 1) seek(range_.start);
+    if (playhead_ >= edit_timeline_.duration() - 1) seek(0);
+    else if (preview_segment_ != edit_timeline_.position(playhead_).index) seek(playhead_);
     if (!can_play_) return;
     // Play after the last asynchronous seek completes. An old position at
     // the trim end must not stop a new playback before its first frame.
@@ -348,12 +449,32 @@ void ClipEditor::pause() {
 
 void ClipEditor::tick() {
     if (!playing_ || active_seek_) return;
-    const auto time = playback_ ? playback_->position() : playback_start_ + static_cast<int64_t>(GetTickCount64() - playback_tick_) * (media_second / 1000);
-    if (time >= range_.end) { pause(); seek(range_.end); return; }
-    playhead_ = std::max(range_.start, time);
-    if (format_ == RecordingFormat::Gif) preview_worker_.request(playhead_);
-    SendMessageW(controls_[Seek], TBM_SETPOS, TRUE, slider_position(playhead_));
-    auto area = native(timeline_.inflated(dip(6, dpi_)));
+    const auto& ranges = edit_timeline_.ranges();
+    const auto duration = edit_timeline_.duration();
+    if (playback_) {
+        const auto source = playback_->position();
+        while (source >= ranges[preview_segment_].end) {
+            const auto next = preview_segment_ + 1;
+            if (next == ranges.size()) { pause(); seek(duration); return; }
+            if (ranges[next].start != ranges[preview_segment_].end) {
+                playback_->pause();
+                seek(edit_timeline_.edited_range(next).start, next);
+                if (playback_ && !active_seek_ && !playback_->play()) playback_failed();
+                return;
+            }
+            preview_segment_ = next;
+        }
+        const auto clip = edit_timeline_.edited_range(preview_segment_);
+        playhead_ = clip.start + std::max<int64_t>(0, source - ranges[preview_segment_].start);
+    } else {
+        const auto time = playback_start_ + static_cast<int64_t>(GetTickCount64() - playback_tick_) * (media_second / 1000);
+        if (time >= duration) { pause(); seek(duration); return; }
+        playhead_ = time;
+        preview_worker_.request(edit_timeline_.position(playhead_).source);
+    }
+    EnableWindow(controls_[Split], edit_timeline_.can_split(playhead_));
+    SendMessageW(controls_[Seek], TBM_SETPOS, TRUE, slider_position(playhead_, duration));
+    const auto area = native(timeline_.inflated(dip(6, dpi_)));
     InvalidateRect(window_, &area, FALSE);
 }
 
@@ -366,17 +487,17 @@ void ClipEditor::save() {
         if (result != HRESULT_FROM_WIN32(ERROR_CANCELLED)) show_save_error(FAILED(result) ? result : E_FAIL);
         return;
     }
-    const auto range = ready_ ? range_ : ClipRange{0, 1};
-    const auto duration = ready_ ? previews_.info->duration : 1;
+    auto ranges = ready_ ? edit_timeline_.ranges() : std::vector{ClipRange{0, 1}};
+    const auto duration = ready_ ? edit_timeline_.source_duration() : 1;
     auto source = source_;
     exporting_ = true;
     update();
     try {
         exporter_ = std::jthread([window = window_, source = std::move(source), destination = std::move(destination),
-                                 range, duration, format = format_](std::stop_token stop) {
+                                 ranges = std::move(ranges), duration, format = format_](std::stop_token stop) {
             HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             if (SUCCEEDED(status)) {
-                try { status = export_clip(source, destination, format, range, duration, stop); }
+                try { status = export_clip(source, destination, format, ranges, duration, stop); }
                 catch (const std::bad_alloc&) { status = E_OUTOFMEMORY; }
                 catch (...) { status = E_FAIL; }
                 CoUninitialize();
@@ -418,6 +539,12 @@ bool ClipEditor::route(MSG& message) {
     if (closing_ || !window_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
     if (message.message == WM_KEYDOWN) {
         const bool control = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool repeat = (message.lParam & (1L << 30)) != 0;
+        if (control && message.wParam == 'B') { if (!repeat) edit_segments(Split); return true; }
+        if (control && message.wParam == 'Z') { edit_segments(shift ? Redo : Undo); return true; }
+        if (control && message.wParam == 'Y') { edit_segments(Redo); return true; }
+        if (message.wParam == VK_DELETE && !control) { if (!repeat) edit_segments(Delete); return true; }
         if (message.wParam == VK_ESCAPE) { close(); return true; }
         if (control && message.wParam == 'S') { save(); return true; }
         if (message.wParam == VK_SPACE && (message.hwnd == window_ || message.hwnd == viewport_ ||
@@ -491,36 +618,55 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SIZE: if (wp != SIZE_MINIMIZED) layout(); return 0;
     case WM_HSCROLL: {
+        if (!ready_ || exporting_) return 0;
         const auto control = reinterpret_cast<HWND>(lp);
-        if (control == controls_[Seek]) change_range(Drag::Playhead, slider_time(control));
-        else if (control == controls_[Start]) change_range(Drag::Start, slider_time(control));
-        else if (control == controls_[End]) change_range(Drag::End, slider_time(control));
+        const auto action = LOWORD(wp);
+        if (action == TB_ENDTRACK) { commit_gesture(); return 0; }
+        if (control == controls_[Seek]) { change_range(Drag::Playhead, slider_time(control)); return 0; }
+        if (control != controls_[Start] && control != controls_[End]) return 0;
+        if (!before_gesture_) before_gesture_ = edit_point();
+        change_range(control == controls_[Start] ? Drag::Start : Drag::End, slider_time(control));
+        if (action != TB_THUMBTRACK && action != TB_THUMBPOSITION) commit_gesture();
         return 0;
     }
     case WM_LBUTTONDOWN: {
         const Point cursor{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         if (!ready_ || exporting_ || !timeline_.inflated(dip(5, dpi_)).contains(cursor)) break;
-        const auto left = std::abs(cursor.x - frame_x(range_.start)), right = std::abs(cursor.x - frame_x(range_.end));
+        commit_gesture();
+        pause();
+        const auto selected = edit_timeline_.edited_range(selected_);
+        const auto left = std::abs(cursor.x - frame_x(selected.start)), right = std::abs(cursor.x - frame_x(selected.end));
         const auto radius = dip(8, dpi_);
-        if (std::min(left, right) > radius) drag_ = Drag::Playhead;
-        else drag_ = left <= right ? Drag::Start : Drag::End;
+        if (std::min(left, right) <= radius) {
+            drag_ = left <= right ? Drag::Start : Drag::End;
+            before_gesture_ = edit_point();
+            drag_x_ = cursor.x;
+            drag_duration_ = edit_timeline_.duration();
+            const auto clip = edit_timeline_.ranges()[selected_];
+            drag_value_ = drag_ == Drag::Start ? clip.start : clip.end;
+        } else drag_ = Drag::Playhead;
         SetCapture(window_);
-        change_range(drag_, at_x(cursor.x));
+        move_drag(cursor.x);
         return 0;
     }
     case WM_MOUSEMOVE:
-        if (drag_ != Drag::None && GetCapture() == window_) change_range(drag_, at_x(GET_X_LPARAM(lp)));
+        if (drag_ != Drag::None && GetCapture() == window_) move_drag(GET_X_LPARAM(lp));
         return 0;
     case WM_LBUTTONUP:
-        if (drag_ != Drag::None) { change_range(drag_, at_x(GET_X_LPARAM(lp))); ReleaseCapture(); }
+        if (drag_ != Drag::None) { move_drag(GET_X_LPARAM(lp)); ReleaseCapture(); }
         return 0;
-    case WM_CAPTURECHANGED: drag_ = Drag::None; return 0;
+    case WM_CAPTURECHANGED:
+        drag_ = Drag::None;
+        commit_gesture();
+        return 0;
     case WM_COMMAND:
         if (HIWORD(wp) != BN_CLICKED) break;
         switch (LOWORD(wp) - button_base) {
         case Play: play_pause(); return 0;
         case Mute: if (playback_) playback_->mute(SendMessageW(controls_[Mute], BM_GETCHECK, 0, 0) == BST_CHECKED); return 0;
-        case Reset: if (ready_) { pause(); range_ = {0, previews_.info->duration}; seek(0); } return 0;
+        case Undo: case Redo: case Split: case Delete: case Reset:
+            edit_segments(static_cast<Control>(LOWORD(wp) - button_base));
+            return 0;
         case Save: save(); return 0;
         case Close: close(); return 0;
         }
@@ -538,7 +684,7 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (playing_ && !active_seek_ && playback_ && !playback_->play()) playback_failed();
         } else if (wp == MF_MEDIA_ENGINE_EVENT_ENDED && playing_ && !active_seek_) {
             pause();
-            playhead_ = range_.end;
+            playhead_ = edit_timeline_.duration();
             update();
         } else if (wp == MF_MEDIA_ENGINE_EVENT_ERROR) {
             playback_failed();
