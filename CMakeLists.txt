@@ -35,6 +35,7 @@ add_library(wsnip_win STATIC
     src/win/file_clipboard.cpp
     src/win/image_io.cpp
     src/win/long_shot_layout.cpp
+    src/win/mp4_remux.cpp
     src/win/mp4_writer.cpp
     src/win/preferences.cpp
     src/win/recording_compositor.cpp

@@ -2,6 +2,7 @@
 #include "core/gif_writer.hpp"
 #include "win/clip_export.hpp"
 #include "win/file_clipboard.hpp"
+#include "win/mp4_remux.hpp"
 #include "win/mp4_writer.hpp"
 
 #include <mfapi.h>
@@ -252,6 +253,52 @@ void verify_single_held_mp4(const std::filesystem::path& path) {
         ++frames;
     }
     require(frames == 1, "Held-frame clip must have one video sample");
+}
+
+std::vector<std::vector<BYTE>> compressed_frames(const std::filesystem::path& path, size_t limit) {
+    ComPtr<IMFSourceReader> reader;
+    check(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &reader), "Read native compressed frames");
+    std::vector<std::vector<BYTE>> frames;
+    for (int attempts = 0; attempts < 32 && frames.size() < limit; ++attempts) {
+        ComPtr<IMFSample> sample;
+        DWORD flags{};
+        check(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, nullptr, &sample), "Read H.264 sample");
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+        if (!sample) continue;
+        ComPtr<IMFMediaBuffer> buffer;
+        check(sample->ConvertToContiguousBuffer(&buffer), "Read the encoded bytes");
+        DWORD length{};
+        check(buffer->GetCurrentLength(&length), "Read the H.264 sample length");
+        std::vector<BYTE> bytes(length);
+        BYTE* data{};
+        check(buffer->Lock(&data, nullptr, nullptr), "Lock the H.264 sample");
+        std::copy_n(data, length, bytes.data());
+        check(buffer->Unlock(), "Unlock the H.264 sample");
+        frames.push_back(std::move(bytes));
+    }
+    return frames;
+}
+
+void verify_lossless_excerpt(const std::filesystem::path& path) {
+    const MediaPlatform media;
+    const ScratchFile destination;
+    constexpr ClipRange keep{media_second / 8, media_second * 4 / 5};
+    require(try_remux_mp4(path, destination.path, keep) == S_OK,
+            "A clip starting inside the first keyframe should be eligible for remuxing");
+    const auto source = compressed_frames(path, 2);
+    require(source.size() == 2 && compressed_frames(destination.path, 3) == source,
+            "Lossless export must copy only the retained H.264 payloads, byte for byte");
+    Mp4ClipReader reader;
+    check(reader.open(destination.path, false), "Decode remuxed MP4");
+    require(std::abs(reader.info().duration - keep.duration()) <= media_second / 100,
+            "The remuxed clip must keep the exact shortened holds");
+    ClipSample sample;
+    check(reader.read(sample), "Read the first shortened frame");
+    require(sample.kind == ClipSample::Kind::Video && sample.time == 0, "The remuxed track must start at time zero");
+    check(reader.read(sample), "Read the next shortened frame");
+    require(sample.kind == ClipSample::Kind::Video &&
+            std::abs(sample.time - (media_second / 2 - keep.start)) <= media_second / 100,
+            "The next compressed sample must move to the right edited time");
 }
 
 void verify_frame_snapshot(const std::filesystem::path& path) {
@@ -507,6 +554,7 @@ int main() {
             verify_trimmed_mp4(file.path, audio);
             if (!audio) {
                 verify_single_held_mp4(file.path);
+                verify_lossless_excerpt(file.path);
                 verify_frame_snapshot(file.path);
                 verify_original(file.path, RecordingFormat::Mp4, 2 * media_second);
             } else {

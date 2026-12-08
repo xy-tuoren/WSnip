@@ -4,6 +4,7 @@
 #include "core/clip_audio_tempo.hpp"
 #include "core/clip_crop.hpp"
 #include "win/clip_gif_export.hpp"
+#include "win/mp4_remux.hpp"
 #include "win/mp4_writer.hpp"
 
 namespace wsnip::win {
@@ -177,9 +178,9 @@ HRESULT export_clip(const std::filesystem::path& source, const std::filesystem::
     ClipStagingFile staging;
     auto status = staging.reserve(destination, output);
     if (FAILED(status)) return status;
-    if (!options.crop && options.speed == ClipSpeed::Normal && output == format && !options.mute_audio &&
-        (!options.gif_quality || output != RecordingFormat::Gif) &&
-        merged.size() == 1 && merged.front() == ClipRange{0, duration}) {
+    const bool can_copy = !options.crop && options.speed == ClipSpeed::Normal && output == format && !options.mute_audio &&
+                          (!options.gif_quality || output != RecordingFormat::Gif) && merged.size() == 1;
+    if (can_copy && merged.front() == ClipRange{0, duration}) {
         BOOL cancel_copy = FALSE;
         const auto progress = [](LARGE_INTEGER, LARGE_INTEGER, LARGE_INTEGER, LARGE_INTEGER, DWORD, DWORD,
                                  HANDLE, HANDLE, LPVOID context) -> DWORD {
@@ -187,11 +188,13 @@ HRESULT export_clip(const std::filesystem::path& source, const std::filesystem::
         };
         if (!CopyFileExW(source.c_str(), staging.path.c_str(), progress, &stop, &cancel_copy, 0))
             return HRESULT_FROM_WIN32(GetLastError());
+    } else if (output == RecordingFormat::Gif) {
+        status = export_clip_gif(source, staging.path, format, merged, stop, options);
     } else {
-        status = output == RecordingFormat::Gif ? export_clip_gif(source, staging.path, format, merged, stop, options)
-                                                : trim_mp4(source, staging.path, merged, stop, options);
-        if (FAILED(status)) return status;
+        status = can_copy ? try_remux_mp4(source, staging.path, merged.front(), stop) : S_FALSE;
+        if (status == S_FALSE) status = trim_mp4(source, staging.path, merged, stop, options);
     }
+    if (FAILED(status)) return status;
     if (stop.stop_requested()) return cancelled;
     return MoveFileExW(staging.path.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
         ? S_OK : HRESULT_FROM_WIN32(GetLastError());
