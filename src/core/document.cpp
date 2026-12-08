@@ -181,7 +181,8 @@ void Document::erase(const std::vector<Point>& sweep, float radius) {
             Mark part = mark;
             part.from = segment.front();
             part.to = segment.back();
-            part.path.swap(segment);
+            part.path = std::move(segment);
+            segment.clear();
             result.push_back(std::make_shared<Mark>(std::move(part)));
         };
         for (const auto p : samples) {
