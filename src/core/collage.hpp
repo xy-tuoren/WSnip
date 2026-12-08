@@ -10,13 +10,14 @@ namespace wsnip {
 enum class CollageLayout { Horizontal, Vertical, Grid };
 enum class CollageAlignment { Fill, Center, Start };
 enum class CollageAspect { Natural, Wide, Standard, Square, Portrait };
-enum class CollageBackground { Gray, White, Dark, Gradient, Transparent };
+enum class CollageBackground { Gray, White, Dark, Gradient, Sunset, Mint, Dawn, Obsidian, Transparent, Custom };
 
 struct CollageOptions {
     CollageLayout layout{CollageLayout::Horizontal};
     CollageAlignment alignment{CollageAlignment::Fill};
     CollageAspect aspect{CollageAspect::Natural};
     CollageBackground background{CollageBackground::Gray};
+    uint32_t custom_background{0xfff4f6fau};
     int columns{2};
     int gap{24};
     int margin{32};
@@ -46,6 +47,7 @@ using CollagePixels = std::function<Image(size_t index, Rect crop, Point size)>;
 Image render_collage(const CollagePlan& plan, const CollageOptions& options, const CollagePixels& pixels,
                      std::stop_token stop = {});
 // Samples a cropped rectangle without copying the original or a full-size crop.
+void blend_collage_layer(Image& canvas, const Image& layer, Point origin, std::stop_token stop = {});
 Image sample_collage_image(const Image& image, Rect crop, Point size, std::stop_token stop = {});
 
 } // namespace wsnip

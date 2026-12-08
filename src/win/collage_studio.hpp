@@ -1,5 +1,6 @@
 #pragma once
 
+#include "win/collage_decoration.hpp"
 #include "win/collage_sources.hpp"
 #include "win/preferences.hpp"
 
@@ -25,11 +26,12 @@ public:
 
 private:
     static constexpr UINT work_ready = WM_APP + 43;
-    enum Control : UINT { Sources = 300, Add, Paste, Remove, Earlier, Later, Layout, Columns, Alignment, Aspect, Background,
-                          Gap, Margin, Radius, Shadow, Scale, Copy, PinResult, Save, Last = Save };
+    enum Control : UINT { Sources = 300, Add, Paste, Remove, Earlier, Later, Layout, Columns, Alignment, Aspect, Background, CustomColor,
+                          Gap, Margin, Radius, Shadow, Badge, Watermark, WatermarkText, Scale, Copy, PinResult, Save, Last = Save };
     enum class Work { Idle, Prepare, Preview, Copy, Pin, Save };
 
     static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp);
+    static LRESULT CALLBACK inspector_dispatch(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     static LRESULT CALLBACK file_drop_target(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     static LRESULT CALLBACK canvas_dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR);
     LRESULT message(UINT message, WPARAM wp, LPARAM lp);
@@ -37,6 +39,10 @@ private:
     HWND control(Control id) const { return controls_[id - Sources]; }
     int units(int value) const;
     void layout();
+    void layout_inspector();
+    void reveal_inspector_focus();
+    void scroll_inspector(int position);
+    void choose_custom_color();
     void fonts();
     void appearance();
     void paint_canvas();
@@ -63,15 +69,18 @@ private:
     Pin pin_;
     HWND window_{};
     HWND canvas_{};
+    HWND inspector_{};
     HWND status_{};
     std::array<HWND, Last - Sources + 1> controls_{};
     std::array<HWND, Last - Sources + 1> labels_{};
-    std::array<HWND, 3> headings_{};
+    std::array<HWND, 4> headings_{};
     HFONT font_{};
     HFONT heading_font_{};
     HIMAGELIST thumbnails_{};
     HBRUSH panel_{};
     int dpi_{96};
+    int inspector_offset_{};
+    int wheel_delta_{};
     Palette palette_{};
     Graphics graphics_;
     WindowSurface surface_;
@@ -81,6 +90,8 @@ private:
     std::vector<Prepared> prepared_;
     std::vector<Prepared> loaded_;
     CollageOptions options_;
+    CollageText decoration_;
+    std::array<COLORREF, 16> custom_colors_{};
     double export_scale_{1};
     CollagePlan output_plan_;
     Image preview_;

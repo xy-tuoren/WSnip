@@ -94,6 +94,18 @@ void pixels() {
     const auto rounded = render_collage(plan_collage(std::array{Point{64, 64}}, options, 1), options,
         [](size_t, Rect, Point size) { return Image(size.x, size.y, 0xffffffffu); });
     check(rounded.row(1)[1] == 0 && rounded.row(32)[32] == 0xffffffffu, "Corner clipping preserves transparent corners");
+    auto colors = options;
+    colors.background = CollageBackground::Dawn;
+    const auto dawn = render_collage(plan, colors, provider);
+    check(dawn.row(0)[0] == 0xfffae0dbu && dawn.row(dawn.height() - 1)[dawn.width() - 1] == 0xffd6edfcu,
+          "Gradient runs diagonally across the exported canvas");
+    colors.background = CollageBackground::Custom;
+    colors.custom_background = 0x0012a8ffu;
+    auto custom = render_collage(plan, colors, provider);
+    check(custom.row(0)[0] == 0xff12a8ffu, "Custom background keeps the selected color opaque");
+    blend_collage_layer(custom, Image(2, 2, 0xffff0000u), {-1, -1});
+    check(custom.row(0)[0] == 0xffff0000u && custom.row(0)[1] == 0xff12a8ffu,
+          "An overlay stamp clips cleanly at the canvas boundary");
     std::stop_source stopped;
     stopped.request_stop();
     check(render_collage(plan, options, provider, stopped.get_token()).empty(), "Cancellation skips composition");

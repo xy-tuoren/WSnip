@@ -4,7 +4,9 @@
 #include "win/shelf_items.hpp"
 #include "win/selection_view.hpp"
 
+#include <commdlg.h>
 #include <dwmapi.h>
+#include <windowsx.h>
 #include <utility>
 
 namespace wsnip::win {
@@ -26,7 +28,10 @@ void place(HWND window, int x, int y, int width, int height) {
 } // namespace
 
 CollageStudio::CollageStudio(HWND host, const Preferences& preferences, std::vector<CollageSource> sources, Pin pin)
-    : host_(host), preferences_(preferences), pin_(std::move(pin)), sources_(std::move(sources)) {}
+    : host_(host), preferences_(preferences), pin_(std::move(pin)), sources_(std::move(sources)) {
+    decoration_.chinese = preferences_.chinese();
+    custom_colors_.fill(RGB(255, 255, 255));
+}
 
 CollageStudio::~CollageStudio() {
     if (worker_.joinable()) {
@@ -81,8 +86,9 @@ void CollageStudio::focus() {
 
 bool CollageStudio::controls() {
     const HINSTANCE instance = GetModuleHandleW(nullptr);
+    HWND group = window_;
     const auto build = [&](const wchar_t* type, const wchar_t* text, DWORD style, UINT id = 0) {
-        return CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, window_,
+        return CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, group,
             id ? reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)) : nullptr, instance, nullptr);
     };
     canvas_ = build(L"STATIC", preferences_.label(L"拼图预览", L"Collage preview"), SS_LEFT);
@@ -103,6 +109,10 @@ bool CollageStudio::controls() {
     button(Remove, {L"移除", L"Remove"});
     button(Earlier, {L"前移", L"Earlier"});
     button(Later, {L"后移", L"Later"});
+    inspector_ = CreateWindowExW(WS_EX_CONTROLPARENT, L"STATIC", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN,
+                                0, 0, 0, 0, window_, nullptr, instance, nullptr);
+    if (!inspector_ || !SetWindowSubclass(inspector_, inspector_dispatch, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
+    group = inspector_;
     const auto label = [&](Control id, Choice title) {
         labels_[id - Sources] = build(L"STATIC", preferences_.label(title.zh, title.en), SS_NOPREFIX | SS_CENTERIMAGE);
     };
@@ -123,7 +133,9 @@ bool CollageStudio::controls() {
         {L"1:1", L"1:1"}, {L"9:16", L"9:16"}}, 0);
     headings_[1] = build(L"STATIC", preferences_.label(L"样式", L"Style"), SS_CENTERIMAGE);
     choice(Background, {L"画布底色", L"Background"}, {{L"柔灰", L"Soft gray"}, {L"纯白", L"White"}, {L"深炭", L"Charcoal"},
-        {L"渐变", L"Gradient"}, {L"透明", L"Transparent"}}, 0);
+        {L"极光", L"Aurora"}, {L"落日", L"Sunset"}, {L"薄荷", L"Mint"}, {L"破晓", L"Dawn"}, {L"暗曜", L"Obsidian"},
+        {L"透明", L"Transparent"}, {L"自定义", L"Custom"}}, 0);
+    button(CustomColor, {L"选色…", L"Color…"});
     const auto number = [&](Control id, Choice title, int initial) {
         label(id, title);
         const auto field = build(L"EDIT", std::to_wstring(initial).c_str(), WS_TABSTOP | WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL, id);
@@ -135,9 +147,16 @@ bool CollageStudio::controls() {
     number(Radius, {L"圆角（px）", L"Corners (px)"}, options_.radius);
     button(Shadow, {L"图片阴影", L"Image shadows"}, BS_AUTOCHECKBOX);
     SendMessageW(control(Shadow), BM_SETCHECK, BST_CHECKED, 0);
-    headings_[2] = build(L"STATIC", preferences_.label(L"导出", L"Export"), SS_CENTERIMAGE);
+    headings_[2] = build(L"STATIC", preferences_.label(L"角标与水印", L"Badges and watermark"), SS_CENTERIMAGE);
+    choice(Badge, {L"图片角标", L"Image badges"}, {{L"无", L"None"}, {L"步骤序号", L"Step numbers"}, {L"修改前／后", L"Before / after"}}, 0);
+    choice(Watermark, {L"水印样式", L"Watermark"}, {{L"无", L"None"}, {L"右下角", L"Bottom right"}, {L"斜向平铺", L"Diagonal tiles"}}, 0);
+    label(WatermarkText, {L"水印文字", L"Watermark text"});
+    controls_[WatermarkText - Sources] = build(L"EDIT", L"WSnip", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, WatermarkText);
+    SendMessageW(control(WatermarkText), EM_SETLIMITTEXT, 80, 0);
+    headings_[3] = build(L"STATIC", preferences_.label(L"导出", L"Export"), SS_CENTERIMAGE);
     choice(Scale, {L"缩放倍数", L"Image scale"}, {{L"0.25×", L"0.25×"}, {L"0.5×", L"0.5×"}, {L"0.75×", L"0.75×"},
         {L"1×", L"1×"}, {L"1.5×", L"1.5×"}, {L"2×", L"2×"}}, 3);
+    group = window_;
     button(Copy, {L"复制", L"Copy"});
     button(PinResult, {L"贴图", L"Pin"});
     button(Save, {L"保存…", L"Save…"});
@@ -169,36 +188,73 @@ void CollageStudio::layout() {
     ListView_SetIconSpacing(control(Sources), units(112), units(80));
     place(status_, edge, height - units(40), left_width, units(26));
 
-    const bool compact = height < units(485);
-    const int row_height = units(compact ? 22 : 26), row_stride = units(compact ? 25 : 31);
-    const int label_width = units(98);
-    const int field_x = side_x + label_width + gap;
-    const int field_width = sidebar_width - label_width - gap;
-    int y = edge;
+    place(inspector_, side_x, edge, sidebar_width, height - units(60));
+    layout_inspector();
+    const int button_width = (sidebar_width - 2 * gap) / 3;
+    for (const auto id : {Copy, PinResult, Save}) {
+        const int x = side_x + (id - Copy) * (button_width + gap);
+        place(control(id), x, height - units(42), button_width, units(28));
+    }
+}
+
+void CollageStudio::layout_inspector() {
+    if (!inspector_ || !status_) return;
+    RECT area{};
+    GetClientRect(inspector_, &area);
+    const int row_height = units(26), row_stride = units(31), gap = units(8);
+    const int full_height = 4 * row_height + 13 * row_stride + 3 * gap;
+    const int height = std::max(1, static_cast<int>(area.bottom));
+    inspector_offset_ = std::clamp(inspector_offset_, 0, std::max(0, full_height - height));
+    SCROLLINFO scroll{sizeof(SCROLLINFO), SIF_RANGE | SIF_PAGE | SIF_POS, 0, full_height - 1, static_cast<UINT>(height), inspector_offset_, 0};
+    SetScrollInfo(inspector_, SB_VERT, &scroll, TRUE);
+    GetClientRect(inspector_, &area);
+    const int sidebar_width = static_cast<int>(area.right) - units(5);
+    const int label_width = units(106);
+    const int field_x = label_width + gap;
+    const int field_width = sidebar_width - field_x;
+    int y = -inspector_offset_;
     const auto heading = [&](size_t index) {
-        place(headings_[index], side_x, y, sidebar_width, row_height);
+        place(headings_[index], 0, y, sidebar_width, row_height);
         y += row_height;
     };
-    const auto row = [&](Control id, bool menu) {
-        place(labels_[id - Sources], side_x, y, label_width, row_height);
-        place(control(id), field_x, y + units(menu ? 1 : 2), field_width, menu ? units(190) : row_height - units(4));
+    const auto row = [&](Control id, bool menu, int reserved = 0) {
+        place(labels_[id - Sources], 0, y, label_width, row_height);
+        place(control(id), field_x, y + units(menu ? 1 : 2), field_width - reserved, menu ? units(225) : row_height - units(4));
         y += row_stride;
     };
     heading(0);
     for (const auto id : {Layout, Columns, Alignment, Aspect}) row(id, true);
     y += gap;
     heading(1);
-    row(Background, true);
+    place(control(CustomColor), sidebar_width - units(56), y, units(56), row_height);
+    row(Background, true, units(60));
     for (const auto id : {Gap, Margin, Radius}) row(id, false);
-    place(control(Shadow), side_x, y, sidebar_width, row_height);
+    place(control(Shadow), 0, y, sidebar_width, row_height);
     y += row_stride + gap;
     heading(2);
+    row(Badge, true);
+    row(Watermark, true);
+    row(WatermarkText, false);
+    y += gap;
+    heading(3);
     row(Scale, true);
-    const int button_width = (sidebar_width - 2 * gap) / 3;
-    for (const auto id : {Copy, PinResult, Save}) {
-        const int x = side_x + (id - Copy) * (button_width + gap);
-        place(control(id), x, height - units(42), button_width, units(28));
-    }
+}
+
+void CollageStudio::scroll_inspector(int position) {
+    if (!inspector_ || position == inspector_offset_) return;
+    inspector_offset_ = position;
+    layout_inspector();
+    RedrawWindow(inspector_, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+void CollageStudio::reveal_inspector_focus() {
+    const auto focused = GetFocus();
+    if (!inspector_ || !focused || !IsChild(inspector_, focused)) return;
+    RECT bounds{}, viewport{};
+    GetWindowRect(focused, &bounds);
+    GetWindowRect(inspector_, &viewport);
+    if (bounds.top < viewport.top) scroll_inspector(inspector_offset_ + bounds.top - viewport.top);
+    else if (bounds.bottom > viewport.bottom) scroll_inspector(inspector_offset_ + bounds.bottom - viewport.bottom);
 }
 
 void CollageStudio::fonts() {
@@ -320,6 +376,7 @@ void CollageStudio::update_controls() {
     EnableWindow(control(Later), selected >= 0 && selected + 1 < static_cast<int>(prepared_.size()));
     EnableWindow(control(Columns), options_.layout == CollageLayout::Grid);
     EnableWindow(control(Shadow), options_.background != CollageBackground::Transparent);
+    EnableWindow(control(WatermarkText), decoration_.watermark != CollageWatermark::None);
     const bool ready = !output_plan_.tiles.empty() && sources_.empty() && !dialog_open_ && (work_ == Work::Idle || work_ == Work::Preview);
     for (auto id : {Copy, PinResult, Save}) EnableWindow(control(id), ready);
 }
@@ -389,7 +446,7 @@ void CollageStudio::read_options(Control changed) {
     };
     const auto number = [&](Control id, int limit, int previous) {
         BOOL translated{};
-        const auto value = GetDlgItemInt(window_, id, &translated, FALSE);
+        const auto value = GetDlgItemInt(inspector_, id, &translated, FALSE);
         return translated ? static_cast<int>(std::min(value, static_cast<UINT>(limit))) : previous;
     };
     options_.layout = static_cast<CollageLayout>(choice(Layout));
@@ -401,8 +458,43 @@ void CollageStudio::read_options(Control changed) {
     if (changed == Margin) options_.margin = number(Margin, 160, options_.margin);
     if (changed == Radius) options_.radius = number(Radius, 64, options_.radius);
     options_.shadow = SendMessageW(control(Shadow), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    decoration_.badge = static_cast<CollageBadge>(choice(Badge));
+    decoration_.watermark = static_cast<CollageWatermark>(choice(Watermark));
+    if (changed == WatermarkText) {
+        std::array<wchar_t, 81> text{};
+        auto length = GetWindowTextW(control(WatermarkText), text.data(), static_cast<int>(text.size()));
+        if (length > 0 && text[length - 1] >= 0xd800 && text[length - 1] <= 0xdbff) --length;
+        decoration_.text.assign(text.data(), static_cast<size_t>(length));
+    }
     export_scale_ = export_scales[static_cast<size_t>(choice(Scale, 3))];
     update_plan();
+    dispatch_pending();
+}
+
+void CollageStudio::choose_custom_color() {
+    if (dialog_open_) return;
+    const auto current = options_.custom_background;
+    CHOOSECOLORW color_picker{};
+    color_picker.lStructSize = sizeof(color_picker);
+    color_picker.hwndOwner = window_;
+    color_picker.rgbResult = RGB((current >> 16) & 255, (current >> 8) & 255, current & 255);
+    color_picker.lpCustColors = custom_colors_.data();
+    color_picker.Flags = CC_RGBINIT | CC_FULLOPEN;
+    dialog_open_ = true;
+    update_controls();
+    const bool accepted = ChooseColorW(&color_picker) != FALSE;
+    dialog_open_ = false;
+    if (closing_) {
+        if (work_ == Work::Idle) PostMessageW(host_, collage_closed, 0, reinterpret_cast<LPARAM>(window_));
+        return;
+    }
+    if (accepted) {
+        options_.custom_background = 0xff000000u | (static_cast<uint32_t>(GetRValue(color_picker.rgbResult)) << 16) |
+            (static_cast<uint32_t>(GetGValue(color_picker.rgbResult)) << 8) | GetBValue(color_picker.rgbResult);
+        SendMessageW(control(Background), CB_SETCURSEL, static_cast<WPARAM>(CollageBackground::Custom), 0);
+        read_options(Background);
+    }
+    update_controls();
     dispatch_pending();
 }
 
@@ -445,10 +537,25 @@ bool CollageStudio::route(MSG& message) {
         if (message.wParam == VK_ESCAPE && SendMessageW(GetFocus(), CB_GETDROPPEDSTATE, 0, 0) <= 0) { close(); return true; }
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'S') { request_export(Work::Save); return true; }
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'V' && message.hwnd != control(Gap) &&
-            message.hwnd != control(Margin) && message.hwnd != control(Radius)) { paste_sources(); return true; }
+            message.hwnd != control(Margin) && message.hwnd != control(Radius) && message.hwnd != control(WatermarkText)) { paste_sources(); return true; }
         if (message.wParam == VK_DELETE && message.hwnd == control(Sources)) { remove_source(); return true; }
     }
-    return IsDialogMessageW(window_, &message) != FALSE;
+    if (message.message == WM_MOUSEWHEEL && inspector_) {
+        RECT area{};
+        GetWindowRect(inspector_, &area);
+        const POINT where{GET_X_LPARAM(message.lParam), GET_Y_LPARAM(message.lParam)};
+        if (PtInRect(&area, where) && SendMessageW(GetFocus(), CB_GETDROPPEDSTATE, 0, 0) <= 0) {
+            wheel_delta_ += GET_WHEEL_DELTA_WPARAM(message.wParam);
+            const int steps = wheel_delta_ / WHEEL_DELTA;
+            wheel_delta_ %= WHEEL_DELTA;
+            scroll_inspector(inspector_offset_ - steps * units(54));
+            return true;
+        }
+    }
+    const bool tab = message.message == WM_KEYDOWN && message.wParam == VK_TAB;
+    const bool routed = IsDialogMessageW(window_, &message) != FALSE;
+    if (routed && tab) reveal_inspector_focus();
+    return routed;
 }
 
 LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
@@ -470,6 +577,7 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_DPICHANGED: {
+        inspector_offset_ = MulDiv(inspector_offset_, HIWORD(wp), dpi_);
         dpi_ = HIWORD(wp);
         const auto suggested = rect(*reinterpret_cast<const RECT*>(lp));
         place(window_, suggested.left, suggested.top, suggested.width(), suggested.height());
@@ -506,10 +614,11 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
             if (code == EN_CHANGE) read_options(id);
             if (code == EN_KILLFOCUS) {
                 synchronizing_ = true;
-                SetDlgItemInt(window_, id, id == Gap ? options_.gap : id == Margin ? options_.margin : options_.radius, FALSE);
+                SetDlgItemInt(inspector_, id, id == Gap ? options_.gap : id == Margin ? options_.margin : options_.radius, FALSE);
                 synchronizing_ = false;
             }
-        } else if (code == CBN_SELCHANGE && ((id >= Layout && id <= Background) || id == Scale)) read_options(id);
+        } else if ((code == CBN_SELCHANGE && ((id >= Layout && id <= Background) || id == Badge || id == Watermark || id == Scale)) ||
+                   (code == EN_CHANGE && id == WatermarkText)) read_options(id);
         else if (code == BN_CLICKED) {
             switch (id) {
             case Add: choose_files(); break;
@@ -518,6 +627,7 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
             case Earlier: move_source(-1); break;
             case Later: move_source(1); break;
             case Shadow: read_options(id); break;
+            case CustomColor: choose_custom_color(); break;
             case Copy: request_export(Work::Copy); break;
             case PinResult: request_export(Work::Pin); break;
             case Save: request_export(Work::Save); break;
@@ -548,6 +658,37 @@ LRESULT CALLBACK CollageStudio::dispatch(HWND window, UINT message, WPARAM wp, L
         self->status(L"拼图操作未完成", L"The collage action couldn't be completed");
         return 0;
     }
+}
+
+LRESULT CALLBACK CollageStudio::inspector_dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR custom) {
+    auto& studio = *reinterpret_cast<CollageStudio*>(custom);
+    if (message == WM_COMMAND || message == WM_CTLCOLORSTATIC)
+        return SendMessageW(studio.window_, message, wp, lp);
+    if (message == WM_ERASEBKGND) {
+        RECT area{};
+        GetClientRect(window, &area);
+        FillRect(reinterpret_cast<HDC>(wp), &area, studio.panel_ ? studio.panel_ : GetSysColorBrush(COLOR_WINDOW));
+        return 1;
+    }
+    if (message == WM_VSCROLL && !lp) {
+        SCROLLINFO info{sizeof(SCROLLINFO), SIF_ALL, 0, 0, 0, 0, 0};
+        if (!GetScrollInfo(window, SB_VERT, &info)) return 0;
+        int position = info.nPos;
+        switch (LOWORD(wp)) {
+        case SB_TOP: position = 0; break;
+        case SB_BOTTOM: position = info.nMax; break;
+        case SB_LINEUP: position -= studio.units(24); break;
+        case SB_LINEDOWN: position += studio.units(24); break;
+        case SB_PAGEUP: position -= static_cast<int>(info.nPage); break;
+        case SB_PAGEDOWN: position += static_cast<int>(info.nPage); break;
+        case SB_THUMBPOSITION: case SB_THUMBTRACK: position = info.nTrackPos; break;
+        default: return 0;
+        }
+        studio.scroll_inspector(position);
+        return 0;
+    }
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(window, inspector_dispatch, id);
+    return DefSubclassProc(window, message, wp, lp);
 }
 
 LRESULT CALLBACK CollageStudio::file_drop_target(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR parent) {

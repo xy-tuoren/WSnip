@@ -242,15 +242,30 @@ Image render_collage(const CollagePlan& plan, const CollageOptions& options, con
     for (const auto& tile : plan.tiles) {
         if (tile.destination.empty() || intersect(tile.destination, canvas) != tile.destination) return {};
     }
-    constexpr std::array backgrounds{0xfff4f6fau, 0xffffffffu, 0xff181a20u, 0xff18354fu, 0u};
-    const auto background = backgrounds[static_cast<size_t>(options.background)];
+    constexpr std::array backgrounds{0xfff4f6fau, 0xffffffffu, 0xff181a20u};
+    constexpr std::array gradients{
+        std::array{0xff5754e0u, 0xff299ef0u, 0xff9973f2u},
+        std::array{0xfff25c75u, 0xfffa8a52u, 0xfff5bd57u},
+        std::array{0xff0fa88fu, 0xff1aa3d6u, 0xff4775ebu},
+        std::array{0xfffae0dbu, 0xffe3defau, 0xffd6edfcu},
+        std::array{0xff141a26u, 0xff21304du, 0xff2e2647u},
+    };
+    const auto style = static_cast<size_t>(options.background);
+    const bool gradient = style >= backgrounds.size() && style < backgrounds.size() + gradients.size();
+    const auto background = options.background == CollageBackground::Custom ? options.custom_background | 0xff000000u :
+        style < backgrounds.size() ? backgrounds[style] : gradient ? gradients[style - backgrounds.size()][0] : 0;
     Image result(plan.size.x, plan.size.y, background);
-    if (options.background == CollageBackground::Gradient) {
-        const int denominator = std::max(1, plan.size.x + plan.size.y - 2);
+    if (gradient) {
+        const auto& colors = gradients[style - backgrounds.size()];
+        const int64_t width = result.width() - 1, height = result.height() - 1;
+        const auto denominator = std::max(int64_t{1}, width * width + height * height);
         for (int y = 0; y < result.height(); ++y) {
             if (stop.stop_requested()) return {};
             auto* row = result.row(y);
-            for (int x = 0; x < result.width(); ++x) row[x] = mix(background, 0xff543878u, (x + y) * 256 / denominator);
+            for (int x = 0; x < result.width(); ++x) {
+                const auto weight = static_cast<unsigned>((x * width + y * height) * 512 / denominator);
+                row[x] = weight <= 256 ? mix(colors[0], colors[1], weight) : mix(colors[1], colors[2], weight - 256);
+            }
         }
     }
     if (options.shadow && background) {
@@ -265,6 +280,17 @@ Image render_collage(const CollagePlan& plan, const CollageOptions& options, con
             !draw_tile(result, sampled, tile, stop)) return {};
     }
     return result;
+}
+
+void blend_collage_layer(Image& canvas, const Image& layer, Point origin, std::stop_token stop) {
+    if (canvas.empty() || layer.empty()) return;
+    const auto extent = intersect(canvas.bounds(), layer.bounds().offset(origin.x, origin.y));
+    for (int y = extent.top; y < extent.bottom; ++y) {
+        if (stop.stop_requested()) return;
+        const auto* src = layer.row(y - origin.y);
+        auto* dest = canvas.row(y);
+        for (int x = extent.left; x < extent.right; ++x) dest[x] = over(src[x - origin.x], dest[x]);
+    }
 }
 
 Image sample_collage_image(const Image& image, Rect crop, Point size, std::stop_token stop) {

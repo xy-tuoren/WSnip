@@ -29,6 +29,7 @@ target_include_directories(wsnip_core PUBLIC src)
 
 add_library(wsnip_win STATIC
     src/win/capture_history.cpp
+    src/win/collage_decoration.cpp
     src/win/collage_sources.cpp
     src/win/graphics.cpp
     src/win/clip_reader.cpp
@@ -76,7 +77,7 @@ add_executable(WSnip WIN32
     resources/wsnip.rc
 )
 target_include_directories(WSnip PRIVATE resources)
-target_link_libraries(WSnip PRIVATE wsnip_win comctl32 advapi32 imm32 oleacc oleaut32)
+target_link_libraries(WSnip PRIVATE wsnip_win comctl32 comdlg32 advapi32 imm32 oleacc oleaut32)
 if(MINGW)
     target_link_options(WSnip PRIVATE -municode -static)
 endif()

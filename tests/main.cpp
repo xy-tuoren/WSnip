@@ -1,6 +1,7 @@
 #include "win/annotation_view.hpp"
 #include "win/capture_history.hpp"
 #include "win/collage_sources.hpp"
+#include "win/collage_decoration.hpp"
 #include "win/image_io.hpp"
 #include "win/selection_view.hpp"
 #include "win/recording_compositor.hpp"
@@ -118,6 +119,36 @@ void native_collage_sources() {
     check(save_image(Image(32, 32), ImageFormat::PNG, path) &&
           collage_source_pixels(*wic.Get(), input, {0, 0, 32, 32}, {32, 32}).empty(),
           "An export rejects a source replaced with different dimensions");
+}
+
+void native_collage_text() {
+    const auto wic = imaging_factory();
+    check(!!wic, "Open WIC to render collage labels");
+    CollageOptions options;
+    options.background = CollageBackground::Transparent;
+    options.alignment = CollageAlignment::Center;
+    const auto plan = plan_collage(std::array{Point{320, 180}, Point{260, 200}}, options, 1);
+    CollageText text{CollageBadge::Comparison, CollageWatermark::Corner, L"样张 WSnip", true};
+    Image output(plan.size.x, plan.size.y, 0);
+    check(decorate_collage(*wic.Get(), output, plan, options, text), "DirectWrite renders Chinese comparison labels and watermark");
+    const auto has_ink = [&](Rect region) {
+        const auto crop = output.crop(region);
+        return std::ranges::any_of(crop.pixels(), [](uint32_t pixel) { return pixel >> 24 > 120; });
+    };
+    for (const auto& tile : plan.tiles) {
+        const auto pos = tile.destination;
+        check(has_ink({pos.left, pos.top, pos.left + 90, pos.top + 45}), "Each image has its own badge in the planned top-left corner");
+    }
+    check(has_ink({output.width() - 120, output.height() - 50, output.width(), output.height()}) && output.row(0)[0] == 0,
+          "Corner watermark is composited without flattening canvas transparency");
+    text.badge = CollageBadge::None;
+    text.watermark = CollageWatermark::Tiled;
+    const auto preview = fit_collage(plan, {240, 100});
+    Image patterned(preview.size.x, preview.size.y, 0);
+    check(decorate_collage(*wic.Get(), patterned, preview, options, text) &&
+        std::ranges::any_of(patterned.pixels(), [](uint32_t p) { return p >> 24 > 0; }) &&
+        std::ranges::all_of(patterned.pixels(), [](uint32_t p) { return p >> 24 <= 51; }),
+        "A tiled watermark stays faint at preview resolution");
 }
 
 void geometry() {
@@ -272,6 +303,7 @@ int main() {
         capture_history();
         shelf_attachments();
         native_collage_sources();
+        native_collage_text();
         layout();
         native_render();
         std::cout << "WSnip tests passed\n";

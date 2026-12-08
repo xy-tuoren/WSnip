@@ -101,34 +101,36 @@ void CollageStudio::start_work(Work work, CollagePlan plan, std::filesystem::pat
         auto sources = work == Work::Prepare ? sources_ : std::vector<CollageSource>{};
         auto inputs = work == Work::Prepare ? std::vector<Prepared>{} : prepared_;
         worker_ = std::jthread([this, destination = window_, job_id, work, plan = std::move(plan), path = std::move(path), format,
-                                inputs = std::move(inputs), sources = std::move(sources), options = options_](std::stop_token stop) mutable {
+                                inputs = std::move(inputs), sources = std::move(sources), options = options_,
+                                decoration = decoration_](std::stop_token stop) mutable {
             try {
-                if (work == Work::Preview) {
-                    rendered_ = render_collage(plan, options, [&](size_t index, Rect crop, Point size) {
-                        return collage_preview_pixels(*inputs[index], crop, size, stop);
-                    }, stop);
+                const bool preview = work == Work::Preview;
+                struct Apartment {
+                    HRESULT result;
+                    explicit Apartment(bool initialize) : result(initialize ? CoInitializeEx(nullptr, COINIT_MULTITHREADED) : E_NOTIMPL) {}
+                    ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
+                } apartment(!preview || decoration.active());
+                const auto wic = SUCCEEDED(apartment.result) ? imaging_factory() : ComPtr<IWICImagingFactory>{};
+                if ((!preview || decoration.active()) && !wic) {
+                    worker_failed_ = true;
+                } else if (work == Work::Prepare) {
+                    for (auto& source : sources) {
+                        if (stop.stop_requested()) break;
+                        auto input = prepare_collage_source(*wic.Get(), std::move(source), stop);
+                        if (input.preview.empty()) ++worker_unreadable_;
+                        else loaded_.push_back(std::make_shared<const PreparedCollageSource>(std::move(input)));
+                    }
                 } else {
-                    struct Apartment {
-                        HRESULT result{CoInitializeEx(nullptr, COINIT_MULTITHREADED)};
-                        ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
-                    } apartment;
-                    const auto wic = SUCCEEDED(apartment.result) ? imaging_factory() : ComPtr<IWICImagingFactory>{};
-                    if (!wic) worker_failed_ = true;
-                    else if (work == Work::Prepare) {
-                        for (auto& source : sources) {
-                            if (stop.stop_requested()) break;
-                            auto input = prepare_collage_source(*wic.Get(), std::move(source), stop);
-                            if (input.preview.empty()) ++worker_unreadable_;
-                            else loaded_.push_back(std::make_shared<const PreparedCollageSource>(std::move(input)));
-                        }
-                    } else {
-                        auto image = render_collage(plan, options, [&](size_t index, Rect crop, Point size) {
-                            return collage_source_pixels(*wic.Get(), *inputs[index], crop, size, stop);
-                        }, stop);
-                        if (!stop.stop_requested()) {
-                            if (work == Work::Save) saved_ = save_image(image, format, path);
-                            else rendered_ = std::move(image);
-                        }
+                    auto image = render_collage(plan, options, [&](size_t index, Rect crop, Point size) {
+                        if (preview) return collage_preview_pixels(*inputs[index], crop, size, stop);
+                        return collage_source_pixels(*wic.Get(), *inputs[index], crop, size, stop);
+                    }, stop);
+                    if (!image.empty() && decoration.active() && !decorate_collage(*wic.Get(), image, plan, options, decoration, stop)) {
+                        image = {};
+                    }
+                    if (!stop.stop_requested()) {
+                        if (work == Work::Save) saved_ = save_image(image, format, path);
+                        else rendered_ = std::move(image);
                     }
                 }
             } catch (...) { worker_failed_ = true; }
