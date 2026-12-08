@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win/capture_history.hpp"
+#include "win/collage_sources.hpp"
 #include "win/preferences.hpp"
 #include "win/shelf_items.hpp"
 
@@ -15,8 +16,9 @@ inline constexpr UINT shelf_closed = WM_APP + 40;
 class Shelf {
 public:
     using Pin = std::function<void(Image)>;
+    using OpenCollage = std::function<bool(std::vector<CollageSource>)>;
 
-    Shelf(HWND host, CaptureHistory& history, const Preferences& prefs, Pin pin);
+    Shelf(HWND host, CaptureHistory& history, const Preferences& prefs, Pin pin, OpenCollage collage);
     ~Shelf();
     bool open();
     bool route(MSG& msg);
@@ -24,7 +26,7 @@ public:
     void close();
 
 private:
-    enum Button : UINT { Add = 200, Copy, PinImage, StayOpen, Close };
+    enum Button : UINT { Add = 200, Copy, PinImage, Collage, StayOpen, Close };
     using Item = std::variant<CaptureEntry, ShelfAttachment>;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK drop_target(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -38,6 +40,7 @@ private:
     const Item* selected_item() const;
     void command(Button button);
     void add_clipboard();
+    void make_collage();
     void remove_selected();
     void begin_drag(int index);
     void context_menu(LPARAM position);
@@ -50,15 +53,18 @@ private:
     const Preferences& prefs_;
     ShelfItems attachments_;
     Pin pin_;
+    OpenCollage collage_;
     HWND window_{};
     HWND list_{};
     HWND status_{};
-    std::array<HWND, 5> buttons_{};
+    std::array<HWND, Close - Add + 1> buttons_{};
     HIMAGELIST images_{};
     HFONT font_{};
     HBRUSH panel_{};
     Palette palette_{};
     std::vector<Item> entries_;
+    std::vector<std::wstring> labels_;
+    std::vector<size_t> selection_order_;
     int dpi_{96};
     bool stay_open_{};
     bool closing_{};

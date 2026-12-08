@@ -1,5 +1,6 @@
 #include "win/annotation_view.hpp"
 #include "win/capture_history.hpp"
+#include "win/collage_sources.hpp"
 #include "win/image_io.hpp"
 #include "win/selection_view.hpp"
 #include "win/recording_compositor.hpp"
@@ -87,6 +88,35 @@ void shelf_attachments() {
     check(reopened.remove(first) && std::filesystem::exists(paths.front()), "Removing a shelf card preserves its source file");
     check(reopened.add_text(note) && reopened.attachments().size() == 2 && reopened.attachments().front().value == note,
           "Re-adding a note moves it to the front without duplicating it");
+}
+
+void native_collage_sources() {
+    GUID id{};
+    wchar_t key[39]{};
+    check(SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, key, static_cast<int>(std::size(key))), "Name collage fixture");
+    struct Cleanup {
+        std::filesystem::path directory;
+        ~Cleanup() { std::error_code error; std::filesystem::remove_all(directory, error); }
+    } scratch{std::filesystem::temp_directory_path() / (std::wstring(L"WSnip-collage-") + key)};
+    const auto path = scratch.directory / L"透明试样.png";
+    Image original(1024, 128, 0xff002200u);
+    for (int y = 0; y < original.height(); ++y) std::fill_n(original.row(y) + 400, 200, 0x80800000u);
+    check(save_image(original, ImageFormat::PNG, path), "Write a collage source with a Unicode name");
+    const auto wic = imaging_factory();
+    check(!!wic, "Open WIC for collage sources");
+    const auto input = prepare_collage_source(*wic.Get(), {L"试样", path, {}});
+    check(input.size == Point{1024, 128} && input.preview.bounds() == Rect{0, 0, 512, 64}, "Collage uses a bounded source preview");
+    for (const bool preview : {false, true}) {
+        const auto pixels = collage_source_pixels(*wic.Get(), input, {400, 0, 600, 128}, {100, 64}, preview);
+        check(pixels.bounds() == Rect{0, 0, 100, 64} && pixels.row(24)[50] == 0x80800000u,
+              "WIC export and preview share the cropped portion and preserve its alpha");
+    }
+    const auto pending = prepare_collage_source(*wic.Get(), {L"Pending", {}, std::make_shared<const Image>(std::move(original))});
+    check(pending.size == input.size && !collage_source_pixels(*wic.Get(), pending, {400, 0, 600, 128}, {200, 128}, false).empty(),
+          "A capture can be composed while its file is still pending");
+    check(save_image(Image(32, 32), ImageFormat::PNG, path) &&
+          collage_source_pixels(*wic.Get(), input, {0, 0, 32, 32}, {32, 32}, false).empty(),
+          "An export rejects a source replaced with different dimensions");
 }
 
 void geometry() {
@@ -240,6 +270,7 @@ int main() {
         recording_composition();
         capture_history();
         shelf_attachments();
+        native_collage_sources();
         layout();
         native_render();
         std::cout << "WSnip tests passed\n";

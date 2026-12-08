@@ -16,6 +16,7 @@ add_library(wsnip_core STATIC
     src/core/clip_audio_tempo.cpp
     src/core/clip_crop.cpp
     src/core/clip_timeline.cpp
+    src/core/collage.cpp
     src/core/document.cpp
     src/core/image.cpp
     src/core/gif_writer.cpp
@@ -28,6 +29,7 @@ target_include_directories(wsnip_core PUBLIC src)
 
 add_library(wsnip_win STATIC
     src/win/capture_history.cpp
+    src/win/collage_sources.cpp
     src/win/graphics.cpp
     src/win/clip_reader.cpp
     src/win/clip_export.cpp
@@ -50,6 +52,7 @@ target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN
 
 add_executable(WSnip WIN32
     src/win/app.cpp
+    src/win/collage_studio.cpp
     src/win/clip_crop_view.cpp
     src/win/clip_editor.cpp
     src/win/clip_output_controls.cpp
@@ -84,6 +87,12 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(WSnipCollageTests tests/collage.cpp)
+    target_link_libraries(WSnipCollageTests PRIVATE wsnip_core)
+    if(MINGW)
+        target_link_options(WSnipCollageTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipCollageTests COMMAND WSnipCollageTests)
     add_executable(WSnipTests tests/main.cpp)
     target_link_libraries(WSnipTests PRIVATE wsnip_win)
     if(MINGW)
@@ -111,7 +120,7 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipMp4Tests PROPERTIES TIMEOUT 45)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

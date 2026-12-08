@@ -213,7 +213,8 @@ Image load_image(const Path& path) {
     return decode(*wic.Get(), *decoder.Get());
 }
 
-bool save_dialog(HWND owner, const Image& image, const Path& folder, ImageFormat format, bool chinese) {
+Path choose_image_destination(HWND owner, const Path& folder, ImageFormat& format, const wchar_t* title,
+                              const wchar_t* name, HRESULT& status) {
     struct Entry { ImageFormat value; COMDLG_FILTERSPEC filter; };
     constexpr Entry entries[]{{ImageFormat::PNG, {L"PNG", L"*.png"}}, {ImageFormat::JPEG, {L"JPEG", L"*.jpg;*.jpeg"}},
                               {ImageFormat::BMP, {L"BMP", L"*.bmp"}}, {ImageFormat::TIFF, {L"TIFF", L"*.tiff;*.tif"}}};
@@ -224,18 +225,25 @@ bool save_dialog(HWND owner, const Image& image, const Path& folder, ImageFormat
         if (entries[i].value == format) selected = i + 1;
     }
     ComPtr<IFileSaveDialog> dialog;
-    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return false;
-    dialog->SetTitle(chinese ? L"保存截图" : L"Save screenshot");
-    dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_STRICTFILETYPES);
-    dialog->SetFileTypes(static_cast<UINT>(filters.size()), filters.data());
-    dialog->SetFileTypeIndex(selected);
+    if (FAILED(status = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))) ||
+        FAILED(status = dialog->SetTitle(title)) ||
+        FAILED(status = dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_STRICTFILETYPES)) ||
+        FAILED(status = dialog->SetFileTypes(static_cast<UINT>(filters.size()), filters.data())) ||
+        FAILED(status = dialog->SetFileTypeIndex(selected)) ||
+        FAILED(status = dialog->SetFileName(name)) || FAILED(status = dialog->SetDefaultExtension(extension(format)))) return {};
     set_folder(*dialog.Get(), folder);
-    dialog->SetFileName(default_image_path(folder, image, format).stem().c_str());
-    dialog->SetDefaultExtension(extension(format));
-    const HRESULT shown = dialog->Show(owner);
-    if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return true;
-    if (FAILED(shown) || FAILED(dialog->GetFileTypeIndex(&selected)) || selected < 1 || selected > filters.size()) return false;
-    return save_image(image, entries[selected - 1].value, dialog_result(*dialog.Get()));
+    if (FAILED(status = dialog->Show(owner)) || FAILED(status = dialog->GetFileTypeIndex(&selected))) return {};
+    if (selected < 1 || selected > filters.size()) { status = E_INVALIDARG; return {}; }
+    format = entries[selected - 1].value;
+    return dialog_result(*dialog.Get(), &status);
+}
+
+bool save_dialog(HWND owner, const Image& image, const Path& folder, ImageFormat format, bool chinese) {
+    HRESULT status{};
+    const auto name = default_image_path(folder, image, format).stem();
+    const auto path = choose_image_destination(owner, folder, format, chinese ? L"保存截图" : L"Save screenshot", name.c_str(), status);
+    if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return true;
+    return SUCCEEDED(status) && save_image(image, format, path);
 }
 
 Path choose_folder(HWND owner, const Path& initial, bool chinese) {

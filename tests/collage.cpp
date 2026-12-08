@@ -1,0 +1,111 @@
+#include "core/collage.hpp"
+
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+
+using namespace wsnip;
+
+namespace {
+void check(bool condition, const char* message) {
+    if (condition) return;
+    std::cerr << message << '\n';
+    std::exit(EXIT_FAILURE);
+}
+
+CollageOptions plain() {
+    CollageOptions options;
+    options.alignment = CollageAlignment::Start;
+    options.background = CollageBackground::Transparent;
+    options.margin = 3;
+    options.gap = 2;
+    options.radius = 0;
+    return options;
+}
+
+void geometry() {
+    auto options = plain();
+    constexpr std::array inputs{Point{64, 32}, Point{32, 64}, Point{16, 16}};
+    const auto horizontal = plan_collage(inputs, options, 1);
+    check(horizontal.size == Point{122, 70}, "Horizontal layout accounts for just the interior gaps");
+    check(horizontal.tiles[0].destination == Rect{3, 3, 67, 35} &&
+          horizontal.tiles[1].destination == Rect{69, 3, 101, 67} &&
+          horizontal.tiles[2].destination == Rect{103, 3, 119, 19}, "Horizontal layout preserves the given order");
+    options.layout = CollageLayout::Vertical;
+    options.alignment = CollageAlignment::Center;
+    const auto vertical = plan_collage(inputs, options, 2);
+    check(vertical.size == Point{140, 244}, "Vertical export scales both edges by the same factor");
+    check(vertical.tiles[1].destination == Rect{38, 74, 102, 202}, "Center alignment is perpendicular to the strip");
+    options.layout = CollageLayout::Grid;
+    options.alignment = CollageAlignment::Fill;
+    options.aspect = CollageAspect::Wide;
+    const auto grid = plan_collage(inputs, options, 1);
+    check(std::abs(static_cast<double>(grid.size.x) / grid.size.y - 16.0 / 9) < 0.003, "Aspect setting pads the whole grid");
+    check(grid.tiles[0].crop == Rect{16, 0, 48, 32} && grid.tiles[1].crop == Rect{0, 16, 32, 48},
+          "Grid fill uses an undistorted center crop");
+    check(grid.tiles[2].destination.left == grid.tiles[0].destination.left &&
+          grid.tiles[2].destination.top > grid.tiles[1].destination.bottom, "Grid repeats the visual order on each new row");
+    const auto preview = fit_collage(grid, {grid.size.x / 2, grid.size.y / 2});
+    check(preview.size.x <= grid.size.x / 2 && preview.size.y <= grid.size.y / 2 &&
+          preview.tiles[0].crop == grid.tiles[0].crop && preview.tiles[2].destination.width() == 60,
+          "Preview scales the export canvas and keeps its crops");
+    options.alignment = CollageAlignment::Start;
+    const auto grid_fit = plan_collage(inputs, options, 1);
+    check(grid_fit.tiles[0].crop == Rect{0, 0, 64, 32} && grid_fit.tiles[0].destination.height() == 60 &&
+          grid_fit.tiles[0].destination.top == grid_fit.tiles[1].destination.top,
+          "Grid start alignment keeps the whole image, aligned to the top");
+
+    std::array<Point, max_collage_items> many;
+    many.fill({3840, 2160});
+    options.aspect = CollageAspect::Square;
+    const auto square = plan_collage(many, options, 2);
+    check(square.tiles.size() == many.size() && square.size.x == square.size.y &&
+          static_cast<uint64_t>(square.size.x) * square.size.y <= max_collage_pixels && square.scale < 2,
+          "Large square exports obey the pixel budget");
+    options.layout = CollageLayout::Horizontal;
+    options.aspect = CollageAspect::Natural;
+    options.alignment = CollageAlignment::Fill;
+    many.fill({std::numeric_limits<int>::max(), 1});
+    const auto panorama = plan_collage(many, options, 2);
+    check(panorama.size == Point{max_collage_edge, 1}, "Pathological aspect ratios obey the side limit without overflow");
+    check(plan_collage(std::array{Point{}}, options, 1).tiles.empty(), "Empty sources are not renderable");
+}
+
+void pixels() {
+    auto options = plain();
+    options.gap = 1;
+    options.margin = 1;
+    constexpr std::array inputs{Point{4, 4}, Point{2, 4}};
+    const auto plan = plan_collage(inputs, options, 1);
+    const CollagePixels provider = [](size_t index, Rect crop, Point size) {
+        check(crop.width() == size.x && crop.height() == size.y, "Native-sized tiles preserve the original pixel grid");
+        return Image(size.x, size.y, index == 0 ? 0x80800000u : 0xff00ff00u);
+    };
+    const auto transparent = render_collage(plan, options, provider);
+    check(transparent.row(0)[0] == 0 && transparent.row(1)[1] == 0x80800000u &&
+          transparent.row(1)[5] == 0 && transparent.row(1)[6] == 0xff00ff00u, "Transparent export preserves order, gaps, and premultiplication");
+    options.background = CollageBackground::White;
+    options.shadow = false;
+    const auto white = render_collage(plan, options, provider);
+    check(white.row(1)[1] == 0xffff7f7fu, "Half-alpha pixels composite onto white with opaque alpha and unwrapped channels");
+    options.background = CollageBackground::Transparent;
+    options.radius = 30;
+    const auto rounded = render_collage(plan_collage(std::array{Point{64, 64}}, options, 1), options,
+        [](size_t, Rect, Point size) { return Image(size.x, size.y, 0xffffffffu); });
+    check(rounded.row(1)[1] == 0 && rounded.row(32)[32] == 0xffffffffu, "Corner clipping preserves transparent corners");
+    std::stop_source stopped;
+    stopped.request_stop();
+    check(render_collage(plan, options, provider, stopped.get_token()).empty(), "Cancellation skips composition");
+    Image sample(4, 4, 0xff123456u);
+    sample.row(1)[1] = 0u;
+    sample.row(1)[2] = 0x80800000u;
+    const auto interpolated = sample_collage_image(sample, {1, 1, 3, 2}, {1, 1});
+    check(interpolated.row(0)[0] == 0x40400000u, "Resampling honors crop offsets and interpolates premultiplied pixels");
+}
+} // namespace
+
+int main() {
+    geometry();
+    pixels();
+}

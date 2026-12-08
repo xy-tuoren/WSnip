@@ -1,5 +1,6 @@
 #include "win/messages.hpp"
 #include "win/clip_editor.hpp"
+#include "win/collage_studio.hpp"
 #include "win/history_menu.hpp"
 #include "win/long_shot.hpp"
 #include "win/overlay.hpp"
@@ -89,6 +90,7 @@ public:
         recording_.reset();
         settings_.reset();
         shelf_.reset();
+        collage_.reset();
         pins_.clear();
         if (countdown_) DestroyWindow(countdown_);
         if (host_) DestroyWindow(host_);
@@ -110,6 +112,7 @@ private:
     void paint_countdown(HWND window);
     void open_settings();
     void toggle_shelf();
+    bool open_collage(std::vector<CollageSource> sources);
     void finish_overlay();
     void start_long_shot(Rect region);
     void finish_long_shot();
@@ -135,6 +138,7 @@ private:
     std::unique_ptr<ClipEditor> clip_editor_;
     std::unique_ptr<win::Settings> settings_;
     std::unique_ptr<Shelf> shelf_;
+    std::unique_ptr<CollageStudio> collage_;
     std::vector<std::unique_ptr<Pin>> pins_;
     std::array<bool, default_hotkeys.size()> registered_{};
     Rect last_;
@@ -180,6 +184,7 @@ int App::run(const Arguments& args) {
         if (recording_ && recording_->route(msg)) continue;
         if (clip_editor_ && clip_editor_->route(msg)) continue;
         if (shelf_ && shelf_->route(msg)) continue;
+        if (collage_ && collage_->route(msg)) continue;
         const auto dialog = settings_ ? settings_->window() : nullptr;
         const bool for_dialog = dialog && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd));
         if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
@@ -265,6 +270,9 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case shelf_closed:
         if (shelf_ && shelf_->window() == reinterpret_cast<HWND>(lp)) shelf_.reset();
+        return 0;
+    case collage_closed:
+        if (collage_ && collage_->window() == reinterpret_cast<HWND>(lp)) collage_.reset();
         return 0;
     case instance_command:
         if (wp <= static_cast<WPARAM>(Command::OpenShelf)) act(static_cast<Command>(wp));
@@ -443,11 +451,24 @@ void App::full_screen() {
 void App::toggle_shelf() {
     if (popup_ || countdown_ || long_shot_ || recording_ || reporting_) return;
     if (shelf_) { shelf_->close(); return; }
-    shelf_ = std::make_unique<Shelf>(host_, history_, prefs_, [this](Image image) { add_pin(std::move(image)); });
+    shelf_ = std::make_unique<Shelf>(host_, history_, prefs_, [this](Image image) { add_pin(std::move(image)); },
+        [this](std::vector<CollageSource> sources) { return open_collage(std::move(sources)); });
     if (!shelf_->open()) {
         shelf_.reset();
         report(L"无法打开暂存架。", L"Couldn't open the capture shelf.");
     }
+}
+
+bool App::open_collage(std::vector<CollageSource> sources) {
+    if (collage_) {
+        if (collage_->closing()) return false;
+        collage_->focus();
+        return true;
+    }
+    auto studio = std::make_unique<CollageStudio>(host_, prefs_, std::move(sources), [this](Image image) { add_pin(std::move(image)); });
+    if (!studio->open()) return false;
+    collage_ = std::move(studio);
+    return true;
 }
 
 void App::open_settings() {

@@ -24,6 +24,7 @@ public:
     std::vector<CaptureEntry> recent();
     Image load(const CaptureEntry& entry);
     Image thumbnail(const CaptureEntry& entry);
+    std::shared_ptr<const Image> pending_image(const CaptureEntry& entry);
     const std::filesystem::path& directory();
     bool remove(const CaptureEntry& entry);
     bool clear();
@@ -37,7 +38,6 @@ private:
     };
     static void CALLBACK on_work(PTP_CALLBACK_INSTANCE, void*, PTP_WORK);
     bool enqueue(const Image& image, Image* movable) noexcept;
-    std::shared_ptr<const Image> pending_image(const CaptureEntry& entry);
     void run();
     void store(const Job& job);
 

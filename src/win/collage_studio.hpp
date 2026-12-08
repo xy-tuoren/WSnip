@@ -1,0 +1,93 @@
+#pragma once
+
+#include "win/collage_sources.hpp"
+#include "win/preferences.hpp"
+
+#include <commctrl.h>
+#include <thread>
+
+namespace wsnip::win {
+
+inline constexpr UINT collage_closed = WM_APP + 42;
+
+class CollageStudio {
+public:
+    using Pin = std::function<void(Image)>;
+
+    CollageStudio(HWND host, const Preferences& preferences, std::vector<CollageSource> sources, Pin pin);
+    ~CollageStudio();
+    bool open();
+    void focus();
+    bool route(MSG& message);
+    HWND window() const { return window_; }
+    bool closing() const { return closing_; }
+
+private:
+    enum Control : UINT { Sources = 300, Earlier, Later, Layout, Columns, Alignment, Aspect, Background,
+                          Gap, Margin, Radius, Shadow, Scale, Copy, PinResult, Save, Last = Save };
+    enum class Work { Idle, Prepare, Preview, Copy, Pin, Save };
+
+    static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp);
+    static LRESULT CALLBACK canvas_dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR);
+    LRESULT message(UINT message, WPARAM wp, LPARAM lp);
+    bool controls();
+    HWND control(Control id) const { return controls_[id - Sources]; }
+    int units(int value) const;
+    void layout();
+    void fonts();
+    void appearance();
+    void paint_canvas();
+    void populate_sources(int selected);
+    void update_controls();
+    void read_options(Control changed);
+    void move_source(int delta);
+    void status(const wchar_t* zh, const wchar_t* en);
+    void show_dimensions();
+    void update_plan();
+    void start_preview();
+    void request_export(Work work);
+    void start_work(Work work, CollagePlan plan = {}, std::filesystem::path path = {}, ImageFormat format = ImageFormat::PNG);
+    void settle_work();
+    void close();
+
+    HWND host_;
+    const Preferences& preferences_;
+    Pin pin_;
+    HWND window_{};
+    HWND canvas_{};
+    HWND status_{};
+    std::array<HWND, Last - Sources + 1> controls_{};
+    std::array<HWND, Last - Sources + 1> labels_{};
+    std::array<HWND, 3> headings_{};
+    HFONT font_{};
+    HFONT heading_font_{};
+    HIMAGELIST thumbnails_{};
+    HBRUSH panel_{};
+    int dpi_{96};
+    Palette palette_{};
+    Graphics graphics_;
+    WindowSurface surface_;
+
+    std::vector<CollageSource> sources_;
+    std::vector<PreparedCollageSource> prepared_;
+    std::vector<size_t> order_;
+    CollageOptions options_;
+    double export_scale_{1};
+    CollagePlan output_plan_;
+    Image preview_;
+    uint64_t revision_{};
+    uint64_t work_revision_{};
+    bool preview_pending_{};
+    bool synchronizing_{};
+    bool dialog_open_{};
+    bool closing_{};
+
+    Work work_{Work::Idle};
+    std::jthread worker_;
+    Image rendered_;
+    bool saved_{};
+    bool worker_failed_{};
+    size_t unreadable_{};
+};
+
+} // namespace wsnip::win

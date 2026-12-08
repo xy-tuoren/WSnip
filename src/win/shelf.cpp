@@ -5,14 +5,15 @@
 
 #include <shellapi.h>
 #include <tuple>
+#include <utility>
 #include <windowsx.h>
 
 namespace wsnip::win {
 namespace {
 constexpr auto shelf_class = L"WSnip.Shelf";
-constexpr int shelf_width = 704;
+constexpr int shelf_width = 790;
 constexpr int shelf_height = 150;
-constexpr size_t visible_slots = 24;
+constexpr size_t visible_slots = max_collage_items;
 
 COLORREF rgb(D2D1_COLOR_F color) {
     return RGB(static_cast<BYTE>(color.r * 255), static_cast<BYTE>(color.g * 255), static_cast<BYTE>(color.b * 255));
@@ -50,8 +51,9 @@ std::wstring card_title(const ShelfAttachment& item) {
 }
 } // namespace
 
-Shelf::Shelf(HWND host, CaptureHistory& history, const Preferences& prefs, Pin pin)
-    : host_(host), history_(history), prefs_(prefs), attachments_(item_store(history)), pin_(std::move(pin)) {}
+Shelf::Shelf(HWND host, CaptureHistory& history, const Preferences& prefs, Pin pin, OpenCollage collage)
+    : host_(host), history_(history), prefs_(prefs), attachments_(item_store(history)), pin_(std::move(pin)),
+      collage_(std::move(collage)) {}
 
 Shelf::~Shelf() {
     closing_ = true;
@@ -94,7 +96,7 @@ bool Shelf::open() {
 
 bool Shelf::controls() {
     list_ = CreateWindowExW(0, WC_LISTVIEWW, prefs_.label(L"暂存项目", L"Shelf items"),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_ICON | LVS_AUTOARRANGE | LVS_ALIGNLEFT | LVS_SINGLESEL |
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_ICON | LVS_AUTOARRANGE | LVS_ALIGNLEFT |
         LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS,
         0, 0, 0, 0, window_, nullptr, GetModuleHandleW(nullptr), nullptr);
     status_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX | SS_CENTERIMAGE | SS_ENDELLIPSIS,
@@ -104,7 +106,8 @@ bool Shelf::controls() {
     if (SetWindowSubclass(list_, drop_target, 1, reinterpret_cast<DWORD_PTR>(window_))) DragAcceptFiles(list_, TRUE);
     ListView_SetExtendedListViewStyle(list_, LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
     for (const auto& [id, zh, en] : {std::tuple{Add, L"加入剪贴板", L"Add clipboard"},
-            {Copy, L"复制", L"Copy"}, {PinImage, L"贴到桌面", L"Pin"}, {StayOpen, L"保持打开", L"Keep open"},
+            {Copy, L"复制", L"Copy"}, {PinImage, L"贴到桌面", L"Pin"}, {Collage, L"拼图…", L"Collage…"},
+            {StayOpen, L"保持打开", L"Keep open"},
             {Close, L"关闭", L"Close"}}) {
         const auto style = id == StayOpen ? BS_AUTOCHECKBOX | BS_PUSHLIKE : BS_PUSHBUTTON;
         buttons_[id - Add] = CreateWindowExW(0, L"BUTTON", prefs_.label(zh, en), WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
@@ -124,7 +127,7 @@ void Shelf::layout() {
                      SWP_NOZORDER | SWP_NOACTIVATE);
     };
     int left = edge;
-    const std::array widths{103, 48, 61, 76};
+    const std::array widths{103, 48, 61, 77, 84};
     for (size_t i = 0; i < widths.size(); ++i) {
         const auto next = left + units(widths[i]);
         place(buttons_[i], {left, top, next, top + height});
@@ -164,7 +167,9 @@ void Shelf::appearance() {
 }
 
 void Shelf::refresh() {
-    entries_.clear();
+    const auto previous = std::exchange(entries_, {});
+    const auto order = std::exchange(selection_order_, {});
+    labels_.clear();
     for (auto& item : history_.recent()) entries_.push_back(std::move(item));
     for (const auto& item : attachments_.attachments()) entries_.push_back(item);
     const auto timestamp = [](const Item& item) {
@@ -211,16 +216,42 @@ void Shelf::refresh() {
         row.iImage = icon;
         row.pszText = const_cast<wchar_t*>(label.c_str());
         ListView_InsertItem(list_, &row);
+        labels_.push_back(std::move(label));
     }
     if (images_) ListView_SetImageList(list_, images_, LVSIL_NORMAL);
     ListView_Arrange(list_, LVA_DEFAULT);
-    if (!entries_.empty()) ListView_SetItemState(list_, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    const auto same_item = [](const Item& a, const Item& b) {
+        if (a.index() != b.index()) return false;
+        if (const auto* capture = std::get_if<CaptureEntry>(&a)) return capture->name == std::get<CaptureEntry>(b).name;
+        const auto& left = std::get<ShelfAttachment>(a);
+        const auto& right = std::get<ShelfAttachment>(b);
+        return left.time == right.time && left.kind == right.kind && left.value == right.value;
+    };
+    for (const auto index : order) {
+        if (index >= previous.size()) continue;
+        const auto match = std::ranges::find_if(entries_, [&](const Item& item) { return same_item(item, previous[index]); });
+        if (match == entries_.end()) continue;
+        const auto i = static_cast<int>(match - entries_.begin());
+        ListView_SetItemState(list_, i, LVIS_SELECTED, LVIS_SELECTED);
+        selection_order_.push_back(static_cast<size_t>(i));
+    }
+    if (selection_order_.empty() && !entries_.empty()) {
+        ListView_SetItemState(list_, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    } else if (!selection_order_.empty()) {
+        const auto focused = static_cast<int>(selection_order_.back());
+        ListView_SetItemState(list_, focused, LVIS_FOCUSED, LVIS_FOCUSED);
+        ListView_EnsureVisible(list_, focused, FALSE);
+    }
+    // Newly inserted rows have the plain labels even when the selection indices survived.
+    for (size_t i = 0; i < selection_order_.size(); ++i) {
+        const auto index = selection_order_[i];
+        auto name = std::to_wstring(i + 1) + L". " + labels_[index];
+        ListView_SetItemText(list_, static_cast<int>(index), 0, name.data());
+    }
     SendMessageW(list_, WM_SETREDRAW, TRUE, 0);
     refreshing_ = false;
     InvalidateRect(list_, nullptr, TRUE);
     update_selection();
-    if (entries_.empty()) status(L"拖入文件或加入剪贴板", L"Drop files or add from clipboard");
-    else status(L"双击复制 · 右键操作", L"Double-click to copy");
 }
 
 void Shelf::status(const wchar_t* zh, const wchar_t* en) {
@@ -229,14 +260,69 @@ void Shelf::status(const wchar_t* zh, const wchar_t* en) {
 
 void Shelf::update_selection() {
     if (refreshing_) return;
+    const auto previous = selection_order_;
+    std::erase_if(selection_order_, [&](size_t index) {
+        return index >= entries_.size() || !ListView_GetItemState(list_, static_cast<int>(index), LVIS_SELECTED);
+    });
+    for (int i = ListView_GetNextItem(list_, -1, LVNI_SELECTED); i >= 0; i = ListView_GetNextItem(list_, i, LVNI_SELECTED)) {
+        if (static_cast<size_t>(i) < entries_.size() && std::ranges::find(selection_order_, i) == selection_order_.end())
+            selection_order_.push_back(static_cast<size_t>(i));
+    }
+    if (selection_order_ != previous) {
+        for (size_t i = 0; i < labels_.size(); ++i) {
+            const auto before = std::ranges::find(previous, i);
+            const auto after = std::ranges::find(selection_order_, i);
+            if (before == previous.end() && after == selection_order_.end()) continue;
+            if (before != previous.end() && after != selection_order_.end() && before - previous.begin() == after - selection_order_.begin()) continue;
+            auto name = labels_[i];
+            if (after != selection_order_.end()) name = std::to_wstring(after - selection_order_.begin() + 1) + L". " + name;
+            ListView_SetItemText(list_, static_cast<int>(i), 0, name.data());
+        }
+    }
+    const auto can_pin = [](const Item& item) {
+        const auto* attachment = std::get_if<ShelfAttachment>(&item);
+        return !attachment || image_path(*attachment);
+    };
     const auto* item = selected_item();
     EnableWindow(buttons_[Copy - Add], item != nullptr);
-    EnableWindow(buttons_[PinImage - Add], item && (std::holds_alternative<CaptureEntry>(*item) || image_path(std::get<ShelfAttachment>(*item))));
+    EnableWindow(buttons_[PinImage - Add], item && can_pin(*item));
+    const bool can_collage = collage_ && selection_order_.size() >= 2 &&
+        std::ranges::all_of(selection_order_, [&](size_t index) { return can_pin(entries_[index]); });
+    EnableWindow(buttons_[Collage - Add], can_collage);
+    if (entries_.empty()) status(L"拖入文件或加入剪贴板", L"Drop files or add from clipboard");
+    else if (selection_order_.size() <= 1) status(L"按住 Ctrl 可依次选择图片", L"Ctrl-click images in order");
+    else if (can_collage) status(L"按编号顺序拼接", L"Images are joined in numbered order");
+    else status(L"拼图只能选择图片", L"Select images for the collage");
 }
 
 const Shelf::Item* Shelf::selected_item() const {
-    const auto index = ListView_GetNextItem(list_, -1, LVNI_SELECTED);
-    return index < 0 || static_cast<size_t>(index) >= entries_.size() ? nullptr : &entries_[static_cast<size_t>(index)];
+    if (selection_order_.size() != 1) return nullptr;
+    const auto index = selection_order_.front();
+    return index < entries_.size() ? &entries_[index] : nullptr;
+}
+
+void Shelf::make_collage() {
+    if (!collage_ || !IsWindowEnabled(buttons_[Collage - Add])) return;
+    std::vector<CollageSource> sources;
+    sources.reserve(selection_order_.size());
+    const auto& directory = history_.directory();
+    for (const auto index : selection_order_) {
+        const auto& item = entries_[index];
+        if (const auto* capture = std::get_if<CaptureEntry>(&item)) {
+            auto path = directory.empty() ? std::filesystem::path{} : directory / capture->name;
+            sources.push_back({labels_[index], std::move(path), history_.pending_image(*capture)});
+        } else {
+            const auto& attachment = std::get<ShelfAttachment>(item);
+            sources.push_back({labels_[index], std::filesystem::path(attachment.value), {}});
+        }
+    }
+    interacting_ = true;
+    bool opened{};
+    try { opened = collage_(std::move(sources)); }
+    catch (...) { interaction_ended(); throw; }
+    interaction_ended();
+    if (opened) { if (!stay_open_) close(); }
+    else status(L"无法打开拼图工作室", L"Couldn't open the collage studio");
 }
 
 void Shelf::add_clipboard() {
@@ -289,6 +375,7 @@ void Shelf::command(Button button) {
         return;
     }
     if (button == Add) { add_clipboard(); return; }
+    if (button == Collage) { make_collage(); return; }
     const auto* selected = selected_item();
     if (!selected) return;
     const auto* capture = std::get_if<CaptureEntry>(selected);
@@ -329,6 +416,7 @@ bool Shelf::route(MSG& msg) {
         if (msg.wParam == VK_ESCAPE) { close(); return true; }
         if (control && msg.wParam == 'C') { command(Copy); return true; }
         if (control && msg.wParam == 'V') { command(Add); return true; }
+        if (control && msg.wParam == 'G') { command(Collage); return true; }
         if (msg.hwnd == list_ && msg.wParam == VK_DELETE) { remove_selected(); return true; }
         if (msg.hwnd == list_ && msg.wParam == VK_RETURN) { command(control ? PinImage : Copy); return true; }
     }
@@ -393,7 +481,10 @@ LRESULT Shelf::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NOTIFY: {
         const auto* header = reinterpret_cast<const NMHDR*>(lp);
         if (header->hwndFrom == list_) {
-            if (header->code == LVN_ITEMCHANGED) update_selection();
+            if (header->code == LVN_ITEMCHANGED) {
+                const auto* change = reinterpret_cast<const NMLISTVIEW*>(lp);
+                if ((change->uChanged & LVIF_STATE) && ((change->uOldState ^ change->uNewState) & LVIS_SELECTED)) update_selection();
+            }
             if (header->code == NM_DBLCLK && reinterpret_cast<const NMITEMACTIVATE*>(lp)->iItem >= 0) command(Copy);
             if (header->code == LVN_BEGINDRAG) begin_drag(reinterpret_cast<const NMLISTVIEW*>(lp)->iItem);
         }
@@ -420,7 +511,7 @@ LRESULT Shelf::message(UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void Shelf::context_menu(LPARAM position) {
-    if (interacting_ || closing_ || !selected_item()) return;
+    if (interacting_ || closing_ || selection_order_.empty()) return;
     POINT cursor{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
     if (cursor.x == -1 && cursor.y == -1) {
         const int index = ListView_GetNextItem(list_, -1, LVNI_SELECTED);
@@ -431,9 +522,16 @@ void Shelf::context_menu(LPARAM position) {
     }
     const auto menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING, 1, prefs_.label(L"复制", L"Copy"));
-    if (IsWindowEnabled(buttons_[PinImage - Add])) AppendMenuW(menu, MF_STRING, 2, prefs_.label(L"贴到桌面", L"Pin"));
-    AppendMenuW(menu, MF_STRING, 3, prefs_.label(L"从暂存架移除", L"Remove from shelf"));
+    if (selected_item()) {
+        AppendMenuW(menu, MF_STRING, 1, prefs_.label(L"复制", L"Copy"));
+        if (IsWindowEnabled(buttons_[PinImage - Add])) AppendMenuW(menu, MF_STRING, 2, prefs_.label(L"贴到桌面", L"Pin"));
+        AppendMenuW(menu, MF_STRING, 3, prefs_.label(L"从暂存架移除", L"Remove from shelf"));
+    } else if (IsWindowEnabled(buttons_[Collage - Add])) {
+        AppendMenuW(menu, MF_STRING, 4, prefs_.label(L"拼图…", L"Collage…"));
+    } else {
+        DestroyMenu(menu);
+        return;
+    }
     interacting_ = true;
     const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, window_, nullptr);
     DestroyMenu(menu);
@@ -442,6 +540,7 @@ void Shelf::context_menu(LPARAM position) {
     if (choice == 1) command(Copy);
     else if (choice == 2) command(PinImage);
     else if (choice == 3) remove_selected();
+    else if (choice == 4) make_collage();
 }
 
 } // namespace wsnip::win
