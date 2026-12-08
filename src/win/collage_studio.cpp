@@ -1,6 +1,7 @@
 #include "win/collage_studio.hpp"
 
 #include "win/screen.hpp"
+#include "win/shelf_items.hpp"
 #include "win/selection_view.hpp"
 
 #include <dwmapi.h>
@@ -9,7 +10,6 @@
 namespace wsnip::win {
 namespace {
 constexpr auto studio_class = L"WSnip.Collage";
-constexpr UINT work_ready = WM_APP + 43;
 constexpr std::array export_scales{0.25, 0.5, 0.75, 1.0, 1.5, 2.0};
 constexpr int minimum_width = 690;
 constexpr int minimum_height = 550;
@@ -67,9 +67,9 @@ bool CollageStudio::open() {
     layout();
     update_controls();
     status(L"正在读取图片…", L"Loading images…");
+    dispatch_pending();
     focus();
     SetFocus(control(Sources));
-    start_work(Work::Prepare);
     return true;
 }
 
@@ -91,11 +91,18 @@ bool CollageStudio::controls() {
         WS_TABSTOP | LVS_ICON | LVS_AUTOARRANGE | LVS_ALIGNLEFT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | LVS_SHAREIMAGELISTS, Sources);
     if (!control(Sources)) return false;
     ListView_SetExtendedListViewStyle(control(Sources), LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
+    DragAcceptFiles(window_, TRUE);
+    for (const auto target : {canvas_, control(Sources)}) {
+        if (SetWindowSubclass(target, file_drop_target, 2, reinterpret_cast<DWORD_PTR>(window_))) DragAcceptFiles(target, TRUE);
+    }
     const auto button = [&](Control id, Choice text, DWORD style = BS_PUSHBUTTON) {
         controls_[id - Sources] = build(L"BUTTON", preferences_.label(text.zh, text.en), WS_TABSTOP | style, id);
     };
-    button(Earlier, {L"前移", L"Move earlier"});
-    button(Later, {L"后移", L"Move later"});
+    button(Add, {L"加图片…", L"Add images…"});
+    button(Paste, {L"粘贴", L"Paste"});
+    button(Remove, {L"移除", L"Remove"});
+    button(Earlier, {L"前移", L"Earlier"});
+    button(Later, {L"后移", L"Later"});
     const auto label = [&](Control id, Choice title) {
         labels_[id - Sources] = build(L"STATIC", preferences_.label(title.zh, title.en), SS_NOPREFIX | SS_CENTERIMAGE);
     };
@@ -149,8 +156,15 @@ void CollageStudio::layout() {
     const int left_width = side_x - gap - edge;
     const int strip_top = std::max(edge + units(100), height - units(166));
     place(canvas_, edge, edge, left_width, strip_top - gap - edge);
-    place(control(Earlier), edge, strip_top, units(114), units(26));
-    place(control(Later), edge + units(122), strip_top, units(114), units(26));
+    const int button_gap = units(4);
+    const int single_button = std::max(1, (left_width - 4 * button_gap) / 5);
+    const int add_button = std::min(single_button + units(16), std::max(single_button, left_width - 4 * units(52)));
+    const int other_button = (left_width - add_button - 4 * button_gap) / 4;
+    place(control(Add), edge, strip_top, add_button, units(26));
+    for (const auto id : {Paste, Remove, Earlier, Later}) {
+        const int x = edge + add_button + button_gap + (id - Paste) * (other_button + button_gap);
+        place(control(id), x, strip_top, other_button, units(26));
+    }
     place(control(Sources), edge, strip_top + units(30), left_width, units(91));
     ListView_SetIconSpacing(control(Sources), units(112), units(80));
     place(status_, edge, height - units(40), left_width, units(26));
@@ -266,9 +280,9 @@ void CollageStudio::populate_sources(int selected) {
     ListView_SetImageList(list, nullptr, LVSIL_NORMAL);
     if (thumbnails_) ImageList_Destroy(thumbnails_);
     const Point size{units(104), units(55)};
-    thumbnails_ = ImageList_Create(size.x, size.y, ILC_COLOR32, static_cast<int>(order_.size()), 1);
-    for (int i = 0; i < static_cast<int>(order_.size()); ++i) {
-        const auto& input = prepared_[order_[static_cast<size_t>(i)]];
+    thumbnails_ = ImageList_Create(size.x, size.y, ILC_COLOR32, static_cast<int>(prepared_.size()), 1);
+    for (int i = 0; i < static_cast<int>(prepared_.size()); ++i) {
+        const auto& input = *prepared_[static_cast<size_t>(i)];
         const auto name = std::to_wstring(i + 1) + L". " + input.source.name;
         LVITEMW row{};
         row.mask = LVIF_TEXT | LVIF_IMAGE;
@@ -285,7 +299,7 @@ void CollageStudio::populate_sources(int selected) {
     }
     if (thumbnails_) ListView_SetImageList(list, thumbnails_, LVSIL_NORMAL);
     ListView_Arrange(list, LVA_DEFAULT);
-    if (selected >= 0 && selected < static_cast<int>(order_.size())) {
+    if (selected >= 0 && selected < static_cast<int>(prepared_.size())) {
         ListView_SetItemState(list, selected, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         ListView_EnsureVisible(list, selected, FALSE);
     }
@@ -298,22 +312,73 @@ void CollageStudio::populate_sources(int selected) {
 void CollageStudio::update_controls() {
     if (!status_ || synchronizing_) return;
     const auto selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
+    const bool can_add = can_add_sources();
+    EnableWindow(control(Add), can_add);
+    EnableWindow(control(Paste), can_add);
+    EnableWindow(control(Remove), selected >= 0);
     EnableWindow(control(Earlier), selected > 0);
-    EnableWindow(control(Later), selected >= 0 && selected + 1 < static_cast<int>(order_.size()));
+    EnableWindow(control(Later), selected >= 0 && selected + 1 < static_cast<int>(prepared_.size()));
     EnableWindow(control(Columns), options_.layout == CollageLayout::Grid);
     EnableWindow(control(Shadow), options_.background != CollageBackground::Transparent);
-    const bool ready = !output_plan_.tiles.empty() && !dialog_open_ && (work_ == Work::Idle || work_ == Work::Preview);
+    const bool ready = !output_plan_.tiles.empty() && sources_.empty() && !dialog_open_ && (work_ == Work::Idle || work_ == Work::Preview);
     for (auto id : {Copy, PinResult, Save}) EnableWindow(control(id), ready);
 }
 
 void CollageStudio::move_source(int delta) {
     const auto selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
     const auto target = selected + delta;
-    if (selected < 0 || target < 0 || target >= static_cast<int>(order_.size())) return;
-    std::swap(order_[static_cast<size_t>(selected)], order_[static_cast<size_t>(target)]);
+    if (selected < 0 || target < 0 || target >= static_cast<int>(prepared_.size())) return;
+    std::swap(prepared_[static_cast<size_t>(selected)], prepared_[static_cast<size_t>(target)]);
     populate_sources(target);
     update_plan();
-    start_preview();
+    dispatch_pending();
+}
+
+void CollageStudio::remove_source() {
+    const auto selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
+    if (selected < 0 || selected >= static_cast<int>(prepared_.size())) return;
+    prepared_.erase(prepared_.begin() + selected);
+    populate_sources(std::min(selected, static_cast<int>(prepared_.size()) - 1));
+    update_plan();
+    dispatch_pending();
+}
+
+void CollageStudio::add_files(std::span<const std::filesystem::path> paths) {
+    if (paths.empty()) return;
+    std::vector<CollageSource> sources;
+    for (const auto& path : paths) sources.push_back({path.filename().wstring(), path, {}});
+    append_sources(std::move(sources));
+}
+
+void CollageStudio::choose_files() {
+    if (!can_add_sources()) return;
+    dialog_open_ = true;
+    update_controls();
+    HRESULT result{};
+    std::vector<std::filesystem::path> files;
+    try {
+        files = choose_collage_files(window_, preferences_.label(L"选择拼图素材", L"Choose collage sources"), preferences_.chinese(), result);
+    } catch (...) { result = E_FAIL; }
+    dialog_open_ = false;
+    if (closing_) {
+        if (work_ == Work::Idle) PostMessageW(host_, collage_closed, 0, reinterpret_cast<LPARAM>(window_));
+        return;
+    }
+    if (result == HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW)) status(L"最多可加入 24 张图片", L"Add up to 24 images");
+    else if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        status(L"无法打开选择图片对话框", L"Couldn't open the image picker");
+    else add_files(files);
+    update_controls();
+    dispatch_pending();
+}
+
+void CollageStudio::paste_sources() {
+    if (!can_add_sources()) return;
+    const auto files = clipboard_files(window_, max_collage_items + 1);
+    if (!files.empty()) { add_files(files); return; }
+    auto image = paste_image(window_);
+    if (image.empty()) { status(L"剪贴板中没有图片", L"There is no image on the clipboard"); return; }
+    append_sources({CollageSource{preferences_.label(L"剪贴板图片", L"Clipboard image"), {}, std::make_shared<const Image>(std::move(image))}});
 }
 
 void CollageStudio::read_options(Control changed) {
@@ -338,7 +403,7 @@ void CollageStudio::read_options(Control changed) {
     options_.shadow = SendMessageW(control(Shadow), BM_GETCHECK, 0, 0) == BST_CHECKED;
     export_scale_ = export_scales[static_cast<size_t>(choice(Scale, 3))];
     update_plan();
-    start_preview();
+    dispatch_pending();
 }
 
 void CollageStudio::status(const wchar_t* zh, const wchar_t* en) {
@@ -356,146 +421,22 @@ void CollageStudio::show_dimensions() {
 
 void CollageStudio::update_plan() {
     std::vector<Point> sizes;
-    sizes.reserve(order_.size());
-    for (const auto index : order_) sizes.push_back(prepared_[index].size);
+    sizes.reserve(prepared_.size());
+    for (const auto& input : prepared_) sizes.push_back(input->size);
     output_plan_ = plan_collage(sizes, options_, export_scale_);
-    if (output_plan_.tiles.empty()) { update_controls(); return; }
     ++revision_;
+    if (output_plan_.tiles.empty()) {
+        preview_pending_ = false;
+        preview_ = {};
+        surface_.bitmap.Reset();
+        InvalidateRect(canvas_, nullptr, FALSE);
+        if (work_ == Work::Idle || work_ == Work::Preview) status(L"添加或粘贴图片开始拼图", L"Add or paste an image to start");
+        update_controls();
+        return;
+    }
     preview_pending_ = true;
     if (work_ == Work::Idle || work_ == Work::Preview) show_dimensions();
     update_controls();
-}
-
-void CollageStudio::start_preview() {
-    if (work_ != Work::Idle || !preview_pending_ || closing_ || dialog_open_) return;
-    preview_pending_ = false;
-    start_work(Work::Preview, fit_collage(output_plan_, {1440, 1080}));
-}
-
-void CollageStudio::request_export(Work work) {
-    if (closing_ || dialog_open_ || (work_ != Work::Idle && work_ != Work::Preview) || output_plan_.tiles.empty()) return;
-    auto format = options_.background == CollageBackground::Transparent ? ImageFormat::PNG : preferences_.format;
-    std::filesystem::path path;
-    if (work == Work::Save) {
-        dialog_open_ = true;
-        update_controls();
-        HRESULT result{};
-        const auto name = L"WSnip-Collage-" + std::to_wstring(output_plan_.size.x) + L"x" + std::to_wstring(output_plan_.size.y);
-        path = choose_image_destination(window_, preferences_.folder, format,
-            preferences_.label(L"保存拼图", L"Save collage"), name.c_str(), result);
-        dialog_open_ = false;
-        if (closing_) {
-            if (work_ == Work::Idle) PostMessageW(host_, collage_closed, 0, reinterpret_cast<LPARAM>(window_));
-            return;
-        }
-        if (path.empty()) {
-            if (result != HRESULT_FROM_WIN32(ERROR_CANCELLED)) status(L"无法打开保存对话框", L"Couldn't open the save dialog");
-            update_controls();
-            start_preview();
-            return;
-        }
-    }
-    if (work_ == Work::Preview) {
-        worker_.request_stop();
-        worker_.join();
-        // The queued completion is harmless only while no other job owns the result.
-        MSG done{};
-        PeekMessageW(&done, window_, work_ready, work_ready, PM_REMOVE);
-        work_ = Work::Idle;
-        preview_pending_ = true;
-        rendered_ = {};
-    }
-    status(L"正在生成高清拼图…", L"Rendering full-resolution collage…");
-    start_work(work, output_plan_, std::move(path), format);
-}
-
-void CollageStudio::start_work(Work work, CollagePlan plan, std::filesystem::path path, ImageFormat format) {
-    work_ = work;
-    work_revision_ = revision_;
-    worker_failed_ = false;
-    saved_ = false;
-    rendered_ = {};
-    update_controls();
-    try {
-        worker_ = std::jthread([this, destination = window_, work, plan = std::move(plan), path = std::move(path), format,
-                                order = order_, options = options_](std::stop_token stop) mutable {
-            struct Apartment {
-                HRESULT result{CoInitializeEx(nullptr, COINIT_MULTITHREADED)};
-                ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
-            } apartment;
-            try {
-                const auto wic = SUCCEEDED(apartment.result) ? imaging_factory() : ComPtr<IWICImagingFactory>{};
-                if (!wic) worker_failed_ = true;
-                else if (work == Work::Prepare) {
-                    for (auto& source : sources_) {
-                        if (stop.stop_requested()) break;
-                        auto item = prepare_collage_source(*wic.Get(), std::move(source), stop);
-                        if (!item.preview.empty()) prepared_.push_back(std::move(item));
-                        else ++unreadable_;
-                    }
-                    sources_.clear();
-                } else {
-                    auto image = render_collage(plan, options, [&](size_t index, Rect crop, Point size) {
-                        return collage_source_pixels(*wic.Get(), prepared_[order[index]], crop, size, work == Work::Preview, stop);
-                    }, stop);
-                    if (!stop.stop_requested()) {
-                        if (work == Work::Save) saved_ = save_image(image, format, path);
-                        else rendered_ = std::move(image);
-                    }
-                }
-            } catch (...) { worker_failed_ = true; }
-            PostMessageW(destination, work_ready, 0, 0);
-        });
-    } catch (...) {
-        work_ = Work::Idle;
-        update_controls();
-        status(L"无法启动拼图处理", L"Couldn't start the collage job");
-    }
-}
-
-void CollageStudio::settle_work() {
-    if (!worker_.joinable()) return;
-    worker_.join();
-    const auto complete = std::exchange(work_, Work::Idle);
-    if (closing_) {
-        if (!dialog_open_) PostMessageW(host_, collage_closed, 0, reinterpret_cast<LPARAM>(window_));
-        return;
-    }
-    if (worker_failed_) status(L"拼图处理失败", L"Couldn't process the collage");
-    else if (complete == Work::Prepare) {
-        for (size_t i = 0; i < prepared_.size(); ++i) order_.push_back(i);
-        populate_sources(0);
-        if (!order_.empty()) update_plan();
-        else status(L"没有可读取的图片", L"Couldn't read any of these images");
-    } else if (complete == Work::Preview && work_revision_ == revision_) {
-        if (rendered_.empty()) status(L"无法生成预览", L"Couldn't render preview");
-        else {
-            preview_ = std::move(rendered_);
-            surface_.bitmap.Reset();
-        }
-    } else if (complete == Work::Save) {
-        if (saved_) status(L"已保存拼图", L"Collage saved");
-        else status(L"无法读取素材或保存拼图", L"Couldn't read a source or save the collage");
-    } else if (complete == Work::Copy || complete == Work::Pin) {
-        if (rendered_.empty()) status(L"无法读取素材或生成拼图", L"Couldn't read a source or render the collage");
-        else if (complete == Work::Pin && pin_) {
-            pin_(std::move(rendered_));
-            status(L"已贴到桌面", L"Collage pinned");
-        } else if (copy_image(window_, rendered_)) status(L"已复制拼图", L"Collage copied");
-        else status(L"无法写入剪贴板", L"Couldn't write to the clipboard");
-    }
-    rendered_ = {};
-    InvalidateRect(canvas_, nullptr, FALSE);
-    update_controls();
-    start_preview();
-}
-
-void CollageStudio::close() {
-    if (closing_) return;
-    closing_ = true;
-    ShowWindow(window_, SW_HIDE);
-    if (worker_.joinable()) worker_.request_stop();
-    else if (!dialog_open_) PostMessageW(host_, collage_closed, 0, reinterpret_cast<LPARAM>(window_));
 }
 
 bool CollageStudio::route(MSG& message) {
@@ -503,6 +444,9 @@ bool CollageStudio::route(MSG& message) {
     if (message.message == WM_KEYDOWN) {
         if (message.wParam == VK_ESCAPE && SendMessageW(GetFocus(), CB_GETDROPPEDSTATE, 0, 0) <= 0) { close(); return true; }
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'S') { request_export(Work::Save); return true; }
+        if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'V' && message.hwnd != control(Gap) &&
+            message.hwnd != control(Margin) && message.hwnd != control(Radius)) { paste_sources(); return true; }
+        if (message.wParam == VK_DELETE && message.hwnd == control(Sources)) { remove_source(); return true; }
     }
     return IsDialogMessageW(window_, &message) != FALSE;
 }
@@ -510,8 +454,13 @@ bool CollageStudio::route(MSG& message) {
 LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
     case WM_CLOSE: close(); return 0;
-    case work_ready: settle_work(); return 0;
+    case work_ready: if (wp == work_id_) settle_work(); return 0;
     case WM_SIZE: layout(); return 0;
+    case WM_DROPFILES: {
+        struct Drop { HDROP handle; ~Drop() { DragFinish(handle); } } drop{reinterpret_cast<HDROP>(wp)};
+        if (can_add_sources()) add_files(dropped_files(drop.handle, max_collage_items + 1));
+        return 0;
+    }
     case WM_GETMINMAXINFO: {
         auto* limits = reinterpret_cast<MINMAXINFO*>(lp);
         RECT current{};
@@ -526,7 +475,7 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
         place(window_, suggested.left, suggested.top, suggested.width(), suggested.height());
         fonts();
         layout();
-        populate_sources(ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED));
+        if (control(Sources)) populate_sources(ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED));
         return 0;
     }
     case WM_THEMECHANGED: case WM_SETTINGCHANGE: if (status_) appearance(); break;
@@ -563,6 +512,9 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
         } else if (code == CBN_SELCHANGE && ((id >= Layout && id <= Background) || id == Scale)) read_options(id);
         else if (code == BN_CLICKED) {
             switch (id) {
+            case Add: choose_files(); break;
+            case Paste: paste_sources(); break;
+            case Remove: remove_source(); break;
             case Earlier: move_source(-1); break;
             case Later: move_source(1); break;
             case Shadow: read_options(id); break;
@@ -596,6 +548,12 @@ LRESULT CALLBACK CollageStudio::dispatch(HWND window, UINT message, WPARAM wp, L
         self->status(L"拼图操作未完成", L"The collage action couldn't be completed");
         return 0;
     }
+}
+
+LRESULT CALLBACK CollageStudio::file_drop_target(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR parent) {
+    if (message == WM_DROPFILES) return SendMessageW(reinterpret_cast<HWND>(parent), message, wp, lp);
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(window, file_drop_target, id);
+    return DefSubclassProc(window, message, wp, lp);
 }
 
 LRESULT CALLBACK CollageStudio::canvas_dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR custom) {

@@ -107,15 +107,16 @@ void native_collage_sources() {
     const auto input = prepare_collage_source(*wic.Get(), {L"试样", path, {}});
     check(input.size == Point{1024, 128} && input.preview.bounds() == Rect{0, 0, 512, 64}, "Collage uses a bounded source preview");
     for (const bool preview : {false, true}) {
-        const auto pixels = collage_source_pixels(*wic.Get(), input, {400, 0, 600, 128}, {100, 64}, preview);
+        const auto pixels = preview ? collage_preview_pixels(input, {400, 0, 600, 128}, {100, 64}) :
+            collage_source_pixels(*wic.Get(), input, {400, 0, 600, 128}, {100, 64});
         check(pixels.bounds() == Rect{0, 0, 100, 64} && pixels.row(24)[50] == 0x80800000u,
               "WIC export and preview share the cropped portion and preserve its alpha");
     }
     const auto pending = prepare_collage_source(*wic.Get(), {L"Pending", {}, std::make_shared<const Image>(std::move(original))});
-    check(pending.size == input.size && !collage_source_pixels(*wic.Get(), pending, {400, 0, 600, 128}, {200, 128}, false).empty(),
+    check(pending.size == input.size && !collage_source_pixels(*wic.Get(), pending, {400, 0, 600, 128}, {200, 128}).empty(),
           "A capture can be composed while its file is still pending");
     check(save_image(Image(32, 32), ImageFormat::PNG, path) &&
-          collage_source_pixels(*wic.Get(), input, {0, 0, 32, 32}, {32, 32}, false).empty(),
+          collage_source_pixels(*wic.Get(), input, {0, 0, 32, 32}, {32, 32}).empty(),
           "An export rejects a source replaced with different dimensions");
 }
 

@@ -165,8 +165,8 @@ bool ShelfItems::remove(const ShelfAttachment& item) {
     return std::erase_if(next, [&](const auto& previous) { return same(previous, item); }) != 0 && publish(std::move(next));
 }
 
-std::vector<std::filesystem::path> dropped_files(HDROP drop) {
-    const auto count = std::min<UINT>(DragQueryFileW(drop, 0xffffffffu, nullptr, 0), static_cast<UINT>(ShelfItems::capacity));
+std::vector<std::filesystem::path> dropped_files(HDROP drop, size_t maximum) {
+    const auto count = std::min<size_t>(DragQueryFileW(drop, 0xffffffffu, nullptr, 0), maximum);
     std::vector<std::filesystem::path> paths;
     paths.reserve(count);
     for (UINT i = 0; i < count; ++i) {
@@ -180,11 +180,11 @@ std::vector<std::filesystem::path> dropped_files(HDROP drop) {
     return paths;
 }
 
-std::vector<std::filesystem::path> clipboard_files(HWND owner) {
+std::vector<std::filesystem::path> clipboard_files(HWND owner, size_t maximum) {
     const Clipboard clipboard(owner);
     if (!clipboard.open) return {};
     const auto drop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
-    return drop ? dropped_files(drop) : std::vector<std::filesystem::path>{};
+    return drop ? dropped_files(drop, maximum) : std::vector<std::filesystem::path>{};
 }
 
 std::wstring clipboard_text(HWND owner) {

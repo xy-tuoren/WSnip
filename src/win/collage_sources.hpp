@@ -10,7 +10,7 @@ namespace wsnip::win {
 struct CollageSource {
     std::wstring name;
     std::filesystem::path file;
-    std::shared_ptr<const Image> pending_capture;
+    std::shared_ptr<const Image> pixels;
 };
 
 struct PreparedCollageSource {
@@ -20,7 +20,9 @@ struct PreparedCollageSource {
 };
 
 PreparedCollageSource prepare_collage_source(IWICImagingFactory& wic, CollageSource source, std::stop_token stop = {});
+Image collage_preview_pixels(const PreparedCollageSource& source, Rect crop, Point size, std::stop_token stop = {});
 Image collage_source_pixels(IWICImagingFactory& wic, const PreparedCollageSource& source,
-                            Rect crop, Point size, bool preview, std::stop_token stop = {});
+                            Rect crop, Point size, std::stop_token stop = {});
+std::vector<std::filesystem::path> choose_collage_files(HWND owner, const wchar_t* title, bool chinese, HRESULT& result);
 
 } // namespace wsnip::win

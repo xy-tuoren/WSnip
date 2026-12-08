@@ -12,22 +12,25 @@ inline constexpr UINT collage_closed = WM_APP + 42;
 
 class CollageStudio {
 public:
-    using Pin = std::function<void(Image)>;
+    using Pin = std::function<bool(Image)>;
 
     CollageStudio(HWND host, const Preferences& preferences, std::vector<CollageSource> sources, Pin pin);
     ~CollageStudio();
     bool open();
     void focus();
+    bool append_sources(std::vector<CollageSource> sources);
     bool route(MSG& message);
     HWND window() const { return window_; }
     bool closing() const { return closing_; }
 
 private:
-    enum Control : UINT { Sources = 300, Earlier, Later, Layout, Columns, Alignment, Aspect, Background,
+    static constexpr UINT work_ready = WM_APP + 43;
+    enum Control : UINT { Sources = 300, Add, Paste, Remove, Earlier, Later, Layout, Columns, Alignment, Aspect, Background,
                           Gap, Margin, Radius, Shadow, Scale, Copy, PinResult, Save, Last = Save };
     enum class Work { Idle, Prepare, Preview, Copy, Pin, Save };
 
     static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp);
+    static LRESULT CALLBACK file_drop_target(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     static LRESULT CALLBACK canvas_dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR);
     LRESULT message(UINT message, WPARAM wp, LPARAM lp);
     bool controls();
@@ -41,10 +44,15 @@ private:
     void update_controls();
     void read_options(Control changed);
     void move_source(int delta);
+    void remove_source();
+    void add_files(std::span<const std::filesystem::path> paths);
+    void choose_files();
+    void paste_sources();
+    bool can_add_sources() const;
     void status(const wchar_t* zh, const wchar_t* en);
     void show_dimensions();
     void update_plan();
-    void start_preview();
+    void dispatch_pending();
     void request_export(Work work);
     void start_work(Work work, CollagePlan plan = {}, std::filesystem::path path = {}, ImageFormat format = ImageFormat::PNG);
     void settle_work();
@@ -69,14 +77,16 @@ private:
     WindowSurface surface_;
 
     std::vector<CollageSource> sources_;
-    std::vector<PreparedCollageSource> prepared_;
-    std::vector<size_t> order_;
+    using Prepared = std::shared_ptr<const PreparedCollageSource>;
+    std::vector<Prepared> prepared_;
+    std::vector<Prepared> loaded_;
     CollageOptions options_;
     double export_scale_{1};
     CollagePlan output_plan_;
     Image preview_;
     uint64_t revision_{};
     uint64_t work_revision_{};
+    UINT_PTR work_id_{};
     bool preview_pending_{};
     bool synchronizing_{};
     bool dialog_open_{};
@@ -88,6 +98,7 @@ private:
     bool saved_{};
     bool worker_failed_{};
     size_t unreadable_{};
+    size_t worker_unreadable_{};
 };
 
 } // namespace wsnip::win

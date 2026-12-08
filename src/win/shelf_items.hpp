@@ -31,8 +31,8 @@ private:
     std::vector<ShelfAttachment> items_;
 };
 
-std::vector<std::filesystem::path> dropped_files(HDROP drop);
-std::vector<std::filesystem::path> clipboard_files(HWND owner);
+std::vector<std::filesystem::path> dropped_files(HDROP drop, size_t maximum = ShelfItems::capacity);
+std::vector<std::filesystem::path> clipboard_files(HWND owner, size_t maximum = ShelfItems::capacity);
 std::wstring clipboard_text(HWND owner);
 bool copy_attachment(HWND owner, const ShelfAttachment& item);
 HRESULT drag_shelf_file(HWND owner, const std::filesystem::path& file);

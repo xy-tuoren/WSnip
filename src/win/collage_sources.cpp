@@ -1,5 +1,7 @@
 #include "win/collage_sources.hpp"
 
+#include <shobjidl.h>
+
 namespace wsnip::win {
 namespace {
 constexpr int proxy_limit = 512;
@@ -67,7 +69,7 @@ PreparedCollageSource prepare_collage_source(IWICImagingFactory& wic, CollageSou
     if (stop.stop_requested()) return {};
     Point size{};
     Image preview;
-    if (const auto& pending = source.pending_capture; pending && !pending->empty()) {
+    if (const auto& pending = source.pixels; pending && !pending->empty()) {
         size = {pending->width(), pending->height()};
         preview = sample_collage_image(*pending, pending->bounds(), proxy_size(size), stop);
     } else if (const auto frame = open_frame(wic, source.file, size)) {
@@ -76,18 +78,48 @@ PreparedCollageSource prepare_collage_source(IWICImagingFactory& wic, CollageSou
     return {std::move(source), size, std::move(preview)};
 }
 
+Image collage_preview_pixels(const PreparedCollageSource& source, Rect crop, Point size, std::stop_token stop) {
+    if (source.preview.empty() || stop.stop_requested()) return {};
+    const auto box = proxy_crop(crop, source.size, {source.preview.width(), source.preview.height()});
+    return sample_collage_image(source.preview, box, size, stop);
+}
+
 Image collage_source_pixels(IWICImagingFactory& wic, const PreparedCollageSource& source,
-                            Rect crop, Point size, bool preview, std::stop_token stop) {
+                            Rect crop, Point size, std::stop_token stop) {
     if (stop.stop_requested() || source.preview.empty()) return {};
-    if (preview) {
-        const auto box = proxy_crop(crop, source.size, {source.preview.width(), source.preview.height()});
-        return sample_collage_image(source.preview, box, size, stop);
-    }
-    if (const auto& pending = source.source.pending_capture; pending && !pending->empty())
-        return sample_collage_image(*pending, crop, size, stop);
+    if (const auto& pixels = source.source.pixels; pixels && !pixels->empty())
+        return sample_collage_image(*pixels, crop, size, stop);
     Point current_size{};
     const auto frame = open_frame(wic, source.source.file, current_size);
     return frame && current_size == source.size ? sampled_frame(wic, *frame.Get(), current_size, crop, size) : Image{};
+}
+
+std::vector<std::filesystem::path> choose_collage_files(HWND owner, const wchar_t* title, bool chinese, HRESULT& result) {
+    ComPtr<IFileOpenDialog> picker;
+    const std::array filters{
+        COMDLG_FILTERSPEC{chinese ? L"图片" : L"Images", L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tiff;*.tif;*.webp;*.heic;*.avif;*.ico"},
+        COMDLG_FILTERSPEC{chinese ? L"所有文件" : L"All files", L"*.*"},
+    };
+    if (FAILED(result = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&picker))) ||
+        FAILED(result = picker->SetTitle(title)) ||
+        FAILED(result = picker->SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_ALLOWMULTISELECT)) ||
+        FAILED(result = picker->SetFileTypes(static_cast<UINT>(filters.size()), filters.data())) ||
+        FAILED(result = picker->Show(owner))) return {};
+    ComPtr<IShellItemArray> items;
+    DWORD count{};
+    if (FAILED(result = picker->GetResults(&items)) || FAILED(result = items->GetCount(&count))) return {};
+    if (count > max_collage_items) { result = HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW); return {}; }
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(count);
+    const auto release = [](wchar_t* name) { CoTaskMemFree(name); };
+    for (DWORD index = 0; index < count; ++index) {
+        ComPtr<IShellItem> item;
+        PWSTR file{};
+        if (FAILED(result = items->GetItemAt(index, &item)) || FAILED(result = item->GetDisplayName(SIGDN_FILESYSPATH, &file))) return {};
+        const std::unique_ptr<wchar_t, decltype(release)> scoped(file, release);
+        paths.emplace_back(scoped.get());
+    }
+    return paths;
 }
 
 } // namespace wsnip::win

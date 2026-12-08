@@ -119,7 +119,7 @@ private:
     void start_recording(Rect region);
     void finish_recording();
     void output_selection(SelectionResult result, Pin* pin = nullptr, bool cropped = false);
-    void add_pin(Image image, Rect region = {});
+    bool add_pin(Image image, Rect region = {});
     void open_image();
     void edit_pin(HWND window, bool crop);
     void report(const wchar_t* zh, const wchar_t* en);
@@ -462,10 +462,11 @@ void App::toggle_shelf() {
 bool App::open_collage(std::vector<CollageSource> sources) {
     if (collage_) {
         if (collage_->closing()) return false;
-        collage_->focus();
-        return true;
+        const bool added = collage_->append_sources(std::move(sources));
+        if (added) collage_->focus();
+        return added;
     }
-    auto studio = std::make_unique<CollageStudio>(host_, prefs_, std::move(sources), [this](Image image) { add_pin(std::move(image)); });
+    auto studio = std::make_unique<CollageStudio>(host_, prefs_, std::move(sources), [this](Image image) { return add_pin(std::move(image)); });
     if (!studio->open()) return false;
     collage_ = std::move(studio);
     return true;
@@ -582,18 +583,19 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
     if (prefs_.capture_history) history_.record(std::move(image));
 }
 
-void App::add_pin(Image image, Rect region) {
+bool App::add_pin(Image image, Rect region) {
     auto pixels = image.pixels().size_bytes();
     for (const auto& pin : pins_) pixels += pin->image().pixels().size_bytes();
     if (pins_.size() >= max_pins || pixels > pin_byte_budget) {
         report(L"贴图已达到数量或内存上限。关闭一些贴图后再试。", L"The pin count or memory limit was reached. Close some pins and try again.");
-        return;
+        return false;
     }
     auto pin = std::make_unique<Pin>(host_, std::move(image), prefs_);
-    if (!pin->open(region)) { report(L"无法创建贴图。", L"Couldn't create a pin."); return; }
+    if (!pin->open(region)) { report(L"无法创建贴图。", L"Couldn't create a pin."); return false; }
     if (hidden_) for (const auto& other : pins_) other->show(true);
     hidden_ = false;
     pins_.push_back(std::move(pin));
+    return true;
 }
 
 Pin* App::find_pin(HWND window) const {
