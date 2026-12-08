@@ -3,6 +3,7 @@
 #include "win/collage_studio.hpp"
 #include "win/file_clipboard.hpp"
 #include "win/history_menu.hpp"
+#include "win/history_preview.hpp"
 #include "win/long_shot.hpp"
 #include "win/overlay.hpp"
 #include "win/pin.hpp"
@@ -105,7 +106,8 @@ private:
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     void tray_icon(DWORD operation);
     void menu(Point location);
-    bool act_history(UINT command, const HistoryMenu& menu, bool pin);
+    bool act_history(UINT command, const HistoryMenu& menu, bool pin, bool preview);
+    void preview_history(const std::vector<CaptureEntry>& entries, size_t index);
     void act(Command command);
     void start_capture(bool pin, bool use_last, std::optional<Output> start_action = {});
     void full_screen();
@@ -136,6 +138,7 @@ private:
     Preferences prefs_;
     CaptureHistory history_;
     HistoryMenu* history_menu_{};
+    std::unique_ptr<HistoryPreview> history_preview_;
     std::unique_ptr<Overlay> popup_;
     std::unique_ptr<LongShot> long_shot_;
     std::unique_ptr<RecordingSession> recording_;
@@ -189,6 +192,7 @@ int App::run(const Arguments& args) {
         if (clip_editor_ && clip_editor_->route(msg)) continue;
         if (shelf_ && shelf_->route(msg)) continue;
         if (collage_ && collage_->route(msg)) continue;
+        if (history_preview_ && history_preview_->route(msg)) continue;
         const auto dialog = settings_ ? settings_->window() : nullptr;
         const bool for_dialog = dialog && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd));
         if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
@@ -278,6 +282,9 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     case collage_closed:
         if (collage_ && collage_->window() == reinterpret_cast<HWND>(lp)) collage_.reset();
         return 0;
+    case history_preview_closed:
+        if (history_preview_ && history_preview_->window() == reinterpret_cast<HWND>(lp)) history_preview_.reset();
+        return 0;
     case instance_command:
         if (wp <= static_cast<WPARAM>(Command::OpenShelf)) act(static_cast<Command>(wp));
         return 0;
@@ -356,21 +363,37 @@ void App::menu(Point location) {
     const auto selected = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, location.x, location.y,
                                          0, host_, nullptr);
     const bool pin = GetKeyState(VK_CONTROL) < 0;
+    const bool preview = GetKeyState(VK_SHIFT) < 0;
     history_menu_ = nullptr;
     owner.reset();
     PostMessageW(host_, WM_NULL, 0, 0);
-    if (act_history(static_cast<UINT>(selected), history_menu, pin)) return;
+    if (act_history(static_cast<UINT>(selected), history_menu, pin, preview)) return;
     if (selected == static_cast<UINT>(Command::Record) && recording_) recording_->focus_controls();
     else if (selected) act(static_cast<Command>(selected));
 }
 
-bool App::act_history(UINT command, const HistoryMenu& menu, bool pin) {
-    if (const auto* entry = menu.selected(command)) {
+void App::preview_history(const std::vector<CaptureEntry>& entries, size_t index) {
+    if (entries.empty() || (history_preview_ && history_preview_->closing())) return;
+    if (!history_preview_) history_preview_ = std::make_unique<HistoryPreview>(host_, history_, prefs_);
+    if (!history_preview_->present(entries, index)) {
+        history_preview_.reset();
+        report(L"无法打开截图预览。", L"Couldn't open the capture preview.");
+    }
+}
+
+bool App::act_history(UINT command, const HistoryMenu& menu, bool pin, bool preview) {
+    if (command == HistoryMenu::preview) preview_history(menu.entries(), 0);
+    else if (const auto* entry = menu.selected(command)) {
+        if (preview) {
+            preview_history(menu.entries(), static_cast<size_t>(entry - menu.entries().data()));
+            return true;
+        }
         auto image = history_.load(*entry);
         if (image.empty()) report(L"无法读取这张截图。", L"Couldn't read this capture.");
         else if (pin) add_pin(std::move(image));
         else if (!copy_image(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
     } else if (command == HistoryMenu::clear_history) {
+        if (history_preview_) SendMessageW(history_preview_->window(), WM_CLOSE, 0, 0);
         if (!history_.clear()) report(L"部分截图未能删除。", L"Some captures couldn't be removed.");
     } else if (command == HistoryMenu::toggle_history) {
         prefs_.capture_history = !prefs_.capture_history;

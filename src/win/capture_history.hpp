@@ -24,6 +24,7 @@ public:
     std::vector<CaptureEntry> recent();
     Image load(const CaptureEntry& entry);
     Image thumbnail(const CaptureEntry& entry);
+    Image preview(const CaptureEntry& entry, Point limit);
     std::shared_ptr<const Image> pending_image(const CaptureEntry& entry);
     const std::filesystem::path& directory();
     bool remove(const CaptureEntry& entry);

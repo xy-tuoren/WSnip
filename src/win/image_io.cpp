@@ -49,7 +49,7 @@ std::wstring timestamp() {
     return date;
 }
 
-Image decode(IWICImagingFactory& wic, IWICBitmapDecoder& decoder) {
+Image decode(IWICImagingFactory& wic, IWICBitmapDecoder& decoder, Point limit = {}) {
     ComPtr<IWICBitmapFrameDecode> frame;
     UINT width{}, height{};
     if (FAILED(decoder.GetFrame(0, &frame)) || FAILED(frame->GetSize(&width, &height))) return {};
@@ -58,8 +58,17 @@ Image decode(IWICImagingFactory& wic, IWICBitmapDecoder& decoder) {
     if (FAILED(wic.CreateFormatConverter(&converter)) ||
         FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
                                      nullptr, 0, WICBitmapPaletteTypeCustom))) return {};
+    IWICBitmapSource* source = converter.Get();
+    ComPtr<IWICBitmapScaler> scaler;
+    if (limit.x > 0 && limit.y > 0 && (width > static_cast<UINT>(limit.x) || height > static_cast<UINT>(limit.y))) {
+        const auto fit = aspect_fit_rect({0, 0, limit.x, limit.y}, {static_cast<int>(width), static_cast<int>(height)});
+        width = static_cast<UINT>(fit.width());
+        height = static_cast<UINT>(fit.height());
+        if (FAILED(wic.CreateBitmapScaler(&scaler)) || FAILED(scaler->Initialize(source, width, height, WICBitmapInterpolationModeFant))) return {};
+        source = scaler.Get();
+    }
     Image result(static_cast<int>(width), static_cast<int>(height));
-    if (FAILED(converter->CopyPixels(nullptr, width * 4, static_cast<UINT>(result.pixels().size_bytes()),
+    if (FAILED(source->CopyPixels(nullptr, width * 4, static_cast<UINT>(result.pixels().size_bytes()),
                                      reinterpret_cast<BYTE*>(result.pixels().data())))) return {};
     return result;
 }
@@ -205,12 +214,12 @@ bool save_image(const Image& image, ImageFormat format, const Path& path) {
     return false;
 }
 
-Image load_image(const Path& path) {
+Image load_image(const Path& path, Point limit) {
     const auto wic = imaging_factory();
     ComPtr<IWICBitmapDecoder> decoder;
     if (!wic || FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
                                                       WICDecodeMetadataCacheOnLoad, &decoder))) return {};
-    return decode(*wic.Get(), *decoder.Get());
+    return decode(*wic.Get(), *decoder.Get(), limit);
 }
 
 Path choose_image_destination(HWND owner, const Path& folder, ImageFormat& format, const wchar_t* title,

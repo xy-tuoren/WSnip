@@ -37,6 +37,9 @@ void capture_history() {
         check(items.size() == 1 && items.front().size == Point{256, 144}, "A newly captured image is visible while it writes");
         const auto original = history.load(items.front());
         check(!original.empty() && original.row(0)[0] == 0x80800000, "The available original retains transparency");
+        const auto preview = history.preview(items.front(), {128, 100});
+        check(preview.bounds() == Rect{0, 0, 128, 72} && preview.row(0)[0] == 0x80800000,
+              "Pending history previews are scaled in premultiplied pixels");
     }
     {
         CaptureHistory reopened(scratch.directory);
@@ -45,6 +48,10 @@ void capture_history() {
         const auto thumb = reopened.thumbnail(items.front());
         check(thumb.width() == 212 && thumb.height() == 119 && thumb.row(12)[12] == 0x80800000,
               "The persisted thumbnail preserves aspect ratio and transparency");
+        const auto preview = reopened.preview(items.front(), {128, 90});
+        check(preview.bounds() == Rect{0, 0, 128, 72} && preview.row(0)[0] == 0x80800000 &&
+              reopened.load(items.front()).bounds() == Rect{0, 0, 256, 144},
+              "The preview decoder scales only the preview, leaving the original available for copying");
     }
     for (size_t i = 0; i < CaptureHistory::capacity; ++i) {
         CaptureHistory recorder(scratch.directory);

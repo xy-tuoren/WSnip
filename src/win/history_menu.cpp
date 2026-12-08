@@ -29,7 +29,7 @@ void HistoryMenu::open(HMENU menu) {
     if (entries_.empty()) {
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, prefs_.label(L"暂无截图", L"No recent captures"));
     } else {
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, prefs_.label(L"点击复制，按住 Ctrl 贴图", L"Select to copy, hold Ctrl to pin"));
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, prefs_.label(L"点击复制，Ctrl 贴图，Shift 预览", L"Select to copy, Ctrl to pin, Shift to preview"));
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
     for (size_t i = 0; i < entries_.size(); ++i) {
@@ -54,6 +54,7 @@ void HistoryMenu::open(HMENU menu) {
         }
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    if (!entries_.empty()) AppendMenuW(menu, MF_STRING, preview, prefs_.label(L"大图预览…", L"Preview captures…"));
     AppendMenuW(menu, MF_STRING, open_folder, prefs_.label(L"打开截图目录…", L"Open capture folder…"));
     AppendMenuW(menu, entries_.empty() ? MF_STRING | MF_GRAYED : MF_STRING, clear_history,
                 prefs_.label(L"清空记录", L"Clear history"));

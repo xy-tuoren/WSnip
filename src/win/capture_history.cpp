@@ -233,6 +233,17 @@ Image CaptureHistory::load(const CaptureEntry& entry) {
     return folder.empty() ? Image{} : load_image(folder / entry.name);
 }
 
+Image CaptureHistory::preview(const CaptureEntry& entry, Point limit) {
+    if (limit.x <= 0 || limit.y <= 0) return {};
+    if (const auto pending = pending_image(entry)) {
+        if (pending->width() <= limit.x && pending->height() <= limit.y) return *pending;
+        const auto fit = aspect_fit_rect({0, 0, limit.x, limit.y}, {pending->width(), pending->height()});
+        return scale_recording_frame(*pending, {fit.width(), fit.height()});
+    }
+    const auto& folder = directory();
+    return folder.empty() ? Image{} : load_image(folder / entry.name, limit);
+}
+
 Image CaptureHistory::thumbnail(const CaptureEntry& entry) {
     if (const auto pending = pending_image(entry)) return small_preview(*pending);
     const auto& folder = directory();

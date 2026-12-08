@@ -12,7 +12,7 @@ std::filesystem::path pictures_directory();
 std::filesystem::path default_image_path(const std::filesystem::path& directory, const Image& image, ImageFormat format);
 bool encode_image(const Image& image, ImageFormat format, IStream& stream);
 bool save_image(const Image& image, ImageFormat format, const std::filesystem::path& path);
-Image load_image(const std::filesystem::path& path);
+Image load_image(const std::filesystem::path& path, Point limit = {});
 std::filesystem::path choose_image_destination(HWND owner, const std::filesystem::path& folder, ImageFormat& format,
                                                 const wchar_t* title, const wchar_t* name, HRESULT& status);
 bool save_dialog(HWND owner, const Image& image, const std::filesystem::path& folder, ImageFormat format, bool chinese);
