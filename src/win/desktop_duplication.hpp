@@ -40,7 +40,8 @@ private:
 
 class RegionCaptureSource {
 public:
-    explicit RegionCaptureSource(Rect region);
+    enum class Mode { Automatic, Gdi };
+    explicit RegionCaptureSource(Rect region, Mode mode = Mode::Automatic);
     DesktopDuplication::State sample(Image& frame, bool force = false, DuplicationPointer* pointer = nullptr);
     bool last_from_gdi() const { return last_from_gdi_; }
 

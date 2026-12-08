@@ -15,7 +15,7 @@ constexpr int height = 477;
 constexpr auto use_dark_caption = 20u;
 enum ControlId {
     Tabs = 90, AppearanceId, LanguageId, SnapId, HintsId, LaunchId, DelayId, FormatId, FolderId, BrowseId, OpenFolderId, WatermarkId,
-    ResetId, CloseId, ShortcutFirst = 140,
+    ResetId, CloseId, RecordingCursorId, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -215,6 +215,7 @@ void Settings::build() {
         watermark_ = child(L"EDIT", prefs_.watermark.c_str(), {287, 352, 535, 378}, ES_AUTOHSCROLL | WS_TABSTOP,
                            WatermarkId, WS_EX_CLIENTEDGE);
         SendMessageW(watermark_, EM_SETLIMITTEXT, 120, 0);
+        check(RecordingCursorId, L"录屏显示鼠标光标", L"Show cursor in recordings", {38, 389, 320, 417}, prefs_.recording_cursor);
     } else if (selected_tab_ == 1) {
         const auto& labels = prefs_.chinese() ? shortcut_zh : shortcut_en;
         for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
@@ -298,10 +299,11 @@ void Settings::command(int id, int notice, HWND control) {
         } else if (id == FormatId) prefs_.format = static_cast<ImageFormat>(selection);
         else return;
     } else if (notice == BN_CLICKED) {
-        if (id == SnapId || id == HintsId || id == LaunchId) {
+        if (id == SnapId || id == HintsId || id == LaunchId || id == RecordingCursorId) {
             const bool checked = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
             if (id == SnapId) prefs_.auto_snap = checked;
             if (id == HintsId) prefs_.hints = checked;
+            if (id == RecordingCursorId) prefs_.recording_cursor = checked;
             if (id == LaunchId && !set_launch_at_sign_in(checked)) {
                 SendMessageW(control, BM_SETCHECK, checked ? BST_UNCHECKED : BST_CHECKED, 0);
                 MessageBoxW(hwnd_, prefs_.label(L"无法更改登录启动设置。", L"Couldn't change the sign-in setting."), L"WSnip", MB_OK | MB_ICONWARNING);

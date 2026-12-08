@@ -8,6 +8,7 @@
 
 #include <dwmapi.h>
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -89,23 +90,29 @@ private:
 // static desktop. Never draw into that frame or feed a composite back into it.
 class ClipFrames {
 public:
-    ClipFrames(Rect region, Point output, int dpi)
-        : region_(region), source_(recording_pixel_extent({region.width(), region.height()}, output)), size_(output), dpi_(dpi) {}
+    ClipFrames(Rect region, Point output, int dpi, bool show_cursor)
+        : region_(region), source_(recording_pixel_extent({region.width(), region.height()}, output)), size_(output), dpi_(dpi),
+          show_cursor_(show_cursor) {}
 
     HRESULT send(Encoder& encoder, Image captured, bool from_gdi, const DuplicationPointer& pointer,
                  std::shared_ptr<const RecordingOverlay> overlay, int64_t time) {
-        const bool new_image = !captured.empty();
+        bool new_image = !captured.empty();
         const bool backend_changed = new_image && from_gdi != gdi_;
         if (new_image) {
             gdi_ = from_gdi;
-            if (captured.width() != size_.x || captured.height() != size_.y) clean_ = scale_recording_frame(captured, size_);
-            else clean_ = std::move(captured);
+            auto next = captured.width() == size_.x && captured.height() == size_.y
+                ? std::move(captured) : scale_recording_frame(captured, size_);
+            if (next.empty()) return E_FAIL;
+            // GDI supplies a bitmap even when the screen is stationary.
+            new_image = !gdi_ || backend_changed || clean_.empty() ||
+                std::memcmp(clean_.pixels().data(), next.pixels().data(), next.pixels().size_bytes()) != 0;
+            if (new_image) clean_ = std::move(next);
         }
         if (clean_.empty()) return E_FAIL;
-        if (gdi_) gdi_pointer_.sample(region_);
-        const bool cursor = gdi_ ? gdi_pointer_.visible() : pointer.visible && pointer.shape.valid() &&
+        if (show_cursor_ && gdi_) gdi_pointer_.sample(region_);
+        const bool cursor = show_cursor_ && (gdi_ ? gdi_pointer_.visible() : pointer.visible && pointer.shape.valid() &&
             !intersect({0, 0, source_.x, source_.y}, {pointer.origin.x, pointer.origin.y,
-                pointer.origin.x + pointer.shape.size.x, pointer.origin.y + pointer.shape.size.y}).empty();
+                pointer.origin.x + pointer.shape.size.x, pointer.origin.y + pointer.shape.size.y}).empty());
         const auto cursor_revision = gdi_ ? gdi_pointer_.revision() : pointer.revision;
         const bool cursor_changed = cursor != last_cursor_ || (cursor && (backend_changed || last_cursor_revision_ != cursor_revision));
         const bool overlay_visible = overlay && overlay->visible(time);
@@ -133,6 +140,7 @@ private:
     Rect region_;
     Point source_, size_;
     int dpi_;
+    bool show_cursor_;
     Image clean_, output_;
     GdiRecordingPointer gdi_pointer_;
     RecordingCompositor compositor_;
@@ -281,11 +289,14 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
     SoundTrack audio;
     if (FAILED(status = audio.open(options))) return status;
     DwmFlush();
-    RegionCaptureSource source(region);
+    // Desktop Duplication can bake the system pointer into the texture.
+    // BitBlt keeps the pointer separate when the user opts out.
+    RegionCaptureSource source(region, options.show_cursor ? RegionCaptureSource::Mode::Automatic : RegionCaptureSource::Mode::Gdi);
     DuplicationPointer pointer;
-    ClipFrames frames(region, size, dpi);
+    auto* pointer_updates = options.show_cursor ? &pointer : nullptr;
+    ClipFrames frames(region, size, dpi, options.show_cursor);
     Image first;
-    if (source.sample(first, true, &pointer) != CaptureState::Changed || first.empty()) return E_FAIL;
+    if (source.sample(first, true, pointer_updates) != CaptureState::Changed || first.empty()) return E_FAIL;
     const auto started_at = recording_time();
     if (FAILED(status = audio.resume(encoder, started_at, 0))) return status;
     {
@@ -334,7 +345,7 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
         }
         const auto sampled_at = Clock::now();
         Image frame;
-        const auto captured = source.sample(frame, generation != captured_generation, &pointer);
+        const auto captured = source.sample(frame, generation != captured_generation, pointer_updates);
         next_frame = std::max(next_frame + interval, sampled_at);
         std::shared_ptr<const RecordingOverlay> overlay;
         {

@@ -154,7 +154,8 @@ void DesktopDuplication::close() {
     has_image_ = false;
 }
 
-RegionCaptureSource::RegionCaptureSource(Rect region) : region_(region), use_duplication_(duplication_.open(region)) {}
+RegionCaptureSource::RegionCaptureSource(Rect region, Mode mode)
+    : region_(region), use_duplication_(mode == Mode::Automatic && duplication_.open(region)) {}
 
 DesktopDuplication::State RegionCaptureSource::sample(Image& frame, bool force, DuplicationPointer* pointer) {
     using State = DesktopDuplication::State;

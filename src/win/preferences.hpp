@@ -25,6 +25,7 @@ struct Preferences {
     Language language{Language::System};
     bool auto_snap{true};
     bool hints{true};
+    bool recording_cursor{true};
     int delay_seconds{3};
     ImageFormat format{ImageFormat::PNG};
     std::filesystem::path folder;

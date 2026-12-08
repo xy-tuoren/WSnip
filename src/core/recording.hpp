@@ -13,6 +13,7 @@ struct RecordingOptions {
     RecordingQuality quality{RecordingQuality::High};
     int frames_per_second{30}; // Zero uses the display's nominal refresh rate.
     RecordingAudio audio{RecordingAudio::None};
+    bool show_cursor{true};
 };
 
 inline constexpr int64_t media_second = 10'000'000;

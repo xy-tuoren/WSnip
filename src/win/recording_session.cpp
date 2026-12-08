@@ -178,6 +178,7 @@ void RecordingSession::read_options() {
     options_.format = selection(0, 1) == 1 ? RecordingFormat::Gif : RecordingFormat::Mp4;
     options_.quality = static_cast<RecordingQuality>(selection(1, 2));
     options_.frames_per_second = std::array{30, 60, 0}[selection(2, 2)];
+    options_.show_cursor = prefs_.recording_cursor;
     options_.audio = options_.format == RecordingFormat::Mp4 ? static_cast<RecordingAudio>(selection(3, 3)) : RecordingAudio::None;
 }
 
