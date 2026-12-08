@@ -40,12 +40,13 @@ std::wstring time_label(int64_t time) {
 }
 } // namespace
 
-ClipEditor::ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs)
-    : host_(host), source_(std::move(source)), format_(format), prefs_(prefs), palette_(Palette::load(prefs.appearance)) {}
+ClipEditor::ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs, PinFrame pin_frame)
+    : host_(host), source_(std::move(source)), format_(format), prefs_(prefs), palette_(Palette::load(prefs.appearance)),
+      pin_frame_(std::move(pin_frame)) {}
 
 ClipEditor::~ClipEditor() {
     preview_worker_.stop();
-    if (exporter_.joinable()) { exporter_.request_stop(); exporter_.join(); }
+    if (worker_.joinable()) { worker_.request_stop(); worker_.join(); }
     playback_.reset();
     if (window_) DestroyWindow(window_);
     if (font_) DeleteObject(font_);
@@ -107,7 +108,7 @@ bool ClipEditor::controls() {
         return controls_[index] != nullptr;
     };
     for (auto [id, zh, en] : {std::tuple{Undo, L"撤销", L"Undo"}, {Redo, L"重做", L"Redo"},
-            {Split, L"分割", L"Split"}, {Delete, L"删除片段", L"Delete clip"}}) {
+            {Split, L"分割", L"Split"}, {Delete, L"删除片段", L"Delete clip"}, {Snapshot, L"取帧…", L"Snapshot…"}}) {
         if (!make(id, L"BUTTON", prefs_.label(zh, en), WS_TABSTOP | BS_PUSHBUTTON)) return false;
     }
     const auto slider = [&](Control id, Control label, const wchar_t* caption) {
@@ -146,6 +147,7 @@ void ClipEditor::layout() {
     place(controls_[Redo], {edge + s(68), tool_top, edge + s(130), tool_top + s(26)});
     place(controls_[Split], {edge + s(142), tool_top, edge + s(218), tool_top + s(26)});
     place(controls_[Delete], {edge + s(224), tool_top, edge + s(321), tool_top + s(26)});
+    place(controls_[Snapshot], {edge + s(327), tool_top, edge + s(424), tool_top + s(26)});
     const int divider = width / 2;
     place(controls_[StartLabel], {edge, timeline_.bottom + s(2), edge + s(48), timeline_.bottom + s(24)});
     place(controls_[Start], {edge + s(52), timeline_.bottom + s(1), divider - s(10), timeline_.bottom + s(25)});
@@ -269,15 +271,16 @@ void ClipEditor::previews_ready() {
 
 void ClipEditor::update() {
     if (!controls_[Status]) return;
-    EnableWindow(controls_[Play], can_play_ && ready_ && !exporting_);
-    EnableWindow(controls_[Mute], can_play_ && ready_ && previews_.info && previews_.info->audio && !exporting_);
+    EnableWindow(controls_[Play], can_play_ && ready_ && !busy_);
+    EnableWindow(controls_[Mute], can_play_ && ready_ && previews_.info && previews_.info->audio && !busy_);
     ShowWindow(controls_[Mute], format_ == RecordingFormat::Mp4 ? SW_SHOWNA : SW_HIDE);
-    for (auto id : {Seek, Start, End, Reset}) EnableWindow(controls_[id], ready_ && !exporting_);
-    EnableWindow(controls_[Save], (ready_ || preview_error_) && !exporting_);
-    EnableWindow(controls_[Undo], !undo_.empty() && !exporting_);
-    EnableWindow(controls_[Redo], !redo_.empty() && !exporting_);
-    EnableWindow(controls_[Split], edit_timeline_.can_split(playhead_) && !exporting_);
-    EnableWindow(controls_[Delete], edit_timeline_.ranges().size() > 1 && !exporting_);
+    for (auto id : {Seek, Start, End, Reset}) EnableWindow(controls_[id], ready_ && !busy_);
+    EnableWindow(controls_[Save], (ready_ || preview_error_) && !busy_);
+    EnableWindow(controls_[Undo], !undo_.empty() && !busy_);
+    EnableWindow(controls_[Redo], !redo_.empty() && !busy_);
+    EnableWindow(controls_[Split], edit_timeline_.can_split(playhead_) && !busy_);
+    EnableWindow(controls_[Delete], edit_timeline_.ranges().size() > 1 && !busy_);
+    EnableWindow(controls_[Snapshot], ready_ && !busy_);
     SetWindowTextW(controls_[Play], playing_ ? prefs_.label(L"暂停", L"Pause") : prefs_.label(L"播放", L"Play"));
     SendMessageW(controls_[Seek], TBM_SETPOS, TRUE, slider_position(playhead_, edit_timeline_.duration()));
     if (ready_) {
@@ -287,13 +290,15 @@ void ClipEditor::update() {
         SendMessageW(controls_[End], TBM_SETPOS, TRUE, slider_position(selected.end, source));
     }
     std::wstring status;
-    if (exporting_) status = prefs_.label(L"正在导出…", L"Exporting…");
+    if (frame_action_) status = prefs_.label(L"正在读取当前帧…", L"Reading the current frame…");
+    else if (busy_) status = prefs_.label(L"正在导出…", L"Exporting…");
     else if (preview_error_ && !ready_) status = prefs_.label(L"预览不可用，可以保存原始录屏。", L"Preview unavailable. You can save the original.");
     else if (!ready_) status = prefs_.label(L"正在读取录屏…", L"Loading recording…");
     else {
         const auto selected = edit_timeline_.ranges()[selected_];
         status = time_label(selected.start) + L"  →  " + time_label(selected.end) + L"  ·  " + time_label(edit_timeline_.duration());
-        if (preview_error_) status += prefs_.label(L"  ·  播放不可用", L"  ·  Playback unavailable");
+        if (feedback_) { status += L"  ·  "; status += feedback_; }
+        else if (preview_error_) status += prefs_.label(L"  ·  播放不可用", L"  ·  Playback unavailable");
     }
     SetWindowTextW(controls_[Status], status.c_str());
     InvalidateRect(window_, nullptr, FALSE);
@@ -323,7 +328,7 @@ int ClipEditor::frame_x(int64_t time) const {
 }
 
 void ClipEditor::change_range(Drag part, int64_t time) {
-    if (!ready_ || exporting_) return;
+    if (!ready_ || busy_) return;
     pause();
     if (part == Drag::Playhead) { seek(time); return; }
     const bool start = part == Drag::Start;
@@ -357,7 +362,7 @@ void ClipEditor::commit_gesture() {
 }
 
 void ClipEditor::edit_segments(Control command) {
-    if (exporting_ || !ready_) return;
+    if (busy_ || !ready_) return;
     commit_gesture();
     pause();
     auto prior = edit_point();
@@ -389,13 +394,12 @@ void ClipEditor::edit_segments(Control command) {
 
 void ClipEditor::seek(int64_t time, std::optional<size_t> segment) {
     if (!ready_) return;
+    feedback_ = nullptr;
     playhead_ = std::clamp(time, int64_t{0}, edit_timeline_.duration());
     const auto position = edit_timeline_.position(playhead_);
     preview_segment_ = segment.value_or(position.index);
     if (!segment) selected_ = position.index;
-    const auto clip = edit_timeline_.ranges()[preview_segment_];
-    const auto edited = edit_timeline_.edited_range(preview_segment_);
-    const auto source = clip.start + std::clamp(playhead_ - edited.start, int64_t{0}, clip.duration() - 1);
+    const auto source = preview_source_time();
     if (playback_) {
         pending_seek_ = active_seek_ == source ? std::nullopt : std::optional{source};
         send_pending_seek();
@@ -425,13 +429,14 @@ void ClipEditor::playback_failed() {
 
 void ClipEditor::play_pause() {
     if (playing_) { pause(); return; }
-    if (!ready_ || !can_play_ || exporting_) return;
+    if (!ready_ || !can_play_ || busy_) return;
     if (playhead_ >= edit_timeline_.duration() - 1) seek(0);
     else if (preview_segment_ != edit_timeline_.position(playhead_).index) seek(playhead_);
     if (!can_play_) return;
     // Play after the last asynchronous seek completes. An old position at
     // the trim end must not stop a new playback before its first frame.
     if (playback_ && !active_seek_ && !playback_->play()) { playback_failed(); return; }
+    feedback_ = nullptr;
     playback_start_ = playhead_;
     playback_tick_ = GetTickCount64();
     playing_ = SetTimer(window_, playback_timer, 33, nullptr) != 0;
@@ -470,7 +475,9 @@ void ClipEditor::tick() {
         const auto time = playback_start_ + static_cast<int64_t>(GetTickCount64() - playback_tick_) * (media_second / 1000);
         if (time >= duration) { pause(); seek(duration); return; }
         playhead_ = time;
-        preview_worker_.request(edit_timeline_.position(playhead_).source);
+        const auto position = edit_timeline_.position(playhead_);
+        preview_segment_ = position.index;
+        preview_worker_.request(position.source);
     }
     EnableWindow(controls_[Split], edit_timeline_.can_split(playhead_));
     SendMessageW(controls_[Seek], TBM_SETPOS, TRUE, slider_position(playhead_, duration));
@@ -479,7 +486,7 @@ void ClipEditor::tick() {
 }
 
 void ClipEditor::save() {
-    if ((!ready_ && !preview_error_) || exporting_ || closing_) return;
+    if ((!ready_ && !preview_error_) || busy_ || closing_) return;
     pause();
     HRESULT result{};
     auto destination = choose_recording_destination(window_, prefs_.folder, format_ == RecordingFormat::Gif, prefs_.chinese(), result);
@@ -490,10 +497,10 @@ void ClipEditor::save() {
     auto ranges = ready_ ? edit_timeline_.ranges() : std::vector{ClipRange{0, 1}};
     const auto duration = ready_ ? edit_timeline_.source_duration() : 1;
     auto source = source_;
-    exporting_ = true;
+    busy_ = true;
     update();
     try {
-        exporter_ = std::jthread([window = window_, source = std::move(source), destination = std::move(destination),
+        worker_ = std::jthread([window = window_, source = std::move(source), destination = std::move(destination),
                                  ranges = std::move(ranges), duration, format = format_](std::stop_token stop) {
             HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             if (SUCCEEDED(status)) {
@@ -508,9 +515,9 @@ void ClipEditor::save() {
 }
 
 void ClipEditor::export_complete(HRESULT result) {
-    if (exporter_.joinable()) exporter_.join();
-    exporting_ = false;
-    if (SUCCEEDED(result) || close_after_export_) { close(); return; }
+    if (worker_.joinable()) worker_.join();
+    busy_ = false;
+    if (SUCCEEDED(result) || close_after_work_) { close(); return; }
     update();
     show_save_error(result);
 }
@@ -524,9 +531,9 @@ void ClipEditor::show_save_error(HRESULT result) {
 
 void ClipEditor::close() {
     if (closing_) return;
-    if (exporting_) {
-        close_after_export_ = true;
-        exporter_.request_stop();
+    if (busy_) {
+        close_after_work_ = true;
+        worker_.request_stop();
         return;
     }
     closing_ = true;
@@ -618,7 +625,7 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SIZE: if (wp != SIZE_MINIMIZED) layout(); return 0;
     case WM_HSCROLL: {
-        if (!ready_ || exporting_) return 0;
+        if (!ready_ || busy_) return 0;
         const auto control = reinterpret_cast<HWND>(lp);
         const auto action = LOWORD(wp);
         if (action == TB_ENDTRACK) { commit_gesture(); return 0; }
@@ -631,7 +638,7 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONDOWN: {
         const Point cursor{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        if (!ready_ || exporting_ || !timeline_.inflated(dip(5, dpi_)).contains(cursor)) break;
+        if (!ready_ || busy_ || !timeline_.inflated(dip(5, dpi_)).contains(cursor)) break;
         commit_gesture();
         pause();
         const auto selected = edit_timeline_.edited_range(selected_);
@@ -667,6 +674,7 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case Undo: case Redo: case Split: case Delete: case Reset:
             edit_segments(static_cast<Control>(LOWORD(wp) - button_base));
             return 0;
+        case Snapshot: snapshot_menu(); return 0;
         case Save: save(); return 0;
         case Close: close(); return 0;
         }
@@ -693,6 +701,7 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case clip_previews_ready: previews_ready(); return 0;
     case WM_TIMER: if (wp == playback_timer) tick(); return 0;
     case export_done: export_complete(static_cast<HRESULT>(wp)); return 0;
+    case snapshot_done: snapshot_complete(static_cast<HRESULT>(wp)); return 0;
     case WM_CLOSE: close(); return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);

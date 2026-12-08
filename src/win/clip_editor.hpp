@@ -5,13 +5,16 @@
 #include "win/clip_previews.hpp"
 #include "win/preferences.hpp"
 
+#include <functional>
+
 namespace wsnip::win {
 
 inline constexpr UINT clip_editor_done = WM_APP + 37;
 
 class ClipEditor {
 public:
-    ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs);
+    using PinFrame = std::function<void(Image)>;
+    ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs, PinFrame pin_frame);
     ~ClipEditor();
     bool open();
     void adopt_source() { owns_source_ = true; }
@@ -20,8 +23,10 @@ public:
     HWND window() const { return window_; }
 
 private:
-    enum Control { Undo, Redo, Split, Delete, Play, Mute, Reset, Save, Close, Seek, Start, End, Status, SeekLabel, StartLabel, EndLabel, Count };
+    enum Control { Undo, Redo, Split, Delete, Snapshot, Play, Mute, Reset, Save, Close, Seek, Start, End, Status, SeekLabel, StartLabel, EndLabel, Count };
     enum class Drag { None, Start, End, Playhead };
+    enum class FrameOutput { Copy, Pin };
+    static constexpr UINT snapshot_done = WM_APP + 39;
     struct EditPoint {
         ClipTimeline timeline;
         int64_t playhead;
@@ -49,6 +54,10 @@ private:
     void pause();
     void tick();
     void save();
+    void snapshot_menu();
+    void take_snapshot(FrameOutput action);
+    void snapshot_complete(HRESULT result);
+    int64_t preview_source_time() const;
     void close();
     void export_complete(HRESULT result);
     void show_save_error(HRESULT result);
@@ -68,6 +77,7 @@ private:
     RecordingFormat format_;
     const Preferences& prefs_;
     Palette palette_;
+    PinFrame pin_frame_;
     Graphics graphics_;
     WindowSurface surface_;
     WindowSurface frame_surface_;
@@ -76,7 +86,10 @@ private:
     ClipPreviews previews_;
     ClipPreviewWorker preview_worker_;
     std::optional<ClipPlayback> playback_;
-    std::jthread exporter_;
+    std::jthread worker_;
+    std::optional<FrameOutput> frame_action_;
+    Image extracted_frame_;
+    const wchar_t* feedback_{};
     ClipTimeline edit_timeline_;
     Rect timeline_;
     std::vector<EditPoint> undo_, redo_;
@@ -96,8 +109,8 @@ private:
     bool ready_{};
     bool can_play_{};
     bool playing_{};
-    bool exporting_{};
-    bool close_after_export_{};
+    bool busy_{};
+    bool close_after_work_{};
     bool closing_{};
     bool preview_error_{};
 };

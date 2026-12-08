@@ -72,17 +72,7 @@ HRESULT ClipPreviewWorker::run(HWND window, const std::filesystem::path& path, R
         Image image;
         for (size_t slot = 0; slot < clip_thumbnail_count && !stop.stop_requested(); ++slot) {
             const auto at = reader.info().duration * static_cast<int64_t>(slot * 2 + 1) / static_cast<int64_t>(2 * clip_thumbnail_count);
-            if (FAILED(reader.seek(at))) continue;
-            const ClipSample* chosen = nullptr;
-            ClipSample current, last;
-            while (!stop.stop_requested() && SUCCEEDED(reader.read(current))) {
-                if (current.kind == ClipSample::Kind::End) break;
-                if (current.kind != ClipSample::Kind::Video) continue;
-                if (current.time > at) { chosen = last.sample ? &last : &current; break; }
-                last = current;
-            }
-            if (!chosen && last.sample) chosen = &last;
-            if (!chosen || stop.stop_requested() || FAILED(reader.image(*chosen, image))) continue;
+            if (FAILED(reader.image_at(at, image, stop))) continue;
             auto thumbnail = preview_image(image, {128, 72});
             std::lock_guard lock(mutex_);
             result_.thumbnails[slot] = std::move(thumbnail);

@@ -46,6 +46,7 @@ add_executable(WSnip WIN32
     src/win/clip_editor.cpp
     src/win/clip_playback.cpp
     src/win/clip_previews.cpp
+    src/win/clip_snapshot.cpp
     src/win/overlay.cpp
     src/win/long_shot.cpp
     src/win/scroll_sampler.cpp

@@ -459,7 +459,8 @@ void App::finish_recording() {
         return;
     }
     if (status == S_OK && session->edit_requested()) {
-        auto editor = std::make_unique<ClipEditor>(host_, session->temporary(), session->format(), prefs_);
+        auto editor = std::make_unique<ClipEditor>(host_, session->temporary(), session->format(), prefs_,
+            [this](Image frame) { add_pin(std::move(frame)); });
         if (editor->open()) {
             session->release_file();
             editor->adopt_source();

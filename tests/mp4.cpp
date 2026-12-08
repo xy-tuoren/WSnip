@@ -201,6 +201,23 @@ void verify_single_held_mp4(const std::filesystem::path& path) {
     require(frames == 1, "Held-frame clip must have one video sample");
 }
 
+void verify_frame_snapshot(const std::filesystem::path& path) {
+    Mp4ClipReader reader;
+    check(reader.open(path, false), "Open MP4 for snapshots");
+    Image image;
+    for (auto [time, expect_red] : {std::pair{media_second * 5 / 4, true}, {media_second * 3 / 8, false}}) {
+        check(reader.image_at(time, image), "Decode a full-resolution frame within a hold");
+        require(image.width() == 192 && image.height() == 144, "Snapshots must use source resolution");
+        const auto pixel = image.row(72)[96];
+        const auto red = (pixel >> 16) & 0xff, blue = pixel & 0xff;
+        require(expect_red ? red > blue + 45 : blue > red + 45, "Seek to the frame that covers the requested time");
+    }
+    std::stop_source cancel;
+    cancel.request_stop();
+    require(reader.image_at(media_second / 2, image, cancel.get_token()) == HRESULT_FROM_WIN32(ERROR_CANCELLED),
+        "Frame extraction should stop before decoding when cancelled");
+}
+
 void verify_joined_mp4(const std::filesystem::path& path) {
     const ScratchFile destination;
     const std::array ranges{ClipRange{0, media_second / 5}, ClipRange{media_second * 19 / 20, media_second * 6 / 5}};
@@ -330,6 +347,7 @@ int main() {
             verify_trimmed_mp4(file.path, audio);
             if (!audio) {
                 verify_single_held_mp4(file.path);
+                verify_frame_snapshot(file.path);
                 verify_original(file.path, RecordingFormat::Mp4, 2 * media_second);
             } else verify_joined_mp4(file.path);
         }

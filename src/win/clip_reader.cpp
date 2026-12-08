@@ -127,6 +127,25 @@ HRESULT Mp4ClipReader::read(ClipSample& next, bool with_audio) {
     return S_OK;
 }
 
+HRESULT Mp4ClipReader::image_at(int64_t time, Image& frame, std::stop_token stop) {
+    constexpr auto cancelled = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (stop.stop_requested()) return cancelled;
+    if (!reader_ || info_.duration <= 0) return E_UNEXPECTED;
+    time = std::clamp<int64_t>(time, 0, info_.duration - 1);
+    auto status = seek(time);
+    if (FAILED(status)) return status;
+    ClipSample held, next;
+    while (!stop.stop_requested()) {
+        if (FAILED(status = read(next))) return status;
+        if (next.kind == ClipSample::Kind::End) break;
+        if (next.kind != ClipSample::Kind::Video) continue;
+        if (next.time >= time) return image(next.time == time || !held.sample ? next : held, frame);
+        held = std::move(next);
+    }
+    if (stop.stop_requested()) return cancelled;
+    return held.sample ? image(held, frame) : E_FAIL;
+}
+
 HRESULT Mp4ClipReader::image(const ClipSample& sample, Image& frame) const {
     ComPtr<IMFMediaBuffer> buffer;
     auto status = sample.sample->ConvertToContiguousBuffer(&buffer);

@@ -44,6 +44,7 @@ public:
     HRESULT seek(int64_t time);
     HRESULT read(ClipSample& next, bool with_audio = false);
     HRESULT image(const ClipSample& sample, Image& frame) const;
+    HRESULT image_at(int64_t time, Image& frame, std::stop_token stop = {});
     HRESULT audio(const ClipSample& sample, std::vector<int16_t>& pcm) const;
     const ClipInfo& info() const { return info_; }
 
