@@ -417,7 +417,7 @@ void App::act(Command command) {
 
 void App::start_capture(bool pin, bool use_last, std::optional<Output> start_action) {
     if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
-    shelf_.reset();
+    if (shelf_) shelf_->close();
     const auto screen = desktop_bounds();
     auto candidates = capture_candidates(screen);
     auto image = capture_screen(screen);

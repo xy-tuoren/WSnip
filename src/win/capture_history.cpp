@@ -188,7 +188,7 @@ void CaptureHistory::store(const Job& job) {
     std::lock_guard lock_disk(disk_);
     {
         std::lock_guard lock_state(state_);
-        if (job.generation != generation_) return;
+        if (job.generation != generation_ || job.discarded) return;
     }
     const auto image_path = folder / job.entry.name;
     if (MoveFileExW(stage.image.c_str(), image_path.c_str(), MOVEFILE_WRITE_THROUGH)) {
@@ -206,7 +206,7 @@ std::vector<CaptureEntry> CaptureHistory::recent() {
     {
         std::lock_guard lock_state(state_);
         const auto append = [&](const Job& job) {
-            if (job.generation == generation_) result.push_back(job.entry);
+            if (job.generation == generation_ && !job.discarded) result.push_back(job.entry);
         };
         if (active_) append(*active_);
         for (const auto& job : jobs_) append(job);
@@ -219,7 +219,9 @@ std::vector<CaptureEntry> CaptureHistory::recent() {
 
 std::shared_ptr<const Image> CaptureHistory::pending_image(const CaptureEntry& entry) {
     std::lock_guard lock(state_);
-    const auto match = [&](const Job& job) { return job.generation == generation_ && job.entry.name == entry.name; };
+    const auto match = [&](const Job& job) {
+        return job.generation == generation_ && !job.discarded && job.entry.name == entry.name;
+    };
     if (active_ && match(*active_)) return active_->pixels;
     if (const auto it = std::ranges::find_if(jobs_, match); it != jobs_.end()) return it->pixels;
     return {};
@@ -235,6 +237,22 @@ Image CaptureHistory::thumbnail(const CaptureEntry& entry) {
     if (const auto pending = pending_image(entry)) return small_preview(*pending);
     const auto& folder = directory();
     return folder.empty() ? Image{} : load_image(folder / (thumb_prefix + entry.name));
+}
+
+bool CaptureHistory::remove(const CaptureEntry& entry) {
+    if (!parse_entry(entry.name)) return false;
+    std::lock_guard lock_disk(disk_);
+    {
+        std::lock_guard lock_state(state_);
+        if (active_ && active_->entry.name == entry.name) active_->discarded = true;
+        const auto queued = std::ranges::find_if(jobs_, [&](const Job& job) { return job.entry.name == entry.name; });
+        if (queued != jobs_.end()) {
+            bytes_ -= queued->pixels->pixels().size_bytes();
+            jobs_.erase(queued);
+        }
+    }
+    const auto& folder = directory();
+    return folder.empty() || remove_entry(folder, entry);
 }
 
 bool CaptureHistory::clear() {

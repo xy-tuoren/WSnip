@@ -1,0 +1,40 @@
+#pragma once
+
+#include "win/image_io.hpp"
+
+#include <shellapi.h>
+
+namespace wsnip::win {
+
+enum class AttachmentKind : uint32_t { File = 1, Text = 2 };
+
+struct ShelfAttachment {
+    AttachmentKind kind{};
+    std::wstring value;
+    uint64_t time{};
+};
+
+class ShelfItems {
+public:
+    static constexpr size_t capacity = 16;
+
+    explicit ShelfItems(std::filesystem::path file) : file_(std::move(file)) {}
+    void load();
+    const std::vector<ShelfAttachment>& attachments() const { return items_; }
+    bool add_files(std::span<const std::filesystem::path> paths);
+    bool add_text(std::wstring text);
+    bool remove(const ShelfAttachment& item);
+
+private:
+    bool publish(std::vector<ShelfAttachment> next);
+    std::filesystem::path file_;
+    std::vector<ShelfAttachment> items_;
+};
+
+std::vector<std::filesystem::path> dropped_files(HDROP drop);
+std::vector<std::filesystem::path> clipboard_files(HWND owner);
+std::wstring clipboard_text(HWND owner);
+bool copy_attachment(HWND owner, const ShelfAttachment& item);
+HRESULT drag_shelf_file(HWND owner, const std::filesystem::path& file);
+
+} // namespace wsnip::win

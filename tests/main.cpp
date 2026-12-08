@@ -3,8 +3,10 @@
 #include "win/image_io.hpp"
 #include "win/selection_view.hpp"
 #include "win/recording_compositor.hpp"
+#include "win/shelf_items.hpp"
 
 #include <array>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -56,6 +58,35 @@ void capture_history() {
     history.record(Image(8, 8));
     const auto after_clear = history.recent();
     check(after_clear.size() == 1 && after_clear.front().size == Point{8, 8}, "New captures can be saved after clearing history");
+    check(history.remove(after_clear.front()) && history.recent().empty(), "Remove a single capture while its write is pending");
+}
+
+void shelf_attachments() {
+    GUID id{};
+    wchar_t key[39]{};
+    check(SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, key, static_cast<int>(std::size(key))), "Name shelf fixture");
+    struct Scratch {
+        std::filesystem::path directory;
+        ~Scratch() { std::error_code error; std::filesystem::remove_all(directory, error); }
+    } scratch{std::filesystem::temp_directory_path() / (std::wstring(L"WSnip-shelf-") + key)};
+    const auto store = scratch.directory / L"items.bin";
+    constexpr auto note = L"第一行\r\n  Read the second line.";
+    ShelfItems items(store);
+    check(!items.add_text(L" \r\n\t"), "Empty clipboard text does not create a shelf card");
+    check(items.add_text(note), "Store a multiline clipboard note");
+    const std::array paths{scratch.directory / L"说明.txt", scratch.directory / L"photo.png"};
+    std::ofstream(paths.front(), std::ios::binary) << "Existing file";
+    check(items.add_files(paths), "Store a batch of file references");
+    ShelfItems reopened(store);
+    reopened.load();
+    const auto& entries = reopened.attachments();
+    check(entries.size() == 3 && entries[0].kind == AttachmentKind::File && entries[0].value == paths[0].native() &&
+          entries[1].value == paths[1].native() && entries[2].kind == AttachmentKind::Text && entries[2].value == note,
+          "Shelf restores drop order, Unicode file names, and exact note text");
+    const auto first = entries.front();
+    check(reopened.remove(first) && std::filesystem::exists(paths.front()), "Removing a shelf card preserves its source file");
+    check(reopened.add_text(note) && reopened.attachments().size() == 2 && reopened.attachments().front().value == note,
+          "Re-adding a note moves it to the front without duplicating it");
 }
 
 void geometry() {
@@ -208,6 +239,7 @@ int main() {
         annotations();
         recording_composition();
         capture_history();
+        shelf_attachments();
         layout();
         native_render();
         std::cout << "WSnip tests passed\n";

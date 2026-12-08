@@ -25,6 +25,7 @@ public:
     Image load(const CaptureEntry& entry);
     Image thumbnail(const CaptureEntry& entry);
     const std::filesystem::path& directory();
+    bool remove(const CaptureEntry& entry);
     bool clear();
 
 private:
@@ -32,6 +33,7 @@ private:
         CaptureEntry entry;
         std::shared_ptr<const Image> pixels;
         uint64_t generation;
+        bool discarded{};
     };
     static void CALLBACK on_work(PTP_CALLBACK_INSTANCE, void*, PTP_WORK);
     bool enqueue(const Image& image, Image* movable) noexcept;
