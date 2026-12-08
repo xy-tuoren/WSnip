@@ -12,6 +12,7 @@ struct ClipExportOptions {
     std::optional<RecordingFormat> output_format;
     std::optional<ClipGifQuality> gif_quality;
     bool mute_audio{};
+    ClipSpeed speed{ClipSpeed::Normal};
 
     bool operator==(const ClipExportOptions&) const = default;
 };

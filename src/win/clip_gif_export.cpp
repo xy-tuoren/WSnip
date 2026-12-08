@@ -65,11 +65,13 @@ HRESULT trim_gif(const std::filesystem::path& source, const std::filesystem::pat
         if (stop.stop_requested()) return cancelled;
         range.end = std::min(range.end, reader.info().duration);
         if (range.start >= range.end) return E_INVALIDARG;
-        const auto limit = std::max(tick, gif_time(offset + range.duration()));
+        const auto start = clip_output_time(offset, options.speed);
+        const auto limit = std::max(tick, gif_time(clip_output_time(offset + range.duration(), options.speed)));
         int64_t last = -1;
         for (size_t i = reader.frame_index(range.start); i < reader.count() && reader.start(i) < range.end; ++i) {
-            const auto elapsed = std::max<int64_t>(0, reader.start(i) - range.start);
-            const auto time = gif_time(offset + elapsed);
+            const auto source_elapsed = std::max<int64_t>(0, reader.start(i) - range.start);
+            const auto time = gif_time(clip_output_time(offset + source_elapsed, options.speed));
+            const auto elapsed = clip_output_time(offset + source_elapsed, options.speed) - start;
             if (time >= limit) break;
             if (last >= 0 && elapsed - last < interval) continue;
             if (!reader.frame(i, stop)) return stop.stop_requested() ? cancelled : E_FAIL;
@@ -82,11 +84,11 @@ HRESULT trim_gif(const std::filesystem::path& source, const std::filesystem::pat
         }
         offset += range.duration();
     }
-    return finish_gif(writer, file, offset);
+    return finish_gif(writer, file, clip_output_time(offset, options.speed));
 }
 
 HRESULT append_mp4_gif_range(Mp4ClipReader& reader, GifWriter& writer, ClipRange range, int64_t offset, int64_t interval,
-                             Point size, std::optional<Rect> crop, std::stop_token stop) {
+                             Point size, std::optional<Rect> crop, ClipSpeed speed, std::stop_token stop) {
     if (stop.stop_requested()) return cancelled;
     auto status = reader.seek(range.start);
     if (FAILED(status)) return status;
@@ -94,13 +96,17 @@ HRESULT append_mp4_gif_range(Mp4ClipReader& reader, GifWriter& writer, ClipRange
     std::optional<int64_t> emitted;
     Image frame;
     bool eof = false;
-    const auto limit = std::max(tick, gif_time(offset + range.duration()));
-    for (int64_t elapsed = 0; elapsed < range.duration();) {
-        const auto time = gif_time(offset + elapsed);
+    const auto start = clip_output_time(offset, speed);
+    const auto end = clip_output_time(offset + range.duration(), speed);
+    const auto limit = std::max(tick, gif_time(end));
+    for (auto at = start; at < end;) {
+        const auto time = gif_time(at);
         if (time >= limit) break;
+        const auto source_elapsed = at == start ? 0 :
+            std::clamp<int64_t>(clip_source_time(at, speed) - offset, 0, range.duration() - 1);
         // Keep only the current decoded sample and one future sample. A held
         // frame consumes no extra pixel copy or GIF tile at later ticks.
-        while (!eof && (!next.sample || next.time <= range.start + elapsed)) {
+        while (!eof && (!next.sample || next.time <= range.start + source_elapsed)) {
             if (stop.stop_requested()) return cancelled;
             if (next.sample) held = std::move(next);
             if (FAILED(status = reader.read(next))) return status;
@@ -114,8 +120,8 @@ HRESULT append_mp4_gif_range(Mp4ClipReader& reader, GifWriter& writer, ClipRange
             if (!writer.add(scale_recording_frame(frame, size), time)) return write_error;
             emitted = sample.time;
         }
-        if (eof || range.duration() - elapsed <= interval) break;
-        elapsed += interval;
+        if (eof || end - at <= interval) break;
+        at += interval;
     }
     // A very short segment can disappear when both bounds round to the same tick.
     return stop.stop_requested() ? cancelled : S_OK;
@@ -141,21 +147,22 @@ HRESULT convert_mp4(const std::filesystem::path& source, const std::filesystem::
         duration += range.duration();
     }
     const auto preset = profile(options.gif_quality.value_or(ClipGifQuality::Balanced));
+    const auto output_duration = clip_output_time(duration, options.speed);
     size = gif_size(size, preset.long_side);
     // Reserve one first sample for every segment when setting the sampling
     // interval. Long clips get fewer samples per second, with no duration loss.
     const auto slots = 361 - static_cast<int64_t>(ranges.size());
-    const auto interval = std::max(media_second / preset.fps, duration / slots + (duration % slots != 0));
+    const auto interval = std::max(media_second / preset.fps, output_duration / slots + (output_duration % slots != 0));
     std::ofstream file(destination, std::ios::binary | std::ios::trunc);
     GifWriter writer(file, size);
     if (!writer.valid()) return write_error;
     int64_t offset = 0;
     for (const auto range : ranges) {
-        status = append_mp4_gif_range(reader, writer, range, offset, interval, size, crop, stop);
+        status = append_mp4_gif_range(reader, writer, range, offset, interval, size, crop, options.speed, stop);
         if (FAILED(status)) return status;
         offset += range.duration();
     }
-    return finish_gif(writer, file, duration);
+    return finish_gif(writer, file, output_duration);
 }
 } // namespace
 

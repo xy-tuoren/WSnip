@@ -13,6 +13,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 add_library(wsnip_core STATIC
     src/core/audio_timeline.cpp
+    src/core/clip_audio_tempo.cpp
     src/core/clip_crop.cpp
     src/core/clip_timeline.cpp
     src/core/document.cpp

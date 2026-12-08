@@ -310,7 +310,7 @@ void verify_muted_mp4(const std::filesystem::path& path) {
             "Muted export drops the track and retains the picture and duration");
 }
 
-void verify_mp4_to_gif(const std::filesystem::path& path) {
+void verify_mp4_to_gif(const std::filesystem::path& path, ClipSpeed speed) {
     const ScratchFile destination(L".gif");
     constexpr auto tick = media_second / 100;
     const std::array ranges{ClipRange{12 * tick, 29 * tick}, ClipRange{80 * tick, 111 * tick}};
@@ -318,12 +318,15 @@ void verify_mp4_to_gif(const std::filesystem::path& path) {
     options.crop = Rect{47, 13, 192, 134};
     options.output_format = RecordingFormat::Gif;
     options.gif_quality = ClipGifQuality::Compact;
+    options.speed = speed;
     check(export_clip(path, destination.path, RecordingFormat::Mp4, ranges, 2 * media_second, {}, options),
           "Convert two held MP4 segments to a cropped GIF");
     GifClipReader reader;
     check(reader.open(destination.path), "Decode the MP4-derived GIF");
-    require(reader.info().size == Point{144, 120} && reader.count() == 2 && reader.start(1) == 17 * tick &&
-            reader.info().duration == 48 * tick, "GIF conversion honors crop, held frames, and exact cut positions");
+    const auto join = speed == ClipSpeed::Normal ? 17 : 11;
+    const auto duration = speed == ClipSpeed::Normal ? 48 : 32;
+    require(reader.info().size == Point{144, 120} && reader.count() == 2 && reader.start(1) == join * tick &&
+            reader.info().duration == duration * tick, "GIF conversion rounds the scaled boundaries and preserves held frames");
     const auto blue = reader.image().row(60)[55];
     require(reader.frame(1), "Read the second segment in the converted GIF");
     const auto red = reader.image().row(60)[55];
@@ -331,12 +334,15 @@ void verify_mp4_to_gif(const std::filesystem::path& path) {
             "GIF conversion must keep both retained scenes");
 }
 
-void verify_joined_mp4(const std::filesystem::path& path) {
+void verify_joined_mp4(const std::filesystem::path& path, ClipSpeed speed) {
     const ScratchFile destination;
     const std::array ranges{ClipRange{0, media_second / 5}, ClipRange{media_second * 19 / 20, media_second * 6 / 5}};
-    const auto join = ranges[0].duration();
-    const auto duration = join + ranges[1].duration();
-    check(export_clip(path, destination.path, RecordingFormat::Mp4, ranges, 2 * media_second), "Join disjoint MP4 segments");
+    const auto join = clip_output_time(ranges[0].duration(), speed);
+    const auto duration = clip_output_time(ranges[0].duration() + ranges[1].duration(), speed);
+    ClipExportOptions options;
+    options.speed = speed;
+    check(export_clip(path, destination.path, RecordingFormat::Mp4, ranges, 2 * media_second, {}, options),
+          "Join disjoint MP4 segments at the requested speed");
     Mp4ClipReader reader;
     check(reader.open(destination.path, true), "Open joined MP4");
     constexpr auto tolerance = media_second / 20;
@@ -345,6 +351,9 @@ void verify_joined_mp4(const std::filesystem::path& path) {
     Image frame;
     std::vector<int16_t> pcm;
     int frames = 0;
+    int64_t audio_end = 0;
+    const auto audio_join = audio_frame_at(join);
+    const auto audio_tail = audio_frame_at(duration) - audio_join;
     int64_t energy_before = 0, energy_after = 0;
     size_t samples_before = 0, samples_after = 0;
     for (int attempts = 0; attempts < 128; ++attempts) {
@@ -361,12 +370,13 @@ void verify_joined_mp4(const std::filesystem::path& path) {
         } else if (sample.kind == ClipSample::Kind::Audio) {
             check(reader.audio(sample, pcm), "Read joined audio");
             const auto first = audio_frame_at(sample.time);
+            audio_end = first + static_cast<int64_t>(pcm.size() / audio_channels);
             for (size_t i = 0; i < pcm.size(); i += audio_channels) {
                 const auto at = first + static_cast<int64_t>(i / audio_channels);
-                if (at >= audio_rate / 16 && at < audio_rate / 8) {
+                if (at >= audio_join / 4 && at < 3 * audio_join / 4) {
                     energy_before += std::abs(static_cast<int>(pcm[i]));
                     ++samples_before;
-                } else if (at >= audio_rate * 3 / 10 && at < audio_rate * 2 / 5) {
+                } else if (at >= audio_join + audio_tail / 3 && at < audio_join + 3 * audio_tail / 4) {
                     energy_after += std::abs(static_cast<int>(pcm[i]));
                     ++samples_after;
                 }
@@ -375,6 +385,7 @@ void verify_joined_mp4(const std::filesystem::path& path) {
     }
     require(frames == 2 && samples_before && samples_after && energy_before / static_cast<int64_t>(samples_before) < 100 &&
         energy_after / static_cast<int64_t>(samples_after) > 400, "The second audio segment must move to the edited time");
+    require(std::abs(audio_media_time(audio_end) - duration) <= tolerance, "AAC must end at the same scaled time as video");
 }
 
 void verify_gif_trim() {
@@ -429,6 +440,25 @@ void verify_gif_trim() {
         require(reader.image().row(4)[7] == gray && reader.frame(1) && reader.image().row(4)[7] == red &&
             reader.image().row(1)[2] == blue, "A GIF fragment inherits source delta tiles from the removed portion");
     }
+    ClipExportOptions speed;
+    speed.speed = ClipSpeed::Double;
+    check(export_clip(source.path, joined.path, RecordingFormat::Gif, ranges, 90 * tick, {}, speed), "Speed up an edited GIF");
+    {
+        GifClipReader reader;
+        check(reader.open(joined.path), "Read the faster GIF");
+        require(reader.count() == 2 && reader.start(1) == 8 * tick && reader.info().duration == 20 * tick,
+                "GIF rounds the concatenated time before writing delays");
+        require(reader.frame(1) && reader.image().row(4)[7] == red && reader.image().row(1)[2] == blue,
+                "Fast GIF reconstructs delta tiles from the discarded source frames");
+    }
+    check(export_clip(source.path, rounded.path, RecordingFormat::Gif, {20 * tick, 20 * tick + tick / 2}, 90 * tick, {}, speed),
+          "Speed up a GIF shorter than one output tick");
+    {
+        GifClipReader reader;
+        check(reader.open(rounded.path), "Read minimum-duration GIF");
+        require(reader.count() == 1 && reader.info().duration == tick && reader.image().row(4)[7] == red,
+                "A short accelerated GIF has one frame with a representable delay");
+    }
     verify_original(source.path, RecordingFormat::Gif, 90 * tick);
     const ScratchFile cropped(L".gif");
     const Rect crop{3, 2, 14, 11};
@@ -480,10 +510,12 @@ int main() {
                 verify_frame_snapshot(file.path);
                 verify_original(file.path, RecordingFormat::Mp4, 2 * media_second);
             } else {
-                verify_joined_mp4(file.path);
+                verify_joined_mp4(file.path, ClipSpeed::Normal);
+                verify_joined_mp4(file.path, ClipSpeed::Double);
                 verify_spatial_mp4(file.path);
                 verify_muted_mp4(file.path);
-                verify_mp4_to_gif(file.path);
+                verify_mp4_to_gif(file.path, ClipSpeed::Normal);
+                verify_mp4_to_gif(file.path, ClipSpeed::OneAndHalf);
             }
         }
         verify_gif_trim();

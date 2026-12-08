@@ -1,10 +1,12 @@
 #include "core/gif_writer.hpp"
 #include "core/audio_timeline.hpp"
+#include "core/clip_audio_tempo.hpp"
 #include "core/clip_crop.hpp"
 #include "core/clip_timeline.hpp"
 #include "core/recording_overlay.hpp"
 
 #include <filesystem>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -33,6 +35,75 @@ void clip_timeline() {
     check(clip.trim(1, true, 4 * second) && clip.duration() == 4 * second, "Trimming a selected clip changes the edited duration");
     ClipTimeline brief(5);
     check(!brief.trim(0, true, 5) && !brief.split(2) && brief.duration() == 5, "Very short captures remain valid");
+}
+
+void clip_speed() {
+    check(clip_output_time(10 * media_second, ClipSpeed::Half) == 20 * media_second &&
+          clip_output_time(10 * media_second, ClipSpeed::Double) == 5 * media_second &&
+          clip_output_time(9 * media_second, ClipSpeed::OneAndHalf) == 6 * media_second,
+          "Playback rates scale the duration by the exact ratio");
+    const auto speed = ClipSpeed::OneAndHalf;
+    constexpr int64_t segment = 3'333'334;
+    const auto first = clip_output_time(segment, speed);
+    const auto second = clip_output_time(2 * segment, speed);
+    const auto third = clip_output_time(3 * segment, speed);
+    check(first == 2'222'223 && second - first == 2'222'222 && third - second == 2'222'223,
+          "Cumulative timestamps carry sub-tick rounding across cuts");
+    check(clip_source_time(6 * media_second, speed) == 9 * media_second &&
+          clip_output_time(std::numeric_limits<int64_t>::max(), ClipSpeed::Half) == std::numeric_limits<int64_t>::max(),
+          "Speed maps playback time back to source time without overflow");
+}
+
+std::vector<int16_t> change_tempo(const std::vector<int16_t>& input, ClipSpeed speed, size_t packet_size) {
+    const auto length = static_cast<int64_t>(input.size() / audio_channels);
+    const auto output_length = clip_output_time(length, speed);
+    ClipAudioTempo tempo(speed, length, output_length);
+    std::vector<int16_t> output;
+    const auto drain = [&] {
+        for (auto samples = tempo.next(); !samples.empty(); samples = tempo.next())
+            output.insert(output.end(), samples.begin(), samples.end());
+    };
+    for (size_t at = 0; at < input.size(); at += packet_size) {
+        tempo.append(static_cast<int64_t>(at / audio_channels),
+                     std::span(input).subspan(at, std::min(packet_size, input.size() - at)));
+        drain();
+    }
+    tempo.finish_input();
+    drain();
+    check(tempo.position() == output_length && output.size() == static_cast<size_t>(output_length) * audio_channels,
+          "Tempo PCM must end at its exact output sample boundary");
+    return output;
+}
+
+void clip_audio_tempo() {
+    constexpr int count = audio_rate / 2 + 47;
+    constexpr double pitch = 443.0;
+    std::vector<int16_t> input(count * audio_channels);
+    for (int i = 0; i < count; ++i) {
+        input[i * audio_channels] = static_cast<int16_t>(6'000 * std::sin(6.283185307179586 * pitch * i / audio_rate));
+        input[i * audio_channels + 1] = static_cast<int16_t>(-input[i * audio_channels]);
+    }
+    for (const auto speed : {ClipSpeed::Half, ClipSpeed::OneAndHalf, ClipSpeed::Double}) {
+        const auto samples = change_tempo(input, speed, 641 * audio_channels);
+        check(samples == change_tempo(input, speed, 173 * audio_channels), "Packet boundaries cannot change output PCM");
+        // Leave 20 ms at each end for a partial period and overlap adjustment.
+        constexpr auto edge = audio_rate / 50;
+        const auto frames = samples.size() / audio_channels;
+        int cycles = 0;
+        for (size_t i = edge; i < frames - edge; ++i) {
+            const auto at = i * audio_channels;
+            check(samples[at] == -samples[at + 1], "Tempo keeps the two channels in phase");
+            if (samples[at] >= 0 && samples[at - audio_channels] < 0) ++cycles;
+        }
+        const auto frequency = static_cast<double>(cycles) * audio_rate / static_cast<double>(frames - 2 * edge);
+        check(std::abs(frequency - pitch) < 12, "Tempo preserves pitch at each editing speed");
+    }
+    for (const int frames : {1, 95, 483, 6'127}) {
+        const std::vector<int16_t> constant(static_cast<size_t>(frames) * audio_channels, 4'000);
+        const auto slowed = change_tempo(constant, ClipSpeed::Half, 337 * audio_channels);
+        check(std::ranges::all_of(slowed, [](auto value) { return value == 4'000; }),
+              "Slowing down must not mix padding into the final overlap or short clips");
+    }
 }
 
 void clip_crop() {
@@ -267,6 +338,8 @@ void gif(const std::filesystem::path& fixture_dir) {
 int main(int argc, char** argv) {
     try {
         clip_timeline();
+        clip_speed();
+        clip_audio_tempo();
         clip_crop();
         timing_and_pixels();
         audio_timing();

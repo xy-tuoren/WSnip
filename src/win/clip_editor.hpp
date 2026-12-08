@@ -26,7 +26,7 @@ private:
     enum Control {
         Undo, Redo, Split, Delete, Crop, Snapshot, Play, Mute, Reset, Save, CopyClip,
         Seek, Start, End, Status, SeekLabel, StartLabel, EndLabel,
-        FormatLabel, OutputFormat, QualityLabel, GifQuality,
+        FormatLabel, OutputFormat, QualityLabel, GifQuality, SpeedLabel, Speed,
         CropFree, CropWide, CropStandard, CropSquare, CropReset, CropCancel, CropApply, Count
     };
     enum class Drag { None, Start, End, Playhead };
@@ -53,6 +53,7 @@ private:
     void sync_output_controls();
     void change_output(Control command);
     bool output_gif() const;
+    bool apply_playback_speed();
     void layout();
     void paint();
     void paint_timeline(Painter& pen);

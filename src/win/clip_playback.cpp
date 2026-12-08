@@ -77,6 +77,13 @@ bool ClipPlayback::play() const { return engine_ && SUCCEEDED(engine_->Play()); 
 void ClipPlayback::pause() const { if (engine_) engine_->Pause(); }
 void ClipPlayback::mute(bool enabled) const { if (engine_) engine_->SetMuted(enabled); }
 
+bool ClipPlayback::set_speed(ClipSpeed speed) const {
+    if (!engine_) return false;
+    const auto [n, d] = clip_rate(speed);
+    const double rate = static_cast<double>(n) / d;
+    return engine_->GetPlaybackRate() == rate || SUCCEEDED(engine_->SetPlaybackRate(rate));
+}
+
 bool ClipPlayback::seek(int64_t time) const {
     return engine_ && SUCCEEDED(engine_->SetCurrentTime(static_cast<double>(time) / media_second));
 }

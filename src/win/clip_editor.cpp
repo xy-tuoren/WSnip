@@ -326,7 +326,8 @@ void ClipEditor::update() {
     else if (!ready_) status = prefs_.label(L"正在读取录屏…", L"Loading recording…");
     else {
         const auto selected = edit_timeline_.ranges()[selected_];
-        status = time_label(selected.start) + L"  →  " + time_label(selected.end) + L"  ·  " + time_label(edit_timeline_.duration());
+        status = time_label(selected.start) + L"  →  " + time_label(selected.end) +
+            prefs_.label(L"  ·  输出 ", L"  ·  Output ") + time_label(clip_output_time(edit_timeline_.duration(), export_options_.speed));
         if (feedback_) { status += L"  ·  "; status += feedback_; }
         else if (preview_error_) status += prefs_.label(L"  ·  播放不可用", L"  ·  Playback unavailable");
     }
@@ -473,7 +474,10 @@ void ClipEditor::play_pause() {
     if (!can_play_) return;
     // Play after the last asynchronous seek completes. An old position at
     // the trim end must not stop a new playback before its first frame.
-    if (playback_ && !active_seek_ && !playback_->play()) { playback_failed(); return; }
+    if (playback_ && !active_seek_) {
+        if (!apply_playback_speed()) return;
+        if (!playback_->play()) { playback_failed(); return; }
+    }
     feedback_ = nullptr;
     playback_start_ = playhead_;
     playback_tick_ = GetTickCount64();
@@ -502,7 +506,7 @@ void ClipEditor::tick() {
             if (ranges[next].start != ranges[preview_segment_].end) {
                 playback_->pause();
                 seek(edit_timeline_.edited_range(next).start, next);
-                if (playback_ && !active_seek_ && !playback_->play()) playback_failed();
+                if (playback_ && !active_seek_ && apply_playback_speed() && !playback_->play()) playback_failed();
                 return;
             }
             preview_segment_ = next;
@@ -510,9 +514,10 @@ void ClipEditor::tick() {
         const auto clip = edit_timeline_.edited_range(preview_segment_);
         playhead_ = clip.start + std::max<int64_t>(0, source - ranges[preview_segment_].start);
     } else {
-        const auto time = playback_start_ + static_cast<int64_t>(GetTickCount64() - playback_tick_) * (media_second / 1000);
-        if (time >= duration) { pause(); seek(duration); return; }
-        playhead_ = time;
+        const auto elapsed = static_cast<int64_t>(GetTickCount64() - playback_tick_) * (media_second / 1000);
+        const auto advanced = clip_source_time(elapsed, export_options_.speed);
+        if (advanced >= duration - playback_start_) { pause(); seek(duration); return; }
+        playhead_ = playback_start_ + advanced;
         const auto position = edit_timeline_.position(playhead_);
         preview_segment_ = position.index;
         preview_worker_.request(position.source);
@@ -592,7 +597,7 @@ void ClipEditor::close() {
 
 bool ClipEditor::route(MSG& message) {
     if (closing_ || !window_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
-    if ((message.hwnd == controls_[OutputFormat] || message.hwnd == controls_[GifQuality]) &&
+    if ((message.hwnd == controls_[OutputFormat] || message.hwnd == controls_[GifQuality] || message.hwnd == controls_[Speed]) &&
         SendMessageW(message.hwnd, CB_GETDROPPEDSTATE, 0, 0)) return false;
     if (cropping_) return crop_keys(message) || IsDialogMessageW(window_, &message) != FALSE;
     if (message.message == WM_KEYDOWN) {
@@ -712,7 +717,7 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
         if (HIWORD(wp) == CBN_SELCHANGE) {
             const auto id = static_cast<Control>(LOWORD(wp) - button_base);
-            if (id == OutputFormat || id == GifQuality) change_output(id);
+            if (id == OutputFormat || id == GifQuality || id == Speed) change_output(id);
             return 0;
         }
         if (HIWORD(wp) != BN_CLICKED) break;
@@ -743,7 +748,7 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (wp == MF_MEDIA_ENGINE_EVENT_SEEKED && active_seek_) {
             active_seek_.reset();
             send_pending_seek();
-            if (playing_ && !active_seek_ && playback_ && !playback_->play()) playback_failed();
+            if (playing_ && !active_seek_ && playback_ && apply_playback_speed() && !playback_->play()) playback_failed();
         } else if (wp == MF_MEDIA_ENGINE_EVENT_ENDED && playing_ && !active_seek_) {
             pause();
             playhead_ = edit_timeline_.duration();
