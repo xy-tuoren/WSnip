@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/recording.hpp"
+#include "core/recording_overlay.hpp"
 
 #include <windows.h>
 #include <filesystem>
@@ -15,7 +15,8 @@ inline constexpr UINT recording_stopped = WM_APP + 23;
 class RecordingWorker {
 public:
     ~RecordingWorker();
-    bool start(HWND recipient, Rect region, RecordingOptions options, int display_rate, std::filesystem::path file);
+    bool start(HWND recipient, Rect region, RecordingOptions options, int display_rate, int dpi, std::filesystem::path file);
+    void set_overlay(std::shared_ptr<const RecordingOverlay> overlay);
     void pause(bool paused);
     void finish();
     void cancel();
@@ -24,13 +25,14 @@ public:
 
 private:
     enum class State { Preparing, Capturing, Paused, Finishing, Cancelled };
-    HRESULT run(HWND recipient, Rect region, RecordingOptions options, int display_rate, const std::filesystem::path& file);
+    HRESULT run(HWND recipient, Rect region, RecordingOptions options, int display_rate, int dpi, const std::filesystem::path& file);
 
     mutable std::mutex mutex_;
     HANDLE changed_{};
     std::thread thread_;
     State state_{State::Preparing};
     RecordingClock clock_;
+    std::shared_ptr<const RecordingOverlay> overlay_;
     uint64_t generation_{};
 };
 

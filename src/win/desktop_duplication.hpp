@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/recording_overlay.hpp"
 #include "win/screen.hpp"
 
 #include <d3d11.h>
@@ -8,17 +9,25 @@
 
 namespace wsnip::win {
 
+struct DuplicationPointer {
+    CursorShape shape;
+    Point origin;
+    bool visible{};
+    uint64_t revision{};
+};
+
 // Copies the selected rectangle out of the monitor texture after a desktop
 // update. Owns its device and staging texture only for the active session.
 class DesktopDuplication {
 public:
     bool open(Rect region);
     enum class State { Changed, Unchanged, Unavailable };
-    State read(Image& image, bool force);
+    State read(Image& image, bool force, DuplicationPointer* pointer = nullptr);
     void close();
 
 private:
     bool intersects_update(UINT bytes);
+    void update_pointer(DuplicationPointer& pointer, const DXGI_OUTDUPL_FRAME_INFO& info);
 
     Rect crop_;
     ComPtr<ID3D11DeviceContext> context_;
@@ -32,13 +41,15 @@ private:
 class RegionCaptureSource {
 public:
     explicit RegionCaptureSource(Rect region);
-    DesktopDuplication::State sample(Image& frame, bool force = false);
+    DesktopDuplication::State sample(Image& frame, bool force = false, DuplicationPointer* pointer = nullptr);
+    bool last_from_gdi() const { return last_from_gdi_; }
 
 private:
     Rect region_;
     DesktopDuplication duplication_;
     std::optional<ScreenGrabber> gdi_;
     bool use_duplication_;
+    bool last_from_gdi_{};
 };
 
 } // namespace wsnip::win

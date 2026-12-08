@@ -1,6 +1,7 @@
 #include "win/annotation_view.hpp"
 #include "win/image_io.hpp"
 #include "win/selection_view.hpp"
+#include "win/recording_compositor.hpp"
 
 #include <array>
 #include <iostream>
@@ -50,6 +51,33 @@ Mark line_mark(Tool tool, Point from, Point to, uint32_t ink = 0xffff0000, float
     mark.color = ink;
     mark.size = size;
     return mark;
+}
+
+void recording_composition() {
+    RecordingCompositor composer;
+    const Point source{160, 120};
+    const Point output{80, 60};
+    constexpr uint32_t desktop = 0xff123456;
+    const Image clean(output.x, output.y, desktop);
+    Mark spot = line_mark(Tool::Spotlight, {50, 38}, {100, 80});
+    const auto layers = std::make_shared<InkMarks>();
+    layers->push_back({std::make_shared<Mark>(std::move(spot)), 0});
+    RecordingOverlay overlay{layers, {}, {{{25, 22}, false, 0}}, ShortcutBadge{L"Ctrl+C", 0}};
+    check(composer.render(overlay, source, output, 144, 0, false), "render transparent recording layer at 150% DPI");
+    auto first = clean;
+    check(composer.blend(first), "composite recording layers on the latest capture");
+    check(first.row(25)[38] == desktop && first.row(0)[0] != desktop, "spotlight preserves its scaled opening");
+    check(std::ranges::any_of(first.pixels(), [desktop](auto value) { return ((value >> 16) & 255) > ((desktop >> 16) & 255); }),
+          "recording contains the ripple and key badge together");
+    RecordingOverlay ripple_only{{}, {}, {{{7, 7}, false, 0}}, {}};
+    auto clipped = clean;
+    check(composer.render(ripple_only, source, output, 144, 0, false) && composer.blend(clipped),
+          "small effects lock only the affected region of the transparent layer");
+    check(clipped.row(3)[3] != desktop && clipped.row(25)[38] == desktop, "partial overlay stays in its clip");
+    check(composer.render(overlay, source, output, 144, laser_duration, false), "render first frame after fade expires");
+    auto last = clean;
+    check(composer.blend(last) && std::equal(last.pixels().begin(), last.pixels().end(), clean.pixels().begin()),
+          "expiry restores exact desktop pixels without new desktop capture");
 }
 
 void annotations() {
@@ -135,6 +163,7 @@ int main() {
         geometry();
         pixels();
         annotations();
+        recording_composition();
         layout();
         native_render();
         std::cout << "WSnip tests passed\n";

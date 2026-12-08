@@ -77,7 +77,37 @@ bool DesktopDuplication::intersects_update(UINT bytes) {
     return false;
 }
 
-DesktopDuplication::State DesktopDuplication::read(Image& image, bool force) {
+void DesktopDuplication::update_pointer(DuplicationPointer& pointer, const DXGI_OUTDUPL_FRAME_INFO& info) {
+    if (info.LastMouseUpdateTime.QuadPart) {
+        const bool visible = info.PointerPosition.Visible != FALSE;
+        const auto position = point(info.PointerPosition.Position);
+        const Point origin{position.x - crop_.left, position.y - crop_.top};
+        if (visible != pointer.visible || (visible && origin != pointer.origin)) ++pointer.revision;
+        pointer.visible = visible;
+        pointer.origin = origin;
+    }
+    if (!info.PointerShapeBufferSize) return;
+    ++pointer.revision;
+    auto& shape = pointer.shape;
+    constexpr UINT shape_limit = 4 * 1024 * 1024;
+    if (info.PointerShapeBufferSize > shape_limit) { shape.bytes.clear(); return; }
+    shape.bytes.resize(info.PointerShapeBufferSize);
+    DXGI_OUTDUPL_POINTER_SHAPE_INFO details{};
+    UINT size{};
+    if (FAILED(duplication_->GetFramePointerShape(info.PointerShapeBufferSize, shape.bytes.data(), &size, &details)) ||
+        size > shape.bytes.size() || details.Width > 1024 || details.Height > 2048) {
+        shape.bytes.clear();
+        return;
+    }
+    const bool monochrome = details.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME;
+    shape.format = monochrome ? CursorFormat::Monochrome :
+        details.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR ? CursorFormat::MaskedColor : CursorFormat::Color;
+    shape.size = {static_cast<int>(details.Width), static_cast<int>(monochrome ? details.Height / 2 : details.Height)};
+    shape.pitch = details.Pitch;
+    shape.bytes.resize(size);
+}
+
+DesktopDuplication::State DesktopDuplication::read(Image& image, bool force, DuplicationPointer* pointer) {
     if (!duplication_) return State::Unavailable;
     DXGI_OUTDUPL_FRAME_INFO info{};
     ComPtr<IDXGIResource> resource;
@@ -88,6 +118,7 @@ DesktopDuplication::State DesktopDuplication::read(Image& image, bool force) {
         IDXGIOutputDuplication& source;
         ~FrameLease() { source.ReleaseFrame(); }
     } lease{*duplication_.Get()};
+    if (pointer) update_pointer(*pointer, info);
     if (has_image_ && !force && (!info.LastPresentTime.QuadPart || !intersects_update(info.TotalMetadataBufferSize)))
         return State::Unchanged;
     ComPtr<ID3D11Texture2D> texture;
@@ -125,11 +156,15 @@ void DesktopDuplication::close() {
 
 RegionCaptureSource::RegionCaptureSource(Rect region) : region_(region), use_duplication_(duplication_.open(region)) {}
 
-DesktopDuplication::State RegionCaptureSource::sample(Image& frame, bool force) {
+DesktopDuplication::State RegionCaptureSource::sample(Image& frame, bool force, DuplicationPointer* pointer) {
     using State = DesktopDuplication::State;
     if (use_duplication_) {
-        const auto result = duplication_.read(frame, force);
-        if (result == State::Changed || (result == State::Unchanged && !force)) return result;
+        const auto result = duplication_.read(frame, force, pointer);
+        if (result == State::Changed) {
+            last_from_gdi_ = false;
+            return result;
+        }
+        if (result == State::Unchanged && !force) return result;
         if (result == State::Unavailable) {
             duplication_.close();
             use_duplication_ = false;
@@ -138,6 +173,7 @@ DesktopDuplication::State RegionCaptureSource::sample(Image& frame, bool force) 
     if (!gdi_) gdi_.emplace(region_);
     if (!gdi_->sample()) return State::Unavailable;
     frame = gdi_->image();
+    last_from_gdi_ = true;
     if (use_duplication_) gdi_.reset();
     return State::Changed;
 }

@@ -1,5 +1,6 @@
 #include "core/gif_writer.hpp"
 #include "core/audio_timeline.hpp"
+#include "core/recording_overlay.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -44,6 +45,7 @@ void timing_and_pixels() {
     check(nv12 == std::array<uint8_t, 6>{16, 235, 63, 172, 100, 130}, "luma and interleaved chroma order");
     const auto scaled = scale_recording_frame(canvas, {1, 1});
     check(scaled.pixels()[0] == 0xff808040, "four-tap downsample averages the channels separately");
+    check(recording_pixel_extent({5, 4}, {4, 4}) == Point{4, 4}, "compositing follows the native pixel crop without stretching");
     const auto cropped = scale_recording_frame(Image(5, 4, 0xffccee00), {4, 4});
     check(cropped.bounds() == Rect{0, 0, 4, 4} && cropped.pixels()[0] == 0xffccee00, "even-side crop retains native pixels");
 }
@@ -70,6 +72,74 @@ void audio_timing() {
     check(timeline.read(wrap, silence) == static_cast<size_t>(wrap - 5) * audio_channels, "audio storage advances over a long hold");
     timeline.mix(wrap, mic);
     check(timeline.read(wrap + 2, block) == 4 && std::equal(mic.begin(), mic.end(), block.begin()), "audio ring wraps without stale samples");
+}
+
+void recording_overlay() {
+    RecordingInkHistory history;
+    Mark step;
+    step.tool = Tool::Number;
+    step.from = step.to = {5, 6};
+    history.push(step, std::nullopt);
+    check(history.next_number() == 2, "numbering follows the currently visible annotations");
+    step.number = 2;
+    history.push(step, media_second);
+    const auto laser = history.marks().back();
+    check(laser.opacity(media_second) == 1 && laser.opacity(media_second + laser_duration / 2) == 0.5f,
+          "laser opacity follows the active recording clock");
+    history.undo();
+    check(history.can_redo(), "unexpired laser can be redone");
+    check(history.expire(media_second + laser_duration) && !history.can_redo(), "expired ink is removed from redo history");
+    history.clear();
+    history.undo();
+    check(history.marks().size() == 1 && history.next_number() == 2, "clear is undoable without restoring expired strokes");
+    for (int i = 0; i < 100; ++i) history.push(step, std::nullopt);
+    check(history.marks().size() == 80, "live recording bounds the number of marks");
+    size_t steps = 0;
+    while (history.can_undo()) { history.undo(); ++steps; }
+    check(steps == 40, "live recording bounds undo memory");
+
+    const RecordingOverlay ripple{{}, {}, {{{12, 30}, false, media_second}}, {}};
+    check(!ripple.visible(media_second - 1) && ripple.visible(media_second), "click begins at its own timestamp");
+    check(ripple.evolves(media_second, media_second + ripple_duration) && !ripple.visible(media_second + ripple_duration),
+          "a motionless desktop must get a clean frame when a click expires");
+    const RecordingOverlay badge{{}, {}, {}, ShortcutBadge{L"Ctrl+C", 10}};
+    check(badge.visible(media_second / 2) && !badge.evolves(10, media_second / 2), "a fully visible key badge is static");
+    check(badge.evolves(media_second / 2, 10 + badge_duration) && !badge.visible(10 + badge_duration), "badge expires on the media clock");
+
+    for (unsigned key = 0; key <= 255; ++key) {
+        check(recording_shortcut_label(key, false, false, false, false).empty(), "bare keys never get echoed");
+        check(recording_shortcut_label(key, false, false, true, false).empty(), "shifted typing never gets echoed");
+        check(recording_shortcut_label(key, true, false, false, true).empty(), "AltGr must never echo a character");
+    }
+    check(recording_shortcut_label('C', true, false, false, false) == L"Ctrl+C", "copy badge uses identifier rather than input text");
+    check(recording_shortcut_label('S', true, false, true, false) == L"Ctrl+Shift+S", "shift is shown on allowlisted commands");
+    check(recording_shortcut_label('D', false, true, false, false) == L"Win+D", "Windows shortcuts can be shown");
+    check(recording_shortcut_label('1', true, false, false, false).empty(), "number entry is never echoed");
+}
+
+void recording_cursor() {
+    Image desktop(4, 4, 0xff204060);
+    const CursorShape color{CursorFormat::Color, {2, 2}, 8, {
+        0, 0, 0, 0, 0x80, 0x80, 0x80, 128, 0, 0, 0, 255, 255, 255, 255, 255}};
+    auto frame = desktop;
+    color.draw(frame, {-1, 1}, {4, 4});
+    check(frame.row(1)[0] == 0xff506070 && frame.row(2)[0] == 0xffffffff && frame.row(2)[1] == 0xff204060,
+          "color cursor clipping and alpha on an opaque desktop");
+    check(desktop.row(2)[0] == 0xff204060, "the next static frame can start from clean desktop pixels");
+    const CursorShape mask{CursorFormat::MaskedColor, {2, 1}, 8, {0x03, 0x02, 0x01, 0, 0xff, 0xff, 0xff, 0xff}};
+    mask.draw(frame, {1, 0}, {4, 4});
+    check(frame.row(0)[1] == 0xff010203 && frame.row(0)[2] == 0xffdfbf9f, "masked color uses replace and XOR operations");
+    const CursorShape mono{CursorFormat::Monochrome, {4, 1}, 1, {0x30, 0x50}};
+    mono.draw(frame, {0, 3}, {4, 4});
+    check(frame.row(3)[0] == 0xff000000 && frame.row(3)[1] == 0xffffffff && frame.row(3)[2] == 0xff204060 &&
+          frame.row(3)[3] == 0xffdfbf9f, "monochrome includes black, white, transparent and inverted pixels");
+    Image scaled(2, 2, 0xff204060);
+    color.draw(scaled, {2, 2}, {4, 4});
+    check(scaled.row(1)[1] == 0xff204060, "downscaled shape uses capture coordinates");
+    color.draw(scaled, {1, 1}, {4, 4});
+    check(scaled.row(1)[1] == 0xffffffff, "pointer scales with the capture and does not shift at reduced resolution");
+    const CursorShape malformed{CursorFormat::Color, {9, 9}, 4, {255}};
+    check(!malformed.valid(), "invalid cursor pitch and buffer length are rejected");
 }
 
 struct GifFrame { Rect area; unsigned delay; };
@@ -160,6 +230,8 @@ int main(int argc, char** argv) {
     try {
         timing_and_pixels();
         audio_timing();
+        recording_overlay();
+        recording_cursor();
         gif(argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::path{});
         std::cout << "WSnip recording tests passed\n";
         return 0;

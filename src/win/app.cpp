@@ -316,7 +316,8 @@ void App::menu(Point location) {
                                          0, host_, nullptr);
     DestroyMenu(popup);
     PostMessageW(host_, WM_NULL, 0, 0);
-    if (selected) act(static_cast<Command>(selected));
+    if (selected == static_cast<UINT>(Command::Record) && recording_) recording_->focus_controls();
+    else if (selected) act(static_cast<Command>(selected));
 }
 
 void App::act(Command command) {

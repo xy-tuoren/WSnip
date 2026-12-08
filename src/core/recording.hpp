@@ -22,6 +22,7 @@ inline constexpr int audio_channels = 2;
 Point recording_size(Point source, RecordingOptions options);
 int recording_rate(RecordingOptions options, int display_rate);
 uint32_t recording_bitrate(Point size, int fps, RecordingQuality quality);
+Point recording_pixel_extent(Point source, Point output);
 Image scale_recording_frame(const Image& source, Point size);
 size_t nv12_bytes(Point size);
 bool encode_nv12(const Image& source, std::span<uint8_t> destination);

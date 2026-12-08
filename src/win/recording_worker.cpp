@@ -1,4 +1,5 @@
 #include "win/recording_worker.hpp"
+#include "win/recording_compositor.hpp"
 
 #include "core/gif_writer.hpp"
 #include "win/audio_capture.hpp"
@@ -60,11 +61,10 @@ public:
         return gif_->valid() ? S_OK : HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
     }
 
-    HRESULT frame(Image image, int64_t time) {
-        if (image.bounds() != Rect{0, 0, size_.x, size_.y}) image = scale_recording_frame(image, size_);
-        if (image.empty()) return E_INVALIDARG;
+    HRESULT frame(const Image& image, int64_t time) {
+        if (image.empty() || image.bounds() != Rect{0, 0, size_.x, size_.y}) return E_INVALIDARG;
         if (mp4_) return mp4_->add(image, time);
-        return gif_->add(std::move(image), time) ? S_OK : HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
+        return gif_->add(image, time) ? S_OK : HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
     }
 
     HRESULT hold(int64_t time) { return mp4_ ? mp4_->hold(time) : S_OK; }
@@ -83,6 +83,63 @@ private:
     std::ofstream output_;
     std::optional<GifWriter> gif_;
     std::optional<Mp4Writer> mp4_;
+};
+
+// Keep the last uncomposited frame so an overlay can move or disappear on a
+// static desktop. Never draw into that frame or feed a composite back into it.
+class ClipFrames {
+public:
+    ClipFrames(Rect region, Point output, int dpi)
+        : region_(region), source_(recording_pixel_extent({region.width(), region.height()}, output)), size_(output), dpi_(dpi) {}
+
+    HRESULT send(Encoder& encoder, Image captured, bool from_gdi, const DuplicationPointer& pointer,
+                 std::shared_ptr<const RecordingOverlay> overlay, int64_t time) {
+        const bool new_image = !captured.empty();
+        const bool backend_changed = new_image && from_gdi != gdi_;
+        if (new_image) {
+            gdi_ = from_gdi;
+            if (captured.width() != size_.x || captured.height() != size_.y) clean_ = scale_recording_frame(captured, size_);
+            else clean_ = std::move(captured);
+        }
+        if (clean_.empty()) return E_FAIL;
+        if (gdi_) gdi_pointer_.sample(region_);
+        const bool cursor = gdi_ ? gdi_pointer_.visible() : pointer.visible && pointer.shape.valid() &&
+            !intersect({0, 0, source_.x, source_.y}, {pointer.origin.x, pointer.origin.y,
+                pointer.origin.x + pointer.shape.size.x, pointer.origin.y + pointer.shape.size.y}).empty();
+        const auto cursor_revision = gdi_ ? gdi_pointer_.revision() : pointer.revision;
+        const bool cursor_changed = cursor != last_cursor_ || (cursor && (backend_changed || last_cursor_revision_ != cursor_revision));
+        const bool overlay_visible = overlay && overlay->visible(time);
+        const bool redraw = overlay_visible && (last_overlay_ != overlay || !last_visible_ || overlay->evolves(last_time_, time));
+        if (!new_image && !cursor_changed && !redraw && overlay_visible == last_visible_) return encoder.hold(time);
+        if (redraw && !compositor_.render(*overlay, source_, size_, dpi_, time, false)) return E_FAIL;
+        last_overlay_ = std::move(overlay);
+        last_time_ = time;
+        last_visible_ = overlay_visible;
+        last_cursor_ = cursor;
+        last_cursor_revision_ = cursor_revision;
+        if (!cursor && !overlay_visible) return encoder.frame(clean_, time);
+        output_ = clean_;
+        if (overlay_visible && !compositor_.blend(output_)) return E_FAIL;
+        // A visible DXGI pointer is supplied separately. An embedded pointer
+        // is already in clean_ and must not be drawn a second time.
+        if (cursor) {
+            if (gdi_) gdi_pointer_.draw(output_, source_);
+            else pointer.shape.draw(output_, pointer.origin, source_);
+        }
+        return encoder.frame(output_, time);
+    }
+
+private:
+    Rect region_;
+    Point source_, size_;
+    int dpi_;
+    Image clean_, output_;
+    GdiRecordingPointer gdi_pointer_;
+    RecordingCompositor compositor_;
+    std::shared_ptr<const RecordingOverlay> last_overlay_;
+    int64_t last_time_{};
+    uint64_t last_cursor_revision_{};
+    bool gdi_{}, last_cursor_{}, last_visible_{};
 };
 
 class SoundTrack {
@@ -149,13 +206,13 @@ void RecordingWorker::join() {
     if (thread_.joinable()) thread_.join();
 }
 
-bool RecordingWorker::start(HWND recipient, Rect region, RecordingOptions options, int display_rate, std::filesystem::path file) {
+bool RecordingWorker::start(HWND recipient, Rect region, RecordingOptions options, int display_rate, int dpi, std::filesystem::path file) {
     changed_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!changed_) return false;
     try {
         thread_ = std::thread([=, this, path = std::move(file)] {
             HRESULT result = E_FAIL;
-            try { result = run(recipient, region, options, display_rate, path); }
+            try { result = run(recipient, region, options, display_rate, dpi, path); }
             catch (const std::bad_alloc&) { result = E_OUTOFMEMORY; }
             catch (...) {}
             PostMessageW(recipient, recording_stopped, static_cast<WPARAM>(result), 0);
@@ -164,6 +221,11 @@ bool RecordingWorker::start(HWND recipient, Rect region, RecordingOptions option
     } catch (...) {
         return false;
     }
+}
+
+void RecordingWorker::set_overlay(std::shared_ptr<const RecordingOverlay> overlay) {
+    std::lock_guard lock(mutex_);
+    overlay_.swap(overlay);
 }
 
 void RecordingWorker::pause(bool paused) {
@@ -207,7 +269,7 @@ int64_t RecordingWorker::elapsed() const {
     return clock_.at(recording_time());
 }
 
-HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions options, int display_rate, const std::filesystem::path& file) {
+HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions options, int display_rate, int dpi, const std::filesystem::path& file) {
     Apartment com;
     if (FAILED(com.status)) return com.status;
     const auto size = recording_size({region.width(), region.height()}, options);
@@ -220,8 +282,10 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
     if (FAILED(status = audio.open(options))) return status;
     DwmFlush();
     RegionCaptureSource source(region);
+    DuplicationPointer pointer;
+    ClipFrames frames(region, size, dpi);
     Image first;
-    if (source.sample(first, true) != CaptureState::Changed || first.empty()) return E_FAIL;
+    if (source.sample(first, true, &pointer) != CaptureState::Changed || first.empty()) return E_FAIL;
     const auto started_at = recording_time();
     if (FAILED(status = audio.resume(encoder, started_at, 0))) return status;
     {
@@ -230,7 +294,7 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
         clock_.resume(started_at);
         state_ = State::Capturing;
     }
-    if (FAILED(status = encoder.frame(std::move(first), 0))) return status;
+    if (FAILED(status = frames.send(encoder, std::move(first), source.last_from_gdi(), pointer, {}, 0))) return status;
     PostMessageW(recipient, recording_started, 0, 0);
 
     FrameTimer timer;
@@ -270,30 +334,30 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
         }
         const auto sampled_at = Clock::now();
         Image frame;
-        const auto captured = source.sample(frame, generation != captured_generation);
+        const auto captured = source.sample(frame, generation != captured_generation, &pointer);
         next_frame = std::max(next_frame + interval, sampled_at);
+        std::shared_ptr<const RecordingOverlay> overlay;
         {
             std::lock_guard lock(mutex_);
             // Do not commit a frame that raced with pause, resume or stop.
             if (generation_ != generation) continue;
+            overlay = overlay_;
         }
         if (FAILED(status = audio.sample(encoder, timestamp))) return status;
         switch (captured) {
         case CaptureState::Changed:
             failures = 0;
             captured_generation = generation;
-            status = encoder.frame(std::move(frame), timestamp);
             break;
         case CaptureState::Unchanged:
             failures = 0;
-            status = encoder.hold(timestamp);
             break;
         case CaptureState::Unavailable:
             if (++failures >= rate) return E_FAIL;
-            status = encoder.hold(timestamp);
             break;
         }
-        if (FAILED(status)) return status;
+        if (FAILED(status = frames.send(encoder, std::move(frame), source.last_from_gdi(), pointer,
+                                        std::move(overlay), timestamp))) return status;
     }
 }
 

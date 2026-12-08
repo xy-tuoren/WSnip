@@ -26,7 +26,7 @@ struct FinishStyle {
     std::wstring_view watermark;
 };
 
-void draw_mark(Painter& pen, const Mark& mark, Rect selection);
+void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity = 1.0f, float ui_scale = 1.0f);
 void draw_marks(Painter& pen, const Document& document, const Image& source, Rect selection,
                 EffectBitmaps& effects, const Mark* pending = nullptr, std::optional<size_t> skip = {});
 void draw_finish_style(Painter& pen, Rect selection, FinishStyle style, bool preview = true);

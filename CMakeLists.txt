@@ -17,6 +17,7 @@ add_library(wsnip_core STATIC
     src/core/image.cpp
     src/core/gif_writer.cpp
     src/core/recording.cpp
+    src/core/recording_overlay.cpp
     src/core/scroll_match.cpp
     src/core/scroll_stitcher.cpp
 )
@@ -29,6 +30,7 @@ add_library(wsnip_win STATIC
     src/win/long_shot_layout.cpp
     src/win/mp4_writer.cpp
     src/win/preferences.cpp
+    src/win/recording_compositor.cpp
     src/win/screen.cpp
     src/win/selection_view.cpp
     src/win/annotation_view.cpp
@@ -43,13 +45,16 @@ add_executable(WSnip WIN32
     src/win/scroll_sampler.cpp
     src/win/recording_worker.cpp
     src/win/recording_session.cpp
+    src/win/recording_drawing_controls.cpp
+    src/win/recording_ink.cpp
+    src/win/recording_input.cpp
     src/win/audio_capture.cpp
     src/win/pin.cpp
     src/win/settings.cpp
     resources/wsnip.rc
 )
 target_include_directories(WSnip PRIVATE resources)
-target_link_libraries(WSnip PRIVATE wsnip_win comctl32 advapi32)
+target_link_libraries(WSnip PRIVATE wsnip_win comctl32 advapi32 imm32 oleacc)
 if(MINGW)
     target_link_options(WSnip PRIVATE -municode -static)
 endif()

@@ -32,12 +32,17 @@ uint32_t recording_bitrate(Point size, int fps, RecordingQuality quality) {
     return static_cast<uint32_t>(std::clamp(bit_rate, 400'000.0, 54'000'000.0));
 }
 
+Point recording_pixel_extent(Point source, Point output) {
+    // Padding removal for NV12 does not resample the source pixels.
+    if (((output.x | output.y) & 1) == 0 && source.x >= output.x && source.x - output.x <= 1 &&
+        source.y >= output.y && source.y - output.y <= 1) return output;
+    return source;
+}
+
 Image scale_recording_frame(const Image& source, Point size) {
     if (source.empty() || size.x <= 0 || size.y <= 0) return {};
     if (size == Point{source.width(), source.height()}) return source;
-    if (((size.x | size.y) & 1) == 0 &&
-        source.width() - size.x >= 0 && source.width() - size.x <= 1 &&
-        source.height() - size.y >= 0 && source.height() - size.y <= 1) {
+    if (recording_pixel_extent({source.width(), source.height()}, size) == size) {
         return source.crop({0, 0, size.x, size.y});
     }
     Image scaled(size.x, size.y);

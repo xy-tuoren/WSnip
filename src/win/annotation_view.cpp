@@ -92,10 +92,11 @@ ID2D1Bitmap* EffectBitmaps::get(Painter& pen, const std::shared_ptr<const Mark>&
     return result;
 }
 
-void draw_mark(Painter& pen, const Mark& mark, Rect selection) {
+void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity, float ui_scale) {
     if (!mark.has_shape()) return;
     const auto b = mark.bounds();
     auto ink = color(mark.color);
+    ink.a *= opacity;
     switch (mark.tool) {
     case Tool::Rectangle:
         pen.border(b, ink, mark.size);
@@ -121,10 +122,13 @@ void draw_mark(Painter& pen, const Mark& mark, Rect selection) {
         Point origin = mark.from;
         if (mark.capsule) {
             const auto measured = pen.measure(mark.text, mark.size, true);
-            pen.round({origin.x, origin.y, origin.x + measured.x + 16, origin.y + measured.y + 8}, 5, ink);
+            const int px = std::max(1, static_cast<int>(8 * ui_scale + 0.5f));
+            const int py = std::max(1, static_cast<int>(4 * ui_scale + 0.5f));
+            pen.round({origin.x, origin.y, origin.x + measured.x + 2 * px, origin.y + measured.y + 2 * py}, 5 * ui_scale, ink);
             const auto brightness = 0.2126f * ink.r + 0.7152f * ink.g + 0.0722f * ink.b;
             ink = color(brightness > 0.68f ? 0xff111721 : 0xffffffff);
-            origin = {origin.x + 8, origin.y + 4};
+            ink.a *= opacity;
+            origin = {origin.x + px, origin.y + py};
         }
         pen.text(origin, mark.text, mark.size, ink, true);
         break;
@@ -134,13 +138,15 @@ void draw_mark(Painter& pen, const Mark& mark, Rect selection) {
         const auto text = std::to_wstring(mark.number);
         pen.circle(mark.from, static_cast<float>(radius), ink);
         const auto brightness = 0.2126f * ink.r + 0.7152f * ink.g + 0.0722f * ink.b;
-        pen.centered(b, text, radius * (text.size() > 2 ? 0.9f : 1.05f),
-                     color(brightness > 0.68f ? 0xff111721 : 0xffffffff), true);
+        auto text_ink = color(brightness > 0.68f ? 0xff111721 : 0xffffffff);
+        text_ink.a *= opacity;
+        pen.centered(b, text, radius * (text.size() > 2 ? 0.9f : 1.05f), text_ink, true);
         break;
     }
     case Tool::Spotlight: {
         const auto gap = intersect(selection, b);
-        const auto shade = color(0x99000000);
+        auto shade = color(0x99000000);
+        shade.a *= opacity;
         if (gap.empty()) pen.fill(selection, shade);
         else {
             pen.fill({selection.left, selection.top, selection.right, gap.top}, shade);
