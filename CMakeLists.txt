@@ -29,6 +29,7 @@ add_library(wsnip_win STATIC
     src/win/clip_reader.cpp
     src/win/clip_export.cpp
     src/win/desktop_duplication.cpp
+    src/win/file_clipboard.cpp
     src/win/image_io.cpp
     src/win/long_shot_layout.cpp
     src/win/mp4_writer.cpp

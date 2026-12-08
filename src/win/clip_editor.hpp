@@ -23,7 +23,7 @@ public:
     HWND window() const { return window_; }
 
 private:
-    enum Control { Undo, Redo, Split, Delete, Snapshot, Play, Mute, Reset, Save, Close, Seek, Start, End, Status, SeekLabel, StartLabel, EndLabel, Count };
+    enum Control { Undo, Redo, Split, Delete, Snapshot, Play, Mute, Reset, Save, CopyClip, Seek, Start, End, Status, SeekLabel, StartLabel, EndLabel, Count };
     enum class Drag { None, Start, End, Playhead };
     enum class FrameOutput { Copy, Pin };
     static constexpr UINT snapshot_done = WM_APP + 39;
@@ -53,7 +53,7 @@ private:
     void play_pause();
     void pause();
     void tick();
-    void save();
+    void save(bool clipboard = false);
     void snapshot_menu();
     void take_snapshot(FrameOutput action);
     void snapshot_complete(HRESULT result);
@@ -74,6 +74,7 @@ private:
     HBRUSH background_{};
     int dpi_{96};
     std::filesystem::path source_;
+    std::filesystem::path clipboard_output_;
     RecordingFormat format_;
     const Preferences& prefs_;
     Palette palette_;

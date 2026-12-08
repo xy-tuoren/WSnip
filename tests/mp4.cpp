@@ -1,9 +1,11 @@
 #include "core/audio_timeline.hpp"
 #include "core/gif_writer.hpp"
 #include "win/clip_export.hpp"
+#include "win/file_clipboard.hpp"
 #include "win/mp4_writer.hpp"
 
 #include <mfapi.h>
+#include <shlobj.h>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -98,6 +100,57 @@ std::vector<char> file_bytes(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     require(static_cast<bool>(file), "Open file for byte comparison");
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+void verify_file_clipboard() {
+    const ScratchFile file;
+    constexpr std::array bytes{'v', 'i', 'd', 'e', 'o'};
+    {
+        std::ofstream output(file.path, std::ios::binary);
+        output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        output.close();
+        require(static_cast<bool>(output), "Write clipboard fixture");
+    }
+    struct Medium {
+        STGMEDIUM value{};
+        ~Medium() { ReleaseStgMedium(&value); }
+    };
+    ComPtr<IDataObject> object;
+    const auto name = L"录屏片段.mp4";
+    check(make_clipboard_file(file.path, name, object), "Create an on-demand clipboard file");
+    FORMATETC description{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW)), nullptr,
+        DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    {
+        Medium medium;
+        check(object->GetData(&description, &medium.value), "Get file clipboard descriptor");
+        auto* group = static_cast<FILEGROUPDESCRIPTORW*>(GlobalLock(medium.value.hGlobal));
+        require(group != nullptr, "Read clipboard file group");
+        const bool valid = group->cItems == 1 && group->fgd[0].nFileSizeLow == bytes.size() &&
+            std::wstring_view(group->fgd[0].cFileName) == name;
+        GlobalUnlock(medium.value.hGlobal);
+        require(valid, "Clipboard file descriptor carries its size and Unicode name");
+    }
+    FORMATETC contents{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILECONTENTS)), nullptr,
+        DVASPECT_CONTENT, 0, TYMED_ISTREAM};
+    ComPtr<IStream> clone;
+    {
+        Medium medium;
+        check(object->GetData(&contents, &medium.value), "Open on-demand clipboard stream");
+        ULONG count{};
+        char prefix{};
+        check(medium.value.pstm->Read(&prefix, 1, &count), "Read clipboard file prefix");
+        require(count == 1 && prefix == bytes[0], "Stream starts at the file origin");
+        check(medium.value.pstm->Clone(&clone), "Clone the paste stream at its current position");
+        object.Reset();
+        require(GetFileAttributesW(file.path.c_str()) != INVALID_FILE_ATTRIBUTES, "Keep file alive when the clipboard loses ownership");
+    }
+    std::array<char, bytes.size() - 1> remainder{};
+    ULONG count{};
+    check(clone->Read(remainder.data(), static_cast<ULONG>(remainder.size()), &count), "Read after clipboard replacement");
+    require(count == remainder.size() && std::ranges::equal(remainder, std::span(bytes).subspan(1)),
+        "A paste in progress still receives the file bytes");
+    clone.Reset();
+    require(GetFileAttributesW(file.path.c_str()) == INVALID_FILE_ATTRIBUTES, "Release the staged file after the last paste stream closes");
 }
 
 void verify_original(const std::filesystem::path& path, RecordingFormat format, int64_t duration) {
@@ -352,6 +405,7 @@ int main() {
             } else verify_joined_mp4(file.path);
         }
         verify_gif_trim();
+        verify_file_clipboard();
         std::cout << "WSnip MP4 and GIF recording and trim tests passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -1,4 +1,5 @@
 #include "win/clip_editor.hpp"
+#include "win/file_clipboard.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 
@@ -38,6 +39,30 @@ std::wstring time_label(int64_t time) {
                static_cast<long long>((tenths / 10) % 60), static_cast<long long>(tenths % 10));
     return text;
 }
+
+std::filesystem::path clipboard_destination(bool gif, HRESULT& status) {
+    GUID id{};
+    status = CoCreateGuid(&id);
+    if (FAILED(status)) return {};
+    wchar_t key[39]{};
+    if (!StringFromGUID2(id, key, static_cast<int>(std::size(key)))) { status = E_FAIL; return {}; }
+    std::error_code error;
+    const auto root = std::filesystem::temp_directory_path(error);
+    if (error || root.empty()) { status = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND); return {}; }
+    return root / (std::wstring(L"WSnip-edit-") + key + (gif ? L".gif" : L".mp4"));
+}
+
+HRESULT put_clip_on_clipboard(const std::filesystem::path& file, bool gif) {
+    SYSTEMTIME time{};
+    GetLocalTime(&time);
+    wchar_t name[58]{};
+    swprintf_s(name, L"WSnip-%04u%02u%02u-%02u%02u%02u.%ls", static_cast<unsigned>(time.wYear),
+        static_cast<unsigned>(time.wMonth), static_cast<unsigned>(time.wDay), static_cast<unsigned>(time.wHour),
+        static_cast<unsigned>(time.wMinute), static_cast<unsigned>(time.wSecond), gif ? L"gif" : L"mp4");
+    ComPtr<IDataObject> object;
+    const auto status = make_clipboard_file(file, name, object);
+    return SUCCEEDED(status) ? OleSetClipboard(object.Get()) : status;
+}
 } // namespace
 
 ClipEditor::ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs, PinFrame pin_frame)
@@ -52,6 +77,7 @@ ClipEditor::~ClipEditor() {
     if (font_) DeleteObject(font_);
     if (background_) DeleteObject(background_);
     if (owns_source_) DeleteFileW(source_.c_str());
+    if (!clipboard_output_.empty()) DeleteFileW(clipboard_output_.c_str());
 }
 
 bool ClipEditor::open() {
@@ -123,7 +149,7 @@ bool ClipEditor::controls() {
         !slider(End, EndLabel, prefs_.label(L"结束", L"End")) ||
         !slider(Seek, SeekLabel, prefs_.label(L"播放位置", L"Playhead"))) return false;
     for (auto [id, zh, en] : {std::tuple{Play, L"播放", L"Play"}, {Mute, L"静音预览", L"Mute preview"},
-            {Reset, L"还原", L"Reset"}, {Save, L"保存…", L"Save…"}, {Close, L"关闭", L"Close"}}) {
+            {Reset, L"还原", L"Reset"}, {Save, L"保存…", L"Save…"}, {CopyClip, L"复制剪辑版", L"Copy edited clip"}}) {
         const DWORD style = id == Mute ? BS_AUTOCHECKBOX | BS_PUSHLIKE : BS_PUSHBUTTON;
         if (!make(id, L"BUTTON", prefs_.label(zh, en), WS_TABSTOP | style)) return false;
     }
@@ -156,11 +182,11 @@ void ClipEditor::layout() {
     place(controls_[SeekLabel], {edge, timeline_.bottom + s(26), edge + s(66), timeline_.bottom + s(46)});
     place(controls_[Seek], {edge + s(68), timeline_.bottom + s(24), width - edge, timeline_.bottom + s(49)});
     place(controls_[Status], {edge, footer - s(19), width - edge, footer});
-    place(controls_[Play], {edge, footer, edge + s(72), footer + s(29)});
-    place(controls_[Mute], {edge + s(78), footer, edge + s(181), footer + s(29)});
-    place(controls_[Reset], {edge + s(187), footer, edge + s(251), footer + s(29)});
-    place(controls_[Save], {width - edge - s(166), footer, width - edge - s(80), footer + s(29)});
-    place(controls_[Close], {width - edge - s(74), footer, width - edge, footer + s(29)});
+    place(controls_[Play], {edge, footer, edge + s(64), footer + s(29)});
+    place(controls_[Mute], {edge + s(70), footer, edge + s(166), footer + s(29)});
+    place(controls_[Reset], {edge + s(172), footer, edge + s(225), footer + s(29)});
+    place(controls_[Save], {width - edge - s(201), footer, width - edge - s(125), footer + s(29)});
+    place(controls_[CopyClip], {width - edge - s(119), footer, width - edge, footer + s(29)});
     if (playback_ && previews_.info) {
         RECT view{};
         GetClientRect(viewport_, &view);
@@ -276,6 +302,7 @@ void ClipEditor::update() {
     ShowWindow(controls_[Mute], format_ == RecordingFormat::Mp4 ? SW_SHOWNA : SW_HIDE);
     for (auto id : {Seek, Start, End, Reset}) EnableWindow(controls_[id], ready_ && !busy_);
     EnableWindow(controls_[Save], (ready_ || preview_error_) && !busy_);
+    EnableWindow(controls_[CopyClip], (ready_ || preview_error_) && !busy_);
     EnableWindow(controls_[Undo], !undo_.empty() && !busy_);
     EnableWindow(controls_[Redo], !redo_.empty() && !busy_);
     EnableWindow(controls_[Split], edit_timeline_.can_split(playhead_) && !busy_);
@@ -485,11 +512,13 @@ void ClipEditor::tick() {
     InvalidateRect(window_, &area, FALSE);
 }
 
-void ClipEditor::save() {
+void ClipEditor::save(bool clipboard) {
     if ((!ready_ && !preview_error_) || busy_ || closing_) return;
     pause();
     HRESULT result{};
-    auto destination = choose_recording_destination(window_, prefs_.folder, format_ == RecordingFormat::Gif, prefs_.chinese(), result);
+    const bool gif = format_ == RecordingFormat::Gif;
+    auto destination = clipboard ? clipboard_destination(gif, result)
+        : choose_recording_destination(window_, prefs_.folder, gif, prefs_.chinese(), result);
     if (destination.empty()) {
         if (result != HRESULT_FROM_WIN32(ERROR_CANCELLED)) show_save_error(FAILED(result) ? result : E_FAIL);
         return;
@@ -497,6 +526,7 @@ void ClipEditor::save() {
     auto ranges = ready_ ? edit_timeline_.ranges() : std::vector{ClipRange{0, 1}};
     const auto duration = ready_ ? edit_timeline_.source_duration() : 1;
     auto source = source_;
+    if (clipboard) clipboard_output_ = destination;
     busy_ = true;
     update();
     try {
@@ -517,6 +547,11 @@ void ClipEditor::save() {
 void ClipEditor::export_complete(HRESULT result) {
     if (worker_.joinable()) worker_.join();
     busy_ = false;
+    if (!clipboard_output_.empty()) {
+        if (SUCCEEDED(result) && !close_after_work_) result = put_clip_on_clipboard(clipboard_output_, format_ == RecordingFormat::Gif);
+        if (FAILED(result) || close_after_work_) DeleteFileW(clipboard_output_.c_str());
+        clipboard_output_.clear();
+    }
     if (SUCCEEDED(result) || close_after_work_) { close(); return; }
     update();
     show_save_error(result);
@@ -554,6 +589,7 @@ bool ClipEditor::route(MSG& message) {
         if (message.wParam == VK_DELETE && !control) { if (!repeat) edit_segments(Delete); return true; }
         if (message.wParam == VK_ESCAPE) { close(); return true; }
         if (control && message.wParam == 'S') { save(); return true; }
+        if (control && shift && message.wParam == 'C') { if (!repeat) save(true); return true; }
         if (message.wParam == VK_SPACE && (message.hwnd == window_ || message.hwnd == viewport_ ||
             message.hwnd == controls_[Seek] || message.hwnd == controls_[Start] || message.hwnd == controls_[End])) {
             if (!(message.lParam & (1L << 30))) play_pause();
@@ -676,7 +712,7 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case Snapshot: snapshot_menu(); return 0;
         case Save: save(); return 0;
-        case Close: close(); return 0;
+        case CopyClip: save(true); return 0;
         }
         break;
     case clip_playback_event:
