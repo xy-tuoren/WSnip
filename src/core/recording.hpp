@@ -1,0 +1,39 @@
+#pragma once
+
+#include "core/image.hpp"
+
+namespace wsnip {
+
+enum class RecordingFormat { Mp4, Gif };
+enum class RecordingQuality { Standard, High, Original };
+
+struct RecordingOptions {
+    RecordingFormat format{RecordingFormat::Mp4};
+    RecordingQuality quality{RecordingQuality::High};
+    int frames_per_second{30}; // Zero uses the display's nominal refresh rate.
+};
+
+inline constexpr int64_t media_second = 10'000'000;
+inline constexpr int audio_rate = 48'000;
+inline constexpr int audio_channels = 2;
+
+Point recording_size(Point source, RecordingOptions options);
+int recording_rate(RecordingOptions options, int display_rate);
+uint32_t recording_bitrate(Point size, int fps, RecordingQuality quality);
+Image scale_recording_frame(const Image& source, Point size);
+size_t nv12_bytes(Point size);
+bool encode_nv12(const Image& source, std::span<uint8_t> destination);
+
+// All timestamps use the same monotonic clock, in 100-nanosecond units.
+class RecordingClock {
+public:
+    void resume(int64_t at);
+    void pause(int64_t at);
+    int64_t at(int64_t timestamp) const;
+private:
+    int64_t segment_{};
+    int64_t elapsed_{};
+    bool running_{};
+};
+
+} // namespace wsnip

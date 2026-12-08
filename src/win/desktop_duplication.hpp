@@ -28,4 +28,16 @@ private:
     bool has_image_{};
 };
 
+class RegionCaptureSource {
+public:
+    explicit RegionCaptureSource(Rect region);
+    DesktopDuplication::State sample(Image& frame, bool force = false);
+
+private:
+    Rect region_;
+    DesktopDuplication duplication_;
+    std::optional<ScreenGrabber> gdi_;
+    bool use_duplication_;
+};
+
 } // namespace wsnip::win

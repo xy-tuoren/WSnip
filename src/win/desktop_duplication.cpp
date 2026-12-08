@@ -123,4 +123,23 @@ void DesktopDuplication::close() {
     has_image_ = false;
 }
 
+RegionCaptureSource::RegionCaptureSource(Rect region) : region_(region), use_duplication_(duplication_.open(region)) {}
+
+DesktopDuplication::State RegionCaptureSource::sample(Image& frame, bool force) {
+    using State = DesktopDuplication::State;
+    if (use_duplication_) {
+        const auto result = duplication_.read(frame, force);
+        if (result == State::Changed || (result == State::Unchanged && !force)) return result;
+        if (result == State::Unavailable) {
+            duplication_.close();
+            use_duplication_ = false;
+        }
+    }
+    if (!gdi_) gdi_.emplace(region_);
+    if (!gdi_->sample()) return State::Unavailable;
+    frame = gdi_->image();
+    if (use_duplication_) gdi_.reset();
+    return State::Changed;
+}
+
 } // namespace wsnip::win

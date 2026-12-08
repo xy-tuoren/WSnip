@@ -13,33 +13,6 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using FrameState = DesktopDuplication::State;
 
-class Source {
-public:
-    explicit Source(Rect region) : region_(region), use_duplication_(duplication_.open(region)) {}
-
-    FrameState sample(Image& frame, bool force = false) {
-        if (use_duplication_) {
-            const auto result = duplication_.read(frame, force);
-            if (result == FrameState::Changed || (result == FrameState::Unchanged && !force)) return result;
-            if (result == FrameState::Unavailable) {
-                duplication_.close();
-                use_duplication_ = false;
-            }
-        }
-        if (!gdi_) gdi_.emplace(region_);
-        if (!gdi_->sample()) return FrameState::Unavailable;
-        frame = gdi_->image();
-        if (use_duplication_) gdi_.reset();
-        return FrameState::Changed;
-    }
-
-private:
-    Rect region_;
-    DesktopDuplication duplication_;
-    std::optional<ScreenGrabber> gdi_;
-    bool use_duplication_;
-};
-
 // Remember the on-screen viewport when undo is pressed. Do not re-append the
 // same viewport while the user decides where to scroll next.
 bool same_frame(const Image& a, const Image& b) {
@@ -103,7 +76,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     // The selection window has been destroyed on the UI thread. Wait for the
     // composition presenting that change before taking the first live frame.
     DwmFlush();
-    Source source(region);
+    RegionCaptureSource source(region);
     ScrollStitcher stitch(spec.axis);
     Image undo_frame;
     bool wait_for_scroll = false;

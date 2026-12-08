@@ -10,7 +10,7 @@ constexpr int label_height = 22;
 constexpr std::array tools{Item::Pointer, Item::Rectangle, Item::Ellipse, Item::Arrow, Item::Line, Item::Pen,
                             Item::Highlight, Item::Text, Item::Number, Item::Mosaic, Item::Blur, Item::Spotlight,
                             Item::Eraser};
-constexpr std::array actions{Item::Undo, Item::Redo, Item::LongShot, Item::Pin, Item::Save, Item::Cancel, Item::Copy};
+constexpr std::array actions{Item::Undo, Item::Redo, Item::LongShot, Item::Record, Item::Pin, Item::Save, Item::Cancel, Item::Copy};
 
 bool wide(Item item, bool pin) { return (item == Item::Copy && !pin) || (item == Item::Pin && pin); }
 
@@ -80,6 +80,9 @@ void draw_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F ink)
         outline(area(-7, -7, 7, 7)); line(0, -4, 0, 4);
         line(-2, -2, 0, -4); line(0, -4, 2, -2); line(-2, 2, 0, 4); line(0, 4, 2, 2);
         break;
+    case Item::Record:
+        outline(area(-7, -5, 3, 5)); line(3, -1, 7, -4); line(7, -4, 7, 4); line(7, 4, 3, 1);
+        break;
     case Item::MatchWindow: outline(area(-7, -5, 7, 6)); line(-7, -1, 7, -1); break;
     case Item::Thinner: line(-5, 0, 5, 0); break;
     case Item::Thicker: line(-5, 0, 5, 0); line(0, -5, 0, 5); break;
@@ -123,6 +126,7 @@ const wchar_t* item_label(Item item, bool chinese) {
     case Item::Radius: return chinese ? L"导出圆角 · B" : L"Rounded corners · B";
     case Item::Watermark: return chinese ? L"快捷水印 · J" : L"Watermark · J";
     case Item::LongShot: return chinese ? L"滚动长截图 · L" : L"Scrolling capture · L";
+    case Item::Record: return chinese ? L"区域录屏 · V" : L"Region recording · V";
     case Item::MatchWindow: return chinese ? L"对齐窗口 · F" : L"Align to window · F";
     case Item::Thinner: return chinese ? L"减小笔触" : L"Thinner";
     case Item::Thicker: return chinese ? L"增大笔触" : L"Thicker";
@@ -148,11 +152,11 @@ Rect ToolbarLayout::frame(Item item) const {
     return {};
 }
 
-ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style, bool pin_on_enter, bool allow_scroll) {
+ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style, bool pin_on_enter, bool allow_live_capture) {
     ToolbarLayout layout;
     layout.dpi = dpi;
     if (available.empty() || selection.empty()) return layout;
-    const auto slots = static_cast<int>(tools.size() + actions.size()) - (allow_scroll ? 0 : 1);
+    const auto slots = static_cast<int>(tools.size() + actions.size()) - (allow_live_capture ? 0 : 2);
     const int unit = std::max(15, std::min(dip(button, dpi), (available.width() - dip(70, dpi)) / slots));
     const int pad = dip(padding, dpi);
     const int height = dip(bar_height, dpi);
@@ -176,7 +180,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style
     }
     x += pad;
     for (const auto item : actions) {
-        if (item == Item::LongShot && !allow_scroll) continue;
+        if (!allow_live_capture && (item == Item::LongShot || item == Item::Record)) continue;
         const int size = wide(item, pin_on_enter) ? wide_button : unit;
         layout.buttons.push_back({item, {x, top + pad, x + size, top + height - pad}});
         x += size;

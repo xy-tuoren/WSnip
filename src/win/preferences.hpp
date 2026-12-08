@@ -5,7 +5,7 @@
 namespace wsnip::win {
 
 enum class Language { System, Chinese, English };
-enum class Shortcut { Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Count };
+enum class Shortcut { Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Count };
 
 struct Hotkey {
     UINT modifiers{};
@@ -17,6 +17,7 @@ inline constexpr std::array default_hotkeys{
     Hotkey{MOD_CONTROL | MOD_ALT, 'A'}, Hotkey{MOD_CONTROL | MOD_ALT, 'T'},
     Hotkey{MOD_CONTROL | MOD_ALT, 'S'}, Hotkey{MOD_CONTROL | MOD_ALT, 'W'},
     Hotkey{MOD_CONTROL | MOD_ALT, 'F'}, Hotkey{MOD_CONTROL | MOD_ALT, 'P'},
+    Hotkey{MOD_CONTROL | MOD_ALT, 'R'},
 };
 
 struct Preferences {

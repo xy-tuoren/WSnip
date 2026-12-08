@@ -14,6 +14,8 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_library(wsnip_core STATIC
     src/core/document.cpp
     src/core/image.cpp
+    src/core/gif_writer.cpp
+    src/core/recording.cpp
     src/core/scroll_match.cpp
     src/core/scroll_stitcher.cpp
 )
@@ -24,12 +26,13 @@ add_library(wsnip_win STATIC
     src/win/desktop_duplication.cpp
     src/win/image_io.cpp
     src/win/long_shot_layout.cpp
+    src/win/mp4_writer.cpp
     src/win/preferences.cpp
     src/win/screen.cpp
     src/win/selection_view.cpp
     src/win/annotation_view.cpp
 )
-target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid)
+target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid)
 target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 
 add_executable(WSnip WIN32
@@ -37,6 +40,8 @@ add_executable(WSnip WIN32
     src/win/overlay.cpp
     src/win/long_shot.cpp
     src/win/scroll_sampler.cpp
+    src/win/recording_worker.cpp
+    src/win/recording_session.cpp
     src/win/pin.cpp
     src/win/settings.cpp
     resources/wsnip.rc
@@ -49,7 +54,7 @@ endif()
 if(MSVC)
     # The single embedded manifest handles DPI and the Common Controls v6 opt-in.
     target_link_libraries(WSnip PRIVATE delayimp)
-    target_link_options(WSnip PRIVATE /MANIFEST:NO /DELAYLOAD:d3d11.dll /DELAYLOAD:dxgi.dll)
+    target_link_options(WSnip PRIVATE /MANIFEST:NO /DELAYLOAD:d3d11.dll /DELAYLOAD:dxgi.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
 endif()
 
 include(CTest)
@@ -66,9 +71,21 @@ if(BUILD_TESTING)
         target_link_options(WSnipScrollTests PRIVATE -static)
     endif()
     add_test(NAME WSnipScrollTests COMMAND WSnipScrollTests)
+    add_executable(WSnipRecordingTests tests/recording.cpp)
+    target_link_libraries(WSnipRecordingTests PRIVATE wsnip_core)
+    if(MINGW)
+        target_link_options(WSnipRecordingTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipRecordingTests COMMAND WSnipRecordingTests)
+    add_executable(WSnipMp4Tests tests/mp4.cpp)
+    target_link_libraries(WSnipMp4Tests PRIVATE wsnip_win)
+    if(MINGW)
+        target_link_options(WSnipMp4Tests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipMp4Tests COMMAND WSnipMp4Tests)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

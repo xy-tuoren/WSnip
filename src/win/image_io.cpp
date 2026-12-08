@@ -245,6 +245,40 @@ Path choose_folder(HWND owner, const Path& initial, bool chinese) {
     return dialog_result(*dialog.Get());
 }
 
+bool save_recording_dialog(HWND owner, const Path& recording, const Path& folder, bool gif, bool chinese) {
+    ComPtr<IFileSaveDialog> dialog;
+    if (recording.empty() || FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return false;
+    const COMDLG_FILTERSPEC filter = gif ? COMDLG_FILTERSPEC{L"GIF", L"*.gif"} : COMDLG_FILTERSPEC{L"MP4", L"*.mp4"};
+    dialog->SetTitle(chinese ? L"保存录屏" : L"Save recording");
+    dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_STRICTFILETYPES);
+    dialog->SetFileTypes(1, &filter);
+    dialog->SetFileTypeIndex(1);
+    set_folder(*dialog.Get(), folder);
+    dialog->SetFileName((L"WSnip-" + timestamp()).c_str());
+    dialog->SetDefaultExtension(gif ? L"gif" : L"mp4");
+    const HRESULT shown = dialog->Show(owner);
+    if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return true;
+    if (FAILED(shown)) return false;
+    const auto path = dialog_result(*dialog.Get());
+    if (path.empty()) return false;
+    if (MoveFileExW(recording.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    if (GetLastError() != ERROR_NOT_SAME_DEVICE) return false;
+    // Stage a copy on the destination volume before replacing an existing file.
+    GUID id{};
+    wchar_t suffix[39]{};
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, static_cast<int>(std::size(suffix)))) return false;
+    auto staging = path;
+    staging += suffix;
+    staging += L".tmp";
+    if (!CopyFileW(recording.c_str(), staging.c_str(), TRUE)) {
+        if (GetLastError() != ERROR_FILE_EXISTS) DeleteFileW(staging.c_str());
+        return false;
+    }
+    if (MoveFileExW(staging.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    DeleteFileW(staging.c_str());
+    return false;
+}
+
 bool copy_image(HWND owner, const Image& image) {
     if (image.empty()) return false;
     const auto png_format = RegisterClipboardFormatW(L"PNG");

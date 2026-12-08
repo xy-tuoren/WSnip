@@ -1,0 +1,123 @@
+#include "core/recording.hpp"
+
+#include <cmath>
+
+namespace wsnip {
+
+Point recording_size(Point source, RecordingOptions options) {
+    if (source.x < 2 || source.y < 2) return {};
+    const bool gif = options.format == RecordingFormat::Gif;
+    const int side = options.quality == RecordingQuality::Standard ? (gif ? 720 : 1280) :
+                     options.quality == RecordingQuality::High ? (gif ? 1080 : 1920) : (gif ? 1600 : 4096);
+    const auto max_area = gif ? 1600.0 * 1200 : 4096.0 * 2304;
+    const double scale = std::min({1.0, static_cast<double>(side) / std::max(source.x, source.y),
+        std::sqrt(max_area / (static_cast<double>(source.x) * source.y))});
+    const auto dimension = [gif, scale](int value) {
+        if (gif) return std::max(1, static_cast<int>(std::lround(value * scale)));
+        // NV12 is 4:2:0. Floor to an even pixel without exceeding the codec's size budget.
+        return std::max(2, static_cast<int>(value * scale) & ~1);
+    };
+    return {dimension(source.x), dimension(source.y)};
+}
+
+int recording_rate(RecordingOptions options, int display_rate) {
+    if (options.format == RecordingFormat::Gif)
+        return options.quality == RecordingQuality::Standard ? 8 : options.quality == RecordingQuality::High ? 12 : 16;
+    return options.frames_per_second == 0 ? std::clamp(display_rate, 24, 120) : options.frames_per_second == 60 ? 60 : 30;
+}
+
+uint32_t recording_bitrate(Point size, int fps, RecordingQuality quality) {
+    const double factor = quality == RecordingQuality::Standard ? 0.095 : quality == RecordingQuality::High ? 0.16 : 0.24;
+    const double bit_rate = static_cast<double>(size.x) * size.y * fps * factor;
+    return static_cast<uint32_t>(std::clamp(bit_rate, 400'000.0, 54'000'000.0));
+}
+
+Image scale_recording_frame(const Image& source, Point size) {
+    if (source.empty() || size.x <= 0 || size.y <= 0) return {};
+    if (size == Point{source.width(), source.height()}) return source;
+    if (((size.x | size.y) & 1) == 0 &&
+        source.width() - size.x >= 0 && source.width() - size.x <= 1 &&
+        source.height() - size.y >= 0 && source.height() - size.y <= 1) {
+        return source.crop({0, 0, size.x, size.y});
+    }
+    Image scaled(size.x, size.y);
+    // A bounded four-tap box filter keeps text edges while avoiding a full-size intermediate.
+    std::vector<int> from(static_cast<size_t>(size.x)), to(static_cast<size_t>(size.x));
+    const auto sample = [](int index, int offset, int source_length, int dest_length) {
+        return std::min(source_length - 1, static_cast<int>((4ll * index + offset) * source_length / (4ll * dest_length)));
+    };
+    for (int x = 0; x < size.x; ++x) {
+        from[x] = sample(x, 1, source.width(), size.x);
+        to[x] = sample(x, 3, source.width(), size.x);
+    }
+    for (int y = 0; y < size.y; ++y) {
+        const auto* row_a = source.row(sample(y, 1, source.height(), size.y));
+        const auto* row_b = source.row(sample(y, 3, source.height(), size.y));
+        auto* out = scaled.row(y);
+        for (int x = 0; x < size.x; ++x) {
+            const uint32_t a = row_a[from[x]], b = row_a[to[x]], c = row_b[from[x]], d = row_b[to[x]];
+            const uint32_t rb = (((a & 0xff00ff) + (b & 0xff00ff) + (c & 0xff00ff) + (d & 0xff00ff) + 0x020002) >> 2) & 0xff00ff;
+            const uint32_t g = (((a & 0xff00) + (b & 0xff00) + (c & 0xff00) + (d & 0xff00) + 0x0200) >> 2) & 0xff00;
+            out[x] = 0xff000000u | rb | g;
+        }
+    }
+    return scaled;
+}
+
+size_t nv12_bytes(Point size) {
+    if (size.x <= 0 || size.y <= 0 || size.x % 2 || size.y % 2) return 0;
+    const auto pixels = static_cast<uint64_t>(size.x) * size.y;
+    if (pixels > Image::max_pixels) return 0;
+    return static_cast<size_t>(pixels + pixels / 2);
+}
+
+bool encode_nv12(const Image& source, std::span<uint8_t> destination) {
+    const auto bytes = nv12_bytes({source.width(), source.height()});
+    if (!bytes || destination.size() != bytes) return false;
+    const auto width = source.width();
+    auto* luma = destination.data();
+    auto* chroma = luma + source.pixels().size();
+    const auto red = [](uint32_t pixel) { return static_cast<int>((pixel >> 16) & 255); };
+    const auto green = [](uint32_t pixel) { return static_cast<int>((pixel >> 8) & 255); };
+    const auto blue = [](uint32_t pixel) { return static_cast<int>(pixel & 255); };
+    const auto y709 = [&](uint32_t pixel) {
+        return static_cast<uint8_t>(16 + ((47 * red(pixel) + 157 * green(pixel) + 16 * blue(pixel) + 128) >> 8));
+    };
+    for (int y = 0; y < source.height(); y += 2) {
+        const auto* top = source.row(y);
+        const auto* bottom = source.row(y + 1);
+        auto* first = luma + static_cast<size_t>(y) * width;
+        auto* second = first + width;
+        for (int x = 0; x < width; x += 2) {
+            const auto a = top[x], b = top[x + 1], c = bottom[x], d = bottom[x + 1];
+            first[x] = y709(a);
+            first[x + 1] = y709(b);
+            second[x] = y709(c);
+            second[x + 1] = y709(d);
+            const int r = red(a) + red(b) + red(c) + red(d);
+            const int g = green(a) + green(b) + green(c) + green(d);
+            const int bl = blue(a) + blue(b) + blue(c) + blue(d);
+            *chroma++ = static_cast<uint8_t>(128 + ((-26 * r - 87 * g + 113 * bl + 512) >> 10));
+            *chroma++ = static_cast<uint8_t>(128 + ((112 * r - 102 * g - 10 * bl + 512) >> 10));
+        }
+    }
+    return true;
+}
+
+void RecordingClock::resume(int64_t at) {
+    if (running_) return;
+    running_ = true;
+    segment_ = at;
+}
+
+void RecordingClock::pause(int64_t timestamp) {
+    if (!running_) return;
+    elapsed_ = at(timestamp);
+    running_ = false;
+}
+
+int64_t RecordingClock::at(int64_t timestamp) const {
+    return elapsed_ + (running_ ? std::max<int64_t>(0, timestamp - segment_) : 0);
+}
+
+} // namespace wsnip
