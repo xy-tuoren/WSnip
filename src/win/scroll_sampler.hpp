@@ -1,0 +1,50 @@
+#pragma once
+
+#include "core/scroll_stitcher.hpp"
+
+#include <windows.h>
+
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+namespace wsnip::win {
+
+inline constexpr UINT scroll_sample_ready = WM_APP + 21;
+
+struct ScrollUpdate {
+    ScrollStep step{ScrollStep::Unchanged};
+    ScrollPreview preview;
+    bool can_undo{};
+    bool capture_failed{};
+    bool finished{};
+    Image export_image;
+};
+
+class ScrollSampler {
+public:
+    ScrollSampler() = default;
+    ~ScrollSampler();
+    void start(HWND recipient, Rect region, int preview_cross, int preview_length);
+    void change_axis(ScrollAxis axis, int preview_cross, int preview_length);
+    void undo();
+    void finish();
+    void stop();
+    std::optional<ScrollUpdate> take();
+
+private:
+    struct Spec { ScrollAxis axis; int cross; int length; };
+    void run(HWND recipient, Rect region, Spec spec);
+    void publish(HWND recipient, ScrollUpdate update);
+
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::thread thread_;
+    std::optional<ScrollUpdate> pending_;
+    std::optional<Spec> new_spec_;
+    bool undo_{};
+    bool finish_{};
+    bool stop_{};
+};
+
+} // namespace wsnip::win

@@ -15,6 +15,27 @@ Rect desktop_bounds();
 Rect monitor_bounds(Point screen);
 Rect work_area(Point screen);
 int monitor_dpi(Point screen);
+// Keeps one bitmap and its DCs for the lifetime of a region sampling session.
+class ScreenGrabber {
+public:
+    explicit ScreenGrabber(Rect region);
+    ~ScreenGrabber();
+    ScreenGrabber(const ScreenGrabber&) = delete;
+    ScreenGrabber& operator=(const ScreenGrabber&) = delete;
+    bool ready() const { return bits_ && old_ && old_ != HGDI_ERROR; }
+    bool sample();
+    Image image() const;
+
+private:
+    Rect region_;
+    HDC desktop_{};
+    HDC context_{};
+    HBITMAP bitmap_{};
+    HGDIOBJ old_{};
+    void* bits_{};
+    bool sampled_{};
+};
+
 Image capture_screen(Rect screen);
 std::vector<WindowCandidate> capture_candidates(Rect screen);
 void set_excluded_from_capture(HWND hwnd);

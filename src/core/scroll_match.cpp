@@ -1,0 +1,282 @@
+#include "core/scroll_match.hpp"
+
+#include <cmath>
+#include <limits>
+#include <unordered_map>
+
+namespace wsnip::scroll_detail {
+namespace {
+constexpr unsigned full_mask = (1u << bands) - 1;
+constexpr int min_displacement_overlap = 20;
+
+int luma(uint32_t pixel) {
+    return static_cast<int>(((pixel >> 16) & 255) + 2 * ((pixel >> 8) & 255) + (pixel & 255));
+}
+
+int rgb_distance(uint32_t a, uint32_t b) {
+    int distance = 0;
+    for (int shift = 0; shift < 24; shift += 8)
+        distance += std::abs(static_cast<int>((a >> shift) & 255) - static_cast<int>((b >> shift) & 255));
+    return distance;
+}
+
+uint64_t signature(const Fingerprint& row, unsigned active) {
+    uint64_t hash = 14695981039346656037ull;
+    for (int i = 0; i < bands; ++i)
+        if (active & (1u << i)) hash = (hash ^ row[i].hash) * 1099511628211ull;
+    return hash;
+}
+
+bool detail(const Fingerprint& row, unsigned active) {
+    for (int i = 0; i < bands; ++i)
+        if ((active & (1u << i)) && row[i].range >= 20) return true;
+    return false;
+}
+
+bool horizontal_edge(const Fingerprint& a, const Fingerprint& b, unsigned active) {
+    int changed = 0, observed = 0;
+    for (int i = 0; i < bands; ++i) {
+        if (!(active & (1u << i))) continue;
+        ++observed;
+        if (std::abs(static_cast<int>(a[i].mean) - b[i].mean) > 24) ++changed;
+    }
+    return observed && changed * 3 >= observed * 2;
+}
+
+bool row_matches(const Fingerprint& a, const Fingerprint& b, unsigned active) {
+    for (int i = 0; i < bands; ++i)
+        if ((active & (1u << i)) && a[i].hash != b[i].hash) return false;
+    return true;
+}
+
+unsigned active_bands(const Frame& a, const Frame& b) {
+    unsigned result = 0;
+    const int height = a.image.height();
+    for (int y = 0; y < height && result != full_mask; ++y) {
+        for (int i = 0; i < bands; ++i)
+            if (a.rows[y][i].hash != b.rows[y][i].hash) result |= 1u << i;
+    }
+    return result;
+}
+
+int fixed_edge(const Frame& a, const Frame& b, unsigned active, bool reverse) {
+    const int height = a.image.height();
+    const int limit = height * 30 / 100;
+    int textured = 0;
+    int fixed_boundary = 0;
+    int last_content = 0;
+    int matched = 0;
+    for (int index = 0; index < limit; ++index) {
+        const int y = reverse ? height - 1 - index : index;
+        if (!row_matches(a.rows[y], b.rows[y], active)) break;
+        matched = index + 1;
+        const int next = reverse ? y - 1 : y + 1;
+        if (detail(a.rows[y], active)) { ++textured; last_content = matched; }
+        if (horizontal_edge(a.rows[y], a.rows[next], active) && horizontal_edge(b.rows[y], b.rows[next], active))
+            fixed_boundary = matched;
+    }
+    if (matched < 9 || matched == limit || textured < 3 || last_content < 3) return 0;
+    // The empty part of a document can also stand still. Keep the common color break after
+    // chrome, and avoid treating a plain run below the last header detail as fixed content.
+    if (fixed_boundary >= last_content - 1 && fixed_boundary >= 9) return fixed_boundary;
+    if (matched - last_content > 8) return 0;
+    if (textured * 4 < matched) return 0;
+    return matched;
+}
+
+struct RowEntry {
+    uint64_t key{};
+    bool textured{};
+};
+
+std::vector<RowEntry> entries(const Frame& frame, unsigned active) {
+    const int height = frame.image.height();
+    std::vector<RowEntry> result;
+    result.reserve(height);
+    for (int y = 0; y < height; ++y) {
+        const auto& row = frame.rows[y];
+        const bool edge = y > 0 && horizontal_edge(row, frame.rows[y - 1], active);
+        result.push_back({signature(row, active), detail(row, active) || edge});
+    }
+    return result;
+}
+
+struct Candidate {
+    int dy{};
+    double score{std::numeric_limits<double>::infinity()};
+};
+
+Candidate verify(const std::vector<RowEntry>& a, const std::vector<RowEntry>& b, int top, int bottom,
+                 int dy, int min_overlap, int predicted, const Frame& frame_a, const Frame& frame_b, unsigned active) {
+    const int start = std::max(top, top - dy);
+    const int end = std::min(bottom, bottom - dy);
+    if (end - start < min_overlap) return {};
+    int matching_detail = 0, differing_detail = 0, differing_rows = 0;
+    for (int y = start; y < end; ++y) {
+        const auto& first = a[y + dy];
+        const auto& second = b[y];
+        if (first.key == second.key) {
+            if (first.textured && second.textured) ++matching_detail;
+        } else {
+            ++differing_rows;
+            if (first.textured || second.textured) ++differing_detail;
+        }
+    }
+    if (matching_detail < 3 || differing_rows > std::max(2, (end - start) / 7) ||
+        differing_detail > std::max(2, matching_detail / 3)) return {};
+
+    double exact_error = 0;
+    if (differing_rows) {
+        const int width = scrollbar_start(frame_a.image.width());
+        int probes = 0;
+        for (int y = start; y < end; ++y) {
+            if (a[y + dy].key == b[y].key) continue;
+            const auto from = frame_a.image.row(y + dy);
+            const auto to = frame_b.image.row(y);
+            for (int lane = 0; lane < bands; ++lane) {
+                if (!(active & (1u << lane))) continue;
+                for (int x = (lane * width) / bands; x < ((lane + 1) * width) / bands; x += 2) {
+                    exact_error += rgb_distance(from[x], to[x]);
+                    ++probes;
+                }
+            }
+        }
+        if (probes) exact_error = exact_error / probes * differing_rows / (end - start);
+        if (exact_error > 8.0) return {};
+    }
+    const double texture_error = static_cast<double>(differing_detail) / (matching_detail + differing_detail);
+    const double travel_penalty = std::min(1000, std::abs(predicted - dy)) * 0.00001;
+    return {dy, exact_error + texture_error + travel_penalty + 0.006 / matching_detail};
+}
+} // namespace
+
+int scrollbar_start(int width) { return std::max(1, width - std::clamp(width / 18, 10, 42)); }
+
+Frame::Frame(Image pixels) : image(std::move(pixels)) {
+    const int width = scrollbar_start(image.width());
+    rows.resize(image.height());
+    for (int y = 0; y < image.height(); ++y) {
+        const auto row = image.row(y);
+        for (int band = 0; band < bands; ++band) {
+            const int first = band * width / bands;
+            const int end = std::max(first + 1, (band + 1) * width / bands);
+            uint32_t hash = 2166136261u;
+            int sum = 0, low = 1020, high = 0;
+            for (int x = first; x < end; ++x) {
+                hash = (hash ^ (row[x] & 0xffffffu)) * 16777619u;
+                const auto value = luma(row[x]);
+                sum += value;
+                low = std::min(low, value);
+                high = std::max(high, value);
+            }
+            rows[y][band] = {hash, static_cast<uint16_t>(sum / (end - first)), static_cast<uint16_t>(high - low)};
+        }
+    }
+}
+
+std::optional<Match> match(const Frame& a, const Frame& b, Margins locked, int predicted, bool detect_fixed) {
+    const auto active = active_bands(a, b);
+    if (!active) return Match{0, locked};
+    const int height = a.image.height();
+    const Margins detected = detect_fixed
+        ? Margins{fixed_edge(a, b, active, false), fixed_edge(a, b, active, true)} : Margins{};
+    const Margins fixed{std::max(locked.top, detected.top), std::max(locked.bottom, detected.bottom)};
+    const int top = fixed.top, bottom = height - fixed.bottom;
+    const int min_overlap = std::max(min_displacement_overlap, (bottom - top) * 12 / 100);
+    const int travel = bottom - top - min_overlap;
+    if (travel < 1) return {};
+    const auto past = entries(a, active);
+    const auto now = entries(b, active);
+    std::unordered_map<uint64_t, std::vector<int>> previous_rows;
+    previous_rows.reserve(static_cast<size_t>(bottom - top));
+    for (int y = top; y < bottom; ++y)
+        if (past[y].textured) previous_rows[past[y].key].push_back(y);
+    std::vector<int> votes(static_cast<size_t>(2 * travel + 1));
+    for (int y = top; y < bottom; ++y) {
+        if (!now[y].textured) continue;
+        const auto found = previous_rows.find(now[y].key);
+        if (found == previous_rows.end()) continue;
+        for (auto old_y : found->second) {
+            const int delta = old_y - y;
+            if (std::abs(delta) <= travel) ++votes[delta + travel];
+        }
+    }
+    std::vector<int> finalists;
+    finalists.reserve(votes.size());
+    for (int dy = -travel; dy <= travel; ++dy)
+        if (votes[dy + travel] >= 3) finalists.push_back(dy);
+    const auto consider_count = std::min<size_t>(finalists.size(), 32);
+    std::partial_sort(finalists.begin(), finalists.begin() + static_cast<ptrdiff_t>(consider_count), finalists.end(),
+        [&](int one, int two) {
+            if (votes[one + travel] != votes[two + travel]) return votes[one + travel] > votes[two + travel];
+            return std::abs(predicted - one) < std::abs(predicted - two);
+        });
+    Candidate best;
+    for (size_t i = 0; i < consider_count; ++i) {
+        const auto checked = verify(past, now, top, bottom, finalists[i], min_overlap, predicted, a, b, active);
+        if (checked.score < best.score) best = checked;
+    }
+    if (!std::isfinite(best.score)) return {};
+    return Match{best.dy, best.dy == 0 ? locked : fixed};
+}
+
+std::optional<int> infer_blank_displacement(const Frame& a, const Frame& b, Margins locked, int predicted) {
+    const auto active = active_bands(a, b);
+    if (!active || predicted == 0) return {};
+    const int top = locked.top, bottom = a.image.height() - locked.bottom;
+    const int travel = bottom - top - std::max(min_displacement_overlap, (bottom - top) * 12 / 100);
+    if (std::abs(predicted) > travel) return {};
+    const int sign = predicted > 0 ? 1 : -1;
+    const int tolerance = std::max(9, std::abs(predicted) / 4);
+    for (int distance = 0; distance <= tolerance; ++distance) {
+        for (const int dy : {predicted - distance, predicted + distance}) {
+            if (dy * sign <= 0 || std::abs(dy) > travel) continue;
+            bool blank = true;
+            for (int y = std::max(top, top - dy); y < std::min(bottom, bottom - dy); ++y) {
+                if (detail(a.rows[y + dy], active) || detail(b.rows[y], active) ||
+                    !row_matches(a.rows[y + dy], b.rows[y], active)) { blank = false; break; }
+            }
+            if (blank) return dy;
+        }
+    }
+    return {};
+}
+
+void clean_scrollbar(uint32_t* stored, const uint32_t* incoming, int width, int& polarity) {
+    const int start = scrollbar_start(width);
+    // An animated object away from the right edge cannot be repaired as a scrollbar.
+    int start_diff = -1, end_diff = -1;
+    int edges_a = 0, edges_b = 0, brightness = 0;
+    int low_a = 1020, low_b = 1020, high_a = 0, high_b = 0;
+    for (int x = std::max(1, start); x < width; ++x) {
+        if (rgb_distance(stored[x], incoming[x]) > 12) {
+            if (start_diff < 0) start_diff = x;
+            end_diff = x;
+            brightness += luma(stored[x]) - luma(incoming[x]);
+        }
+        edges_a += rgb_distance(stored[x], stored[x - 1]);
+        edges_b += rgb_distance(incoming[x], incoming[x - 1]);
+    }
+    if (start_diff < start || end_diff <= start_diff || end_diff - start_diff >= std::min(16, width - start - 1)) return;
+    for (int x = start_diff; x <= end_diff; ++x) {
+        const auto a = luma(stored[x]), b = luma(incoming[x]);
+        low_a = std::min(low_a, a); high_a = std::max(high_a, a);
+        low_b = std::min(low_b, b); high_b = std::max(high_b, b);
+    }
+    bool covered = false;
+    if (std::min(edges_a, edges_b) <= 8 && std::abs(edges_a - edges_b) > 32) {
+        covered = edges_a > edges_b;
+        polarity = std::clamp(polarity + ((brightness > 0) == covered ? 1 : -1), -48, 48);
+    } else if (const auto contrast = (high_a - low_a) - (high_b - low_b); std::abs(contrast) > 72) {
+        // Where the thumb straddles text and background, the blended copy has lower
+        // contrast within the changing run, even if its average brightness went up.
+        covered = contrast < 0;
+    } else if (std::abs(polarity) >= 3) {
+        covered = polarity > 0 ? brightness > 24 : brightness < -24;
+    } else if (std::abs(edges_a - edges_b) > 40) {
+        covered = edges_a > edges_b;
+    }
+    if (covered) std::copy(incoming + start_diff, incoming + end_diff + 1, stored + start_diff);
+}
+
+} // namespace wsnip::scroll_detail

@@ -1,0 +1,78 @@
+#pragma once
+
+#include "win/long_shot_layout.hpp"
+#include "win/overlay.hpp"
+#include "win/scroll_sampler.hpp"
+
+namespace wsnip::win {
+
+class LongShot {
+public:
+    LongShot(HWND host, Rect region, const Preferences& prefs);
+    ~LongShot();
+    bool open();
+    bool route(MSG& msg);
+    void focus_controls();
+    HWND window() const { return controls_.hwnd; }
+    std::optional<SelectionResult> take_result() { return std::move(result_); }
+    bool capture_failed() const { return capture_failed_; }
+
+private:
+    enum class Action { Auto, Axis, Undo, Pin, Save, Cancel, Copy };
+    enum class Part { Frame, Preview, Controls };
+    struct Panel { LongShot* owner; Part kind; HWND hwnd{}; };
+
+    static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
+    LRESULT message(Panel& panel, UINT msg, WPARAM wp, LPARAM lp);
+    bool create_panel(Panel& panel, Rect bounds, const wchar_t* title);
+    void paint(Panel& panel);
+    void paint_button(const DRAWITEMSTRUCT& item);
+    void update_labels();
+    void sample_update();
+    void act(Action action);
+    void finish(std::optional<Output> output);
+    void close();
+    void auto_scroll();
+    void stop_auto();
+    void start_auto();
+    void hide_panels();
+    Point preview_budget() const;
+    const wchar_t* caption(Action action) const;
+    const wchar_t* status() const;
+
+    HWND host_{};
+    Rect region_;
+    Rect work_;
+    const Preferences& prefs_;
+    int dpi_{96};
+    Panel frame_{this, Part::Frame};
+    Panel preview_panel_{this, Part::Preview};
+    Panel controls_{this, Part::Controls};
+    std::array<HWND, scroll_button_count> buttons_{};
+    HWND status_{};
+    std::wstring displayed_status_;
+    HFONT font_{};
+    HBRUSH panel_brush_{};
+    Palette palette_;
+    Graphics graphics_;
+    WindowSurface preview_surface_;
+    ScrollPreview preview_;
+    LongShotLayout layout_;
+    ScrollSampler sampler_;
+    ScrollAxis axis_{ScrollAxis::Vertical};
+    ScrollStep step_{ScrollStep::Unchanged};
+    HWND auto_target_{};
+    ULONGLONG last_growth_{};
+    bool automatic_{};
+    bool auto_waiting_{};
+    bool auto_stalled_{};
+    bool sent_wheel_{};
+    bool hotkey_registered_{};
+    bool can_undo_{};
+    bool capture_failed_{};
+    bool ended_{};
+    std::optional<Output> exporting_;
+    std::optional<SelectionResult> result_;
+};
+
+} // namespace wsnip::win

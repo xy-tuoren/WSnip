@@ -14,12 +14,15 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_library(wsnip_core STATIC
     src/core/document.cpp
     src/core/image.cpp
+    src/core/scroll_match.cpp
+    src/core/scroll_stitcher.cpp
 )
 target_include_directories(wsnip_core PUBLIC src)
 
 add_library(wsnip_win STATIC
     src/win/graphics.cpp
     src/win/image_io.cpp
+    src/win/long_shot_layout.cpp
     src/win/preferences.cpp
     src/win/screen.cpp
     src/win/selection_view.cpp
@@ -31,6 +34,8 @@ target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN
 add_executable(WSnip WIN32
     src/win/app.cpp
     src/win/overlay.cpp
+    src/win/long_shot.cpp
+    src/win/scroll_sampler.cpp
     src/win/pin.cpp
     src/win/settings.cpp
     resources/wsnip.rc
@@ -53,9 +58,15 @@ if(BUILD_TESTING)
         target_link_options(WSnipTests PRIVATE -static)
     endif()
     add_test(NAME WSnipTests COMMAND WSnipTests)
+    add_executable(WSnipScrollTests tests/scroll.cpp src/win/long_shot_layout.cpp)
+    target_link_libraries(WSnipScrollTests PRIVATE wsnip_core)
+    if(MINGW)
+        target_link_options(WSnipScrollTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipScrollTests COMMAND WSnipScrollTests)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

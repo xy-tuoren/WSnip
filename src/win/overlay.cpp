@@ -1,4 +1,5 @@
 #include "win/overlay.hpp"
+#include "win/long_shot_layout.hpp"
 #include "win/messages.hpp"
 
 #include <commctrl.h>
@@ -47,9 +48,9 @@ void shade_outside(Painter& pen, Rect full, Rect selection, D2D1_COLOR_F shade) 
 } // namespace
 
 Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
-                 const Preferences& preferences, bool pin_on_enter, bool editing_pin, bool cropping_pin)
+                 const Preferences& preferences, bool pin_on_enter, bool editing_pin, bool cropping_pin, bool start_scroll)
     : host_(host), screen_(screen), frozen_(std::move(frozen)), prefs_(preferences), editing_pin_(editing_pin),
-      cropping_pin_(cropping_pin), windows_(std::move(windows)), palette_(Palette::load(preferences.appearance)), auto_snap_(preferences.auto_snap) {
+      cropping_pin_(cropping_pin), start_scroll_(start_scroll), windows_(std::move(windows)), palette_(Palette::load(preferences.appearance)), auto_snap_(preferences.auto_snap) {
     tools_.pin_on_enter = pin_on_enter;
     for (auto& candidate : windows_) candidate.bounds = local(candidate.bounds);
 }
@@ -189,13 +190,14 @@ void Overlay::refresh_layout() {
     const bool showing_toolbar = !selection_.empty() && drag_ != Drag::MakeSelection &&
         drag_ != Drag::MoveSelection && drag_ != Drag::ResizeSelection;
     layout_ = layout_toolbar(showing_toolbar ? selection_ : Rect{}, available_, scale,
-                             tools_.active != Tool::Select, tools_.pin_on_enter);
+                             tools_.active != Tool::Select, tools_.pin_on_enter, !editing_pin_);
 }
 
 void Overlay::update_selection(Rect value) {
     const auto old = unite(selection_, ui_bounds());
     const auto snap_bounds = unite(tentative_, selection_label_bounds(tentative_, available_, dpi(), true));
     selection_ = intersect(value, frozen_.bounds());
+    scroll_region_invalid_ = false;
     tentative_ = {};
     refresh_layout();
     invalidate(unite(unite(old, snap_bounds), unite(selection_, ui_bounds())));
@@ -222,17 +224,20 @@ void Overlay::update_snap(Point p) {
 }
 
 void Overlay::paint_tip(Painter& pen, Point cursor) {
-    if (!prefs_.hints || drag_ != Drag::None) return;
+    if ((!prefs_.hints && !scroll_region_invalid_ && !start_scroll_) || drag_ != Drag::None) return;
     const auto scale = dpi() / 96.0f;
     std::wstring caption;
     Rect area;
-    if (tools_.hover || tools_.focus) {
+    if (!scroll_region_invalid_ && (tools_.hover || tools_.focus)) {
         const auto target = tools_.hover ? *tools_.hover : *tools_.focus;
         area = layout_.frame(target);
         caption = item_label(target, prefs_.chinese());
         if (editing_pin_ && (target == Item::Pin || target == Item::Copy)) caption = prefs_.label(L"应用修改 · Enter", L"Apply edits · Enter");
-    } else if (selection_.empty()) {
-        caption = prefs_.label(L"拖动框选   ·   Esc 取消", L"Drag to select   ·   Esc to cancel");
+    } else if (scroll_region_invalid_ || selection_.empty()) {
+        if (scroll_region_invalid_) caption = prefs_.label(L"请在单屏内框选至少 48 × 64 DIP，并留出操作栏空间。",
+            L"Select at least 48 × 64 on one display and leave room for the controls.");
+        else if (start_scroll_) caption = prefs_.label(L"框选要滚动的区域 · Esc 取消", L"Select a scrolling region · Esc to cancel");
+        else caption = prefs_.label(L"拖动框选   ·   Esc 取消", L"Drag to select   ·   Esc to cancel");
         area = {available_.left + available_.width() / 2, available_.top + dip(66, dpi()),
                 available_.left + available_.width() / 2, available_.top + dip(66, dpi())};
     } else return;
@@ -428,6 +433,8 @@ void Overlay::release(Point p) {
     const auto old_toolbar = ui_bounds();
     refresh_layout();
     invalidate(unite(selection_, unite(old_toolbar, ui_bounds())));
+    if (start_scroll_ && !selection_.empty() && (prior == Drag::MakeSelection || prior == Drag::ResizeSelection || prior == Drag::MoveSelection))
+        finish(Output::Scroll);
 }
 
 void Overlay::cancel_drag() {
@@ -461,6 +468,7 @@ void Overlay::act(Item item) {
         case Item::Redo: document_.redo(); selected_.reset(); break;
         case Item::Pin: finish(editing_pin_ ? Output::Apply : Output::Pin); return;
         case Item::Copy: finish(editing_pin_ ? Output::Apply : Output::Copy); return;
+        case Item::LongShot: if (!editing_pin_) finish(Output::Scroll); return;
         case Item::Save: finish(down(VK_SHIFT) ? Output::SaveAs : Output::Save); return;
         case Item::Cancel: finish({}); return;
         case Item::MatchWindow:
@@ -534,7 +542,8 @@ void Overlay::key(UINT key_code) {
     }
     switch (key_code) {
     case VK_RETURN:
-        if (shift && !editing_pin_) act(Item::MatchWindow);
+        if (start_scroll_) finish(Output::Scroll);
+        else if (shift && !editing_pin_) act(Item::MatchWindow);
         else finish(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy);
         break;
     case 'C': finish(Output::Copy); break;
@@ -555,6 +564,7 @@ void Overlay::key(UINT key_code) {
     case '9': act(Item::Spotlight); break;
     case 'M': act(Item::Mosaic); break;
     case 'H': act(Item::Blur); break;
+    case 'L': act(Item::LongShot); break;
     case 'E': act(Item::Eraser); break;
     case VK_DELETE: case VK_BACK:
         if (selected_) {
@@ -651,8 +661,17 @@ void Overlay::end_text(bool accept) {
 
 void Overlay::finish(std::optional<Output> action) {
     if (ended_ || (action && selection_.empty())) return;
-    ended_ = true;
-    if (action) {
+    if (action == Output::Scroll) {
+        const auto region = selection_.offset(screen_.left, screen_.top);
+        const auto monitor = monitor_bounds(handle_point(region, Handle::None));
+        if (region.width() < dip(48, dpi()) || region.height() < dip(64, dpi()) ||
+            intersect(region, monitor) != region || layout_long_shot(region, work_area(handle_point(region, Handle::None)), dpi(), false).controls.empty()) {
+            scroll_region_invalid_ = true;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        result_ = SelectionResult{Output::Scroll, {}, region};
+    } else if (action) {
         try {
             end_text(true);
             const auto watermark = tools_.watermark ? std::wstring_view(prefs_.watermark) : std::wstring_view{};
@@ -662,6 +681,7 @@ void Overlay::finish(std::optional<Output> action) {
             result_ = SelectionResult{*action, {}, {}};
         }
     }
+    ended_ = true;
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();
     ShowWindow(hwnd_, SW_HIDE);

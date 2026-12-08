@@ -21,6 +21,31 @@ HCURSOR cursor_for(Handle handle) {
     }
 }
 
+bool prepare_preview(WindowSurface& surface, const Graphics& graphics, HWND window, const Image& image) {
+    if (!surface.open(graphics, window, {}, false)) return false;
+    if (surface.bitmap) return true;
+    const int limit = static_cast<int>(surface.target->GetMaximumBitmapSize());
+    const int largest = std::max(image.width(), image.height());
+    if (image.empty() || limit <= 0) return false;
+    if (largest <= limit) {
+        surface.bitmap = make_bitmap(*surface.target.Get(), image);
+        if (surface.bitmap) return true;
+    }
+    // Long screenshots can exceed the GPU's texture size. Only the pin's display
+    // is downsampled. Save and copy keep the original pixel buffer.
+    const double scale = std::min(limit, 4096) / static_cast<double>(std::max(largest, 1));
+    const int w = std::max(1, static_cast<int>(image.width() * std::min(scale, 0.5)));
+    const int h = std::max(1, static_cast<int>(image.height() * std::min(scale, 0.5)));
+    Image preview(w, h);
+    for (int y = 0; y < h; ++y) {
+        const auto* src = image.row(static_cast<int>(static_cast<int64_t>(y) * image.height() / h));
+        auto* dst = preview.row(y);
+        for (int x = 0; x < w; ++x) dst[x] = src[static_cast<int>(static_cast<int64_t>(x) * image.width() / w)];
+    }
+    surface.bitmap = make_bitmap(*surface.target.Get(), preview);
+    return surface.bitmap != nullptr;
+}
+
 Rect size_from_anchor(Rect original, int w, int h, Point anchor, Handle grip) {
     int left = anchor.x - w / 2;
     int top = anchor.y - h / 2;
@@ -103,7 +128,7 @@ bool Pin::open(Rect captured) {
     hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, class_name,
                             prefs_.label(L"WSnip 桌面贴图", L"WSnip desktop pin"), WS_POPUP,
                             placed.left, placed.top, placed.width(), placed.height(), nullptr, nullptr, cls.hInstance, this);
-    if (!hwnd_ || !surface_.open(graphics_, hwnd_, image_)) return false;
+    if (!hwnd_ || !prepare_preview(surface_, graphics_, hwnd_, image_)) return false;
     show(true);
     return true;
 }
@@ -226,7 +251,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
 void Pin::paint() {
     PAINTSTRUCT paint{};
     BeginPaint(hwnd_, &paint);
-    if (surface_.open(graphics_, hwnd_, image_)) {
+    if (prepare_preview(surface_, graphics_, hwnd_, image_)) {
         RECT client{};
         GetClientRect(hwnd_, &client);
         auto& target = *surface_.target.Get();

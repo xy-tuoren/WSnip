@@ -1,0 +1,68 @@
+#pragma once
+
+#include "core/scroll_match.hpp"
+
+#include <deque>
+#include <map>
+
+namespace wsnip {
+
+enum class ScrollAxis { Vertical, Horizontal };
+enum class ScrollStep { Unchanged, Started, Revisited, Extended, LostOverlap, Limit };
+
+struct ScrollPreview {
+    Image image;
+    Rect viewport;
+    Point output_size;
+};
+
+// A viewport coordinate system anchored at the first frame. Rows can be added at either end.
+// The caller serializes capture, ingest, and export. All dimensions use physical pixels.
+class ScrollStitcher {
+public:
+    explicit ScrollStitcher(ScrollAxis axis = ScrollAxis::Vertical, int max_length = 24'000,
+                            uint64_t max_pixels = 64ull * 1024 * 1024);
+    ScrollStep ingest(Image frame);
+    bool undo();
+    bool can_undo() const { return !undo_.empty(); }
+    int position() const { return position_; }
+    Point output_size() const;
+    ScrollPreview preview(int cross_pixels, int along_pixels) const;
+    Image finish() const;
+
+private:
+    using Frame = scroll_detail::Frame;
+    using Margins = scroll_detail::Margins;
+    struct Span { int first; int last; };
+
+    ScrollStep commit(Frame frame, int offset);
+    void configure_margins(Margins fixed);
+    const uint32_t* body_row(int y) const;
+    const uint32_t* output_row(int y) const;
+    void crop_body(int first, int end);
+    void repair_overlap(const Frame& current, int offset);
+    std::optional<int> find_nearby(const Frame& frame) const;
+    Image known_frame(int offset) const;
+    Rect viewport_in_output() const;
+
+    ScrollAxis axis_;
+    int max_length_;
+    uint64_t max_pixels_;
+    int width_{};
+    int height_{};
+    int position_{};
+    int motion_{};
+    int polarity_{};
+    Margins fixed_;
+    Span span_{};
+    std::map<int, Image> strips_;
+    Image header_;
+    Image footer_;
+    std::deque<Span> undo_;
+    std::optional<Frame> previous_;
+    std::optional<Frame> lost_;
+};
+
+Image transpose(const Image& pixels);
+
+} // namespace wsnip

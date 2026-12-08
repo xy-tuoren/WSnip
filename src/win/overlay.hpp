@@ -6,7 +6,7 @@
 
 namespace wsnip::win {
 
-enum class Output { Copy, Pin, Save, SaveAs, Apply };
+enum class Output { Copy, Pin, Save, SaveAs, Apply, Scroll };
 
 struct SelectionResult {
     Output action;
@@ -17,7 +17,7 @@ struct SelectionResult {
 class Overlay {
 public:
     Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
-            const Preferences& preferences, bool pin_on_enter, bool editing_pin = false, bool cropping_pin = false);
+            const Preferences& preferences, bool pin_on_enter, bool editing_pin = false, bool cropping_pin = false, bool start_scroll = false);
     ~Overlay();
     bool open(Rect initial = {});
     std::optional<SelectionResult> take_result() { return std::move(result_); }
@@ -62,6 +62,8 @@ private:
     const Preferences& prefs_;
     bool editing_pin_{};
     bool cropping_pin_{};
+    bool start_scroll_{};
+    bool scroll_region_invalid_{};
     std::vector<WindowCandidate> windows_;
     Graphics graphics_;
     WindowSurface surface_;

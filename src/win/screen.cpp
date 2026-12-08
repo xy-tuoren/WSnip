@@ -8,23 +8,6 @@ namespace wsnip::win {
 namespace {
 HMONITOR monitor_at(Point screen) { return MonitorFromPoint({screen.x, screen.y}, MONITOR_DEFAULTTONEAREST); }
 
-struct DesktopDC {
-    HDC value{GetDC(nullptr)};
-    ~DesktopDC() { if (value) ReleaseDC(nullptr, value); }
-};
-
-struct Dib {
-    HDC context{};
-    HBITMAP bitmap{};
-    HGDIOBJ old{};
-    void* bits{};
-    ~Dib() {
-        if (old && old != HGDI_ERROR) SelectObject(context, old);
-        if (bitmap) DeleteObject(bitmap);
-        if (context) DeleteDC(context);
-    }
-};
-
 MONITORINFO monitor_details(Point screen) {
     MONITORINFO info{};
     info.cbSize = sizeof(info);
@@ -68,31 +51,48 @@ int monitor_dpi(Point screen) {
     return static_cast<int>(x);
 }
 
-Image capture_screen(Rect screen) {
-    if (screen.empty() || static_cast<uint64_t>(screen.width()) * screen.height() > Image::max_pixels) return {};
-    DesktopDC dc;
-    if (!dc.value) return {};
-    Dib dib;
-    dib.context = CreateCompatibleDC(dc.value);
-    if (!dib.context) return {};
+ScreenGrabber::ScreenGrabber(Rect region) : region_(region) {
+    if (region.empty() || static_cast<uint64_t>(region.width()) * region.height() > Image::max_pixels) return;
+    desktop_ = GetDC(nullptr);
+    if (!desktop_) return;
+    context_ = CreateCompatibleDC(desktop_);
+    if (!context_) return;
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = screen.width();
-    info.bmiHeader.biHeight = -screen.height();
+    info.bmiHeader.biWidth = region.width();
+    info.bmiHeader.biHeight = -region.height();
     info.bmiHeader.biPlanes = 1;
     info.bmiHeader.biBitCount = 32;
     info.bmiHeader.biCompression = BI_RGB;
-    dib.bitmap = CreateDIBSection(dc.value, &info, DIB_RGB_COLORS, &dib.bits, nullptr, 0);
-    if (!dib.bitmap || !dib.bits) return {};
-    dib.old = SelectObject(dib.context, dib.bitmap);
-    if (!dib.old || dib.old == HGDI_ERROR) return {};
-    if (!BitBlt(dib.context, 0, 0, screen.width(), screen.height(), dc.value, screen.left, screen.top,
-                SRCCOPY | CAPTUREBLT)) return {};
-    GdiFlush();
-    Image image(screen.width(), screen.height());
-    std::memcpy(image.pixels().data(), dib.bits, image.pixels().size_bytes());
-    image.make_opaque();
-    return image;
+    bitmap_ = CreateDIBSection(desktop_, &info, DIB_RGB_COLORS, &bits_, nullptr, 0);
+    if (bitmap_ && bits_) old_ = SelectObject(context_, bitmap_);
+}
+
+ScreenGrabber::~ScreenGrabber() {
+    if (old_ && old_ != HGDI_ERROR) SelectObject(context_, old_);
+    if (bitmap_) DeleteObject(bitmap_);
+    if (context_) DeleteDC(context_);
+    if (desktop_) ReleaseDC(nullptr, desktop_);
+}
+
+bool ScreenGrabber::sample() {
+    sampled_ = ready() && BitBlt(context_, 0, 0, region_.width(), region_.height(), desktop_,
+                                region_.left, region_.top, SRCCOPY | CAPTUREBLT);
+    if (sampled_) GdiFlush();
+    return sampled_;
+}
+
+Image ScreenGrabber::image() const {
+    if (!sampled_) return {};
+    Image result(region_.width(), region_.height());
+    std::memcpy(result.pixels().data(), bits_, result.pixels().size_bytes());
+    result.make_opaque();
+    return result;
+}
+
+Image capture_screen(Rect screen) {
+    ScreenGrabber grabber(screen);
+    return grabber.sample() ? grabber.image() : Image{};
 }
 
 std::vector<WindowCandidate> capture_candidates(Rect screen) {

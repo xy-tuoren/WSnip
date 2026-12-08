@@ -1,0 +1,450 @@
+#include "win/long_shot.hpp"
+#include "win/messages.hpp"
+
+#include <dwmapi.h>
+
+namespace wsnip::win {
+namespace {
+constexpr auto window_class = L"WSnip.LongShot";
+constexpr int button_base = 400;
+constexpr UINT_PTR wheel_timer = 1;
+constexpr int focus_hotkey = 1;
+
+COLORREF rgb(D2D1_COLOR_F value) {
+    return RGB(static_cast<int>(value.r * 255 + 0.5f), static_cast<int>(value.g * 255 + 0.5f),
+               static_cast<int>(value.b * 255 + 0.5f));
+}
+
+void fill_color(HDC dc, RECT area, D2D1_COLOR_F value) {
+    const auto brush = CreateSolidBrush(rgb(value));
+    if (!brush) return;
+    FillRect(dc, &area, brush);
+    DeleteObject(brush);
+}
+
+class PaintScope {
+public:
+    explicit PaintScope(HWND window) : window_(window), dc_(BeginPaint(window_, &paint_)) {}
+    ~PaintScope() { EndPaint(window_, &paint_); }
+    HDC dc() const { return dc_; }
+    RECT dirty() const { return paint_.rcPaint; }
+private:
+    HWND window_;
+    PAINTSTRUCT paint_{};
+    HDC dc_{};
+};
+
+std::wstring dimensions(Point size) {
+    return std::to_wstring(size.x) + L" × " + std::to_wstring(size.y) + L" px";
+}
+} // namespace
+
+LongShot::LongShot(HWND host, Rect region, const Preferences& prefs)
+    : host_(host), region_(region), prefs_(prefs) {}
+
+LongShot::~LongShot() {
+    stop_auto();
+    sampler_.stop();
+    if (hotkey_registered_ && controls_.hwnd) UnregisterHotKey(controls_.hwnd, focus_hotkey);
+    for (const auto* panel : {&controls_, &preview_panel_, &frame_})
+        if (panel->hwnd) DestroyWindow(panel->hwnd);
+    if (font_) DeleteObject(font_);
+    if (panel_brush_) DeleteObject(panel_brush_);
+}
+
+bool LongShot::create_panel(Panel& panel, Rect bounds, const wchar_t* title) {
+    const bool controls = panel.kind == Part::Controls;
+    DWORD style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+    if (controls) style |= WS_EX_CONTROLPARENT;
+    if (panel.kind == Part::Frame) style |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    panel.hwnd = CreateWindowExW(style, window_class, title, WS_POPUP | (controls ? WS_CLIPCHILDREN : 0),
+        bounds.left, bounds.top, bounds.width(), bounds.height(), nullptr, nullptr, GetModuleHandleW(nullptr), &panel);
+    if (!panel.hwnd) return false;
+    set_excluded_from_capture(panel.hwnd);
+    if (panel.kind != Part::Frame) {
+        const DWM_WINDOW_CORNER_PREFERENCE round = DWMWCP_ROUND;
+        DwmSetWindowAttribute(panel.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round, sizeof(round));
+    }
+    return true;
+}
+
+bool LongShot::open() {
+    const auto center = handle_point(region_, Handle::None);
+    dpi_ = monitor_dpi(center);
+    work_ = work_area(center);
+    layout_ = layout_long_shot(region_, work_, dpi_, false);
+    if (layout_.controls.empty() || !graphics_.open()) return false;
+    palette_ = Palette::load(prefs_.appearance);
+    panel_brush_ = CreateSolidBrush(rgb(palette_.panel));
+    if (!panel_brush_) return false;
+
+    WNDCLASSEXW cls{};
+    cls.cbSize = sizeof(cls);
+    cls.lpfnWndProc = dispatch;
+    cls.hInstance = GetModuleHandleW(nullptr);
+    cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    cls.lpszClassName = window_class;
+    if (!RegisterClassExW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+    const int edge = dip(2, dpi_);
+    const auto outer = region_.inflated(edge);
+    if (!create_panel(frame_, outer, L"WSnip") ||
+        !create_panel(controls_, layout_.controls, prefs_.label(L"长截图操作栏", L"Scrolling capture controls"))) return false;
+    if (!create_panel(preview_panel_, layout_.preview.empty() ? Rect{work_.left, work_.top, work_.left + 1, work_.top + 1} : layout_.preview,
+                      prefs_.label(L"长图预览", L"Scrolling capture preview"))) return false;
+
+    const auto rim = CreateRectRgn(0, 0, outer.width(), outer.height());
+    const auto hole = CreateRectRgn(edge, edge, outer.width() - edge, outer.height() - edge);
+    const bool has_ring = rim && hole && CombineRgn(rim, rim, hole, RGN_DIFF) != ERROR;
+    if (hole) DeleteObject(hole);
+    if (!has_ring || !SetWindowRgn(frame_.hwnd, rim, FALSE)) {
+        if (rim) DeleteObject(rim);
+        return false;
+    }
+    if (!SetLayeredWindowAttributes(frame_.hwnd, 0, 255, LWA_ALPHA)) return false;
+
+    font_ = CreateFontW(-dip(12, dpi_), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    const auto font = font_ ? reinterpret_cast<WPARAM>(font_) : reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT));
+    const auto label = layout_.status;
+    status_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+        label.left, label.top, label.width(), label.height(), controls_.hwnd, nullptr, cls.hInstance, nullptr);
+    if (!status_) return false;
+    SendMessageW(status_, WM_SETFONT, font, FALSE);
+    for (int i = 0; i < scroll_button_count; ++i) {
+        const auto position = layout_.buttons[static_cast<size_t>(i)];
+        buttons_[i] = CreateWindowExW(0, L"BUTTON", caption(static_cast<Action>(i)),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            position.left, position.top, position.width(), position.height(), controls_.hwnd,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(button_base + i)), cls.hInstance, nullptr);
+        if (!buttons_[i]) return false;
+        SendMessageW(buttons_[i], WM_SETFONT, font, FALSE);
+    }
+    hotkey_registered_ = RegisterHotKey(controls_.hwnd, focus_hotkey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'L') != FALSE;
+    EnableWindow(buttons_[static_cast<size_t>(Action::Auto)], FALSE);
+    EnableWindow(buttons_[static_cast<size_t>(Action::Undo)], FALSE);
+    update_labels();
+    for (const auto* panel : {&frame_, &controls_, &preview_panel_}) {
+        if (panel == &preview_panel_ && layout_.preview.empty()) continue;
+        SetWindowPos(panel->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    const auto budget = preview_budget();
+    sampler_.start(controls_.hwnd, region_, budget.x, budget.y);
+    return true;
+}
+
+bool LongShot::route(MSG& msg) {
+    if (ended_ || (msg.hwnd != controls_.hwnd && !IsChild(controls_.hwnd, msg.hwnd))) return false;
+    if (msg.message == WM_KEYDOWN) {
+        if (msg.wParam == VK_ESCAPE) { act(Action::Cancel); return true; }
+        if (GetKeyState(VK_CONTROL) & 0x8000) {
+            if (msg.wParam == 'Z') { act(Action::Undo); return true; }
+            if (msg.wParam == VK_RETURN) { act(Action::Copy); return true; }
+        }
+    }
+    return IsDialogMessageW(controls_.hwnd, &msg) != FALSE;
+}
+
+void LongShot::focus_controls() {
+    if (ended_ || !controls_.hwnd) return;
+    SetForegroundWindow(controls_.hwnd);
+    if (GetForegroundWindow() == controls_.hwnd)
+        SetFocus(buttons_[static_cast<size_t>(Action::Copy)]);
+}
+
+LRESULT CALLBACK LongShot::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        auto* panel = static_cast<Panel*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        panel->hwnd = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(panel));
+    }
+    auto* panel = reinterpret_cast<Panel*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!panel) return DefWindowProcW(hwnd, msg, wp, lp);
+    if (msg == WM_NCDESTROY) {
+        panel->hwnd = nullptr;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    try { return panel->owner->message(*panel, msg, wp, lp); }
+    catch (...) { panel->owner->finish({}); return msg == WM_NCCREATE ? FALSE : 0; }
+}
+
+LRESULT LongShot::message(Panel& panel, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_NCHITTEST:
+        if (panel.kind == Part::Frame) return HTTRANSPARENT;
+        break;
+    case WM_ERASEBKGND: return TRUE;
+    case WM_PAINT: paint(panel); return 0;
+    case WM_CTLCOLORSTATIC: {
+        const auto dc = reinterpret_cast<HDC>(wp);
+        SetBkMode(dc, OPAQUE);
+        SetBkColor(dc, rgb(palette_.panel));
+        SetTextColor(dc, rgb(palette_.ink));
+        return reinterpret_cast<LRESULT>(panel_brush_);
+    }
+    case WM_DRAWITEM:
+        if (const auto* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lp); item && item->CtlType == ODT_BUTTON) {
+            paint_button(*item);
+            return TRUE;
+        }
+        break;
+    case WM_COMMAND:
+        if (const int id = LOWORD(wp) - button_base; HIWORD(wp) == BN_CLICKED && id >= 0 && id < scroll_button_count)
+            act(static_cast<Action>(id));
+        return 0;
+    case scroll_sample_ready: sample_update(); return 0;
+    case WM_TIMER: if (wp == wheel_timer) auto_scroll(); return 0;
+    case WM_HOTKEY: if (wp == focus_hotkey) focus_controls(); return 0;
+    case WM_CLOSE: case WM_DISPLAYCHANGE: finish({}); return 0;
+    }
+    return DefWindowProcW(panel.hwnd, msg, wp, lp);
+}
+
+void LongShot::paint(Panel& panel) {
+    PaintScope painting(panel.hwnd);
+    if (panel.kind == Part::Frame) {
+        fill_color(painting.dc(), painting.dirty(), capture_failed_ || step_ == ScrollStep::LostOverlap ? palette_.muted : palette_.blue);
+        return;
+    }
+    if (panel.kind == Part::Controls || !preview_surface_.open(graphics_, panel.hwnd, {}, false)) {
+        fill_color(painting.dc(), painting.dirty(), palette_.panel);
+        return;
+    }
+    const float scale = dpi_ / 96.0f;
+    auto& target = *preview_surface_.target.Get();
+    if (!preview_surface_.bitmap && !preview_.image.empty()) preview_surface_.bitmap = make_bitmap(target, preview_.image);
+    target.BeginDraw();
+    target.Clear(palette_.panel);
+    Painter pen(target, graphics_);
+    const Rect client{0, 0, layout_.preview.width(), layout_.preview.height()};
+    pen.round_border(client.inflated(-1), 8 * scale, palette_.edge);
+    pen.text({dip(10, dpi_), dip(9, dpi_)}, prefs_.label(L"长图预览", L"Preview"), 12 * scale, palette_.ink, true);
+    pen.round(layout_.thumb, 5 * scale, palette_.hover);
+    if (preview_surface_.bitmap && !preview_.image.empty()) {
+        const int x = layout_.thumb.left + (layout_.thumb.width() - preview_.image.width()) / 2;
+        const int y = layout_.thumb.top;
+        const Rect image = preview_.image.bounds().offset(x, y);
+        const auto draw = box(image);
+        target.DrawBitmap(preview_surface_.bitmap.Get(), &draw, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        pen.border(preview_.viewport.offset(x, y), palette_.blue, std::max(1.0f, scale));
+    }
+    if (preview_.output_size.x > 0) {
+        pen.centered({0, layout_.thumb.bottom, client.right, client.bottom - dip(3, dpi_)}, dimensions(preview_.output_size),
+                     11 * scale, palette_.muted, true);
+    }
+    if (FAILED(target.EndDraw())) preview_surface_.reset();
+}
+
+void LongShot::paint_button(const DRAWITEMSTRUCT& item) {
+    auto area = item.rcItem;
+    const auto button = static_cast<Action>(item.CtlID - button_base);
+    const bool disabled = (item.itemState & ODS_DISABLED) != 0;
+    const bool pressed = (item.itemState & ODS_SELECTED) != 0;
+    const bool primary = button == Action::Copy && !disabled;
+    const bool system_selected = pressed && high_contrast();
+    const auto bg = disabled ? palette_.panel : primary && !pressed ? palette_.blue_fill :
+        system_selected ? palette_.blue : pressed ? palette_.selected : palette_.hover;
+    const auto foreground = (primary && !pressed) || system_selected ? palette_.on_blue :
+        disabled ? palette_.muted : palette_.ink;
+    fill_color(item.hDC, area, bg);
+    SetBkMode(item.hDC, TRANSPARENT);
+    SetTextColor(item.hDC, rgb(foreground));
+    const auto font = font_ ? SelectObject(item.hDC, font_) : nullptr;
+    DrawTextW(item.hDC, caption(button), -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if (font && font != HGDI_ERROR) SelectObject(item.hDC, font);
+    if (item.itemState & ODS_FOCUS) { InflateRect(&area, -2, -2); DrawFocusRect(item.hDC, &area); }
+}
+
+const wchar_t* LongShot::caption(Action action) const {
+    switch (action) {
+    case Action::Auto: return automatic_ ? prefs_.label(L"暂停滚动", L"Pause") : prefs_.label(L"自动滚动", L"Auto scroll");
+    case Action::Axis: return axis_ == ScrollAxis::Vertical ? prefs_.label(L"纵向", L"Vertical") : prefs_.label(L"横向", L"Horizontal");
+    case Action::Undo: return prefs_.label(L"撤回一段", L"Undo strip");
+    case Action::Pin: return prefs_.label(L"贴图", L"Pin");
+    case Action::Save: return prefs_.label(L"另存为", L"Save as");
+    case Action::Cancel: return prefs_.label(L"取消", L"Cancel");
+    case Action::Copy: return prefs_.label(L"完成", L"Copy");
+    }
+    return L"";
+}
+
+const wchar_t* LongShot::status() const {
+    if (exporting_) return prefs_.label(L"正在生成长图…", L"Preparing image…");
+    if (capture_failed_) return prefs_.label(L"暂时无法读取屏幕。", L"Couldn't read the screen.");
+    if (step_ == ScrollStep::Limit) return prefs_.label(L"已达到长图上限，请完成截图。", L"Image limit reached. Finish the capture.");
+    if (step_ == ScrollStep::LostOverlap) return prefs_.label(L"两帧未对齐，请往回慢滚。", L"Frames lost alignment. Scroll back slowly.");
+    if (auto_waiting_) return prefs_.label(L"将指针移入原窗口的取景框，继续自动滚动。", L"Move the pointer inside the original window to resume.");
+    if (auto_stalled_) return prefs_.label(L"没有继续滚动，可手动滚动或完成。", L"Scrolling stopped. Continue manually or finish.");
+    if (automatic_) return prefs_.label(L"正在自动滚动…", L"Auto-scrolling…");
+    return axis_ == ScrollAxis::Vertical ? prefs_.label(L"在取景框内上下滚动。", L"Scroll up or down inside the frame.") :
+                                          prefs_.label(L"在取景框内左右滚动。", L"Scroll left or right inside the frame.");
+}
+
+void LongShot::update_labels() {
+    std::wstring text = status();
+    if (preview_.output_size.x && layout_.preview.empty()) text += L"  " + dimensions(preview_.output_size);
+    if (text != displayed_status_) {
+        displayed_status_ = std::move(text);
+        SetWindowTextW(status_, displayed_status_.c_str());
+        const auto area = native(layout_.status);
+        InvalidateRect(controls_.hwnd, &area, FALSE);
+    }
+}
+
+Point LongShot::preview_budget() const {
+    if (axis_ == ScrollAxis::Vertical) return {layout_.thumb.width(), layout_.thumb.height()};
+    return {layout_.thumb.height(), layout_.thumb.width()};
+}
+
+void LongShot::sample_update() {
+    auto update = sampler_.take();
+    if (!update || ended_) return;
+    capture_failed_ = update->capture_failed;
+    if (update->finished) {
+        if (exporting_ && !update->export_image.empty()) result_ = SelectionResult{*exporting_, std::move(update->export_image), region_};
+        if (exporting_ && !result_) capture_failed_ = true;
+        close();
+        return;
+    }
+    if (update->preview.output_size != preview_.output_size) {
+        last_growth_ = GetTickCount64();
+        auto_stalled_ = false;
+    }
+    step_ = update->step;
+    can_undo_ = update->can_undo;
+    preview_ = std::move(update->preview);
+    preview_surface_.bitmap.Reset();
+    if (step_ == ScrollStep::LostOverlap || step_ == ScrollStep::Limit) stop_auto();
+    EnableWindow(buttons_[static_cast<size_t>(Action::Auto)], !exporting_ && !capture_failed_ &&
+                 step_ != ScrollStep::Limit && step_ != ScrollStep::LostOverlap);
+    EnableWindow(buttons_[static_cast<size_t>(Action::Undo)], can_undo_ && !exporting_);
+    update_labels();
+    InvalidateRect(preview_panel_.hwnd, nullptr, FALSE);
+    InvalidateRect(frame_.hwnd, nullptr, FALSE);
+}
+
+void LongShot::act(Action action) {
+    if (ended_ || (exporting_ && action != Action::Cancel)) return;
+    switch (action) {
+    case Action::Auto:
+        if (automatic_) stop_auto();
+        else if (!capture_failed_ && step_ != ScrollStep::Limit && step_ != ScrollStep::LostOverlap) start_auto();
+        update_labels();
+        break;
+    case Action::Axis: {
+        stop_auto();
+        auto_stalled_ = false;
+        axis_ = axis_ == ScrollAxis::Vertical ? ScrollAxis::Horizontal : ScrollAxis::Vertical;
+        layout_ = layout_long_shot(region_, work_, dpi_, axis_ == ScrollAxis::Horizontal);
+        preview_ = {};
+        step_ = ScrollStep::Unchanged;
+        can_undo_ = false;
+        EnableWindow(buttons_[static_cast<size_t>(Action::Undo)], FALSE);
+        SetWindowTextW(buttons_[static_cast<size_t>(Action::Axis)], caption(Action::Axis));
+        preview_surface_.reset();
+        if (layout_.preview.empty()) ShowWindow(preview_panel_.hwnd, SW_HIDE);
+        else SetWindowPos(preview_panel_.hwnd, HWND_TOPMOST, layout_.preview.left, layout_.preview.top,
+                          layout_.preview.width(), layout_.preview.height(), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        update_labels();
+        const auto budget = preview_budget();
+        sampler_.change_axis(axis_, budget.x, budget.y);
+        break;
+    }
+    case Action::Undo:
+        if (can_undo_) {
+            stop_auto();
+            auto_stalled_ = false;
+            sampler_.undo();
+        }
+        break;
+    case Action::Pin: finish(Output::Pin); break;
+    case Action::Save: finish(Output::SaveAs); break;
+    case Action::Cancel: finish({}); break;
+    case Action::Copy: finish(Output::Copy); break;
+    }
+}
+
+void LongShot::start_auto() {
+    auto_stalled_ = false;
+    last_growth_ = GetTickCount64();
+    sent_wheel_ = false;
+    auto_waiting_ = true;
+    auto_target_ = GetAncestor(GetForegroundWindow(), GA_ROOT);
+    if (!auto_target_ || auto_target_ == controls_.hwnd) {
+        const auto point = handle_point(region_, Handle::None);
+        auto_target_ = GetAncestor(WindowFromPoint({point.x, point.y}), GA_ROOT);
+    }
+    automatic_ = SetTimer(controls_.hwnd, wheel_timer, 240, nullptr) != 0;
+    if (!automatic_) auto_waiting_ = false;
+    SetWindowTextW(buttons_[static_cast<size_t>(Action::Auto)], caption(Action::Auto));
+}
+
+void LongShot::stop_auto() {
+    if (automatic_) {
+        KillTimer(controls_.hwnd, wheel_timer);
+        automatic_ = false;
+        SetWindowTextW(buttons_[static_cast<size_t>(Action::Auto)], caption(Action::Auto));
+    }
+    auto_waiting_ = false;
+    auto_target_ = nullptr;
+}
+
+void LongShot::auto_scroll() {
+    if (!automatic_) return;
+    if (!IsWindow(auto_target_)) { stop_auto(); auto_stalled_ = true; update_labels(); return; }
+    const auto cursor = screen_cursor();
+    const auto over = GetAncestor(WindowFromPoint({cursor.x, cursor.y}), GA_ROOT);
+    const bool ready = region_.contains(cursor) && auto_target_ && over == auto_target_ &&
+                       GetAncestor(GetForegroundWindow(), GA_ROOT) == auto_target_ &&
+                       !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
+                       !(GetAsyncKeyState(VK_MENU) & 0x8000) && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) &&
+                       !(GetAsyncKeyState(VK_RBUTTON) & 0x8000);
+    const auto now = GetTickCount64();
+    if (!ready) {
+        if (!auto_waiting_) { auto_waiting_ = true; update_labels(); }
+        last_growth_ = now;
+        return;
+    }
+    if (auto_waiting_) { auto_waiting_ = false; update_labels(); }
+    if (sent_wheel_ && now - last_growth_ >= 1600) {
+        stop_auto();
+        auto_stalled_ = true;
+        update_labels();
+        return;
+    }
+    INPUT input{};
+    input.type = INPUT_MOUSE;
+    const bool vertical = axis_ == ScrollAxis::Vertical;
+    input.mi.dwFlags = vertical ? MOUSEEVENTF_WHEEL : MOUSEEVENTF_HWHEEL;
+    input.mi.mouseData = static_cast<DWORD>(vertical ? -WHEEL_DELTA : WHEEL_DELTA);
+    sent_wheel_ = SendInput(1, &input, sizeof(input)) == 1;
+    if (!sent_wheel_) { stop_auto(); auto_stalled_ = true; update_labels(); }
+}
+
+void LongShot::hide_panels() {
+    for (const auto* panel : {&controls_, &preview_panel_, &frame_})
+        if (panel->hwnd) ShowWindow(panel->hwnd, SW_HIDE);
+}
+
+void LongShot::finish(std::optional<Output> output) {
+    if (ended_) return;
+    stop_auto();
+    if (output) {
+        exporting_ = output;
+        for (size_t i = 0; i < buttons_.size(); ++i)
+            if (i != static_cast<size_t>(Action::Cancel)) EnableWindow(buttons_[i], FALSE);
+        update_labels();
+        sampler_.finish();
+    } else close();
+}
+
+void LongShot::close() {
+    if (ended_) return;
+    ended_ = true;
+    hide_panels();
+    PostMessageW(host_, long_shot_done, 0, reinterpret_cast<LPARAM>(controls_.hwnd));
+}
+
+} // namespace wsnip::win

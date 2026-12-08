@@ -1,4 +1,5 @@
 #include "win/messages.hpp"
+#include "win/long_shot.hpp"
 #include "win/overlay.hpp"
 #include "win/pin.hpp"
 #include "win/settings.hpp"
@@ -25,7 +26,7 @@ constexpr int initial_countdown_size = 82;
 #endif
 
 enum class Command : UINT { None, Region, NewPin, PastePin, OpenImage, Fullscreen, Delay, Repeat, TogglePins,
-                           ReleasePins, ClosePins, Settings, Quit };
+                           ReleasePins, ClosePins, Settings, Scroll, Quit };
 
 struct Arguments {
     Command command{Command::None};
@@ -45,6 +46,7 @@ Arguments read_arguments() {
         else if (flag == L"--fullscreen") result.command = Command::Fullscreen;
         else if (flag == L"--delay") result.command = Command::Delay;
         else if (flag == L"--repeat") result.command = Command::Repeat;
+        else if (flag == L"--scroll") result.command = Command::Scroll;
         else if (flag == L"--settings") result.command = Command::Settings;
         else if (!flag.empty() && flag.front() != L'-') {
             std::error_code error;
@@ -76,6 +78,7 @@ public:
     App() { prefs_.load(); }
     ~App() {
         popup_.reset();
+        long_shot_.reset();
         settings_.reset();
         pins_.clear();
         if (countdown_) DestroyWindow(countdown_);
@@ -90,13 +93,16 @@ private:
     void tray_icon(DWORD operation);
     void menu(Point location);
     void act(Command command);
-    void start_capture(bool pin, bool use_last);
+    void start_capture(bool pin, bool use_last, bool scroll = false);
     void full_screen();
     void delayed_capture();
     void end_countdown(bool capture);
     void paint_countdown(HWND window);
     void open_settings();
     void finish_overlay();
+    void start_long_shot(Rect region);
+    void finish_long_shot();
+    void output_selection(SelectionResult result, Pin* pin = nullptr, bool cropped = false);
     void add_pin(Image image, Rect region = {});
     void open_image();
     void edit_pin(HWND window, bool crop);
@@ -109,6 +115,7 @@ private:
     HWND edit_owner_{};
     Preferences prefs_;
     std::unique_ptr<Overlay> popup_;
+    std::unique_ptr<LongShot> long_shot_;
     std::unique_ptr<win::Settings> settings_;
     std::vector<std::unique_ptr<Pin>> pins_;
     std::array<bool, default_hotkeys.size()> registered_{};
@@ -151,6 +158,7 @@ int App::run(const Arguments& args) {
     } else act(args.command);
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (long_shot_ && long_shot_->route(msg)) continue;
         const auto dialog = settings_ ? settings_->window() : nullptr;
         const bool for_dialog = dialog && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd));
         if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
@@ -215,6 +223,9 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     case overlay_done:
         if (popup_ && popup_->window() == reinterpret_cast<HWND>(lp)) finish_overlay();
         return 0;
+    case long_shot_done:
+        if (long_shot_ && long_shot_->window() == reinterpret_cast<HWND>(lp)) finish_long_shot();
+        return 0;
     case pin_closed:
         std::erase_if(pins_, [&](const auto& pin) { return pin->window() == reinterpret_cast<HWND>(lp); });
         return 0;
@@ -271,6 +282,7 @@ void App::menu(Point location) {
     };
     entry(Command::Region, L"区域截图", L"Region capture");
     entry(Command::NewPin, L"框选并贴图", L"Select and pin");
+    entry(Command::Scroll, L"滚动长截图", L"Scrolling capture");
     entry(Command::Fullscreen, L"截取当前显示器", L"Capture current display");
     entry(Command::Delay, L"延时截图", L"Delayed capture");
     entry(Command::Repeat, L"重截上次选区", L"Repeat last region", last_.empty() ? MF_GRAYED : MF_STRING);
@@ -298,12 +310,16 @@ void App::menu(Point location) {
 void App::act(Command command) {
     switch (command) {
     case Command::Region: start_capture(false, false); break;
+    case Command::Scroll:
+        if (long_shot_) long_shot_->focus_controls();
+        else start_capture(false, false, true);
+        break;
     case Command::NewPin: start_capture(true, false); break;
     case Command::Fullscreen: full_screen(); break;
     case Command::Delay: delayed_capture(); break;
     case Command::Repeat: start_capture(false, true); break;
     case Command::Settings:
-        if (!popup_) open_settings();
+        if (!popup_ && !long_shot_) open_settings();
         break;
     case Command::PastePin: {
         auto image = paste_image(host_);
@@ -327,13 +343,13 @@ void App::act(Command command) {
     }
 }
 
-void App::start_capture(bool pin, bool use_last) {
-    if (popup_ || countdown_ || reporting_) return;
+void App::start_capture(bool pin, bool use_last, bool scroll) {
+    if (popup_ || long_shot_ || countdown_ || reporting_) return;
     const auto screen = desktop_bounds();
     auto candidates = capture_candidates(screen);
     auto image = capture_screen(screen);
     if (image.empty()) { report(L"无法截取桌面。", L"Couldn't capture the desktop."); return; }
-    popup_ = std::make_unique<Overlay>(host_, screen, std::move(image), std::move(candidates), prefs_, pin);
+    popup_ = std::make_unique<Overlay>(host_, screen, std::move(image), std::move(candidates), prefs_, pin, false, false, scroll);
     if (!popup_->open(use_last ? last_ : Rect{})) {
         popup_.reset();
         report(L"无法打开截图选区。", L"Couldn't open the screenshot overlay.");
@@ -341,7 +357,7 @@ void App::start_capture(bool pin, bool use_last) {
 }
 
 void App::full_screen() {
-    if (popup_ || countdown_ || reporting_) return;
+    if (popup_ || long_shot_ || countdown_ || reporting_) return;
     const auto region = monitor_bounds(screen_cursor());
     auto image = capture_screen(region);
     if (image.empty()) { report(L"无法截取当前显示器。", L"Couldn't capture the current display."); return; }
@@ -366,9 +382,35 @@ void App::finish_overlay() {
     auto pin = edited ? find_pin(edited) : nullptr;
     if (pin) pin->show(!hidden_);
     if (!result) return;
-    auto& [action, image, region] = *result;
-    if (image.empty()) { report(L"无法渲染选区。", L"Couldn't render the selected area."); return; }
-    if (!edited) last_ = region;
+    if (result->action == Output::Scroll) { start_long_shot(result->region); return; }
+    if (!edited && !result->image.empty()) last_ = result->region;
+    output_selection(std::move(*result), pin, cropped);
+}
+
+void App::start_long_shot(Rect region) {
+    last_ = region;
+    const auto center = handle_point(region, Handle::None);
+    if (const auto target = GetAncestor(WindowFromPoint({center.x, center.y}), GA_ROOT); target && target != host_)
+        SetForegroundWindow(target);
+    long_shot_ = std::make_unique<LongShot>(host_, region, prefs_);
+    if (!long_shot_->open()) {
+        long_shot_.reset();
+        report(L"无法打开长截图。请在单个显示器内框选，并给操作栏留出位置。",
+               L"Couldn't start scrolling capture. Leave room for the controls on one display.");
+    }
+}
+
+void App::finish_long_shot() {
+    const bool failed = long_shot_->capture_failed();
+    auto result = long_shot_->take_result();
+    long_shot_.reset();
+    if (result) output_selection(std::move(*result));
+    else if (failed) report(L"无法读取长截图选区。", L"Couldn't read the scrolling capture region.");
+}
+
+void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
+    auto& [action, image, region] = result;
+    if (image.empty()) { report(L"无法生成图片。", L"Couldn't render the image."); return; }
     switch (action) {
     case Output::Apply: if (pin) pin->apply(std::move(image), cropped); break;
     case Output::Copy:
@@ -383,6 +425,7 @@ void App::finish_overlay() {
         if (!save_dialog(host_, image, prefs_.folder, prefs_.format, prefs_.chinese()))
             report(L"无法保存截图。", L"Couldn't save the screenshot.");
         break;
+    case Output::Scroll: break;
     }
 }
 
@@ -406,7 +449,7 @@ Pin* App::find_pin(HWND window) const {
 }
 
 void App::edit_pin(HWND window, bool crop) {
-    if (popup_ || countdown_ || reporting_) return;
+    if (popup_ || long_shot_ || countdown_ || reporting_) return;
     auto pin = find_pin(window);
     if (!pin) return;
     const auto screen = desktop_bounds();
@@ -437,7 +480,7 @@ void App::edit_pin(HWND window, bool crop) {
 }
 
 void App::open_image() {
-    if (popup_ || reporting_) return;
+    if (popup_ || long_shot_ || reporting_) return;
     ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return;
     const COMDLG_FILTERSPEC format[]{{prefs_.label(L"图片", L"Images"), L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tiff;*.tif;*.webp;*.heic"},
@@ -479,7 +522,7 @@ bool App::register_shortcut(size_t index, Hotkey key) {
 }
 
 void App::delayed_capture() {
-    if (popup_ || reporting_) return;
+    if (popup_ || long_shot_ || reporting_) return;
     if (countdown_) { end_countdown(false); return; }
     const auto cursor = screen_cursor();
     const auto area = work_area(cursor);
