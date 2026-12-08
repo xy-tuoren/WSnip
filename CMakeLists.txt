@@ -66,6 +66,7 @@ add_executable(WSnip WIN32
     src/win/recording_input.cpp
     src/win/audio_capture.cpp
     src/win/pin.cpp
+    src/win/shelf.cpp
     src/win/settings.cpp
     resources/wsnip.rc
 )

@@ -13,6 +13,11 @@ constexpr uint64_t disk_bytes = 384ull * 1024 * 1024;
 constexpr auto thumb_prefix = L"thumb-";
 constexpr auto stage_prefix = L"stage-";
 
+Image small_preview(const Image& image) {
+    const auto thumb = aspect_fit_rect({0, 0, 212, 124}, {image.width(), image.height()});
+    return scale_recording_frame(image, {thumb.width(), thumb.height()});
+}
+
 CaptureEntry entry_for(Point size) {
     GUID id{};
     wchar_t guid[39]{};
@@ -117,16 +122,16 @@ const std::filesystem::path& CaptureHistory::directory() {
     return location_;
 }
 
-void CaptureHistory::enqueue(const Image& image, Image* movable) noexcept {
-    if (image.empty()) return;
+bool CaptureHistory::enqueue(const Image& image, Image* movable) noexcept {
+    if (image.empty()) return false;
     try {
         std::lock_guard lock(state_);
         const auto bytes = image.pixels().size_bytes();
-        if (jobs_.size() + active_.has_value() >= pending_jobs || bytes > pending_bytes - bytes_) return;
+        if (jobs_.size() + active_.has_value() >= pending_jobs || bytes > pending_bytes - bytes_) return false;
         if (!work_) work_ = CreateThreadpoolWork(on_work, this, nullptr);
-        if (!work_) return;
+        if (!work_) return false;
         auto entry = entry_for({image.width(), image.height()});
-        if (entry.name.empty()) return;
+        if (entry.name.empty()) return false;
         auto pixels = movable ? std::make_shared<Image>(std::move(*movable)) : std::make_shared<Image>(image);
         jobs_.push_back({std::move(entry), std::move(pixels), generation_});
         bytes_ += bytes;
@@ -134,8 +139,10 @@ void CaptureHistory::enqueue(const Image& image, Image* movable) noexcept {
             submitted_ = true;
             SubmitThreadpoolWork(work_);
         }
+        return true;
     } catch (...) {
         // History is optional. The clipboard, pin and export still work.
+        return false;
     }
 }
 
@@ -176,8 +183,7 @@ void CaptureHistory::store(const Job& job) {
         ~Staging() { DeleteFileW(image.c_str()); DeleteFileW(thumb.c_str()); }
     } stage{folder / (stage_prefix + job.entry.name), folder / (stage_prefix + thumbnail_file)};
     if (!save_image(*job.pixels, ImageFormat::PNG, stage.image)) return;
-    const auto thumb_bounds = aspect_fit_rect({0, 0, 212, 124}, job.entry.size);
-    const auto thumb = scale_recording_frame(*job.pixels, {thumb_bounds.width(), thumb_bounds.height()});
+    const auto thumb = small_preview(*job.pixels);
     const bool has_thumb = save_image(thumb, ImageFormat::PNG, stage.thumb);
     std::lock_guard lock_disk(disk_);
     {
@@ -211,20 +217,22 @@ std::vector<CaptureEntry> CaptureHistory::recent() {
     return result;
 }
 
+std::shared_ptr<const Image> CaptureHistory::pending_image(const CaptureEntry& entry) {
+    std::lock_guard lock(state_);
+    const auto match = [&](const Job& job) { return job.generation == generation_ && job.entry.name == entry.name; };
+    if (active_ && match(*active_)) return active_->pixels;
+    if (const auto it = std::ranges::find_if(jobs_, match); it != jobs_.end()) return it->pixels;
+    return {};
+}
+
 Image CaptureHistory::load(const CaptureEntry& entry) {
-    std::shared_ptr<const Image> pending;
-    {
-        std::lock_guard lock(state_);
-        const auto match = [&](const Job& job) { return job.generation == generation_ && job.entry.name == entry.name; };
-        if (active_ && match(*active_)) pending = active_->pixels;
-        else if (const auto it = std::ranges::find_if(jobs_, match); it != jobs_.end()) pending = it->pixels;
-    }
-    if (pending) return *pending;
+    if (const auto pending = pending_image(entry)) return *pending;
     const auto& folder = directory();
     return folder.empty() ? Image{} : load_image(folder / entry.name);
 }
 
 Image CaptureHistory::thumbnail(const CaptureEntry& entry) {
+    if (const auto pending = pending_image(entry)) return small_preview(*pending);
     const auto& folder = directory();
     return folder.empty() ? Image{} : load_image(folder / (thumb_prefix + entry.name));
 }

@@ -1,9 +1,32 @@
 #include "win/graphics.hpp"
 
+#include "core/recording.hpp"
+
 #include <cmath>
 #include <stdexcept>
 
 namespace wsnip::win {
+
+HBITMAP fit_thumbnail_bitmap(const Image& image, Point slot) {
+    if (image.empty() || slot.x <= 0 || slot.y <= 0) return nullptr;
+    const auto area = aspect_fit_rect({0, 0, slot.x, slot.y}, {image.width(), image.height()});
+    const auto scaled = scale_recording_frame(image, {area.width(), area.height()});
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = slot.x;
+    info.bmiHeader.biHeight = -slot.y;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* data{};
+    const auto bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &data, nullptr, 0);
+    if (!bitmap) return nullptr;
+    auto* pixels = static_cast<uint32_t*>(data);
+    std::fill_n(pixels, static_cast<size_t>(slot.x) * slot.y, 0u);
+    for (int y = 0; y < scaled.height(); ++y) {
+        std::copy_n(scaled.row(y), scaled.width(), pixels + (area.top + y) * slot.x + area.left);
+    }
+    return bitmap;
+}
 
 bool Graphics::open() {
     return SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf())) &&

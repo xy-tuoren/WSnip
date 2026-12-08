@@ -4,7 +4,7 @@ namespace wsnip::win {
 namespace {
 constexpr auto product_key = L"Software\\WSnip";
 constexpr auto startup_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr std::array value_names{L"Region", L"Pin", L"Fullscreen", L"Delay", L"LastRegion", L"TogglePins", L"Recording"};
+constexpr std::array value_names{L"Region", L"Pin", L"Fullscreen", L"Delay", L"LastRegion", L"TogglePins", L"Recording", L"Shelf"};
 
 DWORD read_number(const wchar_t* name, DWORD fallback) {
     DWORD value{}, bytes = sizeof(value);

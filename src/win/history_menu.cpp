@@ -1,35 +1,10 @@
 #include "win/history_menu.hpp"
 
-#include "core/recording.hpp"
 #include "win/selection_view.hpp"
 
 #include <cwchar>
 
 namespace wsnip::win {
-namespace {
-HBITMAP menu_thumbnail(const Image& thumbnail, int dpi) {
-    if (thumbnail.empty()) return nullptr;
-    const Point slot{dip(54, dpi), dip(31, dpi)};
-    const auto area = aspect_fit_rect({0, 0, slot.x, slot.y}, {thumbnail.width(), thumbnail.height()});
-    const auto scaled = scale_recording_frame(thumbnail, {area.width(), area.height()});
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = slot.x;
-    info.bmiHeader.biHeight = -slot.y;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-    void* data{};
-    const auto bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &data, nullptr, 0);
-    if (!bitmap) return nullptr;
-    auto* pixels = static_cast<uint32_t*>(data);
-    std::fill_n(pixels, static_cast<size_t>(slot.x) * slot.y, 0u);
-    for (int y = 0; y < scaled.height(); ++y) {
-        std::copy_n(scaled.row(y), scaled.width(), pixels + (area.top + y) * slot.x + area.left);
-    }
-    return bitmap;
-}
-} // namespace
 
 HistoryMenu::HistoryMenu(HMENU parent, CaptureHistory& history, const Preferences& prefs, int dpi)
     : history_(history), prefs_(prefs), dpi_(dpi) {
@@ -69,7 +44,7 @@ void HistoryMenu::open(HMENU menu) {
                    static_cast<unsigned>(date.wMinute), item.size.x, item.size.y);
         const auto id = first_item + static_cast<UINT>(i);
         if (!AppendMenuW(menu, MF_STRING, id, title)) continue;
-        bitmaps_[i] = menu_thumbnail(history_.thumbnail(item), dpi_);
+        bitmaps_[i] = fit_thumbnail_bitmap(history_.thumbnail(item), {dip(54, dpi_), dip(31, dpi_)});
         if (bitmaps_[i]) {
             MENUITEMINFOW info{};
             info.cbSize = sizeof(info);

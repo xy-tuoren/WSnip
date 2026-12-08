@@ -6,6 +6,7 @@
 #include "win/pin.hpp"
 #include "win/recording_session.hpp"
 #include "win/settings.hpp"
+#include "win/shelf.hpp"
 
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -29,7 +30,7 @@ constexpr int initial_countdown_size = 82;
 #endif
 
 enum class Command : UINT { None, Region, NewPin, PastePin, OpenImage, Fullscreen, Delay, Repeat, TogglePins,
-                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record };
+                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf };
 
 struct Arguments {
     Command command{Command::None};
@@ -52,6 +53,7 @@ Arguments read_arguments() {
         else if (flag == L"--scroll") result.command = Command::Scroll;
         else if (flag == L"--record") result.command = Command::Record;
         else if (flag == L"--settings") result.command = Command::Settings;
+        else if (flag == L"--shelf") result.command = Command::OpenShelf;
         else if (!flag.empty() && flag.front() != L'-') {
             std::error_code error;
             auto path = std::filesystem::absolute(args[1], error);
@@ -86,6 +88,7 @@ public:
         clip_editor_.reset();
         recording_.reset();
         settings_.reset();
+        shelf_.reset();
         pins_.clear();
         if (countdown_) DestroyWindow(countdown_);
         if (host_) DestroyWindow(host_);
@@ -106,6 +109,7 @@ private:
     void end_countdown(bool capture);
     void paint_countdown(HWND window);
     void open_settings();
+    void toggle_shelf();
     void finish_overlay();
     void start_long_shot(Rect region);
     void finish_long_shot();
@@ -130,6 +134,7 @@ private:
     std::unique_ptr<RecordingSession> recording_;
     std::unique_ptr<ClipEditor> clip_editor_;
     std::unique_ptr<win::Settings> settings_;
+    std::unique_ptr<Shelf> shelf_;
     std::vector<std::unique_ptr<Pin>> pins_;
     std::array<bool, default_hotkeys.size()> registered_{};
     Rect last_;
@@ -174,6 +179,7 @@ int App::run(const Arguments& args) {
         if (long_shot_ && long_shot_->route(msg)) continue;
         if (recording_ && recording_->route(msg)) continue;
         if (clip_editor_ && clip_editor_->route(msg)) continue;
+        if (shelf_ && shelf_->route(msg)) continue;
         const auto dialog = settings_ ? settings_->window() : nullptr;
         const bool for_dialog = dialog && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd));
         if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
@@ -221,7 +227,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_HOTKEY: {
         constexpr std::array commands{Command::Region, Command::NewPin, Command::Fullscreen,
-                                      Command::Delay, Command::Repeat, Command::TogglePins, Command::Record};
+                                      Command::Delay, Command::Repeat, Command::TogglePins, Command::Record, Command::OpenShelf};
         if (wp >= shortcut_base && wp - shortcut_base < commands.size()) act(commands[wp - shortcut_base]);
         return 0;
     }
@@ -257,8 +263,11 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     case settings_closed:
         if (settings_ && settings_->window() == reinterpret_cast<HWND>(lp)) settings_.reset();
         return 0;
+    case shelf_closed:
+        if (shelf_ && shelf_->window() == reinterpret_cast<HWND>(lp)) shelf_.reset();
+        return 0;
     case instance_command:
-        if (wp <= static_cast<WPARAM>(Command::Record)) act(static_cast<Command>(wp));
+        if (wp <= static_cast<WPARAM>(Command::OpenShelf)) act(static_cast<Command>(wp));
         return 0;
     case WM_COPYDATA: {
         const auto data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
@@ -326,6 +335,7 @@ void App::menu(Point location) {
         entry(Command::ClosePins, L"关闭所有贴图", L"Close all pins");
     }
     AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
+    entry(Command::OpenShelf, L"顶部暂存架", L"Capture shelf");
     HistoryMenu history_menu(popup, history_, prefs_, monitor_dpi(location));
     entry(Command::Settings, L"设置…", L"Settings…");
     entry(Command::Quit, L"退出 WSnip", L"Quit WSnip");
@@ -382,6 +392,7 @@ void App::act(Command command) {
     case Command::Settings:
         if (!popup_ && !long_shot_ && !recording_) open_settings();
         break;
+    case Command::OpenShelf: toggle_shelf(); break;
     case Command::PastePin: {
         auto image = paste_image(host_);
         if (!image.empty()) add_pin(std::move(image));
@@ -406,6 +417,7 @@ void App::act(Command command) {
 
 void App::start_capture(bool pin, bool use_last, std::optional<Output> start_action) {
     if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
+    shelf_.reset();
     const auto screen = desktop_bounds();
     auto candidates = capture_candidates(screen);
     auto image = capture_screen(screen);
@@ -426,6 +438,16 @@ void App::full_screen() {
     if (prefs_.capture_history) history_.record(std::move(image));
     if (!copied) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
     else last_ = region;
+}
+
+void App::toggle_shelf() {
+    if (popup_ || countdown_ || long_shot_ || recording_ || reporting_) return;
+    if (shelf_) { shelf_->close(); return; }
+    shelf_ = std::make_unique<Shelf>(host_, history_, prefs_, [this](Image image) { add_pin(std::move(image)); });
+    if (!shelf_->open()) {
+        shelf_.reset();
+        report(L"无法打开暂存架。", L"Couldn't open the capture shelf.");
+    }
 }
 
 void App::open_settings() {
