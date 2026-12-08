@@ -8,6 +8,10 @@
 namespace wsnip::win {
 namespace {
 constexpr std::array widths{2.5f, 4.0f, 6.5f};
+// These two MSAA GUIDs are declared by the SDK but have no symbol in its
+// import libraries. Use the published values for dynamic property annotation.
+constexpr GUID acc_prop_services{0xb5f8350b, 0x0548, 0x48b1, {0xa6, 0xee, 0x88, 0xbd, 0x00, 0xb4, 0xa5, 0xe7}};
+constexpr GUID acc_name{0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
 struct Words { const wchar_t* zh; const wchar_t* en; };
 constexpr std::array<Words, recording_tools.size()> tool_labels{{
     {L"画笔", L"Pen"}, {L"荧光笔", L"Marker"}, {L"箭头", L"Arrow"}, {L"矩形", L"Box"},
@@ -82,11 +86,11 @@ bool RecordingSession::build_drawing_controls() {
 void RecordingSession::set_drawing_accessibility(bool enabled) {
     if (!styles_[0] || !styles_[1] || !text_controls_[0]) return;
     ComPtr<IAccPropServices> properties;
-    if (FAILED(CoCreateInstance(CLSID_AccPropServices, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices,
+    if (FAILED(CoCreateInstance(acc_prop_services, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices,
                                 reinterpret_cast<void**>(properties.GetAddressOf())))) return;
     const auto name = [&](HWND control, Words words) {
-        if (enabled) properties->SetHwndPropStr(control, OBJID_CLIENT, CHILDID_SELF, PROPID_ACC_NAME, prefs_.label(words.zh, words.en));
-        else properties->ClearHwndProps(control, OBJID_CLIENT, CHILDID_SELF, &PROPID_ACC_NAME, 1);
+        if (enabled) properties->SetHwndPropStr(control, OBJID_CLIENT, CHILDID_SELF, acc_name, prefs_.label(words.zh, words.en));
+        else properties->ClearHwndProps(control, OBJID_CLIENT, CHILDID_SELF, &acc_name, 1);
     };
     name(styles_[0], {L"标注颜色", L"Annotation color"});
     name(styles_[1], {L"标注线宽", L"Annotation width"});
