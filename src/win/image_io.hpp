@@ -14,6 +14,7 @@ bool encode_image(const Image& image, ImageFormat format, IStream& stream);
 bool save_image(const Image& image, ImageFormat format, const std::filesystem::path& path);
 Image load_image(const std::filesystem::path& path);
 bool save_dialog(HWND owner, const Image& image, const std::filesystem::path& folder, ImageFormat format, bool chinese);
+std::filesystem::path choose_recording_destination(HWND owner, const std::filesystem::path& folder, bool gif, bool chinese, HRESULT& status);
 bool save_recording_dialog(HWND owner, const std::filesystem::path& recording, const std::filesystem::path& folder, bool gif, bool chinese);
 std::filesystem::path choose_folder(HWND owner, const std::filesystem::path& initial, bool chinese);
 bool copy_image(HWND owner, const Image& image);

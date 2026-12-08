@@ -25,6 +25,8 @@ target_include_directories(wsnip_core PUBLIC src)
 
 add_library(wsnip_win STATIC
     src/win/graphics.cpp
+    src/win/clip_reader.cpp
+    src/win/clip_export.cpp
     src/win/desktop_duplication.cpp
     src/win/image_io.cpp
     src/win/long_shot_layout.cpp
@@ -40,6 +42,9 @@ target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN
 
 add_executable(WSnip WIN32
     src/win/app.cpp
+    src/win/clip_editor.cpp
+    src/win/clip_playback.cpp
+    src/win/clip_previews.cpp
     src/win/overlay.cpp
     src/win/long_shot.cpp
     src/win/scroll_sampler.cpp
@@ -54,7 +59,7 @@ add_executable(WSnip WIN32
     resources/wsnip.rc
 )
 target_include_directories(WSnip PRIVATE resources)
-target_link_libraries(WSnip PRIVATE wsnip_win comctl32 advapi32 imm32 oleacc)
+target_link_libraries(WSnip PRIVATE wsnip_win comctl32 advapi32 imm32 oleacc oleaut32)
 if(MINGW)
     target_link_options(WSnip PRIVATE -municode -static)
 endif()

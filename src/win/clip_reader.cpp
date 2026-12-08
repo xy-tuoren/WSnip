@@ -1,0 +1,247 @@
+#include "win/clip_reader.hpp"
+
+#include <mfapi.h>
+#include <mferror.h>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+
+namespace wsnip::win {
+namespace {
+class AttributeValue {
+public:
+    ~AttributeValue() { PropVariantClear(&value); }
+    PROPVARIANT value{};
+};
+
+HRESULT subtype(IMFSourceReader& reader, DWORD stream, const GUID& major, const GUID& codec,
+                ComPtr<IMFMediaType>& active) {
+    ComPtr<IMFMediaType> requested;
+    HRESULT status;
+    if (FAILED(status = MFCreateMediaType(&requested)) || FAILED(status = requested->SetGUID(MF_MT_MAJOR_TYPE, major)) ||
+        FAILED(status = requested->SetGUID(MF_MT_SUBTYPE, codec))) return status;
+    if (major == MFMediaType_Audio) {
+        if (FAILED(status = requested->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16)) ||
+            FAILED(status = requested->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, audio_rate)) ||
+            FAILED(status = requested->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, audio_channels))) return status;
+    }
+    if (FAILED(status = reader.SetCurrentMediaType(stream, nullptr, requested.Get()))) return status;
+    return reader.GetCurrentMediaType(stream, &active);
+}
+
+int64_t metadata(IWICMetadataQueryReader& reader, const wchar_t* key, int64_t fallback) {
+    AttributeValue item;
+    if (FAILED(reader.GetMetadataByName(key, &item.value))) return fallback;
+    switch (item.value.vt) {
+    case VT_UI1: return item.value.bVal;
+    case VT_UI2: return item.value.uiVal;
+    case VT_UI4: return item.value.ulVal;
+    default: return fallback;
+    }
+}
+} // namespace
+
+MediaRuntime::~MediaRuntime() {
+    if (started_) MFShutdown();
+    if (readwrite_) FreeLibrary(readwrite_);
+    if (platform_) FreeLibrary(platform_);
+}
+
+HRESULT MediaRuntime::open(bool playback) {
+    if (started_) return S_OK;
+    platform_ = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!platform_) return HRESULT_FROM_WIN32(GetLastError());
+    readwrite_ = LoadLibraryExW(L"mfreadwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!readwrite_) return HRESULT_FROM_WIN32(GetLastError());
+    const auto status = MFStartup(MF_VERSION, playback ? MFSTARTUP_FULL : MFSTARTUP_LITE);
+    started_ = SUCCEEDED(status);
+    return status;
+}
+
+HRESULT Mp4ClipReader::open(const std::filesystem::path& file, bool decode_audio) {
+    HRESULT status = runtime_.open();
+    if (FAILED(status)) return status;
+    ComPtr<IMFAttributes> attrs;
+    if (FAILED(status = MFCreateAttributes(&attrs, 1)) ||
+        FAILED(status = attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE)) ||
+        FAILED(status = MFCreateSourceReaderFromURL(file.c_str(), attrs.Get(), &reader_))) return status;
+    bool video_found = false;
+    for (DWORD index = 0; index < 8; ++index) {
+        ComPtr<IMFMediaType> type;
+        if (FAILED(reader_->GetNativeMediaType(index, 0, &type))) break;
+        GUID major{};
+        if (FAILED(type->GetGUID(MF_MT_MAJOR_TYPE, &major))) continue;
+        if (!video_found && major == MFMediaType_Video) { video_found = true; video_ = index; }
+        if (!info_.audio && major == MFMediaType_Audio) { info_.audio = true; audio_ = index; }
+    }
+    if (!video_found) return MF_E_INVALIDMEDIATYPE;
+    if (FAILED(status = reader_->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE)) ||
+        FAILED(status = reader_->SetStreamSelection(video_, TRUE))) return status;
+    ComPtr<IMFMediaType> type;
+    if (FAILED(status = subtype(*reader_.Get(), video_, MFMediaType_Video, MFVideoFormat_RGB32, type))) return status;
+    UINT32 w{}, h{};
+    if (FAILED(status = MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &w, &h))) return status;
+    if (!w || !h || w > 8192 || h > 8192 || static_cast<uint64_t>(w) * h > Image::max_pixels) return E_INVALIDARG;
+    info_.size = {static_cast<int>(w), static_cast<int>(h)};
+    UINT32 stride{};
+    if (SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride))) stride_ = static_cast<LONG>(stride);
+    else if (FAILED(status = MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, w, &stride_))) return status;
+    UINT32 rate{}, base{};
+    if (SUCCEEDED(MFGetAttributeRatio(type.Get(), MF_MT_FRAME_RATE, &rate, &base)) && base)
+        info_.fps = static_cast<int>(std::clamp<uint64_t>((static_cast<uint64_t>(rate) + base / 2u) / base, 1, 120));
+    AttributeValue duration;
+    if (FAILED(status = reader_->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &duration.value))) return status;
+    if (duration.value.vt != VT_UI8 || duration.value.uhVal.QuadPart == 0 ||
+        duration.value.uhVal.QuadPart > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) return E_INVALIDARG;
+    info_.duration = static_cast<int64_t>(duration.value.uhVal.QuadPart);
+    if (decode_audio && info_.audio) {
+        if (FAILED(status = reader_->SetStreamSelection(audio_, TRUE))) return status;
+        return subtype(*reader_.Get(), audio_, MFMediaType_Audio, MFAudioFormat_PCM, type);
+    }
+    return S_OK;
+}
+
+HRESULT Mp4ClipReader::seek(int64_t time) {
+    PROPVARIANT value{};
+    value.vt = VT_I8;
+    value.hVal.QuadPart = std::clamp<int64_t>(time, 0, info_.duration - 1);
+    const auto status = reader_->SetCurrentPosition(GUID_NULL, value);
+    if (SUCCEEDED(status)) video_end_ = audio_end_ = false;
+    return status;
+}
+
+HRESULT Mp4ClipReader::read(ClipSample& next, bool with_audio) {
+    next = {};
+    if (video_end_ && (!with_audio || audio_end_)) { next.kind = ClipSample::Kind::End; return S_OK; }
+    const DWORD selection = !with_audio || audio_end_ ? video_ : video_end_ ? audio_ : MF_SOURCE_READER_ANY_STREAM;
+    DWORD stream{}, flags{};
+    auto status = reader_->ReadSample(selection, 0, &stream, &flags, &next.time, &next.sample);
+    if (FAILED(status)) return status;
+    if (flags & MF_SOURCE_READERF_ERROR) return E_FAIL;
+    if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+        if (stream == video_ || stream == static_cast<DWORD>(-1)) video_end_ = true;
+        if (stream == audio_ || stream == static_cast<DWORD>(-1)) audio_end_ = true;
+    }
+    if (next.sample) next.kind = stream == video_ ? ClipSample::Kind::Video : ClipSample::Kind::Audio;
+    else if (video_end_ && (!with_audio || audio_end_)) next.kind = ClipSample::Kind::End;
+    return S_OK;
+}
+
+HRESULT Mp4ClipReader::image(const ClipSample& sample, Image& frame) const {
+    ComPtr<IMFMediaBuffer> buffer;
+    auto status = sample.sample->ConvertToContiguousBuffer(&buffer);
+    if (FAILED(status)) return status;
+    if (frame.width() != info_.size.x || frame.height() != info_.size.y) frame = Image(info_.size.x, info_.size.y);
+    if (frame.empty()) return E_OUTOFMEMORY;
+    const auto copy = [&](const BYTE* scan, LONG stride) {
+        for (int y = 0; y < frame.height(); ++y)
+            std::memcpy(frame.row(y), scan + static_cast<ptrdiff_t>(y) * stride, static_cast<size_t>(frame.width()) * 4);
+        frame.make_opaque();
+    };
+    ComPtr<IMF2DBuffer> rows;
+    BYTE* bytes{};
+    LONG stride{};
+    if (SUCCEEDED(buffer.As(&rows)) && SUCCEEDED(rows->Lock2D(&bytes, &stride))) {
+        if (std::abs(static_cast<int64_t>(stride)) >= 4ll * frame.width()) copy(bytes, stride);
+        else status = E_FAIL;
+        rows->Unlock2D();
+        return status;
+    }
+    DWORD length{};
+    if (FAILED(status = buffer->Lock(&bytes, nullptr, &length))) return status;
+    const auto offset = std::abs(static_cast<int64_t>(stride_)) * (frame.height() - 1);
+    if (std::abs(static_cast<int64_t>(stride_)) < 4ll * frame.width() || length < offset + 4ll * frame.width()) status = E_FAIL;
+    else copy(bytes + (stride_ < 0 ? offset : 0), stride_);
+    buffer->Unlock();
+    return status;
+}
+
+HRESULT Mp4ClipReader::audio(const ClipSample& sample, std::vector<int16_t>& pcm) const {
+    ComPtr<IMFMediaBuffer> buffer;
+    auto status = sample.sample->ConvertToContiguousBuffer(&buffer);
+    if (FAILED(status)) return status;
+    DWORD length{};
+    if (FAILED(status = buffer->GetCurrentLength(&length))) return status;
+    if (length > 1024 * 1024 || length % (sizeof(int16_t) * audio_channels)) return E_FAIL;
+    pcm.resize(length / sizeof(int16_t));
+    BYTE* bytes{};
+    if (FAILED(status = buffer->Lock(&bytes, nullptr, nullptr))) return status;
+    if (length) std::memcpy(pcm.data(), bytes, length);
+    return buffer->Unlock();
+}
+
+HRESULT GifClipReader::open(const std::filesystem::path& file, std::stop_token stop) {
+    wic_ = imaging_factory();
+    if (!wic_) return E_FAIL;
+    HRESULT status;
+    if (FAILED(status = wic_->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder_))) return status;
+    GUID format{};
+    if (FAILED(status = decoder_->GetContainerFormat(&format))) return status;
+    if (format != GUID_ContainerFormatGif) return E_INVALIDARG;
+    UINT frames{};
+    if (FAILED(status = decoder_->GetFrameCount(&frames))) return status;
+    if (!frames || frames > 500'000) return E_INVALIDARG;
+    ComPtr<IWICMetadataQueryReader> header;
+    if (FAILED(status = decoder_->GetMetadataQueryReader(&header))) return status;
+    const auto width = metadata(*header.Get(), L"/logscrdesc/Width", 0);
+    const auto height = metadata(*header.Get(), L"/logscrdesc/Height", 0);
+    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return E_INVALIDARG;
+    info_.size = {static_cast<int>(width), static_cast<int>(height)};
+    info_.fps = 16;
+    times_.reserve(static_cast<size_t>(frames) + 1);
+    times_.push_back(0);
+    for (UINT i = 0; i < frames; ++i) {
+        if (stop.stop_requested()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        ComPtr<IWICBitmapFrameDecode> tile;
+        ComPtr<IWICMetadataQueryReader> metadata_reader;
+        if (FAILED(status = decoder_->GetFrame(i, &tile)) || FAILED(status = tile->GetMetadataQueryReader(&metadata_reader))) return status;
+        // Capture writes disposal mode 1. Refuse other modes rather than
+        // assembling delta tiles onto the wrong background.
+        if (metadata(*metadata_reader.Get(), L"/grctlext/Disposal", 0) > 1) return E_INVALIDARG;
+        const auto delay = std::max<int64_t>(1, metadata(*metadata_reader.Get(), L"/grctlext/Delay", 10));
+        times_.push_back(times_.back() + delay * (media_second / 100));
+    }
+    info_.duration = times_.back();
+    image_ = Image(info_.size.x, info_.size.y);
+    return frame(0, stop) ? S_OK : E_FAIL;
+}
+
+size_t GifClipReader::frame_index(int64_t time) const {
+    time = std::clamp<int64_t>(time, 0, info_.duration - 1);
+    return static_cast<size_t>(std::upper_bound(times_.begin(), times_.end(), time) - times_.begin() - 1);
+}
+
+bool GifClipReader::frame(size_t index, std::stop_token stop) {
+    if (index >= count()) return false;
+    if (current_ > static_cast<int64_t>(index)) {
+        std::ranges::fill(image_.pixels(), 0xff000000u);
+        current_ = -1;
+    }
+    while (current_ < static_cast<int64_t>(index)) {
+        if (stop.stop_requested() || !draw(static_cast<size_t>(current_ + 1))) return false;
+        ++current_;
+    }
+    return true;
+}
+
+bool GifClipReader::draw(size_t index) {
+    ComPtr<IWICBitmapFrameDecode> tile;
+    ComPtr<IWICMetadataQueryReader> tags;
+    if (FAILED(decoder_->GetFrame(static_cast<UINT>(index), &tile)) || FAILED(tile->GetMetadataQueryReader(&tags))) return false;
+    UINT w{}, h{};
+    if (FAILED(tile->GetSize(&w, &h))) return false;
+    const auto x = metadata(*tags.Get(), L"/imgdesc/Left", 0);
+    const auto y = metadata(*tags.Get(), L"/imgdesc/Top", 0);
+    if (!w || !h || x + w > info_.size.x || y + h > info_.size.y) return false;
+    ComPtr<IWICFormatConverter> converter;
+    tile_pixels_.resize(static_cast<size_t>(w) * h);
+    if (FAILED(wic_->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(tile.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
+                                      nullptr, 0, WICBitmapPaletteTypeCustom)) ||
+        FAILED(converter->CopyPixels(nullptr, w * 4, w * h * 4, reinterpret_cast<BYTE*>(tile_pixels_.data())))) return false;
+    for (UINT row = 0; row < h; ++row)
+        std::copy_n(tile_pixels_.data() + static_cast<size_t>(row) * w, w, image_.row(static_cast<int>(y + row)) + x);
+    return true;
+}
+
+} // namespace wsnip::win

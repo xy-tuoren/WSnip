@@ -1,4 +1,5 @@
 #include "win/messages.hpp"
+#include "win/clip_editor.hpp"
 #include "win/long_shot.hpp"
 #include "win/overlay.hpp"
 #include "win/pin.hpp"
@@ -81,6 +82,7 @@ public:
     ~App() {
         popup_.reset();
         long_shot_.reset();
+        clip_editor_.reset();
         recording_.reset();
         settings_.reset();
         pins_.clear();
@@ -122,6 +124,7 @@ private:
     std::unique_ptr<Overlay> popup_;
     std::unique_ptr<LongShot> long_shot_;
     std::unique_ptr<RecordingSession> recording_;
+    std::unique_ptr<ClipEditor> clip_editor_;
     std::unique_ptr<win::Settings> settings_;
     std::vector<std::unique_ptr<Pin>> pins_;
     std::array<bool, default_hotkeys.size()> registered_{};
@@ -166,6 +169,7 @@ int App::run(const Arguments& args) {
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (long_shot_ && long_shot_->route(msg)) continue;
         if (recording_ && recording_->route(msg)) continue;
+        if (clip_editor_ && clip_editor_->route(msg)) continue;
         const auto dialog = settings_ ? settings_->window() : nullptr;
         const bool for_dialog = dialog && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd));
         if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
@@ -233,6 +237,9 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     case long_shot_done:
         if (long_shot_ && long_shot_->window() == reinterpret_cast<HWND>(lp)) finish_long_shot();
         return 0;
+    case clip_editor_done:
+        if (clip_editor_ && clip_editor_->window() == reinterpret_cast<HWND>(lp)) clip_editor_.reset();
+        return 0;
     case recording_done:
         if (recording_ && recording_->window() == reinterpret_cast<HWND>(lp)) finish_recording();
         return 0;
@@ -294,6 +301,7 @@ void App::menu(Point location) {
     entry(Command::NewPin, L"框选并贴图", L"Select and pin");
     entry(Command::Scroll, L"滚动长截图", L"Scrolling capture");
     if (recording_) entry(Command::Record, L"录屏控制", L"Recording controls");
+    else if (clip_editor_) entry(Command::Record, L"裁剪录屏", L"Trim recording");
     else entry(Command::Record, L"区域录屏", L"Region recording");
     entry(Command::Fullscreen, L"截取当前显示器", L"Capture current display");
     entry(Command::Delay, L"延时截图", L"Delayed capture");
@@ -329,6 +337,7 @@ void App::act(Command command) {
         break;
     case Command::Record:
         if (recording_) recording_->invoke();
+        else if (clip_editor_) clip_editor_->focus();
         else start_capture(false, false, Output::Record);
         break;
     case Command::NewPin: start_capture(true, false); break;
@@ -427,6 +436,7 @@ void App::finish_long_shot() {
 }
 
 void App::start_recording(Rect region) {
+    if (clip_editor_) { clip_editor_->focus(); return; }
     const auto center = handle_point(region, Handle::None);
     if (const auto target = GetAncestor(WindowFromPoint({center.x, center.y}), GA_ROOT); target && target != host_)
         SetForegroundWindow(target);
@@ -447,6 +457,15 @@ void App::finish_recording() {
         const auto en = std::wstring(L"Screen recording failed.") + code;
         report(zh.c_str(), en.c_str());
         return;
+    }
+    if (status == S_OK && session->edit_requested()) {
+        auto editor = std::make_unique<ClipEditor>(host_, session->temporary(), session->format(), prefs_);
+        if (editor->open()) {
+            session->release_file();
+            editor->adopt_source();
+            clip_editor_ = std::move(editor);
+            return;
+        }
     }
     recording_ = std::move(session);
     while (!recording_->save(host_) && host_) {

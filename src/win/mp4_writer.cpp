@@ -65,7 +65,7 @@ Mp4Writer::~Mp4Writer() {
     if (platform_) FreeLibrary(platform_);
 }
 
-HRESULT Mp4Writer::open(const std::filesystem::path& path, Point size, int fps, RecordingQuality quality, bool audio) {
+HRESULT Mp4Writer::open(const std::filesystem::path& path, Point size, int fps, RecordingQuality quality, bool audio, bool real_time) {
     if (!nv12_bytes(size) || fps <= 0) return E_INVALIDARG;
     size_ = size;
     frame_duration_ = media_second / fps;
@@ -77,11 +77,11 @@ HRESULT Mp4Writer::open(const std::filesystem::path& path, Point size, int fps, 
     const auto status = MFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (FAILED(status)) return status;
     started_ = true;
-    const auto hardware = open_sink(path, fps, quality, audio, true);
-    return SUCCEEDED(hardware) ? hardware : open_sink(path, fps, quality, audio, false);
+    const auto hardware = open_sink(path, fps, quality, audio, true, real_time);
+    return SUCCEEDED(hardware) ? hardware : open_sink(path, fps, quality, audio, false, real_time);
 }
 
-HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, RecordingQuality quality, bool audio, bool allow_hardware) {
+HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, RecordingQuality quality, bool audio, bool allow_hardware, bool real_time) {
     ComPtr<IMFByteStream> file;
     ComPtr<IMFAttributes> attributes;
     ComPtr<IMFSinkWriter> sink;
@@ -93,6 +93,7 @@ HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, Recordi
         FAILED(status = MFCreateAttributes(&attributes, 2)) ||
         FAILED(status = attributes->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4)) ||
         FAILED(status = attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, allow_hardware)) ||
+        (!real_time && FAILED(status = attributes->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE))) ||
         FAILED(status = MFCreateSinkWriterFromURL(nullptr, file.Get(), attributes.Get(), &sink)) ||
         FAILED(status = MFCreateMediaType(&video)) ||
         FAILED(status = media_type(*video.Get(), MFVideoFormat_H264, size_, fps)) ||
@@ -158,9 +159,9 @@ HRESULT Mp4Writer::write_pending(int64_t until) {
     return S_OK;
 }
 
-HRESULT Mp4Writer::finish(int64_t time) {
+HRESULT Mp4Writer::finish(int64_t time, bool extend_last_frame) {
     if (!pending_ || !sink_) return E_UNEXPECTED;
-    const auto status = write_pending(std::max(time_ + frame_duration_, time));
+    const auto status = write_pending(std::max(time_ + (extend_last_frame ? frame_duration_ : 1), time));
     return FAILED(status) ? status : sink_->Finalize();
 }
 

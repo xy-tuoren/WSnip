@@ -16,14 +16,14 @@ public:
     Mp4Writer(const Mp4Writer&) = delete;
     Mp4Writer& operator=(const Mp4Writer&) = delete;
 
-    HRESULT open(const std::filesystem::path& path, Point size, int fps, RecordingQuality quality, bool audio = false);
+    HRESULT open(const std::filesystem::path& path, Point size, int fps, RecordingQuality quality, bool audio = false, bool real_time = true);
     HRESULT add(const Image& image, int64_t time);
     HRESULT add_audio(std::span<const int16_t> pcm, int64_t start_frame);
     HRESULT hold(int64_t time);
-    HRESULT finish(int64_t time);
+    HRESULT finish(int64_t time, bool extend_last_frame = true);
 
 private:
-    HRESULT open_sink(const std::filesystem::path& path, int fps, RecordingQuality quality, bool audio, bool allow_hardware);
+    HRESULT open_sink(const std::filesystem::path& path, int fps, RecordingQuality quality, bool audio, bool allow_hardware, bool real_time);
     HRESULT write_pending(int64_t until);
 
     HMODULE platform_{};

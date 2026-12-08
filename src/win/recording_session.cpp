@@ -34,12 +34,17 @@ int refresh_rate(Point where) {
     return 60;
 }
 
-std::filesystem::path reserve_recording_file() {
+std::filesystem::path reserve_recording_file(RecordingFormat format) {
     wchar_t root[MAX_PATH + 1]{};
     const auto length = GetTempPathW(static_cast<DWORD>(std::size(root)), root);
     if (!length || length > MAX_PATH - 14) return {};
     wchar_t file[MAX_PATH + 1]{};
-    return GetTempFileNameW(root, L"wsv", 0, file) ? std::filesystem::path(file) : std::filesystem::path{};
+    if (!GetTempFileNameW(root, L"wsv", 0, file)) return {};
+    auto name = std::filesystem::path(file);
+    name.replace_extension(format == RecordingFormat::Gif ? L".gif" : L".mp4");
+    if (MoveFileW(file, name.c_str())) return name;
+    DeleteFileW(file);
+    return {};
 }
 } // namespace
 
@@ -209,12 +214,13 @@ void RecordingSession::refresh() {
     const bool running = active || paused;
     const bool drawing = running && ink_ && ink_->drawing();
     const int row = drawing ? 64 : 55;
-    place(StartPause, running ? 124 : configuring ? 259 : 180, running ? row : configuring ? 58 : 34,
-          running ? 88 : configuring ? 78 : 94, start, configuring || countdown || running);
-    place(Finish, 220, row, 96, prefs_.label(L"完成…", L"Finish…"), running);
-    place(Cancel, running ? 324 : 352, running ? row : configuring ? 58 : 34,
-          running ? 98 : 69, prefs_.label(L"取消", L"Cancel"), !encoding && !closing);
-    place(Draw, 10, row, 106, drawing ? prefs_.label(L"退出标注", L"Exit drawing") : prefs_.label(L"实时标注", L"Draw"), running);
+    place(StartPause, running ? 106 : configuring ? 259 : 180, running ? row : configuring ? 58 : 34,
+          running ? 72 : configuring ? 78 : 94, start, configuring || countdown || running);
+    place(Trim, 184, row, 70, prefs_.label(L"裁剪…", L"Trim…"), running);
+    place(Finish, 260, row, 76, prefs_.label(L"完成…", L"Finish…"), running);
+    place(Cancel, running ? 342 : 352, running ? row : configuring ? 58 : 34,
+          running ? 80 : 69, prefs_.label(L"取消", L"Cancel"), !encoding && !closing);
+    place(Draw, 10, row, 90, drawing ? prefs_.label(L"退出标注", L"Exit drawing") : prefs_.label(L"实时标注", L"Draw"), running);
     EnableWindow(buttons_[Draw], active);
     ShowWindow(status_label_, drawing ? SW_HIDE : SW_SHOWNA);
     SetWindowPos(status_label_, nullptr, scale(12), scale(running ? 12 : configuring ? 58 : 33),
@@ -316,6 +322,7 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             switch (LOWORD(wp) - button_base) {
             case StartPause: primary_action(); break;
             case Finish: finish(); break;
+            case Trim: finish(true); break;
             case Cancel: cancel(); break;
             case Draw: toggle_drawing(); break;
             }
@@ -346,7 +353,7 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void RecordingSession::paint_button(const DRAWITEMSTRUCT& item) const {
     auto area = item.rcItem;
-    const auto primary = item.CtlID == button_base && (stage_ == Stage::Configure || stage_ == Stage::Countdown);
+    const auto primary = item.CtlID == button_base + StartPause && (stage_ == Stage::Configure || stage_ == Stage::Countdown);
     const auto active = item.CtlID == button_base + Draw && ink_ && ink_->drawing();
     const auto fill = primary || active ? palette_.blue : (item.itemState & ODS_SELECTED) ? palette_.selected : palette_.hover;
     SetDCBrushColor(item.hDC, rgb(fill));
@@ -407,14 +414,15 @@ void RecordingSession::start() {
     KillTimer(panel_, update_timer);
     stage_ = Stage::Starting;
     refresh();
-    temporary_ = reserve_recording_file();
+    temporary_ = reserve_recording_file(options_.format);
     if (temporary_.empty()) { close(HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE)); return; }
     worker_started_ = worker_.start(panel_, region_, options_, display_rate_, dpi_, temporary_);
     if (!worker_started_) close(E_FAIL);
 }
 
-void RecordingSession::finish() {
+void RecordingSession::finish(bool edit) {
     if (stage_ != Stage::Active && stage_ != Stage::Paused) return;
+    edit_requested_ = edit;
     worker_.finish();
     stage_ = Stage::Encoding;
     stop_visuals();

@@ -76,10 +76,13 @@ void set_folder(IFileDialog& dialog, const Path& path) {
         dialog.SetFolder(folder.Get());
 }
 
-Path dialog_result(IFileDialog& dialog) {
+Path dialog_result(IFileDialog& dialog, HRESULT* result = nullptr) {
     ComPtr<IShellItem> item;
     PWSTR path{};
-    if (FAILED(dialog.GetResult(&item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return {};
+    HRESULT status = dialog.GetResult(&item);
+    if (SUCCEEDED(status)) status = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
+    if (result) *result = status;
+    if (FAILED(status)) return {};
     const ShellName scoped(path);
     return Path(path);
 }
@@ -245,22 +248,26 @@ Path choose_folder(HWND owner, const Path& initial, bool chinese) {
     return dialog_result(*dialog.Get());
 }
 
-bool save_recording_dialog(HWND owner, const Path& recording, const Path& folder, bool gif, bool chinese) {
+Path choose_recording_destination(HWND owner, const Path& folder, bool gif, bool chinese, HRESULT& status) {
     ComPtr<IFileSaveDialog> dialog;
-    if (recording.empty() || FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return false;
+    status = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+    if (FAILED(status)) return {};
     const COMDLG_FILTERSPEC filter = gif ? COMDLG_FILTERSPEC{L"GIF", L"*.gif"} : COMDLG_FILTERSPEC{L"MP4", L"*.mp4"};
-    dialog->SetTitle(chinese ? L"保存录屏" : L"Save recording");
-    dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_STRICTFILETYPES);
-    dialog->SetFileTypes(1, &filter);
-    dialog->SetFileTypeIndex(1);
+    if (FAILED(status = dialog->SetTitle(chinese ? L"保存录屏" : L"Save recording")) ||
+        FAILED(status = dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_STRICTFILETYPES)) ||
+        FAILED(status = dialog->SetFileTypes(1, &filter)) || FAILED(status = dialog->SetFileTypeIndex(1)) ||
+        FAILED(status = dialog->SetFileName((L"WSnip-" + timestamp()).c_str())) ||
+        FAILED(status = dialog->SetDefaultExtension(gif ? L"gif" : L"mp4"))) return {};
     set_folder(*dialog.Get(), folder);
-    dialog->SetFileName((L"WSnip-" + timestamp()).c_str());
-    dialog->SetDefaultExtension(gif ? L"gif" : L"mp4");
-    const HRESULT shown = dialog->Show(owner);
-    if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return true;
-    if (FAILED(shown)) return false;
-    const auto path = dialog_result(*dialog.Get());
-    if (path.empty()) return false;
+    status = dialog->Show(owner);
+    return SUCCEEDED(status) ? dialog_result(*dialog.Get(), &status) : Path{};
+}
+
+bool save_recording_dialog(HWND owner, const Path& recording, const Path& folder, bool gif, bool chinese) {
+    if (recording.empty()) return false;
+    HRESULT status{};
+    const auto path = choose_recording_destination(owner, folder, gif, chinese, status);
+    if (path.empty()) return status == HRESULT_FROM_WIN32(ERROR_CANCELLED);
     if (MoveFileExW(recording.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
     if (GetLastError() != ERROR_NOT_SAME_DEVICE) return false;
     // Stage a copy on the destination volume before replacing an existing file.

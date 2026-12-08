@@ -1,7 +1,13 @@
+#include "core/audio_timeline.hpp"
+#include "core/gif_writer.hpp"
+#include "win/clip_export.hpp"
 #include "win/mp4_writer.hpp"
 
 #include <mfapi.h>
+#include <cstdlib>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 
 using namespace wsnip;
@@ -25,12 +31,12 @@ struct MediaPlatform {
 };
 
 struct ScratchFile {
-    ScratchFile() {
+    explicit ScratchFile(const wchar_t* extension = L".mp4") {
         GUID guid{};
         check(CoCreateGuid(&guid), "Name temporary video");
         wchar_t name[39]{};
         if (!StringFromGUID2(guid, name, static_cast<int>(std::size(name)))) throw std::runtime_error("name temporary video");
-        path = std::filesystem::temp_directory_path() / (std::wstring(L"WSnip-") + name + L".mp4");
+        path = std::filesystem::temp_directory_path() / (std::wstring(L"WSnip-") + name + extension);
     }
     ~ScratchFile() { DeleteFileW(path.c_str()); }
     std::filesystem::path path;
@@ -83,6 +89,159 @@ void verify_clip(const std::filesystem::path& file, bool audio) {
         if (channels != audio_channels || rate != audio_rate) throw std::runtime_error("AAC format");
     }
 }
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+std::vector<char> file_bytes(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    require(static_cast<bool>(file), "Open file for byte comparison");
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+void verify_original(const std::filesystem::path& path, RecordingFormat format, int64_t duration) {
+    const ScratchFile destination(format == RecordingFormat::Mp4 ? L".mp4" : L".gif");
+    const std::vector<char> old_file{'o', 'l', 'd'};
+    {
+        std::ofstream file(destination.path, std::ios::binary);
+        file.write(old_file.data(), static_cast<std::streamsize>(old_file.size()));
+    }
+    std::stop_source cancel;
+    cancel.request_stop();
+    require(export_clip(path, destination.path, format, {0, duration}, duration, cancel.get_token()) ==
+        HRESULT_FROM_WIN32(ERROR_CANCELLED), "Cancelled recording export must report cancellation");
+    require(file_bytes(destination.path) == old_file, "Cancelled export must preserve the existing file");
+    check(export_clip(path, destination.path, format, {0, duration}, duration), "Export the full range");
+    require(file_bytes(destination.path) == file_bytes(path), "Full-range export must be byte-identical");
+}
+
+void verify_trimmed_mp4(const std::filesystem::path& path, bool with_audio) {
+    const ScratchFile destination;
+    constexpr auto start = media_second / 4;
+    constexpr auto end = media_second;
+    constexpr auto tolerance = media_second / 20;
+    check(export_clip(path, destination.path, RecordingFormat::Mp4, {start, end}, 2 * media_second),
+        "Trim MP4 inside a held frame");
+    Mp4ClipReader reader;
+    check(reader.open(destination.path, with_audio), "Open trimmed MP4");
+    require(reader.info().audio == with_audio, "Trim must preserve presence of the audio track");
+    require(std::abs(reader.info().duration - (end - start)) <= tolerance, "Trimmed MP4 duration");
+    ClipSample sample;
+    Image frame;
+    std::vector<int16_t> pcm;
+    int video_frames = 0;
+    int64_t audio_last = -1;
+    int64_t before_energy = 0, after_energy = 0;
+    size_t before_samples = 0, after_samples = 0;
+    for (int attempts = 0; attempts < 128; ++attempts) {
+        check(reader.read(sample, with_audio), "Decode trimmed MP4");
+        if (sample.kind == ClipSample::Kind::End) break;
+        if (sample.kind == ClipSample::Kind::Video) {
+            require(video_frames < 2, "Trim must omit frames outside the selected range");
+            const auto expected = video_frames == 0 ? 0 : media_second / 4;
+            require(std::abs(sample.time - expected) <= media_second / 100, "Trimmed MP4 video timestamps");
+            check(reader.image(sample, frame), "Read the trimmed video pixels");
+            const auto pixel = frame.row(72)[96];
+            const auto red = static_cast<int>((pixel >> 16) & 0xff);
+            const auto blue = static_cast<int>(pixel & 0xff);
+            require(video_frames == 0 ? blue > red + 45 : red > blue + 45, "Trim must start on the held source frame");
+            ++video_frames;
+        } else if (sample.kind == ClipSample::Kind::Audio) {
+            check(reader.audio(sample, pcm), "Read trimmed PCM");
+            if (audio_last < 0) require(std::abs(sample.time) <= tolerance, "Trim must rebase audio to the clip origin");
+            else require(std::abs(sample.time - audio_last) <= tolerance, "Trimmed audio must remain continuous");
+            const auto first = audio_frame_at(sample.time);
+            audio_last = audio_media_time(first + static_cast<int64_t>(pcm.size() / audio_channels));
+            for (size_t i = 0; i < pcm.size(); i += audio_channels) {
+                const auto time = first + static_cast<int64_t>(i / audio_channels);
+                if (time >= audio_rate / 10 && time < audio_rate / 5) {
+                    before_energy += std::abs(static_cast<int>(pcm[i]));
+                    ++before_samples;
+                } else if (time >= audio_rate * 2 / 5 && time < audio_rate / 2) {
+                    after_energy += std::abs(static_cast<int>(pcm[i]));
+                    ++after_samples;
+                }
+            }
+        }
+    }
+    require(video_frames == 2, "Trim must preserve the first held frame and following change");
+    if (with_audio) {
+        require(std::abs(audio_last - (end - start)) <= tolerance, "Trimmed audio must end with the video");
+        require(before_samples && after_samples && before_energy / static_cast<int64_t>(before_samples) < 100 &&
+            after_energy / static_cast<int64_t>(after_samples) > 400, "AAC content must remain aligned with the video cut");
+    }
+}
+
+void verify_single_held_mp4(const std::filesystem::path& path) {
+    const ScratchFile destination;
+    constexpr auto start = media_second * 7 / 10;
+    constexpr auto end = media_second * 19 / 20;
+    check(export_clip(path, destination.path, RecordingFormat::Mp4, {start, end}, 2 * media_second),
+        "Export only a portion of a held frame");
+    Mp4ClipReader reader;
+    check(reader.open(destination.path, false), "Open the held-frame clip");
+    require(std::abs(reader.info().duration - (end - start)) <= media_second / 100, "Held MP4 frame duration");
+    ClipSample sample;
+    Image frame;
+    int frames = 0;
+    for (int attempts = 0; attempts < 16; ++attempts) {
+        check(reader.read(sample), "Read held-frame clip");
+        if (sample.kind == ClipSample::Kind::End) break;
+        if (sample.kind != ClipSample::Kind::Video) continue;
+        require(sample.time == 0 && frames == 0, "Only one frame belongs in the held-frame clip");
+        check(reader.image(sample, frame), "Decode the held source image");
+        const auto pixel = frame.row(72)[96];
+        require(((pixel >> 16) & 0xff) > (pixel & 0xff) + 45, "Held clip must not show the previous scene");
+        ++frames;
+    }
+    require(frames == 1, "Held-frame clip must have one video sample");
+}
+
+void verify_gif_trim() {
+    const ScratchFile source(L".gif"), destination(L".gif"), rounded(L".gif");
+    constexpr auto tick = media_second / 100;
+    constexpr auto gray = 0xff222831u, red = 0xffc44940u, blue = 0xff284e89u;
+    Image frame(24, 16, gray);
+    {
+        std::ofstream file(source.path, std::ios::binary);
+        GifWriter writer(file, {24, 16});
+        require(writer.add(frame, 0), "Write GIF base frame");
+        for (int y = 4; y < 9; ++y) std::fill_n(frame.row(y) + 7, 6, red);
+        require(writer.add(frame, 20 * tick), "Write GIF red delta tile");
+        for (int y = 1; y < 3; ++y) std::fill_n(frame.row(y) + 2, 3, blue);
+        require(writer.add(frame, 55 * tick) && writer.finish(90 * tick), "Finish GIF with two delta tiles");
+    }
+    {
+        GifClipReader reader;
+        check(reader.open(source.path), "Open opaque delta GIF");
+        require(reader.count() == 3 && reader.info().duration == 90 * tick, "Source GIF timeline");
+        require(reader.frame_at(66 * tick) && reader.image().row(4)[7] == red && reader.image().row(1)[2] == blue &&
+            reader.image().row(0)[0] == gray, "GIF seek must combine each delta at its original offset");
+        require(reader.frame_at(32 * tick) && reader.image().row(4)[7] == red && reader.image().row(1)[2] == gray,
+            "Backward GIF seek must reconstruct the history without later tiles");
+    }
+    check(export_clip(source.path, destination.path, RecordingFormat::Gif, {25 * tick, 63 * tick}, 90 * tick),
+        "Trim inside a GIF delta frame");
+    {
+        GifClipReader reader;
+        check(reader.open(destination.path), "Read trimmed GIF");
+        require(reader.count() == 2 && reader.start(1) == 30 * tick && reader.info().duration == 38 * tick,
+            "Trimmed GIF must clip both boundary delays");
+        require(reader.image().row(4)[7] == red && reader.image().row(1)[2] == gray && reader.frame(1) &&
+            reader.image().row(4)[7] == red && reader.image().row(1)[2] == blue, "Trimmed GIF must reconstruct the initial frame");
+    }
+    check(export_clip(source.path, rounded.path, RecordingFormat::Gif, {194 * (tick / 10), 216 * (tick / 10)}, 90 * tick),
+        "Trim GIF at sub-centisecond positions");
+    {
+        GifClipReader reader;
+        check(reader.open(rounded.path), "Read rounded GIF trim");
+        require(reader.count() == 2 && reader.start(1) == tick && reader.info().duration == 2 * tick,
+            "Round GIF boundaries to representable delays without dropping a visible frame");
+        require(reader.frame(1) && reader.image().row(4)[7] == red, "Rounded GIF trim must include the following delta");
+    }
+    verify_original(source.path, RecordingFormat::Gif, 90 * tick);
+}
 } // namespace
 
 int main() {
@@ -94,11 +253,12 @@ int main() {
                 Mp4Writer movie;
                 check(movie.open(file.path, {192, 144}, 30, RecordingQuality::Standard, audio), "Open MP4 writer");
                 check(movie.add(Image(192, 144, 0xff284e89), 0), "Add first video sample");
-                std::array<int16_t, audio_rate / 10 * audio_channels> pcm{};
-                for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = static_cast<int16_t>((static_cast<int>(i % 96) - 48) * 96);
+                const std::array<int16_t, audio_rate / 10 * audio_channels> silence{};
+                std::array<int16_t, audio_rate / 10 * audio_channels> tone{};
+                for (size_t i = 0; i < tone.size(); ++i) tone[i] = static_cast<int16_t>((static_cast<int>(i % 96) - 48) * 96);
                 const auto emit_audio = [&](int begin, int end) {
                     if (audio) for (int packet = begin; packet < end; ++packet)
-                        check(movie.add_audio(pcm, static_cast<int64_t>(packet) * audio_rate / 10), "Add audio sample");
+                        check(movie.add_audio(packet < 5 ? silence : tone, static_cast<int64_t>(packet) * audio_rate / 10), "Add audio sample");
                 };
                 emit_audio(0, 5);
                 check(movie.add(Image(192, 144, 0xffc44940), media_second / 2), "Add updated video sample");
@@ -108,8 +268,14 @@ int main() {
                 check(movie.finish(2 * media_second), "Finalize MP4 container");
             }
             verify_clip(file.path, audio);
+            verify_trimmed_mp4(file.path, audio);
+            if (!audio) {
+                verify_single_held_mp4(file.path);
+                verify_original(file.path, RecordingFormat::Mp4, 2 * media_second);
+            }
         }
-        std::cout << "WSnip Media Foundation encoding and decoding passed\n";
+        verify_gif_trim();
+        std::cout << "WSnip MP4 and GIF recording and trim tests passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
