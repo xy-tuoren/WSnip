@@ -27,6 +27,7 @@ add_library(wsnip_core STATIC
 target_include_directories(wsnip_core PUBLIC src)
 
 add_library(wsnip_win STATIC
+    src/win/capture_history.cpp
     src/win/graphics.cpp
     src/win/clip_reader.cpp
     src/win/clip_export.cpp
@@ -54,6 +55,7 @@ add_executable(WSnip WIN32
     src/win/clip_playback.cpp
     src/win/clip_previews.cpp
     src/win/clip_snapshot.cpp
+    src/win/history_menu.cpp
     src/win/overlay.cpp
     src/win/long_shot.cpp
     src/win/scroll_sampler.cpp

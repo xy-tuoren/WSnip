@@ -1,5 +1,6 @@
 #include "win/messages.hpp"
 #include "win/clip_editor.hpp"
+#include "win/history_menu.hpp"
 #include "win/long_shot.hpp"
 #include "win/overlay.hpp"
 #include "win/pin.hpp"
@@ -97,6 +98,7 @@ private:
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     void tray_icon(DWORD operation);
     void menu(Point location);
+    bool act_history(UINT command, const HistoryMenu& menu, bool pin);
     void act(Command command);
     void start_capture(bool pin, bool use_last, std::optional<Output> start_action = {});
     void full_screen();
@@ -121,6 +123,8 @@ private:
     HWND countdown_{};
     HWND edit_owner_{};
     Preferences prefs_;
+    CaptureHistory history_;
+    HistoryMenu* history_menu_{};
     std::unique_ptr<Overlay> popup_;
     std::unique_ptr<LongShot> long_shot_;
     std::unique_ptr<RecordingSession> recording_;
@@ -212,6 +216,9 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (LOWORD(lp) == WM_CONTEXTMENU) menu(screen_cursor());
         else if (LOWORD(lp) == NIN_SELECT || LOWORD(lp) == NIN_KEYSELECT) act(Command::Region);
         return 0;
+    case WM_INITMENUPOPUP:
+        if (history_menu_) history_menu_->open(reinterpret_cast<HMENU>(wp));
+        return 0;
     case WM_HOTKEY: {
         constexpr std::array commands{Command::Region, Command::NewPin, Command::Fullscreen,
                                       Command::Delay, Command::Repeat, Command::TogglePins, Command::Record};
@@ -292,7 +299,9 @@ void App::tray_icon(DWORD operation) {
 }
 
 void App::menu(Point location) {
-    const auto popup = CreatePopupMenu();
+    if (history_menu_) return;
+    std::unique_ptr<std::remove_pointer_t<HMENU>, decltype(&DestroyMenu)> owner(CreatePopupMenu(), DestroyMenu);
+    const auto popup = owner.get();
     if (!popup) return;
     const auto entry = [&](Command id, const wchar_t* zh, const wchar_t* en, UINT flags = MF_STRING) {
         AppendMenuW(popup, flags, static_cast<UINT>(id), prefs_.label(zh, en));
@@ -317,15 +326,41 @@ void App::menu(Point location) {
         entry(Command::ClosePins, L"关闭所有贴图", L"Close all pins");
     }
     AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
+    HistoryMenu history_menu(popup, history_, prefs_, monitor_dpi(location));
     entry(Command::Settings, L"设置…", L"Settings…");
     entry(Command::Quit, L"退出 WSnip", L"Quit WSnip");
+    history_menu_ = &history_menu;
     SetForegroundWindow(host_);
-    const auto selected = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, location.x, location.y,
+    const auto selected = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, location.x, location.y,
                                          0, host_, nullptr);
-    DestroyMenu(popup);
+    const bool pin = GetKeyState(VK_CONTROL) < 0;
+    history_menu_ = nullptr;
+    owner.reset();
     PostMessageW(host_, WM_NULL, 0, 0);
+    if (act_history(static_cast<UINT>(selected), history_menu, pin)) return;
     if (selected == static_cast<UINT>(Command::Record) && recording_) recording_->focus_controls();
     else if (selected) act(static_cast<Command>(selected));
+}
+
+bool App::act_history(UINT command, const HistoryMenu& menu, bool pin) {
+    if (const auto* entry = menu.selected(command)) {
+        auto image = history_.load(*entry);
+        if (image.empty()) report(L"无法读取这张截图。", L"Couldn't read this capture.");
+        else if (pin) add_pin(std::move(image));
+        else if (!copy_image(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+    } else if (command == HistoryMenu::clear_history) {
+        if (!history_.clear()) report(L"部分截图未能删除。", L"Some captures couldn't be removed.");
+    } else if (command == HistoryMenu::toggle_history) {
+        prefs_.capture_history = !prefs_.capture_history;
+        prefs_.save();
+    } else if (command == HistoryMenu::open_folder) {
+        const auto& folder = history_.directory();
+        std::error_code error;
+        if (!folder.empty()) std::filesystem::create_directories(folder, error);
+        if (folder.empty() || error || reinterpret_cast<INT_PTR>(ShellExecuteW(host_, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+            report(L"无法打开截图目录。", L"Couldn't open the capture folder.");
+    } else return false;
+    return true;
 }
 
 void App::act(Command command) {
@@ -387,7 +422,9 @@ void App::full_screen() {
     const auto region = monitor_bounds(screen_cursor());
     auto image = capture_screen(region);
     if (image.empty()) { report(L"无法截取当前显示器。", L"Couldn't capture the current display."); return; }
-    if (!copy_image(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+    const bool copied = copy_image(host_, image);
+    if (prefs_.capture_history) history_.record(std::move(image));
+    if (!copied) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
     else last_ = region;
 }
 
@@ -481,11 +518,14 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
     auto& [action, image, region] = result;
     if (image.empty()) { report(L"无法生成图片。", L"Couldn't render the image."); return; }
     switch (action) {
-    case Output::Apply: if (pin) pin->apply(std::move(image), cropped); break;
+    case Output::Apply: if (pin) pin->apply(std::move(image), cropped); return;
     case Output::Copy:
         if (!copy_image(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
         break;
-    case Output::Pin: add_pin(std::move(image), region); break;
+    case Output::Pin:
+        if (prefs_.capture_history) history_.record_copy(image);
+        add_pin(std::move(image), region);
+        return;
     case Output::Save:
         if (!save_image(image, prefs_.format, default_image_path(prefs_.folder, image, prefs_.format)))
             report(L"无法保存截图。", L"Couldn't save the screenshot.");
@@ -494,8 +534,9 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
         if (!save_dialog(host_, image, prefs_.folder, prefs_.format, prefs_.chinese()))
             report(L"无法保存截图。", L"Couldn't save the screenshot.");
         break;
-    case Output::Scroll: case Output::Record: break;
+    case Output::Scroll: case Output::Record: return;
     }
+    if (prefs_.capture_history) history_.record(std::move(image));
 }
 
 void App::add_pin(Image image, Rect region) {

@@ -62,8 +62,9 @@ Image scale_recording_frame(const Image& source, Point size) {
         for (int x = 0; x < size.x; ++x) {
             const uint32_t a = row_a[from[x]], b = row_a[to[x]], c = row_b[from[x]], d = row_b[to[x]];
             const uint32_t rb = (((a & 0xff00ff) + (b & 0xff00ff) + (c & 0xff00ff) + (d & 0xff00ff) + 0x020002) >> 2) & 0xff00ff;
-            const uint32_t g = (((a & 0xff00) + (b & 0xff00) + (c & 0xff00) + (d & 0xff00) + 0x0200) >> 2) & 0xff00;
-            out[x] = 0xff000000u | rb | g;
+            const uint32_t ag = ((((a >> 8) & 0xff00ff) + ((b >> 8) & 0xff00ff) + ((c >> 8) & 0xff00ff) +
+                                  ((d >> 8) & 0xff00ff) + 0x020002) >> 2) & 0xff00ff;
+            out[x] = rb | (ag << 8);
         }
     }
     return scaled;

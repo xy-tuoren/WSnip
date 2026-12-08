@@ -1,4 +1,5 @@
 #include "win/annotation_view.hpp"
+#include "win/capture_history.hpp"
 #include "win/image_io.hpp"
 #include "win/selection_view.hpp"
 #include "win/recording_compositor.hpp"
@@ -13,6 +14,48 @@ using namespace wsnip::win;
 namespace {
 void check(bool condition, const char* reason) {
     if (!condition) throw std::runtime_error(reason);
+}
+
+void capture_history() {
+    GUID id{};
+    wchar_t key[39]{};
+    check(SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, key, static_cast<int>(std::size(key))), "Name history fixture");
+    struct Scratch {
+        std::filesystem::path directory;
+        ~Scratch() { std::error_code error; std::filesystem::remove_all(directory, error); }
+    } scratch{std::filesystem::temp_directory_path() / (std::wstring(L"WSnip-history-") + key)};
+    {
+        CaptureHistory history(scratch.directory);
+        history.record(Image(256, 144, 0x80800000));
+        const auto items = history.recent();
+        check(items.size() == 1 && items.front().size == Point{256, 144}, "A newly captured image is visible while it writes");
+        const auto original = history.load(items.front());
+        check(!original.empty() && original.row(0)[0] == 0x80800000, "The available original retains transparency");
+    }
+    {
+        CaptureHistory reopened(scratch.directory);
+        const auto items = reopened.recent();
+        check(items.size() == 1, "History is restored from a previous WSnip instance");
+        const auto thumb = reopened.thumbnail(items.front());
+        check(thumb.width() == 212 && thumb.height() == 119 && thumb.row(12)[12] == 0x80800000,
+              "The persisted thumbnail preserves aspect ratio and transparency");
+    }
+    for (size_t i = 0; i < CaptureHistory::capacity; ++i) {
+        CaptureHistory recorder(scratch.directory);
+        const Image original(16, 9, 0xff000000u + static_cast<uint32_t>(i));
+        recorder.record_copy(original);
+        check(!original.empty(), "A pinned frame remains available after creating a history copy");
+    }
+    CaptureHistory history(scratch.directory);
+    const auto items = history.recent();
+    check(items.size() == CaptureHistory::capacity && items.back().size == Point{16, 9}, "Older captures and thumbnails are evicted");
+    check(std::distance(std::filesystem::directory_iterator(scratch.directory), std::filesystem::directory_iterator{}) ==
+          2 * static_cast<ptrdiff_t>(CaptureHistory::capacity), "A pruned original leaves no orphaned thumbnail");
+    history.record(Image(320, 180));
+    check(history.clear() && history.recent().empty(), "Clearing history discards in-progress writes too");
+    history.record(Image(8, 8));
+    const auto after_clear = history.recent();
+    check(after_clear.size() == 1 && after_clear.front().size == Point{8, 8}, "New captures can be saved after clearing history");
 }
 
 void geometry() {
@@ -164,6 +207,7 @@ int main() {
         pixels();
         annotations();
         recording_composition();
+        capture_history();
         layout();
         native_render();
         std::cout << "WSnip tests passed\n";
