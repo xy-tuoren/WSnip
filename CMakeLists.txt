@@ -21,6 +21,7 @@ target_include_directories(wsnip_core PUBLIC src)
 
 add_library(wsnip_win STATIC
     src/win/graphics.cpp
+    src/win/desktop_duplication.cpp
     src/win/image_io.cpp
     src/win/long_shot_layout.cpp
     src/win/preferences.cpp
@@ -28,7 +29,7 @@ add_library(wsnip_win STATIC
     src/win/selection_view.cpp
     src/win/annotation_view.cpp
 )
-target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid)
+target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid)
 target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 
 add_executable(WSnip WIN32
@@ -47,7 +48,8 @@ if(MINGW)
 endif()
 if(MSVC)
     # The single embedded manifest handles DPI and the Common Controls v6 opt-in.
-    target_link_options(WSnip PRIVATE /MANIFEST:NO)
+    target_link_libraries(WSnip PRIVATE delayimp)
+    target_link_options(WSnip PRIVATE /MANIFEST:NO /DELAYLOAD:d3d11.dll /DELAYLOAD:dxgi.dll)
 endif()
 
 include(CTest)

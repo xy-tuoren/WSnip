@@ -1,5 +1,5 @@
 #include "win/scroll_sampler.hpp"
-#include "win/screen.hpp"
+#include "win/desktop_duplication.hpp"
 
 #include <dwmapi.h>
 
@@ -11,6 +11,34 @@ namespace wsnip::win {
 namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
+using FrameState = DesktopDuplication::State;
+
+class Source {
+public:
+    explicit Source(Rect region) : region_(region), use_duplication_(duplication_.open(region)) {}
+
+    FrameState sample(Image& frame, bool force = false) {
+        if (use_duplication_) {
+            const auto result = duplication_.read(frame, force);
+            if (result == FrameState::Changed || (result == FrameState::Unchanged && !force)) return result;
+            if (result == FrameState::Unavailable) {
+                duplication_.close();
+                use_duplication_ = false;
+            }
+        }
+        if (!gdi_) gdi_.emplace(region_);
+        if (!gdi_->sample()) return FrameState::Unavailable;
+        frame = gdi_->image();
+        if (use_duplication_) gdi_.reset();
+        return FrameState::Changed;
+    }
+
+private:
+    Rect region_;
+    DesktopDuplication duplication_;
+    std::optional<ScreenGrabber> gdi_;
+    bool use_duplication_;
+};
 
 // Remember the on-screen viewport when undo is pressed. Do not re-append the
 // same viewport while the user decides where to scroll next.
@@ -75,13 +103,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     // The selection window has been destroyed on the UI thread. Wait for the
     // composition presenting that change before taking the first live frame.
     DwmFlush();
-    ScreenGrabber grabber(region);
-    if (!grabber.ready()) {
-        ScrollUpdate failure;
-        failure.capture_failed = failure.finished = true;
-        publish(recipient, std::move(failure));
-        return;
-    }
+    Source source(region);
     ScrollStitcher stitch(spec.axis);
     Image undo_frame;
     bool wait_for_scroll = false;
@@ -116,7 +138,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         if (export_now) {
             ScrollUpdate result;
             result.finished = true;
-            if (!has_frame && grabber.sample()) stitch.ingest(grabber.image());
+            Image frame;
+            if (!has_frame && source.sample(frame, true) == FrameState::Changed) stitch.ingest(std::move(frame));
             result.export_image = stitch.finish();
             publish(recipient, std::move(result));
             return;
@@ -128,9 +151,9 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             step = ScrollStep::Revisited;
             next_preview = Clock::now();
         }
-        bool frame_missing = false;
-        if (grabber.sample()) {
-            auto frame = grabber.image();
+        Image frame;
+        const auto sample = source.sample(frame, !has_frame || (wait_for_scroll && undo_frame.empty()));
+        if (sample == FrameState::Changed) {
             if (wait_for_scroll) {
                 if (undo_frame.empty()) undo_frame = std::move(frame);
                 else if (!same_frame(frame, undo_frame)) {
@@ -155,10 +178,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 awaiting_confirmation = false;
             }
             failures = 0;
-        } else {
-            failures = std::min(failures + 1, 3);
-            frame_missing = failures >= 3;
-            if (frame_missing && (step != ScrollStep::LostOverlap || awaiting_confirmation)) {
+        } else if (sample == FrameState::Unavailable) {
+            if (failures < 3 && ++failures == 3) {
                 step = ScrollStep::LostOverlap;
                 preview_dirty = true;
             }
@@ -169,7 +190,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             update.step = step;
             update.preview = stitch.preview(spec.cross, spec.length);
             update.can_undo = stitch.can_undo();
-            update.capture_failed = frame_missing;
+            update.capture_failed = failures >= 3;
             publish(recipient, std::move(update));
             next_preview = now + 80ms;
             preview_dirty = false;

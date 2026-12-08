@@ -1,0 +1,31 @@
+#pragma once
+
+#include "win/screen.hpp"
+
+#include <d3d11.h>
+#include <dxgi1_2.h>
+
+namespace wsnip::win {
+
+// Copies the selected rectangle out of the monitor texture after a desktop
+// update. Owns its device and staging texture only for the active session.
+class DesktopDuplication {
+public:
+    bool open(Rect region);
+    enum class State { Changed, Unchanged, Unavailable };
+    State read(Image& image, bool force);
+    void close();
+
+private:
+    bool intersects_update(UINT bytes);
+
+    Rect crop_;
+    ComPtr<ID3D11DeviceContext> context_;
+    ComPtr<IDXGIOutputDuplication> duplication_;
+    ComPtr<ID3D11Texture2D> staging_;
+    std::vector<RECT> dirty_;
+    std::vector<DXGI_OUTDUPL_MOVE_RECT> moved_;
+    bool has_image_{};
+};
+
+} // namespace wsnip::win

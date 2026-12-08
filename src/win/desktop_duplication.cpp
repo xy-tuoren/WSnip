@@ -1,0 +1,126 @@
+#include "win/desktop_duplication.hpp"
+
+#include <cstddef>
+#include <cstring>
+#include <utility>
+
+namespace wsnip::win {
+namespace {
+struct MonitorOutput {
+    ComPtr<IDXGIAdapter1> adapter;
+    ComPtr<IDXGIOutput1> output;
+    Rect desktop;
+};
+
+MonitorOutput find_output(Rect region) {
+    const auto center = handle_point(region, Handle::None);
+    const auto monitor = MonitorFromPoint({center.x, center.y}, MONITOR_DEFAULTTONULL);
+    if (!monitor) return {};
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())))) return {};
+    for (UINT i = 0;; ++i) {
+        ComPtr<IDXGIAdapter1> adapter;
+        if (FAILED(factory->EnumAdapters1(i, &adapter))) break;
+        for (UINT j = 0;; ++j) {
+            ComPtr<IDXGIOutput> output;
+            if (FAILED(adapter->EnumOutputs(j, &output))) break;
+            DXGI_OUTPUT_DESC desc{};
+            if (FAILED(output->GetDesc(&desc)) || desc.Monitor != monitor || !desc.AttachedToDesktop) continue;
+            // Desktop Duplication exposes rotated outputs as unrotated textures.
+            // Use the GDI source for those until their crop mapping is supported.
+            const auto desktop = rect(desc.DesktopCoordinates);
+            if (desc.Rotation != DXGI_MODE_ROTATION_IDENTITY || intersect(region, desktop) != region) return {};
+            ComPtr<IDXGIOutput1> capture;
+            if (FAILED(output.As(&capture))) return {};
+            return {std::move(adapter), std::move(capture), desktop};
+        }
+    }
+    return {};
+}
+} // namespace
+
+bool DesktopDuplication::open(Rect region) {
+    if (region.empty() || static_cast<uint64_t>(region.width()) * region.height() > Image::max_pixels) return false;
+    const auto source = find_output(region);
+    if (!source.output) return false;
+    ComPtr<ID3D11Device> device;
+    if (FAILED(D3D11CreateDevice(source.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0,
+            D3D11_SDK_VERSION, &device, nullptr, &context_))) return false;
+    if (FAILED(source.output->DuplicateOutput(device.Get(), &duplication_))) { close(); return false; }
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = static_cast<UINT>(region.width());
+    desc.Height = static_cast<UINT>(region.height());
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging_))) { close(); return false; }
+    crop_ = region.offset(-source.desktop.left, -source.desktop.top);
+    return true;
+}
+
+bool DesktopDuplication::intersects_update(UINT bytes) {
+    if (!bytes || bytes > 512 * 1024) return true;
+    dirty_.resize((bytes + sizeof(RECT) - 1) / sizeof(RECT));
+    UINT used{};
+    if (FAILED(duplication_->GetFrameDirtyRects(static_cast<UINT>(dirty_.size() * sizeof(RECT)), dirty_.data(), &used))) return true;
+    for (size_t i = 0; i < used / sizeof(RECT); ++i)
+        if (!intersect(rect(dirty_[i]), crop_).empty()) return true;
+    moved_.resize((bytes + sizeof(DXGI_OUTDUPL_MOVE_RECT) - 1) / sizeof(DXGI_OUTDUPL_MOVE_RECT));
+    if (FAILED(duplication_->GetFrameMoveRects(static_cast<UINT>(moved_.size() * sizeof(moved_.front())), moved_.data(), &used))) return true;
+    for (size_t i = 0; i < used / sizeof(DXGI_OUTDUPL_MOVE_RECT); ++i)
+        if (!intersect(rect(moved_[i].DestinationRect), crop_).empty()) return true;
+    return false;
+}
+
+DesktopDuplication::State DesktopDuplication::read(Image& image, bool force) {
+    if (!duplication_) return State::Unavailable;
+    DXGI_OUTDUPL_FRAME_INFO info{};
+    ComPtr<IDXGIResource> resource;
+    const auto acquired = duplication_->AcquireNextFrame(has_image_ ? 0 : 85, &info, &resource);
+    if (acquired == DXGI_ERROR_WAIT_TIMEOUT) return has_image_ ? State::Unchanged : State::Unavailable;
+    if (FAILED(acquired)) return State::Unavailable;
+    struct FrameLease {
+        IDXGIOutputDuplication& source;
+        ~FrameLease() { source.ReleaseFrame(); }
+    } lease{*duplication_.Get()};
+    if (has_image_ && !force && (!info.LastPresentTime.QuadPart || !intersects_update(info.TotalMetadataBufferSize)))
+        return State::Unchanged;
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(resource.As(&texture))) return State::Unavailable;
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    if (crop_.left < 0 || crop_.top < 0 || static_cast<UINT>(crop_.right) > desc.Width ||
+        static_cast<UINT>(crop_.bottom) > desc.Height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return State::Unavailable;
+    const D3D11_BOX box{static_cast<UINT>(crop_.left), static_cast<UINT>(crop_.top), 0,
+                        static_cast<UINT>(crop_.right), static_cast<UINT>(crop_.bottom), 1};
+    context_->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, texture.Get(), 0, &box);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return State::Unavailable;
+    struct ReadLease {
+        ID3D11DeviceContext& context;
+        ID3D11Texture2D& texture;
+        ~ReadLease() { context.Unmap(&texture, 0); }
+    } readback{*context_.Get(), *staging_.Get()};
+    image = Image(crop_.width(), crop_.height());
+    const auto* data = static_cast<const std::byte*>(mapped.pData);
+    const size_t row_size = static_cast<size_t>(crop_.width()) * sizeof(uint32_t);
+    for (int y = 0; y < image.height(); ++y)
+        std::memcpy(image.row(y), data + static_cast<size_t>(y) * mapped.RowPitch, row_size);
+    image.make_opaque();
+    has_image_ = true;
+    return State::Changed;
+}
+
+void DesktopDuplication::close() {
+    staging_.Reset();
+    duplication_.Reset();
+    context_.Reset();
+    has_image_ = false;
+}
+
+} // namespace wsnip::win
