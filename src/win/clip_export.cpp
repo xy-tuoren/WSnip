@@ -2,15 +2,12 @@
 
 #include "core/audio_timeline.hpp"
 #include "core/clip_crop.hpp"
-#include "core/gif_writer.hpp"
+#include "win/clip_gif_export.hpp"
 #include "win/mp4_writer.hpp"
-
-#include <fstream>
 
 namespace wsnip::win {
 namespace {
 constexpr auto cancelled = HRESULT_FROM_WIN32(ERROR_CANCELLED);
-constexpr auto write_error = HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
 
 class ClipStagingFile {
 public:
@@ -33,41 +30,6 @@ public:
     std::filesystem::path path;
 };
 
-HRESULT trim_gif(const std::filesystem::path& source, const std::filesystem::path& destination,
-                 std::span<const ClipRange> ranges, std::stop_token stop, std::optional<Rect> crop) {
-    GifClipReader reader;
-    const auto opened = reader.open(source, stop);
-    if (FAILED(opened)) return opened;
-    // GIF stores centiseconds. Round cumulative offsets so that errors do
-    // not add up as the writer joins more frames or segments.
-    constexpr auto tick = media_second / 100;
-    const auto rounded = [](int64_t time) { return (time / tick + (time % tick >= tick / 2)) * tick; };
-    auto size = reader.info().size;
-    if (crop) {
-        crop = clip_crop_rect(size, *crop, false);
-        if (crop->empty()) return E_INVALIDARG;
-        size = {crop->width(), crop->height()};
-    }
-    std::ofstream file(destination, std::ios::binary | std::ios::trunc);
-    GifWriter writer(file, size);
-    int64_t offset = 0;
-    for (auto range : ranges) {
-        range.end = std::min(range.end, reader.info().duration);
-        if (range.start >= range.end) return E_INVALIDARG;
-        const auto limit = std::max(tick, rounded(offset + range.duration()));
-        for (size_t i = reader.frame_index(range.start); i < reader.count() && reader.start(i) < range.end; ++i) {
-            const auto time = rounded(offset + std::max<int64_t>(0, reader.start(i) - range.start));
-            if (time >= limit) break;
-            if (!reader.frame(i, stop)) return stop.stop_requested() ? cancelled : E_FAIL;
-            if (!writer.add(crop ? reader.image().crop(*crop) : reader.image(), time)) return write_error;
-        }
-        offset += range.duration();
-    }
-    if (!writer.finish(std::max(tick, rounded(offset)))) return write_error;
-    file.close();
-    return file ? S_OK : write_error;
-}
-
 HRESULT write_audio(Mp4ClipReader& reader, Mp4Writer& writer, const ClipSample& sample, ClipRange range,
                     int64_t offset, std::vector<int16_t>& pcm, int64_t& written) {
     if (sample.time >= range.end) return S_OK;
@@ -89,10 +51,9 @@ HRESULT write_audio(Mp4ClipReader& reader, Mp4Writer& writer, const ClipSample& 
 }
 
 HRESULT append_mp4(Mp4ClipReader& reader, Mp4Writer& writer, ClipRange range, int64_t offset,
-                   Image& frame, std::vector<int16_t>& pcm, std::stop_token stop, std::optional<Rect> crop) {
+                   Image& frame, std::vector<int16_t>& pcm, std::stop_token stop, std::optional<Rect> crop, bool audio) {
     auto status = reader.seek(range.start);
     if (FAILED(status)) return status;
-    const bool audio = reader.info().audio;
     ClipSample sample, before;
     int64_t audio_written = 0;
     bool video_written = false;
@@ -130,19 +91,21 @@ HRESULT append_mp4(Mp4ClipReader& reader, Mp4Writer& writer, ClipRange range, in
 }
 
 HRESULT trim_mp4(const std::filesystem::path& source, const std::filesystem::path& destination,
-                 std::span<const ClipRange> ranges, std::stop_token stop, std::optional<Rect> crop) {
+                 std::span<const ClipRange> ranges, std::stop_token stop, const ClipExportOptions& options) {
     Mp4ClipReader reader;
-    auto status = reader.open(source, true);
+    auto status = reader.open(source, !options.mute_audio);
     if (FAILED(status)) return status;
     const auto& info = reader.info();
     auto size = info.size;
+    auto crop = options.crop;
     if (crop) {
         crop = clip_crop_rect(size, *crop, true);
         if (crop->empty()) return E_INVALIDARG;
         size = {crop->width(), crop->height()};
     }
+    const bool audio = info.audio && !options.mute_audio;
     Mp4Writer writer;
-    if (FAILED(status = writer.open(destination, size, info.fps, RecordingQuality::Original, info.audio, false))) return status;
+    if (FAILED(status = writer.open(destination, size, info.fps, RecordingQuality::Original, audio, false))) return status;
     Image frame;
     std::vector<int16_t> pcm;
     int64_t offset = 0;
@@ -150,7 +113,7 @@ HRESULT trim_mp4(const std::filesystem::path& source, const std::filesystem::pat
         if (stop.stop_requested()) return cancelled;
         range.end = std::min(range.end, info.duration);
         if (range.start >= range.end) return E_INVALIDARG;
-        if (FAILED(status = append_mp4(reader, writer, range, offset, frame, pcm, stop, crop))) return status;
+        if (FAILED(status = append_mp4(reader, writer, range, offset, frame, pcm, stop, crop, audio))) return status;
         offset += range.duration();
     }
     return writer.finish(offset, false);
@@ -159,9 +122,10 @@ HRESULT trim_mp4(const std::filesystem::path& source, const std::filesystem::pat
 
 HRESULT export_clip(const std::filesystem::path& source, const std::filesystem::path& destination,
                     RecordingFormat format, std::span<const ClipRange> ranges, int64_t duration,
-                    std::stop_token stop, std::optional<Rect> crop) {
+                    std::stop_token stop, ClipExportOptions options) {
+    const auto output = options.output_format.value_or(format);
     if (source.empty() || destination.empty() || source == destination || ranges.empty() ||
-        ranges.size() > ClipTimeline::max_segments) return E_INVALIDARG;
+        ranges.size() > ClipTimeline::max_segments || (format == RecordingFormat::Gif && output != format)) return E_INVALIDARG;
     if (stop.stop_requested()) return cancelled;
     std::vector<ClipRange> merged;
     merged.reserve(ranges.size());
@@ -174,9 +138,10 @@ HRESULT export_clip(const std::filesystem::path& source, const std::filesystem::
     std::error_code error;
     if (std::filesystem::equivalent(source, destination, error)) return E_INVALIDARG;
     ClipStagingFile staging;
-    auto status = staging.reserve(destination, format);
+    auto status = staging.reserve(destination, output);
     if (FAILED(status)) return status;
-    if (!crop && merged.size() == 1 && merged.front() == ClipRange{0, duration}) {
+    if (!options.crop && output == format && !options.mute_audio && (!options.gif_quality || output != RecordingFormat::Gif) &&
+        merged.size() == 1 && merged.front() == ClipRange{0, duration}) {
         BOOL cancel_copy = FALSE;
         const auto progress = [](LARGE_INTEGER, LARGE_INTEGER, LARGE_INTEGER, LARGE_INTEGER, DWORD, DWORD,
                                  HANDLE, HANDLE, LPVOID context) -> DWORD {
@@ -185,8 +150,8 @@ HRESULT export_clip(const std::filesystem::path& source, const std::filesystem::
         if (!CopyFileExW(source.c_str(), staging.path.c_str(), progress, &stop, &cancel_copy, 0))
             return HRESULT_FROM_WIN32(GetLastError());
     } else {
-        status = format == RecordingFormat::Gif ? trim_gif(source, staging.path, merged, stop, crop)
-                                               : trim_mp4(source, staging.path, merged, stop, crop);
+        status = output == RecordingFormat::Gif ? export_clip_gif(source, staging.path, format, merged, stop, options)
+                                                : trim_mp4(source, staging.path, merged, stop, options);
         if (FAILED(status)) return status;
     }
     if (stop.stop_requested()) return cancelled;

@@ -29,6 +29,7 @@ add_library(wsnip_win STATIC
     src/win/graphics.cpp
     src/win/clip_reader.cpp
     src/win/clip_export.cpp
+    src/win/clip_gif_export.cpp
     src/win/desktop_duplication.cpp
     src/win/file_clipboard.cpp
     src/win/image_io.cpp
@@ -47,6 +48,7 @@ add_executable(WSnip WIN32
     src/win/app.cpp
     src/win/clip_crop_view.cpp
     src/win/clip_editor.cpp
+    src/win/clip_output_controls.cpp
     src/win/clip_playback.cpp
     src/win/clip_previews.cpp
     src/win/clip_snapshot.cpp

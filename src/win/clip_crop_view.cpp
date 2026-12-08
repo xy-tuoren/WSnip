@@ -58,10 +58,10 @@ void ClipEditor::resize_preview() {
         const bool visible = playback_ && can_play_ && previews_.info && !cropping_;
         if (visible) {
             const auto source = previews_.info->size;
-            const auto size = crop_ ? Point{crop_->width(), crop_->height()} : source;
-            const auto region = normalized(crop_.value_or(Rect{0, 0, source.x, source.y}), source);
+            const auto size = export_options_.crop ? Point{export_options_.crop->width(), export_options_.crop->height()} : source;
+            const auto region = normalized(export_options_.crop.value_or(Rect{0, 0, source.x, source.y}), source);
             SetWindowPos(playback_viewport_, nullptr, 0, 0, area.width(), area.height(), SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
-            playback_->resize(aspect_fit_rect(area, size), crop_ ? &region : nullptr);
+            playback_->resize(aspect_fit_rect(area, size), export_options_.crop ? &region : nullptr);
             displayed_frame_.Reset();
             frame_surface_.reset();
         } else ShowWindow(playback_viewport_, SW_HIDE);
@@ -82,7 +82,7 @@ void ClipEditor::paint_frame() {
     if (previews_.info) {
         const auto original = previews_.info->size;
         const auto full = Rect{0, 0, original.x, original.y};
-        const auto source = cropping_ ? full : crop_.value_or(full);
+        const auto source = cropping_ ? full : export_options_.crop.value_or(full);
         const auto view = cropping_ ? crop_media_rect() : aspect_fit_rect(area, {source.width(), source.height()});
         if (displayed_frame_ && !view.empty()) {
             const auto crop = normalized(source, original);
@@ -161,7 +161,7 @@ void ClipEditor::crop_action(Control command) {
         commit_gesture();
         pause();
         cropping_ = true;
-        crop_draft_ = crop_.value_or(full);
+        crop_draft_ = export_options_.crop.value_or(full);
         crop_aspect_ = {};
         for (int id = CropFree; id <= CropSquare; ++id) {
             const auto preset = aspects[static_cast<size_t>(id - CropFree)];
@@ -174,21 +174,23 @@ void ClipEditor::crop_action(Control command) {
         preview_worker_.request(preview_source_time());
         show_crop_controls();
         SetFocus(viewport_);
-        resize_preview();
+        sync_output_controls();
+        layout();
         update();
     } else if (cropping_ && (command == CropApply || command == CropCancel)) {
         if (GetCapture() == viewport_) ReleaseCapture();
         cropping_ = false;
         if (command == CropApply) {
             auto prior = edit_point();
-            crop_ = crop_draft_ == full ? std::nullopt : std::optional{crop_draft_};
+            export_options_.crop = crop_draft_ == full ? std::nullopt : std::optional{crop_draft_};
             remember(std::move(prior));
         }
         set_crop_accessibility(false);
         SetWindowLongPtrW(viewport_, GWL_STYLE, GetWindowLongPtrW(viewport_, GWL_STYLE) & ~static_cast<LONG_PTR>(WS_TABSTOP));
         show_crop_controls();
         SetFocus(controls_[Crop]);
-        resize_preview();
+        sync_output_controls();
+        layout();
         update();
     } else if (cropping_ && command == CropReset) {
         CheckRadioButton(window_, GetDlgCtrlID(controls_[CropFree]), GetDlgCtrlID(controls_[CropSquare]),

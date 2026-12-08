@@ -32,9 +32,10 @@ void ClipEditor::take_snapshot(FrameOutput action) {
     feedback_ = nullptr;
     frame_action_ = action;
     busy_ = true;
+    sync_output_controls();
     update();
     try {
-        worker_ = std::jthread([this, time, crop = crop_](std::stop_token stop) {
+        worker_ = std::jthread([this, time, crop = export_options_.crop](std::stop_token stop) {
             HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             if (SUCCEEDED(status)) {
                 try { status = read_clip_frame(source_, format_, time, extracted_frame_, stop, crop); }
@@ -52,6 +53,7 @@ void ClipEditor::snapshot_complete(HRESULT result) {
     const auto action = std::exchange(frame_action_, std::nullopt);
     auto frame = std::exchange(extracted_frame_, {});
     busy_ = false;
+    sync_output_controls();
     if (close_after_work_) { close(); return; }
     if (!action) return;
     if (FAILED(result) || frame.empty()) {

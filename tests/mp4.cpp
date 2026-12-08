@@ -282,8 +282,10 @@ void verify_spatial_mp4(const std::filesystem::path& path) {
     require(snapshot.bounds() == expected.bounds() && std::ranges::equal(snapshot.pixels(), expected.pixels()),
             "Snapshot must copy the exact source rows at an odd origin");
 
+    ClipExportOptions options;
+    options.crop = requested;
     check(export_clip(path, destination.path, RecordingFormat::Mp4, {0, 2 * media_second},
-                      2 * media_second, {}, requested), "Crop a complete MP4 without trimming time");
+                      2 * media_second, {}, options), "Crop a complete MP4 without trimming time");
     Mp4ClipReader reader;
     check(reader.open(destination.path, true), "Open spatially cropped MP4");
     require(reader.info().size == Point{144, 120} && reader.info().audio &&
@@ -293,6 +295,40 @@ void verify_spatial_mp4(const std::filesystem::path& path) {
     const auto green_patch = output.row(9)[90];
     require(((green_patch >> 8) & 0xff) > ((green_patch >> 16) & 0xff) + 55,
             "Cropped video must sample the same offset as the snapshot");
+}
+
+void verify_muted_mp4(const std::filesystem::path& path) {
+    const ScratchFile destination;
+    ClipExportOptions options;
+    options.mute_audio = true;
+    check(export_clip(path, destination.path, RecordingFormat::Mp4, {0, 2 * media_second},
+                      2 * media_second, {}, options), "Export a full-length recording without its audio track");
+    Mp4ClipReader reader;
+    check(reader.open(destination.path, true), "Read the muted export");
+    require(!reader.info().audio && reader.info().size == Point{192, 144} &&
+            std::abs(reader.info().duration - 2 * media_second) <= media_second / 30,
+            "Muted export drops the track and retains the picture and duration");
+}
+
+void verify_mp4_to_gif(const std::filesystem::path& path) {
+    const ScratchFile destination(L".gif");
+    constexpr auto tick = media_second / 100;
+    const std::array ranges{ClipRange{12 * tick, 29 * tick}, ClipRange{80 * tick, 111 * tick}};
+    ClipExportOptions options;
+    options.crop = Rect{47, 13, 192, 134};
+    options.output_format = RecordingFormat::Gif;
+    options.gif_quality = ClipGifQuality::Compact;
+    check(export_clip(path, destination.path, RecordingFormat::Mp4, ranges, 2 * media_second, {}, options),
+          "Convert two held MP4 segments to a cropped GIF");
+    GifClipReader reader;
+    check(reader.open(destination.path), "Decode the MP4-derived GIF");
+    require(reader.info().size == Point{144, 120} && reader.count() == 2 && reader.start(1) == 17 * tick &&
+            reader.info().duration == 48 * tick, "GIF conversion honors crop, held frames, and exact cut positions");
+    const auto blue = reader.image().row(60)[55];
+    require(reader.frame(1), "Read the second segment in the converted GIF");
+    const auto red = reader.image().row(60)[55];
+    require((blue & 0xff) > ((blue >> 16) & 0xff) + 45 && ((red >> 16) & 0xff) > (red & 0xff) + 45,
+            "GIF conversion must keep both retained scenes");
 }
 
 void verify_joined_mp4(const std::filesystem::path& path) {
@@ -396,7 +432,9 @@ void verify_gif_trim() {
     verify_original(source.path, RecordingFormat::Gif, 90 * tick);
     const ScratchFile cropped(L".gif");
     const Rect crop{3, 2, 14, 11};
-    check(export_clip(source.path, cropped.path, RecordingFormat::Gif, {0, 90 * tick}, 90 * tick, {}, crop),
+    ClipExportOptions options;
+    options.crop = crop;
+    check(export_clip(source.path, cropped.path, RecordingFormat::Gif, {0, 90 * tick}, 90 * tick, {}, options),
         "Crop a full-length GIF with odd dimensions");
     Image snapshot;
     check(read_clip_frame(source.path, RecordingFormat::Gif, 66 * tick, snapshot, {}, crop), "Take a cropped GIF snapshot");
@@ -444,6 +482,8 @@ int main() {
             } else {
                 verify_joined_mp4(file.path);
                 verify_spatial_mp4(file.path);
+                verify_muted_mp4(file.path);
+                verify_mp4_to_gif(file.path);
             }
         }
         verify_gif_trim();

@@ -128,20 +128,21 @@ void ClipEditor::focus() const {
     SetForegroundWindow(window_);
 }
 
+HWND ClipEditor::make_control(Control id, const wchar_t* kind, const wchar_t* caption, DWORD style) {
+    return controls_[id] = CreateWindowExW(0, kind, caption, WS_CHILD | WS_VISIBLE | style, 0, 0, 1, 1, window_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(button_base + id)), GetModuleHandleW(nullptr), nullptr);
+}
+
 bool ClipEditor::controls() {
-    const auto make = [&](Control index, const wchar_t* kind, const wchar_t* caption, DWORD style) {
-        controls_[index] = CreateWindowExW(0, kind, caption, WS_CHILD | WS_VISIBLE | style, 0, 0, 1, 1, window_,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(button_base + index)), GetModuleHandleW(nullptr), nullptr);
-        return controls_[index] != nullptr;
-    };
     for (auto [id, zh, en] : {std::tuple{Undo, L"撤销", L"Undo"}, {Redo, L"重做", L"Redo"},
             {Split, L"分割", L"Split"}, {Delete, L"删除片段", L"Delete clip"},
             {Crop, L"裁剪画面…", L"Crop video…"}, {Snapshot, L"取帧…", L"Snapshot…"}}) {
-        if (!make(id, L"BUTTON", prefs_.label(zh, en), WS_TABSTOP | BS_PUSHBUTTON)) return false;
+        if (!make_control(id, L"BUTTON", prefs_.label(zh, en), WS_TABSTOP | BS_PUSHBUTTON)) return false;
     }
+    if (!output_controls()) return false;
     const auto slider = [&](Control id, Control label, const wchar_t* caption) {
-        if (!make(label, L"STATIC", caption, SS_CENTERIMAGE | SS_NOPREFIX) ||
-            !make(id, TRACKBAR_CLASSW, caption, WS_TABSTOP | TBS_NOTICKS | TBS_TRANSPARENTBKGND)) return false;
+        if (!make_control(label, L"STATIC", caption, SS_CENTERIMAGE | SS_NOPREFIX) ||
+            !make_control(id, TRACKBAR_CLASSW, caption, WS_TABSTOP | TBS_NOTICKS | TBS_TRANSPARENTBKGND)) return false;
         SendMessageW(controls_[id], TBM_SETRANGE, FALSE, MAKELPARAM(0, slider_steps));
         SendMessageW(controls_[id], TBM_SETLINESIZE, 0, 20);
         SendMessageW(controls_[id], TBM_SETPAGESIZE, 0, 500);
@@ -150,23 +151,23 @@ bool ClipEditor::controls() {
     if (!slider(Start, StartLabel, prefs_.label(L"开始", L"Start")) ||
         !slider(End, EndLabel, prefs_.label(L"结束", L"End")) ||
         !slider(Seek, SeekLabel, prefs_.label(L"播放位置", L"Playhead"))) return false;
-    for (auto [id, zh, en] : {std::tuple{Play, L"播放", L"Play"}, {Mute, L"静音预览", L"Mute preview"},
+    for (auto [id, zh, en] : {std::tuple{Play, L"播放", L"Play"},
             {Reset, L"还原", L"Reset"}, {Save, L"保存…", L"Save…"}, {CopyClip, L"复制剪辑版", L"Copy edited clip"}}) {
-        const DWORD style = id == Mute ? BS_AUTOCHECKBOX | BS_PUSHLIKE : BS_PUSHBUTTON;
-        if (!make(id, L"BUTTON", prefs_.label(zh, en), WS_TABSTOP | style)) return false;
+        if (!make_control(id, L"BUTTON", prefs_.label(zh, en), WS_TABSTOP | BS_PUSHBUTTON)) return false;
     }
-    if (!make(Status, L"STATIC", L"", SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS)) return false;
+    if (!make_control(Status, L"STATIC", L"", SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS)) return false;
     for (auto [id, caption] : {std::pair{CropFree, prefs_.label(L"自由", L"Free")}, {CropWide, L"16:9"},
             {CropStandard, L"4:3"}, {CropSquare, L"1:1"}}) {
         const DWORD group = id == CropFree ? WS_GROUP | WS_TABSTOP : 0;
-        if (!make(id, L"BUTTON", caption, group | BS_AUTORADIOBUTTON | BS_PUSHLIKE)) return false;
+        if (!make_control(id, L"BUTTON", caption, group | BS_AUTORADIOBUTTON | BS_PUSHLIKE)) return false;
     }
     for (auto [id, zh, en] : {std::tuple{CropReset, L"全画面", L"Full frame"}, {CropCancel, L"取消", L"Cancel"},
             {CropApply, L"确定裁剪", L"Apply"}}) {
         const DWORD group = id == CropReset ? WS_GROUP : 0;
-        if (!make(id, L"BUTTON", prefs_.label(zh, en), group | WS_TABSTOP | BS_PUSHBUTTON)) return false;
+        if (!make_control(id, L"BUTTON", prefs_.label(zh, en), group | WS_TABSTOP | BS_PUSHBUTTON)) return false;
     }
     show_crop_controls();
+    sync_output_controls();
     return true;
 }
 
@@ -181,7 +182,9 @@ void ClipEditor::layout() {
     const auto place = [](HWND control, Rect r) {
         SetWindowPos(control, nullptr, r.left, r.top, std::max(1, r.width()), std::max(1, r.height()), SWP_NOACTIVATE | SWP_NOZORDER);
     };
-    const auto tool_top = timeline_.top - s(34);
+    const auto export_top = timeline_.top - s(34);
+    const auto tool_top = cropping_ ? export_top : export_top - s(31);
+    layout_output_controls(export_top, edge);
     place(viewport_, {edge, edge, width - edge, tool_top - s(8)});
     const auto toolbar = [&](std::initializer_list<std::pair<Control, int>> items) {
         int offset = 0;
@@ -202,8 +205,7 @@ void ClipEditor::layout() {
     place(controls_[Seek], {edge + s(68), timeline_.bottom + s(24), width - edge, timeline_.bottom + s(49)});
     place(controls_[Status], {edge, footer - s(19), width - edge, footer});
     place(controls_[Play], {edge, footer, edge + s(64), footer + s(29)});
-    place(controls_[Mute], {edge + s(70), footer, edge + s(166), footer + s(29)});
-    place(controls_[Reset], {edge + s(172), footer, edge + s(225), footer + s(29)});
+    place(controls_[Reset], {edge + s(70), footer, edge + s(127), footer + s(29)});
     place(controls_[Save], {width - edge - s(201), footer, width - edge - s(125), footer + s(29)});
     place(controls_[CopyClip], {width - edge - s(119), footer, width - edge, footer + s(29)});
     resize_preview();
@@ -283,6 +285,7 @@ void ClipEditor::previews_ready() {
         if (format_ == RecordingFormat::Gif) can_play_ = SUCCEEDED(previews_.status);
         resize_preview();
         if (format_ == RecordingFormat::Mp4 && !playback_) preview_worker_.request(0);
+        sync_output_controls();
     }
     if (new_error) {
         preview_error_ = true;
@@ -298,8 +301,6 @@ void ClipEditor::previews_ready() {
 void ClipEditor::update() {
     if (!controls_[Status]) return;
     EnableWindow(controls_[Play], can_play_ && ready_ && !busy_ && !cropping_);
-    EnableWindow(controls_[Mute], can_play_ && ready_ && previews_.info && previews_.info->audio && !busy_ && !cropping_);
-    ShowWindow(controls_[Mute], format_ == RecordingFormat::Mp4 ? SW_SHOWNA : SW_HIDE);
     EnableWindow(controls_[Seek], ready_ && !busy_);
     for (auto id : {Start, End, Reset}) EnableWindow(controls_[id], ready_ && !busy_ && !cropping_);
     EnableWindow(controls_[Save], (ready_ || preview_error_) && !busy_ && !cropping_);
@@ -309,7 +310,7 @@ void ClipEditor::update() {
     EnableWindow(controls_[Split], edit_timeline_.can_split(playhead_) && !busy_);
     EnableWindow(controls_[Delete], edit_timeline_.ranges().size() > 1 && !busy_);
     for (auto id : {Crop, Snapshot}) EnableWindow(controls_[id], ready_ && !busy_);
-    SetWindowTextW(controls_[Crop], crop_ ? prefs_.label(L"编辑裁剪…", L"Edit crop…") : prefs_.label(L"裁剪画面…", L"Crop video…"));
+    SetWindowTextW(controls_[Crop], export_options_.crop ? prefs_.label(L"编辑裁剪…", L"Edit crop…") : prefs_.label(L"裁剪画面…", L"Crop video…"));
     SetWindowTextW(controls_[Play], playing_ ? prefs_.label(L"暂停", L"Pause") : prefs_.label(L"播放", L"Play"));
     SendMessageW(controls_[Seek], TBM_SETPOS, TRUE, slider_position(playhead_, edit_timeline_.duration()));
     if (ready_) {
@@ -375,10 +376,10 @@ void ClipEditor::move_drag(int x) {
     change_range(drag_, static_cast<int64_t>(time));
 }
 
-ClipEditor::EditPoint ClipEditor::edit_point() const { return {edit_timeline_, crop_, playhead_, selected_}; }
+ClipEditor::EditPoint ClipEditor::edit_point() const { return {edit_timeline_, export_options_, playhead_, selected_}; }
 
 void ClipEditor::remember(EditPoint prior) {
-    if (prior.timeline == edit_timeline_ && prior.crop == crop_) return;
+    if (prior.timeline == edit_timeline_ && prior.output == export_options_) return;
     if (undo_.size() == edit_history_limit) undo_.erase(undo_.begin());
     undo_.push_back(std::move(prior));
     redo_.clear();
@@ -404,7 +405,8 @@ void ClipEditor::edit_segments(Control command) {
         auto restored = std::move(from.back());
         from.pop_back();
         edit_timeline_ = std::move(restored.timeline);
-        crop_ = restored.crop;
+        export_options_ = restored.output;
+        sync_output_controls();
         resize_preview();
         selected_ = restored.selected;
         seek(restored.playhead, edit_timeline_.position(restored.playhead).index);
@@ -419,7 +421,8 @@ void ClipEditor::edit_segments(Control command) {
         seek(removed.start);
     } else if (command == Reset) {
         edit_timeline_ = ClipTimeline(edit_timeline_.source_duration());
-        crop_.reset();
+        export_options_ = {};
+        sync_output_controls();
         resize_preview();
         seek(0);
     }
@@ -524,7 +527,7 @@ void ClipEditor::save(bool clipboard) {
     if ((!ready_ && !preview_error_) || busy_ || closing_ || cropping_) return;
     pause();
     HRESULT result{};
-    const bool gif = format_ == RecordingFormat::Gif;
+    const bool gif = output_gif();
     auto destination = clipboard ? clipboard_destination(gif, result)
         : choose_recording_destination(window_, prefs_.folder, gif, prefs_.chinese(), result);
     if (destination.empty()) {
@@ -536,13 +539,14 @@ void ClipEditor::save(bool clipboard) {
     auto source = source_;
     if (clipboard) clipboard_output_ = destination;
     busy_ = true;
+    sync_output_controls();
     update();
     try {
         worker_ = std::jthread([window = window_, source = std::move(source), destination = std::move(destination),
-                                 ranges = std::move(ranges), duration, format = format_, crop = crop_](std::stop_token stop) {
+                                 ranges = std::move(ranges), duration, format = format_, options = export_options_](std::stop_token stop) {
             HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             if (SUCCEEDED(status)) {
-                try { status = export_clip(source, destination, format, ranges, duration, stop, crop); }
+                try { status = export_clip(source, destination, format, ranges, duration, stop, options); }
                 catch (const std::bad_alloc&) { status = E_OUTOFMEMORY; }
                 catch (...) { status = E_FAIL; }
                 CoUninitialize();
@@ -555,8 +559,9 @@ void ClipEditor::save(bool clipboard) {
 void ClipEditor::export_complete(HRESULT result) {
     if (worker_.joinable()) worker_.join();
     busy_ = false;
+    sync_output_controls();
     if (!clipboard_output_.empty()) {
-        if (SUCCEEDED(result) && !close_after_work_) result = put_clip_on_clipboard(clipboard_output_, format_ == RecordingFormat::Gif);
+        if (SUCCEEDED(result) && !close_after_work_) result = put_clip_on_clipboard(clipboard_output_, output_gif());
         if (FAILED(result) || close_after_work_) DeleteFileW(clipboard_output_.c_str());
         clipboard_output_.clear();
     }
@@ -587,6 +592,8 @@ void ClipEditor::close() {
 
 bool ClipEditor::route(MSG& message) {
     if (closing_ || !window_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    if ((message.hwnd == controls_[OutputFormat] || message.hwnd == controls_[GifQuality]) &&
+        SendMessageW(message.hwnd, CB_GETDROPPEDSTATE, 0, 0)) return false;
     if (cropping_) return crop_keys(message) || IsDialogMessageW(window_, &message) != FALSE;
     if (message.message == WM_KEYDOWN) {
         const bool control = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -703,10 +710,15 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         commit_gesture();
         return 0;
     case WM_COMMAND:
+        if (HIWORD(wp) == CBN_SELCHANGE) {
+            const auto id = static_cast<Control>(LOWORD(wp) - button_base);
+            if (id == OutputFormat || id == GifQuality) change_output(id);
+            return 0;
+        }
         if (HIWORD(wp) != BN_CLICKED) break;
         switch (LOWORD(wp) - button_base) {
         case Play: play_pause(); return 0;
-        case Mute: if (playback_) playback_->mute(SendMessageW(controls_[Mute], BM_GETCHECK, 0, 0) == BST_CHECKED); return 0;
+        case Mute: change_output(Mute); return 0;
         case Undo: case Redo: case Split: case Delete: case Reset:
             edit_segments(static_cast<Control>(LOWORD(wp) - button_base));
             return 0;
@@ -721,7 +733,10 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case clip_playback_event:
         if (!playback_) return 0;
         if (wp == MF_MEDIA_ENGINE_EVENT_CANPLAY) {
-            can_play_ = true;
+            if (!can_play_) {
+                can_play_ = true;
+                sync_output_controls();
+            }
             send_pending_seek();
             resize_preview();
             update();

@@ -26,6 +26,7 @@ private:
     enum Control {
         Undo, Redo, Split, Delete, Crop, Snapshot, Play, Mute, Reset, Save, CopyClip,
         Seek, Start, End, Status, SeekLabel, StartLabel, EndLabel,
+        FormatLabel, OutputFormat, QualityLabel, GifQuality,
         CropFree, CropWide, CropStandard, CropSquare, CropReset, CropCancel, CropApply, Count
     };
     enum class Drag { None, Start, End, Playhead };
@@ -33,7 +34,7 @@ private:
     static constexpr UINT snapshot_done = WM_APP + 39;
     struct EditPoint {
         ClipTimeline timeline;
-        std::optional<Rect> crop;
+        ClipExportOptions output;
         int64_t playhead;
         size_t selected;
     };
@@ -45,7 +46,13 @@ private:
     };
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(HWND, UINT, WPARAM, LPARAM);
+    HWND make_control(Control id, const wchar_t* kind, const wchar_t* caption, DWORD style);
     bool controls();
+    bool output_controls();
+    void layout_output_controls(int top, int left);
+    void sync_output_controls();
+    void change_output(Control command);
+    bool output_gif() const;
     void layout();
     void paint();
     void paint_timeline(Painter& pen);
@@ -114,7 +121,7 @@ private:
     Image extracted_frame_;
     const wchar_t* feedback_{};
     ClipTimeline edit_timeline_;
-    std::optional<Rect> crop_;
+    ClipExportOptions export_options_;
     std::optional<CropGesture> crop_gesture_;
     Rect crop_draft_;
     Point crop_aspect_;
