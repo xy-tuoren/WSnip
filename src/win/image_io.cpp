@@ -271,12 +271,16 @@ Path choose_recording_destination(HWND owner, const Path& folder, bool gif, bool
     return SUCCEEDED(status) ? dialog_result(*dialog.Get(), &status) : Path{};
 }
 
-bool save_recording_dialog(HWND owner, const Path& recording, const Path& folder, bool gif, bool chinese) {
+bool save_recording_dialog(HWND owner, const Path& recording, const Path& folder, bool gif, bool chinese, Path& saved) {
+    saved.clear();
     if (recording.empty()) return false;
     HRESULT status{};
-    const auto path = choose_recording_destination(owner, folder, gif, chinese, status);
+    auto path = choose_recording_destination(owner, folder, gif, chinese, status);
     if (path.empty()) return status == HRESULT_FROM_WIN32(ERROR_CANCELLED);
-    if (MoveFileExW(recording.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    if (MoveFileExW(recording.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        saved = std::move(path);
+        return true;
+    }
     if (GetLastError() != ERROR_NOT_SAME_DEVICE) return false;
     // Stage a copy on the destination volume before replacing an existing file.
     GUID id{};
@@ -289,7 +293,10 @@ bool save_recording_dialog(HWND owner, const Path& recording, const Path& folder
         if (GetLastError() != ERROR_FILE_EXISTS) DeleteFileW(staging.c_str());
         return false;
     }
-    if (MoveFileExW(staging.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    if (MoveFileExW(staging.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        saved = std::move(path);
+        return true;
+    }
     DeleteFileW(staging.c_str());
     return false;
 }

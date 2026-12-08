@@ -14,6 +14,8 @@ struct ShelfAttachment {
     uint64_t time{};
 };
 
+std::filesystem::path shelf_items_path(const std::filesystem::path& history_directory);
+
 class ShelfItems {
 public:
     static constexpr size_t capacity = 16;

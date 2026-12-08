@@ -8,6 +8,7 @@
 #include "win/recording_session.hpp"
 #include "win/settings.hpp"
 #include "win/shelf.hpp"
+#include "win/text_note.hpp"
 
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -118,6 +119,7 @@ private:
     void finish_long_shot();
     void start_recording(Rect region);
     void finish_recording();
+    void track_recording_file(const std::filesystem::path& file);
     void output_selection(SelectionResult result, Pin* pin = nullptr, bool cropped = false);
     bool add_pin(Image image, Rect region = {});
     void open_image();
@@ -333,7 +335,7 @@ void App::menu(Point location) {
     entry(Command::Delay, L"延时截图", L"Delayed capture");
     entry(Command::Repeat, L"重截上次选区", L"Repeat last region", last_.empty() ? MF_GRAYED : MF_STRING);
     AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
-    entry(Command::PastePin, L"贴出剪贴板图片", L"Pin clipboard image");
+    entry(Command::PastePin, L"贴出剪贴板图片或文字", L"Pin clipboard image or text");
     entry(Command::OpenImage, L"打开图片为贴图…", L"Open image as a pin…");
     if (!pins_.empty()) {
         if (hidden_) entry(Command::TogglePins, L"显示贴图", L"Show pins");
@@ -403,8 +405,9 @@ void App::act(Command command) {
     case Command::OpenShelf: toggle_shelf(); break;
     case Command::PastePin: {
         auto image = paste_image(host_);
+        if (image.empty()) image = render_text_note(clipboard_text(host_), prefs_.chinese());
         if (!image.empty()) add_pin(std::move(image));
-        else report(L"剪贴板中没有图片。", L"The clipboard doesn't contain an image.");
+        else report(L"剪贴板中没有可贴出的图片或文字。", L"The clipboard doesn't contain an image or text to pin.");
         break;
     }
     case Command::OpenImage: open_image(); break;
@@ -541,7 +544,8 @@ void App::finish_recording() {
     }
     if (status == S_OK && session->edit_requested()) {
         auto editor = std::make_unique<ClipEditor>(host_, session->temporary(), session->format(), prefs_,
-            [this](Image frame) { add_pin(std::move(frame)); });
+            [this](Image frame) { add_pin(std::move(frame)); },
+            [this](const std::filesystem::path& file) { track_recording_file(file); });
         if (editor->open()) {
             session->release_file();
             editor->adopt_source();
@@ -550,12 +554,27 @@ void App::finish_recording() {
         }
     }
     recording_ = std::move(session);
-    while (!recording_->save(host_) && host_) {
+    std::filesystem::path saved;
+    while (!recording_->save(host_, saved) && host_) {
         const auto answer = MessageBoxW(host_, prefs_.label(L"无法保存录屏。可以重试并选择其他位置。",
             L"Couldn't save the recording. Retry to choose another location."), L"WSnip", MB_RETRYCANCEL | MB_ICONWARNING);
         if (answer != IDRETRY) break;
     }
     recording_.reset();
+    if (!saved.empty()) track_recording_file(saved);
+}
+
+void App::track_recording_file(const std::filesystem::path& file) {
+    bool added{};
+    try {
+        if (shelf_) added = shelf_->track_file(file);
+        else {
+            ShelfItems items(shelf_items_path(history_.directory()));
+            items.load();
+            added = items.add_files(std::span(&file, 1));
+        }
+    } catch (...) {}
+    if (!added && host_) report(L"录屏已保存，但无法加入暂存架。", L"The recording was saved. WSnip couldn't add it to the shelf.");
 }
 
 void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {

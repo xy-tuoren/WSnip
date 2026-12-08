@@ -2,6 +2,7 @@
 
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
+#include "win/text_note.hpp"
 
 #include <shellapi.h>
 #include <tuple>
@@ -17,11 +18,6 @@ constexpr size_t visible_slots = max_collage_items;
 
 COLORREF rgb(D2D1_COLOR_F color) {
     return RGB(static_cast<BYTE>(color.r * 255), static_cast<BYTE>(color.g * 255), static_cast<BYTE>(color.b * 255));
-}
-
-std::filesystem::path item_store(CaptureHistory& history) {
-    const auto& folder = history.directory();
-    return folder.empty() ? std::filesystem::path{} : folder.parent_path() / L"shelf.bin";
 }
 
 uint64_t item_time(const CaptureEntry& item) {
@@ -52,7 +48,7 @@ std::wstring card_title(const ShelfAttachment& item) {
 } // namespace
 
 Shelf::Shelf(HWND host, CaptureHistory& history, const Preferences& prefs, Pin pin, OpenCollage collage)
-    : host_(host), history_(history), prefs_(prefs), attachments_(item_store(history)), pin_(std::move(pin)),
+    : host_(host), history_(history), prefs_(prefs), attachments_(shelf_items_path(history.directory())), pin_(std::move(pin)),
       collage_(std::move(collage)) {}
 
 Shelf::~Shelf() {
@@ -279,20 +275,20 @@ void Shelf::update_selection() {
             ListView_SetItemText(list_, static_cast<int>(i), 0, name.data());
         }
     }
-    const auto can_pin = [](const Item& item) {
+    const auto image_or_note = [](const Item& item) {
         const auto* attachment = std::get_if<ShelfAttachment>(&item);
-        return !attachment || image_path(*attachment);
+        return !attachment || attachment->kind == AttachmentKind::Text || image_path(*attachment);
     };
     const auto* item = selected_item();
     EnableWindow(buttons_[Copy - Add], item != nullptr);
-    EnableWindow(buttons_[PinImage - Add], item && can_pin(*item));
+    EnableWindow(buttons_[PinImage - Add], item && image_or_note(*item));
     const bool can_collage = collage_ && selection_order_.size() >= 2 &&
-        std::ranges::all_of(selection_order_, [&](size_t index) { return can_pin(entries_[index]); });
+        std::ranges::all_of(selection_order_, [&](size_t index) { return image_or_note(entries_[index]); });
     EnableWindow(buttons_[Collage - Add], can_collage);
     if (entries_.empty()) status(L"拖入文件或加入剪贴板", L"Drop files or add from clipboard");
     else if (selection_order_.size() <= 1) status(L"按住 Ctrl 可依次选择图片", L"Ctrl-click images in order");
     else if (can_collage) status(L"按编号顺序拼接", L"Images are joined in numbered order");
-    else status(L"拼图只能选择图片", L"Select images for the collage");
+    else status(L"请选择图片或便签", L"Select images or notes for the collage");
 }
 
 const Shelf::Item* Shelf::selected_item() const {
@@ -313,7 +309,8 @@ void Shelf::make_collage() {
             sources.push_back({labels_[index], std::move(path), history_.pending_image(*capture)});
         } else {
             const auto& attachment = std::get<ShelfAttachment>(item);
-            sources.push_back({labels_[index], std::filesystem::path(attachment.value), {}});
+            if (attachment.kind == AttachmentKind::Text) sources.push_back({labels_[index], {}, {}, attachment.value, prefs_.chinese()});
+            else sources.push_back({labels_[index], std::filesystem::path(attachment.value), {}});
         }
     }
     interacting_ = true;
@@ -323,6 +320,12 @@ void Shelf::make_collage() {
     interaction_ended();
     if (opened) { if (!stay_open_) close(); }
     else status(L"无法打开拼图工作室", L"Couldn't open the collage studio");
+}
+
+bool Shelf::track_file(const std::filesystem::path& file) {
+    const bool added = attachments_.add_files(std::span(&file, 1));
+    if (added && !closing_) refresh();
+    return added;
 }
 
 void Shelf::add_clipboard() {
@@ -385,7 +388,10 @@ void Shelf::command(Button button) {
         else status(L"无法复制这项内容", L"Couldn't copy this item");
         return;
     }
-    auto image = capture ? history_.load(*capture) : image_path(*file) ? load_image(file->value) : Image{};
+    Image image;
+    if (capture) image = history_.load(*capture);
+    else if (file->kind == AttachmentKind::Text) image = render_text_note(file->value, prefs_.chinese());
+    else if (image_path(*file)) image = load_image(file->value);
     if (image.empty()) status(L"无法读取图片", L"Couldn't read this image");
     else if (button == PinImage) {
         if (pin_) pin_(std::move(image));

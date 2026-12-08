@@ -483,8 +483,9 @@ void RecordingSession::tick() {
     }
 }
 
-bool RecordingSession::save(HWND owner) const {
-    return status_ != S_OK || save_recording_dialog(owner, temporary_, prefs_.folder, options_.format == RecordingFormat::Gif, prefs_.chinese());
+bool RecordingSession::save(HWND owner, std::filesystem::path& saved) const {
+    saved.clear();
+    return status_ != S_OK || save_recording_dialog(owner, temporary_, prefs_.folder, options_.format == RecordingFormat::Gif, prefs_.chinese(), saved);
 }
 
 } // namespace wsnip::win

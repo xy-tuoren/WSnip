@@ -6,6 +6,7 @@
 #include "win/selection_view.hpp"
 #include "win/recording_compositor.hpp"
 #include "win/shelf_items.hpp"
+#include "win/text_note.hpp"
 
 #include <array>
 #include <fstream>
@@ -119,6 +120,29 @@ void native_collage_sources() {
     check(save_image(Image(32, 32), ImageFormat::PNG, path) &&
           collage_source_pixels(*wic.Get(), input, {0, 0, 32, 32}, {32, 32}).empty(),
           "An export rejects a source replaced with different dimensions");
+}
+
+void native_text_notes() {
+    check(render_text_note(L" \t\r\n", false).empty(), "Blank text does not produce a pin");
+    constexpr auto note = L"const auto message = \"中文\";\nPrint(message);";
+    const auto card = render_text_note(note, true);
+    const auto crlf = render_text_note(L"const auto message = \"中文\";\r\nPrint(message);", true);
+    check(!card.empty() && card.bounds() == crlf.bounds() && std::ranges::equal(card.pixels(), crlf.pixels()),
+          "DirectWrite note normalizes Windows line endings without changing the card");
+    const auto ink = card.crop({36, 32, card.width() - 36, card.height() - 80});
+    check(!ink.empty() && std::ranges::any_of(ink.pixels(), [](uint32_t pixel) { return (pixel & 0xff) > 200; }) &&
+          std::ranges::all_of(card.pixels(), [](uint32_t pixel) { return (pixel >> 24) == 255; }),
+          "Multiline note has visible text on an opaque background");
+    const auto long_card = render_text_note(std::wstring(16'000, L'W'), false);
+    check(!long_card.empty() && long_card.pixels().size() <= text_note_pixel_budget, "Long clipboard notes have a pixel budget");
+
+    const auto wic = imaging_factory();
+    check(!!wic, "Open WIC for a text note source");
+    const auto prepared = prepare_collage_source(*wic.Get(), {L"Note", {}, {}, note, true});
+    check(prepared.size == Point{card.width(), card.height()} && !prepared.preview.empty() && prepared.source.note.empty(),
+          "A collage note keeps the same size as a pinned note and a bounded preview");
+    const auto rendered = collage_source_pixels(*wic.Get(), prepared, card.bounds(), prepared.size);
+    check(std::ranges::equal(rendered.pixels(), card.pixels()), "Full-size collage note preserves text pixels");
 }
 
 void native_collage_text() {
@@ -303,6 +327,7 @@ int main() {
         capture_history();
         shelf_attachments();
         native_collage_sources();
+        native_text_notes();
         native_collage_text();
         layout();
         native_render();

@@ -14,7 +14,8 @@ inline constexpr UINT clip_editor_done = WM_APP + 37;
 class ClipEditor {
 public:
     using PinFrame = std::function<void(Image)>;
-    ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs, PinFrame pin_frame);
+    using Saved = std::function<void(const std::filesystem::path&)>;
+    ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs, PinFrame pin_frame, Saved saved);
     ~ClipEditor();
     bool open();
     void adopt_source() { owns_source_ = true; }
@@ -105,10 +106,12 @@ private:
     int dpi_{96};
     std::filesystem::path source_;
     std::filesystem::path clipboard_output_;
+    std::filesystem::path file_output_;
     RecordingFormat format_;
     const Preferences& prefs_;
     Palette palette_;
     PinFrame pin_frame_;
+    Saved saved_;
     Graphics graphics_;
     WindowSurface surface_;
     WindowSurface frame_surface_;

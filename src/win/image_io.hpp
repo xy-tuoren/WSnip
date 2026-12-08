@@ -17,7 +17,8 @@ std::filesystem::path choose_image_destination(HWND owner, const std::filesystem
                                                 const wchar_t* title, const wchar_t* name, HRESULT& status);
 bool save_dialog(HWND owner, const Image& image, const std::filesystem::path& folder, ImageFormat format, bool chinese);
 std::filesystem::path choose_recording_destination(HWND owner, const std::filesystem::path& folder, bool gif, bool chinese, HRESULT& status);
-bool save_recording_dialog(HWND owner, const std::filesystem::path& recording, const std::filesystem::path& folder, bool gif, bool chinese);
+bool save_recording_dialog(HWND owner, const std::filesystem::path& recording, const std::filesystem::path& folder,
+                           bool gif, bool chinese, std::filesystem::path& saved);
 std::filesystem::path choose_folder(HWND owner, const std::filesystem::path& initial, bool chinese);
 bool copy_image(HWND owner, const Image& image);
 Image paste_image(HWND owner);

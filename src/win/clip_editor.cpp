@@ -57,9 +57,9 @@ HRESULT put_clip_on_clipboard(const std::filesystem::path& file, bool gif) {
 }
 } // namespace
 
-ClipEditor::ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs, PinFrame pin_frame)
+ClipEditor::ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs, PinFrame pin_frame, Saved saved)
     : host_(host), source_(std::move(source)), format_(format), prefs_(prefs), palette_(Palette::load(prefs.appearance)),
-      pin_frame_(std::move(pin_frame)) {}
+      pin_frame_(std::move(pin_frame)), saved_(std::move(saved)) {}
 
 ClipEditor::~ClipEditor() {
     preview_worker_.stop();
@@ -543,6 +543,7 @@ void ClipEditor::save(bool clipboard) {
     const auto duration = ready_ ? edit_timeline_.source_duration() : 1;
     auto source = source_;
     if (clipboard) clipboard_output_ = destination;
+    else file_output_ = destination;
     busy_ = true;
     sync_output_controls();
     update();
@@ -570,6 +571,8 @@ void ClipEditor::export_complete(HRESULT result) {
         if (FAILED(result) || close_after_work_) DeleteFileW(clipboard_output_.c_str());
         clipboard_output_.clear();
     }
+    const auto exported = std::exchange(file_output_, {});
+    if (result == S_OK && !exported.empty() && saved_) saved_(exported);
     if (SUCCEEDED(result) || close_after_work_) { close(); return; }
     update();
     show_save_error(result);

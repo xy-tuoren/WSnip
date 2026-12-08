@@ -77,6 +77,10 @@ private:
 };
 } // namespace
 
+std::filesystem::path shelf_items_path(const std::filesystem::path& history_directory) {
+    return history_directory.empty() ? std::filesystem::path{} : history_directory.parent_path() / L"shelf.bin";
+}
+
 void ShelfItems::load() {
     items_.clear();
     if (file_.empty()) return;

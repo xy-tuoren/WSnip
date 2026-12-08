@@ -1,4 +1,5 @@
 #include "win/collage_studio.hpp"
+#include "win/text_note.hpp"
 
 #include <iterator>
 #include <utility>
@@ -8,7 +9,8 @@ namespace {
 constexpr size_t source_bytes_limit = 192ull * 1024 * 1024;
 
 size_t backing_bytes(const CollageSource& source) {
-    return source.pixels ? source.pixels->pixels().size_bytes() : 0;
+    if (source.pixels) return source.pixels->pixels().size_bytes();
+    return source.note.empty() ? 0 : text_note_pixel_budget * sizeof(uint32_t);
 }
 } // namespace
 

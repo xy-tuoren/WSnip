@@ -24,7 +24,7 @@ public:
     const std::filesystem::path& temporary() const { return temporary_; }
     RecordingFormat format() const { return options_.format; }
     void release_file() { temporary_.clear(); }
-    bool save(HWND owner) const;
+    bool save(HWND owner, std::filesystem::path& saved) const;
 
 private:
     enum class Stage { Configure, Countdown, Starting, Active, Paused, Encoding, Closing, Closed };

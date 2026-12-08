@@ -11,6 +11,8 @@ struct CollageSource {
     std::wstring name;
     std::filesystem::path file;
     std::shared_ptr<const Image> pixels;
+    std::wstring note{};
+    bool chinese{};
 };
 
 struct PreparedCollageSource {

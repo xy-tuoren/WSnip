@@ -1,4 +1,5 @@
 #include "win/collage_sources.hpp"
+#include "win/text_note.hpp"
 
 #include <shobjidl.h>
 
@@ -69,6 +70,11 @@ PreparedCollageSource prepare_collage_source(IWICImagingFactory& wic, CollageSou
     if (stop.stop_requested()) return {};
     Point size{};
     Image preview;
+    if (!source.note.empty()) {
+        auto card = render_text_note(source.note, source.chinese);
+        source.note = {};
+        if (!card.empty()) source.pixels = std::make_shared<const Image>(std::move(card));
+    }
     if (const auto& pending = source.pixels; pending && !pending->empty()) {
         size = {pending->width(), pending->height()};
         preview = sample_collage_image(*pending, pending->bounds(), proxy_size(size), stop);
