@@ -1,5 +1,6 @@
 #include "core/gif_writer.hpp"
 #include "core/audio_timeline.hpp"
+#include "core/clip_crop.hpp"
 #include "core/clip_timeline.hpp"
 #include "core/recording_overlay.hpp"
 
@@ -32,6 +33,24 @@ void clip_timeline() {
     check(clip.trim(1, true, 4 * second) && clip.duration() == 4 * second, "Trimming a selected clip changes the edited duration");
     ClipTimeline brief(5);
     check(!brief.trim(0, true, 5) && !brief.split(2) && brief.duration() == 5, "Very short captures remain valid");
+}
+
+void clip_crop() {
+    const Point size{192, 144};
+    const Rect odd{15, 9, 144, 106};
+    check(clip_crop_rect(size, odd, false) == odd, "GIF crop keeps odd dimensions");
+    check(clip_crop_rect(size, odd, true) == Rect{15, 9, 143, 105}, "MP4 crop aligns extents without moving the origin");
+    check(clip_crop_rect(size, {191, 12, 193, 100}, true).empty(), "MP4 rejects a one-pixel crop");
+    check(centered_clip_crop(size, {16, 9}, true) == Rect{0, 18, 192, 126}, "16:9 fits the source with even sides");
+    const Rect square{30, 20, 110, 100};
+    check(resize_clip_crop(size, square, Handle::NW, {-30, -50}, {1, 1}, true) == Rect{10, 0, 110, 100},
+          "Aspect-locked corner crop holds the opposite corner at the top boundary");
+    check(resize_clip_crop(size, square, Handle::W, {9, 0}, {}, true) == Rect{40, 20, 110, 100},
+          "Free MP4 resize from the left only moves the dragged edge");
+    check(resize_clip_crop(size, square, Handle::None, {512, -200}, {1, 1}, true) == Rect{112, 0, 192, 80},
+          "Moving a crop preserves its size at the source boundary");
+    check(draw_clip_crop(size, {80, 85}, {30, 30}, {4, 3}, true) == Rect{32, 49, 80, 85},
+          "Reverse drag anchors the selected aspect at the starting corner");
 }
 
 void timing_and_pixels() {
@@ -248,6 +267,7 @@ void gif(const std::filesystem::path& fixture_dir) {
 int main(int argc, char** argv) {
     try {
         clip_timeline();
+        clip_crop();
         timing_and_pixels();
         audio_timing();
         recording_overlay();

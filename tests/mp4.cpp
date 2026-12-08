@@ -271,6 +271,30 @@ void verify_frame_snapshot(const std::filesystem::path& path) {
         "Frame extraction should stop before decoding when cancelled");
 }
 
+void verify_spatial_mp4(const std::filesystem::path& path) {
+    const ScratchFile destination;
+    const Rect requested{47, 13, 192, 134};
+    const Rect effective{47, 13, 191, 133};
+    Image full, snapshot, output;
+    check(read_clip_frame(path, RecordingFormat::Mp4, 0, full), "Read the source frame for spatial comparison");
+    check(read_clip_frame(path, RecordingFormat::Mp4, 0, snapshot, {}, requested), "Take a cropped MP4 snapshot");
+    const auto expected = full.crop(effective);
+    require(snapshot.bounds() == expected.bounds() && std::ranges::equal(snapshot.pixels(), expected.pixels()),
+            "Snapshot must copy the exact source rows at an odd origin");
+
+    check(export_clip(path, destination.path, RecordingFormat::Mp4, {0, 2 * media_second},
+                      2 * media_second, {}, requested), "Crop a complete MP4 without trimming time");
+    Mp4ClipReader reader;
+    check(reader.open(destination.path, true), "Open spatially cropped MP4");
+    require(reader.info().size == Point{144, 120} && reader.info().audio &&
+            std::abs(reader.info().duration - 2 * media_second) <= media_second / 20,
+            "Crop changes frame dimensions while preserving duration and audio");
+    check(reader.image_at(0, output), "Decode first cropped MP4 frame");
+    const auto green_patch = output.row(9)[90];
+    require(((green_patch >> 8) & 0xff) > ((green_patch >> 16) & 0xff) + 55,
+            "Cropped video must sample the same offset as the snapshot");
+}
+
 void verify_joined_mp4(const std::filesystem::path& path) {
     const ScratchFile destination;
     const std::array ranges{ClipRange{0, media_second / 5}, ClipRange{media_second * 19 / 20, media_second * 6 / 5}};
@@ -370,6 +394,19 @@ void verify_gif_trim() {
             reader.image().row(1)[2] == blue, "A GIF fragment inherits source delta tiles from the removed portion");
     }
     verify_original(source.path, RecordingFormat::Gif, 90 * tick);
+    const ScratchFile cropped(L".gif");
+    const Rect crop{3, 2, 14, 11};
+    check(export_clip(source.path, cropped.path, RecordingFormat::Gif, {0, 90 * tick}, 90 * tick, {}, crop),
+        "Crop a full-length GIF with odd dimensions");
+    Image snapshot;
+    check(read_clip_frame(source.path, RecordingFormat::Gif, 66 * tick, snapshot, {}, crop), "Take a cropped GIF snapshot");
+    GifClipReader reader;
+    check(reader.open(cropped.path), "Open cropped GIF");
+    require(reader.info().size == Point{11, 9} && reader.info().duration == 90 * tick && reader.frame_at(66 * tick),
+            "Cropped GIF keeps the selected size and delays");
+    const auto expected = frame.crop(crop);
+    require(std::ranges::equal(snapshot.pixels(), expected.pixels()) && std::ranges::equal(reader.image().pixels(), expected.pixels()),
+            "Cropped GIF output and snapshots reconstruct the original pixels including partial delta tiles");
 }
 } // namespace
 
@@ -381,7 +418,9 @@ int main() {
             {
                 Mp4Writer movie;
                 check(movie.open(file.path, {192, 144}, 30, RecordingQuality::Standard, audio), "Open MP4 writer");
-                check(movie.add(Image(192, 144, 0xff284e89), 0), "Add first video sample");
+                Image first(192, 144, 0xff284e89);
+                for (int y = 0; y < 40; ++y) std::fill_n(first.row(y) + 112, 80, 0xff208e22);
+                check(movie.add(first, 0), "Add first video sample");
                 const std::array<int16_t, audio_rate / 10 * audio_channels> silence{};
                 std::array<int16_t, audio_rate / 10 * audio_channels> tone{};
                 for (size_t i = 0; i < tone.size(); ++i) tone[i] = static_cast<int16_t>((static_cast<int>(i % 96) - 48) * 96);
@@ -402,7 +441,10 @@ int main() {
                 verify_single_held_mp4(file.path);
                 verify_frame_snapshot(file.path);
                 verify_original(file.path, RecordingFormat::Mp4, 2 * media_second);
-            } else verify_joined_mp4(file.path);
+            } else {
+                verify_joined_mp4(file.path);
+                verify_spatial_mp4(file.path);
+            }
         }
         verify_gif_trim();
         verify_file_clipboard();

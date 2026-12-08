@@ -13,6 +13,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 add_library(wsnip_core STATIC
     src/core/audio_timeline.cpp
+    src/core/clip_crop.cpp
     src/core/clip_timeline.cpp
     src/core/document.cpp
     src/core/image.cpp
@@ -44,6 +45,7 @@ target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN
 
 add_executable(WSnip WIN32
     src/win/app.cpp
+    src/win/clip_crop_view.cpp
     src/win/clip_editor.cpp
     src/win/clip_playback.cpp
     src/win/clip_previews.cpp

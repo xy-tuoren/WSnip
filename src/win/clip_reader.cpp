@@ -1,5 +1,7 @@
 #include "win/clip_reader.hpp"
 
+#include "core/clip_crop.hpp"
+
 #include <mfapi.h>
 #include <mferror.h>
 #include <cstdlib>
@@ -127,7 +129,7 @@ HRESULT Mp4ClipReader::read(ClipSample& next, bool with_audio) {
     return S_OK;
 }
 
-HRESULT Mp4ClipReader::image_at(int64_t time, Image& frame, std::stop_token stop) {
+HRESULT Mp4ClipReader::image_at(int64_t time, Image& frame, std::stop_token stop, std::optional<Rect> crop) {
     constexpr auto cancelled = HRESULT_FROM_WIN32(ERROR_CANCELLED);
     if (stop.stop_requested()) return cancelled;
     if (!reader_ || info_.duration <= 0) return E_UNEXPECTED;
@@ -139,37 +141,42 @@ HRESULT Mp4ClipReader::image_at(int64_t time, Image& frame, std::stop_token stop
         if (FAILED(status = read(next))) return status;
         if (next.kind == ClipSample::Kind::End) break;
         if (next.kind != ClipSample::Kind::Video) continue;
-        if (next.time >= time) return image(next.time == time || !held.sample ? next : held, frame);
+        if (next.time >= time) return image(next.time == time || !held.sample ? next : held, frame, crop);
         held = std::move(next);
     }
     if (stop.stop_requested()) return cancelled;
-    return held.sample ? image(held, frame) : E_FAIL;
+    return held.sample ? image(held, frame, crop) : E_FAIL;
 }
 
-HRESULT Mp4ClipReader::image(const ClipSample& sample, Image& frame) const {
+HRESULT Mp4ClipReader::image(const ClipSample& sample, Image& frame, std::optional<Rect> crop) const {
+    const Rect bounds{0, 0, info_.size.x, info_.size.y};
+    const auto area = crop.value_or(bounds);
+    if (area.empty() || intersect(bounds, area) != area) return E_INVALIDARG;
     ComPtr<IMFMediaBuffer> buffer;
     auto status = sample.sample->ConvertToContiguousBuffer(&buffer);
     if (FAILED(status)) return status;
-    if (frame.width() != info_.size.x || frame.height() != info_.size.y) frame = Image(info_.size.x, info_.size.y);
+    if (frame.width() != area.width() || frame.height() != area.height()) frame = Image(area.width(), area.height());
     if (frame.empty()) return E_OUTOFMEMORY;
     const auto copy = [&](const BYTE* scan, LONG stride) {
-        for (int y = 0; y < frame.height(); ++y)
-            std::memcpy(frame.row(y), scan + static_cast<ptrdiff_t>(y) * stride, static_cast<size_t>(frame.width()) * 4);
+        for (int y = 0; y < frame.height(); ++y) {
+            const auto offset = static_cast<ptrdiff_t>(area.top + y) * stride + 4 * area.left;
+            std::memcpy(frame.row(y), scan + offset, static_cast<size_t>(frame.width()) * 4);
+        }
         frame.make_opaque();
     };
     ComPtr<IMF2DBuffer> rows;
     BYTE* bytes{};
     LONG stride{};
     if (SUCCEEDED(buffer.As(&rows)) && SUCCEEDED(rows->Lock2D(&bytes, &stride))) {
-        if (std::abs(static_cast<int64_t>(stride)) >= 4ll * frame.width()) copy(bytes, stride);
+        if (std::abs(static_cast<int64_t>(stride)) >= 4ll * info_.size.x) copy(bytes, stride);
         else status = E_FAIL;
         rows->Unlock2D();
         return status;
     }
     DWORD length{};
     if (FAILED(status = buffer->Lock(&bytes, nullptr, &length))) return status;
-    const auto offset = std::abs(static_cast<int64_t>(stride_)) * (frame.height() - 1);
-    if (std::abs(static_cast<int64_t>(stride_)) < 4ll * frame.width() || length < offset + 4ll * frame.width()) status = E_FAIL;
+    const auto offset = std::abs(static_cast<int64_t>(stride_)) * (info_.size.y - 1);
+    if (std::abs(static_cast<int64_t>(stride_)) < 4ll * info_.size.x || length < offset + 4ll * info_.size.x) status = E_FAIL;
     else copy(bytes + (stride_ < 0 ? offset : 0), stride_);
     buffer->Unlock();
     return status;
@@ -261,6 +268,29 @@ bool GifClipReader::draw(size_t index) {
     for (UINT row = 0; row < h; ++row)
         std::copy_n(tile_pixels_.data() + static_cast<size_t>(row) * w, w, image_.row(static_cast<int>(y + row)) + x);
     return true;
+}
+
+HRESULT read_clip_frame(const std::filesystem::path& path, RecordingFormat format, int64_t time,
+                        Image& frame, std::stop_token stop, std::optional<Rect> crop) {
+    const auto cancelled = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (stop.stop_requested()) return cancelled;
+    if (format == RecordingFormat::Mp4) {
+        Mp4ClipReader reader;
+        const auto status = reader.open(path, false);
+        if (FAILED(status)) return status;
+        if (crop) crop = clip_crop_rect(reader.info().size, *crop, true);
+        return reader.image_at(time, frame, stop, crop);
+    }
+    GifClipReader reader;
+    const auto status = reader.open(path, stop);
+    if (FAILED(status)) return status;
+    if (crop) {
+        crop = clip_crop_rect(reader.info().size, *crop, false);
+        if (crop->empty()) return E_INVALIDARG;
+    }
+    if (!reader.frame_at(time, stop)) return stop.stop_requested() ? cancelled : E_FAIL;
+    frame = crop ? reader.image().crop(*crop) : reader.image();
+    return frame.empty() ? E_OUTOFMEMORY : S_OK;
 }
 
 } // namespace wsnip::win

@@ -3,24 +3,6 @@
 #include <utility>
 
 namespace wsnip::win {
-namespace {
-constexpr auto cancelled = HRESULT_FROM_WIN32(ERROR_CANCELLED);
-
-HRESULT decode_snapshot(const std::filesystem::path& path, RecordingFormat format, int64_t time,
-                        Image& frame, std::stop_token stop) {
-    if (format == RecordingFormat::Mp4) {
-        Mp4ClipReader reader;
-        const auto status = reader.open(path, false);
-        return SUCCEEDED(status) ? reader.image_at(time, frame, stop) : status;
-    }
-    GifClipReader reader;
-    const auto status = reader.open(path, stop);
-    if (FAILED(status)) return status;
-    if (!reader.frame_at(time, stop)) return stop.stop_requested() ? cancelled : E_FAIL;
-    frame = reader.image();
-    return S_OK;
-}
-} // namespace
 
 int64_t ClipEditor::preview_source_time() const {
     const auto clip = edit_timeline_.ranges()[preview_segment_];
@@ -29,7 +11,7 @@ int64_t ClipEditor::preview_source_time() const {
 }
 
 void ClipEditor::snapshot_menu() {
-    if (!ready_ || busy_ || closing_) return;
+    if (!ready_ || busy_ || closing_ || cropping_) return;
     pause();
     const auto menu = CreatePopupMenu();
     if (!menu) return;
@@ -45,17 +27,17 @@ void ClipEditor::snapshot_menu() {
 }
 
 void ClipEditor::take_snapshot(FrameOutput action) {
-    if (!ready_ || busy_ || closing_) return;
+    if (!ready_ || busy_ || closing_ || cropping_) return;
     const auto time = preview_source_time();
     feedback_ = nullptr;
     frame_action_ = action;
     busy_ = true;
     update();
     try {
-        worker_ = std::jthread([this, time](std::stop_token stop) {
+        worker_ = std::jthread([this, time, crop = crop_](std::stop_token stop) {
             HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             if (SUCCEEDED(status)) {
-                try { status = decode_snapshot(source_, format_, time, extracted_frame_, stop); }
+                try { status = read_clip_frame(source_, format_, time, extracted_frame_, stop, crop); }
                 catch (const std::bad_alloc&) { status = E_OUTOFMEMORY; }
                 catch (...) { status = E_FAIL; }
                 CoUninitialize();

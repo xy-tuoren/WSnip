@@ -51,6 +51,18 @@ constexpr Rect between(Point a, Point b) {
     return {std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y)};
 }
 
+constexpr Rect aspect_fit_rect(Rect viewport, Point image) {
+    if (image.x <= 0 || image.y <= 0 || viewport.empty()) return {};
+    const auto by_width = static_cast<int64_t>(viewport.width()) * image.y;
+    const auto by_height = static_cast<int64_t>(viewport.height()) * image.x;
+    const bool width_limited = by_width <= by_height;
+    const int width = width_limited ? viewport.width() : std::max(1, static_cast<int>(by_height / image.y));
+    const int height = width_limited ? std::max(1, static_cast<int>(by_width / image.x)) : viewport.height();
+    const int left = viewport.left + (viewport.width() - width) / 2;
+    const int top = viewport.top + (viewport.height() - height) / 2;
+    return {left, top, left + width, top + height};
+}
+
 constexpr Rect move_inside(Rect r, Point delta, Rect limit) {
     if (r.empty() || limit.empty()) return {};
     const int x = std::clamp(r.left + delta.x, limit.left, std::max(limit.left, limit.right - r.width()));

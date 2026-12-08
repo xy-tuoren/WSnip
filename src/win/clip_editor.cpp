@@ -24,14 +24,6 @@ COLORREF rgb(D2D1_COLOR_F value) {
     return RGB(static_cast<int>(255 * value.r + 0.5f), static_cast<int>(255 * value.g + 0.5f), static_cast<int>(255 * value.b + 0.5f));
 }
 
-Rect fit(Rect viewport, Point image) {
-    if (image.x <= 0 || image.y <= 0 || viewport.empty()) return {};
-    const auto scale = std::min(static_cast<double>(viewport.width()) / image.x, static_cast<double>(viewport.height()) / image.y);
-    const int w = static_cast<int>(image.x * scale), h = static_cast<int>(image.y * scale);
-    const auto center = handle_point(viewport, Handle::None);
-    return {center.x - w / 2, center.y - h / 2, center.x - w / 2 + w, center.y - h / 2 + h};
-}
-
 std::wstring time_label(int64_t time) {
     wchar_t text[40]{};
     const auto tenths = time / (media_second / 10);
@@ -73,7 +65,10 @@ ClipEditor::~ClipEditor() {
     preview_worker_.stop();
     if (worker_.joinable()) { worker_.request_stop(); worker_.join(); }
     playback_.reset();
-    if (window_) DestroyWindow(window_);
+    if (window_) {
+        if (cropping_) set_crop_accessibility(false);
+        DestroyWindow(window_);
+    }
     if (font_) DeleteObject(font_);
     if (background_) DeleteObject(background_);
     if (owns_source_) DeleteFileW(source_.c_str());
@@ -104,7 +99,8 @@ bool ClipEditor::open() {
         center.x - w / 2, center.y - h / 2, w, h, nullptr, nullptr, cls.hInstance, this);
     if (!window_) return false;
     background_ = CreateSolidBrush(rgb(palette_.panel));
-    viewport_ = CreateWindowExW(0, viewport_class, L"", WS_CHILD | WS_VISIBLE, 0, 0, 1, 1, window_, nullptr, cls.hInstance, this);
+    viewport_ = CreateWindowExW(0, viewport_class, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+        0, 0, 1, 1, window_, nullptr, cls.hInstance, this);
     if (!background_ || !viewport_ || !controls()) return false;
     font_ = CreateFontW(-dip(13, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                         DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
@@ -112,8 +108,13 @@ bool ClipEditor::open() {
     layout();
     update();
     if (format_ == RecordingFormat::Mp4) {
-        playback_.emplace();
-        if (!playback_->open(window_, viewport_, source_)) { playback_.reset(); preview_error_ = true; }
+        playback_viewport_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_DISABLED | SS_BLACKRECT,
+            0, 0, 1, 1, viewport_, nullptr, cls.hInstance, nullptr);
+        if (playback_viewport_) {
+            playback_.emplace();
+            if (!playback_->open(window_, playback_viewport_, source_)) playback_.reset();
+        }
+        preview_error_ = !playback_;
     }
     preview_worker_.start(window_, source_, format_);
     ShowWindow(window_, SW_SHOWNORMAL);
@@ -134,7 +135,8 @@ bool ClipEditor::controls() {
         return controls_[index] != nullptr;
     };
     for (auto [id, zh, en] : {std::tuple{Undo, L"撤销", L"Undo"}, {Redo, L"重做", L"Redo"},
-            {Split, L"分割", L"Split"}, {Delete, L"删除片段", L"Delete clip"}, {Snapshot, L"取帧…", L"Snapshot…"}}) {
+            {Split, L"分割", L"Split"}, {Delete, L"删除片段", L"Delete clip"},
+            {Crop, L"裁剪画面…", L"Crop video…"}, {Snapshot, L"取帧…", L"Snapshot…"}}) {
         if (!make(id, L"BUTTON", prefs_.label(zh, en), WS_TABSTOP | BS_PUSHBUTTON)) return false;
     }
     const auto slider = [&](Control id, Control label, const wchar_t* caption) {
@@ -153,7 +155,19 @@ bool ClipEditor::controls() {
         const DWORD style = id == Mute ? BS_AUTOCHECKBOX | BS_PUSHLIKE : BS_PUSHBUTTON;
         if (!make(id, L"BUTTON", prefs_.label(zh, en), WS_TABSTOP | style)) return false;
     }
-    return make(Status, L"STATIC", L"", SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS);
+    if (!make(Status, L"STATIC", L"", SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS)) return false;
+    for (auto [id, caption] : {std::pair{CropFree, prefs_.label(L"自由", L"Free")}, {CropWide, L"16:9"},
+            {CropStandard, L"4:3"}, {CropSquare, L"1:1"}}) {
+        const DWORD group = id == CropFree ? WS_GROUP | WS_TABSTOP : 0;
+        if (!make(id, L"BUTTON", caption, group | BS_AUTORADIOBUTTON | BS_PUSHLIKE)) return false;
+    }
+    for (auto [id, zh, en] : {std::tuple{CropReset, L"全画面", L"Full frame"}, {CropCancel, L"取消", L"Cancel"},
+            {CropApply, L"确定裁剪", L"Apply"}}) {
+        const DWORD group = id == CropReset ? WS_GROUP : 0;
+        if (!make(id, L"BUTTON", prefs_.label(zh, en), group | WS_TABSTOP | BS_PUSHBUTTON)) return false;
+    }
+    show_crop_controls();
+    return true;
 }
 
 void ClipEditor::layout() {
@@ -169,11 +183,16 @@ void ClipEditor::layout() {
     };
     const auto tool_top = timeline_.top - s(34);
     place(viewport_, {edge, edge, width - edge, tool_top - s(8)});
-    place(controls_[Undo], {edge, tool_top, edge + s(62), tool_top + s(26)});
-    place(controls_[Redo], {edge + s(68), tool_top, edge + s(130), tool_top + s(26)});
-    place(controls_[Split], {edge + s(142), tool_top, edge + s(218), tool_top + s(26)});
-    place(controls_[Delete], {edge + s(224), tool_top, edge + s(321), tool_top + s(26)});
-    place(controls_[Snapshot], {edge + s(327), tool_top, edge + s(424), tool_top + s(26)});
+    const auto toolbar = [&](std::initializer_list<std::pair<Control, int>> items) {
+        int offset = 0;
+        for (auto [id, span] : items) {
+            place(controls_[id], {edge + s(offset), tool_top, edge + s(offset + span), tool_top + s(26)});
+            offset += span + 5;
+        }
+    };
+    toolbar({{Undo, 48}, {Redo, 48}, {Split, 51}, {Delete, 76}, {Crop, 88}, {Snapshot, 83}});
+    toolbar({{CropFree, 45}, {CropWide, 43}, {CropStandard, 41}, {CropSquare, 39}, {CropReset, 77},
+             {CropCancel, 61}, {CropApply, 66}});
     const int divider = width / 2;
     place(controls_[StartLabel], {edge, timeline_.bottom + s(2), edge + s(48), timeline_.bottom + s(24)});
     place(controls_[Start], {edge + s(52), timeline_.bottom + s(1), divider - s(10), timeline_.bottom + s(25)});
@@ -187,11 +206,7 @@ void ClipEditor::layout() {
     place(controls_[Reset], {edge + s(172), footer, edge + s(225), footer + s(29)});
     place(controls_[Save], {width - edge - s(201), footer, width - edge - s(125), footer + s(29)});
     place(controls_[CopyClip], {width - edge - s(119), footer, width - edge, footer + s(29)});
-    if (playback_ && previews_.info) {
-        RECT view{};
-        GetClientRect(viewport_, &view);
-        playback_->resize(fit(rect(view), previews_.info->size));
-    }
+    resize_preview();
     InvalidateRect(window_, nullptr, FALSE);
     InvalidateRect(viewport_, nullptr, FALSE);
 }
@@ -219,7 +234,7 @@ void ClipEditor::paint_timeline(Painter& pen) {
                              frame_x(offset + right - range.start), timeline_.bottom};
             if (slice.empty()) continue;
             const auto size = filmstrip_[i]->GetPixelSize();
-            const auto dest = box(fit(slice, {static_cast<int>(size.width), static_cast<int>(size.height)}));
+            const auto dest = box(aspect_fit_rect(slice, {static_cast<int>(size.width), static_cast<int>(size.height)}));
             pen.target().DrawBitmap(filmstrip_[i].Get(), &dest, clip == selected_ ? 1.0f : 0.64f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         }
         if (clip > 0) {
@@ -252,22 +267,6 @@ void ClipEditor::paint() {
     }
 }
 
-void ClipEditor::paint_frame() {
-    if (playback_ || !frame_surface_.open(graphics_, viewport_, {}, false)) return;
-    auto& target = *frame_surface_.target.Get();
-    if (!displayed_frame_ && previews_.frame) displayed_frame_ = make_bitmap(target, *previews_.frame);
-    target.BeginDraw();
-    target.Clear(color(0xff090b10));
-    if (displayed_frame_) {
-        RECT client{};
-        GetClientRect(viewport_, &client);
-        const auto size = displayed_frame_->GetPixelSize();
-        const auto dest = box(fit(rect(client), {static_cast<int>(size.width), static_cast<int>(size.height)}));
-        target.DrawBitmap(displayed_frame_.Get(), &dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-    }
-    if (FAILED(target.EndDraw())) { displayed_frame_.Reset(); frame_surface_.reset(); }
-}
-
 void ClipEditor::previews_ready() {
     auto latest = preview_worker_.latest();
     const bool first_info = !ready_ && latest.info.has_value();
@@ -282,7 +281,8 @@ void ClipEditor::previews_ready() {
         ready_ = true;
         edit_timeline_ = ClipTimeline(previews_.info->duration);
         if (format_ == RecordingFormat::Gif) can_play_ = SUCCEEDED(previews_.status);
-        if (playback_) layout();
+        resize_preview();
+        if (format_ == RecordingFormat::Mp4 && !playback_) preview_worker_.request(0);
     }
     if (new_error) {
         preview_error_ = true;
@@ -297,17 +297,19 @@ void ClipEditor::previews_ready() {
 
 void ClipEditor::update() {
     if (!controls_[Status]) return;
-    EnableWindow(controls_[Play], can_play_ && ready_ && !busy_);
-    EnableWindow(controls_[Mute], can_play_ && ready_ && previews_.info && previews_.info->audio && !busy_);
+    EnableWindow(controls_[Play], can_play_ && ready_ && !busy_ && !cropping_);
+    EnableWindow(controls_[Mute], can_play_ && ready_ && previews_.info && previews_.info->audio && !busy_ && !cropping_);
     ShowWindow(controls_[Mute], format_ == RecordingFormat::Mp4 ? SW_SHOWNA : SW_HIDE);
-    for (auto id : {Seek, Start, End, Reset}) EnableWindow(controls_[id], ready_ && !busy_);
-    EnableWindow(controls_[Save], (ready_ || preview_error_) && !busy_);
-    EnableWindow(controls_[CopyClip], (ready_ || preview_error_) && !busy_);
+    EnableWindow(controls_[Seek], ready_ && !busy_);
+    for (auto id : {Start, End, Reset}) EnableWindow(controls_[id], ready_ && !busy_ && !cropping_);
+    EnableWindow(controls_[Save], (ready_ || preview_error_) && !busy_ && !cropping_);
+    EnableWindow(controls_[CopyClip], (ready_ || preview_error_) && !busy_ && !cropping_);
     EnableWindow(controls_[Undo], !undo_.empty() && !busy_);
     EnableWindow(controls_[Redo], !redo_.empty() && !busy_);
     EnableWindow(controls_[Split], edit_timeline_.can_split(playhead_) && !busy_);
     EnableWindow(controls_[Delete], edit_timeline_.ranges().size() > 1 && !busy_);
-    EnableWindow(controls_[Snapshot], ready_ && !busy_);
+    for (auto id : {Crop, Snapshot}) EnableWindow(controls_[id], ready_ && !busy_);
+    SetWindowTextW(controls_[Crop], crop_ ? prefs_.label(L"编辑裁剪…", L"Edit crop…") : prefs_.label(L"裁剪画面…", L"Crop video…"));
     SetWindowTextW(controls_[Play], playing_ ? prefs_.label(L"暂停", L"Pause") : prefs_.label(L"播放", L"Play"));
     SendMessageW(controls_[Seek], TBM_SETPOS, TRUE, slider_position(playhead_, edit_timeline_.duration()));
     if (ready_) {
@@ -327,7 +329,8 @@ void ClipEditor::update() {
         if (feedback_) { status += L"  ·  "; status += feedback_; }
         else if (preview_error_) status += prefs_.label(L"  ·  播放不可用", L"  ·  Playback unavailable");
     }
-    SetWindowTextW(controls_[Status], status.c_str());
+    if (cropping_) update_crop_status();
+    else SetWindowTextW(controls_[Status], status.c_str());
     InvalidateRect(window_, nullptr, FALSE);
 }
 
@@ -372,10 +375,10 @@ void ClipEditor::move_drag(int x) {
     change_range(drag_, static_cast<int64_t>(time));
 }
 
-ClipEditor::EditPoint ClipEditor::edit_point() const { return {edit_timeline_, playhead_, selected_}; }
+ClipEditor::EditPoint ClipEditor::edit_point() const { return {edit_timeline_, crop_, playhead_, selected_}; }
 
 void ClipEditor::remember(EditPoint prior) {
-    if (prior.timeline == edit_timeline_) return;
+    if (prior.timeline == edit_timeline_ && prior.crop == crop_) return;
     if (undo_.size() == edit_history_limit) undo_.erase(undo_.begin());
     undo_.push_back(std::move(prior));
     redo_.clear();
@@ -389,7 +392,7 @@ void ClipEditor::commit_gesture() {
 }
 
 void ClipEditor::edit_segments(Control command) {
-    if (busy_ || !ready_) return;
+    if (busy_ || !ready_ || cropping_) return;
     commit_gesture();
     pause();
     auto prior = edit_point();
@@ -401,6 +404,8 @@ void ClipEditor::edit_segments(Control command) {
         auto restored = std::move(from.back());
         from.pop_back();
         edit_timeline_ = std::move(restored.timeline);
+        crop_ = restored.crop;
+        resize_preview();
         selected_ = restored.selected;
         seek(restored.playhead, edit_timeline_.position(restored.playhead).index);
         return;
@@ -414,6 +419,8 @@ void ClipEditor::edit_segments(Control command) {
         seek(removed.start);
     } else if (command == Reset) {
         edit_timeline_ = ClipTimeline(edit_timeline_.source_duration());
+        crop_.reset();
+        resize_preview();
         seek(0);
     }
     remember(std::move(prior));
@@ -431,7 +438,7 @@ void ClipEditor::seek(int64_t time, std::optional<size_t> segment) {
         pending_seek_ = active_seek_ == source ? std::nullopt : std::optional{source};
         send_pending_seek();
     }
-    if (format_ == RecordingFormat::Gif) preview_worker_.request(source);
+    if (format_ == RecordingFormat::Gif || cropping_ || !playback_) preview_worker_.request(source);
     update();
 }
 
@@ -450,13 +457,14 @@ void ClipEditor::playback_failed() {
     active_seek_.reset();
     pending_seek_.reset();
     preview_error_ = true;
-    InvalidateRect(viewport_, nullptr, FALSE);
+    if (ready_) preview_worker_.request(preview_source_time());
+    resize_preview();
     update();
 }
 
 void ClipEditor::play_pause() {
     if (playing_) { pause(); return; }
-    if (!ready_ || !can_play_ || busy_) return;
+    if (!ready_ || !can_play_ || busy_ || cropping_) return;
     if (playhead_ >= edit_timeline_.duration() - 1) seek(0);
     else if (preview_segment_ != edit_timeline_.position(playhead_).index) seek(playhead_);
     if (!can_play_) return;
@@ -513,7 +521,7 @@ void ClipEditor::tick() {
 }
 
 void ClipEditor::save(bool clipboard) {
-    if ((!ready_ && !preview_error_) || busy_ || closing_) return;
+    if ((!ready_ && !preview_error_) || busy_ || closing_ || cropping_) return;
     pause();
     HRESULT result{};
     const bool gif = format_ == RecordingFormat::Gif;
@@ -531,10 +539,10 @@ void ClipEditor::save(bool clipboard) {
     update();
     try {
         worker_ = std::jthread([window = window_, source = std::move(source), destination = std::move(destination),
-                                 ranges = std::move(ranges), duration, format = format_](std::stop_token stop) {
+                                 ranges = std::move(ranges), duration, format = format_, crop = crop_](std::stop_token stop) {
             HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             if (SUCCEEDED(status)) {
-                try { status = export_clip(source, destination, format, ranges, duration, stop); }
+                try { status = export_clip(source, destination, format, ranges, duration, stop, crop); }
                 catch (const std::bad_alloc&) { status = E_OUTOFMEMORY; }
                 catch (...) { status = E_FAIL; }
                 CoUninitialize();
@@ -579,6 +587,7 @@ void ClipEditor::close() {
 
 bool ClipEditor::route(MSG& message) {
     if (closing_ || !window_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    if (cropping_) return crop_keys(message) || IsDialogMessageW(window_, &message) != FALSE;
     if (message.message == WM_KEYDOWN) {
         const bool control = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -615,17 +624,7 @@ LRESULT CALLBACK ClipEditor::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (hwnd == viewport_) {
-        if (msg == WM_ERASEBKGND) return TRUE;
-        if (msg == WM_PAINT) {
-            PAINTSTRUCT paint_state{};
-            BeginPaint(hwnd, &paint_state);
-            EndPaint(hwnd, &paint_state);
-            paint_frame();
-            return 0;
-        }
-        return DefWindowProcW(hwnd, msg, wp, lp);
-    }
+    if (hwnd == viewport_) return viewport_message(msg, wp, lp);
     switch (msg) {
     case WM_ERASEBKGND: return TRUE;
     case WM_PAINT: {
@@ -666,6 +665,7 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const auto action = LOWORD(wp);
         if (action == TB_ENDTRACK) { commit_gesture(); return 0; }
         if (control == controls_[Seek]) { change_range(Drag::Playhead, slider_time(control)); return 0; }
+        if (cropping_) return 0;
         if (control != controls_[Start] && control != controls_[End]) return 0;
         if (!before_gesture_) before_gesture_ = edit_point();
         change_range(control == controls_[Start] ? Drag::Start : Drag::End, slider_time(control));
@@ -680,7 +680,7 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const auto selected = edit_timeline_.edited_range(selected_);
         const auto left = std::abs(cursor.x - frame_x(selected.start)), right = std::abs(cursor.x - frame_x(selected.end));
         const auto radius = dip(8, dpi_);
-        if (std::min(left, right) <= radius) {
+        if (!cropping_ && std::min(left, right) <= radius) {
             drag_ = left <= right ? Drag::Start : Drag::End;
             before_gesture_ = edit_point();
             drag_x_ = cursor.x;
@@ -711,6 +711,9 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             edit_segments(static_cast<Control>(LOWORD(wp) - button_base));
             return 0;
         case Snapshot: snapshot_menu(); return 0;
+        case Crop: case CropFree: case CropWide: case CropStandard: case CropSquare: case CropReset: case CropCancel: case CropApply:
+            crop_action(static_cast<Control>(LOWORD(wp) - button_base));
+            return 0;
         case Save: save(); return 0;
         case CopyClip: save(true); return 0;
         }
@@ -720,7 +723,7 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == MF_MEDIA_ENGINE_EVENT_CANPLAY) {
             can_play_ = true;
             send_pending_seek();
-            layout();
+            resize_preview();
             update();
         } else if (wp == MF_MEDIA_ENGINE_EVENT_SEEKED && active_seek_) {
             active_seek_.reset();

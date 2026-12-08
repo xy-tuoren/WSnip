@@ -27,6 +27,7 @@ public:
 
 private:
     HRESULT run(HWND window, const std::filesystem::path& path, RecordingFormat format, std::stop_token stop);
+    HRESULT run_mp4(HWND window, const std::filesystem::path& path, std::stop_token stop);
     void notify(HWND window);
     std::jthread thread_;
     std::condition_variable_any changed_;

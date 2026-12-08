@@ -86,13 +86,13 @@ int64_t ClipPlayback::position() const {
     return std::isfinite(seconds) && seconds > 0 && seconds < 1'000'000'000 ? static_cast<int64_t>(seconds * media_second) : 0;
 }
 
-void ClipPlayback::resize(Rect viewport) const {
+void ClipPlayback::resize(Rect viewport, const MFVideoNormalizedRect* crop) const {
     if (!engine_ || viewport.empty()) return;
     ComPtr<IMFMediaEngineEx> advanced;
     if (FAILED(engine_->QueryInterface(IID_IMFMediaEngineEx, reinterpret_cast<void**>(advanced.GetAddressOf())))) return;
     const auto display = native(viewport);
     const MFARGB black{0, 0, 0, 255};
-    advanced->UpdateVideoStream(nullptr, &display, &black);
+    advanced->UpdateVideoStream(crop, &display, &black);
 }
 
 } // namespace wsnip::win

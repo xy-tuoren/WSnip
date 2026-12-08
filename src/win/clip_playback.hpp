@@ -17,7 +17,7 @@ public:
     void mute(bool enabled) const;
     bool seek(int64_t time) const;
     int64_t position() const;
-    void resize(Rect viewport) const;
+    void resize(Rect viewport, const MFVideoNormalizedRect* crop = nullptr) const;
 
 private:
     MediaRuntime runtime_;

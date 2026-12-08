@@ -23,14 +23,25 @@ public:
     HWND window() const { return window_; }
 
 private:
-    enum Control { Undo, Redo, Split, Delete, Snapshot, Play, Mute, Reset, Save, CopyClip, Seek, Start, End, Status, SeekLabel, StartLabel, EndLabel, Count };
+    enum Control {
+        Undo, Redo, Split, Delete, Crop, Snapshot, Play, Mute, Reset, Save, CopyClip,
+        Seek, Start, End, Status, SeekLabel, StartLabel, EndLabel,
+        CropFree, CropWide, CropStandard, CropSquare, CropReset, CropCancel, CropApply, Count
+    };
     enum class Drag { None, Start, End, Playhead };
     enum class FrameOutput { Copy, Pin };
     static constexpr UINT snapshot_done = WM_APP + 39;
     struct EditPoint {
         ClipTimeline timeline;
+        std::optional<Rect> crop;
         int64_t playhead;
         size_t selected;
+    };
+    struct CropGesture {
+        Rect initial;
+        Point anchor;
+        Handle handle;
+        bool drawing;
     };
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(HWND, UINT, WPARAM, LPARAM);
@@ -39,6 +50,16 @@ private:
     void paint();
     void paint_timeline(Painter& pen);
     void paint_frame();
+    void resize_preview();
+    LRESULT viewport_message(UINT, WPARAM, LPARAM);
+    bool crop_keys(const MSG& message);
+    void crop_action(Control command);
+    void set_crop_accessibility(bool enabled);
+    Rect crop_media_rect() const;
+    void drag_crop(Point mouse);
+    void set_crop_draft(Rect draft);
+    void show_crop_controls();
+    void update_crop_status();
     void previews_ready();
     void update();
     void change_range(Drag part, int64_t time);
@@ -69,6 +90,7 @@ private:
     HWND host_{};
     HWND window_{};
     HWND viewport_{};
+    HWND playback_viewport_{};
     std::array<HWND, Count> controls_{};
     HFONT font_{};
     HBRUSH background_{};
@@ -92,6 +114,10 @@ private:
     Image extracted_frame_;
     const wchar_t* feedback_{};
     ClipTimeline edit_timeline_;
+    std::optional<Rect> crop_;
+    std::optional<CropGesture> crop_gesture_;
+    Rect crop_draft_;
+    Point crop_aspect_;
     Rect timeline_;
     std::vector<EditPoint> undo_, redo_;
     std::optional<EditPoint> before_gesture_;
@@ -114,6 +140,7 @@ private:
     bool close_after_work_{};
     bool closing_{};
     bool preview_error_{};
+    bool cropping_{};
 };
 
 } // namespace wsnip::win
