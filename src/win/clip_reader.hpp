@@ -51,8 +51,8 @@ private:
     MediaRuntime runtime_;
     ComPtr<IMFSourceReader> reader_;
     ClipInfo info_;
-    DWORD video_{MF_SOURCE_READER_FIRST_VIDEO_STREAM};
-    DWORD audio_{MF_SOURCE_READER_FIRST_AUDIO_STREAM};
+    DWORD video_{static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM)};
+    DWORD audio_{static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM)};
     LONG stride_{};
     bool video_end_{};
     bool audio_end_{};
