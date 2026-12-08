@@ -36,7 +36,7 @@ struct ScratchFile {
     std::filesystem::path path;
 };
 
-void verify_clip(const std::filesystem::path& file) {
+void verify_clip(const std::filesystem::path& file, bool audio) {
     MediaPlatform mf;
     ComPtr<IMFSourceReader> reader;
     check(MFCreateSourceReaderFromURL(file.c_str(), nullptr, &reader), "Read finalized MP4");
@@ -72,22 +72,43 @@ void verify_clip(const std::filesystem::path& file) {
     const auto time = duration.vt == VT_UI8 ? duration.uhVal.QuadPart : 0;
     PropVariantClear(&duration);
     if (time < 2 * media_second || time > 2 * media_second + media_second / 10) throw std::runtime_error("final MP4 duration");
+    if (audio) {
+        ComPtr<IMFMediaType> native;
+        check(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &native), "Read AAC stream type");
+        check(native->GetGUID(MF_MT_SUBTYPE, &codec), "Read audio codec");
+        if (codec != MFAudioFormat_AAC) throw std::runtime_error("file has no AAC track");
+        UINT32 channels{}, rate{};
+        check(native->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels), "Read audio channels");
+        check(native->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate), "Read audio sample rate");
+        if (channels != audio_channels || rate != audio_rate) throw std::runtime_error("AAC format");
+    }
 }
 } // namespace
 
 int main() {
     try {
         const Apartment com;
-        const ScratchFile file;
-        {
-            Mp4Writer movie;
-            check(movie.open(file.path, {192, 144}, 30, RecordingQuality::Standard), "Open MP4 writer");
-            check(movie.add(Image(192, 144, 0xff284e89), 0), "Add first video sample");
-            check(movie.add(Image(192, 144, 0xffc44940), media_second / 2), "Add updated video sample");
-            check(movie.hold(media_second * 3 / 2), "Repeat stationary sample");
-            check(movie.finish(2 * media_second), "Finalize MP4 container");
+        for (const bool audio : {false, true}) {
+            const ScratchFile file;
+            {
+                Mp4Writer movie;
+                check(movie.open(file.path, {192, 144}, 30, RecordingQuality::Standard, audio), "Open MP4 writer");
+                check(movie.add(Image(192, 144, 0xff284e89), 0), "Add first video sample");
+                std::array<int16_t, audio_rate / 10 * audio_channels> pcm{};
+                for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = static_cast<int16_t>((static_cast<int>(i % 96) - 48) * 96);
+                const auto emit_audio = [&](int begin, int end) {
+                    if (audio) for (int packet = begin; packet < end; ++packet)
+                        check(movie.add_audio(pcm, static_cast<int64_t>(packet) * audio_rate / 10), "Add audio sample");
+                };
+                emit_audio(0, 5);
+                check(movie.add(Image(192, 144, 0xffc44940), media_second / 2), "Add updated video sample");
+                emit_audio(5, 15);
+                check(movie.hold(media_second * 3 / 2), "Repeat stationary sample");
+                emit_audio(15, 20);
+                check(movie.finish(2 * media_second), "Finalize MP4 container");
+            }
+            verify_clip(file.path, audio);
         }
-        verify_clip(file.path);
         std::cout << "WSnip Media Foundation encoding and decoding passed\n";
         return 0;
     } catch (const std::exception& error) {

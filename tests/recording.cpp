@@ -1,4 +1,5 @@
 #include "core/gif_writer.hpp"
+#include "core/audio_timeline.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -45,6 +46,30 @@ void timing_and_pixels() {
     check(scaled.pixels()[0] == 0xff808040, "four-tap downsample averages the channels separately");
     const auto cropped = scale_recording_frame(Image(5, 4, 0xffccee00), {4, 4});
     check(cropped.bounds() == Rect{0, 0, 4, 4} && cropped.pixels()[0] == 0xffccee00, "even-side crop retains native pixels");
+}
+
+void audio_timing() {
+    check(audio_frame_at(media_second / 10) == 4800 && audio_media_time(4800) == media_second / 10,
+          "audio uses the recording clock");
+    check(audio_frame_at(-audio_media_time(6)) == -6, "negative audio timestamps can be clipped at session start");
+    AudioTimeline timeline;
+    const std::array<int16_t, 6> system{1000, 2000, 27000, -28000, 70, 80};
+    const std::array<int16_t, 4> mic{15000, -10000, 20, 50};
+    timeline.mix(-1, system);
+    timeline.mix(0, mic);
+    std::array<int16_t, 6> block{};
+    check(timeline.read(3, block) == block.size() && block == std::array<int16_t, 6>{32767, -32768, 90, 130, 0, 0},
+          "audio mixes both endpoints, clips overflow, and fills gaps with silence");
+    timeline.mix(1, mic);
+    timeline.mix(3, system);
+    timeline.clear_pending();
+    check(timeline.read(5, block) == 4 && std::all_of(block.begin(), block.begin() + 4, [](int16_t n) { return n == 0; }),
+          "pause drops buffered frames and late packets cannot backfill emitted samples");
+    constexpr int64_t wrap = 2 * audio_rate;
+    std::vector<int16_t> silence(static_cast<size_t>(wrap) * audio_channels);
+    check(timeline.read(wrap, silence) == static_cast<size_t>(wrap - 5) * audio_channels, "audio storage advances over a long hold");
+    timeline.mix(wrap, mic);
+    check(timeline.read(wrap + 2, block) == 4 && std::equal(mic.begin(), mic.end(), block.begin()), "audio ring wraps without stale samples");
 }
 
 struct GifFrame { Rect area; unsigned delay; };
@@ -134,6 +159,7 @@ void gif(const std::filesystem::path& fixture_dir) {
 int main(int argc, char** argv) {
     try {
         timing_and_pixels();
+        audio_timing();
         gif(argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::path{});
         std::cout << "WSnip recording tests passed\n";
         return 0;

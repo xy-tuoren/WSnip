@@ -1,0 +1,47 @@
+#include "core/audio_timeline.hpp"
+
+#include <limits>
+
+namespace wsnip {
+
+int64_t audio_frame_at(int64_t media_time) {
+    const auto fraction = media_time % media_second * audio_rate;
+    const auto rounding = fraction >= 0 ? media_second / 2 : -media_second / 2;
+    return media_time / media_second * audio_rate + (fraction + rounding) / media_second;
+}
+
+int64_t audio_media_time(int64_t audio_frame) {
+    return audio_frame / audio_rate * media_second + audio_frame % audio_rate * media_second / audio_rate;
+}
+
+AudioTimeline::AudioTimeline() : samples_(capacity * audio_channels) {}
+
+void AudioTimeline::mix(int64_t start_frame, std::span<const int16_t> samples) {
+    const auto first = std::max(start_frame, cursor_);
+    const auto end = std::min(start_frame + static_cast<int64_t>(samples.size() / audio_channels), cursor_ + capacity);
+    for (auto frame = first; frame < end; ++frame) {
+        const auto source = static_cast<size_t>(frame - start_frame) * audio_channels;
+        const auto slot = static_cast<size_t>(frame % capacity) * audio_channels;
+        for (int channel = 0; channel < audio_channels; ++channel) samples_[slot + channel] += samples[source + channel];
+    }
+}
+
+size_t AudioTimeline::read(int64_t end_frame, std::span<int16_t> output) {
+    const auto end = std::min(end_frame, cursor_ + static_cast<int64_t>(output.size() / audio_channels));
+    size_t copied = 0;
+    while (cursor_ < end) {
+        const auto slot = static_cast<size_t>(cursor_ % capacity) * audio_channels;
+        for (int channel = 0; channel < audio_channels; ++channel) {
+            auto& sample = samples_[slot + channel];
+            output[copied++] = static_cast<int16_t>(std::clamp<int32_t>(sample, std::numeric_limits<int16_t>::min(),
+                                                                         std::numeric_limits<int16_t>::max()));
+            sample = 0;
+        }
+        ++cursor_;
+    }
+    return copied;
+}
+
+void AudioTimeline::clear_pending() { std::fill(samples_.begin(), samples_.end(), 0); }
+
+} // namespace wsnip

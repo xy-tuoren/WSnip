@@ -12,6 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 add_library(wsnip_core STATIC
+    src/core/audio_timeline.cpp
     src/core/document.cpp
     src/core/image.cpp
     src/core/gif_writer.cpp
@@ -42,6 +43,7 @@ add_executable(WSnip WIN32
     src/win/scroll_sampler.cpp
     src/win/recording_worker.cpp
     src/win/recording_session.cpp
+    src/win/audio_capture.cpp
     src/win/pin.cpp
     src/win/settings.cpp
     resources/wsnip.rc
@@ -83,6 +85,7 @@ if(BUILD_TESTING)
         target_link_options(WSnipMp4Tests PRIVATE -static)
     endif()
     add_test(NAME WSnipMp4Tests COMMAND WSnipMp4Tests)
+    set_tests_properties(WSnipMp4Tests PROPERTIES TIMEOUT 45)
 endif()
 
 foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests)

@@ -1,7 +1,9 @@
 #include "win/mp4_writer.hpp"
+#include "core/audio_timeline.hpp"
 
 #include <mfapi.h>
 #include <mfidl.h>
+#include <cstring>
 
 namespace wsnip::win {
 namespace {
@@ -18,6 +20,41 @@ HRESULT media_type(IMFMediaType& type, const GUID& subtype, Point size, UINT32 f
         FAILED(status = MFSetAttributeRatio(&type, MF_MT_FRAME_RATE, fps, 1))) return status;
     return MFSetAttributeRatio(&type, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
 }
+
+HRESULT audio_type(IMFMediaType& type, const GUID& subtype) {
+    HRESULT status;
+    if (FAILED(status = type.SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio)) ||
+        FAILED(status = type.SetGUID(MF_MT_SUBTYPE, subtype)) ||
+        FAILED(status = type.SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16)) ||
+        FAILED(status = type.SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, audio_rate))) return status;
+    return type.SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, audio_channels);
+}
+
+HRESULT connect_audio(IMFSinkWriter& sink, DWORD& stream) {
+    ComPtr<IMFMediaType> compressed;
+    ComPtr<IMFMediaType> raw;
+    constexpr auto alignment = audio_channels * sizeof(int16_t);
+    HRESULT status;
+    if (FAILED(status = MFCreateMediaType(&compressed)) ||
+        FAILED(status = audio_type(*compressed.Get(), MFAudioFormat_AAC)) ||
+        FAILED(status = compressed->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16000)) ||
+        FAILED(status = compressed->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0)) ||
+        FAILED(status = compressed->SetUINT32(MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29)) ||
+        FAILED(status = sink.AddStream(compressed.Get(), &stream)) ||
+        FAILED(status = MFCreateMediaType(&raw)) ||
+        FAILED(status = audio_type(*raw.Get(), MFAudioFormat_PCM)) ||
+        FAILED(status = raw->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, alignment)) ||
+        FAILED(status = raw->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, audio_rate * alignment))) return status;
+    return sink.SetInputMediaType(stream, raw.Get(), nullptr);
+}
+
+HRESULT write_sample(IMFSinkWriter& sink, DWORD stream, IMFMediaBuffer& buffer, int64_t time, int64_t duration) {
+    ComPtr<IMFSample> sample;
+    HRESULT status;
+    if (FAILED(status = MFCreateSample(&sample)) || FAILED(status = sample->AddBuffer(&buffer)) ||
+        FAILED(status = sample->SetSampleTime(time)) || FAILED(status = sample->SetSampleDuration(duration))) return status;
+    return sink.WriteSample(stream, sample.Get());
+}
 } // namespace
 
 Mp4Writer::~Mp4Writer() {
@@ -28,7 +65,7 @@ Mp4Writer::~Mp4Writer() {
     if (platform_) FreeLibrary(platform_);
 }
 
-HRESULT Mp4Writer::open(const std::filesystem::path& path, Point size, int fps, RecordingQuality quality) {
+HRESULT Mp4Writer::open(const std::filesystem::path& path, Point size, int fps, RecordingQuality quality, bool audio) {
     if (!nv12_bytes(size) || fps <= 0) return E_INVALIDARG;
     size_ = size;
     frame_duration_ = media_second / fps;
@@ -40,11 +77,11 @@ HRESULT Mp4Writer::open(const std::filesystem::path& path, Point size, int fps, 
     const auto status = MFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (FAILED(status)) return status;
     started_ = true;
-    const auto hardware = open_sink(path, fps, quality, true);
-    return SUCCEEDED(hardware) ? hardware : open_sink(path, fps, quality, false);
+    const auto hardware = open_sink(path, fps, quality, audio, true);
+    return SUCCEEDED(hardware) ? hardware : open_sink(path, fps, quality, audio, false);
 }
 
-HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, RecordingQuality quality, bool allow_hardware) {
+HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, RecordingQuality quality, bool audio, bool allow_hardware) {
     ComPtr<IMFByteStream> file;
     ComPtr<IMFAttributes> attributes;
     ComPtr<IMFSinkWriter> sink;
@@ -65,8 +102,10 @@ HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, Recordi
         FAILED(status = media_type(*input.Get(), MFVideoFormat_NV12, size_, fps)) ||
         FAILED(status = input->SetUINT32(MF_MT_DEFAULT_STRIDE, static_cast<UINT32>(size_.x))) ||
         FAILED(status = sink->SetInputMediaType(stream_, input.Get(), nullptr)) ||
+        (audio && FAILED(status = connect_audio(*sink.Get(), audio_stream_))) ||
         FAILED(status = sink->BeginWriting())) return status;
     sink_ = std::move(sink);
+    has_audio_ = audio;
     return S_OK;
 }
 
@@ -89,6 +128,22 @@ HRESULT Mp4Writer::add(const Image& image, int64_t time) {
     return S_OK;
 }
 
+HRESULT Mp4Writer::add_audio(std::span<const int16_t> pcm, int64_t start_frame) {
+    if (!sink_ || !has_audio_ || pcm.empty() || pcm.size() % audio_channels || pcm.size_bytes() > (1 << 20) || start_frame < 0)
+        return E_INVALIDARG;
+    const auto length = static_cast<DWORD>(pcm.size_bytes());
+    ComPtr<IMFMediaBuffer> buffer;
+    HRESULT status = MFCreateMemoryBuffer(length, &buffer);
+    if (FAILED(status)) return status;
+    BYTE* bytes{};
+    if (FAILED(status = buffer->Lock(&bytes, nullptr, nullptr))) return status;
+    std::memcpy(bytes, pcm.data(), length);
+    if (FAILED(status = buffer->Unlock()) || FAILED(status = buffer->SetCurrentLength(length))) return status;
+    const auto start = audio_media_time(start_frame);
+    const auto end = audio_media_time(start_frame + static_cast<int64_t>(pcm.size() / audio_channels));
+    return write_sample(*sink_.Get(), audio_stream_, *buffer.Get(), start, end - start);
+}
+
 HRESULT Mp4Writer::hold(int64_t time) {
     // A stationary desktop can reuse its immutable encoder buffer. Emit a
     // periodic sample so long holds remain seekable.
@@ -97,12 +152,8 @@ HRESULT Mp4Writer::hold(int64_t time) {
 
 HRESULT Mp4Writer::write_pending(int64_t until) {
     if (!pending_) return S_OK;
-    ComPtr<IMFSample> sample;
-    HRESULT status;
-    if (FAILED(status = MFCreateSample(&sample)) || FAILED(status = sample->AddBuffer(pending_.Get())) ||
-        FAILED(status = sample->SetSampleTime(time_)) ||
-        FAILED(status = sample->SetSampleDuration(std::max<int64_t>(1, until - time_))) ||
-        FAILED(status = sink_->WriteSample(stream_, sample.Get()))) return status;
+    const auto status = write_sample(*sink_.Get(), stream_, *pending_.Get(), time_, std::max<int64_t>(1, until - time_));
+    if (FAILED(status)) return status;
     time_ = until;
     return S_OK;
 }

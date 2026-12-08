@@ -6,11 +6,13 @@ namespace wsnip {
 
 enum class RecordingFormat { Mp4, Gif };
 enum class RecordingQuality { Standard, High, Original };
+enum class RecordingAudio { None, System, Microphone, Both };
 
 struct RecordingOptions {
     RecordingFormat format{RecordingFormat::Mp4};
     RecordingQuality quality{RecordingQuality::High};
     int frames_per_second{30}; // Zero uses the display's nominal refresh rate.
+    RecordingAudio audio{RecordingAudio::None};
 };
 
 inline constexpr int64_t media_second = 10'000'000;
@@ -30,6 +32,7 @@ public:
     void resume(int64_t at);
     void pause(int64_t at);
     int64_t at(int64_t timestamp) const;
+    int64_t segment_start() const { return segment_; }
 private:
     int64_t segment_{};
     int64_t elapsed_{};

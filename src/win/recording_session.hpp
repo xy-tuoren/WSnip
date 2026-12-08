@@ -27,6 +27,7 @@ private:
     static LRESULT CALLBACK dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     bool build_controls();
+    void read_options();
     void refresh();
     void primary_action();
     void start();
@@ -41,12 +42,13 @@ private:
     HWND panel_{};
     HWND frame_{};
     HWND status_label_{};
-    std::array<HWND, 3> labels_{};
-    std::array<HWND, 3> combos_{};
+    std::array<HWND, 4> labels_{};
+    std::array<HWND, 4> combos_{};
     std::array<HWND, ButtonCount> buttons_{};
     HFONT font_{};
     HBRUSH background_{};
     int dpi_{96};
+    int display_rate_{60};
     Palette palette_;
     const Preferences& prefs_;
     Stage stage_{Stage::Configure};

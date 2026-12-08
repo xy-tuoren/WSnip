@@ -11,8 +11,8 @@ namespace {
 constexpr auto window_class = L"WSnip.Recording";
 constexpr int button_base = 480;
 constexpr UINT_PTR update_timer = 1;
-constexpr int panel_width = 421;
-constexpr int panel_height = 72;
+constexpr int panel_width = 432;
+constexpr int panel_height = 98;
 
 COLORREF rgb(D2D1_COLOR_F value) {
     return RGB(static_cast<int>(value.r * 255 + 0.5f), static_cast<int>(value.g * 255 + 0.5f),
@@ -76,6 +76,7 @@ RecordingSession::~RecordingSession() {
 bool RecordingSession::open() {
     const auto center = handle_point(region_, Handle::None);
     dpi_ = monitor_dpi(center);
+    display_rate_ = refresh_rate(center);
     const auto bounds = recording_controls_bounds(region_, work_area(center), dpi_);
     if (bounds.empty()) return false;
     WNDCLASSEXW cls{};
@@ -127,9 +128,10 @@ bool RecordingSession::build_controls() {
         if (hwnd) SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT)), FALSE);
         return hwnd;
     };
-    const std::array names{prefs_.label(L"格式", L"Format"), prefs_.label(L"画质", L"Quality"), prefs_.label(L"帧率", L"Frame rate")};
-    const std::array lefts{9, 78, 199};
-    const std::array rights{72, 193, 281};
+    const std::array names{prefs_.label(L"格式", L"Format"), prefs_.label(L"画质", L"Quality"),
+                           prefs_.label(L"帧率", L"Frame rate"), prefs_.label(L"声音", L"Audio")};
+    const std::array lefts{10, 76, 185, 269};
+    const std::array rights{68, 177, 261, 422};
     for (size_t i = 0; i < combos_.size(); ++i) {
         labels_[i] = child(L"STATIC", names[i], SS_NOPREFIX, {lefts[i], 9, rights[i], 27});
         combos_[i] = child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, {lefts[i], 31, rights[i], 163}, 330 + static_cast<int>(i));
@@ -144,15 +146,30 @@ bool RecordingSession::build_controls() {
     add(combos_[2], L"30 FPS");
     add(combos_[2], L"60 FPS");
     add(combos_[2], prefs_.label(L"跟随屏幕", L"Display"));
+    add(combos_[3], prefs_.label(L"无声", L"Silent"));
+    add(combos_[3], prefs_.label(L"系统声音", L"System audio"));
+    add(combos_[3], prefs_.label(L"麦克风", L"Microphone"));
+    add(combos_[3], prefs_.label(L"系统声音与麦克风", L"System audio + mic"));
     SendMessageW(combos_[0], CB_SETCURSEL, 0, 0);
     SendMessageW(combos_[1], CB_SETCURSEL, 1, 0);
     SendMessageW(combos_[2], CB_SETCURSEL, 0, 0);
-    status_label_ = child(L"STATIC", L"", SS_NOPREFIX | SS_CENTERIMAGE | SS_ENDELLIPSIS, {12, 18, 177, 56});
+    SendMessageW(combos_[3], CB_SETCURSEL, 0, 0);
+    status_label_ = child(L"STATIC", L"", SS_NOPREFIX | SS_CENTERIMAGE | SS_ENDELLIPSIS, {});
     for (int i = 0; i < ButtonCount; ++i) {
         buttons_[i] = child(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, {0, 0, 1, 1}, button_base + i);
         if (!buttons_[i]) return false;
     }
     return status_label_ != nullptr;
+}
+
+void RecordingSession::read_options() {
+    const auto selection = [&](size_t field, LRESULT max) {
+        return std::clamp<LRESULT>(SendMessageW(combos_[field], CB_GETCURSEL, 0, 0), 0, max);
+    };
+    options_.format = selection(0, 1) == 1 ? RecordingFormat::Gif : RecordingFormat::Mp4;
+    options_.quality = static_cast<RecordingQuality>(selection(1, 2));
+    options_.frames_per_second = std::array{30, 60, 0}[selection(2, 2)];
+    options_.audio = options_.format == RecordingFormat::Mp4 ? static_cast<RecordingAudio>(selection(3, 3)) : RecordingAudio::None;
 }
 
 void RecordingSession::refresh() {
@@ -169,8 +186,10 @@ void RecordingSession::refresh() {
         ShowWindow(combos_[i], configuring ? SW_SHOWNA : SW_HIDE);
     }
     if (configuring) {
-        const bool gif = SendMessageW(combos_[0], CB_GETCURSEL, 0, 0) == 1;
-        EnableWindow(combos_[2], !gif);
+        read_options();
+        const bool video = options_.format == RecordingFormat::Mp4;
+        EnableWindow(combos_[2], video);
+        EnableWindow(combos_[3], video);
     }
     const auto place = [&](Button id, int x, int y, int w, const wchar_t* caption, bool visible) {
         const auto button = buttons_[id];
@@ -183,12 +202,13 @@ void RecordingSession::refresh() {
     if (countdown) start = prefs_.label(L"立即录制", L"Start now");
     else if (active) start = prefs_.label(L"暂停", L"Pause");
     else if (paused) start = prefs_.label(L"继续", L"Resume");
-    place(StartPause, configuring ? 288 : 178, configuring ? 28 : 22, configuring ? 63 : 82, start,
+    place(StartPause, configuring ? 259 : 180, configuring ? 58 : 34, configuring ? 78 : 82, start,
           configuring || countdown || active || paused);
-    place(Finish, 268, 22, 75, prefs_.label(L"完成…", L"Finish…"), active || paused);
-    place(Cancel, configuring ? 354 : 350, configuring ? 28 : 22, 58, prefs_.label(L"取消", L"Cancel"), !encoding && !closing);
-    ShowWindow(status_label_, configuring ? SW_HIDE : SW_SHOWNA);
-    if (!configuring) tick();
+    place(Finish, 269, 34, 75, prefs_.label(L"完成…", L"Finish…"), active || paused);
+    place(Cancel, 352, configuring ? 58 : 34, 69, prefs_.label(L"取消", L"Cancel"), !encoding && !closing);
+    SetWindowPos(status_label_, nullptr, scale(12), scale(configuring ? 58 : 33), scale(configuring ? 242 : 164), scale(29),
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    tick();
     if (frame_) InvalidateRect(frame_, nullptr, FALSE);
     if (starting || encoding || closing || paused) KillTimer(panel_, update_timer);
 }
@@ -257,7 +277,7 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_COMMAND:
-        if (HIWORD(wp) == CBN_SELCHANGE && reinterpret_cast<HWND>(lp) == combos_[0]) refresh();
+        if (stage_ == Stage::Configure && HIWORD(wp) == CBN_SELCHANGE && lp) refresh();
         else if (HIWORD(wp) == BN_CLICKED && lp) {
             switch (LOWORD(wp) - button_base) {
             case StartPause: primary_action(); break;
@@ -312,9 +332,7 @@ void RecordingSession::paint_button(const DRAWITEMSTRUCT& item) const {
 void RecordingSession::primary_action() {
     switch (stage_) {
     case Stage::Configure:
-        options_.format = SendMessageW(combos_[0], CB_GETCURSEL, 0, 0) == 1 ? RecordingFormat::Gif : RecordingFormat::Mp4;
-        options_.quality = static_cast<RecordingQuality>(std::clamp<LRESULT>(SendMessageW(combos_[1], CB_GETCURSEL, 0, 0), 0, 2));
-        options_.frames_per_second = std::array{30, 60, 0}[std::clamp<LRESULT>(SendMessageW(combos_[2], CB_GETCURSEL, 0, 0), 0, 2)];
+        read_options();
         stage_ = Stage::Countdown;
         deadline_ = GetTickCount64() + 3000;
         refresh();
@@ -342,7 +360,7 @@ void RecordingSession::start() {
     refresh();
     temporary_ = reserve_recording_file();
     if (temporary_.empty()) { close(HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE)); return; }
-    worker_started_ = worker_.start(panel_, region_, options_, refresh_rate(handle_point(region_, Handle::None)), temporary_);
+    worker_started_ = worker_.start(panel_, region_, options_, display_rate_, temporary_);
     if (!worker_started_) close(E_FAIL);
 }
 
@@ -376,7 +394,11 @@ void RecordingSession::close(HRESULT result) {
 
 void RecordingSession::tick() {
     std::wstring status;
-    if (stage_ == Stage::Countdown) {
+    if (stage_ == Stage::Configure) {
+        const auto size = recording_size({region_.width(), region_.height()}, options_);
+        status = std::to_wstring(size.x) + L" × " + std::to_wstring(size.y) + L" px  ·  " +
+                 std::to_wstring(recording_rate(options_, display_rate_)) + L" FPS";
+    } else if (stage_ == Stage::Countdown) {
         const auto now = GetTickCount64();
         if (now >= deadline_) { start(); return; }
         status = prefs_.label(L"即将开始  ", L"Starts in  ");
@@ -387,6 +409,9 @@ void RecordingSession::tick() {
         swprintf_s(clock, L"%02lld:%02lld", static_cast<long long>(elapsed / 60), static_cast<long long>(elapsed % 60));
         status = stage_ == Stage::Paused ? prefs_.label(L"已暂停  ", L"Paused  ") : prefs_.label(L"录制中  ", L"Recording  ");
         status += clock;
+        if (options_.audio == RecordingAudio::Microphone || options_.audio == RecordingAudio::Both)
+            status += prefs_.label(L"  ·  麦克风", L"  ·  Mic");
+        else if (options_.audio == RecordingAudio::System) status += prefs_.label(L"  ·  系统声音", L"  ·  Audio");
     } else if (stage_ == Stage::Starting) status = prefs_.label(L"正在启动…", L"Starting…");
     else if (stage_ == Stage::Encoding) status = prefs_.label(L"正在封装…", L"Finalizing…");
     else if (stage_ == Stage::Closing) status = prefs_.label(L"正在取消…", L"Cancelling…");
