@@ -15,7 +15,7 @@ concurrency:
 jobs:
   build:
     name: Windows ${{ matrix.arch }}
-    runs-on: windows-2025
+    runs-on: windows-2025-vs2026
     strategy:
       fail-fast: false
       matrix:
@@ -23,7 +23,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A ${{ matrix.arch }}
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[18,19)' -property installationPath
+          if (-not $vs) { throw 'Visual Studio 2026 was not found' }
+          $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+          $cmakeBin = Split-Path $cmake
+          $cmakeBin >> $env:GITHUB_PATH
+          & $cmake --version
+          & $cmake -S . -B build -G 'Visual Studio 18 2026' -A ${{ matrix.arch }}
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Test native code
