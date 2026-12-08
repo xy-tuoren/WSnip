@@ -15,7 +15,9 @@ class ClipEditor {
 public:
     using PinFrame = std::function<void(Image)>;
     using Saved = std::function<void(const std::filesystem::path&)>;
-    ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs, PinFrame pin_frame, Saved saved);
+    using Copied = std::function<HRESULT(const std::filesystem::path&, bool gif)>;
+    ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs,
+               PinFrame pin_frame, Saved saved, Copied copied);
     ~ClipEditor();
     bool open();
     void adopt_source() { owns_source_ = true; }
@@ -112,6 +114,7 @@ private:
     Palette palette_;
     PinFrame pin_frame_;
     Saved saved_;
+    Copied copied_;
     Graphics graphics_;
     WindowSurface surface_;
     WindowSurface frame_surface_;

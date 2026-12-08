@@ -22,7 +22,7 @@ public:
     ~Shelf();
     bool open();
     bool route(MSG& msg);
-    bool track_file(const std::filesystem::path& file);
+    bool track_file(const std::filesystem::path& file, bool copied = false, bool gif = false);
     HWND window() const { return window_; }
     void close();
 

@@ -25,7 +25,7 @@ uint64_t item_time(const CaptureEntry& item) {
 }
 
 bool image_path(const ShelfAttachment& item) {
-    if (item.kind != AttachmentKind::File) return false;
+    if (item.kind == AttachmentKind::Text) return false;
     auto extension = std::filesystem::path(item.value).extension().native();
     for (auto& ch : extension) if (ch >= L'A' && ch <= L'Z') ch += L'a' - L'A';
     constexpr std::array formats{L".png", L".jpg", L".jpeg", L".bmp", L".gif", L".tiff", L".tif", L".webp", L".heic", L".avif"};
@@ -33,8 +33,9 @@ bool image_path(const ShelfAttachment& item) {
 }
 
 std::wstring card_title(const ShelfAttachment& item) {
-    if (item.kind == AttachmentKind::File) {
+    if (item.kind != AttachmentKind::Text) {
         auto name = std::filesystem::path(item.value).filename().native();
+        if (item.kind == AttachmentKind::Recording && name.size() == 64) name.erase(21, 39);
         return name.empty() ? item.value : name;
     }
     const std::wstring_view text = item.value;
@@ -322,8 +323,8 @@ void Shelf::make_collage() {
     else status(L"无法打开拼图工作室", L"Couldn't open the collage studio");
 }
 
-bool Shelf::track_file(const std::filesystem::path& file) {
-    const bool added = attachments_.add_files(std::span(&file, 1));
+bool Shelf::track_file(const std::filesystem::path& file, bool copied, bool gif) {
+    const bool added = copied ? attachments_.add_recording_copy(file, gif) : attachments_.add_files(std::span(&file, 1));
     if (added && !closing_) refresh();
     return added;
 }
@@ -359,7 +360,7 @@ void Shelf::begin_drag(int index) {
         if (!root.empty()) path = root / capture->name;
     } else {
         const auto& attachment = std::get<ShelfAttachment>(item);
-        if (attachment.kind == AttachmentKind::File) path = attachment.value;
+        if (attachment.kind != AttachmentKind::Text) path = attachment.value;
     }
     if (path.empty()) return;
     interacting_ = true;

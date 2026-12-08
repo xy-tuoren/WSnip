@@ -2,6 +2,7 @@
 #include "win/capture_history.hpp"
 #include "win/collage_sources.hpp"
 #include "win/collage_decoration.hpp"
+#include "win/file_clipboard.hpp"
 #include "win/image_io.hpp"
 #include "win/selection_view.hpp"
 #include "win/recording_compositor.hpp"
@@ -90,6 +91,31 @@ void shelf_attachments() {
     check(reopened.remove(first) && std::filesystem::exists(paths.front()), "Removing a shelf card preserves its source file");
     check(reopened.add_text(note) && reopened.attachments().size() == 2 && reopened.attachments().front().value == note,
           "Re-adding a note moves it to the front without duplicating it");
+
+    const auto temporary = scratch.directory / L"recording.mp4";
+    std::ofstream(temporary, std::ios::binary) << "Encoded clip";
+    ComPtr<IDataObject> clipboard;
+    check(SUCCEEDED(make_clipboard_file(temporary, L"Recording.mp4", clipboard)), "Create independent clipboard ownership");
+    check(reopened.add_recording_copy(temporary, false), "Put a clipboard recording into the shelf cache");
+    const auto archived = std::filesystem::path(reopened.attachments().front().value);
+    clipboard.Reset();
+    check(!std::filesystem::exists(temporary) && std::filesystem::file_size(archived) == 12,
+          "Cached recording survives release of the clipboard file");
+    ShelfItems restored(store);
+    restored.load();
+    check(restored.attachments().front().kind == AttachmentKind::Recording && restored.attachments().front().value == archived.native(),
+          "Copied recordings survive a restart");
+    for (size_t i = 0; i < ShelfItems::recording_capacity; ++i) {
+        std::ofstream(temporary, std::ios::binary) << "Next clip";
+        check(restored.add_recording_copy(temporary, true), "Add another recording copy");
+        std::filesystem::remove(temporary);
+    }
+    const auto newest = restored.attachments().front();
+    check(!std::filesystem::exists(archived) &&
+          static_cast<size_t>(std::ranges::count_if(restored.attachments(), [](const ShelfAttachment& entry) {
+              return entry.kind == AttachmentKind::Recording;
+          })) == ShelfItems::recording_capacity, "Evict the oldest cached recording and delete its private file");
+    check(restored.remove(newest) && !std::filesystem::exists(newest.value), "Removing a cached recording frees its private file");
 }
 
 void native_collage_sources() {

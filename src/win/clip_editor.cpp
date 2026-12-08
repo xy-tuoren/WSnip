@@ -1,5 +1,4 @@
 #include "win/clip_editor.hpp"
-#include "win/file_clipboard.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 
@@ -44,22 +43,12 @@ std::filesystem::path clipboard_destination(bool gif, HRESULT& status) {
     return root / (std::wstring(L"WSnip-edit-") + key + (gif ? L".gif" : L".mp4"));
 }
 
-HRESULT put_clip_on_clipboard(const std::filesystem::path& file, bool gif) {
-    SYSTEMTIME time{};
-    GetLocalTime(&time);
-    wchar_t name[58]{};
-    swprintf_s(name, L"WSnip-%04u%02u%02u-%02u%02u%02u.%ls", static_cast<unsigned>(time.wYear),
-        static_cast<unsigned>(time.wMonth), static_cast<unsigned>(time.wDay), static_cast<unsigned>(time.wHour),
-        static_cast<unsigned>(time.wMinute), static_cast<unsigned>(time.wSecond), gif ? L"gif" : L"mp4");
-    ComPtr<IDataObject> object;
-    const auto status = make_clipboard_file(file, name, object);
-    return SUCCEEDED(status) ? OleSetClipboard(object.Get()) : status;
-}
 } // namespace
 
-ClipEditor::ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs, PinFrame pin_frame, Saved saved)
+ClipEditor::ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs,
+                       PinFrame pin_frame, Saved saved, Copied copied)
     : host_(host), source_(std::move(source)), format_(format), prefs_(prefs), palette_(Palette::load(prefs.appearance)),
-      pin_frame_(std::move(pin_frame)), saved_(std::move(saved)) {}
+      pin_frame_(std::move(pin_frame)), saved_(std::move(saved)), copied_(std::move(copied)) {}
 
 ClipEditor::~ClipEditor() {
     preview_worker_.stop();
@@ -567,7 +556,7 @@ void ClipEditor::export_complete(HRESULT result) {
     busy_ = false;
     sync_output_controls();
     if (!clipboard_output_.empty()) {
-        if (SUCCEEDED(result) && !close_after_work_) result = put_clip_on_clipboard(clipboard_output_, output_gif());
+        if (SUCCEEDED(result) && !close_after_work_) result = copied_ ? copied_(clipboard_output_, output_gif()) : E_UNEXPECTED;
         if (FAILED(result) || close_after_work_) DeleteFileW(clipboard_output_.c_str());
         clipboard_output_.clear();
     }

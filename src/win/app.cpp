@@ -1,6 +1,7 @@
 #include "win/messages.hpp"
 #include "win/clip_editor.hpp"
 #include "win/collage_studio.hpp"
+#include "win/file_clipboard.hpp"
 #include "win/history_menu.hpp"
 #include "win/long_shot.hpp"
 #include "win/overlay.hpp"
@@ -119,7 +120,8 @@ private:
     void finish_long_shot();
     void start_recording(Rect region);
     void finish_recording();
-    void track_recording_file(const std::filesystem::path& file);
+    void track_recording_file(const std::filesystem::path& file, bool copied = false, bool gif = false);
+    HRESULT copy_recording_file(const std::filesystem::path& file, bool gif);
     void output_selection(SelectionResult result, Pin* pin = nullptr, bool cropped = false);
     bool add_pin(Image image, Rect region = {});
     void open_image();
@@ -542,16 +544,24 @@ void App::finish_recording() {
         report(zh.c_str(), en.c_str());
         return;
     }
-    if (status == S_OK && session->edit_requested()) {
+    if (status == S_OK && session->output() == RecordingSession::Output::Edit) {
         auto editor = std::make_unique<ClipEditor>(host_, session->temporary(), session->format(), prefs_,
             [this](Image frame) { add_pin(std::move(frame)); },
-            [this](const std::filesystem::path& file) { track_recording_file(file); });
+            [this](const std::filesystem::path& file) { track_recording_file(file); },
+            [this](const std::filesystem::path& file, bool gif) { return copy_recording_file(file, gif); });
         if (editor->open()) {
             session->release_file();
             editor->adopt_source();
             clip_editor_ = std::move(editor);
             return;
         }
+    }
+    if (status == S_OK && session->output() == RecordingSession::Output::Copy) {
+        if (SUCCEEDED(copy_recording_file(session->temporary(), session->format() == RecordingFormat::Gif))) {
+            session->release_file();
+            return;
+        }
+        report(L"写入剪贴板失败。请选择保存位置。", L"Couldn't copy the recording. Choose a location to save it.");
     }
     recording_ = std::move(session);
     std::filesystem::path saved;
@@ -564,17 +574,24 @@ void App::finish_recording() {
     if (!saved.empty()) track_recording_file(saved);
 }
 
-void App::track_recording_file(const std::filesystem::path& file) {
+HRESULT App::copy_recording_file(const std::filesystem::path& file, bool gif) {
+    ComPtr<IDataObject> object;
+    const auto status = put_recording_on_clipboard(file, gif, object);
+    if (SUCCEEDED(status)) track_recording_file(file, true, gif);
+    return status;
+}
+
+void App::track_recording_file(const std::filesystem::path& file, bool copied, bool gif) {
     bool added{};
     try {
-        if (shelf_) added = shelf_->track_file(file);
+        if (shelf_) added = shelf_->track_file(file, copied, gif);
         else {
             ShelfItems items(shelf_items_path(history_.directory()));
             items.load();
-            added = items.add_files(std::span(&file, 1));
+            added = copied ? items.add_recording_copy(file, gif) : items.add_files(std::span(&file, 1));
         }
     } catch (...) {}
-    if (!added && host_) report(L"录屏已保存，但无法加入暂存架。", L"The recording was saved. WSnip couldn't add it to the shelf.");
+    if (!added && host_) report(L"无法将录屏加入暂存架。", L"Couldn't add the recording to the shelf.");
 }
 
 void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {

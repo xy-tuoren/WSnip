@@ -12,6 +12,7 @@ Rect recording_controls_bounds(Rect region, Rect work, int dpi);
 
 class RecordingSession {
 public:
+    enum class Output { Save, Edit, Copy };
     RecordingSession(HWND host, Rect region, const Preferences& prefs);
     ~RecordingSession();
     bool open();
@@ -20,7 +21,7 @@ public:
     void focus_controls();
     HWND window() const { return panel_; }
     HRESULT status() const { return status_; }
-    bool edit_requested() const { return edit_requested_; }
+    Output output() const { return output_; }
     const std::filesystem::path& temporary() const { return temporary_; }
     RecordingFormat format() const { return options_.format; }
     void release_file() { temporary_.clear(); }
@@ -28,7 +29,7 @@ public:
 
 private:
     enum class Stage { Configure, Countdown, Starting, Active, Paused, Encoding, Closing, Closed };
-    enum Button { Draw, StartPause, Trim, Finish, Cancel, ButtonCount };
+    enum Button { Draw, StartPause, Trim, Copy, Finish, Cancel, ButtonCount };
     enum DrawingId { ToolFirst = 520, StyleColor = 528, StyleWidth, Laser, UndoInk, RedoInk, ClearInk,
                      InkText, ApplyText, DiscardText, ClickHud, KeyHud };
     static constexpr UINT_PTR visual_timer = 2;
@@ -55,7 +56,7 @@ private:
     void refresh();
     void primary_action();
     void start();
-    void finish(bool edit = false);
+    void finish(Output output = Output::Save);
     void cancel();
     void close(HRESULT result);
     void tick();
@@ -98,7 +99,7 @@ private:
     HRESULT status_{S_FALSE};
     ULONGLONG deadline_{};
     bool worker_started_{};
-    bool edit_requested_{};
+    Output output_{Output::Save};
 };
 
 } // namespace wsnip::win

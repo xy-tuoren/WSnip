@@ -12,7 +12,8 @@ namespace wsnip::win {
 namespace {
 struct TemporaryFile {
     std::filesystem::path path;
-    ~TemporaryFile() { if (!path.empty()) DeleteFileW(path.c_str()); }
+    bool adopted{};
+    ~TemporaryFile() { if (adopted) DeleteFileW(path.c_str()); }
 };
 
 // The underlying stream holds a file handle. Release it before deleting the
@@ -165,8 +166,19 @@ private:
 };
 } // namespace
 
-HRESULT make_clipboard_file(const std::filesystem::path& temporary, const wchar_t* display_name,
-                            ComPtr<IDataObject>& object) {
+std::wstring recording_file_name(bool gif) {
+    SYSTEMTIME time{};
+    GetLocalTime(&time);
+    wchar_t name[40]{};
+    swprintf_s(name, L"WSnip-%04u%02u%02u-%02u%02u%02u.%ls", static_cast<unsigned>(time.wYear),
+        static_cast<unsigned>(time.wMonth), static_cast<unsigned>(time.wDay), static_cast<unsigned>(time.wHour),
+        static_cast<unsigned>(time.wMinute), static_cast<unsigned>(time.wSecond), gif ? L"gif" : L"mp4");
+    return name;
+}
+
+namespace {
+HRESULT describe_clipboard_file(const std::filesystem::path& temporary, const wchar_t* display_name,
+                                ComPtr<IDataObject>& object, std::shared_ptr<TemporaryFile>& backing) {
     if (temporary.empty() || !display_name || !*display_name) return E_INVALIDARG;
     WIN32_FILE_ATTRIBUTE_DATA source{};
     if (!GetFileAttributesExW(temporary.c_str(), GetFileExInfoStandard, &source)) return HRESULT_FROM_WIN32(GetLastError());
@@ -188,8 +200,34 @@ HRESULT make_clipboard_file(const std::filesystem::path& temporary, const wchar_
         ComPtr<IDataObject> next;
         next.Attach(new ClipboardFileData(file, descriptor, group, contents, preferred));
         file->path = temporary;
+        backing = std::move(file);
         object = std::move(next);
         return S_OK;
+    } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+}
+
+} // namespace
+
+HRESULT make_clipboard_file(const std::filesystem::path& temporary, const wchar_t* display_name, ComPtr<IDataObject>& object) {
+    std::shared_ptr<TemporaryFile> backing;
+    const auto status = describe_clipboard_file(temporary, display_name, object, backing);
+    if (SUCCEEDED(status)) backing->adopted = true;
+    return status;
+}
+
+HRESULT put_recording_on_clipboard(const std::filesystem::path& temporary, bool gif, ComPtr<IDataObject>& object) {
+    try {
+        const auto name = recording_file_name(gif);
+        ComPtr<IDataObject> next;
+        std::shared_ptr<TemporaryFile> backing;
+        auto status = describe_clipboard_file(temporary, name.c_str(), next, backing);
+        if (FAILED(status)) return status;
+        status = OleSetClipboard(next.Get());
+        if (SUCCEEDED(status)) {
+            backing->adopted = true;
+            object = std::move(next);
+        }
+        return status;
     } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
 }
 

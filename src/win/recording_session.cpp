@@ -216,11 +216,12 @@ void RecordingSession::refresh() {
     const bool drawing = running && ink_ && ink_->drawing();
     const int row = drawing ? 64 : 55;
     place(StartPause, running ? 106 : configuring ? 259 : 180, running ? row : configuring ? 58 : 34,
-          running ? 72 : configuring ? 78 : 94, start, configuring || countdown || running);
-    place(Trim, 184, row, 70, prefs_.label(L"裁剪…", L"Trim…"), running);
-    place(Finish, 260, row, 76, prefs_.label(L"完成…", L"Finish…"), running);
-    place(Cancel, running ? 342 : 352, running ? row : configuring ? 58 : 34,
-          running ? 80 : 69, prefs_.label(L"取消", L"Cancel"), !encoding && !closing);
+          running ? 62 : configuring ? 78 : 94, start, configuring || countdown || running);
+    place(Trim, 174, row, 60, prefs_.label(L"裁剪…", L"Trim…"), running);
+    place(Copy, 240, row, 54, prefs_.label(L"复制", L"Copy"), running);
+    place(Finish, 300, row, 58, prefs_.label(L"保存…", L"Save…"), running);
+    place(Cancel, running ? 364 : 352, running ? row : configuring ? 58 : 34,
+          running ? 58 : 69, prefs_.label(L"取消", L"Cancel"), !encoding && !closing);
     place(Draw, 10, row, 90, drawing ? prefs_.label(L"退出标注", L"Exit drawing") : prefs_.label(L"实时标注", L"Draw"), running);
     EnableWindow(buttons_[Draw], active);
     ShowWindow(status_label_, drawing ? SW_HIDE : SW_SHOWNA);
@@ -245,6 +246,10 @@ bool RecordingSession::route(MSG& msg) {
     if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
         if (editing_text_) end_text(false);
         else cancel();
+        return true;
+    }
+    if (!text_editing && msg.message == WM_KEYDOWN && msg.wParam == 'C' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0) {
+        finish(Output::Copy);
         return true;
     }
     if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && (GetKeyState(VK_CONTROL) & 0x8000)) {
@@ -323,7 +328,8 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             switch (LOWORD(wp) - button_base) {
             case StartPause: primary_action(); break;
             case Finish: finish(); break;
-            case Trim: finish(true); break;
+            case Trim: finish(Output::Edit); break;
+            case Copy: finish(Output::Copy); break;
             case Cancel: cancel(); break;
             case Draw: toggle_drawing(); break;
             }
@@ -421,9 +427,9 @@ void RecordingSession::start() {
     if (!worker_started_) close(E_FAIL);
 }
 
-void RecordingSession::finish(bool edit) {
+void RecordingSession::finish(Output output) {
     if (stage_ != Stage::Active && stage_ != Stage::Paused) return;
-    edit_requested_ = edit;
+    output_ = output;
     worker_.finish();
     stage_ = Stage::Encoding;
     stop_visuals();
