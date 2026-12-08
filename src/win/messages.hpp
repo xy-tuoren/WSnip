@@ -1,0 +1,12 @@
+#pragma once
+
+#include <windows.h>
+
+namespace wsnip::win {
+inline constexpr UINT tray_event = WM_APP + 1;
+inline constexpr UINT overlay_done = WM_APP + 2;
+inline constexpr UINT pin_closed = WM_APP + 3;
+inline constexpr UINT instance_command = WM_APP + 5;
+inline constexpr UINT pin_edit = WM_APP + 6;
+inline constexpr UINT settings_closed = WM_APP + 7;
+} // namespace wsnip::win

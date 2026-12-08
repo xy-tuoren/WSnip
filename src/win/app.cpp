@@ -1,0 +1,588 @@
+#include "win/messages.hpp"
+#include "win/overlay.hpp"
+#include "win/pin.hpp"
+#include "win/settings.hpp"
+
+#include <commctrl.h>
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+#include <cwchar>
+
+namespace wsnip::win {
+namespace {
+constexpr auto host_class = L"WSnip.TrayHost";
+constexpr auto instance_mutex = L"Local\\WSnip.Application";
+constexpr auto countdown_class = L"WSnip.Countdown";
+constexpr UINT_PTR delay_timer = 1;
+constexpr int shortcut_base = 100;
+constexpr size_t max_pins = 32;
+constexpr size_t pin_byte_budget = 256ull * 1024 * 1024;
+constexpr int initial_countdown_size = 82;
+
+#ifdef _MSC_VER
+#pragma comment(lib, "comctl32.lib")
+#endif
+
+enum class Command : UINT { None, Region, NewPin, PastePin, OpenImage, Fullscreen, Delay, Repeat, TogglePins,
+                           ReleasePins, ClosePins, Settings, Quit };
+
+struct Arguments {
+    Command command{Command::None};
+    std::filesystem::path file;
+};
+
+Arguments read_arguments() {
+    int count{};
+    auto args = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!args) return {};
+    Arguments result;
+    if (count > 1) {
+        const std::wstring_view flag = args[1];
+        if (flag == L"--capture") result.command = Command::Region;
+        else if (flag == L"--pin") result.command = Command::NewPin;
+        else if (flag == L"--pin-clipboard") result.command = Command::PastePin;
+        else if (flag == L"--fullscreen") result.command = Command::Fullscreen;
+        else if (flag == L"--delay") result.command = Command::Delay;
+        else if (flag == L"--repeat") result.command = Command::Repeat;
+        else if (flag == L"--settings") result.command = Command::Settings;
+        else if (!flag.empty() && flag.front() != L'-') {
+            std::error_code error;
+            auto path = std::filesystem::absolute(args[1], error);
+            if (!error) result.file = std::move(path);
+        }
+    }
+    LocalFree(args);
+    return result;
+}
+
+void send_to_running(const Arguments& arguments) {
+    const auto running = FindWindowW(host_class, nullptr);
+    if (!running) return;
+    DWORD pid{};
+    GetWindowThreadProcessId(running, &pid);
+    if (pid) AllowSetForegroundWindow(pid);
+    if (arguments.file.empty()) {
+        PostMessageW(running, instance_command, static_cast<WPARAM>(arguments.command == Command::None ? Command::Settings : arguments.command), 0);
+    } else {
+        COPYDATASTRUCT data{1, static_cast<DWORD>((arguments.file.native().size() + 1) * sizeof(wchar_t)),
+                            const_cast<wchar_t*>(arguments.file.c_str())};
+        SendMessageTimeoutW(running, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data), SMTO_ABORTIFHUNG, 2000, nullptr);
+    }
+}
+
+class App {
+public:
+    App() { prefs_.load(); }
+    ~App() {
+        popup_.reset();
+        settings_.reset();
+        pins_.clear();
+        if (countdown_) DestroyWindow(countdown_);
+        if (host_) DestroyWindow(host_);
+    }
+    int run(const Arguments& args);
+
+private:
+    static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK dispatch_countdown(HWND, UINT, WPARAM, LPARAM);
+    LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
+    void tray_icon(DWORD operation);
+    void menu(Point location);
+    void act(Command command);
+    void start_capture(bool pin, bool use_last);
+    void full_screen();
+    void delayed_capture();
+    void end_countdown(bool capture);
+    void paint_countdown(HWND window);
+    void open_settings();
+    void finish_overlay();
+    void add_pin(Image image, Rect region = {});
+    void open_image();
+    void edit_pin(HWND window, bool crop);
+    void report(const wchar_t* zh, const wchar_t* en);
+    bool register_shortcut(size_t index, Hotkey key);
+    Pin* find_pin(HWND pin) const;
+
+    HWND host_{};
+    HWND countdown_{};
+    HWND edit_owner_{};
+    Preferences prefs_;
+    std::unique_ptr<Overlay> popup_;
+    std::unique_ptr<win::Settings> settings_;
+    std::vector<std::unique_ptr<Pin>> pins_;
+    std::array<bool, default_hotkeys.size()> registered_{};
+    Rect last_;
+    bool crop_pin_{};
+    bool hidden_{};
+    bool reporting_{};
+    UINT taskbar_created_{};
+    HICON icon_{};
+    ULONGLONG deadline_{};
+    int seconds_left_{};
+};
+
+int App::run(const Arguments& args) {
+    const auto module = GetModuleHandleW(nullptr);
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};
+    InitCommonControlsEx(&controls);
+    icon_ = LoadIconW(module, MAKEINTRESOURCEW(101));
+    taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
+    WNDCLASSEXW cls{};
+    cls.cbSize = sizeof(cls);
+    cls.hInstance = module;
+    cls.hIcon = icon_;
+    cls.lpfnWndProc = dispatch;
+    cls.lpszClassName = host_class;
+    if (!RegisterClassExW(&cls)) return 2;
+    host_ = CreateWindowExW(WS_EX_TOOLWINDOW, host_class, L"WSnip", WS_POPUP, 0, 0, 0, 0,
+                            nullptr, nullptr, module, this);
+    if (!host_) return 2;
+    for (size_t i = 0; i < prefs_.hotkeys.size(); ++i) {
+        const auto entry = prefs_.hotkeys[i];
+        if (entry.key != 0) registered_[i] = RegisterHotKey(host_, shortcut_base + static_cast<int>(i),
+                                                          entry.modifiers | MOD_NOREPEAT, entry.key) != FALSE;
+    }
+    tray_icon(NIM_ADD);
+    if (!args.file.empty()) {
+        auto image = load_image(args.file);
+        if (image.empty()) report(L"无法打开图片。", L"Couldn't open the image.");
+        else add_pin(std::move(image));
+    } else act(args.command);
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        const auto dialog = settings_ ? settings_->window() : nullptr;
+        const bool for_dialog = dialog && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd));
+        if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            SendMessageW(dialog, WM_CLOSE, 0, 0);
+            continue;
+        }
+        if (!for_dialog || !IsDialogMessageW(dialog, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    return static_cast<int>(msg.wParam);
+}
+
+LRESULT CALLBACK App::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        auto* instance = static_cast<App*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(instance));
+        instance->host_ = hwnd;
+    }
+    auto* app = reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!app) return DefWindowProcW(hwnd, msg, wp, lp);
+    if (msg == WM_NCDESTROY) {
+        app->host_ = nullptr;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    try {
+        return app->message(msg, wp, lp);
+    } catch (...) {
+        app->report(L"操作未完成。", L"WSnip couldn't complete the operation.");
+        return msg == WM_NCCREATE ? FALSE : 0;
+    }
+}
+
+LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg && msg == taskbar_created_) { tray_icon(NIM_ADD); return 0; }
+    switch (msg) {
+    case tray_event:
+        if (LOWORD(lp) == WM_CONTEXTMENU) menu(screen_cursor());
+        else if (LOWORD(lp) == NIN_SELECT || LOWORD(lp) == NIN_KEYSELECT) act(Command::Region);
+        return 0;
+    case WM_HOTKEY: {
+        constexpr std::array commands{Command::Region, Command::NewPin, Command::Fullscreen,
+                                      Command::Delay, Command::Repeat, Command::TogglePins};
+        if (wp >= shortcut_base && wp - shortcut_base < commands.size()) act(commands[wp - shortcut_base]);
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == delay_timer && countdown_) {
+            const auto now = GetTickCount64();
+            if (now >= deadline_) end_countdown(true);
+            else {
+                const int value = static_cast<int>((deadline_ - now + 999) / 1000);
+                if (seconds_left_ != value) {
+                    seconds_left_ = value;
+                    InvalidateRect(countdown_, nullptr, TRUE);
+                }
+            }
+        }
+        return 0;
+    case overlay_done:
+        if (popup_ && popup_->window() == reinterpret_cast<HWND>(lp)) finish_overlay();
+        return 0;
+    case pin_closed:
+        std::erase_if(pins_, [&](const auto& pin) { return pin->window() == reinterpret_cast<HWND>(lp); });
+        return 0;
+    case pin_edit: edit_pin(reinterpret_cast<HWND>(lp), wp != 0); return 0;
+    case settings_closed:
+        if (settings_ && settings_->window() == reinterpret_cast<HWND>(lp)) settings_.reset();
+        return 0;
+    case instance_command:
+        if (wp <= static_cast<WPARAM>(Command::Quit)) act(static_cast<Command>(wp));
+        return 0;
+    case WM_COPYDATA: {
+        const auto data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+        if (!data || data->dwData != 1 || !data->lpData || data->cbData < sizeof(wchar_t) ||
+            data->cbData > 32768 * sizeof(wchar_t) || data->cbData % sizeof(wchar_t) != 0) return FALSE;
+        const auto chars = static_cast<const wchar_t*>(data->lpData);
+        const auto count = data->cbData / sizeof(wchar_t);
+        if (chars[count - 1] != 0 || wmemchr(chars, 0, count - 1)) return FALSE;
+        auto image = load_image(std::filesystem::path(chars));
+        if (image.empty()) { report(L"无法打开图片。", L"Couldn't open the image."); return FALSE; }
+        add_pin(std::move(image));
+        return TRUE;
+    }
+    case WM_CLOSE: DestroyWindow(host_); return 0;
+    case WM_DESTROY:
+        tray_icon(NIM_DELETE);
+        for (size_t i = 0; i < registered_.size(); ++i)
+            if (registered_[i]) UnregisterHotKey(host_, shortcut_base + static_cast<int>(i));
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(host_, msg, wp, lp);
+}
+
+void App::tray_icon(DWORD operation) {
+    NOTIFYICONDATAW item{};
+    item.cbSize = sizeof(item);
+    item.hWnd = host_;
+    item.uID = 1;
+    item.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    item.uCallbackMessage = tray_event;
+    item.hIcon = icon_;
+    wcscpy_s(item.szTip, L"WSnip");
+    if (Shell_NotifyIconW(operation, &item) && operation == NIM_ADD) {
+        item.uVersion = NOTIFYICON_VERSION_4;
+        Shell_NotifyIconW(NIM_SETVERSION, &item);
+    }
+}
+
+void App::menu(Point location) {
+    const auto popup = CreatePopupMenu();
+    if (!popup) return;
+    const auto entry = [&](Command id, const wchar_t* zh, const wchar_t* en, UINT flags = MF_STRING) {
+        AppendMenuW(popup, flags, static_cast<UINT>(id), prefs_.label(zh, en));
+    };
+    entry(Command::Region, L"区域截图", L"Region capture");
+    entry(Command::NewPin, L"框选并贴图", L"Select and pin");
+    entry(Command::Fullscreen, L"截取当前显示器", L"Capture current display");
+    entry(Command::Delay, L"延时截图", L"Delayed capture");
+    entry(Command::Repeat, L"重截上次选区", L"Repeat last region", last_.empty() ? MF_GRAYED : MF_STRING);
+    AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
+    entry(Command::PastePin, L"贴出剪贴板图片", L"Pin clipboard image");
+    entry(Command::OpenImage, L"打开图片为贴图…", L"Open image as a pin…");
+    if (!pins_.empty()) {
+        if (hidden_) entry(Command::TogglePins, L"显示贴图", L"Show pins");
+        else entry(Command::TogglePins, L"隐藏贴图", L"Hide pins");
+        if (std::any_of(pins_.begin(), pins_.end(), [](const auto& p) { return p->passing_mouse(); }))
+            entry(Command::ReleasePins, L"关闭贴图的鼠标穿透", L"Turn off click-through");
+        entry(Command::ClosePins, L"关闭所有贴图", L"Close all pins");
+    }
+    AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
+    entry(Command::Settings, L"设置…", L"Settings…");
+    entry(Command::Quit, L"退出 WSnip", L"Quit WSnip");
+    SetForegroundWindow(host_);
+    const auto selected = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, location.x, location.y,
+                                         0, host_, nullptr);
+    DestroyMenu(popup);
+    PostMessageW(host_, WM_NULL, 0, 0);
+    if (selected) act(static_cast<Command>(selected));
+}
+
+void App::act(Command command) {
+    switch (command) {
+    case Command::Region: start_capture(false, false); break;
+    case Command::NewPin: start_capture(true, false); break;
+    case Command::Fullscreen: full_screen(); break;
+    case Command::Delay: delayed_capture(); break;
+    case Command::Repeat: start_capture(false, true); break;
+    case Command::Settings:
+        if (!popup_) open_settings();
+        break;
+    case Command::PastePin: {
+        auto image = paste_image(host_);
+        if (!image.empty()) add_pin(std::move(image));
+        else report(L"剪贴板中没有图片。", L"The clipboard doesn't contain an image.");
+        break;
+    }
+    case Command::OpenImage: open_image(); break;
+    case Command::TogglePins:
+        if (!pins_.empty()) {
+            hidden_ = !hidden_;
+            for (const auto& pin : pins_) if (pin->window() != edit_owner_) pin->show(!hidden_);
+        }
+        break;
+    case Command::ReleasePins:
+        for (const auto& pin : pins_) pin->set_passthrough(false);
+        break;
+    case Command::ClosePins: pins_.clear(); hidden_ = false; break;
+    case Command::Quit: DestroyWindow(host_); break;
+    case Command::None: break;
+    }
+}
+
+void App::start_capture(bool pin, bool use_last) {
+    if (popup_ || countdown_ || reporting_) return;
+    const auto screen = desktop_bounds();
+    auto candidates = capture_candidates(screen);
+    auto image = capture_screen(screen);
+    if (image.empty()) { report(L"无法截取桌面。", L"Couldn't capture the desktop."); return; }
+    popup_ = std::make_unique<Overlay>(host_, screen, std::move(image), std::move(candidates), prefs_, pin);
+    if (!popup_->open(use_last ? last_ : Rect{})) {
+        popup_.reset();
+        report(L"无法打开截图选区。", L"Couldn't open the screenshot overlay.");
+    }
+}
+
+void App::full_screen() {
+    if (popup_ || countdown_ || reporting_) return;
+    const auto region = monitor_bounds(screen_cursor());
+    auto image = capture_screen(region);
+    if (image.empty()) { report(L"无法截取当前显示器。", L"Couldn't capture the current display."); return; }
+    if (!copy_image(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+    else last_ = region;
+}
+
+void App::open_settings() {
+    if (!settings_) {
+        settings_ = std::make_unique<win::Settings>(host_, prefs_, [this](size_t i, Hotkey key) { return register_shortcut(i, key); });
+    }
+    if (!settings_->open()) settings_.reset();
+}
+
+void App::finish_overlay() {
+    auto result = popup_->take_result();
+    popup_.reset();
+    const auto edited = edit_owner_;
+    const bool cropped = crop_pin_;
+    edit_owner_ = nullptr;
+    crop_pin_ = false;
+    auto pin = edited ? find_pin(edited) : nullptr;
+    if (pin) pin->show(!hidden_);
+    if (!result) return;
+    auto& [action, image, region] = *result;
+    if (image.empty()) { report(L"无法渲染选区。", L"Couldn't render the selected area."); return; }
+    if (!edited) last_ = region;
+    switch (action) {
+    case Output::Apply: if (pin) pin->apply(std::move(image), cropped); break;
+    case Output::Copy:
+        if (!copy_image(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+        break;
+    case Output::Pin: add_pin(std::move(image), region); break;
+    case Output::Save:
+        if (!save_image(image, prefs_.format, default_image_path(prefs_.folder, image, prefs_.format)))
+            report(L"无法保存截图。", L"Couldn't save the screenshot.");
+        break;
+    case Output::SaveAs:
+        if (!save_dialog(host_, image, prefs_.folder, prefs_.format, prefs_.chinese()))
+            report(L"无法保存截图。", L"Couldn't save the screenshot.");
+        break;
+    }
+}
+
+void App::add_pin(Image image, Rect region) {
+    auto pixels = image.pixels().size_bytes();
+    for (const auto& pin : pins_) pixels += pin->image().pixels().size_bytes();
+    if (pins_.size() >= max_pins || pixels > pin_byte_budget) {
+        report(L"贴图已达到数量或内存上限。关闭一些贴图后再试。", L"The pin count or memory limit was reached. Close some pins and try again.");
+        return;
+    }
+    auto pin = std::make_unique<Pin>(host_, std::move(image), prefs_);
+    if (!pin->open(region)) { report(L"无法创建贴图。", L"Couldn't create a pin."); return; }
+    if (hidden_) for (const auto& other : pins_) other->show(true);
+    hidden_ = false;
+    pins_.push_back(std::move(pin));
+}
+
+Pin* App::find_pin(HWND window) const {
+    for (const auto& pin : pins_) if (pin->window() == window) return pin.get();
+    return nullptr;
+}
+
+void App::edit_pin(HWND window, bool crop) {
+    if (popup_ || countdown_ || reporting_) return;
+    auto pin = find_pin(window);
+    if (!pin) return;
+    const auto screen = desktop_bounds();
+    const auto pixels = pin->image().bounds();
+    const auto full_width = pixels.width();
+    const auto full_height = pixels.height();
+    // Keep the editor at 1:1 so annotation positions stay in source pixels.
+    const auto cursor = screen_cursor();
+    const auto area = work_area(cursor);
+    if (full_width > screen.width() || full_height > screen.height()) {
+        report(L"图片超出当前桌面编辑范围。", L"The image is larger than the desktop editing area.");
+        return;
+    }
+    const int x = std::clamp(area.left + (area.width() - full_width) / 2, screen.left, screen.right - full_width);
+    const int y = std::clamp(area.top + (area.height() - full_height) / 2, screen.top, screen.bottom - full_height);
+    const auto region = pixels.offset(x, y);
+    pin->show(false);
+    edit_owner_ = window;
+    crop_pin_ = crop;
+    popup_ = std::make_unique<Overlay>(host_, region, pin->image(), std::vector<WindowCandidate>{}, prefs_, true, true, crop);
+    if (!popup_->open(region)) {
+        popup_.reset();
+        edit_owner_ = nullptr;
+        crop_pin_ = false;
+        pin->show(!hidden_);
+        report(L"无法打开贴图编辑器。", L"Couldn't open the pin editor.");
+    }
+}
+
+void App::open_image() {
+    if (popup_ || reporting_) return;
+    ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return;
+    const COMDLG_FILTERSPEC format[]{{prefs_.label(L"图片", L"Images"), L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tiff;*.tif;*.webp;*.heic"},
+                                    {prefs_.label(L"所有文件", L"All files"), L"*.*"}};
+    dialog->SetFileTypes(static_cast<UINT>(std::size(format)), format);
+    dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+    if (FAILED(dialog->Show(host_))) return;
+    ComPtr<IShellItem> choice;
+    if (FAILED(dialog->GetResult(&choice))) return;
+    PWSTR path{};
+    if (FAILED(choice->GetDisplayName(SIGDN_FILESYSPATH, &path))) return;
+    auto name = std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)>(path, CoTaskMemFree);
+    auto image = load_image(name.get());
+    if (image.empty()) report(L"无法打开图片。", L"Couldn't open the image.");
+    else add_pin(std::move(image));
+}
+
+void App::report(const wchar_t* zh, const wchar_t* en) {
+    if (reporting_) return;
+    reporting_ = true;
+    MessageBoxW(host_, prefs_.label(zh, en), L"WSnip", MB_OK | MB_ICONWARNING);
+    reporting_ = false;
+}
+
+bool App::register_shortcut(size_t index, Hotkey key) {
+    if (index >= registered_.size()) return false;
+    const auto prior = prefs_.hotkeys[index];
+    const int id = shortcut_base + static_cast<int>(index);
+    const bool was_registered = registered_[index];
+    if (was_registered) UnregisterHotKey(host_, id);
+    if (key.key && !RegisterHotKey(host_, id, key.modifiers | MOD_NOREPEAT, key.key)) {
+        registered_[index] = was_registered && RegisterHotKey(host_, id, prior.modifiers | MOD_NOREPEAT, prior.key);
+        return false;
+    }
+    registered_[index] = key.key != 0;
+    prefs_.hotkeys[index] = key;
+    prefs_.save();
+    return true;
+}
+
+void App::delayed_capture() {
+    if (popup_ || reporting_) return;
+    if (countdown_) { end_countdown(false); return; }
+    const auto cursor = screen_cursor();
+    const auto area = work_area(cursor);
+    const auto size = dip(initial_countdown_size, monitor_dpi(cursor));
+    WNDCLASSEXW cls{};
+    cls.cbSize = sizeof(cls);
+    cls.lpfnWndProc = dispatch_countdown;
+    cls.hInstance = GetModuleHandleW(nullptr);
+    cls.hCursor = LoadCursorW(nullptr, IDC_HAND);
+    cls.lpszClassName = countdown_class;
+    RegisterClassExW(&cls);
+    countdown_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, countdown_class,
+                                 prefs_.label(L"WSnip 截图倒计时", L"WSnip capture countdown"), WS_POPUP,
+                                 area.left + (area.width() - size) / 2, area.top + size, size, size,
+                                 host_, nullptr, cls.hInstance, this);
+    if (!countdown_) return;
+    if (auto region = CreateEllipticRgn(0, 0, size, size)) {
+        if (!SetWindowRgn(countdown_, region, FALSE)) DeleteObject(region);
+    }
+    set_excluded_from_capture(countdown_);
+    seconds_left_ = prefs_.delay_seconds;
+    deadline_ = GetTickCount64() + static_cast<ULONGLONG>(seconds_left_) * 1000;
+    if (!SetTimer(host_, delay_timer, 100, nullptr)) { end_countdown(false); return; }
+    ShowWindow(countdown_, SW_SHOWNOACTIVATE);
+}
+
+LRESULT CALLBACK App::dispatch_countdown(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE)
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
+    auto* app = reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (app) {
+        if (msg == WM_PAINT) { app->paint_countdown(hwnd); return 0; }
+        if (msg == WM_ERASEBKGND) return 1;
+        if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+        if (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP) { app->end_countdown(msg == WM_LBUTTONUP); return 0; }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void App::paint_countdown(HWND hwnd) {
+    PAINTSTRUCT paint{};
+    const auto dc = BeginPaint(hwnd, &paint);
+    RECT pixels{};
+    GetClientRect(hwnd, &pixels);
+    const auto background = CreateSolidBrush(RGB(20, 30, 46));
+    FillRect(dc, &pixels, background);
+    DeleteObject(background);
+    const auto radius = pixels.right / 2;
+    const auto line = CreatePen(PS_SOLID, std::max(2L, radius / 9), RGB(66, 151, 255));
+    const auto old_pen = SelectObject(dc, line);
+    const auto old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Ellipse(dc, radius / 7, radius / 7, pixels.right - radius / 7, pixels.bottom - radius / 7);
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
+    DeleteObject(line);
+    const auto font = CreateFontW(-radius, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                  OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    const auto old_font = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    wchar_t label[8]{};
+    swprintf_s(label, L"%d", seconds_left_);
+    DrawTextW(dc, label, -1, &pixels, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, old_font);
+    DeleteObject(font);
+    EndPaint(hwnd, &paint);
+}
+
+void App::end_countdown(bool capture) {
+    KillTimer(host_, delay_timer);
+    const auto window = countdown_;
+    countdown_ = nullptr;
+    if (window) DestroyWindow(window);
+    if (capture) {
+        DwmFlush();
+        PostMessageW(host_, instance_command, static_cast<WPARAM>(Command::Region), 0);
+    }
+}
+} // namespace
+
+int run_application() {
+    const auto mutex = CreateMutexW(nullptr, FALSE, instance_mutex);
+    const auto prior = GetLastError();
+    if (!mutex) return 2;
+    struct Close { HANDLE value; ~Close() { CloseHandle(value); } } close{mutex};
+    const auto args = read_arguments();
+    if (prior == ERROR_ALREADY_EXISTS) {
+        send_to_running(args);
+        return 0;
+    }
+    const HRESULT initialized = OleInitialize(nullptr);
+    if (FAILED(initialized)) return 2;
+    struct Apartment { ~Apartment() { OleUninitialize(); } } apartment;
+    return App{}.run(args);
+}
+
+} // namespace wsnip::win
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    try {
+        return wsnip::win::run_application();
+    } catch (...) {
+        MessageBoxW(nullptr, L"WSnip couldn't start.", L"WSnip", MB_OK | MB_ICONERROR);
+        return 2;
+    }
+}

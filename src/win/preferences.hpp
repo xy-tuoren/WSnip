@@ -1,0 +1,42 @@
+#pragma once
+
+#include "win/image_io.hpp"
+
+namespace wsnip::win {
+
+enum class Language { System, Chinese, English };
+enum class Shortcut { Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Count };
+
+struct Hotkey {
+    UINT modifiers{};
+    UINT key{};
+    bool operator==(const Hotkey&) const = default;
+};
+
+inline constexpr std::array default_hotkeys{
+    Hotkey{MOD_CONTROL | MOD_ALT, 'A'}, Hotkey{MOD_CONTROL | MOD_ALT, 'T'},
+    Hotkey{MOD_CONTROL | MOD_ALT, 'S'}, Hotkey{MOD_CONTROL | MOD_ALT, 'W'},
+    Hotkey{MOD_CONTROL | MOD_ALT, 'F'}, Hotkey{MOD_CONTROL | MOD_ALT, 'P'},
+};
+
+struct Preferences {
+    Appearance appearance{Appearance::System};
+    Language language{Language::System};
+    bool auto_snap{true};
+    bool hints{true};
+    int delay_seconds{3};
+    ImageFormat format{ImageFormat::PNG};
+    std::filesystem::path folder;
+    std::wstring watermark{L"WSnip"};
+    std::array<Hotkey, default_hotkeys.size()> hotkeys{default_hotkeys};
+
+    void load();
+    void save() const;
+    bool chinese() const;
+    const wchar_t* label(const wchar_t* zh, const wchar_t* en) const { return chinese() ? zh : en; }
+};
+
+bool launches_at_sign_in();
+bool set_launch_at_sign_in(bool enabled);
+
+} // namespace wsnip::win

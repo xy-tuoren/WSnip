@@ -1,0 +1,98 @@
+#pragma once
+
+#include "win/preferences.hpp"
+#include "win/screen.hpp"
+#include "win/selection_view.hpp"
+
+namespace wsnip::win {
+
+enum class Output { Copy, Pin, Save, SaveAs, Apply };
+
+struct SelectionResult {
+    Output action;
+    Image image;
+    Rect region;
+};
+
+class Overlay {
+public:
+    Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
+            const Preferences& preferences, bool pin_on_enter, bool editing_pin = false, bool cropping_pin = false);
+    ~Overlay();
+    bool open(Rect initial = {});
+    std::optional<SelectionResult> take_result() { return std::move(result_); }
+    HWND window() const { return hwnd_; }
+
+private:
+    enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase };
+
+    static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK dispatch_edit(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
+    void paint();
+    void paint_tip(Painter& pen, Point cursor);
+    void invalidate(Rect area);
+    Rect ui_bounds() const;
+    void refresh_layout();
+    void update_selection(Rect value);
+    void update_snap(Point local);
+    Rect snap_at(Point local) const;
+    Rect window_at(Point local) const;
+    void press(Point local);
+    void move(Point local);
+    void release(Point local);
+    void cancel_drag();
+    void key(UINT key);
+    void act(Item item);
+    void switch_tool(Tool tool);
+    void begin_text(Point local, std::optional<size_t> existing = {});
+    void end_text(bool accept);
+    void copy_inspection(bool coordinate);
+    void finish(std::optional<Output> action);
+    int dpi() const { return layout_.dpi; }
+    Rect local(Rect global) const { return global.offset(-screen_.left, -screen_.top); }
+    Point global(Point local_point) const { return {local_point.x + screen_.left, local_point.y + screen_.top}; }
+    Rect hit_mark_box() const;
+    Point clamped_to_selection(Point p) const;
+
+    HWND host_{};
+    HWND hwnd_{};
+    Rect screen_;
+    Image frozen_;
+    const Preferences& prefs_;
+    bool editing_pin_{};
+    bool cropping_pin_{};
+    std::vector<WindowCandidate> windows_;
+    Graphics graphics_;
+    WindowSurface surface_;
+    EffectBitmaps effects_;
+    Palette palette_;
+    ToolbarLayout layout_;
+    ToolbarState tools_;
+    Document document_;
+    Rect selection_;
+    Rect tentative_;
+    Rect available_;
+    Point cursor_{};
+    bool auto_snap_{};
+    unsigned snap_level_{};
+    bool ended_{};
+    bool update_all_{true};
+    Drag drag_{Drag::None};
+    Point anchor_{};
+    Rect before_;
+    Handle handle_{Handle::None};
+    std::optional<size_t> selected_;
+    std::optional<Mark> draft_;
+    std::optional<Mark> copied_mark_;
+    std::vector<Point> sweep_;
+    int radius_{};
+    HWND editor_{};
+    HFONT editor_font_{};
+    Point text_origin_{};
+    std::optional<size_t> text_index_;
+    bool ime_composing_{};
+    std::optional<SelectionResult> result_;
+};
+
+} // namespace wsnip::win

@@ -1,0 +1,36 @@
+# WSnip
+
+面向 Windows 的原生截图、标注和桌面贴图工具。WSnip 以麦截 MSnip 的截图交互、标注工具和界面为参考，使用 C++20、Win32、Direct2D、DirectWrite 与系统图片编解码器。支持简体中文和 English。
+
+## 运行
+
+从仓库的 **Actions › Windows** 下载 `WSnip-windows-x64` 或 `WSnip-windows-ARM64`，解压后运行 `WSnip.exe`。运行后可从任务栏通知区域打开设置或发起截图。需要 Windows 11。
+
+| 默认快捷键 | 操作 |
+| --- | --- |
+| `Ctrl+Alt+A` | 区域截图 |
+| `Ctrl+Alt+T` | 框选后贴到桌面 |
+| `Ctrl+Alt+S` | 复制当前显示器截图 |
+| `Ctrl+Alt+W` | 延时截图 |
+| `Ctrl+Alt+F` | 重截上次选区 |
+| `Ctrl+Alt+P` | 显示或隐藏贴图 |
+
+框选时可单击吸附到窗口，也可拖选任意区域。箭头键精调位置，`Ctrl` 加箭头键调整大小。`Enter` 复制，`S` 保存，`Ctrl+Shift+S` 另存为，`P` 贴图。主工具栏提供 12 种标注和撤销重做，选中工具后展开颜色与笔触栏。右侧可以调整圆角、添加水印或对齐窗口。
+
+贴图可拖动、缩放和边缘吸附。右键菜单提供复制、另存为、裁剪、二次标注、旋转、翻转和鼠标穿透。托盘菜单可从剪贴板和图片文件创建贴图，也可关闭鼠标穿透。
+
+当前构建的功能覆盖范围见 [麦截功能对照](docs/parity.md)。导出支持 PNG、JPEG、BMP 和 TIFF。此版本全部在本机处理，设置存放在当前 Windows 用户的注册表中。开启登录启动会写入同一用户的启动项。
+
+## 构建
+
+使用 Visual Studio 2022 的 **Desktop development with C++** 和 Windows SDK。
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+
+输出位于 `build/Release/WSnip.exe`。Arm64 构建用 `-A ARM64` 并选择不同的构建目录。
+
+使用 [PolyForm Noncommercial License 1.0.0](LICENSE)，沿用麦截的许可和署名。

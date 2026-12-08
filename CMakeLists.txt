@@ -1,0 +1,66 @@
+cmake_minimum_required(VERSION 3.24)
+project(WSnip VERSION 0.1.0 LANGUAGES CXX)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "WSnip is a Windows desktop application. Build with a Windows SDK or a Windows toolchain.")
+endif()
+
+enable_language(RC)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+add_library(wsnip_core STATIC
+    src/core/document.cpp
+    src/core/image.cpp
+)
+target_include_directories(wsnip_core PUBLIC src)
+
+add_library(wsnip_win STATIC
+    src/win/graphics.cpp
+    src/win/image_io.cpp
+    src/win/preferences.cpp
+    src/win/screen.cpp
+    src/win/selection_view.cpp
+    src/win/annotation_view.cpp
+)
+target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid)
+target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
+
+add_executable(WSnip WIN32
+    src/win/app.cpp
+    src/win/overlay.cpp
+    src/win/pin.cpp
+    src/win/settings.cpp
+    resources/wsnip.rc
+)
+target_include_directories(WSnip PRIVATE resources)
+target_link_libraries(WSnip PRIVATE wsnip_win comctl32 advapi32)
+if(MINGW)
+    target_link_options(WSnip PRIVATE -municode -static)
+endif()
+if(MSVC)
+    # The single embedded manifest handles DPI and the Common Controls v6 opt-in.
+    target_link_options(WSnip PRIVATE /MANIFEST:NO)
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(WSnipTests tests/main.cpp)
+    target_link_libraries(WSnipTests PRIVATE wsnip_win)
+    if(MINGW)
+        target_link_options(WSnipTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipTests COMMAND WSnipTests)
+endif()
+
+foreach(target wsnip_core wsnip_win WSnip WSnipTests)
+    if(TARGET ${target})
+        if(MSVC)
+            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")
+        else()
+            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>")
+        endif()
+    endif()
+endforeach()

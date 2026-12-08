@@ -1,0 +1,41 @@
+#pragma once
+
+#include "core/geometry.hpp"
+
+#include <span>
+#include <vector>
+
+namespace wsnip {
+
+// Top-down BGRA8; ordinary screen captures have 255 alpha in every pixel.
+class Image {
+public:
+    Image() = default;
+    Image(int width, int height, uint32_t color = 0xff000000);
+
+    int width() const { return width_; }
+    int height() const { return height_; }
+    Rect bounds() const { return {0, 0, width_, height_}; }
+    bool empty() const { return pixels_.empty(); }
+    std::span<uint32_t> pixels() { return pixels_; }
+    std::span<const uint32_t> pixels() const { return pixels_; }
+    uint32_t* row(int y) { return pixels_.data() + static_cast<size_t>(y) * width_; }
+    const uint32_t* row(int y) const { return pixels_.data() + static_cast<size_t>(y) * width_; }
+
+    Image crop(Rect region) const;
+    Image rotated_right() const;
+    void flip_horizontal();
+    void make_opaque();
+
+    static constexpr uint64_t max_pixels = 128ull * 1024 * 1024;
+
+private:
+    int width_{};
+    int height_{};
+    std::vector<uint32_t> pixels_;
+};
+
+Image mosaic(const Image& source, Rect bounds, int block_size);
+Image blur(const Image& source, Rect bounds, int radius);
+
+} // namespace wsnip

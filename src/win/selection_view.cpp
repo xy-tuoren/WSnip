@@ -1,0 +1,290 @@
+#include "win/selection_view.hpp"
+
+namespace wsnip::win {
+namespace {
+constexpr int padding = 4;
+constexpr int button = 25;
+constexpr int gap = 8;
+constexpr int bar_height = 34;
+constexpr int label_height = 22;
+constexpr std::array tools{Item::Pointer, Item::Rectangle, Item::Ellipse, Item::Arrow, Item::Line, Item::Pen,
+                            Item::Highlight, Item::Text, Item::Number, Item::Mosaic, Item::Blur, Item::Spotlight,
+                            Item::Eraser};
+constexpr std::array actions{Item::Undo, Item::Redo, Item::Pin, Item::Save, Item::Cancel, Item::Copy};
+
+bool wide(Item item, bool pin) { return (item == Item::Copy && !pin) || (item == Item::Pin && pin); }
+
+void draw_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F ink) {
+    const float scale = dpi / 96.0f;
+    const auto at = [&](int x, int y) { return Point{middle.x + dip(x, dpi), middle.y + dip(y, dpi)}; };
+    const auto area = [&](int l, int t, int r, int b) {
+        const auto start = at(l, t);
+        const auto end = at(r, b);
+        return Rect{start.x, start.y, end.x, end.y};
+    };
+    const auto line = [&](int ax, int ay, int bx, int by) { pen.line(at(ax, ay), at(bx, by), ink, 1.4f * scale); };
+    const auto ring = [&](float r) { pen.ring(middle, r * scale, ink, 1.4f * scale); };
+    const auto outline = [&](Rect r) { pen.round_border(r, 1.8f * scale, ink, 1.4f * scale); };
+    switch (item) {
+    case Item::Pointer:
+        line(-5, -7, -5, 6); line(-5, -7, 6, 2); line(-5, 6, -1, 2); line(-1, 2, 6, 2); line(-1, 2, 2, 7);
+        break;
+    case Item::Rectangle: outline(area(-7, -5, 7, 5)); break;
+    case Item::Ellipse:
+        pen.target().DrawEllipse(D2D1::Ellipse(vector(middle), 7 * scale, 5.5f * scale), pen.brush(ink), 1.4f * scale);
+        break;
+    case Item::Arrow: line(-6, 6, 6, -6); line(0, -6, 6, -6); line(6, -6, 6, 0); break;
+    case Item::Line: line(-6, 6, 6, -6); break;
+    case Item::Pen: line(-6, 6, 5, -5); line(3, -7, 7, -3); line(-6, 6, -5, 1); break;
+    case Item::Highlight:
+        pen.line(at(-3, 2), at(5, -6), ink, 4 * scale); line(-5, 6, -1, 6); line(-5, 6, -3, 2);
+        break;
+    case Item::Text: line(-5, -5, 5, -5); line(0, -5, 0, 6); line(-2, 6, 2, 6); break;
+    case Item::Number: ring(6.7f); pen.centered(area(-6, -7, 6, 6), L"1", 8 * scale, ink, true); break;
+    case Item::Mosaic:
+        outline(area(-7, -7, 7, 7));
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                if ((x + y) % 2 == 0) pen.fill(area(-6 + 3*x, -6 + 3*y, -3 + 3*x, -3 + 3*y), ink);
+        break;
+    case Item::Blur:
+        ring(6.4f);
+        for (int y : {-3, 0, 3}) for (int x : {-3, 0, 3}) pen.circle(at(x, y), 0.7f * scale, ink);
+        break;
+    case Item::Spotlight: ring(6.2f); pen.circle(middle, 2 * scale, ink); break;
+    case Item::Eraser:
+        line(-7, 1, 1, -7); line(1, -7, 7, -1); line(7, -1, 0, 6); line(0, 6, -3, 6);
+        line(-3, 6, -7, 1); line(-4, -2, 3, 3); line(0, 6, 7, 6);
+        break;
+    case Item::Undo:
+    case Item::Redo: {
+        const int direction = item == Item::Undo ? 1 : -1;
+        const auto stroke = [&](int ax, int ay, int bx, int by) { line(ax * direction, ay, bx * direction, by); };
+        stroke(-7, -2, -3, -6); stroke(-7, -2, -3, 2); stroke(-7, -2, 1, -2);
+        stroke(1, -2, 5, 0); stroke(5, 0, 5, 3); stroke(5, 3, 3, 5); stroke(3, 5, -1, 5);
+        break;
+    }
+    case Item::Pin:
+        line(-4, -6, 4, -6); line(-2, -6, -2, 0); line(2, -6, 2, 0); line(-5, 2, 5, 2);
+        line(-5, 2, -2, 0); line(5, 2, 2, 0); line(0, 2, 0, 7);
+        break;
+    case Item::Save:
+        line(0, -7, 0, 2); line(-3, -1, 0, 2); line(0, 2, 3, -1);
+        line(-6, 1, -6, 6); line(-6, 6, 6, 6); line(6, 1, 6, 6);
+        break;
+    case Item::Cancel: line(-5, -5, 5, 5); line(5, -5, -5, 5); break;
+    case Item::Copy: line(-6, 0, -2, 4); line(-2, 4, 6, -5); break;
+    case Item::Radius: pen.round_border(area(-6, -6, 6, 6), 4 * scale, ink, 1.4f * scale); break;
+    case Item::Watermark: pen.centered(area(-8, -9, 8, 8), L"W", 11 * scale, ink, true); break;
+    case Item::MatchWindow: outline(area(-7, -5, 7, 6)); line(-7, -1, 7, -1); break;
+    case Item::Thinner: line(-5, 0, 5, 0); break;
+    case Item::Thicker: line(-5, 0, 5, 0); line(0, -5, 0, 5); break;
+    case Item::Capsule:
+        outline(area(-8, -6, 8, 6)); pen.centered(area(-6, -7, 6, 6), L"T", 9 * scale, ink, true);
+        break;
+    default: break;
+    }
+}
+} // namespace
+
+int dip(int value, int dpi) { return MulDiv(value, dpi, 96); }
+
+std::optional<Tool> tool_for(Item item) {
+    if (item >= Item::Pointer && item <= Item::Eraser)
+        return static_cast<Tool>(static_cast<int>(item));
+    return std::nullopt;
+}
+
+const wchar_t* item_label(Item item, bool chinese) {
+    switch (item) {
+    case Item::Pointer: return chinese ? L"选择" : L"Select";
+    case Item::Rectangle: return chinese ? L"矩形 · 1" : L"Rectangle · 1";
+    case Item::Ellipse: return chinese ? L"椭圆 · 2" : L"Ellipse · 2";
+    case Item::Arrow: return chinese ? L"箭头 · A" : L"Arrow · A";
+    case Item::Line: return chinese ? L"直线 · 4" : L"Line · 4";
+    case Item::Pen: return chinese ? L"画笔 · D" : L"Pen · D";
+    case Item::Highlight: return chinese ? L"荧光笔 · 6" : L"Highlighter · 6";
+    case Item::Text: return chinese ? L"文字 · W" : L"Text · W";
+    case Item::Number: return chinese ? L"序号 · N" : L"Number · N";
+    case Item::Mosaic: return chinese ? L"马赛克 · M" : L"Mosaic · M";
+    case Item::Blur: return chinese ? L"模糊 · H" : L"Blur · H";
+    case Item::Spotlight: return chinese ? L"聚光灯 · 9" : L"Spotlight · 9";
+    case Item::Eraser: return chinese ? L"橡皮擦 · E" : L"Eraser · E";
+    case Item::Undo: return chinese ? L"撤销 · Ctrl+Z" : L"Undo · Ctrl+Z";
+    case Item::Redo: return chinese ? L"重做 · Ctrl+Shift+Z" : L"Redo · Ctrl+Shift+Z";
+    case Item::Pin: return chinese ? L"桌面贴图 · P" : L"Pin to desktop · P";
+    case Item::Save: return chinese ? L"保存 · S / 另存为 · Ctrl+Shift+S" : L"Save · S / Save as · Ctrl+Shift+S";
+    case Item::Cancel: return chinese ? L"取消 · Esc" : L"Cancel · Esc";
+    case Item::Copy: return chinese ? L"复制 · Enter" : L"Copy · Enter";
+    case Item::Radius: return chinese ? L"导出圆角 · B" : L"Rounded corners · B";
+    case Item::Watermark: return chinese ? L"快捷水印 · J" : L"Watermark · J";
+    case Item::MatchWindow: return chinese ? L"对齐窗口 · F" : L"Align to window · F";
+    case Item::Thinner: return chinese ? L"减小笔触" : L"Thinner";
+    case Item::Thicker: return chinese ? L"增大笔触" : L"Thicker";
+    case Item::Capsule: return chinese ? L"文字胶囊" : L"Text capsule";
+    case Item::Color0: return chinese ? L"红色" : L"Red";
+    case Item::Color1: return chinese ? L"橙色" : L"Orange";
+    case Item::Color2: return chinese ? L"黄色" : L"Yellow";
+    case Item::Color3: return chinese ? L"绿色" : L"Green";
+    case Item::Color4: return chinese ? L"蓝色" : L"Blue";
+    case Item::Color5: return chinese ? L"白色" : L"White";
+    case Item::Color6: return chinese ? L"深灰色" : L"Charcoal";
+    }
+    return L"";
+}
+
+std::optional<Item> ToolbarLayout::hit(Point cursor) const {
+    for (const auto& b : buttons) if (b.frame.contains(cursor)) return b.item;
+    return std::nullopt;
+}
+
+Rect ToolbarLayout::frame(Item item) const {
+    for (const auto& b : buttons) if (b.item == item) return b.frame;
+    return {};
+}
+
+ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style, bool pin_on_enter) {
+    ToolbarLayout layout;
+    layout.dpi = dpi;
+    if (available.empty() || selection.empty()) return layout;
+    const int unit = std::max(17, std::min(dip(button, dpi), (available.width() - dip(70, dpi)) / 19));
+    const int pad = dip(padding, dpi);
+    const int height = dip(bar_height, dpi);
+    const int spacing = dip(gap, dpi);
+    const int wide_button = unit + dip(40, dpi);
+    const int width = unit * (static_cast<int>(tools.size() + actions.size()) - 1) + wide_button + 3 * pad;
+    const int style_height = style ? height + spacing : 0;
+    const int below = selection.bottom + spacing;
+    const int above = selection.top - spacing - height - style_height - dip(label_height + 4, dpi);
+    const int right = std::clamp(selection.right, available.left + std::min(width, available.width()), available.right);
+    int top = below;
+    if (below + height + style_height > available.bottom) {
+        top = above;
+        if (top < available.top) top = std::max(available.top, available.bottom - height - style_height - spacing);
+    }
+    layout.main = {right - width, top, right, top + height};
+    int x = layout.main.left + pad;
+    for (const auto item : tools) {
+        layout.buttons.push_back({item, {x, top + pad, x + unit, top + height - pad}});
+        x += unit;
+    }
+    x += pad;
+    for (const auto item : actions) {
+        const int size = wide(item, pin_on_enter) ? wide_button : unit;
+        layout.buttons.push_back({item, {x, top + pad, x + size, top + height - pad}});
+        x += size;
+    }
+    if (style) {
+        const int style_width = 9 * unit + dip(44, dpi);
+        const int style_top = top + height + spacing;
+        layout.style = {layout.main.left, style_top, layout.main.left + style_width, style_top + height};
+        x = layout.style.left + pad;
+        for (int i = 0; i < static_cast<int>(annotation_colors.size()); ++i) {
+            const auto item = static_cast<Item>(static_cast<int>(Item::Color0) + i);
+            layout.buttons.push_back({item, {x, style_top + pad, x + unit, style_top + height - pad}});
+            x += unit;
+        }
+        layout.buttons.push_back({Item::Thinner, {x, style_top + pad, x + unit, style_top + height - pad}});
+        x += unit + dip(22, dpi);
+        layout.buttons.push_back({Item::Thicker, {x, style_top + pad, x + unit, style_top + height - pad}});
+        x += unit;
+        layout.buttons.push_back({Item::Capsule, {x, style_top + pad, x + dip(18, dpi), style_top + height - pad}});
+    }
+    const int side_width = dip(30, dpi);
+    const int side_height = unit * 3 + 2 * pad;
+    x = selection.right + spacing;
+    if (x + side_width > available.right) x = selection.left - spacing - side_width;
+    int y = std::clamp(selection.top, available.top, std::max(available.top, available.bottom - side_height));
+    if (x < available.left) {
+        x = std::max(available.left, available.right - side_width - spacing);
+        y = std::max(available.top, y + spacing);
+    }
+    layout.side = {x, y, x + side_width, y + side_height};
+    y += pad;
+    for (const auto item : {Item::Radius, Item::Watermark, Item::MatchWindow}) {
+        layout.buttons.push_back({item, {x + pad, y, x + side_width - pad, y + unit}});
+        y += unit;
+    }
+    return layout;
+}
+
+void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState& state,
+                   const Palette& palette, bool chinese, bool editing_pin) {
+    const auto scale = layout.dpi / 96.0f;
+    for (const auto panel : {layout.main, layout.style, layout.side}) {
+        if (panel.empty()) continue;
+        pen.round(panel.offset(0, dip(2, layout.dpi)), 8 * scale, color(0x52000000));
+        pen.round(panel, 8 * scale, palette.panel);
+        pen.round_border(panel, 8 * scale, palette.edge);
+    }
+    if (layout.main.empty()) return;
+    const auto left_of_undo = layout.frame(Item::Undo).left - dip(2, layout.dpi);
+    pen.line({left_of_undo, layout.main.top + dip(7, layout.dpi)},
+             {left_of_undo, layout.main.bottom - dip(7, layout.dpi)}, palette.edge);
+    for (const auto& [item, r] : layout.buttons) {
+        const bool primary = wide(item, state.pin_on_enter);
+        const bool disabled = (item == Item::Undo && !state.undo) || (item == Item::Redo && !state.redo);
+        const auto tool = tool_for(item);
+        const bool active = (tool && *tool == state.active && *tool != Tool::Select) ||
+            (item == Item::Radius && state.rounded) || (item == Item::Watermark && state.watermark) ||
+            (item == Item::Capsule && state.capsule);
+        if (primary || active || state.hover == item)
+            pen.round(r, 5 * scale, primary ? palette.blue_fill : active ? palette.selected : palette.hover);
+        if (state.focus == item) pen.round_border(r.inflated(1), 5 * scale, palette.blue, 1.5f * scale);
+        auto ink = primary ? palette.on_blue : active ? palette.blue : disabled ? palette.muted : palette.ink;
+        if (disabled) ink.a = 0.45f;
+        const Point center{r.left + r.width() / 2, r.top + r.height() / 2};
+        if (item >= Item::Color0 && item <= Item::Color6) {
+            const auto swatch = annotation_colors[static_cast<size_t>(item) - static_cast<size_t>(Item::Color0)];
+            pen.circle(center, 6 * scale, color(swatch));
+            pen.ring(center, 6 * scale, palette.edge);
+            if (swatch == state.selected_color) pen.ring(center, 8 * scale, palette.blue, 1.4f * scale);
+        } else if (primary) {
+            const auto caption = editing_pin ? (chinese ? L"应用" : L"Apply") :
+                item == Item::Copy ? (chinese ? L"复制" : L"Copy") : (chinese ? L"贴图" : L"Pin");
+            draw_icon(pen, item, {r.left + dip(13, layout.dpi), center.y}, layout.dpi, ink);
+            pen.centered({r.left + dip(22, layout.dpi), r.top, r.right - dip(3, layout.dpi), r.bottom},
+                         caption, 11.5f * scale, ink, true);
+        } else {
+            draw_icon(pen, item, center, layout.dpi, ink);
+        }
+    }
+    if (!layout.style.empty()) {
+        const auto left = layout.frame(Item::Thinner);
+        const auto right = layout.frame(Item::Thicker);
+        pen.centered({left.right, left.top, right.left, left.bottom}, std::to_wstring(state.thickness), 11 * scale, palette.muted);
+    }
+}
+
+Rect selection_label_bounds(Rect selection, Rect available, int dpi, bool tentative) {
+    if (selection.empty()) return {};
+    const int width = dip(tentative ? 148 : 105, dpi);
+    const int x = std::clamp(selection.left, available.left, std::max(available.left, available.right - width));
+    const int height = dip(label_height, dpi);
+    int top = selection.top - height - dip(6, dpi);
+    if (top < available.top) top = selection.top + dip(6, dpi);
+    return {x, top, x + width, top + height};
+}
+
+void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, const Palette& palette,
+                     bool tentative, bool chinese) {
+    if (selection.empty()) return;
+    const auto scale = dpi / 96.0f;
+    pen.border(selection, color(0xaa14274e), 3 * scale);
+    pen.border(selection, palette.blue, 1.6f * scale);
+    if (!tentative) {
+        for (const auto handle : handles) {
+            const auto center = handle_point(selection, handle);
+            pen.circle(center, 4.3f * scale, color(0xffffffff));
+            pen.circle(center, 2.7f * scale, palette.blue);
+        }
+    }
+    auto dimensions = std::to_wstring(selection.width()) + L" × " + std::to_wstring(selection.height());
+    if (tentative) dimensions += chinese ? L" · 吸附" : L" · Snap";
+    const auto label = selection_label_bounds(selection, available, dpi, tentative);
+    pen.round(label, 5 * scale, palette.panel);
+    pen.round_border(label, 5 * scale, palette.edge);
+    pen.centered(label, dimensions, 11.5f * scale, palette.ink, true);
+}
+
+} // namespace wsnip::win

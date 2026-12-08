@@ -1,0 +1,100 @@
+#include "win/preferences.hpp"
+
+namespace wsnip::win {
+namespace {
+constexpr auto product_key = L"Software\\WSnip";
+constexpr auto startup_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr std::array value_names{L"Region", L"Pin", L"Fullscreen", L"Delay", L"LastRegion", L"TogglePins"};
+
+DWORD read_number(const wchar_t* name, DWORD fallback) {
+    DWORD value{}, bytes = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, product_key, name, RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS
+        ? value : fallback;
+}
+
+std::wstring read_string(const wchar_t* name, size_t maximum) {
+    DWORD bytes = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, product_key, name, RRF_RT_REG_SZ, nullptr, nullptr, &bytes) != ERROR_SUCCESS ||
+        bytes < sizeof(wchar_t) || bytes > maximum * sizeof(wchar_t)) return {};
+    std::wstring value(bytes / sizeof(wchar_t), L'\0');
+    if (RegGetValueW(HKEY_CURRENT_USER, product_key, name, RRF_RT_REG_SZ, nullptr, value.data(), &bytes) != ERROR_SUCCESS)
+        return {};
+    value.resize(wcslen(value.c_str()));
+    return value;
+}
+} // namespace
+
+void Preferences::load() {
+    appearance = static_cast<Appearance>(std::min<DWORD>(2, read_number(L"Appearance", 0)));
+    language = static_cast<Language>(std::min<DWORD>(2, read_number(L"Language", 0)));
+    auto_snap = read_number(L"AutoSnap", 1) != 0;
+    hints = read_number(L"Hints", 1) != 0;
+    delay_seconds = static_cast<int>(std::clamp<DWORD>(read_number(L"DelaySeconds", 3), 1, 60));
+    format = static_cast<ImageFormat>(std::min<DWORD>(3, read_number(L"ImageFormat", 0)));
+    folder = read_string(L"SaveFolder", 32768);
+    if (folder.empty() || !folder.is_absolute()) folder = pictures_directory();
+    auto mark = read_string(L"Watermark", 121);
+    if (!mark.empty()) watermark = std::move(mark);
+    for (size_t i = 0; i < hotkeys.size(); ++i) {
+        const auto value = read_number(value_names[i], MAKELONG(hotkeys[i].key, hotkeys[i].modifiers));
+        const UINT modifiers = HIWORD(value);
+        if ((modifiers & ~(MOD_CONTROL | MOD_ALT | MOD_SHIFT)) == 0 && LOWORD(value) <= 255)
+            hotkeys[i] = {modifiers, LOWORD(value)};
+    }
+}
+
+void Preferences::save() const {
+    HKEY key{};
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, product_key, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return;
+    const auto number = [&](const wchar_t* name, DWORD value) {
+        RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value));
+    };
+    const auto string = [&](const wchar_t* name, const std::wstring& value) {
+        RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+                       static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+    };
+    number(L"Appearance", static_cast<DWORD>(appearance));
+    number(L"Language", static_cast<DWORD>(language));
+    number(L"AutoSnap", auto_snap);
+    number(L"Hints", hints);
+    number(L"DelaySeconds", static_cast<DWORD>(delay_seconds));
+    number(L"ImageFormat", static_cast<DWORD>(format));
+    string(L"SaveFolder", folder.native());
+    string(L"Watermark", watermark);
+    for (size_t i = 0; i < hotkeys.size(); ++i) number(value_names[i], MAKELONG(hotkeys[i].key, hotkeys[i].modifiers));
+    RegCloseKey(key);
+}
+
+bool Preferences::chinese() const {
+    return language == Language::Chinese || (language == Language::System && PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE);
+}
+
+bool launches_at_sign_in() {
+    return RegGetValueW(HKEY_CURRENT_USER, startup_key, L"WSnip", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+}
+
+bool set_launch_at_sign_in(bool enabled) {
+    HKEY key{};
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, startup_key, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return false;
+    LSTATUS status{};
+    if (enabled) {
+        std::wstring path(32768, L'\0');
+        const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (!length || length >= path.size()) status = ERROR_BAD_PATHNAME;
+        else {
+            path.resize(length);
+            path = L"\"" + path + L"\" --tray";
+            status = RegSetValueExW(key, L"WSnip", 0, REG_SZ, reinterpret_cast<const BYTE*>(path.c_str()),
+                                   static_cast<DWORD>((path.size() + 1) * sizeof(wchar_t)));
+        }
+    } else {
+        status = RegDeleteValueW(key, L"WSnip");
+        if (status == ERROR_FILE_NOT_FOUND) status = ERROR_SUCCESS;
+    }
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS;
+}
+
+} // namespace wsnip::win

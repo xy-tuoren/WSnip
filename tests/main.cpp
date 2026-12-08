@@ -1,0 +1,146 @@
+#include "win/annotation_view.hpp"
+#include "win/image_io.hpp"
+#include "win/selection_view.hpp"
+
+#include <array>
+#include <iostream>
+#include <stdexcept>
+
+using namespace wsnip;
+using namespace wsnip::win;
+
+namespace {
+void check(bool condition, const char* reason) {
+    if (!condition) throw std::runtime_error(reason);
+}
+
+void geometry() {
+    const Rect desktop{-1920, -1080, 2560, 1440};
+    const auto region = between({2, 17}, {-3, -5});
+    check(region == Rect{-3, -5, 2, 17} && region.width() == 5, "negative-desktop selection");
+    check(intersect(region, desktop) == region, "selection intersects virtual desktop");
+    check(!region.contains({region.right, region.bottom}), "selection is half-open");
+    check(hit_handle(region, {-3, -5}, 3) == Handle::NW, "nearest resize handle");
+    check(resize(region, Handle::NE, {20, -30}, desktop) == Rect{-3, -30, 20, 17}, "one-handle resize");
+    check(move_inside(region, {-5000, 0}, desktop) == Rect{-1920, -5, -1915, 17}, "move clips at desktop edge");
+}
+
+void pixels() {
+    Image image(3, 2);
+    for (size_t i = 0; i < image.pixels().size(); ++i) image.pixels()[i] |= static_cast<uint32_t>(i + 1);
+    const auto cropped = image.crop({1, 0, 3, 2});
+    check(cropped.bounds() == Rect{0, 0, 2, 2}, "crop dimensions");
+    check((cropped.row(0)[0] & 255) == 2 && (cropped.row(1)[1] & 255) == 6, "crop preserves exact pixels");
+    const auto rotated = image.rotated_right();
+    check(rotated.bounds() == Rect{0, 0, 2, 3}, "physical-pixel rotation dimensions");
+    check((rotated.row(0)[0] & 255) == 4 && (rotated.row(2)[1] & 255) == 3, "rotate clockwise");
+    image.flip_horizontal();
+    check((image.row(0)[0] & 255) == 3 && (image.row(1)[2] & 255) == 4, "flip horizontal");
+    const auto uniform = Image(5, 6, 0xff123456);
+    check(blur(uniform, uniform.bounds(), 9).row(3)[4] == 0xff123456, "blur preserves constant-color areas");
+    const auto grid = mosaic(image, image.bounds(), 4);
+    check(grid.row(0)[0] == 0xff000003 && grid.row(1)[2] == grid.row(0)[0], "mosaic handles partial blocks");
+}
+
+Mark line_mark(Tool tool, Point from, Point to, uint32_t ink = 0xffff0000, float size = 3) {
+    Mark mark;
+    mark.tool = tool;
+    mark.from = from;
+    mark.to = to;
+    mark.color = ink;
+    mark.size = size;
+    return mark;
+}
+
+void annotations() {
+    Document doc;
+    auto stroke = line_mark(Tool::Pen, {2, 10}, {100, 10});
+    stroke.path = {stroke.from, stroke.to};
+    doc.push(stroke);
+    check(doc.hit({50, 10}, 1) == 0, "freehand hit tests between samples");
+    doc.erase({{51, 5}, {51, 17}}, 5);
+    check(doc.marks().size() == 2 && !doc.hit({51, 10}, 0), "eraser preserves both sides of a stroke");
+    doc.undo();
+    check(doc.marks().size() == 1 && doc.hit({51, 10}, 0) == 0, "undo restores a segmented erase");
+    doc.redo();
+    check(doc.marks().size() == 2, "redo restores both surviving segments");
+    doc.undo();
+    doc.replace(0, doc.marks()[0]->moved({0, 50}));
+    check(!doc.can_redo() && doc.hit({51, 60}, 0) == 0, "moving a mark drops the redo branch");
+    check(!doc.hit({51, 10}, 0), "move removes old geometry");
+
+    Document history;
+    for (int i = 0; i < 117; ++i) history.push(line_mark(Tool::Line, {0, i}, {10, i}));
+    int undos = 0;
+    while (history.can_undo()) { history.undo(); ++undos; }
+    check(undos == 100 && history.marks().size() == 17, "100 reversible edits and a stable oldest snapshot");
+    for (int i = 0; i < 100; ++i) history.redo();
+    check(history.marks().size() == 117, "redo restores latest document");
+}
+
+void layout() {
+    for (const int dpi : {96, 120, 144, 192}) {
+        const Rect monitor{850, 0, 2460, 900};
+        const Rect selection{1110, 560, 2410, 890};
+        const auto bar = layout_toolbar(selection, monitor, dpi, true, false);
+        check(intersect(bar.main, monitor) == bar.main && intersect(bar.style, monitor) == bar.style,
+              "bars stay inside the target monitor at each DPI");
+        check(bar.main.bottom <= selection.top, "toolbar moves above a low selection");
+        check(bar.hit(handle_point(bar.frame(Item::Copy), Handle::None)) == Item::Copy, "painted primary button hit target");
+        check(bar.hit(handle_point(bar.frame(Item::Color4), Handle::None)) == Item::Color4, "style palette hit target");
+    }
+}
+
+void native_render() {
+    Graphics graphics;
+    check(graphics.open(), "Direct2D and DirectWrite factories");
+    auto background = Image(160, 120, 0xffeeeeee);
+    const Rect selected{20, 10, 130, 90};
+    Document document;
+    document.push(line_mark(Tool::Line, {30, 40}, {110, 40}, 0xffff0000, 6));
+    const auto rendered = render_export(graphics, background, selected, document, {15, {}});
+    check(rendered.bounds() == Rect{0, 0, 110, 80}, "offscreen export retains the selected physical pixels");
+    check(rendered.row(30)[45] == 0xffff0000, "export renders annotation at crop-relative position");
+    check(rendered.row(9)[30] == 0xffeeeeee, "untouched background pixel");
+    check(rendered.row(0)[0] == 0 && rendered.row(79)[109] == 0, "rounded export has transparent corners");
+
+    std::error_code ec;
+    auto root = std::filesystem::temp_directory_path(ec);
+    GUID id{};
+    wchar_t key[40]{};
+    check(!ec && SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, key, 40), "temporary test directory");
+    root /= std::wstring(L"WSnip-tests-") + key;
+    struct Cleanup {
+        std::filesystem::path directory;
+        ~Cleanup() { std::error_code error; std::filesystem::remove_all(directory, error); }
+    } cleanup{root};
+    for (const auto format : {ImageFormat::PNG, ImageFormat::JPEG, ImageFormat::BMP, ImageFormat::TIFF}) {
+        const auto file = root / (std::wstring(L"native.") + extension(format));
+        check(save_image(rendered, format, file), "WIC encodes the selected output format");
+        const auto decoded = load_image(file);
+        check(decoded.bounds() == rendered.bounds(), "WIC reads the encoded physical dimensions");
+        if (format == ImageFormat::PNG) {
+            check(decoded.row(0)[0] == 0, "PNG preserves transparency");
+            check(decoded.row(30)[45] == 0xffff0000, "PNG preserves annotation color");
+        }
+    }
+}
+} // namespace
+
+int main() {
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(initialized)) return 2;
+    struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+    try {
+        geometry();
+        pixels();
+        annotations();
+        layout();
+        native_render();
+        std::cout << "WSnip tests passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "WSnip tests failed: " << error.what() << '\n';
+        return 1;
+    }
+}

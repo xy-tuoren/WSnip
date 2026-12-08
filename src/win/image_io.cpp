@@ -1,0 +1,312 @@
+#include "win/image_io.hpp"
+
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <cstring>
+#include <memory>
+
+namespace wsnip::win {
+namespace {
+using Path = std::filesystem::path;
+struct ComFree { void operator()(void* memory) const { CoTaskMemFree(memory); } };
+using ShellName = std::unique_ptr<wchar_t, ComFree>;
+
+struct Clipboard {
+    explicit Clipboard(HWND owner) : open(OpenClipboard(owner) != FALSE) {}
+    ~Clipboard() { if (open) CloseClipboard(); }
+    bool open;
+};
+
+struct GlobalMemory {
+    explicit GlobalMemory(size_t bytes) : value(GlobalAlloc(GMEM_MOVEABLE, bytes)) {}
+    ~GlobalMemory() { if (value) GlobalFree(value); }
+    GlobalMemory(const GlobalMemory&) = delete;
+    GlobalMemory& operator=(const GlobalMemory&) = delete;
+    bool transfer(UINT format) {
+        if (!value || !SetClipboardData(format, value)) return false;
+        value = nullptr;
+        return true;
+    }
+    HGLOBAL value;
+};
+
+const GUID& container(ImageFormat format) {
+    switch (format) {
+    case ImageFormat::JPEG: return GUID_ContainerFormatJpeg;
+    case ImageFormat::BMP: return GUID_ContainerFormatBmp;
+    case ImageFormat::TIFF: return GUID_ContainerFormatTiff;
+    default: return GUID_ContainerFormatPng;
+    }
+}
+
+std::wstring timestamp() {
+    SYSTEMTIME time{};
+    GetLocalTime(&time);
+    wchar_t date[64]{};
+    swprintf_s(date, L"%04u%02u%02u-%02u%02u%02u-%03u", static_cast<unsigned>(time.wYear),
+               static_cast<unsigned>(time.wMonth), static_cast<unsigned>(time.wDay), static_cast<unsigned>(time.wHour),
+               static_cast<unsigned>(time.wMinute), static_cast<unsigned>(time.wSecond), static_cast<unsigned>(time.wMilliseconds));
+    return date;
+}
+
+Image decode(IWICImagingFactory& wic, IWICBitmapDecoder& decoder) {
+    ComPtr<IWICBitmapFrameDecode> frame;
+    UINT width{}, height{};
+    if (FAILED(decoder.GetFrame(0, &frame)) || FAILED(frame->GetSize(&width, &height))) return {};
+    if (width == 0 || height == 0 || static_cast<uint64_t>(width) * height > Image::max_pixels) return {};
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(wic.CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                                     nullptr, 0, WICBitmapPaletteTypeCustom))) return {};
+    Image result(static_cast<int>(width), static_cast<int>(height));
+    if (FAILED(converter->CopyPixels(nullptr, width * 4, static_cast<UINT>(result.pixels().size_bytes()),
+                                     reinterpret_cast<BYTE*>(result.pixels().data())))) return {};
+    return result;
+}
+
+ComPtr<IStream> png_stream(const Image& image) {
+    ComPtr<IStream> result;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &result)) || !encode_image(image, ImageFormat::PNG, *result.Get())) return {};
+    return result;
+}
+
+void set_folder(IFileDialog& dialog, const Path& path) {
+    ComPtr<IShellItem> folder;
+    if (!path.empty() && SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&folder))))
+        dialog.SetFolder(folder.Get());
+}
+
+Path dialog_result(IFileDialog& dialog) {
+    ComPtr<IShellItem> item;
+    PWSTR path{};
+    if (FAILED(dialog.GetResult(&item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return {};
+    const ShellName scoped(path);
+    return Path(path);
+}
+
+Image decode_clipboard_png(UINT format) {
+    const auto png = GetClipboardData(format);
+    if (!png) return {};
+    const SIZE_T bytes = GlobalSize(png);
+    if (!bytes || bytes > 512ull * 1024 * 1024) return {};
+    const auto data = static_cast<const BYTE*>(GlobalLock(png));
+    if (!data) return {};
+    ComPtr<IStream> stream;
+    stream.Attach(SHCreateMemStream(data, static_cast<UINT>(bytes)));
+    GlobalUnlock(png);
+    auto wic = imaging_factory();
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (!wic || !stream ||
+        FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder))) return {};
+    return decode(*wic.Get(), *decoder.Get());
+}
+
+Image decode_clipboard_bitmap() {
+    const auto bitmap = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
+    BITMAP original{};
+    if (!bitmap || !GetObjectW(bitmap, sizeof(original), &original) || original.bmWidth <= 0 || original.bmHeight <= 0 ||
+        static_cast<uint64_t>(original.bmWidth) * original.bmHeight > Image::max_pixels) return {};
+    Image image(original.bmWidth, original.bmHeight);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = image.width();
+    info.bmiHeader.biHeight = -image.height();
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    const auto dc = GetDC(nullptr);
+    if (!dc) return {};
+    const auto rows = GetDIBits(dc, bitmap, 0, static_cast<UINT>(image.height()), image.pixels().data(), &info, DIB_RGB_COLORS);
+    ReleaseDC(nullptr, dc);
+    if (rows != image.height()) return {};
+    image.make_opaque();
+    return image;
+}
+} // namespace
+
+const wchar_t* extension(ImageFormat format) {
+    switch (format) {
+    case ImageFormat::JPEG: return L"jpg";
+    case ImageFormat::BMP: return L"bmp";
+    case ImageFormat::TIFF: return L"tiff";
+    default: return L"png";
+    }
+}
+
+Path pictures_directory() {
+    PWSTR home{};
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, KF_FLAG_DEFAULT, nullptr, &home))) {
+        const ShellName scoped(home);
+        return Path(home) / L"WSnip";
+    }
+    std::error_code error;
+    return std::filesystem::temp_directory_path(error) / L"WSnip";
+}
+
+Path default_image_path(const Path& directory, const Image& image, ImageFormat format) {
+    return directory / (L"WSnip-" + timestamp() + L"-" + std::to_wstring(image.width()) + L"x" +
+                        std::to_wstring(image.height()) + L"." + extension(format));
+}
+
+bool encode_image(const Image& image, ImageFormat format, IStream& stream) {
+    if (image.empty()) return false;
+    const auto wic = imaging_factory();
+    if (!wic) return false;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    ComPtr<IPropertyBag2> options;
+    const auto w = static_cast<UINT>(image.width());
+    const auto h = static_cast<UINT>(image.height());
+    if (FAILED(wic->CreateEncoder(container(format), nullptr, &encoder)) ||
+        FAILED(encoder->Initialize(&stream, WICBitmapEncoderNoCache)) ||
+        FAILED(encoder->CreateNewFrame(&frame, &options))) return false;
+    if (format == ImageFormat::JPEG && options) {
+        PROPBAG2 property{};
+        wchar_t quality[] = L"ImageQuality";
+        property.pstrName = quality;
+        VARIANT value{};
+        value.vt = VT_R4;
+        value.fltVal = 0.92f;
+        options->Write(1, &property, &value);
+    }
+    if (FAILED(frame->Initialize(options.Get())) || FAILED(frame->SetSize(w, h))) return false;
+    auto pixel_format = format == ImageFormat::JPEG ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
+    if (FAILED(frame->SetPixelFormat(&pixel_format))) return false;
+    ComPtr<IWICBitmap> source;
+    if (FAILED(wic->CreateBitmapFromMemory(w, h, GUID_WICPixelFormat32bppPBGRA, w * 4,
+                                         static_cast<UINT>(image.pixels().size_bytes()),
+                                         reinterpret_cast<BYTE*>(const_cast<uint32_t*>(image.pixels().data())), &source))) return false;
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(wic->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(source.Get(), pixel_format, WICBitmapDitherTypeNone,
+                                     nullptr, 0, WICBitmapPaletteTypeCustom))) return false;
+    return SUCCEEDED(frame->WriteSource(converter.Get(), nullptr)) && SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+}
+
+bool save_image(const Image& image, ImageFormat format, const Path& path) {
+    if (image.empty() || path.empty()) return false;
+    std::error_code error;
+    if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path(), error);
+    if (error) return false;
+    GUID id{};
+    wchar_t suffix[40]{};
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, static_cast<int>(std::size(suffix)))) return false;
+    auto temporary = path;
+    temporary += suffix;
+    ComPtr<IStream> stream;
+    if (FAILED(SHCreateStreamOnFileEx(temporary.c_str(), STGM_WRITE | STGM_SHARE_EXCLUSIVE | STGM_CREATE,
+                                      FILE_ATTRIBUTE_NORMAL, TRUE, nullptr, &stream))) return false;
+    const bool written = encode_image(image, format, *stream.Get()) && SUCCEEDED(stream->Commit(STGC_DEFAULT));
+    stream.Reset();
+    if (written && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    DeleteFileW(temporary.c_str());
+    return false;
+}
+
+Image load_image(const Path& path) {
+    const auto wic = imaging_factory();
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (!wic || FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                                      WICDecodeMetadataCacheOnLoad, &decoder))) return {};
+    return decode(*wic.Get(), *decoder.Get());
+}
+
+bool save_dialog(HWND owner, const Image& image, const Path& folder, ImageFormat format, bool chinese) {
+    struct Entry { ImageFormat value; COMDLG_FILTERSPEC filter; };
+    constexpr Entry entries[]{{ImageFormat::PNG, {L"PNG", L"*.png"}}, {ImageFormat::JPEG, {L"JPEG", L"*.jpg;*.jpeg"}},
+                              {ImageFormat::BMP, {L"BMP", L"*.bmp"}}, {ImageFormat::TIFF, {L"TIFF", L"*.tiff;*.tif"}}};
+    std::array<COMDLG_FILTERSPEC, std::size(entries)> filters{};
+    UINT selected = 1;
+    for (UINT i = 0; i < filters.size(); ++i) {
+        filters[i] = entries[i].filter;
+        if (entries[i].value == format) selected = i + 1;
+    }
+    ComPtr<IFileSaveDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return false;
+    dialog->SetTitle(chinese ? L"保存截图" : L"Save screenshot");
+    dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_STRICTFILETYPES);
+    dialog->SetFileTypes(static_cast<UINT>(filters.size()), filters.data());
+    dialog->SetFileTypeIndex(selected);
+    set_folder(*dialog.Get(), folder);
+    dialog->SetFileName(default_image_path(folder, image, format).stem().c_str());
+    dialog->SetDefaultExtension(extension(format));
+    const HRESULT shown = dialog->Show(owner);
+    if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return true;
+    if (FAILED(shown) || FAILED(dialog->GetFileTypeIndex(&selected)) || selected < 1 || selected > filters.size()) return false;
+    return save_image(image, entries[selected - 1].value, dialog_result(*dialog.Get()));
+}
+
+Path choose_folder(HWND owner, const Path& initial, bool chinese) {
+    ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return {};
+    dialog->SetTitle(chinese ? L"选择截图保存位置" : L"Choose a screenshot folder");
+    dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    set_folder(*dialog.Get(), initial);
+    if (FAILED(dialog->Show(owner))) return {};
+    return dialog_result(*dialog.Get());
+}
+
+bool copy_image(HWND owner, const Image& image) {
+    if (image.empty()) return false;
+    const auto png_format = RegisterClipboardFormatW(L"PNG");
+    auto png = png_format ? png_stream(image) : ComPtr<IStream>{};
+    const auto pixel_bytes = image.pixels().size_bytes();
+    GlobalMemory dib(sizeof(BITMAPV5HEADER) + pixel_bytes);
+    if (!dib.value) return false;
+    auto data = static_cast<BYTE*>(GlobalLock(dib.value));
+    if (!data) return false;
+    BITMAPV5HEADER header{};
+    header.bV5Size = sizeof(header);
+    header.bV5Width = image.width();
+    header.bV5Height = -image.height();
+    header.bV5Planes = 1;
+    header.bV5BitCount = 32;
+    header.bV5Compression = BI_BITFIELDS;
+    header.bV5SizeImage = static_cast<DWORD>(pixel_bytes);
+    header.bV5RedMask = 0x00ff0000;
+    header.bV5GreenMask = 0x0000ff00;
+    header.bV5BlueMask = 0x000000ff;
+    header.bV5AlphaMask = 0xff000000;
+    header.bV5CSType = LCS_sRGB;
+    header.bV5Intent = LCS_GM_IMAGES;
+    std::memcpy(data, &header, sizeof(header));
+    auto output = reinterpret_cast<uint32_t*>(data + sizeof(header));
+    for (const auto pixel : image.pixels()) {
+        const uint32_t alpha = pixel >> 24;
+        if (!alpha || alpha == 255) *output++ = pixel;
+        else {
+            const auto straight = [&](int shift) { return std::min(255u, ((pixel >> shift) & 255u) * 255u / alpha); };
+            *output++ = (alpha << 24) | (straight(16) << 16) | (straight(8) << 8) | straight(0);
+        }
+    }
+    GlobalUnlock(dib.value);
+    Clipboard clipboard(owner);
+    if (!clipboard.open || !EmptyClipboard()) return false;
+    bool success = dib.transfer(CF_DIBV5);
+    if (png) {
+        HGLOBAL buffer{};
+        STATSTG stats{};
+        if (SUCCEEDED(png->Stat(&stats, STATFLAG_NONAME)) && SUCCEEDED(GetHGlobalFromStream(png.Get(), &buffer))) {
+            GlobalMemory transfer(static_cast<size_t>(stats.cbSize.QuadPart));
+            if (transfer.value) {
+                auto dest = GlobalLock(transfer.value);
+                auto src = GlobalLock(buffer);
+                if (dest && src) std::memcpy(dest, src, static_cast<size_t>(stats.cbSize.QuadPart));
+                if (src) GlobalUnlock(buffer);
+                if (dest) GlobalUnlock(transfer.value);
+                if (dest && src) success = transfer.transfer(png_format) || success;
+            }
+        }
+    }
+    return success;
+}
+
+Image paste_image(HWND owner) {
+    Clipboard clipboard(owner);
+    if (!clipboard.open) return {};
+    const auto format = RegisterClipboardFormatW(L"PNG");
+    auto image = format ? decode_clipboard_png(format) : Image{};
+    if (image.empty()) return decode_clipboard_bitmap();
+    return image;
+}
+
+} // namespace wsnip::win

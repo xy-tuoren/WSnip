@@ -1,0 +1,56 @@
+#pragma once
+
+#include "win/annotation_view.hpp"
+
+namespace wsnip::win {
+
+enum class Item {
+    Pointer, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser,
+    Undo, Redo, Pin, Save, Cancel, Copy, Radius, Watermark, MatchWindow,
+    Color0, Color1, Color2, Color3, Color4, Color5, Color6, Thinner, Thicker, Capsule,
+};
+
+inline constexpr std::array annotation_colors{0xfffa414a, 0xffff962e, 0xffffda38, 0xff22c884,
+                                               0xff2383ff, 0xffffffff, 0xff1f2633};
+
+struct ToolButton {
+    Item item;
+    Rect frame;
+};
+
+struct ToolbarLayout {
+    Rect main;
+    Rect style;
+    Rect side;
+    std::vector<ToolButton> buttons;
+    int dpi{96};
+
+    std::optional<Item> hit(Point cursor) const;
+    Rect frame(Item item) const;
+};
+
+struct ToolbarState {
+    Tool active{Tool::Select};
+    bool pin_on_enter{};
+    bool undo{};
+    bool redo{};
+    bool rounded{};
+    bool watermark{};
+    bool capsule{};
+    uint32_t selected_color{annotation_colors.front()};
+    std::optional<Item> hover;
+    std::optional<Item> focus;
+    int thickness{3};
+};
+
+int dip(int value, int dpi);
+std::optional<Tool> tool_for(Item item);
+const wchar_t* item_label(Item item, bool chinese);
+ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style, bool pin_on_enter);
+void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState& state,
+                   const Palette& palette, bool chinese, bool editing_pin = false);
+Rect selection_label_bounds(Rect selection, Rect available, int dpi, bool tentative);
+void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, const Palette& palette,
+                     bool tentative, bool chinese);
+
+} // namespace wsnip::win

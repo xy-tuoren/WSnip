@@ -1,0 +1,21 @@
+#pragma once
+
+#include "win/graphics.hpp"
+
+#include <filesystem>
+
+namespace wsnip::win {
+
+enum class ImageFormat { PNG, JPEG, BMP, TIFF };
+const wchar_t* extension(ImageFormat format);
+std::filesystem::path pictures_directory();
+std::filesystem::path default_image_path(const std::filesystem::path& directory, const Image& image, ImageFormat format);
+bool encode_image(const Image& image, ImageFormat format, IStream& stream);
+bool save_image(const Image& image, ImageFormat format, const std::filesystem::path& path);
+Image load_image(const std::filesystem::path& path);
+bool save_dialog(HWND owner, const Image& image, const std::filesystem::path& folder, ImageFormat format, bool chinese);
+std::filesystem::path choose_folder(HWND owner, const std::filesystem::path& initial, bool chinese);
+bool copy_image(HWND owner, const Image& image);
+Image paste_image(HWND owner);
+
+} // namespace wsnip::win
