@@ -5,25 +5,6 @@
 
 namespace wsnip::win {
 
-class RecordingBitmap {
-public:
-    ~RecordingBitmap();
-    RecordingBitmap() = default;
-    RecordingBitmap(const RecordingBitmap&) = delete;
-    RecordingBitmap& operator=(const RecordingBitmap&) = delete;
-    bool resize(Point size);
-    HDC dc() const { return dc_; }
-    uint32_t* pixels() const { return pixels_; }
-
-private:
-    void reset();
-    HDC dc_{};
-    HBITMAP bitmap_{};
-    HGDIOBJ old_{};
-    uint32_t* pixels_{};
-    Point size_;
-};
-
 // Each owning thread has a separate render target. Preview and export draw
 // the same immutable overlay description with the same source coordinates.
 class RecordingCompositor {
@@ -37,7 +18,7 @@ private:
     Graphics graphics_;
     ComPtr<IWICBitmap> canvas_;
     ComPtr<ID2D1RenderTarget> target_;
-    RecordingBitmap presentation_;
+    BgraDib presentation_;
     Point size_;
     Rect coverage_;
 };
@@ -50,7 +31,7 @@ public:
     void draw(Image& image, Point source);
 
 private:
-    RecordingBitmap bitmap_;
+    BgraDib bitmap_;
     HCURSOR cursor_{};
     Point origin_;
     Point hotspot_;

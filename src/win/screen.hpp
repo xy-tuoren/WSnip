@@ -15,6 +15,7 @@ struct WindowCandidate {
     HWND window{};
     Rect bounds;
     std::vector<ControlCandidate> controls;
+    DWORD thread{}, process{};
 };
 
 Rect snap_native_control(const WindowCandidate& window, Point point);

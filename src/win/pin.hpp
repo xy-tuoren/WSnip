@@ -22,6 +22,8 @@ private:
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     void paint();
+    bool present_alpha();
+    void update_window_style(bool reset_layer = false);
     void menu(Point screen);
     void zoom(int delta, Point location);
     void drag_to(Point cursor);
@@ -38,6 +40,7 @@ private:
     const Preferences& prefs_;
     Graphics graphics_;
     WindowSurface surface_;
+    bool alpha_{};
     bool passthrough_{};
     Drag drag_{Drag::None};
     bool border_{true};

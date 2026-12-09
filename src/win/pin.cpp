@@ -1,4 +1,5 @@
 #include "win/pin.hpp"
+#include "core/recording.hpp"
 #include "win/file_clipboard.hpp"
 #include "win/image_clipboard.hpp"
 #include "win/messages.hpp"
@@ -11,7 +12,12 @@ namespace wsnip::win {
 namespace {
 constexpr auto class_name = L"WSnip.Pin";
 constexpr auto edge_pixels = 2;
+constexpr uint32_t border_pixel = 0xff1565ed;
 enum Menu : UINT { Copy = 1, Save, SaveAs, Edit, Ocr, Formula, Crop, Rotate, Flip, Pass, Border, Close };
+
+bool has_alpha(const Image& image) {
+    return std::ranges::any_of(image.pixels(), [](uint32_t pixel) { return (pixel >> 24) != 255u; });
+}
 
 HCURSOR cursor_for(Handle handle) {
     switch (handle) {
@@ -127,10 +133,12 @@ bool Pin::open(Rect captured) {
     const int x = captured.empty() ? mouse.x + 10 : captured.left - edge_pixels;
     const int y = captured.empty() ? mouse.y + 10 : captured.top - edge_pixels;
     const auto placed = move_inside({x, y, x + w, y + h}, {}, area);
-    hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, class_name,
+    alpha_ = has_alpha(image_);
+    const DWORD style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | (alpha_ ? WS_EX_LAYERED : 0);
+    hwnd_ = CreateWindowExW(style, class_name,
                             prefs_.label(L"WSnip 桌面贴图", L"WSnip desktop pin"), WS_POPUP,
                             placed.left, placed.top, placed.width(), placed.height(), nullptr, nullptr, cls.hInstance, this);
-    if (!hwnd_ || !prepare_preview(surface_, graphics_, hwnd_, image_)) return false;
+    if (!hwnd_ || !(alpha_ ? present_alpha() : prepare_preview(surface_, graphics_, hwnd_, image_))) return false;
     show(true);
     return true;
 }
@@ -149,15 +157,26 @@ void Pin::show(bool visible) {
 void Pin::set_passthrough(bool enabled) {
     if (!hwnd_) return;
     passthrough_ = enabled;
-    LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
-    if (enabled || opacity_ != 255) style |= WS_EX_LAYERED;
-    else style &= ~WS_EX_LAYERED;
-    if (enabled) style |= WS_EX_TRANSPARENT;
-    else style &= ~WS_EX_TRANSPARENT;
-    SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, style);
-    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
-    if (style & WS_EX_LAYERED) SetLayeredWindowAttributes(hwnd_, 0, static_cast<BYTE>(opacity_), LWA_ALPHA);
+    update_window_style();
     refresh_bitmap();
+}
+
+void Pin::update_window_style(bool reset_layer) {
+    const auto before = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+    auto style = before;
+    if (alpha_ || passthrough_ || opacity_ != 255) style |= WS_EX_LAYERED;
+    else style &= ~WS_EX_LAYERED;
+    if (passthrough_) style |= WS_EX_TRANSPARENT;
+    else style &= ~WS_EX_TRANSPARENT;
+    // Changing from uniform to per-pixel opacity requires a fresh layered style.
+    if (reset_layer && (before & WS_EX_LAYERED)) SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, before & ~WS_EX_LAYERED);
+    if (style != before || reset_layer) {
+        SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, style);
+        SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+    }
+    if (!alpha_ && (style & WS_EX_LAYERED))
+        SetLayeredWindowAttributes(hwnd_, 0, static_cast<BYTE>(opacity_), LWA_ALPHA);
 }
 
 void Pin::apply(Image image, bool cropped) {
@@ -165,6 +184,11 @@ void Pin::apply(Image image, bool cropped) {
     const auto before = capture_bounds();
     const double scale = static_cast<double>(std::max(1, before.width() - 2 * edge_pixels)) / image_.width();
     image_ = std::move(image);
+    const auto alpha = has_alpha(image_);
+    if (alpha != alpha_) {
+        alpha_ = alpha;
+        update_window_style(true);
+    }
     if (cropped) {
         const int w = std::max(1, static_cast<int>(std::lround(image_.width() * scale))) + 2 * edge_pixels;
         const int h = std::max(1, static_cast<int>(std::lround(image_.height() * scale))) + 2 * edge_pixels;
@@ -200,7 +224,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCHITTEST: if (passthrough_) return HTTRANSPARENT; break;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(); return 0;
-    case WM_SIZE: if (surface_.target) InvalidateRect(hwnd_, nullptr, FALSE); return 0;
+    case WM_SIZE: if (alpha_ || surface_.target) InvalidateRect(hwnd_, nullptr, FALSE); return 0;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
             auto frame = capture_bounds();
@@ -264,14 +288,15 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
 void Pin::paint() {
     PAINTSTRUCT paint{};
     BeginPaint(hwnd_, &paint);
-    if (prepare_preview(surface_, graphics_, hwnd_, image_)) {
+    if (alpha_) present_alpha();
+    else if (prepare_preview(surface_, graphics_, hwnd_, image_)) {
         RECT client{};
         GetClientRect(hwnd_, &client);
         auto& target = *surface_.target.Get();
         const auto background = rect(client);
         const auto fill = Palette::load(prefs_.appearance);
         target.BeginDraw();
-        target.Clear(border_ ? color(0xff1565ed) : fill.panel);
+        target.Clear(border_ ? color(border_pixel) : fill.panel);
         const auto dest = box(image_bounds(background));
         target.DrawBitmap(surface_.bitmap.Get(), &dest, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         if (FAILED(target.EndDraw())) {
@@ -280,6 +305,39 @@ void Pin::paint() {
         }
     }
     EndPaint(hwnd_, &paint);
+}
+
+bool Pin::present_alpha() {
+    RECT client{};
+    if (!GetClientRect(hwnd_, &client)) return false;
+    const auto frame = rect(client);
+    const auto content = image_bounds(frame);
+    BgraDib layer;
+    if (!layer.resize({frame.width(), frame.height()})) return false;
+
+    const Point view_size{content.width(), content.height()};
+    Image preview;
+    const Image* source = &image_;
+    if (view_size != Point{image_.width(), image_.height()}) {
+        preview = scale_recording_frame(image_, view_size);
+        if (preview.empty()) return false;
+        source = &preview;
+    }
+    const int stride = frame.width();
+    for (int y = 0; y < frame.height(); ++y) {
+        auto* row = layer.pixels() + static_cast<size_t>(y) * stride;
+        if (y < content.top || y >= content.bottom) {
+            std::fill_n(row, stride, border_pixel);
+            continue;
+        }
+        std::fill_n(row, content.left, border_pixel);
+        std::copy_n(source->row(y - content.top), view_size.x, row + content.left);
+        std::fill(row + content.right, row + stride, border_pixel);
+    }
+    SIZE size{frame.width(), frame.height()};
+    POINT from{};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, static_cast<BYTE>(opacity_), AC_SRC_ALPHA};
+    return UpdateLayeredWindow(hwnd_, nullptr, nullptr, &size, layer.dc(), &from, 0, &blend, ULW_ALPHA) != FALSE;
 }
 
 Rect Pin::image_bounds(Rect client) const {

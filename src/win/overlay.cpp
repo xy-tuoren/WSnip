@@ -5,6 +5,7 @@
 #include "win/messages.hpp"
 
 #include <commctrl.h>
+#include <imm.h>
 #include <windowsx.h>
 #include <cmath>
 #include <cwchar>
@@ -67,6 +68,8 @@ Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandida
 Overlay::~Overlay() {
     ended_ = true;
     reset_snap();
+    window_worker_.request_stop();
+    if (window_worker_.joinable()) window_worker_.join();
     clear_barcode_scan();
     redaction_worker_.request_stop();
     if (redaction_worker_.joinable()) redaction_worker_.join();
@@ -111,6 +114,9 @@ bool Overlay::open(Rect initial, InlineEditor inline_editor) {
                             parent ? (WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP) : WS_POPUP,
                             frame.left, frame.top, frame.width(), frame.height(), parent, nullptr, wc.hInstance, this);
     if (!hwnd_ || !surface_.open(graphics_, hwnd_, *frozen_, !embedded_)) return false;
+    // The canvas handles shortcuts. The annotation edit control uses the
+    // default input context for composition when it is opened.
+    ImmAssociateContextEx(hwnd_, nullptr, 0);
     if (!embedded_) set_excluded_from_capture(hwnd_);
     if (SUCCEEDED(CoCreateInstance(accessibility_services, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices,
                                        reinterpret_cast<void**>(accessibility_.GetAddressOf())))) {
@@ -160,11 +166,25 @@ LRESULT CALLBACK Overlay::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
+    if (window_worker_.joinable()) {
+        switch (msg) {
+        case WM_KEYDOWN: if (wp == VK_ESCAPE) cancel_isolated_window(); return 0;
+        case WM_RBUTTONUP: cancel_isolated_window(); return 0;
+        case WM_SYSKEYDOWN: case WM_MOUSEMOVE: case WM_MOUSEWHEEL:
+        case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK: return 0;
+        default: break;
+        }
+    }
     switch (msg) {
     case redaction_done: complete_redaction(); return 0;
     case translation_done: complete_translation(wp); return 0;
     case control_probe_done: complete_control_probe(wp); return 0;
+    case isolated_window_done: complete_isolated_window(); return 0;
     case WM_TIMER:
+        if (wp == window_status_timer) {
+            if (!window_worker_.joinable()) set_window_status({});
+            return 0;
+        }
         if (wp == control_dwell_timer) { start_control_probe(); return 0; }
         if (wp == visual_snap_timer) {
             const bool pending = snap_timer_pending_;
@@ -228,7 +248,10 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_KILLFOCUS: compare_original(false); break;
     case WM_SYSKEYDOWN:
-        if (wp == VK_RETURN || wp == 'T' || wp == 'Y') { key(static_cast<UINT>(wp)); return 0; }
+        if (wp == VK_RETURN || wp == 'T' || wp == 'Y' || (wp == 'F' && !embedded_ && !editing_pin_ && !start_action_)) {
+            key(static_cast<UINT>(wp));
+            return 0;
+        }
         break;
     case WM_DISPLAYCHANGE: finish({}); return 0;
     case WM_CAPTURECHANGED:
@@ -239,6 +262,10 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CLOSE: finish({}); return 0;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
+            if (window_worker_.joinable()) {
+                SetCursor(LoadCursorW(nullptr, IDC_APPSTARTING));
+                return TRUE;
+            }
             const auto mouse = client_cursor(hwnd_);
             const auto p = image_point(mouse);
             auto value = LoadCursorW(nullptr, IDC_CROSS);
@@ -280,7 +307,7 @@ void Overlay::set_redaction_status(std::wstring text) {
 
 void Overlay::announce_description() const {
     if (!accessibility_) return;
-    std::wstring description = translation_status_.empty() ? redaction_status_ : translation_status_;
+    std::wstring description(status_caption());
     if (description.empty()) {
         description = prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
                                    L"Tab browses tools and Space activates them. Ctrl+Z undoes a change. Escape cancels.");
@@ -373,6 +400,8 @@ void Overlay::update_selection(Rect value) {
     const bool changed = selection_ != next;
     const bool selection_started_or_cleared = selection_.empty() != next.empty();
     if (changed) {
+        selected_window_ = nullptr;
+        if (!window_status_.empty()) set_window_status({});
         if (selection_started_or_cleared) reset_snap();
         clear_barcode_scan();
         if (tools_.redacting || !redaction_status_.empty()) cancel_redaction();
@@ -387,14 +416,18 @@ void Overlay::update_selection(Rect value) {
 }
 
 void Overlay::paint_tip(Painter& pen, Point cursor) {
-    const bool show_status = !redaction_status_.empty() || !translation_status_.empty();
+    const auto status = status_caption();
+    const bool show_status = !status.empty();
     if ((!show_status && !prefs_.hints && !invalid_region_ && !start_action_) || drag_ != Drag::None) return;
     const auto scale = dpi() / 96.0f;
     std::wstring caption;
     Rect area;
+    const int center = available_.left + available_.width() / 2;
+    const int top_anchor = available_.top + dip(66, dpi());
+    const Rect hint_anchor{center, top_anchor, center, top_anchor};
     if (show_status) {
-        area = layout_.main;
-        caption = translation_status_.empty() ? redaction_status_ : translation_status_;
+        area = layout_.main.empty() ? hint_anchor : layout_.main;
+        caption = status;
     } else if (!invalid_region_ && (tools_.hover || tools_.focus)) {
         const auto target = tools_.hover ? *tools_.hover : *tools_.focus;
         area = layout_.frame(target);
@@ -411,9 +444,10 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
         else if (start_action_ == Output::Ocr) caption = prefs_.label(L"框选要识字的区域 · Esc 取消", L"Select the text region · Esc to cancel");
         else if (start_action_ == Output::Translate) caption = prefs_.label(L"框选要翻译的区域 · Esc 取消", L"Select a region to translate · Esc to cancel");
         else if (start_action_ == Output::Record) caption = prefs_.label(L"框选要录制的区域 · Esc 取消", L"Select a region to record · Esc to cancel");
+        else if (auto_snap_ && snap_layer_ == SnapLayer::Window)
+            caption = prefs_.label(L"Alt+单击截取独立窗口", L"Alt+click captures the isolated window");
         else caption = prefs_.label(L"拖动框选   ·   Esc 取消", L"Drag to select   ·   Esc to cancel");
-        area = {available_.left + available_.width() / 2, available_.top + dip(66, dpi()),
-                available_.left + available_.width() / 2, available_.top + dip(66, dpi())};
+        area = hint_anchor;
     } else return;
     const auto measured = pen.measure(caption, 12 * scale, true);
     const int width = std::min(available_.width(), measured.x + dip(18, dpi())), height = measured.y + dip(9, dpi());
@@ -652,8 +686,16 @@ void Overlay::release(Point mouse) {
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();
     if (prior == Drag::MakeSelection && std::abs(p.x - anchor_.x) + std::abs(p.y - anchor_.y) < image_units(3)) {
-        if (auto_snap_) update_selection(snap_at(p, true));
-        else update_selection(before_);
+        if (before_.empty() && auto_snap_ && snap_layer_ == SnapLayer::Window && down(VK_MENU) && !start_action_) {
+            start_isolated_window(p, false);
+            return;
+        }
+        if (auto_snap_) {
+            const auto* candidate = candidate_at(p);
+            update_selection(snap_at(p, true));
+            if (candidate && !selection_.empty() && (snap_layer_ == SnapLayer::Control || snap_layer_ == SnapLayer::Window) &&
+                intersect(candidate->bounds, selection_) == selection_) selected_window_ = candidate;
+        } else update_selection(before_);
     } else if (prior == Drag::Draw && draft_) document_.push(std::move(*draft_));
     else if ((prior == Drag::MoveMark || prior == Drag::ResizeMark) && draft_ && selected_ && p != anchor_)
         document_.replace(*selected_, std::move(*draft_));
@@ -732,7 +774,15 @@ void Overlay::act(Item item) {
         case Item::Save: finish(down(VK_SHIFT) ? Output::SaveAs : Output::Save); return;
         case Item::Cancel: finish({}); return;
         case Item::MatchWindow:
-            if (!selection_.empty() && !editing_pin_) update_selection(window_at(handle_point(selection_, Handle::None)));
+            if (!selection_.empty() && !editing_pin_) {
+                const auto center = handle_point(selection_, Handle::None);
+                if (down(VK_MENU)) start_isolated_window(center, false);
+                else {
+                    const auto* candidate = selected_window_ ? selected_window_ : candidate_at(center);
+                    update_selection(candidate ? candidate->bounds : window_at(center));
+                    selected_window_ = candidate;
+                }
+            }
             return;
         case Item::Radius: radius_ = radius_ > 0 ? 0 : image_units(15); break;
         case Item::Watermark: tools_.watermark = !tools_.watermark; break;
@@ -750,6 +800,7 @@ void Overlay::key(UINT key_code) {
     if (tools_.in_place) { translation_key(key_code); return; }
     const bool control = down(VK_CONTROL);
     const bool shift = down(VK_SHIFT);
+    const bool alt = down(VK_MENU);
     if (key_code == VK_ESCAPE) {
         if (drag_ != Drag::None) cancel_drag();
         else if (crop_before_) {
@@ -758,6 +809,12 @@ void Overlay::key(UINT key_code) {
             update_selection(previous);
         }
         else finish({});
+        return;
+    }
+    if (!control && !editing_pin_ && !embedded_ && !start_action_ &&
+        ((shift && key_code == VK_RETURN) || (alt && key_code == 'F'))) {
+        const auto probe = selection_.empty() ? image_point(client_cursor(hwnd_)) : handle_point(selection_, Handle::None);
+        start_isolated_window(probe, alt && key_code == VK_RETURN);
         return;
     }
     if (key_code == VK_TAB && !layout_.buttons.empty()) {
@@ -775,6 +832,7 @@ void Overlay::key(UINT key_code) {
         reset_snap();
         update_snap(cursor_);
         announce_description();
+        InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
     if ((key_code == VK_OEM_4 || key_code == VK_OEM_6) && selection_.empty() && auto_snap_) {
@@ -817,7 +875,6 @@ void Overlay::key(UINT key_code) {
     case VK_RETURN:
         if (crop_before_) act(Item::Crop);
         else if (start_action_) finish(start_action_);
-        else if (shift && !editing_pin_) act(Item::MatchWindow);
         else finish(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy);
         break;
     case 'C': if (!embedded_.source) finish(Output::Copy); break;
@@ -894,6 +951,7 @@ void Overlay::begin_text(Point p, std::optional<size_t> existing) {
                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, left, top, width, height,
                              hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!editor_) { text_index_.reset(); return; }
+    ImmAssociateContextEx(editor_, nullptr, IACE_DEFAULT);
     if (accessibility_) accessibility_->SetHwndPropStr(editor_, OBJID_CLIENT, CHILDID_SELF, accessibility_name,
                                                      prefs_.label(L"标注文字", L"Annotation text"));
     editor_font_ = CreateFontW(-size, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
@@ -993,9 +1051,15 @@ void Overlay::finish(std::optional<Output> action) {
             result_ = SelectionResult{*action, {}, {}};
         }
     }
+    dismiss();
+}
+
+void Overlay::dismiss() {
     ended_ = true;
     reset_snap();
+    redaction_worker_.request_stop();
     translation_worker_.request_stop();
+    window_worker_.request_stop();
     clear_barcode_scan();
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();

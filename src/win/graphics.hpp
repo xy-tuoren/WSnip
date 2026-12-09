@@ -49,6 +49,26 @@ struct WindowSurface {
     void reset();
 };
 
+// Top-down 32-bit DIB selected into a memory DC for GDI and layered windows.
+class BgraDib {
+public:
+    BgraDib() = default;
+    ~BgraDib();
+    BgraDib(const BgraDib&) = delete;
+    BgraDib& operator=(const BgraDib&) = delete;
+    bool resize(Point size);
+    HDC dc() const { return dc_; }
+    uint32_t* pixels() const { return pixels_; }
+
+private:
+    void reset();
+    HDC dc_{};
+    HBITMAP bitmap_{};
+    HGDIOBJ old_{};
+    uint32_t* pixels_{};
+    Point size_;
+};
+
 enum class Appearance { System, Light, Dark };
 bool system_dark();
 bool high_contrast();

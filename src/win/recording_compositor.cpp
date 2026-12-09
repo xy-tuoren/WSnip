@@ -85,35 +85,6 @@ uint32_t over_opaque(uint32_t pixel, uint32_t background) {
 }
 } // namespace
 
-RecordingBitmap::~RecordingBitmap() { reset(); }
-
-void RecordingBitmap::reset() {
-    if (old_ && old_ != HGDI_ERROR) SelectObject(dc_, old_);
-    if (bitmap_) DeleteObject(bitmap_);
-    if (dc_) DeleteDC(dc_);
-    old_ = nullptr;
-    bitmap_ = nullptr;
-    dc_ = nullptr;
-    pixels_ = nullptr;
-    size_ = {};
-}
-
-bool RecordingBitmap::resize(Point size) {
-    if (size == size_ && pixels_) return true;
-    reset();
-    if (size.x <= 0 || size.y <= 0) return false;
-    BITMAPINFO info{};
-    info.bmiHeader = {sizeof(BITMAPINFOHEADER), size.x, -size.y, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
-    dc_ = CreateCompatibleDC(nullptr);
-    void* storage{};
-    if (dc_) bitmap_ = CreateDIBSection(dc_, &info, DIB_RGB_COLORS, &storage, nullptr, 0);
-    if (bitmap_) old_ = SelectObject(dc_, bitmap_);
-    if (!storage || !old_ || old_ == HGDI_ERROR) { reset(); return false; }
-    pixels_ = static_cast<uint32_t*>(storage);
-    size_ = size;
-    return true;
-}
-
 bool RecordingCompositor::open(Point size) {
     if (target_ && size == size_) return true;
     if (size.x <= 0 || size.y <= 0 || static_cast<uint64_t>(size.x) * size.y > Image::max_pixels) return false;

@@ -2,10 +2,15 @@
 
 namespace wsnip::win {
 
-Rect Overlay::window_at(Point point) const {
+const WindowCandidate* Overlay::candidate_at(Point point) const {
     for (const auto& candidate : windows_) {
-        if (candidate.bounds.contains(point)) return candidate.bounds;
+        if (candidate.bounds.contains(point)) return &candidate;
     }
+    return nullptr;
+}
+
+Rect Overlay::window_at(Point point) const {
+    if (const auto* candidate = candidate_at(point)) return candidate->bounds;
     return intersect(frozen_->bounds(), local(monitor_bounds(global(point))));
 }
 
@@ -117,8 +122,8 @@ void Overlay::cycle_snap_layer(bool previous, Point point) {
     reset_snap();
     cursor_ = point;
     update_snap(point);
-    // The geometry can be identical for two layers, but the badge still changes.
-    invalidate(selection_label_bounds(tentative_, available_, dpi(), true));
+    // The badge and top hint can change even when the geometry stays the same.
+    InvalidateRect(hwnd_, nullptr, FALSE);
     announce_description();
 }
 

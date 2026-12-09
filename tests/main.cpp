@@ -11,6 +11,7 @@
 #include "core/formula.hpp"
 #include "core/ocr_table.hpp"
 #include "core/sensitive_text.hpp"
+#include "core/window_shadow.hpp"
 #include "win/recording_compositor.hpp"
 #include "win/shelf_items.hpp"
 #include "win/text_note.hpp"
@@ -28,6 +29,31 @@ using namespace wsnip::win;
 namespace {
 void check(bool condition, const char* reason) {
     if (!condition) throw std::runtime_error(reason);
+}
+
+void isolated_window_shadow() {
+    constexpr uint32_t color = 0xff2864c8;
+    Image source(85, 57, color);
+    source.row(0)[0] = 0x00223344;
+    source.row(1)[1] = 0x80204060;
+    const auto shadow = add_window_shadow(source, 96);
+    const auto& result = shadow.image;
+    const auto inset = shadow.content_origin;
+    check(inset.x > 0 && inset.x == inset.y && result.width() == source.width() + 2 * inset.x &&
+          result.height() > source.height() + 2 * inset.y, "The shadow retains a precise offset for pins");
+    check(result.row(0)[0] == 0 && result.row(result.height() - 1)[result.width() - 1] == 0,
+          "The export has a transparent margin");
+    check(result.row(inset.y + 3)[inset.x + 3] == color, "The shadow preserves all opaque window pixels");
+    const auto corner = result.row(inset.y)[inset.x];
+    const auto antialiased = result.row(inset.y + 1)[inset.x + 1];
+    check((corner & 0xffffff) == 0 && (corner >> 24) < 128 && (antialiased & 0xffffff) == 0x204060 &&
+          (antialiased >> 24) > 128 && (antialiased >> 24) < 255, "The shadow composites behind the alpha edge");
+    const auto below = result.row(inset.y + source.height())[inset.x + source.width() / 2];
+    check((below & 0xffffff) == 0 && (below >> 24) > 0 && (below >> 24) < 255, "The bottom shadow is translucent black");
+    check(add_window_shadow(source, 144).content_origin.x > inset.x, "The shadow thickness follows monitor DPI");
+    std::stop_source stop;
+    stop.request_stop();
+    check(add_window_shadow(source, 96, stop.get_token()).image.empty(), "Canceled shadow has no partial result");
 }
 
 void formula_conversion() {
@@ -707,6 +733,7 @@ int main() {
         geometry();
         native_control_geometry();
         semantic_control_probe();
+        isolated_window_shadow();
         pixels();
         annotations();
         recording_composition();

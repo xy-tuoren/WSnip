@@ -31,7 +31,11 @@ BOOL CALLBACK collect_window(HWND hwnd, LPARAM value) {
     if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) &&
         !GetWindowRect(hwnd, &bounds)) return TRUE;
     const auto pixels = intersect(found.screen, rect(bounds));
-    if (pixels.width() >= 12 && pixels.height() >= 12) found.results.push_back({hwnd, pixels, {}});
+    if (pixels.width() >= 12 && pixels.height() >= 12) {
+        DWORD process{};
+        const auto thread = GetWindowThreadProcessId(hwnd, &process);
+        if (thread) found.results.push_back({hwnd, pixels, {}, thread, process});
+    }
     return TRUE;
 }
 

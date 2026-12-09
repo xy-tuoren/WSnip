@@ -8,6 +8,7 @@
 #include "win/screen.hpp"
 #include "win/screenshot_translation.hpp"
 #include "win/selection_view.hpp"
+#include "win/window_capture.hpp"
 
 #include <memory>
 #include <oleacc.h>
@@ -58,10 +59,12 @@ private:
     static constexpr UINT redaction_done = WM_APP + 21;
     static constexpr UINT translation_done = WM_APP + 56;
     static constexpr UINT control_probe_done = WM_APP + 57;
+    static constexpr UINT isolated_window_done = WM_APP + 58;
     static constexpr UINT_PTR redaction_status_timer = 1;
     static constexpr UINT_PTR barcode_scan_timer = 2;
     static constexpr UINT_PTR visual_snap_timer = 3;
     static constexpr UINT_PTR control_dwell_timer = 4;
+    static constexpr UINT_PTR window_status_timer = 5;
 
     struct BarcodeJob;
     struct SnapProbeResult { Point point; Rect match; };
@@ -90,6 +93,7 @@ private:
     void cycle_snap_layer(bool previous, Point local);
     const wchar_t* snap_layer_label() const;
     Rect snap_at(Point local, bool verify);
+    const WindowCandidate* candidate_at(Point local) const;
     Rect window_at(Point local) const;
     void press(Point local);
     void move(Point local);
@@ -123,7 +127,13 @@ private:
     void paint_translation(Painter& pen);
     void translation_menu(Point location);
     void translation_key(UINT key);
+    void start_isolated_window(Point probe, bool pin);
+    void cancel_isolated_window();
+    void complete_isolated_window();
+    void set_window_status(std::wstring text);
+    std::wstring_view status_caption() const;
     void finish(std::optional<Output> action);
+    void dismiss();
     int dpi() const { return layout_.dpi; }
     Rect local(Rect global) const { return global.offset(-screen_.left, -screen_.top); }
     Point global(Point local_point) const { return {local_point.x + screen_.left, local_point.y + screen_.top}; }
@@ -153,6 +163,7 @@ private:
     ToolbarState tools_;
     Document document_;
     Rect selection_;
+    const WindowCandidate* selected_window_{};
     Rect tentative_;
     Rect available_;
     Point cursor_{};
@@ -199,6 +210,11 @@ private:
     ScreenshotTranslation translation_result_;
     std::vector<ComPtr<ID2D1Bitmap>> translation_bitmaps_;
     std::jthread translation_worker_;
+    Rect window_fallback_;
+    bool window_pin_{};
+    std::wstring window_status_;
+    std::optional<IsolatedWindow> window_capture_;
+    std::jthread window_worker_;
 };
 
 } // namespace wsnip::win
