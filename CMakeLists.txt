@@ -79,6 +79,7 @@ add_library(wsnip_win STATIC
     src/win/screenshot_translation.cpp
     src/win/selection_view.cpp
     src/win/shelf_items.cpp
+    src/win/speech_playback.cpp
     src/win/text_note.cpp
     src/win/translation_selection.cpp
     src/win/translation_service.cpp

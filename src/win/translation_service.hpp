@@ -26,11 +26,12 @@ struct TranslationProfile {
     TranslationProtocol protocol{TranslationProtocol::ChatCompletions};
 };
 
-struct TranslationLanguage { const wchar_t* zh; const wchar_t* en; };
+struct TranslationLanguage { const wchar_t* zh; const wchar_t* en; const wchar_t* tag; };
 inline constexpr TranslationLanguage translation_languages[] = {
-    {L"简体中文", L"Simplified Chinese"}, {L"英语", L"English"}, {L"繁體中文", L"Traditional Chinese"},
-    {L"日语", L"Japanese"}, {L"韩语", L"Korean"}, {L"法语", L"French"}, {L"德语", L"German"},
-    {L"西班牙语", L"Spanish"}, {L"俄语", L"Russian"}, {L"葡萄牙语", L"Portuguese"},
+    {L"简体中文", L"Simplified Chinese", L"zh-CN"}, {L"英语", L"English", L"en-US"},
+    {L"繁體中文", L"Traditional Chinese", L"zh-TW"}, {L"日语", L"Japanese", L"ja-JP"},
+    {L"韩语", L"Korean", L"ko-KR"}, {L"法语", L"French", L"fr-FR"}, {L"德语", L"German", L"de-DE"},
+    {L"西班牙语", L"Spanish", L"es-ES"}, {L"俄语", L"Russian", L"ru-RU"}, {L"葡萄牙语", L"Portuguese", L"pt-BR"},
 };
 
 bool valid_translation_profile(const TranslationProfile& profile);

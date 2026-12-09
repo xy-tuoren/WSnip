@@ -2,6 +2,7 @@
 
 #include "win/ocr_engine.hpp"
 #include "win/preferences.hpp"
+#include "win/speech_playback.hpp"
 #include "win/translation_service.hpp"
 
 #include <mutex>
@@ -22,6 +23,7 @@ public:
 
 private:
     enum class Job { Idle, Selection, Ocr, Translation };
+    enum class SpeechPart { None, Source, Result };
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK preview_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT message(UINT, WPARAM, LPARAM);
@@ -33,6 +35,10 @@ private:
     void invalidate_result();
     void start();
     void copy();
+    void read_aloud(SpeechPart part);
+    void set_speaking(SpeechPart part);
+    void stop_speech();
+    void update_source_speech();
     void receive_chunk(std::wstring_view);
     void drain();
     void finished();
@@ -44,7 +50,10 @@ private:
     HWND window_{};
     HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};
     HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, settings_{}, translate_{}, copy_{}, close_{};
+    HWND read_source_{}, read_result_{};
     HWND image_label_{}, preview_{};
+    SpeechPlayback speech_;
+    SpeechPart speaking_{SpeechPart::None};
     Graphics graphics_;
     WindowSurface preview_surface_;
     Image image_, preview_proxy_;

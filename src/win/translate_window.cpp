@@ -15,10 +15,12 @@ namespace {
 constexpr auto window_class = L"WSnip.Translate";
 constexpr UINT worker_done = WM_APP + 53;
 constexpr UINT new_text = WM_APP + 54;
-enum Control { Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage };
+constexpr UINT speech_event = WM_APP + 66;
+constexpr int result_edit_limit = 100000;
+enum Control { Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult };
 
-std::wstring read_edit(HWND window) {
-    const auto length = std::clamp(GetWindowTextLengthW(window), 0, translation_text_limit);
+std::wstring read_edit(HWND window, int limit = translation_text_limit) {
+    const auto length = std::clamp(GetWindowTextLengthW(window), 0, limit);
     std::wstring value(static_cast<size_t>(length) + 1, L'\0');
     value.resize(static_cast<size_t>(GetWindowTextW(window, value.data(), length + 1)));
     return value;
@@ -36,6 +38,7 @@ COLORREF rgb(D2D1_COLOR_F color) {
 TranslateWindow::TranslateWindow(HWND host, const Preferences& prefs) : host_(host), prefs_(prefs) {}
 
 TranslateWindow::~TranslateWindow() {
+    speech_.stop();
     if (worker_.joinable()) { worker_.request_stop(); worker_.join(); }
     if (window_) DestroyWindow(window_);
     if (font_) DeleteObject(font_);
@@ -85,8 +88,10 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
     }
     original_label_ = child(L"STATIC", prefs_.label(L"原文", L"Source text"), SS_CENTERIMAGE);
     source_ = child(L"EDIT", L"", edit, 0, WS_EX_CLIENTEDGE);
+    read_source_ = child(L"BUTTON", prefs_.label(L"朗读原文", L"Read source"), WS_TABSTOP | WS_DISABLED, ReadSource);
     translated_label_ = child(L"STATIC", prefs_.label(L"译文", L"Translation"), SS_CENTERIMAGE);
     translated_ = child(L"EDIT", L"", edit | ES_READONLY, 0, WS_EX_CLIENTEDGE);
+    read_result_ = child(L"BUTTON", prefs_.label(L"朗读译文", L"Read translation"), WS_TABSTOP | WS_DISABLED, ReadResult);
     status_ = child(L"STATIC", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS);
     paste_ = child(L"BUTTON", prefs_.label(L"粘贴原文", L"Paste text"), WS_TABSTOP, Paste);
     settings_ = child(L"BUTTON", prefs_.label(L"服务设置", L"Service settings"), WS_TABSTOP, Service);
@@ -94,9 +99,9 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
     copy_ = child(L"BUTTON", prefs_.label(L"复制译文", L"Copy translation"), WS_TABSTOP, Copy);
     close_ = child(L"BUTTON", prefs_.label(L"关闭", L"Close"), WS_TABSTOP, Close);
     if (!source_label_ || !from_ || !target_label_ || !to_ || !original_label_ || !source_ || !translated_label_ || !translated_ ||
-        !status_ || !paste_ || !settings_ || !translate_ || !copy_ || !close_) return false;
+        !read_source_ || !read_result_ || !status_ || !paste_ || !settings_ || !translate_ || !copy_ || !close_) return false;
     SendMessageW(source_, EM_SETLIMITTEXT, translation_text_limit, 0);
-    SendMessageW(translated_, EM_SETLIMITTEXT, 100000, 0);
+    SendMessageW(translated_, EM_SETLIMITTEXT, result_edit_limit, 0);
     SendMessageW(from_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动检测", L"Detect automatically")));
     for (const auto& language : translation_languages) {
         const auto name = reinterpret_cast<LPARAM>(prefs_.label(language.zh, language.en));
@@ -161,18 +166,23 @@ void TranslateWindow::layout() {
     const int panel_top = edge + height + gap, input_top = panel_top + unit(26);
     const int footer = h - edge - height, status_top = footer - height - unit(5);
     const int content_bottom = status_top - unit(4);
+    const int speech_width = std::min(unit(178), column * 2 / 3);
+    const auto text_header = [&](HWND label, HWND button, int x, int y) {
+        place(label, x, y, column - speech_width - unit(6), unit(26));
+        place(button, x + column - speech_width, y, speech_width, unit(24));
+    };
     if (preview_) {
         const int split = input_top + std::max(1, (content_bottom - input_top) * 2 / 5);
         place(image_label_, edge, panel_top, column, unit(26));
         place(preview_, edge, input_top, column, content_bottom - input_top);
-        place(original_label_, second, panel_top, column, unit(26));
+        text_header(original_label_, read_source_, second, panel_top);
         place(source_, second, input_top, column, split - input_top);
-        place(translated_label_, second, split + unit(6), column, unit(26));
+        text_header(translated_label_, read_result_, second, split + unit(6));
         const int result_top = split + unit(32);
         place(translated_, second, result_top, column, content_bottom - result_top);
     } else {
-        place(original_label_, edge, panel_top, column, unit(26));
-        place(translated_label_, second, panel_top, column, unit(26));
+        text_header(original_label_, read_source_, edge, panel_top);
+        text_header(translated_label_, read_result_, second, panel_top);
         place(source_, edge, input_top, column, content_bottom - input_top);
         place(translated_, second, input_top, column, content_bottom - input_top);
     }
@@ -205,7 +215,7 @@ void TranslateWindow::appearance() {
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, to_, source_, translated_,
-                         status_, paste_, settings_, translate_, copy_, close_, image_label_})
+                         read_source_, read_result_, status_, paste_, settings_, translate_, copy_, close_, image_label_})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     if (font_) DeleteObject(font_);
     font_ = font;
@@ -219,11 +229,14 @@ void TranslateWindow::set_busy(bool running) {
     const bool stop_button = running && job_ != Job::Ocr;
     SetWindowTextW(translate_, stop_button ? prefs_.label(L"停止翻译", L"Stop") : prefs_.label(L"翻译", L"Translate"));
     EnableWindow(translate_, job_ != Job::Ocr);
+    update_source_speech();
 }
 
 void TranslateWindow::invalidate_result() {
+    if (speaking_ == SpeechPart::Result) stop_speech();
     translated_ready_ = false;
     EnableWindow(copy_, FALSE);
+    EnableWindow(read_result_, FALSE);
     SetWindowTextW(translated_, L"");
     output_.clear();
     previous_cr_ = false;
@@ -266,6 +279,43 @@ void TranslateWindow::copy() {
     if (!translated_ready_) return;
     if (copy_text(window_, output_)) status(L"已复制译文", L"Translation copied");
     else status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
+}
+
+void TranslateWindow::update_source_speech() {
+    EnableWindow(read_source_, job_ != Job::Selection && job_ != Job::Ocr && GetWindowTextLengthW(source_) > 0);
+}
+
+void TranslateWindow::set_speaking(SpeechPart part) {
+    if (speaking_ == part) return;
+    speaking_ = part;
+    SetWindowTextW(read_source_, part == SpeechPart::Source ? prefs_.label(L"停止朗读原文", L"Stop reading source")
+                                                            : prefs_.label(L"朗读原文", L"Read source"));
+    SetWindowTextW(read_result_, part == SpeechPart::Result ? prefs_.label(L"停止朗读译文", L"Stop reading translation")
+                                                            : prefs_.label(L"朗读译文", L"Read translation"));
+}
+
+void TranslateWindow::stop_speech() {
+    speech_.stop();
+    set_speaking(SpeechPart::None);
+}
+
+void TranslateWindow::read_aloud(SpeechPart part) {
+    const bool source = part == SpeechPart::Source;
+    if (closing_ || !IsWindowEnabled(source ? read_source_ : read_result_)) return;
+    if (speaking_ == part) { stop_speech(); return; }
+    stop_speech();
+    const auto index = SendMessageW(source ? from_ : to_, CB_GETCURSEL, 0, 0) - (source ? 1 : 0);
+    const auto* language = index >= 0 && index < static_cast<LRESULT>(std::size(translation_languages))
+        ? translation_languages[index].tag : nullptr;
+    const auto text = source ? read_edit(source_) : read_edit(translated_, result_edit_limit);
+    switch (speech_.start(window_, speech_event, text, language)) {
+    case SpeechStart::Started: set_speaking(part); break;
+    case SpeechStart::Empty: status(L"请先输入原文。", L"Enter source text first."); break;
+    case SpeechStart::NoVoice:
+        status(L"找不到当前语言的 Windows 桌面语音。", L"No Windows desktop voice is installed for this language."); break;
+    case SpeechStart::Failed:
+        status(L"无法开始朗读。", L"Couldn't start reading aloud."); break;
+    }
 }
 
 void TranslateWindow::receive_chunk(std::wstring_view piece) {
@@ -325,6 +375,7 @@ void TranslateWindow::finished() {
         job_ = Job::Idle;
         const auto hint = selection_.empty();
         SetWindowTextW(source_, selection_.c_str());
+        update_source_speech();
         selection_.clear();
         selection_.shrink_to_fit();
         if (hint) status(L"未取得选区，可输入或粘贴原文。", L"No selection available. Enter or paste source text.");
@@ -338,6 +389,7 @@ void TranslateWindow::finished() {
     const auto complete = stopped ? TranslateStatus::Canceled : result_.status;
     translated_ready_ = complete == TranslateStatus::Complete && output_.find_first_not_of(L" \t\r\n") != output_.npos;
     EnableWindow(copy_, translated_ready_);
+    EnableWindow(read_result_, translated_ready_);
     if (translated_ready_) { status(L"翻译完成", L"Translation complete"); return; }
     switch (complete) {
     case TranslateStatus::Canceled: status(L"翻译已停止", L"Translation stopped"); break;
@@ -364,6 +416,7 @@ void TranslateWindow::status(const wchar_t* zh, const wchar_t* en) {
 void TranslateWindow::close() {
     if (closing_) return;
     closing_ = true;
+    stop_speech();
     ShowWindow(window_, SW_HIDE);
     if (worker_.joinable()) worker_.request_stop();
     else PostMessageW(host_, translate_window_closed, 0, reinterpret_cast<LPARAM>(window_));
@@ -425,26 +478,47 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     }
     case WM_COMMAND: {
         const auto id = LOWORD(wp), event = HIWORD(wp);
-        if (event == EN_CHANGE && reinterpret_cast<HWND>(lp) == source_ && job_ == Job::Idle) invalidate_result();
-        if (event == CBN_SELCHANGE && (id == SourceLanguage || id == TargetLanguage) && job_ == Job::Idle) invalidate_result();
+        if (event == EN_CHANGE && reinterpret_cast<HWND>(lp) == source_ && job_ == Job::Idle) {
+            if (speaking_ == SpeechPart::Source) stop_speech();
+            invalidate_result();
+            update_source_speech();
+        }
+        if (event == CBN_SELCHANGE && (id == SourceLanguage || id == TargetLanguage) && job_ == Job::Idle) {
+            if (id == SourceLanguage && speaking_ == SpeechPart::Source) stop_speech();
+            invalidate_result();
+        }
         if (event != BN_CLICKED || !lp) break;
         switch (id) {
         case Paste: {
             auto text = clipboard_text(window_);
             if (text.size() > translation_text_limit) status(L"原文太长，请分段粘贴。", L"Source text is too long. Paste a shorter passage.");
             else if (text.empty()) status(L"剪贴板没有文本。", L"There is no text on the clipboard.");
-            else { SetWindowTextW(source_, text.c_str()); invalidate_result(); SetFocus(source_); }
+            else {
+                stop_speech();
+                SetWindowTextW(source_, text.c_str());
+                invalidate_result();
+                update_source_speech();
+                SetFocus(source_);
+            }
             return 0;
         }
         case Service: PostMessageW(host_, translation_settings, 0, 0); return 0;
         case Translate: start(); return 0;
         case Copy: copy(); return 0;
+        case ReadSource: read_aloud(SpeechPart::Source); return 0;
+        case ReadResult: read_aloud(SpeechPart::Result); return 0;
         case Close: close(); return 0;
         }
         break;
     }
     case new_text: drain(); return 0;
     case worker_done: finished(); return 0;
+    case speech_event: {
+        const auto result = speech_.receive_events();
+        if (result != SpeechEnd::Pending) set_speaking(SpeechPart::None);
+        if (result == SpeechEnd::Failed) status(L"朗读失败。", L"Couldn't read the text aloud.");
+        return 0;
+    }
     case WM_CLOSE: close(); return 0;
     }
     return DefWindowProcW(window_, message, wp, lp);
