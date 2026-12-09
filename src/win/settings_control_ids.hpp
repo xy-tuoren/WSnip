@@ -12,7 +12,7 @@ enum ControlId {
     TranslationModelLabel, TranslationRegionLabel, TranslationRegion,
     TranslationKeyLabel, TranslationPrivacy, OfflineSetupHint, TranslationAppIdLabel, TranslationAppId, FetchTranslationModels, PickTranslationModel,
     TranslationTmtRegionLabel, TranslationTmtRegion, ShortcutFirst = 150,
-    ShortcutPresetChoice = 180, ApplyShortcutPreset, ShortcutAudit,
+    ShortcutPresetChoice = 180, ApplyShortcutPreset, ShortcutAudit, GlobalShortcutsEnabled,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 

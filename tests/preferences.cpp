@@ -60,6 +60,7 @@ void file_round_trip() {
     source.image_template = L"截图-{w}x{h}";
     source.hotkeys[0] = {MOD_ALT | MOD_SHIFT, VK_F23};
     source.hotkeys[static_cast<size_t>(Shortcut::Ocr)] = {0, VK_F6};
+    source.hotkeys_enabled = false;
     source.format = ImageFormat::TIFF;
     source.folder = LR"(C:\private-source-folder)";
     source.translation_profiles.entries.front().connection.endpoint = L"https://private-source.example/recognize";
@@ -70,7 +71,7 @@ void file_round_trip() {
     check(import_preferences_file(file, target), "Read exported preferences");
     check(encode_preferences(target, PreferencesScope::Portable) == encode_preferences(source, PreferencesScope::Portable) &&
         target.watermark == source.watermark && target.watermark_preset == source.watermark_preset &&
-        target.hotkeys == source.hotkeys && target.delay_seconds == 42 &&
+        target.hotkeys == source.hotkeys && !target.hotkeys_enabled && target.delay_seconds == 42 &&
         target.shelf_trigger == ShelfTrigger::Hover,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
     check(target.folder == LR"(C:\current-screenshots)" && target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
@@ -85,13 +86,16 @@ void file_round_trip() {
         legacy.erase(start, legacy.find('\n', start) - start + 1);
     }
     const auto extra = legacy.find(",\n  \"extraHotkeys\": ");
-    check(extra != legacy.npos, "Keep the additional shortcuts out of the legacy array");
-    legacy.erase(extra, legacy.find('\n', extra + 2) - extra);
+    const auto end = legacy.rfind("\n}");
+    check(extra != legacy.npos && end != legacy.npos && extra < end, "Keep the additional shortcuts out of the legacy array");
+    legacy.erase(extra, end - extra);
+    target.hotkeys_enabled = true;
     target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] = {MOD_ALT, 'E'};
     check(decode_preferences(legacy, PreferencesScope::Portable, target) && target.shelf_trigger == ShelfTrigger::Manual &&
         target.watermark_preset == WatermarkPreset{} && target.watermark == source.watermark,
         "Older backups retain watermark text and default to the corner watermark and manual shelf");
-    check(target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] == Hotkey{MOD_ALT, 'E'} && target.hotkeys[0] == source.hotkeys[0],
+    check(target.hotkeys_enabled && target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] == Hotkey{MOD_ALT, 'E'} &&
+          target.hotkeys[0] == source.hotkeys[0],
         "Backups from earlier versions leave newly introduced shortcuts alone");
     auto invalid_opacity = plain;
     const auto opacity = invalid_opacity.find("\"watermarkOpacity\": 63") + std::string_view("\"watermarkOpacity\": ").size();
@@ -204,6 +208,23 @@ void shortcut_transaction() {
     Preferences reloaded;
     reloaded.load();
     check(reloaded.hotkeys == swap.hotkeys && reloaded.delay_seconds == current.delay_seconds, "Failed imports do not overwrite the saved settings");
+
+    auto paused = current;
+    paused.hotkeys_enabled = false;
+    check(apply_preferences(owner.hwnd, first_id, registered, current, paused).outcome == ApplyPreferences::Saved &&
+          !current.hotkeys_enabled && !registered[0] && !registered[1] && current.hotkeys == swap.hotkeys,
+        "Pause releases all registered keys and keeps their assignments");
+    check(RegisterHotKey(owner.hwnd, first_id + 21, two.modifiers | MOD_NOREPEAT, two.key) != FALSE,
+        "Another registration can take a paused key");
+    reloaded.load();
+    check(!reloaded.hotkeys_enabled && reloaded.hotkeys == swap.hotkeys, "Pausing survives a restart");
+    auto resumed = current;
+    resumed.hotkeys_enabled = true;
+    check(apply_preferences(owner.hwnd, first_id, registered, current, resumed).outcome == ApplyPreferences::Saved &&
+          current.hotkeys_enabled && !registered[0] && registered[1], "Resuming registers the keys that are available");
+    check(UnregisterHotKey(owner.hwnd, first_id + 21) != FALSE, "Release the key that was taken during the pause");
+    register_missing_hotkeys(owner.hwnd, first_id, current.hotkeys, registered);
+    check(registered[0] && registered[1], "Retry recovers a key that was taken while paused");
 
     current.hotkeys[2] = taken;
     current.hotkeys[3] = two;

@@ -149,6 +149,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     // Keep the original array readable by earlier builds, including after an update rollback.
     write_hotkeys(output, "hotkeys", keys.first<legacy_hotkey_count>());
     write_hotkeys(output, "extraHotkeys", keys.subspan<legacy_hotkey_count>());
+    output.boolean("hotkeysEnabled", settings.hotkeys_enabled);
     output.bytes += "\n}\n";
     return std::move(output.bytes);
 }
@@ -199,7 +200,8 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
     draft.shelf_trigger = ShelfTrigger::Manual;
     auto& mark = draft.watermark_preset;
     mark = {};
-    if (!optional(L"extraHotkeys", [&] {
+    if (!optional(L"hotkeysEnabled", [&] { return input.boolean(L"hotkeysEnabled", draft.hotkeys_enabled); }) ||
+        !optional(L"extraHotkeys", [&] {
             return read_hotkeys(*object.Get(), L"extraHotkeys", std::span(draft.hotkeys).subspan<legacy_hotkey_count>());
         }) ||
         !optional(L"shelfTrigger", [&] { return input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger); }) ||

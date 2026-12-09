@@ -74,6 +74,7 @@ void Settings::build_shortcuts() {
     constexpr std::array recognize{Shortcut::Ocr, Shortcut::ScreenshotTranslation, Shortcut::Translation,
         Shortcut::TranslateReplace, Shortcut::Formula};
     for (int i = 0; i < static_cast<int>(capture.size()); ++i) row(capture[i], left, 177 + 28 * i);
+    check(GlobalShortcutsEnabled, L"启用全局快捷键", L"Enable global shortcuts", {left, 366, left + 322, 394}, prefs_.hotkeys_enabled);
     for (int i = 0; i < static_cast<int>(recognize.size()); ++i) row(recognize[i], right, 177 + 28 * i);
     label(L"贴图与整理", L"Pins and organization", {right, 314, right + 322, 340});
     row(Shortcut::Pin, right, 340);
@@ -92,27 +93,32 @@ void Settings::refresh_shortcuts() {
         if (prefs_.hotkeys == preset_hotkeys(presets[i])) { selected = i + 1; break; }
     }
     SendDlgItemMessageW(hwnd_, ShortcutPresetChoice, CB_SETCURSEL, selected, 0);
+    SendDlgItemMessageW(hwnd_, GlobalShortcutsEnabled, BM_SETCHECK, prefs_.hotkeys_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
 }
 
 bool Settings::shortcut_command(int id, int notice) {
     if (notice != BN_CLICKED) return false;
     switch (id) {
-    case ResetId: apply_shortcuts(default_hotkeys); return true;
+    case ResetId: apply_shortcuts(default_hotkeys, prefs_.hotkeys_enabled); return true;
+    case GlobalShortcutsEnabled:
+        apply_shortcuts(prefs_.hotkeys, IsDlgButtonChecked(hwnd_, GlobalShortcutsEnabled) == BST_CHECKED);
+        return true;
     case ShortcutAudit: audit_shortcuts(); return true;
     case ApplyShortcutPreset: {
         const auto choice_index = SendDlgItemMessageW(hwnd_, ShortcutPresetChoice, CB_GETCURSEL, 0, 0);
         if (choice_index > 0 && static_cast<size_t>(choice_index) <= presets.size())
-            apply_shortcuts(preset_hotkeys(presets[choice_index - 1]));
+            apply_shortcuts(preset_hotkeys(presets[choice_index - 1]), prefs_.hotkeys_enabled);
         return true;
     }
     default: return false;
     }
 }
 
-void Settings::apply_shortcuts(const Hotkeys& shortcuts) {
-    if (shortcuts == prefs_.hotkeys) return;
+void Settings::apply_shortcuts(const Hotkeys& shortcuts, bool enabled) {
+    if (shortcuts == prefs_.hotkeys && enabled == prefs_.hotkeys_enabled) return;
     auto draft = prefs_;
     draft.hotkeys = shortcuts;
+    draft.hotkeys_enabled = enabled;
     const auto change = apply_settings_(std::move(draft));
     refresh_shortcuts();
     if (change.outcome == ApplyPreferences::Saved) return;
@@ -134,6 +140,12 @@ void Settings::apply_shortcuts(const Hotkeys& shortcuts) {
 }
 
 void Settings::audit_shortcuts() {
+    if (!prefs_.hotkeys_enabled) {
+        MessageBoxW(hwnd_, prefs_.label(L"全局快捷键已关闭。重新启用后可检查注册状态。",
+            L"Global shortcuts are off. Enable them to check registration."),
+            prefs_.label(L"快捷键冲突体检", L"Shortcut conflict check"), MB_OK | MB_ICONINFORMATION);
+        return;
+    }
     retry_shortcuts_();
     std::wstring problems;
     size_t active = 0;
@@ -168,7 +180,7 @@ void Settings::record_shortcut(HWND field, Hotkey shortcut) {
     }
     auto desired = prefs_.hotkeys;
     desired[index] = shortcut;
-    apply_shortcuts(desired);
+    apply_shortcuts(desired, prefs_.hotkeys_enabled);
 }
 
 bool Settings::capture_registered_shortcut(Hotkey shortcut) {

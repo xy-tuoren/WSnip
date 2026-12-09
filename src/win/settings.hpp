@@ -69,7 +69,7 @@ private:
     void refresh_shortcuts();
     bool shortcut_command(int id, int notice);
     void record_shortcut(HWND field, Hotkey shortcut);
-    void apply_shortcuts(const Hotkeys& shortcuts);
+    void apply_shortcuts(const Hotkeys& shortcuts, bool enabled);
     void audit_shortcuts();
     static LRESULT CALLBACK shortcut_input(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     int units(int value) const;

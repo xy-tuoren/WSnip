@@ -217,7 +217,7 @@ int App::run(const Arguments& args) {
                             nullptr, nullptr, module, this);
     if (!host_) return 2;
     clipboard_.open(host_, prefs_.adaptive_image_clipboard);
-    register_missing_hotkeys(host_, shortcut_base, prefs_.hotkeys, registered_);
+    if (prefs_.hotkeys_enabled) register_missing_hotkeys(host_, shortcut_base, prefs_.hotkeys, registered_);
     tray_icon(NIM_ADD);
     sync_selection_bubble();
     sync_shelf_trigger(args.command != Command::OpenShelf);

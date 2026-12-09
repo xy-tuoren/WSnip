@@ -66,10 +66,13 @@ void register_missing_hotkeys(HWND host, int first_id, const Hotkeys& keys, Hotk
 PreferenceChange apply_preferences(HWND host, int first_id, HotkeyRegistrations& registered,
                                    Preferences& current, Preferences desired) {
     const auto previous_registration = registered;
+    // Resuming restores available bindings as on startup. Edits applied while enabled remain atomic.
+    const bool resuming = desired.hotkeys_enabled && !current.hotkeys_enabled && desired.hotkeys == current.hotkeys;
     std::array<bool, default_hotkeys.size()> changed{};
     for (size_t i = 0; i < registered.size(); ++i) {
-        changed[i] = current.hotkeys[i] != desired.hotkeys[i];
-        if (changed[i] && desired.hotkeys[i].key && has_duplicate(desired.hotkeys, i))
+        const bool binding_changed = current.hotkeys[i] != desired.hotkeys[i];
+        changed[i] = binding_changed || current.hotkeys_enabled != desired.hotkeys_enabled;
+        if (binding_changed && desired.hotkeys[i].key && has_duplicate(desired.hotkeys, i))
             return {ApplyPreferences::ShortcutConflict, i};
     }
     for (size_t i = 0; i < registered.size(); ++i) {
@@ -91,7 +94,7 @@ PreferenceChange apply_preferences(HWND host, int first_id, HotkeyRegistrations&
         return restored;
     };
     for (size_t i = 0; i < registered.size(); ++i) {
-        if (!changed[i] || !desired.hotkeys[i].key) continue;
+        if (!desired.hotkeys_enabled || resuming || !changed[i] || !desired.hotkeys[i].key) continue;
         registered[i] = bind_hotkey(host, first_id, i, desired.hotkeys[i]);
         if (!registered[i])
             return {restore() ? ApplyPreferences::ShortcutConflict : ApplyPreferences::ShortcutRestoreFailed, i};
@@ -101,6 +104,7 @@ PreferenceChange apply_preferences(HWND host, int first_id, HotkeyRegistrations&
     if (!saved) return {restore() ? ApplyPreferences::SaveFailed : ApplyPreferences::ShortcutRestoreFailed};
     static_assert(std::is_nothrow_move_assignable_v<Preferences>);
     current = std::move(desired);
+    if (resuming) register_missing_hotkeys(host, first_id, current.hotkeys, registered);
     return {ApplyPreferences::Saved};
 }
 
