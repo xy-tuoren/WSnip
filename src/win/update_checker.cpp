@@ -11,9 +11,10 @@
 namespace wsnip::win {
 
 struct UpdateChecker::Pending {
-    bool automatic{};
+    bool automatic{}, download{};
     std::mutex lock;
     std::optional<ReleaseResult> result;
+    UpdatePreparation installation;
     std::jthread worker;
 };
 
@@ -30,19 +31,26 @@ void UpdateChecker::enter(HWND host) {
 #endif
 }
 
-void UpdateChecker::start(HWND host, bool automatic) {
+void UpdateChecker::start(HWND host, bool automatic, bool download) {
     if (pending_ || !host) return;
+    install_status_.reset();
+    staged_.reset();
     try {
         auto next = std::make_unique<Pending>();
         next->automatic = automatic;
+        next->download = download;
         next->worker = std::jthread([host, state = next.get(), cached = stable_](std::stop_token stop) {
             ReleaseResult outcome;
-            try { outcome = check_stable_release(parse_service_url(release_endpoint), cached, stop); }
-            catch (...) {}
-            if (stop.stop_requested()) return;
+            UpdatePreparation installation;
+            try {
+                outcome = check_stable_release(parse_service_url(release_endpoint), cached, stop);
+                if (state->download && outcome.status == ReleaseStatus::Available && outcome.stable)
+                    installation = prepare_release_update(*outcome.stable, stop);
+            } catch (...) {}
             {
                 std::lock_guard guard(state->lock);
                 state->result = std::move(outcome);
+                state->installation = std::move(installation);
             }
             PostMessageW(host, release_check_finished, 0, 0);
         });
@@ -55,14 +63,21 @@ void UpdateChecker::start(HWND host, bool automatic) {
 void UpdateChecker::finish() {
     if (!pending_) return;
     std::optional<ReleaseResult> result;
+    UpdatePreparation installation;
     {
         std::lock_guard guard(pending_->lock);
+        if (!pending_->result) return;
         result = std::move(pending_->result);
+        installation = std::move(pending_->installation);
     }
-    if (!result) return;
+    const bool download = pending_->download && !pending_->worker.get_stop_token().stop_requested();
     pending_.reset();
     status_ = result->status;
     if (result->status != ReleaseStatus::Error) stable_ = std::move(result->stable);
+    if (dialog_ && download && status_ == ReleaseStatus::Available) {
+        install_status_ = installation.status;
+        staged_ = std::move(installation.staged);
+    }
     if (dialog_) render();
 }
 
@@ -70,16 +85,26 @@ std::wstring_view UpdateChecker::available_tag() const {
     return status_ == ReleaseStatus::Available && stable_ ? std::wstring_view(stable_->tag) : std::wstring_view{};
 }
 
-void UpdateChecker::show(HWND host, HWND owner, const Preferences& prefs) {
-    if (dialog_) { SetForegroundWindow(dialog_); return; }
+bool UpdateChecker::show(HWND host, HWND owner, const Preferences& prefs, std::function<bool()> can_restart) {
+    if (dialog_) { SetForegroundWindow(dialog_); return false; }
     host_ = host;
     prefs_ = &prefs;
-    DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_UPDATE_CHECK), owner,
-                    dialog_proc, reinterpret_cast<LPARAM>(this));
+    can_restart_ = std::move(can_restart);
+    install_status_.reset();
+    const auto closed = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_UPDATE_CHECK), owner,
+                                       dialog_proc, reinterpret_cast<LPARAM>(this));
     dialog_ = nullptr;
     host_ = nullptr;
     prefs_ = nullptr;
-    if (pending_ && !pending_->automatic) pending_.reset();
+    can_restart_ = {};
+    if (pending_ && !pending_->automatic) {
+        // The system trust provider may still be checking a certificate. Keep
+        // the worker state alive until it returns so Cancel can close immediately.
+        if (pending_->download) pending_->worker.request_stop();
+        else pending_.reset();
+    }
+    staged_.reset();
+    return closed == IDOK;
 }
 
 void UpdateChecker::render() const {
@@ -87,7 +112,9 @@ void UpdateChecker::render() const {
     const bool busy = pending_ != nullptr;
     const wchar_t* state = prefs.label(L"可以检查 GitHub 上发布的稳定版本。", L"Check GitHub for a stable release.");
     std::wstring newer;
-    if (busy) state = prefs.label(L"正在检查稳定版本…", L"Checking for a stable release…");
+    if (busy) state = pending_->download
+        ? prefs.label(L"正在检查、下载并校验更新…", L"Checking, downloading, and verifying the update…")
+        : prefs.label(L"正在检查稳定版本…", L"Checking for a stable release…");
     else if (status_ == ReleaseStatus::Current)
         state = prefs.label(L"当前已是最新稳定版本。", L"You have the latest stable release.");
     else if (status_ == ReleaseStatus::NotPublished)
@@ -95,14 +122,59 @@ void UpdateChecker::render() const {
     else if (status_ == ReleaseStatus::Error)
         state = prefs.label(L"暂时无法检查。可以重试。", L"Couldn't check for updates. Try again.");
     else if (status_ == ReleaseStatus::Available && stable_) {
-        newer = prefs.label(L"有新版本可用：", L"A new version is available: ") + stable_->tag;
-        state = newer.c_str();
+        if (install_status_) {
+            switch (*install_status_) {
+            case UpdateInstallStatus::Unavailable:
+                state = prefs.label(L"此版本请从发布页下载。", L"Download this version from the release page."); break;
+            case UpdateInstallStatus::UseReleasePage:
+                state = prefs.label(L"当前安装需要手动更新。请打开发布页。", L"Update this installation from the release page."); break;
+            case UpdateInstallStatus::DownloadFailed:
+                state = prefs.label(L"下载失败。可以重试或打开发布页。", L"Download failed. Try again or open the release page."); break;
+            case UpdateInstallStatus::InvalidPackage:
+                state = prefs.label(L"更新校验失败。请到发布页核对版本。", L"Update verification failed. Check the version on the release page."); break;
+            case UpdateInstallStatus::Ready:
+                newer = prefs.label(L"已校验 ", L"Verified ") + stable_->tag + prefs.label(L"。安装后将重启 WSnip。", L". Installing it restarts WSnip.");
+                state = newer.c_str(); break;
+            case UpdateInstallStatus::ReplaceFailed:
+                state = prefs.label(L"替换失败。请关闭应用后手动更新。", L"Couldn't replace WSnip. Close the app and update it manually."); break;
+            }
+        } else {
+            newer = stable_->tag + prefs.label(L" 可用。", L" is available.");
+            state = newer.c_str();
+        }
     }
     const auto status = GetDlgItem(dialog_, IDC_UPDATE_STATUS);
     SetWindowTextW(status, state);
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status, OBJID_CLIENT, CHILDID_SELF);
+    const auto install = GetDlgItem(dialog_, IDC_UPDATE_INSTALL);
+    const bool showInstall = !available_tag().empty() && stable_->asset.has_value() &&
+        install_status_ != UpdateInstallStatus::UseReleasePage && install_status_ != UpdateInstallStatus::ReplaceFailed;
+    SetWindowTextW(install, staged_ ? prefs.label(L"安装并重启", L"Install and restart")
+                                  : prefs.label(L"下载更新", L"Download update"));
+    if (busy && GetFocus() == install) SendMessageW(dialog_, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(GetDlgItem(dialog_, IDCANCEL)), TRUE);
+    EnableWindow(install, !busy);
+    ShowWindow(install, showInstall ? SW_SHOWNOACTIVATE : SW_HIDE);
     EnableWindow(GetDlgItem(dialog_, IDC_UPDATE_ACTION), !busy);
     ShowWindow(GetDlgItem(dialog_, IDC_UPDATE_OPEN), !busy && !available_tag().empty() ? SW_SHOWNOACTIVATE : SW_HIDE);
+}
+
+void UpdateChecker::download_or_install() {
+    if (pending_ || available_tag().empty() || !stable_->asset) return;
+    if (!staged_) { start(host_, false, true); return; }
+    if (can_restart_ && !can_restart_()) {
+        const auto status = GetDlgItem(dialog_, IDC_UPDATE_STATUS);
+        SetWindowTextW(status, prefs_->label(L"请完成当前截图、录制或编辑后再重启。",
+                                            L"Finish the current capture, recording, or edit before restarting."));
+        NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status, OBJID_CLIENT, CHILDID_SELF);
+        return;
+    }
+    if (staged_->replace_and_restart()) {
+        EndDialog(dialog_, IDOK);
+        return;
+    }
+    staged_.reset();
+    install_status_ = UpdateInstallStatus::ReplaceFailed;
+    render();
 }
 
 void UpdateChecker::open_release() const {
@@ -137,6 +209,7 @@ INT_PTR CALLBACK UpdateChecker::dialog_proc(HWND window, UINT message, WPARAM wp
     if (message != WM_COMMAND || HIWORD(wp) != BN_CLICKED) return FALSE;
     if (LOWORD(wp) == IDC_UPDATE_ACTION) { state->start(state->host_, false); return TRUE; }
     if (LOWORD(wp) == IDC_UPDATE_OPEN) { state->open_release(); return TRUE; }
+    if (LOWORD(wp) == IDC_UPDATE_INSTALL) { state->download_or_install(); return TRUE; }
     if (LOWORD(wp) == IDC_UPDATE_AUTOMATIC) {
         const bool checked = IsDlgButtonChecked(window, IDC_UPDATE_AUTOMATIC) == BST_CHECKED;
         if (!set_checks_for_updates_on_open(checked)) {

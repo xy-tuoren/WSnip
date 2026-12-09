@@ -561,8 +561,10 @@ void App::act(Command command) {
         if (!popup_ && !long_shot_ && !recording_) open_settings();
         break;
     case Command::Updates:
-        if (!popup_ && !long_shot_ && !recording_)
-            updates_.show(host_, settings_ && settings_->window() ? settings_->window() : host_, prefs_);
+        if (!popup_ && !long_shot_ && !recording_ &&
+            updates_.show(host_, settings_ && settings_->window() ? settings_->window() : host_, prefs_, [this] {
+                return !popup_ && !long_shot_ && !recording_ && !countdown_ && !collage_ && !clip_editor_;
+            })) PostMessageW(host_, WM_CLOSE, 0, 0);
         break;
     case Command::OpenShelf: toggle_shelf(); break;
     case Command::Ocr: start_capture(false, false, Output::Ocr); break;
@@ -1224,6 +1226,7 @@ int run_application() {
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command_line, int) {
     if (const auto capture = wsnip::win::run_capture_worker(command_line)) return *capture;
     try {
+        if (const auto restart = wsnip::win::finish_release_restart(command_line); restart && !*restart) return 2;
         return wsnip::win::run_application();
     } catch (...) {
         MessageBoxW(nullptr, L"WSnip couldn't start.", L"WSnip", MB_OK | MB_ICONERROR);

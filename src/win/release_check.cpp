@@ -3,12 +3,40 @@
 #include "win/service_json.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace wsnip::win {
 namespace {
 constexpr size_t response_limit = 512 * 1024;
 constexpr std::wstring_view release_page = L"https://github.com/xy-tuoren/WSnip/releases/tag/";
+constexpr std::wstring_view release_download = L"https://github.com/xy-tuoren/WSnip/releases/download/";
+
+std::optional<ReleaseAsset> parse_asset(json::IJsonObject& release, std::wstring_view tag) {
+    const HString assets_key(L"assets"), size_key(L"size");
+    ComPtr<json::IJsonArray> assets;
+    ComPtr<ABI::Windows::Foundation::Collections::IVector<json::IJsonValue*>> items;
+    UINT32 count{};
+    if (FAILED(release.GetNamedArray(assets_key.value, &assets)) || !assets || FAILED(assets.As(&items)) ||
+        !items || FAILED(items->get_Size(&count))) return {};
+    const auto name = release_asset_name();
+    const auto url = std::wstring(release_download) + std::wstring(tag) + L"/" + std::wstring(name);
+    std::optional<ReleaseAsset> result;
+    for (UINT32 i = 0; i < count; ++i) {
+        ComPtr<json::IJsonObject> item;
+        if (FAILED(assets->GetObjectAt(i, &item)) || !item || json_string(*item.Get(), L"name") != name) continue;
+        if (result || json_string(*item.Get(), L"state") != L"uploaded" ||
+            json_string(*item.Get(), L"browser_download_url") != url) return {};
+        const auto digest = json_string(*item.Get(), L"digest");
+        if (!digest.starts_with(L"sha256:")) return {};
+        const auto sha256 = parse_release_digest(std::wstring_view(digest).substr(7));
+        double bytes{};
+        if (!sha256 || FAILED(item->GetNamedNumber(size_key.value, &bytes)) ||
+            !(bytes >= 1 && bytes <= release_asset_limit) || std::floor(bytes) != bytes) return {};
+        result = ReleaseAsset{url, *sha256, static_cast<size_t>(bytes)};
+    }
+    return result;
+}
 
 bool usable_etag(std::wstring_view value) {
     if (value.starts_with(L"W/")) value.remove_prefix(2);
@@ -38,7 +66,8 @@ std::optional<StableRelease> parse_stable_release(std::string_view body, std::ws
     const auto version = tag.starts_with(L'v') ? parse_release_version(std::wstring_view(tag).substr(1)) : std::nullopt;
     if (!version) return {};
     if (!usable_etag(etag)) etag.clear();
-    return StableRelease{*version, std::move(tag), std::move(etag)};
+    auto asset = parse_asset(*object.Get(), tag);
+    return StableRelease{*version, std::move(tag), std::move(etag), std::move(asset)};
 }
 
 ReleaseResult compare(const ReleaseVersion& installed, StableRelease stable) {
@@ -46,6 +75,40 @@ ReleaseResult compare(const ReleaseVersion& installed, StableRelease stable) {
     return {status, std::move(stable)};
 }
 } // namespace
+
+std::wstring_view release_asset_name() {
+#if defined(_M_ARM64) || defined(__aarch64__)
+    return L"WSnip-windows-ARM64.exe";
+#else
+    return L"WSnip-windows-x64.exe";
+#endif
+}
+
+std::optional<ReleaseDigest> parse_release_digest(std::wstring_view text) {
+    ReleaseDigest digest{};
+    if (text.size() != 2 * digest.size()) return {};
+    const auto nibble = [](wchar_t ch) {
+        if (ch >= L'0' && ch <= L'9') return ch - L'0';
+        if (ch >= L'a' && ch <= L'f') return ch - L'a' + 10;
+        if (ch >= L'A' && ch <= L'F') return ch - L'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < digest.size(); ++i) {
+        const auto high = nibble(text[2 * i]);
+        const auto low = nibble(text[2 * i + 1]);
+        if (high < 0 || low < 0) return {};
+        digest[i] = static_cast<unsigned char>((high << 4) | low);
+    }
+    return digest;
+}
+
+ServiceUrl release_download_redirect(std::wstring_view location) {
+    auto url = parse_service_url(location);
+    if (!url.secure || url.port != 443 ||
+        (url.host != L"release-assets.githubusercontent.com" && url.host != L"github-releases.githubusercontent.com") ||
+        !url.path.starts_with(L"/github-production-release-asset/")) return {};
+    return url;
+}
 
 std::optional<ReleaseVersion> parse_release_version(std::wstring_view text) {
     ReleaseVersion result{};

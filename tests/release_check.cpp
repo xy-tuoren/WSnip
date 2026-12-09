@@ -1,5 +1,6 @@
 #include "loopback_http.hpp"
 #include "win/release_check.hpp"
+#include "win/service_json.hpp"
 
 #include <iostream>
 
@@ -26,6 +27,39 @@ ReleaseResult fixture(std::string_view code, std::string_view body, std::string_
     server.join();
     check(server.request_received(), "Send a bodyless, conditional GET without credentials");
     return result;
+}
+
+void check_release_assets() {
+    const auto name_wide = release_asset_name();
+    const std::string name(name_wide.begin(), name_wide.end());
+    const auto url = "https://github.com/xy-tuoren/WSnip/releases/download/v65535.0.0/" + name;
+    const std::string hex = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+    const auto asset = [&](std::string_view href, std::string_view size, std::string_view digest) {
+        return "{\"name\":\"" + name + "\",\"state\":\"uploaded\",\"size\":" + std::string(size) +
+            ",\"digest\":\"sha256:" + std::string(digest) + "\",\"browser_download_url\":\"" + std::string(href) + "\"}";
+    };
+    const auto release = [&](std::string assets) {
+        return fixture("200 OK", std::string(published.substr(0, published.size() - 1)) + ",\"assets\":[" + assets + "]}");
+    };
+    const auto valid = asset(url, "50000", hex);
+    const auto with_asset = release(valid);
+    check(with_asset.status == ReleaseStatus::Available && with_asset.stable && with_asset.stable->asset &&
+          with_asset.stable->asset->url == wide(url) && with_asset.stable->asset->bytes == 50000 &&
+          with_asset.stable->asset->sha256[0] == 0xab, "The native asset must provide a valid digest, size and exact URL");
+    for (const auto& invalid : {asset("https://example.invalid/" + name, "50000", hex),
+         asset(url + "?wrong", "50000", hex), asset(url, "12.5", hex), asset(url, "0", hex),
+         asset(url, "33554433", hex), asset(url, "50000", "not-a-checksum"), valid + "," + valid}) {
+        const auto result = release(invalid);
+        check(result.status == ReleaseStatus::Available && result.stable && !result.stable->asset,
+              "Incomplete, ambiguous or foreign assets fall back to the release page");
+    }
+    check(release_download_redirect(L"https://release-assets.githubusercontent.com/github-production-release-asset/123/test?k=v").secure,
+          "Allow the GitHub release CDN");
+    for (auto location : {L"http://release-assets.githubusercontent.com/github-production-release-asset/123/test",
+         L"https://release-assets.githubusercontent.com.attacker.invalid/github-production-release-asset/123/test",
+         L"https://release-assets.githubusercontent.com:8443/github-production-release-asset/123/test",
+         L"https://release-assets.githubusercontent.com/elsewhere", L"/github-production-release-asset/123/test"})
+        check(release_download_redirect(location).host.empty(), "Reject an insecure or foreign download redirect");
 }
 
 void check_release_workflow() {
@@ -67,7 +101,8 @@ int main() {
     struct SocketScope { ~SocketScope() { WSACleanup(); } } socket_scope;
     try {
         check_release_workflow();
-        std::cout << "Stable release checks, trusted pages, conditional requests and request limits passed\n";
+        check_release_assets();
+        std::cout << "Stable release metadata, conditional requests, native assets and trusted redirects passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

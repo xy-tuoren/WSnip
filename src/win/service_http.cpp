@@ -75,11 +75,12 @@ public:
         WinHttpQueryHeaders(handle_, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &size, nullptr);
         return code;
     }
-    std::wstring etag() const {
-        std::array<wchar_t, 256> value{};
+    template<size_t Limit>
+    std::wstring header(DWORD query) const {
+        std::array<wchar_t, Limit> value{};
         DWORD size = sizeof(value);
-        if (!WinHttpQueryHeaders(handle_, WINHTTP_QUERY_ETAG, nullptr, value.data(), &size, nullptr)) return {};
-        return value.data();
+        if (!WinHttpQueryHeaders(handle_, query, nullptr, value.data(), &size, nullptr)) return {};
+        return {value.data(), size / sizeof(wchar_t)};
     }
     bool streaming() const {
         std::array<wchar_t, 128> content_type{};
@@ -136,7 +137,7 @@ private:
 HttpPost request_service(const wchar_t* method, const wchar_t* agent, const ServiceUrl& url,
                          std::wstring_view headers, std::string& body, size_t byte_limit,
                          std::stop_token stop, const HttpChunk& receive, int receive_timeout_ms,
-                         std::wstring* etag = nullptr) {
+                         HttpGet* headers_out = nullptr) {
     if (stop.stop_requested()) return {{ServiceStatus::Canceled}};
     if (url.host.empty() || body.size() > std::numeric_limits<DWORD>::max()) return {{ServiceStatus::InvalidProfile}};
     HttpHandle session{WinHttpOpen(agent, url.local ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -155,8 +156,12 @@ HttpPost request_service(const wchar_t* method, const wchar_t* agent, const Serv
     const auto network_result = [&] { return HttpPost{{stop.stop_requested() ? ServiceStatus::Canceled : ServiceStatus::Network}}; };
     if (stop.stop_requested() || !request.send(headers, body) || !request.receive()) return network_result();
     const auto code = request.status();
-    if (code < 200 || code >= 300) return {{ServiceStatus::HttpError, code}};
-    if (etag) *etag = request.etag();
+    if (code < 200 || code >= 300) {
+        if (headers_out && code >= 300 && code < 400 && code != 304)
+            headers_out->location = request.header<service_url_limit + 1>(WINHTTP_QUERY_LOCATION);
+        return {{ServiceStatus::HttpError, code}};
+    }
+    if (headers_out) headers_out->etag = request.header<256>(WINHTTP_QUERY_ETAG);
     const bool stream = request.streaming();
     size_t total = 0;
     for (;;) {
@@ -181,7 +186,7 @@ HttpGet get_service(const ServiceUrl& url, std::wstring_view headers, size_t byt
     HttpGet response;
     std::string empty;
     response.result = request_service(L"GET", L"WSnip", url, headers, empty, byte_limit, stop,
-        [&](std::string_view chunk, bool) { response.body.append(chunk); return true; }, 5000, &response.etag).result;
+        [&](std::string_view chunk, bool) { response.body.append(chunk); return true; }, 5000, &response).result;
     return response;
 }
 

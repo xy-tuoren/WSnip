@@ -37,7 +37,7 @@ HttpPost post_service(const ServiceUrl& url, std::wstring_view headers, std::str
 struct HttpGet {
     ServiceResult result;
     std::string body;
-    std::wstring etag;
+    std::wstring etag, location;
 };
 
 HttpGet get_service(const ServiceUrl& url, std::wstring_view headers, size_t byte_limit, std::stop_token stop);
