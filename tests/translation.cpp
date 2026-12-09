@@ -19,6 +19,8 @@
 using namespace wsnip::win;
 using namespace std::chrono_literals;
 
+void signed_translation_tests();
+
 namespace {
 using wsnip::tests::LoopbackHttp;
 using wsnip::tests::check;
@@ -751,6 +753,23 @@ void stored_profiles() {
           previous->default_service().connection.model == L"model-id" && previous->default_service().connection.region.empty() &&
           IsEqualGUID(previous->default_service().connection.credential_scope, test_id), "Read existing version 1 profiles and keep their credentials scoped");
 
+    old.clear();
+    constexpr DWORD regional_header[] = {2, 1, 0, 1, static_cast<DWORD>(TranslationProtocol::Microsoft)};
+    old_bytes(regional_header, sizeof(regional_header));
+    old_bytes(&test_id, sizeof(test_id));
+    old_text(L"Version 2");
+    old_text(L"https://api.cognitive.microsofttranslator.com/translate");
+    old_text(L"");
+    old_text(L"eastus");
+    check(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\WSnip", 0, KEY_SET_VALUE, &settings) == ERROR_SUCCESS,
+          "Open old profile fixture");
+    const auto regional_saved = RegSetValueExW(settings, L"TranslationProfiles", 0, REG_BINARY, old.data(), static_cast<DWORD>(old.size()));
+    RegCloseKey(settings);
+    check(regional_saved == ERROR_SUCCESS, "Write version 2 profile fixture");
+    const auto regional = load_translation_profiles();
+    check(regional && regional->default_service().connection.region == L"eastus" &&
+          regional->default_service().connection.app_id.empty(), "Read version 2 Azure region with no app ID");
+
     TranslationProfiles profiles;
     profiles.entries[0] = {L"Legacy", {true, L"https://example.invalid/v1/chat/completions", L"first"}};
     profiles.entries.push_back({L"第二个账户", {false, L"https://example.invalid/v1/chat/completions", L"second",
@@ -765,10 +784,13 @@ void stored_profiles() {
     check(SUCCEEDED(CoCreateGuid(&azure_id)), "Create an Azure fixture identity");
     profiles.entries.push_back({L"Azure Translator", {true, L"https://api.cognitive.microsofttranslator.com/translate", {},
                                                       TranslationProtocol::Microsoft, azure_id, L"eastus"}});
+    GUID signed_id{};
+    check(SUCCEEDED(CoCreateGuid(&signed_id)), "Create a unique signed translation profile");
+    profiles.entries.push_back({L"Baidu", {true, {}, {}, TranslationProtocol::Baidu, signed_id, {}, L"fixture-app"}});
     profiles.primary = 1;
     check(save_translation_profiles(profiles), "Couldn't save the translation profile fixture");
     const auto loaded = load_translation_profiles();
-    check(loaded && loaded->entries.size() == 5 && loaded->primary == 1 && loaded->entries[0].connection.enabled &&
+    check(loaded && loaded->entries.size() == 6 && loaded->primary == 1 && loaded->entries[0].connection.enabled &&
           !loaded->default_service().connection.enabled && loaded->default_service().name == L"第二个账户" &&
           loaded->default_service().connection.model == L"second" &&
           IsEqualGUID(loaded->default_service().connection.credential_scope, test_id) &&
@@ -776,7 +798,9 @@ void stored_profiles() {
           loaded->entries[3].connection.protocol == TranslationProtocol::DeepL && loaded->entries[3].connection.enabled &&
           loaded->entries[3].connection.model.empty() && IsEqualGUID(loaded->entries[3].connection.credential_scope, deepl_id) &&
           loaded->entries[4].connection.protocol == TranslationProtocol::Microsoft && loaded->entries[4].connection.region == L"eastus" &&
-          loaded->entries[4].connection.model.empty() && IsEqualGUID(loaded->entries[4].connection.credential_scope, azure_id),
+          loaded->entries[4].connection.model.empty() && IsEqualGUID(loaded->entries[4].connection.credential_scope, azure_id) &&
+          loaded->entries[5].connection.protocol == TranslationProtocol::Baidu && loaded->entries[5].connection.app_id == L"fixture-app" &&
+          loaded->entries[5].connection.endpoint.empty() && IsEqualGUID(loaded->entries[5].connection.credential_scope, signed_id),
           "Profiles must retain each service's identity, endpoint, options and default selection");
 
     check(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\WSnip", 0, KEY_SET_VALUE, &settings) == ERROR_SUCCESS,
@@ -889,6 +913,7 @@ int main() {
         block_response();
         deepl_translation();
         microsoft_translation();
+        signed_translation_tests();
         offline_translation();
         patch_rendering();
         stored_profiles();

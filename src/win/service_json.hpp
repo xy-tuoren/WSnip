@@ -34,5 +34,7 @@ ComPtr<json::IJsonValue> parse_json_value(json::IJsonValueStatics& factory, std:
 ComPtr<json::IJsonObject> parse_json_object(json::IJsonValueStatics& factory, std::wstring_view text);
 std::wstring json_string(json::IJsonObject& object, std::wstring_view name);
 ComPtr<json::IJsonObject> json_object(json::IJsonObject& object, std::wstring_view name);
+ComPtr<json::IJsonArray> json_array(json::IJsonObject& object, std::wstring_view name);
+bool array_size(const ComPtr<json::IJsonArray>& array, UINT32& size);
 
 } // namespace wsnip::win

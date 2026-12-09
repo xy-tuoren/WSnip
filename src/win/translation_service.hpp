@@ -17,20 +17,25 @@ inline constexpr int translation_text_limit = 12000;
 inline constexpr int translation_endpoint_limit = service_url_limit;
 inline constexpr int translation_model_limit = 128;
 inline constexpr int translation_region_limit = 64;
+inline constexpr int translation_app_id_limit = 128;
 inline constexpr int translation_key_limit = 1200;
 inline constexpr size_t translation_block_limit = 128;
 
-enum class TranslationProtocol { ChatCompletions, Responses, Anthropic, Gemini, DeepL, Microsoft, Offline, Count };
+enum class TranslationProtocol { ChatCompletions, Responses, Anthropic, Gemini, DeepL, Microsoft, Offline, Baidu, Youdao, Count };
 enum class TextTask { Translate, Polish, Correct, Explain };
 
 constexpr bool translation_uses_model(TranslationProtocol protocol) {
     return protocol >= TranslationProtocol::ChatCompletions && protocol <= TranslationProtocol::Gemini;
 }
 
+constexpr bool translation_uses_app_id(TranslationProtocol protocol) {
+    return protocol == TranslationProtocol::Baidu || protocol == TranslationProtocol::Youdao;
+}
+
 constexpr bool supports_text_task(TranslationProtocol protocol, TextTask task) {
     return translation_uses_model(protocol) ||
         (task == TextTask::Translate && (protocol == TranslationProtocol::DeepL ||
-            protocol == TranslationProtocol::Microsoft || protocol == TranslationProtocol::Offline));
+            protocol == TranslationProtocol::Microsoft || protocol == TranslationProtocol::Offline || translation_uses_app_id(protocol)));
 }
 
 struct TranslationProfile {
@@ -40,6 +45,7 @@ struct TranslationProfile {
     TranslationProtocol protocol{TranslationProtocol::ChatCompletions};
     GUID credential_scope{};
     std::wstring region{};
+    std::wstring app_id{};
 };
 
 struct TranslationLanguage { const wchar_t* zh; const wchar_t* en; const wchar_t* tag; };

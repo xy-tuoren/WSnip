@@ -1,6 +1,7 @@
 #include "win/translation_service.hpp"
 #include "win/service_json.hpp"
 #include "win/offline_translation.hpp"
+#include "win/signed_translation.hpp"
 
 #include <bcrypt.h>
 #include <wincred.h>
@@ -19,6 +20,11 @@ constexpr size_t result_character_limit = 48000;
 
 ServiceUrl request_endpoint(const TranslationProfile& profile, bool streaming = true) {
     if (profile.protocol == TranslationProtocol::Offline) return {};
+    if (translation_uses_app_id(profile.protocol)) {
+        auto endpoint = parse_service_url(signed_translation_endpoint(profile));
+        if (endpoint.path.find(L'?') != endpoint.path.npos) return {};
+        return endpoint;
+    }
     auto endpoint = parse_service_url(profile.endpoint);
     if (profile.protocol == TranslationProtocol::Microsoft && !endpoint.host.empty()) {
         if (endpoint.path.find(L'?') != endpoint.path.npos) return {};
@@ -54,13 +60,17 @@ struct Secret {
     ~Secret() { SecureZeroMemory(value.data(), value.size() * sizeof(wchar_t)); }
 };
 
-std::wstring endpoint_digest(std::wstring_view endpoint) {
+std::wstring endpoint_digest(const TranslationProfile& profile) {
+    const std::wstring_view endpoint = translation_uses_app_id(profile.protocol) ? signed_translation_endpoint(profile) : profile.endpoint;
     if (parse_service_url(endpoint).host.empty()) return {};
+    // Keep digests for existing protocols stable. Signed services also bind the key to the account ID.
+    std::wstring target(endpoint);
+    if (translation_uses_app_id(profile.protocol)) target.append(L"\n").append(profile.app_id);
     BCRYPT_ALG_HANDLE algorithm{};
     if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return {};
     std::array<UCHAR, 32> digest{};
     const auto result = BCryptHash(algorithm, nullptr, 0,
-        reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(endpoint.data())), static_cast<ULONG>(endpoint.size() * sizeof(wchar_t)),
+        reinterpret_cast<PUCHAR>(target.data()), static_cast<ULONG>(target.size() * sizeof(wchar_t)),
         digest.data(), static_cast<ULONG>(digest.size()));
     BCryptCloseAlgorithmProvider(algorithm, 0);
     if (result < 0) return {};
@@ -72,10 +82,10 @@ std::wstring endpoint_digest(std::wstring_view endpoint) {
 
 std::wstring credential_target(const TranslationProfile& profile, std::wstring_view digest) {
     if (digest.empty()) return {};
-    constexpr std::array names{L"ChatCompletions", L"Responses", L"Anthropic", L"Gemini", L"DeepL", L"Microsoft"};
-    static_assert(names.size() == static_cast<size_t>(TranslationProtocol::Offline));
+    constexpr std::array names{L"ChatCompletions", L"Responses", L"Anthropic", L"Gemini", L"DeepL", L"Microsoft", L"", L"Baidu", L"Youdao"};
+    static_assert(names.size() == static_cast<size_t>(TranslationProtocol::Count));
     const auto index = static_cast<size_t>(profile.protocol);
-    if (index >= names.size()) return {};
+    if (index >= names.size() || !*names[index]) return {};
     std::wstring target = L"WSnip/Translation/";
     if (!IsEqualGUID(profile.credential_scope, GUID{})) {
         wchar_t scope[39]{};
@@ -114,7 +124,7 @@ bool read_key(const wchar_t* target, std::wstring_view expected, Secret& key) {
 }
 
 void load_key(const TranslationProfile& profile, Secret& key) {
-    const auto digest = endpoint_digest(profile.endpoint);
+    const auto digest = endpoint_digest(profile);
     const auto target = credential_target(profile, digest);
     if (target.empty()) return;
     if (!read_key(target.c_str(), digest, key) && uses_legacy_key(profile))
@@ -144,18 +154,6 @@ std::string quote(std::string_view input) {
     }
     output += '"';
     return output;
-}
-
-ComPtr<json::IJsonArray> json_array(json::IJsonObject& object, std::wstring_view name) {
-    const HString key(name);
-    ComPtr<json::IJsonArray> array;
-    if (FAILED(object.GetNamedArray(key.value, &array))) return {};
-    return array;
-}
-
-bool array_size(const ComPtr<json::IJsonArray>& array, UINT32& size) {
-    ComPtr<ABI::Windows::Foundation::Collections::IVector<json::IJsonValue*>> items;
-    return array && SUCCEEDED(array.As(&items)) && SUCCEEDED(items->get_Size(&size));
 }
 
 template<class Visit>
@@ -234,6 +232,8 @@ private:
         case TranslationProtocol::DeepL:
         case TranslationProtocol::Microsoft:
         case TranslationProtocol::Offline:
+        case TranslationProtocol::Baidu:
+        case TranslationProtocol::Youdao:
         case TranslationProtocol::Count: error_ = true; break;
         }
     }
@@ -368,9 +368,10 @@ private:
 
 bool valid_translation_profile(const TranslationProfile& profile) {
     if (profile.protocol == TranslationProtocol::Offline)
-        return profile.endpoint.empty() && profile.model.empty() && profile.region.empty();
+        return profile.endpoint.empty() && profile.model.empty() && profile.region.empty() && profile.app_id.empty();
     if (static_cast<size_t>(profile.protocol) >= static_cast<size_t>(TranslationProtocol::Count) ||
         request_endpoint(profile).host.empty()) return false;
+    if (translation_uses_app_id(profile.protocol)) return valid_translation_app_id(profile.app_id);
     if (profile.protocol == TranslationProtocol::Microsoft)
         return profile.region.size() <= translation_region_limit && std::ranges::all_of(profile.region, [](wchar_t ch) {
             return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9') || ch == L'-';
@@ -382,7 +383,8 @@ bool valid_translation_profile(const TranslationProfile& profile) {
 
 bool save_translation_key(const TranslationProfile& profile, std::wstring_view value) {
     if (value.empty() || !header_token(value)) return false;
-    Secret blob{endpoint_digest(profile.endpoint)};
+    if (translation_uses_app_id(profile.protocol) && !valid_translation_app_id(profile.app_id)) return false;
+    Secret blob{endpoint_digest(profile)};
     auto name = credential_target(profile, blob.value);
     if (name.empty()) return false;
     blob.value += value;
@@ -397,7 +399,7 @@ bool save_translation_key(const TranslationProfile& profile, std::wstring_view v
 }
 
 bool clear_translation_key(const TranslationProfile& profile) {
-    const auto digest = endpoint_digest(profile.endpoint);
+    const auto digest = endpoint_digest(profile);
     const auto name = credential_target(profile, digest);
     if (name.empty()) return false;
     const auto remove = [](const wchar_t* target) {
@@ -462,6 +464,8 @@ std::string model_request_body(const TranslationProfile& profile, std::string_vi
     case TranslationProtocol::DeepL:
     case TranslationProtocol::Microsoft:
     case TranslationProtocol::Offline:
+    case TranslationProtocol::Baidu:
+    case TranslationProtocol::Youdao:
     case TranslationProtocol::Count: break;
     }
     return body;
@@ -555,6 +559,12 @@ ComPtr<json::IJsonArray> service_translation_array(json::IJsonValueStatics& fact
 
 BlockTranslation request_text_service(const TranslationProfile& profile, std::span<const std::wstring> blocks,
                                       std::wstring_view from, std::wstring_view to, std::stop_token stop) {
+    if (translation_uses_app_id(profile.protocol)) {
+        Secret key;
+        load_key(profile, key);
+        if (key.value.empty() || !header_token(key.value)) return {{TranslateStatus::InvalidProfile}, {}};
+        return request_signed_translation(profile, request_endpoint(profile), key.value, blocks, from, to, stop);
+    }
     const bool microsoft = profile.protocol == TranslationProtocol::Microsoft;
     const auto source_language = service_language(from, true, microsoft);
     const auto target_language = service_language(to, false, microsoft);

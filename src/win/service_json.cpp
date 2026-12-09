@@ -26,6 +26,18 @@ ComPtr<json::IJsonObject> json_object(json::IJsonObject& object, std::wstring_vi
     return value;
 }
 
+ComPtr<json::IJsonArray> json_array(json::IJsonObject& object, std::wstring_view name) {
+    const HString key(name);
+    ComPtr<json::IJsonArray> array;
+    if (FAILED(object.GetNamedArray(key.value, &array))) return {};
+    return array;
+}
+
+bool array_size(const ComPtr<json::IJsonArray>& array, UINT32& size) {
+    ComPtr<ABI::Windows::Foundation::Collections::IVector<json::IJsonValue*>> items;
+    return array && SUCCEEDED(array.As(&items)) && SUCCEEDED(items->get_Size(&size));
+}
+
 ComPtr<json::IJsonValueStatics> service_json_factory() {
     const HString type(L"Windows.Data.Json.JsonValue");
     ComPtr<json::IJsonValueStatics> factory;

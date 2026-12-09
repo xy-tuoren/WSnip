@@ -7,7 +7,7 @@ namespace wsnip::win {
 namespace {
 constexpr auto path = L"Software\\WSnip";
 constexpr auto value_name = L"TranslationProfiles";
-constexpr DWORD version = 2;
+constexpr DWORD version = 3;
 constexpr DWORD max_bytes = 64 * 1024;
 
 class Reader {
@@ -51,6 +51,7 @@ bool valid_entry(const NamedTranslationProfile& entry) {
     const auto& profile = entry.connection;
     return entry.name.size() <= translation_name_limit && profile.endpoint.size() <= translation_endpoint_limit &&
         profile.model.size() <= translation_model_limit && profile.region.size() <= translation_region_limit &&
+        profile.app_id.size() <= translation_app_id_limit &&
         profile.protocol < TranslationProtocol::Count &&
         entry.name.find_first_of(L"\r\n") == entry.name.npos &&
         (entry.name.empty() || entry.name.find_first_not_of(L" \t") != entry.name.npos) &&
@@ -69,7 +70,7 @@ std::optional<TranslationProfiles> load_translation_profiles() {
 
     Reader input{std::span(data).first(bytes)};
     DWORD format{}, count{}, primary{};
-    if (!input.read(format) || (format != 1 && format != version) || !input.read(count) || count == 0 || count > translation_service_limit ||
+    if (!input.read(format) || format < 1 || format > version || !input.read(count) || count == 0 || count > translation_service_limit ||
         !input.read(primary) || primary >= count) return TranslationProfiles{};
     TranslationProfiles profiles;
     profiles.entries.clear();
@@ -82,7 +83,8 @@ std::optional<TranslationProfiles> load_translation_profiles() {
         if (!input.read(enabled) || enabled > 1 || !input.read(protocol) || protocol >= static_cast<DWORD>(TranslationProtocol::Count) ||
             !input.read(profile.credential_scope) || !input.read(entry.name, translation_name_limit) ||
             !input.read(profile.endpoint, translation_endpoint_limit) || !input.read(profile.model, translation_model_limit) ||
-            (format >= 2 && !input.read(profile.region, translation_region_limit)))
+            (format >= 2 && !input.read(profile.region, translation_region_limit)) ||
+            (format >= 3 && !input.read(profile.app_id, translation_app_id_limit)))
             return TranslationProfiles{};
         if (std::ranges::any_of(profiles.entries, [&](const auto& saved) {
                 return IsEqualGUID(saved.connection.credential_scope, profile.credential_scope);
@@ -113,6 +115,7 @@ bool save_translation_profiles(const TranslationProfiles& profiles) {
         append(data, profile.endpoint);
         append(data, profile.model);
         append(data, profile.region);
+        append(data, profile.app_id);
     }
 
     HKEY key{};

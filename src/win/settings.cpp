@@ -29,9 +29,9 @@ enum ControlId {
     TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel,
     InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ImportSettings, ExportSettings, DiagnosticSettings, UpdateSettings, ShelfTriggerId,
     TranslationModelLabel, TranslationRegionLabel, TranslationRegion,
-    TranslationKeyLabel, TranslationPrivacy, OfflineSetupHint, ShortcutFirst = 150,
+    TranslationKeyLabel, TranslationPrivacy, OfflineSetupHint, TranslationAppIdLabel, TranslationAppId, ShortcutFirst = 150,
 };
-static_assert(OfflineSetupHint < ShortcutFirst);
+static_assert(TranslationAppId < ShortcutFirst);
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
 constexpr std::array shortcut_zh{L"区域截图", L"桌面贴图", L"截取当前显示器", L"延时截图", L"重截上次选区", L"显示 / 隐藏贴图", L"区域录屏", L"顶部暂存架", L"划词与文本翻译", L"翻译并替换"};
@@ -47,11 +47,15 @@ TranslationProtocol chosen_protocol(HWND settings) {
 void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationProtocol protocol) {
     constexpr std::array hints{L"https://…/v1/chat/completions", L"https://…/v1/responses", L"https://…/v1/messages",
                                L"https://generativelanguage.googleapis.com/v1beta", L"https://api-free.deepl.com/v2/translate",
-                               L"https://api.cognitive.microsofttranslator.com/translate", L""};
+                               L"https://api.cognitive.microsofttranslator.com/translate", L"",
+                               L"https://fanyi-api.baidu.com/api/trans/vip/translate", L"https://openapi.youdao.com/v2/api"};
     static_assert(hints.size() == static_cast<size_t>(TranslationProtocol::Count));
+    const bool app_id = translation_uses_app_id(protocol);
     const auto label = protocol == TranslationProtocol::Gemini ? prefs.label(L"API 基础地址", L"API base URL")
-                                                               : prefs.label(L"完整接口地址", L"Full endpoint URL");
+        : app_id ? prefs.label(L"接口地址（可选）", L"Endpoint URL (optional)") : prefs.label(L"完整接口地址", L"Full endpoint URL");
     SetDlgItemTextW(settings, TranslationEndpointLabel, label);
+    SetDlgItemTextW(settings, TranslationKeyLabel, app_id ? prefs.label(L"应用密钥", L"App secret")
+        : prefs.label(L"API Key（如需）", L"API key (if required)"));
     SendDlgItemMessageW(settings, TranslationEndpoint, EM_SETCUEBANNER, FALSE,
                         reinterpret_cast<LPARAM>(hints[static_cast<size_t>(protocol)]));
     const bool azure = protocol == TranslationProtocol::Microsoft;
@@ -59,8 +63,9 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
     for (const auto id : {TranslationEndpointLabel, TranslationEndpoint, TranslationKeyLabel, TranslationKey, ClearTranslationKey})
         ShowWindow(GetDlgItem(settings, id), offline ? SW_HIDE : SW_SHOWNA);
     for (const auto id : {TranslationModelLabel, TranslationModel})
-        ShowWindow(GetDlgItem(settings, id), azure || offline ? SW_HIDE : SW_SHOWNA);
+        ShowWindow(GetDlgItem(settings, id), azure || offline || app_id ? SW_HIDE : SW_SHOWNA);
     for (const auto id : {TranslationRegionLabel, TranslationRegion}) ShowWindow(GetDlgItem(settings, id), azure ? SW_SHOWNA : SW_HIDE);
+    for (const auto id : {TranslationAppIdLabel, TranslationAppId}) ShowWindow(GetDlgItem(settings, id), app_id ? SW_SHOWNA : SW_HIDE);
     ShowWindow(GetDlgItem(settings, OfflineSetupHint), offline ? SW_SHOWNA : SW_HIDE);
     SetDlgItemTextW(settings, TranslationPrivacy, offline
         ? prefs.label(L"翻译在本机完成。", L"Translation runs on this PC.")
@@ -259,12 +264,14 @@ void Settings::build(bool keep_draft) {
         GetDlgItemTextW(hwnd_, TranslationName, name, static_cast<int>(std::size(name)));
         GetDlgItemTextW(hwnd_, TranslationEndpoint, endpoint, static_cast<int>(std::size(endpoint)));
         GetDlgItemTextW(hwnd_, TranslationModel, model, static_cast<int>(std::size(model)));
-        wchar_t region[translation_region_limit + 1]{};
+        wchar_t region[translation_region_limit + 1]{}, app_id[translation_app_id_limit + 1]{};
         GetDlgItemTextW(hwnd_, TranslationRegion, region, static_cast<int>(std::size(region)));
+        GetDlgItemTextW(hwnd_, TranslationAppId, app_id, static_cast<int>(std::size(app_id)));
         GetDlgItemTextW(hwnd_, TranslationKey, key, static_cast<int>(std::size(key)));
         profile.endpoint = endpoint;
         profile.model = model;
         profile.region = region;
+        profile.app_id = app_id;
         profile.enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
         profile.protocol = chosen_protocol(hwnd_);
         service.name = name;
@@ -400,7 +407,8 @@ void Settings::build(bool keep_draft) {
         label(L"翻译协议", L"Translation protocol", {38, 174, 212, 202});
         choice(TranslationProtocolId, {215, 175, 703, 306},
                {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini", L"DeepL", L"Azure Translator",
-                prefs_.label(L"离线翻译", L"Offline translation")},
+                prefs_.label(L"离线翻译", L"Offline translation"), prefs_.label(L"百度翻译", L"Baidu Translate"),
+                prefs_.label(L"有道批量翻译", L"Youdao Batch Translation")},
                static_cast<int>(profile.protocol));
         check(TranslationEnabled, L"启用此服务", L"Enable this service", {38, 208, 420, 236}, profile.enabled);
         child(L"STATIC", L"", {38, 243, 212, 270}, SS_CENTERIMAGE, TranslationEndpointLabel);
@@ -416,6 +424,10 @@ void Settings::build(bool keep_draft) {
             TranslationRegion, WS_EX_CLIENTEDGE);
         SendMessageW(region, EM_SETLIMITTEXT, translation_region_limit, 0);
         SendMessageW(region, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"eastus"));
+        child(L"STATIC", prefs_.label(L"应用 ID", L"App ID"), {38, 279, 212, 306}, SS_CENTERIMAGE, TranslationAppIdLabel);
+        const auto app_id = child(L"EDIT", profile.app_id.c_str(), {215, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
+            TranslationAppId, WS_EX_CLIENTEDGE);
+        SendMessageW(app_id, EM_SETLIMITTEXT, translation_app_id_limit, 0);
         child(L"STATIC", prefs_.label(L"API Key（如需）", L"API key (if required)"),
               {38, 315, 212, 343}, SS_CENTERIMAGE, TranslationKeyLabel);
         const auto key_edit = child(L"EDIT", key, {215, 316, 523, 342}, WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
@@ -523,6 +535,11 @@ void Settings::translation_command(int id) {
     TranslationProfile connection;
     connection.protocol = chosen_protocol(hwnd_);
     if (connection.protocol != TranslationProtocol::Offline) connection.endpoint = endpoint;
+    if (translation_uses_app_id(connection.protocol)) {
+        wchar_t app_id[translation_app_id_limit + 1]{};
+        GetDlgItemTextW(hwnd_, TranslationAppId, app_id, static_cast<int>(std::size(app_id)));
+        connection.app_id = app_id;
+    }
     if (existing) connection.credential_scope = profiles.entries[selected_service_].connection.credential_scope;
     if (id == ClearTranslationKey) {
         if (!existing) return;
@@ -564,6 +581,8 @@ void Settings::translation_command(int id) {
             translation_status(L"请输入有效的接口地址和模型名称。", L"Enter a valid endpoint URL and model name.");
         else if (connection.protocol == TranslationProtocol::Microsoft)
             translation_status(L"请核对接口地址和 Azure 区域。", L"Check the endpoint URL and Azure region.");
+        else if (translation_uses_app_id(connection.protocol))
+            translation_status(L"请核对接口地址和应用 ID。", L"Check the endpoint URL and app ID.");
         else translation_status(L"请输入有效的接口地址。", L"Enter a valid endpoint URL.");
         return;
     }
@@ -664,7 +683,7 @@ void Settings::command(int id, int notice, HWND control) {
         choose_ocr_service_settings(hwnd_, control, prefs_);
         return;
     }
-    if (id == TranslationEndpoint && notice == EN_CHANGE) {
+    if ((id == TranslationEndpoint || id == TranslationAppId) && notice == EN_CHANGE) {
         if (GetWindowTextLengthW(GetDlgItem(hwnd_, TranslationKey))) clear_key_edit(hwnd_);
         return;
     }
