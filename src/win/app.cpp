@@ -716,9 +716,10 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
     case Output::Copy:
         if (!clipboard_.copy(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
         break;
-    case Output::Pin:
+    case Output::Pin: case Output::PinAndEdit:
         if (prefs_.capture_history) history_.record_copy(image);
-        add_pin(std::move(image), region);
+        if (add_pin(std::move(image), region) && action == Output::PinAndEdit)
+            edit_pin(pins_.back()->window(), false);
         return;
     case Output::Save: case Output::SaveAs: {
         int resize_from_dpi = 96;
@@ -771,9 +772,31 @@ void App::edit_pin(HWND window, bool crop) {
     const auto pixels = pin->image().bounds();
     const auto full_width = pixels.width();
     const auto full_height = pixels.height();
-    // Keep the editor at 1:1 so annotation positions stay in source pixels.
-    const auto cursor = screen_cursor();
-    const auto area = work_area(cursor);
+    RECT pin_frame{};
+    const bool located = GetWindowRect(window, &pin_frame) != FALSE;
+    const auto center = located ? handle_point(rect(pin_frame), Handle::None) : screen_cursor();
+    const auto area = work_area(center);
+    // Show pins that fit at 1:1. Larger pins use a scrollable canvas on the same monitor.
+    if (!crop && (full_width > area.width() || full_height > area.height())) {
+        const auto dpi = monitor_dpi(center);
+        const int width = std::min(area.width() * 9 / 10, dip(1040, dpi));
+        const int height = std::min(area.height() * 9 / 10, dip(840, dpi));
+        const int left = area.left + (area.width() - width) / 2;
+        const int top = area.top + (area.height() - height) / 2;
+        const Rect viewport{left, top, left + width, top + height};
+        const auto source = pixels.offset(pin_frame.left, pin_frame.top);
+        auto editor = std::make_unique<Overlay>(host_, source, pin->image_snapshot(), prefs_, viewport);
+        pin->show(false);
+        if (editor->open(source)) {
+            edit_owner_ = window;
+            popup_ = std::move(editor);
+        } else {
+            editor.reset();
+            pin->show(!hidden_);
+            report(L"无法打开贴图编辑器。", L"Couldn't open the pin editor.");
+        }
+        return;
+    }
     if (full_width > screen.width() || full_height > screen.height()) {
         report(L"图片超出当前桌面编辑范围。", L"The image is larger than the desktop editing area.");
         return;

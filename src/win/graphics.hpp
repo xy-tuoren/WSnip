@@ -89,6 +89,7 @@ struct Palette {
 D2D1_COLOR_F color(uint32_t argb);
 ComPtr<IWICImagingFactory> imaging_factory();
 ComPtr<ID2D1Bitmap> make_bitmap(ID2D1RenderTarget& target, const Image& image);
+ComPtr<ID2D1Bitmap> make_bitmap(ID2D1RenderTarget& target, const Image& image, Rect source);
 HBITMAP fit_thumbnail_bitmap(const Image& image, Point size);
 
 class Painter {

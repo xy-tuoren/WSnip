@@ -53,12 +53,18 @@ ComPtr<IWICImagingFactory> imaging_factory() {
 }
 
 ComPtr<ID2D1Bitmap> make_bitmap(ID2D1RenderTarget& target, const Image& image) {
+    return make_bitmap(target, image, image.bounds());
+}
+
+ComPtr<ID2D1Bitmap> make_bitmap(ID2D1RenderTarget& target, const Image& image, Rect source) {
     ComPtr<ID2D1Bitmap> result;
-    if (image.empty() || static_cast<UINT32>(std::max(image.width(), image.height())) > target.GetMaximumBitmapSize()) return result;
-    const auto bitmap_size = D2D1::SizeU(static_cast<UINT32>(image.width()), static_cast<UINT32>(image.height()));
+    source = intersect(source, image.bounds());
+    if (source.empty() || static_cast<UINT32>(std::max(source.width(), source.height())) > target.GetMaximumBitmapSize()) return result;
+    const auto bitmap_size = D2D1::SizeU(static_cast<UINT32>(source.width()), static_cast<UINT32>(source.height()));
     const auto properties = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
                                                                      D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-    target.CreateBitmap(bitmap_size, image.pixels().data(), static_cast<UINT32>(image.width() * 4), properties, &result);
+    target.CreateBitmap(bitmap_size, image.row(source.top) + source.left,
+                        static_cast<UINT32>(image.width() * sizeof(uint32_t)), properties, &result);
     return result;
 }
 

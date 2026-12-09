@@ -201,7 +201,8 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
     const bool embedded = use == ToolbarUse::CollageSource || use == ToolbarUse::CollageResult;
     auto include = [use](Item item) {
         if (item == Item::LongShot || item == Item::Record) return use == ToolbarUse::Capture;
-        if (item == Item::Pin || item == Item::Save) return use != ToolbarUse::CollageSource;
+        if (item == Item::Pin) return use != ToolbarUse::CollageSource && use != ToolbarUse::PinViewport;
+        if (item == Item::Save) return use != ToolbarUse::CollageSource;
         return true;
     };
     const auto slots = static_cast<int>(tools.size() + std::ranges::count_if(actions, include)) +
@@ -239,7 +240,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         if (embedded && item == Item::Copy) {
             if (use == ToolbarUse::CollageResult) add(Item::Clipboard);
             add(Item::Apply);
-        } else add(item);
+        } else add(use == ToolbarUse::PinViewport && item == Item::Copy ? Item::Apply : item);
     }
     if (style_height) {
         const int thickness_readout = dip(22, dpi);
@@ -270,7 +271,8 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         } else add_style(Item::Capsule, dip(18, dpi));
     }
     const int side_width = dip(30, dpi);
-    const int side_height = unit * (embedded ? 5 : use == ToolbarUse::Capture ? 6 : 3) + 2 * pad;
+    const int side_slots = embedded ? 5 : use == ToolbarUse::Capture ? 6 : use == ToolbarUse::PinViewport ? 2 : 3;
+    const int side_height = unit * side_slots + 2 * pad;
     x = selection.right + spacing;
     if (x + side_width > available.right) x = selection.left - spacing - side_width;
     int y = std::clamp(selection.top, available.top, std::max(available.top, available.bottom - side_height));
@@ -288,7 +290,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
     add_side(Item::Watermark);
     if (embedded) {
         for (const auto item : {Item::Crop, Item::Rotate, Item::Flip}) add_side(item);
-    } else {
+    } else if (use != ToolbarUse::PinViewport) {
         add_side(Item::MatchWindow);
         if (use == ToolbarUse::Capture) {
             add_side(Item::Ocr);

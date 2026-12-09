@@ -144,6 +144,7 @@ bool LongShot::route(MSG& msg) {
         return true;
     }
     if (msg.message == WM_KEYDOWN) {
+        if (msg.wParam == 'E' && GetKeyState(VK_CONTROL) >= 0) { act(Action::Annotate); return true; }
         if (msg.wParam == VK_ESCAPE) { act(Action::Cancel); return true; }
         if (GetKeyState(VK_CONTROL) & 0x8000) {
             if (msg.wParam == 'Z') { act(Action::Undo); return true; }
@@ -270,6 +271,7 @@ const wchar_t* LongShot::caption(Action action) const {
     case Action::Auto: return automatic_ ? prefs_.label(L"暂停滚动", L"Pause") : prefs_.label(L"自动滚动", L"Auto scroll");
     case Action::Axis: return axis_ == ScrollAxis::Vertical ? prefs_.label(L"纵向", L"Vertical") : prefs_.label(L"横向", L"Horizontal");
     case Action::Undo: return prefs_.label(L"撤回一段", L"Undo strip");
+    case Action::Annotate: return prefs_.label(L"标注 · E", L"Annotate · E");
     case Action::Pin: return prefs_.label(L"贴图", L"Pin");
     case Action::Save: return prefs_.label(L"另存为", L"Save as");
     case Action::Ocr: return prefs_.label(L"识字", L"OCR");
@@ -370,6 +372,7 @@ void LongShot::act(Action action) {
             sampler_.undo();
         }
         break;
+    case Action::Annotate: finish(Output::PinAndEdit); break;
     case Action::Pin: finish(Output::Pin); break;
     case Action::Save: finish(Output::SaveAs); break;
     case Action::Ocr: finish(Output::Ocr); break;

@@ -106,6 +106,7 @@ add_executable(WSnip WIN32
     src/win/overlay_redaction.cpp
     src/win/overlay_snap.cpp
     src/win/overlay_translation.cpp
+    src/win/overlay_viewport.cpp
     src/win/overlay_window.cpp
     src/win/long_shot.cpp
     src/win/ocr_window.cpp

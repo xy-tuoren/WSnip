@@ -197,7 +197,8 @@ void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity, fl
 }
 
 void draw_marks(Painter& pen, const Document& document, const Image& source, Rect selection,
-                EffectBitmaps& effects, const Mark* pending, std::optional<size_t> skip, const Image* source_preview) {
+                EffectBitmaps& effects, const Mark* pending, std::optional<size_t> skip,
+                const Image* source_preview, Rect visible_source) {
     const auto& raster = source_preview ? *source_preview : source;
     const float scale = static_cast<float>(std::max(raster.width(), raster.height())) / std::max(source.width(), source.height());
     pen.target().PushAxisAlignedClip(box(selection), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -207,7 +208,8 @@ void draw_marks(Painter& pen, const Document& document, const Image& source, Rec
         if (!pixel_effect(item->tool)) draw_mark(pen, *item, selection);
         else {
             const auto patch = intersect(item->bounds(), source.bounds());
-            if (patch.empty()) continue;
+            const auto visible = visible_source.empty() ? patch : intersect(patch, visible_source);
+            if (visible.empty()) continue;
             const auto pixels = source_preview ? preview_patch(patch, source, raster) : patch;
             if (auto bitmap = effects.get(pen, item, raster, pixels, scale)) {
                 const auto dest = box(patch);

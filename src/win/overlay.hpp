@@ -2,6 +2,7 @@
 
 #include "core/barcode.hpp"
 #include "core/visual_snap.hpp"
+#include "win/annotation_viewport.hpp"
 #include "win/control_probe.hpp"
 #include "win/preferences.hpp"
 #include "win/ocr_engine.hpp"
@@ -16,7 +17,7 @@
 
 namespace wsnip::win {
 
-enum class Output { Copy, Pin, Save, SaveAs, Apply, Scroll, Record, Rotate, Flip, Ocr, Formula, Translate };
+enum class Output { Copy, Pin, PinAndEdit, Save, SaveAs, Apply, Scroll, Record, Rotate, Flip, Ocr, Formula, Translate };
 
 struct SelectionResult {
     Output action;
@@ -47,6 +48,7 @@ public:
     Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
             const Preferences& preferences, bool pin_on_enter, bool editing_pin = false,
             bool cropping_pin = false, std::optional<Output> start_action = {});
+    Overlay(HWND host, Rect screen, std::shared_ptr<const Image> pinned, const Preferences& preferences, Rect viewport);
     ~Overlay();
     bool open(Rect initial = {}, InlineEditor inline_editor = {});
     std::optional<SelectionResult> take_result() { return std::move(result_); }
@@ -60,6 +62,7 @@ private:
     static constexpr UINT translation_done = WM_APP + 56;
     static constexpr UINT control_probe_done = WM_APP + 57;
     static constexpr UINT isolated_window_done = WM_APP + 58;
+    static constexpr UINT viewport_render_done = WM_APP + 59;
     static constexpr UINT_PTR redaction_status_timer = 1;
     static constexpr UINT_PTR barcode_scan_timer = 2;
     static constexpr UINT_PTR visual_snap_timer = 3;
@@ -82,6 +85,17 @@ private:
     void invalidate(Rect area);
     Rect ui_bounds() const;
     void refresh_layout();
+    bool scrollable() const { return !viewport_frame_.empty(); }
+    bool scaled_canvas() const { return embedded_ || scrollable(); }
+    bool vertical_viewport() const { return frozen_->height() >= frozen_->width(); }
+    void layout_viewport();
+    bool prepare_viewport_bitmap(ID2D1RenderTarget& target);
+    void style_viewport_title() const;
+    void scroll_viewport(int position);
+    void viewport_scroll_command(unsigned command);
+    bool viewport_key(UINT key);
+    void start_viewport_render(Output action, std::wstring watermark);
+    void complete_viewport_render();
     void update_selection(Rect value);
     void update_snap(Point local, bool verify = false);
     void stop_snap_timer();
@@ -143,9 +157,15 @@ private:
     HWND host_{};
     HWND hwnd_{};
     Rect screen_;
-    std::shared_ptr<Image> frozen_;
+    std::shared_ptr<Image> owned_image_;
+    std::shared_ptr<const Image> frozen_;
     Image proxy_;
     Rect image_frame_;
+    Rect viewport_frame_;
+    AnnotationViewport viewport_;
+    Rect uploaded_pixels_;
+    std::jthread viewport_worker_;
+    std::optional<SelectionResult> viewport_result_;
     InlineEditor embedded_;
     std::optional<Rect> crop_before_;
     ComPtr<IAccPropServices> accessibility_;

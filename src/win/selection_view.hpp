@@ -19,7 +19,7 @@ constexpr bool is_barcode_item(Item item) { return item >= Item::BarcodeFirst; }
 constexpr size_t barcode_index(Item item) { return static_cast<size_t>(item) - static_cast<size_t>(Item::BarcodeFirst); }
 constexpr Item barcode_item(size_t index) { return static_cast<Item>(static_cast<size_t>(Item::BarcodeFirst) + index); }
 
-enum class ToolbarUse { Capture, Pin, CollageSource, CollageResult };
+enum class ToolbarUse { Capture, Pin, PinViewport, CollageSource, CollageResult };
 
 inline constexpr std::array annotation_colors{0xfffa414a, 0xffff962e, 0xffffda38, 0xff22c884,
                                                0xff2383ff, 0xffffffff, 0xff1f2633};

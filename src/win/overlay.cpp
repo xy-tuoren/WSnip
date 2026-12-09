@@ -55,7 +55,8 @@ void shade_outside(Painter& pen, Rect full, Rect selection, D2D1_COLOR_F shade) 
 
 Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
                  const Preferences& preferences, bool pin_on_enter, bool editing_pin, bool cropping_pin, std::optional<Output> start_action)
-    : host_(host), screen_(screen), frozen_(std::make_shared<Image>(std::move(frozen))), prefs_(preferences), editing_pin_(editing_pin),
+    : host_(host), screen_(screen), owned_image_(std::make_shared<Image>(std::move(frozen))), frozen_(owned_image_),
+      prefs_(preferences), editing_pin_(editing_pin),
       cropping_pin_(cropping_pin), start_action_(start_action), windows_(std::move(windows)),
       palette_(Palette::load(preferences.appearance)), auto_snap_(preferences.auto_snap) {
     tools_.pin_on_enter = pin_on_enter;
@@ -67,6 +68,8 @@ Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandida
 
 Overlay::~Overlay() {
     ended_ = true;
+    viewport_worker_.request_stop();
+    if (viewport_worker_.joinable()) viewport_worker_.join();
     reset_snap();
     window_worker_.request_stop();
     if (window_worker_.joinable()) window_worker_.join();
@@ -86,7 +89,7 @@ Overlay::~Overlay() {
 }
 
 bool Overlay::open(Rect initial, InlineEditor inline_editor) {
-    if (frozen_->empty() || !graphics_.open()) return false;
+    if (!frozen_ || frozen_->empty() || (inline_editor && !owned_image_) || !graphics_.open()) return false;
     embedded_ = inline_editor;
     const auto parent = inline_editor.parent;
     if (embedded_) {
@@ -107,13 +110,17 @@ bool Overlay::open(Rect initial, InlineEditor inline_editor) {
     RegisterClassExW(&wc);
     RECT client{};
     if (parent) GetClientRect(parent, &client);
-    const Rect frame = parent ? rect(client) : screen_;
-    hwnd_ = CreateWindowExW(parent ? 0 : WS_EX_TOPMOST | WS_EX_TOOLWINDOW, window_class,
-                            parent ? prefs_.label(L"拼图标注", L"Collage annotation")
-                                   : prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection"),
-                            parent ? (WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP) : WS_POPUP,
+    const Rect frame = parent ? rect(client) : scrollable() ? viewport_frame_ : screen_;
+    const auto title = scrollable() ? prefs_.label(L"WSnip 贴图标注", L"WSnip pin annotation")
+        : parent ? prefs_.label(L"拼图标注", L"Collage annotation")
+                 : prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection");
+    const DWORD style = scrollable() ? WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME |
+                                       (vertical_viewport() ? WS_VSCROLL : WS_HSCROLL)
+        : parent ? WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP : WS_POPUP;
+    hwnd_ = CreateWindowExW(parent ? 0 : WS_EX_TOPMOST | WS_EX_TOOLWINDOW, window_class, title, style,
                             frame.left, frame.top, frame.width(), frame.height(), parent, nullptr, wc.hInstance, this);
-    if (!hwnd_ || !surface_.open(graphics_, hwnd_, *frozen_, !embedded_)) return false;
+    if (!hwnd_ || !surface_.open(graphics_, hwnd_, *frozen_, !scaled_canvas())) return false;
+    if (scrollable()) style_viewport_title();
     // The canvas handles shortcuts. The annotation edit control uses the
     // default input context for composition when it is opened.
     ImmAssociateContextEx(hwnd_, nullptr, 0);
@@ -175,11 +182,19 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         default: break;
         }
     }
+    if (viewport_worker_.joinable()) {
+        switch (msg) {
+        case WM_KEYDOWN: if (wp == VK_ESCAPE) finish({}); return 0;
+        case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK: return 0;
+        default: break;
+        }
+    }
     switch (msg) {
     case redaction_done: complete_redaction(); return 0;
     case translation_done: complete_translation(wp); return 0;
     case control_probe_done: complete_control_probe(wp); return 0;
     case isolated_window_done: complete_isolated_window(); return 0;
+    case viewport_render_done: complete_viewport_render(); return 0;
     case WM_TIMER:
         if (wp == window_status_timer) {
             if (!window_worker_.joinable()) set_window_status({});
@@ -200,8 +215,26 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(); return 0;
+    case WM_DPICHANGED:
+        if (scrollable() && lp) {
+            const auto bounds = rect(*reinterpret_cast<const RECT*>(lp));
+            SetWindowPos(hwnd_, nullptr, bounds.left, bounds.top, bounds.width(), bounds.height(), SWP_NOZORDER | SWP_NOACTIVATE);
+            refresh_layout();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+        break;
+    case WM_GETMINMAXINFO:
+        if (scrollable()) {
+            const auto scale = static_cast<int>(GetDpiForWindow(hwnd_));
+            const auto area = work_area(handle_point(viewport_frame_, Handle::None));
+            auto& limits = *reinterpret_cast<MINMAXINFO*>(lp);
+            limits.ptMinTrackSize = {std::min(dip(500, scale), area.width()), std::min(dip(290, scale), area.height())};
+            return 0;
+        }
+        break;
     case WM_SIZE:
-        if (embedded_) {
+        if (scaled_canvas()) {
             cancel_drag();
             end_text(true);
             refresh_layout();
@@ -233,6 +266,18 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             update_snap(client_cursor(hwnd_));
         } else finish({});
         return 0;
+    case WM_HSCROLL: case WM_VSCROLL:
+        if (scrollable() && msg == (vertical_viewport() ? WM_VSCROLL : WM_HSCROLL)) {
+            viewport_scroll_command(LOWORD(wp));
+            return 0;
+        }
+        break;
+    case WM_MOUSEHWHEEL:
+        if (scrollable() && !vertical_viewport()) {
+            scroll_viewport(viewport_.position + MulDiv(GET_WHEEL_DELTA_WPARAM(wp), dip(120, dpi()), WHEEL_DELTA));
+            return 0;
+        }
+        break;
     case WM_MOUSEWHEEL:
         if (tools_.in_place) return 0;
         if (selection_.empty() && auto_snap_) {
@@ -240,6 +285,8 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         } else if (layout_.hit(client_cursor(hwnd_)) == Item::Radius) {
             radius_ = std::clamp(radius_ + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 3 : -3), 0, 96);
             invalidate(unite(ui_bounds(), selection_));
+        } else if (scrollable()) {
+            scroll_viewport(viewport_.position - MulDiv(GET_WHEEL_DELTA_WPARAM(wp), dip(120, dpi()), WHEEL_DELTA));
         }
         return 0;
     case WM_KEYDOWN: key(static_cast<UINT>(wp)); return 0;
@@ -291,6 +338,7 @@ void Overlay::announce_focus() const {
     if (!accessibility_) return;
     const auto code = tools_.focus && is_barcode_item(*tools_.focus) ? barcode_label(*tools_.focus) : std::wstring{};
     const auto label = !code.empty() ? code.c_str() : tools_.focus ? item_label(*tools_.focus, prefs_.chinese(), tools_.redacting)
+        : scrollable() ? prefs_.label(L"贴图标注画布", L"Pin annotation canvas")
         : embedded_ ? prefs_.label(L"拼图标注画布", L"Collage annotation canvas")
                     : prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection");
     accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_name, label);
@@ -311,6 +359,8 @@ void Overlay::announce_description() const {
     if (description.empty()) {
         description = prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
                                    L"Tab browses tools and Space activates them. Ctrl+Z undoes a change. Escape cancels.");
+        if (scrollable())
+            description += prefs_.label(L"用方向键或翻页键浏览长图。", L" Use the arrow or Page Up and Page Down keys to browse the image.");
         if (!embedded_ && !editing_pin_ && selection_.empty() && auto_snap_) {
             description += prefs_.label(L" 吸附层级为", L" Snap layer is ");
             description += snap_layer_label();
@@ -324,7 +374,11 @@ void Overlay::announce_description() const {
 }
 
 Point Overlay::image_point(Point p) const {
-    if (!embedded_ || image_frame_.empty()) return p;
+    if (!scaled_canvas() || image_frame_.empty()) return p;
+    if (scrollable() && !viewport_.visible.empty()) {
+        p.x = std::clamp(p.x, viewport_.visible.left, viewport_.visible.right - 1);
+        p.y = std::clamp(p.y, viewport_.visible.top, viewport_.visible.bottom - 1);
+    }
     auto mapped = scale_point(p, image_frame_, frozen_->bounds());
     if (image_frame_.contains(p)) {
         mapped.x = std::clamp(mapped.x, 0, frozen_->width() - 1);
@@ -334,11 +388,11 @@ Point Overlay::image_point(Point p) const {
 }
 
 Point Overlay::window_point(Point p) const {
-    return embedded_ && !image_frame_.empty() ? scale_point(p, frozen_->bounds(), image_frame_) : p;
+    return scaled_canvas() && !image_frame_.empty() ? scale_point(p, frozen_->bounds(), image_frame_) : p;
 }
 
 Rect Overlay::window_rect(Rect r) const {
-    if (!embedded_ || r.empty()) return r;
+    if (!scaled_canvas() || r.empty()) return r;
     const auto start = window_point({r.left, r.top});
     const auto end = window_point({r.right, r.bottom});
     return {start.x, start.y, end.x, end.y};
@@ -346,13 +400,13 @@ Rect Overlay::window_rect(Rect r) const {
 
 int Overlay::image_units(int units) const {
     const auto display = dip(units, dpi());
-    if (!embedded_ || image_frame_.empty()) return display;
+    if (!scaled_canvas() || image_frame_.empty()) return display;
     const auto ratio = std::max(image_frame_.width(), image_frame_.height());
     return std::max(1, MulDiv(display, std::max(frozen_->width(), frozen_->height()), ratio));
 }
 
 void Overlay::invalidate(Rect area) {
-    if (embedded_) { InvalidateRect(hwnd_, nullptr, FALSE); return; }
+    if (scaled_canvas()) { InvalidateRect(hwnd_, nullptr, FALSE); return; }
     if (area.empty()) return;
     const auto dirty = native(area.inflated(dip(10, dpi())));
     InvalidateRect(hwnd_, &dirty, FALSE);
@@ -369,10 +423,14 @@ bool Overlay::selecting_region() const {
 }
 
 void Overlay::refresh_layout() {
-    if (embedded_) {
+    if (scaled_canvas()) {
         RECT client{};
         GetClientRect(hwnd_, &client);
         available_ = rect(client);
+        if (scrollable()) {
+            layout_viewport();
+            return;
+        }
         const auto scale = static_cast<int>(GetDpiForWindow(hwnd_));
         const int margin = dip(20, scale);
         const Rect stage{margin, margin, available_.right - dip(47, scale), available_.bottom - dip(103, scale)};
@@ -476,22 +534,27 @@ void Overlay::paint() {
         PAINTSTRUCT& state;
         ~End() { EndPaint(window, &state); }
     } finish_paint{hwnd_, state};
-    if (ended_ || !surface_.open(graphics_, hwnd_, *frozen_, !embedded_)) return;
+    if (ended_ || !surface_.open(graphics_, hwnd_, *frozen_, !scaled_canvas())) return;
     auto& target = *surface_.target.Get();
-    if (embedded_ && !surface_.bitmap) surface_.bitmap = make_bitmap(target, proxy_.empty() ? *frozen_ : proxy_);
-    if (!surface_.bitmap || (embedded_ && image_frame_.empty())) return;
-    const auto clip = embedded_ ? available_ : update_all_ ? frozen_->bounds() : rect(state.rcPaint);
+    if (scrollable()) {
+        if (!prepare_viewport_bitmap(target)) return;
+    } else if (embedded_ && !surface_.bitmap) {
+        surface_.bitmap = make_bitmap(target, proxy_.empty() ? *frozen_ : proxy_);
+    }
+    if (!surface_.bitmap || (scaled_canvas() && image_frame_.empty())) return;
+    const auto clip = scaled_canvas() ? available_ : update_all_ ? frozen_->bounds() : rect(state.rcPaint);
     update_all_ = false;
     if (clip.empty()) return;
     target.BeginDraw();
     target.PushAxisAlignedClip(box(clip), D2D1_ANTIALIAS_MODE_ALIASED);
-    if (embedded_) {
+    if (scaled_canvas()) {
         target.Clear(palette_.panel);
-        target.DrawBitmap(surface_.bitmap.Get(), box(image_frame_), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-        target.PushAxisAlignedClip(box(image_frame_), D2D1_ANTIALIAS_MODE_ALIASED);
+        if (!scrollable()) target.DrawBitmap(surface_.bitmap.Get(), box(image_frame_), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        target.PushAxisAlignedClip(box(scrollable() ? viewport_.visible : image_frame_), D2D1_ANTIALIAS_MODE_ALIASED);
         target.SetTransform(D2D1::Matrix3x2F::Scale(static_cast<float>(image_frame_.width()) / frozen_->width(),
             static_cast<float>(image_frame_.height()) / frozen_->height()) *
             D2D1::Matrix3x2F::Translation(static_cast<float>(image_frame_.left), static_cast<float>(image_frame_.top)));
+        if (scrollable()) target.DrawBitmap(surface_.bitmap.Get(), box(viewport_.source), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     } else target.DrawBitmap(surface_.bitmap.Get(), nullptr, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
     Painter pen(target, graphics_);
     const auto active = selection_.empty() ? tentative_ : selection_;
@@ -499,7 +562,7 @@ void Overlay::paint() {
     if (!selection_.empty()) {
         const bool moving = drag_ == Drag::MoveMark || drag_ == Drag::ResizeMark;
         draw_marks(pen, document_, *frozen_, selection_, effects_, draft_ ? &*draft_ : nullptr,
-                   moving ? selected_ : std::nullopt, proxy_.empty() ? nullptr : &proxy_);
+                   moving ? selected_ : std::nullopt, proxy_.empty() ? nullptr : &proxy_, viewport_.source);
         paint_translation(pen);
         draw_finish_style(pen, selection_, {radius_, tools_.watermark ? std::wstring_view(prefs_.watermark) : std::wstring_view{}});
         const auto hint = tools_.in_place ? Rect{} : intersect(selection_, moving && draft_ ? draft_->bounds().inflated(3) : hit_mark_box());
@@ -517,7 +580,7 @@ void Overlay::paint() {
             pen.ring(cursor_, eraser, palette_.blue);
         }
     }
-    if (embedded_) {
+    if (scaled_canvas()) {
         target.SetTransform(D2D1::Matrix3x2F::Identity());
         target.PopAxisAlignedClip();
         if (crop_before_) paint_selection(pen, window_rect(active), available_, dpi(), palette_,
@@ -558,7 +621,7 @@ void Overlay::press(Point mouse) {
         if (selection_.contains(mouse) && tools_.translation_ready) { SetCapture(hwnd_); compare_original(true); }
         return;
     }
-    if (embedded_ && !image_frame_.contains(mouse)) return;
+    if (scaled_canvas() && !(scrollable() ? viewport_.visible : image_frame_).contains(mouse)) return;
     const auto p = image_point(mouse);
     cursor_ = p;
     anchor_ = p;
@@ -811,6 +874,7 @@ void Overlay::key(UINT key_code) {
         else finish({});
         return;
     }
+    if (scrollable() && !control && !alt && viewport_key(key_code)) return;
     if (!control && !editing_pin_ && !embedded_ && !start_action_ &&
         ((shift && key_code == VK_RETURN) || (alt && key_code == 'F'))) {
         const auto probe = selection_.empty() ? image_point(client_cursor(hwnd_)) : handle_point(selection_, Handle::None);
@@ -827,7 +891,7 @@ void Overlay::key(UINT key_code) {
         return;
     }
     if ((key_code == VK_SPACE || key_code == VK_RETURN) && tools_.focus) { act(*tools_.focus); return; }
-    if (key_code == 'U' && !control) {
+    if (key_code == 'U' && !control && !scrollable()) {
         auto_snap_ = !auto_snap_;
         reset_snap();
         update_snap(cursor_);
@@ -938,10 +1002,11 @@ void Overlay::begin_text(Point p, std::optional<size_t> existing) {
     text_index_ = existing;
     text_origin_ = existing ? document_.marks()[*existing]->from : p;
     const auto origin = window_point(text_origin_);
-    const auto bounds = window_rect(frozen_->bounds());
-    const auto content = window_rect(selection_);
+    const auto image_bounds = window_rect(frozen_->bounds());
+    const auto bounds = scrollable() ? viewport_.visible : image_bounds;
+    const auto content = scrollable() ? intersect(window_rect(selection_), bounds) : window_rect(selection_);
     const auto font_size = dip(13 + tools_.thickness * 2, dpi());
-    const auto size = existing ? std::clamp(window_point({0, static_cast<int>(document_.marks()[*existing]->size)}).y - bounds.top,
+    const auto size = existing ? std::clamp(window_point({0, static_cast<int>(document_.marks()[*existing]->size)}).y - image_bounds.top,
         dip(8, dpi()), dip(72, dpi())) : font_size;
     const auto width = std::clamp(content.right - origin.x, dip(105, dpi()), dip(340, dpi()));
     const auto left = std::max(bounds.left, std::min(origin.x, bounds.right - width));
@@ -1005,7 +1070,7 @@ void Overlay::end_text(bool accept) {
 }
 
 void Overlay::finish(std::optional<Output> action) {
-    if (ended_ || (action && selection_.empty())) return;
+    if (ended_ || (action && (selection_.empty() || viewport_worker_.joinable()))) return;
     redaction_worker_.request_stop();
     if (action == Output::Scroll || action == Output::Record) {
         const auto region = selection_.offset(screen_.left, screen_.top);
@@ -1026,12 +1091,16 @@ void Overlay::finish(std::optional<Output> action) {
         try {
             end_text(true);
             const auto watermark = tools_.watermark ? std::wstring_view(prefs_.watermark) : std::wstring_view{};
+            if (scrollable()) {
+                start_viewport_render(*action, std::wstring(watermark));
+                return;
+            }
             if (embedded_) {
                 const bool changed = embedded_.transformed || !document_.marks().empty() || radius_ ||
                     !watermark.empty() || selection_ != frozen_->bounds();
                 if (changed || *action != Output::Apply) {
                     if (redaction_worker_.joinable()) redaction_worker_.join();
-                    edit_ = AnnotationEdit{*action, std::move(*frozen_), selection_, std::move(document_), radius_,
+                    edit_ = AnnotationEdit{*action, std::move(*owned_image_), selection_, std::move(document_), radius_,
                                            std::wstring(watermark), changed};
                 }
             } else {
@@ -1056,6 +1125,7 @@ void Overlay::finish(std::optional<Output> action) {
 
 void Overlay::dismiss() {
     ended_ = true;
+    viewport_worker_.request_stop();
     reset_snap();
     redaction_worker_.request_stop();
     translation_worker_.request_stop();

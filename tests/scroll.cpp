@@ -1,4 +1,5 @@
 #include "core/scroll_stitcher.hpp"
+#include "win/annotation_viewport.hpp"
 #include "win/long_shot_layout.hpp"
 
 #include <cmath>
@@ -237,6 +238,23 @@ void long_shot_layout() {
     }
 }
 
+void annotation_viewport() {
+    const Rect stage{20, 30, 420, 330};
+    const auto first = win::layout_annotation_viewport(stage, {800, 16000}, true, -40);
+    require(first.position == 0 && first.length == 8000 && first.page == 300 && first.visible == stage,
+            "vertical annotation fits the width and clips the height");
+    require(first.source == Rect{0, 0, 800, 601}, "only the first visible strip and its interpolation margin are uploaded");
+    const auto last = win::layout_annotation_viewport(stage, {800, 16000}, true, 9000);
+    require(last.position == 7700 && last.source == Rect{0, 15399, 800, 16000},
+            "the bottom scroll position includes the last source pixel");
+    const auto far = win::layout_annotation_viewport(stage, {100000, 150}, false, 80000);
+    require(far.position == 80000 && far.visible == Rect{20, 105, 420, 255} && far.source == Rect{79999, 0, 80401, 150},
+            "horizontal scrolling preserves positions beyond 16 bits and keeps small tiles at native size");
+    const auto fit = win::layout_annotation_viewport(stage, {120, 150}, true, 500);
+    require(fit.position == 0 && fit.visible == Rect{160, 105, 280, 255} && fit.source == Rect{0, 0, 120, 150},
+            "images that fit are centered without upscaling");
+}
+
 void session_state() {
     Page page{Image(160, 600, 0xfffafafa), 180, {}, {}};
     for (int i = 0; i < 600 / 15; ++i) line(page.pixels, {12 + (i * 7) % 20, 15 * i}, 12, i, 0xff222222);
@@ -267,7 +285,7 @@ void session_state() {
 
 int main() {
     int failures = 0;
-    for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, long_shot_layout, session_state}) {
+    for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, long_shot_layout, annotation_viewport, session_state}) {
         try { test(); }
         catch (const std::exception& error) { ++failures; std::cerr << error.what() << '\n'; }
     }

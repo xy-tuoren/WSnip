@@ -4,7 +4,7 @@
 
 namespace wsnip::win {
 
-inline constexpr int scroll_button_count = 9;
+inline constexpr int scroll_button_count = 10;
 
 struct LongShotLayout {
     Rect controls;

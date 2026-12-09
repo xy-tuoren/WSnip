@@ -12,6 +12,7 @@ public:
     bool open(Rect captured);
     HWND window() const { return hwnd_; }
     const Image& image() const { return *image_; }
+    std::shared_ptr<const Image> image_snapshot() const { return image_; }
     int source_dpi() const { return source_dpi_; }
     bool passing_mouse() const { return passthrough_; }
     void set_passthrough(bool enabled);
