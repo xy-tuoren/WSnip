@@ -52,6 +52,7 @@ private:
     };
     static constexpr UINT translation_models_finished = WM_APP + 68;
     static TranslationProtocol chosen_translation_protocol(HWND settings);
+    static void read_webhook_fields(HWND settings, TranslationProfile& profile);
     TranslationProfile translation_form_connection() const;
     void build_translation_form(const NamedTranslationProfile& service, const wchar_t* key);
     bool persist_translation_profiles(TranslationProfiles profiles);

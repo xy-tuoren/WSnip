@@ -85,6 +85,7 @@ add_library(wsnip_win STATIC
     src/win/ocr_engine.cpp
     src/win/offline_translation.cpp
     src/win/signed_translation.cpp
+    src/win/webhook_translation.cpp
     src/win/ocr_service.cpp
     src/win/ocr_service_config.cpp
     src/win/ocr_service_json.cpp
@@ -234,7 +235,7 @@ if(BUILD_TESTING)
     add_test(NAME WSnipOcrTests COMMAND WSnipOcrTests)
     set_tests_properties(WSnipOcrTests PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
     add_executable(WSnipTranslationTests tests/translation.cpp tests/signed_translation.cpp tests/caiyun_translation.cpp
-        tests/niutrans_translation.cpp tests/translation_models.cpp)
+        tests/niutrans_translation.cpp tests/webhook_translation.cpp tests/translation_models.cpp)
     target_link_libraries(WSnipTranslationTests PRIVATE wsnip_win ws2_32)
     if(MINGW)
         target_link_options(WSnipTranslationTests PRIVATE -static)

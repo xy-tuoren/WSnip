@@ -126,6 +126,12 @@ OpenAI Chat Completions、OpenAI Responses、Anthropic 和 Gemini 可先点「�
 
 使用小牛翻译时，协议选「小牛翻译」，填写 API 密钥。接口地址留空时使用官方批量接口。文本、截图双栏、原位翻译和回填都按原文段落接收译文。填写自定义地址时，请使用兼容 `translationArray` 的服务。[小牛翻译批量接口文档](https://niutrans.com/documents/contents/trans_batch)
 
+自建翻译服务在「模型与服务」里选「自定义 HTTP 翻译」。填写完整 HTTPS 地址，本机服务可以用 HTTP 回环地址。请求体使用 JSON 模板，`{{text}}` 填在 JSON 字符串内，表示合并后的原文。`{{texts}}` 填在字符串外，表示按原顺序排列的原文数组。`{{from}}` 与 `{{to}}` 填入语种代码，自动检测传 `auto`。例如 `{"texts":{{texts}},"source":"{{from}}","target":"{{to}}"}`。
+
+若服务返回 `{"data":[{"text":"译文一"},{"text":"译文二"}]}`，响应路径填 `data.*.text`。也支持 `data.0.text` 这样的单项路径。返回纯文本、JSON 字符串或顶层字符串数组时可留空。截图翻译的返回段数须与原文相同，建议使用数组以保留段内换行。
+
+需要认证时，在遮罩栏填 Bearer 令牌本身，或填单行 JSON 对象，例如 `{"Authorization":"Bearer token","X-Client-Key":"value"}`。值须为字符串。留空会保留当前接口已存的凭据，点击「清除已存凭据」可删除。凭据请填写在此栏。
+
 使用腾讯混元时，协议选「OpenAI Chat Completions」，完整接口地址填 `https://tokenhub.tencentmaas.com/v1/chat/completions`，再填 TokenHub API Key 与账号可用的模型 ID，例如 `hy4-flash`。
 
 #### 离线翻译
@@ -184,6 +190,8 @@ OpenAI Chat Completions、OpenAI Responses、Anthropic 和 Gemini 可先点「�
 彩云小译将原文、翻译方向和自动检测设置发送到所配置的接口，地址留空时发往彩云官方接口。访问令牌存入 Windows 凭据管理器，翻译请求通过 `X-Authorization` 请求头传递令牌。
 
 小牛翻译将原文、所选语种和 API 密钥放在请求体中，地址留空时通过 HTTPS 发送到小牛官方批量接口。密钥存入 Windows 凭据管理器。
+
+启用自定义 HTTP 翻译后，执行翻译才会按模板把原文和配置的请求头发送到指定地址。令牌和 JSON 请求头保存在 Windows 凭据管理器中，按服务、协议和完整地址隔离。模板和响应路径作为普通配置保存。
 
 点击「拉取模型」时，WSnip 向当前配置的接口查询该账号可用的模型 ID。请求头使用表单中的 API Key 或当前服务和地址对应的已存密钥。列表按服务、协议和接口地址缓存在当前 Windows 用户的注册表中。
 

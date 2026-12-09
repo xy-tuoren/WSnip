@@ -5,6 +5,7 @@
 #include "win/settings_control_ids.hpp"
 #include "win/translation_credentials.hpp"
 #include "win/translation_model_cache.hpp"
+#include "win/webhook_translation.hpp"
 
 #include <commctrl.h>
 #include <objbase.h>
@@ -21,12 +22,14 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
                                L"https://generativelanguage.googleapis.com/v1beta", L"https://api-free.deepl.com/v2/translate",
                                L"https://api.cognitive.microsofttranslator.com/translate", L"",
                                L"https://fanyi-api.baidu.com/api/trans/vip/translate", L"https://openapi.youdao.com/v2/api",
-                               L"https://tmt.tencentcloudapi.com/", caiyun_translation_endpoint, niutrans_translation_endpoint};
+                               L"https://tmt.tencentcloudapi.com/", caiyun_translation_endpoint, niutrans_translation_endpoint,
+                               L"https://…/translate"};
     static_assert(hints.size() == static_cast<size_t>(TranslationProtocol::Count));
     const bool app_id = translation_uses_app_id(protocol);
     const bool tencent = protocol == TranslationProtocol::Tencent;
     const bool caiyun = protocol == TranslationProtocol::Caiyun;
     const bool niutrans = protocol == TranslationProtocol::NiuTrans;
+    const bool webhook = protocol == TranslationProtocol::Webhook;
     const auto label = protocol == TranslationProtocol::Gemini ? prefs.label(L"API 基础地址", L"API base URL")
         : (app_id || caiyun || niutrans) ? prefs.label(L"接口地址（可选）", L"Endpoint URL (optional)")
         : prefs.label(L"完整接口地址", L"Full endpoint URL");
@@ -34,8 +37,13 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
     SetDlgItemTextW(settings, TranslationAppIdLabel, tencent ? L"SecretId" : prefs.label(L"应用 ID", L"App ID"));
     const auto key_label = tencent ? L"SecretKey" : app_id ? prefs.label(L"应用密钥", L"App secret")
         : caiyun ? prefs.label(L"访问令牌（Token）", L"Access token")
-        : niutrans ? prefs.label(L"API 密钥", L"API key") : prefs.label(L"API Key（如需）", L"API key (if required)");
+        : niutrans ? prefs.label(L"API 密钥", L"API key") : webhook ? prefs.label(L"令牌或 JSON 请求头", L"Token or JSON headers")
+        : prefs.label(L"API Key（如需）", L"API key (if required)");
     SetDlgItemTextW(settings, TranslationKeyLabel, key_label);
+    SetDlgItemTextW(settings, ClearTranslationKey, webhook ? prefs.label(L"清除已存凭据", L"Clear credentials")
+                                                         : prefs.label(L"清除已存密钥", L"Clear saved key"));
+    SendDlgItemMessageW(settings, TranslationKey, EM_SETCUEBANNER, FALSE,
+        reinterpret_cast<LPARAM>(prefs.label(L"留空保留该接口的凭据", L"Leave blank to keep saved credentials")));
     SendDlgItemMessageW(settings, TranslationEndpoint, EM_SETCUEBANNER, FALSE,
                         reinterpret_cast<LPARAM>(hints[static_cast<size_t>(protocol)]));
     const bool azure = protocol == TranslationProtocol::Microsoft;
@@ -43,13 +51,16 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
     for (const auto id : {TranslationEndpointLabel, TranslationEndpoint, TranslationKeyLabel, TranslationKey, ClearTranslationKey})
         ShowWindow(GetDlgItem(settings, id), offline ? SW_HIDE : SW_SHOWNA);
     for (const auto id : {TranslationModelLabel, TranslationModel})
-        ShowWindow(GetDlgItem(settings, id), azure || offline || app_id || caiyun || niutrans ? SW_HIDE : SW_SHOWNA);
+        ShowWindow(GetDlgItem(settings, id), azure || offline || app_id || caiyun || niutrans || webhook ? SW_HIDE : SW_SHOWNA);
     for (const auto id : {FetchTranslationModels, PickTranslationModel})
         ShowWindow(GetDlgItem(settings, id), translation_uses_model(protocol) ? SW_SHOWNA : SW_HIDE);
     for (const auto id : {TranslationRegionLabel, TranslationRegion}) ShowWindow(GetDlgItem(settings, id), azure ? SW_SHOWNA : SW_HIDE);
     for (const auto id : {TranslationTmtRegionLabel, TranslationTmtRegion}) ShowWindow(GetDlgItem(settings, id), tencent ? SW_SHOWNA : SW_HIDE);
     for (const auto id : {TranslationAppIdLabel, TranslationAppId}) ShowWindow(GetDlgItem(settings, id), app_id ? SW_SHOWNA : SW_HIDE);
     ShowWindow(GetDlgItem(settings, OfflineSetupHint), offline ? SW_SHOWNA : SW_HIDE);
+    for (const auto id : {WebhookBodyLabel, WebhookBody, WebhookPathLabel, WebhookPath, WebhookPrivacy})
+        ShowWindow(GetDlgItem(settings, id), webhook ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(GetDlgItem(settings, TranslationPrivacy), webhook ? SW_HIDE : SW_SHOWNA);
     const auto privacy = offline ? prefs.label(L"翻译在本机完成。", L"Translation runs on this PC.")
         : translation_uses_model(protocol) ? prefs.label(L"翻译会向服务提交原文。拉取模型只查询列表。",
              L"Translation sends source text. Fetch models only requests the list.")
@@ -79,6 +90,16 @@ bool Settings::ModelChoices::same_endpoint(const TranslationProfile& profile) co
 
 bool Settings::ModelChoices::matches(const TranslationProfile& profile) const {
     return same_endpoint(profile) && IsEqualGUID(connection.credential_scope, profile.credential_scope);
+}
+
+void Settings::read_webhook_fields(HWND settings, TranslationProfile& profile) {
+    const auto read = [&](int id, std::wstring& value, int limit) {
+        const auto field = GetDlgItem(settings, id);
+        value.resize(static_cast<size_t>(std::min(GetWindowTextLengthW(field), limit)) + 1);
+        value.resize(GetWindowTextW(field, value.data(), static_cast<int>(value.size())));
+    };
+    read(WebhookBody, profile.webhook_body, webhook_body_limit);
+    read(WebhookPath, profile.webhook_path, webhook_path_limit);
 }
 
 void Settings::build_translation_form(const NamedTranslationProfile& service, const wchar_t* key) {
@@ -112,7 +133,8 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
            {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini", L"DeepL", L"Azure Translator",
             prefs_.label(L"离线翻译", L"Offline translation"), prefs_.label(L"百度翻译", L"Baidu Translate"),
             prefs_.label(L"有道批量翻译", L"Youdao Batch Translation"), prefs_.label(L"腾讯云机器翻译 TMT", L"Tencent Cloud TMT"),
-            prefs_.label(L"彩云小译", L"Caiyun Lingocloud"), prefs_.label(L"小牛翻译", L"NiuTrans")},
+            prefs_.label(L"彩云小译", L"Caiyun Lingocloud"), prefs_.label(L"小牛翻译", L"NiuTrans"),
+            prefs_.label(L"自定义 HTTP 翻译", L"Custom HTTP translation")},
            static_cast<int>(profile.protocol));
     check(TranslationEnabled, L"启用此服务", L"Enable this service", {38, 208, 420, 236}, profile.enabled);
     child(L"STATIC", L"", {38, 243, 212, 270}, SS_CENTERIMAGE, TranslationEndpointLabel);
@@ -140,18 +162,30 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
         {532, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL, TranslationTmtRegion, WS_EX_CLIENTEDGE);
     SendMessageW(tmt_region, EM_SETLIMITTEXT, translation_region_limit, 0);
     SendMessageW(tmt_region, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"ap-guangzhou"));
+    child(L"STATIC", prefs_.label(L"JSON 请求模板", L"JSON request template"), {38, 279, 212, 306}, SS_CENTERIMAGE, WebhookBodyLabel);
+    const auto body = child(L"EDIT", profile.webhook_body.c_str(), {215, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
+        WebhookBody, WS_EX_CLIENTEDGE);
+    SendMessageW(body, EM_SETLIMITTEXT, webhook_body_limit, 0);
+    SendMessageW(body, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(webhook_default_body));
     child(L"STATIC", prefs_.label(L"API Key（如需）", L"API key (if required)"),
           {38, 315, 212, 343}, SS_CENTERIMAGE, TranslationKeyLabel);
     const auto key_edit = child(L"EDIT", key, {215, 316, 523, 342}, WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
         TranslationKey, WS_EX_CLIENTEDGE);
     SendMessageW(key_edit, EM_SETLIMITTEXT, translation_key_limit, 0);
-    SendMessageW(key_edit, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(prefs_.label(L"留空保留该接口的密钥", L"Leave blank to keep the saved key")));
     button(ClearTranslationKey, L"清除已存密钥", L"Clear saved key", {532, 315, 703, 343});
     EnableWindow(GetDlgItem(hwnd_, ClearTranslationKey), saved_service);
     child(L"STATIC", prefs_.label(L"支持简体中文、英语、日语和韩语。将离线组件解压到 WSnip 程序旁，再安装所需语言包。",
           L"Supports English, Simplified Chinese, Japanese, and Korean. Extract the component beside WSnip and install the language packs you need."),
           {38, 243, 703, 316}, SS_LEFT, OfflineSetupHint);
     child(L"STATIC", L"", {38, 353, 704, 380}, SS_CENTERIMAGE, TranslationPrivacy);
+    child(L"STATIC", prefs_.label(L"响应路径（可选）", L"Response path (optional)"), {38, 353, 212, 380}, SS_CENTERIMAGE, WebhookPathLabel);
+    const auto path = child(L"EDIT", profile.webhook_path.c_str(), {215, 354, 703, 379}, WS_TABSTOP | ES_AUTOHSCROLL,
+        WebhookPath, WS_EX_CLIENTEDGE);
+    SendMessageW(path, EM_SETLIMITTEXT, webhook_path_limit, 0);
+    SendMessageW(path, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"data.*.text"));
+    child(L"STATIC", prefs_.label(L"翻译时会发送原文。{{texts}} 将每段作为数组元素提交。",
+        L"Translation sends source text. {{texts}} submits the blocks as a JSON array."),
+        {38, 422, 703, 447}, SS_CENTERIMAGE, WebhookPrivacy);
     set_protocol_fields(hwnd_, prefs_, profile.protocol);
     child(L"STATIC", L"", {38, 393, 523, 421}, SS_CENTERIMAGE | SS_ENDELLIPSIS, TranslationStatus);
     button(SaveTranslation, L"保存服务", L"Save service", {532, 393, 703, 421});
@@ -221,6 +255,7 @@ void Settings::translation_command(int id) {
 
     auto connection = translation_form_connection();
     if (connection.protocol == TranslationProtocol::Offline) connection.endpoint.clear();
+    if (connection.protocol == TranslationProtocol::Webhook) read_webhook_fields(hwnd_, connection);
     if (translation_uses_app_id(connection.protocol)) {
         wchar_t app_id[translation_app_id_limit + 1]{};
         GetDlgItemTextW(hwnd_, TranslationAppId, app_id, static_cast<int>(std::size(app_id)));
@@ -264,7 +299,8 @@ void Settings::translation_command(int id) {
         connection.region = region;
     }
     connection.enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
-    if (connection.enabled && !valid_translation_profile(connection)) {
+    if (connection.enabled && (!valid_translation_profile(connection) ||
+        (connection.protocol == TranslationProtocol::Webhook && !valid_webhook_template(connection)))) {
         if (translation_uses_model(connection.protocol))
             translation_status(L"请输入有效的接口地址和模型名称。", L"Enter a valid endpoint URL and model name.");
         else if (connection.protocol == TranslationProtocol::Microsoft)
@@ -273,6 +309,8 @@ void Settings::translation_command(int id) {
             translation_status(L"请核对接口地址、SecretId 和地域。", L"Check the endpoint URL, SecretId, and region.");
         else if (translation_uses_app_id(connection.protocol))
             translation_status(L"请核对接口地址和应用 ID。", L"Check the endpoint URL and app ID.");
+        else if (connection.protocol == TranslationProtocol::Webhook)
+            translation_status(L"请核对接口地址、JSON 模板和响应路径。", L"Check the URL, JSON template and response path.");
         else translation_status(L"请输入有效的接口地址。", L"Enter a valid endpoint URL.");
         return;
     }
@@ -291,7 +329,10 @@ void Settings::translation_command(int id) {
     const bool key_saved = !has_key || save_translation_key(connection, key);
     SecureZeroMemory(key, sizeof(key));
     if (!key_saved) {
-        translation_status(L"无法保存密钥，请核对地址和密钥。", L"Couldn't save the key. Check the endpoint and API key.");
+        if (connection.protocol == TranslationProtocol::Webhook) {
+            translation_status(L"请核对地址和令牌或 JSON 请求头。", L"Check the URL and the token or JSON headers.");
+            SetFocus(GetDlgItem(hwnd_, TranslationKey));
+        } else translation_status(L"无法保存密钥，请核对地址和密钥。", L"Couldn't save the key. Check the endpoint and API key.");
         return;
     }
     if (!persist_translation_profiles(std::move(profiles))) {

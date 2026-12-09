@@ -7,8 +7,8 @@ namespace wsnip::win {
 namespace {
 constexpr auto path = L"Software\\WSnip";
 constexpr auto value_name = L"TranslationProfiles";
-constexpr DWORD version = 3;
-constexpr DWORD max_bytes = 64 * 1024;
+constexpr DWORD version = 4;
+constexpr DWORD max_bytes = 128 * 1024;
 
 class Reader {
 public:
@@ -52,6 +52,7 @@ bool valid_entry(const NamedTranslationProfile& entry) {
     return entry.name.size() <= translation_name_limit && profile.endpoint.size() <= translation_endpoint_limit &&
         profile.model.size() <= translation_model_limit && profile.region.size() <= translation_region_limit &&
         profile.app_id.size() <= translation_app_id_limit &&
+        profile.webhook_body.size() <= webhook_body_limit && profile.webhook_path.size() <= webhook_path_limit &&
         profile.protocol < TranslationProtocol::Count &&
         entry.name.find_first_of(L"\r\n") == entry.name.npos &&
         (entry.name.empty() || entry.name.find_first_not_of(L" \t") != entry.name.npos) &&
@@ -84,7 +85,8 @@ std::optional<TranslationProfiles> load_translation_profiles() {
             !input.read(profile.credential_scope) || !input.read(entry.name, translation_name_limit) ||
             !input.read(profile.endpoint, translation_endpoint_limit) || !input.read(profile.model, translation_model_limit) ||
             (format >= 2 && !input.read(profile.region, translation_region_limit)) ||
-            (format >= 3 && !input.read(profile.app_id, translation_app_id_limit)))
+            (format >= 3 && !input.read(profile.app_id, translation_app_id_limit)) ||
+            (format >= 4 && (!input.read(profile.webhook_body, webhook_body_limit) || !input.read(profile.webhook_path, webhook_path_limit))))
             return TranslationProfiles{};
         if (std::ranges::any_of(profiles.entries, [&](const auto& saved) {
                 return IsEqualGUID(saved.connection.credential_scope, profile.credential_scope);
@@ -116,6 +118,8 @@ bool save_translation_profiles(const TranslationProfiles& profiles) {
         append(data, profile.model);
         append(data, profile.region);
         append(data, profile.app_id);
+        append(data, profile.webhook_body);
+        append(data, profile.webhook_path);
     }
 
     HKEY key{};

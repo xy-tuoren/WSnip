@@ -216,6 +216,7 @@ void Settings::build(bool keep_draft) {
         profile.model = model;
         profile.region = region;
         profile.app_id = app_id;
+        if (profile.protocol == TranslationProtocol::Webhook) read_webhook_fields(hwnd_, profile);
         profile.enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
         service.name = name;
     }

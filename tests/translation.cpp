@@ -23,6 +23,7 @@ using namespace std::chrono_literals;
 void signed_translation_tests();
 void caiyun_translation_tests();
 void niutrans_translation_tests();
+void webhook_translation_tests();
 void model_list_tests();
 
 namespace {
@@ -774,6 +775,36 @@ void stored_profiles() {
     check(regional && regional->default_service().connection.region == L"eastus" &&
           regional->default_service().connection.app_id.empty(), "Read version 2 Azure region with no app ID");
 
+    old.clear();
+    constexpr DWORD signed_header[] = {3, 1, 0, 1, static_cast<DWORD>(TranslationProtocol::Tencent)};
+    old_bytes(signed_header, sizeof(signed_header));
+    old_bytes(&test_id, sizeof(test_id));
+    old_text(L"Version 3");
+    old_text(L"");
+    old_text(L"");
+    old_text(L"ap-guangzhou");
+    old_text(L"AKID-example");
+    check(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\WSnip", 0, KEY_SET_VALUE, &settings) == ERROR_SUCCESS,
+          "Open the version 3 profile fixture");
+    const auto signed_saved = RegSetValueExW(settings, L"TranslationProfiles", 0, REG_BINARY, old.data(), static_cast<DWORD>(old.size()));
+    RegCloseKey(settings);
+    check(signed_saved == ERROR_SUCCESS, "Write the version 3 profile fixture");
+    const auto signed_profile = load_translation_profiles();
+    check(signed_profile && signed_profile->default_service().connection.app_id == L"AKID-example" &&
+          signed_profile->default_service().connection.webhook_body.empty() && signed_profile->default_service().connection.webhook_path.empty(),
+          "Read version 3 settings with empty Webhook options");
+
+    TranslationProfile webhook{true, L"https://example.invalid/translate", {}, TranslationProtocol::Webhook, test_id};
+    webhook.webhook_body = LR"({"terms":{{texts}}})";
+    webhook.webhook_path = L"translation.*.text";
+    const TranslationProfiles webhook_profiles{{{L"Custom HTTP", webhook}}, 0};
+    check(save_translation_profiles(webhook_profiles), "Save Webhook templates and paths in version 4 settings");
+    const auto reloaded = load_translation_profiles();
+    check(reloaded && reloaded->default_service().connection.protocol == TranslationProtocol::Webhook &&
+          reloaded->default_service().connection.webhook_body == webhook.webhook_body &&
+          reloaded->default_service().connection.webhook_path == webhook.webhook_path &&
+          IsEqualGUID(reloaded->default_service().connection.credential_scope, webhook.credential_scope), "Reload Webhook options and keep the credential scope");
+
     TranslationProfiles profiles;
     profiles.entries[0] = {L"Legacy", {true, L"https://example.invalid/v1/chat/completions", L"first"}};
     profiles.entries.push_back({L"第二个账户", {false, L"https://example.invalid/v1/chat/completions", L"second",
@@ -948,6 +979,7 @@ int main() {
         signed_translation_tests();
         caiyun_translation_tests();
         niutrans_translation_tests();
+        webhook_translation_tests();
         model_list_tests();
         offline_translation();
         patch_rendering();

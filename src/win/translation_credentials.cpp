@@ -1,5 +1,6 @@
 #include "win/translation_credentials.hpp"
 #include "win/signed_translation.hpp"
+#include "win/webhook_translation.hpp"
 
 #include <bcrypt.h>
 #include <objbase.h>
@@ -40,7 +41,7 @@ namespace {
 std::wstring credential_target(const TranslationProfile& profile, std::wstring_view digest) {
     if (digest.empty()) return {};
     constexpr std::array names{L"ChatCompletions", L"Responses", L"Anthropic", L"Gemini", L"DeepL", L"Microsoft",
-                               L"", L"Baidu", L"Youdao", L"Tencent", L"Caiyun", L"NiuTrans"};
+                               L"", L"Baidu", L"Youdao", L"Tencent", L"Caiyun", L"NiuTrans", L"Webhook"};
     static_assert(names.size() == static_cast<size_t>(TranslationProtocol::Count));
     const auto index = static_cast<size_t>(profile.protocol);
     if (index >= names.size() || !*names[index]) return {};
@@ -96,7 +97,8 @@ bool valid_translation_key(std::wstring_view key) {
 }
 
 bool save_translation_key(const TranslationProfile& profile, std::wstring_view value) {
-    if (value.empty() || !valid_translation_key(value)) return false;
+    if (value.empty() || !(profile.protocol == TranslationProtocol::Webhook ? valid_webhook_credential(value) : valid_translation_key(value)))
+        return false;
     if (translation_uses_app_id(profile.protocol) && !valid_translation_app_id(profile.app_id)) return false;
     TranslationSecret blob{translation_endpoint_digest(profile)};
     auto name = credential_target(profile, blob.value);
