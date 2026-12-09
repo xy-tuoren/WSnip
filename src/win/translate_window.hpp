@@ -18,7 +18,7 @@ class TranslateWindow {
 public:
     TranslateWindow(HWND host, const Preferences& prefs, TranslationHistory* history = nullptr);
     ~TranslateWindow();
-    bool open(HWND foreground, Point anchor, Image image = {});
+    bool open(HWND foreground, Point anchor, Image image = {}, std::wstring expected_selection = {});
     bool route(MSG& message);
     HWND window() const { return window_; }
     void activate();
@@ -105,7 +105,7 @@ private:
     HBRUSH panel_{}, field_{};
     COLORREF ink_{}, panel_color_{}, field_color_{};
     int dpi_{96};
-    bool closing_{}, translated_ready_{};
+    bool closing_{}, translated_ready_{}, translate_selection_on_open_{};
     Job job_{Job::Idle};
     std::mutex chunks_mutex_;
     std::array<PendingResponse, translation_service_limit> pending_;

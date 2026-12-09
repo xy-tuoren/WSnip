@@ -42,7 +42,7 @@ TranslateWindow::~TranslateWindow() {
     if (field_) DeleteObject(field_);
 }
 
-bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
+bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstring expected_selection) {
     image_ = std::move(image);
     const bool screenshot = !image_.empty();
     panoramic_ = screenshot && (image_.height() >= 3LL * image_.width() || image_.width() >= 3LL * image_.height());
@@ -160,9 +160,11 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
         activate();
     } else {
         job_ = Job::Selection;
-        worker_ = std::jthread([this, foreground, window = window_](std::stop_token stop) {
+        translate_selection_on_open_ = !expected_selection.empty();
+        worker_ = std::jthread([this, foreground, window = window_, expected = std::move(expected_selection)](std::stop_token stop) {
             try {
                 if (!stop.stop_requested()) selection_ = selected_text(foreground);
+                if (!expected.empty() && selection_ != expected) selection_.clear();
                 if (!stop.stop_requested()) pending_edit_ = editable_selection(foreground, selection_);
             } catch (...) {}
             PostMessageW(window, worker_done, 0, 0);

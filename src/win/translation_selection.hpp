@@ -25,7 +25,7 @@ struct EditableSelection {
 
 enum class ReplaceSelectionStatus { Complete, TargetChanged, InvalidText, Failed, Canceled };
 
-std::wstring selected_text(HWND foreground);
+std::wstring selected_text(HWND foreground, const RECT* required_area = nullptr);
 std::optional<EditableSelection> editable_input(HWND foreground, HWND expected_control = nullptr);
 std::optional<EditableSelection> editable_selection(HWND foreground, std::wstring_view selected);
 ReplaceSelectionStatus replace_selection(const EditableSelection& selection, HWND translator,

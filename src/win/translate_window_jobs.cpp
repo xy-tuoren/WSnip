@@ -283,9 +283,12 @@ void TranslateWindow::finished() {
         update_source_speech();
         selection_.clear();
         selection_.shrink_to_fit();
-        if (hint) status(L"未取得选区，可输入或粘贴原文。", L"No selection available. Enter or paste source text.");
+        if (hint && translate_selection_on_open_)
+            status(L"选区已变化，请重新划词。", L"The selection changed. Select the text again.");
+        else if (hint) status(L"未取得选区，可输入或粘贴原文。", L"No selection available. Enter or paste source text.");
         else status(L"已读取选区。点击翻译发送原文。", L"Selection loaded. Choose Translate to send it.");
         activate();
+        if (!hint && translate_selection_on_open_) start();
         return;
     }
     job_ = Job::Idle;

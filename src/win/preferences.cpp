@@ -53,6 +53,7 @@ void Preferences::load() {
     const auto preview = read_number(L"QuickPreviewMode", 1);
     quick_preview = preview <= static_cast<DWORD>(QuickPreviewMode::All)
         ? static_cast<QuickPreviewMode>(preview) : QuickPreviewMode::SavesAndDisplay;
+    selection_bubble = read_number(L"SelectionBubble", 0) != 0;
     const auto input_target = read_number(L"InputTranslationTarget", 0);
     input_translation_target = input_target <= std::size(translation_languages) ? static_cast<int>(input_target) : 0;
     const auto image_format = read_number(L"ImageFormat", 0);
@@ -92,6 +93,7 @@ void Preferences::save() const {
     number(L"SaveAt100Percent", save_at_100_percent);
     number(L"OcrPresentation", static_cast<DWORD>(ocr_presentation));
     number(L"OcrLanguage", static_cast<DWORD>(ocr_language));
+    number(L"SelectionBubble", selection_bubble);
     number(L"InputTranslationTarget", static_cast<DWORD>(input_translation_target));
     number(L"DelaySeconds", static_cast<DWORD>(delay_seconds));
     number(L"FullscreenAction", static_cast<DWORD>(fullscreen_action));

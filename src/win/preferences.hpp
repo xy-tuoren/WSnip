@@ -39,6 +39,7 @@ struct Preferences {
     OcrLanguage ocr_language{OcrLanguage::Profile};
     TranslationProfiles translation_profiles;
     int input_translation_target{};
+    bool selection_bubble{};
     int delay_seconds{3};
     FullscreenAction fullscreen_action{FullscreenAction::Copy};
     QuickPreviewMode quick_preview{QuickPreviewMode::SavesAndDisplay};

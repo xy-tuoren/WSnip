@@ -21,7 +21,7 @@ enum ControlId {
     ResetId, CloseId, RecordingCursorId, OcrPresentationId, OcrLanguageId, TranslationEnabled, TranslationEndpoint,
     TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
     FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, TranslationProtocolId, TranslationServiceId,
-    TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel, InputTranslationTarget, ShortcutFirst = 140,
+    TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel, InputTranslationTarget, SelectionBubbleId, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -79,6 +79,10 @@ Settings::~Settings() {
 }
 
 int Settings::units(int value) const { return dip(value, dpi_); }
+
+void Settings::refresh_selection_bubble() {
+    if (hwnd_) SendDlgItemMessageW(hwnd_, SelectionBubbleId, BM_SETCHECK, prefs_.selection_bubble ? BST_CHECKED : BST_UNCHECKED, 0);
+}
 
 bool Settings::open(int tab) {
     const bool change_tab = tab >= 0 && tab != selected_tab_;
@@ -326,6 +330,10 @@ void Settings::build(bool keep_draft) {
         label(L"绑定「翻译并替换」快捷键后，默认服务会收到选中文字或整个输入框的文字。",
               L"Set a shortcut in Shortcuts. The default service receives the selection or the whole field.", {38, 285, 703, 318});
         label(L"再按一次快捷键可取消。", L"Press the shortcut again to cancel.", {38, 318, 703, 350});
+        check(SelectionBubbleId, L"划词后显示悬浮译标", L"Show a translation button after selecting text",
+              {38, 358, 703, 386}, prefs_.selection_bubble);
+        label(L"拖选或双击选词后，点击译标才会发起翻译。",
+              L"After dragging or double-clicking to select text, click the button to translate.", {38, 391, 703, 424});
     } else {
         label(L"翻译服务", L"Translation service", {38, 102, 212, 130});
         const auto selector = child(WC_COMBOBOXW, L"", {215, 103, 523, 267}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, TranslationServiceId);
@@ -589,7 +597,10 @@ void Settings::command(int id, int notice, HWND control) {
         else if (id == OcrLanguageId) prefs_.ocr_language = static_cast<OcrLanguage>(selection);
         else return;
     } else if (notice == BN_CLICKED) {
-        if (id == ClipboardPathsId) {
+        if (id == SelectionBubbleId) {
+            prefs_.selection_bubble = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
+        } else if (id == ClipboardPathsId) {
             prefs_.adaptive_image_clipboard = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
             PostMessageW(host_, clipboard_preference_changed, 0, 0);
         } else if (id == SnapId || id == HintsId || id == LaunchId || id == RecordingCursorId || id == SaveAt100PercentId) {

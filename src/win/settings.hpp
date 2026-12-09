@@ -12,6 +12,7 @@ public:
     Settings(HWND host, Preferences& preferences, RegisterShortcut register_shortcut);
     ~Settings();
     bool open(int tab = -1);
+    void refresh_selection_bubble();
     HWND window() const { return hwnd_; }
 
 private:

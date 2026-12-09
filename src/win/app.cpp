@@ -12,6 +12,7 @@
 #include "win/pin.hpp"
 #include "win/quick_preview.hpp"
 #include "win/recording_session.hpp"
+#include "win/selection_bubble.hpp"
 #include "win/settings.hpp"
 #include "win/shelf.hpp"
 #include "win/text_note.hpp"
@@ -133,7 +134,9 @@ private:
     void end_countdown(bool capture);
     void paint_countdown(HWND window);
     void open_settings(int tab = -1);
-    void open_translation();
+    void open_translation(std::optional<SelectionBubble::Source> selection = {});
+    bool suppress_selection_bubble() const;
+    void sync_selection_bubble();
     void toggle_shelf();
     bool open_collage(std::vector<CollageSource> sources);
     void finish_overlay();
@@ -174,6 +177,7 @@ private:
     std::unique_ptr<OcrWindow> ocr_;
     TranslationHistory translation_history_;
     InputTranslation input_translation_;
+    SelectionBubble selection_bubble_;
     std::unique_ptr<TranslateWindow> translate_, screenshot_translate_;
     std::vector<std::unique_ptr<Pin>> pins_;
     std::array<bool, default_hotkeys.size()> registered_{};
@@ -210,6 +214,7 @@ int App::run(const Arguments& args) {
                                                           entry.modifiers | MOD_NOREPEAT, entry.key) != FALSE;
     }
     tray_icon(NIM_ADD);
+    sync_selection_bubble();
     if (!args.file.empty()) {
         auto image = load_image(args.file);
         if (image.empty()) report(L"无法打开图片。", L"Couldn't open the image.");
@@ -282,7 +287,25 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp >= shortcut_base && wp - shortcut_base < commands.size()) act(commands[wp - shortcut_base]);
         return 0;
     }
+    case selection_bubble_preference_changed: sync_selection_bubble(); return 0;
+    case selection_bubble_pointer: selection_bubble_.pointer(wp, lp, suppress_selection_bubble()); return 0;
+    case selection_bubble_ready: selection_bubble_.finish(suppress_selection_bubble(), prefs_); return 0;
+    case selection_bubble_action:
+        if (!selection_bubble_.owns(reinterpret_cast<HWND>(lp)) || suppress_selection_bubble()) return 0;
+        if (wp == SelectionBubble::Translate) {
+            if (auto selection = selection_bubble_.take()) open_translation(std::move(selection));
+        } else if (wp == SelectionBubble::Settings) {
+            selection_bubble_.dismiss();
+            open_settings(2);
+        } else if (wp == SelectionBubble::Disable) {
+            prefs_.selection_bubble = false;
+            prefs_.save();
+            sync_selection_bubble();
+            if (settings_) settings_->refresh_selection_bubble();
+        }
+        return 0;
     case WM_TIMER:
+        if (wp == selection_bubble_probe_timer) selection_bubble_.probe(suppress_selection_bubble());
         if (wp == delay_timer && countdown_) {
             const auto now = GetTickCount64();
             if (now >= deadline_) end_countdown(true);
@@ -371,6 +394,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CLOSE: DestroyWindow(host_); return 0;
     case WM_DESTROY:
+        selection_bubble_.enable(nullptr, false);
         input_translation_.cancel();
         clipboard_.close(host_);
         tray_icon(NIM_DELETE);
@@ -399,6 +423,7 @@ void App::tray_icon(DWORD operation) {
 
 void App::menu(Point location) {
     if (history_menu_) return;
+    selection_bubble_.dismiss();
     std::unique_ptr<std::remove_pointer_t<HMENU>, decltype(&DestroyMenu)> owner(CreatePopupMenu(), DestroyMenu);
     const auto popup = owner.get();
     if (!popup) return;
@@ -489,6 +514,7 @@ bool App::act_history(UINT command, const HistoryMenu& menu, bool pin, bool prev
 }
 
 void App::act(Command command) {
+    if (prefs_.selection_bubble) selection_bubble_.dismiss();
     switch (command) {
     case Command::Region: start_capture(false, false); break;
     case Command::Scroll:
@@ -613,11 +639,27 @@ bool App::open_collage(std::vector<CollageSource> sources) {
     return true;
 }
 
-void App::open_translation() {
+bool App::suppress_selection_bubble() const {
+    return popup_ || long_shot_ || recording_ || countdown_ || reporting_ || history_menu_ || translate_;
+}
+
+void App::sync_selection_bubble() {
+    if (selection_bubble_.enable(host_, prefs_.selection_bubble)) return;
+    prefs_.selection_bubble = false;
+    prefs_.save();
+    if (settings_) {
+        settings_->refresh_selection_bubble();
+        report(L"无法启用悬浮译标。", L"Couldn't enable the selection translation button.");
+    }
+}
+
+void App::open_translation(std::optional<SelectionBubble::Source> selection) {
     if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
     if (translate_) { translate_->activate(); return; }
     auto window = std::make_unique<TranslateWindow>(host_, prefs_, &translation_history_);
-    if (window->open(GetForegroundWindow(), screen_cursor())) translate_ = std::move(window);
+    const auto source = selection ? selection->window : GetForegroundWindow();
+    const auto anchor = selection ? selection->anchor : screen_cursor();
+    if (window->open(source, anchor, {}, selection ? std::move(selection->text) : std::wstring{})) translate_ = std::move(window);
     else report(L"无法打开翻译窗口。", L"Couldn't open text translation.");
 }
 
