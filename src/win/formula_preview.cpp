@@ -41,6 +41,65 @@ struct MathBox {
     }
 };
 
+wchar_t grid_fence(std::wstring_view environment) {
+    if (environment == L"pmatrix") return L'(';
+    if (environment == L"bmatrix") return L'[';
+    if (environment == L"Bmatrix" || environment == L"cases") return L'{';
+    if (environment == L"vmatrix") return L'|';
+    if (environment == L"Vmatrix") return L'‖';
+    return 0;
+}
+
+void draw_grid_fence(MathBox& box, wchar_t fence, float outer, float inward, float top, float bottom, float size) {
+    const auto point = [&](float x, float y) { return D2D1::Point2F(outer + inward * x, y); };
+    const auto line = [&](float x0, float y0, float x1, float y1) {
+        const auto a = point(x0, y0), b = point(x1, y1);
+        box.line(a.x, a.y, b.x, b.y);
+    };
+    const auto curve = [&](D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F c, D2D1_POINT_2F d) {
+        auto previous = a;
+        for (int i = 1; i <= 8; ++i) {
+            const auto t = i / 8.0f, u = 1 - t;
+            const auto blend = [&](float v0, float v1, float v2, float v3) {
+                return u * u * u * v0 + 3 * u * u * t * v1 + 3 * u * t * t * v2 + t * t * t * v3;
+            };
+            const auto next = D2D1::Point2F(blend(a.x, b.x, c.x, d.x), blend(a.y, b.y, c.y, d.y));
+            line(previous.x, previous.y, next.x, next.y);
+            previous = next;
+        }
+    };
+    const float width = size * 0.29f;
+    const float height = bottom - top;
+    switch (fence) {
+    case L'(':
+        curve({width, top}, {0, top + height * 0.21f}, {0, bottom - height * 0.21f}, {width, bottom});
+        break;
+    case L'{': {
+        const auto middle = (top + bottom) * 0.5f;
+        const auto shoulder = std::min(height / 4, size * 0.42f);
+        const auto x = width * 0.55f;
+        curve({width, top}, {x, top}, {x, top + shoulder * 0.35f}, {x, top + shoulder});
+        line(x, top + shoulder, x, middle - shoulder);
+        curve({x, middle - shoulder}, {x, middle - shoulder * 0.36f}, {x * 0.48f, middle}, {0, middle});
+        curve({0, middle}, {x * 0.48f, middle}, {x, middle + shoulder * 0.36f}, {x, middle + shoulder});
+        line(x, middle + shoulder, x, bottom - shoulder);
+        curve({x, bottom - shoulder}, {x, bottom - shoulder * 0.35f}, {x, bottom}, {width, bottom});
+        break;
+    }
+    case L'[':
+        line(width, top, 0, top);
+        line(0, top, 0, bottom);
+        line(0, bottom, width, bottom);
+        break;
+    case L'‖':
+        line(width * 0.57f, top, width * 0.57f, bottom);
+        [[fallthrough]];
+    case L'|':
+        line(0, top, 0, bottom);
+        break;
+    }
+}
+
 class MathLayout {
 public:
     explicit MathLayout(IDWriteFactory& factory) : factory_(factory) {
@@ -57,6 +116,7 @@ public:
         case Kind::Radical: return radical(part, size);
         case Kind::Scripts: return scripts(part, size);
         case Kind::Break: return {};
+        case Kind::Grid: return grid(part, size);
         }
         return {};
     }
@@ -95,6 +155,75 @@ private:
         if (lines.children.empty()) return line;
         finish();
         return lines;
+    }
+
+    MathBox grid(const FormulaPart& part, float size) {
+        if (part.children.empty()) return {};
+        const bool cases = part.text == L"cases";
+        const bool aligned = part.text == L"aligned";
+        const bool equations = aligned || part.text == L"gathered";
+        const bool compact = part.text == L"smallmatrix";
+        const float inner = std::max(8.0f, size * (equations ? 1.0f : compact ? 0.66f : 0.88f));
+        const float row_gap = inner * 0.13f;
+        const auto col_gap = [&](size_t column) {
+            if (aligned) return inner * (column % 2 == 0 ? 0.12f : 1.0f);
+            return inner * (cases ? 0.82f : 0.57f);
+        };
+        struct GridRow { float above, below; std::vector<MathBox> cells; };
+        std::vector<GridRow> rows;
+        std::vector<float> widths;
+        float height = 0;
+        for (const auto& row : part.children) {
+            GridRow measured{inner * 0.72f, inner * 0.21f, {}};
+            if (widths.size() < row.children.size()) widths.resize(row.children.size());
+            for (size_t column = 0; column < row.children.size(); ++column) {
+                auto cell = measure(row.children[column], inner);
+                widths[column] = std::max(widths[column], cell.width);
+                measured.above = std::max(measured.above, cell.above);
+                measured.below = std::max(measured.below, cell.below);
+                measured.cells.push_back(std::move(cell));
+            }
+            if (!rows.empty()) height += row_gap;
+            height += measured.above + measured.below;
+            rows.push_back(std::move(measured));
+        }
+        float content_width = 0;
+        for (size_t column = 0; column < widths.size(); ++column) {
+            if (column > 0) content_width += col_gap(column - 1);
+            content_width += widths[column];
+        }
+        const auto fence = grid_fence(part.text);
+        const auto left = fence ? size * 0.53f : 0.0f;
+        const auto right = fence && !cases ? size * 0.53f : 0.0f;
+        const auto top = -height * 0.5f - size * 0.22f;
+        const auto fence_pad = fence ? size * 0.12f : 0.0f;
+        MathBox box;
+        box.width = left + content_width + right;
+        box.above = -top + fence_pad;
+        box.below = std::max(0.0f, top + height + fence_pad);
+        float y = top;
+        for (auto& row : rows) {
+            y += row.above;
+            float x = left;
+            for (size_t column = 0; column < row.cells.size(); ++column) {
+                auto& cell = row.cells[column];
+                const auto spare = widths[column] - cell.width;
+                auto offset = spare * 0.5f;
+                if (cases || (aligned && column % 2 == 1)) offset = 0;
+                else if (aligned) offset = spare;
+                box.place(std::move(cell), x + offset, y);
+                x += widths[column] + col_gap(column);
+            }
+            y += row.below + row_gap;
+        }
+        if (fence) {
+            box.rule = std::max(0.95f, size * 0.048f);
+            const auto inset = size * 0.085f;
+            const auto bottom = top + height + fence_pad;
+            draw_grid_fence(box, fence, inset, 1, top - fence_pad, bottom, size);
+            if (!cases) draw_grid_fence(box, fence, box.width - inset, -1, top - fence_pad, bottom, size);
+        }
+        return box;
     }
 
     MathBox fraction(const FormulaPart& part, float size) {

@@ -1,5 +1,7 @@
 #include "core/formula.hpp"
 
+#include <algorithm>
+#include <iterator>
 #include <optional>
 #include <utility>
 
@@ -144,6 +146,27 @@ std::wstring convert(std::wstring_view recognized, int depth) {
 
 using Kind = FormulaPart::Kind;
 
+constexpr std::wstring_view grid_environments[]{
+    L"matrix", L"pmatrix", L"bmatrix", L"Bmatrix", L"vmatrix", L"Vmatrix", L"smallmatrix", L"cases", L"aligned", L"gathered",
+};
+
+bool end_command(std::wstring_view input) {
+    return input.starts_with(L"\\end") && (input.size() == 4 || !ascii_letter(input[4]));
+}
+
+bool cell_boundary(std::wstring_view input) {
+    return input.starts_with(L'&') || input.starts_with(L"\\\\") || end_command(input);
+}
+
+std::wstring_view environment_name(std::wstring_view& input) {
+    if (!input.starts_with(L'{')) return {};
+    const auto end = input.find(L'}');
+    if (end == input.npos) return {};
+    const auto name = input.substr(1, end - 1);
+    input.remove_prefix(end + 1);
+    return name;
+}
+
 FormulaPart literal(std::wstring_view value) { return {Kind::Text, std::wstring(value), {}}; }
 
 FormulaPart with_children(Kind kind, FormulaPart first, FormulaPart second, std::optional<FormulaPart> third = std::nullopt) {
@@ -159,12 +182,19 @@ class FormulaReader {
 public:
     explicit FormulaReader(std::wstring_view input) : input_(input) {}
 
-    FormulaPart row(int depth = 0, wchar_t delimiter = L'\0') {
+    FormulaPart row(int depth = 0, wchar_t delimiter = L'\0', bool grid_cell = false) {
         FormulaPart result{Kind::Row, {}, {}};
         while (!input_.empty()) {
             if (delimiter && input_.front() == delimiter) {
                 input_.remove_prefix(1);
                 break;
+            }
+            if (grid_cell) {
+                if (cell_boundary(input_)) break;
+                if (space(input_.front())) {
+                    input_.remove_prefix(1);
+                    continue;
+                }
             }
             auto part = atom(depth);
             if (part.kind != Kind::Break && depth < 12) part = attach_scripts(std::move(part), depth);
@@ -180,9 +210,37 @@ private:
         while (!input_.empty() && !newline(input_.front()) && space(input_.front())) input_.remove_prefix(1);
     }
 
+    std::optional<FormulaPart> grid(int depth) {
+        auto body = input_;
+        const auto name = environment_name(body);
+        if (std::ranges::find(grid_environments, name) == std::end(grid_environments)) return {};
+        input_ = body;
+        FormulaPart result{Kind::Grid, std::wstring(name), {}};
+        while (!input_.empty()) {
+            while (!input_.empty() && space(input_.front())) input_.remove_prefix(1);
+            if (input_.empty() || end_command(input_)) break;
+            FormulaPart line{Kind::Row, {}, {}};
+            for (;;) {
+                line.children.push_back(row(depth + 1, L'\0', true));
+                if (!input_.starts_with(L'&')) break;
+                input_.remove_prefix(1);
+            }
+            result.children.push_back(std::move(line));
+            if (!input_.starts_with(L"\\\\")) break;
+            input_.remove_prefix(2);
+        }
+        if (end_command(input_)) {
+            auto tail = input_.substr(4);
+            while (!tail.empty() && space(tail.front())) tail.remove_prefix(1);
+            if (environment_name(tail) == name) input_ = tail;
+        }
+        return result;
+    }
+
     FormulaPart argument(int depth) {
         skip_spaces();
-        if (input_.empty() || newline(input_.front()) || std::wstring_view(L"}^_").find(input_.front()) != std::wstring_view::npos)
+        if (input_.empty() || newline(input_.front()) || cell_boundary(input_) ||
+            std::wstring_view(L"}^_").find(input_.front()) != std::wstring_view::npos)
             return {};
         return atom(depth + 1);
     }
@@ -258,6 +316,8 @@ private:
             }
             auto body = argument(depth);
             if (body.kind != Kind::Text || !body.text.empty()) return with_children(Kind::Radical, std::move(body), std::move(index));
+        } else if (command == L"begin") {
+            if (auto table = grid(depth)) return std::move(*table);
         } else if (command == L"left" || command == L"right") {
             if (!input_.empty() && input_.front() == L'.') input_.remove_prefix(1);
             return {};

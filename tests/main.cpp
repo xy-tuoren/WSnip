@@ -102,6 +102,27 @@ void formula_conversion() {
           "Grouped powers and subscripts share a base and an indexed root retains its index");
     check(parse_formula(L"\\frac{a}").children.front().text == L"\\frac",
           "Incomplete formula edits show the unfinished command");
+    const auto matrix = parse_formula(LR"(\begin{bmatrix}
+        \frac{1}{2} & \sqrt{x} \\
+        2 & \text{A \& B} \\
+        \end{bmatrix} + y)");
+    check(matrix.children.size() == 2 && matrix.children[0].kind == Math::Grid &&
+          matrix.children[0].text == L"bmatrix" && matrix.children[0].children.size() == 2 && matrix.children[1].text == L" + y",
+          "Matrix rows ignore source newlines and may be embedded within a larger expression");
+    const auto& rows = matrix.children[0].children;
+    check(rows[0].children.size() == 2 && rows[1].children.size() == 2 &&
+          rows[0].children[0].children[0].kind == Math::Fraction && rows[0].children[1].children[0].kind == Math::Radical &&
+          rows[1].children[1].children[0].children[0].text == L"A & B",
+          "Cells retain nested math and escaped ampersands");
+    const auto aligned = parse_formula(LR"(\begin{aligned} x &= \begin{pmatrix} a&b \\ c&d \end{pmatrix} \\ xyz &= 12 \end{aligned})");
+    const auto& alignment = aligned.children[0].children;
+    check(aligned.children[0].text == L"aligned" && alignment.size() == 2 && alignment[0].children.size() == 2 &&
+          alignment[1].children.size() == 2 && alignment[0].children[1].children[1].text == L"pmatrix",
+          "A nested matrix cannot end or split the outer aligned equation");
+    const auto incomplete = parse_formula(LR"(\begin{cases} x&)");
+    check(incomplete.children[0].kind == Math::Grid && incomplete.children[0].children.size() == 1 &&
+          incomplete.children[0].children[0].children.size() == 2 && incomplete.children[0].children[0].children[1].children.empty(),
+          "An unfinished cases environment displays the cells typed so far");
     check(wrap_formula(L"```latex\r\n$$\r\nx^2\r\n$$\r\n```", FormulaWrap::InlineDollar) == L"$x^2$" &&
           wrap_formula(L"$x^2$", FormulaWrap::DisplayBrackets) == L"\\[\r\nx^2\r\n\\]" &&
           wrap_formula(L" x^2 ", FormulaWrap::DisplayDollar) == L"$$\r\nx^2\r\n$$" &&

@@ -9,10 +9,11 @@ namespace wsnip {
 inline constexpr int formula_character_limit = 4096;
 
 struct FormulaPart {
-    enum class Kind { Text, Row, Fraction, Radical, Scripts, Break };
+    enum class Kind { Text, Row, Fraction, Radical, Scripts, Break, Grid };
     Kind kind{Kind::Text};
     std::wstring text;
     // Children are {numerator, denominator}, {radicand, index}, or {base, upper, lower}.
+    // A Grid stores its environment name in text and its cells under one Row per grid row.
     std::vector<FormulaPart> children;
 };
 
