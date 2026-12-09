@@ -14,6 +14,7 @@ public:
     ~Settings();
     bool open(int tab = -1);
     void refresh_selection_bubble();
+    void refresh_shelf_trigger();
     HWND window() const { return hwnd_; }
 
 private:

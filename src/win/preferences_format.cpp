@@ -122,6 +122,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("ocrLanguage", settings.ocr_language);
     output.number("inputTranslationTarget", settings.input_translation_target);
     output.boolean("selectionBubble", settings.selection_bubble);
+    output.number("shelfTrigger", settings.shelf_trigger);
     output.number("delaySeconds", settings.delay_seconds);
     output.number("fullscreenAction", settings.fullscreen_action);
     output.number("quickPreview", settings.quick_preview);
@@ -174,6 +175,13 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         !input.string(L"imageTemplate", image_template_limit, draft.image_template) ||
         !input.string(L"watermark", 120, draft.watermark) ||
         !read_hotkeys(*object.Get(), draft.hotkeys)) return false;
+    using JsonMap = ABI::Windows::Foundation::Collections::IMap<HSTRING, json::IJsonValue*>;
+    const HString shelf_key(L"shelfTrigger");
+    ComPtr<JsonMap> fields;
+    ::boolean has_shelf_trigger{};
+    draft.shelf_trigger = ShelfTrigger::Manual;
+    if (FAILED(object.As(&fields)) || FAILED(fields->HasKey(shelf_key.value, &has_shelf_trigger)) ||
+        (has_shelf_trigger && !input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger))) return false;
     if (scope == PreferencesScope::Local) {
         std::wstring folder;
         if (!input.string(L"folder", 32767, folder)) return false;

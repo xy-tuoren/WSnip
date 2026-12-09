@@ -21,7 +21,11 @@ public:
 
     Shelf(HWND host, CaptureHistory& history, const Preferences& prefs, Pin pin, OpenCollage collage, Recognize recognize);
     ~Shelf();
-    bool open();
+    bool open(bool activate, bool persistent);
+    void set_persistent(bool persistent);
+    void history_changed();
+    bool stay_open() const { return persistent_ || stay_open_; }
+    bool interacting() const { return interacting_; }
     bool route(MSG& msg);
     bool track_file(const std::filesystem::path& file, bool copied = false, bool gif = false,
                     std::filesystem::path* saved = nullptr);
@@ -71,10 +75,12 @@ private:
     std::vector<std::wstring> labels_;
     std::vector<size_t> selection_order_;
     int dpi_{96};
+    bool persistent_{};
     bool stay_open_{};
     bool closing_{};
     bool refreshing_{};
     bool interacting_{};
+    bool history_changed_{};
 };
 
 } // namespace wsnip::win

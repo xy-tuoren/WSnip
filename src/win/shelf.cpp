@@ -2,6 +2,7 @@
 
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
+#include "win/shelf_edge.hpp"
 #include "win/text_note.hpp"
 
 #include <shellapi.h>
@@ -12,7 +13,6 @@
 namespace wsnip::win {
 namespace {
 constexpr auto shelf_class = L"WSnip.Shelf";
-constexpr int shelf_width = 790;
 constexpr int shelf_height = 150;
 constexpr size_t visible_slots = max_collage_items;
 
@@ -62,7 +62,7 @@ Shelf::~Shelf() {
 
 int Shelf::units(int size) const { return dip(size, dpi_); }
 
-bool Shelf::open() {
+bool Shelf::open(bool activate, bool persistent) {
     const auto cursor = screen_cursor();
     const auto work = work_area(cursor);
     dpi_ = monitor_dpi(cursor);
@@ -73,22 +73,38 @@ bool Shelf::open() {
     cls.lpfnWndProc = dispatch;
     cls.lpszClassName = shelf_class;
     RegisterClassExW(&cls);
-    const int width = std::min(units(shelf_width), work.width());
+    const int width = std::min(units(shelf_width_dip), work.width());
     const int height = std::min(units(shelf_height), work.height());
     const auto title = prefs_.label(L"WSnip 暂存架", L"WSnip Capture shelf");
     window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_CONTROLPARENT, shelf_class, title, WS_POPUP | WS_BORDER,
                               work.left + (work.width() - width) / 2, work.top, width, height, host_, nullptr, cls.hInstance, this);
     if (!window_ || !controls()) return false;
+    set_persistent(persistent);
     set_excluded_from_capture(window_);
     appearance();
     fonts();
     layout();
     attachments_.load();
     refresh();
-    ShowWindow(window_, SW_SHOW);
-    SetForegroundWindow(window_);
-    SetFocus(list_);
+    ShowWindow(window_, activate ? SW_SHOW : SW_SHOWNOACTIVATE);
+    if (activate) {
+        SetForegroundWindow(window_);
+        SetFocus(list_);
+    }
     return true;
+}
+
+void Shelf::set_persistent(bool persistent) {
+    persistent_ = persistent;
+    const auto button = buttons_[StayOpen - Add];
+    SendMessageW(button, BM_SETCHECK, stay_open() ? BST_CHECKED : BST_UNCHECKED, 0);
+    EnableWindow(button, !persistent);
+}
+
+void Shelf::history_changed() {
+    if (closing_) return;
+    if (interacting_) history_changed_ = true;
+    else refresh();
 }
 
 bool Shelf::controls() {
@@ -319,13 +335,13 @@ void Shelf::make_collage() {
     try { opened = collage_(std::move(sources)); }
     catch (...) { interaction_ended(); throw; }
     interaction_ended();
-    if (opened) { if (!stay_open_) close(); }
+    if (opened) { if (!stay_open()) close(); }
     else status(L"无法打开拼图工作室", L"Couldn't open the collage studio");
 }
 
 bool Shelf::track_file(const std::filesystem::path& file, bool copied, bool gif, std::filesystem::path* saved) {
     const bool added = copied ? attachments_.add_recording_copy(file, gif, saved) : attachments_.add_files(std::span(&file, 1));
-    if (added && !closing_) refresh();
+    if (added) history_changed();
     return added;
 }
 
@@ -368,7 +384,7 @@ void Shelf::begin_drag(int index) {
     interaction_ended();
     if (closing_) return;
     if (FAILED(status_code)) status(L"暂时无法拖出这个文件", L"Couldn't drag this file");
-    else if (status_code == DRAGDROP_S_DROP && !stay_open_ && GetForegroundWindow() != window_) close();
+    else if (status_code == DRAGDROP_S_DROP && !stay_open() && GetForegroundWindow() != window_) close();
 }
 
 void Shelf::command(Button button) {
@@ -416,7 +432,7 @@ void Shelf::recognize_selected() {
     RECT bounds{};
     GetWindowRect(window_, &bounds);
     if (recognize_(std::move(image), handle_point(rect(bounds), Handle::None), GetKeyState(VK_MENU) < 0)) {
-        if (!stay_open_) close();
+        if (!stay_open()) close();
     } else status(L"无法打开识字窗口", L"Couldn't open the OCR window");
 }
 
@@ -432,6 +448,7 @@ void Shelf::interaction_ended() {
     // Drag-and-drop and popup menus run nested message loops. Defer the
     // owning window's destruction until the nested call has returned.
     if (closing_) PostMessageW(host_, shelf_closed, 0, reinterpret_cast<LPARAM>(window_));
+    else if (std::exchange(history_changed_, false)) refresh();
 }
 
 bool Shelf::route(MSG& msg) {
@@ -482,7 +499,7 @@ LRESULT Shelf::message(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CLOSE: close(); return 0;
     case WM_ACTIVATE:
-        if (LOWORD(wp) == WA_INACTIVE && !stay_open_ && !interacting_) close();
+        if (LOWORD(wp) == WA_INACTIVE && !stay_open() && !interacting_) close();
         return 0;
     case WM_SIZE: layout(); return 0;
     case WM_DPICHANGED: {

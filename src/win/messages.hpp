@@ -18,6 +18,7 @@ inline constexpr UINT pin_translate = WM_APP + 13;
 inline constexpr UINT translation_profiles_changed = WM_APP + 14;
 inline constexpr UINT clipboard_preference_changed = WM_APP + 16;
 inline constexpr UINT selection_bubble_preference_changed = WM_APP + 17;
+inline constexpr UINT shelf_trigger_changed = WM_APP + 18;
 inline constexpr UINT show_release_check = WM_APP + 19;
 inline constexpr UINT release_check_finished = WM_APP + 21;
 } // namespace wsnip::win

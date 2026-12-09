@@ -15,6 +15,7 @@
 #include "win/selection_bubble.hpp"
 #include "win/settings.hpp"
 #include "win/shelf.hpp"
+#include "win/shelf_edge.hpp"
 #include "win/text_note.hpp"
 #include "win/translate_window.hpp"
 #include "win/update_checker.hpp"
@@ -140,6 +141,10 @@ private:
     bool suppress_selection_bubble() const;
     void sync_selection_bubble();
     void toggle_shelf();
+    void open_shelf(bool activate);
+    bool can_open_shelf() const;
+    void sync_shelf_trigger(bool show_always = true);
+    void on_shelf_edge_timer();
     bool open_collage(std::vector<CollageSource> sources);
     void finish_overlay();
     bool open_ocr(Image image, Point where, bool alternate, OcrMode mode = OcrMode::Text);
@@ -176,6 +181,8 @@ private:
     std::unique_ptr<win::Settings> settings_;
     UpdateChecker updates_;
     std::unique_ptr<Shelf> shelf_;
+    ShelfEdge shelf_edge_;
+    ShelfTrigger shelf_trigger_{ShelfTrigger::Manual};
     std::unique_ptr<CollageStudio> collage_;
     std::unique_ptr<OcrWindow> ocr_;
     TranslationHistory translation_history_;
@@ -218,6 +225,7 @@ int App::run(const Arguments& args) {
     }
     tray_icon(NIM_ADD);
     sync_selection_bubble();
+    sync_shelf_trigger(args.command != Command::OpenShelf);
     if (!args.file.empty()) {
         auto image = load_image(args.file);
         if (image.empty()) report(L"无法打开图片。", L"Couldn't open the image.");
@@ -293,6 +301,9 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case selection_bubble_preference_changed: sync_selection_bubble(); return 0;
+    case shelf_trigger_changed: sync_shelf_trigger(); return 0;
+    case shelf_edge_pointer: shelf_edge_.pointer_changed(!shelf_ && can_open_shelf()); return 0;
+    case WM_DISPLAYCHANGE: shelf_edge_.display_changed(); break;
     case selection_bubble_pointer: selection_bubble_.pointer(wp, lp, suppress_selection_bubble()); return 0;
     case selection_bubble_ready: selection_bubble_.finish(suppress_selection_bubble(), prefs_); return 0;
     case selection_bubble_action:
@@ -310,6 +321,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_TIMER:
+        if (wp == shelf_edge_timer) on_shelf_edge_timer();
         if (wp == selection_bubble_probe_timer) selection_bubble_.probe(suppress_selection_bubble());
         if (wp == delay_timer && countdown_) {
             const auto now = GetTickCount64();
@@ -364,7 +376,10 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (settings_ && settings_->window() == reinterpret_cast<HWND>(lp)) settings_.reset();
         return 0;
     case shelf_closed:
-        if (shelf_ && shelf_->window() == reinterpret_cast<HWND>(lp)) shelf_.reset();
+        if (shelf_ && shelf_->window() == reinterpret_cast<HWND>(lp)) {
+            shelf_.reset();
+            shelf_edge_.panel_closed();
+        }
         return 0;
     case collage_closed:
         if (collage_ && collage_->window() == reinterpret_cast<HWND>(lp)) collage_.reset();
@@ -399,6 +414,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CLOSE: DestroyWindow(host_); return 0;
     case WM_DESTROY:
+        shelf_edge_.enable(nullptr, false);
         selection_bubble_.enable(nullptr, false);
         input_translation_.cancel();
         clipboard_.close(host_);
@@ -510,6 +526,7 @@ bool App::act_history(UINT command, const HistoryMenu& menu, bool pin, bool prev
     } else if (command == HistoryMenu::clear_history) {
         if (history_preview_) SendMessageW(history_preview_->window(), WM_CLOSE, 0, 0);
         if (!history_.clear()) report(L"部分截图未能删除。", L"Some captures couldn't be removed.");
+        if (shelf_) shelf_->history_changed();
     } else if (command == HistoryMenu::toggle_history) {
         prefs_.capture_history = !prefs_.capture_history;
         prefs_.save();
@@ -590,7 +607,7 @@ void App::act(Command command) {
 
 void App::start_capture(bool pin, bool use_last, std::optional<Output> start_action) {
     if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
-    if (shelf_) shelf_->close();
+    if (shelf_ && shelf_trigger_ != ShelfTrigger::Always) shelf_->close();
     if (quick_preview_.visible()) { quick_preview_.close(); DwmFlush(); }
     const auto screen = desktop_bounds();
     auto candidates = capture_candidates(screen);
@@ -628,16 +645,58 @@ void App::full_screen() {
     else if (save && !saved) report(L"无法保存截图。", L"Couldn't save the screenshot.");
 }
 
+bool App::can_open_shelf() const {
+    return !popup_ && !countdown_ && !long_shot_ && !recording_ && !reporting_ && !history_menu_;
+}
+
 void App::toggle_shelf() {
-    if (popup_ || countdown_ || long_shot_ || recording_ || reporting_) return;
+    if (!can_open_shelf()) return;
     if (shelf_) { shelf_->close(); return; }
+    open_shelf(true);
+}
+
+void App::open_shelf(bool activate) {
+    if (shelf_ || !can_open_shelf()) return;
     shelf_ = std::make_unique<Shelf>(host_, history_, prefs_, [this](Image image) { add_pin(std::move(image)); },
         [this](std::vector<CollageSource> sources) { return open_collage(std::move(sources)); },
         [this](Image image, Point where, bool alternate) { return open_ocr(std::move(image), where, alternate); });
-    if (!shelf_->open()) {
+    if (!shelf_->open(activate, shelf_trigger_ == ShelfTrigger::Always)) {
         shelf_.reset();
-        report(L"无法打开暂存架。", L"Couldn't open the capture shelf.");
+        if (activate) report(L"无法打开暂存架。", L"Couldn't open the capture shelf.");
+    } else if (!activate && shelf_trigger_ == ShelfTrigger::Hover) {
+        shelf_edge_.watch_panel(shelf_->window());
     }
+}
+
+void App::sync_shelf_trigger(bool show_always) {
+    if (!shelf_edge_.enable(host_, prefs_.shelf_trigger == ShelfTrigger::Hover)) {
+        prefs_.shelf_trigger = ShelfTrigger::Manual;
+        prefs_.save();
+        if (settings_) {
+            settings_->refresh_shelf_trigger();
+            report(L"无法启用暂存架悬停。", L"Couldn't enable the edge-hover shelf.");
+        }
+    }
+    if (shelf_trigger_ == prefs_.shelf_trigger) return;
+    shelf_trigger_ = prefs_.shelf_trigger;
+    if (shelf_) {
+        shelf_->set_persistent(shelf_trigger_ == ShelfTrigger::Always);
+        if (shelf_trigger_ == ShelfTrigger::Hover) shelf_edge_.watch_panel(shelf_->window());
+        if (shelf_trigger_ == ShelfTrigger::Manual && !shelf_->stay_open()) shelf_->close();
+    } else if (show_always && shelf_trigger_ == ShelfTrigger::Always) open_shelf(false);
+}
+
+void App::on_shelf_edge_timer() {
+    const auto action = shelf_edge_.timer(!shelf_ && can_open_shelf());
+    if (action == ShelfEdge::Action::Open) {
+        GUITHREADINFO info{};
+        info.cbSize = sizeof(info);
+        constexpr auto menu_flags = GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE;
+        if (!GetGUIThreadInfo(0, &info) || !(info.flags & menu_flags)) open_shelf(false);
+    }
+    if (action != ShelfEdge::Action::Close || !shelf_ || shelf_->stay_open() || GetForegroundWindow() == shelf_->window()) return;
+    if (shelf_->interacting()) shelf_edge_.defer_close();
+    else shelf_->close();
 }
 
 bool App::open_collage(std::vector<CollageSource> sources) {
@@ -829,7 +888,7 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
             report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
         break;
     case Output::Pin: case Output::PinAndEdit:
-        if (prefs_.capture_history) history_.record_copy(image);
+        if (prefs_.capture_history && history_.record_copy(image) && shelf_) shelf_->history_changed();
         if (add_pin(std::move(image), region) && action == Output::PinAndEdit)
             edit_pin(pins_.back()->window(), false);
         return;
@@ -851,7 +910,7 @@ void App::finish_image_output(Image image, Rect region, int dpi, uint64_t clipbo
     const bool show = prefs_.quick_preview != QuickPreviewMode::Off &&
         (!saved.empty() || (clipboard_ticket && (display || prefs_.quick_preview == QuickPreviewMode::All)));
     if (!show) {
-        if (prefs_.capture_history) history_.record(std::move(image));
+        if (prefs_.capture_history && history_.record(std::move(image)) && shelf_) shelf_->history_changed();
         return;
     }
     QuickPreviewItem item;
@@ -862,7 +921,10 @@ void App::finish_image_output(Image image, Rect region, int dpi, uint64_t clipbo
     item.copied = clipboard_ticket != 0;
     item.clipboard_ticket = clipboard_ticket;
     auto thumb = quick_preview_thumbnail(image);
-    if (prefs_.capture_history) item.entry = history_.record_with_entry(std::move(image));
+    if (prefs_.capture_history) {
+        item.entry = history_.record_with_entry(std::move(image));
+        if (item.entry && shelf_) shelf_->history_changed();
+    }
     quick_preview_.present(std::move(item), std::move(thumb), handle_point(region, Handle::None));
 }
 

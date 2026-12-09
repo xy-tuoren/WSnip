@@ -27,7 +27,7 @@ enum ControlId {
     TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
     FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, TranslationProtocolId, TranslationServiceId,
     TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel,
-    InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ImportSettings, ExportSettings, DiagnosticSettings, UpdateSettings, ShortcutFirst = 140,
+    InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ImportSettings, ExportSettings, DiagnosticSettings, UpdateSettings, ShelfTriggerId, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -88,6 +88,10 @@ int Settings::units(int value) const { return dip(value, dpi_); }
 
 void Settings::refresh_selection_bubble() {
     if (hwnd_) SendDlgItemMessageW(hwnd_, SelectionBubbleId, BM_SETCHECK, prefs_.selection_bubble ? BST_CHECKED : BST_UNCHECKED, 0);
+}
+
+void Settings::refresh_shelf_trigger() {
+    if (hwnd_) SendDlgItemMessageW(hwnd_, ShelfTriggerId, CB_SETCURSEL, static_cast<WPARAM>(prefs_.shelf_trigger), 0);
 }
 
 bool Settings::open(int tab) {
@@ -293,7 +297,10 @@ void Settings::build(bool keep_draft) {
         const auto delay = child(L"EDIT", std::to_wstring(prefs_.delay_seconds).c_str(), {287, 325, 351, 351},
                                  ES_NUMBER | WS_TABSTOP, DelayId, WS_EX_CLIENTEDGE);
         SendMessageW(delay, EM_SETLIMITTEXT, 2, 0);
-        label(L"秒（1–60）", L"seconds (1–60)", {363, 323, 523, 351});
+        label(L"秒（1–60）", L"seconds (1–60)", {363, 323, 484, 351});
+        label(L"顶部暂存架", L"Capture shelf", {484, 323, 575, 351});
+        choice(ShelfTriggerId, {576, 325, 708, 453}, {prefs_.label(L"快捷键切换", L"Manual"),
+            prefs_.label(L"悬停展开", L"Top-edge hover"), prefs_.label(L"常驻显示", L"Always shown")}, static_cast<int>(prefs_.shelf_trigger));
         label(L"快捷水印", L"Watermark", {38, 357, 260, 385});
         watermark_ = child(L"EDIT", prefs_.watermark.c_str(), {287, 358, 535, 384}, ES_AUTOHSCROLL | WS_TABSTOP,
                            WatermarkId, WS_EX_CLIENTEDGE);
@@ -571,6 +578,7 @@ void Settings::transfer_preferences(bool exporting) try {
     case ApplyPreferences::Saved:
         PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
         PostMessageW(host_, clipboard_preference_changed, 0, 0);
+        PostMessageW(host_, shelf_trigger_changed, 0, 0);
         PostMessageW(hwnd_, WM_APP + 41, 0, 0);
         show(L"已导入并应用设置。", L"Settings imported and applied.", MB_ICONINFORMATION);
         return;
@@ -673,6 +681,10 @@ void Settings::command(int id, int notice, HWND control) {
         }
         else if (id == FullscreenActionId) prefs_.fullscreen_action = static_cast<FullscreenAction>(selection);
         else if (id == QuickPreviewId) prefs_.quick_preview = static_cast<QuickPreviewMode>(selection);
+        else if (id == ShelfTriggerId) {
+            prefs_.shelf_trigger = static_cast<ShelfTrigger>(selection);
+            PostMessageW(host_, shelf_trigger_changed, 0, 0);
+        }
         else if (id == OcrPresentationId) prefs_.ocr_presentation = static_cast<OcrPresentation>(selection);
         else if (id == OcrLanguageId) prefs_.ocr_language = static_cast<OcrLanguage>(selection);
         else return;

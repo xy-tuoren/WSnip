@@ -10,6 +10,7 @@ enum class Language { System, Chinese, English };
 enum class OcrLanguage { Profile, Chinese, English };
 enum class FullscreenAction { Copy, Save, CopyAndSave };
 enum class QuickPreviewMode { Off, SavesAndDisplay, All };
+enum class ShelfTrigger { Manual, Hover, Always };
 enum class Shortcut { Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Shelf, Translation, TranslateReplace, Count };
 
 struct Hotkey {
@@ -40,6 +41,7 @@ struct Preferences {
     TranslationProfiles translation_profiles;
     int input_translation_target{};
     bool selection_bubble{};
+    ShelfTrigger shelf_trigger{ShelfTrigger::Manual};
     int delay_seconds{3};
     FullscreenAction fullscreen_action{FullscreenAction::Copy};
     QuickPreviewMode quick_preview{QuickPreviewMode::SavesAndDisplay};

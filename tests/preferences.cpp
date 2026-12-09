@@ -1,6 +1,7 @@
 #include "win/diagnostic_report.hpp"
 #include "win/hotkey_settings.hpp"
 #include "win/preferences_file.hpp"
+#include "win/shelf_edge.hpp"
 
 #include <objbase.h>
 
@@ -53,6 +54,7 @@ void file_round_trip() {
     source.auto_snap = false;
     source.recording_cursor = false;
     source.save_at_100_percent = true;
+    source.shelf_trigger = ShelfTrigger::Hover;
     source.watermark = L"水印 \"Windows\" \\ 📷";
     source.image_template = L"截图-{w}x{h}";
     source.hotkeys[0] = {MOD_ALT | MOD_SHIFT, VK_F23};
@@ -65,12 +67,24 @@ void file_round_trip() {
     target.translation_profiles.entries.front().connection.endpoint = L"https://current.example/models";
     check(import_preferences_file(file, target), "Read exported preferences");
     check(encode_preferences(target, PreferencesScope::Portable) == encode_preferences(source, PreferencesScope::Portable) &&
-        target.watermark == source.watermark && target.hotkeys == source.hotkeys && target.delay_seconds == 42,
+        target.watermark == source.watermark && target.hotkeys == source.hotkeys && target.delay_seconds == 42 &&
+        target.shelf_trigger == ShelfTrigger::Hover,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
     check(target.folder == LR"(C:\current-screenshots)" && target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
         "Backup preserves the destination's local folder and unrelated service configuration");
     const auto plain = encode_preferences(source, PreferencesScope::Portable);
     check(plain.find("private-source") == plain.npos && plain.find("folder") == plain.npos, "Portable data contains no machine paths or service settings");
+    constexpr std::string_view shelf_field = "  \"shelfTrigger\": 1,\n";
+    auto legacy = plain;
+    legacy.erase(legacy.find(shelf_field), shelf_field.size());
+    check(decode_preferences(legacy, PreferencesScope::Portable, target) && target.shelf_trigger == ShelfTrigger::Manual,
+        "Backups from before the shelf setting default to manual activation");
+    for (const std::string_view invalid : {"null", "true", "-1", "3", "1.5", "\"1\""}) {
+        auto broken = plain;
+        broken.replace(broken.find(shelf_field) + shelf_field.find('1'), 1, invalid);
+        check(!decode_preferences(broken, PreferencesScope::Portable, target) && target.shelf_trigger == ShelfTrigger::Manual,
+            "Reject a present but invalid shelf mode without applying preferences");
+    }
     auto malformed = plain;
     const auto version = malformed.find("\"version\": 1");
     malformed.replace(version, std::string_view("\"version\": 1").size(), "\"version\": 999");
@@ -111,10 +125,12 @@ void registry_round_trip() {
     prefs.delay_seconds = 27;
     prefs.folder = LR"(C:\new-folder)";
     prefs.hotkeys[4] = {MOD_SHIFT | MOD_CONTROL, VK_F24};
+    prefs.shelf_trigger = ShelfTrigger::Always;
     check(prefs.save(), "Persist a complete settings snapshot");
     Preferences reloaded;
     reloaded.load();
-    check(reloaded.delay_seconds == 27 && reloaded.folder == prefs.folder && reloaded.hotkeys == prefs.hotkeys,
+    check(reloaded.delay_seconds == 27 && reloaded.folder == prefs.folder && reloaded.hotkeys == prefs.hotkeys &&
+        reloaded.shelf_trigger == ShelfTrigger::Always,
         "Current settings are restored as a unit, with local directory preserved");
     reloaded.language = Language::English;
     check(checks_for_updates_on_open() && set_checks_for_updates_on_open(false) && !checks_for_updates_on_open(),
@@ -163,6 +179,14 @@ void shortcut_transaction() {
     reloaded.load();
     check(reloaded.hotkeys == swap.hotkeys && reloaded.delay_seconds == current.delay_seconds, "Failed imports do not overwrite the saved settings");
 }
+
+void shelf_geometry() {
+    check(shelf_edge_band({0, 0, 1920, 1080}, 96) == wsnip::Rect{565, 0, 1355, 2}, "Center the 100% top-edge hit band over the shelf");
+    check(shelf_edge_band({-1280, -912, 0, -192}, 144) == wsnip::Rect{-1000, -912, -280, -909},
+        "Use physical pixel coordinates on a display above and left of the primary display at 150%");
+    check(shelf_edge_band({0, -10, 220, -9}, 192) == wsnip::Rect{0, -10, 220, -9}, "Clamp the hit band to a small display");
+    check(shelf_edge_band({}, 96).empty(), "Handle an empty display");
+}
 } // namespace
 
 int main() {
@@ -171,6 +195,7 @@ int main() {
         Registry registry;
         registry.redirect();
         registry_round_trip();
+        shelf_geometry();
         shortcut_transaction();
         std::cout << "Preference portability, persistence and diagnostics passed\n";
         return 0;

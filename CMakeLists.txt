@@ -95,6 +95,7 @@ add_library(wsnip_win STATIC
     src/win/service_http.cpp
     src/win/service_json.cpp
     src/win/shelf_items.cpp
+    src/win/shelf_edge.cpp
     src/win/speech_playback.cpp
     src/win/text_note.cpp
     src/win/translation_profiles.cpp
