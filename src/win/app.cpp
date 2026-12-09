@@ -17,6 +17,7 @@
 #include "win/shelf.hpp"
 #include "win/text_note.hpp"
 #include "win/translate_window.hpp"
+#include "win/update_checker.hpp"
 #include "win/window_capture.hpp"
 
 #include <commctrl.h>
@@ -43,7 +44,7 @@ constexpr int initial_countdown_size = 82;
 
 enum class Command : UINT { None, Region, NewPin, PastePin, OpenImage, Fullscreen, Delay, Repeat, TogglePins,
                            ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr, Formula, Translation,
-                           ScreenshotTranslation, SelectPinText, FocusQuickPreview, TranslateReplace };
+                           ScreenshotTranslation, SelectPinText, FocusQuickPreview, TranslateReplace, Updates };
 
 struct Arguments {
     Command command{Command::None};
@@ -172,6 +173,7 @@ private:
     std::unique_ptr<RecordingSession> recording_;
     std::unique_ptr<ClipEditor> clip_editor_;
     std::unique_ptr<win::Settings> settings_;
+    UpdateChecker updates_;
     std::unique_ptr<Shelf> shelf_;
     std::unique_ptr<CollageStudio> collage_;
     std::unique_ptr<OcrWindow> ocr_;
@@ -271,6 +273,8 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     if (msg && msg == taskbar_created_) { tray_icon(NIM_ADD); return 0; }
     if (clipboard_.message(msg, wp, lp)) return 0;
     switch (msg) {
+    case show_release_check: act(Command::Updates); return 0;
+    case release_check_finished: updates_.finish(); return 0;
     case clipboard_preference_changed: clipboard_.set_adaptive(prefs_.adaptive_image_clipboard); return 0;
     case tray_event:
         if (LOWORD(lp) == WM_CONTEXTMENU) menu(screen_cursor());
@@ -422,6 +426,7 @@ void App::tray_icon(DWORD operation) {
 }
 
 void App::menu(Point location) {
+    updates_.enter(host_);
     if (history_menu_) return;
     selection_bubble_.dismiss();
     std::unique_ptr<std::remove_pointer_t<HMENU>, decltype(&DestroyMenu)> owner(CreatePopupMenu(), DestroyMenu);
@@ -461,6 +466,10 @@ void App::menu(Point location) {
     HistoryMenu history_menu(popup, history_, prefs_, monitor_dpi(location));
     if (quick_preview_.visible()) entry(Command::FocusQuickPreview, L"打开速览卡", L"Focus quick preview");
     entry(Command::Settings, L"设置…", L"Settings…");
+    if (const auto tag = updates_.available_tag(); !tag.empty()) {
+        const auto caption = prefs_.label(L"有新版本 ", L"Update available ") + std::wstring(tag) + L"…";
+        AppendMenuW(popup, MF_STRING, static_cast<UINT>(Command::Updates), caption.c_str());
+    } else entry(Command::Updates, L"检查更新…", L"Check for updates…");
     entry(Command::Quit, L"退出 WSnip", L"Quit WSnip");
     history_menu_ = &history_menu;
     SetForegroundWindow(host_);
@@ -532,6 +541,10 @@ void App::act(Command command) {
     case Command::Repeat: start_capture(false, true); break;
     case Command::Settings:
         if (!popup_ && !long_shot_ && !recording_) open_settings();
+        break;
+    case Command::Updates:
+        if (!popup_ && !long_shot_ && !recording_)
+            updates_.show(host_, settings_ && settings_->window() ? settings_->window() : host_, prefs_);
         break;
     case Command::OpenShelf: toggle_shelf(); break;
     case Command::Ocr: start_capture(false, false, Output::Ocr); break;
@@ -664,6 +677,7 @@ void App::open_translation(std::optional<SelectionBubble::Source> selection) {
 }
 
 void App::open_settings(int tab) {
+    updates_.enter(host_);
     if (!settings_) {
         settings_ = std::make_unique<win::Settings>(host_, prefs_, [this](size_t i, Hotkey key) { return register_shortcut(i, key); },
             [this](Preferences draft) { return apply_preferences(host_, shortcut_base, registered_, prefs_, std::move(draft)); });

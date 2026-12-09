@@ -4,6 +4,7 @@
 #include "win/messages.hpp"
 #include "win/ocr_service_settings.hpp"
 #include "win/preferences_file.hpp"
+#include "win/release_check.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/settings_tools.hpp"
@@ -26,7 +27,7 @@ enum ControlId {
     TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
     FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, TranslationProtocolId, TranslationServiceId,
     TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel,
-    InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ImportSettings, ExportSettings, DiagnosticSettings, ShortcutFirst = 140,
+    InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ImportSettings, ExportSettings, DiagnosticSettings, UpdateSettings, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -393,6 +394,7 @@ void Settings::build(bool keep_draft) {
     }
     SecureZeroMemory(key, sizeof(key));
     if (selected_tab_ == 0) {
+        button(UpdateSettings, L"检查更新…", L"Check for updates…", {22, 465, 170, 494});
         button(ImportSettings, L"导入设置…", L"Import settings…", {243, 465, 366, 494});
         button(ExportSettings, L"导出设置…", L"Export settings…", {373, 465, 496, 494});
         button(DiagnosticSettings, L"诊断报告…", L"Diagnostic report…", {503, 465, 630, 494});
@@ -414,7 +416,7 @@ void Settings::paint() {
         pen.text({units(22), units(19)}, L"WSnip", static_cast<float>(units(22)), palette.ink, true);
         const Rect version{units(94), units(21), units(150), units(44)};
         pen.round(version, static_cast<float>(units(6)), palette.hover);
-        pen.centered(version, L"v0.1.0", static_cast<float>(units(11)), palette.muted, true);
+        pen.centered(version, L"v" + std::wstring(installed_release_version()), static_cast<float>(units(11)), palette.muted, true);
         pen.line({units(18), units(426)}, {units(728), units(426)}, palette.edge);
         pen.text({units(22), units(442)}, prefs_.label(L"设置自动保存", L"Settings are saved automatically"),
                  static_cast<float>(units(12)), palette.muted);
@@ -595,6 +597,10 @@ void Settings::command(int id, int notice, HWND control) {
     }
     if (notice == BN_CLICKED && (id == ImportSettings || id == ExportSettings)) {
         transfer_preferences(id == ExportSettings);
+        return;
+    }
+    if (notice == BN_CLICKED && id == UpdateSettings) {
+        PostMessageW(host_, show_release_check, 0, 0);
         return;
     }
     if (notice == BN_CLICKED && id == DiagnosticSettings) {

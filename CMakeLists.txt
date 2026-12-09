@@ -6,6 +6,7 @@ if(NOT WIN32)
 endif()
 
 enable_language(RC)
+configure_file(resources/wsnip_version.h.in generated/wsnip_version.h @ONLY)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -83,6 +84,7 @@ add_library(wsnip_win STATIC
     src/win/preferences_file.cpp
     src/win/preferences_format.cpp
     src/win/recording_compositor.cpp
+    src/win/release_check.cpp
     src/win/screen.cpp
     src/win/screenshot_translation.cpp
     src/win/selection_view.cpp
@@ -150,9 +152,10 @@ add_executable(WSnip WIN32
     src/win/translate_window_history.cpp
     src/win/translate_window_jobs.cpp
     src/win/translate_window_replace.cpp
+    src/win/update_checker.cpp
     resources/wsnip.rc
 )
-target_include_directories(WSnip PRIVATE resources)
+target_include_directories(WSnip PRIVATE resources "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(WSnip PRIVATE wsnip_win comctl32 comdlg32 advapi32 imm32 oleacc oleaut32)
 if(MINGW)
     target_link_options(WSnip PRIVATE -municode -static)
@@ -217,6 +220,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipCloudOcrTests COMMAND WSnipCloudOcrTests)
     set_tests_properties(WSnipCloudOcrTests PROPERTIES TIMEOUT 20)
+    add_executable(WSnipReleaseCheckTests tests/release_check.cpp)
+    target_link_libraries(WSnipReleaseCheckTests PRIVATE wsnip_win ws2_32)
+    if(MINGW)
+        target_link_options(WSnipReleaseCheckTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipReleaseCheckTests COMMAND WSnipReleaseCheckTests)
+    set_tests_properties(WSnipReleaseCheckTests PROPERTIES TIMEOUT 20)
     add_executable(WSnipPreferencesTests tests/preferences.cpp)
     target_link_libraries(WSnipPreferencesTests PRIVATE wsnip_win)
     if(MINGW)
@@ -258,7 +268,7 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipClipboardTests PROPERTIES TIMEOUT 25 SKIP_RETURN_CODE 77 LABELS desktop)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipPreferencesTests WSnipVisualSnapTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipVisualSnapTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

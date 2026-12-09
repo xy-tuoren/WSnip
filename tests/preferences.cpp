@@ -103,6 +103,8 @@ void registry_round_trip() {
     const auto write_folder = RegSetValueExW(legacy, L"SaveFolder", 0, REG_SZ, reinterpret_cast<const BYTE*>(folder), sizeof(folder));
     RegCloseKey(legacy);
     check(write_delay == ERROR_SUCCESS && write_folder == ERROR_SUCCESS, "Store legacy values");
+    check(!checks_for_updates_on_open(), "Automatic release checks are off in a fresh profile");
+    check(set_checks_for_updates_on_open(true) && checks_for_updates_on_open(), "Store the update opt-in locally");
     Preferences prefs;
     prefs.load();
     check(prefs.delay_seconds == 16 && prefs.folder == folder, "An existing installation reads the legacy registry on upgrade");
@@ -115,6 +117,8 @@ void registry_round_trip() {
     check(reloaded.delay_seconds == 27 && reloaded.folder == prefs.folder && reloaded.hotkeys == prefs.hotkeys,
         "Current settings are restored as a unit, with local directory preserved");
     reloaded.language = Language::English;
+    check(checks_for_updates_on_open() && set_checks_for_updates_on_open(false) && !checks_for_updates_on_open(),
+        "Saving ordinary preferences preserves the independent network opt-in");
     const auto report = build_diagnostic_report(reloaded);
     check(report.find(L"App architecture:") != report.npos && report.find(L"Windows:") != report.npos && report.find(L"Displays:") != report.npos &&
         report.find(L"GDI objects:") != report.npos && report.find(L"new-folder") == report.npos, "Diagnostics include system data without the local path");

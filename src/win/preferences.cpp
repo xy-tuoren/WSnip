@@ -103,6 +103,18 @@ bool Preferences::chinese() const {
     return language == Language::Chinese || (language == Language::System && PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE);
 }
 
+bool checks_for_updates_on_open() { return read_number(L"CheckForUpdatesOnOpen", 0) == 1; }
+
+bool set_checks_for_updates_on_open(bool enabled) {
+    HKEY key{};
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, product_key, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return false;
+    const DWORD value = enabled ? 1 : 0;
+    const auto status = RegSetValueExW(key, L"CheckForUpdatesOnOpen", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value));
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS;
+}
+
 bool launches_at_sign_in() {
     return RegGetValueW(HKEY_CURRENT_USER, startup_key, L"WSnip", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
 }

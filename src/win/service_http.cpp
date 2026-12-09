@@ -75,6 +75,12 @@ public:
         WinHttpQueryHeaders(handle_, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &size, nullptr);
         return code;
     }
+    std::wstring etag() const {
+        std::array<wchar_t, 256> value{};
+        DWORD size = sizeof(value);
+        if (!WinHttpQueryHeaders(handle_, WINHTTP_QUERY_ETAG, nullptr, value.data(), &size, nullptr)) return {};
+        return value.data();
+    }
     bool streaming() const {
         std::array<wchar_t, 128> content_type{};
         DWORD size = sizeof(content_type);
@@ -126,18 +132,19 @@ private:
     std::atomic<DWORD> status_{}, received_{};
     bool listening_{};
 };
-} // namespace
 
-HttpPost post_service(const ServiceUrl& url, std::wstring_view headers, std::string& body, size_t byte_limit,
-                      std::stop_token stop, const HttpChunk& receive, int receive_timeout_ms) {
+HttpPost request_service(const wchar_t* method, const wchar_t* agent, const ServiceUrl& url,
+                         std::wstring_view headers, std::string& body, size_t byte_limit,
+                         std::stop_token stop, const HttpChunk& receive, int receive_timeout_ms,
+                         std::wstring* etag = nullptr) {
     if (stop.stop_requested()) return {{ServiceStatus::Canceled}};
     if (url.host.empty() || body.size() > std::numeric_limits<DWORD>::max()) return {{ServiceStatus::InvalidProfile}};
-    HttpHandle session{WinHttpOpen(L"WSnip/1.0", url.local ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    HttpHandle session{WinHttpOpen(agent, url.local ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC)};
     if (!session.value || !WinHttpSetTimeouts(session.value, 5000, 5000, 5000, receive_timeout_ms)) return {};
     HttpHandle server{WinHttpConnect(session.value, url.host.c_str(), url.port, 0)};
     if (!server.value) return {};
-    HttpHandle native{WinHttpOpenRequest(server.value, L"POST", url.path.c_str(), nullptr, WINHTTP_NO_REFERER,
+    HttpHandle native{WinHttpOpenRequest(server.value, method, url.path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                         WINHTTP_DEFAULT_ACCEPT_TYPES, url.secure ? WINHTTP_FLAG_SECURE : 0)};
     DWORD disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
     if (!native.value || !WinHttpSetOption(native.value, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled))) return {};
@@ -149,6 +156,7 @@ HttpPost post_service(const ServiceUrl& url, std::wstring_view headers, std::str
     if (stop.stop_requested() || !request.send(headers, body) || !request.receive()) return network_result();
     const auto code = request.status();
     if (code < 200 || code >= 300) return {{ServiceStatus::HttpError, code}};
+    if (etag) *etag = request.etag();
     const bool stream = request.streaming();
     size_t total = 0;
     for (;;) {
@@ -159,7 +167,22 @@ HttpPost post_service(const ServiceUrl& url, std::wstring_view headers, std::str
         total += count;
         if (!receive({buffer.data(), count}, stream)) break;
     }
-    return {{stop.stop_requested() ? ServiceStatus::Canceled : ServiceStatus::Complete}, stream};
+    return {{stop.stop_requested() ? ServiceStatus::Canceled : ServiceStatus::Complete, code}, stream};
+}
+
+} // namespace
+
+HttpPost post_service(const ServiceUrl& url, std::wstring_view headers, std::string& body, size_t byte_limit,
+                      std::stop_token stop, const HttpChunk& receive, int receive_timeout_ms) {
+    return request_service(L"POST", L"WSnip/1.0", url, headers, body, byte_limit, stop, receive, receive_timeout_ms);
+}
+
+HttpGet get_service(const ServiceUrl& url, std::wstring_view headers, size_t byte_limit, std::stop_token stop) {
+    HttpGet response;
+    std::string empty;
+    response.result = request_service(L"GET", L"WSnip", url, headers, empty, byte_limit, stop,
+        [&](std::string_view chunk, bool) { response.body.append(chunk); return true; }, 5000, &response.etag).result;
+    return response;
 }
 
 } // namespace wsnip::win

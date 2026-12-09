@@ -1,5 +1,6 @@
 #include <windows.h>
 #include "wsnip_ids.h"
+#include "wsnip_version.h"
 1 RT_MANIFEST "wsnip.manifest"
 101 ICON "wsnip.ico"
 
@@ -90,9 +91,21 @@ BEGIN
     PUSHBUTTON "", IDCANCEL, 270, 200, 66, 16
 END
 
+IDD_UPDATE_CHECK DIALOGEX 0, 0, 310, 109
+ STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+ FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "", IDC_UPDATE_VERSION, 12, 10, 286, 13
+    LTEXT "", IDC_UPDATE_STATUS, 12, 29, 286, 24
+    AUTOCHECKBOX "", IDC_UPDATE_AUTOMATIC, 12, 57, 286, 16, WS_TABSTOP
+    DEFPUSHBUTTON "", IDC_UPDATE_ACTION, 12, 81, 86, 16
+    PUSHBUTTON "", IDC_UPDATE_OPEN, 104, 81, 106, 16
+    PUSHBUTTON "", IDCANCEL, 230, 81, 68, 16
+END
+
 1 VERSIONINFO
- FILEVERSION 0,1,0,0
- PRODUCTVERSION 0,1,0,0
+ FILEVERSION WSNIP_FILE_VERSION
+ PRODUCTVERSION WSNIP_FILE_VERSION
  FILETYPE VFT_APP
 BEGIN
     BLOCK "StringFileInfo"
@@ -100,11 +113,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "WSnip\0"
-            VALUE "FileVersion", "0.1.0\0"
+            VALUE "FileVersion", WSNIP_FILE_VERSION_STRING
             VALUE "InternalName", "WSnip\0"
             VALUE "OriginalFilename", "WSnip.exe\0"
             VALUE "ProductName", "WSnip\0"
-            VALUE "ProductVersion", "0.1.0\0"
+            VALUE "ProductVersion", WSNIP_FILE_VERSION_STRING
         END
     END
     BLOCK "VarFileInfo"

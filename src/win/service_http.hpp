@@ -34,4 +34,12 @@ using HttpChunk = std::function<bool(std::string_view bytes, bool event_stream)>
 HttpPost post_service(const ServiceUrl& url, std::wstring_view headers, std::string& body, size_t byte_limit,
                       std::stop_token stop, const HttpChunk& receive, int receive_timeout_ms = 15'000);
 
+struct HttpGet {
+    ServiceResult result;
+    std::string body;
+    std::wstring etag;
+};
+
+HttpGet get_service(const ServiceUrl& url, std::wstring_view headers, size_t byte_limit, std::stop_token stop);
+
 } // namespace wsnip::win
