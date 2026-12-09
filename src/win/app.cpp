@@ -2,6 +2,7 @@
 #include "win/clip_editor.hpp"
 #include "win/collage_studio.hpp"
 #include "win/file_clipboard.hpp"
+#include "win/image_clipboard.hpp"
 #include "win/history_menu.hpp"
 #include "win/history_preview.hpp"
 #include "win/long_shot.hpp"
@@ -141,6 +142,7 @@ private:
     HWND edit_owner_{};
     Preferences prefs_;
     CaptureHistory history_;
+    CaptureClipboard clipboard_;
     HistoryMenu* history_menu_{};
     std::unique_ptr<HistoryPreview> history_preview_;
     std::unique_ptr<Overlay> popup_;
@@ -179,6 +181,7 @@ int App::run(const Arguments& args) {
     host_ = CreateWindowExW(WS_EX_TOOLWINDOW, host_class, L"WSnip", WS_POPUP, 0, 0, 0, 0,
                             nullptr, nullptr, module, this);
     if (!host_) return 2;
+    clipboard_.open(host_);
     for (size_t i = 0; i < prefs_.hotkeys.size(); ++i) {
         const auto entry = prefs_.hotkeys[i];
         if (entry.key != 0) registered_[i] = RegisterHotKey(host_, shortcut_base + static_cast<int>(i),
@@ -237,6 +240,7 @@ LRESULT CALLBACK App::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     if (msg && msg == taskbar_created_) { tray_icon(NIM_ADD); return 0; }
     switch (msg) {
+    case WM_CLIPBOARDUPDATE: clipboard_.changed(); return 0;
     case tray_event:
         if (LOWORD(lp) == WM_CONTEXTMENU) menu(screen_cursor());
         else if (LOWORD(lp) == NIN_SELECT || LOWORD(lp) == NIN_KEYSELECT) act(Command::Region);
@@ -320,6 +324,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CLOSE: DestroyWindow(host_); return 0;
     case WM_DESTROY:
+        clipboard_.close(host_);
         tray_icon(NIM_DELETE);
         for (size_t i = 0; i < registered_.size(); ++i)
             if (registered_[i]) UnregisterHotKey(host_, shortcut_base + static_cast<int>(i));
@@ -411,7 +416,7 @@ bool App::act_history(UINT command, const HistoryMenu& menu, bool pin, bool prev
         auto image = history_.load(*entry);
         if (image.empty()) report(L"无法读取这张截图。", L"Couldn't read this capture.");
         else if (pin) add_pin(std::move(image));
-        else if (!copy_image(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+        else if (!clipboard_.copy(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
     } else if (command == HistoryMenu::clear_history) {
         if (history_preview_) SendMessageW(history_preview_->window(), WM_CLOSE, 0, 0);
         if (!history_.clear()) report(L"部分截图未能删除。", L"Some captures couldn't be removed.");
@@ -491,7 +496,7 @@ void App::full_screen() {
     const auto region = monitor_bounds(screen_cursor());
     auto image = capture_screen(region);
     if (image.empty()) { report(L"无法截取当前显示器。", L"Couldn't capture the current display."); return; }
-    const bool copied = copy_image(host_, image);
+    const bool copied = clipboard_.copy(host_, image);
     if (prefs_.capture_history) history_.record(std::move(image));
     if (!copied) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
     else last_ = region;
@@ -649,7 +654,7 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
             report(L"无法打开识字窗口。", L"Couldn't open the OCR window.");
         return;
     case Output::Copy:
-        if (!copy_image(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+        if (!clipboard_.copy(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
         break;
     case Output::Pin:
         if (prefs_.capture_history) history_.record_copy(image);

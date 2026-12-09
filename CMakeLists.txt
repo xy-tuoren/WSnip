@@ -40,6 +40,7 @@ add_library(wsnip_win STATIC
     src/win/clip_gif_export.cpp
     src/win/desktop_duplication.cpp
     src/win/file_clipboard.cpp
+    src/win/image_clipboard.cpp
     src/win/image_io.cpp
     src/win/long_shot_layout.cpp
     src/win/ocr_engine.cpp

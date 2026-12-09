@@ -3,6 +3,7 @@
 #include "win/collage_sources.hpp"
 #include "win/collage_decoration.hpp"
 #include "win/file_clipboard.hpp"
+#include "win/image_clipboard.hpp"
 #include "win/image_io.hpp"
 #include "win/selection_view.hpp"
 #include "core/ocr_table.hpp"
@@ -12,6 +13,7 @@
 #include "win/text_note.hpp"
 
 #include <array>
+#include <shlobj.h>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -74,6 +76,55 @@ void sensitive_regions() {
     check(document.marks().size() == 1, "Undo reverts the whole scan and keeps earlier annotations");
     document.redo();
     check(document.marks().size() == 5, "Redo restores all masks");
+}
+
+void capture_clipboard_formats() {
+    Image source(38, 26, 0xff123456u);
+    source.row(0)[0] = 0;
+    ComPtr<IDataObject> offer;
+    check(SUCCEEDED(make_image_clipboard_data(source, offer)), "Build screenshot clipboard offer");
+    const auto format = [](const wchar_t* name, LONG index = -1, DWORD medium = TYMED_HGLOBAL) {
+        return FORMATETC{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(name)), nullptr, DVASPECT_CONTENT, index, medium};
+    };
+    struct Data {
+        STGMEDIUM value{};
+        ~Data() { ReleaseStgMedium(&value); }
+    } descriptor, png, file, bitmap;
+    auto descriptor_format = format(CFSTR_FILEDESCRIPTORW);
+    check(SUCCEEDED(offer->GetData(&descriptor_format, &descriptor.value)), "Expose a filename for Explorer");
+    const auto* files = static_cast<const FILEGROUPDESCRIPTORW*>(GlobalLock(descriptor.value.hGlobal));
+    check(files != nullptr, "Read the clipboard file descriptor");
+    const bool names_png = files->cItems == 1 && std::wstring_view(files->fgd[0].cFileName).ends_with(L"-38x26.png");
+    GlobalUnlock(descriptor.value.hGlobal);
+    check(names_png, "Explorer gets one PNG with the original dimensions in its name");
+    auto invalid_index = format(CFSTR_FILECONTENTS, 1, TYMED_ISTREAM);
+    check(offer->QueryGetData(&invalid_index) == DV_E_LINDEX, "Reject a paste request for a second file");
+    auto file_format = format(CFSTR_FILECONTENTS, 0, TYMED_ISTREAM);
+    auto png_format = format(L"PNG");
+    check(SUCCEEDED(offer->GetData(&file_format, &file.value)) && SUCCEEDED(offer->GetData(&png_format, &png.value)),
+          "Offer independent file and image data to paste targets");
+    STATSTG stat{};
+    check(SUCCEEDED(file.value.pstm->Stat(&stat, STATFLAG_NONAME)) && stat.cbSize.QuadPart > 8 &&
+          stat.cbSize.QuadPart <= 4096 && stat.cbSize.QuadPart <= GlobalSize(png.value.hGlobal), "Read PNG payload lengths");
+    std::array<BYTE, 4096> bytes{};
+    ULONG read{};
+    const auto length = static_cast<ULONG>(stat.cbSize.QuadPart);
+    check(SUCCEEDED(file.value.pstm->Read(bytes.data(), length, &read)) && read == length, "Read the virtual file from its beginning");
+    const auto* png_bytes = static_cast<const BYTE*>(GlobalLock(png.value.hGlobal));
+    check(png_bytes != nullptr, "Read the native PNG format");
+    constexpr std::array<BYTE, 8> signature{137, 80, 78, 71, 13, 10, 26, 10};
+    const bool same_png = std::equal(signature.begin(), signature.end(), bytes.begin()) &&
+                          std::equal(bytes.begin(), bytes.begin() + length, png_bytes);
+    GlobalUnlock(png.value.hGlobal);
+    check(same_png, "File and image paste return the same PNG bytes");
+    FORMATETC dib_format{CF_DIBV5, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    check(SUCCEEDED(offer->GetData(&dib_format, &bitmap.value)), "Continue to support DIBV5-only consumers");
+    const auto* header = static_cast<const BITMAPV5HEADER*>(GlobalLock(bitmap.value.hGlobal));
+    check(header != nullptr, "Read the DIBV5 format");
+    const auto* pixels = reinterpret_cast<const uint32_t*>(header + 1);
+    const bool dib_matches = header->bV5Width == 38 && header->bV5Height == -26 && pixels[0] == 0 && pixels[1] == 0xff123456u;
+    GlobalUnlock(bitmap.value.hGlobal);
+    check(dib_matches, "DIBV5 preserves source sizes, alpha and color");
 }
 
 void ocr_geometry() {
@@ -543,6 +594,7 @@ int main() {
         ocr_geometry();
         ocr_table_layout();
         sensitive_regions();
+        capture_clipboard_formats();
         capture_history();
         shelf_attachments();
         native_collage_sources();

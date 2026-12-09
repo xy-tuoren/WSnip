@@ -4,6 +4,7 @@
 #include <shlwapi.h>
 #include <cstring>
 #include <memory>
+#include <utility>
 
 namespace wsnip::win {
 namespace {
@@ -22,11 +23,7 @@ struct GlobalMemory {
     ~GlobalMemory() { if (value) GlobalFree(value); }
     GlobalMemory(const GlobalMemory&) = delete;
     GlobalMemory& operator=(const GlobalMemory&) = delete;
-    bool transfer(UINT format) {
-        if (!value || !SetClipboardData(format, value)) return false;
-        value = nullptr;
-        return true;
-    }
+    HGLOBAL release() { return std::exchange(value, nullptr); }
     HGLOBAL value;
 };
 
@@ -70,12 +67,6 @@ Image decode(IWICImagingFactory& wic, IWICBitmapDecoder& decoder, Point limit = 
     Image result(static_cast<int>(width), static_cast<int>(height));
     if (FAILED(source->CopyPixels(nullptr, width * 4, static_cast<UINT>(result.pixels().size_bytes()),
                                      reinterpret_cast<BYTE*>(result.pixels().data())))) return {};
-    return result;
-}
-
-ComPtr<IStream> png_stream(const Image& image) {
-    ComPtr<IStream> result;
-    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &result)) || !encode_image(image, ImageFormat::PNG, *result.Get())) return {};
     return result;
 }
 
@@ -310,15 +301,35 @@ bool save_recording_dialog(HWND owner, const Path& recording, const Path& folder
     return false;
 }
 
-bool copy_image(HWND owner, const Image& image) {
-    if (image.empty()) return false;
-    const auto png_format = RegisterClipboardFormatW(L"PNG");
-    auto png = png_format ? png_stream(image) : ComPtr<IStream>{};
+ComPtr<IStream> encode_clipboard_png(const Image& image) {
+    ComPtr<IStream> result;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &result)) || !encode_image(image, ImageFormat::PNG, *result.Get())) return {};
+    return result;
+}
+
+HGLOBAL duplicate_clipboard_stream(IStream& stream) {
+    STATSTG stats{};
+    HGLOBAL buffer{};
+    if (FAILED(stream.Stat(&stats, STATFLAG_NONAME)) || FAILED(GetHGlobalFromStream(&stream, &buffer))) return nullptr;
+    const auto size = static_cast<size_t>(stats.cbSize.QuadPart);
+    if (!size || size > GlobalSize(buffer)) return nullptr;
+    GlobalMemory duplicate(size);
+    if (!duplicate.value) return nullptr;
+    const auto* source = GlobalLock(buffer);
+    auto* destination = GlobalLock(duplicate.value);
+    if (source && destination) std::memcpy(destination, source, size);
+    if (destination) GlobalUnlock(duplicate.value);
+    if (source) GlobalUnlock(buffer);
+    return source && destination ? duplicate.release() : nullptr;
+}
+
+HGLOBAL encode_clipboard_dib(const Image& image) {
+    if (image.empty()) return nullptr;
     const auto pixel_bytes = image.pixels().size_bytes();
     GlobalMemory dib(sizeof(BITMAPV5HEADER) + pixel_bytes);
-    if (!dib.value) return false;
+    if (!dib.value) return nullptr;
     auto data = static_cast<BYTE*>(GlobalLock(dib.value));
-    if (!data) return false;
+    if (!data) return nullptr;
     BITMAPV5HEADER header{};
     header.bV5Size = sizeof(header);
     header.bV5Width = image.width();
@@ -344,25 +355,24 @@ bool copy_image(HWND owner, const Image& image) {
         }
     }
     GlobalUnlock(dib.value);
+    return dib.release();
+}
+
+bool copy_image(HWND owner, const Image& image) {
+    const auto dib = encode_clipboard_dib(image);
+    if (!dib) return false;
+    const auto png_format = RegisterClipboardFormatW(L"PNG");
+    const auto png = png_format ? encode_clipboard_png(image) : ComPtr<IStream>{};
     Clipboard clipboard(owner);
-    if (!clipboard.open || !EmptyClipboard()) return false;
-    bool success = dib.transfer(CF_DIBV5);
-    if (png) {
-        HGLOBAL buffer{};
-        STATSTG stats{};
-        if (SUCCEEDED(png->Stat(&stats, STATFLAG_NONAME)) && SUCCEEDED(GetHGlobalFromStream(png.Get(), &buffer))) {
-            GlobalMemory transfer(static_cast<size_t>(stats.cbSize.QuadPart));
-            if (transfer.value) {
-                auto dest = GlobalLock(transfer.value);
-                auto src = GlobalLock(buffer);
-                if (dest && src) std::memcpy(dest, src, static_cast<size_t>(stats.cbSize.QuadPart));
-                if (src) GlobalUnlock(buffer);
-                if (dest) GlobalUnlock(transfer.value);
-                if (dest && src) success = transfer.transfer(png_format) || success;
-            }
-        }
+    if (!clipboard.open || !EmptyClipboard() || !SetClipboardData(CF_DIBV5, dib)) {
+        GlobalFree(dib);
+        return false;
     }
-    return success;
+    if (png) {
+        const auto copy = duplicate_clipboard_stream(*png.Get());
+        if (copy && !SetClipboardData(png_format, copy)) GlobalFree(copy);
+    }
+    return true;
 }
 
 Image paste_image(HWND owner) {
