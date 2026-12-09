@@ -3,8 +3,10 @@
 #include "win/formula_settings.hpp"
 #include "win/messages.hpp"
 #include "win/ocr_service_settings.hpp"
+#include "win/preferences_file.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
+#include "win/settings_tools.hpp"
 
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -24,7 +26,7 @@ enum ControlId {
     TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
     FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, TranslationProtocolId, TranslationServiceId,
     TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel,
-    InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ShortcutFirst = 140,
+    InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ImportSettings, ExportSettings, DiagnosticSettings, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -72,8 +74,8 @@ Hotkey hotkey_from_native(WORD value) {
 }
 } // namespace
 
-Settings::Settings(HWND host, Preferences& preferences, RegisterShortcut register_shortcut)
-    : host_(host), prefs_(preferences), register_shortcut_(std::move(register_shortcut)),
+Settings::Settings(HWND host, Preferences& preferences, RegisterShortcut register_shortcut, ApplyImport apply_import)
+    : host_(host), prefs_(preferences), register_shortcut_(std::move(register_shortcut)), apply_import_(std::move(apply_import)),
       selected_service_(preferences.translation_profiles.primary) {}
 
 Settings::~Settings() {
@@ -390,6 +392,11 @@ void Settings::build(bool keep_draft) {
         button(SaveTranslation, L"保存服务", L"Save service", {532, 393, 703, 421});
     }
     SecureZeroMemory(key, sizeof(key));
+    if (selected_tab_ == 0) {
+        button(ImportSettings, L"导入设置…", L"Import settings…", {243, 465, 366, 494});
+        button(ExportSettings, L"导出设置…", L"Export settings…", {373, 465, 496, 494});
+        button(DiagnosticSettings, L"诊断报告…", L"Diagnostic report…", {503, 465, 630, 494});
+    }
     button(CloseId, L"关闭", L"Close", {638, 465, 727, 494});
     building_ = false;
     InvalidateRect(hwnd_, nullptr, FALSE);
@@ -539,10 +546,62 @@ void Settings::translation_command(int id) {
     translation_status(L"翻译服务已保存。", L"Translation service saved.");
 }
 
+void Settings::transfer_preferences(bool exporting) try {
+    HRESULT picked{};
+    const auto path = choose_preferences_file(hwnd_, prefs_, exporting, picked);
+    if (picked == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
+    const auto show = [&](const wchar_t* zh, const wchar_t* en, UINT icon) {
+        MessageBoxW(hwnd_, prefs_.label(zh, en), L"WSnip", MB_OK | icon);
+    };
+    if (exporting) {
+        if (!path.empty() && export_preferences_file(path, prefs_))
+            show(L"设置已导出。", L"Settings exported.", MB_ICONINFORMATION);
+        else show(L"无法写入设置文件。", L"Couldn't write the settings file.", MB_ICONWARNING);
+        return;
+    }
+    auto draft = prefs_;
+    if (path.empty() || !import_preferences_file(path, draft)) {
+        show(L"无法读取此 WSnip 设置文件。", L"Couldn't read this WSnip settings file.", MB_ICONWARNING);
+        return;
+    }
+    const auto result = apply_import_ ? apply_import_(std::move(draft)) : ApplyPreferences::SaveFailed;
+    switch (result) {
+    case ApplyPreferences::Saved:
+        PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
+        PostMessageW(host_, clipboard_preference_changed, 0, 0);
+        PostMessageW(hwnd_, WM_APP + 41, 0, 0);
+        show(L"已导入并应用设置。", L"Settings imported and applied.", MB_ICONINFORMATION);
+        return;
+    case ApplyPreferences::ShortcutConflict:
+        show(L"导入失败。文件中的快捷键已被占用。", L"Import failed because a shortcut is in use.", MB_ICONWARNING);
+        return;
+    case ApplyPreferences::SaveFailed:
+        show(L"无法保存导入的设置。", L"Couldn't save the imported settings.", MB_ICONWARNING);
+        return;
+    case ApplyPreferences::ShortcutRestoreFailed:
+        show(L"导入失败，部分原快捷键现已被占用。请核对快捷键设置。",
+             L"Import failed. Some previous shortcuts are now in use. Check your shortcut settings.", MB_ICONWARNING);
+        return;
+    }
+} catch (...) {
+    MessageBoxW(hwnd_, prefs_.label(L"无法读写设置文件。", L"Couldn't access the settings file."), L"WSnip", MB_OK | MB_ICONWARNING);
+}
+
 void Settings::command(int id, int notice, HWND control) {
     if (id == IDCANCEL || (id == CloseId && notice == BN_CLICKED)) { close(); return; }
     if (notice == BN_CLICKED && (id == SimpleTexSettings || id == MathpixSettings)) {
         edit_formula_credentials(hwnd_, prefs_, id == SimpleTexSettings ? FormulaService::SimpleTex : FormulaService::Mathpix);
+        return;
+    }
+    if (notice == BN_CLICKED && (id == ImportSettings || id == ExportSettings)) {
+        transfer_preferences(id == ExportSettings);
+        return;
+    }
+    if (notice == BN_CLICKED && id == DiagnosticSettings) {
+        try { show_diagnostic_report(hwnd_, prefs_); }
+        catch (...) {
+            MessageBoxW(hwnd_, prefs_.label(L"无法生成诊断报告。", L"Couldn't generate the diagnostic report."), L"WSnip", MB_OK | MB_ICONWARNING);
+        }
         return;
     }
     if (notice == BN_CLICKED && id == CloudOcrSettings) {

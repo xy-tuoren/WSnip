@@ -665,7 +665,8 @@ void App::open_translation(std::optional<SelectionBubble::Source> selection) {
 
 void App::open_settings(int tab) {
     if (!settings_) {
-        settings_ = std::make_unique<win::Settings>(host_, prefs_, [this](size_t i, Hotkey key) { return register_shortcut(i, key); });
+        settings_ = std::make_unique<win::Settings>(host_, prefs_, [this](size_t i, Hotkey key) { return register_shortcut(i, key); },
+            [this](Preferences draft) { return apply_preferences(host_, shortcut_base, registered_, prefs_, std::move(draft)); });
     }
     if (!settings_->open(tab)) settings_.reset();
 }

@@ -1,0 +1,189 @@
+#include "win/preferences_format.hpp"
+
+#include "win/service_json.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace wsnip::win {
+namespace {
+constexpr auto format_name = L"WSnip preferences";
+constexpr double format_version = 1;
+constexpr DWORD max_hotkey = (static_cast<DWORD>(MOD_CONTROL | MOD_ALT | MOD_SHIFT) << 16) | 255;
+
+std::string utf8(std::wstring_view text) {
+    if (text.empty()) return {};
+    const int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (!length) return {};
+    std::string result(length, '\0');
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), length, nullptr, nullptr)) return {};
+    return result;
+}
+
+bool valid_string(std::wstring_view text, size_t limit) {
+    return text.size() <= limit && text.find(L'\0') == text.npos &&
+        (text.empty() || !utf8(text).empty());
+}
+
+struct JsonWriter {
+    std::string bytes = "{\n  \"format\": \"WSnip preferences\",\n  \"version\": 1";
+
+    void field(std::string_view name) {
+        bytes += ",\n  \"";
+        bytes += name;
+        bytes += "\": ";
+    }
+    void boolean(std::string_view name, bool value) {
+        field(name);
+        bytes += value ? "true" : "false";
+    }
+    template<class Number>
+    void number(std::string_view name, Number value) {
+        field(name);
+        bytes += std::to_string(static_cast<int>(value));
+    }
+    void string(std::string_view name, std::wstring_view value) {
+        field(name);
+        bytes += '"';
+        constexpr auto hex = "0123456789abcdef";
+        for (const unsigned char ch : utf8(value)) {
+            if (ch == '"' || ch == '\\') { bytes += '\\'; bytes += static_cast<char>(ch); }
+            else if (ch >= 0x20) bytes += static_cast<char>(ch);
+            else { bytes += "\\u00"; bytes += hex[ch >> 4]; bytes += hex[ch & 15]; }
+        }
+        bytes += '"';
+    }
+};
+
+struct JsonReader {
+    json::IJsonObject& value;
+
+    template<class Number>
+    bool number(const wchar_t* name, int minimum, int maximum, Number& output) const {
+        const HString key(name);
+        double raw{};
+        if (FAILED(value.GetNamedNumber(key.value, &raw)) || raw < minimum || raw > maximum || std::floor(raw) != raw) return false;
+        output = static_cast<Number>(static_cast<int>(raw));
+        return true;
+    }
+    bool boolean(const wchar_t* name, bool& output) const {
+        const HString key(name);
+        ::boolean raw{};
+        if (FAILED(value.GetNamedBoolean(key.value, &raw))) return false;
+        output = raw != 0;
+        return true;
+    }
+    bool string(const wchar_t* name, size_t limit, std::wstring& output) const {
+        const HString key(name);
+        HString raw;
+        if (FAILED(value.GetNamedString(key.value, &raw.value))) return false;
+        auto decoded = raw.str();
+        if (!valid_string(decoded, limit)) return false;
+        output = std::move(decoded);
+        return true;
+    }
+};
+
+bool read_hotkeys(json::IJsonObject& object, std::array<Hotkey, default_hotkeys.size()>& keys) {
+    const HString name(L"hotkeys");
+    ComPtr<json::IJsonArray> hotkeys;
+    ComPtr<ABI::Windows::Foundation::Collections::IVector<json::IJsonValue*>> values;
+    UINT32 length{};
+    // Older portable files can predate newly added actions. Keep their current shortcuts.
+    if (FAILED(object.GetNamedArray(name.value, &hotkeys)) || !hotkeys || FAILED(hotkeys.As(&values)) ||
+        FAILED(values->get_Size(&length)) || length == 0 || length > keys.size()) return false;
+    for (UINT32 i = 0; i < length; ++i) {
+        double raw{};
+        if (FAILED(hotkeys->GetNumberAt(i, &raw)) || raw < 0 || raw > max_hotkey || std::floor(raw) != raw) return false;
+        const auto packed = static_cast<DWORD>(raw);
+        const auto modifiers = HIWORD(packed);
+        const auto key = LOWORD(packed);
+        if ((modifiers & ~(MOD_CONTROL | MOD_ALT | MOD_SHIFT)) != 0 || key > 255) return false;
+        keys[i] = {modifiers, key};
+    }
+    return true;
+}
+} // namespace
+
+std::string encode_preferences(const Preferences& settings, PreferencesScope scope) {
+    if (!valid_string(settings.image_template, image_template_limit) || !valid_string(settings.watermark, 120) ||
+        (scope == PreferencesScope::Local && !valid_string(settings.folder.native(), 32767))) return {};
+    JsonWriter output;
+    output.number("appearance", settings.appearance);
+    output.number("language", settings.language);
+    output.boolean("autoSnap", settings.auto_snap);
+    output.boolean("hints", settings.hints);
+    output.boolean("captureHistory", settings.capture_history);
+    output.boolean("adaptiveImageClipboard", settings.adaptive_image_clipboard);
+    output.boolean("recordingCursor", settings.recording_cursor);
+    output.boolean("saveAt100Percent", settings.save_at_100_percent);
+    output.number("ocrPresentation", settings.ocr_presentation);
+    output.number("ocrLanguage", settings.ocr_language);
+    output.number("inputTranslationTarget", settings.input_translation_target);
+    output.boolean("selectionBubble", settings.selection_bubble);
+    output.number("delaySeconds", settings.delay_seconds);
+    output.number("fullscreenAction", settings.fullscreen_action);
+    output.number("quickPreview", settings.quick_preview);
+    output.number("imageFormat", settings.format);
+    output.string("imageTemplate", settings.image_template);
+    output.string("watermark", settings.watermark);
+    if (scope == PreferencesScope::Local) output.string("folder", settings.folder.native());
+    output.field("hotkeys");
+    output.bytes += '[';
+    for (size_t i = 0; i < settings.hotkeys.size(); ++i) {
+        if (i) output.bytes += ", ";
+        output.bytes += std::to_string(MAKELONG(settings.hotkeys[i].key, settings.hotkeys[i].modifiers));
+    }
+    output.bytes += "]\n}\n";
+    return std::move(output.bytes);
+}
+
+bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferences& settings) {
+    if (bytes.size() > preferences_file_limit) return false;
+    if (bytes.starts_with("\xef\xbb\xbf")) bytes.remove_prefix(3);
+    const auto text = wide(bytes);
+    if (text.empty() || text.find(L'\0') != text.npos) return false;
+    const auto initialized = RoInitialize(RO_INIT_SINGLETHREADED);
+    struct Apartment { bool owned; ~Apartment() { if (owned) RoUninitialize(); } } apartment{SUCCEEDED(initialized)};
+    if (!apartment.owned && initialized != RPC_E_CHANGED_MODE) return false;
+    const auto factory = service_json_factory();
+    const auto object = factory ? parse_json_object(*factory.Get(), text) : nullptr;
+    if (!object || json_string(*object.Get(), L"format") != format_name) return false;
+    const HString version_name(L"version");
+    double version{};
+    if (FAILED(object->GetNamedNumber(version_name.value, &version)) || version != format_version) return false;
+    const JsonReader input{*object.Get()};
+    Preferences draft = settings;
+    if (!input.number(L"appearance", 0, static_cast<int>(Appearance::Dark), draft.appearance) ||
+        !input.number(L"language", 0, static_cast<int>(Language::English), draft.language) ||
+        !input.boolean(L"autoSnap", draft.auto_snap) ||
+        !input.boolean(L"hints", draft.hints) ||
+        !input.boolean(L"captureHistory", draft.capture_history) ||
+        !input.boolean(L"adaptiveImageClipboard", draft.adaptive_image_clipboard) ||
+        !input.boolean(L"recordingCursor", draft.recording_cursor) ||
+        !input.boolean(L"saveAt100Percent", draft.save_at_100_percent) ||
+        !input.number(L"ocrPresentation", 0, static_cast<int>(OcrPresentation::Review), draft.ocr_presentation) ||
+        !input.number(L"ocrLanguage", 0, static_cast<int>(OcrLanguage::English), draft.ocr_language) ||
+        !input.number(L"inputTranslationTarget", 0, static_cast<int>(std::size(translation_languages)), draft.input_translation_target) ||
+        !input.boolean(L"selectionBubble", draft.selection_bubble) ||
+        !input.number(L"delaySeconds", 1, 60, draft.delay_seconds) ||
+        !input.number(L"fullscreenAction", 0, static_cast<int>(FullscreenAction::CopyAndSave), draft.fullscreen_action) ||
+        !input.number(L"quickPreview", 0, static_cast<int>(QuickPreviewMode::All), draft.quick_preview) ||
+        !input.number(L"imageFormat", 0, static_cast<int>(ImageFormat::AVIF), draft.format) ||
+        !input.string(L"imageTemplate", image_template_limit, draft.image_template) ||
+        !input.string(L"watermark", 120, draft.watermark) ||
+        !read_hotkeys(*object.Get(), draft.hotkeys)) return false;
+    if (scope == PreferencesScope::Local) {
+        std::wstring folder;
+        if (!input.string(L"folder", 32767, folder)) return false;
+        const std::filesystem::path path(folder);
+        if (path.is_absolute()) draft.folder = path;
+    }
+    if (draft.image_template.empty()) draft.image_template = default_image_template;
+    if (draft.watermark.empty()) draft.watermark = L"WSnip";
+    settings = std::move(draft);
+    return true;
+}
+
+} // namespace wsnip::win

@@ -50,7 +50,7 @@ struct Preferences {
     std::array<Hotkey, default_hotkeys.size()> hotkeys{default_hotkeys};
 
     void load();
-    void save() const;
+    bool save() const;
     bool chinese() const;
     const wchar_t* label(const wchar_t* zh, const wchar_t* en) const { return chinese() ? zh : en; }
 };

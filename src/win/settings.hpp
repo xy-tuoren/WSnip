@@ -1,6 +1,6 @@
 #pragma once
 
-#include "win/preferences.hpp"
+#include "win/hotkey_settings.hpp"
 
 #include <functional>
 
@@ -9,7 +9,8 @@ namespace wsnip::win {
 class Settings {
 public:
     using RegisterShortcut = std::function<bool(size_t, Hotkey)>;
-    Settings(HWND host, Preferences& preferences, RegisterShortcut register_shortcut);
+    using ApplyImport = std::function<ApplyPreferences(Preferences)>;
+    Settings(HWND host, Preferences& preferences, RegisterShortcut register_shortcut, ApplyImport apply_import = {});
     ~Settings();
     bool open(int tab = -1);
     void refresh_selection_bubble();
@@ -29,6 +30,7 @@ private:
     void button(int id, const wchar_t* zh, const wchar_t* en, Rect area);
     void paint();
     void command(int id, int notice, HWND control);
+    void transfer_preferences(bool exporting);
     bool persist_translation_profiles(TranslationProfiles profiles);
     void translation_command(int id);
     void translation_status(const wchar_t* zh, const wchar_t* en);
@@ -43,6 +45,7 @@ private:
     HWND watermark_{};
     Preferences& prefs_;
     RegisterShortcut register_shortcut_;
+    ApplyImport apply_import_;
     std::vector<Control> children_;
     Graphics graphics_;
     WindowSurface surface_;

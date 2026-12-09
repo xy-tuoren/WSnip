@@ -1,0 +1,177 @@
+#include "win/diagnostic_report.hpp"
+#include "win/hotkey_settings.hpp"
+#include "win/preferences_file.hpp"
+
+#include <objbase.h>
+
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+using namespace wsnip::win;
+
+namespace {
+void check(bool success, const char* message) {
+    if (!success) throw std::runtime_error(message);
+}
+
+std::wstring unique_name() {
+    GUID id{};
+    wchar_t name[39]{};
+    check(SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, name, static_cast<int>(std::size(name))), "Create fixture ID");
+    return L"WSnip-preferences-" + std::wstring(name);
+}
+
+struct Registry {
+    std::wstring path = L"Software\\" + unique_name();
+    HKEY key{};
+    bool redirected{};
+    ~Registry() {
+        if (redirected) RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
+        if (key) RegCloseKey(key);
+        RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str());
+    }
+    void redirect() {
+        check(RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr) == ERROR_SUCCESS,
+            "Create isolated test registry");
+        redirected = RegOverridePredefKey(HKEY_CURRENT_USER, key) == ERROR_SUCCESS;
+        check(redirected, "Redirect the test process registry");
+    }
+};
+
+void file_round_trip() {
+    struct Directory { std::filesystem::path path; ~Directory() { std::error_code ignore; std::filesystem::remove_all(path, ignore); } } scratch{
+        std::filesystem::temp_directory_path() / unique_name()};
+    std::filesystem::create_directory(scratch.path);
+    const auto file = scratch.path / L"backup.json";
+    Preferences source;
+    source.appearance = Appearance::Dark;
+    source.language = Language::Chinese;
+    source.ocr_language = OcrLanguage::English;
+    source.ocr_presentation = wsnip::OcrPresentation::Review;
+    source.delay_seconds = 42;
+    source.auto_snap = false;
+    source.recording_cursor = false;
+    source.save_at_100_percent = true;
+    source.watermark = L"水印 \"Windows\" \\ 📷";
+    source.image_template = L"截图-{w}x{h}";
+    source.hotkeys[0] = {MOD_ALT | MOD_SHIFT, VK_F23};
+    source.format = ImageFormat::TIFF;
+    source.folder = LR"(C:\private-source-folder)";
+    source.translation_profiles.entries.front().connection.endpoint = L"https://private-source.example/recognize";
+    check(export_preferences_file(file, source), "Export portable preferences in UTF-8");
+    Preferences target;
+    target.folder = LR"(C:\current-screenshots)";
+    target.translation_profiles.entries.front().connection.endpoint = L"https://current.example/models";
+    check(import_preferences_file(file, target), "Read exported preferences");
+    check(encode_preferences(target, PreferencesScope::Portable) == encode_preferences(source, PreferencesScope::Portable) &&
+        target.watermark == source.watermark && target.hotkeys == source.hotkeys && target.delay_seconds == 42,
+        "Portable preferences round trip native Unicode, formats, settings and hotkeys");
+    check(target.folder == LR"(C:\current-screenshots)" && target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
+        "Backup preserves the destination's local folder and unrelated service configuration");
+    const auto plain = encode_preferences(source, PreferencesScope::Portable);
+    check(plain.find("private-source") == plain.npos && plain.find("folder") == plain.npos, "Portable data contains no machine paths or service settings");
+    auto malformed = plain;
+    const auto version = malformed.find("\"version\": 1");
+    malformed.replace(version, std::string_view("\"version\": 1").size(), "\"version\": 999");
+    check(!decode_preferences(malformed, PreferencesScope::Portable, target), "Reject unknown settings versions");
+    malformed = plain;
+    malformed.replace(malformed.find("\"delaySeconds\": 42"), std::string_view("\"delaySeconds\": 42").size(), "\"delaySeconds\": 0");
+    check(!decode_preferences(malformed, PreferencesScope::Portable, target) && target.delay_seconds == 42,
+        "Malformed late fields cannot apply an earlier subset of preferences");
+    check(!decode_preferences("{}", PreferencesScope::Portable, target) &&
+          !decode_preferences(std::string(preferences_file_limit + 1, ' '), PreferencesScope::Portable, target) &&
+          !decode_preferences("{\"format\":\"WSnip preferences\"", PreferencesScope::Portable, target),
+        "Reject foreign, oversized and truncated documents");
+    source.watermark.assign(121, L'x');
+    check(!export_preferences_file(file, source), "Don't replace a good backup with invalid preferences");
+    check(import_preferences_file(file, target) && target.watermark != source.watermark, "A failed write retains the existing backup");
+    source.watermark = L"更新";
+    check(export_preferences_file(file, source) && import_preferences_file(file, target) && target.watermark == source.watermark,
+        "Replace the previous backup atomically with a valid export");
+    check(std::distance(std::filesystem::directory_iterator(scratch.path), std::filesystem::directory_iterator{}) == 1,
+        "The export leaves no temporary files");
+}
+
+void registry_round_trip() {
+    HKEY legacy{};
+    check(RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\WSnip", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &legacy, nullptr) == ERROR_SUCCESS,
+        "Create the prior registry shape");
+    const DWORD delay = 16;
+    const wchar_t folder[] = LR"(C:\previous-folder)";
+    const auto write_delay = RegSetValueExW(legacy, L"DelaySeconds", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&delay), sizeof(delay));
+    const auto write_folder = RegSetValueExW(legacy, L"SaveFolder", 0, REG_SZ, reinterpret_cast<const BYTE*>(folder), sizeof(folder));
+    RegCloseKey(legacy);
+    check(write_delay == ERROR_SUCCESS && write_folder == ERROR_SUCCESS, "Store legacy values");
+    Preferences prefs;
+    prefs.load();
+    check(prefs.delay_seconds == 16 && prefs.folder == folder, "An existing installation reads the legacy registry on upgrade");
+    prefs.delay_seconds = 27;
+    prefs.folder = LR"(C:\new-folder)";
+    prefs.hotkeys[4] = {MOD_SHIFT | MOD_CONTROL, VK_F24};
+    check(prefs.save(), "Persist a complete settings snapshot");
+    Preferences reloaded;
+    reloaded.load();
+    check(reloaded.delay_seconds == 27 && reloaded.folder == prefs.folder && reloaded.hotkeys == prefs.hotkeys,
+        "Current settings are restored as a unit, with local directory preserved");
+    reloaded.language = Language::English;
+    const auto report = build_diagnostic_report(reloaded);
+    check(report.find(L"App architecture:") != report.npos && report.find(L"Windows:") != report.npos && report.find(L"Displays:") != report.npos &&
+        report.find(L"GDI objects:") != report.npos && report.find(L"new-folder") == report.npos, "Diagnostics include system data without the local path");
+    reloaded.language = Language::Chinese;
+    const auto chinese_report = build_diagnostic_report(reloaded);
+    check(chinese_report.starts_with(L"WSnip 诊断报告") && chinese_report.find(L"显示器：") != chinese_report.npos &&
+          chinese_report.find(L"new-folder") == chinese_report.npos, "Diagnostics also localize the complete report");
+}
+
+void shortcut_transaction() {
+    if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return;
+    struct Window { HWND hwnd; ~Window() { if (hwnd) DestroyWindow(hwnd); } } owner{
+        CreateWindowExW(0, L"STATIC", L"WSnip test", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr)};
+    check(owner.hwnd != nullptr, "Create shortcut test host");
+    constexpr int first_id = 2210;
+    constexpr Hotkey one{MOD_CONTROL | MOD_SHIFT, VK_F21}, two{MOD_CONTROL | MOD_SHIFT, VK_F22}, taken{MOD_CONTROL | MOD_SHIFT, VK_F23};
+    check(RegisterHotKey(owner.hwnd, first_id, one.modifiers | MOD_NOREPEAT, one.key) &&
+          RegisterHotKey(owner.hwnd, first_id + 1, two.modifiers | MOD_NOREPEAT, two.key) &&
+          RegisterHotKey(owner.hwnd, first_id + 20, taken.modifiers | MOD_NOREPEAT, taken.key), "Bind isolated native shortcuts");
+    Preferences current;
+    current.hotkeys.fill({});
+    current.hotkeys[0] = one;
+    current.hotkeys[1] = two;
+    std::array<bool, default_hotkeys.size()> registered{true, true};
+    auto swap = current;
+    swap.hotkeys[0] = two;
+    swap.hotkeys[1] = one;
+    check(apply_preferences(owner.hwnd, first_id, registered, current, swap) == ApplyPreferences::Saved && current.hotkeys == swap.hotkeys,
+        "An import swaps two active key chords without a false conflict");
+    auto conflict = current;
+    conflict.hotkeys[0] = taken;
+    conflict.delay_seconds = 58;
+    check(apply_preferences(owner.hwnd, first_id, registered, current, conflict) == ApplyPreferences::ShortcutConflict &&
+          current.hotkeys == swap.hotkeys && current.delay_seconds != 58 && registered[0] && registered[1],
+        "A shortcut conflict restores the prior registrations and leaves preferences intact");
+    auto invalid = current;
+    invalid.hotkeys[0] = {MOD_CONTROL | MOD_SHIFT, VK_F24};
+    invalid.watermark.assign(121, L'x');
+    check(apply_preferences(owner.hwnd, first_id, registered, current, invalid) == ApplyPreferences::SaveFailed &&
+          current.hotkeys == swap.hotkeys && registered[0] && registered[1], "A persistence failure restores the prior bindings");
+    Preferences reloaded;
+    reloaded.load();
+    check(reloaded.hotkeys == swap.hotkeys && reloaded.delay_seconds == current.delay_seconds, "Failed imports do not overwrite the saved settings");
+}
+} // namespace
+
+int main() {
+    try {
+        file_round_trip();
+        Registry registry;
+        registry.redirect();
+        registry_round_trip();
+        shortcut_transaction();
+        std::cout << "Preference portability, persistence and diagnostics passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

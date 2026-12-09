@@ -64,7 +64,9 @@ add_library(wsnip_win STATIC
     src/win/clip_export.cpp
     src/win/clip_gif_export.cpp
     src/win/desktop_duplication.cpp
+    src/win/diagnostic_report.cpp
     src/win/file_clipboard.cpp
+    src/win/hotkey_settings.cpp
     src/win/image_clipboard.cpp
     src/win/clipboard_target.cpp
     src/win/image_filename.cpp
@@ -78,6 +80,8 @@ add_library(wsnip_win STATIC
     src/win/mp4_remux.cpp
     src/win/mp4_writer.cpp
     src/win/preferences.cpp
+    src/win/preferences_file.cpp
+    src/win/preferences_format.cpp
     src/win/recording_compositor.cpp
     src/win/screen.cpp
     src/win/screenshot_translation.cpp
@@ -98,6 +102,7 @@ add_library(wsnip_win STATIC
     src/win/window_capture_worker.cpp
 )
 target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt crypt32 oleaut32)
+target_compile_definitions(wsnip_win PRIVATE WSNIP_VERSION=L"${PROJECT_VERSION}")
 target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 
 add_executable(WSnip WIN32
@@ -140,6 +145,7 @@ add_executable(WSnip WIN32
     src/win/selection_bubble.cpp
     src/win/shelf.cpp
     src/win/settings.cpp
+    src/win/settings_tools.cpp
     src/win/translate_window.cpp
     src/win/translate_window_history.cpp
     src/win/translate_window_jobs.cpp
@@ -211,6 +217,12 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipCloudOcrTests COMMAND WSnipCloudOcrTests)
     set_tests_properties(WSnipCloudOcrTests PROPERTIES TIMEOUT 20)
+    add_executable(WSnipPreferencesTests tests/preferences.cpp)
+    target_link_libraries(WSnipPreferencesTests PRIVATE wsnip_win)
+    if(MINGW)
+        target_link_options(WSnipPreferencesTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipPreferencesTests COMMAND WSnipPreferencesTests)
     add_executable(WSnipBarcodeTests tests/barcode.cpp)
     target_link_libraries(WSnipBarcodeTests PRIVATE wsnip_win)
     if(MINGW)
@@ -246,7 +258,7 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipClipboardTests PROPERTIES TIMEOUT 25 SKIP_RETURN_CODE 77 LABELS desktop)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipVisualSnapTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipPreferencesTests WSnipVisualSnapTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")
