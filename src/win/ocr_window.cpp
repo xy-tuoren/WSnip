@@ -14,6 +14,7 @@ namespace {
 constexpr auto window_class = L"WSnip.Ocr";
 constexpr UINT recognition_ready = WM_APP + 47;
 constexpr UINT_PTR fade_timer = 1;
+constexpr UINT_PTR progress_timer = 2;
 enum Button { Copy = 1, Review, Close };
 
 COLORREF rgb(D2D1_COLOR_F value) {
@@ -40,13 +41,12 @@ OcrWindow::~OcrWindow() {
 
 bool OcrWindow::open(Image image, Point anchor, bool alternate) {
     if (image.empty() || !graphics_.open()) return false;
-    source_size_ = {image.width(), image.height()};
+    const Point size{image.width(), image.height()};
+    panoramic_ = size.y >= 3LL * size.x || size.x >= 3LL * size.y;
     const auto monitor = monitor_bounds(anchor);
-    const bool review = review_ocr(prefs_.ocr_presentation, source_size_, {monitor.width(), monitor.height()}, alternate);
+    const bool review = review_ocr(prefs_.ocr_presentation, size, {monitor.width(), monitor.height()}, alternate);
     review_long_ = prefs_.ocr_presentation == OcrPresentation::Automatic && !alternate && !review;
-    const auto fit = aspect_fit_rect({0, 0, 1440, 1080}, source_size_);
-    proxy_ = fit.width() < image.width() || fit.height() < image.height()
-        ? sample_collage_image(image, image.bounds(), {fit.width(), fit.height()}) : image;
+    source_ = std::move(image);
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSEXW type{};
     type.cbSize = sizeof(type);
@@ -65,12 +65,15 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
         std::max(area.left, area.right - width - edge), std::max(area.top, area.bottom - height - edge), width, height,
         host_, nullptr, instance, this);
     if (!window_) return false;
+    set_excluded_from_capture(window_);
     const auto child = [&](const wchar_t* kind, const wchar_t* label, DWORD style, int id = 0, DWORD extended = 0) {
         return CreateWindowExW(extended, kind, label, WS_CHILD | style, 0, 0, 1, 1, window_,
                               reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
     };
-    source_label_ = child(L"STATIC", prefs_.label(L"原图", L"Source image"), SS_CENTERIMAGE);
-    preview_ = child(L"STATIC", prefs_.label(L"原图预览", L"Source preview"), SS_NOTIFY);
+    const auto source_label = panoramic_ ? prefs_.label(L"原图 · 滚轮或方向键查看", L"Source image · scroll or use arrows")
+                                         : prefs_.label(L"原图", L"Source image");
+    source_label_ = child(L"STATIC", source_label, SS_CENTERIMAGE | SS_ENDELLIPSIS);
+    preview_ = child(L"STATIC", prefs_.label(L"原图预览", L"Source preview"), SS_NOTIFY | (panoramic_ ? WS_TABSTOP : 0));
     text_label_ = child(L"STATIC", prefs_.label(L"识字结果", L"Recognized text"), SS_CENTERIMAGE);
     text_ = child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 0, WS_EX_CLIENTEDGE);
     status_ = child(L"STATIC", L"", WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS);
@@ -78,26 +81,23 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
     review_ = child(L"BUTTON", prefs_.label(L"改看双栏", L"Open review"), WS_VISIBLE | WS_TABSTOP, Button::Review);
     close_ = child(L"BUTTON", prefs_.label(L"关闭", L"Close"), WS_VISIBLE | WS_TABSTOP, Button::Close);
     if (!source_label_ || !preview_ || !text_label_ || !text_ || !status_ || !copy_ || !review_ || !close_ ||
-        !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
+        !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this)) ||
+        !SetWindowSubclass(text_, text_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
     EnableWindow(copy_, FALSE);
     appearance();
     layout();
     status(L"正在离线识字…", L"Recognizing text offline…");
     if (review) show_review();
-    else ShowWindow(window_, SW_SHOWNOACTIVATE);
+    else SetWindowPos(window_, nullptr, 0, 0, 0, 0, SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     const auto language = prefs_.ocr_language;
-    worker_ = std::jthread([this, hwnd = window_, pixels = std::move(image), language](std::stop_token stop) {
+    started_ = GetTickCount64();
+    SetTimer(window_, progress_timer, 1000, nullptr);
+    worker_ = std::jthread([this, hwnd = window_, language](std::stop_token stop) {
         const std::wstring_view tag = language == OcrLanguage::Chinese ? L"zh-Hans" : language == OcrLanguage::English ? L"en-US" : L"";
-        try { result_ = recognize_text(pixels, stop, tag); } catch (...) { result_ = {}; }
+        try { result_ = recognize_text(source_, stop, tag); } catch (...) { result_ = {}; }
         PostMessageW(hwnd, recognition_ready, 0, 0);
     });
     return true;
-}
-
-void OcrWindow::focus() {
-    if (closing_) return;
-    ShowWindow(window_, IsIconic(window_) ? SW_RESTORE : SW_SHOW);
-    SetForegroundWindow(window_);
 }
 
 void OcrWindow::appearance() {
@@ -123,7 +123,8 @@ void OcrWindow::layout() {
     if (!status_) return;
     RECT area{};
     GetClientRect(window_, &area);
-    const int edge = dip(12, dpi_), gap = dip(8, dpi_), button = dip(104, dpi_), height = dip(28, dpi_);
+    const int edge = dip(12, dpi_), gap = dip(8, dpi_), height = dip(28, dpi_);
+    const int button = std::clamp(static_cast<int>(area.right / 3), 1, dip(104, dpi_));
     const int footer = area.bottom - edge - height;
     const int right = area.right - edge;
     place(close_, {right - button, footer, right, footer + height});
@@ -138,6 +139,7 @@ void OcrWindow::layout() {
     place(text_label_, {middle + gap, edge, right, top});
     place(preview_, {edge, top, middle - gap, footer - gap});
     place(text_, {middle + gap, top, right, footer - gap});
+    layout_preview();
 }
 
 void OcrWindow::show_review() {
@@ -151,51 +153,106 @@ void OcrWindow::show_review() {
     const int height = std::min(rect_.height(), dip(565, dpi_));
     SetWindowLongPtrW(window_, GWL_STYLE, GetWindowLongPtrW(window_, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
     SetWindowPos(window_, nullptr, rect_.left + (rect_.width() - width) / 2, rect_.top + (rect_.height() - height) / 2,
-                 width, height, SWP_NOZORDER | SWP_FRAMECHANGED);
+                 width, height, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     ShowWindow(review_, SW_HIDE);
     for (auto control : {source_label_, preview_, text_label_, text_, copy_}) ShowWindow(control, SW_SHOWNA);
     layout();
-    focus();
+    SetForegroundWindow(window_);
     SetFocus(text_);
 }
 
-void OcrWindow::paint_preview() {
-    if (proxy_.empty() || !surface_.open(graphics_, preview_, proxy_)) return;
+void OcrWindow::layout_preview() {
     RECT client{};
     GetClientRect(preview_, &client);
-    drawn_ = aspect_fit_rect(rect(client).inflated(-dip(5, dpi_)), source_size_);
+    const auto viewport = rect(client).inflated(-dip(5, dpi_));
+    preview_region_ = ocr_preview_region({source_.width(), source_.height()}, {viewport.width(), viewport.height()}, preview_center_);
+    drawn_ = aspect_fit_rect(viewport, {preview_region_.width(), preview_region_.height()});
+    InvalidateRect(preview_, nullptr, FALSE);
+}
+
+void OcrWindow::paint_preview() {
+    if (drawn_.empty() || !surface_.open(graphics_, preview_, proxy_, false)) return;
+    const auto crop = preview_region_;
+    const auto fit = aspect_fit_rect({0, 0, std::min({1440, drawn_.width(), crop.width()}),
+                                            std::min({1080, drawn_.height(), crop.height()})}, {crop.width(), crop.height()});
+    if (crop != proxy_region_ || proxy_.width() != fit.width() || proxy_.height() != fit.height()) {
+        proxy_ = sample_collage_image(source_, crop, {fit.width(), fit.height()});
+        proxy_region_ = crop;
+        surface_.bitmap.Reset();
+    }
     auto& target = *surface_.target.Get();
+    if (!surface_.bitmap && !proxy_.empty()) surface_.bitmap = make_bitmap(target, proxy_);
     Painter pen(target, graphics_);
     target.BeginDraw();
     target.Clear(palette_.panel);
-    target.DrawBitmap(surface_.bitmap.Get(), box(drawn_));
+    if (surface_.bitmap) target.DrawBitmap(surface_.bitmap.Get(), box(drawn_));
     if (active_line_ && *active_line_ < result_.lines.size()) {
-        const auto line = result_.lines[*active_line_].bounds;
-        const auto x = [&](int p) { return drawn_.left + MulDiv(p, drawn_.width(), source_size_.x); };
-        const auto y = [&](int p) { return drawn_.top + MulDiv(p, drawn_.height(), source_size_.y); };
-        pen.border({x(line.left), y(line.top), x(line.right), y(line.bottom)}, palette_.blue, 2);
+        const auto line = intersect(result_.lines[*active_line_].bounds, crop);
+        if (!line.empty()) {
+            const auto x = [&](int p) { return drawn_.left + MulDiv(p - crop.left, drawn_.width(), crop.width()); };
+            const auto y = [&](int p) { return drawn_.top + MulDiv(p - crop.top, drawn_.height(), crop.height()); };
+            pen.border({x(line.left), y(line.top), x(line.right), y(line.bottom)}, palette_.blue, 2);
+        }
+    }
+    if (GetFocus() == preview_) {
+        RECT client{};
+        GetClientRect(preview_, &client);
+        pen.border(rect(client).inflated(-1), palette_.blue, 2);
     }
     if (FAILED(target.EndDraw())) surface_.reset();
 }
 
 void OcrWindow::select_line(Point cursor) {
     if (worker_.joinable() || !drawn_.contains(cursor)) return;
-    const Point source{MulDiv(cursor.x - drawn_.left, source_size_.x, drawn_.width()),
-                       MulDiv(cursor.y - drawn_.top, source_size_.y, drawn_.height())};
-    size_t start = 0;
+    const auto pixel_offset = [](int offset, int pixels, int drawn) {
+        return static_cast<int>(static_cast<int64_t>(offset) * pixels / drawn);
+    };
+    const Point source{preview_region_.left + pixel_offset(cursor.x - drawn_.left, preview_region_.width(), drawn_.width()),
+                       preview_region_.top + pixel_offset(cursor.y - drawn_.top, preview_region_.height(), drawn_.height())};
     for (size_t index = 0; index < result_.lines.size(); ++index) {
         const auto& line = result_.lines[index];
-        const auto end = start + line.text.size();
-        if (line.bounds.contains(source)) {
-            active_line_ = index;
-            SendMessageW(text_, EM_SETSEL, start, end);
-            SendMessageW(text_, EM_SCROLLCARET, 0, 0);
-            SetFocus(text_);
-            InvalidateRect(preview_, nullptr, FALSE);
-            return;
-        }
-        start = end + 2;
+        if (!line.bounds.contains(source)) continue;
+        const auto start = line_offsets_[index];
+        active_line_ = index;
+        SendMessageW(text_, EM_SETSEL, start, start + line.text.size());
+        SendMessageW(text_, EM_SCROLLCARET, 0, 0);
+        SetFocus(text_);
+        InvalidateRect(preview_, nullptr, FALSE);
+        return;
     }
+}
+
+void OcrWindow::select_text_line() {
+    if (line_offsets_.empty()) return;
+    DWORD start{};
+    SendMessageW(text_, EM_GETSEL, reinterpret_cast<WPARAM>(&start), 0);
+    const auto next = std::upper_bound(line_offsets_.begin(), line_offsets_.end(), static_cast<size_t>(start));
+    if (next == line_offsets_.begin()) return;
+    const auto index = static_cast<size_t>(next - line_offsets_.begin() - 1);
+    const auto center = handle_point(result_.lines[index].bounds, Handle::None);
+    if (active_line_ == index && preview_region_.contains(center)) return;
+    active_line_ = index;
+    if (!preview_region_.contains(center)) {
+        preview_center_ = center;
+        layout_preview();
+    } else InvalidateRect(preview_, nullptr, FALSE);
+}
+
+void OcrWindow::pan_preview(int steps) {
+    if (!panoramic_ || !steps || preview_region_.empty()) return;
+    auto center = handle_point(preview_region_, Handle::None);
+    if (source_.height() > source_.width()) center.y += steps * std::max(1, preview_region_.height() / 4);
+    else center.x += steps * std::max(1, preview_region_.width() / 4);
+    preview_center_ = center;
+    layout_preview();
+}
+
+void OcrWindow::show_progress() {
+    const auto seconds = (GetTickCount64() - started_) / 1000;
+    if (seconds < 2) return;
+    wchar_t label[96]{};
+    swprintf_s(label, prefs_.label(L"正在离线识字… %llu 秒", L"Recognizing text offline… %llu s"), seconds);
+    SetWindowTextW(status_, label);
 }
 
 void OcrWindow::status(const wchar_t* zh, const wchar_t* en) {
@@ -204,6 +261,7 @@ void OcrWindow::status(const wchar_t* zh, const wchar_t* en) {
 }
 
 void OcrWindow::ready() {
+    KillTimer(window_, progress_timer);
     if (worker_.joinable()) worker_.join();
     if (closing_) { PostMessageW(host_, ocr_window_closed, 0, reinterpret_cast<LPARAM>(window_)); return; }
     if (result_.status == OcrStatus::Unavailable) {
@@ -221,6 +279,12 @@ void OcrWindow::ready() {
     }
     recognized_ = join_ocr_lines(result_.lines);
     if (recognized_.empty()) { status(L"没有识别到文字。", L"No text found."); return; }
+    size_t offset = 0;
+    line_offsets_.reserve(result_.lines.size());
+    for (const auto& line : result_.lines) {
+        line_offsets_.push_back(offset);
+        offset += line.text.size() + 2;
+    }
     SetWindowTextW(text_, recognized_.c_str());
     EnableWindow(copy_, TRUE);
     if (reviewing_) status(L"识字已完成", L"Recognition complete");
@@ -249,6 +313,7 @@ void OcrWindow::close() {
     if (closing_) return;
     closing_ = true;
     KillTimer(window_, fade_timer);
+    KillTimer(window_, progress_timer);
     ShowWindow(window_, SW_HIDE);
     if (worker_.joinable()) worker_.request_stop();
     else PostMessageW(host_, ocr_window_closed, 0, reinterpret_cast<LPARAM>(window_));
@@ -268,11 +333,19 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
     case recognition_ready: ready(); return 0;
     case WM_CLOSE: close(); return 0;
-    case WM_TIMER: if (wp == fade_timer) close(); return 0;
-    case WM_SIZE: layout(); return 0;
-    case WM_GETMINMAXINFO:
-        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {dip(455, dpi_), dip(123, dpi_)};
+    case WM_TIMER:
+        if (wp == fade_timer) close();
+        if (wp == progress_timer) show_progress();
         return 0;
+    case WM_SIZE: layout(); return 0;
+    case WM_GETMINMAXINFO: {
+        RECT bounds{};
+        GetWindowRect(window_, &bounds);
+        const auto work = work_area(handle_point(rect(bounds), Handle::None));
+        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {std::min(dip(455, dpi_), work.width()),
+            std::min(dip(reviewing_ ? 300 : 123, dpi_), work.height())};
+        return 0;
+    }
     case WM_DPICHANGED:
         dpi_ = HIWORD(wp);
         place(window_, rect(*reinterpret_cast<const RECT*>(lp)));
@@ -337,10 +410,34 @@ LRESULT CALLBACK OcrWindow::preview_proc(HWND window, UINT message, WPARAM wp, L
         return 0;
     }
     if (message == WM_ERASEBKGND) return 1;
-    if (message == WM_LBUTTONUP) { self.select_line({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}); return 0; }
-    if (message == WM_SIZE) InvalidateRect(window, nullptr, FALSE);
+    if (message == WM_LBUTTONUP) {
+        if (self.panoramic_) SetFocus(window);
+        self.select_line({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+        return 0;
+    }
+    if (self.panoramic_ && (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL)) {
+        const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        self.wheel_remainder_ += message == WM_MOUSEWHEEL ? -delta : delta;
+        self.pan_preview(self.wheel_remainder_ / WHEEL_DELTA);
+        self.wheel_remainder_ %= WHEEL_DELTA;
+        return 0;
+    }
+    if (self.panoramic_ && message == WM_GETDLGCODE) return DLGC_WANTARROWS;
+    if (message == WM_KEYDOWN) {
+        if (wp == VK_DOWN || wp == VK_RIGHT) { self.pan_preview(1); return 0; }
+        if (wp == VK_UP || wp == VK_LEFT) { self.pan_preview(-1); return 0; }
+    }
+    if (message == WM_SIZE || message == WM_SETFOCUS || message == WM_KILLFOCUS) InvalidateRect(window, nullptr, FALSE);
     if (message == WM_NCDESTROY) RemoveWindowSubclass(window, preview_proc, id);
     return DefSubclassProc(window, message, wp, lp);
+}
+
+LRESULT CALLBACK OcrWindow::text_proc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR custom) {
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(window, text_proc, id);
+    const auto result = DefSubclassProc(window, message, wp, lp);
+    if (message == WM_KEYUP || message == WM_LBUTTONUP)
+        reinterpret_cast<OcrWindow*>(custom)->select_text_line();
+    return result;
 }
 
 } // namespace wsnip::win

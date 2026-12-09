@@ -35,19 +35,26 @@ void ocr_geometry() {
         bottom = tile.owned.bottom;
     }
     check(bottom == 8200 && tiles[0].sample.bottom > tiles[1].sample.top, "OCR samples overlap without leaving gaps in ownership");
-    const auto small = plan_ocr_tiles({220, 82}, 2600).front();
-    check(small.raster == Point{440, 164}, "small text is enlarged before recognition");
-    const auto box = ocr_word_bounds(small, 32, 22, 80, 24);
+    const auto enlarged_tile = plan_ocr_tiles({220, 82}, 2600).front();
+    check(enlarged_tile.raster == Point{440, 164}, "small text is enlarged before recognition");
+    const auto box = ocr_word_bounds(enlarged_tile, 32, 22, 80, 24);
     check(box == Rect{10, 5, 50, 17}, "OCR boxes map back through padding and scale");
     const auto& lower = tiles[2];
     check(ocr_word_bounds(lower, 12, 30, 40, 20).top == lower.sample.top + 18, "OCR boxes restore long-image offsets");
-    check(ocr_word_bounds(small, std::numeric_limits<float>::quiet_NaN(), 0, 10, 10).empty(), "invalid word boxes are ignored");
+    check(ocr_word_bounds(enlarged_tile, std::numeric_limits<float>::quiet_NaN(), 0, 10, 10).empty(), "invalid word boxes are ignored");
     check(plan_ocr_tiles({800, 2'000'000}, 2600).empty(), "OCR refuses excessive numbers of tiles");
     check(plan_ocr_tiles({500, 0}, 2600).empty(), "OCR rejects an empty image");
     const auto wide = plan_ocr_tiles({3840, 2160}, 2600);
     check(wide.size() == 1 && wide.front().owned == Rect{0, 0, 3840, 2160}, "OCR keeps whole lines on a 4K desktop");
     check(join_ocr_lines({{{}, L"第一行"}, {{}, L""}, {{}, L"Second line ☀"}}) == L"第一行\r\nSecond line ☀",
         "OCR preserves Unicode and uses Windows clipboard line endings");
+    const Point viewport{420, 400};
+    check(ocr_preview_region({600, 8400}, viewport, {0, 0}) == Rect{0, 0, 600, 571}, "long preview starts at the top");
+    const auto end = ocr_preview_region({600, 8400}, viewport, {300, 8399});
+    check(end.bottom == 8400 && end.width() == 600 && end.contains({300, 8399}), "scrolling can reach the final OCR line");
+    const auto panorama = ocr_preview_region({8400, 600}, viewport, {5600, 300});
+    check(panorama.height() == 600 && panorama.width() == 630 && panorama.contains({5600, 300}), "wide preview follows OCR text on the horizontal axis");
+    check(ocr_preview_region({640, 480}, viewport, {}) == Rect{0, 0, 640, 480}, "ordinary OCR images fit in the full preview");
     const Point screen{1920, 1080};
     check(!review_ocr(OcrPresentation::Automatic, {300, 150}, screen, false), "small OCR selections copy directly");
     check(review_ocr(OcrPresentation::Automatic, {300, 150}, screen, true), "Alt switches a small selection to review");

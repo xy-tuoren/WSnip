@@ -121,7 +121,7 @@ private:
     void toggle_shelf();
     bool open_collage(std::vector<CollageSource> sources);
     void finish_overlay();
-    void open_ocr(Image image, Point where, bool alternate);
+    bool open_ocr(Image image, Point where, bool alternate);
     void start_long_shot(Rect region);
     void finish_long_shot();
     void start_recording(Rect region);
@@ -282,6 +282,15 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         std::erase_if(pins_, [&](const auto& pin) { return pin->window() == reinterpret_cast<HWND>(lp); });
         return 0;
     case pin_edit: edit_pin(reinterpret_cast<HWND>(lp), wp != 0); return 0;
+    case pin_ocr: {
+        if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return 0;
+        const auto window = reinterpret_cast<HWND>(lp);
+        RECT bounds{};
+        if (const auto* pin = find_pin(window); pin && GetWindowRect(window, &bounds) &&
+            !open_ocr(pin->image(), handle_point(rect(bounds), Handle::None), wp != 0))
+            report(L"无法打开识字窗口。", L"Couldn't open the OCR window.");
+        return 0;
+    }
     case settings_closed:
         if (settings_ && settings_->window() == reinterpret_cast<HWND>(lp)) settings_.reset();
         return 0;
@@ -384,7 +393,8 @@ void App::menu(Point location) {
 
 void App::preview_history(const std::vector<CaptureEntry>& entries, size_t index) {
     if (entries.empty() || (history_preview_ && history_preview_->closing())) return;
-    if (!history_preview_) history_preview_ = std::make_unique<HistoryPreview>(host_, history_, prefs_);
+    if (!history_preview_) history_preview_ = std::make_unique<HistoryPreview>(host_, history_, prefs_,
+        [this](Image image, Point where, bool alternate) { return open_ocr(std::move(image), where, alternate); });
     if (!history_preview_->present(entries, index)) {
         history_preview_.reset();
         report(L"无法打开截图预览。", L"Couldn't open the capture preview.");
@@ -491,7 +501,8 @@ void App::toggle_shelf() {
     if (popup_ || countdown_ || long_shot_ || recording_ || reporting_) return;
     if (shelf_) { shelf_->close(); return; }
     shelf_ = std::make_unique<Shelf>(host_, history_, prefs_, [this](Image image) { add_pin(std::move(image)); },
-        [this](std::vector<CollageSource> sources) { return open_collage(std::move(sources)); });
+        [this](std::vector<CollageSource> sources) { return open_collage(std::move(sources)); },
+        [this](Image image, Point where, bool alternate) { return open_ocr(std::move(image), where, alternate); });
     if (!shelf_->open()) {
         shelf_.reset();
         report(L"无法打开暂存架。", L"Couldn't open the capture shelf.");
@@ -633,7 +644,10 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
     if (image.empty()) { report(L"无法生成图片。", L"Couldn't render the image."); return; }
     switch (action) {
     case Output::Apply: if (pin) pin->apply(std::move(image), cropped); return;
-    case Output::Ocr: open_ocr(std::move(image), handle_point(region, Handle::None), alternate); return;
+    case Output::Ocr:
+        if (!open_ocr(std::move(image), handle_point(region, Handle::None), alternate))
+            report(L"无法打开识字窗口。", L"Couldn't open the OCR window.");
+        return;
     case Output::Copy:
         if (!copy_image(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
         break;
@@ -654,11 +668,13 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
     if (prefs_.capture_history) history_.record(std::move(image));
 }
 
-void App::open_ocr(Image image, Point where, bool alternate) {
+bool App::open_ocr(Image image, Point where, bool alternate) {
+    if (image.empty() || popup_ || long_shot_ || recording_ || countdown_ || reporting_) return false;
     ocr_.reset();
     auto window = std::make_unique<OcrWindow>(host_, prefs_);
-    if (window->open(std::move(image), where, alternate)) ocr_ = std::move(window);
-    else report(L"无法打开识字窗口。", L"Couldn't open the OCR window.");
+    if (!window->open(std::move(image), where, alternate)) return false;
+    ocr_ = std::move(window);
+    return true;
 }
 
 bool App::add_pin(Image image, Rect region) {

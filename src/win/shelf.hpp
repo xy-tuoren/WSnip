@@ -16,9 +16,10 @@ inline constexpr UINT shelf_closed = WM_APP + 40;
 class Shelf {
 public:
     using Pin = std::function<void(Image)>;
+    using Recognize = std::function<bool(Image, Point, bool)>;
     using OpenCollage = std::function<bool(std::vector<CollageSource>)>;
 
-    Shelf(HWND host, CaptureHistory& history, const Preferences& prefs, Pin pin, OpenCollage collage);
+    Shelf(HWND host, CaptureHistory& history, const Preferences& prefs, Pin pin, OpenCollage collage, Recognize recognize);
     ~Shelf();
     bool open();
     bool route(MSG& msg);
@@ -42,6 +43,7 @@ private:
     void command(Button button);
     void add_clipboard();
     void make_collage();
+    void recognize_selected();
     void remove_selected();
     void begin_drag(int index);
     void context_menu(LPARAM position);
@@ -55,6 +57,7 @@ private:
     ShelfItems attachments_;
     Pin pin_;
     OpenCollage collage_;
+    Recognize recognize_;
     HWND window_{};
     HWND list_{};
     HWND status_{};

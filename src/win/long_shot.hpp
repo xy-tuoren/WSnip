@@ -18,7 +18,7 @@ public:
     bool capture_failed() const { return capture_failed_; }
 
 private:
-    enum class Action { Auto, Axis, Undo, Pin, Save, Cancel, Copy };
+    enum class Action { Auto, Axis, Undo, Pin, Save, Ocr, Cancel, Copy };
     enum class Part { Frame, Preview, Controls };
     struct Panel { LongShot* owner; Part kind; HWND hwnd{}; };
 
@@ -71,6 +71,7 @@ private:
     bool can_undo_{};
     bool capture_failed_{};
     bool ended_{};
+    bool ocr_alternate_{};
     std::optional<Output> exporting_;
     std::optional<SelectionResult> result_;
 };

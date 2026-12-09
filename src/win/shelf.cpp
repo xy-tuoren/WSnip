@@ -48,9 +48,9 @@ std::wstring card_title(const ShelfAttachment& item) {
 }
 } // namespace
 
-Shelf::Shelf(HWND host, CaptureHistory& history, const Preferences& prefs, Pin pin, OpenCollage collage)
+Shelf::Shelf(HWND host, CaptureHistory& history, const Preferences& prefs, Pin pin, OpenCollage collage, Recognize recognize)
     : host_(host), history_(history), prefs_(prefs), attachments_(shelf_items_path(history.directory())), pin_(std::move(pin)),
-      collage_(std::move(collage)) {}
+      collage_(std::move(collage)), recognize_(std::move(recognize)) {}
 
 Shelf::~Shelf() {
     closing_ = true;
@@ -402,6 +402,24 @@ void Shelf::command(Button button) {
     }
 }
 
+void Shelf::recognize_selected() {
+    const auto* selected = selected_item();
+    if (!selected || !recognize_ || interacting_ || closing_) return;
+    Image image;
+    if (const auto* capture = std::get_if<CaptureEntry>(selected)) image = history_.load(*capture);
+    else if (const auto& attachment = std::get<ShelfAttachment>(*selected); image_path(attachment)) image = load_image(attachment.value);
+    else return;
+    if (image.empty()) {
+        status(L"无法读取图片", L"Couldn't read this image");
+        return;
+    }
+    RECT bounds{};
+    GetWindowRect(window_, &bounds);
+    if (recognize_(std::move(image), handle_point(rect(bounds), Handle::None), GetKeyState(VK_MENU) < 0)) {
+        if (!stay_open_) close();
+    } else status(L"无法打开识字窗口", L"Couldn't open the OCR window");
+}
+
 void Shelf::close() {
     if (closing_) return;
     closing_ = true;
@@ -418,6 +436,10 @@ void Shelf::interaction_ended() {
 
 bool Shelf::route(MSG& msg) {
     if (closing_ || !window_ || (msg.hwnd != window_ && !IsChild(window_, msg.hwnd))) return false;
+    if (msg.hwnd == list_ && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) && msg.wParam == 'T') {
+        recognize_selected();
+        return true;
+    }
     if (msg.message == WM_KEYDOWN) {
         const bool control = GetKeyState(VK_CONTROL) < 0;
         if (msg.wParam == VK_ESCAPE) { close(); return true; }
@@ -529,9 +551,11 @@ void Shelf::context_menu(LPARAM position) {
     }
     const auto menu = CreatePopupMenu();
     if (!menu) return;
-    if (selected_item()) {
+    if (const auto* item = selected_item()) {
         AppendMenuW(menu, MF_STRING, 1, prefs_.label(L"复制", L"Copy"));
         if (IsWindowEnabled(buttons_[PinImage - Add])) AppendMenuW(menu, MF_STRING, 2, prefs_.label(L"贴到桌面", L"Pin"));
+        if (recognize_ && (std::holds_alternative<CaptureEntry>(*item) || image_path(std::get<ShelfAttachment>(*item))))
+            AppendMenuW(menu, MF_STRING, 5, prefs_.label(L"离线识字\tT", L"Offline OCR\tT"));
         AppendMenuW(menu, MF_STRING, 3, prefs_.label(L"从暂存架移除", L"Remove from shelf"));
     } else if (IsWindowEnabled(buttons_[Collage - Add])) {
         AppendMenuW(menu, MF_STRING, 4, prefs_.label(L"拼图…", L"Collage…"));
@@ -548,6 +572,7 @@ void Shelf::context_menu(LPARAM position) {
     else if (choice == 2) command(PinImage);
     else if (choice == 3) remove_selected();
     else if (choice == 4) make_collage();
+    else if (choice == 5) recognize_selected();
 }
 
 } // namespace wsnip::win

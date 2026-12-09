@@ -11,4 +11,5 @@ inline constexpr UINT pin_edit = WM_APP + 6;
 inline constexpr UINT settings_closed = WM_APP + 7;
 inline constexpr UINT long_shot_done = WM_APP + 8;
 inline constexpr UINT recording_done = WM_APP + 9;
+inline constexpr UINT pin_ocr = WM_APP + 10;
 } // namespace wsnip::win

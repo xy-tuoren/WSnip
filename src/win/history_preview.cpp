@@ -12,8 +12,8 @@ constexpr int button_base = 740;
 constexpr Point preview_limit{1920, 1440};
 } // namespace
 
-HistoryPreview::HistoryPreview(HWND host, CaptureHistory& history, const Preferences& prefs)
-    : host_(host), history_(history), prefs_(prefs) {}
+HistoryPreview::HistoryPreview(HWND host, CaptureHistory& history, const Preferences& prefs, Recognize recognize)
+    : host_(host), history_(history), prefs_(prefs), recognize_(std::move(recognize)) {}
 
 HistoryPreview::~HistoryPreview() {
     if (worker_.joinable()) { worker_.request_stop(); worker_.join(); }
@@ -45,7 +45,7 @@ bool HistoryPreview::present(std::vector<CaptureEntry> entries, size_t index) {
         status_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX,
             0, 0, 0, 0, window_, nullptr, cls.hInstance, nullptr);
         const std::array labels{prefs_.label(L"上一张", L"Previous"), prefs_.label(L"下一张", L"Next"),
-            prefs_.label(L"复制原图", L"Copy image"), prefs_.label(L"关闭", L"Close")};
+            prefs_.label(L"复制原图", L"Copy image"), prefs_.label(L"识字", L"OCR"), prefs_.label(L"关闭", L"Close")};
         for (int i = 0; i < Count; ++i) {
             buttons_[i] = CreateWindowExW(0, L"BUTTON", labels[i], WS_CHILD | WS_VISIBLE | WS_TABSTOP,
                 0, 0, 0, 0, window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(button_base + i)), cls.hInstance, nullptr);
@@ -81,7 +81,7 @@ void HistoryPreview::layout() {
     const int width = client.right, height = client.bottom;
     const int edge = dip(12, dpi_), gap = dip(6, dpi_), h = dip(28, dpi_);
     const int footer = std::max(0, height - edge - h);
-    const int button = std::max(0, std::min(dip(92, dpi_), (width - 2 * edge - 3 * gap) / 4));
+    const int button = std::max(0, std::min(dip(92, dpi_), (width - 2 * edge - (Count - 1) * gap) / Count));
     viewport_ = {edge, edge, width - edge, footer - dip(28, dpi_)};
     for (int i = 0; i < Count; ++i) {
         const int x = i < Copy ? edge + i * (button + gap) : width - edge - (Count - i) * button - (Close - i) * gap;
@@ -127,11 +127,12 @@ void HistoryPreview::step(int direction) {
 }
 
 void HistoryPreview::request(Job job) {
-    if (closing_ || (job == Job::Copy && (preview_.empty() || running_ == Job::Copy))) return;
+    if (closing_ || (job != Job::Preview && (preview_.empty() || running_ == job))) return;
+    if (job == Job::Ocr) ocr_alternate_ = GetKeyState(VK_MENU) < 0;
     ++request_id_;
     pending_ = job;
-    status_message_ = job == Job::Preview ? prefs_.label(L"正在读取截图…", L"Loading capture…")
-                                         : prefs_.label(L"正在复制原图…", L"Copying original…");
+    status_message_ = job == Job::Copy ? prefs_.label(L"正在复制原图…", L"Copying original…")
+                                       : prefs_.label(L"正在读取截图…", L"Loading capture…");
     if (worker_.joinable()) worker_.request_stop();
     else start_pending();
     update();
@@ -175,7 +176,15 @@ void HistoryPreview::settle() {
         else if (job == Job::Copy) status_message_ = copy_image(window_, image)
             ? prefs_.label(L"已复制原图", L"Original image copied")
             : prefs_.label(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
-        else {
+        else if (job == Job::Ocr) {
+            RECT bounds{};
+            GetWindowRect(window_, &bounds);
+            if (recognize_ && recognize_(std::move(image), handle_point(rect(bounds), Handle::None), ocr_alternate_)) {
+                close();
+                return;
+            }
+            status_message_ = prefs_.label(L"无法打开识字窗口。", L"Couldn't open the OCR window.");
+        } else {
             preview_ = std::move(image);
             status_message_ = L"";
         }
@@ -189,6 +198,7 @@ void HistoryPreview::update() {
     EnableWindow(buttons_[Previous], entries_.size() > 1);
     EnableWindow(buttons_[Next], entries_.size() > 1);
     EnableWindow(buttons_[Copy], !preview_.empty() && running_ != Job::Copy);
+    EnableWindow(buttons_[Ocr], !preview_.empty() && running_ != Job::Ocr && static_cast<bool>(recognize_));
     InvalidateRect(window_, nullptr, FALSE);
 }
 
@@ -204,6 +214,10 @@ void HistoryPreview::close() {
 
 bool HistoryPreview::route(MSG& message) {
     if (closing_ || !window_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    if ((message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) && message.wParam == 'T') {
+        request(Job::Ocr);
+        return true;
+    }
     if (message.message == WM_KEYDOWN) {
         switch (message.wParam) {
         case VK_ESCAPE: close(); return true;
@@ -266,6 +280,7 @@ LRESULT HistoryPreview::message(UINT message, WPARAM wp, LPARAM lp) {
             case Previous: step(-1); break;
             case Next: step(1); break;
             case Copy: request(Job::Copy); break;
+            case Ocr: request(Job::Ocr); break;
             case Close: close(); break;
             }
         }

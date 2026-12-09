@@ -39,6 +39,25 @@ std::vector<OcrTile> plan_ocr_tiles(Point image, int engine_limit) {
     return tiles;
 }
 
+Rect ocr_preview_region(Point image, Point viewport, Point center) {
+    if (image.x <= 0 || image.y <= 0 || viewport.x <= 0 || viewport.y <= 0) return {};
+    const auto visible = [](int length, int cross, int view_length, int view_cross) {
+        const auto fitted_cross = std::min<int64_t>(view_cross, 2LL * cross);
+        return static_cast<int>(std::clamp(view_length * static_cast<int64_t>(cross) / fitted_cross, int64_t{1}, int64_t{length}));
+    };
+    if (image.y >= 3LL * image.x) {
+        const int height = visible(image.y, image.x, viewport.y, viewport.x);
+        const int top = std::clamp(center.y - height / 2, 0, image.y - height);
+        return {0, top, image.x, top + height};
+    }
+    if (image.x >= 3LL * image.y) {
+        const int width = visible(image.x, image.y, viewport.x, viewport.y);
+        const int left = std::clamp(center.x - width / 2, 0, image.x - width);
+        return {left, 0, left + width, image.y};
+    }
+    return {0, 0, image.x, image.y};
+}
+
 Rect ocr_word_bounds(const OcrTile& tile, float x, float y, float width, float height) {
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height) || width <= 0 || height <= 0)
         return {};

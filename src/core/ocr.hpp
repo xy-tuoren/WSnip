@@ -22,6 +22,7 @@ struct OcrLine {
 };
 
 std::vector<OcrTile> plan_ocr_tiles(Point image, int engine_limit);
+Rect ocr_preview_region(Point image, Point viewport, Point center);
 Rect ocr_word_bounds(const OcrTile& tile, float x, float y, float width, float height);
 std::wstring join_ocr_lines(const std::vector<OcrLine>& lines);
 bool review_ocr(OcrPresentation presentation, Point image, Point monitor, bool alternate);

@@ -3,6 +3,7 @@
 #include "win/capture_history.hpp"
 #include "win/preferences.hpp"
 
+#include <functional>
 #include <thread>
 
 namespace wsnip::win {
@@ -11,7 +12,9 @@ inline constexpr UINT history_preview_closed = WM_APP + 44;
 
 class HistoryPreview {
 public:
-    HistoryPreview(HWND host, CaptureHistory& history, const Preferences& prefs);
+    using Recognize = std::function<bool(Image, Point, bool)>;
+
+    HistoryPreview(HWND host, CaptureHistory& history, const Preferences& prefs, Recognize recognize);
     ~HistoryPreview();
     bool present(std::vector<CaptureEntry> entries, size_t index);
     bool route(MSG& message);
@@ -19,8 +22,8 @@ public:
     bool closing() const { return closing_; }
 
 private:
-    enum class Job { Idle, Preview, Copy };
-    enum Button { Previous, Next, Copy, Close, Count };
+    enum class Job { Idle, Preview, Copy, Ocr };
+    enum Button { Previous, Next, Copy, Ocr, Close, Count };
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(UINT, WPARAM, LPARAM);
     void layout();
@@ -37,6 +40,7 @@ private:
     HWND host_;
     CaptureHistory& history_;
     const Preferences& prefs_;
+    Recognize recognize_;
     HWND window_{};
     HWND status_{};
     std::array<HWND, Count> buttons_{};
@@ -55,6 +59,7 @@ private:
     Image decoded_;
     Image preview_;
     const wchar_t* status_message_{};
+    bool ocr_alternate_{};
     bool closing_{};
 };
 
