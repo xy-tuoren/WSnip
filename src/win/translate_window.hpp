@@ -20,6 +20,7 @@ public:
     bool route(MSG& message);
     HWND window() const { return window_; }
     void activate();
+    void reload_services();
 
 private:
     enum class Job { Idle, Selection, Ocr, Translation };
@@ -50,6 +51,7 @@ private:
     HWND window_{};
     HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};
     HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, settings_{}, translate_{}, copy_{}, close_{};
+    HWND service_label_{}, services_{};
     HWND read_source_{}, read_result_{};
     HWND image_label_{}, preview_{};
     SpeechPlayback speech_;
@@ -59,7 +61,8 @@ private:
     Image image_, preview_proxy_;
     Rect sampled_, visible_;
     Point preview_center_;
-    bool panoramic_{};
+    bool panoramic_{}, service_row_{};
+    std::optional<GUID> chosen_service_;
     int wheel_remainder_{};
     OcrStatus ocr_status_{OcrStatus::Failed};
     HFONT font_{};

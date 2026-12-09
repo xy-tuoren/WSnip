@@ -24,6 +24,7 @@ struct TranslationProfile {
     std::wstring endpoint;
     std::wstring model;
     TranslationProtocol protocol{TranslationProtocol::ChatCompletions};
+    GUID credential_scope{};
 };
 
 struct TranslationLanguage { const wchar_t* zh; const wchar_t* en; const wchar_t* tag; };

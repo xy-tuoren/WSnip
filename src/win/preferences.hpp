@@ -1,7 +1,7 @@
 #pragma once
 
 #include "win/image_io.hpp"
-#include "win/translation_service.hpp"
+#include "win/translation_profiles.hpp"
 #include "core/ocr.hpp"
 
 namespace wsnip::win {
@@ -37,7 +37,7 @@ struct Preferences {
     bool save_at_100_percent{};
     OcrPresentation ocr_presentation{OcrPresentation::Automatic};
     OcrLanguage ocr_language{OcrLanguage::Profile};
-    TranslationProfile translation;
+    TranslationProfiles translation_profiles;
     int delay_seconds{3};
     FullscreenAction fullscreen_action{FullscreenAction::Copy};
     QuickPreviewMode quick_preview{QuickPreviewMode::SavesAndDisplay};

@@ -67,13 +67,27 @@ std::wstring endpoint_digest(std::wstring_view endpoint) {
     return name;
 }
 
-std::wstring credential_target(TranslationProtocol protocol, std::wstring_view digest) {
+std::wstring credential_target(const TranslationProfile& profile, std::wstring_view digest) {
     if (digest.empty()) return {};
     constexpr std::array names{L"ChatCompletions", L"Responses", L"Anthropic"};
     static_assert(names.size() == static_cast<size_t>(TranslationProtocol::Count));
-    const auto index = static_cast<size_t>(protocol);
+    const auto index = static_cast<size_t>(profile.protocol);
     if (index >= names.size()) return {};
-    return std::wstring(L"WSnip/Translation/") + names[index] + L"/" + std::wstring(digest);
+    std::wstring target = L"WSnip/Translation/";
+    if (!IsEqualGUID(profile.credential_scope, GUID{})) {
+        wchar_t scope[39]{};
+        if (!StringFromGUID2(profile.credential_scope, scope, static_cast<int>(std::size(scope)))) return {};
+        target += scope;
+        target += L'/';
+    }
+    target += names[index];
+    target += L'/';
+    target += digest;
+    return target;
+}
+
+bool uses_legacy_key(const TranslationProfile& profile) {
+    return profile.protocol == TranslationProtocol::ChatCompletions && IsEqualGUID(profile.credential_scope, GUID{});
 }
 
 bool read_key(const wchar_t* target, std::wstring_view expected, Secret& key) {
@@ -98,9 +112,9 @@ bool read_key(const wchar_t* target, std::wstring_view expected, Secret& key) {
 
 void load_key(const TranslationProfile& profile, Secret& key) {
     const auto digest = endpoint_digest(profile.endpoint);
-    const auto target = credential_target(profile.protocol, digest);
+    const auto target = credential_target(profile, digest);
     if (target.empty()) return;
-    if (!read_key(target.c_str(), digest, key) && profile.protocol == TranslationProtocol::ChatCompletions)
+    if (!read_key(target.c_str(), digest, key) && uses_legacy_key(profile))
         read_key(legacy_credential_target, digest, key);
 }
 
@@ -454,7 +468,7 @@ bool valid_translation_profile(const TranslationProfile& profile) {
 bool save_translation_key(const TranslationProfile& profile, std::wstring_view value) {
     if (value.empty() || !header_token(value)) return false;
     Secret blob{endpoint_digest(profile.endpoint)};
-    auto name = credential_target(profile.protocol, blob.value);
+    auto name = credential_target(profile, blob.value);
     if (name.empty()) return false;
     blob.value += value;
     CREDENTIALW credential{};
@@ -469,13 +483,13 @@ bool save_translation_key(const TranslationProfile& profile, std::wstring_view v
 
 bool clear_translation_key(const TranslationProfile& profile) {
     const auto digest = endpoint_digest(profile.endpoint);
-    const auto name = credential_target(profile.protocol, digest);
+    const auto name = credential_target(profile, digest);
     if (name.empty()) return false;
     const auto remove = [](const wchar_t* target) {
         return CredDeleteW(target, CRED_TYPE_GENERIC, 0) || GetLastError() == ERROR_NOT_FOUND;
     };
     Secret legacy;
-    if (profile.protocol == TranslationProtocol::ChatCompletions && read_key(legacy_credential_target, digest, legacy) &&
+    if (uses_legacy_key(profile) && read_key(legacy_credential_target, digest, legacy) &&
         !remove(legacy_credential_target)) return false;
     return remove(name.c_str());
 }

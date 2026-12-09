@@ -17,7 +17,7 @@ constexpr UINT worker_done = WM_APP + 53;
 constexpr UINT new_text = WM_APP + 54;
 constexpr UINT speech_event = WM_APP + 66;
 constexpr int result_edit_limit = 100000;
-enum Control { Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult };
+enum Control { Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker };
 
 std::wstring read_edit(HWND window, int limit = translation_text_limit) {
     const auto length = std::clamp(GetWindowTextLengthW(window), 0, limit);
@@ -79,6 +79,8 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
     from_ = child(L"COMBOBOX", L"", combo, SourceLanguage);
     target_label_ = child(L"STATIC", prefs_.label(L"译文语言", L"Target language"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
     to_ = child(L"COMBOBOX", L"", combo, TargetLanguage);
+    service_label_ = child(L"STATIC", prefs_.label(L"翻译服务", L"Translation service"), SS_CENTERIMAGE);
+    services_ = child(L"COMBOBOX", L"", combo, ServicePicker);
     if (screenshot) {
         const auto caption = panoramic_ ? prefs_.label(L"原图 · 滚轮或方向键查看", L"Source image · scroll or use arrows")
                                         : prefs_.label(L"原图", L"Source image");
@@ -98,7 +100,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
     translate_ = child(L"BUTTON", prefs_.label(L"翻译", L"Translate"), WS_TABSTOP, Translate);
     copy_ = child(L"BUTTON", prefs_.label(L"复制译文", L"Copy translation"), WS_TABSTOP, Copy);
     close_ = child(L"BUTTON", prefs_.label(L"关闭", L"Close"), WS_TABSTOP, Close);
-    if (!source_label_ || !from_ || !target_label_ || !to_ || !original_label_ || !source_ || !translated_label_ || !translated_ ||
+    if (!source_label_ || !from_ || !target_label_ || !to_ || !service_label_ || !services_ || !original_label_ || !source_ || !translated_label_ || !translated_ ||
         !read_source_ || !read_result_ || !status_ || !paste_ || !settings_ || !translate_ || !copy_ || !close_) return false;
     SendMessageW(source_, EM_SETLIMITTEXT, translation_text_limit, 0);
     SendMessageW(translated_, EM_SETLIMITTEXT, result_edit_limit, 0);
@@ -111,7 +113,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
     SendMessageW(from_, CB_SETCURSEL, 0, 0);
     SendMessageW(to_, CB_SETCURSEL, prefs_.chinese() ? 0 : 1, 0);
     appearance();
-    layout();
+    reload_services();
     EnableWindow(copy_, FALSE);
     if (screenshot) {
         job_ = Job::Ocr;
@@ -149,6 +151,32 @@ void TranslateWindow::activate() {
     SetFocus(job_ == Job::Ocr ? close_ : source_);
 }
 
+void TranslateWindow::reload_services() {
+    if (closing_ || !services_) return;
+    const auto& profiles = prefs_.translation_profiles;
+    auto selected = profiles.primary;
+    bool found = false;
+    SendMessageW(services_, CB_RESETCONTENT, 0, 0);
+    for (size_t i = 0; i < profiles.entries.size(); ++i) {
+        const auto& entry = profiles.entries[i];
+        if (chosen_service_ && IsEqualGUID(entry.connection.credential_scope, *chosen_service_)) {
+            selected = i;
+            found = true;
+        }
+        std::wstring title = entry.display_name(prefs_.chinese());
+        if (i == profiles.primary) title += prefs_.label(L"（默认）", L" (default)");
+        if (!entry.connection.enabled) title += prefs_.label(L"（已停用）", L" (disabled)");
+        SendMessageW(services_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str()));
+    }
+    if (!found) chosen_service_.reset();
+    SendMessageW(services_, CB_SETCURSEL, static_cast<WPARAM>(selected), 0);
+    service_row_ = profiles.entries.size() > 1;
+    if (!service_row_ && GetFocus() == services_) SetFocus(source_);
+    ShowWindow(service_label_, service_row_ ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(services_, service_row_ ? SW_SHOWNA : SW_HIDE);
+    layout();
+}
+
 void TranslateWindow::layout() {
     if (!close_) return;
     RECT area{};
@@ -163,7 +191,13 @@ void TranslateWindow::layout() {
     place(from_, edge + language_label, edge, column - language_label, unit(252));
     place(target_label_, second, edge, language_label - unit(4), height);
     place(to_, second + language_label, edge, column - language_label, unit(252));
-    const int panel_top = edge + height + gap, input_top = panel_top + unit(26);
+    const int next_row = edge + height + gap;
+    if (service_row_) {
+        const int service_label_width = unit(136);
+        place(service_label_, edge, next_row, service_label_width - unit(4), height);
+        place(services_, edge + service_label_width, next_row, w - edge * 2 - service_label_width, unit(238));
+    }
+    const int panel_top = next_row + (service_row_ ? height + unit(5) : 0), input_top = panel_top + unit(26);
     const int footer = h - edge - height, status_top = footer - height - unit(5);
     const int content_bottom = status_top - unit(4);
     const int speech_width = std::min(unit(178), column * 2 / 3);
@@ -214,7 +248,7 @@ void TranslateWindow::appearance() {
     DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, to_, source_, translated_,
+    for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, to_, service_label_, services_, source_, translated_,
                          read_source_, read_result_, status_, paste_, settings_, translate_, copy_, close_, image_label_})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     if (font_) DeleteObject(font_);
@@ -224,7 +258,7 @@ void TranslateWindow::appearance() {
 }
 
 void TranslateWindow::set_busy(bool running) {
-    for (auto control : {from_, to_, paste_, settings_}) EnableWindow(control, !running);
+    for (auto control : {from_, to_, services_, paste_, settings_}) EnableWindow(control, !running);
     SendMessageW(source_, EM_SETREADONLY, running, 0);
     const bool stop_button = running && job_ != Job::Ocr;
     SetWindowTextW(translate_, stop_button ? prefs_.label(L"停止翻译", L"Stop") : prefs_.label(L"翻译", L"Translate"));
@@ -251,7 +285,11 @@ void TranslateWindow::start() {
     }
     auto text = read_edit(source_);
     if (text.find_first_not_of(L" \r\n\t") == text.npos) { status(L"请先输入原文。", L"Enter source text first."); return; }
-    const auto profile = prefs_.translation;
+    const auto& profiles = prefs_.translation_profiles;
+    const auto chosen = std::ranges::find_if(profiles.entries, [&](const auto& entry) {
+        return chosen_service_ && IsEqualGUID(entry.connection.credential_scope, *chosen_service_);
+    });
+    const auto profile = (chosen != profiles.entries.end() ? *chosen : profiles.default_service()).connection;
     if (!profile.enabled || !valid_translation_profile(profile)) {
         status(L"请在服务设置中启用翻译并保存接口。", L"Enable and configure translation in Service settings.");
         return;
@@ -431,7 +469,7 @@ bool TranslateWindow::route(MSG& message) {
         return true;
     }
     if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
-        for (const auto combo : {from_, to_}) if (SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0)) {
+        for (const auto combo : {from_, to_, services_}) if (SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0)) {
             SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
             return true;
         }
@@ -449,7 +487,8 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         RECT bounds{};
         GetWindowRect(window_, &bounds);
         const auto area = work_area(handle_point(rect(bounds), Handle::None));
-        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {std::min(area.width(), dip(645, dpi_)), std::min(area.height(), dip(preview_ ? 340 : 300, dpi_))};
+        const int minimum_height = (preview_ ? 340 : 300) + (service_row_ ? 34 : 0);
+        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {std::min(area.width(), dip(645, dpi_)), std::min(area.height(), dip(minimum_height, dpi_))};
         return 0;
     }
     case WM_DPICHANGED: {
@@ -486,6 +525,15 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (event == CBN_SELCHANGE && (id == SourceLanguage || id == TargetLanguage) && job_ == Job::Idle) {
             if (id == SourceLanguage && speaking_ == SpeechPart::Source) stop_speech();
             invalidate_result();
+        }
+        if (event == CBN_SELCHANGE && id == ServicePicker && job_ == Job::Idle) {
+            const auto chosen = SendMessageW(services_, CB_GETCURSEL, 0, 0);
+            const auto& entries = prefs_.translation_profiles.entries;
+            if (chosen >= 0 && static_cast<size_t>(chosen) < entries.size()) {
+                chosen_service_ = entries[static_cast<size_t>(chosen)].connection.credential_scope;
+                invalidate_result();
+            }
+            return 0;
         }
         if (event != BN_CLICKED || !lp) break;
         switch (id) {

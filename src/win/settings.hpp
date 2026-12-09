@@ -20,7 +20,7 @@ private:
     };
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
-    void build();
+    void build(bool keep_draft = true);
     HWND child(const wchar_t* type, const wchar_t* text, Rect area, DWORD style, int id = 0, DWORD extended = 0);
     void label(const wchar_t* zh, const wchar_t* en, Rect area);
     void choice(int id, Rect area, std::initializer_list<const wchar_t*> names, int selected);
@@ -28,6 +28,9 @@ private:
     void button(int id, const wchar_t* zh, const wchar_t* en, Rect area);
     void paint();
     void command(int id, int notice, HWND control);
+    bool persist_translation_profiles(TranslationProfiles profiles);
+    void translation_command(int id);
+    void translation_status(const wchar_t* zh, const wchar_t* en);
     void close();
     void update_hotkey_display(size_t index, HWND control);
     int units(int value) const;
@@ -44,6 +47,7 @@ private:
     WindowSurface surface_;
     HFONT font_{};
     int selected_tab_{};
+    size_t selected_service_{};
     int dpi_{96};
     bool building_{};
     bool closing_{};

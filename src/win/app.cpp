@@ -345,6 +345,10 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (screenshot_translate_ && screenshot_translate_->window() == reinterpret_cast<HWND>(lp)) screenshot_translate_.reset();
         return 0;
     case translation_settings: open_settings(3); return 0;
+    case translation_profiles_changed:
+        if (translate_) translate_->reload_services();
+        if (screenshot_translate_) screenshot_translate_->reload_services();
+        return 0;
     case instance_command:
         if (wp <= static_cast<WPARAM>(Command::FocusQuickPreview)) act(static_cast<Command>(wp));
         return 0;

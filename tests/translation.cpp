@@ -2,6 +2,7 @@
 #include <ws2tcpip.h>
 
 #include "win/screenshot_translation.hpp"
+#include "win/translation_profiles.hpp"
 
 #include <array>
 #include <atomic>
@@ -300,6 +301,54 @@ void patch_rendering() {
             check(rendered.row(y)[x] == source.row(y)[x], "Export changed pixels beyond a translated patch");
     }
 }
+
+void stored_profiles() {
+    struct IsolatedRegistry {
+        std::wstring path;
+        HKEY key{};
+        bool redirected{};
+        ~IsolatedRegistry() {
+            if (redirected) RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
+            if (key) { RegCloseKey(key); RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str()); }
+        }
+    } isolated;
+    GUID test_id{};
+    wchar_t guid[39]{};
+    check(SUCCEEDED(CoCreateGuid(&test_id)) && StringFromGUID2(test_id, guid, static_cast<int>(std::size(guid))),
+          "Couldn't create a unique preference fixture");
+    isolated.path = std::wstring(L"Software\\WSnip-tests-") + guid;
+    check(RegCreateKeyExW(HKEY_CURRENT_USER, isolated.path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr,
+                         &isolated.key, nullptr) == ERROR_SUCCESS,
+          "Couldn't open the isolated preference fixture");
+    isolated.redirected = RegOverridePredefKey(HKEY_CURRENT_USER, isolated.key) == ERROR_SUCCESS;
+    check(isolated.redirected, "Couldn't isolate translation settings from the user's registry");
+    check(!load_translation_profiles(), "Missing settings should allow legacy migration");
+
+    TranslationProfiles profiles;
+    profiles.entries[0] = {L"Legacy", {true, L"https://example.invalid/v1/chat/completions", L"first"}};
+    profiles.entries.push_back({L"第二个账户", {false, L"https://example.invalid/v1/chat/completions", L"second",
+                                                       TranslationProtocol::ChatCompletions, test_id}});
+    profiles.primary = 1;
+    check(save_translation_profiles(profiles), "Couldn't save the translation profile fixture");
+    const auto loaded = load_translation_profiles();
+    check(loaded && loaded->entries.size() == 2 && loaded->primary == 1 && loaded->entries[0].connection.enabled &&
+          !loaded->default_service().connection.enabled && loaded->default_service().name == L"第二个账户" &&
+          loaded->default_service().connection.model == L"second" &&
+          IsEqualGUID(loaded->default_service().connection.credential_scope, test_id),
+          "Profiles must retain each service's identity, endpoint, options and default selection");
+
+    HKEY settings{};
+    check(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\WSnip", 0, KEY_SET_VALUE, &settings) == ERROR_SUCCESS,
+          "Couldn't open the fixture settings key");
+    constexpr DWORD truncated_header = 1;
+    const auto corrupted = RegSetValueExW(settings, L"TranslationProfiles", 0, REG_BINARY,
+                                          reinterpret_cast<const BYTE*>(&truncated_header), sizeof(truncated_header));
+    RegCloseKey(settings);
+    check(corrupted == ERROR_SUCCESS, "Couldn't seed truncated settings");
+    const auto disabled = load_translation_profiles();
+    check(disabled && disabled->entries.size() == 1 && !disabled->default_service().connection.enabled,
+          "Corrupt new settings must not reactivate a stale legacy service");
+}
 } // namespace
 
 int main() {
@@ -322,7 +371,8 @@ int main() {
         canceled_response();
         block_response();
         patch_rendering();
-        std::cout << "Translation transport, opt-in, paragraph mapping and screenshot rendering passed\n";
+        stored_profiles();
+        std::cout << "Translation transport, opt-in, paragraph mapping, screenshot rendering and profile storage passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

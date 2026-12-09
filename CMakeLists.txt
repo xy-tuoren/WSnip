@@ -81,6 +81,7 @@ add_library(wsnip_win STATIC
     src/win/shelf_items.cpp
     src/win/speech_playback.cpp
     src/win/text_note.cpp
+    src/win/translation_profiles.cpp
     src/win/translation_selection.cpp
     src/win/translation_service.cpp
     src/win/annotation_view.cpp
