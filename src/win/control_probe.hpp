@@ -4,7 +4,6 @@
 
 #include <memory>
 #include <optional>
-#include <stop_token>
 
 namespace wsnip::win {
 
@@ -14,9 +13,6 @@ struct ControlProbeRequest {
     Point point;
     bool operator==(const ControlProbeRequest&) const = default;
 };
-
-// A background query uses screen pixels, including on monitors left of the primary one.
-Rect semantic_control_at(const ControlProbeRequest& request, std::stop_token stop = {});
 
 class ControlProbe {
 public:

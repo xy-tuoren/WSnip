@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <stop_token>
 #include <uiautomationclient.h>
 
 namespace wsnip::win {
@@ -62,22 +63,21 @@ RECT raw_window_rect(HWND window) {
     return bounds;
 }
 
-} // namespace
-
 Rect semantic_control_at(const ControlProbeRequest& request, std::stop_token stop) {
     if (stop.stop_requested() || !request.scope.contains(request.point) || !IsWindowVisible(request.source) ||
         FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return {};
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
-    using namespace std::chrono_literals;
-    const auto deadline = std::chrono::steady_clock::now() + 160ms;
-    const auto expired = [&] { return stop.stop_requested() || std::chrono::steady_clock::now() >= deadline; };
+    struct DpiContext {
+        DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        ~DpiContext() { if (previous) SetThreadDpiAwarenessContext(previous); }
+    } dpi_context;
     const auto before = rect(raw_window_rect(request.source));
     if (intersect(before, request.scope) != request.scope) return {};
 
     ComPtr<IUIAutomation2> automation;
     if (FAILED(CoCreateInstance(automation_class, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation)))) return {};
-    automation->put_ConnectionTimeout(75);
-    automation->put_TransactionTimeout(100);
+    automation->put_ConnectionTimeout(160);
+    automation->put_TransactionTimeout(210);
     ComPtr<IUIAutomationCacheRequest> cache;
     ComPtr<IUIAutomationCondition> controls;
     ComPtr<IUIAutomationElement> parent;
@@ -90,12 +90,17 @@ Rect semantic_control_at(const ControlProbeRequest& request, std::stop_token sto
     Rect selected;
     Rect container = request.scope;
     const int dpi = monitor_dpi(request.point);
+    // Startup and the first provider call can be slow in a cold session. Bound
+    // further traversal without discarding the cached properties that arrived.
+    using namespace std::chrono_literals;
+    const auto deadline = std::chrono::steady_clock::now() + 160ms;
     const auto qualifies = [&](Rect bounds) {
         return bounds.width() >= dip(18, dpi) && bounds.height() >= dip(14, dpi) &&
                (request.scope.width() - bounds.width() >= dip(6, dpi) ||
                 request.scope.height() - bounds.height() >= dip(6, dpi));
     };
-    for (int level = 0; level < 9 && !expired(); ++level) {
+    for (int level = 0; level < 9 && !stop.stop_requested(); ++level) {
+        if (level && std::chrono::steady_clock::now() >= deadline) break;
         ComPtr<IUIAutomationElementArray> children;
         int count{};
         if (FAILED(parent->FindAllBuildCache(TreeScope_Children, controls.Get(), cache.Get(), &children)) || !children ||
@@ -105,7 +110,7 @@ Rect semantic_control_at(const ControlProbeRequest& request, std::stop_token sto
         Rect next_bounds;
         CONTROLTYPEID next_type{};
         int64_t smallest = INT64_MAX;
-        for (int i = 0; i < std::min(count, 192) && !expired(); ++i) {
+        for (int i = 0; i < std::min(count, 192) && !stop.stop_requested(); ++i) {
             ComPtr<IUIAutomationElement> child;
             BOOL offscreen = TRUE;
             CONTROLTYPEID type{};
@@ -132,6 +137,8 @@ Rect semantic_control_at(const ControlProbeRequest& request, std::stop_token sto
     if (stop.stop_requested() || rect(raw_window_rect(request.source)) != before) return {};
     return selected;
 }
+
+} // namespace
 
 struct ControlProbe::Work {
     ControlProbeRequest request;

@@ -445,6 +445,10 @@ void native_control_geometry() {
 }
 
 void semantic_control_probe() {
+    struct DpiContext {
+        DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        ~DpiContext() { if (previous) SetThreadDpiAwarenessContext(previous); }
+    } dpi_context;
     const auto instance = GetModuleHandleW(nullptr);
     constexpr auto name = L"WSnip.Tests.ControlProbe";
     WNDCLASSW registration{};
@@ -464,6 +468,7 @@ void semantic_control_probe() {
     check(button != nullptr, "Create semantic button");
     check(SetWindowPos(parent, nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER),
           "Show the UI Automation fixture without changing focus");
+    UpdateWindow(parent);
     RECT window_bounds{}, button_bounds{};
     check(GetWindowRect(parent, &window_bounds) && GetWindowRect(button, &button_bounds), "Read fixture geometry");
 
@@ -490,6 +495,10 @@ void semantic_control_probe() {
     };
     const auto hit = query(handle_point(rect(button_bounds), Handle::None));
     if (IsWindowVisible(parent) && IsWindowVisible(button)) {
+        if (hit != rect(button_bounds))
+            std::cerr << "UI Automation bounds: " << hit.left << ',' << hit.top << ',' << hit.right << ',' << hit.bottom
+                      << "; expected: " << button_bounds.left << ',' << button_bounds.top << ',' << button_bounds.right << ','
+                      << button_bounds.bottom << '\n';
         check(hit == rect(button_bounds), "UI Automation returns the button's exact screen pixels");
     } else {
         check(hit.empty(), "A service desktop keeps the native fallback when the test button is invisible");
