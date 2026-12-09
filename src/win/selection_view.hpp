@@ -8,8 +8,12 @@ enum class Item {
     Pointer, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser,
     Undo, Redo, Pin, Save, Cancel, Copy, Radius, Watermark, MatchWindow,
     Color0, Color1, Color2, Color3, Color4, Color5, Color6, Thinner, Thicker, Capsule, LongShot, Record,
-    Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact,
+    Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, BarcodeFirst,
 };
+
+constexpr bool is_barcode_item(Item item) { return item >= Item::BarcodeFirst; }
+constexpr size_t barcode_index(Item item) { return static_cast<size_t>(item) - static_cast<size_t>(Item::BarcodeFirst); }
+constexpr Item barcode_item(size_t index) { return static_cast<Item>(static_cast<size_t>(Item::BarcodeFirst) + index); }
 
 enum class ToolbarUse { Capture, Pin, CollageSource, CollageResult };
 

@@ -49,13 +49,15 @@ MP4 可以录制默认输出设备的系统声音、默认麦克风，或同时�
 
 从托盘选「截图识字」后框选，或在普通截图中选好区域后按 `T`。命令行可用 `WSnip.exe --ocr`。默认小块文字直接复制，大图打开原图与文字对照窗。按住 `Alt` 可切换本次呈现方式。识字使用 Windows 已安装的离线语言包，可在设置的「识字与翻译」选择识字语言和呈现方式。双栏中点击图片上的文字行会选中对应结果，在结果中移动光标也会定位原图。长图原图可用滚轮或方向键查看。识别到表格时，「复制表格」输出 Markdown，按住 `Alt` 点击可复制 TSV。长截图和历史预览的「识字」按钮及 `T`、贴图右键菜单和暂存架里的图片右键菜单也能打开同一个识字流程。
 
+普通截图框选停稳后会自动离线扫码。检测到二维码或条码时，码旁出现高亮和操作按钮。同一选区最多显示八处。点击按钮，或用 `Tab` 和空格打开菜单。菜单可以复制内容、打开链接或隐藏提示。Wi-Fi 码提供复制密码和复制完整内容。识字对照窗的「码结果」也可用于长图、贴图、暂存架与历史图片。长图分段扫描，码的高亮会跟随原图定位。
+
 框选后按 `M` 选马赛克或按 `H` 选模糊，再点工具条里的「一键隐码」。WSnip 离线扫描原图和锐化图，给两次识别的 API Key、邮箱、大陆手机号和身份证号、银行卡号及 IPv4 地址加上遮罩。按 Tab 和空格也可操作，扫描期间可点「取消扫描」。整次遮罩可用 `Ctrl+Z` 撤销。请在复制或保存前核对遮盖范围。
 
-当前构建的功能覆盖范围见 [麦截功能对照](docs/parity.md)。导出支持 PNG、JPEG、BMP 和 TIFF。此版本全部在本机处理，设置存放在当前 Windows 用户的注册表中。开启登录启动会写入同一用户的启动项。
+当前构建的功能覆盖范围见 [麦截功能对照](docs/parity.md)。导出支持 PNG、JPEG、BMP 和 TIFF。截图、识字和码内容在本机处理。扫码菜单的「打开链接」会交给系统浏览器或相应应用。设置存放在当前 Windows 用户的注册表中。开启登录启动会写入同一用户的启动项。
 
 ## 构建
 
-使用 Visual Studio 2022 的 **Desktop development with C++** 和 Windows SDK。
+使用 Visual Studio 2022 的 **Desktop development with C++** 和 Windows SDK。CMake 首次配置时下载并校验指定版本的 ZXing-C++ 源码。扫码解码器静态编入 `WSnip.exe`，运行时无需额外安装。
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -65,4 +67,4 @@ ctest --test-dir build -C Release --output-on-failure
 
 输出位于 `build/Release/WSnip.exe`。Arm64 构建用 `-A ARM64` 并选择不同的构建目录。
 
-使用 [PolyForm Noncommercial License 1.0.0](LICENSE)，沿用麦截的许可和署名。
+使用 [PolyForm Noncommercial License 1.0.0](LICENSE)，沿用麦截的许可和署名。扫码解码器与字符编码模块的许可见 [第三方许可](licenses)。

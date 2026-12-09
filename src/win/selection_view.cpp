@@ -152,6 +152,7 @@ const wchar_t* item_label(Item item, bool chinese, bool redacting) {
     case Item::Crop: return chinese ? L"裁剪 · K" : L"Crop · K";
     case Item::Rotate: return chinese ? L"顺时针旋转 · R" : L"Rotate right · R";
     case Item::Flip: return chinese ? L"水平翻转 · F" : L"Flip horizontally · F";
+    case Item::BarcodeFirst: break;
     case Item::Ocr: return chinese ? L"离线识字 · T" : L"Offline OCR · T";
     case Item::Radius: return chinese ? L"导出圆角 · B" : L"Rounded corners · B";
     case Item::Watermark: return chinese ? L"快捷水印 · J" : L"Watermark · J";
@@ -298,6 +299,7 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
     pen.line({left_of_undo, layout.main.top + dip(7, layout.dpi)},
              {left_of_undo, layout.main.bottom - dip(7, layout.dpi)}, palette.edge);
     for (const auto& [item, r] : layout.buttons) {
+        if (is_barcode_item(item)) continue;
         const bool primary = wide(item, state.pin_on_enter);
         const bool disabled = (item == Item::Undo && !state.undo) || (item == Item::Redo && !state.redo);
         const auto tool = tool_for(item);

@@ -38,8 +38,12 @@ jobs:
       - name: Test native code
         if: matrix.arch == 'x64'
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Stage portable app
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Copy-Item -Path 'build/Release/WSnip.exe', 'LICENSE', 'licenses/*.txt' -Destination dist
       - uses: actions/upload-artifact@v4
         with:
           name: WSnip-windows-${{ matrix.arch }}
-          path: build/Release/WSnip.exe
+          path: dist/
           if-no-files-found: error

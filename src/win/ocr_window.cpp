@@ -1,4 +1,5 @@
 #include "win/ocr_window.hpp"
+#include "win/barcode_actions.hpp"
 #include "core/collage.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
@@ -15,7 +16,7 @@ constexpr auto window_class = L"WSnip.Ocr";
 constexpr UINT recognition_ready = WM_APP + 47;
 constexpr UINT_PTR fade_timer = 1;
 constexpr UINT_PTR progress_timer = 2;
-enum Button { Copy = 1, Review, Close, CopyTable };
+enum Button { Copy = 1, Review, Close, CopyTable, Codes };
 
 COLORREF rgb(D2D1_COLOR_F value) {
     return RGB(static_cast<BYTE>(value.r * 255), static_cast<BYTE>(value.g * 255), static_cast<BYTE>(value.b * 255));
@@ -79,9 +80,10 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
     status_ = child(L"STATIC", L"", WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS);
     copy_ = child(L"BUTTON", prefs_.label(L"复制全文", L"Copy all"), WS_TABSTOP, Button::Copy);
     copy_table_ = child(L"BUTTON", prefs_.label(L"复制表格", L"Copy table"), WS_TABSTOP, Button::CopyTable);
+    codes_button_ = child(L"BUTTON", prefs_.label(L"码结果…", L"Codes…"), WS_TABSTOP, Button::Codes);
     review_ = child(L"BUTTON", prefs_.label(L"改看双栏", L"Open review"), WS_VISIBLE | WS_TABSTOP, Button::Review);
     close_ = child(L"BUTTON", prefs_.label(L"关闭", L"Close"), WS_VISIBLE | WS_TABSTOP, Button::Close);
-    if (!source_label_ || !preview_ || !text_label_ || !text_ || !status_ || !copy_ || !copy_table_ || !review_ || !close_ ||
+    if (!source_label_ || !preview_ || !text_label_ || !text_ || !status_ || !copy_ || !copy_table_ || !codes_button_ || !review_ || !close_ ||
         !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this)) ||
         !SetWindowSubclass(text_, text_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
     EnableWindow(copy_, FALSE);
@@ -96,6 +98,9 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
     worker_ = std::jthread([this, hwnd = window_, language](std::stop_token stop) {
         const std::wstring_view tag = language == OcrLanguage::Chinese ? L"zh-Hans" : language == OcrLanguage::English ? L"en-US" : L"";
         try { result_ = recognize_text(source_, stop, tag); } catch (...) { result_ = {}; }
+        if (!stop.stop_requested()) {
+            try { codes_ = read_barcodes(source_, source_.bounds(), stop); } catch (...) { codes_.clear(); }
+        }
         PostMessageW(hwnd, recognition_ready, 0, 0);
     });
     return true;
@@ -112,7 +117,7 @@ void OcrWindow::appearance() {
     DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    for (auto control : {source_label_, preview_, text_label_, text_, status_, copy_, copy_table_, review_, close_})
+    for (auto control : {source_label_, preview_, text_label_, text_, status_, copy_, copy_table_, codes_button_, review_, close_})
         SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     if (font_) DeleteObject(font_);
     font_ = font;
@@ -125,24 +130,30 @@ void OcrWindow::layout() {
     RECT area{};
     GetClientRect(window_, &area);
     const int edge = dip(12, dpi_), gap = dip(8, dpi_), height = dip(28, dpi_);
-    const int button = std::clamp(static_cast<int>(area.right / 3), 1, dip(104, dpi_));
-    const int footer = area.bottom - edge - height;
+    const int controls = 2 + (reviewing_ && table_ready_ ? 1 : 0) + (codes_ready_ ? 1 : 0);
     const int right = area.right - edge;
-    place(close_, {right - button, footer, right, footer + height});
-    const int action = right - 2 * button - gap;
-    place(copy_, {action, footer, action + button, footer + height});
-    place(review_, {action, footer, action + button, footer + height});
-    const int table = action - gap - button;
-    place(copy_table_, {table, footer, table + button, footer + height});
-    const int status_right = reviewing_ ? (table_ready_ ? table : action) - gap : right;
-    place(status_, {edge, reviewing_ ? footer : edge, status_right, reviewing_ ? footer + height : edge + height});
+    const int button = std::clamp((right - edge - gap * (controls - 1)) / controls, 1, dip(104, dpi_));
+    const int footer = area.bottom - edge - height;
+    int next_right = right;
+    const auto action = [&](HWND control) {
+        place(control, {next_right - button, footer, next_right, footer + height});
+        next_right -= button + gap;
+    };
+    action(close_);
+    action(reviewing_ ? copy_ : review_);
+    if (reviewing_ && table_ready_) action(copy_table_);
+    if (codes_ready_) action(codes_button_);
+    const bool footer_row = reviewing_ && next_right - edge >= dip(165, dpi_);
+    const int status_top = footer_row ? footer : reviewing_ ? footer - gap - height : edge;
+    place(status_, {edge, status_top, footer_row ? next_right : right, status_top + height});
     if (!reviewing_) return;
     const int middle = area.right / 2;
     const int top = edge + dip(24, dpi_);
+    const int bottom = (footer_row ? footer : status_top) - gap;
     place(source_label_, {edge, edge, middle - gap, top});
     place(text_label_, {middle + gap, edge, right, top});
-    place(preview_, {edge, top, middle - gap, footer - gap});
-    place(text_, {middle + gap, top, right, footer - gap});
+    place(preview_, {edge, top, middle - gap, bottom});
+    place(text_, {middle + gap, top, right, bottom});
     layout_preview();
 }
 
@@ -194,12 +205,20 @@ void OcrWindow::paint_preview() {
     target.BeginDraw();
     target.Clear(palette_.panel);
     if (surface_.bitmap) target.DrawBitmap(surface_.bitmap.Get(), box(drawn_));
-    if (active_line_ && *active_line_ < result_.lines.size()) {
-        const auto line = intersect(result_.lines[*active_line_].bounds, crop);
-        if (!line.empty()) {
-            const auto x = [&](int p) { return drawn_.left + MulDiv(p - crop.left, drawn_.width(), crop.width()); };
-            const auto y = [&](int p) { return drawn_.top + MulDiv(p - crop.top, drawn_.height(), crop.height()); };
-            pen.border({x(line.left), y(line.top), x(line.right), y(line.bottom)}, palette_.blue, 2);
+    const auto display = [&](Rect region) {
+        region = intersect(region, crop);
+        if (region.empty()) return Rect{};
+        const auto x = [&](int p) { return drawn_.left + MulDiv(p - crop.left, drawn_.width(), crop.width()); };
+        const auto y = [&](int p) { return drawn_.top + MulDiv(p - crop.top, drawn_.height(), crop.height()); };
+        const auto left = x(region.left), top = y(region.top);
+        return Rect{left, top, std::max(left + 1, x(region.right)), std::max(top + 1, y(region.bottom))};
+    };
+    if (active_line_ && *active_line_ < result_.lines.size())
+        pen.border(display(result_.lines[*active_line_].bounds), palette_.blue, 2);
+    if (codes_ready_) {
+        for (const auto& code : codes_) {
+            const auto bounds = display(code.bounds);
+            if (!bounds.empty()) pen.round_border(bounds.inflated(dip(2, dpi_)), dip(4, dpi_), palette_.blue);
         }
     }
     if (GetFocus() == preview_) {
@@ -217,7 +236,12 @@ void OcrWindow::select_line(Point cursor) {
     };
     const Point source{preview_region_.left + pixel_offset(cursor.x - drawn_.left, preview_region_.width(), drawn_.width()),
                        preview_region_.top + pixel_offset(cursor.y - drawn_.top, preview_region_.height(), drawn_.height())};
-    for (size_t index = 0; index < result_.lines.size(); ++index) {
+    if (codes_ready_) {
+        for (size_t index = 0; index < codes_.size(); ++index) {
+            if (codes_[index].bounds.inflated(3).contains(source)) { show_codes(index); return; }
+        }
+    }
+    for (size_t index = 0; index < line_offsets_.size(); ++index) {
         const auto& line = result_.lines[index];
         if (!line.bounds.contains(source)) continue;
         const auto start = line_offsets_[index];
@@ -272,21 +296,30 @@ void OcrWindow::ready() {
     KillTimer(window_, progress_timer);
     if (worker_.joinable()) worker_.join();
     if (closing_) { PostMessageW(host_, ocr_window_closed, 0, reinterpret_cast<LPARAM>(window_)); return; }
-    if (result_.status == OcrStatus::Unavailable) {
-        status(L"识字语言不可用。请在 Windows 安装对应的 OCR 语言包。",
-               L"OCR language unavailable. Install its Windows OCR language pack.");
+    codes_ready_ = !codes_.empty();
+    if (codes_ready_) {
+        const std::wstring title = prefs_.label(L"码结果", L"Codes");
+        SetWindowTextW(codes_button_, (title + L" (" + std::to_wstring(codes_.size()) + L")…").c_str());
+        ShowWindow(codes_button_, SW_SHOWNA);
+        layout();
+    }
+    if (result_.status == OcrStatus::Complete) recognized_ = join_ocr_lines(result_.lines);
+    if (recognized_.empty()) {
+        if (codes_ready_) {
+            preview_center_ = handle_point(codes_.front().bounds, Handle::None);
+            show_review();
+            layout_preview();
+            SetFocus(codes_button_);
+            status(L"已找到二维码或条码", L"QR codes or barcodes found");
+        } else if (result_.status == OcrStatus::Unavailable) {
+            status(L"识字语言不可用。请在 Windows 安装对应的 OCR 语言包。",
+                  L"OCR language unavailable. Install its Windows OCR language pack.");
+        } else if (result_.status == OcrStatus::InputTooLarge) {
+            status(L"图片太长，请分段框选后再试。", L"Image is too long. Select a smaller region and try again.");
+        } else if (result_.status == OcrStatus::Complete) status(L"没有识别到文字或码。", L"No text or codes found.");
+        else status(L"识字未完成，请重试。", L"Couldn't finish recognition. Try again.");
         return;
     }
-    if (result_.status == OcrStatus::InputTooLarge) {
-        status(L"图片太长，请分段框选后再试。", L"Image is too long. Select a smaller region and try again.");
-        return;
-    }
-    if (result_.status != OcrStatus::Complete) {
-        status(L"识字未完成，请重试。", L"Couldn't finish recognition. Try again.");
-        return;
-    }
-    recognized_ = join_ocr_lines(result_.lines);
-    if (recognized_.empty()) { status(L"没有识别到文字。", L"No text found."); return; }
     size_t offset = 0;
     line_offsets_.reserve(result_.lines.size());
     for (const auto& line : result_.lines) {
@@ -315,7 +348,8 @@ void OcrWindow::copy_result(bool selection) {
     const auto value = std::wstring_view(recognized_);
     const bool copied = copy_text(window_, start < end && end <= value.size() ? value.substr(start, end - start) : value);
     if (copied) {
-        status(L"文字已复制", L"Text copied");
+        if (codes_ready_ && !reviewing_) status(L"文字已复制 · 可查看码结果", L"Text copied · codes are available");
+        else status(L"文字已复制", L"Text copied");
         if (!reviewing_) SetTimer(window_, fade_timer, 2200, nullptr);
     } else {
         show_review();
@@ -330,6 +364,35 @@ void OcrWindow::copy_table() {
     if (!copy_text(window_, text)) status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
     else if (tsv) status(L"已复制 TSV 表格", L"TSV table copied");
     else status(L"已复制 Markdown 表格", L"Markdown table copied");
+}
+
+void OcrWindow::show_codes(std::optional<size_t> index) {
+    if (closing_ || !codes_ready_ || (index && *index >= codes_.size())) return;
+    KillTimer(window_, fade_timer);
+    SetForegroundWindow(window_);
+    auto choices = std::span<const BarcodeHit>{codes_};
+    if (index) choices = choices.subspan(*index, 1);
+    RECT button{};
+    GetWindowRect(codes_button_, &button);
+    const auto anchor = index ? screen_cursor() : point(POINT{button.left, button.bottom});
+    const auto owner = window_;
+    const auto is_current = [owner, identity = reinterpret_cast<LONG_PTR>(this)] {
+        return GetWindowLongPtrW(owner, GWLP_USERDATA) == identity;
+    };
+    const auto choice = choose_barcode_action(owner, anchor, choices, prefs_.chinese());
+    if (!is_current() || closing_ || choice.command == BarcodeCommand::None) return;
+    const bool done = run_barcode_action(owner, choice);
+    if (!is_current() || closing_) return;
+    if (choice.command == BarcodeCommand::Open) {
+        if (!done) status(L"无法打开链接", L"Could not open link");
+    } else if (done) {
+        status(L"码内容已复制", L"Code copied");
+        if (reviewing_) {
+            preview_center_ = handle_point(codes_[index.value_or(choice.index)].bounds, Handle::None);
+            active_line_.reset();
+            layout_preview();
+        }
+    } else status(L"无法写入剪贴板", L"Could not write to clipboard");
 }
 
 void OcrWindow::close() {
@@ -397,6 +460,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             switch (LOWORD(wp)) {
             case Button::Copy: copy_result(false); return 0;
             case Button::CopyTable: copy_table(); return 0;
+            case Button::Codes: show_codes(); return 0;
             case Button::Review: show_review(); return 0;
             case Button::Close: close(); return 0;
             }

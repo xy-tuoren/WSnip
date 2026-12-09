@@ -11,8 +11,24 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# Statically compile the offline readers. Pin and verify the source archive.
+include(FetchContent)
+set(BUILD_SHARED_LIBS OFF)
+set(ZXING_READERS ON)
+set(ZXING_WRITERS OFF)
+set(ZXING_C_API OFF)
+set(ZXING_ENABLE_MAXICODE OFF)
+FetchContent_Declare(ZXing
+    URL https://codeload.github.com/zxing-cpp/zxing-cpp/tar.gz/f2eb9fdb58d06d0297f6ef739e24dc6253d34f07
+    URL_HASH SHA256=622969d1e5b5fd2ed734535b212a9c8aef70e0ea10476ac88683f6f097b67928
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR core
+)
+FetchContent_MakeAvailable(ZXing)
+
 add_library(wsnip_core STATIC
     src/core/audio_timeline.cpp
+    src/core/barcode.cpp
     src/core/clip_audio_tempo.cpp
     src/core/clip_crop.cpp
     src/core/clip_timeline.cpp
@@ -29,8 +45,10 @@ add_library(wsnip_core STATIC
     src/core/sensitive_text.cpp
 )
 target_include_directories(wsnip_core PUBLIC src)
+target_link_libraries(wsnip_core PRIVATE ZXing::ZXing)
 
 add_library(wsnip_win STATIC
+    src/win/barcode_actions.cpp
     src/win/capture_history.cpp
     src/win/collage_decoration.cpp
     src/win/collage_sources.cpp
@@ -70,6 +88,7 @@ add_executable(WSnip WIN32
     src/win/history_menu.cpp
     src/win/history_preview.cpp
     src/win/overlay.cpp
+    src/win/overlay_barcode.cpp
     src/win/overlay_redaction.cpp
     src/win/long_shot.cpp
     src/win/ocr_window.cpp
@@ -136,9 +155,15 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipOcrTests COMMAND WSnipOcrTests)
     set_tests_properties(WSnipOcrTests PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+    add_executable(WSnipBarcodeTests tests/barcode.cpp)
+    target_link_libraries(WSnipBarcodeTests PRIVATE wsnip_win)
+    if(MINGW)
+        target_link_options(WSnipBarcodeTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipBarcodeTests COMMAND WSnipBarcodeTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/barcodes.png")
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

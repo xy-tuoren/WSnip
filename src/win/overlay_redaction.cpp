@@ -27,7 +27,7 @@ void Overlay::start_redaction() {
             try {
                 const std::wstring_view tag = language == OcrLanguage::Chinese ? L"zh-Hans"
                                             : language == OcrLanguage::English ? L"en-US" : L"";
-                redaction_result_ = scan_sensitive_text(frozen_, area, stop, tag);
+                redaction_result_ = scan_sensitive_text(*frozen_, area, stop, tag);
             } catch (...) {
                 redaction_result_ = {};
             }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/barcode.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/preferences.hpp"
 
@@ -35,6 +36,7 @@ private:
     void ready();
     void copy_result(bool selection);
     void copy_table();
+    void show_codes(std::optional<size_t> index = std::nullopt);
     void close();
     void status(const wchar_t* zh, const wchar_t* en);
 
@@ -48,6 +50,7 @@ private:
     HWND status_{};
     HWND copy_{};
     HWND copy_table_{};
+    HWND codes_button_{};
     HWND review_{};
     HWND close_{};
     HFONT font_{};
@@ -65,6 +68,7 @@ private:
     std::vector<size_t> line_offsets_;
     std::wstring recognized_;
     OcrResult result_;
+    std::vector<BarcodeHit> codes_;
     std::optional<size_t> active_line_;
     std::jthread worker_;
     ULONGLONG started_{};
@@ -72,6 +76,7 @@ private:
     int wheel_remainder_{};
     bool panoramic_{};
     bool table_ready_{};
+    bool codes_ready_{};
     bool review_long_{};
     bool reviewing_{};
     bool closing_{};

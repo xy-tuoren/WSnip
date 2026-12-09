@@ -1,10 +1,12 @@
 #pragma once
 
+#include "core/barcode.hpp"
 #include "win/preferences.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 
+#include <memory>
 #include <oleacc.h>
 #include <thread>
 
@@ -51,6 +53,9 @@ private:
     enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase };
     static constexpr UINT redaction_done = WM_APP + 21;
     static constexpr UINT_PTR redaction_status_timer = 1;
+    static constexpr UINT_PTR barcode_scan_timer = 2;
+
+    struct BarcodeJob;
 
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK dispatch_edit(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -73,6 +78,7 @@ private:
     void move(Point local);
     void release(Point local);
     void cancel_drag();
+    bool selecting_region() const;
     void key(UINT key);
     void act(Item item);
     void switch_tool(Tool tool);
@@ -83,6 +89,14 @@ private:
     void cancel_redaction();
     void complete_redaction();
     void set_redaction_status(std::wstring text);
+    void announce_description() const;
+    void schedule_barcode_scan();
+    void clear_barcode_scan();
+    void advance_barcode_scan();
+    void layout_barcodes();
+    void paint_barcodes(Painter& pen) const;
+    void show_barcode_menu(Item item);
+    std::wstring barcode_label(Item item) const;
     void finish(std::optional<Output> action);
     int dpi() const { return layout_.dpi; }
     Rect local(Rect global) const { return global.offset(-screen_.left, -screen_.top); }
@@ -93,7 +107,7 @@ private:
     HWND host_{};
     HWND hwnd_{};
     Rect screen_;
-    Image frozen_;
+    std::shared_ptr<Image> frozen_;
     Image proxy_;
     Rect image_frame_;
     InlineEditor embedded_;
@@ -141,6 +155,10 @@ private:
     SensitiveScanResult redaction_result_;
     std::wstring redaction_status_;
     std::jthread redaction_worker_;
+    ULONGLONG barcode_scan_after_{};
+    std::shared_ptr<BarcodeJob> barcode_job_;
+    std::vector<BarcodeHit> barcodes_;
+    std::array<bool, max_barcode_hits> dismissed_barcodes_{};
 };
 
 } // namespace wsnip::win

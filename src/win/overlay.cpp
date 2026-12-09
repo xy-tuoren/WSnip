@@ -54,7 +54,7 @@ void shade_outside(Painter& pen, Rect full, Rect selection, D2D1_COLOR_F shade) 
 
 Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
                  const Preferences& preferences, bool pin_on_enter, bool editing_pin, bool cropping_pin, std::optional<Output> start_action)
-    : host_(host), screen_(screen), frozen_(std::move(frozen)), prefs_(preferences), editing_pin_(editing_pin),
+    : host_(host), screen_(screen), frozen_(std::make_shared<Image>(std::move(frozen))), prefs_(preferences), editing_pin_(editing_pin),
       cropping_pin_(cropping_pin), start_action_(start_action), windows_(std::move(windows)),
       palette_(Palette::load(preferences.appearance)), auto_snap_(preferences.auto_snap) {
     tools_.pin_on_enter = pin_on_enter;
@@ -62,6 +62,8 @@ Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandida
 }
 
 Overlay::~Overlay() {
+    ended_ = true;
+    clear_barcode_scan();
     redaction_worker_.request_stop();
     if (redaction_worker_.joinable()) redaction_worker_.join();
     if (hwnd_) {
@@ -75,14 +77,14 @@ Overlay::~Overlay() {
 }
 
 bool Overlay::open(Rect initial, InlineEditor inline_editor) {
-    if (frozen_.empty() || !graphics_.open()) return false;
+    if (frozen_->empty() || !graphics_.open()) return false;
     embedded_ = inline_editor;
     const auto parent = inline_editor.parent;
     if (embedded_) {
-        const Point size{frozen_.width(), frozen_.height()};
+        const Point size{frozen_->width(), frozen_->height()};
         if (std::max(size.x, size.y) > 2048) {
             const auto fit = aspect_fit_rect({0, 0, 2048, 2048}, size);
-            proxy_ = scale_recording_frame(frozen_, {fit.width(), fit.height()});
+            proxy_ = scale_recording_frame(*frozen_, {fit.width(), fit.height()});
         }
         auto_snap_ = false;
     }
@@ -102,22 +104,23 @@ bool Overlay::open(Rect initial, InlineEditor inline_editor) {
                                    : prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection"),
                             parent ? (WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP) : WS_POPUP,
                             frame.left, frame.top, frame.width(), frame.height(), parent, nullptr, wc.hInstance, this);
-    if (!hwnd_ || !surface_.open(graphics_, hwnd_, frozen_, !embedded_)) return false;
+    if (!hwnd_ || !surface_.open(graphics_, hwnd_, *frozen_, !embedded_)) return false;
     if (!embedded_) set_excluded_from_capture(hwnd_);
     if (SUCCEEDED(CoCreateInstance(accessibility_services, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices,
                                        reinterpret_cast<void**>(accessibility_.GetAddressOf())))) {
         set_redaction_status({});
         announce_focus();
     }
-    selection_ = intersect(frozen_.bounds(), local(initial));
+    selection_ = intersect(frozen_->bounds(), local(initial));
     refresh_layout();
     const auto mouse = image_point(client_cursor(hwnd_));
-    cursor_ = {std::clamp(mouse.x, 0, frozen_.width() - 1), std::clamp(mouse.y, 0, frozen_.height() - 1)};
+    cursor_ = {std::clamp(mouse.x, 0, frozen_->width() - 1), std::clamp(mouse.y, 0, frozen_->height() - 1)};
     if (selection_.empty()) update_snap(cursor_);
     SetWindowPos(hwnd_, parent ? HWND_TOP : HWND_TOPMOST, frame.left, frame.top, frame.width(), frame.height(), SWP_SHOWWINDOW);
     if (!embedded_) SetForegroundWindow(hwnd_);
     SetFocus(hwnd_);
     UpdateWindow(hwnd_);
+    schedule_barcode_scan();
     return true;
 }
 
@@ -130,6 +133,8 @@ LRESULT CALLBACK Overlay::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* view = reinterpret_cast<Overlay*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (!view) return DefWindowProcW(hwnd, msg, wp, lp);
     if (msg == WM_NCDESTROY) {
+        view->ended_ = true;
+        view->clear_barcode_scan();
         view->redaction_worker_.request_stop();
         if (view->redaction_worker_.joinable()) view->redaction_worker_.join();
         view->hwnd_ = nullptr;
@@ -148,6 +153,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case redaction_done: complete_redaction(); return 0;
     case WM_TIMER:
+        if (wp == barcode_scan_timer) { advance_barcode_scan(); return 0; }
         if (wp == redaction_status_timer) {
             if (!tools_.redacting) set_redaction_status({});
             return 0;
@@ -167,6 +173,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: press(client_cursor(hwnd_)); return 0;
     case WM_LBUTTONUP: release(client_cursor(hwnd_)); return 0;
     case WM_LBUTTONDBLCLK:
+        if (const auto hit = layout_.hit(client_cursor(hwnd_)); hit && is_barcode_item(*hit)) return 0;
         if (crop_before_) { cancel_drag(); act(Item::Crop); }
         else if (selected_ && document_.marks()[*selected_]->tool == Tool::Text) begin_text(cursor_, selected_);
         else if (tools_.active == Tool::Select && selection_.contains(image_point(client_cursor(hwnd_))))
@@ -224,7 +231,8 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
 
 void Overlay::announce_focus() const {
     if (!accessibility_) return;
-    const auto label = tools_.focus ? item_label(*tools_.focus, prefs_.chinese(), tools_.redacting)
+    const auto code = tools_.focus && is_barcode_item(*tools_.focus) ? barcode_label(*tools_.focus) : std::wstring{};
+    const auto label = !code.empty() ? code.c_str() : tools_.focus ? item_label(*tools_.focus, prefs_.chinese(), tools_.redacting)
         : embedded_ ? prefs_.label(L"拼图标注画布", L"Collage annotation canvas")
                     : prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection");
     accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_name, label);
@@ -235,29 +243,36 @@ void Overlay::set_redaction_status(std::wstring text) {
     KillTimer(hwnd_, redaction_status_timer);
     redaction_status_ = std::move(text);
     if (!redaction_status_.empty() && !tools_.redacting) SetTimer(hwnd_, redaction_status_timer, 4500, nullptr);
-    if (accessibility_) {
-        const auto description = redaction_status_.empty()
-            ? prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
-                           L"Tab browses tools and Space selects them. Ctrl+Z undoes a change. Escape cancels.")
-            : redaction_status_.c_str();
-        accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_description, description);
-        NotifyWinEvent(EVENT_OBJECT_DESCRIPTIONCHANGE, hwnd_, OBJID_CLIENT, CHILDID_SELF);
-    }
+    announce_description();
     InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void Overlay::announce_description() const {
+    if (!accessibility_) return;
+    std::wstring description = redaction_status_;
+    if (description.empty()) {
+        description = prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
+                                   L"Tab browses tools and Space activates them. Ctrl+Z undoes a change. Escape cancels.");
+        if (std::any_of(layout_.buttons.begin(), layout_.buttons.end(), [](const ToolButton& b) { return is_barcode_item(b.item); }))
+            description += prefs_.label(L" 已找到二维码或条码，可按 Shift+Tab 选中。",
+                                        L" Codes found. Press Shift+Tab to reach them.");
+    }
+    accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_description, description.c_str());
+    NotifyWinEvent(EVENT_OBJECT_DESCRIPTIONCHANGE, hwnd_, OBJID_CLIENT, CHILDID_SELF);
 }
 
 Point Overlay::image_point(Point p) const {
     if (!embedded_ || image_frame_.empty()) return p;
-    auto mapped = scale_point(p, image_frame_, frozen_.bounds());
+    auto mapped = scale_point(p, image_frame_, frozen_->bounds());
     if (image_frame_.contains(p)) {
-        mapped.x = std::clamp(mapped.x, 0, frozen_.width() - 1);
-        mapped.y = std::clamp(mapped.y, 0, frozen_.height() - 1);
+        mapped.x = std::clamp(mapped.x, 0, frozen_->width() - 1);
+        mapped.y = std::clamp(mapped.y, 0, frozen_->height() - 1);
     }
     return mapped;
 }
 
 Point Overlay::window_point(Point p) const {
-    return embedded_ && !image_frame_.empty() ? scale_point(p, frozen_.bounds(), image_frame_) : p;
+    return embedded_ && !image_frame_.empty() ? scale_point(p, frozen_->bounds(), image_frame_) : p;
 }
 
 Rect Overlay::window_rect(Rect r) const {
@@ -271,7 +286,7 @@ int Overlay::image_units(int units) const {
     const auto display = dip(units, dpi());
     if (!embedded_ || image_frame_.empty()) return display;
     const auto ratio = std::max(image_frame_.width(), image_frame_.height());
-    return std::max(1, MulDiv(display, std::max(frozen_.width(), frozen_.height()), ratio));
+    return std::max(1, MulDiv(display, std::max(frozen_->width(), frozen_->height()), ratio));
 }
 
 void Overlay::invalidate(Rect area) {
@@ -282,7 +297,13 @@ void Overlay::invalidate(Rect area) {
 }
 
 Rect Overlay::ui_bounds() const {
-    return unite(unite(layout_.main, layout_.style), unite(layout_.side, selection_label_bounds(selection_, available_, dpi(), false)));
+    auto bounds = unite(unite(layout_.main, layout_.style), unite(layout_.side, selection_label_bounds(selection_, available_, dpi(), false)));
+    for (const auto& button : layout_.buttons) if (is_barcode_item(button.item)) bounds = unite(bounds, button.frame);
+    return bounds;
+}
+
+bool Overlay::selecting_region() const {
+    return drag_ == Drag::MakeSelection || drag_ == Drag::MoveSelection || drag_ == Drag::ResizeSelection;
 }
 
 void Overlay::refresh_layout() {
@@ -293,7 +314,7 @@ void Overlay::refresh_layout() {
         const auto scale = static_cast<int>(GetDpiForWindow(hwnd_));
         const int margin = dip(20, scale);
         const Rect stage{margin, margin, available_.right - dip(47, scale), available_.bottom - dip(103, scale)};
-        image_frame_ = aspect_fit_rect(stage, {frozen_.width(), frozen_.height()});
+        image_frame_ = aspect_fit_rect(stage, {frozen_->width(), frozen_->height()});
         const auto target = selection_.empty() ? image_frame_ : window_rect(selection_);
         layout_ = layout_toolbar(target, available_, scale, tools_.active, false,
                                  embedded_.source ? ToolbarUse::CollageSource : ToolbarUse::CollageResult);
@@ -301,35 +322,40 @@ void Overlay::refresh_layout() {
     }
     const auto center = selection_.empty() ? cursor_ : handle_point(selection_, Handle::None);
     const auto on_screen = global(center);
-    available_ = intersect(frozen_.bounds(), local(work_area(on_screen)));
-    if (available_.empty()) available_ = frozen_.bounds();
+    available_ = intersect(frozen_->bounds(), local(work_area(on_screen)));
+    if (available_.empty()) available_ = frozen_->bounds();
     const int scale = monitor_dpi(on_screen);
-    const bool showing_toolbar = !selection_.empty() && drag_ != Drag::MakeSelection &&
-        drag_ != Drag::MoveSelection && drag_ != Drag::ResizeSelection;
+    const bool showing_toolbar = !selection_.empty() && !selecting_region();
     layout_ = layout_toolbar(showing_toolbar ? selection_ : Rect{}, available_, scale,
                              tools_.active, tools_.pin_on_enter, editing_pin_ ? ToolbarUse::Pin : ToolbarUse::Capture);
+    layout_barcodes();
 }
 
 void Overlay::update_selection(Rect value) {
     const auto old = unite(selection_, ui_bounds());
     const auto snap_bounds = unite(tentative_, selection_label_bounds(tentative_, available_, dpi(), true));
-    const auto next = intersect(value, frozen_.bounds());
-    if (selection_ != next && (tools_.redacting || !redaction_status_.empty())) cancel_redaction();
+    const auto next = intersect(value, frozen_->bounds());
+    const bool changed = selection_ != next;
+    if (changed) {
+        clear_barcode_scan();
+        if (tools_.redacting || !redaction_status_.empty()) cancel_redaction();
+    }
     selection_ = next;
     invalid_region_.reset();
     tentative_ = {};
     refresh_layout();
     invalidate(unite(unite(old, snap_bounds), unite(selection_, ui_bounds())));
+    if (changed) schedule_barcode_scan();
 }
 
 Rect Overlay::window_at(Point local_point) const {
     for (const auto& candidate : windows_) if (candidate.bounds.contains(local_point)) return candidate.bounds;
-    return intersect(frozen_.bounds(), local(monitor_bounds(global(local_point))));
+    return intersect(frozen_->bounds(), local(monitor_bounds(global(local_point))));
 }
 
 Rect Overlay::snap_at(Point p) const {
-    if (snap_level_ == 2) return frozen_.bounds();
-    if (snap_level_ == 1) return intersect(frozen_.bounds(), local(monitor_bounds(global(p))));
+    if (snap_level_ == 2) return frozen_->bounds();
+    if (snap_level_ == 1) return intersect(frozen_->bounds(), local(monitor_bounds(global(p))));
     return window_at(p);
 }
 
@@ -354,6 +380,7 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
     } else if (!invalid_region_ && (tools_.hover || tools_.focus)) {
         const auto target = tools_.hover ? *tools_.hover : *tools_.focus;
         area = layout_.frame(target);
+        if (is_barcode_item(target)) return;
         caption = item_label(target, prefs_.chinese(), tools_.redacting);
         if (!embedded_ && editing_pin_ && (target == Item::Pin || target == Item::Copy))
             caption = prefs_.label(L"应用修改 · Enter", L"Apply edits · Enter");
@@ -395,11 +422,11 @@ void Overlay::paint() {
         PAINTSTRUCT& state;
         ~End() { EndPaint(window, &state); }
     } finish_paint{hwnd_, state};
-    if (ended_ || !surface_.open(graphics_, hwnd_, frozen_, !embedded_)) return;
+    if (ended_ || !surface_.open(graphics_, hwnd_, *frozen_, !embedded_)) return;
     auto& target = *surface_.target.Get();
-    if (embedded_ && !surface_.bitmap) surface_.bitmap = make_bitmap(target, proxy_.empty() ? frozen_ : proxy_);
+    if (embedded_ && !surface_.bitmap) surface_.bitmap = make_bitmap(target, proxy_.empty() ? *frozen_ : proxy_);
     if (!surface_.bitmap || (embedded_ && image_frame_.empty())) return;
-    const auto clip = embedded_ ? available_ : update_all_ ? frozen_.bounds() : rect(state.rcPaint);
+    const auto clip = embedded_ ? available_ : update_all_ ? frozen_->bounds() : rect(state.rcPaint);
     update_all_ = false;
     if (clip.empty()) return;
     target.BeginDraw();
@@ -408,16 +435,16 @@ void Overlay::paint() {
         target.Clear(palette_.panel);
         target.DrawBitmap(surface_.bitmap.Get(), box(image_frame_), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         target.PushAxisAlignedClip(box(image_frame_), D2D1_ANTIALIAS_MODE_ALIASED);
-        target.SetTransform(D2D1::Matrix3x2F::Scale(static_cast<float>(image_frame_.width()) / frozen_.width(),
-            static_cast<float>(image_frame_.height()) / frozen_.height()) *
+        target.SetTransform(D2D1::Matrix3x2F::Scale(static_cast<float>(image_frame_.width()) / frozen_->width(),
+            static_cast<float>(image_frame_.height()) / frozen_->height()) *
             D2D1::Matrix3x2F::Translation(static_cast<float>(image_frame_.left), static_cast<float>(image_frame_.top)));
     } else target.DrawBitmap(surface_.bitmap.Get(), nullptr, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
     Painter pen(target, graphics_);
     const auto active = selection_.empty() ? tentative_ : selection_;
-    shade_outside(pen, frozen_.bounds(), active, color(0x66020a17));
+    shade_outside(pen, frozen_->bounds(), active, color(0x66020a17));
     if (!selection_.empty()) {
         const bool moving = drag_ == Drag::MoveMark || drag_ == Drag::ResizeMark;
-        draw_marks(pen, document_, frozen_, selection_, effects_, draft_ ? &*draft_ : nullptr,
+        draw_marks(pen, document_, *frozen_, selection_, effects_, draft_ ? &*draft_ : nullptr,
                    moving ? selected_ : std::nullopt, proxy_.empty() ? nullptr : &proxy_);
         draw_finish_style(pen, selection_, {radius_, tools_.watermark ? std::wstring_view(prefs_.watermark) : std::wstring_view{}});
         const auto hint = intersect(selection_, moving && draft_ ? draft_->bounds().inflated(3) : hit_mark_box());
@@ -446,6 +473,7 @@ void Overlay::paint() {
     tools_.rounded = radius_ != 0;
     tools_.cropping = crop_before_.has_value();
     paint_toolbar(pen, layout_, tools_, palette_, prefs_.chinese(), editing_pin_);
+    paint_barcodes(pen);
     paint_tip(pen, window_point(cursor_));
     target.PopAxisAlignedClip();
     if (FAILED(target.EndDraw())) {
@@ -477,7 +505,7 @@ void Overlay::press(Point mouse) {
     if (embedded_ && crop_before_) {
         handle_ = hit_handle(selection_, p, image_units(7));
         if (handle_ != Handle::None) drag_ = Drag::ResizeSelection;
-        else if (selection_.contains(p) && selection_ != frozen_.bounds() && !down(VK_SHIFT)) drag_ = Drag::MoveSelection;
+        else if (selection_.contains(p) && selection_ != frozen_->bounds() && !down(VK_SHIFT)) drag_ = Drag::MoveSelection;
         else drag_ = Drag::MakeSelection;
         SetCapture(hwnd_);
         return;
@@ -530,6 +558,12 @@ void Overlay::press(Point mouse) {
         }
     }
     if (drag_ == Drag::MakeSelection && tools_.redacting) cancel_redaction();
+    if (selecting_region()) {
+        const auto old_bounds = ui_bounds();
+        clear_barcode_scan();
+        refresh_layout();
+        invalidate(unite(selection_, old_bounds));
+    }
     if (drag_ != Drag::None) SetCapture(hwnd_);
 }
 
@@ -541,8 +575,16 @@ void Overlay::move(Point mouse) {
     if (drag_ == Drag::None) {
         const auto hover = layout_.hit(mouse);
         if (hover != tools_.hover) {
+            const auto previous = tools_.hover;
             tools_.hover = hover;
-            InvalidateRect(hwnd_, nullptr, FALSE); // The tooltip may lie outside the toolbar.
+            const auto affects_tip = [](std::optional<Item> item) { return item && !is_barcode_item(*item); };
+            if (affects_tip(previous) || affects_tip(hover)) InvalidateRect(hwnd_, nullptr, FALSE);
+            else {
+                const auto badge_bounds = [this](std::optional<Item> item) {
+                    return item ? unite(layout_.frame(*item), barcodes_[barcode_index(*item)].bounds) : Rect{};
+                };
+                invalidate(unite(badge_bounds(previous), badge_bounds(hover)));
+            }
         }
         if (selection_.empty()) update_snap(p);
         return;
@@ -551,9 +593,9 @@ void Overlay::move(Point mouse) {
     if (drag_ == Drag::MakeSelection) {
         if (std::abs(delta.x) + std::abs(delta.y) >= image_units(3)) update_selection(between(anchor_, p));
     } else if (drag_ == Drag::MoveSelection) {
-        if (delta != Point{}) update_selection(move_inside(before_, delta, frozen_.bounds()));
+        if (delta != Point{}) update_selection(move_inside(before_, delta, frozen_->bounds()));
     } else if (drag_ == Drag::ResizeSelection) {
-        update_selection(resize(before_, handle_, p, frozen_.bounds()));
+        update_selection(resize(before_, handle_, p, frozen_->bounds()));
     } else if (drag_ == Drag::Draw && draft_) {
         const auto old = draft_->bounds();
         const auto end = clamped_to_selection(p);
@@ -592,8 +634,10 @@ void Overlay::release(Point mouse) {
     const auto old_toolbar = ui_bounds();
     refresh_layout();
     invalidate(unite(selection_, unite(old_toolbar, ui_bounds())));
-    if (start_action_ && !selection_.empty() && (prior == Drag::MakeSelection || prior == Drag::ResizeSelection || prior == Drag::MoveSelection))
-        finish(start_action_);
+    if (prior == Drag::MakeSelection || prior == Drag::ResizeSelection || prior == Drag::MoveSelection) {
+        if (start_action_ && !selection_.empty()) finish(start_action_);
+        else schedule_barcode_scan();
+    }
 }
 
 void Overlay::cancel_drag() {
@@ -603,8 +647,10 @@ void Overlay::cancel_drag() {
     draft_.reset();
     sweep_.clear();
     if (GetCapture() == hwnd_) ReleaseCapture();
-    if (prior == Drag::MakeSelection || prior == Drag::MoveSelection || prior == Drag::ResizeSelection) update_selection(before_);
-    else InvalidateRect(hwnd_, nullptr, FALSE);
+    if (prior == Drag::MakeSelection || prior == Drag::MoveSelection || prior == Drag::ResizeSelection) {
+        update_selection(before_);
+        schedule_barcode_scan();
+    } else InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void Overlay::switch_tool(Tool tool) {
@@ -620,6 +666,7 @@ void Overlay::switch_tool(Tool tool) {
 }
 
 void Overlay::act(Item item) {
+    if (is_barcode_item(item)) { show_barcode_menu(item); return; }
     if (const auto tool = tool_for(item)) {
         crop_before_.reset();
         switch_tool(tools_.active == *tool ? Tool::Select : *tool);
@@ -707,8 +754,8 @@ void Overlay::key(UINT key_code) {
         if (key_code == VK_DOWN) delta.y = amount;
         if (control) {
             const auto edge = key_code == VK_LEFT || key_code == VK_RIGHT ? Handle::E : Handle::S;
-            update_selection(resize(selection_, edge, {selection_.right + delta.x, selection_.bottom + delta.y}, frozen_.bounds()));
-        } else update_selection(move_inside(selection_, delta, frozen_.bounds()));
+            update_selection(resize(selection_, edge, {selection_.right + delta.x, selection_.bottom + delta.y}, frozen_->bounds()));
+        } else update_selection(move_inside(selection_, delta, frozen_->bounds()));
         return;
     }
     if (control) {
@@ -768,12 +815,12 @@ void Overlay::key(UINT key_code) {
 }
 
 void Overlay::copy_inspection(bool coordinate) {
-    if (!frozen_.bounds().contains(cursor_)) return;
+    if (!frozen_->bounds().contains(cursor_)) return;
     wchar_t buffer[40]{};
     if (coordinate) {
         const auto p = global(cursor_);
         swprintf_s(buffer, L"%d, %d", p.x, p.y);
-    } else swprintf_s(buffer, L"#%06X", frozen_.row(cursor_.y)[cursor_.x] & 0x00ffffffu);
+    } else swprintf_s(buffer, L"#%06X", frozen_->row(cursor_.y)[cursor_.x] & 0x00ffffffu);
     const auto memory = GlobalAlloc(GMEM_MOVEABLE, (wcslen(buffer) + 1) * sizeof(wchar_t));
     if (!memory) return;
     if (auto dest = static_cast<wchar_t*>(GlobalLock(memory))) {
@@ -793,7 +840,7 @@ void Overlay::begin_text(Point p, std::optional<size_t> existing) {
     text_index_ = existing;
     text_origin_ = existing ? document_.marks()[*existing]->from : p;
     const auto origin = window_point(text_origin_);
-    const auto bounds = window_rect(frozen_.bounds());
+    const auto bounds = window_rect(frozen_->bounds());
     const auto content = window_rect(selection_);
     const auto font_size = dip(13 + tools_.thickness * 2, dpi());
     const auto size = existing ? std::clamp(window_point({0, static_cast<int>(document_.marks()[*existing]->size)}).y - bounds.top,
@@ -882,14 +929,14 @@ void Overlay::finish(std::optional<Output> action) {
             const auto watermark = tools_.watermark ? std::wstring_view(prefs_.watermark) : std::wstring_view{};
             if (embedded_) {
                 const bool changed = embedded_.transformed || !document_.marks().empty() || radius_ ||
-                    !watermark.empty() || selection_ != frozen_.bounds();
+                    !watermark.empty() || selection_ != frozen_->bounds();
                 if (changed || *action != Output::Apply) {
                     if (redaction_worker_.joinable()) redaction_worker_.join();
-                    edit_ = AnnotationEdit{*action, std::move(frozen_), selection_, std::move(document_), radius_,
+                    edit_ = AnnotationEdit{*action, std::move(*frozen_), selection_, std::move(document_), radius_,
                                            std::wstring(watermark), changed};
                 }
             } else {
-                auto image = render_export(graphics_, frozen_, selection_, document_, {radius_, watermark});
+                auto image = render_export(graphics_, *frozen_, selection_, document_, {radius_, watermark});
                 result_ = SelectionResult{*action, std::move(image), selection_.offset(screen_.left, screen_.top), down(VK_MENU)};
             }
         } catch (...) {
@@ -897,6 +944,7 @@ void Overlay::finish(std::optional<Output> action) {
         }
     }
     ended_ = true;
+    clear_barcode_scan();
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();
     ShowWindow(hwnd_, SW_HIDE);
