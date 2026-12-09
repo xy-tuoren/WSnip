@@ -21,10 +21,11 @@ inline constexpr int translation_app_id_limit = 128;
 inline constexpr int translation_key_limit = 1200;
 inline constexpr size_t translation_block_limit = 128;
 inline constexpr wchar_t caiyun_translation_endpoint[] = L"https://api.interpreter.caiyunai.com/v1/translator";
+inline constexpr wchar_t niutrans_translation_endpoint[] = L"https://api.niutrans.com/NiuTransServer/translationArray";
 
 // The ordinal is stored in translation profiles. Append new protocols before Count.
 enum class TranslationProtocol {
-    ChatCompletions, Responses, Anthropic, Gemini, DeepL, Microsoft, Offline, Baidu, Youdao, Tencent, Caiyun, Count
+    ChatCompletions, Responses, Anthropic, Gemini, DeepL, Microsoft, Offline, Baidu, Youdao, Tencent, Caiyun, NiuTrans, Count
 };
 enum class TextTask { Translate, Polish, Correct, Explain };
 
@@ -44,7 +45,7 @@ constexpr bool supports_text_task(TranslationProtocol protocol, TextTask task) {
     return translation_uses_model(protocol) ||
         (task == TextTask::Translate && (protocol == TranslationProtocol::DeepL ||
             protocol == TranslationProtocol::Microsoft || protocol == TranslationProtocol::Offline ||
-            protocol == TranslationProtocol::Caiyun || translation_uses_app_id(protocol)));
+            protocol == TranslationProtocol::Caiyun || protocol == TranslationProtocol::NiuTrans || translation_uses_app_id(protocol)));
 }
 
 struct TranslationProfile {
