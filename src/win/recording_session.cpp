@@ -3,6 +3,7 @@
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <cwchar>
 
@@ -13,6 +14,12 @@ constexpr int button_base = 480;
 constexpr UINT_PTR update_timer = 1;
 constexpr int panel_width = 432;
 constexpr int panel_height = 98;
+
+LRESULT CALLBACK pause_button_proc(HWND button, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    // A second press on the owner-drawn button can be a quick resume.
+    if (message == WM_LBUTTONDBLCLK) message = WM_LBUTTONDOWN;
+    return DefSubclassProc(button, message, wp, lp);
+}
 
 COLORREF rgb(D2D1_COLOR_F value) {
     return RGB(static_cast<int>(value.r * 255 + 0.5f), static_cast<int>(value.g * 255 + 0.5f),
@@ -168,7 +175,7 @@ bool RecordingSession::build_controls() {
         buttons_[i] = child(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, {0, 0, 1, 1}, button_base + i);
         if (!buttons_[i]) return false;
     }
-    return status_label_ != nullptr;
+    return status_label_ && SetWindowSubclass(buttons_[StartPause], pause_button_proc, 1, 0);
 }
 
 void RecordingSession::read_options() {
