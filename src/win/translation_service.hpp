@@ -18,6 +18,7 @@ inline constexpr int translation_key_limit = 1200;
 inline constexpr size_t translation_block_limit = 128;
 
 enum class TranslationProtocol { ChatCompletions, Responses, Anthropic, Count };
+enum class TextTask { Translate, Polish, Correct, Explain };
 
 struct TranslationProfile {
     bool enabled{};
@@ -47,7 +48,8 @@ struct TranslateResult {
 
 using TranslationUpdate = std::function<void(std::wstring_view)>;
 TranslateResult translate_text(const TranslationProfile& profile, std::wstring_view text, std::wstring_view from,
-                               std::wstring_view to, std::stop_token stop, const TranslationUpdate& update);
+                               std::wstring_view to, std::stop_token stop, const TranslationUpdate& update,
+                               TextTask task = TextTask::Translate);
 
 struct BlockTranslation {
     TranslateResult result;

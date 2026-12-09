@@ -14,7 +14,12 @@ namespace wsnip::win {
 namespace {
 constexpr auto window_class = L"WSnip.Translate";
 enum Control {
-    Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker, ResultPicker, ComparisonPicker
+    Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker,
+    ResultPicker, ComparisonPicker, FirstTask
+};
+constexpr int task_row_height = 34;
+constexpr std::pair<const wchar_t*, const wchar_t*> task_labels[] = {
+    {L"翻译", L"Translate"}, {L"润色", L"Polish"}, {L"纠错", L"Correct"}, {L"解释", L"Explain"}
 };
 
 void place(HWND window, int x, int y, int width, int height) {
@@ -52,7 +57,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
     dpi_ = monitor_dpi(anchor);
     const auto work = work_area(anchor);
     const int width = std::min(dip(865, dpi_), work.width());
-    const int height = std::min(dip(screenshot ? 560 : 480, dpi_), work.height());
+    const int height = std::min(dip(screenshot ? 560 : 480 + task_row_height, dpi_), work.height());
     const auto title = screenshot ? prefs_.label(L"WSnip 截图翻译", L"WSnip Screenshot Translation")
                                   : prefs_.label(L"WSnip 划词与文本翻译", L"WSnip Text Translation");
     window_ = CreateWindowExW(WS_EX_TOOLWINDOW, window_class, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
@@ -66,7 +71,16 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
     };
     constexpr auto edit = WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN;
     constexpr auto combo = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS;
-    source_label_ = child(L"STATIC", prefs_.label(L"源语言", L"Source language"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
+    if (!screenshot) {
+        for (size_t i = 0; i < task_buttons_.size(); ++i) {
+            const auto [zh, en] = task_labels[i];
+            const DWORD style = BS_AUTORADIOBUTTON | BS_PUSHLIKE | (i == 0 ? WS_GROUP | WS_TABSTOP : 0);
+            task_buttons_[i] = child(L"BUTTON", prefs_.label(zh, en), style, FirstTask + static_cast<int>(i));
+            if (!task_buttons_[i]) return false;
+        }
+        SendMessageW(task_buttons_.front(), BM_SETCHECK, BST_CHECKED, 0);
+    }
+    source_label_ = child(L"STATIC", prefs_.label(L"源语言", L"Source language"), SS_CENTERIMAGE | SS_ENDELLIPSIS | WS_GROUP);
     from_ = child(L"COMBOBOX", L"", combo, SourceLanguage);
     target_label_ = child(L"STATIC", prefs_.label(L"译文语言", L"Target language"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
     to_ = child(L"COMBOBOX", L"", combo, TargetLanguage);
@@ -133,7 +147,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
         });
     } else if (!foreground) {
         set_busy(false);
-        status(L"输入或粘贴原文，再点击翻译。", L"Enter or paste source text, then choose Translate.");
+        task_hint();
         activate();
     } else {
         job_ = Job::Selection;
@@ -173,8 +187,10 @@ void TranslateWindow::reload_services() {
         SendMessageW(services_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str()));
     }
     if (enabled >= 2) {
-        SendMessageW(services_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(
-            L"并行翻译（全部已启用服务）", L"Parallel translation (all enabled services)")));
+        const auto caption = task_ == TextTask::Translate
+            ? prefs_.label(L"并行翻译（全部已启用服务）", L"Parallel translation (all enabled services)")
+            : prefs_.label(L"并行处理（全部已启用服务）", L"Parallel processing (all enabled services)");
+        SendMessageW(services_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(caption));
         if (choose_all_services_) selected = profiles.entries.size();
     } else choose_all_services_ = false;
     if (!found) chosen_service_.reset();
@@ -196,11 +212,20 @@ void TranslateWindow::layout() {
     const int column = std::max(1, (w - edge * 2 - gap) / 2);
     const int second = edge + column + gap;
     const int language_label = unit(116);
-    place(source_label_, edge, edge, language_label - unit(4), height);
-    place(from_, edge + language_label, edge, column - language_label, unit(252));
-    place(target_label_, second, edge, language_label - unit(4), height);
-    place(to_, second + language_label, edge, column - language_label, unit(252));
-    const int next_row = edge + height + gap;
+    int language_row = edge;
+    if (task_buttons_.front()) {
+        const int count = static_cast<int>(task_buttons_.size());
+        const int spacing = unit(4);
+        const int width = std::clamp((w - 2 * edge - (count - 1) * spacing) / count, 1, unit(98));
+        for (int i = 0; i < count; ++i)
+            place(task_buttons_[i], edge + i * (width + spacing), edge, width, height);
+        language_row += unit(task_row_height);
+    }
+    place(source_label_, edge, language_row, language_label - unit(4), height);
+    place(from_, edge + language_label, language_row, column - language_label, unit(252));
+    place(target_label_, second, language_row, language_label - unit(4), height);
+    place(to_, second + language_label, language_row, column - language_label, unit(252));
+    const int next_row = language_row + height + gap;
     if (service_row_) {
         const int service_label_width = unit(136);
         place(service_label_, edge, next_row, service_label_width - unit(4), height);
@@ -272,6 +297,38 @@ void TranslateWindow::layout() {
     }
 }
 
+const wchar_t* TranslateWindow::task_caption() const {
+    const auto [zh, en] = task_labels[static_cast<size_t>(task_)];
+    return prefs_.label(zh, en);
+}
+
+void TranslateWindow::select_task(TextTask task) {
+    if (job_ != Job::Idle || closing_ || task == task_) return;
+    task_ = task;
+    invalidate_result();
+    const bool translation = task == TextTask::Translate;
+    SetWindowTextW(translate_, task_caption());
+    SetWindowTextW(target_label_, translation ? prefs_.label(L"译文语言", L"Target language") : prefs_.label(L"输出语言", L"Output language"));
+    SetWindowTextW(translated_label_, translation ? prefs_.label(L"译文", L"Translation") : prefs_.label(L"结果", L"Result"));
+    SetWindowTextW(result_service_label_, translation ? prefs_.label(L"译文服务", L"Result service") : prefs_.label(L"结果服务", L"Result service"));
+    SetWindowTextW(comparison_label_, translation ? prefs_.label(L"对照译文", L"Comparison text") : prefs_.label(L"对照结果", L"Comparison result"));
+    SetWindowTextW(copy_, translation ? prefs_.label(L"复制译文", L"Copy translation") : prefs_.label(L"复制结果", L"Copy result"));
+    SetWindowTextW(read_result_, translation ? prefs_.label(L"朗读译文", L"Read translation") : prefs_.label(L"朗读结果", L"Read result"));
+    reload_services();
+    task_hint();
+}
+
+void TranslateWindow::task_hint() {
+    if (choose_all_services_)
+        status(L"执行时会将原文发送给所有已启用的服务。", L"Running this sends the source text to all enabled services.");
+    else if (task_ == TextTask::Correct)
+        status(L"纠错保留原文语言，输出语言用于说明改动。", L"Corrections keep the original language. The output language is used for the summary.");
+    else if (task_ == TextTask::Translate)
+        status(L"输入或粘贴原文，再点击翻译。", L"Enter or paste source text, then choose Translate.");
+    else
+        status(L"输入或粘贴原文，按 Ctrl+Enter 执行。", L"Enter or paste source text, then press Ctrl+Enter to run.");
+}
+
 void TranslateWindow::appearance() {
     if (!close_) return;
     const auto palette = Palette::load(prefs_.appearance);
@@ -291,6 +348,8 @@ void TranslateWindow::appearance() {
     for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, to_, service_label_, services_, source_, translated_,
                          result_service_label_, result_services_, read_source_, read_result_, comparison_service_label_, comparison_services_,
                          comparison_label_, comparison_, status_, paste_, settings_, translate_, copy_, close_, image_label_})
+        if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    for (const auto control : task_buttons_)
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     if (font_) DeleteObject(font_);
     font_ = font;
@@ -339,7 +398,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         RECT bounds{};
         GetWindowRect(window_, &bounds);
         const auto area = work_area(handle_point(rect(bounds), Handle::None));
-        const int minimum_height = (preview_ ? 340 : 300) + (service_row_ ? 34 : 0) + (result_service_row_ ? 32 : 0);
+        const int minimum_height = (preview_ ? 340 : 300 + task_row_height) + (service_row_ ? 34 : 0) + (result_service_row_ ? 32 : 0);
         reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {std::min(area.width(), dip(645, dpi_)), std::min(area.height(), dip(minimum_height, dpi_))};
         return 0;
     }
@@ -386,10 +445,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
                 chosen_service_ = entries[static_cast<size_t>(chosen)].connection.credential_scope;
             } else chosen_service_.reset();
             invalidate_result();
-            if (choose_all_services_) {
-                status(L"点击翻译会将原文发送给所有已启用的服务。",
-                       L"Translate sends the source text to all enabled services.");
-            }
+            task_hint();
             return 0;
         }
         if (event == CBN_SELCHANGE && id == ResultPicker) {
@@ -406,6 +462,10 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (event != BN_CLICKED || !lp) break;
+        if (task_buttons_.front() && id >= FirstTask && id - FirstTask < static_cast<int>(task_buttons_.size())) {
+            select_task(static_cast<TextTask>(id - FirstTask));
+            return 0;
+        }
         switch (id) {
         case Paste: {
             auto text = clipboard_text(window_);

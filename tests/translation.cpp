@@ -59,7 +59,8 @@ class Server {
 public:
     using Handler = std::function<void(SOCKET)>;
     explicit Server(Handler handler, std::string expected = chat_input,
-                    TranslationProtocol protocol = TranslationProtocol::ChatCompletions) : protocol_(protocol) {
+                    TranslationProtocol protocol = TranslationProtocol::ChatCompletions,
+                    std::string expected_prompt = {}) : protocol_(protocol) {
         listener_.value = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         check(listener_.value != INVALID_SOCKET, "Couldn't create a loopback listener");
         sockaddr_in addr{};
@@ -72,7 +73,8 @@ public:
         constexpr std::array paths{"/v1/chat/completions", "/v1/responses", "/v1/messages"};
         const std::string_view path = paths[static_cast<size_t>(protocol)];
         endpoint_ = L"http://127.0.0.1:" + std::to_wstring(ntohs(addr.sin_port)) + std::wstring(path.begin(), path.end());
-        worker_ = std::jthread([this, handler = std::move(handler), expected = std::move(expected), path](std::stop_token stop) {
+        worker_ = std::jthread([this, handler = std::move(handler), expected = std::move(expected),
+                               expected_prompt = std::move(expected_prompt), path](std::stop_token stop) {
             fd_set ready{};
             bool connected = false;
             for (int i = 0; i < 100 && !stop.stop_requested(); ++i) {
@@ -91,7 +93,7 @@ public:
             const auto request = read_request(client.value);
             if (!request.starts_with("POST " + std::string(path) + " HTTP/") ||
                 request.find("\"stream\":true") == request.npos ||
-                request.find(expected) == request.npos) return;
+                request.find(expected) == request.npos || request.find(expected_prompt) == request.npos) return;
             if (protocol_ == TranslationProtocol::Responses &&
                 (request.find("\"store\":false") == request.npos || request.find("\"instructions\":") == request.npos)) return;
             if (protocol_ == TranslationProtocol::Anthropic &&
@@ -205,6 +207,38 @@ void other_protocol_json() {
     check(translated.status == TranslateStatus::Complete && text == L"译文", "Anthropic JSON should expose only its text blocks");
 }
 
+void text_tasks() {
+    struct Case {
+        TextTask task;
+        TranslationProtocol protocol;
+        const char* source;
+        const char* prompt;
+        const char* response;
+    };
+    constexpr Case cases[]{
+        {TextTask::Polish, TranslationProtocol::ChatCompletions, chat_input,
+         R"json("role":"system","content":"Polish the user's text in French for clarity)json",
+         R"json({"choices":[{"message":{"content":"finished"},"finish_reason":"stop"}]})json"},
+        {TextTask::Correct, TranslationProtocol::Responses, responses_input,
+         R"json("instructions":"Correct grammar and spelling in the user's text. Return the corrected text in the original language first. If there are notable fixes, follow with a brief bulleted summary in French.)json",
+         R"json({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"finished"}]}]})json"},
+        {TextTask::Explain, TranslationProtocol::Anthropic, chat_input,
+         R"json("system":"Explain the meaning, usage or logic of the user's word, phrase, sentence or code in French.)json",
+         R"json({"type":"message","stop_reason":"end_turn","content":[{"type":"text","text":"finished"}]})json"},
+    };
+    for (const auto& item : cases) {
+        Server server([&](SOCKET client) {
+            write_all(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n");
+            write_all(client, item.response);
+        }, item.source, item.protocol, item.prompt);
+        std::wstring output;
+        const auto result = translate_text(server.profile(), input, L"English", L"French", {},
+            [&](std::wstring_view piece) { output += piece; }, item.task);
+        check(server.request_received() && result.status == TranslateStatus::Complete && output == L"finished",
+              "A text task must send its instructions in the system field and preserve the separate user message");
+    }
+}
+
 void other_protocol_failures() {
     Server responses([](SOCKET client) {
         write_all(client, sse_headers);
@@ -253,7 +287,7 @@ void block_response() {
     Server server([&](SOCKET client) {
         write_all(client, headers);
         write_all(client, R"json({"choices":[{"message":{"content":"{\"1\":\"second\",\"0\":\"first\"}"},"finish_reason":"stop"}]})json");
-    }, user_field);
+    }, user_field, TranslationProtocol::ChatCompletions, "Translate each value in the user's JSON object into English.");
     const auto result = translate_blocks(server.profile(), blocks, L"English", {});
     check(result.result.status == TranslateStatus::Complete && result.blocks == std::vector<std::wstring>{L"first", L"second"},
         "Screenshot translations must map to the corresponding bounds even when service keys are reordered");
@@ -366,6 +400,7 @@ int main() {
         ordinary_response();
         other_protocol_streams();
         other_protocol_json();
+        text_tasks();
         other_protocol_failures();
         transport_error();
         canceled_response();

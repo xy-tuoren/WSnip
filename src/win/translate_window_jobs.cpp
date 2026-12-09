@@ -18,9 +18,11 @@ std::wstring read_edit(HWND window, int limit = translation_text_limit) {
 
 void TranslateWindow::set_busy(bool running) {
     for (auto control : {from_, to_, services_, paste_, settings_}) EnableWindow(control, !running);
+    for (const auto control : task_buttons_) if (control) EnableWindow(control, !running);
     SendMessageW(source_, EM_SETREADONLY, running, 0);
     const bool stop_button = running && job_ != Job::Ocr;
-    SetWindowTextW(translate_, stop_button ? prefs_.label(L"停止翻译", L"Stop") : prefs_.label(L"翻译", L"Translate"));
+    const auto stop_caption = task_ == TextTask::Translate ? prefs_.label(L"停止翻译", L"Stop") : prefs_.label(L"停止处理", L"Stop");
+    SetWindowTextW(translate_, stop_button ? stop_caption : task_caption());
     EnableWindow(translate_, job_ != Job::Ocr);
     update_source_speech();
 }
@@ -79,7 +81,7 @@ void TranslateWindow::start() {
     if (job_ == Job::Selection || job_ == Job::Ocr || closing_) return;
     if (job_ == Job::Translation) { worker_.request_stop(); return; }
     if (GetWindowTextLengthW(source_) > translation_text_limit) {
-        status(L"原文超过 12,000 字符，请分段翻译。", L"Source exceeds 12,000 characters. Translate a shorter passage.");
+        status(L"原文超过 12,000 字符，请分段处理。", L"Source exceeds 12,000 characters. Try a shorter passage.");
         return;
     }
     auto text = read_edit(source_);
@@ -114,12 +116,12 @@ void TranslateWindow::start() {
     set_busy(true);
     refresh_result_status();
     worker_ = std::jthread([this, window = window_, services = std::move(services), text = std::move(text),
-                           source_language, target_language](std::stop_token stop) {
+                           source_language, target_language, task = task_](std::stop_token stop) {
         const auto translate = [&](size_t index) {
             TranslateResult result;
             try {
                 result = translate_text(services[index].connection, text, source_language, target_language, stop,
-                                        [this, index](std::wstring_view piece) { receive_response(index, piece); });
+                                        [this, index](std::wstring_view piece) { receive_response(index, piece); }, task);
             } catch (...) {}
             receive_response(index, {}, result);
         };
@@ -138,8 +140,10 @@ void TranslateWindow::start() {
 
 void TranslateWindow::copy() {
     if (!translated_ready_) return;
-    if (copy_text(window_, responses_[shown_response_].text)) status(L"已复制译文", L"Translation copied");
-    else status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
+    if (!copy_text(window_, responses_[shown_response_].text)) {
+        status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
+    } else if (task_ == TextTask::Translate) status(L"已复制译文", L"Translation copied");
+    else status(L"已复制结果", L"Result copied");
 }
 
 void TranslateWindow::update_source_speech() {
@@ -151,8 +155,10 @@ void TranslateWindow::set_speaking(SpeechPart part) {
     speaking_ = part;
     SetWindowTextW(read_source_, part == SpeechPart::Source ? prefs_.label(L"停止朗读原文", L"Stop reading source")
                                                             : prefs_.label(L"朗读原文", L"Read source"));
-    SetWindowTextW(read_result_, part == SpeechPart::Result ? prefs_.label(L"停止朗读译文", L"Stop reading translation")
-                                                            : prefs_.label(L"朗读译文", L"Read translation"));
+    const bool translation = task_ == TextTask::Translate;
+    const auto result_caption = translation ? prefs_.label(L"朗读译文", L"Read translation") : prefs_.label(L"朗读结果", L"Read result");
+    const auto stop_caption = translation ? prefs_.label(L"停止朗读译文", L"Stop reading translation") : prefs_.label(L"停止朗读结果", L"Stop reading result");
+    SetWindowTextW(read_result_, part == SpeechPart::Result ? stop_caption : result_caption);
 }
 
 void TranslateWindow::stop_speech() {
@@ -165,7 +171,9 @@ void TranslateWindow::read_aloud(SpeechPart part) {
     if (closing_ || !IsWindowEnabled(source ? read_source_ : read_result_)) return;
     if (speaking_ == part) { stop_speech(); return; }
     stop_speech();
-    const auto index = SendMessageW(source ? from_ : to_, CB_GETCURSEL, 0, 0) - (source ? 1 : 0);
+    // Corrected text stays in the source language. The optional summary can use a different language.
+    const bool use_source_language = source || task_ == TextTask::Correct;
+    const auto index = SendMessageW(use_source_language ? from_ : to_, CB_GETCURSEL, 0, 0) - (use_source_language ? 1 : 0);
     const auto* language = index >= 0 && index < static_cast<LRESULT>(std::size(translation_languages))
         ? translation_languages[index].tag : nullptr;
     const auto text = source ? read_edit(source_) : read_edit(translated_, result_edit_limit);
@@ -277,10 +285,22 @@ void TranslateWindow::refresh_result_status() {
     translated_ready_ = result && result->status == TranslateStatus::Complete && response.text.find_first_not_of(L" \t\r\n") != response.text.npos;
     EnableWindow(copy_, translated_ready_);
     EnableWindow(read_result_, translated_ready_);
-    if (translated_ready_) { status(L"翻译完成", L"Translation complete"); return; }
-    if (!result) { status(L"正在翻译…", L"Translating…"); return; }
+    const bool translation = task_ == TextTask::Translate;
+    if (translated_ready_) {
+        if (translation) status(L"翻译完成", L"Translation complete");
+        else status(L"处理完成", L"Task complete");
+        return;
+    }
+    if (!result) {
+        if (translation) status(L"正在翻译…", L"Translating…");
+        else status(L"正在处理…", L"Processing…");
+        return;
+    }
     switch (result->status) {
-    case TranslateStatus::Canceled: status(L"翻译已停止", L"Translation stopped"); break;
+    case TranslateStatus::Canceled:
+        if (translation) status(L"翻译已停止", L"Translation stopped");
+        else status(L"处理已停止", L"Task stopped");
+        break;
     case TranslateStatus::InvalidProfile: case TranslateStatus::Disabled:
         status(L"请检查翻译服务设置。", L"Check the translation service settings."); break;
     case TranslateStatus::HttpError: {
@@ -289,9 +309,9 @@ void TranslateWindow::refresh_result_status() {
         NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status_, OBJID_CLIENT, CHILDID_SELF);
         break;
     }
-    case TranslateStatus::Limit: status(L"译文超出限制，请分段翻译。", L"Translation exceeded the size limit. Try a shorter passage."); break;
+    case TranslateStatus::Limit: status(L"结果超出限制，请分段处理。", L"Result exceeded the size limit. Try a shorter passage."); break;
     case TranslateStatus::InvalidResponse: case TranslateStatus::Complete:
-        status(L"未收到完整译文。", L"The service did not return a complete translation."); break;
+        status(L"未收到完整结果。", L"The service did not return a complete result."); break;
     case TranslateStatus::Network: status(L"无法连接翻译服务。", L"Couldn't reach the translation service."); break;
     }
 }

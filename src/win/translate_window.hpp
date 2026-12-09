@@ -5,6 +5,7 @@
 #include "win/speech_playback.hpp"
 #include "win/translation_service.hpp"
 
+#include <array>
 #include <mutex>
 #include <thread>
 
@@ -46,6 +47,9 @@ private:
     void pan_preview(int steps);
     void layout();
     void appearance();
+    void select_task(TextTask task);
+    const wchar_t* task_caption() const;
+    void task_hint();
     void set_busy(bool running);
     void invalidate_result();
     void rebuild_result_picker();
@@ -67,6 +71,8 @@ private:
     HWND host_{};
     const Preferences& prefs_;
     HWND window_{};
+    TextTask task_{TextTask::Translate};
+    std::array<HWND, 4> task_buttons_{};
     HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};
     HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, settings_{}, translate_{}, copy_{}, close_{};
     HWND service_label_{}, services_{};
