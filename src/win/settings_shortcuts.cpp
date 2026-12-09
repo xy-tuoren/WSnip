@@ -51,6 +51,10 @@ bool shortcut_field(HWND window, HWND control) {
 } // namespace
 
 void Settings::build_shortcuts() {
+    if (canvas_shortcuts_page_) {
+        build_canvas_shortcuts();
+        return;
+    }
     label(L"快捷键预设", L"Shortcut preset", {38, 109, 139, 137});
     choice(ShortcutPresetChoice, {143, 110, 342, 263}, {
         prefs_.label(L"自定义", L"Custom"), prefs_.label(L"Ctrl+Alt（默认）", L"Ctrl+Alt (default)"),
@@ -80,6 +84,7 @@ void Settings::build_shortcuts() {
     row(Shortcut::Pin, right, 340);
     row(Shortcut::TogglePins, right, 367);
     row(Shortcut::Shelf, right, 394);
+    button(SwitchShortcutPage, L"截图内按键…", L"Screenshot canvas keys…", {left, 396, left + 233, 422});
     label(L"选中输入框后按下快捷键。按退格键清除。",
         L"Focus a field and press a shortcut. Press Backspace to clear.", {38, 425, 708, 448});
     refresh_shortcuts();
@@ -99,6 +104,12 @@ void Settings::refresh_shortcuts() {
 bool Settings::shortcut_command(int id, int notice) {
     if (notice != BN_CLICKED) return false;
     switch (id) {
+    case SwitchShortcutPage:
+        canvas_shortcuts_page_ = !canvas_shortcuts_page_;
+        build();
+        SetFocus(GetDlgItem(hwnd_, SwitchShortcutPage));
+        return true;
+    case ResetCanvasShortcuts: apply_canvas_shortcuts(default_canvas_keys); return true;
     case ResetId: apply_shortcuts(default_hotkeys, prefs_.hotkeys_enabled); return true;
     case GlobalShortcutsEnabled:
         apply_shortcuts(prefs_.hotkeys, IsDlgButtonChecked(hwnd_, GlobalShortcutsEnabled) == BST_CHECKED);

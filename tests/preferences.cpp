@@ -61,6 +61,17 @@ void file_round_trip() {
     source.hotkeys[0] = {MOD_ALT | MOD_SHIFT, VK_F23};
     source.hotkeys[static_cast<size_t>(Shortcut::Ocr)] = {0, VK_F6};
     source.hotkeys_enabled = false;
+    const auto ocr_key = canvas_index(CanvasAction::Ocr);
+    auto keys = default_canvas_keys;
+    check(valid_canvas_keys(keys), "Default canvas keys are unique and assignable");
+    check(bind_canvas_key(keys, CanvasAction::Ocr, 'F') == CanvasAction::MatchWindow &&
+        keys[ocr_key] == 'F' && canvas_action(keys, 'T') == CanvasAction::MatchWindow,
+        "An occupied canvas key swaps the two assignments");
+    check(!bind_canvas_key(keys, CanvasAction::Ocr, '4') && keys[ocr_key] == 'F' && !canvas_action(keys, '4'),
+        "Number keys retain their fixed tool shortcuts");
+    check(!bind_canvas_key(keys, CanvasAction::Ocr, VK_OEM_COMMA) && keys[ocr_key] == VK_OEM_COMMA &&
+        !canvas_action(keys, 'F'), "An unused punctuation key can replace a binding");
+    source.canvas_keys = keys;
     source.format = ImageFormat::TIFF;
     source.folder = LR"(C:\private-source-folder)";
     source.translation_profiles.entries.front().connection.endpoint = L"https://private-source.example/recognize";
@@ -72,7 +83,7 @@ void file_round_trip() {
     check(encode_preferences(target, PreferencesScope::Portable) == encode_preferences(source, PreferencesScope::Portable) &&
         target.watermark == source.watermark && target.watermark_preset == source.watermark_preset &&
         target.hotkeys == source.hotkeys && !target.hotkeys_enabled && target.delay_seconds == 42 &&
-        target.shelf_trigger == ShelfTrigger::Hover,
+        target.shelf_trigger == ShelfTrigger::Hover && target.canvas_keys == source.canvas_keys,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
     check(target.folder == LR"(C:\current-screenshots)" && target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
         "Backup preserves the destination's local folder and unrelated service configuration");
@@ -90,13 +101,29 @@ void file_round_trip() {
     check(extra != legacy.npos && end != legacy.npos && extra < end, "Keep the additional shortcuts out of the legacy array");
     legacy.erase(extra, end - extra);
     target.hotkeys_enabled = true;
+    target.canvas_keys = default_canvas_keys;
+    bind_canvas_key(target.canvas_keys, CanvasAction::Ocr, 'Z');
+    const auto current_canvas_keys = target.canvas_keys;
     target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] = {MOD_ALT, 'E'};
     check(decode_preferences(legacy, PreferencesScope::Portable, target) && target.shelf_trigger == ShelfTrigger::Manual &&
         target.watermark_preset == WatermarkPreset{} && target.watermark == source.watermark,
         "Older backups retain watermark text and default to the corner watermark and manual shelf");
     check(target.hotkeys_enabled && target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] == Hotkey{MOD_ALT, 'E'} &&
-          target.hotkeys[0] == source.hotkeys[0],
+          target.hotkeys[0] == source.hotkeys[0] && target.canvas_keys == current_canvas_keys,
         "Backups from earlier versions leave newly introduced shortcuts alone");
+    constexpr std::string_view canvas_field = "\"canvasKeys\": ";
+    const auto canvas_start = plain.find(canvas_field) + canvas_field.size();
+    const auto canvas_end = plain.find(']', canvas_start) + 1;
+    for (const std::string_view invalid : {"null", "true", "[]", "[65.5]", "[999]"}) {
+        auto broken = plain;
+        broken.replace(canvas_start, canvas_end - canvas_start, invalid);
+        check(!decode_preferences(broken, PreferencesScope::Portable, target) && target.canvas_keys == current_canvas_keys,
+            "Reject invalid canvas keys without changing the current bindings");
+    }
+    auto duplicate = plain;
+    duplicate.replace(canvas_start + 1, 2, std::to_string(source.canvas_keys[canvas_index(CanvasAction::Save)]));
+    check(!decode_preferences(duplicate, PreferencesScope::Portable, target) && target.canvas_keys == current_canvas_keys,
+        "A duplicated key in imported preferences is rejected transactionally");
     auto invalid_opacity = plain;
     const auto opacity = invalid_opacity.find("\"watermarkOpacity\": 63") + std::string_view("\"watermarkOpacity\": ").size();
     invalid_opacity.replace(opacity, 2, "14");
@@ -144,17 +171,19 @@ void registry_round_trip() {
     check(set_checks_for_updates_on_open(true) && checks_for_updates_on_open(), "Store the update opt-in locally");
     Preferences prefs;
     prefs.load();
-    check(prefs.delay_seconds == 16 && prefs.folder == folder, "An existing installation reads the legacy registry on upgrade");
+    check(prefs.delay_seconds == 16 && prefs.folder == folder && prefs.canvas_keys == default_canvas_keys, "An existing installation reads the legacy registry on upgrade");
     prefs.delay_seconds = 27;
     prefs.folder = LR"(C:\new-folder)";
     prefs.hotkeys[4] = {MOD_SHIFT | MOD_CONTROL, VK_F24};
+    bind_canvas_key(prefs.canvas_keys, CanvasAction::Translate, VK_OEM_COMMA);
     prefs.shelf_trigger = ShelfTrigger::Always;
     prefs.watermark_preset = {WatermarkMode::Tiled, 69, 54, true};
     check(prefs.save(), "Persist a complete settings snapshot");
     Preferences reloaded;
     reloaded.load();
     check(reloaded.delay_seconds == 27 && reloaded.folder == prefs.folder && reloaded.hotkeys == prefs.hotkeys &&
-        reloaded.shelf_trigger == ShelfTrigger::Always && reloaded.watermark_preset == prefs.watermark_preset,
+        reloaded.shelf_trigger == ShelfTrigger::Always && reloaded.watermark_preset == prefs.watermark_preset &&
+        reloaded.canvas_keys == prefs.canvas_keys,
         "Current settings are restored as a unit, with local directory preserved");
     reloaded.language = Language::English;
     check(checks_for_updates_on_open() && set_checks_for_updates_on_open(false) && !checks_for_updates_on_open(),

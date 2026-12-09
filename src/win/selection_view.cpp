@@ -132,47 +132,63 @@ std::optional<Tool> tool_for(Item item) {
     return std::nullopt;
 }
 
-const wchar_t* item_label(Item item, bool chinese, bool redacting) {
+std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKeys* keys) {
+    const auto key = [&](CanvasAction action) {
+        return canvas_key_name((keys ? *keys : default_canvas_keys)[canvas_index(action)]);
+    };
+    const auto caption = [](const wchar_t* title, const std::wstring& chord) {
+        return std::wstring(title) + L" · " + chord;
+    };
     switch (item) {
     case Item::Pointer: return chinese ? L"选择" : L"Select";
-    case Item::Rectangle: return chinese ? L"矩形 · 1" : L"Rectangle · 1";
-    case Item::Ellipse: return chinese ? L"椭圆 · 2" : L"Ellipse · 2";
-    case Item::Arrow: return chinese ? L"箭头 · A" : L"Arrow · A";
+    case Item::Rectangle: return caption(chinese ? L"矩形" : L"Rectangle", keys ? key(CanvasAction::Rectangle) + L" / 1" : L"1");
+    case Item::Ellipse: return caption(chinese ? L"椭圆" : L"Ellipse", keys ? L"Shift+" + key(CanvasAction::Rectangle) + L" / 2" : L"2");
+    case Item::Arrow: return caption(chinese ? L"箭头" : L"Arrow", key(CanvasAction::Arrow));
     case Item::Line: return chinese ? L"直线 · 4" : L"Line · 4";
-    case Item::Pen: return chinese ? L"画笔 · D" : L"Pen · D";
-    case Item::Highlight: return chinese ? L"荧光笔 · 6" : L"Highlighter · 6";
-    case Item::Text: return chinese ? L"文字 · W" : L"Text · W";
-    case Item::Number: return chinese ? L"序号 · N" : L"Number · N";
-    case Item::Mosaic: return chinese ? L"马赛克 · M" : L"Mosaic · M";
-    case Item::Blur: return chinese ? L"模糊 · H" : L"Blur · H";
+    case Item::Pen: return caption(chinese ? L"画笔" : L"Pen", key(CanvasAction::Pen));
+    case Item::Highlight: return caption(chinese ? L"荧光笔" : L"Highlighter", keys ? L"Shift+" + key(CanvasAction::Pen) + L" / 6" : L"6");
+    case Item::Text: return caption(chinese ? L"文字" : L"Text", key(CanvasAction::Text));
+    case Item::Number: return caption(chinese ? L"序号" : L"Number", key(CanvasAction::Number));
+    case Item::Mosaic: return caption(chinese ? L"马赛克" : L"Mosaic", key(CanvasAction::Mosaic));
+    case Item::Blur: return caption(chinese ? L"模糊" : L"Blur", key(CanvasAction::Blur) + (keys ? L" / Shift+" + key(CanvasAction::Mosaic) : L""));
     case Item::Redact:
-        if (redacting) return chinese ? L"取消离线扫描" : L"Cancel offline scan";
-        return chinese ? L"一键隐码 · 自动遮盖敏感信息" : L"Auto-redact sensitive text";
+        return redacting ? (chinese ? L"取消离线扫描" : L"Cancel offline scan")
+                         : (chinese ? L"一键隐码 · 自动遮盖敏感信息" : L"Auto-redact sensitive text");
     case Item::Spotlight: return chinese ? L"聚光灯 · 9" : L"Spotlight · 9";
-    case Item::Eraser: return chinese ? L"橡皮擦 · E" : L"Eraser · E";
+    case Item::Eraser: return caption(chinese ? L"橡皮擦" : L"Eraser", key(CanvasAction::Eraser));
     case Item::Undo: return chinese ? L"撤销 · Ctrl+Z" : L"Undo · Ctrl+Z";
     case Item::Redo: return chinese ? L"重做 · Ctrl+Shift+Z" : L"Redo · Ctrl+Shift+Z";
-    case Item::Pin: return chinese ? L"桌面贴图 · P" : L"Pin to desktop · P";
-    case Item::Save: return chinese ? L"保存 · S / 另存为 · Ctrl+Shift+S" : L"Save · S / Save as · Ctrl+Shift+S";
-    case Item::Cancel: return chinese ? L"取消 · Esc" : L"Cancel · Esc";
-    case Item::Copy: return chinese ? L"复制 · Enter" : L"Copy · Enter";
+    case Item::Pin: return caption(chinese ? L"桌面贴图" : L"Pin to desktop", key(CanvasAction::Pin));
+    case Item::Save:
+        return caption(chinese ? L"保存" : L"Save", key(CanvasAction::Save)) +
+            (chinese ? L" / 另存为 · Shift+" : L" / Save as · Shift+") + key(CanvasAction::Save);
+    case Item::Cancel: return caption(chinese ? L"取消" : L"Cancel", keys ? key(CanvasAction::Cancel) + L" / Esc" : L"Esc");
+    case Item::Copy: return caption(chinese ? L"复制" : L"Copy", keys ? key(CanvasAction::Copy) : L"Enter");
     case Item::Apply: return chinese ? L"应用修改 · Enter" : L"Apply edits · Enter";
     case Item::Clipboard: return chinese ? L"复制拼图 · Ctrl+C" : L"Copy collage · Ctrl+C";
     case Item::Crop: return chinese ? L"裁剪 · K" : L"Crop · K";
     case Item::Rotate: return chinese ? L"顺时针旋转 · R" : L"Rotate right · R";
     case Item::Flip: return chinese ? L"水平翻转 · F" : L"Flip horizontally · F";
     case Item::BarcodeFirst: break;
-    case Item::Formula: return chinese ? L"公式转 LaTeX · Shift+T" : L"Formula to LaTeX · Shift+T";
-    case Item::Ocr: return chinese ? L"离线识字 · T" : L"Offline OCR · T";
-    case Item::Translate: return chinese ? L"原位翻译 · Y / 双栏 · Alt+Y" : L"In-place translation · Y / Review · Alt+Y";
-    case Item::Radius: return chinese ? L"导出圆角 · B" : L"Rounded corners · B";
-    case Item::Watermark: return chinese ? L"快捷水印 · J / Shift+J 设置" : L"Watermark · J / Shift+J settings";
-    case Item::LongShot: return chinese ? L"滚动长截图 · L" : L"Scrolling capture · L";
-    case Item::Record: return chinese ? L"区域录屏 · V" : L"Region recording · V";
-    case Item::MatchWindow: return chinese ? L"对齐窗口 · F / 独立截图 · Alt+F" : L"Align window · F / Capture window · Alt+F";
+    case Item::Formula: return caption(chinese ? L"公式转 LaTeX" : L"Formula to LaTeX", L"Shift+" + key(CanvasAction::Ocr));
+    case Item::Ocr: return caption(chinese ? L"离线识字" : L"Offline OCR", key(CanvasAction::Ocr));
+    case Item::Translate:
+        return caption(chinese ? L"原位翻译" : L"In-place translation", key(CanvasAction::Translate)) +
+            (chinese ? L" / 双栏 · Alt+" : L" / Review · Alt+") + key(CanvasAction::Translate);
+    case Item::Radius: return caption(chinese ? L"导出圆角" : L"Rounded corners", key(CanvasAction::Radius));
+    case Item::Watermark:
+        return caption(chinese ? L"快捷水印" : L"Watermark", key(CanvasAction::Watermark)) +
+            L" / Shift+" + key(CanvasAction::Watermark) + (chinese ? L" 设置" : L" settings");
+    case Item::LongShot: return caption(chinese ? L"滚动长截图" : L"Scrolling capture", key(CanvasAction::Scroll));
+    case Item::Record: return caption(chinese ? L"区域录屏" : L"Region recording", key(CanvasAction::Record));
+    case Item::MatchWindow:
+        return caption(chinese ? L"对齐窗口" : L"Align window", key(CanvasAction::MatchWindow)) +
+            (chinese ? L" / 独立截图 · Alt+" : L" / Capture window · Alt+") + key(CanvasAction::MatchWindow);
     case Item::Thinner: return chinese ? L"减小笔触" : L"Thinner";
     case Item::Thicker: return chinese ? L"增大笔触" : L"Thicker";
-    case Item::Capsule: return chinese ? L"文字胶囊" : L"Text capsule";
+    case Item::Capsule:
+        return keys ? caption(chinese ? L"文字胶囊" : L"Text capsule", key(CanvasAction::Capsule)) :
+            chinese ? L"文字胶囊" : L"Text capsule";
     case Item::Color0: return chinese ? L"红色" : L"Red";
     case Item::Color1: return chinese ? L"橙色" : L"Orange";
     case Item::Color2: return chinese ? L"黄色" : L"Yellow";

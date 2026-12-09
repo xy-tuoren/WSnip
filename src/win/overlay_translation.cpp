@@ -68,25 +68,34 @@ void Overlay::complete_translation(WPARAM generation) {
     translation_worker_.join();
     translation_pending_ = false;
     tools_.translation_ready = !translation_result_.patches.empty();
+    const auto suggest_review = [&](const wchar_t* zh, const wchar_t* en) {
+        const auto key = canvas_key_name(canvas_keys()[canvas_index(CanvasAction::Translate)]);
+        const auto caption = std::wstring(prefs_.label(zh, en)) + L" · Alt+" + key + prefs_.label(L" 双栏", L" opens review");
+        set_translation_status(caption);
+    };
     if (translation_result_.ocr == OcrStatus::Unavailable)
-        set_translation_status(L"识字语言不可用 · Alt+Y 双栏", L"OCR language unavailable · Alt+Y opens review");
+        suggest_review(L"识字语言不可用", L"OCR language unavailable");
     else if (translation_result_.ocr != OcrStatus::Complete)
-        set_translation_status(L"识字失败 · Alt+Y 双栏", L"OCR failed · Alt+Y opens review");
+        suggest_review(L"识字失败", L"OCR failed");
     else if (!translation_result_.block_count)
-        set_translation_status(L"未找到文字 · Alt+Y 双栏", L"No text found · Alt+Y opens review");
+        suggest_review(L"未找到文字", L"No text found");
     else if (translation_result_.service.status == TranslateStatus::OfflineUnavailable)
-        set_translation_status(L"请检查离线组件和语言包 · Alt+Y 双栏", L"Check the offline component and language pack · Alt+Y opens review");
+        suggest_review(L"请检查离线组件和语言包", L"Check the offline component and language pack");
     else if (translation_result_.service.status == TranslateStatus::UnsupportedLanguage)
         set_translation_status(L"请选择离线支持的语种", L"Choose a supported offline language");
     else if (translation_result_.service.status != TranslateStatus::Complete)
-        set_translation_status(L"未收到完整译文 · Alt+Y 双栏", L"Translation incomplete · Alt+Y opens review");
+        suggest_review(L"未收到完整译文", L"Translation incomplete");
     else if (translation_result_.patches.size() < translation_result_.block_count)
         set_translation_status(L"部分译文放不下 · Shift+Enter 复制全文", L"Some text did not fit · Shift+Enter copies all text");
     else set_translation_status(L"按住对比 · 右键切语言 · Shift+Enter 复制译文", L"Hold to compare · Right-click for languages · Shift+Enter copies text");
 }
 
 void Overlay::set_translation_status(const wchar_t* zh, const wchar_t* en) {
-    translation_status_ = zh ? prefs_.label(zh, en) : L"";
+    set_translation_status(zh ? prefs_.label(zh, en) : L"");
+}
+
+void Overlay::set_translation_status(std::wstring caption) {
+    translation_status_ = std::move(caption);
     announce_description();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -127,10 +136,14 @@ void Overlay::translation_menu(Point location) {
     else if (command >= 1 && command <= std::size(translation_languages)) start_translation(command - 1);
 }
 
-void Overlay::translation_key(UINT key) {
+void Overlay::translation_key(UINT key, std::optional<CanvasAction> action, bool alt) {
     const bool shift = pressed(VK_SHIFT), control = pressed(VK_CONTROL);
-    if (key == VK_ESCAPE || (key == 'Y' && !control)) {
-        if (key == 'Y' && pressed(VK_MENU)) finish(Output::Translate);
+    if (!control && !alt && action == CanvasAction::Cancel) {
+        finish({});
+    } else if (key == VK_ESCAPE) {
+        stop_translation();
+    } else if (!control && action == CanvasAction::Translate) {
+        if (alt) finish(Output::Translate);
         else stop_translation();
     } else if (key == VK_TAB) {
         std::vector<Item> allowed;

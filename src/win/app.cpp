@@ -297,7 +297,8 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
             const auto index = wp - shortcut_base;
             const Hotkey key{LOWORD(lp) & hotkey_modifiers, HIWORD(lp)};
             if (registered_[index] && key == prefs_.hotkeys[index] &&
-                (!settings_ || !settings_->capture_registered_shortcut(key))) act(commands[index]);
+                (!settings_ || !settings_->capture_registered_shortcut(key)) &&
+                (!popup_ || !popup_->consume_registered_shortcut(key))) act(commands[index]);
         }
         return 0;
     }

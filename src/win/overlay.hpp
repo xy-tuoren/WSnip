@@ -64,6 +64,7 @@ public:
     std::optional<SelectionResult> take_result() { return std::move(result_); }
     std::optional<AnnotationEdit> take_edit() { return std::move(edit_); }
     HWND window() const { return hwnd_; }
+    bool consume_registered_shortcut(Hotkey shortcut);
 
 private:
     enum class SnapLayer { Control, Window, Display, Desktop, Count };
@@ -124,7 +125,10 @@ private:
     void release(Point local);
     void cancel_drag();
     bool selecting_region() const;
-    void key(UINT key);
+    bool screenshot_canvas() const { return !embedded_ && !editing_pin_; }
+    const CanvasKeys& canvas_keys() const { return screenshot_canvas() ? prefs_.canvas_keys : default_canvas_keys; }
+    bool accepts_alt_canvas_shortcut(std::optional<CanvasAction> action) const;
+    void key(UINT key, bool repeated, std::optional<UINT> registered_modifiers = {});
     void act(Item item);
     void switch_tool(Tool tool);
     void begin_text(Point local, std::optional<size_t> existing = {});
@@ -147,10 +151,11 @@ private:
     void stop_translation(bool resume_scan = true);
     void complete_translation(WPARAM generation);
     void set_translation_status(const wchar_t* zh, const wchar_t* en);
+    void set_translation_status(std::wstring caption);
     void compare_original(bool original);
     void paint_translation(Painter& pen);
     void translation_menu(Point location);
-    void translation_key(UINT key);
+    void translation_key(UINT key, std::optional<CanvasAction> action, bool alt);
     void start_isolated_window(Point probe, bool pin);
     void cancel_isolated_window();
     void complete_isolated_window();
@@ -158,7 +163,7 @@ private:
     std::wstring_view status_caption() const;
     void update_watermark(bool enabled, std::wstring_view text, WatermarkPreset preset, const SYSTEMTIME& date);
     void edit_watermark();
-    void finish(std::optional<Output> action);
+    void finish(std::optional<Output> action, std::optional<bool> alternate = {});
     void dismiss();
     int dpi() const { return layout_.dpi; }
     Rect local(Rect global) const { return global.offset(-screen_.left, -screen_.top); }
@@ -199,6 +204,7 @@ private:
     Rect available_;
     Point cursor_{};
     bool auto_snap_{};
+    std::optional<bool> show_hints_;
     SnapLayer snap_layer_{SnapLayer::Control};
     VisualSnapTrail snap_trail_;
     std::optional<SnapProbeResult> snap_probe_;

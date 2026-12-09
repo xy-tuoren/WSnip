@@ -96,6 +96,31 @@ void write_hotkeys(JsonWriter& output, std::string_view name, std::span<const Ho
     output.bytes += ']';
 }
 
+void write_canvas_keys(JsonWriter& output, const CanvasKeys& keys) {
+    output.field("canvasKeys");
+    output.bytes += '[';
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (i) output.bytes += ", ";
+        output.bytes += std::to_string(keys[i]);
+    }
+    output.bytes += ']';
+}
+
+bool read_canvas_keys(json::IJsonObject& object, CanvasKeys& keys) {
+    const HString name(L"canvasKeys");
+    ComPtr<json::IJsonArray> array;
+    ComPtr<ABI::Windows::Foundation::Collections::IVector<json::IJsonValue*>> values;
+    UINT32 length{};
+    if (FAILED(object.GetNamedArray(name.value, &array)) || !array || FAILED(array.As(&values)) ||
+        FAILED(values->get_Size(&length)) || length != keys.size()) return false;
+    for (UINT32 i = 0; i < length; ++i) {
+        double key{};
+        if (FAILED(array->GetNumberAt(i, &key)) || key < 0 || key > 255 || std::floor(key) != key) return false;
+        keys[i] = static_cast<UINT>(key);
+    }
+    return valid_canvas_keys(keys);
+}
+
 bool read_hotkeys(json::IJsonObject& object, const wchar_t* field, std::span<Hotkey> keys) {
     const HString name(field);
     ComPtr<json::IJsonArray> hotkeys;
@@ -118,7 +143,8 @@ bool read_hotkeys(json::IJsonObject& object, const wchar_t* field, std::span<Hot
 } // namespace
 
 std::string encode_preferences(const Preferences& settings, PreferencesScope scope) {
-    if (!valid_string(settings.image_template, image_template_limit) || !valid_string(settings.watermark, watermark_text_limit) ||
+    if (!valid_canvas_keys(settings.canvas_keys) || !valid_string(settings.image_template, image_template_limit) ||
+        !valid_string(settings.watermark, watermark_text_limit) ||
         (scope == PreferencesScope::Local && !valid_string(settings.folder.native(), 32767))) return {};
     JsonWriter output;
     output.number("appearance", settings.appearance);
@@ -150,6 +176,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     write_hotkeys(output, "hotkeys", keys.first<legacy_hotkey_count>());
     write_hotkeys(output, "extraHotkeys", keys.subspan<legacy_hotkey_count>());
     output.boolean("hotkeysEnabled", settings.hotkeys_enabled);
+    write_canvas_keys(output, settings.canvas_keys);
     output.bytes += "\n}\n";
     return std::move(output.bytes);
 }
@@ -200,7 +227,8 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
     draft.shelf_trigger = ShelfTrigger::Manual;
     auto& mark = draft.watermark_preset;
     mark = {};
-    if (!optional(L"hotkeysEnabled", [&] { return input.boolean(L"hotkeysEnabled", draft.hotkeys_enabled); }) ||
+    if (!optional(L"canvasKeys", [&] { return read_canvas_keys(*object.Get(), draft.canvas_keys); }) ||
+        !optional(L"hotkeysEnabled", [&] { return input.boolean(L"hotkeysEnabled", draft.hotkeys_enabled); }) ||
         !optional(L"extraHotkeys", [&] {
             return read_hotkeys(*object.Get(), L"extraHotkeys", std::span(draft.hotkeys).subspan<legacy_hotkey_count>());
         }) ||

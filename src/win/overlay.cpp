@@ -297,17 +297,19 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             scroll_viewport(viewport_.position - MulDiv(GET_WHEEL_DELTA_WPARAM(wp), dip(120, dpi()), WHEEL_DELTA));
         }
         return 0;
-    case WM_KEYDOWN: key(static_cast<UINT>(wp)); return 0;
+    case WM_KEYDOWN: key(static_cast<UINT>(wp), (lp & (1LL << 30)) != 0); return 0;
     case WM_KEYUP:
         if (tools_.in_place && wp == VK_SPACE) { compare_original(false); return 0; }
         break;
     case WM_KILLFOCUS: compare_original(false); break;
-    case WM_SYSKEYDOWN:
-        if (wp == VK_RETURN || wp == 'T' || wp == 'Y' || (wp == 'F' && !embedded_ && !editing_pin_ && !start_action_)) {
-            key(static_cast<UINT>(wp));
+    case WM_SYSKEYDOWN: {
+        const auto action = canvas_action(canvas_keys(), static_cast<UINT>(wp));
+        if (wp == VK_RETURN || accepts_alt_canvas_shortcut(action)) {
+            key(static_cast<UINT>(wp), (lp & (1LL << 30)) != 0);
             return 0;
         }
         break;
+    }
     case WM_DISPLAYCHANGE: finish({}); return 0;
     case WM_CAPTURECHANGED:
         compare_original(false);
@@ -345,11 +347,12 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
 void Overlay::announce_focus() const {
     if (!accessibility_) return;
     const auto code = tools_.focus && is_barcode_item(*tools_.focus) ? barcode_label(*tools_.focus) : std::wstring{};
-    const auto label = !code.empty() ? code.c_str() : tools_.focus ? item_label(*tools_.focus, prefs_.chinese(), tools_.redacting)
+    const auto label = !code.empty() ? code : tools_.focus ?
+        item_label(*tools_.focus, prefs_.chinese(), tools_.redacting, screenshot_canvas() ? &prefs_.canvas_keys : nullptr)
         : scrollable() ? prefs_.label(L"贴图标注画布", L"Pin annotation canvas")
         : embedded_ ? prefs_.label(L"拼图标注画布", L"Collage annotation canvas")
                     : prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection");
-    accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_name, label);
+    accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_name, label.c_str());
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd_, OBJID_CLIENT, CHILDID_SELF);
 }
 
@@ -484,7 +487,7 @@ void Overlay::update_selection(Rect value) {
 void Overlay::paint_tip(Painter& pen, Point cursor) {
     const auto status = status_caption();
     const bool show_status = !status.empty();
-    if ((!show_status && !prefs_.hints && !invalid_region_ && !start_action_) || drag_ != Drag::None) return;
+    if ((!show_status && !show_hints_.value_or(prefs_.hints) && !invalid_region_ && !start_action_) || drag_ != Drag::None) return;
     const auto scale = dpi() / 96.0f;
     std::wstring caption;
     Rect area;
@@ -498,7 +501,7 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
         const auto target = tools_.hover ? *tools_.hover : *tools_.focus;
         area = layout_.frame(target);
         if (is_barcode_item(target)) return;
-        caption = item_label(target, prefs_.chinese(), tools_.redacting);
+        caption = item_label(target, prefs_.chinese(), tools_.redacting, screenshot_canvas() ? &prefs_.canvas_keys : nullptr);
         if (!embedded_ && editing_pin_ && (target == Item::Pin || target == Item::Copy))
             caption = prefs_.label(L"应用修改 · Enter", L"Apply edits · Enter");
     } else if (invalid_region_ || selection_.empty()) {
@@ -878,12 +881,30 @@ void Overlay::act(Item item) {
     invalidate(unite(selection_, ui_bounds()));
 }
 
-void Overlay::key(UINT key_code) {
+bool Overlay::accepts_alt_canvas_shortcut(std::optional<CanvasAction> action) const {
+    return action == CanvasAction::Ocr || action == CanvasAction::Translate ||
+        (action == CanvasAction::MatchWindow && screenshot_canvas() && !start_action_);
+}
+
+bool Overlay::consume_registered_shortcut(Hotkey shortcut) {
+    // A registered Alt chord is delivered through WM_HOTKEY instead of WM_SYSKEYDOWN.
+    if (!hwnd_ || GetForegroundWindow() != hwnd_ || editor_ || !screenshot_canvas() ||
+        (shortcut.modifiers != MOD_ALT && shortcut.modifiers != (MOD_ALT | MOD_SHIFT)) ||
+        !accepts_alt_canvas_shortcut(canvas_action(canvas_keys(), shortcut.key))) return false;
+    if (!window_worker_.joinable() && !viewport_worker_.joinable()) key(shortcut.key, false, shortcut.modifiers);
+    return true;
+}
+
+void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_modifiers) {
     if (ended_) return;
-    if (tools_.in_place) { translation_key(key_code); return; }
-    const bool control = down(VK_CONTROL);
-    const bool shift = down(VK_SHIFT);
-    const bool alt = down(VK_MENU);
+    const bool control = registered_modifiers ? (*registered_modifiers & MOD_CONTROL) != 0 : down(VK_CONTROL);
+    const bool shift = registered_modifiers ? (*registered_modifiers & MOD_SHIFT) != 0 : down(VK_SHIFT);
+    const bool alt = registered_modifiers ? (*registered_modifiers & MOD_ALT) != 0 : down(VK_MENU);
+    const auto action = canvas_action(canvas_keys(), key_code);
+    if (tools_.in_place) {
+        translation_key(key_code, action, alt);
+        return;
+    }
     if (key_code == VK_ESCAPE) {
         if (drag_ != Drag::None) cancel_drag();
         else if (crop_before_) {
@@ -895,8 +916,8 @@ void Overlay::key(UINT key_code) {
         return;
     }
     if (scrollable() && !control && !alt && viewport_key(key_code)) return;
-    if (!control && !editing_pin_ && !embedded_ && !start_action_ &&
-        ((shift && key_code == VK_RETURN) || (alt && key_code == 'F'))) {
+    if (!control && screenshot_canvas() && !start_action_ &&
+        ((shift && key_code == VK_RETURN) || (alt && action == CanvasAction::MatchWindow))) {
         const auto probe = selection_.empty() ? image_point(client_cursor(hwnd_)) : handle_point(selection_, Handle::None);
         start_isolated_window(probe, alt && key_code == VK_RETURN);
         return;
@@ -911,7 +932,18 @@ void Overlay::key(UINT key_code) {
         return;
     }
     if ((key_code == VK_SPACE || key_code == VK_RETURN) && tools_.focus) { act(*tools_.focus); return; }
-    if (key_code == 'U' && !control && !scrollable()) {
+    if (!control && !alt && screenshot_canvas()) {
+        if (action == CanvasAction::Cancel) { finish({}); return; }
+        if (action == CanvasAction::ToggleHints) {
+            if (!repeated) {
+                show_hints_ = !show_hints_.value_or(prefs_.hints);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return;
+        }
+    }
+    if (action == CanvasAction::ToggleSnap && !control && !alt && !scrollable()) {
+        if (repeated) return;
         auto_snap_ = !auto_snap_;
         reset_snap();
         update_snap(cursor_);
@@ -923,8 +955,11 @@ void Overlay::key(UINT key_code) {
         cycle_snap_layer(key_code == VK_OEM_4, cursor_);
         return;
     }
-    if (!control && (key_code == 'I' || key_code == 'X')) { copy_inspection(key_code == 'X'); return; }
-    if (selection_.empty() && !tentative_.empty() && (key_code == VK_RETURN || (key_code == 'Y' && !control && !editing_pin_)))
+    if (!control && !alt && (action == CanvasAction::CopyColor || action == CanvasAction::CopyPosition)) {
+        copy_inspection(action == CanvasAction::CopyPosition);
+        return;
+    }
+    if (selection_.empty() && !tentative_.empty() && (key_code == VK_RETURN || (action == CanvasAction::Translate && !control && !editing_pin_)))
         update_selection(snap_at(cursor_, true));
     if (selection_.empty()) return;
     if (key_code >= VK_LEFT && key_code <= VK_DOWN && (!editing_pin_ || cropping_pin_ || crop_before_)) {
@@ -956,44 +991,68 @@ void Overlay::key(UINT key_code) {
         }
         return;
     }
-    switch (key_code) {
-    case VK_RETURN:
-        if (crop_before_) act(Item::Crop);
-        else if (start_action_) finish(start_action_);
-        else finish(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy);
+    if (!alt || key_code == VK_RETURN) {
+        switch (key_code) {
+        case VK_RETURN:
+            if (crop_before_) act(Item::Crop);
+            else if (start_action_) finish(start_action_);
+            else finish(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy);
+            return;
+        case '0': switch_tool(Tool::Select); return;
+        case '1': act(Item::Rectangle); return;
+        case '2': act(Item::Ellipse); return;
+        case '3': act(Item::Arrow); return;
+        case '4': act(Item::Line); return;
+        case '5': act(Item::Pen); return;
+        case '6': act(Item::Highlight); return;
+        case '7': act(Item::Text); return;
+        case '8': act(Item::Number); return;
+        case '9': act(Item::Spotlight); return;
+        case VK_DELETE: case VK_BACK:
+            if (selected_) {
+                document_.remove(*selected_);
+                selected_.reset();
+                invalidate(unite(selection_, ui_bounds()));
+            }
+            return;
+        }
+    }
+    if (!action || (alt && *action != CanvasAction::Translate && *action != CanvasAction::Ocr && *action != CanvasAction::MatchWindow))
+        return;
+    switch (*action) {
+    case CanvasAction::Copy: if (!embedded_.source) finish(Output::Copy); break;
+    case CanvasAction::Save: if (!embedded_.source) act(Item::Save); break;
+    case CanvasAction::Pin: if (!embedded_.source) act(Item::Pin); break;
+    case CanvasAction::Ocr:
+        if (!editing_pin_) finish(shift ? Output::Formula : Output::Ocr, alt);
         break;
-    case 'C': if (!embedded_.source) finish(Output::Copy); break;
-    case 'P': if (!embedded_.source) act(Item::Pin); break;
-    case 'S': if (!embedded_.source) act(Item::Save); break;
-    case 'F': act(embedded_ ? Item::Flip : Item::MatchWindow); break;
-    case 'K': if (embedded_) act(Item::Crop); break;
-    case 'R': if (embedded_) act(Item::Rotate); break;
-    case 'B': act(Item::Radius); break;
-    case 'J': if (down(VK_SHIFT)) edit_watermark(); else act(Item::Watermark); break;
-    case '0': switch_tool(Tool::Select); break;
-    case '1': act(Item::Rectangle); break;
-    case '2': act(Item::Ellipse); break;
-    case '3': case 'A': act(Item::Arrow); break;
-    case '4': act(Item::Line); break;
-    case '5': case 'D': act(Item::Pen); break;
-    case '6': act(Item::Highlight); break;
-    case '7': case 'W': act(Item::Text); break;
-    case '8': case 'N': act(Item::Number); break;
-    case '9': act(Item::Spotlight); break;
-    case 'M': act(Item::Mosaic); break;
-    case 'H': act(Item::Blur); break;
-    case 'T': act(shift ? Item::Formula : Item::Ocr); break;
-    case 'Y': act(Item::Translate); break;
-    case 'L': act(Item::LongShot); break;
-    case 'V': act(Item::Record); break;
-    case 'E': act(Item::Eraser); break;
-    case VK_DELETE: case VK_BACK:
-        if (selected_) {
-            document_.remove(*selected_);
-            selected_.reset();
-            invalidate(unite(selection_, ui_bounds()));
+    case CanvasAction::Translate:
+        if (!editing_pin_) {
+            if (alt) finish(Output::Translate);
+            else act(Item::Translate);
         }
         break;
+    case CanvasAction::Scroll: act(Item::LongShot); break;
+    case CanvasAction::Record: act(Item::Record); break;
+    case CanvasAction::Rectangle:
+        if (embedded_) act(Item::Rotate);
+        else if (screenshot_canvas()) act(shift ? Item::Ellipse : Item::Rectangle);
+        break;
+    case CanvasAction::Arrow: act(Item::Arrow); break;
+    case CanvasAction::Pen: act(shift && screenshot_canvas() ? Item::Highlight : Item::Pen); break;
+    case CanvasAction::Text: act(Item::Text); break;
+    case CanvasAction::Number: act(Item::Number); break;
+    case CanvasAction::Mosaic: act(shift && screenshot_canvas() ? Item::Blur : Item::Mosaic); break;
+    case CanvasAction::Blur: act(Item::Blur); break;
+    case CanvasAction::Eraser: act(Item::Eraser); break;
+    case CanvasAction::Capsule:
+        if (embedded_) act(Item::Crop);
+        else if (screenshot_canvas()) act(Item::Capsule);
+        break;
+    case CanvasAction::Radius: act(Item::Radius); break;
+    case CanvasAction::Watermark: if (shift) edit_watermark(); else act(Item::Watermark); break;
+    case CanvasAction::MatchWindow: act(embedded_ ? Item::Flip : Item::MatchWindow); break;
+    default: break;
     }
 }
 
@@ -1090,7 +1149,7 @@ void Overlay::end_text(bool accept) {
     invalidate(unite(selection_, ui_bounds()));
 }
 
-void Overlay::finish(std::optional<Output> action) {
+void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate) {
     if (ended_ || (action && (selection_.empty() || viewport_worker_.joinable()))) return;
     redaction_worker_.request_stop();
     if (action == Output::Scroll || action == Output::Record) {
@@ -1130,7 +1189,8 @@ void Overlay::finish(std::optional<Output> action) {
                     }
                 } else image = *action == Output::Formula ? frozen_->crop(selection_)
                     : render_export(graphics_, *frozen_, selection_, document_, {radius_, watermark});
-                result_ = SelectionResult{*action, std::move(image), selection_.offset(screen_.left, screen_.top), down(VK_MENU)};
+                result_ = SelectionResult{*action, std::move(image), selection_.offset(screen_.left, screen_.top),
+                                          alternate.value_or(down(VK_MENU))};
             }
         } catch (...) {
             result_ = SelectionResult{*action, {}, {}};

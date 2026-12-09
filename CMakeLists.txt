@@ -54,6 +54,7 @@ target_include_directories(wsnip_core PUBLIC src)
 target_link_libraries(wsnip_core PRIVATE ZXing::ZXing)
 
 add_library(wsnip_win STATIC
+    src/win/canvas_shortcuts.cpp
     src/win/barcode_actions.cpp
     src/win/capture_history.cpp
     src/win/capture_worker.cpp
@@ -163,6 +164,7 @@ add_executable(WSnip WIN32
     src/win/selection_bubble.cpp
     src/win/shelf.cpp
     src/win/settings.cpp
+    src/win/settings_canvas_shortcuts.cpp
     src/win/settings_shortcuts.cpp
     src/win/settings_tools.cpp
     src/win/settings_translation.cpp

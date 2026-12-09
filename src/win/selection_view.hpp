@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win/annotation_view.hpp"
+#include "win/canvas_shortcuts.hpp"
 
 namespace wsnip::win {
 
@@ -59,7 +60,7 @@ struct ToolbarState {
 
 int dip(int value, int dpi);
 std::optional<Tool> tool_for(Item item);
-const wchar_t* item_label(Item item, bool chinese, bool redacting = false);
+std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKeys* keys);
 ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool active, bool pin_on_enter,
                              ToolbarUse use = ToolbarUse::Capture);
 void draw_tool_icon(Painter& pen, Item item, Point center, int dpi, D2D1_COLOR_F ink);

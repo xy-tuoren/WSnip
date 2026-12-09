@@ -71,6 +71,11 @@ private:
     void record_shortcut(HWND field, Hotkey shortcut);
     void apply_shortcuts(const Hotkeys& shortcuts, bool enabled);
     void audit_shortcuts();
+    void build_canvas_shortcuts();
+    void refresh_canvas_shortcuts();
+    void record_canvas_shortcut(HWND field, UINT key);
+    void apply_canvas_shortcuts(const CanvasKeys& keys);
+    static LRESULT CALLBACK canvas_shortcut_input(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     static LRESULT CALLBACK shortcut_input(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     int units(int value) const;
 
@@ -93,6 +98,7 @@ private:
     ModelChoices saved_models_, draft_models_;
     std::unique_ptr<PendingModels> pending_models_;
     int dpi_{96};
+    bool canvas_shortcuts_page_{};
     bool building_{};
     bool closing_{};
 };

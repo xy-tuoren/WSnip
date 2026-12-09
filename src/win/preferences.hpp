@@ -1,5 +1,6 @@
 #pragma once
 
+#include "win/canvas_shortcuts.hpp"
 #include "win/image_io.hpp"
 #include "win/capture_watermark.hpp"
 #include "win/translation_profiles.hpp"
@@ -59,6 +60,7 @@ struct Preferences {
     WatermarkPreset watermark_preset;
     bool hotkeys_enabled{true};
     Hotkeys hotkeys{default_hotkeys};
+    CanvasKeys canvas_keys{default_canvas_keys};
 
     void load();
     bool save() const;
