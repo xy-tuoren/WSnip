@@ -5,6 +5,7 @@
 #include "win/history_menu.hpp"
 #include "win/history_preview.hpp"
 #include "win/long_shot.hpp"
+#include "win/ocr_window.hpp"
 #include "win/overlay.hpp"
 #include "win/pin.hpp"
 #include "win/recording_session.hpp"
@@ -34,7 +35,7 @@ constexpr int initial_countdown_size = 82;
 #endif
 
 enum class Command : UINT { None, Region, NewPin, PastePin, OpenImage, Fullscreen, Delay, Repeat, TogglePins,
-                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf };
+                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr };
 
 struct Arguments {
     Command command{Command::None};
@@ -56,6 +57,7 @@ Arguments read_arguments() {
         else if (flag == L"--repeat") result.command = Command::Repeat;
         else if (flag == L"--scroll") result.command = Command::Scroll;
         else if (flag == L"--record") result.command = Command::Record;
+        else if (flag == L"--ocr") result.command = Command::Ocr;
         else if (flag == L"--settings") result.command = Command::Settings;
         else if (flag == L"--shelf") result.command = Command::OpenShelf;
         else if (!flag.empty() && flag.front() != L'-') {
@@ -94,6 +96,7 @@ public:
         settings_.reset();
         shelf_.reset();
         collage_.reset();
+        ocr_.reset();
         pins_.clear();
         if (countdown_) DestroyWindow(countdown_);
         if (host_) DestroyWindow(host_);
@@ -118,6 +121,7 @@ private:
     void toggle_shelf();
     bool open_collage(std::vector<CollageSource> sources);
     void finish_overlay();
+    void open_ocr(Image image, Point where, bool alternate);
     void start_long_shot(Rect region);
     void finish_long_shot();
     void start_recording(Rect region);
@@ -146,6 +150,7 @@ private:
     std::unique_ptr<win::Settings> settings_;
     std::unique_ptr<Shelf> shelf_;
     std::unique_ptr<CollageStudio> collage_;
+    std::unique_ptr<OcrWindow> ocr_;
     std::vector<std::unique_ptr<Pin>> pins_;
     std::array<bool, default_hotkeys.size()> registered_{};
     Rect last_;
@@ -193,6 +198,7 @@ int App::run(const Arguments& args) {
         if (shelf_ && shelf_->route(msg)) continue;
         if (collage_ && collage_->route(msg)) continue;
         if (history_preview_ && history_preview_->route(msg)) continue;
+        if (ocr_ && ocr_->route(msg)) continue;
         const auto dialog = settings_ ? settings_->window() : nullptr;
         const bool for_dialog = dialog && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd));
         if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
@@ -260,6 +266,9 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     case overlay_done:
         if (popup_ && popup_->window() == reinterpret_cast<HWND>(lp)) finish_overlay();
         return 0;
+    case ocr_window_closed:
+        if (ocr_ && ocr_->window() == reinterpret_cast<HWND>(lp)) ocr_.reset();
+        return 0;
     case long_shot_done:
         if (long_shot_ && long_shot_->window() == reinterpret_cast<HWND>(lp)) finish_long_shot();
         return 0;
@@ -286,7 +295,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (history_preview_ && history_preview_->window() == reinterpret_cast<HWND>(lp)) history_preview_.reset();
         return 0;
     case instance_command:
-        if (wp <= static_cast<WPARAM>(Command::OpenShelf)) act(static_cast<Command>(wp));
+        if (wp <= static_cast<WPARAM>(Command::Ocr)) act(static_cast<Command>(wp));
         return 0;
     case WM_COPYDATA: {
         const auto data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
@@ -355,6 +364,7 @@ void App::menu(Point location) {
     }
     AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
     entry(Command::OpenShelf, L"顶部暂存架", L"Capture shelf");
+    entry(Command::Ocr, L"截图识字", L"Capture text (OCR)");
     HistoryMenu history_menu(popup, history_, prefs_, monitor_dpi(location));
     entry(Command::Settings, L"设置…", L"Settings…");
     entry(Command::Quit, L"退出 WSnip", L"Quit WSnip");
@@ -428,6 +438,7 @@ void App::act(Command command) {
         if (!popup_ && !long_shot_ && !recording_) open_settings();
         break;
     case Command::OpenShelf: toggle_shelf(); break;
+    case Command::Ocr: start_capture(false, false, Output::Ocr); break;
     case Command::PastePin: {
         auto image = paste_image(host_);
         if (image.empty()) image = render_text_note(clipboard_text(host_), prefs_.chinese());
@@ -618,10 +629,11 @@ void App::track_recording_file(const std::filesystem::path& file, bool copied, b
 }
 
 void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
-    auto& [action, image, region] = result;
+    auto& [action, image, region, alternate] = result;
     if (image.empty()) { report(L"无法生成图片。", L"Couldn't render the image."); return; }
     switch (action) {
     case Output::Apply: if (pin) pin->apply(std::move(image), cropped); return;
+    case Output::Ocr: open_ocr(std::move(image), handle_point(region, Handle::None), alternate); return;
     case Output::Copy:
         if (!copy_image(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
         break;
@@ -640,6 +652,13 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
     case Output::Scroll: case Output::Record: case Output::Rotate: case Output::Flip: return;
     }
     if (prefs_.capture_history) history_.record(std::move(image));
+}
+
+void App::open_ocr(Image image, Point where, bool alternate) {
+    ocr_.reset();
+    auto window = std::make_unique<OcrWindow>(host_, prefs_);
+    if (window->open(std::move(image), where, alternate)) ocr_ = std::move(window);
+    else report(L"无法打开识字窗口。", L"Couldn't open the OCR window.");
 }
 
 bool App::add_pin(Image image, Rect region) {

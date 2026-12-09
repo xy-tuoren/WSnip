@@ -307,6 +307,11 @@ std::wstring clipboard_text(HWND owner) {
     return end ? std::wstring(text, end) : std::wstring{};
 }
 
+bool copy_text(HWND owner, std::wstring_view text) {
+    const std::wstring terminated{text};
+    return copy_bytes(owner, CF_UNICODETEXT, std::as_bytes(std::span(terminated.c_str(), terminated.size() + 1)));
+}
+
 bool copy_attachment(HWND owner, const ShelfAttachment& item) {
     const size_t units = item.value.size() + 1;
     if (item.kind == AttachmentKind::Text) {

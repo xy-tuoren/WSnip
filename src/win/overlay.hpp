@@ -8,12 +8,13 @@
 
 namespace wsnip::win {
 
-enum class Output { Copy, Pin, Save, SaveAs, Apply, Scroll, Record, Rotate, Flip };
+enum class Output { Copy, Pin, Save, SaveAs, Apply, Scroll, Record, Rotate, Flip, Ocr };
 
 struct SelectionResult {
     Output action;
     Image image;
     Rect region;
+    bool alternate{};
 };
 
 struct AnnotationEdit {

@@ -15,7 +15,7 @@ constexpr int height = 477;
 constexpr auto use_dark_caption = 20u;
 enum ControlId {
     Tabs = 90, AppearanceId, LanguageId, SnapId, HintsId, LaunchId, DelayId, FormatId, FolderId, BrowseId, OpenFolderId, WatermarkId,
-    ResetId, CloseId, RecordingCursorId, ShortcutFirst = 140,
+    ResetId, CloseId, RecordingCursorId, OcrPresentationId, OcrLanguageId, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -228,8 +228,15 @@ void Settings::build() {
         }
         button(ResetId, L"恢复默认", L"Reset defaults", {559, 109, 704, 137});
     } else if (selected_tab_ == 2) {
-        label(L"截图识字、扫码、表格识别与翻译仍在移植。", L"OCR, code scanning, table recognition and translation are in development.",
-              {38, 112, 698, 145});
+        label(L"识字结果", L"OCR presentation", {38, 109, 260, 137});
+        choice(OcrPresentationId, {287, 110, 535, 235}, {prefs_.label(L"自动", L"Automatic"),
+            prefs_.label(L"静默直拷", L"Copy text directly"), prefs_.label(L"双栏对照", L"Side-by-side review")},
+            static_cast<int>(prefs_.ocr_presentation));
+        label(L"识字语言", L"OCR language", {38, 153, 260, 181});
+        choice(OcrLanguageId, {287, 154, 535, 279}, {prefs_.label(L"跟随 Windows", L"Follow Windows"),
+            prefs_.label(L"简体中文", L"Chinese (Simplified)"), L"English"}, static_cast<int>(prefs_.ocr_language));
+        label(L"按住 Alt 可临时切换展示方式。识字使用已安装的 Windows 语言包。",
+              L"Hold Alt to switch modes. OCR uses the installed Windows language packs.", {38, 204, 698, 236});
     } else {
         label(L"离线模型与云服务配置仍在移植。", L"Offline engines and cloud provider settings are in development.",
               {38, 112, 698, 145});
@@ -297,6 +304,8 @@ void Settings::command(int id, int notice, HWND control) {
             prefs_.language = static_cast<Language>(selection);
             PostMessageW(hwnd_, WM_APP + 41, 0, 0);
         } else if (id == FormatId) prefs_.format = static_cast<ImageFormat>(selection);
+        else if (id == OcrPresentationId) prefs_.ocr_presentation = static_cast<OcrPresentation>(selection);
+        else if (id == OcrLanguageId) prefs_.ocr_language = static_cast<OcrLanguage>(selection);
         else return;
     } else if (notice == BN_CLICKED) {
         if (id == SnapId || id == HintsId || id == LaunchId || id == RecordingCursorId) {

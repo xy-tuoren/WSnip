@@ -1,0 +1,198 @@
+#include "win/ocr_engine.hpp"
+#include "win/graphics.hpp"
+#include "win/ocr_abi.hpp"
+
+#include <atomic>
+#include <climits>
+#include <windows.globalization.h>
+
+namespace wsnip::win {
+namespace {
+using namespace ocr_abi;
+
+template<class T, size_t N>
+bool activation(const wchar_t (&name)[N], REFIID iid, ComPtr<T>& result) {
+    HSTRING_HEADER header{};
+    HSTRING string{};
+    return SUCCEEDED(WindowsCreateStringReference(name, static_cast<UINT32>(N - 1), &header, &string)) &&
+           SUCCEEDED(RoGetActivationFactory(string, iid, reinterpret_cast<void**>(result.GetAddressOf())));
+}
+
+class CompletionEvent final : public Completion {
+public:
+    CompletionEvent() : event_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override {
+        if (!object) return E_POINTER;
+        *object = nullptr;
+        if (iid != __uuidof(IUnknown) && iid != __uuidof(IAgileObject) && iid != completion_iid) return E_NOINTERFACE;
+        *object = static_cast<Completion*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto count = --references_;
+        if (count == 0) delete this;
+        return count;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(AsyncResult*, AsyncStatus) override {
+        SetEvent(event_);
+        return S_OK;
+    }
+    HANDLE event() const { return event_; }
+
+private:
+    ~CompletionEvent() { if (event_) CloseHandle(event_); }
+    std::atomic<ULONG> references_{1};
+    HANDLE event_;
+};
+
+ComPtr<Result> read_result(Engine& engine, imaging::ISoftwareBitmap& bitmap, std::stop_token stop) {
+    ComPtr<AsyncResult> async;
+    ComPtr<IAsyncInfo> info;
+    if (FAILED(engine.RecognizeAsync(&bitmap, &async)) || !async || FAILED(async.As(&info))) return {};
+    ComPtr<Completion> handler;
+    auto* completed = new CompletionEvent();
+    handler.Attach(completed);
+    const auto event = completed->event();
+    if (!event || FAILED(async->put_Completed(handler.Get()))) {
+        info->Cancel();
+        return {};
+    }
+    const std::stop_callback stop_wait(stop, [event] { SetEvent(event); });
+    if (WaitForSingleObject(event, 30000) != WAIT_OBJECT_0 || stop.stop_requested()) {
+        info->Cancel();
+        return {};
+    }
+    ComPtr<Result> result;
+    if (FAILED(async->GetResults(&result))) return {};
+    info->Close();
+    return result;
+}
+
+bool fill_bitmap(imaging::ISoftwareBitmap& bitmap, const Image& input, const OcrTile& tile, std::stop_token stop) {
+    ComPtr<imaging::IBitmapBuffer> buffer;
+    ComPtr<foundation::IMemoryBuffer> memory;
+    ComPtr<foundation::IMemoryBufferReference> reference;
+    ComPtr<MemoryAccess> bytes;
+    imaging::BitmapPlaneDescription plane{};
+    BYTE* base{};
+    UINT32 capacity{};
+    if (FAILED(bitmap.LockBuffer(imaging::BitmapBufferAccessMode_Write, &buffer)) ||
+        FAILED(buffer->GetPlaneDescription(0, &plane)) || FAILED(buffer.As(&memory)) ||
+        FAILED(memory->CreateReference(&reference)) || FAILED(reference->QueryInterface(memory_access_iid,
+            reinterpret_cast<void**>(bytes.GetAddressOf()))) || FAILED(bytes->GetBuffer(&base, &capacity))) return false;
+    const int width = tile.raster.x + 2 * tile.border;
+    const int height = tile.raster.y + 2 * tile.border;
+    const auto end = static_cast<int64_t>(plane.StartIndex) + static_cast<int64_t>(plane.Stride) * (height - 1) + width;
+    if (!base || plane.StartIndex < 0 || plane.Stride < width || end > capacity) return false;
+    std::vector<int> columns(width);
+    for (int x = 0; x < width; ++x) {
+        columns[x] = tile.sample.left + static_cast<int>(std::clamp(x - tile.border, 0, tile.raster.x - 1) *
+            static_cast<int64_t>(tile.sample.width()) / tile.raster.x);
+    }
+    for (int y = 0; y < height; ++y) {
+        if (stop.stop_requested()) return false;
+        const auto sy = tile.sample.top + std::clamp(y - tile.border, 0, tile.raster.y - 1) * static_cast<int64_t>(tile.sample.height()) / tile.raster.y;
+        const auto* source = input.row(static_cast<int>(sy));
+        auto* row = base + static_cast<size_t>(plane.StartIndex) + static_cast<size_t>(plane.Stride) * y;
+        for (int x = 0; x < width; ++x) {
+            const auto pixel = source[columns[x]];
+            const auto b = pixel & 255u, g = (pixel >> 8) & 255u, r = (pixel >> 16) & 255u;
+            row[x] = static_cast<BYTE>(std::min(255u, 255u - (pixel >> 24) + ((77 * r + 150 * g + 29 * b + 128) >> 8)));
+        }
+    }
+    return true;
+}
+
+struct RuntimeString {
+    HSTRING value{};
+    ~RuntimeString() { WindowsDeleteString(value); }
+    std::wstring text() const {
+        UINT32 length{};
+        const auto* data = WindowsGetStringRawBuffer(value, &length);
+        return {data, length};
+    }
+};
+
+ComPtr<Engine> create_engine(EngineStatics& statics, std::wstring_view language_tag) {
+    ComPtr<Engine> engine;
+    if (!language_tag.empty()) {
+        using namespace ABI::Windows::Globalization;
+        ComPtr<ILanguageFactory> factory;
+        ComPtr<ILanguage> language;
+        RuntimeString tag;
+        if (!activation(L"Windows.Globalization.Language", __uuidof(ILanguageFactory), factory) ||
+            FAILED(WindowsCreateString(language_tag.data(), static_cast<UINT32>(language_tag.size()), &tag.value)) ||
+            FAILED(factory->CreateLanguage(tag.value, &language)) || !language ||
+            FAILED(statics.TryCreateFromLanguage(language.Get(), &engine))) return {};
+        return engine;
+    }
+    if (SUCCEEDED(statics.TryCreateFromUserProfileLanguages(&engine)) && engine) return engine;
+    ComPtr<VectorView<IInspectable>> languages;
+    ComPtr<IInspectable> language;
+    if (FAILED(statics.get_AvailableRecognizerLanguages(&languages)) || !languages ||
+        FAILED(languages->GetAt(0, &language)) || !language ||
+        FAILED(statics.TryCreateFromLanguage(language.Get(), engine.ReleaseAndGetAddressOf()))) return {};
+    return engine;
+}
+
+bool append_lines(Result& result, const OcrTile& tile, std::vector<OcrLine>& output, std::stop_token stop) {
+    ComPtr<VectorView<Line>> lines;
+    UINT32 count{};
+    if (FAILED(result.get_Lines(&lines)) || !lines || FAILED(lines->get_Size(&count))) return false;
+    for (UINT32 index = 0; index < count; ++index) {
+        if (stop.stop_requested()) return false;
+        ComPtr<Line> line;
+        ComPtr<VectorView<Word>> words;
+        UINT32 count_words{};
+        if (FAILED(lines->GetAt(index, &line)) || !line || FAILED(line->get_Words(&words)) ||
+            !words || FAILED(words->get_Size(&count_words))) return false;
+        Rect bounds;
+        for (UINT32 word_index = 0; word_index < count_words; ++word_index) {
+            ComPtr<Word> word;
+            foundation::Rect box{};
+            if (FAILED(words->GetAt(word_index, &word)) || !word || FAILED(word->get_BoundingRect(&box))) return false;
+            bounds = unite(bounds, ocr_word_bounds(tile, box.X, box.Y, box.Width, box.Height));
+        }
+        if (bounds.empty() || !tile.owned.contains(handle_point(bounds, Handle::None))) continue;
+        RuntimeString text;
+        if (FAILED(line->get_Text(&text.value))) return false;
+        auto value = text.text();
+        if (!value.empty()) output.push_back({bounds, std::move(value)});
+    }
+    return true;
+}
+} // namespace
+
+OcrResult recognize_text(const Image& image, std::stop_token stop, std::wstring_view language_tag) {
+    if (stop.stop_requested()) return {OcrStatus::Canceled};
+    if (image.empty()) return {OcrStatus::Complete};
+    if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return {OcrStatus::Failed};
+    struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
+    ComPtr<EngineStatics> statics;
+    UINT32 engine_limit{};
+    if (!activation(L"Windows.Media.Ocr.OcrEngine", engine_statics_iid, statics) ||
+        FAILED(statics->get_MaxImageDimension(&engine_limit))) return {OcrStatus::Unavailable};
+    auto engine = create_engine(*statics.Get(), language_tag);
+    if (!engine) return {OcrStatus::Unavailable};
+    const auto tiles = plan_ocr_tiles({image.width(), image.height()}, static_cast<int>(std::min<UINT32>(engine_limit, INT_MAX)));
+    if (tiles.empty()) return {OcrStatus::InputTooLarge};
+    ComPtr<imaging::ISoftwareBitmapFactory> factory;
+    if (!activation(L"Windows.Graphics.Imaging.SoftwareBitmap", __uuidof(imaging::ISoftwareBitmapFactory), factory))
+        return {OcrStatus::Failed};
+    OcrResult output{OcrStatus::Complete};
+    for (const auto& tile : tiles) {
+        if (stop.stop_requested()) return {OcrStatus::Canceled};
+        ComPtr<imaging::ISoftwareBitmap> bitmap;
+        if (FAILED(factory->Create(imaging::BitmapPixelFormat_Gray8, tile.raster.x + 2 * tile.border,
+                                  tile.raster.y + 2 * tile.border, &bitmap)) ||
+            !bitmap || !fill_bitmap(*bitmap.Get(), image, tile, stop)) return {stop.stop_requested() ? OcrStatus::Canceled : OcrStatus::Failed};
+        auto result = read_result(*engine.Get(), *bitmap.Get(), stop);
+        if (!result || !append_lines(*result.Get(), tile, output.lines, stop))
+            return {stop.stop_requested() ? OcrStatus::Canceled : OcrStatus::Failed};
+    }
+    return output;
+}
+
+} // namespace wsnip::win

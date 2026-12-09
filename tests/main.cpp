@@ -5,6 +5,7 @@
 #include "win/file_clipboard.hpp"
 #include "win/image_io.hpp"
 #include "win/selection_view.hpp"
+#include "core/ocr.hpp"
 #include "win/recording_compositor.hpp"
 #include "win/shelf_items.hpp"
 #include "win/text_note.hpp"
@@ -12,6 +13,7 @@
 #include <array>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 using namespace wsnip;
@@ -20,6 +22,38 @@ using namespace wsnip::win;
 namespace {
 void check(bool condition, const char* reason) {
     if (!condition) throw std::runtime_error(reason);
+}
+
+void ocr_geometry() {
+    const auto tiles = plan_ocr_tiles({800, 8200}, 2600);
+    check(tiles.size() > 1, "long text images are split to fit the engine");
+    int bottom = 0;
+    for (const auto& tile : tiles) {
+        check(tile.owned.top == bottom && tile.owned.width() == 800, "OCR owns each full row exactly once");
+        check(intersect(tile.sample, tile.owned) == tile.owned, "OCR reads every owned pixel");
+        check(tile.raster.x + 2 * tile.border <= 2600 && tile.raster.y + 2 * tile.border <= 2600, "OCR padding fits the engine");
+        bottom = tile.owned.bottom;
+    }
+    check(bottom == 8200 && tiles[0].sample.bottom > tiles[1].sample.top, "OCR samples overlap without leaving gaps in ownership");
+    const auto small = plan_ocr_tiles({220, 82}, 2600).front();
+    check(small.raster == Point{440, 164}, "small text is enlarged before recognition");
+    const auto box = ocr_word_bounds(small, 32, 22, 80, 24);
+    check(box == Rect{10, 5, 50, 17}, "OCR boxes map back through padding and scale");
+    const auto& lower = tiles[2];
+    check(ocr_word_bounds(lower, 12, 30, 40, 20).top == lower.sample.top + 18, "OCR boxes restore long-image offsets");
+    check(ocr_word_bounds(small, std::numeric_limits<float>::quiet_NaN(), 0, 10, 10).empty(), "invalid word boxes are ignored");
+    check(plan_ocr_tiles({800, 2'000'000}, 2600).empty(), "OCR refuses excessive numbers of tiles");
+    check(plan_ocr_tiles({500, 0}, 2600).empty(), "OCR rejects an empty image");
+    const auto wide = plan_ocr_tiles({3840, 2160}, 2600);
+    check(wide.size() == 1 && wide.front().owned == Rect{0, 0, 3840, 2160}, "OCR keeps whole lines on a 4K desktop");
+    check(join_ocr_lines({{{}, L"第一行"}, {{}, L""}, {{}, L"Second line ☀"}}) == L"第一行\r\nSecond line ☀",
+        "OCR preserves Unicode and uses Windows clipboard line endings");
+    const Point screen{1920, 1080};
+    check(!review_ocr(OcrPresentation::Automatic, {300, 150}, screen, false), "small OCR selections copy directly");
+    check(review_ocr(OcrPresentation::Automatic, {300, 150}, screen, true), "Alt switches a small selection to review");
+    check(review_ocr(OcrPresentation::Automatic, {300, 1800}, screen, false), "long OCR selections open review");
+    check(!review_ocr(OcrPresentation::Review, {300, 1800}, screen, true), "Alt switches from explicit review to direct copy");
+    check(!review_ocr(OcrPresentation::Copy, {1920, 1080}, screen, false), "explicit direct copy overrides automatic review");
 }
 
 void capture_history() {
@@ -405,6 +439,7 @@ int main() {
         pixels();
         annotations();
         recording_composition();
+        ocr_geometry();
         capture_history();
         shelf_attachments();
         native_collage_sources();

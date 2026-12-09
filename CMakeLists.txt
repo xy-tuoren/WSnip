@@ -19,6 +19,7 @@ add_library(wsnip_core STATIC
     src/core/collage.cpp
     src/core/document.cpp
     src/core/image.cpp
+    src/core/ocr.cpp
     src/core/gif_writer.cpp
     src/core/recording.cpp
     src/core/recording_overlay.cpp
@@ -39,6 +40,7 @@ add_library(wsnip_win STATIC
     src/win/file_clipboard.cpp
     src/win/image_io.cpp
     src/win/long_shot_layout.cpp
+    src/win/ocr_engine.cpp
     src/win/mp4_remux.cpp
     src/win/mp4_writer.cpp
     src/win/preferences.cpp
@@ -49,7 +51,7 @@ add_library(wsnip_win STATIC
     src/win/text_note.cpp
     src/win/annotation_view.cpp
 )
-target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid)
+target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject)
 target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 
 add_executable(WSnip WIN32
@@ -66,6 +68,7 @@ add_executable(WSnip WIN32
     src/win/history_preview.cpp
     src/win/overlay.cpp
     src/win/long_shot.cpp
+    src/win/ocr_window.cpp
     src/win/scroll_sampler.cpp
     src/win/recording_worker.cpp
     src/win/recording_session.cpp
@@ -122,9 +125,16 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipMp4Tests COMMAND WSnipMp4Tests)
     set_tests_properties(WSnipMp4Tests PROPERTIES TIMEOUT 45)
+    add_executable(WSnipOcrTests tests/ocr.cpp)
+    target_link_libraries(WSnipOcrTests PRIVATE wsnip_win)
+    if(MINGW)
+        target_link_options(WSnipOcrTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipOcrTests COMMAND WSnipOcrTests)
+    set_tests_properties(WSnipOcrTests PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

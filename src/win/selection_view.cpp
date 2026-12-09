@@ -90,6 +90,11 @@ void draw_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F ink)
         line(0, -7, 0, 7); line(-2, -4, -7, 3); line(-7, 3, -2, 3);
         line(2, -4, 7, 3); line(7, 3, 2, 3);
         break;
+    case Item::Ocr:
+        line(-7, -3, -7, -7); line(-7, -7, -3, -7); line(3, -7, 7, -7); line(7, -7, 7, -3);
+        line(-7, 3, -7, 7); line(-7, 7, -3, 7); line(3, 7, 7, 7); line(7, 7, 7, 3);
+        line(-4, -3, 4, -3); line(-4, 0, 4, 0); line(-4, 3, 2, 3);
+        break;
     case Item::Radius: pen.round_border(area(-6, -6, 6, 6), 4 * scale, ink, 1.4f * scale); break;
     case Item::Watermark: pen.centered(area(-8, -9, 8, 8), L"W", 11 * scale, ink, true); break;
     case Item::LongShot:
@@ -144,6 +149,7 @@ const wchar_t* item_label(Item item, bool chinese) {
     case Item::Crop: return chinese ? L"裁剪 · K" : L"Crop · K";
     case Item::Rotate: return chinese ? L"顺时针旋转 · R" : L"Rotate right · R";
     case Item::Flip: return chinese ? L"水平翻转 · F" : L"Flip horizontally · F";
+    case Item::Ocr: return chinese ? L"离线识字 · T" : L"Offline OCR · T";
     case Item::Radius: return chinese ? L"导出圆角 · B" : L"Rounded corners · B";
     case Item::Watermark: return chinese ? L"快捷水印 · J" : L"Watermark · J";
     case Item::LongShot: return chinese ? L"滚动长截图 · L" : L"Scrolling capture · L";
@@ -237,7 +243,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style
         layout.buttons.push_back({Item::Capsule, {x, style_top + pad, x + dip(18, dpi), style_top + height - pad}});
     }
     const int side_width = dip(30, dpi);
-    const int side_height = unit * (embedded ? 5 : 3) + 2 * pad;
+    const int side_height = unit * (embedded ? 5 : use == ToolbarUse::Capture ? 4 : 3) + 2 * pad;
     x = selection.right + spacing;
     if (x + side_width > available.right) x = selection.left - spacing - side_width;
     int y = std::clamp(selection.top, available.top, std::max(available.top, available.bottom - side_height));
@@ -257,6 +263,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style
         for (const auto item : {Item::Crop, Item::Rotate, Item::Flip}) add_side(item);
     } else {
         add_side(Item::MatchWindow);
+        if (use == ToolbarUse::Capture) add_side(Item::Ocr);
     }
     return layout;
 }

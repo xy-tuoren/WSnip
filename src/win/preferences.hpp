@@ -1,10 +1,12 @@
 #pragma once
 
 #include "win/image_io.hpp"
+#include "core/ocr.hpp"
 
 namespace wsnip::win {
 
 enum class Language { System, Chinese, English };
+enum class OcrLanguage { Profile, Chinese, English };
 enum class Shortcut { Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Shelf, Count };
 
 struct Hotkey {
@@ -27,6 +29,8 @@ struct Preferences {
     bool hints{true};
     bool capture_history{true};
     bool recording_cursor{true};
+    OcrPresentation ocr_presentation{OcrPresentation::Automatic};
+    OcrLanguage ocr_language{OcrLanguage::Profile};
     int delay_seconds{3};
     ImageFormat format{ImageFormat::PNG};
     std::filesystem::path folder;

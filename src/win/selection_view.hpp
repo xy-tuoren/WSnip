@@ -8,7 +8,7 @@ enum class Item {
     Pointer, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser,
     Undo, Redo, Pin, Save, Cancel, Copy, Radius, Watermark, MatchWindow,
     Color0, Color1, Color2, Color3, Color4, Color5, Color6, Thinner, Thicker, Capsule, LongShot, Record,
-    Apply, Clipboard, Crop, Rotate, Flip,
+    Apply, Clipboard, Crop, Rotate, Flip, Ocr,
 };
 
 enum class ToolbarUse { Capture, Pin, CollageSource, CollageResult };
