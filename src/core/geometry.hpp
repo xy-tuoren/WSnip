@@ -74,28 +74,30 @@ enum class Handle { None, NW, N, NE, E, SE, S, SW, W };
 inline constexpr std::array handles{Handle::NW, Handle::N, Handle::NE, Handle::E,
                                     Handle::SE, Handle::S, Handle::SW, Handle::W};
 
-constexpr Point handle_point(Rect r, Handle h) {
+constexpr Point handle_point(Rect r, Handle h, int radius = 0) {
     const int mid_x = r.left + r.width() / 2;
     const int mid_y = r.top + r.height() / 2;
+    // The four diagonal grips sit on the 45-degree points of the arcs.
+    const int inset = static_cast<int>(radius * (1.0 - 0.7071067811865476) + 0.5);
     switch (h) {
-    case Handle::NW: return {r.left, r.top};
+    case Handle::NW: return {r.left + inset, r.top + inset};
     case Handle::N: return {mid_x, r.top};
-    case Handle::NE: return {r.right, r.top};
+    case Handle::NE: return {r.right - inset, r.top + inset};
     case Handle::E: return {r.right, mid_y};
-    case Handle::SE: return {r.right, r.bottom};
+    case Handle::SE: return {r.right - inset, r.bottom - inset};
     case Handle::S: return {mid_x, r.bottom};
-    case Handle::SW: return {r.left, r.bottom};
+    case Handle::SW: return {r.left + inset, r.bottom - inset};
     case Handle::W: return {r.left, mid_y};
     default: return {mid_x, mid_y};
     }
 }
 
-constexpr Handle hit_handle(Rect r, Point p, int tolerance) {
+constexpr Handle hit_handle(Rect r, Point p, int tolerance, int radius = 0) {
     if (r.empty()) return Handle::None;
     Handle closest = Handle::None;
     int best = 2 * tolerance * tolerance + 1;
     for (auto h : handles) {
-        const auto center = handle_point(r, h);
+        const auto center = handle_point(r, h, radius);
         const int dx = p.x - center.x;
         const int dy = p.y - center.y;
         if (dx > tolerance || dx < -tolerance || dy > tolerance || dy < -tolerance) continue;

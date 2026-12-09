@@ -141,6 +141,7 @@ add_executable(WSnip WIN32
     src/win/overlay.cpp
     src/win/overlay_barcode.cpp
     src/win/overlay_inspection.cpp
+    src/win/overlay_radius.cpp
     src/win/overlay_redaction.cpp
     src/win/overlay_snap.cpp
     src/win/overlay_translation.cpp

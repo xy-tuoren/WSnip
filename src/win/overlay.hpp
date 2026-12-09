@@ -66,6 +66,7 @@ public:
     std::optional<AnnotationEdit> take_edit() { return std::move(edit_); }
     HWND window() const { return hwnd_; }
     bool consume_registered_shortcut(Hotkey shortcut);
+    bool route(MSG& message);
 
 private:
     enum class SnapLayer { Control, Window, Display, Desktop, Count };
@@ -126,6 +127,14 @@ private:
     void release(Point local);
     void cancel_drag();
     void step_back();
+    static INT_PTR CALLBACK radius_dialog_message(HWND, UINT, WPARAM, LPARAM);
+    int effective_radius() const;
+    int radius_for(Rect region) const;
+    void refresh_rounded_geometry(Rect active, int radius);
+    void toggle_radius_dialog(bool reset);
+    void set_radius_percent(int value);
+    void close_radius_dialog();
+    void remember_radius_percent();
     bool selecting_region() const;
     bool screenshot_canvas() const { return !embedded_ && !editing_pin_; }
     const CanvasKeys& canvas_keys() const { return screenshot_canvas() ? prefs_.canvas_keys : default_canvas_keys; }
@@ -135,7 +144,7 @@ private:
     void switch_tool(Tool tool);
     void begin_text(Point local, std::optional<size_t> existing = {});
     void end_text(bool accept);
-    bool inspection_enabled() const { return screenshot_canvas() && !start_action_; }
+    bool regular_capture() const { return screenshot_canvas() && !start_action_; }
     void refresh_inspection(bool content_changed = false);
     void paint_inspection(Painter& pen, Rect clip);
     bool inspection_key(CanvasAction action, bool shift, bool repeated);
@@ -249,6 +258,12 @@ private:
     std::optional<Mark> copied_mark_;
     std::vector<Point> sweep_;
     int radius_{};
+    int radius_percent_{};
+    Rect rounded_bounds_;
+    int rounded_radius_{};
+    ComPtr<ID2D1RoundedRectangleGeometry> rounded_mask_;
+    ComPtr<ID2D1GeometryGroup> rounded_corners_;
+    HWND radius_dialog_{};
     CaptureWatermark active_watermark_;
     WatermarkLayout watermark_layout_{};
     HWND editor_{};

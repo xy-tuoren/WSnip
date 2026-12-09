@@ -383,14 +383,19 @@ Rect selection_label_bounds(Rect selection, Rect available, int dpi, bool tentat
 }
 
 void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, const Palette& palette,
-                     bool tentative, bool chinese, Point native_size, const wchar_t* snap_layer) {
+                     bool tentative, bool chinese, Point native_size, const wchar_t* snap_layer, int radius) {
     if (selection.empty()) return;
     const auto scale = dpi / 96.0f;
-    pen.border(selection, color(0xaa14274e), 3 * scale);
-    pen.border(selection, palette.blue, 1.6f * scale);
+    if (radius > 0) {
+        pen.round_border(selection, static_cast<float>(radius), color(0xaa14274e), 3 * scale);
+        pen.round_border(selection, static_cast<float>(radius), palette.blue, 1.6f * scale);
+    } else {
+        pen.border(selection, color(0xaa14274e), 3 * scale);
+        pen.border(selection, palette.blue, 1.6f * scale);
+    }
     if (!tentative) {
         for (const auto handle : handles) {
-            const auto center = handle_point(selection, handle);
+            const auto center = handle_point(selection, handle, radius);
             pen.circle(center, 4.3f * scale, color(0xffffffff));
             pen.circle(center, 2.7f * scale, palette.blue);
         }

@@ -583,6 +583,12 @@ void geometry() {
     check(hit_handle(region, {-3, -5}, 3) == Handle::NW, "nearest resize handle");
     check(resize(region, Handle::NE, {20, -30}, desktop) == Rect{-3, -30, 20, 17}, "one-handle resize");
     check(move_inside(region, {-5000, 0}, desktop) == Rect{-1920, -5, -1915, 17}, "move clips at desktop edge");
+    constexpr Rect rounded{-500, 100, -200, 300};
+    check(handle_point(rounded, Handle::NW, 100) == Point{-471, 129} &&
+          hit_handle(rounded, {-471, 129}, 7, 100) == Handle::NW &&
+          hit_handle(rounded, {-500, 100}, 7, 100) == Handle::None &&
+          handle_point(rounded, Handle::W, 100) == Point{-500, 200},
+          "Rounded selection shares diagonal grip positions and hit targets while keeping edge grips fixed");
 }
 
 void native_control_geometry() {

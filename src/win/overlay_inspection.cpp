@@ -115,7 +115,7 @@ void paint_ruler(Painter& pen, const PixelMeasure& measure, Rect display, const 
 } // namespace
 
 void Overlay::refresh_inspection(bool content_changed) {
-    if (!inspection_enabled() || ended_) return;
+    if (!regular_capture() || ended_) return;
     const auto old_loupe = magnifier_;
     const auto old_ruler = ruler_;
     const auto old_ruler_dirty = ruler_dirty_;
@@ -204,7 +204,7 @@ void Overlay::paint_inspection(Painter& pen, Rect clip) {
 }
 
 bool Overlay::inspection_key(CanvasAction action, bool shift, bool repeated) {
-    if (!inspection_enabled()) return false;
+    if (!regular_capture()) return false;
     switch (action) {
     case CanvasAction::ToggleMagnifier:
         if (!repeated) magnifier_override_ = magnifier_.empty();
@@ -244,7 +244,7 @@ bool Overlay::escape_inspection() {
 }
 
 bool Overlay::select_caliper_region() {
-    if (!measuring_ || !inspection_enabled()) return false;
+    if (!measuring_ || !regular_capture()) return false;
     const auto measure = measure_pixels(*frozen_, inspection_screen_, cursor_);
     if (!measure || measure->bounds.width() < dip(8, inspection_dpi_) || measure->bounds.height() < dip(8, inspection_dpi_)) return false;
     update_selection(measure->bounds);
@@ -252,7 +252,7 @@ bool Overlay::select_caliper_region() {
 }
 
 bool Overlay::pick_annotation_color() {
-    if (!inspection_enabled() || (!eyedropper_ && (selection_.empty() || !alt_down())) ||
+    if (!regular_capture() || (!eyedropper_ && (selection_.empty() || !alt_down())) ||
         !frozen_->bounds().contains(cursor_)) return false;
     const auto pixel = frozen_->row(cursor_.y)[cursor_.x] | 0xff000000u;
     tools_.selected_color = pixel;
@@ -282,7 +282,7 @@ void Overlay::copy_inspection(bool coordinate) {
 }
 
 void Overlay::cycle_inspected_color() {
-    if (!inspection_enabled()) return;
+    if (!regular_capture()) return;
     color_format_ = (color_format_ + 1) % 4;
     refresh_inspection(true);
 }

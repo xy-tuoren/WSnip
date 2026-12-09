@@ -159,7 +159,8 @@ bool read_hotkeys(json::IJsonObject& object, const wchar_t* field, std::span<Hot
 } // namespace
 
 std::string encode_preferences(const Preferences& settings, PreferencesScope scope) {
-    if (!valid_canvas_keys(settings.canvas_keys) || !valid_string(settings.image_template, image_template_limit) ||
+    if (settings.capture_radius_percent < 0 || settings.capture_radius_percent > 100 ||
+        !valid_canvas_keys(settings.canvas_keys) || !valid_string(settings.image_template, image_template_limit) ||
         !valid_string(settings.watermark, watermark_text_limit) ||
         (scope == PreferencesScope::Local && !valid_string(settings.folder.native(), 32767))) return {};
     JsonWriter output;
@@ -186,6 +187,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("watermarkSizeLevel", settings.watermark_preset.size_level);
     output.number("watermarkOpacity", settings.watermark_preset.opacity);
     output.boolean("watermarkDate", settings.watermark_preset.include_date);
+    output.number("captureRadiusPercent", settings.capture_radius_percent);
     if (scope == PreferencesScope::Local) output.string("folder", settings.folder.native());
     const std::span keys(settings.hotkeys);
     // Keep the original array readable by earlier builds, including after an update rollback.
@@ -243,6 +245,7 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         return SUCCEEDED(fields->HasKey(key.value, &present)) && (!present || read());
     };
     draft.shelf_trigger = ShelfTrigger::Manual;
+    draft.capture_radius_percent = 0;
     auto& mark = draft.watermark_preset;
     mark = {};
     const std::span canvas(draft.canvas_keys);
@@ -260,6 +263,7 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
             return read_hotkeys(*object.Get(), L"extraHotkeys", std::span(draft.hotkeys).subspan<legacy_hotkey_count>());
         }) ||
         !optional(L"shelfTrigger", [&] { return input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger); }) ||
+        !optional(L"captureRadiusPercent", [&] { return input.number(L"captureRadiusPercent", 0, 100, draft.capture_radius_percent); }) ||
         !optional(L"watermarkMode", [&] { return input.number(L"watermarkMode", 0, static_cast<int>(WatermarkMode::Tiled), mark.mode); }) ||
         !optional(L"watermarkSizeLevel", [&] { return input.number(L"watermarkSizeLevel", 1, 100, mark.size_level); }) ||
         !optional(L"watermarkOpacity", [&] { return input.number(L"watermarkOpacity", 15, 100, mark.opacity); }) ||

@@ -58,6 +58,7 @@ struct Preferences {
     std::wstring image_template{default_image_template};
     std::wstring watermark{L"WSnip"};
     WatermarkPreset watermark_preset;
+    int capture_radius_percent{};
     bool hotkeys_enabled{true};
     Hotkeys hotkeys{default_hotkeys};
     CanvasKeys canvas_keys{default_canvas_keys};

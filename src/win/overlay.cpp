@@ -61,6 +61,7 @@ Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandida
       cropping_pin_(cropping_pin), start_action_(start_action), windows_(std::move(windows)),
       palette_(Palette::load(preferences.appearance)), auto_snap_(preferences.auto_snap) {
     tools_.pin_on_enter = pin_on_enter;
+    if (regular_capture()) radius_percent_ = preferences.capture_radius_percent;
     for (auto& candidate : windows_) {
         candidate.bounds = local(candidate.bounds);
         for (auto& control : candidate.controls) control.bounds = local(control.bounds);
@@ -252,7 +253,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_MOUSEMOVE:
-        if (inspection_enabled()) {
+        if (regular_capture()) {
             pointer_on_canvas_ = true;
             if (!tracking_pointer_) {
                 TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, hwnd_, 0};
@@ -281,7 +282,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_RBUTTONUP:
         selection_click_ = {};
         if (tools_.in_place) { translation_menu(screen_cursor()); return 0; }
-        if (!editor_ && !measuring_ && !eyedropper_ && drag_ == Drag::None && !selection_.empty() &&
+        if (!radius_dialog_ && !editor_ && !measuring_ && !eyedropper_ && drag_ == Drag::None && !selection_.empty() &&
             layout_.hit(client_cursor(hwnd_)) == Item::Watermark) {
             edit_watermark();
         } else {
@@ -306,8 +307,12 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (selection_.empty() && auto_snap_) {
             cycle_snap_layer(GET_WHEEL_DELTA_WPARAM(wp) > 0, client_cursor(hwnd_));
         } else if (layout_.hit(client_cursor(hwnd_)) == Item::Radius) {
-            radius_ = std::clamp(radius_ + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 3 : -3), 0, 96);
-            invalidate(unite(ui_bounds(), selection_));
+            const bool increase = GET_WHEEL_DELTA_WPARAM(wp) > 0;
+            if (regular_capture()) set_radius_percent(radius_percent_ + (increase ? 5 : -5));
+            else {
+                radius_ = std::clamp(radius_ + (increase ? 3 : -3), 0, 96);
+                invalidate(unite(ui_bounds(), selection_));
+            }
         } else if (scrollable()) {
             scroll_viewport(viewport_.position - MulDiv(GET_WHEEL_DELTA_WPARAM(wp), dip(120, dpi()), WHEEL_DELTA));
         }
@@ -315,7 +320,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN: {
         const bool repeat = (lp & (1LL << 30)) != 0;
         if (wp == VK_SHIFT) {
-            if (!repeat && inspection_enabled() && !tools_.in_place && !down(VK_CONTROL)) color_shift_tap_ = true;
+            if (!repeat && regular_capture() && !tools_.in_place && !down(VK_CONTROL)) color_shift_tap_ = true;
             return 0;
         }
         color_shift_tap_ = false;
@@ -367,10 +372,10 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             const auto mouse = client_cursor(hwnd_);
             const auto p = image_point(mouse);
             auto value = LoadCursorW(nullptr, IDC_CROSS);
-            const bool inspecting = inspection_enabled() && (eyedropper_ || measuring_ || (!selection_.empty() && down(VK_MENU)));
+            const bool inspecting = regular_capture() && (eyedropper_ || measuring_ || (!selection_.empty() && down(VK_MENU)));
             if (layout_.hit(mouse)) value = LoadCursorW(nullptr, IDC_HAND);
             else if (!inspecting && tools_.active == Tool::Select) {
-                const auto grip = !embedded_ || crop_before_ ? hit_handle(selection_, p, image_units(7)) : Handle::None;
+                const auto grip = !embedded_ || crop_before_ ? hit_handle(selection_, p, image_units(7), radius_for(selection_)) : Handle::None;
                 if (grip != Handle::None) value = resize_cursor(grip);
                 else if (selection_.contains(p)) value = LoadCursorW(nullptr, IDC_SIZEALL);
             } else if (!inspecting && tools_.active == Tool::Text && selection_.contains(p)) value = LoadCursorW(nullptr, IDC_IBEAM);
@@ -623,20 +628,34 @@ void Overlay::paint() {
     } else target.DrawBitmap(surface_.bitmap.Get(), nullptr, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
     Painter pen(target, graphics_);
     const auto active = selection_.empty() ? tentative_ : selection_;
-    shade_outside(pen, frozen_->bounds(), active, color(0x66020a17));
+    const auto shade = color(0x66020a17);
+    shade_outside(pen, frozen_->bounds(), active, shade);
+    const int rounding = radius_for(active);
+    if (rounding && !intersect(active, clip).empty()) {
+        refresh_rounded_geometry(active, rounding);
+        if (rounded_corners_) target.FillGeometry(rounded_corners_.Get(), pen.brush(shade));
+    }
     if (!selection_.empty()) {
         const bool moving = drag_ == Drag::MoveMark || drag_ == Drag::ResizeMark;
-        draw_marks(pen, document_, *frozen_, selection_, effects_, draft_ ? &*draft_ : nullptr,
-                   moving ? selected_ : std::nullopt, proxy_.empty() ? nullptr : &proxy_, viewport_.source);
-        paint_translation(pen);
-        if (tools_.watermark) {
-            if (watermark_layout_.region != selection_)
-                watermark_layout_ = layout_watermark(graphics_, *frozen_, selection_, active_watermark_);
-            const auto visible = scrollable() ? viewport_.source : scaled_canvas() ? selection_ : clip;
-            draw_watermark(pen, watermark_layout_, visible);
+        if (!rounding || !intersect(selection_, clip).empty()) {
+            const bool masked = rounding && rounded_corners_ &&
+                (!document_.marks().empty() || draft_ || tools_.watermark || tools_.translation_ready);
+            if (masked) target.PushLayer(D2D1::LayerParameters(box(selection_), rounded_mask_.Get()), nullptr);
+            draw_marks(pen, document_, *frozen_, selection_, effects_, draft_ ? &*draft_ : nullptr,
+                       moving ? selected_ : std::nullopt, proxy_.empty() ? nullptr : &proxy_, viewport_.source);
+            paint_translation(pen);
+            if (tools_.watermark) {
+                if (watermark_layout_.region != selection_)
+                    watermark_layout_ = layout_watermark(graphics_, *frozen_, selection_, active_watermark_);
+                const auto visible = scrollable() ? viewport_.source : scaled_canvas() ? selection_ : clip;
+                draw_watermark(pen, watermark_layout_, visible);
+            }
+            if (masked) target.PopLayer();
         }
-        const auto radius = std::min({radius_, selection_.width() / 2, selection_.height() / 2});
-        if (radius > 0) pen.round_border(selection_, static_cast<float>(radius), color(0x99ffffff));
+        if (!regular_capture() && effective_radius() > 0) {
+            const auto radius = std::min({effective_radius(), selection_.width() / 2, selection_.height() / 2});
+            pen.round_border(selection_, static_cast<float>(radius), color(0x99ffffff));
+        }
         const auto hint = tools_.in_place ? Rect{} : intersect(selection_, moving && draft_ ? draft_->bounds().inflated(3) : hit_mark_box());
         if (!hint.empty() && tools_.active == Tool::Select) {
             pen.border(hint, color(0xccffffff), 3);
@@ -658,10 +677,10 @@ void Overlay::paint() {
         if (crop_before_) paint_selection(pen, window_rect(active), available_, dpi(), palette_,
             selection_.empty() || drag_ == Drag::MakeSelection, prefs_.chinese(), {active.width(), active.height()});
     } else paint_selection(pen, active, available_, dpi(), palette_, selection_.empty() || drag_ == Drag::MakeSelection,
-                          prefs_.chinese(), {}, selection_.empty() ? snap_layer_label() : L"");
+                          prefs_.chinese(), {}, selection_.empty() ? snap_layer_label() : L"", rounding);
     tools_.undo = document_.can_undo();
     tools_.redo = document_.can_redo();
-    tools_.rounded = radius_ != 0;
+    tools_.rounded = effective_radius() != 0 || radius_dialog_;
     tools_.cropping = crop_before_.has_value();
     paint_toolbar(pen, layout_, tools_, palette_, prefs_.chinese(), editing_pin_);
     paint_barcodes(pen);
@@ -683,6 +702,13 @@ Point Overlay::clamped_to_selection(Point p) const {
 
 void Overlay::press(Point mouse, bool double_click) {
     const auto previous_click = std::exchange(selection_click_, {});
+    if (radius_dialog_) {
+        if (layout_.hit(mouse) == Item::Radius) {
+            toggle_radius_dialog(down(VK_MENU));
+            return;
+        }
+        close_radius_dialog();
+    }
     if (ended_) return;
     end_text(true);
     SetFocus(hwnd_);
@@ -725,7 +751,7 @@ void Overlay::press(Point mouse, bool double_click) {
     }
     const auto prior_mark = hit_mark_box();
     if (!selection_.empty() && tools_.active == Tool::Select) {
-        const auto grip = hit_handle(selection_, p, image_units(7));
+        const auto grip = hit_handle(selection_, p, image_units(7), radius_for(selection_));
         if (grip != Handle::None && (!editing_pin_ || cropping_pin_)) {
             handle_ = grip;
             drag_ = Drag::ResizeSelection;
@@ -819,7 +845,13 @@ void Overlay::move(Point mouse) {
         selection_click_ = {};
         if (delta != Point{}) update_selection(move_inside(before_, delta, frozen_->bounds()));
     } else if (drag_ == Drag::ResizeSelection) {
-        update_selection(resize(before_, handle_, p, frozen_->bounds()));
+        auto edge = p;
+        if (radius_for(before_)) {
+            // The pointer starts on the inset grip. Apply its motion to the original edge.
+            const auto start = handle_point(before_, handle_);
+            edge = {start.x + delta.x, start.y + delta.y};
+        }
+        update_selection(resize(before_, handle_, edge, frozen_->bounds()));
     } else if (drag_ == Drag::Draw && draft_) {
         const auto old = draft_->bounds();
         const auto end = clamped_to_selection(p);
@@ -899,6 +931,7 @@ void Overlay::cancel_drag() {
 void Overlay::step_back() {
     color_shift_tap_ = false;
     if (editor_) { end_text(false); return; }
+    if (radius_dialog_) { close_radius_dialog(); return; }
     if (tools_.in_place) { stop_translation(); return; }
     if (escape_inspection()) return;
     if (tools_.redacting) { cancel_redaction(); return; }
@@ -991,7 +1024,10 @@ void Overlay::act(Item item) {
                 }
             }
             return;
-        case Item::Radius: radius_ = radius_ > 0 ? 0 : image_units(15); break;
+        case Item::Radius:
+            if (regular_capture()) { toggle_radius_dialog(down(VK_MENU)); return; }
+            radius_ = radius_ > 0 ? 0 : image_units(15);
+            break;
         case Item::Watermark: {
             SYSTEMTIME date{};
             GetLocalTime(&date);
@@ -1008,13 +1044,15 @@ void Overlay::act(Item item) {
 }
 
 bool Overlay::accepts_alt_canvas_shortcut(std::optional<CanvasAction> action) const {
-    return action == CanvasAction::Ocr || action == CanvasAction::Translate ||
-        (action == CanvasAction::MatchWindow && screenshot_canvas() && !start_action_);
+    if (action == CanvasAction::Ocr || action == CanvasAction::Translate) return true;
+    if (!regular_capture()) return false;
+    return action == CanvasAction::MatchWindow || (action == CanvasAction::Radius && !selection_.empty());
 }
 
 bool Overlay::consume_registered_shortcut(Hotkey shortcut) {
     // A registered Alt chord is delivered through WM_HOTKEY instead of WM_SYSKEYDOWN.
-    if (!hwnd_ || GetForegroundWindow() != hwnd_ || editor_ || !screenshot_canvas() ||
+    const auto foreground = GetForegroundWindow();
+    if (!hwnd_ || (foreground != hwnd_ && foreground != radius_dialog_) || editor_ || !screenshot_canvas() ||
         (shortcut.modifiers != MOD_ALT && shortcut.modifiers != (MOD_ALT | MOD_SHIFT)) ||
         !accepts_alt_canvas_shortcut(canvas_action(canvas_keys(), shortcut.key))) return false;
     if (!window_worker_.joinable() && !viewport_worker_.joinable()) {
@@ -1037,6 +1075,10 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
     }
     if (tools_.in_place) {
         translation_key(key_code, action, alt);
+        return;
+    }
+    if (!control && action == CanvasAction::Radius && regular_capture() && !selection_.empty()) {
+        if (!repeated) toggle_radius_dialog(alt);
         return;
     }
     if (scrollable() && !control && !alt && viewport_key(key_code)) return;
@@ -1285,15 +1327,16 @@ void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate
                                                  std::move(watermark), embedded_.transformed}};
             } else {
                 Image image;
+                const int radius = effective_radius();
                 if (tools_.translation_ready && *action != Output::Translate) {
                     image = render_export(graphics_, *frozen_, selection_, document_, {});
                     if (!image.empty()) {
                         apply_translation_patches(image, translation_result_.patches);
-                        if (radius_ || !watermark.empty())
-                            image = render_export(graphics_, image, image.bounds(), Document{}, {radius_, watermark});
+                        if (radius || !watermark.empty())
+                            image = render_export(graphics_, image, image.bounds(), Document{}, {radius, watermark});
                     }
                 } else image = *action == Output::Formula ? frozen_->crop(selection_)
-                    : render_export(graphics_, *frozen_, selection_, document_, {radius_, watermark});
+                    : render_export(graphics_, *frozen_, selection_, document_, {radius, watermark});
                 result_ = SelectionResult{*action, std::move(image), selection_.offset(screen_.left, screen_.top),
                                           alternate.value_or(down(VK_MENU))};
             }
@@ -1306,6 +1349,8 @@ void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate
 
 void Overlay::dismiss() {
     ended_ = true;
+    if (radius_dialog_) close_radius_dialog();
+    else remember_radius_percent();
     viewport_worker_.request_stop();
     reset_snap();
     redaction_worker_.request_stop();

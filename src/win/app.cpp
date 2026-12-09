@@ -228,6 +228,7 @@ int App::run(const Arguments& args) {
     } else act(args.command);
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (popup_ && popup_->route(msg)) continue;
         if (quick_preview_.route(msg)) continue;
         if (long_shot_ && long_shot_->route(msg)) continue;
         if (recording_ && recording_->route(msg)) continue;
