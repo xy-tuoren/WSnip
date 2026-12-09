@@ -301,8 +301,12 @@ OcrResult recognize_text(const Image& image, std::stop_token stop, std::wstring_
     return recognize_region(image, image.bounds(), stop, language_tag, false);
 }
 
-OcrResult recognize_formula(const Image& image, std::stop_token stop, std::wstring_view language_tag) {
+OcrResult recognize_image_words(const Image& image, std::stop_token stop, std::wstring_view language_tag) {
     return recognize_region(image, image.bounds(), stop, language_tag, false, false);
+}
+
+OcrResult recognize_formula(const Image& image, std::stop_token stop, std::wstring_view language_tag) {
+    return recognize_image_words(image, stop, language_tag);
 }
 
 SensitiveScanResult scan_sensitive_text(const Image& image, Rect selection, std::stop_token stop,

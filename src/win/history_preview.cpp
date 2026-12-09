@@ -1,13 +1,16 @@
 #include "win/history_preview.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
+#include "win/shelf_items.hpp"
 
 #include <utility>
+#include <windowsx.h>
 
 namespace wsnip::win {
 namespace {
 constexpr auto preview_class = L"WSnip.HistoryPreview";
 constexpr UINT preview_ready = WM_APP + 45;
+constexpr UINT text_ready = WM_APP + 1;
 constexpr int button_base = 740;
 constexpr Point preview_limit{1920, 1440};
 } // namespace
@@ -16,6 +19,7 @@ HistoryPreview::HistoryPreview(HWND host, CaptureHistory& history, const Prefere
     : host_(host), history_(history), prefs_(prefs), recognize_(std::move(recognize)) {}
 
 HistoryPreview::~HistoryPreview() {
+    clear_text();
     if (worker_.joinable()) { worker_.request_stop(); worker_.join(); }
     if (window_) DestroyWindow(window_);
     if (font_) DeleteObject(font_);
@@ -95,24 +99,26 @@ void HistoryPreview::paint() {
     PAINTSTRUCT painting{};
     BeginPaint(window_, &painting);
     struct End { HWND window; PAINTSTRUCT& paint; ~End() { EndPaint(window, &paint); } } end{window_, painting};
-    if (!surface_.open(graphics_, window_, preview_, false)) return;
-    if (!surface_.bitmap && !preview_.empty()) surface_.bitmap = make_bitmap(*surface_.target.Get(), preview_);
+    if (!surface_.open(graphics_, window_, {}, false)) return;
+    if (!surface_.bitmap && preview_) surface_.bitmap = make_bitmap(*surface_.target.Get(), *preview_);
     auto* target = surface_.target.Get();
     target->BeginDraw();
     const auto palette = Palette::load(prefs_.appearance);
     target->Clear(palette.panel);
     if (surface_.bitmap && !viewport_.empty()) {
-        const auto placement = aspect_fit_rect(viewport_, {preview_.width(), preview_.height()});
+        const auto image_area = placement();
         Painter painter(*target, graphics_);
-        painter.fill(placement.inflated(1), palette.edge);
-        target->DrawBitmap(surface_.bitmap.Get(), box(placement), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        painter.fill(image_area.inflated(1), palette.edge);
+        target->DrawBitmap(surface_.bitmap.Get(), box(image_area), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        paint_image_text(painter, text_, {preview_->width(), preview_->height()}, image_area);
     }
     if (FAILED(target->EndDraw())) surface_.reset();
 }
 
 void HistoryPreview::select(size_t index) {
     index_ = index;
-    preview_ = {};
+    clear_text();
+    preview_.reset();
     surface_.bitmap.Reset();
     const auto size = entries_[index_].size;
     const auto title = std::wstring(prefs_.label(L"最近截图", L"Recent captures")) + L"  ·  " + std::to_wstring(index_ + 1) + L" / " +
@@ -127,7 +133,7 @@ void HistoryPreview::step(int direction) {
 }
 
 void HistoryPreview::request(Job job) {
-    if (closing_ || (job != Job::Preview && (preview_.empty() || running_ == job))) return;
+    if (closing_ || (job != Job::Preview && (!preview_ || running_ == job))) return;
     if (job == Job::Ocr) ocr_alternate_ = GetKeyState(VK_MENU) < 0;
     ++request_id_;
     pending_ = job;
@@ -185,8 +191,9 @@ void HistoryPreview::settle() {
             }
             status_message_ = prefs_.label(L"无法打开识字窗口。", L"Couldn't open the OCR window.");
         } else {
-            preview_ = std::move(image);
+            preview_ = std::make_shared<const Image>(std::move(image));
             status_message_ = L"";
+            start_text_scan(false);
         }
     }
     start_pending();
@@ -197,8 +204,8 @@ void HistoryPreview::update() {
     SetWindowTextW(status_, status_message_ ? status_message_ : L"");
     EnableWindow(buttons_[Previous], entries_.size() > 1);
     EnableWindow(buttons_[Next], entries_.size() > 1);
-    EnableWindow(buttons_[Copy], !preview_.empty() && running_ != Job::Copy);
-    EnableWindow(buttons_[Ocr], !preview_.empty() && running_ != Job::Ocr && static_cast<bool>(recognize_));
+    EnableWindow(buttons_[Copy], preview_ && running_ != Job::Copy);
+    EnableWindow(buttons_[Ocr], preview_ && running_ != Job::Ocr && static_cast<bool>(recognize_));
     InvalidateRect(window_, nullptr, FALSE);
 }
 
@@ -206,7 +213,8 @@ void HistoryPreview::close() {
     if (closing_) return;
     closing_ = true;
     ShowWindow(window_, SW_HIDE);
-    preview_ = {};
+    clear_text();
+    preview_.reset();
     surface_.reset();
     if (worker_.joinable()) worker_.request_stop();
     else PostMessageW(host_, history_preview_closed, 0, reinterpret_cast<LPARAM>(window_));
@@ -219,15 +227,113 @@ bool HistoryPreview::route(MSG& message) {
         return true;
     }
     if (message.message == WM_KEYDOWN) {
+        const bool control = GetKeyState(VK_CONTROL) < 0;
         switch (message.wParam) {
-        case VK_ESCAPE: close(); return true;
+        case VK_ESCAPE:
+            if (text_.clear()) text_changed(true);
+            else close();
+            return true;
         case VK_SPACE: if (message.hwnd == window_) { close(); return true; } break;
-        case VK_LEFT: step(-1); return true;
-        case VK_RIGHT: step(1); return true;
-        case 'C': if (GetKeyState(VK_CONTROL) < 0) { request(Job::Copy); return true; } break;
+        case VK_LEFT: case VK_RIGHT: {
+            const bool shift = GetKeyState(VK_SHIFT) < 0;
+            if (const auto caret = text_.caret(); caret && (shift || control)) {
+                const auto next = message.wParam == VK_LEFT ? *caret - (*caret > 0) : std::min(*caret + 1, text_.size() - 1);
+                if (shift) text_.extend(next);
+                else text_.select(next, next);
+                text_changed(true);
+            } else step(message.wParam == VK_LEFT ? -1 : 1);
+            return true;
+        }
+        case 'A': if (control && preview_) { start_text_scan(true); return true; } break;
+        case 'C':
+            if (control) {
+                const auto selected = text_.text();
+                if (selected.empty()) request(Job::Copy);
+                else {
+                    status_message_ = copy_text(window_, selected) ? prefs_.label(L"已复制所选文字", L"Selected text copied")
+                        : prefs_.label(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+                    update();
+                }
+                return true;
+            }
+            break;
         }
     }
     return IsDialogMessageW(window_, &message) != FALSE;
+}
+
+Rect HistoryPreview::placement() const {
+    if (!preview_) return {};
+    return aspect_fit_rect(viewport_, {preview_->width(), preview_->height()});
+}
+
+std::optional<size_t> HistoryPreview::text_hit(Point point, bool nearest) const {
+    if (!preview_ || !text_.size() || text_language_ != prefs_.ocr_language) return {};
+    const auto area = placement();
+    if (area.empty() || (!nearest && !area.contains(point))) return {};
+    return text_.hit(image_text_pixel(point, area, {preview_->width(), preview_->height()}), nearest);
+}
+
+void HistoryPreview::start_text_scan(bool select_all) {
+    if (!preview_) return;
+    if (text_language_ != prefs_.ocr_language) {
+        clear_text();
+        text_changed(false);
+    }
+    text_language_ = prefs_.ocr_language;
+    if (select_all && text_.size()) {
+        focus_text();
+        text_.select(0, text_.size() - 1);
+        text_changed(true);
+        return;
+    }
+    if (!text_scan_ && (select_all || !text_attempted_))
+        text_scan_ = ImageTextScan::start(window_, text_ready, preview_, text_language_);
+    if (select_all && text_scan_) {
+        focus_text();
+        text_select_all_ = true;
+        status_message_ = prefs_.label(L"正在离线识字…", L"Recognizing text offline…");
+        update();
+    }
+}
+
+void HistoryPreview::finish_text_scan(WPARAM ticket) {
+    if (!text_scan_ || !text_scan_->take(ticket, text_)) return;
+    text_scan_.reset();
+    text_attempted_ = true;
+    if (std::exchange(text_select_all_, false)) {
+        if (text_.size()) {
+            status_message_ = L"";
+            text_.select(0, text_.size() - 1);
+            text_changed(true);
+        } else status_message_ = prefs_.label(L"未找到可选择的文字。", L"No selectable text found.");
+        update();
+    }
+    const auto pointer = screen_cursor();
+    if (WindowFromPoint({pointer.x, pointer.y}) == window_)
+        SendMessageW(window_, WM_SETCURSOR, reinterpret_cast<WPARAM>(window_), HTCLIENT);
+}
+
+void HistoryPreview::clear_text() {
+    if (text_scan_) text_scan_->cancel();
+    text_scan_.reset();
+    text_ = {};
+    text_attempted_ = text_select_all_ = text_dragging_ = false;
+    if (window_ && GetCapture() == window_) ReleaseCapture();
+    text_accessibility_.clear(window_);
+}
+
+void HistoryPreview::focus_text() {
+    text_accessibility_.attach(window_, prefs_.label(L"截图预览文字", L"Text in capture preview"),
+        prefs_.label(L"Ctrl+A 全选，Ctrl 加左右方向键选词。Shift 加左右方向键扩选，Ctrl+C 复制。",
+                     L"Ctrl+A selects all. Ctrl with Left or Right selects a word. Shift with Left or Right extends selection. Ctrl+C copies text."));
+    if (GetForegroundWindow() == window_) SetFocus(window_);
+}
+
+void HistoryPreview::text_changed(bool announce) {
+    const auto region = native(viewport_);
+    InvalidateRect(window_, &region, FALSE);
+    if (announce) text_accessibility_.announce(window_, text_.text());
 }
 
 LRESULT CALLBACK HistoryPreview::dispatch(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
@@ -239,6 +345,7 @@ LRESULT CALLBACK HistoryPreview::dispatch(HWND hwnd, UINT message, WPARAM wp, LP
     auto* self = reinterpret_cast<HistoryPreview*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (!self) return DefWindowProcW(hwnd, message, wp, lp);
     if (message == WM_NCDESTROY) {
+        self->clear_text();
         self->window_ = nullptr;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         return DefWindowProcW(hwnd, message, wp, lp);
@@ -252,6 +359,39 @@ LRESULT HistoryPreview::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(); return 0;
     case WM_SIZE: layout(); return 0;
+    case WM_SETCURSOR:
+        if (reinterpret_cast<HWND>(wp) == window_ && LOWORD(lp) == HTCLIENT &&
+            (text_dragging_ || text_hit(client_cursor(window_)))) {
+            SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+            return TRUE;
+        }
+        break;
+    case WM_LBUTTONDOWN:
+        if (const auto word = text_hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) {
+            if ((wp & MK_SHIFT) && text_.caret()) text_.extend(*word);
+            else text_.select(*word, *word);
+            focus_text();
+            text_dragging_ = true;
+            SetCapture(window_);
+            text_changed(true);
+        } else if (text_.clear()) text_changed(true);
+        return 0;
+    case WM_MOUSEMOVE: {
+        const Point pointer{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (text_dragging_) {
+            if (const auto word = text_hit(pointer, true); word && text_.extend(*word)) text_changed(false);
+        } else if (placement().contains(pointer)) start_text_scan(false);
+        return 0;
+    }
+    case WM_LBUTTONUP:
+        if (text_dragging_) {
+            if (const auto word = text_hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, true)) text_.extend(*word);
+            text_dragging_ = false;
+            if (GetCapture() == window_) ReleaseCapture();
+            text_changed(true);
+        }
+        return 0;
+    case WM_CAPTURECHANGED: case WM_CANCELMODE: text_dragging_ = false; return 0;
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wp);
         const auto area = rect(*reinterpret_cast<const RECT*>(lp));
@@ -287,6 +427,7 @@ LRESULT HistoryPreview::message(UINT message, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CLOSE: close(); return 0;
     case preview_ready: settle(); return 0;
+    case text_ready: finish_text_scan(wp); return 0;
     }
     return DefWindowProcW(window_, message, wp, lp);
 }

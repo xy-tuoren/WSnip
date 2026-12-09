@@ -9,6 +9,7 @@
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "core/formula.hpp"
+#include "core/image_text.hpp"
 #include "core/ocr_table.hpp"
 #include "core/sensitive_text.hpp"
 #include "core/window_shadow.hpp"
@@ -29,6 +30,27 @@ using namespace wsnip::win;
 namespace {
 void check(bool condition, const char* reason) {
     if (!condition) throw std::runtime_error(reason);
+}
+
+void pin_text_selection() {
+    ImageText text;
+    text.load({{{12, 20, 95, 40}, L"First,  word!", {{{12, 20, 50, 40}, L"First"}, {{59, 20, 95, 40}, L"word"}}},
+               {{12, 65, 74, 82}, L"原地划词", {{{12, 65, 43, 82}, L"原地"}, {{43, 65, 74, 82}, L"划词"}}}});
+    check(text.size() == 4 && text.hit({76, 32}) == 1, "Pin OCR tracks word bounds in original pixels");
+    check(!text.hit({54, 32}) && text.hit({55, 33}, true) == 1, "Blank space moves the pin unless selection is in progress");
+    check(text.select(2, 1) && text.text() == L"word!\r\n原地", "Reverse drag preserves line breaks and original punctuation");
+    check(text.extend(3) && text.text() == L"原地划词", "Extending selection preserves OCR spacing for CJK");
+    check(text.select(0, 3) && text.text() == L"First,  word!\r\n原地划词", "Select all preserves the original recognized text");
+    check(text.clear() && text.selected().empty(), "Cancel drops the range without dropping word hit targets");
+    const Rect destination{-50, 100, 200, 225};
+    const Point source{500, 250};
+    check(image_text_placement({13, 19, 99, 38}, source, destination) == Rect{-44, 109, 0, 119},
+          "A scaled pin draws the highlights at the displayed image, including negative positions");
+    check(image_text_pixel({-13, 116}, destination, source) == Point{74, 32}, "Scaled hit testing uses the same transform");
+    check(image_text_pixel({300, 300}, destination, source) == Point{498, 248}, "Dragging beyond a scaled pin stays in original bounds");
+    text.load({{{20, 10, 120, 36}, L"New pin", {{{20, 11, 110, 30}, L"unmatched"}}}});
+    check(!text.caret() && !text.hit({78, 40}) && text.select(0, 0) && text.text() == L"New pin",
+          "Replacement invalidates the selection and a mismatched word falls back to its full line");
 }
 
 void isolated_window_shadow() {
@@ -769,6 +791,7 @@ int main() {
         native_control_geometry();
         semantic_control_probe();
         isolated_window_shadow();
+        pin_text_selection();
         pixels();
         annotations();
         recording_composition();

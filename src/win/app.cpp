@@ -38,7 +38,7 @@ constexpr int initial_countdown_size = 82;
 #endif
 
 enum class Command : UINT { None, Region, NewPin, PastePin, OpenImage, Fullscreen, Delay, Repeat, TogglePins,
-                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr, Formula, Translation, ScreenshotTranslation };
+                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr, Formula, Translation, ScreenshotTranslation, SelectPinText };
 
 struct Arguments {
     Command command{Command::None};
@@ -392,6 +392,9 @@ void App::menu(Point location) {
         else entry(Command::TogglePins, L"隐藏贴图", L"Hide pins");
         if (std::any_of(pins_.begin(), pins_.end(), [](const auto& p) { return p->passing_mouse(); }))
             entry(Command::ReleasePins, L"关闭贴图的鼠标穿透", L"Turn off click-through");
+        if (!hidden_ && std::any_of(pins_.begin(), pins_.end(), [](const auto& pin) {
+                return IsWindowVisible(pin->window()) && !pin->passing_mouse();
+            })) entry(Command::SelectPinText, L"选中最近贴图的文字", L"Select text on latest pin");
         entry(Command::ClosePins, L"关闭所有贴图", L"Close all pins");
     }
     AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
@@ -496,6 +499,14 @@ void App::act(Command command) {
         for (const auto& pin : pins_) pin->set_passthrough(false);
         break;
     case Command::ClosePins: pins_.clear(); hidden_ = false; break;
+    case Command::SelectPinText:
+        for (auto pin = pins_.rbegin(); pin != pins_.rend(); ++pin) {
+            if (IsWindowVisible((*pin)->window()) && !(*pin)->passing_mouse()) {
+                (*pin)->select_text();
+                break;
+            }
+        }
+        break;
     case Command::Quit: DestroyWindow(host_); break;
     case Command::None: break;
     }

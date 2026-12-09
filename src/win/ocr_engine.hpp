@@ -19,6 +19,8 @@ struct OcrResult {
 // Calls the offline Windows OCR engine from a dedicated MTA worker.
 OcrResult recognize_text(const Image& image, std::stop_token stop = {}, std::wstring_view language_tag = {});
 
+OcrResult recognize_image_words(const Image& image, std::stop_token stop = {}, std::wstring_view language_tag = {});
+
 OcrResult recognize_formula(const Image& image, std::stop_token stop = {}, std::wstring_view language_tag = {});
 
 struct SensitiveScanResult {

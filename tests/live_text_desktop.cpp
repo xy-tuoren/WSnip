@@ -1,0 +1,284 @@
+#include "core/geometry.hpp"
+#include "win/annotation_view.hpp"
+#include "win/ocr_engine.hpp"
+#include "win/history_preview.hpp"
+#include "win/selection_view.hpp"
+#include "win/pin.hpp"
+#include <future>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace wsnip;
+using namespace wsnip::win;
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+HistoryPreview* history_preview;
+
+void pump(int ms = 0) {
+    const auto deadline = GetTickCount64() + ms;
+    do {
+        MSG event{};
+        while (PeekMessageW(&event, nullptr, 0, 0, PM_REMOVE)) {
+            if (history_preview && history_preview->route(event)) continue;
+            TranslateMessage(&event);
+            DispatchMessageW(&event);
+        }
+        if (GetTickCount64() < deadline) MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+    } while (GetTickCount64() < deadline);
+}
+
+void key(WORD code, bool down) {
+    INPUT input{};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = code;
+    input.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
+    require(SendInput(1, &input, sizeof(input)) == 1, "SendInput key");
+    pump(25);
+}
+
+void mouse(DWORD event) {
+    INPUT input{};
+    input.type = INPUT_MOUSE;
+    input.mi.dwFlags = event;
+    require(SendInput(1, &input, sizeof(input)) == 1, "SendInput mouse");
+    pump(30);
+}
+
+void move(Point screen) {
+    require(SetCursorPos(screen.x, screen.y) != FALSE, "Move desktop cursor");
+    pump(35);
+}
+
+Point center(Rect box) { return handle_point(box, Handle::None); }
+
+std::wstring clipboard() {
+    std::wstring text;
+    if (!OpenClipboard(nullptr)) return text;
+    const auto data = GetClipboardData(CF_UNICODETEXT);
+    if (const auto bytes = data ? static_cast<const wchar_t*>(GlobalLock(data)) : nullptr) {
+        text = bytes;
+        GlobalUnlock(data);
+    }
+    CloseClipboard();
+    return text;
+}
+
+std::wstring acc_value(HWND pin, bool name = false) {
+    ComPtr<IAccessible> provider;
+    if (FAILED(AccessibleObjectFromWindow(pin, OBJID_CLIENT, IID_IAccessible,
+            reinterpret_cast<void**>(provider.GetAddressOf())))) return {};
+    VARIANT child{};
+    child.vt = VT_I4;
+    child.lVal = CHILDID_SELF;
+    BSTR value{};
+    if (name) provider->get_accName(child, &value);
+    else provider->get_accValue(child, &value);
+    const std::wstring text = value ? value : L"";
+    SysFreeString(value);
+    return text;
+}
+
+void copy() {
+    key(VK_CONTROL, true);
+    key('C', true);
+    key('C', false);
+    key(VK_CONTROL, false);
+}
+
+void pin_round(HWND host, const Image& input, const OcrResult& ocr, const Preferences& prefs, bool transparent) {
+    const Rect position{180, 140, 180 + input.width(), 140 + input.height()};
+    auto image = input;
+    if (transparent) for (int y = 0; y < 14; ++y) std::fill_n(image.row(y), image.width(), 0);
+    Pin pin(host, std::move(image), prefs);
+    move({70, 70});
+    SetForegroundWindow(host);
+    SetFocus(host);
+    require(pin.open(position), "Show native pin");
+    pump(100);
+    require(GetForegroundWindow() == host, "Showing a pin must preserve the active window");
+    RECT frame{};
+    GetWindowRect(pin.window(), &frame);
+    auto at = [&](Rect expected) { const auto p = center(expected); return Point{frame.left + p.x + 2, frame.top + p.y + 2}; };
+    const auto hover = at(ocr.lines[0].words[1].bounds);
+    const auto target = at(ocr.lines[1].words[0].bounds);
+    move(hover);
+    const auto limit = GetTickCount64() + 10000;
+    while (GetTickCount64() < limit) {
+        pump(30);
+        CURSORINFO ci{};
+        ci.cbSize = sizeof(ci);
+        if (GetCursorInfo(&ci) && ci.hCursor == LoadCursorW(nullptr, IDC_IBEAM)) break;
+    }
+    require(GetTickCount64() < limit && GetForegroundWindow() == host, "On-demand OCR hover reaches the text cursor without moving focus");
+    const auto dc = GetDC(nullptr);
+    const auto before = GetPixel(dc, hover.x, hover.y);
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    move(target);
+    mouse(MOUSEEVENTF_LEFTUP);
+    require(GetForegroundWindow() == pin.window() && GetFocus() == pin.window(), "An explicit word click activates keyboard selection");
+    const auto after = GetPixel(dc, hover.x, hover.y);
+    ReleaseDC(nullptr, dc);
+    require(before != after, "Selection highlight must cover the displayed word");
+    copy();
+    require(clipboard() == L"WORD\r\nSECOND", "Mouse selects just the requested range across lines");
+    require(acc_value(pin.window(), true) == L"Text on pin", "Accessible text canvas name");
+    require(acc_value(pin.window()) == L"WORD\r\nSECOND", "Accessible selected text");
+    key(VK_SHIFT, true);
+    key(VK_RIGHT, true);
+    key(VK_RIGHT, false);
+    key(VK_SHIFT, false);
+    copy();
+    require(clipboard() == L"WORD\r\nSECOND ROW", "Shift+Right extends the range");
+    key(VK_CONTROL, true);
+    key('A', true);
+    key('A', false);
+    key(VK_CONTROL, false);
+    copy();
+    require(clipboard() == L"FIRST WORD\r\nSECOND ROW", "Ctrl+A selects all words");
+    key(VK_ESCAPE, true);
+    key(VK_ESCAPE, false);
+    require(acc_value(pin.window()).empty(), "Esc clears selected text");
+    move(hover);
+    key(VK_MENU, true);
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    move({hover.x + 48, hover.y + 31});
+    mouse(MOUSEEVENTF_LEFTUP);
+    key(VK_MENU, false);
+    RECT moved{};
+    GetWindowRect(pin.window(), &moved);
+    require(moved.left - frame.left == 48 && moved.top - frame.top == 31, "Alt+drag over a word moves the pin");
+    const auto new_image = Image(input.width(), input.height(), 0xffffffffu);
+    pin.apply(new_image, false);
+    pump(250);
+    copy();
+    require(IsClipboardFormatAvailable(CF_DIBV5) && !IsClipboardFormatAvailable(CF_UNICODETEXT),
+            "After replacing pixels, Ctrl+C copies the image instead of stale words");
+    pin.set_passthrough(true);
+    require(WindowFromPoint({hover.x + 48, hover.y + 31}) != pin.window(), "Click-through stays active over the former word");
+    std::cout << (transparent ? "Layered pin" : "Opaque pin") << " passes hover, text range, pixels, keyboard, accessibility, drag, and replacement\n";
+}
+
+void history_round(HWND host, const Image& input, const OcrResult& ocr, const Preferences& prefs) {
+    GUID guid{};
+    wchar_t name[39]{};
+    require(SUCCEEDED(CoCreateGuid(&guid)) && StringFromGUID2(guid, name, static_cast<int>(std::size(name))), "Name history fixture");
+    struct ScratchDirectory {
+        std::filesystem::path path;
+        ~ScratchDirectory() { std::error_code error; std::filesystem::remove_all(path, error); }
+    } scratch{std::filesystem::temp_directory_path() / (std::wstring(L"WSnip-text-test-") + name)};
+    CaptureHistory history(scratch.path);
+    require(history.record(Image(412, 227, 0xff98562fu)), "Store different second capture");
+    pump(30);
+    require(history.record_copy(input), "Store fixture screenshot");
+    HistoryPreview dialog(host, history, prefs, {});
+    history_preview = &dialog;
+    struct Unroute { ~Unroute() { history_preview = nullptr; } } unroute;
+    move({210, 105});
+    const auto entries = history.recent();
+    require(entries.size() == 2 && entries.front().size == Point{input.width(), input.height()} && dialog.present(entries, 0),
+            "Open recent native history preview");
+    pump(250);
+    require(GetForegroundWindow() == dialog.window(), "History window has key focus");
+    RECT client{};
+    GetClientRect(dialog.window(), &client);
+    const auto dpi = static_cast<int>(GetDpiForWindow(dialog.window()));
+    const int margin = dip(12, dpi);
+    const auto placement = aspect_fit_rect({margin, margin, client.right - margin, client.bottom - margin - dip(28, dpi) * 2},
+                                          {input.width(), input.height()});
+    auto at = [&](Rect expected) {
+        const auto word = center(image_text_placement(expected, {input.width(), input.height()}, placement));
+        POINT screen{word.x, word.y};
+        ClientToScreen(dialog.window(), &screen);
+        return point(screen);
+    };
+    move(at(ocr.lines[0].words[1].bounds));
+    const auto limit = GetTickCount64() + 10000;
+    while (GetTickCount64() < limit) {
+        pump(30);
+        CURSORINFO ci{};
+        ci.cbSize = sizeof(ci);
+        if (GetCursorInfo(&ci) && ci.hCursor == LoadCursorW(nullptr, IDC_IBEAM)) break;
+    }
+    require(GetTickCount64() < limit, "Fitted preview word uses an I-beam");
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    move(at(ocr.lines[1].words[0].bounds));
+    mouse(MOUSEEVENTF_LEFTUP);
+    copy();
+    require(clipboard() == L"WORD\r\nSECOND", "History live range maps through the letterboxed fit");
+    require(acc_value(dialog.window(), true) == L"Text in capture preview", "History accessible name");
+    require(acc_value(dialog.window()) == L"WORD\r\nSECOND", "History announces selected text");
+    key(VK_RIGHT, true);
+    key(VK_RIGHT, false);
+    pump(300);
+    copy();
+    pump(300);
+    require(IsClipboardFormatAvailable(CF_DIBV5) && !IsClipboardFormatAvailable(CF_UNICODETEXT),
+            "Changing history entries discards words and copies the new image");
+    key(VK_LEFT, true);
+    key(VK_LEFT, false);
+    pump(300);
+    key(VK_CONTROL, true);
+    key('A', true);
+    key('A', false);
+    key(VK_CONTROL, false);
+    pump(200);
+    copy();
+    require(clipboard() == L"FIRST WORD\r\nSECOND ROW", "History accepts keyboard-only selection");
+    SendMessageW(dialog.window(), WM_CLOSE, 0, 0);
+    pump(100);
+    std::cout << "History preview passes fit mapping, range copy, accessibility, entry reset, and keyboard select all\n";
+}
+
+} // namespace
+
+int main() {
+    if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
+    try {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        require(SUCCEEDED(OleInitialize(nullptr)), "Initialize OLE");
+        struct Ole { ~Ole() { OleUninitialize(); } } ole;
+        struct ClipboardRestore {
+            ComPtr<IDataObject> previous;
+            ~ClipboardRestore() { if (previous) OleSetClipboard(previous.Get()); }
+        } clipboard_restore;
+        OleGetClipboard(&clipboard_restore.previous);
+        const auto before = screen_cursor();
+        struct CursorRestore { Point p; ~CursorRestore() { SetCursorPos(p.x, p.y); } } cursor_restore{before};
+        Graphics graphics;
+        require(graphics.open(), "Open fixture renderer");
+        Image blank(440, 240, 0xffffffffu);
+        Document page;
+        for (int i = 0; i < 2; ++i) {
+            Mark mark;
+            mark.tool = Tool::Text;
+            mark.text = i ? L"SECOND ROW" : L"FIRST WORD";
+            mark.size = 46;
+            mark.color = 0xff161616u;
+            mark.from = mark.to = {25, 30 + i * 84};
+            page.push(std::move(mark));
+        }
+        const auto image = render_export(graphics, blank, blank.bounds(), page);
+        const auto ocr = std::async(std::launch::async, [&] { return recognize_image_words(image); }).get();
+        if (ocr.status == OcrStatus::Unavailable) return 77;
+        require(ocr.status == OcrStatus::Complete && ocr.lines.size() == 2 && ocr.lines[0].words.size() == 2 &&
+                ocr.lines[1].words.size() == 2, "Recognize fixture source words");
+        const auto host = CreateWindowExW(0, L"Static", L"WSnip desktop fixture", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            40, 40, 700, 530, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        require(host != nullptr, "Open fixture owner");
+        struct Window { HWND hwnd; ~Window() { DestroyWindow(hwnd); } } owner{host};
+        Preferences prefs;
+        prefs.language = Language::English;
+        prefs.ocr_language = OcrLanguage::Profile;
+        pin_round(host, image, ocr, prefs, false);
+        pin_round(host, image, ocr, prefs, true);
+        history_round(host, image, ocr, prefs);
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "win/preferences.hpp"
+#include "win/image_text_scan.hpp"
 #include "win/screen.hpp"
 
 namespace wsnip::win {
@@ -11,14 +11,16 @@ public:
     ~Pin();
     bool open(Rect captured);
     HWND window() const { return hwnd_; }
-    const Image& image() const { return image_; }
+    const Image& image() const { return *image_; }
     bool passing_mouse() const { return passthrough_; }
     void set_passthrough(bool enabled);
     void show(bool visible);
     void apply(Image image, bool cropped);
+    void select_text() { start_text_scan(true); }
 
 private:
-    enum class Drag { None, Move, Png };
+    enum class Drag { None, Move, Png, Text };
+    static constexpr UINT text_ready = WM_APP + 1;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     void paint();
@@ -33,10 +35,24 @@ private:
     Rect image_bounds(Rect client) const;
     void notify_failure(const wchar_t* zh, const wchar_t* en);
     void close();
+    void track_text_hover();
+    void start_text_scan(bool select_all);
+    void finish_text_scan(WPARAM ticket);
+    void cancel_text_scan();
+    void reset_text();
+    void focus_text();
+    void text_changed(bool announce);
+    void clear_text_selection();
+    void paint_text(ID2D1RenderTarget& target, Rect content);
+    void paint_text(BgraDib& layer, int stride, Rect content);
+    std::optional<size_t> text_hit(Point client, bool nearest = false) const;
+    bool handle_text_key(WPARAM key);
+    bool copy_selected_text();
+    Handle resize_grip(Rect frame, Point pointer) const;
 
     HWND host_{};
     HWND hwnd_{};
-    Image image_;
+    std::shared_ptr<const Image> image_;
     const Preferences& prefs_;
     Graphics graphics_;
     WindowSurface surface_;
@@ -49,6 +65,13 @@ private:
     Rect start_;
     Handle grip_{Handle::None};
     int opacity_{255};
+    ImageText text_;
+    std::shared_ptr<ImageTextScan> text_job_;
+    ImageTextAccessibility text_accessibility_;
+    OcrLanguage text_language_{};
+    bool text_hover_tracking_{};
+    bool text_scan_attempted_{};
+    bool text_select_all_{};
 };
 
 } // namespace wsnip::win

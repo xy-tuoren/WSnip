@@ -36,6 +36,7 @@ add_library(wsnip_core STATIC
     src/core/document.cpp
     src/core/formula.cpp
     src/core/image.cpp
+    src/core/image_text.cpp
     src/core/ocr.cpp
     src/core/ocr_table.cpp
     src/core/gif_writer.cpp
@@ -66,6 +67,7 @@ add_library(wsnip_win STATIC
     src/win/image_clipboard.cpp
     src/win/image_filename.cpp
     src/win/image_io.cpp
+    src/win/image_text_scan.cpp
     src/win/long_shot_layout.cpp
     src/win/ocr_engine.cpp
     src/win/mp4_remux.cpp
@@ -115,6 +117,7 @@ add_executable(WSnip WIN32
     src/win/recording_input.cpp
     src/win/audio_capture.cpp
     src/win/pin.cpp
+    src/win/pin_text.cpp
     src/win/shelf.cpp
     src/win/settings.cpp
     src/win/translate_window.cpp
@@ -197,9 +200,16 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipWindowCaptureTests COMMAND WSnipWindowCaptureTests)
     set_tests_properties(WSnipWindowCaptureTests PROPERTIES TIMEOUT 75 SKIP_RETURN_CODE 77 LABELS desktop)
+    add_executable(WSnipLiveTextTests tests/live_text_desktop.cpp src/win/pin.cpp src/win/pin_text.cpp src/win/history_preview.cpp)
+    target_link_libraries(WSnipLiveTextTests PRIVATE wsnip_win oleacc)
+    if(MINGW)
+        target_link_options(WSnipLiveTextTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipLiveTextTests COMMAND WSnipLiveTextTests)
+    set_tests_properties(WSnipLiveTextTests PROPERTIES TIMEOUT 50 SKIP_RETURN_CODE 77 LABELS desktop)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipVisualSnapTests WSnipWindowCaptureTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipVisualSnapTests WSnipWindowCaptureTests WSnipLiveTextTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

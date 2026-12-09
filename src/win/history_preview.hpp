@@ -1,7 +1,7 @@
 #pragma once
 
 #include "win/capture_history.hpp"
-#include "win/preferences.hpp"
+#include "win/image_text_scan.hpp"
 
 #include <functional>
 #include <thread>
@@ -36,6 +36,13 @@ private:
     void settle();
     void update();
     void close();
+    Rect placement() const;
+    std::optional<size_t> text_hit(Point point, bool nearest = false) const;
+    void start_text_scan(bool select_all);
+    void finish_text_scan(WPARAM ticket);
+    void clear_text();
+    void text_changed(bool announce);
+    void focus_text();
 
     HWND host_;
     CaptureHistory& history_;
@@ -57,7 +64,14 @@ private:
     Job pending_{Job::Idle};
     Job running_{Job::Idle};
     Image decoded_;
-    Image preview_;
+    std::shared_ptr<const Image> preview_;
+    std::shared_ptr<ImageTextScan> text_scan_;
+    ImageText text_;
+    ImageTextAccessibility text_accessibility_;
+    OcrLanguage text_language_{};
+    bool text_attempted_{};
+    bool text_select_all_{};
+    bool text_dragging_{};
     const wchar_t* status_message_{};
     bool ocr_alternate_{};
     bool closing_{};
