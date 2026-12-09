@@ -1,5 +1,7 @@
 #pragma once
 
+#include "win/service_http.hpp"
+
 #include <windows.h>
 
 #include <functional>
@@ -12,7 +14,7 @@
 namespace wsnip::win {
 
 inline constexpr int translation_text_limit = 12000;
-inline constexpr int translation_endpoint_limit = 2048;
+inline constexpr int translation_endpoint_limit = service_url_limit;
 inline constexpr int translation_model_limit = 128;
 inline constexpr int translation_key_limit = 1200;
 inline constexpr size_t translation_block_limit = 128;
@@ -40,11 +42,8 @@ bool valid_translation_profile(const TranslationProfile& profile);
 bool save_translation_key(const TranslationProfile& profile, std::wstring_view key);
 bool clear_translation_key(const TranslationProfile& profile);
 
-enum class TranslateStatus { Complete, Canceled, Disabled, InvalidProfile, Network, HttpError, InvalidResponse, Limit };
-struct TranslateResult {
-    TranslateStatus status{TranslateStatus::Network};
-    unsigned http_status{};
-};
+using TranslateStatus = ServiceStatus;
+using TranslateResult = ServiceResult;
 
 using TranslationUpdate = std::function<void(std::wstring_view)>;
 TranslateResult request_model_image(const TranslationProfile& profile, std::string_view prompt, std::string_view instruction,

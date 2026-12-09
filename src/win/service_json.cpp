@@ -1,0 +1,46 @@
+#include "win/service_json.hpp"
+
+#include <limits>
+
+namespace wsnip::win {
+
+std::wstring wide(std::string_view input) {
+    if (input.empty() || input.size() > std::numeric_limits<int>::max()) return {};
+    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, input.data(), static_cast<int>(input.size()), nullptr, 0);
+    if (!length) return {};
+    std::wstring result(length, L'\0');
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, input.data(), static_cast<int>(input.size()), result.data(), length)) return {};
+    return result;
+}
+
+std::wstring json_string(json::IJsonObject& object, std::wstring_view name) {
+    const HString key(name);
+    HString value;
+    return SUCCEEDED(object.GetNamedString(key.value, &value.value)) ? value.str() : std::wstring{};
+}
+
+ComPtr<json::IJsonObject> json_object(json::IJsonObject& object, std::wstring_view name) {
+    const HString key(name);
+    ComPtr<json::IJsonObject> value;
+    object.GetNamedObject(key.value, &value);
+    return value;
+}
+
+ComPtr<json::IJsonValueStatics> service_json_factory() {
+    const HString type(L"Windows.Data.Json.JsonValue");
+    ComPtr<json::IJsonValueStatics> factory;
+    RoGetActivationFactory(type.value, IID_PPV_ARGS(&factory));
+    return factory;
+}
+
+ComPtr<json::IJsonObject> parse_json_object(json::IJsonValueStatics& factory, std::wstring_view text) {
+    const HString input(text);
+    ComPtr<json::IJsonValue> parsed;
+    ComPtr<json::IJsonObject> object;
+    boolean valid{};
+    if (!input.value || FAILED(factory.TryParse(input.value, &parsed, &valid)) || !valid || !parsed ||
+        FAILED(parsed->GetObject(&object))) return {};
+    return object;
+}
+
+} // namespace wsnip::win

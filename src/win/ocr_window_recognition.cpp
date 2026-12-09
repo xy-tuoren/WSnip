@@ -14,33 +14,46 @@ bool same_model(const TranslationProfile& a, const TranslationProfile& b) {
 } // namespace
 
 void OcrWindow::refresh_engines() {
-    const auto prior = SendMessageW(engine_, CB_GETCURSEL, 0, 0);
-    std::optional<TranslationProfile> selected;
-    if (prior > 0 && static_cast<size_t>(prior) <= engines_.size()) selected = engines_[prior - 1].connection;
+    std::optional<RemoteEngine> selected;
+    if (const auto* prior = selected_engine()) selected = *prior;
     SendMessageW(engine_, CB_RESETCONTENT, 0, 0);
     SendMessageW(engine_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"Windows 离线", L"Windows offline")));
     engines_.clear();
     size_t index = 0;
+    const auto add = [&](const wchar_t* name, RemoteEngine engine) {
+        if (SendMessageW(engine_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name)) < 0) return;
+        if (selected && selected->index() == engine.index()) {
+            const auto* profile = std::get_if<TranslationProfile>(&engine);
+            const bool match = profile ? same_model(*profile, std::get<TranslationProfile>(*selected)) :
+                std::get<FormulaService>(engine) == std::get<FormulaService>(*selected);
+            if (match) index = engines_.size() + 1;
+        }
+        engines_.push_back(std::move(engine));
+    };
     for (const auto& entry : prefs_.translation_profiles.entries) {
         if (!entry.connection.enabled || !valid_translation_profile(entry.connection)) continue;
         const auto name = std::wstring(prefs_.label(L"模型 · ", L"Model · ")) + entry.display_name(prefs_.chinese());
-        if (SendMessageW(engine_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str())) < 0) continue;
-        engines_.push_back(entry);
-        if (selected && same_model(*selected, entry.connection)) index = engines_.size();
+        add(name.c_str(), entry.connection);
+    }
+    if (mode_ == OcrMode::Formula) {
+        for (const auto service : {FormulaService::SimpleTex, FormulaService::Mathpix}) {
+            if (formula_service_configured(service)) add(formula_service_name(service), service);
+        }
     }
     SendMessageW(engine_, CB_SETCURSEL, index, 0);
     update_engine_button();
 }
 
-bool OcrWindow::model_selected() const {
+const OcrWindow::RemoteEngine* OcrWindow::selected_engine() const {
     const auto index = SendMessageW(engine_, CB_GETCURSEL, 0, 0);
-    return index > 0 && static_cast<size_t>(index) <= engines_.size();
+    if (index <= 0 || static_cast<size_t>(index) > engines_.size()) return nullptr;
+    return &engines_[index - 1];
 }
 
 void OcrWindow::engine_changed() {
     if (worker_.joinable()) return;
     update_engine_button();
-    if (model_selected()) status(L"可将图片发送到所选模型识别。", L"Send this image to the selected model.");
+    if (selected_engine()) status(L"可将图片发送到所选服务识别。", L"Send this image to the selected service.");
     else status(L"已选择 Windows 离线引擎。", L"Windows offline OCR selected.");
 }
 
@@ -48,7 +61,7 @@ void OcrWindow::update_engine_button() {
     const bool busy = worker_.joinable();
     EnableWindow(engine_, !busy);
     EnableWindow(recognize_, !busy || !worker_.get_stop_token().stop_requested());
-    const auto title = busy ? prefs_.label(L"停止识别", L"Stop recognition") : model_selected() ?
+    const auto title = busy ? prefs_.label(L"停止识别", L"Stop recognition") : selected_engine() ?
         prefs_.label(L"发送图片", L"Send image") : prefs_.label(L"重识", L"Recognize again");
     SetWindowTextW(recognize_, title);
 }
@@ -62,35 +75,47 @@ void OcrWindow::recognize_again() {
         status(L"正在停止…", L"Stopping…");
         return;
     }
-    if (!model_selected()) { start_recognition(); return; }
-    const auto index = SendMessageW(engine_, CB_GETCURSEL, 0, 0);
-    const auto& selected = engines_[index - 1].connection;
+    const auto* selected = selected_engine();
+    if (!selected) { start_recognition(); return; }
+    if (const auto* service = std::get_if<FormulaService>(selected)) {
+        if (formula_service_configured(*service)) start_recognition(*selected);
+        else {
+            refresh_engines();
+            status(L"凭据已清除，请重新选择。", L"Credentials were cleared. Select an engine again.");
+        }
+        return;
+    }
+    const auto& model = std::get<TranslationProfile>(*selected);
     const auto& entries = prefs_.translation_profiles.entries;
     const auto current = std::ranges::find_if(entries, [&](const auto& entry) {
-        return entry.connection.enabled && same_model(entry.connection, selected);
+        return entry.connection.enabled && same_model(entry.connection, model);
     });
     if (current == entries.end()) {
         refresh_engines();
         status(L"模型配置已更改，请重新选择。", L"Model settings changed. Select an engine again.");
         return;
     }
-    start_recognition(current->connection);
+    start_recognition(*selected);
 }
 
-void OcrWindow::start_recognition(std::optional<TranslationProfile> profile) {
+void OcrWindow::start_recognition(std::optional<RemoteEngine> remote) {
     const auto language = prefs_.ocr_language;
     const bool formula = mode_ == OcrMode::Formula;
-    const bool scan_codes = !profile && !formula && !codes_scanned_;
+    const bool scan_codes = !remote && !formula && !codes_scanned_;
     pending_ = {};
-    using_model_ = profile.has_value();
+    using_remote_ = remote.has_value();
     started_ = GetTickCount64();
     if (formula) SendMessageW(text_, EM_SETREADONLY, TRUE, 0);
-    if (using_model_) status(L"正在发送图片并识别…", L"Sending image for recognition…");
+    if (using_remote_) status(L"正在发送图片并识别…", L"Sending image for recognition…");
     else if (formula) status(L"正在离线识别公式…", L"Recognizing formula offline…");
     else status(L"正在离线识字…", L"Recognizing text offline…");
-    worker_ = std::jthread([this, hwnd = window_, language, formula, scan_codes, model = std::move(profile)](std::stop_token stop) {
-        if (model) {
-            try { pending_.model = recognize_with_model(*model, source_, mode_, stop); } catch (...) { pending_.model = {}; }
+    worker_ = std::jthread([this, hwnd = window_, language, formula, scan_codes, remote = std::move(remote)](std::stop_token stop) {
+        if (remote) {
+            try {
+                if (const auto* model = std::get_if<TranslationProfile>(&*remote))
+                    pending_.remote = recognize_with_model(*model, source_, mode_, stop);
+                else pending_.remote = recognize_with_formula_service(std::get<FormulaService>(*remote), source_, stop);
+            } catch (...) { pending_.remote = {}; }
         } else {
             const auto tag = language == OcrLanguage::Chinese ? L"zh-Hans" : language == OcrLanguage::English ? L"en-US" : L"";
             try { pending_.offline = formula ? recognize_formula(source_, stop, tag) : recognize_text(source_, stop, tag); }
@@ -111,7 +136,7 @@ void OcrWindow::show_progress() {
     const auto seconds = (GetTickCount64() - started_) / 1000;
     if (seconds < 2) return;
     wchar_t label[96]{};
-    const auto format = using_model_ ? prefs_.label(L"正在用模型识别… %llu 秒", L"Recognizing with the model… %llu s") :
+    const auto format = using_remote_ ? prefs_.label(L"正在识别… %llu 秒", L"Recognizing… %llu s") :
         mode_ == OcrMode::Formula ? prefs_.label(L"正在离线识别公式… %llu 秒", L"Recognizing formula offline… %llu s") :
                                    prefs_.label(L"正在离线识字… %llu 秒", L"Recognizing text offline… %llu s");
     swprintf_s(label, format, seconds);
@@ -139,7 +164,7 @@ void OcrWindow::ready() {
             layout();
         }
     }
-    if (using_model_) finish_model(std::move(completed.model));
+    if (using_remote_) finish_remote(std::move(completed.remote));
     else finish_offline(std::move(completed.offline));
 }
 
@@ -200,27 +225,27 @@ void OcrWindow::finish_offline(OcrResult result) {
     }
 }
 
-void OcrWindow::finish_model(VisionResult result) {
+void OcrWindow::finish_remote(VisionResult result) {
     switch (result.request.status) {
     case TranslateStatus::Complete:
         if (mode_ == OcrMode::Formula) {
             SetWindowTextW(text_, result.text.c_str());
             update_formula_preview();
         } else set_text_result(std::move(result.text));
-        status(L"模型识别已完成 · 请对照原图核对", L"Model recognition complete · check against the source");
+        status(L"识别已完成 · 请对照原图核对", L"Recognition complete · check against the source");
         return;
     case TranslateStatus::HttpError: {
         wchar_t message[96]{};
-        swprintf_s(message, prefs_.label(L"模型请求失败 (HTTP %u)", L"Model request failed (HTTP %u)"), result.request.http_status);
+        swprintf_s(message, prefs_.label(L"识别请求失败 (HTTP %u)", L"Recognition request failed (HTTP %u)"), result.request.http_status);
         status(message, message);
         return;
     }
     case TranslateStatus::Canceled: status(L"已停止识别", L"Recognition stopped"); return;
     case TranslateStatus::Disabled:
-    case TranslateStatus::InvalidProfile: status(L"请在「模型与服务」核对设置。", L"Check the configuration in Models & services."); return;
+    case TranslateStatus::InvalidProfile: status(L"请在设置中核对服务配置。", L"Check the service configuration in Settings."); return;
     case TranslateStatus::Limit: status(L"图片或结果超出上限。可缩小选区重试。", L"Image or result exceeds the limit. Try a smaller selection."); return;
-    case TranslateStatus::InvalidResponse: status(L"模型没有返回有效的识别结果。", L"The model returned no valid recognition result."); return;
-    case TranslateStatus::Network: status(L"无法完成模型请求。可重试。", L"Couldn't complete the model request. Try again."); return;
+    case TranslateStatus::InvalidResponse: status(L"服务没有返回有效的识别结果。", L"The service returned no valid recognition result."); return;
+    case TranslateStatus::Network: status(L"无法完成识别请求。可重试。", L"Couldn't complete the recognition request. Try again."); return;
     }
 }
 

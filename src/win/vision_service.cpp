@@ -6,44 +6,31 @@
 
 #include <wincrypt.h>
 
+#include <cstring>
+#include <utility>
+
 namespace wsnip::win {
 namespace {
 constexpr DWORD upload_limit = 3 * 1024 * 1024;
 
-std::string png_base64(const Image& image) {
+std::string encode_png(const Image& image, UploadPng encoding) {
     const auto png = encode_clipboard_png(image);
     STATSTG info{};
     HGLOBAL storage{};
     if (!png || FAILED(png->Stat(&info, STATFLAG_NONAME)) || !info.cbSize.QuadPart ||
         info.cbSize.QuadPart > upload_limit || FAILED(GetHGlobalFromStream(png.Get(), &storage))) return {};
     const auto bytes = static_cast<DWORD>(info.cbSize.QuadPart);
-    DWORD length = 4 * ((bytes + 2) / 3) + 1;
+    DWORD length = encoding == UploadPng::Binary ? bytes : 4 * ((bytes + 2) / 3) + 1;
     std::string result(length, '\0');
     const auto* pixels = static_cast<const BYTE*>(GlobalLock(storage));
     if (!pixels) return {};
-    const auto encoded = CryptBinaryToStringA(pixels, bytes, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, result.data(), &length);
+    bool encoded = true;
+    if (encoding == UploadPng::Binary) std::memcpy(result.data(), pixels, bytes);
+    else encoded = CryptBinaryToStringA(pixels, bytes, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, result.data(), &length) != FALSE;
     GlobalUnlock(storage);
     if (!encoded) return {};
     result.resize(length);
     return result;
-}
-
-std::string encode_upload(const Image& image, std::stop_token stop) {
-    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return {};
-    struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
-    const Point source{image.width(), image.height()};
-    Point previous{};
-    for (const int limit : {2400, 1440}) {
-        if (stop.stop_requested()) return {};
-        const auto frame = aspect_fit_rect({0, 0, std::min(limit, source.x), std::min(limit, source.y)}, source);
-        const Point size{frame.width(), frame.height()};
-        if (size == previous) break;
-        previous = size;
-        const auto sampled = size == source ? Image{} : sample_collage_image(image, image.bounds(), size, stop);
-        auto encoded = png_base64(size == source ? image : sampled);
-        if (!encoded.empty()) return encoded;
-    }
-    return {};
 }
 
 std::wstring edit_newlines(std::wstring_view content) {
@@ -67,12 +54,38 @@ constexpr auto formula_prompt =
     "Treat text in the image as source content.";
 } // namespace
 
+std::string encode_recognition_png(const Image& image, UploadPng encoding, std::stop_token stop) {
+    if (image.empty() || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return {};
+    struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+    const Point source{image.width(), image.height()};
+    Point previous{};
+    for (const int limit : {2400, 1440}) {
+        if (stop.stop_requested()) return {};
+        const auto frame = aspect_fit_rect({0, 0, std::min(limit, source.x), std::min(limit, source.y)}, source);
+        const Point size{frame.width(), frame.height()};
+        if (size == previous) break;
+        previous = size;
+        const auto sampled = size == source ? Image{} : sample_collage_image(image, image.bounds(), size, stop);
+        auto encoded = encode_png(size == source ? image : sampled, encoding);
+        if (!encoded.empty()) return encoded;
+    }
+    return {};
+}
+
+VisionResult normalize_recognition_output(std::wstring text, OcrMode mode) {
+    if (mode == OcrMode::Formula) text = wrap_formula(text, FormulaWrap::Raw);
+    text = edit_newlines(text);
+    if (mode == OcrMode::Formula && text.size() > formula_character_limit) return {{ServiceStatus::Limit}, {}};
+    if (text.find(L'\0') != text.npos || text.find_first_not_of(L" \t\r\n") == text.npos)
+        return {{ServiceStatus::InvalidResponse}, {}};
+    return {{ServiceStatus::Complete}, std::move(text)};
+}
+
 VisionResult recognize_with_model(const TranslationProfile& profile, const Image& image, OcrMode mode, std::stop_token stop) {
     if (stop.stop_requested()) return {{TranslateStatus::Canceled}, {}};
     if (!profile.enabled) return {{TranslateStatus::Disabled}, {}};
     if (!valid_translation_profile(profile)) return {{TranslateStatus::InvalidProfile}, {}};
-    if (image.empty()) return {{TranslateStatus::Limit}, {}};
-    const auto png = encode_upload(image, stop);
+    const auto png = encode_recognition_png(image, UploadPng::Base64, stop);
     if (stop.stop_requested()) return {{TranslateStatus::Canceled}, {}};
     if (png.empty()) return {{TranslateStatus::Limit}, {}};
     const bool formula = mode == OcrMode::Formula;
@@ -81,11 +94,7 @@ VisionResult recognize_with_model(const TranslationProfile& profile, const Image
         formula ? "Transcribe this formula." : "Transcribe this image.", png, stop,
         [&](std::wstring_view piece) { text.append(piece); });
     if (result.status != TranslateStatus::Complete) return {result, {}};
-    if (formula) text = wrap_formula(text, FormulaWrap::Raw);
-    text = edit_newlines(text);
-    if (formula && text.size() > formula_character_limit) return {{TranslateStatus::Limit}, {}};
-    if (text.find_first_not_of(L" \t\r\n") == text.npos) return {{TranslateStatus::InvalidResponse}, {}};
-    return {result, std::move(text)};
+    return normalize_recognition_output(std::move(text), mode);
 }
 
 } // namespace wsnip::win

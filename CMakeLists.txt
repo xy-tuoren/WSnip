@@ -59,6 +59,7 @@ add_library(wsnip_win STATIC
     src/win/control_probe.cpp
     src/win/graphics.cpp
     src/win/formula_preview.cpp
+    src/win/formula_service.cpp
     src/win/clip_reader.cpp
     src/win/clip_export.cpp
     src/win/clip_gif_export.cpp
@@ -78,6 +79,8 @@ add_library(wsnip_win STATIC
     src/win/screen.cpp
     src/win/screenshot_translation.cpp
     src/win/selection_view.cpp
+    src/win/service_http.cpp
+    src/win/service_json.cpp
     src/win/shelf_items.cpp
     src/win/speech_playback.cpp
     src/win/text_note.cpp
@@ -105,6 +108,7 @@ add_executable(WSnip WIN32
     src/win/clip_previews.cpp
     src/win/clip_snapshot.cpp
     src/win/filename_settings.cpp
+    src/win/formula_settings.cpp
     src/win/history_menu.cpp
     src/win/history_preview.cpp
     src/win/input_translation.cpp

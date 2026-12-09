@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include "win/formula_service.hpp"
 #include "win/screenshot_translation.hpp"
 #include "win/translation_history.hpp"
 #include "win/translation_profiles.hpp"
@@ -84,9 +85,10 @@ bool carries_png(std::string_view request, std::string_view prefix, wsnip::Point
 class Server {
 public:
     using Handler = std::function<void(SOCKET)>;
+    using CheckRequest = std::function<bool(std::string_view)>;
     explicit Server(Handler handler, std::string expected = chat_input,
                     TranslationProtocol protocol = TranslationProtocol::ChatCompletions,
-                    std::string expected_prompt = {}, wsnip::Point png_size = {}) : protocol_(protocol) {
+                    std::string expected_prompt = {}, wsnip::Point png_size = {}, CheckRequest verify = {}) : protocol_(protocol) {
         listener_.value = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         check(listener_.value != INVALID_SOCKET, "Couldn't create a loopback listener");
         sockaddr_in addr{};
@@ -106,7 +108,8 @@ public:
         if (protocol == TranslationProtocol::Gemini) endpoint_ += L"/proxy/v1/models/";
         else endpoint_.append(path.begin(), path.end());
         worker_ = std::jthread([this, handler = std::move(handler), expected = std::move(expected),
-                               expected_prompt = std::move(expected_prompt), path, png_size, image](std::stop_token stop) {
+                               expected_prompt = std::move(expected_prompt), path, png_size, image,
+                               verify = std::move(verify)](std::stop_token stop) {
             fd_set ready{};
             bool connected = false;
             for (int i = 0; i < 100 && !stop.stop_requested(); ++i) {
@@ -123,6 +126,12 @@ public:
             DWORD milliseconds = 1200;
             setsockopt(client.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&milliseconds), sizeof(milliseconds));
             const auto request = read_request(client.value);
+            if (verify) {
+                if (!verify(request)) return;
+                seen_ = true;
+                handler(client.value);
+                return;
+            }
             const bool gemini = protocol_ == TranslationProtocol::Gemini;
             if (!request.starts_with("POST " + std::string(path) + " HTTP/") ||
                 (!gemini && request.find(image ? "\"stream\":false" : "\"stream\":true") == request.npos) ||
@@ -303,6 +312,81 @@ void image_recognition() {
     const auto stopped = recognize_with_model(waiting.profile(), image, OcrMode::Text, stop.get_token());
     check(waiting.request_received() && stopped.request.status == TranslateStatus::Canceled && stopped.text.empty(),
           "Cancel an image request with an outstanding response");
+}
+
+void formula_services() {
+    constexpr auto headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+    constexpr auto chat = TranslationProtocol::ChatCompletions;
+    constexpr auto simpletex = FormulaService::SimpleTex;
+    constexpr auto mathpix = FormulaService::Mathpix;
+    const wsnip::Image image(56, 35, 0xff416d92u);
+    const auto header = [](std::string_view request, std::string_view name) -> std::string_view {
+        const auto start = request.find(name);
+        const auto boundary = request.find("\r\n\r\n");
+        if (start == request.npos || start >= boundary) return {};
+        const auto field = request.substr(start + name.size());
+        return field.substr(0, field.find("\r\n"));
+    };
+    const auto simpletex_file = [&](std::string_view request) {
+        const auto boundary = header(request, "\r\nContent-Type: multipart/form-data; boundary=");
+        return request.starts_with("POST /api/latex_ocr HTTP/") && !boundary.empty() &&
+            request.find("\r\n\r\n--" + std::string(boundary) + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"formula.png\"") != request.npos &&
+            request.find("Content-Type: image/png\r\n\r\n\x89PNG\r\n\x1a\n") != request.npos &&
+            request.ends_with("\r\n--" + std::string(boundary) + "--\r\n");
+    };
+    Server uat([](SOCKET client) {
+        write_all(client, headers);
+        write_all(client, R"json({"status":true,"res":{"latex":"$$\\frac{a}{b}$$"}})json");
+    }, {}, chat, {}, {}, [&](std::string_view request) {
+        return simpletex_file(request) && header(request, "\r\ntoken: ") == "fixture-uat";
+    });
+    auto endpoint = parse_service_url(uat.profile().endpoint);
+    endpoint.path = L"/api/latex_ocr";
+    const auto uat_result = request_formula(simpletex, endpoint, {}, L"fixture-uat", image, {});
+    check(uat.request_received() && uat_result.request.status == ServiceStatus::Complete && uat_result.text == LR"(\frac{a}{b})",
+          "SimpleTex UAT must upload a PNG file and unwrap the returned formula");
+
+    Server signed_app([](SOCKET client) {
+        write_all(client, headers);
+        write_all(client, R"json({"status":true,"res":{"latex":"[EMPTY]"}})json");
+    }, {}, chat, {}, {}, [&](std::string_view request) {
+        if (!simpletex_file(request) || request.find("fixture-secret") != request.npos ||
+            header(request, "\r\napp-id: ") != "fixture-app" || !header(request, "\r\ntoken: ").empty()) return false;
+        const auto nonce = header(request, "\r\nrandom-str: ");
+        const auto time = header(request, "\r\ntimestamp: ");
+        if (nonce.size() != 16 || time.empty() || time.find_first_not_of("0123456789") != time.npos) return false;
+        const auto fields = "app-id=fixture-app&random-str=" + std::string(nonce) + "&timestamp=" + std::string(time) + "&secret=fixture-secret";
+        std::array<BYTE, 16> digest{};
+        DWORD length = static_cast<DWORD>(digest.size());
+        if (!CryptHashCertificate(0, CALG_MD5, 0, reinterpret_cast<const BYTE*>(fields.data()), static_cast<DWORD>(fields.size()),
+            digest.data(), &length) || length != digest.size()) return false;
+        std::string hex;
+        constexpr auto digits = "0123456789abcdef";
+        for (auto byte : digest) { hex += digits[byte >> 4]; hex += digits[byte & 15]; }
+        return header(request, "\r\nsign: ") == hex;
+    });
+    endpoint = parse_service_url(signed_app.profile().endpoint);
+    endpoint.path = L"/api/latex_ocr";
+    const auto signed_result = request_formula(simpletex, endpoint, L"fixture-app", L"fixture-secret", image, {});
+    check(signed_app.request_received() && signed_result.request.status == ServiceStatus::InvalidResponse && signed_result.text.empty(),
+          "SimpleTex App authentication signs the documented fields without sending its secret and rejects the no-formula marker");
+
+    Server math([](SOCKET client) {
+        write_all(client, headers);
+        write_all(client, R"json({"latex_styled":"\\[\\sqrt{x_1}\\]","text":"fallback"})json");
+    }, {}, chat, {}, {}, [&](std::string_view request) {
+        return request.starts_with("POST /v3/text HTTP/") &&
+            header(request, "\r\napp_id: ") == "fixture-id" && header(request, "\r\napp_key: ") == "fixture-key" &&
+            carries_png(request, "\"src\":\"data:image/png;base64,", {image.width(), image.height()}) &&
+            request.find("\"improve_mathpix\":false") != request.npos;
+    });
+    endpoint = parse_service_url(math.profile().endpoint);
+    endpoint.path = L"/v3/text";
+    const auto invalid_key = request_formula(mathpix, endpoint, L"fixture-id", L"injected\r\nheader", image, {});
+    check(invalid_key.request.status == ServiceStatus::InvalidProfile && !math.request_received(), "Reject malformed credentials before upload");
+    const auto math_result = request_formula(mathpix, endpoint, L"fixture-id", L"fixture-key", image, {});
+    check(math.request_received() && math_result.request.status == ServiceStatus::Complete && math_result.text == LR"(\sqrt{x_1})",
+          "Mathpix posts only the intended image and reads styled LaTeX when available");
 }
 
 void gemini_stream() {
@@ -597,6 +681,7 @@ int main() {
         other_protocol_streams();
         other_protocol_json();
         image_recognition();
+        formula_services();
         gemini_stream();
         gemini_failures();
         text_tasks();
@@ -607,7 +692,7 @@ int main() {
         patch_rendering();
         stored_profiles();
         translation_history();
-        std::cout << "Translation, vision recognition, screenshot rendering, profile storage and in-memory history passed\n";
+        std::cout << "Translation, vision recognition, formula services, screenshot rendering, profile storage and in-memory history passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

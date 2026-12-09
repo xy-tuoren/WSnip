@@ -1,0 +1,37 @@
+#pragma once
+
+#include <windows.h>
+#include <roapi.h>
+#include <windows.data.json.h>
+#include <winstring.h>
+#include <wrl/client.h>
+
+#include <string>
+#include <string_view>
+
+namespace wsnip::win {
+
+using Microsoft::WRL::ComPtr;
+namespace json = ABI::Windows::Data::Json;
+
+struct HString {
+    HSTRING value{};
+    HString() = default;
+    explicit HString(std::wstring_view text) { WindowsCreateString(text.data(), static_cast<UINT32>(text.size()), &value); }
+    HString(const HString&) = delete;
+    HString& operator=(const HString&) = delete;
+    ~HString() { WindowsDeleteString(value); }
+    std::wstring str() const {
+        UINT32 length{};
+        const auto* data = WindowsGetStringRawBuffer(value, &length);
+        return {data, length};
+    }
+};
+
+std::wstring wide(std::string_view utf8);
+ComPtr<json::IJsonValueStatics> service_json_factory();
+ComPtr<json::IJsonObject> parse_json_object(json::IJsonValueStatics& factory, std::wstring_view text);
+std::wstring json_string(json::IJsonObject& object, std::wstring_view name);
+ComPtr<json::IJsonObject> json_object(json::IJsonObject& object, std::wstring_view name);
+
+} // namespace wsnip::win

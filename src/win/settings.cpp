@@ -1,5 +1,6 @@
 #include "win/settings.hpp"
 #include "win/filename_settings.hpp"
+#include "win/formula_settings.hpp"
 #include "win/messages.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
@@ -21,7 +22,8 @@ enum ControlId {
     ResetId, CloseId, RecordingCursorId, OcrPresentationId, OcrLanguageId, TranslationEnabled, TranslationEndpoint,
     TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
     FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, TranslationProtocolId, TranslationServiceId,
-    TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel, InputTranslationTarget, SelectionBubbleId, ShortcutFirst = 140,
+    TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel,
+    InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -334,6 +336,9 @@ void Settings::build(bool keep_draft) {
               {38, 358, 703, 386}, prefs_.selection_bubble);
         label(L"拖选或双击选词后，点击译标才会发起翻译。",
               L"After dragging or double-clicking to select text, click the button to translate.", {38, 391, 703, 424});
+        label(L"公式识别服务", L"Formula services", {38, 428, 271, 456});
+        button(SimpleTexSettings, L"SimpleTex…", L"SimpleTex…", {287, 428, 420, 456});
+        button(MathpixSettings, L"Mathpix…", L"Mathpix…", {433, 428, 566, 456});
     } else {
         label(L"翻译服务", L"Translation service", {38, 102, 212, 130});
         const auto selector = child(WC_COMBOBOXW, L"", {215, 103, 523, 267}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, TranslationServiceId);
@@ -534,6 +539,10 @@ void Settings::translation_command(int id) {
 
 void Settings::command(int id, int notice, HWND control) {
     if (id == IDCANCEL || (id == CloseId && notice == BN_CLICKED)) { close(); return; }
+    if (notice == BN_CLICKED && (id == SimpleTexSettings || id == MathpixSettings)) {
+        edit_formula_credentials(hwnd_, prefs_, id == SimpleTexSettings ? FormulaService::SimpleTex : FormulaService::Mathpix);
+        return;
+    }
     if (id == TranslationEndpoint && notice == EN_CHANGE) {
         if (GetWindowTextLengthW(GetDlgItem(hwnd_, TranslationKey))) clear_key_edit(hwnd_);
         return;

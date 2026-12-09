@@ -2,11 +2,12 @@
 
 #include "core/barcode.hpp"
 #include "win/formula_preview.hpp"
+#include "win/formula_service.hpp"
 #include "win/preferences.hpp"
-#include "win/vision_service.hpp"
 
 #include <optional>
 #include <thread>
+#include <variant>
 
 namespace wsnip::win {
 
@@ -23,9 +24,10 @@ public:
 private:
     static constexpr UINT recognition_ready = WM_APP + 47;
     static constexpr UINT_PTR progress_timer = 2;
+    using RemoteEngine = std::variant<TranslationProfile, FormulaService>;
     struct RecognitionResult {
         OcrResult offline;
-        VisionResult model;
+        VisionResult remote;
         std::vector<BarcodeHit> codes;
         bool scanned_codes{};
     };
@@ -43,16 +45,16 @@ private:
     void select_text_line();
     void pan_preview(int steps);
     void refresh_engines();
-    bool model_selected() const;
+    const RemoteEngine* selected_engine() const;
     void engine_changed();
     void update_engine_button();
     void recognize_again();
-    void start_recognition(std::optional<TranslationProfile> profile = std::nullopt);
+    void start_recognition(std::optional<RemoteEngine> remote = std::nullopt);
     void show_progress();
     void ready();
     void set_text_result(std::wstring text, OcrResult result = {});
     void finish_offline(OcrResult result);
-    void finish_model(VisionResult result);
+    void finish_remote(VisionResult result);
     void copy_result(bool selection);
     void copy_table();
     void update_formula_preview();
@@ -98,7 +100,7 @@ private:
     std::wstring recognized_;
     OcrResult result_;
     std::vector<BarcodeHit> codes_;
-    std::vector<NamedTranslationProfile> engines_;
+    std::vector<RemoteEngine> engines_;
     RecognitionResult pending_;
     std::optional<size_t> active_line_;
     std::jthread worker_;
@@ -109,7 +111,7 @@ private:
     bool table_ready_{};
     bool codes_ready_{};
     bool codes_scanned_{};
-    bool using_model_{};
+    bool using_remote_{};
     bool review_long_{};
     bool reviewing_{};
     bool closing_{};

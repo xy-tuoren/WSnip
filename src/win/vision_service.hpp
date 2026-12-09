@@ -6,10 +6,13 @@
 namespace wsnip::win {
 
 struct VisionResult {
-    TranslateResult request;
+    ServiceResult request;
     std::wstring text;
 };
 
+enum class UploadPng { Binary, Base64 };
+std::string encode_recognition_png(const Image& image, UploadPng encoding, std::stop_token stop);
+VisionResult normalize_recognition_output(std::wstring text, OcrMode mode);
 VisionResult recognize_with_model(const TranslationProfile& profile, const Image& image, OcrMode mode, std::stop_token stop);
 
 } // namespace wsnip::win
