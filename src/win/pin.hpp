@@ -12,6 +12,7 @@ public:
     bool open(Rect captured);
     HWND window() const { return hwnd_; }
     const Image& image() const { return *image_; }
+    int source_dpi() const { return source_dpi_; }
     bool passing_mouse() const { return passthrough_; }
     void set_passthrough(bool enabled);
     void show(bool visible);
@@ -65,6 +66,7 @@ private:
     Rect start_;
     Handle grip_{Handle::None};
     int opacity_{255};
+    int source_dpi_{96};
     ImageText text_;
     std::shared_ptr<ImageTextScan> text_job_;
     ImageTextAccessibility text_accessibility_;

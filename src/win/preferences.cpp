@@ -32,6 +32,7 @@ void Preferences::load() {
     hints = read_number(L"Hints", 1) != 0;
     capture_history = read_number(L"CaptureHistory", 1) != 0;
     recording_cursor = read_number(L"RecordingCursor", 1) != 0;
+    save_at_100_percent = read_number(L"SaveAt100Percent", 0) != 0;
     ocr_presentation = static_cast<OcrPresentation>(std::min<DWORD>(2, read_number(L"OcrPresentation", 0)));
     ocr_language = static_cast<OcrLanguage>(std::min<DWORD>(2, read_number(L"OcrLanguage", 0)));
     translation.endpoint = read_string(L"TranslationEndpoint", translation_endpoint_limit + 1);
@@ -73,6 +74,7 @@ void Preferences::save() const {
     number(L"Hints", hints);
     number(L"CaptureHistory", capture_history);
     number(L"RecordingCursor", recording_cursor);
+    number(L"SaveAt100Percent", save_at_100_percent);
     number(L"OcrPresentation", static_cast<DWORD>(ocr_presentation));
     number(L"OcrLanguage", static_cast<DWORD>(ocr_language));
     number(L"TranslationEnabled", translation.enabled);

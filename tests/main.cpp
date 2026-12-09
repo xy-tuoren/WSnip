@@ -241,6 +241,27 @@ void screenshot_filename() {
         "Collision handling preserves original and new pixels");
     check(std::distance(std::filesystem::directory_iterator(scratch.directory), std::filesystem::directory_iterator{}) == 2,
         "Release the image staging file after successful save");
+    const Image captured(301, 181, 0xff406080);
+    for (const auto format : {ImageFormat::PNG, ImageFormat::JPEG, ImageFormat::BMP, ImageFormat::TIFF}) {
+        const auto scaled = scratch.directory / (std::wstring(L"logical.") + extension(format));
+        check(save_image(captured, format, scaled, ExistingImage::Replace, 144), "Save a 150% capture at 100% scale");
+        check(load_image(scaled).bounds() == Rect{0, 0, 201, 121}, "Image encoder writes the rounded logical dimensions");
+    }
+    const Image translucent(10, 8, 0x80604020);
+    const auto scaled = scratch.directory / L"alpha.png";
+    check(save_image(translucent, ImageFormat::PNG, scaled, ExistingImage::Replace, 192), "Downsample a transparent pin");
+    const auto alpha = load_image(scaled);
+    check(alpha.bounds() == Rect{0, 0, 5, 4} && std::ranges::all_of(alpha.pixels(), [](uint32_t px) { return px == 0x80604020; }),
+          "PNG downsampling preserves premultiplied color and alpha");
+    const auto native = scratch.directory / L"physical.png";
+    check(save_image(captured, ImageFormat::PNG, native, ExistingImage::Replace, 96), "Save at 100% on a standard monitor");
+    check(load_image(native).bounds() == captured.bounds(), "DPI alone never changes the original image or preview");
+    check(quick_save_image(captured, ImageFormat::PNG, scratch.directory, L"capture-{w}x{h}", 144),
+          "Quick save supports logical output dimensions");
+    const auto saved = std::ranges::find_if(std::filesystem::directory_iterator(scratch.directory), std::filesystem::directory_iterator{},
+        [](const auto& entry) { return entry.path().filename().native().starts_with(L"capture-301x181-"); });
+    check(saved != std::filesystem::directory_iterator{} && load_image(saved->path()).bounds() == Rect{0, 0, 201, 121},
+          "A scaled quick save names the original capture dimensions");
 }
 
 void ocr_geometry() {

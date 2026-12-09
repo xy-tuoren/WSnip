@@ -151,7 +151,8 @@ Path default_image_path(const Path& directory, const Image& image, ImageFormat f
     return directory / image_filename(pattern, time, {image.width(), image.height()}, format, true);
 }
 
-bool encode_image(const Image& image, ImageFormat format, IStream& stream) {
+namespace {
+bool encode_at_display_scale(const Image& image, ImageFormat format, IStream& stream, int resize_from_dpi) {
     if (image.empty()) return false;
     const auto wic = imaging_factory();
     if (!wic) return false;
@@ -172,21 +173,44 @@ bool encode_image(const Image& image, ImageFormat format, IStream& stream) {
         value.fltVal = 0.92f;
         options->Write(1, &property, &value);
     }
-    if (FAILED(frame->Initialize(options.Get())) || FAILED(frame->SetSize(w, h))) return false;
+    UINT output_width = w;
+    UINT output_height = h;
+    if (resize_from_dpi > 96) {
+        output_width = static_cast<UINT>(std::max(1, MulDiv(image.width(), 96, resize_from_dpi)));
+        output_height = static_cast<UINT>(std::max(1, MulDiv(image.height(), 96, resize_from_dpi)));
+    }
+    const bool resizing = output_width != w || output_height != h;
+    if (FAILED(frame->Initialize(options.Get())) || FAILED(frame->SetSize(output_width, output_height)) ||
+        (resizing && FAILED(frame->SetResolution(96, 96)))) return false;
     auto pixel_format = format == ImageFormat::JPEG ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
     if (FAILED(frame->SetPixelFormat(&pixel_format))) return false;
     ComPtr<IWICBitmap> source;
     if (FAILED(wic->CreateBitmapFromMemory(w, h, GUID_WICPixelFormat32bppPBGRA, w * 4,
                                          static_cast<UINT>(image.pixels().size_bytes()),
                                          reinterpret_cast<BYTE*>(const_cast<uint32_t*>(image.pixels().data())), &source))) return false;
+    IWICBitmapSource* pixels = source.Get();
+    ComPtr<IWICBitmapScaler> scaler;
+    if (resizing) {
+        // Filter premultiplied pixels before the format conversion so that a
+        // translucent edge does not pick up the color of invisible pixels.
+        if (FAILED(wic->CreateBitmapScaler(&scaler)) ||
+            FAILED(scaler->Initialize(pixels, output_width, output_height, WICBitmapInterpolationModeFant))) return false;
+        pixels = scaler.Get();
+    }
     ComPtr<IWICFormatConverter> converter;
     if (FAILED(wic->CreateFormatConverter(&converter)) ||
-        FAILED(converter->Initialize(source.Get(), pixel_format, WICBitmapDitherTypeNone,
+        FAILED(converter->Initialize(pixels, pixel_format, WICBitmapDitherTypeNone,
                                      nullptr, 0, WICBitmapPaletteTypeCustom))) return false;
     return SUCCEEDED(frame->WriteSource(converter.Get(), nullptr)) && SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
 }
 
-bool save_image(const Image& image, ImageFormat format, const Path& path, ExistingImage existing) {
+} // namespace
+
+bool encode_image(const Image& image, ImageFormat format, IStream& stream) {
+    return encode_at_display_scale(image, format, stream, 96);
+}
+
+bool save_image(const Image& image, ImageFormat format, const Path& path, ExistingImage existing, int resize_from_dpi) {
     if (image.empty() || path.empty()) return false;
     std::error_code error;
     if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path(), error);
@@ -203,7 +227,8 @@ bool save_image(const Image& image, ImageFormat format, const Path& path, Existi
     ComPtr<IStream> stream;
     if (FAILED(SHCreateStreamOnFileEx(temporary.c_str(), STGM_WRITE | STGM_SHARE_EXCLUSIVE | STGM_CREATE,
                                       FILE_ATTRIBUTE_NORMAL, TRUE, nullptr, &stream))) return false;
-    const bool written = encode_image(image, format, *stream.Get()) && SUCCEEDED(stream->Commit(STGC_DEFAULT));
+    const bool written = encode_at_display_scale(image, format, *stream.Get(), resize_from_dpi) &&
+        SUCCEEDED(stream->Commit(STGC_DEFAULT));
     stream.Reset();
     if (!written) return false;
     const auto publish = [&](const Path& destination, DWORD flags) {
@@ -222,9 +247,9 @@ bool save_image(const Image& image, ImageFormat format, const Path& path, Existi
     }
 }
 
-bool quick_save_image(const Image& image, ImageFormat format, const Path& folder, std::wstring_view pattern) {
+bool quick_save_image(const Image& image, ImageFormat format, const Path& folder, std::wstring_view pattern, int resize_from_dpi) {
     if (!folder.is_absolute()) return false;
-    return save_image(image, format, default_image_path(folder, image, format, pattern), ExistingImage::KeepBoth);
+    return save_image(image, format, default_image_path(folder, image, format, pattern), ExistingImage::KeepBoth, resize_from_dpi);
 }
 
 Image load_image(const Path& path, Point limit) {
@@ -260,14 +285,15 @@ Path choose_image_destination(HWND owner, const Path& folder, ImageFormat& forma
     return dialog_result(*dialog.Get(), &status);
 }
 
-bool save_dialog(HWND owner, const Image& image, const Path& folder, ImageFormat format, bool chinese, std::wstring_view pattern) {
+bool save_dialog(HWND owner, const Image& image, const Path& folder, ImageFormat format, bool chinese,
+                 std::wstring_view pattern, int resize_from_dpi) {
     HRESULT status{};
     SYSTEMTIME time{};
     GetLocalTime(&time);
     const auto name = Path(image_filename(pattern, time, {image.width(), image.height()}, format)).stem();
     const auto path = choose_image_destination(owner, folder, format, chinese ? L"保存截图" : L"Save screenshot", name.c_str(), status);
     if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return true;
-    return SUCCEEDED(status) && save_image(image, format, path);
+    return SUCCEEDED(status) && save_image(image, format, path, ExistingImage::Replace, resize_from_dpi);
 }
 
 Path choose_folder(HWND owner, const Path& initial, bool chinese) {

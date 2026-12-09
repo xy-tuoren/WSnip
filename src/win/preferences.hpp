@@ -32,6 +32,7 @@ struct Preferences {
     bool hints{true};
     bool capture_history{true};
     bool recording_cursor{true};
+    bool save_at_100_percent{};
     OcrPresentation ocr_presentation{OcrPresentation::Automatic};
     OcrLanguage ocr_language{OcrLanguage::Profile};
     TranslationProfile translation;

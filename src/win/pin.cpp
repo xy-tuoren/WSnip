@@ -119,6 +119,7 @@ Pin::~Pin() {
 
 bool Pin::open(Rect captured) {
     if (image_->empty() || !graphics_.open()) return false;
+    source_dpi_ = capture_dpi(captured);
     WNDCLASSEXW cls{};
     cls.cbSize = sizeof(cls);
     cls.lpfnWndProc = dispatch;
@@ -434,6 +435,7 @@ void Pin::menu(Point screen) {
     const auto selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, screen.x, screen.y, 0, hwnd_, nullptr);
     DestroyMenu(menu);
     PostMessageW(host_, WM_NULL, 0, 0);
+    const int resize_from_dpi = prefs_.save_at_100_percent ? source_dpi_ : 96;
     switch (selected) {
     case SelectText: start_text_scan(true); break;
     case CopyText: copy_selected_text(); break;
@@ -441,11 +443,11 @@ void Pin::menu(Point screen) {
         if (!copy_image(hwnd_, image())) notify_failure(L"复制图片失败。", L"Couldn't copy the image.");
         break;
     case Save:
-        if (!quick_save_image(image(), prefs_.format, prefs_.folder, prefs_.image_template))
+        if (!quick_save_image(image(), prefs_.format, prefs_.folder, prefs_.image_template, resize_from_dpi))
             notify_failure(L"保存图片失败。", L"Couldn't save the image.");
         break;
     case SaveAs:
-        if (!save_dialog(hwnd_, image(), prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template))
+        if (!save_dialog(hwnd_, image(), prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, resize_from_dpi))
             notify_failure(L"保存图片失败。", L"Couldn't save the image.");
         break;
     case Edit: case Crop: PostMessageW(host_, pin_edit, selected == Crop, reinterpret_cast<LPARAM>(hwnd_)); break;

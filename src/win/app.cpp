@@ -536,7 +536,8 @@ void App::full_screen() {
     const bool copy = action != FullscreenAction::Save;
     const bool save = action != FullscreenAction::Copy;
     const bool copied = copy && clipboard_.copy(host_, image);
-    const bool saved = save && quick_save_image(image, prefs_.format, prefs_.folder, prefs_.image_template);
+    const int resize_from_dpi = save && prefs_.save_at_100_percent ? capture_dpi(region) : 96;
+    const bool saved = save && quick_save_image(image, prefs_.format, prefs_.folder, prefs_.image_template, resize_from_dpi);
     if (prefs_.capture_history) history_.record(std::move(image));
     if (copied || saved) last_ = region;
 
@@ -719,14 +720,15 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
         if (prefs_.capture_history) history_.record_copy(image);
         add_pin(std::move(image), region);
         return;
-    case Output::Save:
-        if (!quick_save_image(image, prefs_.format, prefs_.folder, prefs_.image_template))
-            report(L"无法保存截图。", L"Couldn't save the screenshot.");
+    case Output::Save: case Output::SaveAs: {
+        int resize_from_dpi = 96;
+        if (prefs_.save_at_100_percent) resize_from_dpi = pin ? pin->source_dpi() : capture_dpi(region);
+        const bool saved = action == Output::Save
+            ? quick_save_image(image, prefs_.format, prefs_.folder, prefs_.image_template, resize_from_dpi)
+            : save_dialog(host_, image, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, resize_from_dpi);
+        if (!saved) report(L"无法保存截图。", L"Couldn't save the screenshot.");
         break;
-    case Output::SaveAs:
-        if (!save_dialog(host_, image, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template))
-            report(L"无法保存截图。", L"Couldn't save the screenshot.");
-        break;
+    }
     case Output::Scroll: case Output::Record: case Output::Rotate: case Output::Flip: return;
     }
     if (prefs_.capture_history) history_.record(std::move(image));
