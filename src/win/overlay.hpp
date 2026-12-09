@@ -143,6 +143,7 @@ private:
     void key(UINT key, bool repeated, std::optional<UINT> registered_modifiers = {});
     void act(Item item);
     void switch_tool(Tool tool);
+    void adjust_thickness(int delta);
     void begin_text(Point local, std::optional<size_t> existing = {});
     void end_text(bool accept);
     bool regular_capture() const { return screenshot_canvas() && !start_action_; }

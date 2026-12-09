@@ -760,6 +760,15 @@ void annotations() {
     doc.replace(0, doc.marks()[0]->moved({0, 50}));
     check(!doc.can_redo() && doc.hit({51, 60}, 0) == 0, "moving a mark drops the redo branch");
     check(!doc.hit({51, 10}, 0), "move removes old geometry");
+    doc.push(line_mark(Tool::Arrow, {1, 3}, {10, 3}));
+    const auto before_clear = doc.marks();
+    doc.clear();
+    doc.clear();
+    check(doc.marks().empty(), "clear removes all annotations");
+    doc.undo();
+    check(doc.marks() == before_clear, "one undo restores every cleared annotation in order");
+    doc.redo();
+    check(doc.marks().empty(), "redo clears the annotations again");
 
     Document history;
     for (int i = 0; i < 117; ++i) history.push(line_mark(Tool::Line, {0, i}, {10, i}));

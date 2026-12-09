@@ -184,8 +184,8 @@ std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKey
     case Item::MatchWindow:
         return caption(chinese ? L"对齐窗口" : L"Align window", key(CanvasAction::MatchWindow)) +
             (chinese ? L" / 独立截图 · Alt+" : L" / Capture window · Alt+") + key(CanvasAction::MatchWindow);
-    case Item::Thinner: return chinese ? L"减小笔触" : L"Thinner";
-    case Item::Thicker: return chinese ? L"增大笔触" : L"Thicker";
+    case Item::Thinner: return chinese ? L"减小笔触  [ / -" : L"Thinner  [ / -";
+    case Item::Thicker: return chinese ? L"增大笔触  ] / =" : L"Thicker  ] / =";
     case Item::Capsule:
         return keys ? caption(chinese ? L"文字胶囊" : L"Text capsule", key(CanvasAction::Capsule)) :
             chinese ? L"文字胶囊" : L"Text capsule";

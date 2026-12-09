@@ -47,6 +47,7 @@ public:
     void push_batch(std::vector<Mark> marks);
     void replace(size_t index, Mark mark);
     void remove(size_t index);
+    void clear();
     void erase(const std::vector<Point>& sweep, float radius);
     std::optional<size_t> hit(Point p, int tolerance) const;
     int next_number() const;

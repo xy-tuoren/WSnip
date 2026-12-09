@@ -142,6 +142,10 @@ void Document::remove(size_t index) {
     commit(std::move(state));
 }
 
+void Document::clear() {
+    if (!marks().empty()) commit({});
+}
+
 std::optional<size_t> Document::hit(Point p, int tolerance) const {
     const auto& state = marks();
     for (size_t i = state.size(); i > 0; --i)

@@ -976,6 +976,13 @@ void Overlay::switch_tool(Tool tool) {
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void Overlay::adjust_thickness(int delta) {
+    const auto next = std::clamp(tools_.thickness + delta, 1, 24);
+    if (next == tools_.thickness) return;
+    tools_.thickness = next;
+    invalidate(unite(selection_, ui_bounds()));
+}
+
 void Overlay::act(Item item) {
     if (tools_.in_place && !in_place_tool_enabled(item, tools_.translation_ready)) return;
     if (is_barcode_item(item)) { show_barcode_menu(item); return; }
@@ -1033,8 +1040,8 @@ void Overlay::act(Item item) {
             update_watermark(!tools_.watermark, prefs_.watermark, prefs_.watermark_preset, date);
             break;
         }
-        case Item::Thinner: tools_.thickness = std::max(1, tools_.thickness - 1); break;
-        case Item::Thicker: tools_.thickness = std::min(24, tools_.thickness + 1); break;
+        case Item::Thinner: adjust_thickness(-1); return;
+        case Item::Thicker: adjust_thickness(1); return;
         case Item::Capsule: tools_.capsule = !tools_.capsule; break;
         default: break;
         }
@@ -1117,6 +1124,15 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
+    if (control && !shift && !alt && key_code == 'A' && regular_capture() && drag_ == Drag::None) {
+        if (repeated) return;
+        if (tools_.focus) {
+            tools_.focus.reset();
+            announce_focus();
+        }
+        update_selection(frozen_->bounds());
+        return;
+    }
     if ((key_code == VK_OEM_4 || key_code == VK_OEM_6) && selection_.empty() && auto_snap_) {
         cycle_snap_layer(key_code == VK_OEM_4, cursor_);
         return;
@@ -1129,6 +1145,13 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
     if (selection_.empty() && !tentative_.empty() && (key_code == VK_RETURN || (action == CanvasAction::Translate && !control && !editing_pin_)))
         update_selection(snap_at(cursor_, true));
     if (selection_.empty()) return;
+    if (!control && !alt && !start_action_ && !crop_before_ && drag_ == Drag::None) {
+        const int step = shift ? 3 : 1;
+        switch (key_code) {
+        case VK_OEM_4: case VK_OEM_MINUS: adjust_thickness(-step); return;
+        case VK_OEM_6: case VK_OEM_PLUS: adjust_thickness(step); return;
+        }
+    }
     if (key_code >= VK_LEFT && key_code <= VK_DOWN && (!editing_pin_ || cropping_pin_ || crop_before_)) {
         Point delta{};
         const int amount = shift ? 10 : 1;
@@ -1145,7 +1168,13 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
     if (control) {
         if (key_code == 'Z') act(shift ? Item::Redo : Item::Undo);
         else if (key_code == 'Y') act(Item::Redo);
-        else if (key_code == 'S' && !embedded_.source) finish(shift ? Output::SaveAs : Output::Save);
+        else if (shift && !alt && (key_code == VK_DELETE || key_code == VK_BACK) && drag_ == Drag::None) {
+            if (!repeated && !document_.marks().empty()) {
+                document_.clear();
+                selected_.reset();
+                invalidate(unite(selection_, ui_bounds()));
+            }
+        } else if (key_code == 'S' && !embedded_.source) finish(shift ? Output::SaveAs : Output::Save);
         else if (key_code == 'C' && shift && !alt && !embedded_.source) finish(Output::CopyWithPath);
         else if (key_code == 'C' && selected_) copied_mark_ = *document_.marks()[*selected_];
         else if (key_code == 'C' && !embedded_.source) finish(Output::Copy);
