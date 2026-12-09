@@ -530,6 +530,7 @@ int main() {
         const Apartment com;
         for (const bool audio : {false, true}) {
             const ScratchFile file;
+            std::cerr << (audio ? "Encode H.264 and AAC\n" : "Encode H.264\n");
             {
                 Mp4Writer movie;
                 check(movie.open(file.path, {192, 144}, 30, RecordingQuality::Standard, audio), "Open MP4 writer");
@@ -548,25 +549,40 @@ int main() {
                 emit_audio(5, 15);
                 check(movie.hold(media_second * 3 / 2), "Repeat stationary sample");
                 emit_audio(15, 20);
+                std::cerr << "Finalize container\n";
                 check(movie.finish(2 * media_second), "Finalize MP4 container");
             }
+            std::cerr << "Decode and inspect container\n";
             verify_clip(file.path, audio);
+            std::cerr << "Trim inside a held frame\n";
             verify_trimmed_mp4(file.path, audio);
             if (!audio) {
+                std::cerr << "Trim to a single frame\n";
                 verify_single_held_mp4(file.path);
+                std::cerr << "Remux lossless excerpt\n";
                 verify_lossless_excerpt(file.path);
+                std::cerr << "Extract a frame\n";
                 verify_frame_snapshot(file.path);
+                std::cerr << "Copy original MP4\n";
                 verify_original(file.path, RecordingFormat::Mp4, 2 * media_second);
             } else {
+                std::cerr << "Join three ranges\n";
                 verify_joined_mp4(file.path, ClipSpeed::Normal);
+                std::cerr << "Join at double speed\n";
                 verify_joined_mp4(file.path, ClipSpeed::Double);
+                std::cerr << "Crop odd coordinates\n";
                 verify_spatial_mp4(file.path);
+                std::cerr << "Export without audio\n";
                 verify_muted_mp4(file.path);
+                std::cerr << "Convert MP4 to GIF\n";
                 verify_mp4_to_gif(file.path, ClipSpeed::Normal);
+                std::cerr << "Convert MP4 to GIF at 1.5x\n";
                 verify_mp4_to_gif(file.path, ClipSpeed::OneAndHalf);
             }
         }
+        std::cerr << "Trim GIF\n";
         verify_gif_trim();
+        std::cerr << "Read the on-demand file clipboard\n";
         verify_file_clipboard();
         std::cout << "WSnip MP4 and GIF recording and trim tests passed\n";
         return 0;
