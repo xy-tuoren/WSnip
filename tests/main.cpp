@@ -24,6 +24,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
 using namespace wsnip;
 using namespace wsnip::win;
@@ -598,7 +599,7 @@ void native_control_geometry() {
     check(snap_native_control(root, {-56, 220}).empty(), "Right edges stay exclusive at window and display seams");
 }
 
-void semantic_control_probe() {
+void semantic_control_probe(bool show_fixture) {
     struct DpiContext {
         DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         ~DpiContext() { if (previous) SetThreadDpiAwarenessContext(previous); }
@@ -620,9 +621,11 @@ void semantic_control_probe() {
     const HWND button = CreateWindowExW(0, L"BUTTON", L"Fixture button", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
                                        54, 29, 88, 30, parent, nullptr, instance, nullptr);
     check(button != nullptr, "Create semantic button");
-    check(SetWindowPos(parent, nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER),
-          "Show the UI Automation fixture without changing focus");
-    UpdateWindow(parent);
+    if (show_fixture) {
+        check(SetWindowPos(parent, HWND_TOPMOST, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE),
+              "Show the UI Automation fixture without changing focus");
+        UpdateWindow(parent);
+    }
     RECT window_bounds{}, button_bounds{};
     check(GetWindowRect(parent, &window_bounds) && GetWindowRect(button, &button_bounds), "Read fixture geometry");
 
@@ -648,15 +651,14 @@ void semantic_control_probe() {
         throw std::runtime_error("Timed out waiting for the background control probe");
     };
     const auto hit = query(handle_point(rect(button_bounds), Handle::None));
-    if (IsWindowVisible(parent) && IsWindowVisible(button)) {
+    if (show_fixture) {
         if (hit != rect(button_bounds))
             std::cerr << "UI Automation bounds: " << hit.left << ',' << hit.top << ',' << hit.right << ',' << hit.bottom
                       << "; expected: " << button_bounds.left << ',' << button_bounds.top << ',' << button_bounds.right << ','
                       << button_bounds.bottom << '\n';
         check(hit == rect(button_bounds), "UI Automation returns the button's exact screen pixels");
     } else {
-        check(hit.empty(), "A service desktop keeps the native fallback when the test button is invisible");
-        std::cout << "The desktop does not expose visible fixture controls\n";
+        check(hit.empty(), "The probe keeps the native fallback when the source window is hidden");
     }
     const auto bounds = rect(window_bounds);
     check(query({bounds.right - 5, bounds.bottom - 5}).empty(),
@@ -906,14 +908,24 @@ void capture_watermark() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool probe_desktop = argc == 2 && std::string_view(argv[1]) == "--control-probe-desktop";
+    if (probe_desktop) {
+        wchar_t enabled[4]{};
+        if (GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", enabled, 4) != 1 || enabled[0] != L'1') return 77;
+    }
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(initialized)) return 2;
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
     try {
+        if (probe_desktop) {
+            semantic_control_probe(true);
+            std::cout << "UI Automation control bounds matched the visible desktop fixture\n";
+            return 0;
+        }
         geometry();
         native_control_geometry();
-        semantic_control_probe();
+        semantic_control_probe(false);
         isolated_window_shadow();
         pin_text_selection();
         pixels();
