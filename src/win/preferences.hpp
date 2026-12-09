@@ -12,7 +12,10 @@ enum class OcrLanguage { Profile, Chinese, English };
 enum class FullscreenAction { Copy, Save, CopyAndSave };
 enum class QuickPreviewMode { Off, SavesAndDisplay, All };
 enum class ShelfTrigger { Manual, Hover, Always };
-enum class Shortcut { Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Shelf, Translation, TranslateReplace, Count };
+enum class Shortcut {
+    Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Shelf, Translation, TranslateReplace,
+    Ocr, ScreenshotTranslation, Scroll, Formula, Count,
+};
 
 struct Hotkey {
     UINT modifiers{};
@@ -20,7 +23,10 @@ struct Hotkey {
     bool operator==(const Hotkey&) const = default;
 };
 
-inline constexpr std::array default_hotkeys{
+inline constexpr auto legacy_hotkey_count = static_cast<size_t>(Shortcut::Ocr);
+inline constexpr UINT hotkey_modifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
+using Hotkeys = std::array<Hotkey, static_cast<size_t>(Shortcut::Count)>;
+inline constexpr Hotkeys default_hotkeys{
     Hotkey{MOD_CONTROL | MOD_ALT, 'A'}, Hotkey{MOD_CONTROL | MOD_ALT, 'T'},
     Hotkey{MOD_CONTROL | MOD_ALT, 'S'}, Hotkey{MOD_CONTROL | MOD_ALT, 'W'},
     Hotkey{MOD_CONTROL | MOD_ALT, 'F'}, Hotkey{MOD_CONTROL | MOD_ALT, 'P'},
@@ -51,7 +57,7 @@ struct Preferences {
     std::wstring image_template{default_image_template};
     std::wstring watermark{L"WSnip"};
     WatermarkPreset watermark_preset;
-    std::array<Hotkey, default_hotkeys.size()> hotkeys{default_hotkeys};
+    Hotkeys hotkeys{default_hotkeys};
 
     void load();
     bool save() const;

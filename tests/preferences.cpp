@@ -59,6 +59,7 @@ void file_round_trip() {
     source.watermark_preset = {WatermarkMode::Tiled, 71, 63, true};
     source.image_template = L"截图-{w}x{h}";
     source.hotkeys[0] = {MOD_ALT | MOD_SHIFT, VK_F23};
+    source.hotkeys[static_cast<size_t>(Shortcut::Ocr)] = {0, VK_F6};
     source.format = ImageFormat::TIFF;
     source.folder = LR"(C:\private-source-folder)";
     source.translation_profiles.entries.front().connection.endpoint = L"https://private-source.example/recognize";
@@ -83,9 +84,15 @@ void file_round_trip() {
         const auto start = legacy.find(std::string("  \"") + field + "\": ");
         legacy.erase(start, legacy.find('\n', start) - start + 1);
     }
+    const auto extra = legacy.find(",\n  \"extraHotkeys\": ");
+    check(extra != legacy.npos, "Keep the additional shortcuts out of the legacy array");
+    legacy.erase(extra, legacy.find('\n', extra + 2) - extra);
+    target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] = {MOD_ALT, 'E'};
     check(decode_preferences(legacy, PreferencesScope::Portable, target) && target.shelf_trigger == ShelfTrigger::Manual &&
         target.watermark_preset == WatermarkPreset{} && target.watermark == source.watermark,
         "Older backups retain watermark text and default to the corner watermark and manual shelf");
+    check(target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] == Hotkey{MOD_ALT, 'E'} && target.hotkeys[0] == source.hotkeys[0],
+        "Backups from earlier versions leave newly introduced shortcuts alone");
     auto invalid_opacity = plain;
     const auto opacity = invalid_opacity.find("\"watermarkOpacity\": 63") + std::string_view("\"watermarkOpacity\": ").size();
     invalid_opacity.replace(opacity, 2, "14");
@@ -171,26 +178,43 @@ void shortcut_transaction() {
     current.hotkeys.fill({});
     current.hotkeys[0] = one;
     current.hotkeys[1] = two;
-    std::array<bool, default_hotkeys.size()> registered{true, true};
+    HotkeyRegistrations registered{true, true};
     auto swap = current;
     swap.hotkeys[0] = two;
     swap.hotkeys[1] = one;
-    check(apply_preferences(owner.hwnd, first_id, registered, current, swap) == ApplyPreferences::Saved && current.hotkeys == swap.hotkeys,
+    check(apply_preferences(owner.hwnd, first_id, registered, current, swap).outcome == ApplyPreferences::Saved && current.hotkeys == swap.hotkeys,
         "An import swaps two active key chords without a false conflict");
     auto conflict = current;
-    conflict.hotkeys[0] = taken;
+    conflict.hotkeys[0] = one;
+    const auto duplicate = apply_preferences(owner.hwnd, first_id, registered, current, conflict);
+    check(duplicate.outcome == ApplyPreferences::ShortcutConflict && duplicate.blocked_shortcut == 0 &&
+          current.hotkeys == swap.hotkeys && registered[0] && registered[1], "Reject a duplicate binding before releasing any registration");
+    conflict.hotkeys[0] = {MOD_CONTROL | MOD_SHIFT, VK_F24};
+    conflict.hotkeys[1] = taken;
     conflict.delay_seconds = 58;
-    check(apply_preferences(owner.hwnd, first_id, registered, current, conflict) == ApplyPreferences::ShortcutConflict &&
+    const auto failure = apply_preferences(owner.hwnd, first_id, registered, current, conflict);
+    check(failure.outcome == ApplyPreferences::ShortcutConflict && failure.blocked_shortcut == 1 &&
           current.hotkeys == swap.hotkeys && current.delay_seconds != 58 && registered[0] && registered[1],
-        "A shortcut conflict restores the prior registrations and leaves preferences intact");
+        "A conflict partway through a preset identifies the blocked action and restores prior bindings");
     auto invalid = current;
     invalid.hotkeys[0] = {MOD_CONTROL | MOD_SHIFT, VK_F24};
     invalid.watermark.assign(121, L'x');
-    check(apply_preferences(owner.hwnd, first_id, registered, current, invalid) == ApplyPreferences::SaveFailed &&
+    check(apply_preferences(owner.hwnd, first_id, registered, current, invalid).outcome == ApplyPreferences::SaveFailed &&
           current.hotkeys == swap.hotkeys && registered[0] && registered[1], "A persistence failure restores the prior bindings");
     Preferences reloaded;
     reloaded.load();
     check(reloaded.hotkeys == swap.hotkeys && reloaded.delay_seconds == current.delay_seconds, "Failed imports do not overwrite the saved settings");
+
+    current.hotkeys[2] = taken;
+    current.hotkeys[3] = two;
+    register_missing_hotkeys(owner.hwnd, first_id, current.hotkeys, registered);
+    check(shortcut_status(current.hotkeys, registered, 0) == ShortcutStatus::Active &&
+          shortcut_status(current.hotkeys, registered, 2) == ShortcutStatus::Unavailable &&
+          shortcut_status(current.hotkeys, registered, 3) == ShortcutStatus::Duplicate &&
+          shortcut_status(current.hotkeys, registered, 4) == ShortcutStatus::Unassigned, "Distinguish registration failure and duplicate assignments");
+    check(UnregisterHotKey(owner.hwnd, first_id + 20) != FALSE, "Release the external registration fixture");
+    register_missing_hotkeys(owner.hwnd, first_id, current.hotkeys, registered);
+    check(registered[0] && registered[1] && registered[2] && !registered[3], "Retry recovers only newly available bindings");
 }
 
 void shelf_geometry() {

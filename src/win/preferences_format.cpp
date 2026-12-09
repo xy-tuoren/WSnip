@@ -4,13 +4,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <utility>
 
 namespace wsnip::win {
 namespace {
 constexpr auto format_name = L"WSnip preferences";
 constexpr double format_version = 1;
-constexpr DWORD max_hotkey = (static_cast<DWORD>(MOD_CONTROL | MOD_ALT | MOD_SHIFT) << 16) | 255;
+constexpr DWORD max_hotkey = (static_cast<DWORD>(hotkey_modifiers) << 16) | 255;
 
 std::string utf8(std::wstring_view text) {
     if (text.empty()) return {};
@@ -85,8 +86,18 @@ struct JsonReader {
     }
 };
 
-bool read_hotkeys(json::IJsonObject& object, std::array<Hotkey, default_hotkeys.size()>& keys) {
-    const HString name(L"hotkeys");
+void write_hotkeys(JsonWriter& output, std::string_view name, std::span<const Hotkey> keys) {
+    output.field(name);
+    output.bytes += '[';
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (i) output.bytes += ", ";
+        output.bytes += std::to_string(MAKELONG(keys[i].key, keys[i].modifiers));
+    }
+    output.bytes += ']';
+}
+
+bool read_hotkeys(json::IJsonObject& object, const wchar_t* field, std::span<Hotkey> keys) {
+    const HString name(field);
     ComPtr<json::IJsonArray> hotkeys;
     ComPtr<ABI::Windows::Foundation::Collections::IVector<json::IJsonValue*>> values;
     UINT32 length{};
@@ -99,8 +110,8 @@ bool read_hotkeys(json::IJsonObject& object, std::array<Hotkey, default_hotkeys.
         const auto packed = static_cast<DWORD>(raw);
         const auto modifiers = HIWORD(packed);
         const auto key = LOWORD(packed);
-        if ((modifiers & ~(MOD_CONTROL | MOD_ALT | MOD_SHIFT)) != 0 || key > 255) return false;
-        keys[i] = {modifiers, key};
+        if ((modifiers & ~hotkey_modifiers) != 0 || key > 255) return false;
+        keys[i] = key ? Hotkey{modifiers, key} : Hotkey{};
     }
     return true;
 }
@@ -134,13 +145,11 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("watermarkOpacity", settings.watermark_preset.opacity);
     output.boolean("watermarkDate", settings.watermark_preset.include_date);
     if (scope == PreferencesScope::Local) output.string("folder", settings.folder.native());
-    output.field("hotkeys");
-    output.bytes += '[';
-    for (size_t i = 0; i < settings.hotkeys.size(); ++i) {
-        if (i) output.bytes += ", ";
-        output.bytes += std::to_string(MAKELONG(settings.hotkeys[i].key, settings.hotkeys[i].modifiers));
-    }
-    output.bytes += "]\n}\n";
+    const std::span keys(settings.hotkeys);
+    // Keep the original array readable by earlier builds, including after an update rollback.
+    write_hotkeys(output, "hotkeys", keys.first<legacy_hotkey_count>());
+    write_hotkeys(output, "extraHotkeys", keys.subspan<legacy_hotkey_count>());
+    output.bytes += "\n}\n";
     return std::move(output.bytes);
 }
 
@@ -178,7 +187,7 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         !input.number(L"imageFormat", 0, static_cast<int>(ImageFormat::AVIF), draft.format) ||
         !input.string(L"imageTemplate", image_template_limit, draft.image_template) ||
         !input.string(L"watermark", watermark_text_limit, draft.watermark) ||
-        !read_hotkeys(*object.Get(), draft.hotkeys)) return false;
+        !read_hotkeys(*object.Get(), L"hotkeys", std::span(draft.hotkeys).first<legacy_hotkey_count>())) return false;
     using JsonMap = ABI::Windows::Foundation::Collections::IMap<HSTRING, json::IJsonValue*>;
     ComPtr<JsonMap> fields;
     if (FAILED(object.As(&fields))) return false;
@@ -190,7 +199,10 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
     draft.shelf_trigger = ShelfTrigger::Manual;
     auto& mark = draft.watermark_preset;
     mark = {};
-    if (!optional(L"shelfTrigger", [&] { return input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger); }) ||
+    if (!optional(L"extraHotkeys", [&] {
+            return read_hotkeys(*object.Get(), L"extraHotkeys", std::span(draft.hotkeys).subspan<legacy_hotkey_count>());
+        }) ||
+        !optional(L"shelfTrigger", [&] { return input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger); }) ||
         !optional(L"watermarkMode", [&] { return input.number(L"watermarkMode", 0, static_cast<int>(WatermarkMode::Tiled), mark.mode); }) ||
         !optional(L"watermarkSizeLevel", [&] { return input.number(L"watermarkSizeLevel", 1, 100, mark.size_level); }) ||
         !optional(L"watermarkOpacity", [&] { return input.number(L"watermarkOpacity", 15, 100, mark.opacity); }) ||

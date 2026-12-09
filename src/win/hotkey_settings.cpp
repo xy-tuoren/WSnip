@@ -4,21 +4,80 @@
 #include <utility>
 
 namespace wsnip::win {
+namespace {
+constexpr Hotkeys alt_letters{{
+    {MOD_ALT, 'A'}, {MOD_ALT, 'T'}, {MOD_ALT, 'S'}, {MOD_ALT, 'W'}, {}, {},
+    {MOD_ALT, 'R'}, {MOD_ALT, 'Q'}, {MOD_ALT, 'X'}, {MOD_ALT | MOD_SHIFT, 'X'},
+    {MOD_ALT, 'E'}, {MOD_ALT, 'D'}, {MOD_ALT, 'L'}, {},
+}};
+constexpr Hotkeys ctrl_digits{{
+    {MOD_CONTROL, '1'}, {MOD_CONTROL, '2'}, {MOD_CONTROL, '3'}, {MOD_CONTROL, '8'}, {}, {},
+    {MOD_CONTROL, '7'}, {MOD_CONTROL, '0'}, {MOD_CONTROL, '4'}, {MOD_CONTROL | MOD_SHIFT, '4'},
+    {MOD_CONTROL, '6'}, {MOD_CONTROL, '5'}, {MOD_CONTROL, '9'}, {},
+}};
+constexpr Hotkeys function_keys{{
+    {0, VK_F1}, {0, VK_F2}, {0, VK_F3}, {0, VK_F8}, {}, {},
+    {0, VK_F7}, {0, VK_F10}, {0, VK_F4}, {MOD_SHIFT, VK_F4},
+    {0, VK_F6}, {0, VK_F5}, {0, VK_F9}, {},
+}};
 
-ApplyPreferences apply_preferences(HWND host, int first_id, std::array<bool, default_hotkeys.size()>& registered,
+bool bind_hotkey(HWND host, int first_id, size_t index, Hotkey key) {
+    return RegisterHotKey(host, first_id + static_cast<int>(index), key.modifiers | MOD_NOREPEAT, key.key) != FALSE;
+}
+
+bool has_duplicate(const Hotkeys& keys, size_t index) {
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (i != index && keys[i] == keys[index]) return true;
+    }
+    return false;
+}
+} // namespace
+
+const Hotkeys& preset_hotkeys(ShortcutPreset preset) {
+    switch (preset) {
+    case ShortcutPreset::AltLetters: return alt_letters;
+    case ShortcutPreset::CtrlDigits: return ctrl_digits;
+    case ShortcutPreset::FunctionKeys: return function_keys;
+    default: return default_hotkeys;
+    }
+}
+
+ShortcutStatus shortcut_status(const Hotkeys& keys, const HotkeyRegistrations& registered, size_t index) {
+    if (!keys[index].key) return ShortcutStatus::Unassigned;
+    if (registered[index]) return ShortcutStatus::Active;
+    return has_duplicate(keys, index) ? ShortcutStatus::Duplicate : ShortcutStatus::Unavailable;
+}
+
+void register_missing_hotkeys(HWND host, int first_id, const Hotkeys& keys, HotkeyRegistrations& registered) {
+    for (size_t i = 0; i < registered.size(); ++i) {
+        if (registered[i] || !keys[i].key) continue;
+        // Use the same ordering at startup and on an explicit retry.
+        bool bound_to_other_action = false;
+        for (size_t j = 0; j < registered.size(); ++j) {
+            if (registered[j] && keys[j] == keys[i]) {
+                bound_to_other_action = true;
+                break;
+            }
+        }
+        if (!bound_to_other_action) registered[i] = bind_hotkey(host, first_id, i, keys[i]);
+    }
+}
+
+PreferenceChange apply_preferences(HWND host, int first_id, HotkeyRegistrations& registered,
                                    Preferences& current, Preferences desired) {
     const auto previous_registration = registered;
     std::array<bool, default_hotkeys.size()> changed{};
     for (size_t i = 0; i < registered.size(); ++i) {
         changed[i] = current.hotkeys[i] != desired.hotkeys[i];
+        if (changed[i] && desired.hotkeys[i].key && has_duplicate(desired.hotkeys, i))
+            return {ApplyPreferences::ShortcutConflict, i};
+    }
+    for (size_t i = 0; i < registered.size(); ++i) {
         if (changed[i] && registered[i]) {
             UnregisterHotKey(host, first_id + static_cast<int>(i));
             registered[i] = false;
         }
     }
-    const auto bind = [&](size_t i, Hotkey shortcut) {
-        return RegisterHotKey(host, first_id + static_cast<int>(i), shortcut.modifiers | MOD_NOREPEAT, shortcut.key) != FALSE;
-    };
     const auto restore = [&] {
         for (size_t i = 0; i < registered.size(); ++i) {
             if (changed[i] && registered[i]) UnregisterHotKey(host, first_id + static_cast<int>(i));
@@ -26,22 +85,23 @@ ApplyPreferences apply_preferences(HWND host, int first_id, std::array<bool, def
         bool restored = true;
         for (size_t i = 0; i < registered.size(); ++i) {
             if (!changed[i]) continue;
-            registered[i] = previous_registration[i] && bind(i, current.hotkeys[i]);
+            registered[i] = previous_registration[i] && bind_hotkey(host, first_id, i, current.hotkeys[i]);
             if (previous_registration[i] && !registered[i]) restored = false;
         }
         return restored;
     };
     for (size_t i = 0; i < registered.size(); ++i) {
         if (!changed[i] || !desired.hotkeys[i].key) continue;
-        registered[i] = bind(i, desired.hotkeys[i]);
-        if (!registered[i]) return restore() ? ApplyPreferences::ShortcutConflict : ApplyPreferences::ShortcutRestoreFailed;
+        registered[i] = bind_hotkey(host, first_id, i, desired.hotkeys[i]);
+        if (!registered[i])
+            return {restore() ? ApplyPreferences::ShortcutConflict : ApplyPreferences::ShortcutRestoreFailed, i};
     }
     bool saved = false;
     try { saved = desired.save(); } catch (...) {}
-    if (!saved) return restore() ? ApplyPreferences::SaveFailed : ApplyPreferences::ShortcutRestoreFailed;
+    if (!saved) return {restore() ? ApplyPreferences::SaveFailed : ApplyPreferences::ShortcutRestoreFailed};
     static_assert(std::is_nothrow_move_assignable_v<Preferences>);
     current = std::move(desired);
-    return ApplyPreferences::Saved;
+    return {ApplyPreferences::Saved};
 }
 
 } // namespace wsnip::win

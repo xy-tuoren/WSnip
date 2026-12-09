@@ -23,30 +23,12 @@ constexpr auto use_dark_caption = 20u;
 constexpr UINT choose_translation_service = WM_APP + 67;
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
-constexpr std::array shortcut_zh{L"区域截图", L"桌面贴图", L"截取当前显示器", L"延时截图", L"重截上次选区", L"显示 / 隐藏贴图", L"区域录屏", L"顶部暂存架", L"划词与文本翻译", L"翻译并替换"};
-constexpr std::array shortcut_en{L"Region capture", L"Pin to desktop", L"Capture current display", L"Delayed capture", L"Repeat last region", L"Show / hide pins", L"Region recording", L"Capture shelf", L"Text translation", L"Translate and replace"};
-static_assert(shortcut_en.size() == default_hotkeys.size() && shortcut_zh.size() == default_hotkeys.size());
-
-UINT hotkey_flags(UINT native) {
-    UINT result = 0;
-    if (native & MOD_CONTROL) result |= HOTKEYF_CONTROL;
-    if (native & MOD_ALT) result |= HOTKEYF_ALT;
-    if (native & MOD_SHIFT) result |= HOTKEYF_SHIFT;
-    return result;
-}
-
-Hotkey hotkey_from_native(WORD value) {
-    const auto flags = HIBYTE(value);
-    UINT mods = 0;
-    if (flags & HOTKEYF_CONTROL) mods |= MOD_CONTROL;
-    if (flags & HOTKEYF_ALT) mods |= MOD_ALT;
-    if (flags & HOTKEYF_SHIFT) mods |= MOD_SHIFT;
-    return {mods, LOBYTE(value)};
-}
 } // namespace
 
-Settings::Settings(HWND host, Preferences& preferences, RegisterShortcut register_shortcut, ApplyImport apply_import)
-    : host_(host), prefs_(preferences), register_shortcut_(std::move(register_shortcut)), apply_import_(std::move(apply_import)),
+Settings::Settings(HWND host, Preferences& preferences, const HotkeyRegistrations& registered,
+                   ApplySettings apply_settings, std::function<void()> retry_shortcuts)
+    : host_(host), prefs_(preferences), shortcut_registrations_(registered),
+      apply_settings_(std::move(apply_settings)), retry_shortcuts_(std::move(retry_shortcuts)),
       selected_service_(preferences.translation_profiles.primary) {}
 
 Settings::~Settings() {
@@ -158,12 +140,17 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
         InvalidateRect(hwnd_, nullptr, FALSE);
         break;
     case WM_DPICHANGED: {
+        const auto focused = GetFocus();
+        const auto focus_id = focused && GetParent(focused) == hwnd_ ? GetDlgCtrlID(focused) : 0;
         dpi_ = HIWORD(wp);
         const auto placement = reinterpret_cast<const RECT*>(lp);
         SetWindowPos(hwnd_, nullptr, placement->left, placement->top, placement->right - placement->left,
                      placement->bottom - placement->top, SWP_NOACTIVATE | SWP_NOZORDER);
         surface_.reset();
         build();
+        if (focus_id) {
+            if (const auto replacement = GetDlgItem(hwnd_, focus_id)) SetFocus(replacement);
+        }
         return 0;
     }
     }
@@ -298,16 +285,7 @@ void Settings::build(bool keep_draft) {
             prefs_.label(L"全部截图", L"All captures")}, static_cast<int>(prefs_.quick_preview));
         check(ClipboardPathsId, L"终端粘贴路径", L"Terminal paste paths", {550, 420, 711, 448}, prefs_.adaptive_image_clipboard);
     } else if (selected_tab_ == 1) {
-        const auto& labels = prefs_.chinese() ? shortcut_zh : shortcut_en;
-        for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
-            const int top = 110 + i * 35;
-            child(L"STATIC", labels[i], {38, top, 271, top + 26}, SS_CENTERIMAGE);
-            const auto control = child(HOTKEY_CLASSW, L"", {287, top, 526, top + 26}, WS_TABSTOP,
-                                       ShortcutFirst + i, WS_EX_CLIENTEDGE);
-            SendMessageW(control, HKM_SETRULES, HKCOMB_NONE | HKCOMB_S | HKCOMB_C | HKCOMB_A, HOTKEYF_CONTROL | HOTKEYF_ALT);
-            update_hotkey_display(static_cast<size_t>(i), control);
-        }
-        button(ResetId, L"恢复默认", L"Reset defaults", {559, 109, 704, 137});
+        build_shortcuts();
     } else if (selected_tab_ == 2) {
         label(L"识字结果", L"OCR presentation", {38, 109, 260, 137});
         choice(OcrPresentationId, {287, 110, 535, 235}, {prefs_.label(L"自动", L"Automatic"),
@@ -372,11 +350,6 @@ void Settings::paint() {
     EndPaint(hwnd_, &state);
 }
 
-void Settings::update_hotkey_display(size_t index, HWND control) {
-    const auto value = prefs_.hotkeys[index];
-    SendMessageW(control, HKM_SETHOTKEY, MAKEWORD(value.key, hotkey_flags(value.modifiers)), 0);
-}
-
 void Settings::transfer_preferences(bool exporting) try {
     HRESULT picked{};
     const auto path = choose_preferences_file(hwnd_, prefs_, exporting, picked);
@@ -395,8 +368,8 @@ void Settings::transfer_preferences(bool exporting) try {
         show(L"无法读取此 WSnip 设置文件。", L"Couldn't read this WSnip settings file.", MB_ICONWARNING);
         return;
     }
-    const auto result = apply_import_ ? apply_import_(std::move(draft)) : ApplyPreferences::SaveFailed;
-    switch (result) {
+    const auto result = apply_settings_(std::move(draft));
+    switch (result.outcome) {
     case ApplyPreferences::Saved:
         PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
         PostMessageW(host_, clipboard_preference_changed, 0, 0);
@@ -421,6 +394,7 @@ void Settings::transfer_preferences(bool exporting) try {
 
 void Settings::command(int id, int notice, HWND control) {
     if (id == IDCANCEL || (id == CloseId && notice == BN_CLICKED)) { close(); return; }
+    if (selected_tab_ == 1 && shortcut_command(id, notice)) return;
     if (notice == BN_CLICKED && (id == SimpleTexSettings || id == MathpixSettings)) {
         edit_formula_credentials(hwnd_, prefs_, id == SimpleTexSettings ? FormulaService::SimpleTex : FormulaService::Mathpix);
         return;
@@ -455,26 +429,6 @@ void Settings::command(int id, int notice, HWND control) {
     }
     if (id == TranslationServiceId && notice == CBN_SELCHANGE) {
         PostMessageW(hwnd_, choose_translation_service, 0, 0);
-        return;
-    }
-    if (id >= ShortcutFirst && id < ShortcutFirst + static_cast<int>(prefs_.hotkeys.size()) && notice == EN_CHANGE) {
-        const auto index = static_cast<size_t>(id - ShortcutFirst);
-        const auto shortcut = hotkey_from_native(static_cast<WORD>(SendMessageW(control, HKM_GETHOTKEY, 0, 0)));
-        if (shortcut != prefs_.hotkeys[index] && !register_shortcut_(index, shortcut)) {
-            building_ = true;
-            update_hotkey_display(index, control);
-            building_ = false;
-            MessageBoxW(hwnd_, prefs_.label(L"这个组合键已被占用。", L"This shortcut is already in use."), L"WSnip", MB_OK | MB_ICONINFORMATION);
-        }
-        return;
-    }
-    if (id == ResetId && notice == BN_CLICKED) {
-        for (size_t i = 0; i < default_hotkeys.size(); ++i) register_shortcut_(i, {});
-        bool success = true;
-        for (size_t i = 0; i < default_hotkeys.size(); ++i) success = register_shortcut_(i, default_hotkeys[i]) && success;
-        PostMessageW(hwnd_, WM_APP + 41, 0, 0);
-        if (!success) MessageBoxW(hwnd_, prefs_.label(L"部分默认组合键已被占用。", L"Some default shortcuts are already in use."),
-                                  L"WSnip", MB_OK | MB_ICONINFORMATION);
         return;
     }
     if (notice == CBN_SELCHANGE) {

@@ -13,13 +13,14 @@ namespace wsnip::win {
 
 class Settings {
 public:
-    using RegisterShortcut = std::function<bool(size_t, Hotkey)>;
-    using ApplyImport = std::function<ApplyPreferences(Preferences)>;
-    Settings(HWND host, Preferences& preferences, RegisterShortcut register_shortcut, ApplyImport apply_import = {});
+    using ApplySettings = std::function<PreferenceChange(Preferences)>;
+    Settings(HWND host, Preferences& preferences, const HotkeyRegistrations& registered,
+             ApplySettings apply_settings, std::function<void()> retry_shortcuts);
     ~Settings();
     bool open(int tab = -1);
     void refresh_selection_bubble();
     void refresh_shelf_trigger();
+    bool capture_registered_shortcut(Hotkey shortcut);
     HWND window() const { return hwnd_; }
 
 private:
@@ -64,7 +65,13 @@ private:
     void pick_translation_model();
     void translation_status(const wchar_t* zh, const wchar_t* en);
     void close();
-    void update_hotkey_display(size_t index, HWND control);
+    void build_shortcuts();
+    void refresh_shortcuts();
+    bool shortcut_command(int id, int notice);
+    void record_shortcut(HWND field, Hotkey shortcut);
+    void apply_shortcuts(const Hotkeys& shortcuts);
+    void audit_shortcuts();
+    static LRESULT CALLBACK shortcut_input(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     int units(int value) const;
 
     HWND host_{};
@@ -73,8 +80,9 @@ private:
     HWND folder_{};
     HWND watermark_{};
     Preferences& prefs_;
-    RegisterShortcut register_shortcut_;
-    ApplyImport apply_import_;
+    const HotkeyRegistrations& shortcut_registrations_;
+    ApplySettings apply_settings_;
+    std::function<void()> retry_shortcuts_;
     std::vector<Control> children_;
     Graphics graphics_;
     WindowSurface surface_;

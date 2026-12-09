@@ -10,7 +10,9 @@ enum ControlId {
     TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel,
     InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ImportSettings, ExportSettings, DiagnosticSettings, UpdateSettings, ShelfTriggerId,
     TranslationModelLabel, TranslationRegionLabel, TranslationRegion,
-    TranslationKeyLabel, TranslationPrivacy, OfflineSetupHint, TranslationAppIdLabel, TranslationAppId, FetchTranslationModels, PickTranslationModel, TranslationTmtRegionLabel, TranslationTmtRegion, ShortcutFirst = 150,
+    TranslationKeyLabel, TranslationPrivacy, OfflineSetupHint, TranslationAppIdLabel, TranslationAppId, FetchTranslationModels, PickTranslationModel,
+    TranslationTmtRegionLabel, TranslationTmtRegion, ShortcutFirst = 150,
+    ShortcutPresetChoice = 180, ApplyShortcutPreset, ShortcutAudit,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 

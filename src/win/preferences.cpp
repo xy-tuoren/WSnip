@@ -8,7 +8,7 @@ constexpr auto product_key = L"Software\\WSnip";
 constexpr auto current_record = L"PreferencesV1";
 constexpr auto startup_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr std::array value_names{L"Region", L"Pin", L"Fullscreen", L"Delay", L"LastRegion", L"TogglePins", L"Recording", L"Shelf", L"Translation", L"TranslateReplace"};
-static_assert(value_names.size() == default_hotkeys.size());
+static_assert(value_names.size() == legacy_hotkey_count);
 
 DWORD read_number(const wchar_t* name, DWORD fallback) {
     DWORD value{}, bytes = sizeof(value);
@@ -68,7 +68,7 @@ void Preferences::load() {
         watermark_preset = {};
         auto mark = read_string(L"Watermark", watermark_text_limit + 1);
         if (!mark.empty()) watermark = std::move(mark);
-        for (size_t i = 0; i < hotkeys.size(); ++i) {
+        for (size_t i = 0; i < value_names.size(); ++i) {
             const auto value = read_number(value_names[i], MAKELONG(hotkeys[i].key, hotkeys[i].modifiers));
             const UINT modifiers = HIWORD(value);
             if ((modifiers & ~(MOD_CONTROL | MOD_ALT | MOD_SHIFT)) == 0 && LOWORD(value) <= 255)

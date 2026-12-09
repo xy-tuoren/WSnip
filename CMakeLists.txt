@@ -163,6 +163,7 @@ add_executable(WSnip WIN32
     src/win/selection_bubble.cpp
     src/win/shelf.cpp
     src/win/settings.cpp
+    src/win/settings_shortcuts.cpp
     src/win/settings_tools.cpp
     src/win/settings_translation.cpp
     src/win/translate_window.cpp

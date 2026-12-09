@@ -162,7 +162,6 @@ private:
     void open_image();
     void edit_pin(HWND window, bool crop);
     void report(const wchar_t* zh, const wchar_t* en);
-    bool register_shortcut(size_t index, Hotkey key);
     Pin* find_pin(HWND pin) const;
 
     HWND host_{};
@@ -190,7 +189,7 @@ private:
     SelectionBubble selection_bubble_;
     std::unique_ptr<TranslateWindow> translate_, screenshot_translate_;
     std::vector<std::unique_ptr<Pin>> pins_;
-    std::array<bool, default_hotkeys.size()> registered_{};
+    HotkeyRegistrations registered_{};
     Rect last_;
     bool crop_pin_{};
     bool hidden_{};
@@ -218,11 +217,7 @@ int App::run(const Arguments& args) {
                             nullptr, nullptr, module, this);
     if (!host_) return 2;
     clipboard_.open(host_, prefs_.adaptive_image_clipboard);
-    for (size_t i = 0; i < prefs_.hotkeys.size(); ++i) {
-        const auto entry = prefs_.hotkeys[i];
-        if (entry.key != 0) registered_[i] = RegisterHotKey(host_, shortcut_base + static_cast<int>(i),
-                                                          entry.modifiers | MOD_NOREPEAT, entry.key) != FALSE;
-    }
+    register_missing_hotkeys(host_, shortcut_base, prefs_.hotkeys, registered_);
     tray_icon(NIM_ADD);
     sync_selection_bubble();
     sync_shelf_trigger(args.command != Command::OpenShelf);
@@ -294,10 +289,16 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_HOTKEY: {
         constexpr std::array commands{Command::Region, Command::NewPin, Command::Fullscreen,
-                                      Command::Delay, Command::Repeat, Command::TogglePins, Command::Record, Command::OpenShelf, Command::Translation,
-                                      Command::TranslateReplace};
+            Command::Delay, Command::Repeat, Command::TogglePins, Command::Record, Command::OpenShelf,
+            Command::Translation, Command::TranslateReplace, Command::Ocr, Command::ScreenshotTranslation,
+            Command::Scroll, Command::Formula};
         static_assert(commands.size() == default_hotkeys.size());
-        if (wp >= shortcut_base && wp - shortcut_base < commands.size()) act(commands[wp - shortcut_base]);
+        if (wp >= shortcut_base && wp - shortcut_base < commands.size()) {
+            const auto index = wp - shortcut_base;
+            const Hotkey key{LOWORD(lp) & hotkey_modifiers, HIWORD(lp)};
+            if (registered_[index] && key == prefs_.hotkeys[index] &&
+                (!settings_ || !settings_->capture_registered_shortcut(key))) act(commands[index]);
+        }
         return 0;
     }
     case selection_bubble_preference_changed: sync_selection_bubble(); return 0;
@@ -741,8 +742,9 @@ void App::open_translation(std::optional<SelectionBubble::Source> selection) {
 void App::open_settings(int tab) {
     updates_.enter(host_);
     if (!settings_) {
-        settings_ = std::make_unique<win::Settings>(host_, prefs_, [this](size_t i, Hotkey key) { return register_shortcut(i, key); },
-            [this](Preferences draft) { return apply_preferences(host_, shortcut_base, registered_, prefs_, std::move(draft)); });
+        settings_ = std::make_unique<win::Settings>(host_, prefs_, registered_,
+            [this](Preferences draft) { return apply_preferences(host_, shortcut_base, registered_, prefs_, std::move(draft)); },
+            [this] { register_missing_hotkeys(host_, shortcut_base, prefs_.hotkeys, registered_); });
     }
     if (!settings_->open(tab)) settings_.reset();
 }
@@ -1105,22 +1107,6 @@ void App::report(const wchar_t* zh, const wchar_t* en) {
     reporting_ = true;
     MessageBoxW(host_, prefs_.label(zh, en), L"WSnip", MB_OK | MB_ICONWARNING);
     reporting_ = false;
-}
-
-bool App::register_shortcut(size_t index, Hotkey key) {
-    if (index >= registered_.size()) return false;
-    const auto prior = prefs_.hotkeys[index];
-    const int id = shortcut_base + static_cast<int>(index);
-    const bool was_registered = registered_[index];
-    if (was_registered) UnregisterHotKey(host_, id);
-    if (key.key && !RegisterHotKey(host_, id, key.modifiers | MOD_NOREPEAT, key.key)) {
-        registered_[index] = was_registered && RegisterHotKey(host_, id, prior.modifiers | MOD_NOREPEAT, prior.key);
-        return false;
-    }
-    registered_[index] = key.key != 0;
-    prefs_.hotkeys[index] = key;
-    prefs_.save();
-    return true;
 }
 
 void App::delayed_capture() {
