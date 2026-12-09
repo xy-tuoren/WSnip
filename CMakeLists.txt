@@ -34,6 +34,7 @@ add_library(wsnip_core STATIC
     src/core/clip_timeline.cpp
     src/core/collage.cpp
     src/core/document.cpp
+    src/core/formula.cpp
     src/core/image.cpp
     src/core/ocr.cpp
     src/core/ocr_table.cpp
@@ -53,6 +54,7 @@ add_library(wsnip_win STATIC
     src/win/collage_decoration.cpp
     src/win/collage_sources.cpp
     src/win/graphics.cpp
+    src/win/formula_preview.cpp
     src/win/clip_reader.cpp
     src/win/clip_export.cpp
     src/win/clip_gif_export.cpp

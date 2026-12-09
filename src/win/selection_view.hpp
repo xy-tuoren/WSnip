@@ -8,7 +8,7 @@ enum class Item {
     Pointer, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser,
     Undo, Redo, Pin, Save, Cancel, Copy, Radius, Watermark, MatchWindow,
     Color0, Color1, Color2, Color3, Color4, Color5, Color6, Thinner, Thicker, Capsule, LongShot, Record,
-    Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, BarcodeFirst,
+    Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, Formula, BarcodeFirst,
 };
 
 constexpr bool is_barcode_item(Item item) { return item >= Item::BarcodeFirst; }

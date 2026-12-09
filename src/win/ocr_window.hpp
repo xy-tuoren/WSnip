@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/barcode.hpp"
+#include "win/formula_preview.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/preferences.hpp"
 
@@ -11,9 +12,11 @@ namespace wsnip::win {
 
 inline constexpr UINT ocr_window_closed = WM_APP + 46;
 
+enum class OcrMode { Text, Formula };
+
 class OcrWindow {
 public:
-    OcrWindow(HWND host, const Preferences& prefs);
+    OcrWindow(HWND host, const Preferences& prefs, OcrMode mode = OcrMode::Text);
     ~OcrWindow();
     bool open(Image image, Point anchor, bool alternate);
     bool route(MSG& message);
@@ -36,16 +39,22 @@ private:
     void ready();
     void copy_result(bool selection);
     void copy_table();
+    void update_formula_preview();
     void show_codes(std::optional<size_t> index = std::nullopt);
     void close();
     void status(const wchar_t* zh, const wchar_t* en);
 
     HWND host_;
     const Preferences& prefs_;
+    OcrMode mode_;
     HWND window_{};
     HWND source_label_{};
     HWND preview_{};
     HWND text_label_{};
+    HWND formula_label_{};
+    HWND formula_preview_{};
+    HWND formula_format_label_{};
+    HWND formula_format_{};
     HWND text_{};
     HWND status_{};
     HWND copy_{};
@@ -57,6 +66,7 @@ private:
     HBRUSH background_{};
     HBRUSH field_{};
     Graphics graphics_;
+    FormulaPreview math_;
     WindowSurface surface_;
     Palette palette_{};
     Image source_;

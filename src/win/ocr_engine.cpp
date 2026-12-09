@@ -251,7 +251,7 @@ void recover_table_cells(OcrTable& table, Engine& engine, imaging::ISoftwareBitm
     table.gaps.clear();
 }
 OcrResult recognize_region(const Image& image, Rect region, std::stop_token stop, std::wstring_view language_tag,
-                           bool sensitive) {
+                           bool sensitive, bool table = true) {
     if (stop.stop_requested()) return {OcrStatus::Canceled};
     region = intersect(region, image.bounds());
     if (image.empty() || region.empty()) return {OcrStatus::Complete};
@@ -287,7 +287,7 @@ OcrResult recognize_region(const Image& image, Rect region, std::stop_token stop
         if (!found) return {stop.stop_requested() ? OcrStatus::Canceled : OcrStatus::Failed};
         if (sensitive && output.lines.size() > 4096) return {OcrStatus::InputTooLarge};
     }
-    if (!sensitive) {
+    if (!sensitive && table) {
         output.table = extract_ocr_table(output.lines);
         if (output.table && !output.table->gaps.empty())
             recover_table_cells(*output.table, *engine.Get(), *factory.Get(), image, limit, stop);
@@ -299,6 +299,10 @@ OcrResult recognize_region(const Image& image, Rect region, std::stop_token stop
 
 OcrResult recognize_text(const Image& image, std::stop_token stop, std::wstring_view language_tag) {
     return recognize_region(image, image.bounds(), stop, language_tag, false);
+}
+
+OcrResult recognize_formula(const Image& image, std::stop_token stop, std::wstring_view language_tag) {
+    return recognize_region(image, image.bounds(), stop, language_tag, false, false);
 }
 
 SensitiveScanResult scan_sensitive_text(const Image& image, Rect selection, std::stop_token stop,

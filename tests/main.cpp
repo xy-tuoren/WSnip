@@ -6,6 +6,7 @@
 #include "win/image_clipboard.hpp"
 #include "win/image_io.hpp"
 #include "win/selection_view.hpp"
+#include "core/formula.hpp"
 #include "core/ocr_table.hpp"
 #include "core/sensitive_text.hpp"
 #include "win/recording_compositor.hpp"
@@ -25,6 +26,36 @@ using namespace wsnip::win;
 namespace {
 void check(bool condition, const char* reason) {
     if (!condition) throw std::runtime_error(reason);
+}
+
+void formula_conversion() {
+    check(formula_latex(L"α² + β₁₂ ≤ √(x+1)\r\n√16 + √2.25 = √y²") ==
+          L"\\alpha^{2} + \\beta_{12} \\leq \\sqrt{x+1}\r\n\\sqrt{16} + \\sqrt{2.25} = \\sqrt{y^{2}}",
+          "Formula OCR converts Greek, grouped scripts, operators, CRLF and complete roots");
+    check(formula_latex(L"√\r\n√（x＋１） + 90°") == L"\\surd\r\n\\sqrt{x+1} + 90^{\\circ}",
+          "An isolated radical keeps its own line and full-width symbols are normalized");
+    check(formula_latex(std::wstring(formula_character_limit + 1, L'π')).empty() &&
+          formula_latex(std::wstring(formula_character_limit, L'π')).empty(),
+          "Oversized recognition is rejected before any lossy clipboard truncation");
+
+    using Math = FormulaPart::Kind;
+    const auto parsed = parse_formula(L"\\[ \\frac{x_1^{a+b}}{\\sqrt[3]{16}} \\\\\r\n\\int_a^b f(x)\\,dx \\]");
+    check(parsed.kind == Math::Row && parsed.children.size() == 5 &&
+          parsed.children[0].kind == Math::Fraction && parsed.children[2].kind == Math::Break &&
+          parsed.children[3].kind == Math::Scripts,
+          "A native preview separates display wrappers, a stacked fraction, and LaTeX row breaks");
+    const auto& fraction = parsed.children[0];
+    const auto& scripts = fraction.children[0].children[0];
+    const auto& root = fraction.children[1].children[0];
+    check(scripts.kind == Math::Scripts && scripts.children[1].children[0].text == L"a+b" &&
+          scripts.children[2].text == L"1" && root.kind == Math::Radical && root.children[1].children[0].text == L"3",
+          "Grouped powers and subscripts share a base and an indexed root retains its index");
+    check(parse_formula(L"\\frac{a}").children.front().text == L"\\frac",
+          "Incomplete formula edits show the unfinished command");
+    check(wrap_formula(L"```latex\r\n$$\r\nx^2\r\n$$\r\n```", FormulaWrap::InlineDollar) == L"$x^2$" &&
+          wrap_formula(L"$x^2$", FormulaWrap::DisplayBrackets) == L"\\[\r\nx^2\r\n\\]" &&
+          wrap_formula(L" x^2 ", FormulaWrap::DisplayDollar) == L"$$\r\nx^2\r\n$$" &&
+          wrap_formula(L" $$ $$ ", FormulaWrap::Raw).empty(), "Copy formats strip the existing fence and math delimiters");
 }
 
 void sensitive_regions() {
@@ -593,6 +624,7 @@ int main() {
         recording_composition();
         ocr_geometry();
         ocr_table_layout();
+        formula_conversion();
         sensitive_regions();
         capture_clipboard_formats();
         capture_history();

@@ -36,7 +36,7 @@ constexpr int initial_countdown_size = 82;
 #endif
 
 enum class Command : UINT { None, Region, NewPin, PastePin, OpenImage, Fullscreen, Delay, Repeat, TogglePins,
-                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr };
+                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr, Formula };
 
 struct Arguments {
     Command command{Command::None};
@@ -59,6 +59,7 @@ Arguments read_arguments() {
         else if (flag == L"--scroll") result.command = Command::Scroll;
         else if (flag == L"--record") result.command = Command::Record;
         else if (flag == L"--ocr") result.command = Command::Ocr;
+        else if (flag == L"--formula") result.command = Command::Formula;
         else if (flag == L"--settings") result.command = Command::Settings;
         else if (flag == L"--shelf") result.command = Command::OpenShelf;
         else if (!flag.empty() && flag.front() != L'-') {
@@ -122,7 +123,7 @@ private:
     void toggle_shelf();
     bool open_collage(std::vector<CollageSource> sources);
     void finish_overlay();
-    bool open_ocr(Image image, Point where, bool alternate);
+    bool open_ocr(Image image, Point where, bool alternate, OcrMode mode = OcrMode::Text);
     void start_long_shot(Rect region);
     void finish_long_shot();
     void start_recording(Rect region);
@@ -286,13 +287,14 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         std::erase_if(pins_, [&](const auto& pin) { return pin->window() == reinterpret_cast<HWND>(lp); });
         return 0;
     case pin_edit: edit_pin(reinterpret_cast<HWND>(lp), wp != 0); return 0;
-    case pin_ocr: {
+    case pin_ocr: case pin_formula: {
         if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return 0;
         const auto window = reinterpret_cast<HWND>(lp);
         RECT bounds{};
+        const auto mode = msg == pin_formula ? OcrMode::Formula : OcrMode::Text;
         if (const auto* pin = find_pin(window); pin && GetWindowRect(window, &bounds) &&
-            !open_ocr(pin->image(), handle_point(rect(bounds), Handle::None), wp != 0))
-            report(L"无法打开识字窗口。", L"Couldn't open the OCR window.");
+            !open_ocr(pin->image(), handle_point(rect(bounds), Handle::None), wp != 0, mode))
+            report(L"无法打开识别窗口。", L"Couldn't open the recognition window.");
         return 0;
     }
     case settings_closed:
@@ -308,7 +310,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (history_preview_ && history_preview_->window() == reinterpret_cast<HWND>(lp)) history_preview_.reset();
         return 0;
     case instance_command:
-        if (wp <= static_cast<WPARAM>(Command::Ocr)) act(static_cast<Command>(wp));
+        if (wp <= static_cast<WPARAM>(Command::Formula)) act(static_cast<Command>(wp));
         return 0;
     case WM_COPYDATA: {
         const auto data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
@@ -379,6 +381,7 @@ void App::menu(Point location) {
     AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
     entry(Command::OpenShelf, L"顶部暂存架", L"Capture shelf");
     entry(Command::Ocr, L"截图识字", L"Capture text (OCR)");
+    entry(Command::Formula, L"公式转 LaTeX", L"Formula to LaTeX");
     HistoryMenu history_menu(popup, history_, prefs_, monitor_dpi(location));
     entry(Command::Settings, L"设置…", L"Settings…");
     entry(Command::Quit, L"退出 WSnip", L"Quit WSnip");
@@ -454,6 +457,7 @@ void App::act(Command command) {
         break;
     case Command::OpenShelf: toggle_shelf(); break;
     case Command::Ocr: start_capture(false, false, Output::Ocr); break;
+    case Command::Formula: start_capture(false, false, Output::Formula); break;
     case Command::PastePin: {
         auto image = paste_image(host_);
         if (image.empty()) image = render_text_note(clipboard_text(host_), prefs_.chinese());
@@ -649,9 +653,10 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
     if (image.empty()) { report(L"无法生成图片。", L"Couldn't render the image."); return; }
     switch (action) {
     case Output::Apply: if (pin) pin->apply(std::move(image), cropped); return;
-    case Output::Ocr:
-        if (!open_ocr(std::move(image), handle_point(region, Handle::None), alternate))
-            report(L"无法打开识字窗口。", L"Couldn't open the OCR window.");
+    case Output::Ocr: case Output::Formula:
+        if (!open_ocr(std::move(image), handle_point(region, Handle::None), alternate,
+                      action == Output::Formula ? OcrMode::Formula : OcrMode::Text))
+            report(L"无法打开识别窗口。", L"Couldn't open the recognition window.");
         return;
     case Output::Copy:
         if (!clipboard_.copy(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
@@ -673,10 +678,10 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
     if (prefs_.capture_history) history_.record(std::move(image));
 }
 
-bool App::open_ocr(Image image, Point where, bool alternate) {
+bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode) {
     if (image.empty() || popup_ || long_shot_ || recording_ || countdown_ || reporting_) return false;
     ocr_.reset();
-    auto window = std::make_unique<OcrWindow>(host_, prefs_);
+    auto window = std::make_unique<OcrWindow>(host_, prefs_, mode);
     if (!window->open(std::move(image), where, alternate)) return false;
     ocr_ = std::move(window);
     return true;

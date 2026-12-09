@@ -11,7 +11,7 @@ namespace wsnip::win {
 namespace {
 constexpr auto class_name = L"WSnip.Pin";
 constexpr auto edge_pixels = 2;
-enum Menu : UINT { Copy = 1, Save, SaveAs, Edit, Ocr, Crop, Rotate, Flip, Pass, Border, Close };
+enum Menu : UINT { Copy = 1, Save, SaveAs, Edit, Ocr, Formula, Crop, Rotate, Flip, Pass, Border, Close };
 
 HCURSOR cursor_for(Handle handle) {
     switch (handle) {
@@ -319,6 +319,7 @@ void Pin::menu(Point screen) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     add(Edit, L"标注…", L"Annotate…");
     add(Ocr, L"离线识字", L"Offline OCR");
+    add(Formula, L"公式转 LaTeX", L"Formula to LaTeX");
     add(Crop, L"裁剪…", L"Crop…");
     add(Rotate, L"顺时针旋转", L"Rotate right");
     add(Flip, L"水平翻转", L"Flip horizontally");
@@ -344,6 +345,7 @@ void Pin::menu(Point screen) {
         break;
     case Edit: case Crop: PostMessageW(host_, pin_edit, selected == Crop, reinterpret_cast<LPARAM>(hwnd_)); break;
     case Ocr: PostMessageW(host_, pin_ocr, GetKeyState(VK_MENU) < 0, reinterpret_cast<LPARAM>(hwnd_)); break;
+    case Formula: PostMessageW(host_, pin_formula, 0, reinterpret_cast<LPARAM>(hwnd_)); break;
     case Rotate: apply(image_.rotated_right(), true); break;
     case Flip: image_.flip_horizontal(); refresh_bitmap(); break;
     case Border: border_ = !border_; InvalidateRect(hwnd_, nullptr, FALSE); break;

@@ -389,6 +389,7 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
             ? prefs_.label(L"请在单屏内框选至少 48 × 64 DIP，并留出操作栏空间。", L"Select at least 48 × 64 on one display and leave room for the controls.")
             : prefs_.label(L"请在单屏内框选录屏范围，并留出操作栏空间。", L"Select a recording region on one display and leave room for the controls.");
         else if (start_action_ == Output::Scroll) caption = prefs_.label(L"框选要滚动的区域 · Esc 取消", L"Select a scrolling region · Esc to cancel");
+        else if (start_action_ == Output::Formula) caption = prefs_.label(L"框选公式 · Esc 取消", L"Select a formula · Esc to cancel");
         else if (start_action_ == Output::Ocr) caption = prefs_.label(L"框选要识字的区域 · Esc 取消", L"Select the text region · Esc to cancel");
         else if (start_action_ == Output::Record) caption = prefs_.label(L"框选要录制的区域 · Esc 取消", L"Select a region to record · Esc to cancel");
         else caption = prefs_.label(L"拖动框选   ·   Esc 取消", L"Drag to select   ·   Esc to cancel");
@@ -695,6 +696,7 @@ void Overlay::act(Item item) {
         case Item::LongShot: if (!editing_pin_) finish(Output::Scroll); return;
         case Item::Record: if (!editing_pin_) finish(Output::Record); return;
         case Item::Ocr: if (!editing_pin_) finish(Output::Ocr); return;
+        case Item::Formula: if (!editing_pin_) finish(Output::Formula); return;
         case Item::Redact: start_redaction(); return;
         case Item::Save: finish(down(VK_SHIFT) ? Output::SaveAs : Output::Save); return;
         case Item::Cancel: finish({}); return;
@@ -800,7 +802,7 @@ void Overlay::key(UINT key_code) {
     case '9': act(Item::Spotlight); break;
     case 'M': act(Item::Mosaic); break;
     case 'H': act(Item::Blur); break;
-    case 'T': act(Item::Ocr); break;
+    case 'T': act(shift ? Item::Formula : Item::Ocr); break;
     case 'L': act(Item::LongShot); break;
     case 'V': act(Item::Record); break;
     case 'E': act(Item::Eraser); break;
@@ -936,7 +938,8 @@ void Overlay::finish(std::optional<Output> action) {
                                            std::wstring(watermark), changed};
                 }
             } else {
-                auto image = render_export(graphics_, *frozen_, selection_, document_, {radius_, watermark});
+                auto image = *action == Output::Formula ? frozen_->crop(selection_)
+                    : render_export(graphics_, *frozen_, selection_, document_, {radius_, watermark});
                 result_ = SelectionResult{*action, std::move(image), selection_.offset(screen_.left, screen_.top), down(VK_MENU)};
             }
         } catch (...) {

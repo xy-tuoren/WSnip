@@ -1,3 +1,4 @@
+#include "core/formula.hpp"
 #include "win/annotation_view.hpp"
 #include "win/ocr_engine.hpp"
 
@@ -9,7 +10,8 @@ using namespace wsnip::win;
 int main() {
     std::stop_source stopped;
     stopped.request_stop();
-    if (recognize_text({}, stopped.get_token()).status != OcrStatus::Canceled) return 1;
+    if (recognize_text({}, stopped.get_token()).status != OcrStatus::Canceled ||
+        recognize_formula({}, stopped.get_token()).status != OcrStatus::Canceled) return 1;
     if (scan_sensitive_text({}, {}, stopped.get_token()).status != OcrStatus::Canceled) return 1;
 
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 2;
@@ -111,4 +113,22 @@ int main() {
         return 8;
     }
     std::cout << "Windows OCR aligned one privacy mask inside an offset selection\n";
+
+    Document equation;
+    Mark expression;
+    expression.tool = Tool::Text;
+    expression.text = L"12 + 34 = 46";
+    expression.from = expression.to = {24, 24};
+    expression.size = 48;
+    expression.color = 0xff141414u;
+    equation.push(std::move(expression));
+    const auto formula_image = render_export(graphics, blank, {0, 0, 450, 115}, equation);
+    auto formula = recognize_formula(formula_image, {}, L"en-US");
+    if (formula.status == OcrStatus::Unavailable) formula = recognize_formula(formula_image);
+    const auto latex = formula_latex(join_ocr_lines(formula.lines));
+    if (formula.status != OcrStatus::Complete || formula.table || latex != L"12 + 34 = 46") {
+        std::wcerr << L"Expected a local formula with no table pass, got '" << latex << L"'\n";
+        return 9;
+    }
+    std::cout << "Offline formula OCR returned LaTeX source without table recovery\n";
 }

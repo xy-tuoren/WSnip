@@ -90,6 +90,10 @@ void draw_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F ink)
         line(0, -7, 0, 7); line(-2, -4, -7, 3); line(-7, 3, -2, 3);
         line(2, -4, 7, 3); line(7, 3, 2, 3);
         break;
+    case Item::Formula:
+        line(-7, 0, -5, 0); line(-5, 0, -3, 5); line(-3, 5, 0, -6); line(0, -6, 7, -6);
+        line(1, 3, 6, -2); line(1, -2, 6, 3);
+        break;
     case Item::Ocr:
         line(-7, -3, -7, -7); line(-7, -7, -3, -7); line(3, -7, 7, -7); line(7, -7, 7, -3);
         line(-7, 3, -7, 7); line(-7, 7, -3, 7); line(3, 7, 7, 7); line(7, 7, 7, 3);
@@ -153,6 +157,7 @@ const wchar_t* item_label(Item item, bool chinese, bool redacting) {
     case Item::Rotate: return chinese ? L"顺时针旋转 · R" : L"Rotate right · R";
     case Item::Flip: return chinese ? L"水平翻转 · F" : L"Flip horizontally · F";
     case Item::BarcodeFirst: break;
+    case Item::Formula: return chinese ? L"公式转 LaTeX · Shift+T" : L"Formula to LaTeX · Shift+T";
     case Item::Ocr: return chinese ? L"离线识字 · T" : L"Offline OCR · T";
     case Item::Radius: return chinese ? L"导出圆角 · B" : L"Rounded corners · B";
     case Item::Watermark: return chinese ? L"快捷水印 · J" : L"Watermark · J";
@@ -260,7 +265,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         } else add_style(Item::Capsule, dip(18, dpi));
     }
     const int side_width = dip(30, dpi);
-    const int side_height = unit * (embedded ? 5 : use == ToolbarUse::Capture ? 4 : 3) + 2 * pad;
+    const int side_height = unit * (embedded ? 5 : use == ToolbarUse::Capture ? 5 : 3) + 2 * pad;
     x = selection.right + spacing;
     if (x + side_width > available.right) x = selection.left - spacing - side_width;
     int y = std::clamp(selection.top, available.top, std::max(available.top, available.bottom - side_height));
@@ -280,7 +285,10 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         for (const auto item : {Item::Crop, Item::Rotate, Item::Flip}) add_side(item);
     } else {
         add_side(Item::MatchWindow);
-        if (use == ToolbarUse::Capture) add_side(Item::Ocr);
+        if (use == ToolbarUse::Capture) {
+            add_side(Item::Ocr);
+            add_side(Item::Formula);
+        }
     }
     return layout;
 }

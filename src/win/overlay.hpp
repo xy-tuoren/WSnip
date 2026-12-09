@@ -12,7 +12,7 @@
 
 namespace wsnip::win {
 
-enum class Output { Copy, Pin, Save, SaveAs, Apply, Scroll, Record, Rotate, Flip, Ocr };
+enum class Output { Copy, Pin, Save, SaveAs, Apply, Scroll, Record, Rotate, Flip, Ocr, Formula };
 
 struct SelectionResult {
     Output action;
