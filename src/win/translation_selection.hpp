@@ -15,11 +15,18 @@ struct EditableSelection {
     std::wstring value;
     size_t first{}, last{};
     bool rich{};
+
+    bool whole() const { return first == last; }
+    std::wstring_view source() const {
+        const std::wstring_view text(value);
+        return whole() ? text : text.substr(first, last - first);
+    }
 };
 
 enum class ReplaceSelectionStatus { Complete, TargetChanged, InvalidText, Failed, Canceled };
 
 std::wstring selected_text(HWND foreground);
+std::optional<EditableSelection> editable_input(HWND foreground, HWND expected_control = nullptr);
 std::optional<EditableSelection> editable_selection(HWND foreground, std::wstring_view selected);
 ReplaceSelectionStatus replace_selection(const EditableSelection& selection, HWND translator,
                                          std::wstring_view replacement, std::stop_token stop);

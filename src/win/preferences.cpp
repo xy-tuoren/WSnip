@@ -4,7 +4,7 @@ namespace wsnip::win {
 namespace {
 constexpr auto product_key = L"Software\\WSnip";
 constexpr auto startup_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr std::array value_names{L"Region", L"Pin", L"Fullscreen", L"Delay", L"LastRegion", L"TogglePins", L"Recording", L"Shelf", L"Translation"};
+constexpr std::array value_names{L"Region", L"Pin", L"Fullscreen", L"Delay", L"LastRegion", L"TogglePins", L"Recording", L"Shelf", L"Translation", L"TranslateReplace"};
 static_assert(value_names.size() == default_hotkeys.size());
 
 DWORD read_number(const wchar_t* name, DWORD fallback) {
@@ -53,6 +53,8 @@ void Preferences::load() {
     const auto preview = read_number(L"QuickPreviewMode", 1);
     quick_preview = preview <= static_cast<DWORD>(QuickPreviewMode::All)
         ? static_cast<QuickPreviewMode>(preview) : QuickPreviewMode::SavesAndDisplay;
+    const auto input_target = read_number(L"InputTranslationTarget", 0);
+    input_translation_target = input_target <= std::size(translation_languages) ? static_cast<int>(input_target) : 0;
     const auto image_format = read_number(L"ImageFormat", 0);
     format = image_format <= static_cast<DWORD>(ImageFormat::AVIF) ? static_cast<ImageFormat>(image_format) : ImageFormat::PNG;
     folder = read_string(L"SaveFolder", 32768);
@@ -90,6 +92,7 @@ void Preferences::save() const {
     number(L"SaveAt100Percent", save_at_100_percent);
     number(L"OcrPresentation", static_cast<DWORD>(ocr_presentation));
     number(L"OcrLanguage", static_cast<DWORD>(ocr_language));
+    number(L"InputTranslationTarget", static_cast<DWORD>(input_translation_target));
     number(L"DelaySeconds", static_cast<DWORD>(delay_seconds));
     number(L"FullscreenAction", static_cast<DWORD>(fullscreen_action));
     number(L"QuickPreviewMode", static_cast<DWORD>(quick_preview));

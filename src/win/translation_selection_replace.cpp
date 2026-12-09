@@ -68,7 +68,7 @@ std::wstring replacement_text(const EditableSelection& selection, std::wstring_v
     const auto first = replacement.find_first_not_of(whitespace);
     if (first == replacement.npos) return {};
     const auto last = replacement.find_last_not_of(whitespace);
-    const auto source = std::wstring_view(selection.value).substr(selection.first, selection.last - selection.first);
+    const auto source = selection.source();
     const auto leading = source.find_first_not_of(L" \t");
     const auto trailing = source.find_last_not_of(L" \t");
     std::wstring result(source.substr(0, leading));
@@ -78,15 +78,16 @@ std::wstring replacement_text(const EditableSelection& selection, std::wstring_v
 }
 } // namespace
 
-std::optional<EditableSelection> editable_selection(HWND foreground, std::wstring_view selected) {
-    if (selected.empty() || GetForegroundWindow() != foreground) return {};
+std::optional<EditableSelection> editable_input(HWND foreground, HWND expected_control) {
+    if (!foreground || GetForegroundWindow() != foreground) return {};
     EditableSelection target;
     target.window = foreground;
     target.thread = GetWindowThreadProcessId(foreground, &target.process);
     if (!target.thread || !target.process || target.process == GetCurrentProcessId()) return {};
     GUITHREADINFO info{};
     info.cbSize = sizeof(info);
-    if (!GetGUIThreadInfo(target.thread, &info) || !info.hwndFocus) return {};
+    if (!GetGUIThreadInfo(target.thread, &info) || !info.hwndFocus ||
+        (expected_control && info.hwndFocus != expected_control)) return {};
     target.control = info.hwndFocus;
     wchar_t name[32]{};
     if (!IsWindowUnicode(target.control) || !GetClassNameW(target.control, name, static_cast<int>(std::size(name)))) return {};
@@ -95,12 +96,18 @@ std::optional<EditableSelection> editable_selection(HWND foreground, std::wstrin
     if (!focused(target) || !writable(target.control, target.rich)) return {};
     const auto range = read_range(target.control);
     auto value = read_value(target.control, target.rich);
-    if (!range || !value || range->first >= range->second || range->second > value->size()) return {};
-    const auto part = std::wstring_view(*value).substr(range->first, range->second - range->first);
-    if (line_breaks(part, false) != line_breaks(selected, false) || !focused(target) || read_range(target.control) != range) return {};
+    if (!range || !value || range->first > range->second || range->second > value->size() ||
+        !focused(target) || read_range(target.control) != range) return {};
     target.value = std::move(*value);
     target.first = range->first;
     target.last = range->second;
+    return target;
+}
+
+std::optional<EditableSelection> editable_selection(HWND foreground, std::wstring_view selected) {
+    if (selected.empty()) return {};
+    auto target = editable_input(foreground);
+    if (!target || target->whole() || line_breaks(target->source(), false) != line_breaks(selected, false)) return {};
     return target;
 }
 
@@ -121,14 +128,26 @@ ReplaceSelectionStatus replace_selection(const EditableSelection& selection, HWN
     const auto limit = edit_message(selection.control, EM_GETLIMITTEXT);
     if (!limit) return Status::Failed;
     if (!(GetWindowLongPtrW(selection.control, GWL_STYLE) & ES_MULTILINE) && text.find(L'\r') != text.npos) return Status::InvalidText;
+    const size_t first = selection.whole() ? 0 : selection.first;
+    const size_t last = selection.whole() ? selection.value.size() : selection.last;
     std::wstring expected = selection.value;
-    expected.replace(selection.first, selection.last - selection.first, selection.rich ? line_breaks(text, false) : text);
+    expected.replace(first, last - first, selection.rich ? line_breaks(text, false) : text);
     if (expected.size() > std::min<size_t>(*limit, value_limit)) return Status::InvalidText;
     const auto before = read_value(selection.control, selection.rich);
     const auto range = read_range(selection.control);
     if (!before || *before != selection.value || !range || range->first != selection.first || range->second != selection.last ||
         !focused(selection)) return Status::TargetChanged;
     if (stop.stop_requested()) return Status::Canceled;
+    if (selection.whole()) {
+        if (!edit_message(selection.control, EM_SETSEL, first, last)) return Status::Failed;
+        const auto active = read_range(selection.control);
+        if (!active || active->first != first || active->second != last ||
+            read_value(selection.control, selection.rich) != before || !focused(selection)) return Status::TargetChanged;
+        if (stop.stop_requested()) {
+            edit_message(selection.control, EM_SETSEL, selection.first, selection.last);
+            return Status::Canceled;
+        }
+    }
     if (!edit_message(selection.control, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(text.c_str()))) return Status::Failed;
     return read_value(selection.control, selection.rich) == expected ? Status::Complete : Status::Failed;
 }

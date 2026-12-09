@@ -106,6 +106,7 @@ add_executable(WSnip WIN32
     src/win/filename_settings.cpp
     src/win/history_menu.cpp
     src/win/history_preview.cpp
+    src/win/input_translation.cpp
     src/win/overlay.cpp
     src/win/overlay_barcode.cpp
     src/win/overlay_redaction.cpp

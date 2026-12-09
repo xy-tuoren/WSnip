@@ -21,12 +21,12 @@ enum ControlId {
     ResetId, CloseId, RecordingCursorId, OcrPresentationId, OcrLanguageId, TranslationEnabled, TranslationEndpoint,
     TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
     FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, TranslationProtocolId, TranslationServiceId,
-    TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel, ShortcutFirst = 140,
+    TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel, InputTranslationTarget, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
-constexpr std::array shortcut_zh{L"区域截图", L"桌面贴图", L"截取当前显示器", L"延时截图", L"重截上次选区", L"显示 / 隐藏贴图", L"区域录屏", L"顶部暂存架", L"划词与文本翻译"};
-constexpr std::array shortcut_en{L"Region capture", L"Pin to desktop", L"Capture current display", L"Delayed capture", L"Repeat last region", L"Show / hide pins", L"Region recording", L"Capture shelf", L"Text translation"};
+constexpr std::array shortcut_zh{L"区域截图", L"桌面贴图", L"截取当前显示器", L"延时截图", L"重截上次选区", L"显示 / 隐藏贴图", L"区域录屏", L"顶部暂存架", L"划词与文本翻译", L"翻译并替换"};
+constexpr std::array shortcut_en{L"Region capture", L"Pin to desktop", L"Capture current display", L"Delayed capture", L"Repeat last region", L"Show / hide pins", L"Region recording", L"Capture shelf", L"Text translation", L"Translate and replace"};
 static_assert(shortcut_en.size() == default_hotkeys.size() && shortcut_zh.size() == default_hotkeys.size());
 
 TranslationProtocol chosen_protocol(HWND settings) {
@@ -316,6 +316,16 @@ void Settings::build(bool keep_draft) {
             prefs_.label(L"简体中文", L"Chinese (Simplified)"), L"English"}, static_cast<int>(prefs_.ocr_language));
         label(L"按住 Alt 可临时切换展示方式。识字使用已安装的 Windows 语言包。",
               L"Hold Alt to switch modes. OCR uses the installed Windows language packs.", {38, 204, 698, 236});
+        label(L"快捷回填目标语言", L"Replace target language", {38, 248, 271, 277});
+        const auto target = child(WC_COMBOBOXW, L"", {287, 249, 535, 440},
+                                  CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, InputTranslationTarget);
+        SendMessageW(target, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动（中英互译）", L"Auto (Chinese and English)")));
+        for (const auto& language : translation_languages)
+            SendMessageW(target, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(language.zh, language.en)));
+        SendMessageW(target, CB_SETCURSEL, prefs_.input_translation_target, 0);
+        label(L"绑定「翻译并替换」快捷键后，默认服务会收到选中文字或整个输入框的文字。",
+              L"Set a shortcut in Shortcuts. The default service receives the selection or the whole field.", {38, 285, 703, 318});
+        label(L"再按一次快捷键可取消。", L"Press the shortcut again to cancel.", {38, 318, 703, 350});
     } else {
         label(L"翻译服务", L"Translation service", {38, 102, 212, 130});
         const auto selector = child(WC_COMBOBOXW, L"", {215, 103, 523, 267}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, TranslationServiceId);
@@ -523,6 +533,14 @@ void Settings::command(int id, int notice, HWND control) {
     if (id == TranslationProtocolId && notice == CBN_SELCHANGE) {
         clear_key_edit(hwnd_);
         set_endpoint_hint(hwnd_, prefs_, chosen_protocol(hwnd_));
+        return;
+    }
+    if (id == InputTranslationTarget && notice == CBN_SELCHANGE) {
+        const auto selected = SendMessageW(control, CB_GETCURSEL, 0, 0);
+        if (selected >= 0 && selected <= static_cast<LRESULT>(std::size(translation_languages))) {
+            prefs_.input_translation_target = static_cast<int>(selected);
+            prefs_.save();
+        }
         return;
     }
     if (id == TranslationServiceId && notice == CBN_SELCHANGE) {

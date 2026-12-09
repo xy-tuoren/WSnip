@@ -5,6 +5,7 @@
 #include "win/image_clipboard.hpp"
 #include "win/history_menu.hpp"
 #include "win/history_preview.hpp"
+#include "win/input_translation.hpp"
 #include "win/long_shot.hpp"
 #include "win/ocr_window.hpp"
 #include "win/overlay.hpp"
@@ -41,7 +42,7 @@ constexpr int initial_countdown_size = 82;
 
 enum class Command : UINT { None, Region, NewPin, PastePin, OpenImage, Fullscreen, Delay, Repeat, TogglePins,
                            ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr, Formula, Translation,
-                           ScreenshotTranslation, SelectPinText, FocusQuickPreview };
+                           ScreenshotTranslation, SelectPinText, FocusQuickPreview, TranslateReplace };
 
 struct Arguments {
     Command command{Command::None};
@@ -172,6 +173,7 @@ private:
     std::unique_ptr<CollageStudio> collage_;
     std::unique_ptr<OcrWindow> ocr_;
     TranslationHistory translation_history_;
+    InputTranslation input_translation_;
     std::unique_ptr<TranslateWindow> translate_, screenshot_translate_;
     std::vector<std::unique_ptr<Pin>> pins_;
     std::array<bool, default_hotkeys.size()> registered_{};
@@ -274,7 +276,8 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_HOTKEY: {
         constexpr std::array commands{Command::Region, Command::NewPin, Command::Fullscreen,
-                                      Command::Delay, Command::Repeat, Command::TogglePins, Command::Record, Command::OpenShelf, Command::Translation};
+                                      Command::Delay, Command::Repeat, Command::TogglePins, Command::Record, Command::OpenShelf, Command::Translation,
+                                      Command::TranslateReplace};
         static_assert(commands.size() == default_hotkeys.size());
         if (wp >= shortcut_base && wp - shortcut_base < commands.size()) act(commands[wp - shortcut_base]);
         return 0;
@@ -345,6 +348,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (translate_ && translate_->window() == reinterpret_cast<HWND>(lp)) translate_.reset();
         if (screenshot_translate_ && screenshot_translate_->window() == reinterpret_cast<HWND>(lp)) screenshot_translate_.reset();
         return 0;
+    case input_translation_done: input_translation_.finish(translation_history_); return 0;
     case translation_settings: open_settings(3); return 0;
     case translation_profiles_changed:
         if (translate_) translate_->reload_services();
@@ -367,6 +371,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CLOSE: DestroyWindow(host_); return 0;
     case WM_DESTROY:
+        input_translation_.cancel();
         clipboard_.close(host_);
         tray_icon(NIM_DELETE);
         for (size_t i = 0; i < registered_.size(); ++i)
@@ -506,6 +511,10 @@ void App::act(Command command) {
     case Command::Ocr: start_capture(false, false, Output::Ocr); break;
     case Command::Formula: start_capture(false, false, Output::Formula); break;
     case Command::Translation: open_translation(); break;
+    case Command::TranslateReplace:
+        if (!popup_ && !long_shot_ && !recording_ && !countdown_ && !reporting_)
+            input_translation_.invoke(host_, GetForegroundWindow(), screen_cursor(), prefs_);
+        break;
     case Command::ScreenshotTranslation: start_capture(false, false, Output::Translate); break;
     case Command::FocusQuickPreview: quick_preview_.focus(); break;
     case Command::PastePin: {

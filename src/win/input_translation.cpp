@@ -1,0 +1,191 @@
+#include "win/input_translation.hpp"
+
+#include "win/screen.hpp"
+#include "win/selection_view.hpp"
+#include "win/translation_selection.hpp"
+
+#include <algorithm>
+
+namespace wsnip::win {
+namespace {
+constexpr auto notice_class = L"WSnip.InputTranslation";
+constexpr UINT_PTR dismiss_timer = 1;
+constexpr int cancel_button = 1;
+
+int language_for(std::wstring_view text, int target) {
+    if (target > 0 && target <= static_cast<int>(std::size(translation_languages))) return target - 1;
+    size_t han = 0, latin = 0;
+    for (const auto unit : text) {
+        if ((unit >= 0x3400 && unit <= 0x9fff) || (unit >= 0xf900 && unit <= 0xfaff)) ++han;
+        else if ((unit >= L'a' && unit <= L'z') || (unit >= L'A' && unit <= L'Z')) ++latin;
+        else if ((unit >= 0x3040 && unit <= 0x30ff) || (unit >= 0xac00 && unit <= 0xd7a3)) return 0;
+    }
+    return han && han * 2 >= latin ? 1 : 0;
+}
+} // namespace
+
+InputTranslation::~InputTranslation() {
+    worker_.request_stop();
+    if (worker_.joinable()) worker_.join();
+    dismiss();
+}
+
+void InputTranslation::invoke(HWND host, HWND foreground, Point anchor, const Preferences& prefs) {
+    if (worker_.joinable()) { cancel(); return; }
+    host_ = host;
+    anchor_ = anchor;
+    chinese_ = prefs.chinese();
+    dismiss();
+    const auto& service = prefs.translation_profiles.default_service();
+    if (!service.connection.enabled || !valid_translation_profile(service.connection)) {
+        notice(L"请先在服务设置中启用默认翻译服务。", L"Enable the default translation service in Settings.", false);
+        return;
+    }
+    GUITHREADINFO focus{};
+    focus.cbSize = sizeof(focus);
+    const auto thread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+    if (!thread || !GetGUIThreadInfo(thread, &focus) || !focus.hwndFocus) {
+        notice(L"请在支持的可编辑输入框内使用。", L"Use this shortcut in a supported editable field.", false);
+        return;
+    }
+    notice(L"正在翻译并替换…", L"Translating and replacing…", true);
+    worker_ = std::jthread([this, host, foreground, control = focus.hwndFocus, service, target = prefs.input_translation_target](std::stop_token stop) {
+        outcome_ = Outcome::Failed;
+        try { run(foreground, control, service, target, stop); } catch (...) {}
+        PostMessageW(host, input_translation_done, 0, 0);
+    });
+}
+
+void InputTranslation::cancel() {
+    if (!worker_.request_stop()) return;
+    if (caption_) SetWindowTextW(caption_, chinese_ ? L"正在取消…" : L"Canceling…");
+    if (cancel_) EnableWindow(cancel_, FALSE);
+}
+
+void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTranslationProfile& service, int target, std::stop_token stop) {
+    if (stop.stop_requested()) { outcome_ = Outcome::Canceled; return; }
+    const auto selection = editable_input(foreground, focused_control);
+    if (!selection) { outcome_ = Outcome::Unavailable; return; }
+    const auto original = selection->source();
+    if (original.find_first_not_of(L" \t\r\n") == original.npos) { outcome_ = Outcome::Unavailable; return; }
+    if (original.size() > translation_text_limit) { outcome_ = Outcome::TooLong; return; }
+    const int to = language_for(original, target);
+    std::wstring translated;
+    const auto result = translate_text(service.connection, original, {}, translation_languages[to].en, stop,
+        [&](std::wstring_view piece) { translated.append(piece); });
+    if (stop.stop_requested() || result.status == TranslateStatus::Canceled) { outcome_ = Outcome::Canceled; return; }
+    if (result.status != TranslateStatus::Complete) { outcome_ = Outcome::Failed; return; }
+    if (GetForegroundWindow() != foreground) { outcome_ = Outcome::Changed; return; }
+    switch (replace_selection(*selection, nullptr, translated, stop)) {
+    case ReplaceSelectionStatus::Complete:
+        outcome_ = Outcome::Complete;
+        record_ = TranslationHistoryEntry{std::wstring(original), TextTask::Translate, 0, to,
+                                          {{service.connection.credential_scope, service.display_name(chinese_), std::move(translated)}}};
+        break;
+    case ReplaceSelectionStatus::Canceled: outcome_ = Outcome::Canceled; break;
+    case ReplaceSelectionStatus::TargetChanged: outcome_ = Outcome::Changed; break;
+    case ReplaceSelectionStatus::InvalidText: outcome_ = Outcome::InvalidText; break;
+    case ReplaceSelectionStatus::Failed: outcome_ = Outcome::Failed; break;
+    }
+}
+
+void InputTranslation::finish(TranslationHistory& history) {
+    if (!worker_.joinable()) return;
+    worker_.join();
+    if (record_) {
+        history.record(std::move(*record_));
+        record_.reset();
+    }
+    switch (outcome_) {
+    case Outcome::Complete: notice(L"已替换，可在原应用撤销。", L"Text replaced. You can undo it in the source app.", false); break;
+    case Outcome::Canceled: dismiss(); break;
+    case Outcome::Unavailable: notice(L"请在支持的可编辑输入框内使用。", L"Use this shortcut in a supported editable field.", false); break;
+    case Outcome::TooLong: notice(L"文字太长，请选中一段再试。", L"Select a shorter passage and try again.", false); break;
+    case Outcome::Changed: notice(L"输入框或选区有变化。", L"The source field or selection changed.", false); break;
+    case Outcome::InvalidText: notice(L"译文不符合原输入框的限制。", L"The translation exceeds the field's limits.", false); break;
+    case Outcome::Failed: notice(L"未能翻译并替换，请核对输入框和服务。", L"Couldn't replace the text. Check the field and service.", false); break;
+    }
+}
+
+void InputTranslation::notice(const wchar_t* zh, const wchar_t* en, bool active) {
+    if (!window_) {
+        const auto instance = GetModuleHandleW(nullptr);
+        WNDCLASSW type{};
+        type.lpfnWndProc = dispatch;
+        type.hInstance = instance;
+        type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        type.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
+        type.lpszClassName = notice_class;
+        if (!RegisterClassW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+        const auto dpi = monitor_dpi(anchor_);
+        const auto unit = [&](int n) { return dip(n, dpi); };
+        const auto bounds = work_area(anchor_);
+        const int width = std::min(unit(356), bounds.width()), height = std::min(unit(60), bounds.height());
+        const int x = std::clamp(anchor_.x + unit(16), bounds.left, bounds.right - width);
+        const int below = anchor_.y + unit(22);
+        const int y = std::clamp(below + height <= bounds.bottom ? below : anchor_.y - height - unit(8), bounds.top, bounds.bottom - height);
+        if (!CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, notice_class, L"WSnip", WS_POPUP | WS_BORDER,
+                             x, y, width, height, host_, nullptr, instance, this)) return;
+        set_excluded_from_capture(window_);
+        const int edge = unit(12), cancel_width = unit(75), button_height = unit(30);
+        caption_ = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, edge, unit(10), width - edge * 2, height - unit(14),
+                                 window_, nullptr, instance, nullptr);
+        cancel_ = CreateWindowW(L"BUTTON", chinese_ ? L"取消" : L"Cancel", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                width - edge - cancel_width, (height - button_height) / 2, cancel_width, button_height,
+                                window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(cancel_button)), instance, nullptr);
+        if (!caption_ || !cancel_) { dismiss(); return; }
+        font_ = CreateFontW(-unit(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+        if (font_) {
+            SendMessageW(caption_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
+            SendMessageW(cancel_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
+        }
+    }
+    RECT bounds{}, button{};
+    GetClientRect(window_, &bounds);
+    GetWindowRect(cancel_, &button);
+    const int dpi = monitor_dpi(anchor_);
+    const int margin = dip(12, dpi);
+    const int right = bounds.right - margin - (active ? button.right - button.left + margin : 0);
+    SetWindowPos(caption_, nullptr, margin, dip(10, dpi), std::max(1, right - margin), bounds.bottom - margin,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowTextW(caption_, chinese_ ? zh : en);
+    ShowWindow(cancel_, active ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(window_, SW_SHOWNOACTIVATE);
+    if (!active && !SetTimer(window_, dismiss_timer, 3200, nullptr)) dismiss();
+}
+
+void InputTranslation::dismiss() {
+    if (window_) DestroyWindow(window_);
+    if (font_) DeleteObject(font_);
+    caption_ = cancel_ = nullptr;
+    font_ = nullptr;
+}
+
+LRESULT CALLBACK InputTranslation::dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    if (message == WM_NCCREATE) {
+        auto* self = static_cast<InputTranslation*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        self->window_ = window;
+    }
+    auto* self = reinterpret_cast<InputTranslation*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (!self) return DefWindowProcW(window, message, wp, lp);
+    switch (message) {
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_COMMAND:
+        if (LOWORD(wp) == cancel_button && HIWORD(wp) == BN_CLICKED && reinterpret_cast<HWND>(lp) == self->cancel_) {
+            self->cancel();
+            return 0;
+        }
+        break;
+    case WM_TIMER:
+        if (wp == dismiss_timer) { self->dismiss(); return 0; }
+        break;
+    case WM_NCDESTROY:
+        self->window_ = nullptr;
+        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        break;
+    }
+    return DefWindowProcW(window, message, wp, lp);
+}
+
+} // namespace wsnip::win

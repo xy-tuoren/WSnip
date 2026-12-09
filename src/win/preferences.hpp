@@ -10,7 +10,7 @@ enum class Language { System, Chinese, English };
 enum class OcrLanguage { Profile, Chinese, English };
 enum class FullscreenAction { Copy, Save, CopyAndSave };
 enum class QuickPreviewMode { Off, SavesAndDisplay, All };
-enum class Shortcut { Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Shelf, Translation, Count };
+enum class Shortcut { Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Shelf, Translation, TranslateReplace, Count };
 
 struct Hotkey {
     UINT modifiers{};
@@ -23,7 +23,7 @@ inline constexpr std::array default_hotkeys{
     Hotkey{MOD_CONTROL | MOD_ALT, 'S'}, Hotkey{MOD_CONTROL | MOD_ALT, 'W'},
     Hotkey{MOD_CONTROL | MOD_ALT, 'F'}, Hotkey{MOD_CONTROL | MOD_ALT, 'P'},
     Hotkey{MOD_CONTROL | MOD_ALT, 'R'}, Hotkey{MOD_CONTROL | MOD_ALT, 'Q'},
-    Hotkey{MOD_CONTROL | MOD_ALT, 'X'},
+    Hotkey{MOD_CONTROL | MOD_ALT, 'X'}, Hotkey{},
 };
 
 struct Preferences {
@@ -38,6 +38,7 @@ struct Preferences {
     OcrPresentation ocr_presentation{OcrPresentation::Automatic};
     OcrLanguage ocr_language{OcrLanguage::Profile};
     TranslationProfiles translation_profiles;
+    int input_translation_target{};
     int delay_seconds{3};
     FullscreenAction fullscreen_action{FullscreenAction::Copy};
     QuickPreviewMode quick_preview{QuickPreviewMode::SavesAndDisplay};
