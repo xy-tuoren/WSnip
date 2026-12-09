@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/barcode.hpp"
+#include "core/pixel_caliper.hpp"
 #include "core/visual_snap.hpp"
 #include "win/annotation_viewport.hpp"
 #include "win/control_probe.hpp"
@@ -133,7 +134,16 @@ private:
     void switch_tool(Tool tool);
     void begin_text(Point local, std::optional<size_t> existing = {});
     void end_text(bool accept);
+    bool inspection_enabled() const { return screenshot_canvas() && !start_action_; }
+    void refresh_inspection(bool content_changed = false);
+    void paint_inspection(Painter& pen, Rect clip);
+    bool inspection_key(CanvasAction action, bool shift, bool repeated);
+    bool escape_inspection();
+    bool select_caliper_region();
+    bool pick_annotation_color();
+    Point inspected_coordinates() const;
     void copy_inspection(bool coordinate);
+    void cycle_inspected_color();
     void start_redaction();
     void cancel_redaction();
     void complete_redaction();
@@ -205,6 +215,15 @@ private:
     Point cursor_{};
     bool auto_snap_{};
     std::optional<bool> show_hints_;
+    std::optional<bool> magnifier_override_;
+    Rect inspection_screen_, magnifier_;
+    Point inspected_cursor_;
+    std::optional<PixelMeasure> ruler_;
+    Rect ruler_dirty_;
+    std::array<Rect, 2> ruler_badges_;
+    int inspection_dpi_{96};
+    unsigned color_format_{};
+    bool measuring_{}, eyedropper_{}, relative_position_{}, pointer_on_canvas_{}, tracking_pointer_{}, color_shift_tap_{};
     SnapLayer snap_layer_{SnapLayer::Control};
     VisualSnapTrail snap_trail_;
     std::optional<SnapProbeResult> snap_probe_;

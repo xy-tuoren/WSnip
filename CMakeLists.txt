@@ -42,6 +42,7 @@ add_library(wsnip_core STATIC
     src/core/ocr_table.cpp
     src/core/gif_writer.cpp
     src/core/hdr_tone_map.cpp
+    src/core/pixel_caliper.cpp
     src/core/recording.cpp
     src/core/recording_overlay.cpp
     src/core/scroll_match.cpp
@@ -139,6 +140,7 @@ add_executable(WSnip WIN32
     src/win/input_translation.cpp
     src/win/overlay.cpp
     src/win/overlay_barcode.cpp
+    src/win/overlay_inspection.cpp
     src/win/overlay_redaction.cpp
     src/win/overlay_snap.cpp
     src/win/overlay_translation.cpp

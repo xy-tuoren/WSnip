@@ -1,3 +1,4 @@
+#include "core/pixel_caliper.hpp"
 #include "win/annotation_view.hpp"
 #include "win/capture_history.hpp"
 #include "win/collage_sources.hpp"
@@ -682,6 +683,24 @@ void pixels() {
     check(grid.row(0)[0] == 0xff000003 && grid.row(1)[2] == grid.row(0)[0], "mosaic handles partial blocks");
 }
 
+void pixel_caliper() {
+    Image sample(40, 32, 0xff293649);
+    for (int y = 7; y < 26; ++y) std::fill_n(sample.row(y) + 8, 21, 0xffe6e6e6u);
+    const auto center = Point{15, 13};
+    check(measure_pixels(sample, sample.bounds(), center) == PixelMeasure{center, {8, 7, 29, 26}, true, true, true, true},
+        "Caliper stops one pixel inside four contrasting boundaries");
+    check(measure_pixels(sample, {12, 4, 26, 20}, center) == PixelMeasure{center, {12, 7, 26, 20}, false, false, true, false},
+        "Caliper cannot cross physical display edges or treat them as contrasting pixels");
+    check(!measure_pixels(sample, {18, 4, 26, 20}, center) && !measure_pixels(sample, sample.bounds(), {-1, 13}),
+        "Caliper rejects cursor positions outside the valid capture area");
+    Image gradient(6, 1, 0xff000000);
+    gradient.row(0)[1] |= 10;
+    gradient.row(0)[2] |= 20;
+    gradient.row(0)[3] |= 30;
+    check(measure_pixels(gradient, gradient.bounds(), {0, 0}) == PixelMeasure{{0, 0}, {0, 0, 3, 1}, false, true, false, false},
+        "Caliper detects the cumulative color difference on a gradual edge");
+}
+
 Mark line_mark(Tool tool, Point from, Point to, uint32_t ink = 0xffff0000, float size = 3) {
     Mark mark;
     mark.tool = tool;
@@ -929,6 +948,7 @@ int main(int argc, char** argv) {
         isolated_window_shadow();
         pin_text_selection();
         pixels();
+        pixel_caliper();
         annotations();
         recording_composition();
         ocr_geometry();

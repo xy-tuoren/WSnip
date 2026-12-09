@@ -12,17 +12,19 @@ enum class CanvasAction : size_t {
     Copy, Save, Pin, Ocr, Translate, Scroll, Record, Cancel,
     Rectangle, Arrow, Pen, Text, Number, Mosaic, Blur, Eraser, Capsule,
     Radius, Watermark, MatchWindow, CopyColor, CopyPosition, ToggleSnap, ToggleHints,
-    Count,
+    ToggleMagnifier, Caliper, RelativePosition, Count,
 };
 
 using CanvasKeys = std::array<UINT, static_cast<size_t>(CanvasAction::Count)>;
 inline constexpr CanvasKeys default_canvas_keys{
     'C', 'S', 'P', 'T', 'Y', 'L', 'V', 'Q',
     'R', 'A', 'D', 'W', 'N', 'M', 'H', 'E', 'K',
-    'B', 'J', 'F', 'I', 'X', 'U', VK_OEM_1,
+    'B', 'J', 'F', 'I', 'X', 'U', VK_OEM_1, 'O', 'Z', 'G',
 };
 
 constexpr size_t canvas_index(CanvasAction action) { return static_cast<size_t>(action); }
+inline constexpr auto legacy_canvas_key_count = canvas_index(CanvasAction::ToggleMagnifier);
+
 constexpr bool accepts_canvas_key(UINT key) {
     return (key >= 'A' && key <= 'Z') || key == VK_OEM_1 || key == VK_OEM_7 ||
            key == VK_OEM_COMMA || key == VK_OEM_PERIOD || key == VK_OEM_5;

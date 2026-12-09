@@ -9,6 +9,7 @@
 #include <windowsx.h>
 #include <cmath>
 #include <cwchar>
+#include <utility>
 
 namespace wsnip::win {
 namespace {
@@ -140,8 +141,10 @@ bool Overlay::open(Rect initial, InlineEditor inline_editor) {
     selection_ = intersect(frozen_->bounds(), local(initial));
     refresh_layout();
     const auto mouse = image_point(client_cursor(hwnd_));
+    pointer_on_canvas_ = frozen_->bounds().contains(mouse);
     cursor_ = {std::clamp(mouse.x, 0, frozen_->width() - 1), std::clamp(mouse.y, 0, frozen_->height() - 1)};
     if (selection_.empty()) update_snap(cursor_);
+    refresh_inspection();
     announce_description();
     SetWindowPos(hwnd_, parent ? HWND_TOP : HWND_TOPMOST, frame.left, frame.top, frame.width(), frame.height(), SWP_SHOWWINDOW);
     if (!embedded_) SetForegroundWindow(hwnd_);
@@ -248,23 +251,48 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
         return 0;
-    case WM_MOUSEMOVE: move(client_cursor(hwnd_)); return 0;
-    case WM_LBUTTONDOWN: press(client_cursor(hwnd_)); return 0;
+    case WM_MOUSEMOVE:
+        if (inspection_enabled()) {
+            pointer_on_canvas_ = true;
+            if (!tracking_pointer_) {
+                TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, hwnd_, 0};
+                tracking_pointer_ = TrackMouseEvent(&tracking) != FALSE;
+            }
+        }
+        move(client_cursor(hwnd_));
+        refresh_inspection();
+        return 0;
+    case WM_MOUSELEAVE:
+        tracking_pointer_ = pointer_on_canvas_ = false;
+        refresh_inspection();
+        return 0;
+    case WM_LBUTTONDOWN:
+        color_shift_tap_ = false;
+        press(client_cursor(hwnd_));
+        refresh_inspection();
+        return 0;
     case WM_LBUTTONUP:
         if (tools_.in_place) {
             compare_original(false);
             if (GetCapture() == hwnd_) ReleaseCapture();
         } else release(client_cursor(hwnd_));
+        refresh_inspection();
         return 0;
     case WM_LBUTTONDBLCLK:
-        if (tools_.in_place) { press(client_cursor(hwnd_)); return 0; }
+        if (tools_.in_place || eyedropper_ || (inspection_enabled() && !selection_.empty() && down(VK_MENU))) {
+            press(client_cursor(hwnd_));
+            refresh_inspection();
+            return 0;
+        }
         if (const auto hit = layout_.hit(client_cursor(hwnd_)); hit && is_barcode_item(*hit)) return 0;
         if (crop_before_) { cancel_drag(); act(Item::Crop); }
         else if (selected_ && document_.marks()[*selected_]->tool == Tool::Text) begin_text(cursor_, selected_);
         else if (tools_.active == Tool::Select && selection_.contains(image_point(client_cursor(hwnd_))))
             finish(start_action_.value_or(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy));
+        refresh_inspection();
         return 0;
     case WM_RBUTTONUP:
+        if (escape_inspection()) return 0;
         if (tools_.in_place) { translation_menu(screen_cursor()); return 0; }
         if (!selection_.empty() && layout_.hit(client_cursor(hwnd_)) == Item::Watermark) { edit_watermark(); return 0; }
         if (!selection_.empty() && !editing_pin_) {
@@ -297,19 +325,44 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             scroll_viewport(viewport_.position - MulDiv(GET_WHEEL_DELTA_WPARAM(wp), dip(120, dpi()), WHEEL_DELTA));
         }
         return 0;
-    case WM_KEYDOWN: key(static_cast<UINT>(wp), (lp & (1LL << 30)) != 0); return 0;
+    case WM_KEYDOWN: {
+        const bool repeat = (lp & (1LL << 30)) != 0;
+        if (wp == VK_SHIFT) {
+            if (!repeat && inspection_enabled() && !tools_.in_place && !down(VK_CONTROL)) color_shift_tap_ = true;
+            return 0;
+        }
+        color_shift_tap_ = false;
+        key(static_cast<UINT>(wp), repeat);
+        refresh_inspection();
+        return 0;
+    }
     case WM_KEYUP:
+        if (wp == VK_SHIFT && std::exchange(color_shift_tap_, false)) { cycle_inspected_color(); return 0; }
         if (tools_.in_place && wp == VK_SPACE) { compare_original(false); return 0; }
         break;
-    case WM_KILLFOCUS: compare_original(false); break;
+    case WM_KILLFOCUS:
+        color_shift_tap_ = pointer_on_canvas_ = false;
+        refresh_inspection();
+        compare_original(false);
+        break;
+    case WM_SETFOCUS:
+        pointer_on_canvas_ = frozen_->bounds().contains(client_cursor(hwnd_));
+        refresh_inspection();
+        break;
     case WM_SYSKEYDOWN: {
+        color_shift_tap_ = false;
+        if (wp == VK_MENU) refresh_inspection();
         const auto action = canvas_action(canvas_keys(), static_cast<UINT>(wp));
         if (wp == VK_RETURN || accepts_alt_canvas_shortcut(action)) {
             key(static_cast<UINT>(wp), (lp & (1LL << 30)) != 0);
+            refresh_inspection();
             return 0;
         }
         break;
     }
+    case WM_SYSKEYUP:
+        if (wp == VK_MENU) refresh_inspection();
+        break;
     case WM_DISPLAYCHANGE: finish({}); return 0;
     case WM_CAPTURECHANGED:
         compare_original(false);
@@ -326,17 +379,18 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             const auto mouse = client_cursor(hwnd_);
             const auto p = image_point(mouse);
             auto value = LoadCursorW(nullptr, IDC_CROSS);
+            const bool inspecting = inspection_enabled() && (eyedropper_ || measuring_ || (!selection_.empty() && down(VK_MENU)));
             if (layout_.hit(mouse)) value = LoadCursorW(nullptr, IDC_HAND);
-            else if (tools_.active == Tool::Select) {
+            else if (!inspecting && tools_.active == Tool::Select) {
                 const auto grip = !embedded_ || crop_before_ ? hit_handle(selection_, p, image_units(7)) : Handle::None;
                 if (grip != Handle::None) value = resize_cursor(grip);
                 else if (selection_.contains(p)) value = LoadCursorW(nullptr, IDC_SIZEALL);
-            } else if (tools_.active == Tool::Text && selection_.contains(p)) value = LoadCursorW(nullptr, IDC_IBEAM);
+            } else if (!inspecting && tools_.active == Tool::Text && selection_.contains(p)) value = LoadCursorW(nullptr, IDC_IBEAM);
             SetCursor(value);
             return TRUE;
         }
         break;
-    case finish_text: end_text(wp != 0); return 0;
+    case finish_text: end_text(wp != 0); refresh_inspection(); return 0;
     case WM_COMMAND:
         if (reinterpret_cast<HWND>(lp) == editor_ && HIWORD(wp) == EN_KILLFOCUS) PostMessageW(hwnd_, finish_text, 1, 0);
         break;
@@ -370,6 +424,11 @@ void Overlay::announce_description() const {
     if (description.empty()) {
         description = prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
                                    L"Tab browses tools and Space activates them. Ctrl+Z undoes a change. Escape cancels.");
+        if (measuring_)
+            description += prefs_.label(L" 像素卡尺已开启。未框选时按回车可选中测量区域。",
+                L" Pixel caliper on. Press Enter before selecting a region to select the measured area.");
+        else if (eyedropper_)
+            description += prefs_.label(L" 吸管已开启。点击画面取色。", L" Eyedropper on. Click an image pixel to sample its color.");
         if (scrollable())
             description += prefs_.label(L"用方向键或翻页键浏览长图。", L" Use the arrow or Page Up and Page Down keys to browse the image.");
         if (!embedded_ && !editing_pin_ && selection_.empty() && auto_snap_) {
@@ -481,7 +540,10 @@ void Overlay::update_selection(Rect value) {
     refresh_layout();
     invalidate(unite(unite(old, snap_bounds), unite(selection_, ui_bounds())));
     if (selection_started_or_cleared) announce_description();
-    if (changed) schedule_barcode_scan();
+    if (changed) {
+        refresh_inspection(true);
+        schedule_barcode_scan();
+    }
 }
 
 void Overlay::paint_tip(Painter& pen, Point cursor) {
@@ -612,6 +674,7 @@ void Overlay::paint() {
     paint_toolbar(pen, layout_, tools_, palette_, prefs_.chinese(), editing_pin_);
     paint_barcodes(pen);
     paint_tip(pen, window_point(cursor_));
+    paint_inspection(pen, clip);
     target.PopAxisAlignedClip();
     if (FAILED(target.EndDraw())) {
         translation_bitmaps_.clear();
@@ -642,6 +705,7 @@ void Overlay::press(Point mouse) {
     if (scaled_canvas() && !(scrollable() ? viewport_.visible : image_frame_).contains(mouse)) return;
     const auto p = image_point(mouse);
     cursor_ = p;
+    if (pick_annotation_color()) return;
     anchor_ = p;
     before_ = selection_;
     if (embedded_ && crop_before_) {
@@ -767,6 +831,7 @@ void Overlay::release(Point mouse) {
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();
     if (prior == Drag::MakeSelection && std::abs(p.x - anchor_.x) + std::abs(p.y - anchor_.y) < image_units(3)) {
+        if (before_.empty() && select_caliper_region()) return;
         if (before_.empty() && auto_snap_ && snap_layer_ == SnapLayer::Window && down(VK_MENU) && !start_action_) {
             start_isolated_window(p, false);
             return;
@@ -891,7 +956,10 @@ bool Overlay::consume_registered_shortcut(Hotkey shortcut) {
     if (!hwnd_ || GetForegroundWindow() != hwnd_ || editor_ || !screenshot_canvas() ||
         (shortcut.modifiers != MOD_ALT && shortcut.modifiers != (MOD_ALT | MOD_SHIFT)) ||
         !accepts_alt_canvas_shortcut(canvas_action(canvas_keys(), shortcut.key))) return false;
-    if (!window_worker_.joinable() && !viewport_worker_.joinable()) key(shortcut.key, false, shortcut.modifiers);
+    if (!window_worker_.joinable() && !viewport_worker_.joinable()) {
+        key(shortcut.key, false, shortcut.modifiers);
+        refresh_inspection();
+    }
     return true;
 }
 
@@ -906,6 +974,7 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
         return;
     }
     if (key_code == VK_ESCAPE) {
+        if (escape_inspection()) return;
         if (drag_ != Drag::None) cancel_drag();
         else if (crop_before_) {
             const auto previous = *crop_before_;
@@ -942,6 +1011,7 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
             return;
         }
     }
+    if (action && !control && !alt && inspection_key(*action, shift, repeated)) return;
     if (action == CanvasAction::ToggleSnap && !control && !alt && !scrollable()) {
         if (repeated) return;
         auto_snap_ = !auto_snap_;
@@ -959,6 +1029,7 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
         copy_inspection(action == CanvasAction::CopyPosition);
         return;
     }
+    if (selection_.empty() && !control && !shift && !alt && key_code == VK_RETURN && select_caliper_region()) return;
     if (selection_.empty() && !tentative_.empty() && (key_code == VK_RETURN || (action == CanvasAction::Translate && !control && !editing_pin_)))
         update_selection(snap_at(cursor_, true));
     if (selection_.empty()) return;
@@ -1054,27 +1125,6 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
     case CanvasAction::MatchWindow: act(embedded_ ? Item::Flip : Item::MatchWindow); break;
     default: break;
     }
-}
-
-void Overlay::copy_inspection(bool coordinate) {
-    if (!frozen_->bounds().contains(cursor_)) return;
-    wchar_t buffer[40]{};
-    if (coordinate) {
-        const auto p = global(cursor_);
-        swprintf_s(buffer, L"%d, %d", p.x, p.y);
-    } else swprintf_s(buffer, L"#%06X", frozen_->row(cursor_.y)[cursor_.x] & 0x00ffffffu);
-    const auto memory = GlobalAlloc(GMEM_MOVEABLE, (wcslen(buffer) + 1) * sizeof(wchar_t));
-    if (!memory) return;
-    if (auto dest = static_cast<wchar_t*>(GlobalLock(memory))) {
-        wcscpy_s(dest, wcslen(buffer) + 1, buffer);
-        GlobalUnlock(memory);
-        if (OpenClipboard(hwnd_)) {
-            const bool copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory);
-            CloseClipboard();
-            if (copied) return;
-        }
-    }
-    GlobalFree(memory);
 }
 
 void Overlay::begin_text(Point p, std::optional<size_t> existing) {

@@ -134,6 +134,7 @@ void Overlay::update_snap(Point point, bool verify) {
     const auto before = unite(tentative_, selection_label_bounds(tentative_, available_, dpi(), true));
     tentative_ = next;
     refresh_layout();
+    if (relative_position_) refresh_inspection(true);
     invalidate(unite(before, unite(next, selection_label_bounds(next, available_, dpi(), true))));
 }
 

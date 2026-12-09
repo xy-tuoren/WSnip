@@ -71,6 +71,7 @@ void file_round_trip() {
         "Number keys retain their fixed tool shortcuts");
     check(!bind_canvas_key(keys, CanvasAction::Ocr, VK_OEM_COMMA) && keys[ocr_key] == VK_OEM_COMMA &&
         !canvas_action(keys, 'F'), "An unused punctuation key can replace a binding");
+    bind_canvas_key(keys, CanvasAction::Caliper, 'J');
     source.canvas_keys = keys;
     source.format = ImageFormat::TIFF;
     source.folder = LR"(C:\private-source-folder)";
@@ -120,6 +121,15 @@ void file_round_trip() {
         check(!decode_preferences(broken, PreferencesScope::Portable, target) && target.canvas_keys == current_canvas_keys,
             "Reject invalid canvas keys without changing the current bindings");
     }
+    auto old_canvas = plain;
+    const auto inspection_start = old_canvas.find(",\n  \"inspectionKeys\": ");
+    old_canvas.erase(inspection_start, old_canvas.rfind("\n}") - inspection_start);
+    old_canvas.replace(canvas_start + 1, 2, std::to_string('O'));
+    Preferences migrated;
+    check(decode_preferences(old_canvas, PreferencesScope::Portable, migrated) &&
+        canvas_action(migrated.canvas_keys, 'O') == CanvasAction::Copy &&
+        valid_canvas_keys(migrated.canvas_keys) && migrated.canvas_keys[canvas_index(CanvasAction::ToggleMagnifier)] != 'O',
+        "Older canvas backups retain custom keys when adding the pixel inspection actions");
     auto duplicate = plain;
     duplicate.replace(canvas_start + 1, 2, std::to_string(source.canvas_keys[canvas_index(CanvasAction::Save)]));
     check(!decode_preferences(duplicate, PreferencesScope::Portable, target) && target.canvas_keys == current_canvas_keys,

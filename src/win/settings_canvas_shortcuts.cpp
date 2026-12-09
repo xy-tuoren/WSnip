@@ -19,6 +19,7 @@ constexpr Caption names[]{
     {L"导出圆角", L"Rounded corners"}, {L"快捷水印", L"Watermark"}, {L"对齐窗口", L"Align window"},
     {L"复制色值", L"Copy color"}, {L"复制坐标", L"Copy coordinates"},
     {L"切换自动识别", L"Toggle automatic snap"}, {L"切换按键提示", L"Toggle shortcut hints"},
+    {L"取色放大镜", L"Pixel magnifier"}, {L"像素卡尺", L"Pixel caliper"}, {L"相对坐标", L"Relative coordinates"},
 };
 static_assert(std::size(names) == default_canvas_keys.size());
 
@@ -33,11 +34,11 @@ void Settings::build_canvas_shortcuts() {
     button(SwitchShortcutPage, L"返回全局快捷键", L"Back to global shortcuts", {38, 109, 251, 137});
     button(ResetCanvasShortcuts, L"恢复截图内默认键", L"Reset canvas keys", {539, 109, 708, 137});
     const auto group = [&](Caption heading, CanvasAction start, CanvasAction end, int left) {
-        label(heading.zh, heading.en, {left, 149, left + 206, 174});
+        label(heading.zh, heading.en, {left, 145, left + 206, 170});
         for (auto index = canvas_index(start); index < canvas_index(end); ++index) {
-            const int top = 180 + static_cast<int>(index - canvas_index(start)) * 27;
-            label(names[index].zh, names[index].en, {left, top, left + 156, top + 24});
-            const auto field = child(L"EDIT", L"", {left + 157, top, left + 207, top + 24},
+            const int top = 176 + static_cast<int>(index - canvas_index(start)) * 24;
+            label(names[index].zh, names[index].en, {left, top, left + 156, top + 22});
+            const auto field = child(L"EDIT", L"", {left + 157, top, left + 207, top + 22},
                 ES_READONLY | ES_CENTER | WS_TABSTOP, CanvasShortcutFirst + static_cast<int>(index), WS_EX_CLIENTEDGE);
             if (field) {
                 ImmAssociateContextEx(field, nullptr, 0);
