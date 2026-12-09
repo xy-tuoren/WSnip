@@ -234,7 +234,9 @@ void verify_single_held_mp4(const std::filesystem::path& path) {
     const ScratchFile destination;
     constexpr auto start = media_second * 7 / 10;
     constexpr auto end = media_second * 19 / 20;
-    check(export_clip(path, destination.path, RecordingFormat::Mp4, {start, end}, 2 * media_second),
+    ClipExportOptions options;
+    options.mute_audio = true; // Force an encode even if the cut could stream-copy a key frame.
+    check(export_clip(path, destination.path, RecordingFormat::Mp4, {start, end}, 2 * media_second, {}, options),
         "Export only a portion of a held frame");
     Mp4ClipReader reader;
     check(reader.open(destination.path, false), "Open the held-frame clip");

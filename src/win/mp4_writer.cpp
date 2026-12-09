@@ -65,7 +65,8 @@ Mp4Writer::~Mp4Writer() {
     if (platform_) FreeLibrary(platform_);
 }
 
-HRESULT Mp4Writer::open(const std::filesystem::path& path, Point size, int fps, RecordingQuality quality, bool audio, bool real_time) {
+HRESULT Mp4Writer::open(const std::filesystem::path& path, Point size, int fps, RecordingQuality quality,
+                        bool audio, bool real_time, Encoder encoder) {
     if (!nv12_bytes(size) || fps <= 0) return E_INVALIDARG;
     size_ = size;
     frame_duration_ = media_second / fps;
@@ -77,11 +78,14 @@ HRESULT Mp4Writer::open(const std::filesystem::path& path, Point size, int fps, 
     const auto status = MFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (FAILED(status)) return status;
     started_ = true;
-    const auto hardware = open_sink(path, fps, quality, audio, true, real_time);
-    return SUCCEEDED(hardware) ? hardware : open_sink(path, fps, quality, audio, false, real_time);
+    if (encoder == Encoder::PreferHardware) {
+        const auto hardware = open_sink(path, fps, quality, audio, true, real_time);
+        if (SUCCEEDED(hardware)) return hardware;
+    }
+    return open_sink(path, fps, quality, audio, false, real_time, encoder == Encoder::LowLatencySoftware);
 }
 
-HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, RecordingQuality quality, bool audio, bool allow_hardware, bool real_time) {
+HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, RecordingQuality quality, bool audio, bool allow_hardware, bool real_time, bool low_latency) {
     ComPtr<IMFByteStream> file;
     ComPtr<IMFAttributes> attributes;
     ComPtr<IMFSinkWriter> sink;
@@ -90,10 +94,11 @@ HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, Recordi
     HRESULT status;
     if (FAILED(status = MFCreateFile(MF_ACCESSMODE_READWRITE, MF_OPENMODE_DELETE_IF_EXIST, MF_FILEFLAGS_NONE,
                                     path.c_str(), &file)) ||
-        FAILED(status = MFCreateAttributes(&attributes, 2)) ||
+        FAILED(status = MFCreateAttributes(&attributes, 4)) ||
         FAILED(status = attributes->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4)) ||
         FAILED(status = attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, allow_hardware)) ||
         (!real_time && FAILED(status = attributes->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE))) ||
+        (low_latency && FAILED(status = attributes->SetUINT32(MF_LOW_LATENCY, TRUE))) ||
         FAILED(status = MFCreateSinkWriterFromURL(nullptr, file.Get(), attributes.Get(), &sink)) ||
         FAILED(status = MFCreateMediaType(&video)) ||
         FAILED(status = media_type(*video.Get(), MFVideoFormat_H264, size_, fps)) ||
