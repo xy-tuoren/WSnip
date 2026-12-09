@@ -70,7 +70,7 @@ public:
 private:
     static std::string_view request_path(TranslationProtocol protocol, bool image) {
         constexpr std::array paths{"/v1/chat/completions", "/v1/responses", "/v1/messages",
-                                   "/proxy/v1/models/mock-model:streamGenerateContent?alt=sse", "/v2/translate"};
+                                   "/proxy/v1/models/mock-model:streamGenerateContent?alt=sse", "/v2/translate", "/translate"};
         static_assert(paths.size() == static_cast<size_t>(TranslationProtocol::Count));
         return image && protocol == TranslationProtocol::Gemini ? "/proxy/v1/models/mock-model:generateContent" :
             paths[static_cast<size_t>(protocol)];
@@ -568,6 +568,62 @@ void deepl_translation() {
           changed_endpoint.request_received(), "Changing the endpoint must not forward a previously saved key");
 }
 
+void microsoft_translation() {
+    constexpr auto headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+    LoopbackHttp batch([](SOCKET client) {
+        write_all(client, headers);
+        write_all(client, R"([{ "detectedLanguage":{"language":"en","score":1},"translations":[{"text":"第一段","to":"zh-HANS"}]},
+                             { "translations":[{"text":"第二段","to":"zh-Hans"}]}])");
+    }, [](std::string_view request) {
+        return request.starts_with("POST /translate?api-version=3.0&to=zh-Hans HTTP/") &&
+            request.ends_with(R"([{"Text":"first"},{"Text":"second"}])") &&
+            request.find("\r\nOcp-Apim-Subscription-Key:") == request.npos &&
+            request.find("\r\nOcp-Apim-Subscription-Region:") == request.npos;
+    });
+    auto profile = TranslationProfile{true, batch.origin(), {}, TranslationProtocol::Microsoft};
+    const std::array paragraphs{std::wstring(L"first"), std::wstring(L"second")};
+    const auto translated = translate_blocks(profile, paragraphs, L"Simplified Chinese", {});
+    check(batch.request_received() && translated.result.status == TranslateStatus::Complete &&
+          translated.blocks == std::vector<std::wstring>{L"第一段", L"第二段"},
+          "Azure automatic language detection and screenshot block order");
+    profile.endpoint += L"/translate?api-version=2.0";
+    check(!valid_translation_profile(profile), "Azure endpoint must leave query parameters to the request builder");
+    profile.endpoint = batch.origin();
+    profile.region = L"bad\r\nextra";
+    check(!valid_translation_profile(profile), "Reject an invalid Azure region before forming request headers");
+
+    const bool desktop = GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0) != 0;
+    const auto request_matches = [desktop](std::string_view request) {
+        if (!request.starts_with("POST /translator/text/v3.0/translate?api-version=3.0&to=en&from=zh-Hant HTTP/") ||
+            !request.ends_with(R"([{"Text":"你好"}])") || request.find("\r\nOcp-Apim-Subscription-Region: eastus\r\n") == request.npos) return false;
+        return desktop ? request.find("\r\nOcp-Apim-Subscription-Key: azure-fixture-key\r\n") != request.npos
+                       : request.find("\r\nOcp-Apim-Subscription-Key:") == request.npos;
+    };
+    LoopbackHttp direct([](SOCKET client) {
+        write_all(client, headers);
+        write_all(client, R"([{"translations":[{"text":"Hello","to":"en"}]}])");
+    }, request_matches);
+    profile.endpoint = direct.origin() + L"/translator/text/v3.0/translate";
+    profile.region = L"eastus";
+    check(SUCCEEDED(CoCreateGuid(&profile.credential_scope)), "Create a unique Azure credential scope");
+    struct TemporaryKey { TranslationProfile profile; bool active; ~TemporaryKey() { if (active) clear_translation_key(profile); } } key{profile, desktop};
+    if (desktop) check(save_translation_key(profile, L"azure-fixture-key"), "Store an isolated Azure subscription key");
+    std::wstring text;
+    const auto result = translate_text(profile, L"你好", L"Traditional Chinese", L"English", {}, [&](std::wstring_view part) { text += part; });
+    check(direct.request_received() && result.status == TranslateStatus::Complete && text == L"Hello",
+          "Azure custom endpoint, explicit source, key, and region headers");
+
+    LoopbackHttp wrong_language([](SOCKET client) {
+        write_all(client, headers);
+        write_all(client, R"([{"translations":[{"text":"Bonjour","to":"fr"}]}])");
+    }, [](std::string_view request) { return request.starts_with("POST /translate?api-version=3.0&to=en HTTP/"); });
+    profile.endpoint = wrong_language.origin();
+    const auto unexpected = translate_text(profile, L"你好", {}, L"English", {}, [](std::wstring_view) {
+        check(false, "An invalid Azure result must never be emitted");
+    });
+    check(unexpected.status == TranslateStatus::InvalidResponse && wrong_language.request_received(), "Reject a translation in an unexpected language");
+}
+
 void patch_rendering() {
     using namespace wsnip;
     const std::vector<OcrLine> lines{
@@ -668,6 +724,33 @@ void stored_profiles() {
     check(isolated.redirected, "Couldn't isolate translation settings from the user's registry");
     check(!load_translation_profiles(), "Missing settings should allow legacy migration");
 
+    HKEY settings{};
+    check(RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\WSnip", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &settings, nullptr) == ERROR_SUCCESS,
+          "Couldn't open the fixture settings key");
+    std::vector<BYTE> old;
+    const auto old_bytes = [&](const void* value, size_t size) {
+        const auto* bytes = static_cast<const BYTE*>(value);
+        old.insert(old.end(), bytes, bytes + size);
+    };
+    const auto old_text = [&](std::wstring_view text) {
+        const auto length = static_cast<DWORD>(text.size());
+        old_bytes(&length, sizeof(length));
+        old_bytes(text.data(), length * sizeof(wchar_t));
+    };
+    constexpr DWORD previous_header[] = {1, 1, 0, 1, static_cast<DWORD>(TranslationProtocol::ChatCompletions)};
+    old_bytes(previous_header, sizeof(previous_header));
+    old_bytes(&test_id, sizeof(test_id));
+    old_text(L"Version 1");
+    old_text(L"https://example.invalid/v1/chat/completions");
+    old_text(L"model-id");
+    const auto previous_saved = RegSetValueExW(settings, L"TranslationProfiles", 0, REG_BINARY, old.data(), static_cast<DWORD>(old.size()));
+    RegCloseKey(settings);
+    check(previous_saved == ERROR_SUCCESS, "Couldn't write the old profile fixture");
+    const auto previous = load_translation_profiles();
+    check(previous && previous->default_service().name == L"Version 1" && previous->default_service().connection.enabled &&
+          previous->default_service().connection.model == L"model-id" && previous->default_service().connection.region.empty() &&
+          IsEqualGUID(previous->default_service().connection.credential_scope, test_id), "Read existing version 1 profiles and keep their credentials scoped");
+
     TranslationProfiles profiles;
     profiles.entries[0] = {L"Legacy", {true, L"https://example.invalid/v1/chat/completions", L"first"}};
     profiles.entries.push_back({L"第二个账户", {false, L"https://example.invalid/v1/chat/completions", L"second",
@@ -678,19 +761,24 @@ void stored_profiles() {
     GUID deepl_id{};
     check(SUCCEEDED(CoCreateGuid(&deepl_id)), "Create a DeepL fixture identity");
     profiles.entries.push_back({L"DeepL Free", {true, L"https://api-free.deepl.com/v2/translate", {}, TranslationProtocol::DeepL, deepl_id}});
+    GUID azure_id{};
+    check(SUCCEEDED(CoCreateGuid(&azure_id)), "Create an Azure fixture identity");
+    profiles.entries.push_back({L"Azure Translator", {true, L"https://api.cognitive.microsofttranslator.com/translate", {},
+                                                      TranslationProtocol::Microsoft, azure_id, L"eastus"}});
     profiles.primary = 1;
     check(save_translation_profiles(profiles), "Couldn't save the translation profile fixture");
     const auto loaded = load_translation_profiles();
-    check(loaded && loaded->entries.size() == 4 && loaded->primary == 1 && loaded->entries[0].connection.enabled &&
+    check(loaded && loaded->entries.size() == 5 && loaded->primary == 1 && loaded->entries[0].connection.enabled &&
           !loaded->default_service().connection.enabled && loaded->default_service().name == L"第二个账户" &&
           loaded->default_service().connection.model == L"second" &&
           IsEqualGUID(loaded->default_service().connection.credential_scope, test_id) &&
           loaded->entries[2].connection.protocol == TranslationProtocol::Gemini && loaded->entries[2].connection.enabled &&
           loaded->entries[3].connection.protocol == TranslationProtocol::DeepL && loaded->entries[3].connection.enabled &&
-          loaded->entries[3].connection.model.empty() && IsEqualGUID(loaded->entries[3].connection.credential_scope, deepl_id),
+          loaded->entries[3].connection.model.empty() && IsEqualGUID(loaded->entries[3].connection.credential_scope, deepl_id) &&
+          loaded->entries[4].connection.protocol == TranslationProtocol::Microsoft && loaded->entries[4].connection.region == L"eastus" &&
+          loaded->entries[4].connection.model.empty() && IsEqualGUID(loaded->entries[4].connection.credential_scope, azure_id),
           "Profiles must retain each service's identity, endpoint, options and default selection");
 
-    HKEY settings{};
     check(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\WSnip", 0, KEY_SET_VALUE, &settings) == ERROR_SUCCESS,
           "Couldn't open the fixture settings key");
     constexpr DWORD truncated_header = 1;
@@ -738,6 +826,7 @@ int main() {
         canceled_response();
         block_response();
         deepl_translation();
+        microsoft_translation();
         patch_rendering();
         stored_profiles();
         translation_history();

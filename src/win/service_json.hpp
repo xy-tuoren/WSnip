@@ -30,6 +30,7 @@ struct HString {
 
 std::wstring wide(std::string_view utf8);
 ComPtr<json::IJsonValueStatics> service_json_factory();
+ComPtr<json::IJsonValue> parse_json_value(json::IJsonValueStatics& factory, std::wstring_view text);
 ComPtr<json::IJsonObject> parse_json_object(json::IJsonValueStatics& factory, std::wstring_view text);
 std::wstring json_string(json::IJsonObject& object, std::wstring_view name);
 ComPtr<json::IJsonObject> json_object(json::IJsonObject& object, std::wstring_view name);

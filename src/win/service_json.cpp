@@ -33,13 +33,18 @@ ComPtr<json::IJsonValueStatics> service_json_factory() {
     return factory;
 }
 
-ComPtr<json::IJsonObject> parse_json_object(json::IJsonValueStatics& factory, std::wstring_view text) {
+ComPtr<json::IJsonValue> parse_json_value(json::IJsonValueStatics& factory, std::wstring_view text) {
     const HString input(text);
     ComPtr<json::IJsonValue> parsed;
-    ComPtr<json::IJsonObject> object;
     boolean valid{};
-    if (!input.value || FAILED(factory.TryParse(input.value, &parsed, &valid)) || !valid || !parsed ||
-        FAILED(parsed->GetObject(&object))) return {};
+    if (!input.value || FAILED(factory.TryParse(input.value, &parsed, &valid)) || !valid) return {};
+    return parsed;
+}
+
+ComPtr<json::IJsonObject> parse_json_object(json::IJsonValueStatics& factory, std::wstring_view text) {
+    const auto parsed = parse_json_value(factory, text);
+    ComPtr<json::IJsonObject> object;
+    if (!parsed || FAILED(parsed->GetObject(&object))) return {};
     return object;
 }
 

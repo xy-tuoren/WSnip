@@ -27,8 +27,10 @@ enum ControlId {
     TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
     FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, TranslationProtocolId, TranslationServiceId,
     TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel,
-    InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ImportSettings, ExportSettings, DiagnosticSettings, UpdateSettings, ShelfTriggerId, ShortcutFirst = 140,
+    InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ImportSettings, ExportSettings, DiagnosticSettings, UpdateSettings, ShelfTriggerId,
+    TranslationModelLabel, TranslationRegionLabel, TranslationRegion, ShortcutFirst = 140,
 };
+static_assert(TranslationRegion < ShortcutFirst);
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
 constexpr std::array shortcut_zh{L"区域截图", L"桌面贴图", L"截取当前显示器", L"延时截图", L"重截上次选区", L"显示 / 隐藏贴图", L"区域录屏", L"顶部暂存架", L"划词与文本翻译", L"翻译并替换"};
@@ -43,14 +45,19 @@ TranslationProtocol chosen_protocol(HWND settings) {
 
 void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationProtocol protocol) {
     constexpr std::array hints{L"https://…/v1/chat/completions", L"https://…/v1/responses", L"https://…/v1/messages",
-                               L"https://generativelanguage.googleapis.com/v1beta", L"https://api-free.deepl.com/v2/translate"};
+                               L"https://generativelanguage.googleapis.com/v1beta", L"https://api-free.deepl.com/v2/translate",
+                               L"https://api.cognitive.microsofttranslator.com/translate"};
     static_assert(hints.size() == static_cast<size_t>(TranslationProtocol::Count));
     const auto label = protocol == TranslationProtocol::Gemini ? prefs.label(L"API 基础地址", L"API base URL")
                                                                : prefs.label(L"完整接口地址", L"Full endpoint URL");
     SetDlgItemTextW(settings, TranslationEndpointLabel, label);
     SendDlgItemMessageW(settings, TranslationEndpoint, EM_SETCUEBANNER, FALSE,
                         reinterpret_cast<LPARAM>(hints[static_cast<size_t>(protocol)]));
+    const bool azure = protocol == TranslationProtocol::Microsoft;
+    for (const auto id : {TranslationModelLabel, TranslationModel}) ShowWindow(GetDlgItem(settings, id), azure ? SW_HIDE : SW_SHOWNA);
+    for (const auto id : {TranslationRegionLabel, TranslationRegion}) ShowWindow(GetDlgItem(settings, id), azure ? SW_SHOWNA : SW_HIDE);
     EnableWindow(GetDlgItem(settings, TranslationModel), translation_uses_model(protocol));
+    EnableWindow(GetDlgItem(settings, TranslationRegion), azure);
 }
 
 void clear_key_edit(HWND settings) {
@@ -243,9 +250,12 @@ void Settings::build(bool keep_draft) {
         GetDlgItemTextW(hwnd_, TranslationName, name, static_cast<int>(std::size(name)));
         GetDlgItemTextW(hwnd_, TranslationEndpoint, endpoint, static_cast<int>(std::size(endpoint)));
         GetDlgItemTextW(hwnd_, TranslationModel, model, static_cast<int>(std::size(model)));
+        wchar_t region[translation_region_limit + 1]{};
+        GetDlgItemTextW(hwnd_, TranslationRegion, region, static_cast<int>(std::size(region)));
         GetDlgItemTextW(hwnd_, TranslationKey, key, static_cast<int>(std::size(key)));
         profile.endpoint = endpoint;
         profile.model = model;
+        profile.region = region;
         profile.enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
         profile.protocol = chosen_protocol(hwnd_);
         service.name = name;
@@ -380,16 +390,22 @@ void Settings::build(bool keep_draft) {
 
         label(L"翻译协议", L"Translation protocol", {38, 174, 212, 202});
         choice(TranslationProtocolId, {215, 175, 703, 306},
-               {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini", L"DeepL"}, static_cast<int>(profile.protocol));
+               {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini", L"DeepL", L"Azure Translator"},
+               static_cast<int>(profile.protocol));
         check(TranslationEnabled, L"启用此服务", L"Enable this service", {38, 208, 420, 236}, profile.enabled);
         child(L"STATIC", L"", {38, 243, 212, 270}, SS_CENTERIMAGE, TranslationEndpointLabel);
         const auto url = child(L"EDIT", profile.endpoint.c_str(), {215, 244, 703, 269}, WS_TABSTOP | ES_AUTOHSCROLL,
             TranslationEndpoint, WS_EX_CLIENTEDGE);
         SendMessageW(url, EM_SETLIMITTEXT, translation_endpoint_limit, 0);
-        label(L"模型名称", L"Model", {38, 279, 212, 306});
+        child(L"STATIC", prefs_.label(L"模型名称", L"Model"), {38, 279, 212, 306}, SS_CENTERIMAGE, TranslationModelLabel);
         const auto model_edit = child(L"EDIT", profile.model.c_str(), {215, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
             TranslationModel, WS_EX_CLIENTEDGE);
         SendMessageW(model_edit, EM_SETLIMITTEXT, translation_model_limit, 0);
+        child(L"STATIC", prefs_.label(L"Azure 区域（可选）", L"Azure region (optional)"), {38, 279, 212, 306}, SS_CENTERIMAGE, TranslationRegionLabel);
+        const auto region = child(L"EDIT", profile.region.c_str(), {215, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
+            TranslationRegion, WS_EX_CLIENTEDGE);
+        SendMessageW(region, EM_SETLIMITTEXT, translation_region_limit, 0);
+        SendMessageW(region, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"eastus"));
         set_protocol_fields(hwnd_, prefs_, profile.protocol);
         label(L"API Key（如需）", L"API key (if required)", {38, 315, 212, 343});
         const auto key_edit = child(L"EDIT", key, {215, 316, 523, 342}, WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
@@ -524,10 +540,17 @@ void Settings::translation_command(int id) {
         }
     }
     if (translation_uses_model(connection.protocol)) connection.model = model;
+    if (connection.protocol == TranslationProtocol::Microsoft) {
+        wchar_t region[translation_region_limit + 1]{};
+        GetDlgItemTextW(hwnd_, TranslationRegion, region, static_cast<int>(std::size(region)));
+        connection.region = region;
+    }
     connection.enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
     if (connection.enabled && !valid_translation_profile(connection)) {
         if (translation_uses_model(connection.protocol))
             translation_status(L"请输入有效的接口地址和模型名称。", L"Enter a valid endpoint URL and model name.");
+        else if (connection.protocol == TranslationProtocol::Microsoft)
+            translation_status(L"请核对接口地址和 Azure 区域。", L"Check the endpoint URL and Azure region.");
         else translation_status(L"请输入有效的接口地址。", L"Enter a valid endpoint URL.");
         return;
     }
