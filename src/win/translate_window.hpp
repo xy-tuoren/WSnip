@@ -25,6 +25,20 @@ public:
 private:
     enum class Job { Idle, Selection, Ocr, Translation };
     enum class SpeechPart { None, Source, Result };
+    struct PendingResponse {
+        std::wstring text;
+        std::optional<TranslateResult> result;
+    };
+    struct Response {
+        std::wstring name;
+        std::wstring text;
+        std::optional<TranslateResult> result;
+        bool previous_cr{};
+    };
+    static constexpr UINT worker_done = WM_APP + 53;
+    static constexpr UINT new_text = WM_APP + 54;
+    static constexpr UINT speech_event = WM_APP + 66;
+    static constexpr int result_edit_limit = 100000;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK preview_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT message(UINT, WPARAM, LPARAM);
@@ -34,13 +48,17 @@ private:
     void appearance();
     void set_busy(bool running);
     void invalidate_result();
+    void rebuild_result_picker();
+    void show_result(size_t index);
+    void show_comparison(size_t index);
+    void refresh_result_status();
     void start();
     void copy();
     void read_aloud(SpeechPart part);
     void set_speaking(SpeechPart part);
     void stop_speech();
     void update_source_speech();
-    void receive_chunk(std::wstring_view);
+    void receive_response(size_t index, std::wstring_view text, std::optional<TranslateResult> result = {});
     void drain();
     void finished();
     void status(const wchar_t* zh, const wchar_t* en);
@@ -52,6 +70,8 @@ private:
     HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};
     HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, settings_{}, translate_{}, copy_{}, close_{};
     HWND service_label_{}, services_{};
+    HWND result_service_label_{}, result_services_{};
+    HWND comparison_service_label_{}, comparison_services_{}, comparison_label_{}, comparison_{};
     HWND read_source_{}, read_result_{};
     HWND image_label_{}, preview_{};
     SpeechPlayback speech_;
@@ -61,7 +81,7 @@ private:
     Image image_, preview_proxy_;
     Rect sampled_, visible_;
     Point preview_center_;
-    bool panoramic_{}, service_row_{};
+    bool panoramic_{}, service_row_{}, choose_all_services_{}, result_service_row_{}, comparison_visible_{};
     std::optional<GUID> chosen_service_;
     int wheel_remainder_{};
     OcrStatus ocr_status_{OcrStatus::Failed};
@@ -69,11 +89,14 @@ private:
     HBRUSH panel_{}, field_{};
     COLORREF ink_{}, panel_color_{}, field_color_{};
     int dpi_{96};
-    bool closing_{}, translated_ready_{}, previous_cr_{};
+    bool closing_{}, translated_ready_{};
     Job job_{Job::Idle};
     std::mutex chunks_mutex_;
-    std::wstring pending_, output_, selection_;
-    TranslateResult result_;
+    std::array<PendingResponse, translation_service_limit> pending_;
+    bool pending_notified_{};
+    std::vector<Response> responses_;
+    size_t shown_response_{}, shown_comparison_{1};
+    std::wstring selection_;
     std::jthread worker_;
 };
 

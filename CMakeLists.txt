@@ -127,6 +127,7 @@ add_executable(WSnip WIN32
     src/win/shelf.cpp
     src/win/settings.cpp
     src/win/translate_window.cpp
+    src/win/translate_window_jobs.cpp
     resources/wsnip.rc
 )
 target_include_directories(WSnip PRIVATE resources)
