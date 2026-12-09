@@ -72,6 +72,9 @@ add_library(wsnip_win STATIC
     src/win/image_text_scan.cpp
     src/win/long_shot_layout.cpp
     src/win/ocr_engine.cpp
+    src/win/ocr_service.cpp
+    src/win/ocr_service_config.cpp
+    src/win/ocr_service_json.cpp
     src/win/mp4_remux.cpp
     src/win/mp4_writer.cpp
     src/win/preferences.cpp
@@ -120,6 +123,7 @@ add_executable(WSnip WIN32
     src/win/overlay_viewport.cpp
     src/win/overlay_window.cpp
     src/win/long_shot.cpp
+    src/win/ocr_service_settings.cpp
     src/win/ocr_window.cpp
     src/win/ocr_window_recognition.cpp
     src/win/scroll_sampler.cpp
@@ -200,6 +204,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipTranslationTests COMMAND WSnipTranslationTests)
     set_tests_properties(WSnipTranslationTests PROPERTIES TIMEOUT 20)
+    add_executable(WSnipCloudOcrTests tests/cloud_ocr.cpp)
+    target_link_libraries(WSnipCloudOcrTests PRIVATE wsnip_win ws2_32)
+    if(MINGW)
+        target_link_options(WSnipCloudOcrTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipCloudOcrTests COMMAND WSnipCloudOcrTests)
+    set_tests_properties(WSnipCloudOcrTests PROPERTIES TIMEOUT 20)
     add_executable(WSnipBarcodeTests tests/barcode.cpp)
     target_link_libraries(WSnipBarcodeTests PRIVATE wsnip_win)
     if(MINGW)
@@ -235,7 +246,7 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipClipboardTests PROPERTIES TIMEOUT 25 SKIP_RETURN_CODE 77 LABELS desktop)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipVisualSnapTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipVisualSnapTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

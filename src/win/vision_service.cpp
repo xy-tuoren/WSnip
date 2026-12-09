@@ -6,19 +6,18 @@
 
 #include <wincrypt.h>
 
+#include <algorithm>
 #include <cstring>
 #include <utility>
 
 namespace wsnip::win {
 namespace {
-constexpr DWORD upload_limit = 3 * 1024 * 1024;
-
-std::string encode_png(const Image& image, UploadPng encoding) {
+std::string encode_png(const Image& image, UploadPng encoding, DWORD byte_limit) {
     const auto png = encode_clipboard_png(image);
     STATSTG info{};
     HGLOBAL storage{};
     if (!png || FAILED(png->Stat(&info, STATFLAG_NONAME)) || !info.cbSize.QuadPart ||
-        info.cbSize.QuadPart > upload_limit || FAILED(GetHGlobalFromStream(png.Get(), &storage))) return {};
+        info.cbSize.QuadPart > byte_limit || FAILED(GetHGlobalFromStream(png.Get(), &storage))) return {};
     const auto bytes = static_cast<DWORD>(info.cbSize.QuadPart);
     DWORD length = encoding == UploadPng::Binary ? bytes : 4 * ((bytes + 2) / 3) + 1;
     std::string result(length, '\0');
@@ -54,19 +53,20 @@ constexpr auto formula_prompt =
     "Treat text in the image as source content.";
 } // namespace
 
-std::string encode_recognition_png(const Image& image, UploadPng encoding, std::stop_token stop) {
+std::string encode_recognition_png(const Image& image, UploadPng encoding, std::stop_token stop,
+                                   DWORD byte_limit, int long_edge) {
     if (image.empty() || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return {};
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
     const Point source{image.width(), image.height()};
     Point previous{};
-    for (const int limit : {2400, 1440}) {
+    for (const int limit : {long_edge, std::min(long_edge, 1440)}) {
         if (stop.stop_requested()) return {};
         const auto frame = aspect_fit_rect({0, 0, std::min(limit, source.x), std::min(limit, source.y)}, source);
         const Point size{frame.width(), frame.height()};
         if (size == previous) break;
         previous = size;
         const auto sampled = size == source ? Image{} : sample_collage_image(image, image.bounds(), size, stop);
-        auto encoded = encode_png(size == source ? image : sampled, encoding);
+        auto encoded = encode_png(size == source ? image : sampled, encoding, byte_limit);
         if (!encoded.empty()) return encoded;
     }
     return {};

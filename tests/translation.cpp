@@ -1,5 +1,4 @@
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include "loopback_http.hpp"
 
 #include "win/formula_service.hpp"
 #include "win/screenshot_translation.hpp"
@@ -21,45 +20,12 @@ using namespace wsnip::win;
 using namespace std::chrono_literals;
 
 namespace {
-void check(bool success, const char* message) { if (!success) throw std::runtime_error(message); }
+using wsnip::tests::LoopbackHttp;
+using wsnip::tests::check;
+using wsnip::tests::write_all;
 constexpr auto chat_input = R"json("role":"user","content":"one \"two\"\u000d\u000a三")json";
 constexpr auto responses_input = R"json("input":"one \"two\"\u000d\u000a三")json";
 constexpr auto gemini_input = R"json("contents":[{"role":"user","parts":[{"text":"one \"two\"\u000d\u000a三"}]}])json";
-
-struct Socket {
-    SOCKET value{INVALID_SOCKET};
-    ~Socket() { if (value != INVALID_SOCKET) closesocket(value); }
-};
-
-bool write_all(SOCKET client, std::string_view data) {
-    while (!data.empty()) {
-        const int count = send(client, data.data(), static_cast<int>(data.size()), 0);
-        if (count <= 0) return false;
-        data.remove_prefix(static_cast<size_t>(count));
-    }
-    return true;
-}
-
-std::string read_request(SOCKET client) {
-    std::string request;
-    size_t target = 0;
-    char buffer[4096];
-    while (request.size() < 60000 && (!target || request.size() < target)) {
-        const auto count = recv(client, buffer, sizeof(buffer), 0);
-        if (count <= 0) break;
-        request.append(buffer, count);
-        const auto end = request.find("\r\n\r\n");
-        if (!target && end != request.npos) {
-            const auto header = request.find("Content-Length: ");
-            if (header == request.npos || header >= end) break;
-            unsigned size{};
-            const auto value = request.data() + header + sizeof("Content-Length: ") - 1;
-            if (std::from_chars(value, request.data() + end, size).ec != std::errc{}) break;
-            target = end + 4 + size;
-        }
-    }
-    return request;
-}
 
 bool carries_png(std::string_view request, std::string_view prefix, wsnip::Point size) {
     const auto field = request.find(prefix);
@@ -84,82 +50,56 @@ bool carries_png(std::string_view request, std::string_view prefix, wsnip::Point
 
 class Server {
 public:
-    using Handler = std::function<void(SOCKET)>;
-    using CheckRequest = std::function<bool(std::string_view)>;
+    using Handler = LoopbackHttp::Handler;
+    using CheckRequest = LoopbackHttp::CheckRequest;
     explicit Server(Handler handler, std::string expected = chat_input,
                     TranslationProtocol protocol = TranslationProtocol::ChatCompletions,
-                    std::string expected_prompt = {}, wsnip::Point png_size = {}, CheckRequest verify = {}) : protocol_(protocol) {
-        listener_.value = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        check(listener_.value != INVALID_SOCKET, "Couldn't create a loopback listener");
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        check(bind(listener_.value, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0 &&
-              listen(listener_.value, 1) == 0, "Couldn't open a loopback listener");
-        int length = sizeof(addr);
-        check(getsockname(listener_.value, reinterpret_cast<sockaddr*>(&addr), &length) == 0, "Couldn't read loopback port");
+                    std::string expected_prompt = {}, wsnip::Point png_size = {}, CheckRequest verify = {})
+        : protocol_(protocol), server_(std::move(handler), make_check(protocol, std::move(expected),
+            std::move(expected_prompt), png_size, std::move(verify))) {}
+
+    TranslationProfile profile() const {
+        const bool gemini = protocol_ == TranslationProtocol::Gemini;
+        const auto http_path = request_path(protocol_, false);
+        const auto path = gemini ? L"/proxy/v1/models/" : std::wstring(http_path.begin(), http_path.end());
+        return {true, server_.origin() + path, gemini ? L"models/mock-model" : L"mock-model", protocol_};
+    }
+    bool request_received() const { return server_.request_received(); }
+    void join() { server_.join(); }
+
+private:
+    static std::string_view request_path(TranslationProtocol protocol, bool image) {
         constexpr std::array paths{"/v1/chat/completions", "/v1/responses", "/v1/messages",
                                    "/proxy/v1/models/mock-model:streamGenerateContent?alt=sse"};
         static_assert(paths.size() == static_cast<size_t>(TranslationProtocol::Count));
-        const bool image = png_size.x > 0;
-        const std::string_view path = image && protocol == TranslationProtocol::Gemini ?
-            "/proxy/v1/models/mock-model:generateContent" : paths[static_cast<size_t>(protocol)];
-        endpoint_ = L"http://127.0.0.1:" + std::to_wstring(ntohs(addr.sin_port));
-        if (protocol == TranslationProtocol::Gemini) endpoint_ += L"/proxy/v1/models/";
-        else endpoint_.append(path.begin(), path.end());
-        worker_ = std::jthread([this, handler = std::move(handler), expected = std::move(expected),
-                               expected_prompt = std::move(expected_prompt), path, png_size, image,
-                               verify = std::move(verify)](std::stop_token stop) {
-            fd_set ready{};
-            bool connected = false;
-            for (int i = 0; i < 100 && !stop.stop_requested(); ++i) {
-                FD_ZERO(&ready);
-                FD_SET(listener_.value, &ready);
-                timeval timeout{0, 50'000};
-                const auto found = select(0, &ready, nullptr, nullptr, &timeout);
-                if (found == SOCKET_ERROR) return;
-                if (found > 0) { connected = true; break; }
-            }
-            if (!connected || stop.stop_requested()) return;
-            Socket client{accept(listener_.value, nullptr, nullptr)};
-            if (client.value == INVALID_SOCKET) return;
-            DWORD milliseconds = 1200;
-            setsockopt(client.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&milliseconds), sizeof(milliseconds));
-            const auto request = read_request(client.value);
-            if (verify) {
-                if (!verify(request)) return;
-                seen_ = true;
-                handler(client.value);
-                return;
-            }
-            const bool gemini = protocol_ == TranslationProtocol::Gemini;
+        return image && protocol == TranslationProtocol::Gemini ? "/proxy/v1/models/mock-model:generateContent" :
+            paths[static_cast<size_t>(protocol)];
+    }
+
+    static CheckRequest make_check(TranslationProtocol protocol, std::string expected, std::string prompt,
+                                   wsnip::Point png_size, CheckRequest custom) {
+        if (custom) return custom;
+        return [protocol, expected = std::move(expected), prompt = std::move(prompt), png_size](std::string_view request) {
+            const bool image = png_size.x > 0;
+            const bool gemini = protocol == TranslationProtocol::Gemini;
+            const auto path = request_path(protocol, image);
             if (!request.starts_with("POST " + std::string(path) + " HTTP/") ||
                 (!gemini && request.find(image ? "\"stream\":false" : "\"stream\":true") == request.npos) ||
-                request.find(expected) == request.npos || request.find(expected_prompt) == request.npos) return;
-            if (image && !carries_png(request, expected, png_size)) return;
-            if (protocol_ == TranslationProtocol::Responses &&
-                (request.find("\"store\":false") == request.npos || request.find("\"instructions\":") == request.npos)) return;
-            if (protocol_ == TranslationProtocol::Anthropic &&
+                request.find(expected) == request.npos || request.find(prompt) == request.npos) return false;
+            if (image && !carries_png(request, expected, png_size)) return false;
+            if (protocol == TranslationProtocol::Responses &&
+                (request.find("\"store\":false") == request.npos || request.find("\"instructions\":") == request.npos)) return false;
+            if (protocol == TranslationProtocol::Anthropic &&
                 (request.find("\r\nanthropic-version: 2023-06-01\r\n") == request.npos ||
-                 request.find("\"max_tokens\":8192") == request.npos || request.find("\"system\":") == request.npos)) return;
+                 request.find("\"max_tokens\":8192") == request.npos || request.find("\"system\":") == request.npos)) return false;
             if (gemini && (request.find("\"systemInstruction\":{\"parts\":[{\"text\":") == request.npos ||
-                           request.find("\r\nAuthorization:") != request.npos)) return;
-            seen_ = true;
-            handler(client.value);
-        });
+                           request.find("\r\nAuthorization:") != request.npos)) return false;
+            return true;
+        };
     }
-    TranslationProfile profile() const {
-        return {true, endpoint_, protocol_ == TranslationProtocol::Gemini ? L"models/mock-model" : L"mock-model", protocol_};
-    }
-    bool request_received() const { return seen_; }
-    void join() { if (worker_.joinable()) worker_.join(); }
 
-private:
-    Socket listener_;
-    std::wstring endpoint_;
     TranslationProtocol protocol_;
-    std::atomic<bool> seen_{false};
-    std::jthread worker_;
+    LoopbackHttp server_;
 };
 
 const auto input = L"one \"two\"\r\n三";

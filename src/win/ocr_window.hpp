@@ -3,6 +3,7 @@
 #include "core/barcode.hpp"
 #include "win/formula_preview.hpp"
 #include "win/formula_service.hpp"
+#include "win/ocr_service.hpp"
 #include "win/preferences.hpp"
 
 #include <optional>
@@ -24,7 +25,7 @@ public:
 private:
     static constexpr UINT recognition_ready = WM_APP + 47;
     static constexpr UINT_PTR progress_timer = 2;
-    using RemoteEngine = std::variant<TranslationProfile, FormulaService>;
+    using RemoteEngine = std::variant<TranslationProfile, FormulaService, OcrServiceSelection>;
     struct RecognitionResult {
         OcrResult offline;
         VisionResult remote;

@@ -3,6 +3,7 @@
 #include "core/formula.hpp"
 
 #include <algorithm>
+#include <type_traits>
 #include <utility>
 
 namespace wsnip::win {
@@ -23,9 +24,11 @@ void OcrWindow::refresh_engines() {
     const auto add = [&](const wchar_t* name, RemoteEngine engine) {
         if (SendMessageW(engine_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name)) < 0) return;
         if (selected && selected->index() == engine.index()) {
-            const auto* profile = std::get_if<TranslationProfile>(&engine);
-            const bool match = profile ? same_model(*profile, std::get<TranslationProfile>(*selected)) :
-                std::get<FormulaService>(engine) == std::get<FormulaService>(*selected);
+            const bool match = std::visit([&](const auto& option) {
+                const auto& prior = std::get<std::decay_t<decltype(option)>>(*selected);
+                if constexpr (std::is_same_v<std::decay_t<decltype(option)>, TranslationProfile>) return same_model(option, prior);
+                else return option == prior;
+            }, engine);
             if (match) index = engines_.size() + 1;
         }
         engines_.push_back(std::move(engine));
@@ -38,6 +41,10 @@ void OcrWindow::refresh_engines() {
     if (mode_ == OcrMode::Formula) {
         for (const auto service : {FormulaService::SimpleTex, FormulaService::Mathpix}) {
             if (formula_service_configured(service)) add(formula_service_name(service), service);
+        }
+    } else {
+        for (const auto service : {OcrService::Baidu, OcrService::Tencent, OcrService::Youdao, OcrService::Custom}) {
+            if (const auto configured = configured_ocr_service(service)) add(ocr_service_name(service, prefs_.chinese()), *configured);
         }
     }
     SendMessageW(engine_, CB_SETCURSEL, index, 0);
@@ -85,6 +92,14 @@ void OcrWindow::recognize_again() {
         }
         return;
     }
+    if (const auto* service = std::get_if<OcrServiceSelection>(selected)) {
+        if (configured_ocr_service(service->service) == *service) start_recognition(*selected);
+        else {
+            refresh_engines();
+            status(L"云识字配置已更改，请重新选择。", L"Cloud OCR settings changed. Select an engine again.");
+        }
+        return;
+    }
     const auto& model = std::get<TranslationProfile>(*selected);
     const auto& entries = prefs_.translation_profiles.entries;
     const auto current = std::ranges::find_if(entries, [&](const auto& entry) {
@@ -114,7 +129,9 @@ void OcrWindow::start_recognition(std::optional<RemoteEngine> remote) {
             try {
                 if (const auto* model = std::get_if<TranslationProfile>(&*remote))
                     pending_.remote = recognize_with_model(*model, source_, mode_, stop);
-                else pending_.remote = recognize_with_formula_service(std::get<FormulaService>(*remote), source_, stop);
+                else if (const auto* service = std::get_if<FormulaService>(&*remote))
+                    pending_.remote = recognize_with_formula_service(*service, source_, stop);
+                else pending_.remote = recognize_with_ocr_service(std::get<OcrServiceSelection>(*remote), source_, stop);
             } catch (...) { pending_.remote = {}; }
         } else {
             const auto tag = language == OcrLanguage::Chinese ? L"zh-Hans" : language == OcrLanguage::English ? L"en-US" : L"";

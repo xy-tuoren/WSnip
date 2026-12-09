@@ -2,6 +2,7 @@
 #include "win/filename_settings.hpp"
 #include "win/formula_settings.hpp"
 #include "win/messages.hpp"
+#include "win/ocr_service_settings.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 
@@ -23,7 +24,7 @@ enum ControlId {
     TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
     FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, TranslationProtocolId, TranslationServiceId,
     TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel,
-    InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, ShortcutFirst = 140,
+    InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -321,7 +322,8 @@ void Settings::build(bool keep_draft) {
         choice(OcrLanguageId, {287, 154, 535, 279}, {prefs_.label(L"跟随 Windows", L"Follow Windows"),
             prefs_.label(L"简体中文", L"Chinese (Simplified)"), L"English"}, static_cast<int>(prefs_.ocr_language));
         label(L"按住 Alt 可临时切换展示方式。识字使用已安装的 Windows 语言包。",
-              L"Hold Alt to switch modes. OCR uses the installed Windows language packs.", {38, 204, 698, 236});
+              L"Hold Alt to switch modes. Offline OCR uses Windows language packs.", {38, 204, 520, 238});
+        button(CloudOcrSettings, L"云识字服务…", L"Cloud OCR services…", {544, 204, 708, 232});
         label(L"快捷回填目标语言", L"Replace target language", {38, 248, 271, 277});
         const auto target = child(WC_COMBOBOXW, L"", {287, 249, 535, 440},
                                   CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, InputTranslationTarget);
@@ -541,6 +543,10 @@ void Settings::command(int id, int notice, HWND control) {
     if (id == IDCANCEL || (id == CloseId && notice == BN_CLICKED)) { close(); return; }
     if (notice == BN_CLICKED && (id == SimpleTexSettings || id == MathpixSettings)) {
         edit_formula_credentials(hwnd_, prefs_, id == SimpleTexSettings ? FormulaService::SimpleTex : FormulaService::Mathpix);
+        return;
+    }
+    if (notice == BN_CLICKED && id == CloudOcrSettings) {
+        choose_ocr_service_settings(hwnd_, control, prefs_);
         return;
     }
     if (id == TranslationEndpoint && notice == EN_CHANGE) {
