@@ -39,6 +39,7 @@ std::filesystem::path choose_recording_destination(HWND owner, const std::filesy
 bool save_recording_dialog(HWND owner, const std::filesystem::path& recording, const std::filesystem::path& folder,
                            bool gif, bool chinese, std::filesystem::path& saved);
 std::filesystem::path choose_folder(HWND owner, const std::filesystem::path& initial, bool chinese);
+std::filesystem::path choose_dictionary_file(HWND owner, bool chinese);
 ComPtr<IStream> encode_clipboard_png(const Image& image);
 HGLOBAL duplicate_clipboard_stream(IStream& stream);
 HGLOBAL encode_clipboard_dib(const Image& image);

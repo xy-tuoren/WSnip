@@ -6,20 +6,19 @@
 #include <oleacc.h>
 
 namespace wsnip::win {
-namespace {
-std::wstring read_edit(HWND window, int limit = translation_text_limit) {
+std::wstring TranslateWindow::read_edit(HWND window, int limit) const {
     const auto length = std::clamp(GetWindowTextLengthW(window), 0, limit);
     std::wstring value(static_cast<size_t>(length) + 1, L'\0');
     value.resize(static_cast<size_t>(GetWindowTextW(window, value.data(), length + 1)));
     return value;
 }
 
-} // namespace
-
 void TranslateWindow::set_busy(bool running) {
     for (auto control : {from_, to_, services_, paste_, settings_}) EnableWindow(control, !running);
     for (const auto control : task_buttons_) if (control) EnableWindow(control, !running);
     if (history_button_) EnableWindow(history_button_, !running);
+    if (dictionary_menu_) EnableWindow(dictionary_menu_, !running);
+    if (read_word_) EnableWindow(read_word_, !running || job_ == Job::Translation);
     SendMessageW(source_, EM_SETREADONLY, running, 0);
     if (replace_) EnableWindow(replace_, edit_target_ && !running && translated_ready_);
     const bool stop_button = running && job_ == Job::Translation;
@@ -81,7 +80,7 @@ void TranslateWindow::show_comparison(size_t index) {
 }
 
 void TranslateWindow::start() {
-    if (closing_) return;
+    if (closing_ || dictionary_dialog_open_) return;
     if (job_ == Job::Translation) { worker_.request_stop(); return; }
     if (job_ != Job::Idle) return;
     if (GetWindowTextLengthW(source_) > translation_text_limit) {
@@ -90,6 +89,8 @@ void TranslateWindow::start() {
     }
     auto text = read_edit(source_);
     if (text.find_first_not_of(L" \r\n\t") == text.npos) { status(L"请先输入原文。", L"Enter source text first."); return; }
+    auto query = dictionary_menu_ && task_ == TextTask::Translate ? automatic_dictionary_query(text) : std::wstring{};
+    auto dictionary = query.empty() ? std::filesystem::path{} : local_dictionary_path();
     const auto& profiles = prefs_.translation_profiles;
     std::vector<NamedTranslationProfile> services;
     if (choose_all_services_) {
@@ -103,6 +104,7 @@ void TranslateWindow::start() {
         if (selected.connection.enabled && valid_translation_profile(selected.connection)) services.push_back(selected);
     }
     if (services.empty()) {
+        if (!dictionary.empty()) { lookup_word(std::move(dictionary), std::move(query)); return; }
         status(L"请在服务设置中启用翻译并保存接口。", L"Enable and configure translation in Service settings.");
         return;
     }
@@ -112,6 +114,7 @@ void TranslateWindow::start() {
     if (from < 0 || from > count || to < 0 || to >= count) return;
     const auto source_language = from == 0 ? L"" : translation_languages[from - 1].en;
     const auto target_language = translation_languages[to].en;
+    hide_definition();
     invalidate_result();
     responses_.reserve(services.size());
     for (const auto& service : services)
@@ -120,8 +123,19 @@ void TranslateWindow::start() {
     job_ = Job::Translation;
     set_busy(true);
     refresh_result_status();
-    worker_ = std::jthread([this, window = window_, services = std::move(services), text = std::move(text),
-                           source_language, target_language, task = task_](std::stop_token stop) {
+    worker_ = std::jthread([this, window = window_, services = std::move(services), text = std::move(text), source_language,
+                           target_language, task = task_, dictionary = std::move(dictionary), query = std::move(query)](std::stop_token stop) {
+        std::jthread lookup;
+        if (!dictionary.empty()) {
+            try {
+                lookup = std::jthread([&] {
+                    try {
+                        auto result = lookup_dictionary(dictionary, query, stop);
+                        if (result.status == DictionaryStatus::Match && !stop.stop_requested()) receive_dictionary(std::move(result.entry));
+                    } catch (...) {}
+                });
+            } catch (...) {}
+        }
         const auto translate = [&](size_t index) {
             TranslateResult result;
             try {
@@ -139,6 +153,7 @@ void TranslateWindow::start() {
             }
             // Each request uses the coordinator's stop token, so Stop or Close reaches every service.
         }
+        if (lookup.joinable()) lookup.join();
         PostMessageW(window, worker_done, 0, 0);
     });
 }
@@ -164,6 +179,8 @@ void TranslateWindow::set_speaking(SpeechPart part) {
     const auto result_caption = translation ? prefs_.label(L"朗读译文", L"Read translation") : prefs_.label(L"朗读结果", L"Read result");
     const auto stop_caption = translation ? prefs_.label(L"停止朗读译文", L"Stop reading translation") : prefs_.label(L"停止朗读结果", L"Stop reading result");
     SetWindowTextW(read_result_, part == SpeechPart::Result ? stop_caption : result_caption);
+    if (read_word_) SetWindowTextW(read_word_, part == SpeechPart::Headword ? prefs_.label(L"停止朗读", L"Stop reading")
+                                                                          : prefs_.label(L"朗读词条", L"Read word"));
 }
 
 void TranslateWindow::stop_speech() {
@@ -173,15 +190,17 @@ void TranslateWindow::stop_speech() {
 
 void TranslateWindow::read_aloud(SpeechPart part) {
     const bool source = part == SpeechPart::Source;
-    if (closing_ || !IsWindowEnabled(source ? read_source_ : read_result_)) return;
+    const bool headword = part == SpeechPart::Headword;
+    const auto button = headword ? read_word_ : source ? read_source_ : read_result_;
+    if (closing_ || !IsWindowEnabled(button) || (headword && dictionary_word_.empty())) return;
     if (speaking_ == part) { stop_speech(); return; }
     stop_speech();
     // Corrected text stays in the source language. The optional summary can use a different language.
-    const bool use_source_language = source || task_ == TextTask::Correct;
+    const bool use_source_language = headword || source || task_ == TextTask::Correct;
     const auto index = SendMessageW(use_source_language ? from_ : to_, CB_GETCURSEL, 0, 0) - (use_source_language ? 1 : 0);
     const auto* language = index >= 0 && index < static_cast<LRESULT>(std::size(translation_languages))
         ? translation_languages[index].tag : nullptr;
-    const auto text = source ? read_edit(source_) : read_edit(translated_, result_edit_limit);
+    const auto text = headword ? dictionary_word_ : source ? read_edit(source_) : read_edit(translated_, result_edit_limit);
     switch (speech_.start(window_, speech_event, text, language)) {
     case SpeechStart::Started: set_speaking(part); break;
     case SpeechStart::Empty: status(L"请先输入原文。", L"Enter source text first."); break;
@@ -246,6 +265,7 @@ void TranslateWindow::finished() {
     worker_.join();
     if (job_ == Job::Translation) {
         drain();
+        drain_dictionary();
         remember_history();
     }
     if (closing_) { PostMessageW(host_, translate_window_closed, 0, reinterpret_cast<LPARAM>(window_)); return; }
@@ -270,6 +290,7 @@ void TranslateWindow::finished() {
         return;
     }
     if (job_ == Job::Replacement) { finish_replacement(); return; }
+    if (job_ == Job::Dictionary) { finish_dictionary_lookup(); return; }
     if (job_ == Job::Selection) {
         job_ = Job::Idle;
         const auto hint = selection_.empty();

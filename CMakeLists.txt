@@ -78,6 +78,7 @@ add_library(wsnip_win STATIC
     src/win/image_filename.cpp
     src/win/image_io.cpp
     src/win/image_text_scan.cpp
+    src/win/local_dictionary.cpp
     src/win/long_shot_layout.cpp
     src/win/ocr_engine.cpp
     src/win/ocr_service.cpp
@@ -155,6 +156,7 @@ add_executable(WSnip WIN32
     src/win/settings.cpp
     src/win/settings_tools.cpp
     src/win/translate_window.cpp
+    src/win/translate_window_dictionary.cpp
     src/win/translate_window_history.cpp
     src/win/translate_window_jobs.cpp
     src/win/translate_window_replace.cpp
@@ -239,6 +241,12 @@ if(BUILD_TESTING)
         target_link_options(WSnipPreferencesTests PRIVATE -static)
     endif()
     add_test(NAME WSnipPreferencesTests COMMAND WSnipPreferencesTests)
+    add_executable(WSnipDictionaryTests tests/dictionary.cpp)
+    target_link_libraries(WSnipDictionaryTests PRIVATE wsnip_win)
+    if(MINGW)
+        target_link_options(WSnipDictionaryTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipDictionaryTests COMMAND WSnipDictionaryTests)
     add_executable(WSnipBarcodeTests tests/barcode.cpp)
     target_link_libraries(WSnipBarcodeTests PRIVATE wsnip_win)
     if(MINGW)
@@ -282,7 +290,7 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipClipboardTests PROPERTIES TIMEOUT 25 SKIP_RETURN_CODE 77 LABELS desktop)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

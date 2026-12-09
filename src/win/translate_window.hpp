@@ -1,5 +1,6 @@
 #pragma once
 
+#include "win/local_dictionary.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/preferences.hpp"
 #include "win/speech_playback.hpp"
@@ -25,8 +26,8 @@ public:
     void reload_services();
 
 private:
-    enum class Job { Idle, Selection, Ocr, Translation, Replacement };
-    enum class SpeechPart { None, Source, Result };
+    enum class Job { Idle, Selection, Ocr, Translation, Replacement, Dictionary };
+    enum class SpeechPart { None, Source, Result, Headword };
     struct PendingResponse {
         std::wstring text;
         std::optional<TranslateResult> result;
@@ -41,6 +42,7 @@ private:
     static constexpr UINT worker_done = WM_APP + 53;
     static constexpr UINT new_text = WM_APP + 54;
     static constexpr UINT speech_event = WM_APP + 66;
+    static constexpr UINT dictionary_ready = WM_APP + 67;
     static constexpr int result_edit_limit = 100000;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK preview_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -55,6 +57,16 @@ private:
     void remember_history();
     void show_history();
     void restore_history(const TranslationHistoryEntry& entry);
+    void show_dictionary_menu();
+    std::filesystem::path select_dictionary();
+    void start_dictionary_lookup();
+    void lookup_word(std::filesystem::path path, std::wstring query);
+    void finish_dictionary_lookup();
+    void receive_dictionary(DictionaryEntry entry);
+    void drain_dictionary();
+    void show_definition(const DictionaryEntry& entry, bool focus);
+    void hide_definition();
+    std::wstring read_edit(HWND window, int limit = translation_text_limit) const;
     void set_busy(bool running);
     void invalidate_result();
     void rebuild_result_picker();
@@ -83,6 +95,7 @@ private:
     TextTask task_{TextTask::Translate};
     std::array<HWND, 4> task_buttons_{};
     HWND history_button_{};
+    HWND dictionary_menu_{}, definition_label_{}, definition_{}, read_word_{}, hide_definition_{};
     HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};
     HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, settings_{}, translate_{}, copy_{}, close_{};
     HWND service_label_{}, services_{};
@@ -106,15 +119,19 @@ private:
     COLORREF ink_{}, panel_color_{}, field_color_{};
     int dpi_{96};
     bool closing_{}, translated_ready_{}, translate_selection_on_open_{};
+    bool dictionary_dialog_open_{};
     Job job_{Job::Idle};
     std::mutex chunks_mutex_;
     std::array<PendingResponse, translation_service_limit> pending_;
+    std::optional<DictionaryEntry> pending_dictionary_;
     bool pending_notified_{};
     std::vector<Response> responses_;
     size_t shown_response_{}, shown_comparison_{1};
     std::wstring selection_;
     std::optional<EditableSelection> pending_edit_, edit_target_;
     ReplaceSelectionStatus replacement_status_{ReplaceSelectionStatus::Failed};
+    DictionaryResult dictionary_result_;
+    std::wstring dictionary_word_;
     std::jthread worker_;
 };
 

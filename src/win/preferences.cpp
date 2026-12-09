@@ -120,6 +120,23 @@ bool launches_at_sign_in() {
     return RegGetValueW(HKEY_CURRENT_USER, startup_key, L"WSnip", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
 }
 
+std::filesystem::path local_dictionary_path() {
+    const std::filesystem::path file = read_string(L"LocalDictionaryPath", 32768);
+    return file.is_absolute() ? file : std::filesystem::path{};
+}
+
+bool store_local_dictionary_path(const std::filesystem::path& path) {
+    const auto& value = path.native();
+    if ((!path.empty() && !path.is_absolute()) || value.size() >= 32768) return false;
+    HKEY key{};
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, product_key, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return false;
+    const auto status = RegSetValueExW(key, L"LocalDictionaryPath", 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+        static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS;
+}
+
 bool set_launch_at_sign_in(bool enabled) {
     HKEY key{};
     if (RegCreateKeyExW(HKEY_CURRENT_USER, startup_key, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)

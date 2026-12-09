@@ -61,6 +61,8 @@ struct Preferences {
 
 bool launches_at_sign_in();
 bool set_launch_at_sign_in(bool enabled);
+std::filesystem::path local_dictionary_path();
+bool store_local_dictionary_path(const std::filesystem::path& path);
 bool checks_for_updates_on_open();
 bool set_checks_for_updates_on_open(bool enabled);
 

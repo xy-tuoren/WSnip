@@ -392,6 +392,16 @@ Path choose_folder(HWND owner, const Path& initial, bool chinese) {
     return dialog_result(*dialog.Get());
 }
 
+Path choose_dictionary_file(HWND owner, bool chinese) {
+    ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return {};
+    const COMDLG_FILTERSPEC filter{chinese ? L"UTF-8 词典" : L"UTF-8 dictionary", L"*.tsv;*.txt"};
+    if (FAILED(dialog->SetTitle(chinese ? L"选择本地词典" : L"Choose a local dictionary")) ||
+        FAILED(dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST)) ||
+        FAILED(dialog->SetFileTypes(1, &filter)) || FAILED(dialog->Show(owner))) return {};
+    return dialog_result(*dialog.Get());
+}
+
 Path choose_recording_destination(HWND owner, const Path& folder, bool gif, bool chinese, HRESULT& status) {
     ComPtr<IFileSaveDialog> dialog;
     status = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));

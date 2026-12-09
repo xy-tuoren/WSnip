@@ -15,7 +15,7 @@ namespace {
 constexpr auto window_class = L"WSnip.Translate";
 enum Control {
     Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker,
-    ResultPicker, ComparisonPicker, History, Replace, FirstTask
+    ResultPicker, ComparisonPicker, History, Replace, FirstTask, Dictionary = FirstTask + 4, ReadWord, HideDefinition
 };
 constexpr int task_row_height = 34;
 constexpr std::pair<const wchar_t*, const wchar_t*> task_labels[] = {
@@ -79,6 +79,8 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstr
             if (!task_buttons_[i]) return false;
         }
         SendMessageW(task_buttons_.front(), BM_SETCHECK, BST_CHECKED, 0);
+        dictionary_menu_ = child(L"BUTTON", prefs_.label(L"离线词典", L"Dictionary"), WS_GROUP | WS_TABSTOP, Dictionary);
+        if (!dictionary_menu_) return false;
         if (history_) {
             history_button_ = child(L"BUTTON", prefs_.label(L"翻译历史", L"Translation history"), WS_GROUP | WS_TABSTOP, History);
             if (!history_button_) return false;
@@ -100,6 +102,14 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstr
     original_label_ = child(L"STATIC", prefs_.label(L"原文", L"Source text"), SS_CENTERIMAGE);
     source_ = child(L"EDIT", L"", edit, 0, WS_EX_CLIENTEDGE);
     read_source_ = child(L"BUTTON", prefs_.label(L"朗读原文", L"Read source"), WS_TABSTOP | WS_DISABLED, ReadSource);
+    if (!screenshot) {
+        definition_label_ = child(L"STATIC", prefs_.label(L"词典释义", L"Definition"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
+        definition_ = child(L"EDIT", L"", edit | ES_READONLY, 0, WS_EX_CLIENTEDGE);
+        read_word_ = child(L"BUTTON", prefs_.label(L"朗读词条", L"Read word"), WS_TABSTOP, ReadWord);
+        hide_definition_ = child(L"BUTTON", prefs_.label(L"收起释义", L"Hide definition"), WS_TABSTOP, HideDefinition);
+        if (!definition_label_ || !definition_ || !read_word_ || !hide_definition_) return false;
+        for (auto control : {definition_label_, definition_, read_word_, hide_definition_}) ShowWindow(control, SW_HIDE);
+    }
     result_service_label_ = child(L"STATIC", prefs_.label(L"译文服务", L"Result service"), SS_CENTERIMAGE);
     result_services_ = child(L"COMBOBOX", L"", combo, ResultPicker);
     ShowWindow(result_service_label_, SW_HIDE);
@@ -231,10 +241,13 @@ void TranslateWindow::layout() {
         const int count = static_cast<int>(task_buttons_.size());
         const int spacing = unit(4);
         const int history_width = history_button_ ? unit(138) : 0;
-        const int room = w - 2 * edge - (count - 1) * spacing - history_width - (history_button_ ? gap : 0);
+        const int dictionary_width = unit(104);
+        const int dictionary_right = w - edge - history_width - (history_button_ ? gap : 0);
+        const int room = dictionary_right - edge - dictionary_width - gap - (count - 1) * spacing;
         const int width = std::clamp(room / count, 1, unit(98));
         for (int i = 0; i < count; ++i)
             place(task_buttons_[i], edge + i * (width + spacing), edge, width, height);
+        place(dictionary_menu_, dictionary_right - dictionary_width, edge, dictionary_width, height);
         if (history_button_) place(history_button_, std::max(edge, w - edge - history_width), edge, history_width, height);
         language_row += unit(task_row_height);
     }
@@ -299,7 +312,24 @@ void TranslateWindow::layout() {
     } else {
         text_header(original_label_, read_source_, edge, panel_top);
         text_header(translated_label_, read_result_, second, panel_top);
-        place(source_, edge, input_top, column, content_bottom - input_top);
+        const int content_height = content_bottom - input_top;
+        const bool has_definition = !dictionary_word_.empty();
+        const bool narrow = column < unit(276);
+        const int definition_header = unit(6) + (narrow ? unit(24) : 0) + unit(26);
+        const int source_height = has_definition ? std::clamp((content_height - definition_header) * 2 / 5, 1, unit(125)) : content_height;
+        place(source_, edge, input_top, column, source_height);
+        if (has_definition) {
+            const int top = input_top + source_height + unit(6);
+            const int spacing = unit(4);
+            const int read_width = narrow ? std::min(unit(98), (column - spacing) / 2) : unit(98);
+            const int hide_width = narrow ? std::min(unit(104), column - spacing - read_width) : unit(104);
+            place(definition_label_, edge, top, narrow ? column : column - read_width - hide_width - gap, unit(24));
+            const int buttons_top = top + (narrow ? unit(24) : 0);
+            place(read_word_, edge + column - read_width - hide_width - spacing, buttons_top, read_width, unit(24));
+            place(hide_definition_, edge + column - hide_width, buttons_top, hide_width, unit(24));
+            const int definition_top = buttons_top + unit(26);
+            place(definition_, edge, definition_top, column, content_bottom - definition_top);
+        }
         result_edit(input_top);
     }
     const int replacement_space = edit_target_ ? unit(145) + gap : 0;
@@ -367,7 +397,8 @@ void TranslateWindow::appearance() {
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, to_, service_label_, services_, source_, translated_,
                          result_service_label_, result_services_, read_source_, read_result_, comparison_service_label_, comparison_services_,
-                         comparison_label_, comparison_, status_, paste_, settings_, translate_, copy_, close_, image_label_, history_button_})
+                         comparison_label_, comparison_, status_, paste_, settings_, translate_, copy_, close_, image_label_, history_button_,
+                         dictionary_menu_, definition_label_, definition_, read_word_, hide_definition_})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     for (const auto control : task_buttons_)
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -388,7 +419,7 @@ void TranslateWindow::close() {
     stop_speech();
     ShowWindow(window_, SW_HIDE);
     if (worker_.joinable()) worker_.request_stop();
-    else PostMessageW(host_, translate_window_closed, 0, reinterpret_cast<LPARAM>(window_));
+    else if (!dictionary_dialog_open_) PostMessageW(host_, translate_window_closed, 0, reinterpret_cast<LPARAM>(window_));
 }
 
 bool TranslateWindow::route(MSG& message) {
@@ -412,6 +443,10 @@ bool TranslateWindow::route(MSG& message) {
         return true;
     }
     if (message.message == WM_KEYDOWN && message.wParam == VK_RETURN && GetKeyState(VK_CONTROL) < 0) { start(); return true; }
+    if (dictionary_menu_ && message.message == WM_KEYDOWN && message.wParam == 'D' && GetKeyState(VK_CONTROL) < 0) {
+        start_dictionary_lookup();
+        return true;
+    }
     return IsDialogMessageW(window_, &message) != FALSE;
 }
 
@@ -445,7 +480,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (!panel_ || !field_) break;
         const auto control = reinterpret_cast<HWND>(lp);
         const auto dc = reinterpret_cast<HDC>(wp);
-        const bool result = control == source_ || control == translated_ || control == comparison_;
+        const bool result = control == source_ || control == translated_ || control == comparison_ || control == definition_;
         SetTextColor(dc, ink_);
         SetBkColor(dc, result ? field_color_ : panel_color_);
         return reinterpret_cast<LRESULT>(result ? field_ : panel_);
@@ -454,12 +489,13 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         const auto id = LOWORD(wp), event = HIWORD(wp);
         if (event == EN_CHANGE && reinterpret_cast<HWND>(lp) == source_ && job_ == Job::Idle) {
             clear_edit_target();
+            hide_definition();
             if (speaking_ == SpeechPart::Source) stop_speech();
             invalidate_result();
             update_source_speech();
         }
         if (event == CBN_SELCHANGE && (id == SourceLanguage || id == TargetLanguage) && job_ == Job::Idle) {
-            if (id == SourceLanguage && speaking_ == SpeechPart::Source) stop_speech();
+            if (id == SourceLanguage && (speaking_ == SpeechPart::Source || speaking_ == SpeechPart::Headword)) stop_speech();
             invalidate_result();
         }
         if (event == CBN_SELCHANGE && id == ServicePicker && job_ == Job::Idle) {
@@ -511,6 +547,9 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         case Copy: copy(); return 0;
         case ReadSource: read_aloud(SpeechPart::Source); return 0;
         case ReadResult: read_aloud(SpeechPart::Result); return 0;
+        case Dictionary: show_dictionary_menu(); return 0;
+        case ReadWord: read_aloud(SpeechPart::Headword); return 0;
+        case HideDefinition: hide_definition(); return 0;
         case History: show_history(); return 0;
         case Replace: start_replacement(); return 0;
         case Close: close(); return 0;
@@ -518,6 +557,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         break;
     }
     case new_text: drain(); return 0;
+    case dictionary_ready: drain_dictionary(); return 0;
     case worker_done: finished(); return 0;
     case speech_event: {
         const auto result = speech_.receive_events();
