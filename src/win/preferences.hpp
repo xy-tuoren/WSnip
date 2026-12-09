@@ -32,6 +32,7 @@ struct Preferences {
     bool auto_snap{true};
     bool hints{true};
     bool capture_history{true};
+    bool adaptive_image_clipboard{true};
     bool recording_cursor{true};
     bool save_at_100_percent{};
     OcrPresentation ocr_presentation{OcrPresentation::Automatic};

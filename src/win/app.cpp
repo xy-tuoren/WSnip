@@ -200,7 +200,7 @@ int App::run(const Arguments& args) {
     host_ = CreateWindowExW(WS_EX_TOOLWINDOW, host_class, L"WSnip", WS_POPUP, 0, 0, 0, 0,
                             nullptr, nullptr, module, this);
     if (!host_) return 2;
-    clipboard_.open(host_);
+    clipboard_.open(host_, prefs_.adaptive_image_clipboard);
     for (size_t i = 0; i < prefs_.hotkeys.size(); ++i) {
         const auto entry = prefs_.hotkeys[i];
         if (entry.key != 0) registered_[i] = RegisterHotKey(host_, shortcut_base + static_cast<int>(i),
@@ -261,8 +261,9 @@ LRESULT CALLBACK App::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     if (msg && msg == taskbar_created_) { tray_icon(NIM_ADD); return 0; }
+    if (clipboard_.message(msg, wp, lp)) return 0;
     switch (msg) {
-    case WM_CLIPBOARDUPDATE: clipboard_.changed(); return 0;
+    case clipboard_preference_changed: clipboard_.set_adaptive(prefs_.adaptive_image_clipboard); return 0;
     case tray_event:
         if (LOWORD(lp) == WM_CONTEXTMENU) menu(screen_cursor());
         else if (LOWORD(lp) == NIN_SELECT || LOWORD(lp) == NIN_KEYSELECT) act(Command::Region);
@@ -750,8 +751,10 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
         else report(L"无法打开截图翻译。", L"Couldn't open screenshot translation.");
         return;
     }
-    case Output::Copy:
-        if (!clipboard_.copy(host_, image, &ticket)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+    case Output::Copy: case Output::CopyWithPath:
+        if (!clipboard_.copy(host_, image, &ticket, action == Output::CopyWithPath ? CaptureClipboard::Copy::WithPath
+                                                                                   : CaptureClipboard::Copy::Adaptive))
+            report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
         break;
     case Output::Pin: case Output::PinAndEdit:
         if (prefs_.capture_history) history_.record_copy(image);
@@ -874,6 +877,8 @@ bool App::add_pin(Image image, Rect region, int source_dpi) {
         item.pin_image = saved.image_snapshot();
         item.file = std::move(path);
         quick_preview_.present(std::move(item), quick_preview_thumbnail(saved.image()), screen_cursor());
+    }, [this](const Image& pixels, bool with_path) {
+        return clipboard_.copy(host_, pixels, nullptr, with_path ? CaptureClipboard::Copy::WithPath : CaptureClipboard::Copy::Adaptive);
     });
     if (!pin->open(region, source_dpi)) { report(L"无法创建贴图。", L"Couldn't create a pin."); return false; }
     if (hidden_) for (const auto& other : pins_) other->show(true);

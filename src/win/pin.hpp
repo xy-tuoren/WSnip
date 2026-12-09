@@ -10,7 +10,8 @@ namespace wsnip::win {
 class Pin {
 public:
     using Saved = std::function<void(const Pin&, std::filesystem::path)>;
-    Pin(HWND host, Image image, const Preferences& preferences, Saved saved = {});
+    using CopyImage = std::function<bool(const Image&, bool with_path)>;
+    Pin(HWND host, Image image, const Preferences& preferences, Saved saved = {}, CopyImage copy_image = {});
     ~Pin();
     bool open(Rect captured, int source_dpi = 0);
     HWND window() const { return hwnd_; }
@@ -27,7 +28,7 @@ private:
     enum class Drag { None, Move, Png, Text };
     enum Action : UINT {
         Copy = 1, Save, SaveAs, Edit, Ocr, Formula, Crop, Rotate, Flip, Pass, Border, Close, CopyText, SelectText,
-        Translate, FocusTools, MovePin
+        Translate, FocusTools, MovePin, CopyPath
     };
     static constexpr UINT text_ready = WM_APP + 1;
     static constexpr UINT_PTR hide_tools_timer = 1;
@@ -81,6 +82,7 @@ private:
     std::shared_ptr<const Image> image_;
     const Preferences& prefs_;
     Saved saved_;
+    CopyImage copy_image_;
     Graphics graphics_;
     WindowSurface surface_;
     bool alpha_{};

@@ -924,6 +924,7 @@ void Overlay::key(UINT key_code) {
         if (key_code == 'Z') act(shift ? Item::Redo : Item::Undo);
         else if (key_code == 'Y') act(Item::Redo);
         else if (key_code == 'S' && !embedded_.source) finish(shift ? Output::SaveAs : Output::Save);
+        else if (key_code == 'C' && shift && !alt && !embedded_.source) finish(Output::CopyWithPath);
         else if (key_code == 'C' && selected_) copied_mark_ = *document_.marks()[*selected_];
         else if (key_code == 'C' && !embedded_.source) finish(Output::Copy);
         else if ((key_code == 'V' && copied_mark_) || (key_code == 'D' && selected_)) {

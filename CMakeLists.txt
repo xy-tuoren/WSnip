@@ -65,6 +65,7 @@ add_library(wsnip_win STATIC
     src/win/desktop_duplication.cpp
     src/win/file_clipboard.cpp
     src/win/image_clipboard.cpp
+    src/win/clipboard_target.cpp
     src/win/image_filename.cpp
     src/win/image_io.cpp
     src/win/image_text_scan.cpp
@@ -210,9 +211,16 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipLiveTextTests COMMAND WSnipLiveTextTests)
     set_tests_properties(WSnipLiveTextTests PROPERTIES TIMEOUT 50 SKIP_RETURN_CODE 77 LABELS desktop)
+    add_executable(WSnipClipboardTests tests/clipboard_desktop.cpp)
+    target_link_libraries(WSnipClipboardTests PRIVATE wsnip_win)
+    if(MINGW)
+        target_link_options(WSnipClipboardTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipClipboardTests COMMAND WSnipClipboardTests)
+    set_tests_properties(WSnipClipboardTests PROPERTIES TIMEOUT 25 SKIP_RETURN_CODE 77 LABELS desktop)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipVisualSnapTests WSnipWindowCaptureTests WSnipLiveTextTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipVisualSnapTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

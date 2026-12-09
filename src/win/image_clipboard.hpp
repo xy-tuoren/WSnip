@@ -8,17 +8,47 @@ HRESULT make_image_clipboard_data(const Image& image, ComPtr<IDataObject>& objec
 
 class CaptureClipboard {
 public:
-    void open(HWND owner);
-    bool copy(HWND owner, const Image& image, uint64_t* ticket = nullptr);
+    enum class Copy { Adaptive, WithPath };
+
+    void open(HWND owner, bool adaptive = true);
+    bool copy(HWND owner, const Image& image, uint64_t* ticket = nullptr, Copy mode = Copy::Adaptive);
     Image snapshot(HWND owner, uint64_t ticket) const;
-    void changed();
+    bool message(UINT message, WPARAM parameter, LPARAM value);
+    void set_adaptive(bool enabled);
     void close(HWND owner);
 
 private:
+    static void CALLBACK focus_event(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
+    void changed();
+    void refresh_focus();
+    void post_refresh();
+    void stop_watching();
+    void watch_foreground();
+    void watch_editor(DWORD process);
+    void request_projection(bool with_path);
+    void retry_projection();
+    bool project(bool with_path);
+
     ComPtr<IDataObject> current_;
     uint64_t ticket_{};
     DWORD eager_sequence_{};
+    HWND owner_{};
+    HWND announced_foreground_{};
+    HWND probed_window_{};
+    HWINEVENTHOOK foreground_hook_{};
+    HWINEVENTHOOK editor_hook_{};
+    DWORD editor_process_{};
+    WPARAM probe_{};
+    uint64_t focus_revision_{};
+    uint64_t probe_revision_{};
+    uint64_t projection_revision_{};
+    unsigned foreground_retries_{};
+    unsigned projection_retries_{};
     bool listening_{};
+    bool adaptive_{true};
+    bool forced_path_{};
+    bool refresh_posted_{};
+    bool requested_path_{};
 };
 
 } // namespace wsnip::win

@@ -108,8 +108,9 @@ BOOL CALLBACK snap_pins(HWND hwnd, LPARAM value) {
 }
 } // namespace
 
-Pin::Pin(HWND host, Image image, const Preferences& preferences, Saved saved)
-    : host_(host), image_(std::make_shared<const Image>(std::move(image))), prefs_(preferences), saved_(std::move(saved)) {}
+Pin::Pin(HWND host, Image image, const Preferences& preferences, Saved saved, CopyImage copy_image)
+    : host_(host), image_(std::make_shared<const Image>(std::move(image))), prefs_(preferences), saved_(std::move(saved)),
+      copy_image_(std::move(copy_image)) {}
 
 Pin::~Pin() {
     hide_tools();
@@ -436,6 +437,7 @@ void Pin::menu(Point screen) {
     };
     if (text_.caret()) add(CopyText, L"复制所选文字\tCtrl+C", L"Copy selected text\tCtrl+C");
     add(Copy, L"复制图片", L"Copy image");
+    if (copy_image_) add(CopyPath, L"复制图片和临时 PNG 路径", L"Copy image and temporary PNG path");
     add(Save, L"保存图片", L"Save image");
     add(SaveAs, L"另存为…", L"Save as…");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -464,8 +466,9 @@ void Pin::invoke(Action selected) {
     switch (selected) {
     case SelectText: start_text_scan(true); break;
     case CopyText: copy_selected_text(); break;
-    case Copy:
-        if (!copy_image(hwnd_, image())) notify_failure(L"复制图片失败。", L"Couldn't copy the image.");
+    case Copy: case CopyPath:
+        if (!(copy_image_ ? copy_image_(image(), selected == CopyPath) : copy_image(hwnd_, image())))
+            notify_failure(L"复制图片失败。", L"Couldn't copy the image.");
         break;
     case Save: case SaveAs: {
         std::filesystem::path path;

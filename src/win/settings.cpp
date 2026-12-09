@@ -18,7 +18,7 @@ enum ControlId {
     Tabs = 90, AppearanceId, LanguageId, SnapId, HintsId, LaunchId, DelayId, FormatId, FolderId, BrowseId, OpenFolderId, WatermarkId,
     ResetId, CloseId, RecordingCursorId, OcrPresentationId, OcrLanguageId, TranslationEnabled, TranslationEndpoint,
     TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
-    FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ShortcutFirst = 140,
+    FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -250,6 +250,7 @@ void Settings::build() {
         choice(QuickPreviewId, {287, 421, 535, 551}, {prefs_.label(L"关闭", L"Off"),
             prefs_.label(L"保存、整屏与录屏", L"Saves, full screen and recordings"),
             prefs_.label(L"全部截图", L"All captures")}, static_cast<int>(prefs_.quick_preview));
+        check(ClipboardPathsId, L"终端粘贴路径", L"Terminal paste paths", {550, 420, 711, 448}, prefs_.adaptive_image_clipboard);
     } else if (selected_tab_ == 1) {
         const auto& labels = prefs_.chinese() ? shortcut_zh : shortcut_en;
         for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
@@ -402,7 +403,10 @@ void Settings::command(int id, int notice, HWND control) {
         else if (id == OcrLanguageId) prefs_.ocr_language = static_cast<OcrLanguage>(selection);
         else return;
     } else if (notice == BN_CLICKED) {
-        if (id == SnapId || id == HintsId || id == LaunchId || id == RecordingCursorId || id == SaveAt100PercentId) {
+        if (id == ClipboardPathsId) {
+            prefs_.adaptive_image_clipboard = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            PostMessageW(host_, clipboard_preference_changed, 0, 0);
+        } else if (id == SnapId || id == HintsId || id == LaunchId || id == RecordingCursorId || id == SaveAt100PercentId) {
             const bool checked = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
             if (id == SnapId) prefs_.auto_snap = checked;
             if (id == HintsId) prefs_.hints = checked;

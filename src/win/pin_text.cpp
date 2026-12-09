@@ -127,7 +127,7 @@ bool Pin::handle_text_key(WPARAM key) {
     }
     if (control && key == 'C') {
         if (text_.caret()) copy_selected_text();
-        else if (!copy_image(hwnd_, image())) notify_failure(L"复制图片失败。", L"Couldn't copy the image.");
+        else invoke(Copy);
         return true;
     }
     if (key == VK_ESCAPE) {

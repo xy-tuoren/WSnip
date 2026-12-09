@@ -1,0 +1,173 @@
+#include "win/image_clipboard.hpp"
+#include "win/shelf_items.hpp"
+
+#include <cstdio>
+#include <shlobj.h>
+#include <stdexcept>
+
+namespace {
+using namespace wsnip;
+using namespace wsnip::win;
+
+CaptureClipboard clipboard;
+
+void require(bool result, const char* stage) {
+    if (!result) throw std::runtime_error(stage);
+}
+
+LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM key, LPARAM value) {
+    if (clipboard.message(message, key, value)) return 0;
+    return DefWindowProcW(window, message, key, value);
+}
+
+void pump() {
+    MSG message{};
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+}
+
+template<class Condition>
+bool await(Condition ready, unsigned ms = 1000) {
+    const auto deadline = GetTickCount64() + ms;
+    do {
+        pump();
+        if (ready()) return true;
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 16, QS_ALLINPUT);
+    } while (GetTickCount64() < deadline);
+    return false;
+}
+
+void focus(HWND window) {
+    if (GetForegroundWindow() == window) return;
+    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    RECT frame{};
+    GetWindowRect(window, &frame);
+    SetCursorPos((frame.left + frame.right) / 2, frame.top + 18);
+    INPUT click[2]{};
+    click[0].type = click[1].type = INPUT_MOUSE;
+    click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+    click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    const bool activated = SendInput(2, click, sizeof(INPUT)) == 2 && await([=] { return GetForegroundWindow() == window; });
+    SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    require(activated, "The clipboard test needs an unlocked foreground desktop");
+}
+
+class TestConsole {
+public:
+    ~TestConsole() {
+        if (job_) CloseHandle(job_);
+    }
+
+    HWND start() {
+        wchar_t system[MAX_PATH]{};
+        const auto size = GetSystemDirectoryW(system, MAX_PATH);
+        require(size && size < MAX_PATH, "Locate the classic console host");
+        const auto directory = std::filesystem::path(system);
+        const auto console = directory / L"conhost.exe";
+        const auto cmd = directory / L"cmd.exe";
+        const auto title = L"WSnip clipboard test " + std::to_wstring(GetCurrentProcessId());
+        auto command = L"\"" + console.native() + L"\" \"" + cmd.native() + L"\" /d /q /k title " + title;
+        job_ = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        require(job_ && SetInformationJobObject(job_, JobObjectExtendedLimitInformation, &limits, sizeof(limits)),
+                "Create a job for the test console");
+        PROCESS_INFORMATION process{};
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        require(CreateProcessW(console.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NEW_CONSOLE,
+                               nullptr, nullptr, &startup, &process), "Start the test console");
+        const bool owned = AssignProcessToJobObject(job_, process.hProcess) != FALSE;
+        if (owned) ResumeThread(process.hThread);
+        else TerminateProcess(process.hProcess, 1);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        require(owned, "Ensure the test console exits");
+        HWND window{};
+        require(await([&] { return (window = FindWindowW(L"ConsoleWindowClass", title.c_str())) != nullptr; }, 5000),
+                "Find the visible test console");
+        return window;
+    }
+
+private:
+    HANDLE job_{};
+};
+
+bool has_path() { return IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE; }
+
+void verify(HWND host) {
+    focus(host);
+    Image source(47, 32, 0xff4477aau);
+    source.row(0)[0] = 0;
+    uint64_t ticket{};
+    require(clipboard.copy(host, source, &ticket) && !has_path(), "Ordinary windows get an image without text");
+    TestConsole console;
+    const auto terminal = console.start();
+    focus(terminal);
+    require(await(has_path), "Focus on a console offers a path");
+    const auto path = std::filesystem::path(clipboard_text(host));
+    require(path.is_absolute() && path.extension() == L".png", "Terminal text is an absolute PNG path");
+    const auto loaded = load_image(path);
+    require(loaded.bounds() == source.bounds() && std::ranges::equal(loaded.pixels(), source.pixels()),
+            "Temporary PNG preserves the exact source pixels and alpha");
+    require(IsClipboardFormatAvailable(CF_DIBV5) && IsClipboardFormatAvailable(RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW)),
+            "The path offer still supports image and Explorer paste");
+    focus(host);
+    require(await([] { return !has_path(); }), "Leaving the console removes path text");
+    require(!clipboard.snapshot(host, ticket).empty() && std::filesystem::exists(path), "Keep the original receipt and previously delivered path");
+    require(copy_text(host, L"replacement clipboard content"), "Copy new content from outside the screenshot clipboard");
+    require(await([&] { return !std::filesystem::exists(path); }), "Delete the PNG when clipboard ownership changes");
+    focus(terminal);
+    pump();
+    require(clipboard_text(host) == L"replacement clipboard content" && clipboard.snapshot(host, ticket).empty(),
+            "New clipboard content survives later focus changes");
+
+    require(clipboard.copy(host, source) && has_path(), "Copy while a terminal is already active");
+    require(OpenClipboard(host), "Simulate a clipboard reader holding its lock");
+    clipboard.set_adaptive(false);
+    CloseClipboard();
+    require(await([] { return !has_path(); }), "Retry a format change after another window releases the clipboard");
+    require(clipboard.copy(host, source) && !has_path(), "Respect the disabled setting in a terminal");
+    focus(host);
+    require(clipboard.copy(host, source, nullptr, CaptureClipboard::Copy::WithPath) && has_path(),
+            "Explicit path copy works outside a terminal even when adaptation is off");
+    const auto explicit_path = std::filesystem::path(clipboard_text(host));
+    require(std::filesystem::exists(explicit_path), "Explicit path copy renders the file on demand");
+    clipboard.close(host);
+    require(!has_path() && IsClipboardFormatAvailable(CF_DIBV5) && !std::filesystem::exists(explicit_path),
+            "Exit preserves the image and clears the ephemeral path");
+}
+} // namespace
+
+int main() {
+    wchar_t enabled[4]{};
+    if (GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", enabled, 4) != 1 || enabled[0] != L'1') return 77;
+    if (FAILED(OleInitialize(nullptr))) return 2;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    const auto module = GetModuleHandleW(nullptr);
+    WNDCLASSW cls{};
+    cls.lpfnWndProc = dispatch;
+    cls.hInstance = module;
+    cls.lpszClassName = L"WSnip.ClipboardTest";
+    RegisterClassW(&cls);
+    const auto host = CreateWindowW(cls.lpszClassName, L"WSnip clipboard test", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                   60, 60, 480, 240, nullptr, nullptr, module, nullptr);
+    int result = 2;
+    if (host) {
+        clipboard.open(host);
+        try {
+            verify(host);
+            std::puts("Clipboard desktop test passed");
+            result = 0;
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "%s\n", error.what());
+            clipboard.close(host);
+            result = 1;
+        }
+        DestroyWindow(host);
+    }
+    OleUninitialize();
+    return result;
+}

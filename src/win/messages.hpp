@@ -15,4 +15,5 @@ inline constexpr UINT pin_ocr = WM_APP + 10;
 inline constexpr UINT pin_formula = WM_APP + 11;
 inline constexpr UINT translation_settings = WM_APP + 12;
 inline constexpr UINT pin_translate = WM_APP + 13;
+inline constexpr UINT clipboard_preference_changed = WM_APP + 16;
 } // namespace wsnip::win
