@@ -44,6 +44,8 @@ void Preferences::load() {
     format = static_cast<ImageFormat>(std::min<DWORD>(3, read_number(L"ImageFormat", 0)));
     folder = read_string(L"SaveFolder", 32768);
     if (folder.empty() || !folder.is_absolute()) folder = pictures_directory();
+    image_template = read_string(L"ImageFilenameTemplate", image_template_limit + 1);
+    if (image_template.empty()) image_template = default_image_template;
     auto mark = read_string(L"Watermark", 121);
     if (!mark.empty()) watermark = std::move(mark);
     for (size_t i = 0; i < hotkeys.size(); ++i) {
@@ -80,6 +82,7 @@ void Preferences::save() const {
     number(L"FullscreenAction", static_cast<DWORD>(fullscreen_action));
     number(L"ImageFormat", static_cast<DWORD>(format));
     string(L"SaveFolder", folder.native());
+    string(L"ImageFilenameTemplate", image_template);
     string(L"Watermark", watermark);
     for (size_t i = 0; i < hotkeys.size(); ++i) number(value_names[i], MAKELONG(hotkeys[i].key, hotkeys[i].modifiers));
     RegCloseKey(key);

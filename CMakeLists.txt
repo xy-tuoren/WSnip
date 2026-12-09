@@ -64,6 +64,7 @@ add_library(wsnip_win STATIC
     src/win/desktop_duplication.cpp
     src/win/file_clipboard.cpp
     src/win/image_clipboard.cpp
+    src/win/image_filename.cpp
     src/win/image_io.cpp
     src/win/long_shot_layout.cpp
     src/win/ocr_engine.cpp
@@ -95,6 +96,7 @@ add_executable(WSnip WIN32
     src/win/clip_playback.cpp
     src/win/clip_previews.cpp
     src/win/clip_snapshot.cpp
+    src/win/filename_settings.cpp
     src/win/history_menu.cpp
     src/win/history_preview.cpp
     src/win/overlay.cpp

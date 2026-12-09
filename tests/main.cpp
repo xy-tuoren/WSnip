@@ -186,6 +186,41 @@ void capture_clipboard_formats() {
     check(dib_matches, "DIBV5 preserves source sizes, alpha and color");
 }
 
+void screenshot_filename() {
+    constexpr SYSTEMTIME local{2026, 12, 2, 8, 7, 2, 1, 37};
+    constexpr Point size{1440, 900};
+    check(image_filename({}, local, size, ImageFormat::PNG) == L"WSnip-20261208-070201-037-1440x900.png",
+        "Preserve the original quick-save format");
+    check(image_filename(L"截图-{yyyy}_{MM}_{dd}-{HH}_{mm}_{ss}-{w}x{h}", local, size, ImageFormat::TIFF, true) ==
+        L"截图-2026_12_08-07_02_01-1440x900-037.tiff", "Expand timestamps, dimensions and format");
+    check(image_filename(L"截图-{SSS}-{SSS}", local, size, ImageFormat::JPEG, true) == L"截图-037-037.jpg",
+        "Repeat fields and append fractional seconds only when omitted");
+    check(image_filename(L"  ..  ", local, size, ImageFormat::PNG) == L"WSnip-20261208-070201.png",
+        "Keep default fallback for unusable filename");
+    check(image_filename(L"..\\another/drive:name*? ", local, size, ImageFormat::BMP) == L"-another-drive-name--.bmp",
+        "Keep generated names inside the selected directory");
+    check(image_filename(L"cOm\u00b9.notes", local, size, ImageFormat::PNG) == L"WSnip-cOm\u00b9.notes.png" &&
+        image_filename(L"nul .jpeg", local, size, ImageFormat::PNG) == L"WSnip-nul .jpeg.png", "Avoid DOS device names");
+
+    GUID id{};
+    wchar_t key[40]{};
+    check(SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, key, static_cast<int>(std::size(key))), "Create export test directory name");
+    struct Scratch {
+        std::filesystem::path directory;
+        ~Scratch() { std::error_code error; std::filesystem::remove_all(directory, error); }
+    } scratch{std::filesystem::temp_directory_path() / (std::wstring(L"WSnip-save-") + key)};
+    const auto path = scratch.directory / L"collision.png";
+    const Image first(2, 1, 0xff123456), second(2, 1, 0xff654321);
+    check(save_image(first, ImageFormat::PNG, path, ExistingImage::KeepBoth) &&
+        save_image(second, ImageFormat::PNG, path, ExistingImage::KeepBoth), "Quick save keeps both images at a name collision");
+    const auto original = load_image(path);
+    const auto sibling = load_image(scratch.directory / L"collision-2.png");
+    check(std::ranges::equal(original.pixels(), first.pixels()) && std::ranges::equal(sibling.pixels(), second.pixels()),
+        "Collision handling preserves original and new pixels");
+    check(std::distance(std::filesystem::directory_iterator(scratch.directory), std::filesystem::directory_iterator{}) == 2,
+        "Release the image staging file after successful save");
+}
+
 void ocr_geometry() {
     const auto tiles = plan_ocr_tiles({800, 8200}, 2600);
     check(tiles.size() > 1, "long text images are split to fit the engine");
@@ -742,6 +777,7 @@ int main() {
         formula_conversion();
         sensitive_regions();
         capture_clipboard_formats();
+        screenshot_filename();
         capture_history();
         shelf_attachments();
         native_collage_sources();

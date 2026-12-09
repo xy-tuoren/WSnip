@@ -39,6 +39,7 @@ struct Preferences {
     FullscreenAction fullscreen_action{FullscreenAction::Copy};
     ImageFormat format{ImageFormat::PNG};
     std::filesystem::path folder;
+    std::wstring image_template{default_image_template};
     std::wstring watermark{L"WSnip"};
     std::array<Hotkey, default_hotkeys.size()> hotkeys{default_hotkeys};
 

@@ -1,4 +1,5 @@
 #include "win/settings.hpp"
+#include "win/filename_settings.hpp"
 #include "win/messages.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
@@ -16,7 +17,8 @@ constexpr auto use_dark_caption = 20u;
 enum ControlId {
     Tabs = 90, AppearanceId, LanguageId, SnapId, HintsId, LaunchId, DelayId, FormatId, FolderId, BrowseId, OpenFolderId, WatermarkId,
     ResetId, CloseId, RecordingCursorId, OcrPresentationId, OcrLanguageId, TranslationEnabled, TranslationEndpoint,
-    TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId, ShortcutFirst = 140,
+    TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
+    FilenameTemplateId, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -222,6 +224,7 @@ void Settings::build() {
         button(OpenFolderId, L"打开", L"Open", {644, 224, 708, 250});
         label(L"截图保存格式", L"Image format", {38, 256, 260, 284});
         choice(FormatId, {287, 258, 535, 394}, {L"PNG", L"JPEG", L"BMP", L"TIFF"}, static_cast<int>(prefs_.format));
+        button(FilenameTemplateId, L"文件名模板…", L"Filename template…", {550, 257, 708, 283});
         label(L"截取当前显示器后", L"After capturing the display", {38, 290, 260, 318});
         choice(FullscreenActionId, {287, 292, 535, 429}, {prefs_.label(L"仅复制", L"Copy only"), prefs_.label(L"仅保存", L"Save only"),
             prefs_.label(L"复制并保存", L"Copy and save")}, static_cast<int>(prefs_.fullscreen_action));
@@ -391,6 +394,8 @@ void Settings::command(int id, int notice, HWND control) {
                 SendMessageW(control, BM_SETCHECK, checked ? BST_UNCHECKED : BST_CHECKED, 0);
                 MessageBoxW(hwnd_, prefs_.label(L"无法更改登录启动设置。", L"Couldn't change the sign-in setting."), L"WSnip", MB_OK | MB_ICONWARNING);
             }
+        } else if (id == FilenameTemplateId) {
+            if (!edit_filename_template(hwnd_, prefs_)) return;
         } else if (id == BrowseId) {
             auto path = choose_folder(hwnd_, prefs_.folder, prefs_.chinese());
             if (path.empty()) return;

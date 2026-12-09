@@ -394,11 +394,11 @@ void Pin::menu(Point screen) {
         if (!copy_image(hwnd_, image_)) notify_failure(L"复制图片失败。", L"Couldn't copy the image.");
         break;
     case Save:
-        if (!save_image(image_, prefs_.format, default_image_path(prefs_.folder, image_, prefs_.format)))
+        if (!quick_save_image(image_, prefs_.format, prefs_.folder, prefs_.image_template))
             notify_failure(L"保存图片失败。", L"Couldn't save the image.");
         break;
     case SaveAs:
-        if (!save_dialog(hwnd_, image_, prefs_.folder, prefs_.format, prefs_.chinese()))
+        if (!save_dialog(hwnd_, image_, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template))
             notify_failure(L"保存图片失败。", L"Couldn't save the image.");
         break;
     case Edit: case Crop: PostMessageW(host_, pin_edit, selected == Crop, reinterpret_cast<LPARAM>(hwnd_)); break;

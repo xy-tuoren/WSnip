@@ -145,9 +145,10 @@ Path pictures_directory() {
     return std::filesystem::temp_directory_path(error) / L"WSnip";
 }
 
-Path default_image_path(const Path& directory, const Image& image, ImageFormat format) {
-    return directory / (L"WSnip-" + timestamp() + L"-" + std::to_wstring(image.width()) + L"x" +
-                        std::to_wstring(image.height()) + L"." + extension(format));
+Path default_image_path(const Path& directory, const Image& image, ImageFormat format, std::wstring_view pattern) {
+    SYSTEMTIME time{};
+    GetLocalTime(&time);
+    return directory / image_filename(pattern, time, {image.width(), image.height()}, format, true);
 }
 
 bool encode_image(const Image& image, ImageFormat format, IStream& stream) {
@@ -185,7 +186,7 @@ bool encode_image(const Image& image, ImageFormat format, IStream& stream) {
     return SUCCEEDED(frame->WriteSource(converter.Get(), nullptr)) && SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
 }
 
-bool save_image(const Image& image, ImageFormat format, const Path& path) {
+bool save_image(const Image& image, ImageFormat format, const Path& path, ExistingImage existing) {
     if (image.empty() || path.empty()) return false;
     std::error_code error;
     if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path(), error);
@@ -193,16 +194,37 @@ bool save_image(const Image& image, ImageFormat format, const Path& path) {
     GUID id{};
     wchar_t suffix[40]{};
     if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, static_cast<int>(std::size(suffix)))) return false;
-    auto temporary = path;
-    temporary += suffix;
+    const auto temporary = path.parent_path() / (std::wstring(L".wsnip-") + suffix + L".tmp");
+    struct RemoveStage {
+        const Path& path;
+        bool moved{};
+        ~RemoveStage() { if (!moved) DeleteFileW(path.c_str()); }
+    } stage{temporary};
     ComPtr<IStream> stream;
     if (FAILED(SHCreateStreamOnFileEx(temporary.c_str(), STGM_WRITE | STGM_SHARE_EXCLUSIVE | STGM_CREATE,
                                       FILE_ATTRIBUTE_NORMAL, TRUE, nullptr, &stream))) return false;
     const bool written = encode_image(image, format, *stream.Get()) && SUCCEEDED(stream->Commit(STGC_DEFAULT));
     stream.Reset();
-    if (written && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
-    DeleteFileW(temporary.c_str());
-    return false;
+    if (!written) return false;
+    const auto publish = [&](const Path& destination, DWORD flags) {
+        stage.moved = MoveFileExW(temporary.c_str(), destination.c_str(), flags | MOVEFILE_WRITE_THROUGH) != FALSE;
+        return stage.moved;
+    };
+    if (existing == ExistingImage::Replace) return publish(path, MOVEFILE_REPLACE_EXISTING);
+
+    // Encode once and try another name if a prior capture already used this one.
+    auto candidate = path;
+    for (unsigned index = 2;; ++index) {
+        if (publish(candidate, 0)) return true;
+        const auto error = GetLastError();
+        if (index > 1000 || (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)) return false;
+        candidate = path.parent_path() / (path.stem().native() + L"-" + std::to_wstring(index) + path.extension().native());
+    }
+}
+
+bool quick_save_image(const Image& image, ImageFormat format, const Path& folder, std::wstring_view pattern) {
+    if (!folder.is_absolute()) return false;
+    return save_image(image, format, default_image_path(folder, image, format, pattern), ExistingImage::KeepBoth);
 }
 
 Image load_image(const Path& path, Point limit) {
@@ -238,9 +260,11 @@ Path choose_image_destination(HWND owner, const Path& folder, ImageFormat& forma
     return dialog_result(*dialog.Get(), &status);
 }
 
-bool save_dialog(HWND owner, const Image& image, const Path& folder, ImageFormat format, bool chinese) {
+bool save_dialog(HWND owner, const Image& image, const Path& folder, ImageFormat format, bool chinese, std::wstring_view pattern) {
     HRESULT status{};
-    const auto name = default_image_path(folder, image, format).stem();
+    SYSTEMTIME time{};
+    GetLocalTime(&time);
+    const auto name = Path(image_filename(pattern, time, {image.width(), image.height()}, format)).stem();
     const auto path = choose_image_destination(owner, folder, format, chinese ? L"保存截图" : L"Save screenshot", name.c_str(), status);
     if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return true;
     return SUCCEEDED(status) && save_image(image, format, path);
