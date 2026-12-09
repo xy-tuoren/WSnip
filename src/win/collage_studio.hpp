@@ -62,6 +62,7 @@ private:
     void status(const wchar_t* zh, const wchar_t* en);
     void show_dimensions();
     bool enter_annotation(Image image, bool transformed = false);
+    bool enter_annotation(AnnotationCanvas canvas);
     bool applying_or_opening_editor() const;
     void edit_source();
     bool apply_annotation_image();
@@ -71,9 +72,9 @@ private:
     void clear_annotation_backup();
     void update_plan();
     void dispatch_pending();
-    void request_export(Work work);
+    void request_export(Work work, std::shared_ptr<const Image> baked = {});
     void start_work(Work work, CollagePlan plan = {}, std::filesystem::path path = {}, ImageFormat format = ImageFormat::PNG,
-                    std::optional<AnnotationEdit> edit = {});
+                    std::optional<AnnotationEdit> edit = {}, std::shared_ptr<const Image> baked = {});
     void settle_work();
     void close();
 
@@ -110,15 +111,15 @@ private:
     Image preview_;
     std::unique_ptr<Overlay> annotator_;
     struct EditedCollage {
-        std::shared_ptr<const Image> pixels;
+        AnnotationCanvas canvas;
+        std::shared_ptr<const Image> preview;
         double scale;
     };
-    std::optional<EditedCollage> annotated_;
-    std::optional<EditedCollage> discarded_annotation_;
+    std::shared_ptr<const EditedCollage> annotated_;
+    std::shared_ptr<const EditedCollage> discarded_annotation_;
     std::optional<size_t> editing_source_;
     double editing_scale_{1};
     Output after_apply_{Output::Apply};
-    bool applying_changes_{};
     uint64_t revision_{};
     uint64_t work_revision_{};
     UINT_PTR work_id_{};
@@ -130,6 +131,8 @@ private:
     Work work_{Work::Idle};
     std::jthread worker_;
     Image rendered_;
+    std::shared_ptr<const EditedCollage> pending_annotation_;
+    std::shared_ptr<const Image> applied_pixels_;
     bool saved_{};
     bool worker_failed_{};
     size_t unreadable_{};

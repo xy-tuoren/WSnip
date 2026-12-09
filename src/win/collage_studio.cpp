@@ -561,8 +561,8 @@ void CollageStudio::update_plan() {
         clear_annotation_backup();
     }
     if (annotated_) {
-        const auto& image = *annotated_->pixels;
-        output_plan_ = plan_edited_collage({image.width(), image.height()}, annotated_->scale, export_scale_);
+        const auto region = annotated_->canvas.region;
+        output_plan_ = plan_edited_collage({region.width(), region.height()}, annotated_->scale, export_scale_);
     } else {
         std::vector<Point> sizes;
         sizes.reserve(prepared_.size());

@@ -55,7 +55,7 @@ void shade_outside(Painter& pen, Rect full, Rect selection, D2D1_COLOR_F shade) 
 
 Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
                  Preferences& preferences, bool pin_on_enter, bool editing_pin, bool cropping_pin, std::optional<Output> start_action)
-    : host_(host), screen_(screen), owned_image_(std::make_shared<Image>(std::move(frozen))), frozen_(owned_image_),
+    : host_(host), screen_(screen), frozen_(std::make_shared<const Image>(std::move(frozen))),
       prefs_(preferences), editing_pin_(editing_pin),
       cropping_pin_(cropping_pin), start_action_(start_action), windows_(std::move(windows)),
       palette_(Palette::load(preferences.appearance)), auto_snap_(preferences.auto_snap) {
@@ -64,6 +64,13 @@ Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandida
         candidate.bounds = local(candidate.bounds);
         for (auto& control : candidate.controls) control.bounds = local(control.bounds);
     }
+}
+
+Overlay::Overlay(HWND host, Preferences& preferences, AnnotationCanvas canvas)
+    : host_(host), screen_(canvas.base->bounds()), frozen_(std::move(canvas.base)), prefs_(preferences),
+      editing_pin_(true), palette_(Palette::load(preferences.appearance)), document_(std::move(canvas.document)),
+      radius_(canvas.radius), active_watermark_(std::move(canvas.watermark)) {
+    tools_.watermark = !active_watermark_.empty();
 }
 
 Overlay::~Overlay() {
@@ -89,7 +96,7 @@ Overlay::~Overlay() {
 }
 
 bool Overlay::open(Rect initial, InlineEditor inline_editor) {
-    if (!frozen_ || frozen_->empty() || (inline_editor && !owned_image_) || !graphics_.open()) return false;
+    if (!frozen_ || frozen_->empty() || !graphics_.open()) return false;
     embedded_ = inline_editor;
     const auto parent = inline_editor.parent;
     if (embedded_) {
@@ -1110,13 +1117,8 @@ void Overlay::finish(std::optional<Output> action) {
                 return;
             }
             if (embedded_) {
-                const bool changed = embedded_.transformed || !document_.marks().empty() || radius_ ||
-                    !watermark.empty() || selection_ != frozen_->bounds();
-                if (changed || *action != Output::Apply) {
-                    if (redaction_worker_.joinable()) redaction_worker_.join();
-                    edit_ = AnnotationEdit{*action, std::move(*owned_image_), selection_, std::move(document_), radius_,
-                                           std::move(watermark), changed};
-                }
+                edit_ = AnnotationEdit{*action, {frozen_, selection_, std::move(document_), radius_,
+                                                 std::move(watermark), embedded_.transformed}};
             } else {
                 Image image;
                 if (tools_.translation_ready && *action != Output::Translate) {

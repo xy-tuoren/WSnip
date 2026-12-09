@@ -26,14 +26,23 @@ struct SelectionResult {
     bool alternate{};
 };
 
-struct AnnotationEdit {
-    Output action;
-    Image original;
+struct AnnotationCanvas {
+    std::shared_ptr<const Image> base;
     Rect region;
     Document document;
-    int radius;
+    int radius{};
     CaptureWatermark watermark;
-    bool changed;
+    bool transformed{};
+
+    bool needs_render() const {
+        return region != base->bounds() || !document.marks().empty() || radius || !watermark.empty();
+    }
+    bool has_changes() const { return transformed || needs_render(); }
+};
+
+struct AnnotationEdit {
+    Output action;
+    AnnotationCanvas canvas;
 };
 
 struct InlineEditor {
@@ -49,6 +58,7 @@ public:
             Preferences& preferences, bool pin_on_enter, bool editing_pin = false,
             bool cropping_pin = false, std::optional<Output> start_action = {});
     Overlay(HWND host, Rect screen, std::shared_ptr<const Image> pinned, Preferences& preferences, Rect viewport);
+    Overlay(HWND host, Preferences& preferences, AnnotationCanvas canvas);
     ~Overlay();
     bool open(Rect initial = {}, InlineEditor inline_editor = {});
     std::optional<SelectionResult> take_result() { return std::move(result_); }
@@ -159,7 +169,6 @@ private:
     HWND host_{};
     HWND hwnd_{};
     Rect screen_;
-    std::shared_ptr<Image> owned_image_;
     std::shared_ptr<const Image> frozen_;
     Image proxy_;
     Rect image_frame_;
