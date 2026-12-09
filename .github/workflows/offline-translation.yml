@@ -1,0 +1,76 @@
+name: Offline translation
+
+on:
+  push:
+    paths:
+      - '.github/workflows/offline-translation.yml'
+      - 'tools/offline-translator/**'
+      - 'src/core/offline_translation_wire.hpp'
+      - 'src/win/offline_translation.*'
+      - 'src/win/translation_service.*'
+      - 'src/win/worker_process.*'
+      - 'tests/translation.cpp'
+      - 'CMakeLists.txt'
+  pull_request:
+    paths:
+      - '.github/workflows/offline-translation.yml'
+      - 'tools/offline-translator/**'
+      - 'src/core/offline_translation_wire.hpp'
+      - 'src/win/offline_translation.*'
+      - 'src/win/translation_service.*'
+      - 'src/win/worker_process.*'
+      - 'tests/translation.cpp'
+      - 'CMakeLists.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-translation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Offline translation ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025-vs2026
+          - arch: ARM64
+            runner: windows-11-vs2026-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[18,19)' -property installationPath
+          if (-not $vs) { throw 'Visual Studio 2026 was not found' }
+          $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+          Split-Path $cmake >> $env:GITHUB_PATH
+          & $cmake -S tools/offline-translator -B helper -G 'Visual Studio 18 2026' -T ClangCL -A ${{ matrix.arch }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $cmake -S . -B build -G 'Visual Studio 18 2026' -A ${{ matrix.arch }}
+      - name: Build translator and tests
+        run: |
+          cmake --build helper --config Release --target WSnipOfflineTranslator --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release --target WSnipTranslationTests --parallel
+      - name: Stage component
+        run: cmake --install helper --config Release --component WSnipOffline --prefix dist
+      - name: Install models and test
+        shell: pwsh
+        run: |
+          Copy-Item -Path dist/OfflineTranslation -Destination build/Release -Recurse
+          & build/Release/OfflineTranslation/InstallModels.ps1
+          $env:WSNIP_OFFLINE_TESTS = '1'
+          ctest --test-dir build -C Release -R '^WSnipTranslationTests$' --timeout 90 --output-on-failure -V
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WSnip-offline-translation-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error

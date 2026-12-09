@@ -9,7 +9,7 @@
 
 namespace wsnip::win {
 
-enum class ServiceStatus { Complete, Canceled, Disabled, InvalidProfile, Network, HttpError, InvalidResponse, Limit };
+enum class ServiceStatus { Complete, Canceled, Disabled, InvalidProfile, Network, HttpError, InvalidResponse, Limit, OfflineUnavailable, UnsupportedLanguage };
 struct ServiceResult {
     ServiceStatus status{ServiceStatus::Network};
     unsigned http_status{};

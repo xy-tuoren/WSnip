@@ -74,6 +74,8 @@ void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTra
     const auto result = translate_text(service.connection, original, {}, translation_languages[to].en, stop,
         [&](std::wstring_view piece) { translated.append(piece); });
     if (stop.stop_requested() || result.status == TranslateStatus::Canceled) { outcome_ = Outcome::Canceled; return; }
+    if (result.status == TranslateStatus::OfflineUnavailable) { outcome_ = Outcome::OfflineUnavailable; return; }
+    if (result.status == TranslateStatus::UnsupportedLanguage) { outcome_ = Outcome::UnsupportedLanguage; return; }
     if (result.status != TranslateStatus::Complete) { outcome_ = Outcome::Failed; return; }
     if (GetForegroundWindow() != foreground) { outcome_ = Outcome::Changed; return; }
     switch (replace_selection(*selection, nullptr, translated, stop)) {
@@ -103,6 +105,10 @@ void InputTranslation::finish(TranslationHistory& history) {
     case Outcome::TooLong: notice(L"文字太长，请选中一段再试。", L"Select a shorter passage and try again.", false); break;
     case Outcome::Changed: notice(L"输入框或选区有变化。", L"The source field or selection changed.", false); break;
     case Outcome::InvalidText: notice(L"译文不符合原输入框的限制。", L"The translation exceeds the field's limits.", false); break;
+    case Outcome::OfflineUnavailable:
+        notice(L"请检查离线译包与语言模型。", L"Check the offline component and models.", false); break;
+    case Outcome::UnsupportedLanguage:
+        notice(L"离线回填支持简体中文与英语。", L"Offline replacement supports English and Chinese.", false); break;
     case Outcome::Failed: notice(L"未能翻译并替换，请核对输入框和服务。", L"Couldn't replace the text. Check the field and service.", false); break;
     }
 }

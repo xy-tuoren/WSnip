@@ -1,5 +1,6 @@
 #include "win/translation_service.hpp"
 #include "win/service_json.hpp"
+#include "win/offline_translation.hpp"
 
 #include <bcrypt.h>
 #include <wincred.h>
@@ -17,6 +18,7 @@ constexpr size_t event_byte_limit = 256 * 1024;
 constexpr size_t result_character_limit = 48000;
 
 ServiceUrl request_endpoint(const TranslationProfile& profile, bool streaming = true) {
+    if (profile.protocol == TranslationProtocol::Offline) return {};
     auto endpoint = parse_service_url(profile.endpoint);
     if (profile.protocol == TranslationProtocol::Microsoft && !endpoint.host.empty()) {
         if (endpoint.path.find(L'?') != endpoint.path.npos) return {};
@@ -71,7 +73,7 @@ std::wstring endpoint_digest(std::wstring_view endpoint) {
 std::wstring credential_target(const TranslationProfile& profile, std::wstring_view digest) {
     if (digest.empty()) return {};
     constexpr std::array names{L"ChatCompletions", L"Responses", L"Anthropic", L"Gemini", L"DeepL", L"Microsoft"};
-    static_assert(names.size() == static_cast<size_t>(TranslationProtocol::Count));
+    static_assert(names.size() == static_cast<size_t>(TranslationProtocol::Offline));
     const auto index = static_cast<size_t>(profile.protocol);
     if (index >= names.size()) return {};
     std::wstring target = L"WSnip/Translation/";
@@ -231,6 +233,7 @@ private:
         case TranslationProtocol::Gemini: parse_gemini(*object.Get(), stream); break;
         case TranslationProtocol::DeepL:
         case TranslationProtocol::Microsoft:
+        case TranslationProtocol::Offline:
         case TranslationProtocol::Count: error_ = true; break;
         }
     }
@@ -364,6 +367,8 @@ private:
 } // namespace
 
 bool valid_translation_profile(const TranslationProfile& profile) {
+    if (profile.protocol == TranslationProtocol::Offline)
+        return profile.endpoint.empty() && profile.model.empty() && profile.region.empty();
     if (static_cast<size_t>(profile.protocol) >= static_cast<size_t>(TranslationProtocol::Count) ||
         request_endpoint(profile).host.empty()) return false;
     if (profile.protocol == TranslationProtocol::Microsoft)
@@ -456,6 +461,7 @@ std::string model_request_body(const TranslationProfile& profile, std::string_vi
         break;
     case TranslationProtocol::DeepL:
     case TranslationProtocol::Microsoft:
+    case TranslationProtocol::Offline:
     case TranslationProtocol::Count: break;
     }
     return body;
@@ -660,7 +666,9 @@ TranslateResult translate_text(const TranslationProfile& profile, std::wstring_v
         if (!supports_text_task(profile.protocol, task) || !valid_translation_profile(profile)) return {TranslateStatus::InvalidProfile};
         if (text.size() > translation_text_limit) return {TranslateStatus::Limit};
         const std::wstring block(text);
-        const auto translated = request_text_service(profile, std::span(&block, 1), from, to, stop);
+        const auto source = std::span(&block, 1);
+        const auto translated = profile.protocol == TranslationProtocol::Offline
+            ? translate_offline(source, from, to, stop) : request_text_service(profile, source, from, to, stop);
         if (translated.result.status == TranslateStatus::Complete) update(translated.blocks.front());
         return translated.result;
     }
@@ -700,6 +708,7 @@ BlockTranslation translate_blocks(const TranslationProfile& profile, std::span<c
     if (!valid_translation_profile(profile) || language.empty()) return {{TranslateStatus::InvalidProfile}, {}};
     if (blocks.empty()) return {{TranslateStatus::InvalidResponse}, {}};
     if (blocks.size() > translation_block_limit) return {{TranslateStatus::Limit}, {}};
+    if (profile.protocol == TranslationProtocol::Offline) return translate_offline(blocks, {}, to, stop);
     if (!translation_uses_model(profile.protocol)) return request_text_service(profile, blocks, {}, to, stop);
     size_t characters{};
     std::string source = "{";

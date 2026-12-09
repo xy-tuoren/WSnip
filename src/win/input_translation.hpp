@@ -17,7 +17,7 @@ public:
     void cancel();
 
 private:
-    enum class Outcome { Complete, Canceled, Unavailable, TooLong, Changed, Failed, InvalidText };
+    enum class Outcome { Complete, Canceled, Unavailable, TooLong, Changed, Failed, InvalidText, OfflineUnavailable, UnsupportedLanguage };
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     void notice(const wchar_t* zh, const wchar_t* en, bool active);
     void dismiss();

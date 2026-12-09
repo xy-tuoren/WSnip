@@ -71,7 +71,7 @@ private:
     static std::string_view request_path(TranslationProtocol protocol, bool image) {
         constexpr std::array paths{"/v1/chat/completions", "/v1/responses", "/v1/messages",
                                    "/proxy/v1/models/mock-model:streamGenerateContent?alt=sse", "/v2/translate", "/translate"};
-        static_assert(paths.size() == static_cast<size_t>(TranslationProtocol::Count));
+        static_assert(paths.size() == static_cast<size_t>(TranslationProtocol::Offline));
         return image && protocol == TranslationProtocol::Gemini ? "/proxy/v1/models/mock-model:generateContent" :
             paths[static_cast<size_t>(protocol)];
     }
@@ -790,6 +790,47 @@ void stored_profiles() {
     check(disabled && disabled->entries.size() == 1 && !disabled->default_service().connection.enabled,
           "Corrupt new settings must not reactivate a stale legacy service");
 }
+
+void offline_translation() {
+    const TranslationProfile offline{true, {}, {}, TranslationProtocol::Offline};
+    const auto discard = [](std::wstring_view) {};
+    check(valid_translation_profile(offline) && !translation_uses_model(offline.protocol) &&
+          supports_text_task(offline.protocol, TextTask::Translate) && !supports_text_task(offline.protocol, TextTask::Correct),
+          "Offline profile is available only for translation");
+    auto invalid = offline;
+    invalid.endpoint = L"https://example.invalid/translate";
+    check(!valid_translation_profile(invalid) && !save_translation_key(invalid, L"fixture-key"),
+          "Offline profiles reject endpoints and credentials");
+    check(translate_text(offline, input, {}, L"French", {}, discard).status == TranslateStatus::UnsupportedLanguage &&
+          translate_text(offline, input, L"English", L"English", {}, discard).status == TranslateStatus::UnsupportedLanguage,
+          "Reject unsupported and same-language offline pairs");
+    if (!GetEnvironmentVariableW(L"WSNIP_OFFLINE_TESTS", nullptr, 0)) return;
+
+    const auto before = GetTickCount64();
+    std::wstring message;
+    const auto reply = translate_text(offline, L"  Hello, world!\r\n\r\nThank you.\t", L"English", L"Simplified Chinese", {},
+                                      [&](std::wstring_view part) { message.append(part); });
+    check(reply.status == TranslateStatus::Complete && message.starts_with(L"  ") && message.ends_with(L'\t') &&
+          message.find(L"\r\n\r\n") != message.npos && message.find(L"谢谢") != message.npos,
+          "Translate English offline and preserve whitespace and line endings");
+    const auto en_zh_ms = GetTickCount64() - before;
+    const std::array paragraphs{std::wstring(L"你好，欢迎来到北京。"), std::wstring(L"谢谢你的帮助。")};
+    const auto blocks = translate_blocks(offline, paragraphs, L"English", {});
+    check(blocks.result.status == TranslateStatus::Complete && blocks.blocks.size() == paragraphs.size() &&
+          blocks.blocks[0].find(L"Beijing") != message.npos && blocks.blocks[1].find(L"your help") != message.npos &&
+          !blocks.blocks[0].starts_with(L' ') && !blocks.blocks[1].starts_with(L' ') && message.find(L'\u2581') == message.npos &&
+          blocks.blocks[0].find(L'\u2581') == message.npos && blocks.blocks[1].find(L'\u2581') == message.npos,
+          "Translate Chinese screenshot paragraphs offline in source order");
+    const auto zh_en_ms = GetTickCount64() - before - en_zh_ms;
+
+    const auto long_text = std::vector<std::wstring>(128, L"今天天气很好。下午要不要去公园散步？");
+    std::stop_source source;
+    std::jthread cancel([&] { std::this_thread::sleep_for(75ms); source.request_stop(); });
+    const auto stopped = translate_blocks(offline, long_text, L"English", source.get_token());
+    check(stopped.result.status == TranslateStatus::Canceled && stopped.blocks.empty(), "Cancel a worker without returning partial text");
+    std::cout << "Offline models in both directions, whitespace, paragraph order and cancellation passed ("
+              << en_zh_ms << '/' << zh_en_ms << " ms cold)\n";
+}
 } // namespace
 
 int main() {
@@ -827,6 +868,7 @@ int main() {
         block_response();
         deepl_translation();
         microsoft_translation();
+        offline_translation();
         patch_rendering();
         stored_profiles();
         translation_history();

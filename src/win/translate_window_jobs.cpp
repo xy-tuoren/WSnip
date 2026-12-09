@@ -291,7 +291,7 @@ void TranslateWindow::finished() {
             status(L"未找到文字，可输入原文。", L"No text found. You can enter the source text.");
         else if (over_limit)
             status(L"原文超过 12,000 字符，请分段翻译。", L"Source exceeds 12,000 characters. Translate a shorter passage.");
-        else status(L"已离线识字，核对原文后点击翻译。", L"OCR complete. Review the source text and choose Translate to send it.");
+        else status(L"已离线识字，核对原文后点击翻译。", L"OCR complete. Review the source text, then choose Translate.");
         return;
     }
     if (job_ == Job::Replacement) { finish_replacement(); return; }
@@ -312,7 +312,7 @@ void TranslateWindow::finished() {
         if (hint && translate_selection_on_open_)
             status(L"选区已变化，请重新划词。", L"The selection changed. Select the text again.");
         else if (hint) status(L"未取得选区，可输入或粘贴原文。", L"No selection available. Enter or paste source text.");
-        else status(L"已读取选区。点击翻译发送原文。", L"Selection loaded. Choose Translate to send it.");
+        else status(L"已读取选区。点击开始翻译。", L"Selection loaded. Choose Translate to continue.");
         activate();
         if (!hint && translate_selection_on_open_) start();
         return;
@@ -375,6 +375,10 @@ void TranslateWindow::refresh_result_status() {
     case TranslateStatus::InvalidResponse: case TranslateStatus::Complete:
         status(L"未收到完整结果。", L"The service did not return a complete result."); break;
     case TranslateStatus::Network: status(L"无法连接翻译服务。", L"Couldn't reach the translation service."); break;
+    case TranslateStatus::OfflineUnavailable:
+        status(L"离线翻译不可用，请检查组件和语言包。", L"Offline translation unavailable. Check the component and language pack."); break;
+    case TranslateStatus::UnsupportedLanguage:
+        status(L"离线翻译支持简体中文与英语互译。", L"Choose English and Simplified Chinese for offline translation."); break;
     }
 }
 

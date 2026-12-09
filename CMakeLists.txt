@@ -81,6 +81,7 @@ add_library(wsnip_win STATIC
     src/win/local_dictionary.cpp
     src/win/long_shot_layout.cpp
     src/win/ocr_engine.cpp
+    src/win/offline_translation.cpp
     src/win/ocr_service.cpp
     src/win/ocr_service_config.cpp
     src/win/ocr_service_json.cpp
@@ -108,6 +109,7 @@ add_library(wsnip_win STATIC
     src/win/vision_service.cpp
     src/win/annotation_view.cpp
     src/win/window_capture.cpp
+    src/win/worker_process.cpp
 )
 target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt crypt32 oleaut32)
 target_compile_definitions(wsnip_win PRIVATE WSNIP_VERSION=L"${PROJECT_VERSION}")

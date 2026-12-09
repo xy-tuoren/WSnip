@@ -28,9 +28,10 @@ enum ControlId {
     FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, TranslationProtocolId, TranslationServiceId,
     TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel,
     InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ImportSettings, ExportSettings, DiagnosticSettings, UpdateSettings, ShelfTriggerId,
-    TranslationModelLabel, TranslationRegionLabel, TranslationRegion, ShortcutFirst = 140,
+    TranslationModelLabel, TranslationRegionLabel, TranslationRegion,
+    TranslationKeyLabel, TranslationPrivacy, OfflineSetupHint, ShortcutFirst = 150,
 };
-static_assert(TranslationRegion < ShortcutFirst);
+static_assert(OfflineSetupHint < ShortcutFirst);
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
 constexpr std::array shortcut_zh{L"区域截图", L"桌面贴图", L"截取当前显示器", L"延时截图", L"重截上次选区", L"显示 / 隐藏贴图", L"区域录屏", L"顶部暂存架", L"划词与文本翻译", L"翻译并替换"};
@@ -46,7 +47,7 @@ TranslationProtocol chosen_protocol(HWND settings) {
 void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationProtocol protocol) {
     constexpr std::array hints{L"https://…/v1/chat/completions", L"https://…/v1/responses", L"https://…/v1/messages",
                                L"https://generativelanguage.googleapis.com/v1beta", L"https://api-free.deepl.com/v2/translate",
-                               L"https://api.cognitive.microsofttranslator.com/translate"};
+                               L"https://api.cognitive.microsofttranslator.com/translate", L""};
     static_assert(hints.size() == static_cast<size_t>(TranslationProtocol::Count));
     const auto label = protocol == TranslationProtocol::Gemini ? prefs.label(L"API 基础地址", L"API base URL")
                                                                : prefs.label(L"完整接口地址", L"Full endpoint URL");
@@ -54,8 +55,16 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
     SendDlgItemMessageW(settings, TranslationEndpoint, EM_SETCUEBANNER, FALSE,
                         reinterpret_cast<LPARAM>(hints[static_cast<size_t>(protocol)]));
     const bool azure = protocol == TranslationProtocol::Microsoft;
-    for (const auto id : {TranslationModelLabel, TranslationModel}) ShowWindow(GetDlgItem(settings, id), azure ? SW_HIDE : SW_SHOWNA);
+    const bool offline = protocol == TranslationProtocol::Offline;
+    for (const auto id : {TranslationEndpointLabel, TranslationEndpoint, TranslationKeyLabel, TranslationKey, ClearTranslationKey})
+        ShowWindow(GetDlgItem(settings, id), offline ? SW_HIDE : SW_SHOWNA);
+    for (const auto id : {TranslationModelLabel, TranslationModel})
+        ShowWindow(GetDlgItem(settings, id), azure || offline ? SW_HIDE : SW_SHOWNA);
     for (const auto id : {TranslationRegionLabel, TranslationRegion}) ShowWindow(GetDlgItem(settings, id), azure ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(GetDlgItem(settings, OfflineSetupHint), offline ? SW_SHOWNA : SW_HIDE);
+    SetDlgItemTextW(settings, TranslationPrivacy, offline
+        ? prefs.label(L"翻译在本机完成。", L"Translation runs on this PC.")
+        : prefs.label(L"翻译时会将原文发送给选中的服务。", L"Translate sends the source text to the selected service."));
     EnableWindow(GetDlgItem(settings, TranslationModel), translation_uses_model(protocol));
     EnableWindow(GetDlgItem(settings, TranslationRegion), azure);
 }
@@ -390,7 +399,8 @@ void Settings::build(bool keep_draft) {
 
         label(L"翻译协议", L"Translation protocol", {38, 174, 212, 202});
         choice(TranslationProtocolId, {215, 175, 703, 306},
-               {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini", L"DeepL", L"Azure Translator"},
+               {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini", L"DeepL", L"Azure Translator",
+                prefs_.label(L"离线翻译（中英）", L"Offline translation (Chinese / English)")},
                static_cast<int>(profile.protocol));
         check(TranslationEnabled, L"启用此服务", L"Enable this service", {38, 208, 420, 236}, profile.enabled);
         child(L"STATIC", L"", {38, 243, 212, 270}, SS_CENTERIMAGE, TranslationEndpointLabel);
@@ -406,16 +416,19 @@ void Settings::build(bool keep_draft) {
             TranslationRegion, WS_EX_CLIENTEDGE);
         SendMessageW(region, EM_SETLIMITTEXT, translation_region_limit, 0);
         SendMessageW(region, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"eastus"));
-        set_protocol_fields(hwnd_, prefs_, profile.protocol);
-        label(L"API Key（如需）", L"API key (if required)", {38, 315, 212, 343});
+        child(L"STATIC", prefs_.label(L"API Key（如需）", L"API key (if required)"),
+              {38, 315, 212, 343}, SS_CENTERIMAGE, TranslationKeyLabel);
         const auto key_edit = child(L"EDIT", key, {215, 316, 523, 342}, WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
             TranslationKey, WS_EX_CLIENTEDGE);
         SendMessageW(key_edit, EM_SETLIMITTEXT, translation_key_limit, 0);
         SendMessageW(key_edit, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(prefs_.label(L"留空保留该接口的密钥", L"Leave blank to keep the saved key")));
         button(ClearTranslationKey, L"清除已存密钥", L"Clear saved key", {532, 315, 703, 343});
         EnableWindow(GetDlgItem(hwnd_, ClearTranslationKey), saved_service);
-        label(L"翻译时会将原文发送给选中的服务。", L"Translate sends the source text to the selected service.",
-              {38, 353, 704, 380});
+        child(L"STATIC", prefs_.label(L"支持简体中文与英语。将对应架构的离线组件解压到 WSnip 程序旁，再运行语言包安装脚本。",
+              L"Translate between English and Simplified Chinese. Extract the component beside WSnip, then run its model installer."),
+              {38, 243, 703, 316}, SS_LEFT, OfflineSetupHint);
+        child(L"STATIC", L"", {38, 353, 704, 380}, SS_CENTERIMAGE, TranslationPrivacy);
+        set_protocol_fields(hwnd_, prefs_, profile.protocol);
         child(L"STATIC", L"", {38, 393, 523, 421}, SS_CENTERIMAGE | SS_ENDELLIPSIS, TranslationStatus);
         button(SaveTranslation, L"保存服务", L"Save service", {532, 393, 703, 421});
     }
@@ -508,8 +521,8 @@ void Settings::translation_command(int id) {
     wchar_t endpoint[translation_endpoint_limit + 1]{};
     GetDlgItemTextW(hwnd_, TranslationEndpoint, endpoint, static_cast<int>(std::size(endpoint)));
     TranslationProfile connection;
-    connection.endpoint = endpoint;
     connection.protocol = chosen_protocol(hwnd_);
+    if (connection.protocol != TranslationProtocol::Offline) connection.endpoint = endpoint;
     if (existing) connection.credential_scope = profiles.entries[selected_service_].connection.credential_scope;
     if (id == ClearTranslationKey) {
         if (!existing) return;
