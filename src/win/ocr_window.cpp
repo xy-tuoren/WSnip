@@ -14,10 +14,8 @@
 namespace wsnip::win {
 namespace {
 constexpr auto window_class = L"WSnip.Ocr";
-constexpr UINT recognition_ready = WM_APP + 47;
 constexpr UINT_PTR fade_timer = 1;
-constexpr UINT_PTR progress_timer = 2;
-enum Button { Copy = 1, Review, Close, CopyTable, Codes, FormulaFormat };
+enum Button { Copy = 1, Review, Close, CopyTable, Codes, FormulaFormat, Engine, Recognize };
 
 COLORREF rgb(D2D1_COLOR_F value) {
     return RGB(static_cast<BYTE>(value.r * 255), static_cast<BYTE>(value.g * 255), static_cast<BYTE>(value.b * 255));
@@ -64,7 +62,7 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
     const int height = std::min(area.height(), dip(123, dpi_));
     const int edge = dip(18, dpi_);
     const auto title = formula ? prefs_.label(L"WSnip 公式识别", L"WSnip Formula Recognition")
-                               : prefs_.label(L"WSnip 离线识字", L"WSnip Offline OCR");
+                               : prefs_.label(L"WSnip 识字", L"WSnip OCR");
     window_ = CreateWindowExW(WS_EX_TOOLWINDOW, window_class, title,
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
         std::max(area.left, area.right - width - edge), std::max(area.top, area.bottom - height - edge), width, height,
@@ -75,6 +73,9 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
         return CreateWindowExW(extended, kind, label, WS_CHILD | style, 0, 0, 1, 1, window_,
                               reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
     };
+    engine_label_ = child(L"STATIC", prefs_.label(L"引擎", L"Engine"), SS_CENTERIMAGE);
+    engine_ = child(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS, Button::Engine);
+    recognize_ = child(L"BUTTON", prefs_.label(L"重识", L"Recognize again"), WS_TABSTOP, Button::Recognize);
     const auto source_label = panoramic_ ? prefs_.label(L"原图 · 滚轮或方向键查看", L"Source image · scroll or use arrows")
                                          : prefs_.label(L"原图", L"Source image");
     source_label_ = child(L"STATIC", source_label, SS_CENTERIMAGE | SS_ENDELLIPSIS);
@@ -104,29 +105,17 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
     codes_button_ = child(L"BUTTON", prefs_.label(L"码结果…", L"Codes…"), WS_TABSTOP, Button::Codes);
     review_ = child(L"BUTTON", prefs_.label(L"改看双栏", L"Open review"), WS_VISIBLE | WS_TABSTOP, Button::Review);
     close_ = child(L"BUTTON", prefs_.label(L"关闭", L"Close"), WS_VISIBLE | WS_TABSTOP, Button::Close);
-    if (!source_label_ || !preview_ || !text_label_ || !text_ || !status_ || !copy_ || !copy_table_ || !codes_button_ || !review_ || !close_ ||
+    if (!engine_label_ || !engine_ || !recognize_ || !source_label_ || !preview_ || !text_label_ || !text_ ||
+        !status_ || !copy_ || !copy_table_ || !codes_button_ || !review_ || !close_ ||
         (formula && (!formula_label_ || !formula_format_label_ || !formula_format_ || !math_.attach(formula_preview_, graphics_))) ||
         !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this)) ||
         !SetWindowSubclass(text_, text_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
     EnableWindow(copy_, FALSE);
     appearance();
     layout();
-    if (formula) status(L"正在离线识别公式…", L"Recognizing formula offline…");
-    else status(L"正在离线识字…", L"Recognizing text offline…");
+    start_recognition();
     if (review) show_review();
     else SetWindowPos(window_, nullptr, 0, 0, 0, 0, SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    const auto language = prefs_.ocr_language;
-    started_ = GetTickCount64();
-    SetTimer(window_, progress_timer, 1000, nullptr);
-    worker_ = std::jthread([this, hwnd = window_, language, formula](std::stop_token stop) {
-        const std::wstring_view tag = language == OcrLanguage::Chinese ? L"zh-Hans" : language == OcrLanguage::English ? L"en-US" : L"";
-        try { result_ = formula ? recognize_formula(source_, stop, tag) : recognize_text(source_, stop, tag); }
-        catch (...) { result_ = {}; }
-        if (!formula && !stop.stop_requested()) {
-            try { codes_ = read_barcodes(source_, source_.bounds(), stop); } catch (...) { codes_.clear(); }
-        }
-        PostMessageW(hwnd, recognition_ready, 0, 0);
-    });
     return true;
 }
 
@@ -142,7 +131,8 @@ void OcrWindow::appearance() {
     DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    for (auto control : {source_label_, preview_, text_label_, text_, status_, copy_, copy_table_, codes_button_, review_, close_})
+    for (auto control : {engine_label_, engine_, recognize_, source_label_, preview_, text_label_, text_, status_,
+                         copy_, copy_table_, codes_button_, review_, close_})
         SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     if (mode_ == OcrMode::Formula) {
         for (auto control : {formula_label_, formula_format_label_, formula_format_})
@@ -175,23 +165,29 @@ void OcrWindow::layout() {
     if (reviewing_ && table_ready_) action(copy_table_);
     if (codes_ready_) action(codes_button_);
     const bool formula = mode_ == OcrMode::Formula;
-    const bool footer_row = reviewing_ && !formula && next_right - edge >= dip(165, dpi_);
+    const bool footer_row = reviewing_ && !formula && next_right - edge >= dip(330, dpi_);
     const int status_top = footer_row ? footer : reviewing_ ? footer - gap - height : edge;
     place(status_, {edge, status_top, footer_row ? next_right : right, status_top + height});
     if (!reviewing_) return;
     const int middle = area.right / 2;
-    const int top = edge + dip(24, dpi_);
+    const int engine_left = edge + dip(58, dpi_);
+    const int recognize_left = right - dip(138, dpi_);
+    place(engine_label_, {edge, edge, engine_left - gap, edge + height});
+    place(engine_, {engine_left, edge, std::max(engine_left + 1, recognize_left - gap), edge + dip(245, dpi_)});
+    place(recognize_, {recognize_left, edge, right, edge + height});
+    const int labels = edge + height + gap;
+    const int top = labels + dip(24, dpi_);
     const int bottom = (footer_row ? footer : status_top) - gap;
-    place(source_label_, {edge, edge, middle - gap, top});
+    place(source_label_, {edge, labels, middle - gap, top});
     place(preview_, {edge, top, middle - gap, bottom});
-    int code_top = edge;
+    int code_top = labels;
     if (formula) {
         const int preview_bottom = top + std::max(dip(35, dpi_), (bottom - top) * 2 / 5);
         const int format_left = edge + dip(90, dpi_);
         place(formula_format_label_, {edge, footer, format_left - gap, footer + height});
         place(formula_format_, {format_left, footer, std::max(format_left + 1, std::min(next_right, format_left + dip(132, dpi_))),
                                 footer + dip(145, dpi_)});
-        place(formula_label_, {middle + gap, edge, right, top});
+        place(formula_label_, {middle + gap, labels, right, top});
         place(formula_preview_, {middle + gap, top, right, preview_bottom});
         code_top = preview_bottom + gap;
     }
@@ -213,7 +209,9 @@ void OcrWindow::show_review() {
     SetWindowPos(window_, nullptr, rect_.left + (rect_.width() - width) / 2, rect_.top + (rect_.height() - height) / 2,
                  width, height, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     ShowWindow(review_, SW_HIDE);
-    for (auto control : {source_label_, preview_, text_label_, text_, copy_}) ShowWindow(control, SW_SHOWNA);
+    refresh_engines();
+    for (auto control : {engine_label_, engine_, recognize_, source_label_, preview_, text_label_, text_, copy_})
+        ShowWindow(control, SW_SHOWNA);
     if (mode_ == OcrMode::Formula) {
         for (auto control : {formula_label_, formula_preview_, formula_format_label_, formula_format_}) ShowWindow(control, SW_SHOWNA);
     }
@@ -276,7 +274,7 @@ void OcrWindow::paint_preview() {
 }
 
 void OcrWindow::select_line(Point cursor) {
-    if (mode_ == OcrMode::Formula || worker_.joinable() || !drawn_.contains(cursor)) return;
+    if (mode_ == OcrMode::Formula || !drawn_.contains(cursor)) return;
     const auto pixel_offset = [](int offset, int pixels, int drawn) {
         return static_cast<int>(static_cast<int64_t>(offset) * pixels / drawn);
     };
@@ -325,81 +323,9 @@ void OcrWindow::pan_preview(int steps) {
     layout_preview();
 }
 
-void OcrWindow::show_progress() {
-    const auto seconds = (GetTickCount64() - started_) / 1000;
-    if (seconds < 2) return;
-    wchar_t label[96]{};
-    const auto format = mode_ == OcrMode::Formula ? prefs_.label(L"正在离线识别公式… %llu 秒", L"Recognizing formula offline… %llu s")
-                                                    : prefs_.label(L"正在离线识字… %llu 秒", L"Recognizing text offline… %llu s");
-    swprintf_s(label, format, seconds);
-    SetWindowTextW(status_, label);
-}
-
 void OcrWindow::status(const wchar_t* zh, const wchar_t* en) {
     SetWindowTextW(status_, prefs_.label(zh, en));
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status_, OBJID_CLIENT, CHILDID_SELF);
-}
-
-void OcrWindow::ready() {
-    KillTimer(window_, progress_timer);
-    if (worker_.joinable()) worker_.join();
-    if (closing_) { PostMessageW(host_, ocr_window_closed, 0, reinterpret_cast<LPARAM>(window_)); return; }
-    if (mode_ == OcrMode::Formula) {
-        const auto engine_status = result_.status;
-        const auto latex = engine_status == OcrStatus::Complete ? formula_latex(join_ocr_lines(result_.lines)) : std::wstring{};
-        result_ = {};
-        SendMessageW(text_, EM_SETREADONLY, FALSE, 0);
-        SetWindowTextW(text_, latex.c_str());
-        update_formula_preview();
-        if (engine_status == OcrStatus::Unavailable)
-            status(L"安装 Windows 离线识字语言包后可识别公式", L"Install a Windows OCR language pack to recognize formulas");
-        else if (recognized_.empty()) status(L"可在右侧输入 LaTeX，或框选较小区域重试", L"Enter LaTeX, or try a smaller selection");
-        else status(L"离线基础识别 · 请对照原图核对", L"Basic offline recognition · check against the source");
-        return;
-    }
-    codes_ready_ = !codes_.empty();
-    if (codes_ready_) {
-        const std::wstring title = prefs_.label(L"码结果", L"Codes");
-        SetWindowTextW(codes_button_, (title + L" (" + std::to_wstring(codes_.size()) + L")…").c_str());
-        ShowWindow(codes_button_, SW_SHOWNA);
-        layout();
-    }
-    if (result_.status == OcrStatus::Complete) recognized_ = join_ocr_lines(result_.lines);
-    if (recognized_.empty()) {
-        if (codes_ready_) {
-            preview_center_ = handle_point(codes_.front().bounds, Handle::None);
-            show_review();
-            layout_preview();
-            SetFocus(codes_button_);
-            status(L"已找到二维码或条码", L"QR codes or barcodes found");
-        } else if (result_.status == OcrStatus::Unavailable) {
-            status(L"识字语言不可用。请在 Windows 安装对应的 OCR 语言包。",
-                  L"OCR language unavailable. Install its Windows OCR language pack.");
-        } else if (result_.status == OcrStatus::InputTooLarge) {
-            status(L"图片太长，请分段框选后再试。", L"Image is too long. Select a smaller region and try again.");
-        } else if (result_.status == OcrStatus::Complete) status(L"没有识别到文字或码。", L"No text or codes found.");
-        else status(L"识字未完成，请重试。", L"Couldn't finish recognition. Try again.");
-        return;
-    }
-    size_t offset = 0;
-    line_offsets_.reserve(result_.lines.size());
-    for (const auto& line : result_.lines) {
-        line_offsets_.push_back(offset);
-        offset += line.text.size() + 2;
-    }
-    SetWindowTextW(text_, recognized_.c_str());
-    EnableWindow(copy_, TRUE);
-    table_ready_ = result_.table.has_value();
-    if (reviewing_) {
-        if (table_ready_) {
-            ShowWindow(copy_table_, SW_SHOWNA);
-            layout();
-            status(L"已识别表格 · 按住 Alt 复制 TSV", L"Table recognized · hold Alt to copy TSV");
-        } else status(L"识字已完成", L"Recognition complete");
-    } else {
-        copy_result(false);
-        if (review_long_ && (result_.lines.size() > 15 || table_ready_)) show_review();
-    }
 }
 
 void OcrWindow::copy_result(bool selection) {
@@ -489,9 +415,13 @@ void OcrWindow::close() {
 bool OcrWindow::route(MSG& message) {
     if (closing_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
     if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
-        if (formula_format_ && SendMessageW(formula_format_, CB_GETDROPPEDSTATE, 0, 0))
-            SendMessageW(formula_format_, CB_SHOWDROPDOWN, FALSE, 0);
-        else close();
+        for (const auto combo : {engine_, formula_format_}) {
+            if (combo && SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0)) {
+                SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
+                return true;
+            }
+        }
+        close();
         return true;
     }
     if (message.message == WM_KEYDOWN && message.wParam == 'C' && GetKeyState(VK_CONTROL) < 0) {
@@ -545,6 +475,10 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         return reinterpret_cast<LRESULT>(brush);
     }
     case WM_COMMAND:
+        if (reinterpret_cast<HWND>(lp) == engine_) {
+            if (HIWORD(wp) == CBN_DROPDOWN) refresh_engines();
+            if (HIWORD(wp) == CBN_SELCHANGE || HIWORD(wp) == CBN_SELENDCANCEL) engine_changed();
+        }
         if (reinterpret_cast<HWND>(lp) == text_ && HIWORD(wp) == EN_CHANGE) update_formula_preview();
         if (HIWORD(wp) == BN_CLICKED && lp) {
             switch (LOWORD(wp)) {
@@ -552,6 +486,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             case Button::CopyTable: copy_table(); return 0;
             case Button::Codes: show_codes(); return 0;
             case Button::Review: show_review(); return 0;
+            case Button::Recognize: recognize_again(); return 0;
             case Button::Close: close(); return 0;
             }
         }

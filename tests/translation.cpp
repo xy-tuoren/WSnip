@@ -4,6 +4,9 @@
 #include "win/screenshot_translation.hpp"
 #include "win/translation_history.hpp"
 #include "win/translation_profiles.hpp"
+#include "win/vision_service.hpp"
+
+#include <wincrypt.h>
 
 #include <array>
 #include <atomic>
@@ -57,12 +60,33 @@ std::string read_request(SOCKET client) {
     return request;
 }
 
+bool carries_png(std::string_view request, std::string_view prefix, wsnip::Point size) {
+    const auto field = request.find(prefix);
+    if (field == request.npos) return false;
+    auto payload = request.substr(field + prefix.size());
+    const auto quote = payload.find('"');
+    if (quote == payload.npos || quote < 32) return false;
+    // The PNG signature and IHDR, decoded from the first 32 Base64 characters.
+    std::array<BYTE, 24> header{};
+    DWORD length = static_cast<DWORD>(header.size());
+    if (!CryptStringToBinaryA(payload.data(), 32, CRYPT_STRING_BASE64, header.data(), &length, nullptr, nullptr) ||
+        length != header.size()) return false;
+    const std::array<BYTE, 16> signature{0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
+    const auto dimension = [&](size_t at) {
+        uint32_t value = 0;
+        for (size_t i = at; i < at + 4; ++i) value = (value << 8) | header[i];
+        return value;
+    };
+    return std::equal(signature.begin(), signature.end(), header.begin()) &&
+        dimension(16) == static_cast<uint32_t>(size.x) && dimension(20) == static_cast<uint32_t>(size.y);
+}
+
 class Server {
 public:
     using Handler = std::function<void(SOCKET)>;
     explicit Server(Handler handler, std::string expected = chat_input,
                     TranslationProtocol protocol = TranslationProtocol::ChatCompletions,
-                    std::string expected_prompt = {}) : protocol_(protocol) {
+                    std::string expected_prompt = {}, wsnip::Point png_size = {}) : protocol_(protocol) {
         listener_.value = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         check(listener_.value != INVALID_SOCKET, "Couldn't create a loopback listener");
         sockaddr_in addr{};
@@ -75,12 +99,14 @@ public:
         constexpr std::array paths{"/v1/chat/completions", "/v1/responses", "/v1/messages",
                                    "/proxy/v1/models/mock-model:streamGenerateContent?alt=sse"};
         static_assert(paths.size() == static_cast<size_t>(TranslationProtocol::Count));
-        const std::string_view path = paths[static_cast<size_t>(protocol)];
+        const bool image = png_size.x > 0;
+        const std::string_view path = image && protocol == TranslationProtocol::Gemini ?
+            "/proxy/v1/models/mock-model:generateContent" : paths[static_cast<size_t>(protocol)];
         endpoint_ = L"http://127.0.0.1:" + std::to_wstring(ntohs(addr.sin_port));
         if (protocol == TranslationProtocol::Gemini) endpoint_ += L"/proxy/v1/models/";
         else endpoint_.append(path.begin(), path.end());
         worker_ = std::jthread([this, handler = std::move(handler), expected = std::move(expected),
-                               expected_prompt = std::move(expected_prompt), path](std::stop_token stop) {
+                               expected_prompt = std::move(expected_prompt), path, png_size, image](std::stop_token stop) {
             fd_set ready{};
             bool connected = false;
             for (int i = 0; i < 100 && !stop.stop_requested(); ++i) {
@@ -99,8 +125,9 @@ public:
             const auto request = read_request(client.value);
             const bool gemini = protocol_ == TranslationProtocol::Gemini;
             if (!request.starts_with("POST " + std::string(path) + " HTTP/") ||
-                (!gemini && request.find("\"stream\":true") == request.npos) ||
+                (!gemini && request.find(image ? "\"stream\":false" : "\"stream\":true") == request.npos) ||
                 request.find(expected) == request.npos || request.find(expected_prompt) == request.npos) return;
+            if (image && !carries_png(request, expected, png_size)) return;
             if (protocol_ == TranslationProtocol::Responses &&
                 (request.find("\"store\":false") == request.npos || request.find("\"instructions\":") == request.npos)) return;
             if (protocol_ == TranslationProtocol::Anthropic &&
@@ -216,6 +243,66 @@ void other_protocol_json() {
     std::wstring text;
     const auto translated = translate_text(anthropic.profile(), input, {}, L"Chinese", {}, [&](std::wstring_view part) { text += part; });
     check(translated.status == TranslateStatus::Complete && text == L"译文", "Anthropic JSON should expose only its text blocks");
+}
+
+void image_recognition() {
+    constexpr auto json_headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+    constexpr auto chat_image = R"json("type":"image_url","image_url":{"url":"data:image/png;base64,)json";
+    const wsnip::Image image(3200, 240, 0xff123456u);
+    constexpr wsnip::Point size{2400, 180};
+    struct Fixture { TranslationProtocol protocol; const char* image_field; const char* response; };
+    constexpr Fixture fixtures[]{
+        {TranslationProtocol::ChatCompletions, chat_image,
+            R"json({"choices":[{"message":{"content":"中英\n123"},"finish_reason":"stop"}]})json"},
+        {TranslationProtocol::Responses, R"json("type":"input_image","detail":"auto","image_url":"data:image/png;base64,)json",
+            R"json({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"中英\n123"}]}]})json"},
+        {TranslationProtocol::Anthropic, R"json("type":"image","source":{"type":"base64","media_type":"image/png","data":")json",
+            R"json({"type":"message","stop_reason":"end_turn","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"中英\n123"}]})json"},
+        {TranslationProtocol::Gemini, R"json("inlineData":{"mimeType":"image/png","data":")json",
+            R"json({"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"hidden","thought":true},{"text":"中英\n123"}]}}]})json"},
+    };
+    for (const auto& fixture : fixtures) {
+        Server server([&](SOCKET client) {
+            write_all(client, json_headers);
+            write_all(client, fixture.response);
+        }, fixture.image_field, fixture.protocol, "Transcribe the visible text", size);
+        auto profile = server.profile();
+        profile.enabled = false;
+        check(recognize_with_model(profile, image, OcrMode::Text, {}).request.status == TranslateStatus::Disabled &&
+              !server.request_received(), "A disabled profile cannot send pictures");
+        const auto result = recognize_with_model(server.profile(), image, OcrMode::Text, {});
+        check(server.request_received() && result.request.status == TranslateStatus::Complete && result.text == L"中英\r\n123",
+              "All four model protocols must send a correctly resized PNG and return normalized transcription");
+    }
+
+    Server formula([](SOCKET client) {
+        write_all(client, json_headers);
+        write_all(client, R"json({"choices":[{"message":{"content":"```latex\n$$\n\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}\n$$\n```"},"finish_reason":"stop"}]})json");
+    }, chat_image, TranslationProtocol::ChatCompletions, "Transcribe the visible mathematical notation", size);
+    const auto latex = recognize_with_model(formula.profile(), image, OcrMode::Formula, {});
+    check(formula.request_received() && latex.request.status == TranslateStatus::Complete &&
+          latex.text == LR"(\begin{pmatrix}1&2\\3&4\end{pmatrix})", "Model formula output is unwrapped without changing its LaTeX");
+
+    Server redirected([](SOCKET client) {
+        write_all(client, "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://example.invalid/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }, chat_image, TranslationProtocol::ChatCompletions, {}, size);
+    const auto failure = recognize_with_model(redirected.profile(), image, OcrMode::Text, {});
+    check(failure.request.status == TranslateStatus::HttpError && failure.request.http_status == 307 && failure.text.empty(),
+          "The image must not be forwarded to a redirect destination");
+
+    Server waiting([](SOCKET client) {
+        write_all(client, json_headers);
+        char unused{};
+        recv(client, &unused, 1, 0);
+    }, chat_image, TranslationProtocol::ChatCompletions, {}, size);
+    std::stop_source stop;
+    const std::jthread cancel([&] {
+        for (int i = 0; i < 200 && !waiting.request_received(); ++i) std::this_thread::sleep_for(5ms);
+        stop.request_stop();
+    });
+    const auto stopped = recognize_with_model(waiting.profile(), image, OcrMode::Text, stop.get_token());
+    check(waiting.request_received() && stopped.request.status == TranslateStatus::Canceled && stopped.text.empty(),
+          "Cancel an image request with an outstanding response");
 }
 
 void gemini_stream() {
@@ -509,6 +596,7 @@ int main() {
         ordinary_response();
         other_protocol_streams();
         other_protocol_json();
+        image_recognition();
         gemini_stream();
         gemini_failures();
         text_tasks();
@@ -519,7 +607,7 @@ int main() {
         patch_rendering();
         stored_profiles();
         translation_history();
-        std::cout << "Translation protocols, text tasks, opt-in, paragraph mapping, screenshot rendering, profile storage and in-memory history passed\n";
+        std::cout << "Translation, vision recognition, screenshot rendering, profile storage and in-memory history passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

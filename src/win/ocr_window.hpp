@@ -2,8 +2,8 @@
 
 #include "core/barcode.hpp"
 #include "win/formula_preview.hpp"
-#include "win/ocr_engine.hpp"
 #include "win/preferences.hpp"
+#include "win/vision_service.hpp"
 
 #include <optional>
 #include <thread>
@@ -11,8 +11,6 @@
 namespace wsnip::win {
 
 inline constexpr UINT ocr_window_closed = WM_APP + 46;
-
-enum class OcrMode { Text, Formula };
 
 class OcrWindow {
 public:
@@ -23,6 +21,15 @@ public:
     HWND window() const { return window_; }
 
 private:
+    static constexpr UINT recognition_ready = WM_APP + 47;
+    static constexpr UINT_PTR progress_timer = 2;
+    struct RecognitionResult {
+        OcrResult offline;
+        VisionResult model;
+        std::vector<BarcodeHit> codes;
+        bool scanned_codes{};
+    };
+
     static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp);
     static LRESULT CALLBACK preview_proc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR custom);
     static LRESULT CALLBACK text_proc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR custom);
@@ -35,8 +42,17 @@ private:
     void select_line(Point cursor);
     void select_text_line();
     void pan_preview(int steps);
+    void refresh_engines();
+    bool model_selected() const;
+    void engine_changed();
+    void update_engine_button();
+    void recognize_again();
+    void start_recognition(std::optional<TranslationProfile> profile = std::nullopt);
     void show_progress();
     void ready();
+    void set_text_result(std::wstring text, OcrResult result = {});
+    void finish_offline(OcrResult result);
+    void finish_model(VisionResult result);
     void copy_result(bool selection);
     void copy_table();
     void update_formula_preview();
@@ -48,6 +64,9 @@ private:
     const Preferences& prefs_;
     OcrMode mode_;
     HWND window_{};
+    HWND engine_label_{};
+    HWND engine_{};
+    HWND recognize_{};
     HWND source_label_{};
     HWND preview_{};
     HWND text_label_{};
@@ -79,6 +98,8 @@ private:
     std::wstring recognized_;
     OcrResult result_;
     std::vector<BarcodeHit> codes_;
+    std::vector<NamedTranslationProfile> engines_;
+    RecognitionResult pending_;
     std::optional<size_t> active_line_;
     std::jthread worker_;
     ULONGLONG started_{};
@@ -87,6 +108,8 @@ private:
     bool panoramic_{};
     bool table_ready_{};
     bool codes_ready_{};
+    bool codes_scanned_{};
+    bool using_model_{};
     bool review_long_{};
     bool reviewing_{};
     bool closing_{};

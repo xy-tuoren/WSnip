@@ -86,11 +86,12 @@ add_library(wsnip_win STATIC
     src/win/translation_selection.cpp
     src/win/translation_selection_replace.cpp
     src/win/translation_service.cpp
+    src/win/vision_service.cpp
     src/win/annotation_view.cpp
     src/win/window_capture.cpp
     src/win/window_capture_worker.cpp
 )
-target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt oleaut32)
+target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt crypt32 oleaut32)
 target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 
 add_executable(WSnip WIN32
@@ -116,6 +117,7 @@ add_executable(WSnip WIN32
     src/win/overlay_window.cpp
     src/win/long_shot.cpp
     src/win/ocr_window.cpp
+    src/win/ocr_window_recognition.cpp
     src/win/scroll_sampler.cpp
     src/win/recording_worker.cpp
     src/win/recording_session.cpp

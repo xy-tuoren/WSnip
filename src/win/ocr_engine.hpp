@@ -8,6 +8,7 @@
 
 namespace wsnip::win {
 
+enum class OcrMode { Text, Formula };
 enum class OcrStatus { Complete, Unavailable, InputTooLarge, Failed, Canceled };
 
 struct OcrResult {
