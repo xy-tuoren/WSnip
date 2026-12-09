@@ -1,6 +1,10 @@
+#include "core/gif_writer.hpp"
 #include "core/hdr_tone_map.hpp"
 #include "win/capture_worker.hpp"
+#include "win/clip_reader.hpp"
+#include "win/hdr_recording_capture.hpp"
 #include "win/hdr_screen.hpp"
+#include "win/mp4_writer.hpp"
 #include "win/screen.hpp"
 
 #include <array>
@@ -8,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <dwmapi.h>
+#include <fstream>
 #include <limits>
 #include <objbase.h>
 #include <string>
@@ -84,6 +89,17 @@ int test_tone_map() {
                  "Translucent HDR window rows failed") ||
         !require(mapped[0] < mapped[1] && mapped[1] <= 0x80808080 && (mapped[0] >> 24) == 128 && (mapped[1] >> 24) == 128,
                  "Translucent highlights stay distinct and retain opacity")) return 1;
+    const ScrgbToneMapper recording_map(2.0f);
+    std::array<uint32_t, 3> with_hdr{}, without_hdr{};
+    const auto record = [&](std::span<const HalfPixel> input, std::span<uint32_t> out) {
+        return recording_map.map(std::as_bytes(input), input.size_bytes(), std::as_writable_bytes(out),
+                                 out.size_bytes(), {static_cast<int>(input.size()), 1}, ScrgbAlpha::Opaque, ScrgbShoulder::Fixed);
+    };
+    constexpr std::array bright_frame{white, highlight, peak};
+    constexpr std::array sdr_frame{white, black, color};
+    if (!require(record(bright_frame, with_hdr) && record(sdr_frame, without_hdr), "Fixed recording tone map failed") ||
+        !require(with_hdr[0] == without_hdr[0] && with_hdr[0] < with_hdr[1] && with_hdr[1] < with_hdr[2],
+                 "Recording white changed or HDR highlights merged")) return 1;
     return 0;
 }
 
@@ -100,10 +116,21 @@ LRESULT CALLBACK paint_fixture(HWND window, UINT message, WPARAM wp, LPARAM lp) 
     const RECT right{window_width / 2, 0, window_width, window_height};
     const RECT white{0, 72, window_width, window_height};
     const auto brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-    SetDCBrushColor(dc, RGB(40, 100, 200));
-    FillRect(dc, &left, brush);
-    SetDCBrushColor(dc, RGB(190, 144, 80));
-    FillRect(dc, &right, brush);
+    const auto phase = GetWindowLongPtrW(window, GWLP_USERDATA);
+    if (phase) {
+        constexpr int values[]{130, 166, 255};
+        for (int i = 0; i < 3; ++i) {
+            const RECT stripe{i * window_width / 3, 0, (i + 1) * window_width / 3, window_height};
+            const int value = i == 2 && phase == 2 ? 111 : values[i];
+            SetDCBrushColor(dc, RGB(value, value, value));
+            FillRect(dc, &stripe, brush);
+        }
+    } else {
+        SetDCBrushColor(dc, RGB(40, 100, 200));
+        FillRect(dc, &left, brush);
+        SetDCBrushColor(dc, RGB(190, 144, 80));
+        FillRect(dc, &right, brush);
+    }
     SetDCBrushColor(dc, RGB(255, 255, 255));
     FillRect(dc, &white, brush);
     EndPaint(window, &paint);
@@ -130,6 +157,89 @@ float fixture_sdr_white(HMONITOR monitor, Rect bounds, Point white_patch) {
     if (channel == 0 || channel == 255 || pixel != (0xff000000u | channel * 0x010101u)) return 0;
     const auto code = static_cast<float>(channel) / 255.0f;
     return reference * (code <= 0.04045f ? code / 12.92f : std::pow((code + 0.055f) / 1.055f, 2.4f));
+}
+
+bool check_recording_output(const Image& first, const Image& second) {
+    GUID unique{};
+    wchar_t name[39]{};
+    if (FAILED(CoCreateGuid(&unique)) || !StringFromGUID2(unique, name, static_cast<int>(std::size(name)))) return false;
+    const auto base = std::filesystem::temp_directory_path() / (std::wstring(L"WSnip-Hdr-") + name);
+    struct Files {
+        std::filesystem::path gif, mp4;
+        ~Files() { DeleteFileW(gif.c_str()); DeleteFileW(mp4.c_str()); }
+    } files{base.wstring() + L".gif", base.wstring() + L".mp4"};
+    const Point size{first.width(), first.height()};
+    constexpr int64_t change = media_second / 4;
+    constexpr int64_t end = media_second / 2;
+    {
+        std::ofstream stream(files.gif, std::ios::binary);
+        GifWriter writer(stream, size);
+        if (!writer.valid() || !writer.add(first, 0) || !writer.add(second, change) || !writer.finish(end)) return false;
+        stream.close();
+        if (!stream) return false;
+    }
+    {
+        Mp4Writer writer;
+        if (FAILED(writer.open(files.mp4, size, 30, RecordingQuality::High)) || FAILED(writer.add(first, 0)) ||
+            FAILED(writer.add(second, change)) || FAILED(writer.finish(end))) return false;
+    }
+    for (const auto format : {RecordingFormat::Gif, RecordingFormat::Mp4}) {
+        const auto& path = format == RecordingFormat::Gif ? files.gif : files.mp4;
+        Image initial, updated;
+        if (FAILED(read_clip_frame(path, format, 0, initial)) || FAILED(read_clip_frame(path, format, change + media_second / 10, updated)) ||
+            initial.bounds() != first.bounds() || updated.bounds() != first.bounds()) return false;
+        const auto* row = initial.row(20);
+        const auto* next = updated.row(20);
+        const int tolerance = format == RecordingFormat::Gif ? 0 : 5;
+        if (!(row[8] < row[60] && row[60] < row[112] && next[112] < row[8]) ||
+            !close_color(row[8], next[8], tolerance) || !close_color(row[112], first.row(20)[112], tolerance)) {
+            std::printf("Decoded %s patches %08x %08x %08x -> %08x %08x %08x\n",
+                        format == RecordingFormat::Gif ? "GIF" : "MP4", row[8], row[60], row[112], next[8], next[60], next[112]);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool test_recording_stream(HdrDisplay display, Rect region, HWND fixture) {
+    // Use the window's known grey patches as above-white values, even on SDR hardware.
+    display.sdr_white /= 4;
+    const auto paint = [&](LONG_PTR phase) {
+        SetWindowLongPtrW(fixture, GWLP_USERDATA, phase);
+        RedrawWindow(fixture, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        DwmFlush();
+    };
+    using State = DesktopDuplication::State;
+    DWORD before{}, after{};
+    Image first, second;
+    constexpr int sessions = 8;
+    if (!GetProcessHandleCount(GetCurrentProcess(), &before)) return false;
+    for (int i = 0; i < sessions; ++i) {
+        paint(1);
+        HdrRecordingCapture capture;
+        if (!require(capture.open(display, region), "Could not start the HDR recording worker") ||
+            !require(capture.sample(first, 1500) == State::Changed, "Could not read the first FP16 recording frame")) return false;
+        const auto* row = first.row(20);
+        if (!require(row[8] < row[60] && row[60] < row[112] && row[112] > 0xfffafafa,
+                     "FP16 recording lost highlight detail or selected the wrong crop")) return false;
+        if (!i) {
+            capture.discard_pending();
+            if (!require(capture.sample(second, 1500) == State::Unchanged, "Recording reused a discarded frame")) return false;
+        }
+        paint(2);
+        bool changed = false;
+        const auto deadline = GetTickCount64() + 900;
+        while (GetTickCount64() < deadline) {
+            const auto state = capture.sample(second, 75);
+            if (state == State::Unavailable) return false;
+            if (state == State::Changed && second.row(20)[112] < row[8]) { changed = true; break; }
+        }
+        if (!require(changed && second.row(20)[8] == row[8], "Recording did not follow desktop updates with stable paper white")) return false;
+    }
+    if (!GetProcessHandleCount(GetCurrentProcess(), &after)) return false;
+    std::printf("%d FP16 recording sessions, handles %lu -> %lu\n", sessions, before, after);
+    return require(after <= before + 2, "FP16 recording retained process handles") &&
+        require(check_recording_output(first, second), "HDR-to-SDR GIF or MP4 did not preserve the two frames");
 }
 
 int test_desktop() {
@@ -205,13 +315,18 @@ int test_desktop() {
     std::sort(times.begin(), times.end());
     std::printf("%d monitor captures at %d x %d, p50 %lld ms, p95 %lld ms, handles %lu -> %lu\n",
         repetitions, bounds.width(), bounds.height(), times[repetitions / 2], times[(repetitions * 95 + 99) / 100 - 1], before, after);
-    return require(after <= before + 2, "Repeated isolated monitor captures retained process handles") ? 0 : 3;
+    if (!require(after <= before + 2, "Repeated isolated monitor captures retained process handles")) return 3;
+    return test_recording_stream(display, {x + 16, y + 12, x + 144, y + 68}, window) ? 0 : 4;
 }
 
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--desktop") return test_desktop();
-    if (argc == 3) return run_capture_worker(std::wstring(argv[1]) + L" " + argv[2]).value_or(2);
+    if (argc == 3) {
+        const auto command = std::wstring(argv[1]) + L" " + argv[2];
+        if (const auto capture = run_capture_worker(command)) return *capture;
+        return run_hdr_recording_worker(command).value_or(2);
+    }
     return argc == 1 ? test_tone_map() : 2;
 }

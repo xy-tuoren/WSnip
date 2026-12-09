@@ -20,6 +20,7 @@
 #include "win/translate_window.hpp"
 #include "win/update_checker.hpp"
 #include "win/capture_worker.hpp"
+#include "win/hdr_recording_capture.hpp"
 #include "win/window_capture.hpp"
 
 #include <commctrl.h>
@@ -1220,6 +1221,7 @@ int run_application() {
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command_line, int) {
     if (const auto capture = wsnip::win::run_capture_worker(command_line)) return *capture;
+    if (const auto recording = wsnip::win::run_hdr_recording_worker(command_line)) return *recording;
     try {
         if (const auto restart = wsnip::win::finish_release_restart(command_line); restart && !*restart) return 2;
         return wsnip::win::run_application();

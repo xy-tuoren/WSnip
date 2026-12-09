@@ -66,6 +66,7 @@ add_library(wsnip_win STATIC
     src/win/graphics.cpp
     src/win/graphics_capture.cpp
     src/win/hdr_screen.cpp
+    src/win/hdr_recording_capture.cpp
     src/win/formula_preview.cpp
     src/win/formula_service.cpp
     src/win/clip_reader.cpp
@@ -288,7 +289,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipHdrTests COMMAND WSnipHdrTests)
     add_test(NAME WSnipHdrDesktopTests COMMAND WSnipHdrTests --desktop)
-    set_tests_properties(WSnipHdrDesktopTests PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77 LABELS desktop)
+    set_tests_properties(WSnipHdrDesktopTests PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77 LABELS desktop)
     add_executable(WSnipWindowCaptureTests tests/window_capture.cpp)
     target_link_libraries(WSnipWindowCaptureTests PRIVATE wsnip_win)
     if(MINGW)

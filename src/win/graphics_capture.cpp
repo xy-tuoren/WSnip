@@ -70,10 +70,10 @@ private:
 };
 
 bool read_frame(capture::IDirect3D11CaptureFrame& frame, Rect crop, DXGI_FORMAT format,
-                ID3D11Device& device, ID3D11DeviceContext& context, const FrameReader& read) {
+                ID3D11Device& device, ID3D11DeviceContext& context, ComPtr<ID3D11Texture2D>& staging, const FrameReader& read) {
     ComPtr<dx::Direct3D11::IDirect3DSurface> surface;
     ComPtr<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess> access;
-    ComPtr<ID3D11Texture2D> texture, staging;
+    ComPtr<ID3D11Texture2D> texture;
     if (FAILED(frame.get_Surface(&surface)) || !surface || FAILED(surface.As(&access)) ||
         FAILED(access->GetInterface(IID_PPV_ARGS(&texture)))) return false;
 
@@ -83,13 +83,18 @@ bool read_frame(capture::IDirect3D11CaptureFrame& frame, Rect crop, DXGI_FORMAT 
     const auto height = static_cast<UINT>(crop.height());
     if (desc.Width < static_cast<UINT>(crop.right) || desc.Height < static_cast<UINT>(crop.bottom) || desc.Format != format ||
         desc.SampleDesc.Count != 1) return false;
-    desc.Width = width;
-    desc.Height = height;
-    desc.MipLevels = desc.ArraySize = 1;
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    desc.MiscFlags = desc.BindFlags = 0;
-    if (FAILED(device.CreateTexture2D(&desc, nullptr, &staging))) return false;
+    D3D11_TEXTURE2D_DESC previous{};
+    if (staging) staging->GetDesc(&previous);
+    if (previous.Width != width || previous.Height != height || previous.Format != format) {
+        staging.Reset();
+        desc.Width = width;
+        desc.Height = height;
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        desc.MiscFlags = desc.BindFlags = 0;
+        if (FAILED(device.CreateTexture2D(&desc, nullptr, &staging))) return false;
+    }
 
     const D3D11_BOX region{static_cast<UINT>(crop.left), static_cast<UINT>(crop.top), 0,
                           static_cast<UINT>(crop.right), static_cast<UINT>(crop.bottom), 1};
@@ -109,78 +114,121 @@ bool read_frame(capture::IDirect3D11CaptureFrame& frame, Rect crop, DXGI_FORMAT 
     return read({{crop.width(), crop.height()}, {static_cast<const std::byte*>(mapped.pData), size}, mapped.RowPitch});
 }
 
-bool read_capture_item(HWND window, HMONITOR monitor, Rect crop, Point expected_size, dx::DirectXPixelFormat pixel_format, ULONGLONG deadline,
-                       const FrameReader& read) {
-    if (GetTickCount64() >= deadline) return false;
-    if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return false;
-    struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
-
-    const auto interop = activation_factory<IGraphicsCaptureItemInterop>(L"Windows.Graphics.Capture.GraphicsCaptureItem");
-    if (!interop) return false;
-    ComPtr<capture::IGraphicsCaptureItem> item;
-    const auto created = window ? interop->CreateForWindow(window, IID_PPV_ARGS(&item))
-                                : interop->CreateForMonitor(monitor, IID_PPV_ARGS(&item));
-    gfx::SizeInt32 size{};
-    if (FAILED(created) || !item || FAILED(item->get_Size(&size)) ||
-        !capture_pixel_count({0, 0, size.Width, size.Height})) return false;
-    if (monitor && (size.Width != expected_size.x || size.Height != expected_size.y)) return false;
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11DeviceContext> context;
-    ComPtr<IDXGIDevice> dxgi;
-    ComPtr<IInspectable> inspectable;
-    ComPtr<dx::Direct3D11::IDirect3DDevice> direct;
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)) || FAILED(device.As(&dxgi)) ||
-        FAILED(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), &inspectable)) || FAILED(inspectable.As(&direct))) return false;
-
-    const auto factory = activation_factory<capture::IDirect3D11CaptureFramePoolStatics2>(
-        L"Windows.Graphics.Capture.Direct3D11CaptureFramePool");
-    CaptureResource<capture::IDirect3D11CaptureFramePool> pool;
-    CaptureResource<capture::IGraphicsCaptureSession> session;
-    if (!factory || FAILED(factory->CreateFreeThreaded(direct.Get(),
-            pixel_format, 1, size, &pool.value)) ||
-        !pool.value || FAILED(pool.value->CreateCaptureSession(item.Get(), &session.value)) || !session.value) return false;
-    ComPtr<capture::IGraphicsCaptureSession2> settings;
-    if (FAILED(session.value.As(&settings)) || FAILED(settings->put_IsCursorCaptureEnabled(false))) return false;
-
-    auto* signal = new FrameSignal;
-    ComPtr<FrameArrived> handler;
-    handler.Attach(signal);
-    const auto event = signal->event;
-    EventRegistrationToken token{};
-    if (!event || FAILED(pool.value->add_FrameArrived(handler.Get(), &token))) return false;
-    struct Subscription {
-        capture::IDirect3D11CaptureFramePool& pool;
-        EventRegistrationToken token;
-        ~Subscription() { pool.remove_FrameArrived(token); }
-    } subscription{*pool.value.Get(), token};
-    if (FAILED(session.value->StartCapture())) return false;
-
-    if (window) deadline = std::min(deadline, GetTickCount64() + 450);
-    // The frame and all surface references must be released before the pool.
-    CaptureResource<capture::IDirect3D11CaptureFrame> frame;
-    while (!frame.value) {
-        const auto now = GetTickCount64();
-        if (now >= deadline || WaitForSingleObject(event, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0) return false;
-        if (FAILED(pool.value->TryGetNextFrame(&frame.value))) return false;
-    }
-    gfx::SizeInt32 content{};
-    // A window's pool can include the invisible resize border. ContentSize
-    // carries the actual pixels and may be smaller even without a resize.
-    if (FAILED(frame.value->get_ContentSize(&content)) || !capture_pixel_count({0, 0, content.Width, content.Height}) ||
-        content.Width > size.Width || content.Height > size.Height) return false;
-    const Rect bounds{0, 0, content.Width, content.Height};
-    if (monitor) {
-        if (bounds.width() != expected_size.x || bounds.height() != expected_size.y ||
-            crop.empty() || intersect(bounds, crop) != crop) return false;
-    } else {
-        crop = bounds;
-    }
-    return read_frame(*frame.value.Get(), crop, static_cast<DXGI_FORMAT>(pixel_format),
-                      *device.Get(), *context.Get(), read);
+DWORD time_until(ULONGLONG deadline) {
+    const auto now = GetTickCount64();
+    return now < deadline ? static_cast<DWORD>(deadline - now) : 0;
 }
 
 } // namespace
+
+struct GraphicsCapture::Session {
+    struct Apartment {
+        HRESULT status = RoInitialize(RO_INIT_MULTITHREADED);
+        ~Apartment() { if (SUCCEEDED(status)) RoUninitialize(); }
+    } apartment;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<ID3D11Texture2D> staging;
+    ComPtr<capture::IGraphicsCaptureItem> item;
+    CaptureResource<capture::IDirect3D11CaptureFramePool> pool;
+    CaptureResource<capture::IGraphicsCaptureSession> capture_session;
+    ComPtr<FrameArrived> frame_handler;
+    HANDLE frame_event{};
+    EventRegistrationToken token{};
+    gfx::SizeInt32 size{};
+    Rect crop;
+    DXGI_FORMAT format{};
+    bool subscribed{};
+
+    ~Session() {
+        if (subscribed) pool.value->remove_FrameArrived(token);
+    }
+
+    bool open(HWND window, HMONITOR monitor, Rect region, Point expected, dx::DirectXPixelFormat pixel_format) {
+        if (FAILED(apartment.status)) return false;
+        const auto interop = activation_factory<IGraphicsCaptureItemInterop>(L"Windows.Graphics.Capture.GraphicsCaptureItem");
+        if (!interop) return false;
+        const auto created = window ? interop->CreateForWindow(window, IID_PPV_ARGS(&item))
+                                    : interop->CreateForMonitor(monitor, IID_PPV_ARGS(&item));
+        if (FAILED(created) || !item || FAILED(item->get_Size(&size))) return false;
+        const Rect bounds{0, 0, size.Width, size.Height};
+        if (!capture_pixel_count(bounds)) return false;
+        if (monitor && (bounds != Rect{0, 0, expected.x, expected.y} || region.empty() || intersect(bounds, region) != region))
+            return false;
+        crop = region;
+        format = static_cast<DXGI_FORMAT>(pixel_format);
+
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IInspectable> inspectable;
+        ComPtr<dx::Direct3D11::IDirect3DDevice> direct;
+        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)) || FAILED(device.As(&dxgi)) ||
+            FAILED(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), &inspectable)) || FAILED(inspectable.As(&direct))) return false;
+
+        const auto factory = activation_factory<capture::IDirect3D11CaptureFramePoolStatics2>(
+            L"Windows.Graphics.Capture.Direct3D11CaptureFramePool");
+        if (!factory || FAILED(factory->CreateFreeThreaded(direct.Get(), pixel_format, 1, size, &pool.value)) ||
+            !pool.value || FAILED(pool.value->CreateCaptureSession(item.Get(), &capture_session.value)) ||
+            !capture_session.value) return false;
+        ComPtr<capture::IGraphicsCaptureSession2> settings;
+        if (FAILED(capture_session.value.As(&settings)) || FAILED(settings->put_IsCursorCaptureEnabled(false))) return false;
+
+        auto* signal = new FrameSignal;
+        frame_handler.Attach(signal);
+        frame_event = signal->event;
+        if (!frame_event || FAILED(pool.value->add_FrameArrived(frame_handler.Get(), &token))) return false;
+        subscribed = true;
+        return SUCCEEDED(capture_session.value->StartCapture());
+    }
+
+    State read(const FrameReader& reader, DWORD wait_ms) {
+        const auto deadline = GetTickCount64() + wait_ms;
+        // All frame and surface references leave scope before the pool closes.
+        CaptureResource<capture::IDirect3D11CaptureFrame> frame;
+        for (;;) {
+            if (FAILED(pool.value->TryGetNextFrame(&frame.value))) return State::Failed;
+            if (frame.value) break;
+            const auto remaining = time_until(deadline);
+            if (!remaining) return State::Pending;
+            switch (WaitForSingleObject(frame_event, remaining)) {
+            case WAIT_OBJECT_0: break;
+            case WAIT_TIMEOUT: return State::Pending;
+            default: return State::Failed;
+            }
+        }
+        gfx::SizeInt32 content{};
+        // A window's frame pool can include the invisible resize border.
+        if (FAILED(frame.value->get_ContentSize(&content))) return State::Failed;
+        const Rect bounds{0, 0, content.Width, content.Height};
+        if (!capture_pixel_count(bounds) || content.Width > size.Width || content.Height > size.Height ||
+            (!crop.empty() && bounds != Rect{0, 0, size.Width, size.Height})) return State::Failed;
+        const auto area = crop.empty() ? bounds : crop;
+        return read_frame(*frame.value.Get(), area, format, *device.Get(), *context.Get(), staging, reader)
+            ? State::Frame : State::Failed;
+    }
+};
+
+GraphicsCapture::GraphicsCapture() = default;
+GraphicsCapture::~GraphicsCapture() = default;
+
+bool GraphicsCapture::open_window(HWND window, bool hdr) {
+    auto session = std::make_unique<Session>();
+    const auto format = hdr ? dx::DirectXPixelFormat_R16G16B16A16Float : dx::DirectXPixelFormat_B8G8R8A8UIntNormalized;
+    if (!window || !session->open(window, nullptr, {}, {}, format)) return false;
+    session_ = std::move(session);
+    return true;
+}
+
+bool GraphicsCapture::open_hdr_monitor(HMONITOR monitor, Rect crop, Point display_size) {
+    auto session = std::make_unique<Session>();
+    if (!monitor || !session->open(nullptr, monitor, crop, display_size, dx::DirectXPixelFormat_R16G16B16A16Float)) return false;
+    session_ = std::move(session);
+    return true;
+}
+
+GraphicsCapture::State GraphicsCapture::read(const FrameReader& reader, DWORD wait_ms) {
+    return session_ ? session_->read(reader, wait_ms) : State::Failed;
+}
 
 size_t capture_pixel_count(Rect bounds) {
     const auto width = static_cast<int64_t>(bounds.right) - bounds.left;
@@ -192,14 +240,18 @@ size_t capture_pixel_count(Rect bounds) {
 }
 
 bool read_graphics_window(HWND window, bool hdr, ULONGLONG deadline, const FrameReader& read) {
-    const auto format = hdr ? dx::DirectXPixelFormat_R16G16B16A16Float : dx::DirectXPixelFormat_B8G8R8A8UIntNormalized;
-    return window && read_capture_item(window, nullptr, {}, {}, format, deadline, read);
+    if (!time_until(deadline)) return false;
+    GraphicsCapture capture;
+    return capture.open_window(window, hdr) &&
+        capture.read(read, std::min<DWORD>(450, time_until(deadline))) == GraphicsCapture::State::Frame;
 }
 
 bool read_graphics_hdr_monitor(HMONITOR monitor, Rect crop, Point display_size, ULONGLONG deadline,
                                const FrameReader& read) {
-    return monitor && read_capture_item(nullptr, monitor, crop, display_size,
-                                        dx::DirectXPixelFormat_R16G16B16A16Float, deadline, read);
+    if (!time_until(deadline)) return false;
+    GraphicsCapture capture;
+    return capture.open_hdr_monitor(monitor, crop, display_size) &&
+        capture.read(read, time_until(deadline)) == GraphicsCapture::State::Frame;
 }
 
 } // namespace wsnip::win

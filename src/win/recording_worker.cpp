@@ -4,6 +4,7 @@
 #include "core/gif_writer.hpp"
 #include "win/audio_capture.hpp"
 #include "win/desktop_duplication.hpp"
+#include "win/hdr_recording_capture.hpp"
 #include "win/mp4_writer.hpp"
 
 #include <dwmapi.h>
@@ -94,26 +95,26 @@ public:
         : region_(region), source_(recording_pixel_extent({region.width(), region.height()}, output)), size_(output), dpi_(dpi),
           show_cursor_(show_cursor) {}
 
-    HRESULT send(Encoder& encoder, Image captured, bool from_gdi, const DuplicationPointer& pointer,
+    HRESULT send(Encoder& encoder, Image captured, bool software_cursor, const DuplicationPointer& pointer,
                  std::shared_ptr<const RecordingOverlay> overlay, int64_t time) {
         bool new_image = !captured.empty();
-        const bool backend_changed = new_image && from_gdi != gdi_;
+        const bool backend_changed = new_image && software_cursor != software_cursor_;
         if (new_image) {
-            gdi_ = from_gdi;
+            software_cursor_ = software_cursor;
             auto next = captured.width() == size_.x && captured.height() == size_.y
                 ? std::move(captured) : scale_recording_frame(captured, size_);
             if (next.empty()) return E_FAIL;
-            // GDI supplies a bitmap even when the screen is stationary.
-            new_image = !gdi_ || backend_changed || clean_.empty() ||
+            // GDI and WGC can supply the same pixels again.
+            new_image = !software_cursor_ || backend_changed || clean_.empty() ||
                 std::memcmp(clean_.pixels().data(), next.pixels().data(), next.pixels().size_bytes()) != 0;
             if (new_image) clean_ = std::move(next);
         }
         if (clean_.empty()) return E_FAIL;
-        if (show_cursor_ && gdi_) gdi_pointer_.sample(region_);
-        const bool cursor = show_cursor_ && (gdi_ ? gdi_pointer_.visible() : pointer.visible && pointer.shape.valid() &&
+        if (show_cursor_ && software_cursor_) gdi_pointer_.sample(region_);
+        const bool cursor = show_cursor_ && (software_cursor_ ? gdi_pointer_.visible() : pointer.visible && pointer.shape.valid() &&
             !intersect({0, 0, source_.x, source_.y}, {pointer.origin.x, pointer.origin.y,
                 pointer.origin.x + pointer.shape.size.x, pointer.origin.y + pointer.shape.size.y}).empty());
-        const auto cursor_revision = gdi_ ? gdi_pointer_.revision() : pointer.revision;
+        const auto cursor_revision = software_cursor_ ? gdi_pointer_.revision() : pointer.revision;
         const bool cursor_changed = cursor != last_cursor_ || (cursor && (backend_changed || last_cursor_revision_ != cursor_revision));
         const bool overlay_visible = overlay && overlay->visible(time);
         const bool redraw = overlay_visible && (last_overlay_ != overlay || !last_visible_ || overlay->evolves(last_time_, time));
@@ -130,7 +131,7 @@ public:
         // A visible DXGI pointer is supplied separately. An embedded pointer
         // is already in clean_ and must not be drawn a second time.
         if (cursor) {
-            if (gdi_) gdi_pointer_.draw(output_, source_);
+            if (software_cursor_) gdi_pointer_.draw(output_, source_);
             else pointer.shape.draw(output_, pointer.origin, source_);
         }
         return encoder.frame(output_, time);
@@ -147,7 +148,7 @@ private:
     std::shared_ptr<const RecordingOverlay> last_overlay_;
     int64_t last_time_{};
     uint64_t last_cursor_revision_{};
-    bool gdi_{}, last_cursor_{}, last_visible_{};
+    bool software_cursor_{}, last_cursor_{}, last_visible_{};
 };
 
 class SoundTrack {
@@ -289,14 +290,30 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
     SoundTrack audio;
     if (FAILED(status = audio.open(options))) return status;
     DwmFlush();
-    // Desktop Duplication can bake the system pointer into the texture.
-    // BitBlt keeps the pointer separate when the user opts out.
-    RegionCaptureSource source(region, options.show_cursor ? RegionCaptureSource::Mode::Automatic : RegionCaptureSource::Mode::Gdi);
+    std::optional<HdrRecordingCapture> hdr;
+    std::optional<RegionCaptureSource> sdr;
     DuplicationPointer pointer;
     auto* pointer_updates = options.show_cursor ? &pointer : nullptr;
+    // Desktop Duplication can bake the pointer into the pixels. GDI and the
+    // HDR capture worker deliver cursor-free frames for the normal compositor.
+    const auto read_sdr = [&](Image& frame, bool force) {
+        if (!sdr) sdr.emplace(region, options.show_cursor ? RegionCaptureSource::Mode::Automatic : RegionCaptureSource::Mode::Gdi);
+        return sdr->sample(frame, force, pointer_updates);
+    };
+    const auto software_cursor = [&] { return hdr || (sdr && sdr->last_from_gdi()); };
     ClipFrames frames(region, size, dpi, options.show_cursor);
     Image first;
-    if (source.sample(first, true, pointer_updates) != CaptureState::Changed || first.empty()) return E_FAIL;
+    const auto displays = find_hdr_displays(region);
+    const auto display = std::ranges::find_if(displays, [&](const auto& display) { return intersect(display.bounds, region) == region; });
+    if (display != displays.end()) {
+        hdr.emplace();
+        if (!hdr->open(*display, region) || hdr->sample(first, 1500, changed_) != CaptureState::Changed) hdr.reset();
+    }
+    {
+        std::lock_guard lock(mutex_);
+        if (state_ == State::Cancelled) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    }
+    if ((!hdr && read_sdr(first, true) != CaptureState::Changed) || first.empty()) return E_FAIL;
     const auto started_at = recording_time();
     if (FAILED(status = audio.resume(encoder, started_at, 0))) return status;
     {
@@ -305,7 +322,7 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
         clock_.resume(started_at);
         state_ = State::Capturing;
     }
-    if (FAILED(status = frames.send(encoder, std::move(first), source.last_from_gdi(), pointer, {}, 0))) return status;
+    if (FAILED(status = frames.send(encoder, std::move(first), software_cursor(), pointer, {}, 0))) return status;
     PostMessageW(recipient, recording_started, 0, 0);
 
     FrameTimer timer;
@@ -328,10 +345,12 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
         }
         if (state == State::Cancelled) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         if (state == State::Finishing) {
+            hdr.reset();
             if (FAILED(status = audio.pause(encoder, timestamp))) return status;
             return encoder.finish(timestamp);
         }
         if (state == State::Paused) {
+            if (hdr) hdr->discard_pending();
             if (FAILED(status = audio.pause(encoder, timestamp))) return status;
             if (WaitForSingleObject(changed_, INFINITE) == WAIT_FAILED) return HRESULT_FROM_WIN32(GetLastError());
             next_frame = Clock::now();
@@ -345,7 +364,11 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
         }
         const auto sampled_at = Clock::now();
         Image frame;
-        const auto captured = source.sample(frame, generation != captured_generation, pointer_updates);
+        auto captured = hdr ? hdr->sample(frame) : CaptureState::Unavailable;
+        if (captured == CaptureState::Unavailable) {
+            hdr.reset();
+            captured = read_sdr(frame, generation != captured_generation);
+        }
         next_frame = std::max(next_frame + interval, sampled_at);
         std::shared_ptr<const RecordingOverlay> overlay;
         {
@@ -367,7 +390,7 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
             if (++failures >= rate) return E_FAIL;
             break;
         }
-        if (FAILED(status = frames.send(encoder, std::move(frame), source.last_from_gdi(), pointer,
+        if (FAILED(status = frames.send(encoder, std::move(frame), software_cursor(), pointer,
                                         std::move(overlay), timestamp))) return status;
     }
 }

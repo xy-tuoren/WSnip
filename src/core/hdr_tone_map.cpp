@@ -70,6 +70,15 @@ bool has_highlights(std::span<const std::byte> source, size_t pitch, Point size,
     return false;
 }
 
+const auto& srgb_lookup() {
+    static const auto lookup = [] {
+        std::array<uint8_t, srgb_steps + 1> values{};
+        for (size_t i = 0; i < values.size(); ++i) values[i] = srgb(static_cast<float>(i) / srgb_steps);
+        return values;
+    }();
+    return lookup;
+}
+
 uint32_t bgra(uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha = 255) {
     return (static_cast<uint32_t>(alpha) << 24) | (static_cast<uint32_t>(red) << 16) |
            (static_cast<uint32_t>(green) << 8) | blue;
@@ -77,9 +86,27 @@ uint32_t bgra(uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha = 255) {
 
 } // namespace
 
-bool tone_map_scrgb(std::span<const std::byte> source, size_t source_pitch, std::span<std::byte> destination,
-                    size_t destination_pitch, Point size, float sdr_white, ScrgbAlpha alpha_mode) {
-    if (size.x <= 0 || size.y <= 0 || !std::isfinite(sdr_white) || sdr_white < 0.01f || sdr_white > 125.0f) return false;
+struct ScrgbToneMapper::Tables {
+    std::vector<ToneTable> half = std::vector<ToneTable>(half_infinity);
+    uint16_t threshold = half_infinity;
+};
+
+ScrgbToneMapper::ScrgbToneMapper(float sdr_white) {
+    if (!std::isfinite(sdr_white) || sdr_white < 0.01f || sdr_white > 125.0f) return;
+    tables_ = std::make_unique<Tables>();
+    const auto relative = 1.0f / sdr_white;
+    for (uint16_t code = 0; code < half_infinity; ++code) {
+        const auto linear = positive_half(code) * relative;
+        tables_->half[code] = {linear, srgb(linear)};
+        if (tables_->threshold == half_infinity && linear > highlight_threshold) tables_->threshold = code;
+    }
+}
+
+ScrgbToneMapper::~ScrgbToneMapper() = default;
+
+bool ScrgbToneMapper::map(std::span<const std::byte> source, size_t source_pitch, std::span<std::byte> destination,
+                        size_t destination_pitch, Point size, ScrgbAlpha alpha_mode, ScrgbShoulder shoulder) const {
+    if (!tables_ || size.x <= 0 || size.y <= 0) return false;
     const auto rows_fit = [size](size_t capacity, size_t pitch, size_t pixel_bytes) {
         const auto row_bytes = static_cast<size_t>(size.x) * pixel_bytes;
         return pitch >= row_bytes && capacity >= row_bytes && (capacity - row_bytes) / pitch >= static_cast<size_t>(size.y - 1);
@@ -87,23 +114,12 @@ bool tone_map_scrgb(std::span<const std::byte> source, size_t source_pitch, std:
     if (!rows_fit(source.size(), source_pitch, sizeof(HalfPixel)) ||
         !rows_fit(destination.size(), destination_pitch, sizeof(uint32_t))) return false;
 
-    std::vector<ToneTable> table(half_infinity);
-    uint16_t threshold = half_infinity;
-    const auto relative = 1.0f / sdr_white;
-    for (uint16_t code = 0; code < half_infinity; ++code) {
-        const auto linear = positive_half(code) * relative;
-        table[code] = {linear, srgb(linear)};
-        if (threshold == half_infinity && linear > highlight_threshold) threshold = code;
-    }
-    // Desktop apps made of SDR pixels retain their full tonal range. Reserve
-    // room near white only when the captured crop actually contains highlights.
+    const auto& table = tables_->half;
     const bool preserve_alpha = alpha_mode == ScrgbAlpha::Premultiplied;
-    const bool compress = has_highlights(source, source_pitch, size, threshold, table, preserve_alpha);
-    std::array<uint8_t, srgb_steps + 1> encoded{};
-    if (compress || preserve_alpha) {
-        for (size_t i = 0; i <= srgb_steps; ++i) encoded[i] = srgb(static_cast<float>(i) / srgb_steps);
-    }
-    const auto quantize = [&encoded](float linear) {
+    const bool compress = shoulder == ScrgbShoulder::Fixed ||
+        has_highlights(source, source_pitch, size, tables_->threshold, table, preserve_alpha);
+    const auto* encoded = compress || preserve_alpha ? srgb_lookup().data() : nullptr;
+    const auto quantize = [encoded](float linear) {
         return encoded[static_cast<size_t>(std::min(linear, 1.0f) * srgb_steps + 0.5f)];
     };
 
@@ -142,6 +158,12 @@ bool tone_map_scrgb(std::span<const std::byte> source, size_t source_pitch, std:
         }
     }
     return true;
+}
+
+bool tone_map_scrgb(std::span<const std::byte> source, size_t source_pitch, std::span<std::byte> destination,
+                    size_t destination_pitch, Point size, float sdr_white, ScrgbAlpha alpha_mode) {
+    return ScrgbToneMapper(sdr_white).map(source, source_pitch, destination, destination_pitch, size,
+                                        alpha_mode, ScrgbShoulder::Adaptive);
 }
 
 } // namespace wsnip
