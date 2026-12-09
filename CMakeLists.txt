@@ -56,6 +56,7 @@ target_link_libraries(wsnip_core PRIVATE ZXing::ZXing)
 add_library(wsnip_win STATIC
     src/win/barcode_actions.cpp
     src/win/capture_history.cpp
+    src/win/capture_worker.cpp
     src/win/collage_decoration.cpp
     src/win/collage_sources.cpp
     src/win/control_probe.cpp
@@ -104,7 +105,6 @@ add_library(wsnip_win STATIC
     src/win/vision_service.cpp
     src/win/annotation_view.cpp
     src/win/window_capture.cpp
-    src/win/window_capture_worker.cpp
 )
 target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt crypt32 oleaut32)
 target_compile_definitions(wsnip_win PRIVATE WSNIP_VERSION=L"${PROJECT_VERSION}")
@@ -251,7 +251,7 @@ if(BUILD_TESTING)
     add_executable(WSnipHdrTests tests/hdr.cpp)
     target_link_libraries(WSnipHdrTests PRIVATE wsnip_win)
     if(MINGW)
-        target_link_options(WSnipHdrTests PRIVATE -static)
+        target_link_options(WSnipHdrTests PRIVATE -municode -static)
     endif()
     add_test(NAME WSnipHdrTests COMMAND WSnipHdrTests)
     add_test(NAME WSnipHdrDesktopTests COMMAND WSnipHdrTests --desktop)

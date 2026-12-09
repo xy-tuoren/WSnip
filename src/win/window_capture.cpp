@@ -31,18 +31,15 @@ Rect frame_bounds(HWND window, Point size) {
 
 } // namespace
 
-size_t pixel_count(Rect bounds) { return capture_pixel_count(bounds); }
-
 size_t frame_capacity(WindowCaptureTarget target) {
     const DpiContext dpi_context;
     RECT outer{}, visible{};
     if (!is_current(target) || !GetWindowRect(target.window, &outer)) return 0;
     DwmGetWindowAttribute(target.window, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof(visible));
-    return std::max(pixel_count(rect(outer)), pixel_count(rect(visible)));
+    return std::max(capture_pixel_count(rect(outer)), capture_pixel_count(rect(visible)));
 }
 
 std::optional<Rect> read_window_frame(WindowCaptureTarget target, std::span<std::byte> pixels) {
-    const DpiContext dpi_context;
     if (!is_current(target)) return {};
     Rect bounds;
     const bool copied = read_graphics_window(target.window, [&](const MappedGraphicsFrame& frame) {

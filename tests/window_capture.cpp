@@ -1,3 +1,4 @@
+#include "win/capture_worker.hpp"
 #include "win/window_capture.hpp"
 
 #include <algorithm>
@@ -112,7 +113,7 @@ int wmain(int argc, wchar_t** argv) {
             command += L' ';
             command += argv[i];
         }
-        return run_window_capture_worker(command).value_or(2);
+        return run_capture_worker(command).value_or(2);
     }
     if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     return run_fixture();

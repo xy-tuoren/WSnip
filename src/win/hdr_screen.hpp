@@ -11,6 +11,7 @@ struct HdrDisplay {
 };
 
 std::vector<HdrDisplay> find_hdr_displays(Rect region);
+// Replace this display's intersection with region using a short-lived capture process.
 bool capture_hdr_display(const HdrDisplay& display, Rect region, Image& image, ULONGLONG deadline);
 
 } // namespace wsnip::win

@@ -111,11 +111,7 @@ bool read_frame(capture::IDirect3D11CaptureFrame& frame, Rect crop, DXGI_FORMAT 
 
 bool read_capture_item(HWND window, HMONITOR monitor, Rect crop, Point expected_size, ULONGLONG deadline,
                        const FrameReader& read) {
-    auto initialized = RoInitialize(RO_INIT_MULTITHREADED);
-    // The app's main thread already owns an OLE STA. The free-threaded pool
-    // can signal its agile delegate there without pumping window messages.
-    if (initialized == RPC_E_CHANGED_MODE) initialized = RoInitialize(RO_INIT_SINGLETHREADED);
-    if (FAILED(initialized)) return false;
+    if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return false;
     struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
 
     const auto interop = activation_factory<IGraphicsCaptureItemInterop>(L"Windows.Graphics.Capture.GraphicsCaptureItem");

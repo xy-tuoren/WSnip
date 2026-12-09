@@ -46,10 +46,10 @@ struct ToneTable {
     uint8_t encoded;
 };
 
-bool has_highlights(std::span<const std::byte> source, size_t pitch, Rect area, uint16_t threshold) {
-    for (int y = 0; y < area.height(); ++y) {
+bool has_highlights(std::span<const std::byte> source, size_t pitch, Point size, uint16_t threshold) {
+    for (int y = 0; y < size.y; ++y) {
         const auto* row = source.data() + static_cast<size_t>(y) * pitch;
-        for (int x = 0; x < area.width(); ++x) {
+        for (int x = 0; x < size.x; ++x) {
             const auto pixel = read_pixel(row, static_cast<size_t>(x));
             if (std::max({pixel.red, pixel.green, pixel.blue}) >= threshold) return true;
         }
@@ -63,12 +63,15 @@ uint32_t rgb(uint8_t red, uint8_t green, uint8_t blue) {
 
 } // namespace
 
-bool tone_map_scrgb(std::span<const std::byte> source, size_t pitch, float sdr_white, Image& image, Rect area) {
-    if (area.empty() || intersect(area, image.bounds()) != area || !std::isfinite(sdr_white) ||
-        sdr_white < 0.01f || sdr_white > 125.0f) return false;
-    const auto row_bytes = static_cast<size_t>(area.width()) * sizeof(HalfPixel);
-    if (pitch < row_bytes || source.size() < row_bytes ||
-        (source.size() - row_bytes) / pitch < static_cast<size_t>(area.height() - 1)) return false;
+bool tone_map_scrgb(std::span<const std::byte> source, size_t source_pitch, std::span<std::byte> destination,
+                    size_t destination_pitch, Point size, float sdr_white) {
+    if (size.x <= 0 || size.y <= 0 || !std::isfinite(sdr_white) || sdr_white < 0.01f || sdr_white > 125.0f) return false;
+    const auto rows_fit = [size](size_t capacity, size_t pitch, size_t pixel_bytes) {
+        const auto row_bytes = static_cast<size_t>(size.x) * pixel_bytes;
+        return pitch >= row_bytes && capacity >= row_bytes && (capacity - row_bytes) / pitch >= static_cast<size_t>(size.y - 1);
+    };
+    if (!rows_fit(source.size(), source_pitch, sizeof(HalfPixel)) ||
+        !rows_fit(destination.size(), destination_pitch, sizeof(uint32_t))) return false;
 
     std::vector<ToneTable> table(half_infinity);
     uint16_t threshold = half_infinity;
@@ -80,7 +83,7 @@ bool tone_map_scrgb(std::span<const std::byte> source, size_t pitch, float sdr_w
     }
     // Desktop apps made of SDR pixels retain their full tonal range. Reserve
     // room near white only when the captured crop actually contains highlights.
-    const bool compress = has_highlights(source, pitch, area, threshold);
+    const bool compress = has_highlights(source, source_pitch, size, threshold);
     std::array<uint8_t, srgb_steps + 1> compressed{};
     if (compress) {
         for (size_t i = 0; i <= srgb_steps; ++i) compressed[i] = srgb(static_cast<float>(i) / srgb_steps);
@@ -89,24 +92,24 @@ bool tone_map_scrgb(std::span<const std::byte> source, size_t pitch, float sdr_w
         return compressed[static_cast<size_t>(std::min(linear, 1.0f) * srgb_steps + 0.5f)];
     };
 
-    for (int y = 0; y < area.height(); ++y) {
-        const auto* row = source.data() + static_cast<size_t>(y) * pitch;
-        auto* output = image.row(area.top + y) + area.left;
-        for (int x = 0; x < area.width(); ++x) {
+    for (int y = 0; y < size.y; ++y) {
+        const auto* row = source.data() + static_cast<size_t>(y) * source_pitch;
+        auto* output = destination.data() + static_cast<size_t>(y) * destination_pitch;
+        for (int x = 0; x < size.x; ++x) {
             const auto pixel = read_pixel(row, static_cast<size_t>(x));
             const auto& red = table[pixel.red];
             const auto& green = table[pixel.green];
             const auto& blue = table[pixel.blue];
             const auto peak = std::max({red.linear, green.linear, blue.linear});
-            if (!compress || peak <= shoulder_start) {
-                output[x] = rgb(red.encoded, green.encoded, blue.encoded);
-                continue;
+            auto mapped_pixel = rgb(red.encoded, green.encoded, blue.encoded);
+            if (compress && peak > shoulder_start) {
+                constexpr float headroom = 1.0f - shoulder_start;
+                const auto excess = peak - shoulder_start;
+                const auto mapped = shoulder_start + headroom * excess / (headroom + excess);
+                const auto scale = mapped / peak;
+                mapped_pixel = rgb(quantize(red.linear * scale), quantize(green.linear * scale), quantize(blue.linear * scale));
             }
-            constexpr float headroom = 1.0f - shoulder_start;
-            const auto excess = peak - shoulder_start;
-            const auto mapped = shoulder_start + headroom * excess / (headroom + excess);
-            const auto scale = mapped / peak;
-            output[x] = rgb(quantize(red.linear * scale), quantize(green.linear * scale), quantize(blue.linear * scale));
+            std::memcpy(output + static_cast<size_t>(x) * sizeof(mapped_pixel), &mapped_pixel, sizeof(mapped_pixel));
         }
     }
     return true;

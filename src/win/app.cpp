@@ -18,6 +18,7 @@
 #include "win/text_note.hpp"
 #include "win/translate_window.hpp"
 #include "win/update_checker.hpp"
+#include "win/capture_worker.hpp"
 #include "win/window_capture.hpp"
 
 #include <commctrl.h>
@@ -1159,7 +1160,7 @@ int run_application() {
 } // namespace wsnip::win
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command_line, int) {
-    if (const auto capture = wsnip::win::run_window_capture_worker(command_line)) return *capture;
+    if (const auto capture = wsnip::win::run_capture_worker(command_line)) return *capture;
     try {
         return wsnip::win::run_application();
     } catch (...) {

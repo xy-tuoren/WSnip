@@ -1,8 +1,5 @@
 #include "win/hdr_screen.hpp"
 
-#include "core/hdr_tone_map.hpp"
-#include "win/graphics_capture.hpp"
-
 #include <dxgi1_6.h>
 
 namespace wsnip::win {
@@ -106,21 +103,6 @@ std::vector<HdrDisplay> find_hdr_displays(Rect region) {
         hdr.push_back({monitor->handle, rect(monitor->info.rcMonitor), display_white(path.targetInfo)});
     }
     return hdr;
-}
-
-bool capture_hdr_display(const HdrDisplay& display, Rect region, Image& image, ULONGLONG deadline) {
-    if (region.width() != image.width() || region.height() != image.height()) return false;
-    const auto overlap = intersect(display.bounds, region);
-    if (overlap.empty()) return false;
-    const auto crop = overlap.offset(-display.bounds.left, -display.bounds.top);
-    const auto destination = overlap.offset(-region.left, -region.top);
-    const Point size{display.bounds.width(), display.bounds.height()};
-    return read_graphics_hdr_monitor(display.monitor, crop, size, deadline, [&](const MappedGraphicsFrame& frame) {
-        MONITORINFO current{};
-        current.cbSize = sizeof(current);
-        if (!GetMonitorInfoW(display.monitor, &current) || rect(current.rcMonitor) != display.bounds) return false;
-        return tone_map_scrgb(frame.bytes, frame.pitch, display.sdr_white, image, destination);
-    });
 }
 
 } // namespace wsnip::win

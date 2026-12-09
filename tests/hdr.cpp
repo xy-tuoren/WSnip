@@ -1,5 +1,5 @@
 #include "core/hdr_tone_map.hpp"
-#include "win/graphics_capture.hpp"
+#include "win/capture_worker.hpp"
 #include "win/hdr_screen.hpp"
 #include "win/screen.hpp"
 
@@ -7,11 +7,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <dwmapi.h>
 #include <limits>
 #include <objbase.h>
-#include <string_view>
+#include <string>
 
 namespace {
 
@@ -39,7 +38,10 @@ int test_tone_map() {
     constexpr size_t pitch = 3 * sizeof(HalfPixel);
     Image image(4, 4, untouched);
     constexpr Rect area{1, 1, 3, 3};
-    if (!require(tone_map_scrgb(padded, pitch, 2.0f, image, area), "SDR-in-HDR rows failed") ||
+    const auto output = std::as_writable_bytes(image.pixels()).subspan(5 * sizeof(uint32_t));
+    constexpr Point size{area.width(), area.height()};
+    constexpr size_t output_pitch = 4 * sizeof(uint32_t);
+    if (!require(tone_map_scrgb(padded, pitch, output, output_pitch, size, 2.0f), "SDR-in-HDR rows failed") ||
         !require(image.row(1)[1] == 0xffffffff, "160 nit paper white should map to sRGB white without HDR content") ||
         !require(image.row(1)[2] == 0xffbc8963, "Half-float channel order, SDR white scaling or gamma is wrong") ||
         !require(image.row(2)[1] == 0xff000000 && image.row(2)[2] == 0xff000000, "Black and invalid samples must be opaque black")) return 1;
@@ -50,17 +52,18 @@ int test_tone_map() {
     constexpr std::array hdr_row{white, highlight, peak, color, HalfPixel{0x4400, 0x4000, 0x0000, 0}};
     const auto hdr = std::as_bytes(std::span(hdr_row));
     Image highlights(static_cast<int>(hdr_row.size()), 1);
-    if (!require(tone_map_scrgb(hdr, hdr.size(), 2.0f, highlights, highlights.bounds()), "HDR rows failed")) return 1;
+    if (!require(tone_map_scrgb(hdr, hdr.size(), std::as_writable_bytes(highlights.pixels()), highlights.pixels().size_bytes(),
+                                {highlights.width(), 1}, 2.0f), "HDR rows failed")) return 1;
     const auto* pixels = highlights.row(0);
     if (!require(pixels[0] < pixels[1] && pixels[1] < pixels[2], "SDR white and brighter HDR highlights must stay distinct") ||
         !require(pixels[3] == 0xffbc8963, "HDR shoulder altered midtones") ||
         !require((pixels[4] & 0xff0000ffu) == 0xff000000u && ((pixels[4] >> 8) & 0xffu) > 160 &&
                  ((pixels[4] >> 8) & 0xffu) < 205, "Highlight compression changed a near-orange color to yellow")) return 1;
 
-    if (!require(!tone_map_scrgb(padded.first(padded.size() - 1), pitch, 2.0f, image, area), "Truncated rows accepted") ||
-        !require(!tone_map_scrgb(padded, sizeof(HalfPixel), 2.0f, image, area), "Malformed row pitch accepted") ||
-        !require(!tone_map_scrgb(padded, pitch, 2.0f, image, {-1, 0, 2, 2}), "Out-of-bounds destination accepted") ||
-        !require(!tone_map_scrgb(padded, pitch, std::numeric_limits<float>::quiet_NaN(), image, area), "Invalid white level accepted") ||
+    if (!require(!tone_map_scrgb(padded.first(padded.size() - 1), pitch, output, output_pitch, size, 2.0f), "Truncated rows accepted") ||
+        !require(!tone_map_scrgb(padded, sizeof(HalfPixel), output, output_pitch, size, 2.0f), "Malformed row pitch accepted") ||
+        !require(!tone_map_scrgb(padded, pitch, output.first(output_pitch), output_pitch, size, 2.0f), "Truncated destination accepted") ||
+        !require(!tone_map_scrgb(padded, pitch, output, output_pitch, size, std::numeric_limits<float>::quiet_NaN()), "Invalid white level accepted") ||
         !require(image.row(1)[1] == 0xffffffff, "Invalid input modified the previous image")) return 1;
     return 0;
 }
@@ -97,21 +100,17 @@ bool close_color(uint32_t actual, uint32_t expected, int tolerance) {
 }
 
 float fixture_sdr_white(HMONITOR monitor, Rect bounds, Point white_patch) {
-    // FP16 capture can use a different reference white on SDR hardware than
-    // the scRGB unit. Measure the known white patch when forcing that format.
-    float white{};
-    const Point origin{white_patch.x - bounds.left, white_patch.y - bounds.top};
-    const Rect sample{origin.x, origin.y, origin.x + 1, origin.y + 1};
-    const bool read = read_graphics_hdr_monitor(monitor, sample, {bounds.width(), bounds.height()},
-        GetTickCount64() + 450, [&](const MappedGraphicsFrame& frame) {
-            HalfPixel rgba{};
-            std::memcpy(rgba.data(), frame.bytes.data(), sizeof(rgba));
-            if (rgba[0] < 0x3800 || rgba[0] >= 0x7c00 || rgba[0] != rgba[1] || rgba[0] != rgba[2]) return false;
-            const auto exponent = (rgba[0] >> 10) - 25;
-            white = std::ldexp(static_cast<float>(1024 + (rgba[0] & 0x3ff)), exponent);
-            return true;
-        });
-    return read ? white : 0.0f;
+    // Measure a known white patch with enough headroom to fit the FP16 value
+    // into the linear range before quantization to sRGB.
+    constexpr float reference = 10.0f;
+    const Rect sample{white_patch.x, white_patch.y, white_patch.x + 1, white_patch.y + 1};
+    Image measured(1, 1);
+    if (!capture_hdr_display({monitor, bounds, reference}, sample, measured, GetTickCount64() + 450)) return 0;
+    const auto pixel = measured.row(0)[0];
+    const auto channel = pixel & 0xff;
+    if (channel == 0 || channel == 255 || pixel != (0xff000000u | channel * 0x010101u)) return 0;
+    const auto code = static_cast<float>(channel) / 255.0f;
+    return reference * (code <= 0.04045f ? code / 12.92f : std::pow((code + 0.055f) / 1.055f, 2.4f));
 }
 
 int test_desktop() {
@@ -171,12 +170,29 @@ int test_desktop() {
         std::printf("FP16 crop pixels %08x, %08x\n", output.row(9)[offset + 12], output.row(9)[offset + 118]);
         return 2;
     }
-    std::printf("FP16 readback in STA, %lld ms\n", static_cast<long long>(fp16_ms));
-    return 0;
+    std::printf("Isolated FP16 readback in %lld ms\n", static_cast<long long>(fp16_ms));
+
+    DWORD before{}, after{};
+    constexpr int repetitions = 30;
+    std::array<long long, repetitions> times{};
+    if (!GetProcessHandleCount(GetCurrentProcess(), &before)) return 3;
+    for (auto& time : times) {
+        const auto started = Clock::now();
+        Image full(bounds.width(), bounds.height());
+        if (!require(capture_hdr_display(display, bounds, full, GetTickCount64() + 450), "Repeated FP16 capture failed")) return 3;
+        time = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
+    }
+    if (!GetProcessHandleCount(GetCurrentProcess(), &after)) return 3;
+    std::sort(times.begin(), times.end());
+    std::printf("%d monitor captures at %d x %d, p50 %lld ms, p95 %lld ms, handles %lu -> %lu\n",
+        repetitions, bounds.width(), bounds.height(), times[repetitions / 2], times[(repetitions * 95 + 99) / 100 - 1], before, after);
+    return require(after <= before + 2, "Repeated isolated monitor captures retained process handles") ? 0 : 3;
 }
 
 } // namespace
 
-int main(int argc, char** argv) {
-    return argc == 2 && std::string_view(argv[1]) == "--desktop" ? test_desktop() : test_tone_map();
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--desktop") return test_desktop();
+    if (argc == 3) return run_capture_worker(std::wstring(argv[1]) + L" " + argv[2]).value_or(2);
+    return argc == 1 ? test_tone_map() : 2;
 }
