@@ -8,7 +8,7 @@ enum class Item {
     Pointer, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser,
     Undo, Redo, Pin, Save, Cancel, Copy, Radius, Watermark, MatchWindow,
     Color0, Color1, Color2, Color3, Color4, Color5, Color6, Thinner, Thicker, Capsule, LongShot, Record,
-    Apply, Clipboard, Crop, Rotate, Flip, Ocr,
+    Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact,
 };
 
 enum class ToolbarUse { Capture, Pin, CollageSource, CollageResult };
@@ -41,6 +41,7 @@ struct ToolbarState {
     bool cropping{};
     bool watermark{};
     bool capsule{};
+    bool redacting{};
     uint32_t selected_color{annotation_colors.front()};
     std::optional<Item> hover;
     std::optional<Item> focus;
@@ -49,8 +50,8 @@ struct ToolbarState {
 
 int dip(int value, int dpi);
 std::optional<Tool> tool_for(Item item);
-const wchar_t* item_label(Item item, bool chinese);
-ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style, bool pin_on_enter,
+const wchar_t* item_label(Item item, bool chinese, bool redacting = false);
+ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool active, bool pin_on_enter,
                              ToolbarUse use = ToolbarUse::Capture);
 void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState& state,
                    const Palette& palette, bool chinese, bool editing_pin = false);

@@ -10,6 +10,7 @@ int main() {
     std::stop_source stopped;
     stopped.request_stop();
     if (recognize_text({}, stopped.get_token()).status != OcrStatus::Canceled) return 1;
+    if (scan_sensitive_text({}, {}, stopped.get_token()).status != OcrStatus::Canceled) return 1;
 
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 2;
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
@@ -88,4 +89,26 @@ int main() {
         return 7;
     }
     std::cout << "Windows OCR recognized a three-column table and aligned all " << count << " lines of a long image\n";
+
+    Document receipts;
+    for (const Point origin : {Point{123, 160}, Point{123, 55}}) {
+        Mark field;
+        field.tool = Tool::Text;
+        field.from = field.to = origin;
+        field.text = L"dev2048@gmail.com";
+        field.size = 37;
+        field.color = 0xff141414u;
+        receipts.push(std::move(field));
+    }
+    const auto screenshot = render_export(graphics, blank, {0, 0, 640, 240}, receipts);
+    const Rect selected{98, 141, 585, 225};
+    auto filtered = scan_sensitive_text(screenshot, selected, {}, L"en-US");
+    if (filtered.status == OcrStatus::Unavailable) filtered = scan_sensitive_text(screenshot, selected);
+    if (filtered.status != OcrStatus::Complete || filtered.boxes.size() != 1 ||
+        intersect(filtered.boxes.front(), selected) != filtered.boxes.front() ||
+        filtered.boxes.front().left < 116 || filtered.boxes.front().left > 130 || filtered.boxes.front().right < 376) {
+        std::cerr << "Offline redaction did not cover the email at its original position inside the selection\n";
+        return 8;
+    }
+    std::cout << "Windows OCR aligned one privacy mask inside an offset selection\n";
 }

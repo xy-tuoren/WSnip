@@ -26,6 +26,7 @@ add_library(wsnip_core STATIC
     src/core/recording_overlay.cpp
     src/core/scroll_match.cpp
     src/core/scroll_stitcher.cpp
+    src/core/sensitive_text.cpp
 )
 target_include_directories(wsnip_core PUBLIC src)
 
@@ -68,6 +69,7 @@ add_executable(WSnip WIN32
     src/win/history_menu.cpp
     src/win/history_preview.cpp
     src/win/overlay.cpp
+    src/win/overlay_redaction.cpp
     src/win/long_shot.cpp
     src/win/ocr_window.cpp
     src/win/scroll_sampler.cpp

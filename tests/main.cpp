@@ -6,6 +6,7 @@
 #include "win/image_io.hpp"
 #include "win/selection_view.hpp"
 #include "core/ocr_table.hpp"
+#include "core/sensitive_text.hpp"
 #include "win/recording_compositor.hpp"
 #include "win/shelf_items.hpp"
 #include "win/text_note.hpp"
@@ -22,6 +23,57 @@ using namespace wsnip::win;
 namespace {
 void check(bool condition, const char* reason) {
     if (!condition) throw std::runtime_error(reason);
+}
+
+void sensitive_regions() {
+    const Rect region{10, 12, 620, 220};
+    const std::array lines{
+        OcrLine{{18, 13, 352, 30}, L"account dev2048@example.com public", {
+            {{18, 13, 70, 30}, L"account"}, {{90, 13, 256, 30}, L"dev2048@example.com"},
+            {{287, 13, 352, 30}, L"public"}}},
+        OcrLine{{91, 14, 258, 30}, L"dev2048@example.com", {{{91, 14, 258, 30}, L"dev2048@example.com"}}},
+        OcrLine{{90, 42, 248, 59}, L"dev2048xexample.com", {{{90, 42, 248, 59}, L"dev2048xexample.com"}}},
+        OcrLine{{90, 67, 239, 82}, L"dev20480gmail.com", {{{90, 67, 239, 82}, L"dev20480gmail.com"}}},
+        OcrLine{{90, 95, 248, 110}, L"dev2048 ＠ qq.com", {{{90, 95, 154, 110}, L"dev2048"},
+            {{160, 95, 175, 110}, L"＠"}, {{183, 95, 248, 110}, L"qq.com"}}},
+        OcrLine{{90, 117, 248, 132}, L"127.0.0.1 www.qq.com"},
+    };
+    auto boxes = sensitive_text_boxes(lines, region);
+    check(boxes.size() == 4 && std::ranges::find(boxes, Rect{87, 12, 261, 32}) != boxes.end() &&
+          std::ranges::find(boxes, Rect{87, 40, 251, 61}) != boxes.end() &&
+          std::ranges::find(boxes, Rect{87, 65, 242, 84}) != boxes.end() &&
+          std::ranges::find(boxes, Rect{87, 93, 251, 112}) != boxes.end(),
+          "Redaction merges both OCR passes, covers email echoes, and uses clipped word bounds");
+    const std::array categorized{
+        OcrLine{{20, 20, 318, 36}, L"Bearer demo-0123456789abcdefghijkl"},
+        OcrLine{{20, 48, 244, 63}, L"+86 138 0000 1234"},
+        OcrLine{{20, 73, 244, 88}, L"11010519900307123X"},
+        OcrLine{{20, 97, 244, 112}, L"4111-1111-1111-1111"},
+        OcrLine{{20, 120, 119, 136}, L"192.0.2.88"},
+    };
+    check(sensitive_text_boxes(categorized, region).size() == categorized.size(), "All documented sensitive field types are recognized");
+    std::stop_source stopped;
+    stopped.request_stop();
+    check(sensitive_text_boxes(lines, region, stopped.get_token()).empty(), "Canceled analysis yields no masks");
+
+    Document document;
+    Mark first;
+    first.to = {5, 5};
+    document.push(first);
+    std::vector<Mark> masks;
+    for (const auto box : boxes) {
+        Mark mask;
+        mask.tool = Tool::Mosaic;
+        mask.from = {box.left, box.top};
+        mask.to = {box.right, box.bottom};
+        masks.push_back(std::move(mask));
+    }
+    document.push_batch(std::move(masks));
+    check(document.marks().size() == 5, "Redaction commits all masks");
+    document.undo();
+    check(document.marks().size() == 1, "Undo reverts the whole scan and keeps earlier annotations");
+    document.redo();
+    check(document.marks().size() == 5, "Redo restores all masks");
 }
 
 void ocr_geometry() {
@@ -377,21 +429,30 @@ void layout() {
     for (const int dpi : {96, 120, 144, 192}) {
         const Rect monitor{850, 0, 2460, 900};
         const Rect selection{1110, 560, 2410, 890};
-        const auto bar = layout_toolbar(selection, monitor, dpi, true, false);
+        const auto bar = layout_toolbar(selection, monitor, dpi, Tool::Pen, false);
         check(intersect(bar.main, monitor) == bar.main && intersect(bar.style, monitor) == bar.style,
               "bars stay inside the target monitor at each DPI");
         check(bar.main.bottom <= selection.top, "toolbar moves above a low selection");
         check(bar.hit(handle_point(bar.frame(Item::Copy), Handle::None)) == Item::Copy, "painted primary button hit target");
         check(bar.hit(handle_point(bar.frame(Item::Color4), Handle::None)) == Item::Color4, "style palette hit target");
+        check(bar.frame(Item::Redact).empty(), "Redaction action appears only in a pixel effect toolbar");
+        for (const auto tool : {Tool::Mosaic, Tool::Blur}) {
+            const auto redact = layout_toolbar(selection, monitor, dpi, tool, false);
+            const auto button = redact.frame(Item::Redact);
+            check(button.width() == dip(96, dpi) && intersect(button, redact.style) == button &&
+                  intersect(redact.style, monitor) == redact.style && redact.frame(Item::Color4).empty() &&
+                  redact.hit(handle_point(button, Handle::None)) == Item::Redact,
+                  "Both privacy toolbar variants expose a labeled action within the monitor");
+        }
         const Rect studio{0, 0, dip(640, dpi), dip(450, dpi)};
         const Rect fitted{dip(28, dpi), dip(16, dpi), dip(600, dpi), dip(340, dpi)};
-        const auto inline_bar = layout_toolbar(fitted, studio, dpi, true, false, ToolbarUse::CollageSource);
+        const auto inline_bar = layout_toolbar(fitted, studio, dpi, Tool::Pen, false, ToolbarUse::CollageSource);
         check(intersect(inline_bar.main, studio) == inline_bar.main && intersect(inline_bar.style, studio) == inline_bar.style &&
               !inline_bar.frame(Item::Apply).empty() && !inline_bar.frame(Item::Cancel).empty() &&
               !inline_bar.frame(Item::Crop).empty() && !inline_bar.frame(Item::Rotate).empty() && !inline_bar.frame(Item::Flip).empty() &&
               inline_bar.frame(Item::Save).empty() && inline_bar.frame(Item::Pin).empty() && inline_bar.frame(Item::Record).empty(),
               "Embedded collage toolbar keeps annotation actions within the workspace");
-        const auto collage_bar = layout_toolbar(fitted, studio, dpi, true, false, ToolbarUse::CollageResult);
+        const auto collage_bar = layout_toolbar(fitted, studio, dpi, Tool::Pen, false, ToolbarUse::CollageResult);
         check(intersect(collage_bar.main, studio) == collage_bar.main && !collage_bar.frame(Item::Apply).empty() &&
               !collage_bar.frame(Item::Save).empty() && !collage_bar.frame(Item::Pin).empty() &&
               !collage_bar.frame(Item::Clipboard).empty() && collage_bar.frame(Item::LongShot).empty(),
@@ -481,6 +542,7 @@ int main() {
         recording_composition();
         ocr_geometry();
         ocr_table_layout();
+        sensitive_regions();
         capture_history();
         shelf_attachments();
         native_collage_sources();

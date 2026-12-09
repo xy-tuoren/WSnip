@@ -19,4 +19,13 @@ struct OcrResult {
 // Calls the offline Windows OCR engine from a dedicated MTA worker.
 OcrResult recognize_text(const Image& image, std::stop_token stop = {}, std::wstring_view language_tag = {});
 
+struct SensitiveScanResult {
+    OcrStatus status{OcrStatus::Failed};
+    std::vector<Rect> boxes;
+};
+
+// Returned bounds use the original image's physical-pixel coordinates.
+SensitiveScanResult scan_sensitive_text(const Image& image, Rect selection, std::stop_token stop = {},
+                                        std::wstring_view language_tag = {});
+
 } // namespace wsnip::win

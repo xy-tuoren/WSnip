@@ -62,6 +62,8 @@ Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandida
 }
 
 Overlay::~Overlay() {
+    redaction_worker_.request_stop();
+    if (redaction_worker_.joinable()) redaction_worker_.join();
     if (hwnd_) {
         if (accessibility_) {
             constexpr std::array properties{accessibility_name, accessibility_description};
@@ -102,11 +104,9 @@ bool Overlay::open(Rect initial, InlineEditor inline_editor) {
                             frame.left, frame.top, frame.width(), frame.height(), parent, nullptr, wc.hInstance, this);
     if (!hwnd_ || !surface_.open(graphics_, hwnd_, frozen_, !embedded_)) return false;
     if (!embedded_) set_excluded_from_capture(hwnd_);
-    else if (SUCCEEDED(CoCreateInstance(accessibility_services, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices,
+    if (SUCCEEDED(CoCreateInstance(accessibility_services, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices,
                                        reinterpret_cast<void**>(accessibility_.GetAddressOf())))) {
-        accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_description, prefs_.label(
-            L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
-            L"Tab browses tools and Space selects them. Ctrl+Z undoes a change. Escape cancels."));
+        set_redaction_status({});
         announce_focus();
     }
     selection_ = intersect(frozen_.bounds(), local(initial));
@@ -130,6 +130,8 @@ LRESULT CALLBACK Overlay::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* view = reinterpret_cast<Overlay*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (!view) return DefWindowProcW(hwnd, msg, wp, lp);
     if (msg == WM_NCDESTROY) {
+        view->redaction_worker_.request_stop();
+        if (view->redaction_worker_.joinable()) view->redaction_worker_.join();
         view->hwnd_ = nullptr;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -144,6 +146,13 @@ LRESULT CALLBACK Overlay::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case redaction_done: complete_redaction(); return 0;
+    case WM_TIMER:
+        if (wp == redaction_status_timer) {
+            if (!tools_.redacting) set_redaction_status({});
+            return 0;
+        }
+        break;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(); return 0;
     case WM_SIZE:
@@ -215,10 +224,26 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
 
 void Overlay::announce_focus() const {
     if (!accessibility_) return;
-    const auto label = tools_.focus ? item_label(*tools_.focus, prefs_.chinese())
-        : prefs_.label(L"拼图标注画布", L"Collage annotation canvas");
+    const auto label = tools_.focus ? item_label(*tools_.focus, prefs_.chinese(), tools_.redacting)
+        : embedded_ ? prefs_.label(L"拼图标注画布", L"Collage annotation canvas")
+                    : prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection");
     accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_name, label);
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd_, OBJID_CLIENT, CHILDID_SELF);
+}
+
+void Overlay::set_redaction_status(std::wstring text) {
+    KillTimer(hwnd_, redaction_status_timer);
+    redaction_status_ = std::move(text);
+    if (!redaction_status_.empty() && !tools_.redacting) SetTimer(hwnd_, redaction_status_timer, 4500, nullptr);
+    if (accessibility_) {
+        const auto description = redaction_status_.empty()
+            ? prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
+                           L"Tab browses tools and Space selects them. Ctrl+Z undoes a change. Escape cancels.")
+            : redaction_status_.c_str();
+        accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_description, description);
+        NotifyWinEvent(EVENT_OBJECT_DESCRIPTIONCHANGE, hwnd_, OBJID_CLIENT, CHILDID_SELF);
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 Point Overlay::image_point(Point p) const {
@@ -270,7 +295,7 @@ void Overlay::refresh_layout() {
         const Rect stage{margin, margin, available_.right - dip(47, scale), available_.bottom - dip(103, scale)};
         image_frame_ = aspect_fit_rect(stage, {frozen_.width(), frozen_.height()});
         const auto target = selection_.empty() ? image_frame_ : window_rect(selection_);
-        layout_ = layout_toolbar(target, available_, scale, tools_.active != Tool::Select, false,
+        layout_ = layout_toolbar(target, available_, scale, tools_.active, false,
                                  embedded_.source ? ToolbarUse::CollageSource : ToolbarUse::CollageResult);
         return;
     }
@@ -282,13 +307,15 @@ void Overlay::refresh_layout() {
     const bool showing_toolbar = !selection_.empty() && drag_ != Drag::MakeSelection &&
         drag_ != Drag::MoveSelection && drag_ != Drag::ResizeSelection;
     layout_ = layout_toolbar(showing_toolbar ? selection_ : Rect{}, available_, scale,
-                             tools_.active != Tool::Select, tools_.pin_on_enter, editing_pin_ ? ToolbarUse::Pin : ToolbarUse::Capture);
+                             tools_.active, tools_.pin_on_enter, editing_pin_ ? ToolbarUse::Pin : ToolbarUse::Capture);
 }
 
 void Overlay::update_selection(Rect value) {
     const auto old = unite(selection_, ui_bounds());
     const auto snap_bounds = unite(tentative_, selection_label_bounds(tentative_, available_, dpi(), true));
-    selection_ = intersect(value, frozen_.bounds());
+    const auto next = intersect(value, frozen_.bounds());
+    if (selection_ != next && (tools_.redacting || !redaction_status_.empty())) cancel_redaction();
+    selection_ = next;
     invalid_region_.reset();
     tentative_ = {};
     refresh_layout();
@@ -316,14 +343,18 @@ void Overlay::update_snap(Point p) {
 }
 
 void Overlay::paint_tip(Painter& pen, Point cursor) {
-    if ((!prefs_.hints && !invalid_region_ && !start_action_) || drag_ != Drag::None) return;
+    const bool show_status = !redaction_status_.empty();
+    if ((!show_status && !prefs_.hints && !invalid_region_ && !start_action_) || drag_ != Drag::None) return;
     const auto scale = dpi() / 96.0f;
     std::wstring caption;
     Rect area;
-    if (!invalid_region_ && (tools_.hover || tools_.focus)) {
+    if (show_status) {
+        area = layout_.main;
+        caption = redaction_status_;
+    } else if (!invalid_region_ && (tools_.hover || tools_.focus)) {
         const auto target = tools_.hover ? *tools_.hover : *tools_.focus;
         area = layout_.frame(target);
-        caption = item_label(target, prefs_.chinese());
+        caption = item_label(target, prefs_.chinese(), tools_.redacting);
         if (!embedded_ && editing_pin_ && (target == Item::Pin || target == Item::Copy))
             caption = prefs_.label(L"应用修改 · Enter", L"Apply edits · Enter");
     } else if (invalid_region_ || selection_.empty()) {
@@ -338,13 +369,13 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
                 available_.left + available_.width() / 2, available_.top + dip(66, dpi())};
     } else return;
     const auto measured = pen.measure(caption, 12 * scale, true);
-    const int width = measured.x + dip(18, dpi()), height = measured.y + dip(9, dpi());
+    const int width = std::min(available_.width(), measured.x + dip(18, dpi())), height = measured.y + dip(9, dpi());
     const int left = std::clamp(area.left + (area.width() - width) / 2, available_.left,
                                 std::max(available_.left, available_.right - width));
     int top = area.top - height - dip(8, dpi());
-    if (top < available_.top) top = area.bottom + dip(5, dpi());
+    if (top < available_.top) top = (show_status && !layout_.style.empty() ? layout_.style.bottom : area.bottom) + dip(5, dpi());
     const Rect tip{left, top, left + width, top + height};
-    if (!selection_.empty() && tip.contains(cursor)) return;
+    if (!show_status && !selection_.empty() && tip.contains(cursor)) return;
     pen.round(tip, 5 * scale, palette_.panel);
     pen.round_border(tip, 5 * scale, palette_.edge);
     pen.centered(tip, caption, 12 * scale, palette_.ink, true);
@@ -498,6 +529,7 @@ void Overlay::press(Point mouse) {
             drag_ = Drag::Draw;
         }
     }
+    if (drag_ == Drag::MakeSelection && tools_.redacting) cancel_redaction();
     if (drag_ != Drag::None) SetCapture(hwnd_);
 }
 
@@ -576,9 +608,14 @@ void Overlay::cancel_drag() {
 }
 
 void Overlay::switch_tool(Tool tool) {
+    if (tools_.redacting && tools_.active != tool) cancel_redaction();
     tools_.active = tool;
     if (tool != Tool::Select) selected_.reset();
     refresh_layout();
+    if (tools_.focus && layout_.frame(*tools_.focus).empty()) {
+        tools_.focus.reset();
+        announce_focus();
+    }
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -611,6 +648,7 @@ void Overlay::act(Item item) {
         case Item::LongShot: if (!editing_pin_) finish(Output::Scroll); return;
         case Item::Record: if (!editing_pin_) finish(Output::Record); return;
         case Item::Ocr: if (!editing_pin_) finish(Output::Ocr); return;
+        case Item::Redact: start_redaction(); return;
         case Item::Save: finish(down(VK_SHIFT) ? Output::SaveAs : Output::Save); return;
         case Item::Cancel: finish({}); return;
         case Item::MatchWindow:
@@ -822,6 +860,7 @@ void Overlay::end_text(bool accept) {
 
 void Overlay::finish(std::optional<Output> action) {
     if (ended_ || (action && selection_.empty())) return;
+    redaction_worker_.request_stop();
     if (action == Output::Scroll || action == Output::Record) {
         const auto region = selection_.offset(screen_.left, screen_.top);
         const auto center = handle_point(region, Handle::None);
@@ -845,6 +884,7 @@ void Overlay::finish(std::optional<Output> action) {
                 const bool changed = embedded_.transformed || !document_.marks().empty() || radius_ ||
                     !watermark.empty() || selection_ != frozen_.bounds();
                 if (changed || *action != Output::Apply) {
+                    if (redaction_worker_.joinable()) redaction_worker_.join();
                     edit_ = AnnotationEdit{*action, std::move(frozen_), selection_, std::move(document_), radius_,
                                            std::wstring(watermark), changed};
                 }

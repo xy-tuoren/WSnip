@@ -123,7 +123,7 @@ std::optional<Tool> tool_for(Item item) {
     return std::nullopt;
 }
 
-const wchar_t* item_label(Item item, bool chinese) {
+const wchar_t* item_label(Item item, bool chinese, bool redacting) {
     switch (item) {
     case Item::Pointer: return chinese ? L"选择" : L"Select";
     case Item::Rectangle: return chinese ? L"矩形 · 1" : L"Rectangle · 1";
@@ -136,6 +136,9 @@ const wchar_t* item_label(Item item, bool chinese) {
     case Item::Number: return chinese ? L"序号 · N" : L"Number · N";
     case Item::Mosaic: return chinese ? L"马赛克 · M" : L"Mosaic · M";
     case Item::Blur: return chinese ? L"模糊 · H" : L"Blur · H";
+    case Item::Redact:
+        if (redacting) return chinese ? L"取消离线扫描" : L"Cancel offline scan";
+        return chinese ? L"一键隐码 · 自动遮盖敏感信息" : L"Auto-redact sensitive text";
     case Item::Spotlight: return chinese ? L"聚光灯 · 9" : L"Spotlight · 9";
     case Item::Eraser: return chinese ? L"橡皮擦 · E" : L"Eraser · E";
     case Item::Undo: return chinese ? L"撤销 · Ctrl+Z" : L"Undo · Ctrl+Z";
@@ -179,7 +182,7 @@ Rect ToolbarLayout::frame(Item item) const {
     return {};
 }
 
-ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style, bool pin_on_enter,
+ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool active, bool pin_on_enter,
                              ToolbarUse use) {
     ToolbarLayout layout;
     layout.dpi = dpi;
@@ -198,7 +201,8 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style
     const int spacing = dip(gap, dpi);
     const int wide_button = unit + dip(40, dpi);
     const int width = unit * (slots - 1) + wide_button + 3 * pad;
-    const int style_height = style ? height + spacing : 0;
+    const bool redact = active == Tool::Mosaic || active == Tool::Blur;
+    const int style_height = active == Tool::Select ? 0 : height + spacing;
     const int below = selection.bottom + spacing;
     const int above = selection.top - spacing - height - style_height - dip(label_height + 4, dpi);
     const int right = std::clamp(selection.right, available.left + std::min(width, available.width()), available.right);
@@ -226,21 +230,33 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style
             add(Item::Apply);
         } else add(item);
     }
-    if (style) {
-        const int style_width = 9 * unit + dip(44, dpi);
+    if (style_height) {
+        const int thickness_readout = dip(22, dpi);
+        const int redact_gap = dip(6, dpi);
+        const int redact_button = dip(96, dpi);
+        const int style_width = redact ? 2 * (unit + pad) + thickness_readout + redact_gap + redact_button
+                                       : 9 * unit + dip(44, dpi);
         const int style_top = top + height + spacing;
-        layout.style = {layout.main.left, style_top, layout.main.left + style_width, style_top + height};
-        x = layout.style.left + pad;
-        for (int i = 0; i < static_cast<int>(annotation_colors.size()); ++i) {
-            const auto item = static_cast<Item>(static_cast<int>(Item::Color0) + i);
-            layout.buttons.push_back({item, {x, style_top + pad, x + unit, style_top + height - pad}});
-            x += unit;
+        const int left = std::clamp(layout.main.left, available.left, std::max(available.left, available.right - style_width));
+        layout.style = {left, style_top, std::min(left + style_width, available.right), style_top + height};
+        x = left + pad;
+        const auto add_style = [&](Item item, int width) {
+            const auto end = std::min(x + width, layout.style.right - pad);
+            if (end > x) layout.buttons.push_back({item, {x, style_top + pad, end, style_top + height - pad}});
+            x += width;
+        };
+        if (!redact) {
+            for (size_t i = 0; i < annotation_colors.size(); ++i) {
+                add_style(static_cast<Item>(static_cast<int>(Item::Color0) + i), unit);
+            }
         }
-        layout.buttons.push_back({Item::Thinner, {x, style_top + pad, x + unit, style_top + height - pad}});
-        x += unit + dip(22, dpi);
-        layout.buttons.push_back({Item::Thicker, {x, style_top + pad, x + unit, style_top + height - pad}});
-        x += unit;
-        layout.buttons.push_back({Item::Capsule, {x, style_top + pad, x + dip(18, dpi), style_top + height - pad}});
+        add_style(Item::Thinner, unit);
+        x += thickness_readout;
+        add_style(Item::Thicker, unit);
+        if (redact) {
+            x += redact_gap;
+            add_style(Item::Redact, redact_button);
+        } else add_style(Item::Capsule, dip(18, dpi));
     }
     const int side_width = dip(30, dpi);
     const int side_height = unit * (embedded ? 5 : use == ToolbarUse::Capture ? 4 : 3) + 2 * pad;
@@ -299,6 +315,10 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
             pen.circle(center, 6 * scale, color(swatch));
             pen.ring(center, 6 * scale, palette.edge);
             if (swatch == state.selected_color) pen.ring(center, 8 * scale, palette.blue, 1.4f * scale);
+        } else if (item == Item::Redact) {
+            const auto caption = state.redacting ? (chinese ? L"取消扫描" : L"Cancel scan")
+                                                 : (chinese ? L"一键隐码" : L"Auto-redact");
+            pen.centered(r, caption, 11.5f * scale, ink, true);
         } else if (primary) {
             const auto caption = editing_pin ? (chinese ? L"应用" : L"Apply") :
                 item == Item::Copy ? (chinese ? L"复制" : L"Copy") : (chinese ? L"贴图" : L"Pin");

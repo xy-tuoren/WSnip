@@ -1,10 +1,12 @@
 #pragma once
 
 #include "win/preferences.hpp"
+#include "win/ocr_engine.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 
 #include <oleacc.h>
+#include <thread>
 
 namespace wsnip::win {
 
@@ -47,6 +49,8 @@ public:
 
 private:
     enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase };
+    static constexpr UINT redaction_done = WM_APP + 21;
+    static constexpr UINT_PTR redaction_status_timer = 1;
 
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK dispatch_edit(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -75,6 +79,10 @@ private:
     void begin_text(Point local, std::optional<size_t> existing = {});
     void end_text(bool accept);
     void copy_inspection(bool coordinate);
+    void start_redaction();
+    void cancel_redaction();
+    void complete_redaction();
+    void set_redaction_status(std::wstring text);
     void finish(std::optional<Output> action);
     int dpi() const { return layout_.dpi; }
     Rect local(Rect global) const { return global.offset(-screen_.left, -screen_.top); }
@@ -128,6 +136,11 @@ private:
     bool ime_composing_{};
     std::optional<SelectionResult> result_;
     std::optional<AnnotationEdit> edit_;
+    Rect redaction_selection_;
+    float redaction_size_{};
+    SensitiveScanResult redaction_result_;
+    std::wstring redaction_status_;
+    std::jthread redaction_worker_;
 };
 
 } // namespace wsnip::win

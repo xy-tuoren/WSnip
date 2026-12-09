@@ -44,6 +44,7 @@ public:
     void undo();
     void redo();
     void push(Mark mark);
+    void push_batch(std::vector<Mark> marks);
     void replace(size_t index, Mark mark);
     void remove(size_t index);
     void erase(const std::vector<Point>& sweep, float radius);

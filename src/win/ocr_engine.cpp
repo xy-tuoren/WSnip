@@ -1,4 +1,5 @@
 #include "win/ocr_engine.hpp"
+#include "core/sensitive_text.hpp"
 #include "win/graphics.hpp"
 #include "win/ocr_abi.hpp"
 
@@ -71,7 +72,13 @@ ComPtr<Result> read_result(Engine& engine, imaging::ISoftwareBitmap& bitmap, std
     return result;
 }
 
-bool fill_bitmap(imaging::ISoftwareBitmap& bitmap, const Image& input, const OcrTile& tile, std::stop_token stop) {
+int gray(uint32_t pixel) {
+    const auto b = pixel & 255u, g = (pixel >> 8) & 255u, r = (pixel >> 16) & 255u;
+    return static_cast<int>(std::min(255u, 255u - (pixel >> 24) + ((77 * r + 150 * g + 29 * b + 128) >> 8)));
+}
+
+bool fill_bitmap(imaging::ISoftwareBitmap& bitmap, const Image& input, const OcrTile& tile, std::stop_token stop,
+                 bool sharpen) {
     ComPtr<imaging::IBitmapBuffer> buffer;
     ComPtr<foundation::IMemoryBuffer> memory;
     ComPtr<foundation::IMemoryBufferReference> reference;
@@ -97,10 +104,17 @@ bool fill_bitmap(imaging::ISoftwareBitmap& bitmap, const Image& input, const Ocr
         const auto sy = tile.sample.top + std::clamp(y - tile.border, 0, tile.raster.y - 1) * static_cast<int64_t>(tile.sample.height()) / tile.raster.y;
         const auto* source = input.row(static_cast<int>(sy));
         auto* row = base + static_cast<size_t>(plane.StartIndex) + static_cast<size_t>(plane.Stride) * y;
-        for (int x = 0; x < width; ++x) {
-            const auto pixel = source[columns[x]];
-            const auto b = pixel & 255u, g = (pixel >> 8) & 255u, r = (pixel >> 16) & 255u;
-            row[x] = static_cast<BYTE>(std::min(255u, 255u - (pixel >> 24) + ((77 * r + 150 * g + 29 * b + 128) >> 8)));
+        if (!sharpen) {
+            for (int x = 0; x < width; ++x) row[x] = static_cast<BYTE>(gray(source[columns[x]]));
+            continue;
+        }
+        const auto* above = input.row(static_cast<int>(std::max<int64_t>(tile.sample.top, sy - 1)));
+        const auto* below = input.row(static_cast<int>(std::min<int64_t>(tile.sample.bottom - 1, sy + 1)));
+        for (int i = 0; i < width; ++i) {
+            const int x = columns[i], center = gray(source[x]);
+            const int neighbors = gray(above[x]) + gray(below[x]) + gray(source[std::max(tile.sample.left, x - 1)]) +
+                                  gray(source[std::min(tile.sample.right - 1, x + 1)]);
+            row[i] = static_cast<BYTE>(std::clamp(center + (4 * center - neighbors) / 8, 0, 255));
         }
     }
     return true;
@@ -173,11 +187,11 @@ bool append_lines(Result& result, const OcrTile& tile, std::vector<OcrLine>& out
 }
 
 ComPtr<imaging::ISoftwareBitmap> tile_bitmap(imaging::ISoftwareBitmapFactory& factory, const Image& image,
-                                           const OcrTile& tile, std::stop_token stop) {
+                                            const OcrTile& tile, std::stop_token stop, bool sharpen = false) {
     ComPtr<imaging::ISoftwareBitmap> bitmap;
     if (FAILED(factory.Create(imaging::BitmapPixelFormat_Gray8, tile.raster.x + 2 * tile.border,
                              tile.raster.y + 2 * tile.border, &bitmap)) ||
-        !bitmap || !fill_bitmap(*bitmap.Get(), image, tile, stop)) return {};
+        !bitmap || !fill_bitmap(*bitmap.Get(), image, tile, stop, sharpen)) return {};
     return bitmap;
 }
 
@@ -236,11 +250,11 @@ void recover_table_cells(OcrTable& table, Engine& engine, imaging::ISoftwareBitm
     }
     table.gaps.clear();
 }
-} // namespace
-
-OcrResult recognize_text(const Image& image, std::stop_token stop, std::wstring_view language_tag) {
+OcrResult recognize_region(const Image& image, Rect region, std::stop_token stop, std::wstring_view language_tag,
+                           bool sensitive) {
     if (stop.stop_requested()) return {OcrStatus::Canceled};
-    if (image.empty()) return {OcrStatus::Complete};
+    region = intersect(region, image.bounds());
+    if (image.empty() || region.empty()) return {OcrStatus::Complete};
     if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return {OcrStatus::Failed};
     struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
     ComPtr<EngineStatics> statics;
@@ -250,25 +264,50 @@ OcrResult recognize_text(const Image& image, std::stop_token stop, std::wstring_
     auto engine = create_engine(*statics.Get(), language_tag);
     if (!engine) return {OcrStatus::Unavailable};
     const auto limit = static_cast<int>(std::min<UINT32>(engine_limit, INT_MAX));
-    const auto tiles = plan_ocr_tiles({image.width(), image.height()}, limit);
+    auto tiles = plan_ocr_tiles({region.width(), region.height()}, limit);
     if (tiles.empty()) return {OcrStatus::InputTooLarge};
+    for (auto& tile : tiles) {
+        tile.sample = tile.sample.offset(region.left, region.top);
+        tile.owned = tile.owned.offset(region.left, region.top);
+    }
     ComPtr<imaging::ISoftwareBitmapFactory> factory;
     if (!activation(L"Windows.Graphics.Imaging.SoftwareBitmap", __uuidof(imaging::ISoftwareBitmapFactory), factory))
         return {OcrStatus::Failed};
     OcrResult output{OcrStatus::Complete};
     for (const auto& tile : tiles) {
-        if (stop.stop_requested()) return {OcrStatus::Canceled};
-        auto bitmap = tile_bitmap(*factory.Get(), image, tile, stop);
-        if (!bitmap) return {stop.stop_requested() ? OcrStatus::Canceled : OcrStatus::Failed};
-        auto result = read_result(*engine.Get(), *bitmap.Get(), stop);
-        if (!result || !append_lines(*result.Get(), tile, output.lines, stop))
-            return {stop.stop_requested() ? OcrStatus::Canceled : OcrStatus::Failed};
+        bool found = false;
+        for (int pass = 0; pass < (sensitive ? 2 : 1); ++pass) {
+            if (stop.stop_requested()) return {OcrStatus::Canceled};
+            const auto checkpoint = output.lines.size();
+            const auto bitmap = tile_bitmap(*factory.Get(), image, tile, stop, pass == 1);
+            const auto result = bitmap ? read_result(*engine.Get(), *bitmap.Get(), stop) : ComPtr<Result>{};
+            if (result && append_lines(*result.Get(), tile, output.lines, stop)) found = true;
+            else output.lines.resize(checkpoint);
+        }
+        if (!found) return {stop.stop_requested() ? OcrStatus::Canceled : OcrStatus::Failed};
+        if (sensitive && output.lines.size() > 4096) return {OcrStatus::InputTooLarge};
     }
-    output.table = extract_ocr_table(output.lines);
-    if (output.table && !output.table->gaps.empty())
-        recover_table_cells(*output.table, *engine.Get(), *factory.Get(), image, limit, stop);
+    if (!sensitive) {
+        output.table = extract_ocr_table(output.lines);
+        if (output.table && !output.table->gaps.empty())
+            recover_table_cells(*output.table, *engine.Get(), *factory.Get(), image, limit, stop);
+    }
     if (stop.stop_requested()) return {OcrStatus::Canceled};
     return output;
+}
+} // namespace
+
+OcrResult recognize_text(const Image& image, std::stop_token stop, std::wstring_view language_tag) {
+    return recognize_region(image, image.bounds(), stop, language_tag, false);
+}
+
+SensitiveScanResult scan_sensitive_text(const Image& image, Rect selection, std::stop_token stop,
+                                        std::wstring_view language_tag) {
+    auto recognition = recognize_region(image, selection, stop, language_tag, true);
+    if (recognition.status != OcrStatus::Complete) return {recognition.status, {}};
+    auto boxes = sensitive_text_boxes(recognition.lines, intersect(selection, image.bounds()), stop);
+    if (stop.stop_requested()) return {OcrStatus::Canceled, {}};
+    return {OcrStatus::Complete, std::move(boxes)};
 }
 
 } // namespace wsnip::win

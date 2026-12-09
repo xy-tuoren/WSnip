@@ -118,6 +118,16 @@ void Document::push(Mark mark) {
     commit(std::move(state));
 }
 
+void Document::push_batch(std::vector<Mark> marks) {
+    if (marks.empty()) return;
+    Marks state = this->marks();
+    state.reserve(state.size() + marks.size());
+    for (auto& mark : marks) {
+        if (mark.has_shape()) state.push_back(std::make_shared<Mark>(std::move(mark)));
+    }
+    if (state.size() > this->marks().size()) commit(std::move(state));
+}
+
 void Document::replace(size_t index, Mark mark) {
     if (index >= marks().size() || !mark.has_shape()) return;
     Marks state = marks();
