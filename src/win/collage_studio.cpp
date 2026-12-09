@@ -1,4 +1,5 @@
 #include "win/collage_studio.hpp"
+#include "win/messages.hpp"
 
 #include "win/screen.hpp"
 #include "win/shelf_items.hpp"
@@ -38,6 +39,7 @@ CollageStudio::~CollageStudio() {
         worker_.request_stop();
         worker_.join();
     }
+    annotator_.reset();
     if (window_) DestroyWindow(window_);
     if (thumbnails_) ImageList_Destroy(thumbnails_);
     if (font_) DeleteObject(font_);
@@ -160,6 +162,9 @@ bool CollageStudio::controls() {
     button(Copy, {L"复制", L"Copy"});
     button(PinResult, {L"贴图", L"Pin"});
     button(Save, {L"保存…", L"Save…"});
+    button(Annotate, {L"标注拼图", L"Edit collage"});
+    button(EditSource, {L"标注素材", L"Edit source"});
+    button(ResetEdits, {L"清除标注", L"Clear edits"});
     status_ = build(L"STATIC", L"", SS_NOPREFIX | SS_CENTERIMAGE | SS_ENDELLIPSIS);
     return status_ && std::ranges::all_of(controls_, [](HWND control) { return control != nullptr; });
 }
@@ -169,6 +174,10 @@ void CollageStudio::layout() {
     RECT area{};
     GetClientRect(window_, &area);
     const int width = area.right, height = area.bottom;
+    if (annotator_) {
+        place(annotator_->window(), 0, 0, width, height);
+        return;
+    }
     const int edge = units(12), gap = units(8);
     const int sidebar_width = std::min(units(270), std::max(units(190), width / 2));
     const int side_x = width - sidebar_width - edge;
@@ -186,7 +195,13 @@ void CollageStudio::layout() {
     }
     place(control(Sources), edge, strip_top + units(30), left_width, units(91));
     ListView_SetIconSpacing(control(Sources), units(112), units(80));
-    place(status_, edge, height - units(40), left_width, units(26));
+    const int edit_width = units(89);
+    const int reset_width = edit_width + gap;
+    place(control(Annotate), edge + left_width - edit_width, height - units(42), edit_width, units(28));
+    for (const auto id : {EditSource, ResetEdits}) {
+        place(control(id), edge + left_width - edit_width - reset_width, height - units(42), edit_width, units(28));
+    }
+    place(status_, edge, height - units(40), std::max(0, left_width - edit_width - reset_width - gap), units(26));
 
     place(inspector_, side_x, edge, sidebar_width, height - units(60));
     layout_inspector();
@@ -368,20 +383,30 @@ void CollageStudio::populate_sources(int selected) {
 void CollageStudio::update_controls() {
     if (!status_ || synchronizing_) return;
     const auto selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
+    const bool editing = annotator_ || applying_or_opening_editor();
+    const bool editable = !annotated_ && !editing;
     const bool can_add = can_add_sources();
+    EnableWindow(control(Sources), editable);
+    for (UINT id = Layout; id < Scale; ++id) EnableWindow(control(static_cast<Control>(id)), editable);
     EnableWindow(control(Add), can_add);
     EnableWindow(control(Paste), can_add);
-    EnableWindow(control(Remove), selected >= 0);
-    EnableWindow(control(Earlier), selected > 0);
-    EnableWindow(control(Later), selected >= 0 && selected + 1 < static_cast<int>(prepared_.size()));
-    EnableWindow(control(Columns), options_.layout == CollageLayout::Grid);
-    EnableWindow(control(Shadow), options_.background != CollageBackground::Transparent);
-    EnableWindow(control(WatermarkText), decoration_.watermark != CollageWatermark::None);
-    const bool ready = !output_plan_.tiles.empty() && sources_.empty() && !dialog_open_ && (work_ == Work::Idle || work_ == Work::Preview);
-    for (auto id : {Copy, PinResult, Save}) EnableWindow(control(id), ready);
+    EnableWindow(control(Remove), editable && selected >= 0);
+    EnableWindow(control(Earlier), editable && selected > 0);
+    EnableWindow(control(Later), editable && selected >= 0 && selected + 1 < static_cast<int>(prepared_.size()));
+    EnableWindow(control(Columns), editable && options_.layout == CollageLayout::Grid);
+    EnableWindow(control(Shadow), editable && options_.background != CollageBackground::Transparent);
+    EnableWindow(control(WatermarkText), editable && decoration_.watermark != CollageWatermark::None);
+    EnableWindow(control(Scale), !editing);
+    const bool ready = !editing && !output_plan_.tiles.empty() && sources_.empty() && !dialog_open_ && (work_ == Work::Idle || work_ == Work::Preview);
+    for (auto id : {Copy, PinResult, Save, Annotate}) EnableWindow(control(id), ready);
+    EnableWindow(control(EditSource), ready && editable && selected >= 0);
+    EnableWindow(control(ResetEdits), ready && annotated_ != nullptr);
+    ShowWindow(control(EditSource), !annotator_ && !annotated_ ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(control(ResetEdits), !annotator_ && annotated_ ? SW_SHOWNA : SW_HIDE);
 }
 
 void CollageStudio::move_source(int delta) {
+    if (annotated_ || applying_or_opening_editor()) return;
     const auto selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
     const auto target = selected + delta;
     if (selected < 0 || target < 0 || target >= static_cast<int>(prepared_.size())) return;
@@ -392,6 +417,7 @@ void CollageStudio::move_source(int delta) {
 }
 
 void CollageStudio::remove_source() {
+    if (annotated_ || applying_or_opening_editor()) return;
     const auto selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
     if (selected < 0 || selected >= static_cast<int>(prepared_.size())) return;
     prepared_.erase(prepared_.begin() + selected);
@@ -507,6 +533,7 @@ void CollageStudio::show_dimensions() {
     std::wstring text = std::to_wstring(output_plan_.size.x) + L" × " + std::to_wstring(output_plan_.size.y) + L" px";
     if (output_plan_.scale < export_scale_ - 0.0001)
         text += preferences_.label(L" · 已限制导出尺寸", L" · Size capped");
+    if (annotated_ && !unreadable_) text += preferences_.label(L" · 已标注", L" · Annotated");
     if (unreadable_) text += preferences_.label(L" · 有图片未能读取", L" · Some images couldn't be read");
     SetWindowTextW(status_, text.c_str());
 }
@@ -532,10 +559,11 @@ void CollageStudio::update_plan() {
 }
 
 bool CollageStudio::route(MSG& message) {
-    if (!window_ || closing_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    if (!window_ || closing_ || annotator_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
     if (message.message == WM_KEYDOWN) {
         if (message.wParam == VK_ESCAPE && SendMessageW(GetFocus(), CB_GETDROPPEDSTATE, 0, 0) <= 0) { close(); return true; }
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'S') { request_export(Work::Save); return true; }
+        if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'E') { request_export(Work::Annotate); return true; }
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'V' && message.hwnd != control(Gap) &&
             message.hwnd != control(Margin) && message.hwnd != control(Radius) && message.hwnd != control(WatermarkText)) { paste_sources(); return true; }
         if (message.wParam == VK_DELETE && message.hwnd == control(Sources)) { remove_source(); return true; }
@@ -562,6 +590,9 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
     case WM_CLOSE: close(); return 0;
     case work_ready: if (wp == work_id_) settle_work(); return 0;
+    case overlay_done:
+        if (annotator_ && annotator_->window() == reinterpret_cast<HWND>(lp)) settle_annotation();
+        return 0;
     case WM_SIZE: layout(); return 0;
     case WM_DROPFILES: {
         struct Drop { HDROP handle; ~Drop() { DragFinish(handle); } } drop{reinterpret_cast<HDROP>(wp)};
@@ -603,13 +634,16 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
         break;
     case WM_NOTIFY: {
         const auto* notification = reinterpret_cast<const NMHDR*>(lp);
-        if (notification && notification->hwndFrom == control(Sources) && notification->code == LVN_ITEMCHANGED) update_controls();
+        if (notification && notification->hwndFrom == control(Sources)) {
+            if (notification->code == LVN_ITEMCHANGED) update_controls();
+            else if (notification->code == NM_DBLCLK) edit_source();
+        }
         return 0;
     }
     case WM_COMMAND: {
         const auto id = static_cast<Control>(LOWORD(wp));
         const unsigned code = HIWORD(wp);
-        if (!status_ || synchronizing_ || closing_ || !lp) return 0;
+        if (!status_ || synchronizing_ || closing_ || annotator_ || !lp) return 0;
         if (id >= Gap && id <= Radius) {
             if (code == EN_CHANGE) read_options(id);
             if (code == EN_KILLFOCUS) {
@@ -631,6 +665,9 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
             case Copy: request_export(Work::Copy); break;
             case PinResult: request_export(Work::Pin); break;
             case Save: request_export(Work::Save); break;
+            case Annotate: request_export(Work::Annotate); break;
+            case EditSource: edit_source(); break;
+            case ResetEdits: reset_annotation(); break;
             default: break;
             }
         }

@@ -152,11 +152,12 @@ Rect ToolbarLayout::frame(Item item) const {
     return {};
 }
 
-ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style, bool pin_on_enter, bool allow_live_capture) {
+ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style, bool pin_on_enter,
+                             bool allow_live_capture, bool embedded) {
     ToolbarLayout layout;
     layout.dpi = dpi;
     if (available.empty() || selection.empty()) return layout;
-    const auto slots = static_cast<int>(tools.size() + actions.size()) - (allow_live_capture ? 0 : 2);
+    const auto slots = static_cast<int>(tools.size() + actions.size()) - (allow_live_capture ? 0 : 2) - (embedded ? 2 : 0);
     const int unit = std::max(15, std::min(dip(button, dpi), (available.width() - dip(70, dpi)) / slots));
     const int pad = dip(padding, dpi);
     const int height = dip(bar_height, dpi);
@@ -181,6 +182,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style
     x += pad;
     for (const auto item : actions) {
         if (!allow_live_capture && (item == Item::LongShot || item == Item::Record)) continue;
+        if (embedded && (item == Item::Pin || item == Item::Save)) continue;
         const int size = wide(item, pin_on_enter) ? wide_button : unit;
         layout.buttons.push_back({item, {x, top + pad, x + size, top + height - pad}});
         x += size;
@@ -202,7 +204,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style
         layout.buttons.push_back({Item::Capsule, {x, style_top + pad, x + dip(18, dpi), style_top + height - pad}});
     }
     const int side_width = dip(30, dpi);
-    const int side_height = unit * 3 + 2 * pad;
+    const int side_height = unit * (embedded ? 2 : 3) + 2 * pad;
     x = selection.right + spacing;
     if (x + side_width > available.right) x = selection.left - spacing - side_width;
     int y = std::clamp(selection.top, available.top, std::max(available.top, available.bottom - side_height));
@@ -213,6 +215,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style
     layout.side = {x, y, x + side_width, y + side_height};
     y += pad;
     for (const auto item : {Item::Radius, Item::Watermark, Item::MatchWindow}) {
+        if (embedded && item == Item::MatchWindow) continue;
         layout.buttons.push_back({item, {x + pad, y, x + side_width - pad, y + unit}});
         y += unit;
     }
@@ -278,7 +281,7 @@ Rect selection_label_bounds(Rect selection, Rect available, int dpi, bool tentat
 }
 
 void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, const Palette& palette,
-                     bool tentative, bool chinese) {
+                     bool tentative, bool chinese, Point native_size) {
     if (selection.empty()) return;
     const auto scale = dpi / 96.0f;
     pen.border(selection, color(0xaa14274e), 3 * scale);
@@ -290,7 +293,8 @@ void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, cons
             pen.circle(center, 2.7f * scale, palette.blue);
         }
     }
-    auto dimensions = std::to_wstring(selection.width()) + L" × " + std::to_wstring(selection.height());
+    if (native_size == Point{}) native_size = {selection.width(), selection.height()};
+    auto dimensions = std::to_wstring(native_size.x) + L" × " + std::to_wstring(native_size.y);
     if (tentative) dimensions += chinese ? L" · 吸附" : L" · Snap";
     const auto label = selection_label_bounds(selection, available, dpi, tentative);
     pen.round(label, 5 * scale, palette.panel);

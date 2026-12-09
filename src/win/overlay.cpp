@@ -1,4 +1,5 @@
 #include "win/overlay.hpp"
+#include "core/recording.hpp"
 #include "win/long_shot_layout.hpp"
 #include "win/recording_session.hpp"
 #include "win/messages.hpp"
@@ -12,6 +13,9 @@ namespace wsnip::win {
 namespace {
 constexpr auto window_class = L"WSnip.Selection";
 constexpr UINT finish_text = WM_APP + 20;
+constexpr GUID accessibility_services{0xb5f8350b, 0x0548, 0x48b1, {0xa6, 0xee, 0x88, 0xbd, 0, 0xb4, 0xa5, 0xe7}};
+constexpr GUID accessibility_name{0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
+constexpr GUID accessibility_description{0x4d48dfe4, 0xbd3f, 0x491f, {0xa6, 0x48, 0x49, 0x2d, 0x6f, 0x20, 0xc5, 0x88}};
 
 bool down(int key) { return (GetKeyState(key) & 0x8000) != 0; }
 bool freehand(Tool tool) { return tool == Tool::Pen || tool == Tool::Highlight; }
@@ -58,12 +62,27 @@ Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandida
 }
 
 Overlay::~Overlay() {
-    if (hwnd_) DestroyWindow(hwnd_);
+    if (hwnd_) {
+        if (accessibility_) {
+            constexpr std::array properties{accessibility_name, accessibility_description};
+            accessibility_->ClearHwndProps(hwnd_, OBJID_CLIENT, CHILDID_SELF, properties.data(), static_cast<int>(properties.size()));
+        }
+        DestroyWindow(hwnd_);
+    }
     if (editor_font_) DeleteObject(editor_font_);
 }
 
-bool Overlay::open(Rect initial) {
+bool Overlay::open(Rect initial, HWND parent) {
     if (frozen_.empty() || !graphics_.open()) return false;
+    embedded_ = parent != nullptr;
+    if (embedded_) {
+        const Point size{frozen_.width(), frozen_.height()};
+        if (std::max(size.x, size.y) > 2048) {
+            const auto fit = aspect_fit_rect({0, 0, 2048, 2048}, size);
+            proxy_ = scale_recording_frame(frozen_, {fit.width(), fit.height()});
+        }
+        auto_snap_ = false;
+    }
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.style = CS_DBLCLKS;
@@ -72,20 +91,30 @@ bool Overlay::open(Rect initial) {
     wc.hCursor = LoadCursorW(nullptr, IDC_CROSS);
     wc.lpszClassName = window_class;
     RegisterClassExW(&wc);
-    hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, window_class,
-                            prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection"), WS_POPUP,
-                            screen_.left, screen_.top, screen_.width(), screen_.height(),
-                            nullptr, nullptr, wc.hInstance, this);
-    if (!hwnd_ || !surface_.open(graphics_, hwnd_, frozen_)) return false;
-    set_excluded_from_capture(hwnd_);
+    RECT client{};
+    if (parent) GetClientRect(parent, &client);
+    const Rect frame = parent ? rect(client) : screen_;
+    hwnd_ = CreateWindowExW(parent ? 0 : WS_EX_TOPMOST | WS_EX_TOOLWINDOW, window_class,
+                            parent ? prefs_.label(L"拼图标注", L"Collage annotation")
+                                   : prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection"),
+                            parent ? (WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP) : WS_POPUP,
+                            frame.left, frame.top, frame.width(), frame.height(), parent, nullptr, wc.hInstance, this);
+    if (!hwnd_ || !surface_.open(graphics_, hwnd_, frozen_, !embedded_)) return false;
+    if (!embedded_) set_excluded_from_capture(hwnd_);
+    else if (SUCCEEDED(CoCreateInstance(accessibility_services, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices,
+                                       reinterpret_cast<void**>(accessibility_.GetAddressOf())))) {
+        accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_description, prefs_.label(
+            L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
+            L"Tab browses tools and Space selects them. Ctrl+Z undoes a change. Escape cancels."));
+        announce_focus();
+    }
     selection_ = intersect(frozen_.bounds(), local(initial));
-    const auto mouse = screen_cursor();
-    cursor_ = {mouse.x - screen_.left, mouse.y - screen_.top};
-    cursor_ = {std::clamp(cursor_.x, 0, frozen_.width() - 1), std::clamp(cursor_.y, 0, frozen_.height() - 1)};
-    if (selection_.empty()) update_snap(cursor_);
     refresh_layout();
-    SetWindowPos(hwnd_, HWND_TOPMOST, screen_.left, screen_.top, screen_.width(), screen_.height(), SWP_SHOWWINDOW);
-    SetForegroundWindow(hwnd_);
+    const auto mouse = image_point(client_cursor(hwnd_));
+    cursor_ = {std::clamp(mouse.x, 0, frozen_.width() - 1), std::clamp(mouse.y, 0, frozen_.height() - 1)};
+    if (selection_.empty()) update_snap(cursor_);
+    SetWindowPos(hwnd_, parent ? HWND_TOP : HWND_TOPMOST, frame.left, frame.top, frame.width(), frame.height(), SWP_SHOWWINDOW);
+    if (!embedded_) SetForegroundWindow(hwnd_);
     SetFocus(hwnd_);
     UpdateWindow(hwnd_);
     return true;
@@ -116,12 +145,20 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(); return 0;
+    case WM_SIZE:
+        if (embedded_) {
+            cancel_drag();
+            end_text(true);
+            refresh_layout();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return 0;
     case WM_MOUSEMOVE: move(client_cursor(hwnd_)); return 0;
     case WM_LBUTTONDOWN: press(client_cursor(hwnd_)); return 0;
     case WM_LBUTTONUP: release(client_cursor(hwnd_)); return 0;
     case WM_LBUTTONDBLCLK:
         if (selected_ && document_.marks()[*selected_]->tool == Tool::Text) begin_text(cursor_, selected_);
-        else if (tools_.active == Tool::Select && selection_.contains(client_cursor(hwnd_)))
+        else if (tools_.active == Tool::Select && selection_.contains(image_point(client_cursor(hwnd_))))
             finish(start_action_.value_or(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy));
         return 0;
     case WM_RBUTTONUP:
@@ -153,11 +190,12 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CLOSE: finish({}); return 0;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
-            const auto p = client_cursor(hwnd_);
+            const auto mouse = client_cursor(hwnd_);
+            const auto p = image_point(mouse);
             auto value = LoadCursorW(nullptr, IDC_CROSS);
-            if (layout_.hit(p)) value = LoadCursorW(nullptr, IDC_HAND);
+            if (layout_.hit(mouse)) value = LoadCursorW(nullptr, IDC_HAND);
             else if (tools_.active == Tool::Select) {
-                const auto grip = hit_handle(selection_, p, dip(7, dpi()));
+                const auto grip = hit_handle(selection_, p, image_units(7));
                 if (grip != Handle::None) value = resize_cursor(grip);
                 else if (selection_.contains(p)) value = LoadCursorW(nullptr, IDC_SIZEALL);
             } else if (tools_.active == Tool::Text && selection_.contains(p)) value = LoadCursorW(nullptr, IDC_IBEAM);
@@ -173,7 +211,45 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd_, msg, wp, lp);
 }
 
+void Overlay::announce_focus() const {
+    if (!accessibility_) return;
+    const auto label = !tools_.focus ? prefs_.label(L"拼图标注画布", L"Collage annotation canvas")
+        : *tools_.focus == Item::Copy ? prefs_.label(L"应用标注", L"Apply annotations")
+        : item_label(*tools_.focus, prefs_.chinese());
+    accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_name, label);
+    NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd_, OBJID_CLIENT, CHILDID_SELF);
+}
+
+Point Overlay::image_point(Point p) const {
+    if (!embedded_ || image_frame_.empty()) return p;
+    auto mapped = scale_point(p, image_frame_, frozen_.bounds());
+    if (image_frame_.contains(p)) {
+        mapped.x = std::clamp(mapped.x, 0, frozen_.width() - 1);
+        mapped.y = std::clamp(mapped.y, 0, frozen_.height() - 1);
+    }
+    return mapped;
+}
+
+Point Overlay::window_point(Point p) const {
+    return embedded_ && !image_frame_.empty() ? scale_point(p, frozen_.bounds(), image_frame_) : p;
+}
+
+Rect Overlay::window_rect(Rect r) const {
+    if (!embedded_ || r.empty()) return r;
+    const auto start = window_point({r.left, r.top});
+    const auto end = window_point({r.right, r.bottom});
+    return {start.x, start.y, end.x, end.y};
+}
+
+int Overlay::image_units(int units) const {
+    const auto display = dip(units, dpi());
+    if (!embedded_ || image_frame_.empty()) return display;
+    const auto ratio = std::max(image_frame_.width(), image_frame_.height());
+    return std::max(1, MulDiv(display, std::max(frozen_.width(), frozen_.height()), ratio));
+}
+
 void Overlay::invalidate(Rect area) {
+    if (embedded_) { InvalidateRect(hwnd_, nullptr, FALSE); return; }
     if (area.empty()) return;
     const auto dirty = native(area.inflated(dip(10, dpi())));
     InvalidateRect(hwnd_, &dirty, FALSE);
@@ -184,6 +260,18 @@ Rect Overlay::ui_bounds() const {
 }
 
 void Overlay::refresh_layout() {
+    if (embedded_) {
+        RECT client{};
+        GetClientRect(hwnd_, &client);
+        available_ = rect(client);
+        const auto scale = static_cast<int>(GetDpiForWindow(hwnd_));
+        const int margin = dip(20, scale);
+        const Rect stage{margin, margin, available_.right - margin, available_.bottom - dip(103, scale)};
+        image_frame_ = aspect_fit_rect(stage, {frozen_.width(), frozen_.height()});
+        layout_ = layout_toolbar(window_rect(selection_), available_, scale, tools_.active != Tool::Select,
+                                 tools_.pin_on_enter, false, true);
+        return;
+    }
     const auto center = selection_.empty() ? cursor_ : handle_point(selection_, Handle::None);
     const auto on_screen = global(center);
     available_ = intersect(frozen_.bounds(), local(work_area(on_screen)));
@@ -272,20 +360,30 @@ void Overlay::paint() {
         PAINTSTRUCT& state;
         ~End() { EndPaint(window, &state); }
     } finish_paint{hwnd_, state};
-    if (!surface_.open(graphics_, hwnd_, frozen_)) return;
+    if (ended_ || !surface_.open(graphics_, hwnd_, frozen_, !embedded_)) return;
     auto& target = *surface_.target.Get();
-    const auto clip = update_all_ ? frozen_.bounds() : rect(state.rcPaint);
+    if (embedded_ && !surface_.bitmap) surface_.bitmap = make_bitmap(target, proxy_.empty() ? frozen_ : proxy_);
+    if (!surface_.bitmap || (embedded_ && image_frame_.empty())) return;
+    const auto clip = embedded_ ? available_ : update_all_ ? frozen_.bounds() : rect(state.rcPaint);
     update_all_ = false;
     if (clip.empty()) return;
     target.BeginDraw();
     target.PushAxisAlignedClip(box(clip), D2D1_ANTIALIAS_MODE_ALIASED);
-    target.DrawBitmap(surface_.bitmap.Get(), nullptr, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    if (embedded_) {
+        target.Clear(palette_.panel);
+        target.DrawBitmap(surface_.bitmap.Get(), box(image_frame_), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        target.PushAxisAlignedClip(box(image_frame_), D2D1_ANTIALIAS_MODE_ALIASED);
+        target.SetTransform(D2D1::Matrix3x2F::Scale(static_cast<float>(image_frame_.width()) / frozen_.width(),
+            static_cast<float>(image_frame_.height()) / frozen_.height()) *
+            D2D1::Matrix3x2F::Translation(static_cast<float>(image_frame_.left), static_cast<float>(image_frame_.top)));
+    } else target.DrawBitmap(surface_.bitmap.Get(), nullptr, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
     Painter pen(target, graphics_);
     const auto active = selection_.empty() ? tentative_ : selection_;
     shade_outside(pen, frozen_.bounds(), active, color(0x66020a17));
     if (!selection_.empty()) {
         const bool moving = drag_ == Drag::MoveMark || drag_ == Drag::ResizeMark;
-        draw_marks(pen, document_, frozen_, selection_, effects_, draft_ ? &*draft_ : nullptr, moving ? selected_ : std::nullopt);
+        draw_marks(pen, document_, frozen_, selection_, effects_, draft_ ? &*draft_ : nullptr,
+                   moving ? selected_ : std::nullopt, proxy_.empty() ? nullptr : &proxy_);
         draw_finish_style(pen, selection_, {radius_, tools_.watermark ? std::wstring_view(prefs_.watermark) : std::wstring_view{}});
         const auto hint = intersect(selection_, moving && draft_ ? draft_->bounds().inflated(3) : hit_mark_box());
         if (!hint.empty() && tools_.active == Tool::Select) {
@@ -297,17 +395,22 @@ void Overlay::paint() {
                 for (const auto handle : handles) pen.circle(handle_point(hint, handle), 2.7f, palette_.blue);
         }
         if (drag_ == Drag::Erase) {
-            const auto eraser = static_cast<float>(dip(tools_.thickness * 3 + 7, dpi()));
+            const auto eraser = static_cast<float>(image_units(tools_.thickness * 3 + 7));
             pen.ring(cursor_, eraser + 1, color(0xddffffff));
             pen.ring(cursor_, eraser, palette_.blue);
         }
     }
-    paint_selection(pen, active, available_, dpi(), palette_, selection_.empty() || drag_ == Drag::MakeSelection, prefs_.chinese());
+    if (embedded_) {
+        target.SetTransform(D2D1::Matrix3x2F::Identity());
+        target.PopAxisAlignedClip();
+        if (cropping_pin_) paint_selection(pen, window_rect(active), available_, dpi(), palette_,
+            selection_.empty() || drag_ == Drag::MakeSelection, prefs_.chinese(), {active.width(), active.height()});
+    } else paint_selection(pen, active, available_, dpi(), palette_, selection_.empty() || drag_ == Drag::MakeSelection, prefs_.chinese());
     tools_.undo = document_.can_undo();
     tools_.redo = document_.can_redo();
     tools_.rounded = radius_ != 0;
     paint_toolbar(pen, layout_, tools_, palette_, prefs_.chinese(), editing_pin_);
-    paint_tip(pen, cursor_);
+    paint_tip(pen, window_point(cursor_));
     target.PopAxisAlignedClip();
     if (FAILED(target.EndDraw())) {
         effects_.clear();
@@ -321,28 +424,33 @@ Point Overlay::clamped_to_selection(Point p) const {
     return {std::clamp(p.x, selection_.left, selection_.right), std::clamp(p.y, selection_.top, selection_.bottom)};
 }
 
-void Overlay::press(Point p) {
+void Overlay::press(Point mouse) {
     if (ended_) return;
     end_text(true);
     SetFocus(hwnd_);
+    if (tools_.focus) {
+        tools_.focus.reset();
+        announce_focus();
+    }
+    if (const auto button = layout_.hit(mouse)) { act(*button); return; }
+    if (embedded_ && !image_frame_.contains(mouse)) return;
+    const auto p = image_point(mouse);
     cursor_ = p;
-    tools_.focus.reset();
-    if (const auto button = layout_.hit(p)) { act(*button); return; }
     anchor_ = p;
     before_ = selection_;
     const auto prior_mark = hit_mark_box();
     if (!selection_.empty() && tools_.active == Tool::Select) {
-        const auto grip = hit_handle(selection_, p, dip(7, dpi()));
+        const auto grip = hit_handle(selection_, p, image_units(7));
         if (grip != Handle::None && (!editing_pin_ || cropping_pin_)) {
             handle_ = grip;
             drag_ = Drag::ResizeSelection;
         } else if (selection_.contains(p)) {
             if (selected_ && document_.marks()[*selected_]->tool != Tool::Text && document_.marks()[*selected_]->tool != Tool::Number)
-                handle_ = hit_handle(prior_mark, p, dip(6, dpi()));
+                handle_ = hit_handle(prior_mark, p, image_units(6));
             else handle_ = Handle::None;
             if (handle_ != Handle::None) drag_ = Drag::ResizeMark;
             else {
-                selected_ = document_.hit(p, dip(8, dpi()));
+                selected_ = document_.hit(p, image_units(8));
                 if (selected_) drag_ = Drag::MoveMark;
                 else if (!editing_pin_ || cropping_pin_) drag_ = Drag::MoveSelection;
             }
@@ -363,7 +471,7 @@ void Overlay::press(Point p) {
             mark.tool = tools_.active;
             mark.color = tools_.selected_color;
             mark.from = mark.to = clamped_to_selection(p);
-            mark.size = static_cast<float>(dip(tools_.thickness, dpi()));
+            mark.size = static_cast<float>(image_units(tools_.thickness));
             if (mark.tool == Tool::Highlight) mark.size *= 4;
             if (mark.tool == Tool::Number) {
                 mark.size *= 4.5f;
@@ -380,12 +488,13 @@ void Overlay::press(Point p) {
     if (drag_ != Drag::None) SetCapture(hwnd_);
 }
 
-void Overlay::move(Point p) {
+void Overlay::move(Point mouse) {
     if (ended_) return;
+    const auto p = image_point(mouse);
     const auto old_cursor = cursor_;
     cursor_ = p;
     if (drag_ == Drag::None) {
-        const auto hover = layout_.hit(p);
+        const auto hover = layout_.hit(mouse);
         if (hover != tools_.hover) {
             tools_.hover = hover;
             InvalidateRect(hwnd_, nullptr, FALSE); // The tooltip may lie outside the toolbar.
@@ -395,7 +504,7 @@ void Overlay::move(Point p) {
     }
     const Point delta{p.x - anchor_.x, p.y - anchor_.y};
     if (drag_ == Drag::MakeSelection) {
-        if (std::abs(delta.x) + std::abs(delta.y) >= dip(3, dpi())) update_selection(between(anchor_, p));
+        if (std::abs(delta.x) + std::abs(delta.y) >= image_units(3)) update_selection(between(anchor_, p));
     } else if (drag_ == Drag::MoveSelection) {
         if (delta != Point{}) update_selection(move_inside(before_, delta, frozen_.bounds()));
     } else if (drag_ == Drag::ResizeSelection) {
@@ -419,19 +528,20 @@ void Overlay::move(Point p) {
     }
 }
 
-void Overlay::release(Point p) {
+void Overlay::release(Point mouse) {
     if (ended_ || drag_ == Drag::None) return;
     const auto prior = drag_;
-    move(p);
+    const auto p = image_point(mouse);
+    move(mouse);
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();
-    if (prior == Drag::MakeSelection && std::abs(p.x - anchor_.x) + std::abs(p.y - anchor_.y) < dip(3, dpi())) {
+    if (prior == Drag::MakeSelection && std::abs(p.x - anchor_.x) + std::abs(p.y - anchor_.y) < image_units(3)) {
         if (auto_snap_) update_selection(snap_at(p));
         else update_selection(before_);
     } else if (prior == Drag::Draw && draft_) document_.push(std::move(*draft_));
     else if ((prior == Drag::MoveMark || prior == Drag::ResizeMark) && draft_ && selected_ && p != anchor_)
         document_.replace(*selected_, std::move(*draft_));
-    else if (prior == Drag::Erase) document_.erase(sweep_, static_cast<float>(dip(tools_.thickness * 3 + 7, dpi())));
+    else if (prior == Drag::Erase) document_.erase(sweep_, static_cast<float>(image_units(tools_.thickness * 3 + 7)));
     draft_.reset();
     sweep_.clear();
     const auto old_toolbar = ui_bounds();
@@ -479,7 +589,7 @@ void Overlay::act(Item item) {
         case Item::MatchWindow:
             if (!selection_.empty() && !editing_pin_) update_selection(window_at(handle_point(selection_, Handle::None)));
             return;
-        case Item::Radius: radius_ = radius_ > 0 ? 0 : dip(15, dpi()); break;
+        case Item::Radius: radius_ = radius_ > 0 ? 0 : image_units(15); break;
         case Item::Watermark: tools_.watermark = !tools_.watermark; break;
         case Item::Thinner: tools_.thickness = std::max(1, tools_.thickness - 1); break;
         case Item::Thicker: tools_.thickness = std::min(24, tools_.thickness + 1); break;
@@ -504,6 +614,7 @@ void Overlay::key(UINT key_code) {
         const auto count = static_cast<int>(layout_.buttons.size());
         const auto position = focus == layout_.buttons.end() ? (shift ? 0 : -1) : static_cast<int>(focus - layout_.buttons.begin());
         tools_.focus = layout_.buttons[(position + (shift ? count - 1 : 1)) % count].item;
+        announce_focus();
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
@@ -607,15 +718,22 @@ void Overlay::begin_text(Point p, std::optional<size_t> existing) {
     end_text(true);
     text_index_ = existing;
     text_origin_ = existing ? document_.marks()[*existing]->from : p;
-    const auto size = existing ? static_cast<int>(document_.marks()[*existing]->size) : dip(13 + tools_.thickness * 2, dpi());
-    const auto width = std::clamp(selection_.right - text_origin_.x, dip(105, dpi()), dip(340, dpi()));
-    const auto left = std::max(0, std::min(text_origin_.x, frozen_.width() - width));
+    const auto origin = window_point(text_origin_);
+    const auto bounds = window_rect(frozen_.bounds());
+    const auto content = window_rect(selection_);
+    const auto font_size = dip(13 + tools_.thickness * 2, dpi());
+    const auto size = existing ? std::clamp(window_point({0, static_cast<int>(document_.marks()[*existing]->size)}).y - bounds.top,
+        dip(8, dpi()), dip(72, dpi())) : font_size;
+    const auto width = std::clamp(content.right - origin.x, dip(105, dpi()), dip(340, dpi()));
+    const auto left = std::max(bounds.left, std::min(origin.x, bounds.right - width));
     const auto height = size + dip(11, dpi());
-    const auto top = std::max(0, std::min(text_origin_.y, frozen_.height() - height));
+    const auto top = std::max(bounds.top, std::min(origin.y, bounds.bottom - height));
     editor_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", existing ? document_.marks()[*existing]->text.c_str() : L"",
                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, left, top, width, height,
                              hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!editor_) { text_index_.reset(); return; }
+    if (accessibility_) accessibility_->SetHwndPropStr(editor_, OBJID_CLIENT, CHILDID_SELF, accessibility_name,
+                                                     prefs_.label(L"标注文字", L"Annotation text"));
     editor_font_ = CreateFontW(-size, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     SendMessageW(editor_, WM_SETFONT, reinterpret_cast<WPARAM>(editor_font_), TRUE);
@@ -643,6 +761,7 @@ void Overlay::end_text(bool accept) {
     editor_ = nullptr;
     wchar_t content[201]{};
     const auto length = GetWindowTextW(control, content, static_cast<int>(std::size(content)));
+    if (accessibility_) accessibility_->ClearHwndProps(control, OBJID_CLIENT, CHILDID_SELF, &accessibility_name, 1);
     DestroyWindow(control);
     if (editor_font_) DeleteObject(editor_font_);
     editor_font_ = nullptr;
@@ -653,7 +772,7 @@ void Overlay::end_text(bool accept) {
             mark.tool = Tool::Text;
             mark.from = mark.to = text_origin_;
             mark.color = tools_.selected_color;
-            mark.size = static_cast<float>(dip(13 + tools_.thickness * 2, dpi()));
+            mark.size = static_cast<float>(image_units(13 + tools_.thickness * 2));
             mark.capsule = tools_.capsule;
         }
         mark.text.assign(content, static_cast<size_t>(length));
@@ -686,8 +805,14 @@ void Overlay::finish(std::optional<Output> action) {
         try {
             end_text(true);
             const auto watermark = tools_.watermark ? std::wstring_view(prefs_.watermark) : std::wstring_view{};
-            auto image = render_export(graphics_, frozen_, selection_, document_, {radius_, watermark});
-            result_ = SelectionResult{*action, std::move(image), selection_.offset(screen_.left, screen_.top)};
+            if (embedded_) {
+                const bool has_edits = !document_.marks().empty() || radius_ || !watermark.empty() || selection_ != frozen_.bounds();
+                if (has_edits || *action == Output::Save || *action == Output::SaveAs)
+                    edit_ = AnnotationEdit{*action, std::move(frozen_), selection_, std::move(document_), radius_, std::wstring(watermark)};
+            } else {
+                auto image = render_export(graphics_, frozen_, selection_, document_, {radius_, watermark});
+                result_ = SelectionResult{*action, std::move(image), selection_.offset(screen_.left, screen_.top)};
+            }
         } catch (...) {
             result_ = SelectionResult{*action, {}, {}};
         }

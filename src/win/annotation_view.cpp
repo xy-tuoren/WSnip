@@ -7,6 +7,34 @@ namespace wsnip::win {
 namespace {
 bool pixel_effect(Tool tool) { return tool == Tool::Mosaic || tool == Tool::Blur; }
 
+int mosaic_block(const Mark& mark) { return std::clamp(static_cast<int>(mark.size * 3), 5, 128); }
+int blur_radius(const Mark& mark) { return std::clamp(static_cast<int>(mark.size * 1.5f), 3, 40); }
+
+Image effect_patch(const Image& source, const Mark& mark, Rect bounds, Rect visible) {
+    Rect sampled;
+    if (mark.tool == Tool::Mosaic) {
+        const int block = mosaic_block(mark);
+        const auto floor = [block](int position) { return position / block * block; };
+        const auto ceil = [block](int position) { return (position + block - 1) / block * block; };
+        sampled = {bounds.left + floor(visible.left - bounds.left), bounds.top + floor(visible.top - bounds.top),
+                   bounds.left + ceil(visible.right - bounds.left), bounds.top + ceil(visible.bottom - bounds.top)};
+    } else {
+        // Each of the three separable passes expands the required neighborhood by one radius.
+        sampled = visible.inflated(3 * blur_radius(mark));
+    }
+    sampled = intersect(sampled, bounds);
+    auto result = mark.tool == Tool::Mosaic ? mosaic(source, sampled, mosaic_block(mark)) : blur(source, sampled, blur_radius(mark));
+    if (sampled == visible) return result;
+    return result.crop(visible.offset(-sampled.left, -sampled.top));
+}
+
+Rect preview_patch(Rect bounds, const Image& full, const Image& proxy) {
+    const int left = std::min(MulDiv(bounds.left, proxy.width(), full.width()), proxy.width() - 1);
+    const int top = std::min(MulDiv(bounds.top, proxy.height(), full.height()), proxy.height() - 1);
+    return {left, top, std::clamp(MulDiv(bounds.right, proxy.width(), full.width()), left + 1, proxy.width()),
+            std::clamp(MulDiv(bounds.bottom, proxy.height(), full.height()), top + 1, proxy.height())};
+}
+
 void filled_arrow_head(Painter& pen, Point start, Point end, D2D1_COLOR_F ink, float width) {
     const auto length = static_cast<float>(std::hypot(end.x - start.x, end.y - start.y));
     if (length < 2) return;
@@ -72,7 +100,7 @@ void apply_rounding(Image& output, int radius) {
 } // namespace
 
 ID2D1Bitmap* EffectBitmaps::get(Painter& pen, const std::shared_ptr<const Mark>& mark,
-                                const Image& source, Rect placement) {
+                                const Image& source, Rect placement, float image_scale) {
     if (placement.empty()) return nullptr;
     const auto found = cache_.find(mark.get());
     if (found != cache_.end()) {
@@ -81,9 +109,11 @@ ID2D1Bitmap* EffectBitmaps::get(Painter& pen, const std::shared_ptr<const Mark>&
         cache_.erase(found);
     }
     const auto bytes = static_cast<size_t>(placement.width()) * placement.height() * sizeof(uint32_t);
+    if (static_cast<UINT32>(std::max(placement.width(), placement.height())) > pen.target().GetMaximumBitmapSize()) return nullptr;
     if (bytes_ + bytes > 48ull * 1024 * 1024 || cache_.size() >= 64) clear();
-    const auto patch = mark->tool == Tool::Mosaic ? mosaic(source, placement, std::max(5, static_cast<int>(mark->size * 3)))
-                                                  : blur(source, placement, std::max(3, static_cast<int>(mark->size * 1.5f)));
+    const auto patch = mark->tool == Tool::Mosaic
+        ? mosaic(source, placement, std::max(2, static_cast<int>(std::round(mosaic_block(*mark) * image_scale))))
+        : blur(source, placement, std::max(1, static_cast<int>(std::round(blur_radius(*mark) * image_scale))));
     auto bitmap = make_bitmap(pen.target(), patch);
     if (!bitmap) return nullptr;
     const auto result = bitmap.Get();
@@ -167,7 +197,9 @@ void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity, fl
 }
 
 void draw_marks(Painter& pen, const Document& document, const Image& source, Rect selection,
-                EffectBitmaps& effects, const Mark* pending, std::optional<size_t> skip) {
+                EffectBitmaps& effects, const Mark* pending, std::optional<size_t> skip, const Image* source_preview) {
+    const auto& raster = source_preview ? *source_preview : source;
+    const float scale = static_cast<float>(std::max(raster.width(), raster.height())) / std::max(source.width(), source.height());
     pen.target().PushAxisAlignedClip(box(selection), D2D1_ANTIALIAS_MODE_ALIASED);
     for (size_t i = 0; i < document.marks().size(); ++i) {
         if (skip == i) continue;
@@ -175,10 +207,12 @@ void draw_marks(Painter& pen, const Document& document, const Image& source, Rec
         if (!pixel_effect(item->tool)) draw_mark(pen, *item, selection);
         else {
             const auto patch = intersect(item->bounds(), source.bounds());
-            if (auto bitmap = effects.get(pen, item, source, patch)) {
+            if (patch.empty()) continue;
+            const auto pixels = source_preview ? preview_patch(patch, source, raster) : patch;
+            if (auto bitmap = effects.get(pen, item, raster, pixels, scale)) {
                 const auto dest = box(patch);
                 pen.target().DrawBitmap(bitmap, &dest, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-            }
+            } else draw_mark(pen, *item, selection);
         }
     }
     if (pending) draw_mark(pen, *pending, selection);
@@ -200,10 +234,60 @@ void draw_finish_style(Painter& pen, Rect selection, FinishStyle style, bool pre
         pen.round_border(selection, radius, color(0x99ffffff), 1.0f);
 }
 
+namespace {
+bool render_tile(const Graphics& graphics, IWICImagingFactory& wic, const Image& source, Rect selection,
+                 Rect tile, const Document& document, FinishStyle style, Image& output, std::stop_token stop) {
+    ComPtr<IWICBitmap> canvas;
+    ComPtr<ID2D1RenderTarget> target;
+    if (FAILED(wic.CreateBitmap(static_cast<UINT>(tile.width()), static_cast<UINT>(tile.height()),
+                                GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &canvas))) return false;
+    const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+    if (FAILED(graphics.d2d->CreateWicBitmapRenderTarget(canvas.Get(), properties, &target))) return false;
+    ComPtr<ID2D1Bitmap> bitmap;
+    if (FAILED(target->CreateBitmap(D2D1::SizeU(tile.width(), tile.height()), source.row(tile.top) + tile.left,
+        static_cast<UINT>(source.width() * sizeof(uint32_t)), D2D1::BitmapProperties(properties.pixelFormat, 96, 96), &bitmap))) return false;
+    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    Painter pen(*target.Get(), graphics);
+    target->BeginDraw();
+    target->Clear(color(0x00000000));
+    target->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(-tile.left), static_cast<float>(-tile.top)));
+    const auto destination = box(tile);
+    target->DrawBitmap(bitmap.Get(), &destination, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    bool rendered = true;
+    for (const auto& mark : document.marks()) {
+        if (stop.stop_requested()) { rendered = false; break; }
+        if (!pixel_effect(mark->tool)) {
+            draw_mark(pen, *mark, selection);
+            continue;
+        }
+        const auto bounds = intersect(mark->bounds(), source.bounds());
+        const auto visible = intersect(bounds, tile);
+        if (visible.empty()) continue;
+        auto effect = make_bitmap(*target.Get(), effect_patch(source, *mark, bounds, visible));
+        // A missing pixel effect must fail export, especially when the mark hides sensitive text.
+        if (!effect) { rendered = false; break; }
+        target->DrawBitmap(effect.Get(), box(visible), 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    }
+    if (rendered) draw_finish_style(pen, selection, style, false);
+    if (FAILED(target->EndDraw()) || !rendered) return false;
+    ComPtr<IWICBitmapLock> lock;
+    UINT bytes{}, stride{};
+    BYTE* data{};
+    const WICRect area{0, 0, tile.width(), tile.height()};
+    if (FAILED(canvas->Lock(&area, WICBitmapLockRead, &lock)) || FAILED(lock->GetStride(&stride)) ||
+        FAILED(lock->GetDataPointer(&bytes, &data))) return false;
+    for (int y = 0; y < tile.height(); ++y)
+        std::memcpy(output.row(tile.top - selection.top + y) + tile.left - selection.left,
+                    data + static_cast<size_t>(y) * stride, static_cast<size_t>(tile.width()) * sizeof(uint32_t));
+    return true;
+}
+} // namespace
+
 Image render_export(const Graphics& graphics, const Image& frozen, Rect selection, const Document& document,
-                    FinishStyle style) {
+                    FinishStyle style, std::stop_token stop) {
     selection = intersect(frozen.bounds(), selection);
-    if (selection.empty()) return {};
+    if (selection.empty() || stop.stop_requested()) return {};
     if (document.marks().empty() && style.watermark.empty()) {
         auto output = frozen.crop(selection);
         apply_rounding(output, style.radius);
@@ -211,30 +295,16 @@ Image render_export(const Graphics& graphics, const Image& frozen, Rect selectio
     }
     const auto wic = imaging_factory();
     if (!wic) return {};
-    ComPtr<IWICBitmap> canvas;
-    ComPtr<ID2D1RenderTarget> target;
-    if (FAILED(wic->CreateBitmap(static_cast<UINT>(selection.width()), static_cast<UINT>(selection.height()),
-                                 GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &canvas))) return {};
-    const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-    if (FAILED(graphics.d2d->CreateWicBitmapRenderTarget(canvas.Get(), properties, &target))) return {};
-    const auto bitmap = make_bitmap(*target.Get(), frozen.crop(selection));
-    if (!bitmap) return {};
-    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    Painter pen(*target.Get(), graphics);
-    target->BeginDraw();
-    target->Clear(color(0x00000000));
-    target->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(-selection.left), static_cast<float>(-selection.top)));
-    const auto destination = box(selection);
-    target->DrawBitmap(bitmap.Get(), &destination, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-    EffectBitmaps effects;
-    draw_marks(pen, document, frozen, selection, effects);
-    draw_finish_style(pen, selection, style, false);
-    if (FAILED(target->EndDraw())) return {};
     Image result(selection.width(), selection.height());
-    if (FAILED(canvas->CopyPixels(nullptr, static_cast<UINT>(result.width() * 4),
-                                  static_cast<UINT>(result.pixels().size_bytes()),
-                                  reinterpret_cast<BYTE*>(result.pixels().data())))) return {};
+    // Keep each WIC target within the Direct2D bitmap limit, including extra-wide collages.
+    constexpr int tile_edge = 4096;
+    for (int y = selection.top; y < selection.bottom; y += tile_edge) {
+        for (int x = selection.left; x < selection.right; x += tile_edge) {
+            const auto tile = intersect(selection, {x, y, x + tile_edge, y + tile_edge});
+            if (stop.stop_requested() || !render_tile(graphics, *wic.Get(), frozen, selection, tile, document, style, result, stop))
+                return {};
+        }
+    }
     apply_rounding(result, style.radius);
     return result;
 }

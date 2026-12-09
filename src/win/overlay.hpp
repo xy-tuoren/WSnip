@@ -4,6 +4,8 @@
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 
+#include <oleacc.h>
+
 namespace wsnip::win {
 
 enum class Output { Copy, Pin, Save, SaveAs, Apply, Scroll, Record };
@@ -14,14 +16,24 @@ struct SelectionResult {
     Rect region;
 };
 
+struct AnnotationEdit {
+    Output action;
+    Image original;
+    Rect region;
+    Document document;
+    int radius;
+    std::wstring watermark;
+};
+
 class Overlay {
 public:
     Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
             const Preferences& preferences, bool pin_on_enter, bool editing_pin = false,
             bool cropping_pin = false, std::optional<Output> start_action = {});
     ~Overlay();
-    bool open(Rect initial = {});
+    bool open(Rect initial = {}, HWND parent = nullptr);
     std::optional<SelectionResult> take_result() { return std::move(result_); }
+    std::optional<AnnotationEdit> take_edit() { return std::move(edit_); }
     HWND window() const { return hwnd_; }
 
 private:
@@ -32,6 +44,11 @@ private:
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     void paint();
     void paint_tip(Painter& pen, Point cursor);
+    void announce_focus() const;
+    Point image_point(Point window_point) const;
+    Point window_point(Point image_point) const;
+    Rect window_rect(Rect image_rect) const;
+    int image_units(int units) const;
     void invalidate(Rect area);
     Rect ui_bounds() const;
     void refresh_layout();
@@ -60,6 +77,10 @@ private:
     HWND hwnd_{};
     Rect screen_;
     Image frozen_;
+    Image proxy_;
+    Rect image_frame_;
+    bool embedded_{};
+    ComPtr<IAccPropServices> accessibility_;
     const Preferences& prefs_;
     bool editing_pin_{};
     bool cropping_pin_{};
@@ -96,6 +117,7 @@ private:
     std::optional<size_t> text_index_;
     bool ime_composing_{};
     std::optional<SelectionResult> result_;
+    std::optional<AnnotationEdit> edit_;
 };
 
 } // namespace wsnip::win

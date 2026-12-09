@@ -2,6 +2,7 @@
 
 #include "win/collage_decoration.hpp"
 #include "win/collage_sources.hpp"
+#include "win/overlay.hpp"
 #include "win/preferences.hpp"
 
 #include <commctrl.h>
@@ -27,8 +28,8 @@ public:
 private:
     static constexpr UINT work_ready = WM_APP + 43;
     enum Control : UINT { Sources = 300, Add, Paste, Remove, Earlier, Later, Layout, Columns, Alignment, Aspect, Background, CustomColor,
-                          Gap, Margin, Radius, Shadow, Badge, Watermark, WatermarkText, Scale, Copy, PinResult, Save, Last = Save };
-    enum class Work { Idle, Prepare, Preview, Copy, Pin, Save };
+                          Gap, Margin, Radius, Shadow, Badge, Watermark, WatermarkText, Scale, Copy, PinResult, Save, Annotate, EditSource, ResetEdits, Last = ResetEdits };
+    enum class Work { Idle, Prepare, Preview, Copy, Pin, Save, Annotate, AnnotateSource, ApplyEdits };
 
     static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp);
     static LRESULT CALLBACK inspector_dispatch(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -57,10 +58,17 @@ private:
     bool can_add_sources() const;
     void status(const wchar_t* zh, const wchar_t* en);
     void show_dimensions();
+    bool enter_annotation(Image image);
+    bool applying_or_opening_editor() const;
+    void edit_source();
+    bool apply_annotation_image();
+    void settle_annotation();
+    void reset_annotation();
     void update_plan();
     void dispatch_pending();
     void request_export(Work work);
-    void start_work(Work work, CollagePlan plan = {}, std::filesystem::path path = {}, ImageFormat format = ImageFormat::PNG);
+    void start_work(Work work, CollagePlan plan = {}, std::filesystem::path path = {}, ImageFormat format = ImageFormat::PNG,
+                    std::optional<AnnotationEdit> edit = {});
     void settle_work();
     void close();
 
@@ -95,6 +103,10 @@ private:
     double export_scale_{1};
     CollagePlan output_plan_;
     Image preview_;
+    std::unique_ptr<Overlay> annotator_;
+    std::shared_ptr<const Image> annotated_;
+    std::optional<size_t> editing_source_;
+    Output after_apply_{Output::Apply};
     uint64_t revision_{};
     uint64_t work_revision_{};
     UINT_PTR work_id_{};

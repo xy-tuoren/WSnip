@@ -309,6 +309,13 @@ void layout() {
         check(bar.main.bottom <= selection.top, "toolbar moves above a low selection");
         check(bar.hit(handle_point(bar.frame(Item::Copy), Handle::None)) == Item::Copy, "painted primary button hit target");
         check(bar.hit(handle_point(bar.frame(Item::Color4), Handle::None)) == Item::Color4, "style palette hit target");
+        const Rect studio{0, 0, dip(640, dpi), dip(450, dpi)};
+        const Rect fitted{dip(28, dpi), dip(16, dpi), dip(600, dpi), dip(340, dpi)};
+        const auto inline_bar = layout_toolbar(fitted, studio, dpi, true, false, false, true);
+        check(intersect(inline_bar.main, studio) == inline_bar.main && intersect(inline_bar.style, studio) == inline_bar.style &&
+              !inline_bar.frame(Item::Copy).empty() && !inline_bar.frame(Item::Cancel).empty() &&
+              inline_bar.frame(Item::Pin).empty() && inline_bar.frame(Item::Record).empty() && inline_bar.frame(Item::MatchWindow).empty(),
+              "Embedded collage toolbar keeps annotation actions within the workspace");
     }
 }
 
@@ -346,6 +353,41 @@ void native_render() {
         }
     }
 }
+
+void tiled_annotation_export() {
+    Graphics graphics;
+    check(graphics.open(), "Open software renderer for an extra-wide annotated image");
+    Image wide(17100, 52, 0x80603020);
+    for (int y = 4; y < 46; ++y) {
+        for (int x = 50; x < 16000; ++x) {
+            wide.row(y)[x] = 0xff000000u | static_cast<uint32_t>((x * 37 + y * 51) & 255);
+        }
+    }
+    const Rect clip{9, 2, 17090, 50};
+    const Rect mosaic_area{55, 4, 15981, 22};
+    const Rect blur_area{61, 25, 15917, 46};
+    Document document;
+    document.push(line_mark(Tool::Mosaic, {mosaic_area.left, mosaic_area.top}, {mosaic_area.right, mosaic_area.bottom}, 0, 7));
+    document.push(line_mark(Tool::Blur, {blur_area.left, blur_area.top}, {blur_area.right, blur_area.bottom}, 0, 4));
+    document.push(line_mark(Tool::Line, {15700, 14}, {17072, 14}, 0xffff0000u, 6));
+    const auto rendered = render_export(graphics, wide, clip, document);
+    check(rendered.width() == clip.width() && rendered.height() == clip.height(), "Capture dimensions can exceed one Direct2D bitmap");
+    const auto expected_mosaic = mosaic(wide, mosaic_area, 21);
+    const auto expected_blur = blur(wide, blur_area, 6);
+    for (int x = 55; x < 15917; ++x) {
+        check(rendered.row(7 - clip.top)[x - clip.left] == expected_mosaic.row(7 - mosaic_area.top)[x - mosaic_area.left],
+              "Tiles share the mosaic grid of the original mark");
+        if (x >= blur_area.left) {
+            check(rendered.row(31 - clip.top)[x - clip.left] == expected_blur.row(31 - blur_area.top)[x - blur_area.left],
+                  "Tiled blur keeps the neighborhood on both sides of every seam");
+        }
+    }
+    check(rendered.row(14 - clip.top)[16400 - clip.left] == 0xffff0000u &&
+          rendered.row(2)[17000 - clip.left] == 0x80603020u, "Tiled export preserves draw order and premultiplied alpha");
+    std::stop_source cancel;
+    cancel.request_stop();
+    check(render_export(graphics, wide, clip, document, {}, cancel.get_token()).empty(), "Canceled export has no partial image");
+}
 } // namespace
 
 int main() {
@@ -364,6 +406,7 @@ int main() {
         native_collage_text();
         layout();
         native_render();
+        tiled_annotation_export();
         std::cout << "WSnip tests passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -46,11 +46,12 @@ struct ToolbarState {
 int dip(int value, int dpi);
 std::optional<Tool> tool_for(Item item);
 const wchar_t* item_label(Item item, bool chinese);
-ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style, bool pin_on_enter, bool allow_live_capture = true);
+ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, bool style, bool pin_on_enter,
+                             bool allow_live_capture = true, bool embedded = false);
 void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState& state,
                    const Palette& palette, bool chinese, bool editing_pin = false);
 Rect selection_label_bounds(Rect selection, Rect available, int dpi, bool tentative);
 void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, const Palette& palette,
-                     bool tentative, bool chinese);
+                     bool tentative, bool chinese, Point native_size = {});
 
 } // namespace wsnip::win
