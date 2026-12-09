@@ -237,6 +237,22 @@ void registry_round_trip() {
           chinese_report.find(L"new-folder") == chinese_report.npos, "Diagnostics also localize the complete report");
 }
 
+void result_window_pins() {
+    using Kind = ResultWindowKind;
+    check(!result_window_pinned(Kind::Ocr) && result_window_pinned(Kind::Formula) &&
+          !result_window_pinned(Kind::TextTranslation), "Missing pin settings use the per-window defaults");
+    check(set_result_window_pinned(Kind::Ocr, true) && set_result_window_pinned(Kind::Formula, false),
+          "Save each result window's pin state");
+    check(result_window_pinned(Kind::Ocr) && !result_window_pinned(Kind::Formula) &&
+          !result_window_pinned(Kind::TextTranslation), "Pin settings are independent");
+    Preferences current;
+    current.load();
+    check(current.save() && set_result_window_pinned(Kind::TextTranslation, true) &&
+          set_result_window_pinned(Kind::Ocr, false), "Change pins alongside the existing preferences record");
+    check(!result_window_pinned(Kind::Ocr) && !result_window_pinned(Kind::Formula) &&
+          result_window_pinned(Kind::TextTranslation), "Preference saves preserve the latest window pin states");
+}
+
 void shortcut_transaction() {
     if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return;
     struct Window { HWND hwnd; ~Window() { if (hwnd) DestroyWindow(hwnd); } } owner{
@@ -322,6 +338,7 @@ int main() {
         Registry registry;
         registry.redirect();
         registry_round_trip();
+        result_window_pins();
         shelf_geometry();
         shortcut_transaction();
         std::cout << "Preference portability, persistence and diagnostics passed\n";

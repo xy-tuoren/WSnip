@@ -167,6 +167,9 @@ void TranslateWindow::copy() {
     if (!translated_ready_) return;
     if (!copy_text(window_, responses_[shown_response_].text)) {
         status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
+    } else if (preview_ && !pin_.pinned()) {
+        close();
+        pin_.notify_copy(notice_, prefs_, L"已复制译文", L"Translation copied");
     } else if (task_ == TextTask::Translate) status(L"已复制译文", L"Translation copied");
     else status(L"已复制结果", L"Result copied");
 }

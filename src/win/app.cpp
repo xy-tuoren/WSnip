@@ -414,6 +414,11 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (translate_ && translate_->window() == reinterpret_cast<HWND>(lp)) translate_.reset();
         if (screenshot_translate_ && screenshot_translate_->window() == reinterpret_cast<HWND>(lp)) screenshot_translate_.reset();
         return 0;
+    case result_window_pin_changed:
+        if (ocr_) ocr_->reload_pin();
+        if (translate_) translate_->reload_pin();
+        if (screenshot_translate_) screenshot_translate_->reload_pin();
+        return 0;
     case input_translation_done: input_translation_.finish(translation_history_); return 0;
     case translation_settings: open_settings(3); return 0;
     case translation_profiles_changed:
@@ -760,7 +765,7 @@ void App::open_translation(std::optional<SelectionBubble::Source> selection) {
         translate_->activate(anchor);
         return;
     }
-    auto window = std::make_unique<TranslateWindow>(host_, prefs_, &translation_history_);
+    auto window = std::make_unique<TranslateWindow>(host_, prefs_, notice_, &translation_history_);
     const auto source = selection ? selection->window : GetForegroundWindow();
     if (window->open(source, anchor, {}, selection ? std::move(selection->text) : std::wstring{})) translate_ = std::move(window);
     else report(L"无法打开翻译窗口。", L"Couldn't open text translation.");
@@ -908,7 +913,7 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
             report(L"无法打开识别窗口。", L"Couldn't open the recognition window.");
         return;
     case Output::Translate: {
-        auto window = std::make_unique<TranslateWindow>(host_, prefs_);
+        auto window = std::make_unique<TranslateWindow>(host_, prefs_, notice_);
         if (window->open(nullptr, handle_point(region, Handle::None), std::move(image))) screenshot_translate_ = std::move(window);
         else report(L"无法打开截图翻译。", L"Couldn't open screenshot translation.");
         return;
@@ -1021,7 +1026,7 @@ void App::act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item)
 bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode) {
     if (image.empty() || popup_ || long_shot_ || recording_ || countdown_ || reporting_) return false;
     ocr_.reset();
-    auto window = std::make_unique<OcrWindow>(host_, prefs_, mode);
+    auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, mode);
     if (!window->open(std::move(image), where, alternate)) return false;
     ocr_ = std::move(window);
     return true;

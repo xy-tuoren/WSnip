@@ -4,7 +4,7 @@
 #include "win/formula_preview.hpp"
 #include "win/formula_service.hpp"
 #include "win/ocr_service.hpp"
-#include "win/preferences.hpp"
+#include "win/result_window_pin.hpp"
 
 #include <optional>
 #include <thread>
@@ -16,11 +16,12 @@ inline constexpr UINT ocr_window_closed = WM_APP + 46;
 
 class OcrWindow {
 public:
-    OcrWindow(HWND host, const Preferences& prefs, OcrMode mode = OcrMode::Text);
+    OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, OcrMode mode = OcrMode::Text);
     ~OcrWindow();
     bool open(Image image, Point anchor, bool alternate);
     bool route(MSG& message);
     HWND window() const { return window_; }
+    void reload_pin();
 
 private:
     static constexpr UINT recognition_ready = WM_APP + 47;
@@ -58,6 +59,7 @@ private:
     void finish_remote(VisionResult result);
     void copy_result(bool selection);
     void copy_table();
+    void finish_copy(const wchar_t* zh, const wchar_t* en);
     void update_formula_preview();
     void show_codes(std::optional<size_t> index = std::nullopt);
     void close();
@@ -65,7 +67,9 @@ private:
 
     HWND host_;
     const Preferences& prefs_;
+    BriefNotice& notice_;
     OcrMode mode_;
+    ResultWindowPin pin_;
     HWND window_{};
     HWND engine_label_{};
     HWND engine_{};

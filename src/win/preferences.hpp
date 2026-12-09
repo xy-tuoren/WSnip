@@ -14,6 +14,7 @@ enum class OcrLanguage { Profile, Chinese, English };
 enum class FullscreenAction { Copy, Save, CopyAndSave };
 enum class QuickPreviewMode { Off, SavesAndDisplay, All };
 enum class ShelfTrigger { Manual, Hover, Always };
+enum class ResultWindowKind { Ocr, Formula, TextTranslation };
 enum class Shortcut {
     Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Shelf, Translation, TranslateReplace,
     Ocr, ScreenshotTranslation, Scroll, Formula, Count,
@@ -83,5 +84,7 @@ std::filesystem::path local_dictionary_path();
 bool store_local_dictionary_path(const std::filesystem::path& path);
 bool checks_for_updates_on_open();
 bool set_checks_for_updates_on_open(bool enabled);
+bool result_window_pinned(ResultWindowKind kind);
+bool set_result_window_pinned(ResultWindowKind kind, bool pinned);
 
 } // namespace wsnip::win

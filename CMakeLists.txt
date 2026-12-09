@@ -158,6 +158,7 @@ add_executable(WSnip WIN32
     src/win/ocr_service_settings.cpp
     src/win/ocr_window.cpp
     src/win/ocr_window_recognition.cpp
+    src/win/result_window_pin.cpp
     src/win/scroll_sampler.cpp
     src/win/recording_worker.cpp
     src/win/recording_session.cpp

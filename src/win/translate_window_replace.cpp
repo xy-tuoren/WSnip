@@ -18,6 +18,8 @@ void TranslateWindow::start_replacement() {
         status(L"请复制结果后手动粘贴。", L"Copy the result and paste it in the source app.");
         return;
     }
+    // Keep the translation available if verification in the source app fails.
+    pin_.await_activation();
     stop_speech();
     job_ = Job::Replacement;
     set_busy(true);

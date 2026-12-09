@@ -15,7 +15,7 @@ namespace wsnip::win {
 namespace {
 constexpr auto window_class = L"WSnip.Ocr";
 constexpr UINT_PTR fade_timer = 1;
-enum Button { Copy = 1, Review, Close, CopyTable, Codes, FormulaFormat, Engine, Recognize };
+enum Button { Copy = 1, Review, Close, CopyTable, Codes, FormulaFormat, Engine, Recognize, PinWindow };
 
 COLORREF rgb(D2D1_COLOR_F value) {
     return RGB(static_cast<BYTE>(value.r * 255), static_cast<BYTE>(value.g * 255), static_cast<BYTE>(value.b * 255));
@@ -26,7 +26,8 @@ void place(HWND window, Rect area) {
 }
 } // namespace
 
-OcrWindow::OcrWindow(HWND host, const Preferences& prefs, OcrMode mode) : host_(host), prefs_(prefs), mode_(mode) {}
+OcrWindow::OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, OcrMode mode)
+    : host_(host), prefs_(prefs), notice_(notice), mode_(mode) {}
 
 OcrWindow::~OcrWindow() {
     if (worker_.joinable()) {
@@ -76,6 +77,7 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
     engine_label_ = child(L"STATIC", prefs_.label(L"引擎", L"Engine"), SS_CENTERIMAGE);
     engine_ = child(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS, Button::Engine);
     recognize_ = child(L"BUTTON", prefs_.label(L"重识", L"Recognize again"), WS_TABSTOP, Button::Recognize);
+    if (!pin_.create(window_, Button::PinWindow, formula ? ResultWindowKind::Formula : ResultWindowKind::Ocr, prefs_)) return false;
     const auto source_label = panoramic_ ? prefs_.label(L"原图 · 滚轮或方向键查看", L"Source image · scroll or use arrows")
                                          : prefs_.label(L"原图", L"Source image");
     source_label_ = child(L"STATIC", source_label, SS_CENTERIMAGE | SS_ENDELLIPSIS);
@@ -132,7 +134,7 @@ void OcrWindow::appearance() {
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {engine_label_, engine_, recognize_, source_label_, preview_, text_label_, text_, status_,
-                         copy_, copy_table_, codes_button_, review_, close_})
+                         copy_, copy_table_, codes_button_, review_, close_, pin_.control()})
         SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     if (mode_ == OcrMode::Formula) {
         for (auto control : {formula_label_, formula_format_label_, formula_format_})
@@ -171,10 +173,14 @@ void OcrWindow::layout() {
     if (!reviewing_) return;
     const int middle = area.right / 2;
     const int engine_left = edge + dip(58, dpi_);
-    const int recognize_left = right - dip(138, dpi_);
+    const int button_limit = (right - edge) / 3;
+    const int pin_left = right - std::min(dip(110, dpi_), button_limit);
+    const int recognize_right = pin_left - gap;
+    const int recognize_left = recognize_right - std::min(dip(138, dpi_), button_limit);
     place(engine_label_, {edge, edge, engine_left - gap, edge + height});
     place(engine_, {engine_left, edge, std::max(engine_left + 1, recognize_left - gap), edge + dip(245, dpi_)});
-    place(recognize_, {recognize_left, edge, right, edge + height});
+    place(recognize_, {recognize_left, edge, recognize_right, edge + height});
+    place(pin_.control(), {pin_left, edge, right, edge + height});
     const int labels = edge + height + gap;
     const int top = labels + dip(24, dpi_);
     const int bottom = (footer_row ? footer : status_top) - gap;
@@ -199,6 +205,7 @@ void OcrWindow::layout() {
 void OcrWindow::show_review() {
     if (reviewing_) return;
     reviewing_ = true;
+    reload_pin();
     KillTimer(window_, fade_timer);
     RECT current{};
     GetWindowRect(window_, &current);
@@ -210,7 +217,7 @@ void OcrWindow::show_review() {
                  width, height, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     ShowWindow(review_, SW_HIDE);
     refresh_engines();
-    for (auto control : {engine_label_, engine_, recognize_, source_label_, preview_, text_label_, text_, copy_})
+    for (auto control : {engine_label_, engine_, recognize_, pin_.control(), source_label_, preview_, text_label_, text_, copy_})
         ShowWindow(control, SW_SHOWNA);
     if (mode_ == OcrMode::Formula) {
         for (auto control : {formula_label_, formula_preview_, formula_format_label_, formula_format_}) ShowWindow(control, SW_SHOWNA);
@@ -222,6 +229,10 @@ void OcrWindow::show_review() {
     layout();
     SetForegroundWindow(window_);
     SetFocus(text_);
+}
+
+void OcrWindow::reload_pin() {
+    if (reviewing_ && !closing_) pin_.reload();
 }
 
 void OcrWindow::layout_preview() {
@@ -342,9 +353,9 @@ void OcrWindow::copy_result(bool selection) {
         copied = copy_text(window_, wrapped);
     } else copied = copy_text(window_, value);
     if (copied) {
-        if (mode_ == OcrMode::Formula) status(L"LaTeX 已复制", L"LaTeX copied");
+        if (mode_ == OcrMode::Formula) finish_copy(L"LaTeX 已复制", L"LaTeX copied");
         else if (codes_ready_ && !reviewing_) status(L"文字已复制 · 可查看码结果", L"Text copied · codes are available");
-        else status(L"文字已复制", L"Text copied");
+        else finish_copy(L"文字已复制", L"Text copied");
         if (!reviewing_) SetTimer(window_, fade_timer, 2200, nullptr);
     } else {
         show_review();
@@ -357,8 +368,15 @@ void OcrWindow::copy_table() {
     const bool tsv = GetKeyState(VK_MENU) < 0;
     const auto text = format_ocr_table(*result_.table, tsv ? OcrTableFormat::Tsv : OcrTableFormat::Markdown);
     if (!copy_text(window_, text)) status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
-    else if (tsv) status(L"已复制 TSV 表格", L"TSV table copied");
-    else status(L"已复制 Markdown 表格", L"Markdown table copied");
+    else if (tsv) finish_copy(L"已复制 TSV 表格", L"TSV table copied");
+    else finish_copy(L"已复制 Markdown 表格", L"Markdown table copied");
+}
+
+void OcrWindow::finish_copy(const wchar_t* zh, const wchar_t* en) {
+    if (reviewing_ && mode_ == OcrMode::Text && !pin_.pinned()) {
+        close();
+        pin_.notify_copy(notice_, prefs_, zh, en);
+    } else status(zh, en);
 }
 
 void OcrWindow::update_formula_preview() {
@@ -393,7 +411,8 @@ void OcrWindow::show_codes(std::optional<size_t> index) {
     if (choice.command == BarcodeCommand::Open) {
         if (!done) status(L"无法打开链接", L"Could not open link");
     } else if (done) {
-        status(L"码内容已复制", L"Code copied");
+        finish_copy(L"码内容已复制", L"Code copied");
+        if (closing_) return;
         if (reviewing_) {
             preview_center_ = handle_point(codes_[index.value_or(choice.index)].bounds, Handle::None);
             active_line_.reset();
@@ -407,6 +426,7 @@ void OcrWindow::close() {
     closing_ = true;
     KillTimer(window_, fade_timer);
     KillTimer(window_, progress_timer);
+    pin_.await_activation();
     ShowWindow(window_, SW_HIDE);
     if (worker_.joinable()) worker_.request_stop();
     else PostMessageW(host_, ocr_window_closed, 0, reinterpret_cast<LPARAM>(window_));
@@ -437,9 +457,16 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
     case recognition_ready: ready(); return 0;
     case WM_CLOSE: close(); return 0;
+    case WM_ACTIVATE:
+        if (reviewing_ && !closing_) pin_.activation_changed(LOWORD(wp) != WA_INACTIVE && !HIWORD(wp));
+        break;
+    case WM_ACTIVATEAPP:
+        if (!wp && reviewing_ && !closing_) pin_.activation_changed(false);
+        break;
     case WM_TIMER:
         if (wp == fade_timer) close();
         if (wp == progress_timer) show_progress();
+        if (wp == ResultWindowPin::dismiss_timer && pin_.should_dismiss()) close();
         return 0;
     case WM_SIZE: layout(); return 0;
     case WM_GETMINMAXINFO: {
@@ -487,6 +514,9 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             case Button::Codes: show_codes(); return 0;
             case Button::Review: show_review(); return 0;
             case Button::Recognize: recognize_again(); return 0;
+            case Button::PinWindow:
+                if (!pin_.toggle()) status(L"无法保存窗口置顶状态。", L"Couldn't save the window pin setting.");
+                return 0;
             case Button::Close: close(); return 0;
             }
         }

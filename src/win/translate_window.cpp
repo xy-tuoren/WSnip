@@ -15,7 +15,7 @@ namespace {
 constexpr auto window_class = L"WSnip.Translate";
 enum Control {
     Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker,
-    ResultPicker, ComparisonPicker, History, Replace, FirstTask, Dictionary = FirstTask + 4, ReadWord, HideDefinition
+    ResultPicker, ComparisonPicker, History, Replace, FirstTask, Dictionary = FirstTask + 4, ReadWord, HideDefinition, PinWindow
 };
 constexpr int task_row_height = 34;
 constexpr std::pair<const wchar_t*, const wchar_t*> task_labels[] = {
@@ -31,7 +31,8 @@ COLORREF rgb(D2D1_COLOR_F color) {
 }
 } // namespace
 
-TranslateWindow::TranslateWindow(HWND host, const Preferences& prefs, TranslationHistory* history) : host_(host), prefs_(prefs), history_(history) {}
+TranslateWindow::TranslateWindow(HWND host, const Preferences& prefs, BriefNotice& notice, TranslationHistory* history)
+    : host_(host), prefs_(prefs), notice_(notice), history_(history) {}
 
 TranslateWindow::~TranslateWindow() {
     speech_.stop();
@@ -126,6 +127,9 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstr
         if (!replace_) return false;
         ShowWindow(replace_, SW_HIDE);
     }
+    if (!pin_.create(window_, PinWindow, screenshot ? ResultWindowKind::Ocr : ResultWindowKind::TextTranslation, prefs_)) return false;
+    reload_pin();
+    ShowWindow(pin_.control(), SW_SHOWNA);
     paste_ = child(L"BUTTON", prefs_.label(L"粘贴原文", L"Paste text"), WS_TABSTOP, Paste);
     settings_ = child(L"BUTTON", prefs_.label(L"服务设置", L"Service settings"), WS_TABSTOP, Service);
     translate_ = child(L"BUTTON", prefs_.label(L"翻译", L"Translate"), WS_TABSTOP, Translate);
@@ -356,9 +360,14 @@ void TranslateWindow::layout() {
         }
         result_edit(input_top);
     }
-    const int replacement_space = edit_target_ ? unit(145) + gap : 0;
-    if (edit_target_) place(replace_, w - edge - unit(145), status_top, unit(145), height);
-    place(status_, edge, status_top, w - edge * 2 - replacement_space, height);
+    const int pin_width = unit(112);
+    place(pin_.control(), w - edge - pin_width, status_top, pin_width, height);
+    int status_right = w - edge - pin_width - gap;
+    if (edit_target_) {
+        place(replace_, status_right - unit(145), status_top, unit(145), height);
+        status_right -= unit(145) + gap;
+    }
+    place(status_, edge, status_top, status_right - edge, height);
     const int space = unit(6);
     const int button = std::clamp((w - 2 * edge - 4 * space) / 5, 1, unit(128));
     place(paste_, edge, footer, button, height);
@@ -424,7 +433,7 @@ void TranslateWindow::appearance() {
     for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, to_, service_label_, services_, source_, translated_,
                          result_service_label_, result_services_, read_source_, read_result_, comparison_service_label_, comparison_services_,
                          comparison_label_, comparison_, status_, paste_, settings_, translate_, copy_, close_, image_label_, history_button_,
-                         dictionary_menu_, definition_label_, definition_, read_word_, hide_definition_})
+                         dictionary_menu_, definition_label_, definition_, read_word_, hide_definition_, pin_.control()})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     for (const auto control : task_buttons_)
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -442,14 +451,27 @@ void TranslateWindow::status(const wchar_t* zh, const wchar_t* en) {
 void TranslateWindow::close() {
     if (closing_) return;
     closing_ = true;
+    pin_.await_activation();
     stop_speech();
     ShowWindow(window_, SW_HIDE);
     if (worker_.joinable()) worker_.request_stop();
     else if (!dictionary_dialog_open_) PostMessageW(host_, translate_window_closed, 0, reinterpret_cast<LPARAM>(window_));
 }
 
+void TranslateWindow::reload_pin() {
+    if (pin_.control() && !closing_) pin_.reload();
+}
+
 bool TranslateWindow::route(MSG& message) {
     if (closing_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && GetKeyState(VK_CONTROL) >= 0 &&
+        (message.hwnd == source_ || message.hwnd == translated_ || message.hwnd == comparison_ || message.hwnd == definition_)) {
+        // Multiline edits request Tab themselves. Keep plain Tab for dialog navigation.
+        if (const auto next = GetNextDlgTabItem(window_, message.hwnd, GetKeyState(VK_SHIFT) < 0)) {
+            SetFocus(next);
+            return true;
+        }
+    }
     if (preview_ && panoramic_ && message.message == WM_MOUSEWHEEL && WindowFromPoint(message.pt) == preview_) {
         wheel_remainder_ += GET_WHEEL_DELTA_WPARAM(message.wParam);
         pan_preview(-(wheel_remainder_ / WHEEL_DELTA));
@@ -478,6 +500,18 @@ bool TranslateWindow::route(MSG& message) {
 
 LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
+    case WM_ACTIVATE:
+        if (pin_.control() && !closing_) pin_.activation_changed(LOWORD(wp) != WA_INACTIVE && !HIWORD(wp));
+        break;
+    case WM_ACTIVATEAPP:
+        if (!wp && pin_.control() && !closing_) pin_.activation_changed(false);
+        break;
+    case WM_TIMER:
+        if (wp == ResultWindowPin::dismiss_timer) {
+            if (pin_.should_dismiss() && !dictionary_dialog_open_ && job_ != Job::Replacement) close();
+            return 0;
+        }
+        break;
     case WM_SIZE: layout(); return 0;
     case WM_GETMINMAXINFO: {
         RECT bounds{};
@@ -581,6 +615,9 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         case HideDefinition: hide_definition(); return 0;
         case History: show_history(); return 0;
         case Replace: start_replacement(); return 0;
+        case PinWindow:
+            if (!pin_.toggle()) status(L"无法保存窗口置顶状态。", L"Couldn't save the window pin setting.");
+            return 0;
         case Close: close(); return 0;
         }
         break;

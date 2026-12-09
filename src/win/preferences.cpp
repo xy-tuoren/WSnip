@@ -7,6 +7,7 @@ namespace {
 constexpr auto product_key = L"Software\\WSnip";
 constexpr auto current_record = L"PreferencesV1";
 constexpr auto startup_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr std::array result_pins{L"OcrWindowPinned", L"FormulaWindowPinned", L"TextTranslationPinned"};
 constexpr std::array value_names{L"Region", L"Pin", L"Fullscreen", L"Delay", L"LastRegion", L"TogglePins", L"Recording", L"Shelf", L"Translation", L"TranslateReplace"};
 static_assert(value_names.size() == legacy_hotkey_count);
 
@@ -14,6 +15,15 @@ DWORD read_number(const wchar_t* name, DWORD fallback) {
     DWORD value{}, bytes = sizeof(value);
     return RegGetValueW(HKEY_CURRENT_USER, product_key, name, RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS
         ? value : fallback;
+}
+
+bool write_number(const wchar_t* name, DWORD value) {
+    HKEY key{};
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, product_key, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return false;
+    const auto status = RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value));
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS;
 }
 
 std::wstring read_string(const wchar_t* name, size_t maximum) {
@@ -107,13 +117,17 @@ bool Preferences::chinese() const {
 bool checks_for_updates_on_open() { return read_number(L"CheckForUpdatesOnOpen", 0) == 1; }
 
 bool set_checks_for_updates_on_open(bool enabled) {
-    HKEY key{};
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, product_key, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
-        return false;
-    const DWORD value = enabled ? 1 : 0;
-    const auto status = RegSetValueExW(key, L"CheckForUpdatesOnOpen", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value));
-    RegCloseKey(key);
-    return status == ERROR_SUCCESS;
+    return write_number(L"CheckForUpdatesOnOpen", enabled ? 1 : 0);
+}
+
+bool result_window_pinned(ResultWindowKind kind) {
+    const bool default_pin = kind == ResultWindowKind::Formula;
+    const auto value = read_number(result_pins[static_cast<size_t>(kind)], default_pin ? 1 : 0);
+    return value <= 1 ? value == 1 : default_pin;
+}
+
+bool set_result_window_pinned(ResultWindowKind kind, bool pinned) {
+    return write_number(result_pins[static_cast<size_t>(kind)], pinned ? 1 : 0);
 }
 
 bool launches_at_sign_in() {

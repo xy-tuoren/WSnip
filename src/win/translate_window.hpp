@@ -2,7 +2,7 @@
 
 #include "win/local_dictionary.hpp"
 #include "win/ocr_engine.hpp"
-#include "win/preferences.hpp"
+#include "win/result_window_pin.hpp"
 #include "win/speech_playback.hpp"
 #include "win/translation_history.hpp"
 #include "win/translation_selection.hpp"
@@ -17,13 +17,14 @@ inline constexpr UINT translate_window_closed = WM_APP + 55;
 
 class TranslateWindow {
 public:
-    TranslateWindow(HWND host, const Preferences& prefs, TranslationHistory* history = nullptr);
+    TranslateWindow(HWND host, const Preferences& prefs, BriefNotice& notice, TranslationHistory* history = nullptr);
     ~TranslateWindow();
     bool open(HWND foreground, Point anchor, Image image = {}, std::wstring expected_selection = {});
     bool route(MSG& message);
     HWND window() const { return window_; }
     void activate(std::optional<Point> anchor = {});
     void reload_services();
+    void reload_pin();
 
 private:
     enum class Job { Idle, Selection, Ocr, Translation, Replacement, Dictionary };
@@ -91,8 +92,10 @@ private:
 
     HWND host_{};
     const Preferences& prefs_;
+    BriefNotice& notice_;
     TranslationHistory* history_{};
     HWND window_{};
+    ResultWindowPin pin_;
     TextTask task_{TextTask::Translate};
     std::array<HWND, 4> task_buttons_{};
     HWND history_button_{};
