@@ -191,6 +191,21 @@ uint32_t mix(uint32_t a, uint32_t b, unsigned weight) {
     const auto ag = ((((a >> 8) & 0xff00ffu) * (256 - weight) + ((b >> 8) & 0xff00ffu) * weight + 0x800080u)) & 0xff00ff00u;
     return rb | ag;
 }
+CollagePlan capped_canvas(double width, double height, double requested_scale) {
+    const auto scale = std::min({requested_scale, max_collage_edge / width, max_collage_edge / height,
+                                 std::sqrt(max_collage_pixels / (width * height))});
+    auto size_at_scale = [&](double s) {
+        return Point{std::max(1, static_cast<int>(std::lround(width * s))),
+                     std::max(1, static_cast<int>(std::lround(height * s)))};
+    };
+    CollagePlan result{size_at_scale(scale), {}, scale};
+    if (static_cast<uint64_t>(result.size.x) * result.size.y > max_collage_pixels) {
+        // Reserve half a pixel on each edge before rounding the constrained size.
+        result.scale *= 1 - 0.501 / std::min(result.size.x, result.size.y);
+        result.size = size_at_scale(result.scale);
+    }
+    return result;
+}
 } // namespace
 
 CollagePlan plan_collage(std::span<const Point> inputs, const CollageOptions& options, double export_scale) {
@@ -199,24 +214,21 @@ CollagePlan plan_collage(std::span<const Point> inputs, const CollageOptions& op
     const double gap = std::clamp(options.gap, 0, 120), margin = std::clamp(options.margin, 0, 160);
     auto geometry = options.layout == CollageLayout::Grid ? grid(inputs, options, gap, margin) : strip(inputs, options, gap, margin);
     pad_aspect(geometry, options.aspect);
-    const auto scale = std::min({std::clamp(export_scale, 0.25, 2.0), max_collage_edge / geometry.width,
-                                 max_collage_edge / geometry.height, std::sqrt(max_collage_pixels / (geometry.width * geometry.height))});
-    auto size_at_scale = [&](double s) {
-        return Point{std::max(1, static_cast<int>(std::lround(geometry.width * s))),
-                     std::max(1, static_cast<int>(std::lround(geometry.height * s)))};
-    };
-    CollagePlan result{size_at_scale(scale), {}, scale};
-    if (static_cast<uint64_t>(result.size.x) * result.size.y > max_collage_pixels) {
-        // Reserve half a pixel on each edge before rounding the constrained size.
-        result.scale *= 1 - 0.501 / std::min(result.size.x, result.size.y);
-        result.size = size_at_scale(result.scale);
-    }
+    auto result = capped_canvas(geometry.width, geometry.height, std::clamp(export_scale, 0.25, 2.0));
     for (const auto& tile : geometry.tiles) {
         const auto bounds = pixel_rect(tile.x, tile.y, tile.width, tile.height, result.scale, result.size);
         const auto radius = static_cast<float>(std::min<double>(std::clamp(options.radius, 0, 64) * result.scale,
                                                                std::min(bounds.width(), bounds.height()) / 4.0));
         result.tiles.push_back({tile.crop, bounds, radius});
     }
+    return result;
+}
+
+CollagePlan plan_edited_collage(Point source, double source_scale, double export_scale) {
+    if (source.x <= 0 || source.y <= 0 || !std::isfinite(source_scale) || source_scale <= 0 || !std::isfinite(export_scale)) return {};
+    auto result = capped_canvas(source.x, source.y, std::clamp(export_scale, 0.25, 2.0) / source_scale);
+    result.scale *= source_scale;
+    result.tiles.push_back({{0, 0, source.x, source.y}, {0, 0, result.size.x, result.size.y}, 0});
     return result;
 }
 

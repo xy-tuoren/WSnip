@@ -196,12 +196,13 @@ void CollageStudio::layout() {
     place(control(Sources), edge, strip_top + units(30), left_width, units(91));
     ListView_SetIconSpacing(control(Sources), units(112), units(80));
     const int edit_width = units(89);
-    const int reset_width = edit_width + gap;
+    const int after_annotate = edge + left_width - edit_width - gap;
+    const int after_source = after_annotate - edit_width - gap;
     place(control(Annotate), edge + left_width - edit_width, height - units(42), edit_width, units(28));
-    for (const auto id : {EditSource, ResetEdits}) {
-        place(control(id), edge + left_width - edit_width - reset_width, height - units(42), edit_width, units(28));
-    }
-    place(status_, edge, height - units(40), std::max(0, left_width - edit_width - reset_width - gap), units(26));
+    place(control(EditSource), after_annotate - edit_width, height - units(42), edit_width, units(28));
+    place(control(ResetEdits), after_source - edit_width, height - units(42), edit_width, units(28));
+    const int status_right = annotated_ || discarded_annotation_ ? after_source - edit_width - gap : after_source;
+    place(status_, edge, height - units(40), std::max(0, status_right - edge), units(26));
 
     place(inspector_, side_x, edge, sidebar_width, height - units(60));
     layout_inspector();
@@ -384,7 +385,7 @@ void CollageStudio::update_controls() {
     if (!status_ || synchronizing_) return;
     const auto selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
     const bool editing = annotator_ || applying_or_opening_editor();
-    const bool editable = !annotated_ && !editing;
+    const bool editable = !editing;
     const bool can_add = can_add_sources();
     EnableWindow(control(Sources), editable);
     for (UINT id = Layout; id < Scale; ++id) EnableWindow(control(static_cast<Control>(id)), editable);
@@ -400,16 +401,19 @@ void CollageStudio::update_controls() {
     const bool ready = !editing && !output_plan_.tiles.empty() && sources_.empty() && !dialog_open_ && (work_ == Work::Idle || work_ == Work::Preview);
     for (auto id : {Copy, PinResult, Save, Annotate}) EnableWindow(control(id), ready);
     EnableWindow(control(EditSource), ready && editable && selected >= 0);
-    EnableWindow(control(ResetEdits), ready && annotated_ != nullptr);
-    ShowWindow(control(EditSource), !annotator_ && !annotated_ ? SW_SHOWNA : SW_HIDE);
-    ShowWindow(control(ResetEdits), !annotator_ && annotated_ ? SW_SHOWNA : SW_HIDE);
+    EnableWindow(control(ResetEdits), ready && (annotated_ || discarded_annotation_));
+    ShowWindow(control(EditSource), !annotator_ ? SW_SHOWNA : SW_HIDE);
+    SetWindowTextW(control(ResetEdits), annotated_ ? preferences_.label(L"清除标注", L"Clear edits") :
+                                                  preferences_.label(L"恢复标注", L"Restore edits"));
+    ShowWindow(control(ResetEdits), !annotator_ && (annotated_ || discarded_annotation_) ? SW_SHOWNA : SW_HIDE);
 }
 
 void CollageStudio::move_source(int delta) {
-    if (annotated_ || applying_or_opening_editor()) return;
+    if (applying_or_opening_editor()) return;
     const auto selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
     const auto target = selected + delta;
     if (selected < 0 || target < 0 || target >= static_cast<int>(prepared_.size())) return;
+    stash_annotation();
     std::swap(prepared_[static_cast<size_t>(selected)], prepared_[static_cast<size_t>(target)]);
     populate_sources(target);
     update_plan();
@@ -417,9 +421,10 @@ void CollageStudio::move_source(int delta) {
 }
 
 void CollageStudio::remove_source() {
-    if (annotated_ || applying_or_opening_editor()) return;
+    if (applying_or_opening_editor()) return;
     const auto selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
     if (selected < 0 || selected >= static_cast<int>(prepared_.size())) return;
+    stash_annotation();
     prepared_.erase(prepared_.begin() + selected);
     populate_sources(std::min(selected, static_cast<int>(prepared_.size()) - 1));
     update_plan();
@@ -466,6 +471,9 @@ void CollageStudio::paste_sources() {
 
 void CollageStudio::read_options(Control changed) {
     if (synchronizing_) return;
+    const auto prior_options = options_;
+    const auto prior_decoration = decoration_;
+    const auto prior_scale = export_scale_;
     const auto choice = [this](Control id, int fallback = 0) {
         const auto value = SendMessageW(control(id), CB_GETCURSEL, 0, 0);
         return value >= 0 ? static_cast<int>(value) : fallback;
@@ -493,6 +501,8 @@ void CollageStudio::read_options(Control changed) {
         decoration_.text.assign(text.data(), static_cast<size_t>(length));
     }
     export_scale_ = export_scales[static_cast<size_t>(choice(Scale, 3))];
+    if (options_ != prior_options || decoration_ != prior_decoration) stash_annotation();
+    else if (export_scale_ == prior_scale) return;
     update_plan();
     dispatch_pending();
 }
@@ -515,10 +525,17 @@ void CollageStudio::choose_custom_color() {
         return;
     }
     if (accepted) {
-        options_.custom_background = 0xff000000u | (static_cast<uint32_t>(GetRValue(color_picker.rgbResult)) << 16) |
+        const auto updated = 0xff000000u | (static_cast<uint32_t>(GetRValue(color_picker.rgbResult)) << 16) |
             (static_cast<uint32_t>(GetGValue(color_picker.rgbResult)) << 8) | GetBValue(color_picker.rgbResult);
-        SendMessageW(control(Background), CB_SETCURSEL, static_cast<WPARAM>(CollageBackground::Custom), 0);
-        read_options(Background);
+        if (options_.background != CollageBackground::Custom) {
+            options_.custom_background = updated;
+            SendMessageW(control(Background), CB_SETCURSEL, static_cast<WPARAM>(CollageBackground::Custom), 0);
+            read_options(Background);
+        } else if (updated != options_.custom_background) {
+            stash_annotation();
+            options_.custom_background = updated;
+            update_plan();
+        }
     }
     update_controls();
     dispatch_pending();
@@ -539,11 +556,21 @@ void CollageStudio::show_dimensions() {
 }
 
 void CollageStudio::update_plan() {
-    std::vector<Point> sizes;
-    sizes.reserve(prepared_.size());
-    for (const auto& input : prepared_) sizes.push_back(input->size);
-    output_plan_ = plan_collage(sizes, options_, export_scale_);
+    if (prepared_.empty()) {
+        annotated_.reset();
+        clear_annotation_backup();
+    }
+    if (annotated_) {
+        const auto& image = *annotated_->pixels;
+        output_plan_ = plan_edited_collage({image.width(), image.height()}, annotated_->scale, export_scale_);
+    } else {
+        std::vector<Point> sizes;
+        sizes.reserve(prepared_.size());
+        for (const auto& input : prepared_) sizes.push_back(input->size);
+        output_plan_ = plan_collage(sizes, options_, export_scale_);
+    }
     ++revision_;
+    layout();
     if (output_plan_.tiles.empty()) {
         preview_pending_ = false;
         preview_ = {};
@@ -589,11 +616,23 @@ bool CollageStudio::route(MSG& message) {
 LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
     case WM_CLOSE: close(); return 0;
+    case WM_TIMER:
+        if (wp == edit_backup_timer) {
+            const bool focused = GetFocus() == control(ResetEdits);
+            clear_annotation_backup();
+            if (focused && !annotator_) SetFocus(control(Annotate));
+            layout();
+            update_controls();
+        }
+        return 0;
     case work_ready: if (wp == work_id_) settle_work(); return 0;
     case overlay_done:
         if (annotator_ && annotator_->window() == reinterpret_cast<HWND>(lp)) settle_annotation();
         return 0;
     case WM_SIZE: layout(); return 0;
+    case WM_CONTEXTMENU:
+        if (reinterpret_cast<HWND>(wp) == control(Sources)) source_menu({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+        return 0;
     case WM_DROPFILES: {
         struct Drop { HDROP handle; ~Drop() { DragFinish(handle); } } drop{reinterpret_cast<HDROP>(wp)};
         if (can_add_sources()) add_files(dropped_files(drop.handle, max_collage_items + 1));

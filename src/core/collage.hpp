@@ -23,6 +23,7 @@ struct CollageOptions {
     int margin{32};
     int radius{14};
     bool shadow{true};
+    bool operator==(const CollageOptions&) const = default;
 };
 
 inline constexpr size_t max_collage_items = 24;
@@ -42,6 +43,7 @@ struct CollagePlan {
 };
 
 CollagePlan plan_collage(std::span<const Point> inputs, const CollageOptions& options, double export_scale);
+CollagePlan plan_edited_collage(Point source, double source_scale, double export_scale);
 CollagePlan fit_collage(const CollagePlan& plan, Point maximum);
 using CollagePixels = std::function<Image(size_t index, Rect crop, Point size)>;
 Image render_collage(const CollagePlan& plan, const CollageOptions& options, const CollagePixels& pixels,

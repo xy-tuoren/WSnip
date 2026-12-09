@@ -637,7 +637,7 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
         if (!save_dialog(host_, image, prefs_.folder, prefs_.format, prefs_.chinese()))
             report(L"无法保存截图。", L"Couldn't save the screenshot.");
         break;
-    case Output::Scroll: case Output::Record: return;
+    case Output::Scroll: case Output::Record: case Output::Rotate: case Output::Flip: return;
     }
     if (prefs_.capture_history) history_.record(std::move(image));
 }

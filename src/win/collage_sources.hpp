@@ -19,6 +19,7 @@ struct PreparedCollageSource {
     CollageSource source;
     Point size;
     Image preview;
+    std::shared_ptr<const PreparedCollageSource> original{};
 };
 
 PreparedCollageSource prepare_collage_source(IWICImagingFactory& wic, CollageSource source, std::stop_token stop = {});

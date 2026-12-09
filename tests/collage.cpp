@@ -72,6 +72,18 @@ void geometry() {
     check(plan_collage(std::array{Point{}}, options, 1).tiles.empty(), "Empty sources are not renderable");
 }
 
+void edited_output_geometry() {
+    const auto rotated = plan_edited_collage({240, 540}, 0.5, 1);
+    check(rotated.size == Point{480, 1080} && rotated.scale == 1 &&
+          rotated.tiles.front().crop == Rect{0, 0, 240, 540}, "Edited export scales both axes from the saved crop or rotation");
+    const auto reduced = plan_edited_collage({640, 480}, 2, 0.25);
+    check(reduced.size == Point{80, 60}, "Edited collages can use the entire export scale range");
+    const auto capped = plan_edited_collage({6000, 3000}, 0.5, 2);
+    check(static_cast<uint64_t>(capped.size.x) * capped.size.y <= max_collage_pixels &&
+          std::abs(capped.size.x / static_cast<double>(capped.size.y) - 2.0) < 0.001,
+          "Pixel budgets scale the cropped result uniformly");
+}
+
 void pixels() {
     auto options = plain();
     options.gap = 1;
@@ -119,5 +131,6 @@ void pixels() {
 
 int main() {
     geometry();
+    edited_output_geometry();
     pixels();
 }

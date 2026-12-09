@@ -311,11 +311,17 @@ void layout() {
         check(bar.hit(handle_point(bar.frame(Item::Color4), Handle::None)) == Item::Color4, "style palette hit target");
         const Rect studio{0, 0, dip(640, dpi), dip(450, dpi)};
         const Rect fitted{dip(28, dpi), dip(16, dpi), dip(600, dpi), dip(340, dpi)};
-        const auto inline_bar = layout_toolbar(fitted, studio, dpi, true, false, false, true);
+        const auto inline_bar = layout_toolbar(fitted, studio, dpi, true, false, ToolbarUse::CollageSource);
         check(intersect(inline_bar.main, studio) == inline_bar.main && intersect(inline_bar.style, studio) == inline_bar.style &&
-              !inline_bar.frame(Item::Copy).empty() && !inline_bar.frame(Item::Cancel).empty() &&
-              inline_bar.frame(Item::Pin).empty() && inline_bar.frame(Item::Record).empty() && inline_bar.frame(Item::MatchWindow).empty(),
+              !inline_bar.frame(Item::Apply).empty() && !inline_bar.frame(Item::Cancel).empty() &&
+              !inline_bar.frame(Item::Crop).empty() && !inline_bar.frame(Item::Rotate).empty() && !inline_bar.frame(Item::Flip).empty() &&
+              inline_bar.frame(Item::Save).empty() && inline_bar.frame(Item::Pin).empty() && inline_bar.frame(Item::Record).empty(),
               "Embedded collage toolbar keeps annotation actions within the workspace");
+        const auto collage_bar = layout_toolbar(fitted, studio, dpi, true, false, ToolbarUse::CollageResult);
+        check(intersect(collage_bar.main, studio) == collage_bar.main && !collage_bar.frame(Item::Apply).empty() &&
+              !collage_bar.frame(Item::Save).empty() && !collage_bar.frame(Item::Pin).empty() &&
+              !collage_bar.frame(Item::Clipboard).empty() && collage_bar.frame(Item::LongShot).empty(),
+              "Composition toolbar includes separate apply and export actions at both DPI values");
     }
 }
 

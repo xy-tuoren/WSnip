@@ -16,6 +16,7 @@ struct CollageText {
     std::wstring text;
     bool chinese{};
     bool active() const { return badge != CollageBadge::None || watermark != CollageWatermark::None; }
+    bool operator==(const CollageText&) const = default;
 };
 
 bool decorate_collage(IWICImagingFactory& wic, Image& image, const CollagePlan& plan, const CollageOptions& options,

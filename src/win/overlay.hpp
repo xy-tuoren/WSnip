@@ -8,7 +8,7 @@
 
 namespace wsnip::win {
 
-enum class Output { Copy, Pin, Save, SaveAs, Apply, Scroll, Record };
+enum class Output { Copy, Pin, Save, SaveAs, Apply, Scroll, Record, Rotate, Flip };
 
 struct SelectionResult {
     Output action;
@@ -23,6 +23,14 @@ struct AnnotationEdit {
     Document document;
     int radius;
     std::wstring watermark;
+    bool changed;
+};
+
+struct InlineEditor {
+    HWND parent{};
+    bool source{};
+    bool transformed{};
+    explicit operator bool() const { return parent != nullptr; }
 };
 
 class Overlay {
@@ -31,7 +39,7 @@ public:
             const Preferences& preferences, bool pin_on_enter, bool editing_pin = false,
             bool cropping_pin = false, std::optional<Output> start_action = {});
     ~Overlay();
-    bool open(Rect initial = {}, HWND parent = nullptr);
+    bool open(Rect initial = {}, InlineEditor inline_editor = {});
     std::optional<SelectionResult> take_result() { return std::move(result_); }
     std::optional<AnnotationEdit> take_edit() { return std::move(edit_); }
     HWND window() const { return hwnd_; }
@@ -79,7 +87,8 @@ private:
     Image frozen_;
     Image proxy_;
     Rect image_frame_;
-    bool embedded_{};
+    InlineEditor embedded_;
+    std::optional<Rect> crop_before_;
     ComPtr<IAccPropServices> accessibility_;
     const Preferences& prefs_;
     bool editing_pin_{};

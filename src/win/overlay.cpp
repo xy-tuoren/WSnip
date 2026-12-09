@@ -72,9 +72,10 @@ Overlay::~Overlay() {
     if (editor_font_) DeleteObject(editor_font_);
 }
 
-bool Overlay::open(Rect initial, HWND parent) {
+bool Overlay::open(Rect initial, InlineEditor inline_editor) {
     if (frozen_.empty() || !graphics_.open()) return false;
-    embedded_ = parent != nullptr;
+    embedded_ = inline_editor;
+    const auto parent = inline_editor.parent;
     if (embedded_) {
         const Point size{frozen_.width(), frozen_.height()};
         if (std::max(size.x, size.y) > 2048) {
@@ -157,7 +158,8 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: press(client_cursor(hwnd_)); return 0;
     case WM_LBUTTONUP: release(client_cursor(hwnd_)); return 0;
     case WM_LBUTTONDBLCLK:
-        if (selected_ && document_.marks()[*selected_]->tool == Tool::Text) begin_text(cursor_, selected_);
+        if (crop_before_) { cancel_drag(); act(Item::Crop); }
+        else if (selected_ && document_.marks()[*selected_]->tool == Tool::Text) begin_text(cursor_, selected_);
         else if (tools_.active == Tool::Select && selection_.contains(image_point(client_cursor(hwnd_))))
             finish(start_action_.value_or(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy));
         return 0;
@@ -195,7 +197,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             auto value = LoadCursorW(nullptr, IDC_CROSS);
             if (layout_.hit(mouse)) value = LoadCursorW(nullptr, IDC_HAND);
             else if (tools_.active == Tool::Select) {
-                const auto grip = hit_handle(selection_, p, image_units(7));
+                const auto grip = !embedded_ || crop_before_ ? hit_handle(selection_, p, image_units(7)) : Handle::None;
                 if (grip != Handle::None) value = resize_cursor(grip);
                 else if (selection_.contains(p)) value = LoadCursorW(nullptr, IDC_SIZEALL);
             } else if (tools_.active == Tool::Text && selection_.contains(p)) value = LoadCursorW(nullptr, IDC_IBEAM);
@@ -213,9 +215,8 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
 
 void Overlay::announce_focus() const {
     if (!accessibility_) return;
-    const auto label = !tools_.focus ? prefs_.label(L"拼图标注画布", L"Collage annotation canvas")
-        : *tools_.focus == Item::Copy ? prefs_.label(L"应用标注", L"Apply annotations")
-        : item_label(*tools_.focus, prefs_.chinese());
+    const auto label = tools_.focus ? item_label(*tools_.focus, prefs_.chinese())
+        : prefs_.label(L"拼图标注画布", L"Collage annotation canvas");
     accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_name, label);
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd_, OBJID_CLIENT, CHILDID_SELF);
 }
@@ -266,10 +267,11 @@ void Overlay::refresh_layout() {
         available_ = rect(client);
         const auto scale = static_cast<int>(GetDpiForWindow(hwnd_));
         const int margin = dip(20, scale);
-        const Rect stage{margin, margin, available_.right - margin, available_.bottom - dip(103, scale)};
+        const Rect stage{margin, margin, available_.right - dip(47, scale), available_.bottom - dip(103, scale)};
         image_frame_ = aspect_fit_rect(stage, {frozen_.width(), frozen_.height()});
-        layout_ = layout_toolbar(window_rect(selection_), available_, scale, tools_.active != Tool::Select,
-                                 tools_.pin_on_enter, false, true);
+        const auto target = selection_.empty() ? image_frame_ : window_rect(selection_);
+        layout_ = layout_toolbar(target, available_, scale, tools_.active != Tool::Select, false,
+                                 embedded_.source ? ToolbarUse::CollageSource : ToolbarUse::CollageResult);
         return;
     }
     const auto center = selection_.empty() ? cursor_ : handle_point(selection_, Handle::None);
@@ -280,7 +282,7 @@ void Overlay::refresh_layout() {
     const bool showing_toolbar = !selection_.empty() && drag_ != Drag::MakeSelection &&
         drag_ != Drag::MoveSelection && drag_ != Drag::ResizeSelection;
     layout_ = layout_toolbar(showing_toolbar ? selection_ : Rect{}, available_, scale,
-                             tools_.active != Tool::Select, tools_.pin_on_enter, !editing_pin_);
+                             tools_.active != Tool::Select, tools_.pin_on_enter, editing_pin_ ? ToolbarUse::Pin : ToolbarUse::Capture);
 }
 
 void Overlay::update_selection(Rect value) {
@@ -322,7 +324,8 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
         const auto target = tools_.hover ? *tools_.hover : *tools_.focus;
         area = layout_.frame(target);
         caption = item_label(target, prefs_.chinese());
-        if (editing_pin_ && (target == Item::Pin || target == Item::Copy)) caption = prefs_.label(L"应用修改 · Enter", L"Apply edits · Enter");
+        if (!embedded_ && editing_pin_ && (target == Item::Pin || target == Item::Copy))
+            caption = prefs_.label(L"应用修改 · Enter", L"Apply edits · Enter");
     } else if (invalid_region_ || selection_.empty()) {
         if (invalid_region_) caption = *invalid_region_ == Output::Scroll
             ? prefs_.label(L"请在单屏内框选至少 48 × 64 DIP，并留出操作栏空间。", L"Select at least 48 × 64 on one display and leave room for the controls.")
@@ -403,12 +406,13 @@ void Overlay::paint() {
     if (embedded_) {
         target.SetTransform(D2D1::Matrix3x2F::Identity());
         target.PopAxisAlignedClip();
-        if (cropping_pin_) paint_selection(pen, window_rect(active), available_, dpi(), palette_,
+        if (crop_before_) paint_selection(pen, window_rect(active), available_, dpi(), palette_,
             selection_.empty() || drag_ == Drag::MakeSelection, prefs_.chinese(), {active.width(), active.height()});
     } else paint_selection(pen, active, available_, dpi(), palette_, selection_.empty() || drag_ == Drag::MakeSelection, prefs_.chinese());
     tools_.undo = document_.can_undo();
     tools_.redo = document_.can_redo();
     tools_.rounded = radius_ != 0;
+    tools_.cropping = crop_before_.has_value();
     paint_toolbar(pen, layout_, tools_, palette_, prefs_.chinese(), editing_pin_);
     paint_tip(pen, window_point(cursor_));
     target.PopAxisAlignedClip();
@@ -438,6 +442,14 @@ void Overlay::press(Point mouse) {
     cursor_ = p;
     anchor_ = p;
     before_ = selection_;
+    if (embedded_ && crop_before_) {
+        handle_ = hit_handle(selection_, p, image_units(7));
+        if (handle_ != Handle::None) drag_ = Drag::ResizeSelection;
+        else if (selection_.contains(p) && selection_ != frozen_.bounds() && !down(VK_SHIFT)) drag_ = Drag::MoveSelection;
+        else drag_ = Drag::MakeSelection;
+        SetCapture(hwnd_);
+        return;
+    }
     const auto prior_mark = hit_mark_box();
     if (!selection_.empty() && tools_.active == Tool::Select) {
         const auto grip = hit_handle(selection_, p, image_units(7));
@@ -571,6 +583,7 @@ void Overlay::switch_tool(Tool tool) {
 
 void Overlay::act(Item item) {
     if (const auto tool = tool_for(item)) {
+        crop_before_.reset();
         switch_tool(tools_.active == *tool ? Tool::Select : *tool);
         return;
     }
@@ -580,8 +593,20 @@ void Overlay::act(Item item) {
         switch (item) {
         case Item::Undo: document_.undo(); selected_.reset(); break;
         case Item::Redo: document_.redo(); selected_.reset(); break;
-        case Item::Pin: finish(editing_pin_ ? Output::Apply : Output::Pin); return;
+        case Item::Pin: finish(editing_pin_ && !embedded_ ? Output::Apply : Output::Pin); return;
         case Item::Copy: finish(editing_pin_ ? Output::Apply : Output::Copy); return;
+        case Item::Apply: finish(Output::Apply); return;
+        case Item::Clipboard: finish(Output::Copy); return;
+        case Item::Crop:
+            if (crop_before_) crop_before_.reset();
+            else {
+                crop_before_ = selection_;
+                selected_.reset();
+                switch_tool(Tool::Select);
+            }
+            break;
+        case Item::Rotate: finish(Output::Rotate); return;
+        case Item::Flip: finish(Output::Flip); return;
         case Item::LongShot: if (!editing_pin_) finish(Output::Scroll); return;
         case Item::Record: if (!editing_pin_) finish(Output::Record); return;
         case Item::Save: finish(down(VK_SHIFT) ? Output::SaveAs : Output::Save); return;
@@ -606,6 +631,11 @@ void Overlay::key(UINT key_code) {
     const bool shift = down(VK_SHIFT);
     if (key_code == VK_ESCAPE) {
         if (drag_ != Drag::None) cancel_drag();
+        else if (crop_before_) {
+            const auto previous = *crop_before_;
+            crop_before_.reset();
+            update_selection(previous);
+        }
         else finish({});
         return;
     }
@@ -628,7 +658,7 @@ void Overlay::key(UINT key_code) {
     if (!control && (key_code == 'I' || key_code == 'X')) { copy_inspection(key_code == 'X'); return; }
     if (selection_.empty() && key_code == VK_RETURN && !tentative_.empty()) update_selection(tentative_);
     if (selection_.empty()) return;
-    if (key_code >= VK_LEFT && key_code <= VK_DOWN && (!editing_pin_ || cropping_pin_)) {
+    if (key_code >= VK_LEFT && key_code <= VK_DOWN && (!editing_pin_ || cropping_pin_ || crop_before_)) {
         Point delta{};
         const int amount = shift ? 10 : 1;
         if (key_code == VK_LEFT) delta.x = -amount;
@@ -644,13 +674,13 @@ void Overlay::key(UINT key_code) {
     if (control) {
         if (key_code == 'Z') act(shift ? Item::Redo : Item::Undo);
         else if (key_code == 'Y') act(Item::Redo);
-        else if (key_code == 'S') finish(shift ? Output::SaveAs : Output::Save);
+        else if (key_code == 'S' && !embedded_.source) finish(shift ? Output::SaveAs : Output::Save);
         else if (key_code == 'C' && selected_) copied_mark_ = *document_.marks()[*selected_];
-        else if (key_code == 'C') finish(Output::Copy);
+        else if (key_code == 'C' && !embedded_.source) finish(Output::Copy);
         else if ((key_code == 'V' && copied_mark_) || (key_code == 'D' && selected_)) {
             auto mark = key_code == 'V' ? *copied_mark_ : *document_.marks()[*selected_];
             if (mark.tool == Tool::Number) mark.number = document_.next_number();
-            document_.push(mark.moved({dip(8, dpi()), dip(8, dpi())}));
+            document_.push(mark.moved({image_units(8), image_units(8)}));
             selected_ = document_.marks().size() - 1;
             invalidate(unite(selection_, ui_bounds()));
         }
@@ -658,14 +688,17 @@ void Overlay::key(UINT key_code) {
     }
     switch (key_code) {
     case VK_RETURN:
-        if (start_action_) finish(start_action_);
+        if (crop_before_) act(Item::Crop);
+        else if (start_action_) finish(start_action_);
         else if (shift && !editing_pin_) act(Item::MatchWindow);
         else finish(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy);
         break;
-    case 'C': finish(Output::Copy); break;
-    case 'P': act(Item::Pin); break;
-    case 'S': act(Item::Save); break;
-    case 'F': act(Item::MatchWindow); break;
+    case 'C': if (!embedded_.source) finish(Output::Copy); break;
+    case 'P': if (!embedded_.source) act(Item::Pin); break;
+    case 'S': if (!embedded_.source) act(Item::Save); break;
+    case 'F': act(embedded_ ? Item::Flip : Item::MatchWindow); break;
+    case 'K': if (embedded_) act(Item::Crop); break;
+    case 'R': if (embedded_) act(Item::Rotate); break;
     case 'B': act(Item::Radius); break;
     case 'J': act(Item::Watermark); break;
     case '0': switch_tool(Tool::Select); break;
@@ -806,9 +839,12 @@ void Overlay::finish(std::optional<Output> action) {
             end_text(true);
             const auto watermark = tools_.watermark ? std::wstring_view(prefs_.watermark) : std::wstring_view{};
             if (embedded_) {
-                const bool has_edits = !document_.marks().empty() || radius_ || !watermark.empty() || selection_ != frozen_.bounds();
-                if (has_edits || *action == Output::Save || *action == Output::SaveAs)
-                    edit_ = AnnotationEdit{*action, std::move(frozen_), selection_, std::move(document_), radius_, std::wstring(watermark)};
+                const bool changed = embedded_.transformed || !document_.marks().empty() || radius_ ||
+                    !watermark.empty() || selection_ != frozen_.bounds();
+                if (changed || *action != Output::Apply) {
+                    edit_ = AnnotationEdit{*action, std::move(frozen_), selection_, std::move(document_), radius_,
+                                           std::wstring(watermark), changed};
+                }
             } else {
                 auto image = render_export(graphics_, frozen_, selection_, document_, {radius_, watermark});
                 result_ = SelectionResult{*action, std::move(image), selection_.offset(screen_.left, screen_.top)};

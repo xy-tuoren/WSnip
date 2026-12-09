@@ -27,6 +27,7 @@ public:
 
 private:
     static constexpr UINT work_ready = WM_APP + 43;
+    static constexpr UINT_PTR edit_backup_timer = 1;
     enum Control : UINT { Sources = 300, Add, Paste, Remove, Earlier, Later, Layout, Columns, Alignment, Aspect, Background, CustomColor,
                           Gap, Margin, Radius, Shadow, Badge, Watermark, WatermarkText, Scale, Copy, PinResult, Save, Annotate, EditSource, ResetEdits, Last = ResetEdits };
     enum class Work { Idle, Prepare, Preview, Copy, Pin, Save, Annotate, AnnotateSource, ApplyEdits };
@@ -52,18 +53,22 @@ private:
     void read_options(Control changed);
     void move_source(int delta);
     void remove_source();
+    void source_menu(POINT where);
+    void revert_source();
     void add_files(std::span<const std::filesystem::path> paths);
     void choose_files();
     void paste_sources();
     bool can_add_sources() const;
     void status(const wchar_t* zh, const wchar_t* en);
     void show_dimensions();
-    bool enter_annotation(Image image);
+    bool enter_annotation(Image image, bool transformed = false);
     bool applying_or_opening_editor() const;
     void edit_source();
     bool apply_annotation_image();
     void settle_annotation();
     void reset_annotation();
+    void stash_annotation();
+    void clear_annotation_backup();
     void update_plan();
     void dispatch_pending();
     void request_export(Work work);
@@ -104,9 +109,16 @@ private:
     CollagePlan output_plan_;
     Image preview_;
     std::unique_ptr<Overlay> annotator_;
-    std::shared_ptr<const Image> annotated_;
+    struct EditedCollage {
+        std::shared_ptr<const Image> pixels;
+        double scale;
+    };
+    std::optional<EditedCollage> annotated_;
+    std::optional<EditedCollage> discarded_annotation_;
     std::optional<size_t> editing_source_;
+    double editing_scale_{1};
     Output after_apply_{Output::Apply};
+    bool applying_changes_{};
     uint64_t revision_{};
     uint64_t work_revision_{};
     UINT_PTR work_id_{};
