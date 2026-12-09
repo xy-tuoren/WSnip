@@ -8,6 +8,8 @@
 namespace wsnip::win {
 namespace {
 constexpr auto class_name = L"WSnip.PinGlow";
+constexpr auto grip_class = L"WSnip.PinResizeBand";
+constexpr int grip_outer_dip = 4;
 
 LRESULT CALLBACK glow_message(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
@@ -17,14 +19,29 @@ LRESULT CALLBACK glow_message(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     }
 }
 
-HWND create_side(HWND pin) {
+HWND create_side(HWND pin, WNDPROC grip_proc) {
     WNDCLASSW cls{};
     cls.hInstance = GetModuleHandleW(nullptr);
-    cls.lpfnWndProc = glow_message;
-    cls.lpszClassName = class_name;
+    cls.lpfnWndProc = grip_proc ? grip_proc : glow_message;
+    cls.lpszClassName = grip_proc ? grip_class : class_name;
     if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return nullptr;
-    return CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
-                           class_name, nullptr, WS_POPUP, 0, 0, 0, 0, pin, nullptr, cls.hInstance, nullptr);
+    const DWORD style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED;
+    return CreateWindowExW(grip_proc ? style : style | WS_EX_TRANSPARENT,
+                           cls.lpszClassName, nullptr, WS_POPUP, 0, 0, 0, 0, pin, nullptr, cls.hInstance, nullptr);
+}
+
+int contour_radius(Rect image, double ratio) {
+    const auto half = std::min(image.width(), image.height()) / 2;
+    return static_cast<int>(std::lround(half * ratio));
+}
+
+double axis_offset(double pixel_center, int lower, int upper, int radius) {
+    return std::max(lower + radius - pixel_center, pixel_center - (upper - radius));
+}
+
+double contour_distance(double x, double y, int radius) {
+    if (radius && x > 0 && y > 0) return std::sqrt(x * x + y * y) - radius;
+    return std::max(x, y) - radius;
 }
 
 uint32_t premultiplied(double alpha, double red, double green, double blue) {
@@ -65,17 +82,19 @@ std::vector<uint32_t> glow_palette(PinGlow::Mode mode, int percent, int dpi, int
     return colors;
 }
 
-void draw_side(BgraDib& dib, Point size, Rect image, int radius, const std::vector<uint32_t>& colors) {
-    const auto radius_f = static_cast<double>(radius);
+void draw_side(BgraDib& dib, Point size, Rect image, int radius, const std::vector<uint32_t>& colors, int grip_pad) {
     for (int y = 0; y < size.y; ++y) {
         auto* line = dib.pixels() + static_cast<size_t>(y) * size.x;
-        const double py = y + 0.5;
-        const double dy = std::max({image.top + radius_f - py, py - (image.bottom - radius_f), 0.0});
+        const double dy = axis_offset(y + 0.5, image.top, image.bottom, radius);
         for (int x = 0; x < size.x; ++x) {
-            const double px = x + 0.5;
-            const double dx = std::max({image.left + radius_f - px, px - (image.right - radius_f), 0.0});
-            const double distance = (dx > 0 && dy > 0 ? std::sqrt(dx * dx + dy * dy) : std::max(dx, dy)) - radius_f;
-            // The decoration is confined to the outside of the image contour.
+            const double dx = axis_offset(x + 0.5, image.left, image.right, radius);
+            const double distance = contour_distance(dx, dy, radius);
+            if (grip_pad) {
+                // Layered windows route input only on nonzero alpha pixels. A separate mask
+                // lets the wider glow remain click-through even at high opacity.
+                line[x] = distance > 0 && distance <= grip_pad ? 0x01000000u : 0;
+                continue;
+            }
             const auto index = static_cast<size_t>(std::max(0.0, distance * 4.0 + 0.5));
             line[x] = index < colors.size() ? colors[index] : 0;
         }
@@ -86,7 +105,12 @@ void draw_side(BgraDib& dib, Point size, Rect image, int radius, const std::vect
 PinGlow::~PinGlow() { reset(); }
 
 void PinGlow::reset() {
-    for (auto& side : sides_) {
+    reset_sides(grips_);
+    reset_sides(sides_);
+}
+
+void PinGlow::reset_sides(Perimeter& sides) {
+    for (auto& side : sides) {
         const auto window = side.window;
         side = {};
         if (window) DestroyWindow(window);
@@ -94,68 +118,105 @@ void PinGlow::reset() {
 }
 
 void PinGlow::update(HWND pin, Rect image, int dpi, double corner_ratio, Mode mode, int percent, BYTE opacity) {
-    if (image.empty() || (mode == Mode::Idle && percent == 0)) { reset(); return; }
+    if (image.empty()) { reset(); return; }
     const bool contrast = high_contrast();
     const auto outline = contrast ? GetSysColor(mode == Mode::Idle ? COLOR_WINDOWTEXT : COLOR_HIGHLIGHT) : COLORREF{};
-    const int half = std::min(image.width(), image.height()) / 2;
-    const int radius = static_cast<int>(std::lround(half * corner_ratio));
+    const int radius = contour_radius(image, corner_ratio);
     const Style style{dpi, radius, mode, percent, opacity, contrast, outline};
-    const int pad = dip(contrast ? 2 : 14, dpi);
-    const auto outer = image.inflated(pad);
     const auto desktop = desktop_bounds();
     // Monitor and resize events can repeat even when these strips did not change.
     // Position-only updates reuse the system's layered surfaces. The image stays
     // on its own window, so rectangular pins use buffers proportional to the perimeter.
     const int top = image.top + radius;
     const int bottom = std::max(top, image.bottom - radius);
-    const std::array bounds{
-        Rect{outer.left, outer.top, outer.right, top}, Rect{outer.left, bottom, outer.right, outer.bottom},
-        Rect{outer.left, top, image.left, bottom}, Rect{image.right, top, outer.right, bottom},
-    };
-    std::vector<uint32_t> colors;
     BgraDib pixels;
-    for (size_t i = 0; i < sides_.size(); ++i) {
-        auto& side = sides_[i];
-        const auto screen = intersect(bounds[i], desktop);
-        if (screen.empty()) {
-            if (side.window) DestroyWindow(side.window);
-            side = {};
-            continue;
-        }
-        const auto content = image.offset(-screen.left, -screen.top);
-        const Point size{screen.width(), screen.height()};
-        if (side.window && style == style_ && content == side.image &&
-            size == Point{side.screen.width(), side.screen.height()}) {
-            if (screen != side.screen && SetWindowPos(side.window, nullptr, screen.left, screen.top, 0, 0,
-                                                       SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE)) side.screen = screen;
-            continue;
-        }
-        if (!side.window) side.window = create_side(pin);
-        if (!side.window) continue;
-        if (pixels.resize(size)) {
-            if (colors.empty()) colors = glow_palette(mode, percent, dpi, pad, contrast, outline);
-            draw_side(pixels, size, content, radius, colors);
-            POINT to{screen.left, screen.top}, from{};
-            SIZE dimensions{size.x, size.y};
-            BLENDFUNCTION blend{AC_SRC_OVER, 0, opacity, AC_SRC_ALPHA};
-            if (UpdateLayeredWindow(side.window, nullptr, &to, &dimensions, pixels.dc(), &from, 0, &blend, ULW_ALPHA)) {
-                if (!IsWindowVisible(side.window)) {
-                    // Owned topmost popups start at the front of the topmost band.
-                    // Place each strip next to its pin so a pin above it covers the glow.
-                    const auto above_pin = GetWindow(pin, GW_HWNDPREV);
-                    const UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
-                    SetWindowPos(side.window, above_pin ? above_pin : HWND_TOPMOST, 0, 0, 0, 0,
-                                 flags | (above_pin == side.window ? SWP_NOZORDER : 0));
-                }
-                side.screen = screen;
-                side.image = content;
+    const auto update_sides = [&](Perimeter& sides, int pad, WNDPROC grip_proc, bool reuse) {
+        const auto outer = image.inflated(pad);
+        const std::array bounds{
+            Rect{outer.left, outer.top, outer.right, top}, Rect{outer.left, bottom, outer.right, outer.bottom},
+            Rect{outer.left, top, image.left, bottom}, Rect{image.right, top, outer.right, bottom},
+        };
+        std::vector<uint32_t> colors;
+        for (size_t i = 0; i < sides.size(); ++i) {
+            auto& side = sides[i];
+            const auto screen = intersect(bounds[i], desktop);
+            if (screen.empty()) {
+                if (side.window) DestroyWindow(side.window);
+                side = {};
                 continue;
             }
+            const auto content = image.offset(-screen.left, -screen.top);
+            const Point size{screen.width(), screen.height()};
+            if (side.window && reuse && content == side.image &&
+                size == Point{side.screen.width(), side.screen.height()}) {
+                if (screen != side.screen && SetWindowPos(side.window, nullptr, screen.left, screen.top, 0, 0,
+                                                           SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE)) side.screen = screen;
+                continue;
+            }
+            if (!side.window) side.window = create_side(pin, grip_proc);
+            if (!side.window) continue;
+            if (pixels.resize(size)) {
+                if (!grip_proc && colors.empty()) colors = glow_palette(mode, percent, dpi, pad, contrast, outline);
+                draw_side(pixels, size, content, radius, colors, grip_proc ? pad : 0);
+                POINT to{screen.left, screen.top}, from{};
+                SIZE dimensions{size.x, size.y};
+                BLENDFUNCTION blend{AC_SRC_OVER, 0, grip_proc ? BYTE{255} : opacity, AC_SRC_ALPHA};
+                if (UpdateLayeredWindow(side.window, nullptr, &to, &dimensions, pixels.dc(), &from, 0, &blend, ULW_ALPHA)) {
+                    if (!IsWindowVisible(side.window)) {
+                        // Keep owned popups next to their pin so a pin above it covers both bands.
+                        const auto above_pin = GetWindow(pin, GW_HWNDPREV);
+                        const UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+                        SetWindowPos(side.window, above_pin ? above_pin : HWND_TOPMOST, 0, 0, 0, 0,
+                                     flags | (above_pin == side.window ? SWP_NOZORDER : 0));
+                    }
+                    side.screen = screen;
+                    side.image = content;
+                    continue;
+                }
+            }
+            DestroyWindow(side.window);
+            side = {};
         }
-        DestroyWindow(side.window);
-        side = {};
-    }
+    };
+    if (mode != Mode::Idle || percent != 0)
+        update_sides(sides_, dip(contrast ? 2 : 14, dpi), nullptr, style == style_);
+    else reset_sides(sides_);
+    if (mode != Mode::Passthrough)
+        update_sides(grips_, dip(grip_outer_dip, dpi), grip_proc_, style.dpi == style_.dpi && style.radius == style_.radius);
+    else reset_sides(grips_);
     style_ = style;
+}
+
+Handle pin_resize_grip(Rect image, Point pointer, int dpi, double corner_ratio) {
+    const int reach = dip(grip_outer_dip, dpi);
+    if (image.empty() || !image.inflated(reach).contains(pointer)) return Handle::None;
+    const int half = std::max(1, (std::min(image.width(), image.height()) - 1) / 2);
+    const int corner = std::min(dip(14, dpi), half);
+    const int edge = std::min(dip(7, dpi), half);
+    const bool west = pointer.x < image.left + image.width() / 2;
+    const bool north = pointer.y < image.top + image.height() / 2;
+    const auto horizontal = west ? Handle::W : Handle::E;
+    const auto vertical = north ? Handle::N : Handle::S;
+    const auto diagonal = north ? (west ? Handle::NW : Handle::NE) : (west ? Handle::SW : Handle::SE);
+    const double x = pointer.x + 0.5, y = pointer.y + 0.5;
+    const double dx = west ? x - image.left : image.right - x;
+    const double dy = north ? y - image.top : image.bottom - y;
+    const int radius = contour_radius(image, corner_ratio);
+    if (radius > 0 && dx < radius && dy < radius) {
+        const double from_center_x = radius - dx, from_center_y = radius - dy;
+        const auto distance = contour_distance(from_center_x, from_center_y, radius);
+        if (distance > reach || distance < -std::max(edge, std::min(dip(11, dpi), corner))) return Handle::None;
+        constexpr double tangent = 0.245; // tan(0.24 radians) at the join with a straight edge.
+        if (radius > corner) {
+            if (from_center_y < from_center_x * tangent) return horizontal;
+            if (from_center_x < from_center_y * tangent) return vertical;
+        }
+        return diagonal;
+    }
+    if (dx <= corner && dy <= corner && (radius == 0 || dx <= edge || dy <= edge)) return diagonal;
+    if (dx <= edge) return horizontal;
+    if (dy <= edge) return vertical;
+    return Handle::None;
 }
 
 double pin_corner_ratio(const Image& image) {

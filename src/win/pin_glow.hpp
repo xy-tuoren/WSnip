@@ -8,7 +8,7 @@ class PinGlow {
 public:
     enum class Mode { Idle, Active, Passthrough };
 
-    PinGlow() = default;
+    explicit PinGlow(WNDPROC grip_proc) : grip_proc_(grip_proc) {}
     ~PinGlow();
     PinGlow(const PinGlow&) = delete;
     PinGlow& operator=(const PinGlow&) = delete;
@@ -31,11 +31,16 @@ private:
         Rect screen;
         Rect image;
     };
-    std::array<Side, 4> sides_{};
+    using Perimeter = std::array<Side, 4>;
+    static void reset_sides(Perimeter& sides);
+    Perimeter sides_{};
+    Perimeter grips_{};
+    WNDPROC grip_proc_;
     Style style_{};
 };
 
 // Recognize the rounded edges of a cropped screenshot from its alpha channel.
 double pin_corner_ratio(const Image& image);
+Handle pin_resize_grip(Rect image, Point pointer, int dpi, double corner_ratio);
 
 } // namespace wsnip::win

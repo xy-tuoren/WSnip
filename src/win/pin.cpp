@@ -156,6 +156,7 @@ void Pin::show(bool visible) {
         InvalidateRect(hwnd_, nullptr, FALSE);
     } else {
         ShowWindow(hwnd_, SW_HIDE);
+        if (GetCapture() == hwnd_) ReleaseCapture();
         hide_tools();
         reset_text();
         glow_.reset();
@@ -167,6 +168,7 @@ void Pin::show(bool visible) {
 void Pin::set_passthrough(bool enabled) {
     if (!hwnd_) return;
     if (enabled && !passthrough_) {
+        if (GetCapture() == hwnd_) ReleaseCapture();
         hide_tools();
         reset_text();
         tracking_tools_ = false;
@@ -226,6 +228,7 @@ LRESULT CALLBACK Pin::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!pin) return DefWindowProcW(hwnd, msg, wp, lp);
     if (msg == WM_NCDESTROY) {
         pin->reset_text();
+        pin->glow_.reset();
         pin->hwnd_ = nullptr;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -236,6 +239,55 @@ LRESULT CALLBACK Pin::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         pin->close();
         return msg == WM_NCCREATE ? FALSE : 0;
     }
+}
+
+LRESULT CALLBACK Pin::dispatch_resize_band(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
+    const auto owner = GetWindow(window, GW_OWNER);
+    auto* pin = reinterpret_cast<Pin*>(GetWindowLongPtrW(owner, GWLP_USERDATA));
+    if (!pin) return DefWindowProcW(window, msg, wp, lp);
+    if (msg == WM_NCDESTROY && pin->hovered_resize_band_ == window) pin->hovered_resize_band_ = nullptr;
+    try {
+        switch (msg) {
+        case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case WM_NCHITTEST: return pin->passthrough_ || pin->closed_ ? HTTRANSPARENT : HTCLIENT;
+        case WM_SETCURSOR:
+            SetCursor(cursor_for(pin->resize_grip(pin->capture_bounds(), screen_cursor())));
+            return TRUE;
+        case WM_MOUSEMOVE:
+            if (pin->hovered_resize_band_ != window) {
+                TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, window, 0};
+                if (TrackMouseEvent(&tracking)) pin->hovered_resize_band_ = window;
+                pin->show_tools();
+                pin->update_glow();
+            }
+            return 0;
+        case WM_MOUSELEAVE:
+            if (pin->hovered_resize_band_ == window) {
+                pin->hovered_resize_band_ = nullptr;
+                pin->defer_hiding_tools();
+                if (!pin->toolbar_) pin->update_glow();
+            }
+            return 0;
+        case WM_LBUTTONDOWN: {
+            const auto frame = pin->capture_bounds();
+            const auto cursor = screen_cursor();
+            const auto grip = pin->resize_grip(frame, cursor);
+            if (grip == Handle::None || pin->passthrough_ || pin->closed_) return 0;
+            pin->hide_tools();
+            pin->anchor_ = cursor;
+            pin->start_ = frame;
+            pin->grip_ = grip;
+            pin->begin_move_or_resize();
+            return 0;
+        }
+        case WM_MOUSEWHEEL: case WM_CONTEXTMENU:
+            return SendMessageW(owner, msg, wp, lp);
+        }
+    } catch (...) {
+        pin->close();
+        return 0;
+    }
+    return DefWindowProcW(window, msg, wp, lp);
 }
 
 LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
@@ -262,7 +314,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (LOWORD(lp) == HTCLIENT) {
             const auto frame = capture_bounds();
             const auto pointer = screen_cursor();
-            const auto handle = resize_grip(frame, pointer);
+            const auto handle = drag_ == Drag::Move ? grip_ : resize_grip(frame, pointer);
             const bool over_text = handle == Handle::None && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_CONTROL) >= 0 &&
                 text_hit({pointer.x - frame.left, pointer.y - frame.top}).has_value();
             SetCursor(drag_ == Drag::Text || (drag_ == Drag::None && over_text) ? LoadCursorW(nullptr, IDC_IBEAM) : cursor_for(handle));
@@ -291,10 +343,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
         }
-        clear_text_selection();
-        drag_ = Drag::Move;
-        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        SetCapture(hwnd_);
+        begin_move_or_resize();
         return 0;
     }
     case WM_MOUSEHOVER:
@@ -334,7 +383,10 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (GetCapture() == hwnd_) ReleaseCapture();
         update_glow();
         return 0;
-    case WM_CAPTURECHANGED: case WM_CANCELMODE:
+    case WM_CANCELMODE:
+        if (GetCapture() == hwnd_) ReleaseCapture();
+        [[fallthrough]];
+    case WM_CAPTURECHANGED:
         drag_ = Drag::None;
         update_glow();
         return 0;
@@ -357,13 +409,8 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 Handle Pin::resize_grip(Rect frame, Point pointer) const {
-    const int tolerance = dip(9, static_cast<int>(GetDpiForWindow(hwnd_)));
-    if (const auto handle = hit_handle(frame, pointer, tolerance); handle != Handle::None) return handle;
-    if (pointer.x <= frame.left + tolerance) return Handle::W;
-    if (pointer.x >= frame.right - tolerance) return Handle::E;
-    if (pointer.y <= frame.top + tolerance) return Handle::N;
-    if (pointer.y >= frame.bottom - tolerance) return Handle::S;
-    return Handle::None;
+    const int dpi = static_cast<int>(GetDpiForWindow(hwnd_));
+    return pin_resize_grip(frame, pointer, dpi > 0 ? dpi : 96, corner_ratio_);
 }
 
 void Pin::paint() {
@@ -412,7 +459,7 @@ bool Pin::present_alpha() {
 
 void Pin::update_glow() {
     if (closed_ || !hwnd_ || !IsWindowVisible(hwnd_)) { glow_.reset(); return; }
-    const bool active = tracking_tools_ || toolbar_ || drag_ != Drag::None || GetForegroundWindow() == hwnd_;
+    const bool active = tracking_tools_ || hovered_resize_band_ || toolbar_ || drag_ != Drag::None || GetForegroundWindow() == hwnd_;
     const auto mode = passthrough_ ? PinGlow::Mode::Passthrough : active ? PinGlow::Mode::Active : PinGlow::Mode::Idle;
     const int dpi = static_cast<int>(GetDpiForWindow(hwnd_));
     glow_.update(hwnd_, capture_bounds(), dpi > 0 ? dpi : 96, corner_ratio_, mode, glow_percent_, static_cast<BYTE>(opacity_));
@@ -562,6 +609,14 @@ void Pin::zoom(int delta, Point location) {
     SetWindowPos(hwnd_, nullptr, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
 }
 
+void Pin::begin_move_or_resize() {
+    clear_text_selection();
+    drag_ = Drag::Move;
+    SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetCapture(hwnd_);
+    if (GetCapture() != hwnd_) drag_ = Drag::None;
+}
+
 void Pin::drag_to(Point cursor) {
     const Point delta{cursor.x - anchor_.x, cursor.y - anchor_.y};
     if (grip_ == Handle::None) {
@@ -577,7 +632,8 @@ void Pin::drag_to(Point cursor) {
         SetWindowPos(hwnd_, nullptr, frame.left, frame.top, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
         return;
     }
-    const auto end = resize(start_, grip_, cursor, desktop_bounds().inflated(2048));
+    const auto edge = handle_point(start_, grip_);
+    const auto end = resize(start_, grip_, {edge.x + delta.x, edge.y + delta.y}, desktop_bounds().inflated(2048));
     const auto width_scale = static_cast<double>(std::max(1, end.width())) /
                              std::max(1, start_.width());
     const auto height_scale = static_cast<double>(std::max(1, end.height())) /

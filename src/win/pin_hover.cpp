@@ -24,7 +24,7 @@ COLORREF rgb(D2D1_COLOR_F c) {
 
 void Pin::show_tools(bool keyboard) {
     if (passthrough_ || closed_ || drag_ != Drag::None || !IsWindowVisible(hwnd_)) return;
-    if (!tracking_tools_ && !keyboard) {
+    if (!tracking_tools_ && !keyboard && !hovered_resize_band_) {
         track_leave(hwnd_);
         tracking_tools_ = true;
         update_glow();
@@ -128,7 +128,7 @@ void Pin::check_tools_pointer() {
     if (!toolbar_ || dragging_from_tools_ || GetForegroundWindow() == toolbar_) return;
     const auto cursor = screen_cursor();
     const auto exposed = GetAncestor(WindowFromPoint({cursor.x, cursor.y}), GA_ROOT);
-    if (exposed != hwnd_ && exposed != toolbar_) hide_tools();
+    if (exposed != hwnd_ && exposed != toolbar_ && (!hovered_resize_band_ || exposed != hovered_resize_band_)) hide_tools();
 }
 
 LRESULT CALLBACK Pin::dispatch_tools(HWND window, UINT msg, WPARAM wp, LPARAM lp) {

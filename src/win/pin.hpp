@@ -36,6 +36,7 @@ private:
     static constexpr UINT text_ready = WM_APP + 1;
     static constexpr UINT_PTR hide_tools_timer = 1;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK dispatch_resize_band(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     void paint();
     bool present_alpha();
@@ -52,6 +53,7 @@ private:
     static LRESULT CALLBACK dispatch_tool_button(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT tools_message(UINT msg, WPARAM wp, LPARAM lp);
     void zoom(int delta, Point location);
+    void begin_move_or_resize();
     void drag_to(Point cursor);
     void begin_png_drag();
     void refresh_bitmap();
@@ -80,6 +82,7 @@ private:
     HWND toolbar_{};
     HWND tooltips_{};
     HWND hovered_tool_{};
+    HWND hovered_resize_band_{};
     ComPtr<ID2D1DCRenderTarget> tool_renderer_;
     bool tracking_tools_{};
     bool dragging_from_tools_{};
@@ -90,7 +93,7 @@ private:
     GlowChanged glow_changed_;
     Graphics graphics_;
     WindowSurface surface_;
-    PinGlow glow_;
+    PinGlow glow_{dispatch_resize_band};
     int glow_percent_{};
     double corner_ratio_{};
     bool alpha_{};

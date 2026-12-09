@@ -109,6 +109,14 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     move({94, 125});
     SetForegroundWindow(host);
     const Point near_left{place.left - 1, center(place).y};
+    const Point far_left{place.left - dip(6, static_cast<int>(GetDpiForWindow(host))), center(place).y};
+    const auto window_at = [](Point p) { return WindowFromPoint({p.x, p.y}); };
+    const auto hit_band = [&](Point p) {
+        const auto hit = window_at(p);
+        wchar_t name[32]{};
+        return hit && GetWindow(hit, GW_OWNER) == pin.window() && GetClassNameW(hit, name, 32) &&
+            wcscmp(name, L"WSnip.PinResizeBand") == 0;
+    };
     const auto pixel = [](Point p) {
         DwmFlush();
         const auto dc = GetDC(nullptr);
@@ -118,8 +126,10 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
         return result;
     };
     const auto backdrop = pixel(near_left);
-    const auto left_target = WindowFromPoint({near_left.x, near_left.y});
-    const auto center_target = WindowFromPoint({center(place).x, center(place).y});
+    const auto near_target = window_at(near_left);
+    const auto far_target = window_at(far_left);
+    const auto corner_target = window_at({place.left, place.top});
+    const auto center_target = window_at(center(place));
     require(pin.open(place), "Open rounded pin with glow");
     pump(80);
     RECT frame{};
@@ -127,8 +137,41 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     require(rect(frame) == place, "Glow leaves the pin's original pixel rectangle unchanged");
     const auto idle = pixel(near_left);
     require(idle != backdrop, "Idle glow is visible just outside the image");
-    require(WindowFromPoint({near_left.x, near_left.y}) == left_target, "Glow strips leave underlying windows reachable");
+    require(hit_band(near_left), "The outer four DIP take resize input");
+    require(window_at(far_left) == far_target, "The glow beyond the resize band stays click-through");
+    require(window_at({place.left, place.top}) == corner_target, "A transparent corner outside the round grip stays click-through");
     require(pixel(center(place)) == RGB(145, 70, 48), "Glow leaves interior image pixels untouched");
+
+    for (const int dpi : {96, 144}) {
+        const auto bounds = place.offset(-500, -500);
+        const auto reach = dip(4, dpi);
+        require(pin_resize_grip(bounds, {bounds.left - reach, center(bounds).y}, dpi, 0) == Handle::W,
+                "The square grip spans four DIP at each scale on a negative origin");
+        require(pin_resize_grip(bounds, {bounds.left - reach - 1, center(bounds).y}, dpi, 0) == Handle::None,
+                "The hit region stops outside the four DIP band");
+        for (const auto edge : handles)
+            require(pin_resize_grip(bounds, handle_point(bounds, edge, 24), dpi, expected) == edge,
+                    "Each rounded corner and edge selects the matching resize direction");
+        require(pin_resize_grip(bounds, center(bounds), dpi, expected) == Handle::None, "The center is free for text and movement");
+    }
+
+    move(near_left);
+    CURSORINFO cursor{};
+    cursor.cbSize = sizeof(cursor);
+    require(GetCursorInfo(&cursor) && cursor.hCursor == LoadCursorW(nullptr, IDC_SIZEWE), "Exterior edge shows a resize cursor");
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    mouse(MOUSEEVENTF_LEFTUP);
+    GetWindowRect(pin.window(), &frame);
+    require(rect(frame) == place, "Clicking the outer band does not resize the pin");
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    move({near_left.x - 30, near_left.y});
+    mouse(MOUSEEVENTF_LEFTUP);
+    GetWindowRect(pin.window(), &frame);
+    const int resized_height = MulDiv(place.height(), place.width() + 30, place.width());
+    require(frame.left == place.left - 30 && frame.right == place.right && frame.bottom - frame.top == resized_height,
+            "An exterior drag preserves aspect ratio and moves the grabbed edge by the pointer delta");
+    require(GetCapture() == nullptr && GetForegroundWindow() == host, "Exterior resize releases capture without activating the pin");
+    SetWindowPos(pin.window(), nullptr, place.left, place.top, place.width(), place.height(), SWP_NOACTIVATE | SWP_NOZORDER);
 
     move(center(place));
     const auto active = pixel(near_left);
@@ -150,28 +193,31 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     pump(60);
     const auto ghost = pixel(near_left);
     require(high_contrast() ? ghost != backdrop : (ghost != active && GetBValue(ghost) > GetRValue(ghost)), "Click-through mode keeps a softer blue outline");
-    require(WindowFromPoint({center(place).x, center(place).y}) == center_target, "Click-through reaches the window below the pin");
+    require(window_at(center(place)) == center_target && window_at(near_left) == near_target,
+            "Click-through releases the image and resize band to the window below");
     pin.show(false);
     pump(60);
     struct GlowSurfaces { HWND pin; bool found; } surfaces{pin.window(), false};
     EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM value) -> BOOL {
         auto& result = *reinterpret_cast<GlowSurfaces*>(value);
         wchar_t name[32]{};
-        if (GetWindow(window, GW_OWNER) == result.pin && GetClassNameW(window, name, 32) && wcscmp(name, L"WSnip.PinGlow") == 0) {
+        if (GetWindow(window, GW_OWNER) == result.pin && GetClassNameW(window, name, 32) &&
+            (wcscmp(name, L"WSnip.PinGlow") == 0 || wcscmp(name, L"WSnip.PinResizeBand") == 0)) {
             result.found = true;
             return FALSE;
         }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&surfaces));
     require(!surfaces.found && !IsWindowVisible(pin.window()), "Hiding a pin destroys the glow surfaces");
-    const auto hidden_backdrop = pixel(near_left);
+    const auto hidden_backdrop = pixel(far_left);
     pin.set_passthrough(false);
     prefs.pin_glow_percent = 0;
     move({94, 125});
     pin.reload_glow_preference();
     pin.show(true);
     pump(60);
-    require(pixel(near_left) == hidden_backdrop, "A zero-strength preference suppresses idle glow");
+    require(pixel(far_left) == hidden_backdrop, "A zero-strength preference suppresses idle glow");
+    require(hit_band(near_left), "Zero idle glow keeps the exterior resize band available");
     Pin above(host, Image(88, 96, 0xff186048u), prefs);
     require(above.open({153, 210, 241, 306}), "Open a second pin overlapping the first pin's edge");
     pump(50);
@@ -179,9 +225,18 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     require(front_pixel == RGB(24, 96, 72), "The newer pin is above the first one's edge");
     move(center(place));
     require(pixel(near_left) == front_pixel, "The first pin's hover glow stays below the pin in front");
+    require(window_at(near_left) == above.window(), "A rear pin's resize band leaves the pin in front reachable");
     require(pixel({place.right, center(place).y}) != pixel({place.right + 16, center(place).y}),
             "Hover retains a visible outline at zero idle strength");
-    std::cout << "Pin glow passes rounded alpha, idle and hover visuals, adjustment, click-through, stacking and hide\n";
+    const auto center_before_snap = center(place);
+    RECT other{};
+    GetWindowRect(above.window(), &other);
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    move({center_before_snap.x + other.right - place.left + 3, center_before_snap.y});
+    mouse(MOUSEEVENTF_LEFTUP);
+    GetWindowRect(pin.window(), &frame);
+    require(frame.left == other.right && rect(frame).width() == place.width(), "Moving a pin snaps the actual image edges together");
+    std::cout << "Pin glow and exterior resize pass rounded alpha, DPI geometry, cursor, drag, click-through, stacking and hide\n";
 }
 
 void pin_round(HWND host, const Image& input, const OcrResult& ocr, const Preferences& prefs, bool transparent) {
