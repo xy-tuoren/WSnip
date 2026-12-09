@@ -65,6 +65,25 @@ int test_tone_map() {
         !require(!tone_map_scrgb(padded, pitch, output.first(output_pitch), output_pitch, size, 2.0f), "Truncated destination accepted") ||
         !require(!tone_map_scrgb(padded, pitch, output, output_pitch, size, std::numeric_limits<float>::quiet_NaN()), "Invalid white level accepted") ||
         !require(image.row(1)[1] == 0xffffffff, "Invalid input modified the previous image")) return 1;
+
+    constexpr std::array edges{HalfPixel{0x4400, 0x4400, 0x4400, 0}, HalfPixel{0x3400, 0, 0, 0x3800},
+        HalfPixel{0x3800, 0x3800, 0x3800, 0x3800}, HalfPixel{0x3c00, 0x3c00, 0x3c00, 0x3c00},
+        HalfPixel{0x4400, 0x4400, 0x4400, 0x7e00}};
+    std::array<uint32_t, edges.size()> mapped{};
+    const auto pixels_in = std::as_bytes(std::span(edges));
+    const auto pixels_out = std::as_writable_bytes(std::span(mapped));
+    if (!require(tone_map_scrgb(pixels_in, pixels_in.size(), pixels_out, pixels_out.size(),
+                               {static_cast<int>(edges.size()), 1}, 1.0f, ScrgbAlpha::Premultiplied), "Premultiplied window rows failed") ||
+        !require(mapped[0] == 0 && mapped[4] == 0, "Zero and invalid alpha must not leak hidden colors") ||
+        !require(mapped[1] == 0x805e0000 && mapped[2] == 0x80808080, "Map linear color before premultiplying in sRGB") ||
+        !require(mapped[3] == 0xffffffff, "Hidden highlights must not dim opaque SDR white")) return 1;
+
+    constexpr std::array translucent_peaks{HalfPixel{0x3800, 0x3800, 0x3800, 0x3800}, HalfPixel{0x3c00, 0x3c00, 0x3c00, 0x3800}};
+    const auto peaks = std::as_bytes(std::span(translucent_peaks));
+    if (!require(tone_map_scrgb(peaks, peaks.size(), pixels_out, pixels_out.size(), {2, 1}, 1.0f, ScrgbAlpha::Premultiplied),
+                 "Translucent HDR window rows failed") ||
+        !require(mapped[0] < mapped[1] && mapped[1] <= 0x80808080 && (mapped[0] >> 24) == 128 && (mapped[1] >> 24) == 128,
+                 "Translucent highlights stay distinct and retain opacity")) return 1;
     return 0;
 }
 

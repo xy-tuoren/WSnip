@@ -109,8 +109,9 @@ bool read_frame(capture::IDirect3D11CaptureFrame& frame, Rect crop, DXGI_FORMAT 
     return read({{crop.width(), crop.height()}, {static_cast<const std::byte*>(mapped.pData), size}, mapped.RowPitch});
 }
 
-bool read_capture_item(HWND window, HMONITOR monitor, Rect crop, Point expected_size, ULONGLONG deadline,
+bool read_capture_item(HWND window, HMONITOR monitor, Rect crop, Point expected_size, dx::DirectXPixelFormat pixel_format, ULONGLONG deadline,
                        const FrameReader& read) {
+    if (GetTickCount64() >= deadline) return false;
     if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return false;
     struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
 
@@ -123,9 +124,6 @@ bool read_capture_item(HWND window, HMONITOR monitor, Rect crop, Point expected_
     if (FAILED(created) || !item || FAILED(item->get_Size(&size)) ||
         !capture_pixel_count({0, 0, size.Width, size.Height})) return false;
     if (monitor && (size.Width != expected_size.x || size.Height != expected_size.y)) return false;
-    const auto pixel_format = monitor ? dx::DirectXPixelFormat_R16G16B16A16Float
-                                      : dx::DirectXPixelFormat_B8G8R8A8UIntNormalized;
-
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGIDevice> dxgi;
@@ -158,7 +156,7 @@ bool read_capture_item(HWND window, HMONITOR monitor, Rect crop, Point expected_
     } subscription{*pool.value.Get(), token};
     if (FAILED(session.value->StartCapture())) return false;
 
-    if (!deadline) deadline = GetTickCount64() + 450;
+    if (window) deadline = std::min(deadline, GetTickCount64() + 450);
     // The frame and all surface references must be released before the pool.
     CaptureResource<capture::IDirect3D11CaptureFrame> frame;
     while (!frame.value) {
@@ -193,13 +191,15 @@ size_t capture_pixel_count(Rect bounds) {
     return area <= Image::max_pixels ? static_cast<size_t>(area) : 0;
 }
 
-bool read_graphics_window(HWND window, const FrameReader& read) {
-    return window && read_capture_item(window, nullptr, {}, {}, 0, read);
+bool read_graphics_window(HWND window, bool hdr, ULONGLONG deadline, const FrameReader& read) {
+    const auto format = hdr ? dx::DirectXPixelFormat_R16G16B16A16Float : dx::DirectXPixelFormat_B8G8R8A8UIntNormalized;
+    return window && read_capture_item(window, nullptr, {}, {}, format, deadline, read);
 }
 
 bool read_graphics_hdr_monitor(HMONITOR monitor, Rect crop, Point display_size, ULONGLONG deadline,
                                const FrameReader& read) {
-    return monitor && GetTickCount64() < deadline && read_capture_item(nullptr, monitor, crop, display_size, deadline, read);
+    return monitor && read_capture_item(nullptr, monitor, crop, display_size,
+                                        dx::DirectXPixelFormat_R16G16B16A16Float, deadline, read);
 }
 
 } // namespace wsnip::win

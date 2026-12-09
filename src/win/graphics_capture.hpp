@@ -17,7 +17,7 @@ struct MappedGraphicsFrame {
 using FrameReader = std::function<bool(const MappedGraphicsFrame&)>;
 
 size_t capture_pixel_count(Rect bounds);
-bool read_graphics_window(HWND window, const FrameReader& read);
+bool read_graphics_window(HWND window, bool hdr, ULONGLONG deadline, const FrameReader& read);
 bool read_graphics_hdr_monitor(HMONITOR monitor, Rect crop, Point display_size, ULONGLONG deadline,
                                const FrameReader& read);
 

@@ -35,6 +35,12 @@ float positive_half(uint16_t sample) {
     return std::ldexp(static_cast<float>(1024 + fraction), exponent - 25);
 }
 
+float opacity(uint16_t sample) {
+    if (sample >= half_infinity) return 0.0f;
+    if (sample >= 0x3c00) return 1.0f;
+    return positive_half(sample);
+}
+
 uint8_t srgb(float linear) {
     linear = std::min(linear, 1.0f);
     const auto encoded = linear <= 0.0031308f ? 12.92f * linear : 1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
@@ -46,25 +52,33 @@ struct ToneTable {
     uint8_t encoded;
 };
 
-bool has_highlights(std::span<const std::byte> source, size_t pitch, Point size, uint16_t threshold) {
+bool has_highlights(std::span<const std::byte> source, size_t pitch, Point size, uint16_t threshold,
+                    std::span<const ToneTable> table, bool preserve_alpha) {
     for (int y = 0; y < size.y; ++y) {
         const auto* row = source.data() + static_cast<size_t>(y) * pitch;
         for (int x = 0; x < size.x; ++x) {
             const auto pixel = read_pixel(row, static_cast<size_t>(x));
-            if (std::max({pixel.red, pixel.green, pixel.blue}) >= threshold) return true;
+            const auto peak = std::max({pixel.red, pixel.green, pixel.blue});
+            if (!preserve_alpha || pixel.alpha == 0x3c00) {
+                if (peak >= threshold) return true;
+            } else {
+                const auto alpha = opacity(pixel.alpha);
+                if (alpha > 0.0f && table[peak].linear > highlight_threshold * alpha) return true;
+            }
         }
     }
     return false;
 }
 
-uint32_t rgb(uint8_t red, uint8_t green, uint8_t blue) {
-    return 0xff000000u | (static_cast<uint32_t>(red) << 16) | (static_cast<uint32_t>(green) << 8) | blue;
+uint32_t bgra(uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha = 255) {
+    return (static_cast<uint32_t>(alpha) << 24) | (static_cast<uint32_t>(red) << 16) |
+           (static_cast<uint32_t>(green) << 8) | blue;
 }
 
 } // namespace
 
 bool tone_map_scrgb(std::span<const std::byte> source, size_t source_pitch, std::span<std::byte> destination,
-                    size_t destination_pitch, Point size, float sdr_white) {
+                    size_t destination_pitch, Point size, float sdr_white, ScrgbAlpha alpha_mode) {
     if (size.x <= 0 || size.y <= 0 || !std::isfinite(sdr_white) || sdr_white < 0.01f || sdr_white > 125.0f) return false;
     const auto rows_fit = [size](size_t capacity, size_t pitch, size_t pixel_bytes) {
         const auto row_bytes = static_cast<size_t>(size.x) * pixel_bytes;
@@ -83,13 +97,14 @@ bool tone_map_scrgb(std::span<const std::byte> source, size_t source_pitch, std:
     }
     // Desktop apps made of SDR pixels retain their full tonal range. Reserve
     // room near white only when the captured crop actually contains highlights.
-    const bool compress = has_highlights(source, source_pitch, size, threshold);
-    std::array<uint8_t, srgb_steps + 1> compressed{};
-    if (compress) {
-        for (size_t i = 0; i <= srgb_steps; ++i) compressed[i] = srgb(static_cast<float>(i) / srgb_steps);
+    const bool preserve_alpha = alpha_mode == ScrgbAlpha::Premultiplied;
+    const bool compress = has_highlights(source, source_pitch, size, threshold, table, preserve_alpha);
+    std::array<uint8_t, srgb_steps + 1> encoded{};
+    if (compress || preserve_alpha) {
+        for (size_t i = 0; i <= srgb_steps; ++i) encoded[i] = srgb(static_cast<float>(i) / srgb_steps);
     }
-    const auto quantize = [&compressed](float linear) {
-        return compressed[static_cast<size_t>(std::min(linear, 1.0f) * srgb_steps + 0.5f)];
+    const auto quantize = [&encoded](float linear) {
+        return encoded[static_cast<size_t>(std::min(linear, 1.0f) * srgb_steps + 0.5f)];
     };
 
     for (int y = 0; y < size.y; ++y) {
@@ -97,17 +112,31 @@ bool tone_map_scrgb(std::span<const std::byte> source, size_t source_pitch, std:
         auto* output = destination.data() + static_cast<size_t>(y) * destination_pitch;
         for (int x = 0; x < size.x; ++x) {
             const auto pixel = read_pixel(row, static_cast<size_t>(x));
-            const auto& red = table[pixel.red];
-            const auto& green = table[pixel.green];
-            const auto& blue = table[pixel.blue];
-            const auto peak = std::max({red.linear, green.linear, blue.linear});
-            auto mapped_pixel = rgb(red.encoded, green.encoded, blue.encoded);
-            if (compress && peak > shoulder_start) {
-                constexpr float headroom = 1.0f - shoulder_start;
-                const auto excess = peak - shoulder_start;
-                const auto mapped = shoulder_start + headroom * excess / (headroom + excess);
-                const auto scale = mapped / peak;
-                mapped_pixel = rgb(quantize(red.linear * scale), quantize(green.linear * scale), quantize(blue.linear * scale));
+            const float alpha = preserve_alpha ? opacity(pixel.alpha) : 1.0f;
+            uint32_t mapped_pixel{};
+            if (alpha > 0.0f) {
+                const auto& red = table[pixel.red];
+                const auto& green = table[pixel.green];
+                const auto& blue = table[pixel.blue];
+                // Half floats carry linear premultiplied RGB. The SDR conversion and highlight
+                // shoulder operate on the color independently of the window edge opacity.
+                float scale = alpha == 1.0f ? 1.0f : 1.0f / alpha;
+                const auto peak = std::max({red.linear, green.linear, blue.linear}) * scale;
+                if (compress && peak > shoulder_start) {
+                    constexpr float headroom = 1.0f - shoulder_start;
+                    const auto excess = peak - shoulder_start;
+                    const auto mapped = shoulder_start + headroom * excess / (headroom + excess);
+                    scale *= mapped / peak;
+                }
+                if (alpha == 1.0f && scale == 1.0f) {
+                    mapped_pixel = bgra(red.encoded, green.encoded, blue.encoded);
+                } else {
+                    const auto premultiply = [&](float linear) {
+                        return static_cast<uint8_t>(quantize(linear * scale) * alpha + 0.5f);
+                    };
+                    mapped_pixel = bgra(premultiply(red.linear), premultiply(green.linear), premultiply(blue.linear),
+                                        static_cast<uint8_t>(alpha * 255.0f + 0.5f));
+                }
             }
             std::memcpy(output + static_cast<size_t>(x) * sizeof(mapped_pixel), &mapped_pixel, sizeof(mapped_pixel));
         }

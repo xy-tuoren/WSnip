@@ -197,7 +197,7 @@ std::optional<int> run_capture_worker(std::wstring_view command_line) noexcept {
         const std::span<std::byte> pixels(view.get() + sizeof(transfer), transfer.capacity * sizeof(uint32_t));
         switch (transfer.kind) {
         case CaptureKind::Window: {
-            const auto bounds = window_capture_detail::read_window_frame(transfer.window, pixels);
+            const auto bounds = window_capture_detail::read_window_frame(transfer.window, pixels, transfer.deadline);
             if (!bounds) return 1;
             transfer.bounds = *bounds;
             break;

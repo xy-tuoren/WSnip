@@ -1,9 +1,10 @@
 #include "win/capture_worker.hpp"
-#include "win/window_capture.hpp"
+#include "win/window_capture_frame.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <dwmapi.h>
 #include <future>
@@ -23,11 +24,21 @@ struct CaptureWindow {
     ATOM registered{};
     static constexpr auto class_name = L"WSnip.CaptureFixture";
 
+    static LRESULT CALLBACK paint_window(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+        if (message != WM_PAINT) return DefWindowProcW(window, message, wp, lp);
+        PAINTSTRUCT paint{};
+        const auto dc = BeginPaint(window, &paint);
+        const RECT white{0, 0, 48, 48};
+        FillRect(dc, &white, reinterpret_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+        EndPaint(window, &paint);
+        return 0;
+    }
+
     bool open() {
         WNDCLASSW cls{};
         cls.hbrBackground = brush;
         cls.hInstance = instance;
-        cls.lpfnWndProc = DefWindowProcW;
+        cls.lpfnWndProc = paint_window;
         cls.lpszClassName = class_name;
         registered = RegisterClassW(&cls);
         if (!registered) return false;
@@ -54,15 +65,19 @@ struct Resources {
     bool operator==(const Resources&) const = default;
 };
 
-long long capture_latency(WindowCaptureTarget target) {
-    const auto start = Clock::now();
-    auto job = std::async(std::launch::async, [target] { return capture_isolated_window(target, {}); });
+template<typename T>
+T wait_for_frame(std::future<T> job) {
     while (job.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
         MsgWaitForMultipleObjects(0, nullptr, FALSE, 2, QS_ALLINPUT);
         MSG message{};
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
     }
-    const auto result = job.get();
+    return job.get();
+}
+
+long long capture_latency(WindowCaptureTarget target) {
+    const auto start = Clock::now();
+    const auto result = wait_for_frame(std::async(std::launch::async, [target] { return capture_isolated_window(target, {}); }));
     const auto latency = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
     if (!result) {
         std::printf("No capture after %lld ms\n", latency);
@@ -74,6 +89,51 @@ long long capture_latency(WindowCaptureTarget target) {
         return -1;
     }
     return latency;
+}
+
+bool capture_fp16_window(WindowCaptureTarget target) {
+    const auto monitor = MonitorFromWindow(target.window, MONITOR_DEFAULTTONULL);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (!monitor || !GetMonitorInfoW(monitor, &info)) return false;
+    HdrDisplay display{monitor, rect(info.rcMonitor), 1.0f};
+    const auto displays = find_hdr_displays(display.bounds);
+    const auto active = std::ranges::find(displays, monitor, &HdrDisplay::monitor);
+    std::vector<uint32_t> pixels(window_capture_detail::frame_capacity(target));
+    const auto capture = [&] {
+        return wait_for_frame(std::async(std::launch::async, [&] {
+            return window_capture_detail::read_hdr_window_frame(target, std::as_writable_bytes(std::span(pixels)), display,
+                                                                GetTickCount64() + 1500);
+        }));
+    };
+    if (active != displays.end()) {
+        display = *active;
+    } else {
+        // On an SDR desktop the FP16 pipeline can still apply DWM's configured paper white.
+        // Calibrate it from the fixture's white patch before comparing its colors with BGRA8.
+        constexpr float reference_white = 10.0f;
+        display.sdr_white = reference_white;
+        const auto reference = capture();
+        POINT white{8, 8};
+        if (!reference || !ClientToScreen(target.window, &white) || !reference->contains({white.x, white.y})) return false;
+        const auto pixel = pixels[static_cast<size_t>(white.y - reference->top) * reference->width() + white.x - reference->left];
+        const auto channel = pixel & 255u;
+        if (!channel || channel == 255 || pixel != (0xff000000u | channel * 0x010101u)) return false;
+        const auto encoded = static_cast<float>(channel) / 255.0f;
+        display.sdr_white = reference_white * (encoded <= 0.04045f ? encoded / 12.92f : std::pow((encoded + 0.055f) / 1.055f, 2.4f));
+    }
+    const auto bounds = capture();
+    if (!bounds) {
+        std::puts("FP16 window capture failed");
+        return false;
+    }
+    const auto center = pixels[static_cast<size_t>(bounds->height() / 2) * bounds->width() + bounds->width() / 2];
+    bool matches = (center >> 24) == 255;
+    for (int shift = 0; shift < 24; shift += 8)
+        matches &= std::abs(static_cast<int>((center >> shift) & 255) - static_cast<int>((window_color >> shift) & 255)) <= 3;
+    std::printf("%s monitor, FP16 window %d x %d, center pixel %08x\n", active == displays.end() ? "SDR" : "HDR",
+                bounds->width(), bounds->height(), center);
+    return matches;
 }
 
 int run_fixture() {
@@ -101,7 +161,8 @@ int run_fixture() {
                 first, timings[repetitions / 2], timings[repetitions * 95 / 100 - 1], timings.back());
     std::printf("Process handles %lu -> %lu, GDI %lu -> %lu, USER %lu -> %lu\n",
                 before.handles, after.handles, before.gdi, after.gdi, before.user, after.user);
-    return before == after ? 0 : 5;
+    if (before != after) return 5;
+    return capture_fp16_window(source) ? 0 : 6;
 }
 
 } // namespace
