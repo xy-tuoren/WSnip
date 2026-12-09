@@ -116,6 +116,10 @@ OpenAI Chat Completions、OpenAI Responses、Anthropic 和 Gemini 可先点「�
 
 使用 DeepL 时，协议选「DeepL」，完整接口地址填 `https://api-free.deepl.com/v2/translate`（API Free）或 `https://api.deepl.com/v2/translate`（API Pro），再填 API Key。模型字段会自动停用。DeepL 适用于文本翻译、截图双栏与原位翻译，译文随响应一次显示。润色、纠错、解释和模型识字使用支持这些功能的模型服务。
 
+自建 DLX 服务在协议中选「DeepLX（自建服务）」，填写完整的 `/translate` 地址。服务开启认证时填写 Bearer 令牌。截图分段使用数组。旧版接口拒绝数组时会尝试合并文本，译文仍须与原文的段数一致。DLX 的简体和繁体选项均发 `ZH`，实际字形由所用服务决定。[DLX 接口示例](https://github.com/OwO-Network/DLX#quick-start)
+
+在「模型与服务」选择「Google 翻译（网页直连）」即可配置麦截所用的 Google 网页接口。无需密钥。留空使用 `translate.google.com`，也可填写兼容此接口的完整地址。勾选启用并保存后即可翻译文本或截图。
+
 使用微软翻译时，协议选「Azure Translator」，接口地址填 `https://api.cognitive.microsofttranslator.com/translate`，再填 Azure 订阅密钥。使用区域资源时，在「Azure 区域」填写资源所属区域，如 `eastus`。WSnip 会按所选语种生成请求参数。Azure Translator 支持文本翻译、截图双栏与原位翻译。
 
 使用百度或有道时，协议选「百度翻译」或「有道批量翻译」，填写对应服务的应用 ID 和应用密钥。接口地址留空时使用服务官方接口。两个服务支持文本翻译、截图双栏、原位翻译和回填。百度的单行原文上限为 6,000 字节，有道为 5,000 个 UTF-16 代码单元。超过单行限制时可插入换行后重试。
@@ -192,6 +196,8 @@ OpenAI Chat Completions、OpenAI Responses、Anthropic 和 Gemini 可先点「�
 小牛翻译将原文、所选语种和 API 密钥放在请求体中，地址留空时通过 HTTPS 发送到小牛官方批量接口。密钥存入 Windows 凭据管理器。
 
 启用自定义 HTTP 翻译后，执行翻译才会按模板把原文和配置的请求头发送到指定地址。令牌和 JSON 请求头保存在 Windows 凭据管理器中，按服务、协议和完整地址隔离。模板和响应路径作为普通配置保存。
+
+Google 网页直连发送原文与所选语种，默认接收方为 Google。DeepLX 则发往用户填写的服务器，该服务器的后续处理由其运营者决定。可选令牌按服务与地址存入 Windows 凭据管理器。两项服务都须手动启用。
 
 点击「拉取模型」时，WSnip 向当前配置的接口查询该账号可用的模型 ID。请求头使用表单中的 API Key 或当前服务和地址对应的已存密钥。列表按服务、协议和接口地址缓存在当前 Windows 用户的注册表中。
 

@@ -18,12 +18,6 @@ std::wstring_view trim(std::wstring_view value) {
     return value.substr(first, value.find_last_not_of(whitespace) - first + 1);
 }
 
-struct JsonApartment {
-    HRESULT status{RoInitialize(RO_INIT_MULTITHREADED)};
-    ~JsonApartment() { if (SUCCEEDED(status)) RoUninitialize(); }
-    bool available() const { return SUCCEEDED(status) || status == RPC_E_CHANGED_MODE; }
-};
-
 bool build_headers(json::IJsonValueStatics& factory, std::wstring_view credential, TranslationSecret& headers) {
     if (credential.size() > translation_key_limit) return false;
     if (trim(credential).starts_with(L'{'))
@@ -86,21 +80,6 @@ bool expand_body(std::string_view source, const EncodedInput& input, std::string
     return true;
 }
 
-bool append_matched_lines(std::wstring_view translation, std::span<const std::wstring> blocks, std::vector<std::wstring>& result) {
-    for (const auto& block : blocks) if (block.find_first_of(L"\r\n") != block.npos) return false;
-    while (!translation.empty()) {
-        if (result.size() == blocks.size()) return false;
-        const auto next = translation.find(L'\n');
-        auto value = translation.substr(0, next);
-        if (value.ends_with(L'\r')) value.remove_suffix(1);
-        if (trim(value).empty()) return false;
-        result.emplace_back(value);
-        if (next == translation.npos) return true;
-        translation.remove_prefix(next + 1);
-    }
-    return false;
-}
-
 BlockTranslation parse_reply(json::IJsonValueStatics& factory, std::string_view response, std::wstring_view path,
                              std::span<const std::wstring> blocks, bool allow_line_mapping) {
     auto decoded = wide(response);
@@ -130,7 +109,7 @@ BlockTranslation parse_reply(json::IJsonValueStatics& factory, std::string_view 
     if (allow_line_mapping && translations.size() == 1 && blocks.size() > 1) {
         auto joined = std::move(translations.front());
         translations.clear();
-        if (!append_matched_lines(joined, blocks, translations)) return {{TranslateStatus::InvalidResponse}, {}};
+        if (!split_translated_lines(joined, blocks, translations)) return {{TranslateStatus::InvalidResponse}, {}};
     }
     if (translations.size() != blocks.size()) return {{TranslateStatus::InvalidResponse}, {}};
     return {{TranslateStatus::Complete}, std::move(translations)};

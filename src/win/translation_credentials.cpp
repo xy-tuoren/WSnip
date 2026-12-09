@@ -41,7 +41,7 @@ namespace {
 std::wstring credential_target(const TranslationProfile& profile, std::wstring_view digest) {
     if (digest.empty()) return {};
     constexpr std::array names{L"ChatCompletions", L"Responses", L"Anthropic", L"Gemini", L"DeepL", L"Microsoft",
-                               L"", L"Baidu", L"Youdao", L"Tencent", L"Caiyun", L"NiuTrans", L"Webhook"};
+                               L"", L"Baidu", L"Youdao", L"Tencent", L"Caiyun", L"NiuTrans", L"Webhook", L"", L"DeepLX"};
     static_assert(names.size() == static_cast<size_t>(TranslationProtocol::Count));
     const auto index = static_cast<size_t>(profile.protocol);
     if (index >= names.size() || !*names[index]) return {};

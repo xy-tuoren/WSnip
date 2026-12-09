@@ -5,6 +5,7 @@
 #include "win/offline_translation.hpp"
 #include "win/signed_translation.hpp"
 #include "win/webhook_translation.hpp"
+#include "win/web_translation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -124,6 +125,8 @@ private:
         case TranslationProtocol::Caiyun:
         case TranslationProtocol::NiuTrans:
         case TranslationProtocol::Webhook:
+        case TranslationProtocol::GoogleDirect:
+        case TranslationProtocol::DeepLX:
         case TranslationProtocol::Count: error_ = true; break;
         }
     }
@@ -256,11 +259,28 @@ private:
 };
 } // namespace
 
+bool split_translated_lines(std::wstring_view translation, std::span<const std::wstring> blocks, std::vector<std::wstring>& result) {
+    if (translation.find(L'\0') != translation.npos) return false;
+    for (const auto& block : blocks) if (block.find_first_of(L"\r\n") != block.npos) return false;
+    while (!translation.empty()) {
+        if (result.size() == blocks.size()) return false;
+        const auto next = translation.find(L'\n');
+        auto value = translation.substr(0, next);
+        if (value.ends_with(L'\r')) value.remove_suffix(1);
+        if (value.find_first_not_of(L" \t\r\n") == value.npos) return false;
+        result.emplace_back(value);
+        if (next == translation.npos) break;
+        translation.remove_prefix(next + 1);
+    }
+    return result.size() == blocks.size();
+}
+
 std::wstring_view effective_translation_endpoint(const TranslationProfile& profile) {
     if (translation_uses_app_id(profile.protocol)) return signed_translation_endpoint(profile);
     if (!profile.endpoint.empty()) return profile.endpoint;
     if (profile.protocol == TranslationProtocol::Caiyun) return caiyun_translation_endpoint;
     if (profile.protocol == TranslationProtocol::NiuTrans) return niutrans_translation_endpoint;
+    if (profile.protocol == TranslationProtocol::GoogleDirect) return google_direct_endpoint;
     return {};
 }
 
@@ -338,6 +358,8 @@ std::string model_request_body(const TranslationProfile& profile, std::string_vi
     case TranslationProtocol::Caiyun:
     case TranslationProtocol::NiuTrans:
     case TranslationProtocol::Webhook:
+    case TranslationProtocol::GoogleDirect:
+    case TranslationProtocol::DeepLX:
     case TranslationProtocol::Count: break;
     }
     return body;
@@ -408,6 +430,12 @@ std::string_view service_language(std::wstring_view language, bool source, Trans
             }
             return codes.azure;
         }
+        if (protocol == TranslationProtocol::GoogleDirect) {
+            if (codes.name == L"Simplified Chinese") return "zh-CN";
+            if (codes.name == L"Traditional Chinese") return "zh-TW";
+            return codes.azure;
+        }
+        if (protocol == TranslationProtocol::DeepLX) return codes.deepl_source;
         if (protocol == TranslationProtocol::Microsoft) return codes.azure;
         return source ? codes.deepl_source : codes.deepl_target;
     }
@@ -509,6 +537,8 @@ BlockTranslation request_text_service(const TranslationProfile& profile, std::sp
     if (missing_code) return {{niutrans ? TranslateStatus::UnsupportedLanguage : TranslateStatus::InvalidProfile}, {}};
     auto endpoint = request_endpoint(profile);
     if (protocol == TranslationProtocol::Webhook) return request_webhook(profile, endpoint, blocks, source_language, target_language, stop);
+    if (protocol == TranslationProtocol::GoogleDirect || protocol == TranslationProtocol::DeepLX)
+        return request_web_translation(profile, endpoint, blocks, source_language, target_language, stop);
     const auto target_code = wide(target_language);
     if (microsoft) {
         endpoint.path.append(L"?api-version=3.0&to=").append(target_code);

@@ -58,17 +58,6 @@ std::string_view language_code(std::wstring_view label, TranslationProtocol prot
     return {};
 }
 
-void form_field(std::string& body, std::string_view key, std::string_view value) {
-    if (!body.empty()) body += '&';
-    body.append(key).append("=");
-    constexpr auto hex = "0123456789ABCDEF";
-    for (unsigned char ch : value) {
-        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-            ch == '-' || ch == '_' || ch == '.' || ch == '~') body += static_cast<char>(ch);
-        else { body += '%'; body += hex[ch >> 4]; body += hex[ch & 15]; }
-    }
-}
-
 std::string new_salt(bool baidu) {
     if (baidu) {
         uint32_t nonce{};

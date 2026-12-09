@@ -24,11 +24,12 @@ inline constexpr int webhook_body_limit = 4096;
 inline constexpr int webhook_path_limit = 256;
 inline constexpr wchar_t webhook_default_body[] = LR"({"text":"{{text}}","source_lang":"{{from}}","target_lang":"{{to}}"})";
 inline constexpr wchar_t caiyun_translation_endpoint[] = L"https://api.interpreter.caiyunai.com/v1/translator";
+inline constexpr wchar_t google_direct_endpoint[] = L"https://translate.google.com/translate_a/single";
 inline constexpr wchar_t niutrans_translation_endpoint[] = L"https://api.niutrans.com/NiuTransServer/translationArray";
 
 // The ordinal is stored in translation profiles. Append new protocols before Count.
 enum class TranslationProtocol {
-    ChatCompletions, Responses, Anthropic, Gemini, DeepL, Microsoft, Offline, Baidu, Youdao, Tencent, Caiyun, NiuTrans, Webhook, Count
+    ChatCompletions, Responses, Anthropic, Gemini, DeepL, Microsoft, Offline, Baidu, Youdao, Tencent, Caiyun, NiuTrans, Webhook, GoogleDirect, DeepLX, Count
 };
 enum class TextTask { Translate, Polish, Correct, Explain };
 
@@ -49,7 +50,8 @@ constexpr bool supports_text_task(TranslationProtocol protocol, TextTask task) {
         (task == TextTask::Translate && (protocol == TranslationProtocol::DeepL ||
             protocol == TranslationProtocol::Microsoft || protocol == TranslationProtocol::Offline ||
             protocol == TranslationProtocol::Caiyun || protocol == TranslationProtocol::NiuTrans ||
-            protocol == TranslationProtocol::Webhook || translation_uses_app_id(protocol)));
+            protocol == TranslationProtocol::Webhook || protocol == TranslationProtocol::GoogleDirect ||
+            protocol == TranslationProtocol::DeepLX || translation_uses_app_id(protocol)));
 }
 
 struct TranslationProfile {
@@ -91,6 +93,7 @@ struct BlockTranslation {
     std::vector<std::wstring> blocks;
 };
 
+bool split_translated_lines(std::wstring_view translation, std::span<const std::wstring> source, std::vector<std::wstring>& result);
 BlockTranslation translate_blocks(const TranslationProfile& profile, std::span<const std::wstring> blocks,
                                   std::wstring_view to, std::stop_token stop);
 

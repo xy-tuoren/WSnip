@@ -23,6 +23,7 @@ struct ServiceUrl {
 };
 
 ServiceUrl parse_service_url(std::wstring_view url);
+void form_field(std::string& body, std::string_view key, std::string_view value);
 
 struct HttpPost {
     ServiceResult result;

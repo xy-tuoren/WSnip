@@ -15,6 +15,17 @@ namespace wsnip::win {
 using Microsoft::WRL::ComPtr;
 namespace json = ABI::Windows::Data::Json;
 
+struct JsonApartment {
+    JsonApartment() = default;
+    JsonApartment(const JsonApartment&) = delete;
+    JsonApartment& operator=(const JsonApartment&) = delete;
+    ~JsonApartment() { if (SUCCEEDED(status_)) RoUninitialize(); }
+    bool available() const { return SUCCEEDED(status_) || status_ == RPC_E_CHANGED_MODE; }
+
+private:
+    HRESULT status_{RoInitialize(RO_INIT_MULTITHREADED)};
+};
+
 struct HString {
     HSTRING value{};
     HString() = default;

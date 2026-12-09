@@ -24,6 +24,7 @@ void signed_translation_tests();
 void caiyun_translation_tests();
 void niutrans_translation_tests();
 void webhook_translation_tests();
+void web_translation_tests();
 void model_list_tests();
 
 namespace {
@@ -980,6 +981,7 @@ int main() {
         caiyun_translation_tests();
         niutrans_translation_tests();
         webhook_translation_tests();
+        web_translation_tests();
         model_list_tests();
         offline_translation();
         patch_rendering();
