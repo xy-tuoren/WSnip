@@ -520,10 +520,19 @@ void App::full_screen() {
     const auto region = monitor_bounds(screen_cursor());
     auto image = capture_screen(region);
     if (image.empty()) { report(L"无法截取当前显示器。", L"Couldn't capture the current display."); return; }
-    const bool copied = clipboard_.copy(host_, image);
+
+    const auto action = prefs_.fullscreen_action;
+    const bool copy = action != FullscreenAction::Save;
+    const bool save = action != FullscreenAction::Copy;
+    const bool copied = copy && clipboard_.copy(host_, image);
+    const bool saved = save && save_image(image, prefs_.format, default_image_path(prefs_.folder, image, prefs_.format));
     if (prefs_.capture_history) history_.record(std::move(image));
-    if (!copied) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
-    else last_ = region;
+    if (copied || saved) last_ = region;
+
+    if (copy && !copied && save && !saved)
+        report(L"无法复制或保存截图。", L"Couldn't copy or save the screenshot.");
+    else if (copy && !copied) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+    else if (save && !saved) report(L"无法保存截图。", L"Couldn't save the screenshot.");
 }
 
 void App::toggle_shelf() {

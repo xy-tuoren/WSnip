@@ -38,6 +38,9 @@ void Preferences::load() {
     translation.model = read_string(L"TranslationModel", translation_model_limit + 1);
     translation.enabled = read_number(L"TranslationEnabled", 0) != 0;
     delay_seconds = static_cast<int>(std::clamp<DWORD>(read_number(L"DelaySeconds", 3), 1, 60));
+    const auto action = read_number(L"FullscreenAction", 0);
+    fullscreen_action = action <= static_cast<DWORD>(FullscreenAction::CopyAndSave)
+        ? static_cast<FullscreenAction>(action) : FullscreenAction::Copy;
     format = static_cast<ImageFormat>(std::min<DWORD>(3, read_number(L"ImageFormat", 0)));
     folder = read_string(L"SaveFolder", 32768);
     if (folder.empty() || !folder.is_absolute()) folder = pictures_directory();
@@ -74,6 +77,7 @@ void Preferences::save() const {
     string(L"TranslationEndpoint", translation.endpoint);
     string(L"TranslationModel", translation.model);
     number(L"DelaySeconds", static_cast<DWORD>(delay_seconds));
+    number(L"FullscreenAction", static_cast<DWORD>(fullscreen_action));
     number(L"ImageFormat", static_cast<DWORD>(format));
     string(L"SaveFolder", folder.native());
     string(L"Watermark", watermark);

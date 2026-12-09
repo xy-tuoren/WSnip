@@ -8,6 +8,7 @@ namespace wsnip::win {
 
 enum class Language { System, Chinese, English };
 enum class OcrLanguage { Profile, Chinese, English };
+enum class FullscreenAction { Copy, Save, CopyAndSave };
 enum class Shortcut { Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Shelf, Translation, Count };
 
 struct Hotkey {
@@ -35,6 +36,7 @@ struct Preferences {
     OcrLanguage ocr_language{OcrLanguage::Profile};
     TranslationProfile translation;
     int delay_seconds{3};
+    FullscreenAction fullscreen_action{FullscreenAction::Copy};
     ImageFormat format{ImageFormat::PNG};
     std::filesystem::path folder;
     std::wstring watermark{L"WSnip"};

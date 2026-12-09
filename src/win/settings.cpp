@@ -16,7 +16,7 @@ constexpr auto use_dark_caption = 20u;
 enum ControlId {
     Tabs = 90, AppearanceId, LanguageId, SnapId, HintsId, LaunchId, DelayId, FormatId, FolderId, BrowseId, OpenFolderId, WatermarkId,
     ResetId, CloseId, RecordingCursorId, OcrPresentationId, OcrLanguageId, TranslationEnabled, TranslationEndpoint,
-    TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, ShortcutFirst = 140,
+    TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -216,19 +216,22 @@ void Settings::build() {
         check(SnapId, L"自动识别窗口", L"Snap to windows", {38, 189, 262, 217}, prefs_.auto_snap);
         check(HintsId, L"显示快捷键提示", L"Show shortcut hints", {287, 189, 515, 217}, prefs_.hints);
         check(LaunchId, L"登录时启动", L"Start at sign-in", {539, 189, 702, 217}, launches_at_sign_in());
-        label(L"截图保存位置", L"Screenshot folder", {38, 232, 187, 260});
-        folder_ = child(L"EDIT", prefs_.folder.c_str(), {190, 234, 554, 260}, ES_READONLY | ES_AUTOHSCROLL | WS_TABSTOP, FolderId, WS_EX_CLIENTEDGE);
-        button(BrowseId, L"更改…", L"Change…", {562, 231, 639, 258});
-        button(OpenFolderId, L"打开", L"Open", {644, 231, 708, 258});
-        label(L"截图保存格式", L"Image format", {38, 272, 220, 300});
-        choice(FormatId, {287, 274, 535, 410}, {L"PNG", L"JPEG", L"BMP", L"TIFF"}, static_cast<int>(prefs_.format));
-        label(L"延时截图倒计时", L"Capture delay", {38, 309, 260, 337});
-        const auto delay = child(L"EDIT", std::to_wstring(prefs_.delay_seconds).c_str(), {287, 310, 351, 336},
+        label(L"截图保存位置", L"Screenshot folder", {38, 223, 187, 251});
+        folder_ = child(L"EDIT", prefs_.folder.c_str(), {190, 224, 554, 250}, ES_READONLY | ES_AUTOHSCROLL | WS_TABSTOP, FolderId, WS_EX_CLIENTEDGE);
+        button(BrowseId, L"更改…", L"Change…", {562, 224, 639, 250});
+        button(OpenFolderId, L"打开", L"Open", {644, 224, 708, 250});
+        label(L"截图保存格式", L"Image format", {38, 256, 260, 284});
+        choice(FormatId, {287, 258, 535, 394}, {L"PNG", L"JPEG", L"BMP", L"TIFF"}, static_cast<int>(prefs_.format));
+        label(L"截取当前显示器后", L"After capturing the display", {38, 290, 260, 318});
+        choice(FullscreenActionId, {287, 292, 535, 429}, {prefs_.label(L"仅复制", L"Copy only"), prefs_.label(L"仅保存", L"Save only"),
+            prefs_.label(L"复制并保存", L"Copy and save")}, static_cast<int>(prefs_.fullscreen_action));
+        label(L"延时截图倒计时", L"Capture delay", {38, 324, 260, 352});
+        const auto delay = child(L"EDIT", std::to_wstring(prefs_.delay_seconds).c_str(), {287, 325, 351, 351},
                                  ES_NUMBER | WS_TABSTOP, DelayId, WS_EX_CLIENTEDGE);
         SendMessageW(delay, EM_SETLIMITTEXT, 2, 0);
-        label(L"秒（1–60）", L"seconds (1–60)", {363, 308, 523, 336});
-        label(L"快捷水印", L"Watermark", {38, 351, 260, 379});
-        watermark_ = child(L"EDIT", prefs_.watermark.c_str(), {287, 352, 535, 378}, ES_AUTOHSCROLL | WS_TABSTOP,
+        label(L"秒（1–60）", L"seconds (1–60)", {363, 323, 523, 351});
+        label(L"快捷水印", L"Watermark", {38, 357, 260, 385});
+        watermark_ = child(L"EDIT", prefs_.watermark.c_str(), {287, 358, 535, 384}, ES_AUTOHSCROLL | WS_TABSTOP,
                            WatermarkId, WS_EX_CLIENTEDGE);
         SendMessageW(watermark_, EM_SETLIMITTEXT, 120, 0);
         check(RecordingCursorId, L"录屏显示鼠标光标", L"Show cursor in recordings", {38, 389, 320, 417}, prefs_.recording_cursor);
@@ -374,6 +377,7 @@ void Settings::command(int id, int notice, HWND control) {
             prefs_.language = static_cast<Language>(selection);
             PostMessageW(hwnd_, WM_APP + 41, 0, 0);
         } else if (id == FormatId) prefs_.format = static_cast<ImageFormat>(selection);
+        else if (id == FullscreenActionId) prefs_.fullscreen_action = static_cast<FullscreenAction>(selection);
         else if (id == OcrPresentationId) prefs_.ocr_presentation = static_cast<OcrPresentation>(selection);
         else if (id == OcrLanguageId) prefs_.ocr_language = static_cast<OcrLanguage>(selection);
         else return;
