@@ -84,7 +84,7 @@ VisionResult normalize_recognition_output(std::wstring text, OcrMode mode) {
 VisionResult recognize_with_model(const TranslationProfile& profile, const Image& image, OcrMode mode, std::stop_token stop) {
     if (stop.stop_requested()) return {{TranslateStatus::Canceled}, {}};
     if (!profile.enabled) return {{TranslateStatus::Disabled}, {}};
-    if (!valid_translation_profile(profile)) return {{TranslateStatus::InvalidProfile}, {}};
+    if (!translation_uses_model(profile.protocol) || !valid_translation_profile(profile)) return {{TranslateStatus::InvalidProfile}, {}};
     const auto png = encode_recognition_png(image, UploadPng::Base64, stop);
     if (stop.stop_requested()) return {{TranslateStatus::Canceled}, {}};
     if (png.empty()) return {{TranslateStatus::Limit}, {}};

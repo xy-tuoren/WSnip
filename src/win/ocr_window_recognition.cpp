@@ -34,7 +34,7 @@ void OcrWindow::refresh_engines() {
         engines_.push_back(std::move(engine));
     };
     for (const auto& entry : prefs_.translation_profiles.entries) {
-        if (!entry.connection.enabled || !valid_translation_profile(entry.connection)) continue;
+        if (!entry.connection.enabled || !translation_uses_model(entry.connection.protocol) || !valid_translation_profile(entry.connection)) continue;
         const auto name = std::wstring(prefs_.label(L"模型 · ", L"Model · ")) + entry.display_name(prefs_.chinese());
         add(name.c_str(), entry.connection);
     }

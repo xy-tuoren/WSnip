@@ -66,7 +66,7 @@ std::wstring endpoint_digest(std::wstring_view endpoint) {
 
 std::wstring credential_target(const TranslationProfile& profile, std::wstring_view digest) {
     if (digest.empty()) return {};
-    constexpr std::array names{L"ChatCompletions", L"Responses", L"Anthropic", L"Gemini"};
+    constexpr std::array names{L"ChatCompletions", L"Responses", L"Anthropic", L"Gemini", L"DeepL"};
     static_assert(names.size() == static_cast<size_t>(TranslationProtocol::Count));
     const auto index = static_cast<size_t>(profile.protocol);
     if (index >= names.size()) return {};
@@ -216,6 +216,7 @@ private:
         case TranslationProtocol::Responses: parse_responses(*object.Get(), stream); break;
         case TranslationProtocol::Anthropic: parse_anthropic(*object.Get(), stream); break;
         case TranslationProtocol::Gemini: parse_gemini(*object.Get(), stream); break;
+        case TranslationProtocol::DeepL:
         case TranslationProtocol::Count: error_ = true; break;
         }
     }
@@ -349,10 +350,11 @@ private:
 } // namespace
 
 bool valid_translation_profile(const TranslationProfile& profile) {
-    return static_cast<size_t>(profile.protocol) < static_cast<size_t>(TranslationProtocol::Count) &&
-        !profile.model.empty() && profile.model.size() <= translation_model_limit &&
-        std::ranges::all_of(profile.model, [](wchar_t ch) { return ch > 0x20 && ch != 0x7f; }) &&
-        !request_endpoint(profile).host.empty();
+    if (static_cast<size_t>(profile.protocol) >= static_cast<size_t>(TranslationProtocol::Count) ||
+        request_endpoint(profile).host.empty()) return false;
+    return !translation_uses_model(profile.protocol) ||
+        (!profile.model.empty() && profile.model.size() <= translation_model_limit &&
+         std::ranges::all_of(profile.model, [](wchar_t ch) { return ch > 0x20 && ch != 0x7f; }));
 }
 
 bool save_translation_key(const TranslationProfile& profile, std::wstring_view value) {
@@ -434,7 +436,7 @@ std::string model_request_body(const TranslationProfile& profile, std::string_vi
         }
         body += "]}]}";
         break;
-    case TranslationProtocol::Count: break;
+    case TranslationProtocol::DeepL: case TranslationProtocol::Count: break;
     }
     return body;
 }
@@ -495,13 +497,94 @@ std::vector<std::wstring> parse_block_response(std::wstring_view response, size_
     }
     return translations;
 }
+
+std::string_view deepl_language(std::wstring_view language, bool source) {
+    struct LanguagePair { const char* source; const char* target; };
+    constexpr std::array pairs{LanguagePair{"ZH", "ZH-HANS"}, LanguagePair{"EN", "EN-US"}, LanguagePair{"ZH", "ZH-HANT"},
+        LanguagePair{"JA", "JA"}, LanguagePair{"KO", "KO"}, LanguagePair{"FR", "FR"}, LanguagePair{"DE", "DE"},
+        LanguagePair{"ES", "ES"}, LanguagePair{"RU", "RU"}, LanguagePair{"PT", "PT-BR"}};
+    static_assert(pairs.size() == std::size(translation_languages));
+    for (size_t i = 0; i < pairs.size(); ++i)
+        if (language == translation_languages[i].en) return source ? pairs[i].source : pairs[i].target;
+    return {};
+}
+
+BlockTranslation request_deepl(const TranslationProfile& profile, std::span<const std::wstring> blocks, std::wstring_view from,
+                               std::wstring_view to, std::stop_token stop) {
+    const auto source_language = deepl_language(from, true), target_language = deepl_language(to, false);
+    if (target_language.empty() || (!from.empty() && source_language.empty())) return {{TranslateStatus::InvalidProfile}, {}};
+    const auto endpoint = request_endpoint(profile);
+    Secret key, headers;
+    load_key(profile, key);
+    if ((!endpoint.local && key.value.empty()) || !header_token(key.value)) return {{TranslateStatus::InvalidProfile}, {}};
+    headers.value.reserve(110 + key.value.size());
+    headers.value = L"Content-Type: application/json; charset=utf-8\r\nAccept: application/json\r\n";
+    if (!key.value.empty()) headers.value.append(L"Authorization: DeepL-Auth-Key ").append(key.value).append(L"\r\n");
+
+    size_t characters{};
+    std::vector<std::string> excerpts;
+    excerpts.reserve(blocks.size());
+    for (const auto& block : blocks) {
+        if (block.size() > translation_text_limit - characters) return {{TranslateStatus::Limit}, {}};
+        characters += block.size();
+        const auto text = utf8(block);
+        if (text.empty() || block.find(L'\0') != block.npos) return {{TranslateStatus::InvalidResponse}, {}};
+        excerpts.push_back(quote(text));
+    }
+
+    if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return {};
+    struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
+    const auto factory = service_json_factory();
+    if (!factory) return {{TranslateStatus::InvalidResponse}, {}};
+    constexpr size_t batch_limit = 50;
+    size_t written{};
+    std::vector<std::wstring> translations;
+    translations.reserve(blocks.size());
+    for (size_t first = 0; first < excerpts.size(); first += batch_limit) {
+        if (stop.stop_requested()) return {{TranslateStatus::Canceled}, {}};
+        const auto count = std::min(batch_limit, excerpts.size() - first);
+        auto body = "{\"target_lang\":" + quote(target_language);
+        if (!source_language.empty()) body += ",\"source_lang\":" + quote(source_language);
+        body += ",\"preserve_formatting\":true,\"text\":[";
+        for (size_t i = 0; i < count; ++i) {
+            if (i) body += ',';
+            body += excerpts[first + i];
+        }
+        body += "]}";
+        if (body.size() > 128 * 1024) return {{TranslateStatus::Limit}, {}};
+        std::string response;
+        const auto received = post_service(endpoint, headers.value, body, response_byte_limit, stop,
+            [&](std::string_view part, bool stream) { if (!stream) response.append(part); return !stream; });
+        if (received.result.status != TranslateStatus::Complete) return {received.result, {}};
+        const auto object = parse_json_object(*factory.Get(), wide(response));
+        if (!object) return {{TranslateStatus::InvalidResponse}, {}};
+        const HString field(L"translations");
+        ComPtr<json::IJsonArray> array;
+        ComPtr<ABI::Windows::Foundation::Collections::IVector<json::IJsonValue*>> rows;
+        UINT32 size{};
+        if (FAILED(object->GetNamedArray(field.value, &array)) || !array || FAILED(array.As(&rows)) ||
+            FAILED(rows->get_Size(&size)) || size != count) return {{TranslateStatus::InvalidResponse}, {}};
+        for (UINT32 i = 0; i < size; ++i) {
+            ComPtr<json::IJsonObject> item;
+            if (FAILED(array->GetObjectAt(i, &item)) || !item) return {{TranslateStatus::InvalidResponse}, {}};
+            auto translated = json_string(*item.Get(), L"text");
+            if (translated.find(L'\0') != translated.npos || translated.find_first_not_of(L" \r\n\t") == translated.npos)
+                return {{TranslateStatus::InvalidResponse}, {}};
+            if (translated.size() > result_character_limit - written) return {{TranslateStatus::Limit}, {}};
+            written += translated.size();
+            translations.push_back(std::move(translated));
+        }
+    }
+    if (stop.stop_requested()) return {{TranslateStatus::Canceled}, {}};
+    return {{TranslateStatus::Complete}, std::move(translations)};
+}
 } // namespace
 
 TranslateResult request_model_image(const TranslationProfile& profile, std::string_view prompt, std::string_view instruction,
                                     std::string_view png_base64, std::stop_token stop, const TranslationUpdate& update) {
     if (stop.stop_requested()) return {TranslateStatus::Canceled};
     if (!profile.enabled) return {TranslateStatus::Disabled};
-    if (!valid_translation_profile(profile)) return {TranslateStatus::InvalidProfile};
+    if (!translation_uses_model(profile.protocol) || !valid_translation_profile(profile)) return {TranslateStatus::InvalidProfile};
     if (png_base64.empty() || png_base64.size() > 4 * 1024 * 1024 ||
         png_base64.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != png_base64.npos)
         return {TranslateStatus::Limit};
@@ -512,6 +595,14 @@ TranslateResult translate_text(const TranslationProfile& profile, std::wstring_v
                                std::wstring_view to, std::stop_token stop, const TranslationUpdate& update, TextTask task) {
     if (stop.stop_requested()) return {TranslateStatus::Canceled};
     if (!profile.enabled) return {TranslateStatus::Disabled};
+    if (profile.protocol == TranslationProtocol::DeepL) {
+        if (task != TextTask::Translate || !valid_translation_profile(profile)) return {TranslateStatus::InvalidProfile};
+        if (text.size() > translation_text_limit) return {TranslateStatus::Limit};
+        const std::wstring block(text);
+        const auto translated = request_deepl(profile, std::span(&block, 1), from, to, stop);
+        if (translated.result.status == TranslateStatus::Complete) update(translated.blocks.front());
+        return translated.result;
+    }
     const auto target_language = utf8(to);
     if (!valid_translation_profile(profile) || target_language.empty()) return {TranslateStatus::InvalidProfile};
     if (text.size() > translation_text_limit) return {TranslateStatus::Limit};
@@ -548,6 +639,7 @@ BlockTranslation translate_blocks(const TranslationProfile& profile, std::span<c
     if (!valid_translation_profile(profile) || language.empty()) return {{TranslateStatus::InvalidProfile}, {}};
     if (blocks.empty()) return {{TranslateStatus::InvalidResponse}, {}};
     if (blocks.size() > translation_block_limit) return {{TranslateStatus::Limit}, {}};
+    if (profile.protocol == TranslationProtocol::DeepL) return request_deepl(profile, blocks, {}, to, stop);
     size_t characters{};
     std::string source = "{";
     for (size_t i = 0; i < blocks.size(); ++i) {

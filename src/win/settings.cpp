@@ -41,15 +41,16 @@ TranslationProtocol chosen_protocol(HWND settings) {
         ? static_cast<TranslationProtocol>(index) : TranslationProtocol::ChatCompletions;
 }
 
-void set_endpoint_hint(HWND settings, const Preferences& prefs, TranslationProtocol protocol) {
+void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationProtocol protocol) {
     constexpr std::array hints{L"https://…/v1/chat/completions", L"https://…/v1/responses", L"https://…/v1/messages",
-                               L"https://generativelanguage.googleapis.com/v1beta"};
+                               L"https://generativelanguage.googleapis.com/v1beta", L"https://api-free.deepl.com/v2/translate"};
     static_assert(hints.size() == static_cast<size_t>(TranslationProtocol::Count));
     const auto label = protocol == TranslationProtocol::Gemini ? prefs.label(L"API 基础地址", L"API base URL")
                                                                : prefs.label(L"完整接口地址", L"Full endpoint URL");
     SetDlgItemTextW(settings, TranslationEndpointLabel, label);
     SendDlgItemMessageW(settings, TranslationEndpoint, EM_SETCUEBANNER, FALSE,
                         reinterpret_cast<LPARAM>(hints[static_cast<size_t>(protocol)]));
+    EnableWindow(GetDlgItem(settings, TranslationModel), translation_uses_model(protocol));
 }
 
 void clear_key_edit(HWND settings) {
@@ -379,17 +380,17 @@ void Settings::build(bool keep_draft) {
 
         label(L"翻译协议", L"Translation protocol", {38, 174, 212, 202});
         choice(TranslationProtocolId, {215, 175, 703, 306},
-               {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini"}, static_cast<int>(profile.protocol));
+               {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini", L"DeepL"}, static_cast<int>(profile.protocol));
         check(TranslationEnabled, L"启用此服务", L"Enable this service", {38, 208, 420, 236}, profile.enabled);
         child(L"STATIC", L"", {38, 243, 212, 270}, SS_CENTERIMAGE, TranslationEndpointLabel);
         const auto url = child(L"EDIT", profile.endpoint.c_str(), {215, 244, 703, 269}, WS_TABSTOP | ES_AUTOHSCROLL,
             TranslationEndpoint, WS_EX_CLIENTEDGE);
         SendMessageW(url, EM_SETLIMITTEXT, translation_endpoint_limit, 0);
-        set_endpoint_hint(hwnd_, prefs_, profile.protocol);
         label(L"模型名称", L"Model", {38, 279, 212, 306});
         const auto model_edit = child(L"EDIT", profile.model.c_str(), {215, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
             TranslationModel, WS_EX_CLIENTEDGE);
         SendMessageW(model_edit, EM_SETLIMITTEXT, translation_model_limit, 0);
+        set_protocol_fields(hwnd_, prefs_, profile.protocol);
         label(L"API Key（如需）", L"API key (if required)", {38, 315, 212, 343});
         const auto key_edit = child(L"EDIT", key, {215, 316, 523, 342}, WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
             TranslationKey, WS_EX_CLIENTEDGE);
@@ -522,10 +523,12 @@ void Settings::translation_command(int id) {
             return;
         }
     }
-    connection.model = model;
+    if (translation_uses_model(connection.protocol)) connection.model = model;
     connection.enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
     if (connection.enabled && !valid_translation_profile(connection)) {
-        translation_status(L"请输入有效的接口地址和模型名称。", L"Enter a valid endpoint URL and model name.");
+        if (translation_uses_model(connection.protocol))
+            translation_status(L"请输入有效的接口地址和模型名称。", L"Enter a valid endpoint URL and model name.");
+        else translation_status(L"请输入有效的接口地址。", L"Enter a valid endpoint URL.");
         return;
     }
     if (!existing && (count >= translation_service_limit || FAILED(CoCreateGuid(&connection.credential_scope)))) {
@@ -631,7 +634,7 @@ void Settings::command(int id, int notice, HWND control) {
     }
     if (id == TranslationProtocolId && notice == CBN_SELCHANGE) {
         clear_key_edit(hwnd_);
-        set_endpoint_hint(hwnd_, prefs_, chosen_protocol(hwnd_));
+        set_protocol_fields(hwnd_, prefs_, chosen_protocol(hwnd_));
         return;
     }
     if (id == InputTranslationTarget && notice == CBN_SELCHANGE) {

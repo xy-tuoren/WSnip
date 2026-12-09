@@ -11,6 +11,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace wsnip::tests {
 
@@ -57,8 +58,12 @@ class LoopbackHttp {
 public:
     using Handler = std::function<void(SOCKET)>;
     using CheckRequest = std::function<bool(std::string_view)>;
+    struct Exchange { Handler handle; CheckRequest verify; };
 
-    explicit LoopbackHttp(Handler handler, CheckRequest verify) {
+    LoopbackHttp(Handler handler, CheckRequest verify)
+        : LoopbackHttp(std::vector<Exchange>{{std::move(handler), std::move(verify)}}) {}
+
+    explicit LoopbackHttp(std::vector<Exchange> exchanges) {
         listener_.value = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         check(listener_.value != INVALID_SOCKET, "Couldn't create a loopback listener");
         sockaddr_in addr{};
@@ -69,36 +74,41 @@ public:
         int length = sizeof(addr);
         check(getsockname(listener_.value, reinterpret_cast<sockaddr*>(&addr), &length) == 0, "Couldn't read loopback port");
         origin_ = L"http://127.0.0.1:" + std::to_wstring(ntohs(addr.sin_port));
-        worker_ = std::jthread([this, handler = std::move(handler), verify = std::move(verify)](std::stop_token stop) {
-            fd_set ready{};
-            for (int i = 0; i < 100 && !stop.stop_requested(); ++i) {
-                FD_ZERO(&ready);
-                FD_SET(listener_.value, &ready);
-                timeval timeout{0, 50'000};
-                const auto found = select(0, &ready, nullptr, nullptr, &timeout);
-                if (found == SOCKET_ERROR) return;
-                if (found == 0) continue;
-                Socket client{accept(listener_.value, nullptr, nullptr)};
-                if (stop.stop_requested() || client.value == INVALID_SOCKET) return;
+        worker_ = std::jthread([this, exchanges = std::move(exchanges)](std::stop_token stop) {
+            for (const auto& exchange : exchanges) {
+                Socket client{accept_client(stop)};
+                if (client.value == INVALID_SOCKET) return;
                 DWORD milliseconds = 1200;
                 setsockopt(client.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&milliseconds), sizeof(milliseconds));
                 const auto request = read_request(client.value);
-                if (verify && !verify(request)) return;
-                seen_ = true;
-                handler(client.value);
-                return;
+                if (exchange.verify && !exchange.verify(request)) return;
+                ++seen_;
+                exchange.handle(client.value);
             }
         });
     }
 
     const std::wstring& origin() const { return origin_; }
-    bool request_received() const { return seen_; }
+    size_t request_count() const { return seen_; }
+    bool request_received() const { return request_count() != 0; }
     void join() { if (worker_.joinable()) worker_.join(); }
 
 private:
+    SOCKET accept_client(std::stop_token stop) const {
+        for (int i = 0; i < 100 && !stop.stop_requested(); ++i) {
+            fd_set ready{};
+            FD_SET(listener_.value, &ready);
+            timeval timeout{0, 50'000};
+            const auto found = select(0, &ready, nullptr, nullptr, &timeout);
+            if (found == SOCKET_ERROR) break;
+            if (found > 0 && !stop.stop_requested()) return accept(listener_.value, nullptr, nullptr);
+        }
+        return INVALID_SOCKET;
+    }
+
     Socket listener_;
     std::wstring origin_;
-    std::atomic<bool> seen_{false};
+    std::atomic<size_t> seen_{};
     std::jthread worker_;
 };
 

@@ -70,7 +70,7 @@ public:
 private:
     static std::string_view request_path(TranslationProtocol protocol, bool image) {
         constexpr std::array paths{"/v1/chat/completions", "/v1/responses", "/v1/messages",
-                                   "/proxy/v1/models/mock-model:streamGenerateContent?alt=sse"};
+                                   "/proxy/v1/models/mock-model:streamGenerateContent?alt=sse", "/v2/translate"};
         static_assert(paths.size() == static_cast<size_t>(TranslationProtocol::Count));
         return image && protocol == TranslationProtocol::Gemini ? "/proxy/v1/models/mock-model:generateContent" :
             paths[static_cast<size_t>(protocol)];
@@ -465,6 +465,109 @@ void block_response() {
         "Screenshot translation also requires an enabled profile");
 }
 
+void deepl_translation() {
+    constexpr auto headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+    const auto response = [](std::string body) {
+        return [body = std::move(body)](SOCKET client) {
+            write_all(client, headers);
+            write_all(client, body);
+        };
+    };
+    const auto matching = [](std::string body, bool authenticated = false) {
+        return [body = std::move(body), authenticated](std::string_view request) {
+            const auto end = request.find("\r\n\r\n");
+            if (!request.starts_with("POST /v2/translate HTTP/") || end == request.npos || request.substr(end + 4) != body) return false;
+            const auto request_headers = request.substr(0, end + 2);
+            return authenticated ? request_headers.find("\r\nAuthorization: DeepL-Auth-Key fixture-key\r\n") != request.npos
+                                 : request_headers.find("\r\nAuthorization:") == request.npos;
+        };
+    };
+    const auto profile_for = [](const LoopbackHttp& server) {
+        return TranslationProfile{true, server.origin() + L"/v2/translate", {}, TranslationProtocol::DeepL};
+    };
+    constexpr auto auto_input = R"json({"target_lang":"EN-US","preserve_formatting":true,"text":["你好"]})json";
+    constexpr auto explicit_input = R"json({"target_lang":"ZH-HANT","source_lang":"EN","preserve_formatting":true,"text":["one \"two\"\u000d\u000a三"]})json";
+    constexpr auto result_json = R"json({"translations":[{"detected_source_language":"EN","text":"測試"}]})json";
+    LoopbackHttp direct(response(result_json), matching(explicit_input));
+    auto profile = profile_for(direct);
+    const auto update = [&](std::wstring_view piece) { check(piece == L"測試", "DeepL must decode UTF-8 text"); };
+    check(valid_translation_profile(profile) && translate_text(profile, input, L"English", L"Traditional Chinese", {}, update).status ==
+              TranslateStatus::Complete && direct.request_received(), "DeepL must accept a model-free profile and send explicit language codes");
+
+    const auto too_early = [](std::wstring_view) { check(false, "DeepL emitted unexpected partial text"); };
+    LoopbackHttp api_error([](SOCKET client) {
+        write_all(client, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }, matching(auto_input));
+    profile = profile_for(api_error);
+    for (const auto task : {TextTask::Polish, TextTask::Correct, TextTask::Explain}) {
+        check(!supports_text_task(profile.protocol, task) &&
+              translate_text(profile, L"你好", {}, L"English", {}, too_early, task).status == TranslateStatus::InvalidProfile,
+              "DeepL must not handle model-only tasks");
+    }
+    check(recognize_with_model(profile, wsnip::Image(1, 1, 0xffffffff), OcrMode::Text, {}).request.status == TranslateStatus::InvalidProfile &&
+          !api_error.request_received(), "DeepL must not upload pixel data");
+    const auto error = translate_text(profile, L"你好", {}, L"English", {}, too_early);
+    check(error.status == TranslateStatus::HttpError && error.http_status == 403 && api_error.request_received(),
+          "DeepL must omit source_lang for auto detection and retain the HTTP error code");
+
+    std::vector<LoopbackHttp::Exchange> exchanges;
+    std::vector<std::wstring> blocks, expected;
+    for (const auto [first, end] : {std::pair{0, 50}, std::pair{50, 52}}) {
+        std::string body = R"({"target_lang":"ZH-HANS","preserve_formatting":true,"text":[)";
+        std::string result = R"({"translations":[)";
+        for (int i = first; i < end; ++i) {
+            if (i != first) { body += ','; result += ','; }
+            body += "\"block " + std::to_string(i) + '"';
+            result += "{\"text\":\"译文 " + std::to_string(i) + "\"}";
+            blocks.push_back(L"block " + std::to_wstring(i));
+            expected.push_back(L"译文 " + std::to_wstring(i));
+        }
+        exchanges.push_back({response(result + "]}"), matching(body + "]}")});
+    }
+    LoopbackHttp batched(exchanges);
+    const auto complete = translate_blocks(profile_for(batched), blocks, L"Simplified Chinese", {});
+    check(complete.result.status == TranslateStatus::Complete && complete.blocks == expected && batched.request_count() == 2,
+          "Two DeepL batches must preserve every screenshot paragraph's order");
+    exchanges.back().handle = response(result_json);
+    LoopbackHttp missing(std::move(exchanges));
+    const auto incomplete = translate_blocks(profile_for(missing), blocks, L"Simplified Chinese", {});
+    check(incomplete.result.status == TranslateStatus::InvalidResponse && incomplete.blocks.empty() && missing.request_count() == 2,
+          "A mismatched batch must discard previous screenshot results");
+
+    LoopbackHttp malformed(response(R"({"translations":[{"text":42}]})"), matching(auto_input));
+    check(translate_text(profile_for(malformed), L"你好", {}, L"English", {}, too_early).status == TranslateStatus::InvalidResponse,
+          "DeepL must reject a non-string translation");
+    LoopbackHttp waiting([](SOCKET client) {
+        write_all(client, headers);
+        char unused{};
+        recv(client, &unused, 1, 0);
+    }, matching(auto_input));
+    std::stop_source stop;
+    std::jthread cancel([&] {
+        for (int i = 0; i < 200 && !waiting.request_received(); ++i) std::this_thread::sleep_for(5ms);
+        stop.request_stop();
+    });
+    check(translate_text(profile_for(waiting), L"你好", {}, L"English", stop.get_token(), too_early).status == TranslateStatus::Canceled &&
+          waiting.request_received(), "Cancel a DeepL request during the JSON response");
+
+    if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return;
+    LoopbackHttp signed_request(response(result_json), matching(explicit_input, true));
+    LoopbackHttp changed_endpoint(response(result_json), matching(explicit_input));
+    profile = profile_for(signed_request);
+    check(SUCCEEDED(CoCreateGuid(&profile.credential_scope)), "Create a unique DeepL credential scope");
+    struct TemporaryKey { TranslationProfile profile; ~TemporaryKey() { clear_translation_key(profile); } } cleanup{profile};
+    auto previous_protocol = profile;
+    previous_protocol.protocol = TranslationProtocol::ChatCompletions;
+    TemporaryKey cleanup_previous{previous_protocol};
+    check(save_translation_key(previous_protocol, L"different-provider") && save_translation_key(profile, L"fixture-key"),
+          "Store test keys separately by service protocol");
+    check(translate_text(profile, input, L"English", L"Traditional Chinese", {}, update).status == TranslateStatus::Complete &&
+          signed_request.request_received(), "Send only the DeepL key in its Authorization header");
+    profile.endpoint = profile_for(changed_endpoint).endpoint;
+    check(translate_text(profile, input, L"English", L"Traditional Chinese", {}, update).status == TranslateStatus::Complete &&
+          changed_endpoint.request_received(), "Changing the endpoint must not forward a previously saved key");
+}
+
 void patch_rendering() {
     using namespace wsnip;
     const std::vector<OcrLine> lines{
@@ -572,14 +675,19 @@ void stored_profiles() {
     GUID gemini_id{};
     check(SUCCEEDED(CoCreateGuid(&gemini_id)), "Create a Gemini fixture identity");
     profiles.entries.push_back({L"Gemini", {true, L"https://example.invalid/v1beta", L"models/mock-model", TranslationProtocol::Gemini, gemini_id}});
+    GUID deepl_id{};
+    check(SUCCEEDED(CoCreateGuid(&deepl_id)), "Create a DeepL fixture identity");
+    profiles.entries.push_back({L"DeepL Free", {true, L"https://api-free.deepl.com/v2/translate", {}, TranslationProtocol::DeepL, deepl_id}});
     profiles.primary = 1;
     check(save_translation_profiles(profiles), "Couldn't save the translation profile fixture");
     const auto loaded = load_translation_profiles();
-    check(loaded && loaded->entries.size() == 3 && loaded->primary == 1 && loaded->entries[0].connection.enabled &&
+    check(loaded && loaded->entries.size() == 4 && loaded->primary == 1 && loaded->entries[0].connection.enabled &&
           !loaded->default_service().connection.enabled && loaded->default_service().name == L"第二个账户" &&
           loaded->default_service().connection.model == L"second" &&
           IsEqualGUID(loaded->default_service().connection.credential_scope, test_id) &&
-          loaded->entries[2].connection.protocol == TranslationProtocol::Gemini && loaded->entries[2].connection.enabled,
+          loaded->entries[2].connection.protocol == TranslationProtocol::Gemini && loaded->entries[2].connection.enabled &&
+          loaded->entries[3].connection.protocol == TranslationProtocol::DeepL && loaded->entries[3].connection.enabled &&
+          loaded->entries[3].connection.model.empty() && IsEqualGUID(loaded->entries[3].connection.credential_scope, deepl_id),
           "Profiles must retain each service's identity, endpoint, options and default selection");
 
     HKEY settings{};
@@ -629,6 +737,7 @@ int main() {
         transport_error();
         canceled_response();
         block_response();
+        deepl_translation();
         patch_rendering();
         stored_profiles();
         translation_history();

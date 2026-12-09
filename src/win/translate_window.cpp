@@ -200,7 +200,8 @@ void TranslateWindow::reload_services() {
     SendMessageW(services_, CB_RESETCONTENT, 0, 0);
     for (size_t i = 0; i < profiles.entries.size(); ++i) {
         const auto& entry = profiles.entries[i];
-        if (entry.connection.enabled && valid_translation_profile(entry.connection)) ++enabled;
+        const bool supports = supports_text_task(entry.connection.protocol, task_);
+        if (supports && entry.connection.enabled && valid_translation_profile(entry.connection)) ++enabled;
         if (chosen_service_ && IsEqualGUID(entry.connection.credential_scope, *chosen_service_)) {
             selected = i;
             found = true;
@@ -208,12 +209,13 @@ void TranslateWindow::reload_services() {
         std::wstring title = entry.display_name(prefs_.chinese());
         if (i == profiles.primary) title += prefs_.label(L"（默认）", L" (default)");
         if (!entry.connection.enabled) title += prefs_.label(L"（已停用）", L" (disabled)");
+        else if (!supports) title += prefs_.label(L"（仅翻译）", L" (translation only)");
         SendMessageW(services_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str()));
     }
     if (enabled >= 2) {
         const auto caption = task_ == TextTask::Translate
             ? prefs_.label(L"并行翻译（全部已启用服务）", L"Parallel translation (all enabled services)")
-            : prefs_.label(L"并行处理（全部已启用服务）", L"Parallel processing (all enabled services)");
+            : prefs_.label(L"并行处理（已启用的模型服务）", L"Parallel processing (enabled model services)");
         SendMessageW(services_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(caption));
         if (choose_all_services_) selected = profiles.entries.size();
     } else choose_all_services_ = false;
@@ -369,9 +371,11 @@ void TranslateWindow::select_task(TextTask task) {
 }
 
 void TranslateWindow::task_hint() {
-    if (choose_all_services_)
-        status(L"执行时会将原文发送给所有已启用的服务。", L"Running this sends the source text to all enabled services.");
-    else if (task_ == TextTask::Correct)
+    if (choose_all_services_) {
+        if (task_ == TextTask::Translate)
+            status(L"执行时会将原文发送给所有已启用的服务。", L"Running this sends the source text to all enabled services.");
+        else status(L"执行时会将原文发送给已启用的模型服务。", L"Running this sends the source text to the enabled model services.");
+    } else if (task_ == TextTask::Correct)
         status(L"纠错保留原文语言，输出语言用于说明改动。", L"Corrections keep the original language. The output language is used for the summary.");
     else if (task_ == TextTask::Translate)
         status(L"输入或粘贴原文，再点击翻译。", L"Enter or paste source text, then choose Translate.");

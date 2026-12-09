@@ -19,8 +19,16 @@ inline constexpr int translation_model_limit = 128;
 inline constexpr int translation_key_limit = 1200;
 inline constexpr size_t translation_block_limit = 128;
 
-enum class TranslationProtocol { ChatCompletions, Responses, Anthropic, Gemini, Count };
+enum class TranslationProtocol { ChatCompletions, Responses, Anthropic, Gemini, DeepL, Count };
 enum class TextTask { Translate, Polish, Correct, Explain };
+
+constexpr bool translation_uses_model(TranslationProtocol protocol) {
+    return protocol >= TranslationProtocol::ChatCompletions && protocol <= TranslationProtocol::Gemini;
+}
+
+constexpr bool supports_text_task(TranslationProtocol protocol, TextTask task) {
+    return translation_uses_model(protocol) || (protocol == TranslationProtocol::DeepL && task == TextTask::Translate);
+}
 
 struct TranslationProfile {
     bool enabled{};
