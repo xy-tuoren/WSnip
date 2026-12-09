@@ -1,4 +1,5 @@
 #include "win/screen.hpp"
+#include "win/hdr_screen.hpp"
 
 #include <dwmapi.h>
 #include <shellscalingapi.h>
@@ -147,8 +148,27 @@ Image ScreenGrabber::image() const {
 }
 
 Image capture_screen(Rect screen) {
-    ScreenGrabber grabber(screen);
-    return grabber.sample() ? grabber.image() : Image{};
+    if (screen.empty() || static_cast<uint64_t>(screen.width()) * screen.height() > Image::max_pixels) return {};
+    const auto capture_gdi = [screen] {
+        ScreenGrabber grabber(screen);
+        return grabber.sample() ? grabber.image() : Image{};
+    };
+    const auto hdr = find_hdr_displays(screen);
+    if (hdr.empty()) return capture_gdi();
+
+    const auto deadline = GetTickCount64() + 450;
+    if (hdr.size() == 1 && intersect(hdr.front().bounds, screen) == screen) {
+        Image image(screen.width(), screen.height());
+        if (capture_hdr_display(hdr.front(), screen, image, deadline)) return image;
+    } else {
+        // Seed mixed-display captures with the SDR desktop. Replace each HDR
+        // intersection in place, retaining the GDI pixels if that capture fails.
+        auto image = capture_gdi();
+        if (image.empty()) return {};
+        for (const auto& display : hdr) capture_hdr_display(display, screen, image, deadline);
+        return image;
+    }
+    return capture_gdi();
 }
 
 std::vector<WindowCandidate> capture_candidates(Rect screen) {

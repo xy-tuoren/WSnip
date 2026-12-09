@@ -41,6 +41,7 @@ add_library(wsnip_core STATIC
     src/core/ocr.cpp
     src/core/ocr_table.cpp
     src/core/gif_writer.cpp
+    src/core/hdr_tone_map.cpp
     src/core/recording.cpp
     src/core/recording_overlay.cpp
     src/core/scroll_match.cpp
@@ -59,6 +60,8 @@ add_library(wsnip_win STATIC
     src/win/collage_sources.cpp
     src/win/control_probe.cpp
     src/win/graphics.cpp
+    src/win/graphics_capture.cpp
+    src/win/hdr_screen.cpp
     src/win/formula_preview.cpp
     src/win/formula_service.cpp
     src/win/clip_reader.cpp
@@ -245,6 +248,14 @@ if(BUILD_TESTING)
         target_link_options(WSnipVisualSnapTests PRIVATE -static)
     endif()
     add_test(NAME WSnipVisualSnapTests COMMAND WSnipVisualSnapTests)
+    add_executable(WSnipHdrTests tests/hdr.cpp)
+    target_link_libraries(WSnipHdrTests PRIVATE wsnip_win)
+    if(MINGW)
+        target_link_options(WSnipHdrTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipHdrTests COMMAND WSnipHdrTests)
+    add_test(NAME WSnipHdrDesktopTests COMMAND WSnipHdrTests --desktop)
+    set_tests_properties(WSnipHdrDesktopTests PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77 LABELS desktop)
     add_executable(WSnipWindowCaptureTests tests/window_capture.cpp)
     target_link_libraries(WSnipWindowCaptureTests PRIVATE wsnip_win)
     if(MINGW)
@@ -268,7 +279,7 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipClipboardTests PROPERTIES TIMEOUT 25 SKIP_RETURN_CODE 77 LABELS desktop)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipVisualSnapTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")
