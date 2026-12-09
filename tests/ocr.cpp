@@ -56,5 +56,36 @@ int main() {
             return 5;
         }
     }
-    std::cout << "Windows OCR recognized and aligned all " << count << " lines of a long image\n";
+    if (result.table) {
+        std::cerr << "Long prose was incorrectly interpreted as a table\n";
+        return 6;
+    }
+    Document grid;
+    constexpr std::array cells{
+        std::array{L"NAME", L"COUNT", L"STATUS"}, std::array{L"ALPHA", L"", L"READY"}, std::array{L"BRAVO", L"27", L"OPEN"},
+    };
+    for (int row = 0; row < 3; ++row) for (int col = 0; col < 3; ++col) {
+        Mark cell;
+        cell.tool = Tool::Text;
+        cell.text = cells[row][col];
+        cell.from = cell.to = {35 + col * 180, 24 + row * 53};
+        cell.size = 28;
+        cell.color = 0xff141414u;
+        grid.push(std::move(cell));
+    }
+    const auto sheet = render_export(graphics, blank, {0, 0, 640, 210}, grid);
+    auto table = recognize_text(sheet, {}, L"en-US");
+    if (table.status == OcrStatus::Unavailable) table = recognize_text(sheet);
+    if (!table.table || format_ocr_table(*table.table, OcrTableFormat::Tsv) !=
+        L"NAME\tCOUNT\tSTATUS\r\nALPHA\t\tREADY\r\nBRAVO\t27\tOPEN") {
+        std::cerr << "Windows OCR could not reconstruct a three-column table\n";
+        for (const auto& line : table.lines) {
+            std::wcerr << line.text << L'\n';
+            for (const auto& word : line.words) std::wcerr << L"  " << word.text << L" (" << word.bounds.left << L','
+                << word.bounds.top << L',' << word.bounds.right << L',' << word.bounds.bottom << L")\n";
+        }
+        if (table.table) std::wcerr << format_ocr_table(*table.table, OcrTableFormat::Tsv) << L'\n';
+        return 7;
+    }
+    std::cout << "Windows OCR recognized a three-column table and aligned all " << count << " lines of a long image\n";
 }

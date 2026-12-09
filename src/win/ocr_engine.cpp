@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <climits>
+#include <cstdlib>
 #include <windows.globalization.h>
 
 namespace wsnip::win {
@@ -47,7 +48,7 @@ private:
     HANDLE event_;
 };
 
-ComPtr<Result> read_result(Engine& engine, imaging::ISoftwareBitmap& bitmap, std::stop_token stop) {
+ComPtr<Result> read_result(Engine& engine, imaging::ISoftwareBitmap& bitmap, std::stop_token stop, DWORD timeout = 30000) {
     ComPtr<AsyncResult> async;
     ComPtr<IAsyncInfo> info;
     if (FAILED(engine.RecognizeAsync(&bitmap, &async)) || !async || FAILED(async.As(&info))) return {};
@@ -60,7 +61,7 @@ ComPtr<Result> read_result(Engine& engine, imaging::ISoftwareBitmap& bitmap, std
         return {};
     }
     const std::stop_callback stop_wait(stop, [event] { SetEvent(event); });
-    if (WaitForSingleObject(event, 30000) != WAIT_OBJECT_0 || stop.stop_requested()) {
+    if (WaitForSingleObject(event, timeout) != WAIT_OBJECT_0 || stop.stop_requested()) {
         info->Cancel();
         return {};
     }
@@ -148,20 +149,92 @@ bool append_lines(Result& result, const OcrTile& tile, std::vector<OcrLine>& out
         UINT32 count_words{};
         if (FAILED(lines->GetAt(index, &line)) || !line || FAILED(line->get_Words(&words)) ||
             !words || FAILED(words->get_Size(&count_words))) return false;
-        Rect bounds;
+        OcrLine observation;
+        observation.words.reserve(count_words);
         for (UINT32 word_index = 0; word_index < count_words; ++word_index) {
             ComPtr<Word> word;
             foundation::Rect box{};
             if (FAILED(words->GetAt(word_index, &word)) || !word || FAILED(word->get_BoundingRect(&box))) return false;
-            bounds = unite(bounds, ocr_word_bounds(tile, box.X, box.Y, box.Width, box.Height));
+            const auto bounds = ocr_word_bounds(tile, box.X, box.Y, box.Width, box.Height);
+            if (bounds.empty()) continue;
+            RuntimeString word_text;
+            if (FAILED(word->get_Text(&word_text.value))) return false;
+            observation.bounds = unite(observation.bounds, bounds);
+            auto content = word_text.text();
+            if (!content.empty()) observation.words.push_back({bounds, std::move(content)});
         }
-        if (bounds.empty() || !tile.owned.contains(handle_point(bounds, Handle::None))) continue;
+        if (observation.bounds.empty() || !tile.owned.contains(handle_point(observation.bounds, Handle::None))) continue;
         RuntimeString text;
         if (FAILED(line->get_Text(&text.value))) return false;
-        auto value = text.text();
-        if (!value.empty()) output.push_back({bounds, std::move(value)});
+        observation.text = text.text();
+        if (!observation.text.empty()) output.push_back(std::move(observation));
     }
     return true;
+}
+
+ComPtr<imaging::ISoftwareBitmap> tile_bitmap(imaging::ISoftwareBitmapFactory& factory, const Image& image,
+                                           const OcrTile& tile, std::stop_token stop) {
+    ComPtr<imaging::ISoftwareBitmap> bitmap;
+    if (FAILED(factory.Create(imaging::BitmapPixelFormat_Gray8, tile.raster.x + 2 * tile.border,
+                             tile.raster.y + 2 * tile.border, &bitmap)) ||
+        !bitmap || !fill_bitmap(*bitmap.Get(), image, tile, stop)) return {};
+    return bitmap;
+}
+
+Rect ink_bounds(const Image& image, Rect box) {
+    const auto luma = [&](int x, int y) {
+        const auto pixel = image.row(y)[x];
+        return static_cast<int>((77 * ((pixel >> 16) & 255u) + 150 * ((pixel >> 8) & 255u) + 29 * (pixel & 255u)) >> 8);
+    };
+    const auto center = handle_point(box, Handle::None);
+    const int right = box.right - 1, bottom = box.bottom - 1;
+    std::array background{luma(box.left, box.top), luma(right, box.top), luma(box.left, bottom), luma(right, bottom),
+        luma(center.x, box.top), luma(center.x, bottom), luma(box.left, center.y), luma(right, center.y)};
+    std::ranges::sort(background);
+    const int base = background[background.size() / 2];
+    const int y_step = std::max(1, box.height() / 64), x_step = std::max(1, box.width() / 128);
+    int hits = 0;
+    Rect ink;
+    for (int y = box.top + 1; y < bottom; y += y_step) {
+        for (int x = box.left + 1; x < right; x += x_step) {
+            if (std::abs(luma(x, y) - base) <= 48) continue;
+            ink = unite(ink, {x, y, x + x_step, y + y_step});
+            ++hits;
+        }
+    }
+    if (hits < 5 || ink.height() <= y_step) return {};
+    return intersect(ink.inflated(std::max(4, ink.height() / 3)), box);
+}
+
+void recover_table_cells(OcrTable& table, Engine& engine, imaging::ISoftwareBitmapFactory& factory,
+                         const Image& image, int engine_limit, std::stop_token stop) {
+    const auto deadline = GetTickCount64() + 2000;
+    for (const auto& gap : table.gaps) {
+        const auto now = GetTickCount64();
+        if (stop.stop_requested() || now >= deadline) break;
+        const auto search = intersect(gap.search_bounds, image.bounds());
+        if (search.empty()) continue;
+        const auto crop = ink_bounds(image, search);
+        if (crop.empty()) continue;
+        const auto tiles = plan_ocr_tiles({crop.width(), crop.height()}, engine_limit);
+        if (tiles.size() != 1) continue;
+        auto tile = tiles.front();
+        tile.sample = tile.sample.offset(crop.left, crop.top);
+        tile.owned = tile.owned.offset(crop.left, crop.top);
+        auto bitmap = tile_bitmap(factory, image, tile, stop);
+        if (!bitmap) continue;
+        const auto after_sampling = GetTickCount64();
+        if (after_sampling >= deadline) break;
+        const auto result = read_result(engine, *bitmap.Get(), stop, static_cast<DWORD>(deadline - after_sampling));
+        std::vector<OcrLine> lines;
+        if (!result || !append_lines(*result.Get(), tile, lines, stop) || lines.empty()) continue;
+        auto& cell = table.rows[gap.row][gap.column];
+        for (const auto& line : lines) {
+            if (!cell.empty()) cell += L' ';
+            cell += line.text;
+        }
+    }
+    table.gaps.clear();
 }
 } // namespace
 
@@ -176,7 +249,8 @@ OcrResult recognize_text(const Image& image, std::stop_token stop, std::wstring_
         FAILED(statics->get_MaxImageDimension(&engine_limit))) return {OcrStatus::Unavailable};
     auto engine = create_engine(*statics.Get(), language_tag);
     if (!engine) return {OcrStatus::Unavailable};
-    const auto tiles = plan_ocr_tiles({image.width(), image.height()}, static_cast<int>(std::min<UINT32>(engine_limit, INT_MAX)));
+    const auto limit = static_cast<int>(std::min<UINT32>(engine_limit, INT_MAX));
+    const auto tiles = plan_ocr_tiles({image.width(), image.height()}, limit);
     if (tiles.empty()) return {OcrStatus::InputTooLarge};
     ComPtr<imaging::ISoftwareBitmapFactory> factory;
     if (!activation(L"Windows.Graphics.Imaging.SoftwareBitmap", __uuidof(imaging::ISoftwareBitmapFactory), factory))
@@ -184,14 +258,16 @@ OcrResult recognize_text(const Image& image, std::stop_token stop, std::wstring_
     OcrResult output{OcrStatus::Complete};
     for (const auto& tile : tiles) {
         if (stop.stop_requested()) return {OcrStatus::Canceled};
-        ComPtr<imaging::ISoftwareBitmap> bitmap;
-        if (FAILED(factory->Create(imaging::BitmapPixelFormat_Gray8, tile.raster.x + 2 * tile.border,
-                                  tile.raster.y + 2 * tile.border, &bitmap)) ||
-            !bitmap || !fill_bitmap(*bitmap.Get(), image, tile, stop)) return {stop.stop_requested() ? OcrStatus::Canceled : OcrStatus::Failed};
+        auto bitmap = tile_bitmap(*factory.Get(), image, tile, stop);
+        if (!bitmap) return {stop.stop_requested() ? OcrStatus::Canceled : OcrStatus::Failed};
         auto result = read_result(*engine.Get(), *bitmap.Get(), stop);
         if (!result || !append_lines(*result.Get(), tile, output.lines, stop))
             return {stop.stop_requested() ? OcrStatus::Canceled : OcrStatus::Failed};
     }
+    output.table = extract_ocr_table(output.lines);
+    if (output.table && !output.table->gaps.empty())
+        recover_table_cells(*output.table, *engine.Get(), *factory.Get(), image, limit, stop);
+    if (stop.stop_requested()) return {OcrStatus::Canceled};
     return output;
 }
 

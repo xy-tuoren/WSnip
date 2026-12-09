@@ -18,6 +18,7 @@ inline constexpr GUID memory_access_iid{0x5b0d3235, 0x4dba, 0x4d44, {0x86, 0x5e,
 
 struct Word : IInspectable {
     virtual HRESULT STDMETHODCALLTYPE get_BoundingRect(foundation::Rect*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Text(HSTRING*) = 0;
 };
 
 template<class T>

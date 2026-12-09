@@ -16,9 +16,15 @@ struct OcrTile {
     int border;
 };
 
+struct OcrWord {
+    Rect bounds;
+    std::wstring text;
+};
+
 struct OcrLine {
     Rect bounds;
     std::wstring text;
+    std::vector<OcrWord> words{};
 };
 
 std::vector<OcrTile> plan_ocr_tiles(Point image, int engine_limit);

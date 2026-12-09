@@ -34,6 +34,7 @@ private:
     void show_progress();
     void ready();
     void copy_result(bool selection);
+    void copy_table();
     void close();
     void status(const wchar_t* zh, const wchar_t* en);
 
@@ -46,6 +47,7 @@ private:
     HWND text_{};
     HWND status_{};
     HWND copy_{};
+    HWND copy_table_{};
     HWND review_{};
     HWND close_{};
     HFONT font_{};
@@ -69,6 +71,7 @@ private:
     int dpi_{96};
     int wheel_remainder_{};
     bool panoramic_{};
+    bool table_ready_{};
     bool review_long_{};
     bool reviewing_{};
     bool closing_{};

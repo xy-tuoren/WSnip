@@ -20,6 +20,7 @@ add_library(wsnip_core STATIC
     src/core/document.cpp
     src/core/image.cpp
     src/core/ocr.cpp
+    src/core/ocr_table.cpp
     src/core/gif_writer.cpp
     src/core/recording.cpp
     src/core/recording_overlay.cpp

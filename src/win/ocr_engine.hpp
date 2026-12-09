@@ -1,7 +1,7 @@
 #pragma once
 
 #include "core/image.hpp"
-#include "core/ocr.hpp"
+#include "core/ocr_table.hpp"
 
 #include <stop_token>
 #include <string_view>
@@ -13,6 +13,7 @@ enum class OcrStatus { Complete, Unavailable, InputTooLarge, Failed, Canceled };
 struct OcrResult {
     OcrStatus status{OcrStatus::Failed};
     std::vector<OcrLine> lines{};
+    std::optional<OcrTable> table{};
 };
 
 // Calls the offline Windows OCR engine from a dedicated MTA worker.

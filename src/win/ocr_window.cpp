@@ -15,7 +15,7 @@ constexpr auto window_class = L"WSnip.Ocr";
 constexpr UINT recognition_ready = WM_APP + 47;
 constexpr UINT_PTR fade_timer = 1;
 constexpr UINT_PTR progress_timer = 2;
-enum Button { Copy = 1, Review, Close };
+enum Button { Copy = 1, Review, Close, CopyTable };
 
 COLORREF rgb(D2D1_COLOR_F value) {
     return RGB(static_cast<BYTE>(value.r * 255), static_cast<BYTE>(value.g * 255), static_cast<BYTE>(value.b * 255));
@@ -78,9 +78,10 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
     text_ = child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 0, WS_EX_CLIENTEDGE);
     status_ = child(L"STATIC", L"", WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS);
     copy_ = child(L"BUTTON", prefs_.label(L"复制全文", L"Copy all"), WS_TABSTOP, Button::Copy);
+    copy_table_ = child(L"BUTTON", prefs_.label(L"复制表格", L"Copy table"), WS_TABSTOP, Button::CopyTable);
     review_ = child(L"BUTTON", prefs_.label(L"改看双栏", L"Open review"), WS_VISIBLE | WS_TABSTOP, Button::Review);
     close_ = child(L"BUTTON", prefs_.label(L"关闭", L"Close"), WS_VISIBLE | WS_TABSTOP, Button::Close);
-    if (!source_label_ || !preview_ || !text_label_ || !text_ || !status_ || !copy_ || !review_ || !close_ ||
+    if (!source_label_ || !preview_ || !text_label_ || !text_ || !status_ || !copy_ || !copy_table_ || !review_ || !close_ ||
         !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this)) ||
         !SetWindowSubclass(text_, text_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
     EnableWindow(copy_, FALSE);
@@ -111,7 +112,7 @@ void OcrWindow::appearance() {
     DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    for (auto control : {source_label_, preview_, text_label_, text_, status_, copy_, review_, close_})
+    for (auto control : {source_label_, preview_, text_label_, text_, status_, copy_, copy_table_, review_, close_})
         SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     if (font_) DeleteObject(font_);
     font_ = font;
@@ -131,7 +132,10 @@ void OcrWindow::layout() {
     const int action = right - 2 * button - gap;
     place(copy_, {action, footer, action + button, footer + height});
     place(review_, {action, footer, action + button, footer + height});
-    place(status_, {edge, reviewing_ ? footer : edge, reviewing_ ? action - gap : right, reviewing_ ? footer + height : edge + height});
+    const int table = action - gap - button;
+    place(copy_table_, {table, footer, table + button, footer + height});
+    const int status_right = reviewing_ ? (table_ready_ ? table : action) - gap : right;
+    place(status_, {edge, reviewing_ ? footer : edge, status_right, reviewing_ ? footer + height : edge + height});
     if (!reviewing_) return;
     const int middle = area.right / 2;
     const int top = edge + dip(24, dpi_);
@@ -156,6 +160,10 @@ void OcrWindow::show_review() {
                  width, height, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     ShowWindow(review_, SW_HIDE);
     for (auto control : {source_label_, preview_, text_label_, text_, copy_}) ShowWindow(control, SW_SHOWNA);
+    if (table_ready_) {
+        ShowWindow(copy_table_, SW_SHOWNA);
+        status(L"已识别表格 · 按住 Alt 复制 TSV", L"Table recognized · hold Alt to copy TSV");
+    }
     layout();
     SetForegroundWindow(window_);
     SetFocus(text_);
@@ -287,10 +295,16 @@ void OcrWindow::ready() {
     }
     SetWindowTextW(text_, recognized_.c_str());
     EnableWindow(copy_, TRUE);
-    if (reviewing_) status(L"识字已完成", L"Recognition complete");
-    else {
+    table_ready_ = result_.table.has_value();
+    if (reviewing_) {
+        if (table_ready_) {
+            ShowWindow(copy_table_, SW_SHOWNA);
+            layout();
+            status(L"已识别表格 · 按住 Alt 复制 TSV", L"Table recognized · hold Alt to copy TSV");
+        } else status(L"识字已完成", L"Recognition complete");
+    } else {
         copy_result(false);
-        if (review_long_ && result_.lines.size() > 15) show_review();
+        if (review_long_ && (result_.lines.size() > 15 || table_ready_)) show_review();
     }
 }
 
@@ -307,6 +321,15 @@ void OcrWindow::copy_result(bool selection) {
         show_review();
         status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
     }
+}
+
+void OcrWindow::copy_table() {
+    if (!table_ready_) return;
+    const bool tsv = GetKeyState(VK_MENU) < 0;
+    const auto text = format_ocr_table(*result_.table, tsv ? OcrTableFormat::Tsv : OcrTableFormat::Markdown);
+    if (!copy_text(window_, text)) status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
+    else if (tsv) status(L"已复制 TSV 表格", L"TSV table copied");
+    else status(L"已复制 Markdown 表格", L"Markdown table copied");
 }
 
 void OcrWindow::close() {
@@ -373,6 +396,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (HIWORD(wp) == BN_CLICKED && lp) {
             switch (LOWORD(wp)) {
             case Button::Copy: copy_result(false); return 0;
+            case Button::CopyTable: copy_table(); return 0;
             case Button::Review: show_review(); return 0;
             case Button::Close: close(); return 0;
             }

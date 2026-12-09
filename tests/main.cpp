@@ -5,7 +5,7 @@
 #include "win/file_clipboard.hpp"
 #include "win/image_io.hpp"
 #include "win/selection_view.hpp"
-#include "core/ocr.hpp"
+#include "core/ocr_table.hpp"
 #include "win/recording_compositor.hpp"
 #include "win/shelf_items.hpp"
 #include "win/text_note.hpp"
@@ -61,6 +61,39 @@ void ocr_geometry() {
     check(review_ocr(OcrPresentation::Automatic, {300, 1800}, screen, false), "long OCR selections open review");
     check(!review_ocr(OcrPresentation::Review, {300, 1800}, screen, true), "Alt switches from explicit review to direct copy");
     check(!review_ocr(OcrPresentation::Copy, {1920, 1080}, screen, false), "explicit direct copy overrides automatic review");
+}
+
+void ocr_table_layout() {
+    const auto row = [](int top, std::initializer_list<std::pair<int, std::wstring_view>> entries) {
+        OcrLine line;
+        for (const auto& [left, text] : entries) {
+            const Rect bounds{left, top, left + static_cast<int>(text.size()) * 7, top + 14};
+            line.bounds = unite(line.bounds, bounds);
+            line.words.push_back({bounds, std::wstring(text)});
+        }
+        return line;
+    };
+    const std::vector<OcrLine> observations{
+        row(0, {{8, L"Weekly report"}}),
+        row(34, {{8, L"Full"}, {41, L"name"}, {151, L"Count"}, {251, L"Note"}}),
+        row(58, {{9, L"Ada"}, {150, L"12"}, {252, L"A|B"}}),
+        row(82, {{8, L"张"}, {18, L"三"}}),
+        row(106, {{7, L"Grace"}, {152, L"7"}, {250, L"Ready"}}),
+        row(135, {{8, L"Footer"}}),
+    };
+    const auto table = extract_ocr_table(observations);
+    check(table && table->rows.size() == 4, "OCR finds table rows between heading and footer");
+    check(table->rows[0] == std::vector<std::wstring>{L"Full name", L"Count", L"Note"}, "closely spaced words stay in one table cell");
+    check(table->rows[2] == std::vector<std::wstring>{L"张三", L"", L""}, "sparse rows preserve blank cells and Unicode");
+    check(table->gaps.size() == 2 && table->gaps.front().row == 2 && table->gaps.front().column == 1 &&
+          table->gaps.front().search_bounds.contains({160, 86}), "missing-cell retries use only the inferred row and column");
+    check(format_ocr_table(*table, OcrTableFormat::Markdown).find(L"| Ada | 12 | A\\|B |") != std::wstring::npos,
+          "Markdown table escapes pipes");
+    check(format_ocr_table(*table, OcrTableFormat::Tsv) == L"Full name\tCount\tNote\r\nAda\t12\tA|B\r\n张三\t\t\r\nGrace\t7\tReady",
+          "TSV preserves column slots and Windows line endings");
+    const std::vector prose{row(0, {{9, L"Words"}, {51, L"form"}, {87, L"normal"}, {135, L"sentences"}}),
+                            row(18, {{9, L"Line"}, {43, L"two"}})};
+    check(!extract_ocr_table(prose), "OCR does not convert ordinary prose into a table");
 }
 
 void capture_history() {
@@ -447,6 +480,7 @@ int main() {
         annotations();
         recording_composition();
         ocr_geometry();
+        ocr_table_layout();
         capture_history();
         shelf_attachments();
         native_collage_sources();
