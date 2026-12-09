@@ -3,6 +3,7 @@
 
 #include "win/screenshot_translation.hpp"
 
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -15,6 +16,8 @@ using namespace std::chrono_literals;
 
 namespace {
 void check(bool success, const char* message) { if (!success) throw std::runtime_error(message); }
+constexpr auto chat_input = R"json("role":"user","content":"one \"two\"\u000d\u000a三")json";
+constexpr auto responses_input = R"json("input":"one \"two\"\u000d\u000a三")json";
 
 struct Socket {
     SOCKET value{INVALID_SOCKET};
@@ -54,7 +57,8 @@ std::string read_request(SOCKET client) {
 class Server {
 public:
     using Handler = std::function<void(SOCKET)>;
-    explicit Server(Handler handler, std::string expected = R"json("role":"user","content":"one \"two\"\u000d\u000a三")json") {
+    explicit Server(Handler handler, std::string expected = chat_input,
+                    TranslationProtocol protocol = TranslationProtocol::ChatCompletions) : protocol_(protocol) {
         listener_.value = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         check(listener_.value != INVALID_SOCKET, "Couldn't create a loopback listener");
         sockaddr_in addr{};
@@ -64,8 +68,10 @@ public:
               listen(listener_.value, 1) == 0, "Couldn't open a loopback listener");
         int length = sizeof(addr);
         check(getsockname(listener_.value, reinterpret_cast<sockaddr*>(&addr), &length) == 0, "Couldn't read loopback port");
-        endpoint_ = L"http://127.0.0.1:" + std::to_wstring(ntohs(addr.sin_port)) + L"/v1/chat/completions";
-        worker_ = std::jthread([this, handler = std::move(handler), expected = std::move(expected)](std::stop_token stop) {
+        constexpr std::array paths{"/v1/chat/completions", "/v1/responses", "/v1/messages"};
+        const std::string_view path = paths[static_cast<size_t>(protocol)];
+        endpoint_ = L"http://127.0.0.1:" + std::to_wstring(ntohs(addr.sin_port)) + std::wstring(path.begin(), path.end());
+        worker_ = std::jthread([this, handler = std::move(handler), expected = std::move(expected), path](std::stop_token stop) {
             fd_set ready{};
             bool connected = false;
             for (int i = 0; i < 100 && !stop.stop_requested(); ++i) {
@@ -82,20 +88,26 @@ public:
             DWORD milliseconds = 1200;
             setsockopt(client.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&milliseconds), sizeof(milliseconds));
             const auto request = read_request(client.value);
-            if (!request.starts_with("POST /v1/chat/completions HTTP/") ||
+            if (!request.starts_with("POST " + std::string(path) + " HTTP/") ||
                 request.find("\"stream\":true") == request.npos ||
                 request.find(expected) == request.npos) return;
+            if (protocol_ == TranslationProtocol::Responses &&
+                (request.find("\"store\":false") == request.npos || request.find("\"instructions\":") == request.npos)) return;
+            if (protocol_ == TranslationProtocol::Anthropic &&
+                (request.find("\r\nanthropic-version: 2023-06-01\r\n") == request.npos ||
+                 request.find("\"max_tokens\":8192") == request.npos || request.find("\"system\":") == request.npos)) return;
             seen_ = true;
             handler(client.value);
         });
     }
-    TranslationProfile profile() const { return {true, endpoint_, L"mock-model"}; }
+    TranslationProfile profile() const { return {true, endpoint_, L"mock-model", protocol_}; }
     bool request_received() const { return seen_; }
     void join() { if (worker_.joinable()) worker_.join(); }
 
 private:
     Socket listener_;
     std::wstring endpoint_;
+    TranslationProtocol protocol_;
     std::atomic<bool> seen_{false};
     std::jthread worker_;
 };
@@ -145,6 +157,68 @@ void ordinary_response() {
     std::wstring result;
     const auto status = translate_text(server.profile(), input, {}, L"English", {}, [&](std::wstring_view text) { result.append(text); });
     check(status.status == TranslateStatus::Complete && result == L"localized", "A non-streaming compatible service must still yield text");
+}
+
+void other_protocol_streams() {
+    Server responses([](SOCKET client) {
+        write_all(client, sse_headers);
+        write_all(client, "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"第一\"}\r\n\r\n");
+        write_all(client, "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"internal\"}\n\n");
+        write_all(client, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"行。\"}\n\n");
+        write_all(client, "data: {\"type\":\"response.output_text.done\",\"text\":\"第一行。\"}\n\n");
+        write_all(client, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n");
+    }, responses_input, TranslationProtocol::Responses);
+    Server anthropic([](SOCKET client) {
+        write_all(client, sse_headers);
+        write_all(client, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"internal\"}}\n\n");
+        write_all(client, "data: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\",\"text\":\"第一\"}}\n\n");
+        write_all(client, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"行。\"}}\n\n");
+        write_all(client, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
+        write_all(client, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
+    }, chat_input, TranslationProtocol::Anthropic);
+    for (const auto* server : {&responses, &anthropic}) {
+        std::wstring text;
+        const auto result = translate_text(server->profile(), input, {}, L"Chinese", {}, [&](std::wstring_view part) { text += part; });
+        check(server->request_received() && result.status == TranslateStatus::Complete && text == L"第一行。",
+              "Each protocol must stream assistant text exactly once without thinking events");
+    }
+}
+
+void other_protocol_json() {
+    constexpr auto json_headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+    Server responses([](SOCKET client) {
+        write_all(client, json_headers);
+        write_all(client, R"json({"status":"completed","output":[{"type":"reasoning"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"1\":\"second\",\"0\":\"first\"}"}]}]})json");
+    }, R"json("input":"{\"0\":\"one\",\"1\":\"two\"}")json", TranslationProtocol::Responses);
+    const std::vector<std::wstring> blocks{L"one", L"two"};
+    const auto result = translate_blocks(responses.profile(), blocks, L"English", {});
+    check(result.result.status == TranslateStatus::Complete && result.blocks == std::vector<std::wstring>{L"first", L"second"},
+          "Responses JSON must map translations back to the original screenshot blocks");
+
+    Server anthropic([](SOCKET client) {
+        write_all(client, json_headers);
+        write_all(client, R"json({"type":"message","stop_reason":"end_turn","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"译文"}]})json");
+    }, chat_input, TranslationProtocol::Anthropic);
+    std::wstring text;
+    const auto translated = translate_text(anthropic.profile(), input, {}, L"Chinese", {}, [&](std::wstring_view part) { text += part; });
+    check(translated.status == TranslateStatus::Complete && text == L"译文", "Anthropic JSON should expose only its text blocks");
+}
+
+void other_protocol_failures() {
+    Server responses([](SOCKET client) {
+        write_all(client, sse_headers);
+        write_all(client, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial\"}\n\n");
+        write_all(client, "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n");
+    }, responses_input, TranslationProtocol::Responses);
+    check(translate_text(responses.profile(), input, {}, L"Chinese", {}, [](std::wstring_view) {}).status == TranslateStatus::Limit,
+          "A token limit on Responses must leave the result incomplete");
+    Server anthropic([](SOCKET client) {
+        write_all(client, sse_headers);
+        write_all(client, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Partial\"}}\n\n");
+        write_all(client, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
+    }, chat_input, TranslationProtocol::Anthropic);
+    check(translate_text(anthropic.profile(), input, {}, L"Chinese", {}, [](std::wstring_view) {}).status == TranslateStatus::InvalidResponse,
+          "An Anthropic stream needs its final message_stop event");
 }
 
 void transport_error() {
@@ -241,6 +315,9 @@ int main() {
         streamed_response();
         truncated_response();
         ordinary_response();
+        other_protocol_streams();
+        other_protocol_json();
+        other_protocol_failures();
         transport_error();
         canceled_response();
         block_response();

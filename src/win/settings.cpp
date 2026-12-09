@@ -18,13 +18,31 @@ enum ControlId {
     Tabs = 90, AppearanceId, LanguageId, SnapId, HintsId, LaunchId, DelayId, FormatId, FolderId, BrowseId, OpenFolderId, WatermarkId,
     ResetId, CloseId, RecordingCursorId, OcrPresentationId, OcrLanguageId, TranslationEnabled, TranslationEndpoint,
     TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
-    FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, ShortcutFirst = 140,
+    FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, TranslationProtocolId, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
 constexpr std::array shortcut_zh{L"区域截图", L"桌面贴图", L"截取当前显示器", L"延时截图", L"重截上次选区", L"显示 / 隐藏贴图", L"区域录屏", L"顶部暂存架", L"划词与文本翻译"};
 constexpr std::array shortcut_en{L"Region capture", L"Pin to desktop", L"Capture current display", L"Delayed capture", L"Repeat last region", L"Show / hide pins", L"Region recording", L"Capture shelf", L"Text translation"};
 static_assert(shortcut_en.size() == default_hotkeys.size() && shortcut_zh.size() == default_hotkeys.size());
+
+TranslationProtocol chosen_protocol(HWND settings) {
+    const auto index = SendDlgItemMessageW(settings, TranslationProtocolId, CB_GETCURSEL, 0, 0);
+    return index >= 0 && index < static_cast<LPARAM>(TranslationProtocol::Count)
+        ? static_cast<TranslationProtocol>(index) : TranslationProtocol::ChatCompletions;
+}
+
+void set_endpoint_hint(HWND settings, TranslationProtocol protocol) {
+    constexpr std::array hints{L"https://…/v1/chat/completions", L"https://…/v1/responses", L"https://…/v1/messages"};
+    static_assert(hints.size() == static_cast<size_t>(TranslationProtocol::Count));
+    SendDlgItemMessageW(settings, TranslationEndpoint, EM_SETCUEBANNER, FALSE,
+                        reinterpret_cast<LPARAM>(hints[static_cast<size_t>(protocol)]));
+}
+
+void clear_key_edit(HWND settings) {
+    SetDlgItemTextW(settings, TranslationKey, L"");
+    SendDlgItemMessageW(settings, TranslationKey, EM_EMPTYUNDOBUFFER, 0, 0);
+}
 
 UINT hotkey_flags(UINT native) {
     UINT result = 0;
@@ -187,6 +205,7 @@ void Settings::build() {
         profile.endpoint = endpoint;
         profile.model = model;
         profile.enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
+        profile.protocol = chosen_protocol(hwnd_);
     }
     for (auto it = children_.rbegin(); it != children_.rend(); ++it) DestroyWindow(it->window);
     children_.clear();
@@ -273,13 +292,15 @@ void Settings::build() {
         label(L"按住 Alt 可临时切换展示方式。识字使用已安装的 Windows 语言包。",
               L"Hold Alt to switch modes. OCR uses the installed Windows language packs.", {38, 204, 698, 236});
     } else {
-        label(L"文本翻译 · Chat Completions", L"Text translation · Chat Completions", {38, 102, 700, 130});
+        label(L"翻译协议", L"Translation protocol", {38, 102, 212, 130});
+        choice(TranslationProtocolId, {215, 103, 703, 234},
+               {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages"}, static_cast<int>(profile.protocol));
         check(TranslationEnabled, L"启用联网翻译", L"Enable online translation", {38, 134, 420, 162}, profile.enabled);
         label(L"完整接口地址", L"Full endpoint URL", {38, 172, 212, 201});
         const auto url = child(L"EDIT", profile.endpoint.c_str(), {215, 173, 703, 199}, WS_TABSTOP | ES_AUTOHSCROLL,
             TranslationEndpoint, WS_EX_CLIENTEDGE);
         SendMessageW(url, EM_SETLIMITTEXT, translation_endpoint_limit, 0);
-        SendMessageW(url, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"https://…/v1/chat/completions"));
+        set_endpoint_hint(hwnd_, profile.protocol);
         label(L"模型名称", L"Model", {38, 211, 212, 239});
         const auto model_edit = child(L"EDIT", profile.model.c_str(), {215, 212, 703, 238}, WS_TABSTOP | ES_AUTOHSCROLL,
             TranslationModel, WS_EX_CLIENTEDGE);
@@ -330,6 +351,15 @@ void Settings::update_hotkey_display(size_t index, HWND control) {
 
 void Settings::command(int id, int notice, HWND control) {
     if (id == IDCANCEL || (id == CloseId && notice == BN_CLICKED)) { close(); return; }
+    if (id == TranslationEndpoint && notice == EN_CHANGE) {
+        if (GetWindowTextLengthW(GetDlgItem(hwnd_, TranslationKey))) clear_key_edit(hwnd_);
+        return;
+    }
+    if (id == TranslationProtocolId && notice == CBN_SELCHANGE) {
+        clear_key_edit(hwnd_);
+        set_endpoint_hint(hwnd_, chosen_protocol(hwnd_));
+        return;
+    }
     if (id >= ShortcutFirst && id < ShortcutFirst + static_cast<int>(prefs_.hotkeys.size()) && notice == EN_CHANGE) {
         const auto index = static_cast<size_t>(id - ShortcutFirst);
         const auto shortcut = hotkey_from_native(static_cast<WORD>(SendMessageW(control, HKM_GETHOTKEY, 0, 0)));
@@ -355,10 +385,10 @@ void Settings::command(int id, int notice, HWND control) {
         GetDlgItemTextW(hwnd_, TranslationEndpoint, endpoint, static_cast<int>(std::size(endpoint)));
         const auto status = GetDlgItem(hwnd_, TranslationStatus);
         const auto message = [&](const wchar_t* zh, const wchar_t* en) { SetWindowTextW(status, prefs_.label(zh, en)); };
+        const auto protocol = chosen_protocol(hwnd_);
         if (id == ClearTranslationKey) {
-            if (clear_translation_key()) {
-                SetDlgItemTextW(hwnd_, TranslationKey, L"");
-                SendDlgItemMessageW(hwnd_, TranslationKey, EM_EMPTYUNDOBUFFER, 0, 0);
+            if (clear_translation_key({false, endpoint, {}, protocol})) {
+                clear_key_edit(hwnd_);
                 message(L"已清除翻译密钥。", L"The saved translation key was cleared.");
             } else message(L"无法从凭据管理器清除密钥。", L"Couldn't clear the key from Credential Manager.");
             return;
@@ -366,18 +396,17 @@ void Settings::command(int id, int notice, HWND control) {
         wchar_t model[translation_model_limit + 1]{};
         GetDlgItemTextW(hwnd_, TranslationModel, model, static_cast<int>(std::size(model)));
         const bool enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
-        TranslationProfile updated{enabled, endpoint, model};
+        TranslationProfile updated{enabled, endpoint, model, protocol};
         if (updated.enabled && !valid_translation_profile(updated)) {
             message(L"请输入 HTTPS 接口地址与模型名称。", L"Enter an HTTPS endpoint URL and a model name.");
             return;
         }
         wchar_t key[translation_key_limit + 1]{};
         GetDlgItemTextW(hwnd_, TranslationKey, key, static_cast<int>(std::size(key)));
-        const bool saved = !*key || save_translation_key(updated.endpoint, key);
+        const bool saved = !*key || save_translation_key(updated, key);
         SecureZeroMemory(key, sizeof(key));
         if (!saved) { message(L"无法保存密钥，请核对地址和密钥。", L"Couldn't save the key. Check the endpoint and API key."); return; }
-        SetDlgItemTextW(hwnd_, TranslationKey, L"");
-        SendDlgItemMessageW(hwnd_, TranslationKey, EM_EMPTYUNDOBUFFER, 0, 0);
+        clear_key_edit(hwnd_);
         prefs_.translation = std::move(updated);
         prefs_.save();
         message(L"翻译服务已保存。", L"Translation service saved.");

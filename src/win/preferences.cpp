@@ -39,6 +39,9 @@ void Preferences::load() {
     translation.endpoint = read_string(L"TranslationEndpoint", translation_endpoint_limit + 1);
     translation.model = read_string(L"TranslationModel", translation_model_limit + 1);
     translation.enabled = read_number(L"TranslationEnabled", 0) != 0;
+    const auto protocol = read_number(L"TranslationProtocol", 0);
+    translation.protocol = protocol < static_cast<DWORD>(TranslationProtocol::Count)
+        ? static_cast<TranslationProtocol>(protocol) : TranslationProtocol::ChatCompletions;
     delay_seconds = static_cast<int>(std::clamp<DWORD>(read_number(L"DelaySeconds", 3), 1, 60));
     const auto action = read_number(L"FullscreenAction", 0);
     fullscreen_action = action <= static_cast<DWORD>(FullscreenAction::CopyAndSave)
@@ -84,6 +87,7 @@ void Preferences::save() const {
     number(L"OcrPresentation", static_cast<DWORD>(ocr_presentation));
     number(L"OcrLanguage", static_cast<DWORD>(ocr_language));
     number(L"TranslationEnabled", translation.enabled);
+    number(L"TranslationProtocol", static_cast<DWORD>(translation.protocol));
     string(L"TranslationEndpoint", translation.endpoint);
     string(L"TranslationModel", translation.model);
     number(L"DelaySeconds", static_cast<DWORD>(delay_seconds));

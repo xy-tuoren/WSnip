@@ -17,10 +17,13 @@ inline constexpr int translation_model_limit = 128;
 inline constexpr int translation_key_limit = 1200;
 inline constexpr size_t translation_block_limit = 128;
 
+enum class TranslationProtocol { ChatCompletions, Responses, Anthropic, Count };
+
 struct TranslationProfile {
     bool enabled{};
     std::wstring endpoint;
     std::wstring model;
+    TranslationProtocol protocol{TranslationProtocol::ChatCompletions};
 };
 
 struct TranslationLanguage { const wchar_t* zh; const wchar_t* en; };
@@ -31,8 +34,8 @@ inline constexpr TranslationLanguage translation_languages[] = {
 };
 
 bool valid_translation_profile(const TranslationProfile& profile);
-bool save_translation_key(std::wstring_view endpoint, std::wstring_view key);
-bool clear_translation_key();
+bool save_translation_key(const TranslationProfile& profile, std::wstring_view key);
+bool clear_translation_key(const TranslationProfile& profile);
 
 enum class TranslateStatus { Complete, Canceled, Disabled, InvalidProfile, Network, HttpError, InvalidResponse, Limit };
 struct TranslateResult {
