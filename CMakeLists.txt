@@ -69,6 +69,7 @@ add_library(wsnip_win STATIC
     src/win/preferences.cpp
     src/win/recording_compositor.cpp
     src/win/screen.cpp
+    src/win/screenshot_translation.cpp
     src/win/selection_view.cpp
     src/win/shelf_items.cpp
     src/win/text_note.cpp
@@ -94,6 +95,7 @@ add_executable(WSnip WIN32
     src/win/overlay.cpp
     src/win/overlay_barcode.cpp
     src/win/overlay_redaction.cpp
+    src/win/overlay_translation.cpp
     src/win/long_shot.cpp
     src/win/ocr_window.cpp
     src/win/scroll_sampler.cpp

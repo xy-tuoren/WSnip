@@ -66,6 +66,8 @@ Overlay::~Overlay() {
     clear_barcode_scan();
     redaction_worker_.request_stop();
     if (redaction_worker_.joinable()) redaction_worker_.join();
+    translation_worker_.request_stop();
+    if (translation_worker_.joinable()) translation_worker_.join();
     if (hwnd_) {
         if (accessibility_) {
             constexpr std::array properties{accessibility_name, accessibility_description};
@@ -137,6 +139,8 @@ LRESULT CALLBACK Overlay::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         view->clear_barcode_scan();
         view->redaction_worker_.request_stop();
         if (view->redaction_worker_.joinable()) view->redaction_worker_.join();
+        view->translation_worker_.request_stop();
+        if (view->translation_worker_.joinable()) view->translation_worker_.join();
         view->hwnd_ = nullptr;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -152,6 +156,7 @@ LRESULT CALLBACK Overlay::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case redaction_done: complete_redaction(); return 0;
+    case translation_done: complete_translation(wp); return 0;
     case WM_TIMER:
         if (wp == barcode_scan_timer) { advance_barcode_scan(); return 0; }
         if (wp == redaction_status_timer) {
@@ -171,8 +176,14 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_MOUSEMOVE: move(client_cursor(hwnd_)); return 0;
     case WM_LBUTTONDOWN: press(client_cursor(hwnd_)); return 0;
-    case WM_LBUTTONUP: release(client_cursor(hwnd_)); return 0;
+    case WM_LBUTTONUP:
+        if (tools_.in_place) {
+            compare_original(false);
+            if (GetCapture() == hwnd_) ReleaseCapture();
+        } else release(client_cursor(hwnd_));
+        return 0;
     case WM_LBUTTONDBLCLK:
+        if (tools_.in_place) { press(client_cursor(hwnd_)); return 0; }
         if (const auto hit = layout_.hit(client_cursor(hwnd_)); hit && is_barcode_item(*hit)) return 0;
         if (crop_before_) { cancel_drag(); act(Item::Crop); }
         else if (selected_ && document_.marks()[*selected_]->tool == Tool::Text) begin_text(cursor_, selected_);
@@ -180,6 +191,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             finish(start_action_.value_or(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy));
         return 0;
     case WM_RBUTTONUP:
+        if (tools_.in_place) { translation_menu(screen_cursor()); return 0; }
         if (!selection_.empty() && !editing_pin_) {
             switch_tool(Tool::Select);
             document_ = Document{};
@@ -188,6 +200,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         } else finish({});
         return 0;
     case WM_MOUSEWHEEL:
+        if (tools_.in_place) return 0;
         if (selection_.empty() && auto_snap_) {
             snap_level_ = (snap_level_ + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 2 : 1)) % 3;
             update_snap(client_cursor(hwnd_));
@@ -197,11 +210,16 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_KEYDOWN: key(static_cast<UINT>(wp)); return 0;
+    case WM_KEYUP:
+        if (tools_.in_place && wp == VK_SPACE) { compare_original(false); return 0; }
+        break;
+    case WM_KILLFOCUS: compare_original(false); break;
     case WM_SYSKEYDOWN:
-        if (wp == VK_RETURN || wp == 'T') { key(static_cast<UINT>(wp)); return 0; }
+        if (wp == VK_RETURN || wp == 'T' || wp == 'Y') { key(static_cast<UINT>(wp)); return 0; }
         break;
     case WM_DISPLAYCHANGE: finish({}); return 0;
     case WM_CAPTURECHANGED:
+        compare_original(false);
         if (drag_ != Drag::None) cancel_drag();
         return 0;
     case WM_CANCELMODE: cancel_drag(); return 0;
@@ -249,7 +267,7 @@ void Overlay::set_redaction_status(std::wstring text) {
 
 void Overlay::announce_description() const {
     if (!accessibility_) return;
-    std::wstring description = redaction_status_;
+    std::wstring description = translation_status_.empty() ? redaction_status_ : translation_status_;
     if (description.empty()) {
         description = prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
                                    L"Tab browses tools and Space activates them. Ctrl+Z undoes a change. Escape cancels.");
@@ -369,14 +387,14 @@ void Overlay::update_snap(Point p) {
 }
 
 void Overlay::paint_tip(Painter& pen, Point cursor) {
-    const bool show_status = !redaction_status_.empty();
+    const bool show_status = !redaction_status_.empty() || !translation_status_.empty();
     if ((!show_status && !prefs_.hints && !invalid_region_ && !start_action_) || drag_ != Drag::None) return;
     const auto scale = dpi() / 96.0f;
     std::wstring caption;
     Rect area;
     if (show_status) {
         area = layout_.main;
-        caption = redaction_status_;
+        caption = translation_status_.empty() ? redaction_status_ : translation_status_;
     } else if (!invalid_region_ && (tools_.hover || tools_.focus)) {
         const auto target = tools_.hover ? *tools_.hover : *tools_.focus;
         area = layout_.frame(target);
@@ -448,8 +466,9 @@ void Overlay::paint() {
         const bool moving = drag_ == Drag::MoveMark || drag_ == Drag::ResizeMark;
         draw_marks(pen, document_, *frozen_, selection_, effects_, draft_ ? &*draft_ : nullptr,
                    moving ? selected_ : std::nullopt, proxy_.empty() ? nullptr : &proxy_);
+        paint_translation(pen);
         draw_finish_style(pen, selection_, {radius_, tools_.watermark ? std::wstring_view(prefs_.watermark) : std::wstring_view{}});
-        const auto hint = intersect(selection_, moving && draft_ ? draft_->bounds().inflated(3) : hit_mark_box());
+        const auto hint = tools_.in_place ? Rect{} : intersect(selection_, moving && draft_ ? draft_->bounds().inflated(3) : hit_mark_box());
         if (!hint.empty() && tools_.active == Tool::Select) {
             pen.border(hint, color(0xccffffff), 3);
             pen.border(hint, palette_.blue);
@@ -479,6 +498,7 @@ void Overlay::paint() {
     paint_tip(pen, window_point(cursor_));
     target.PopAxisAlignedClip();
     if (FAILED(target.EndDraw())) {
+        translation_bitmaps_.clear();
         effects_.clear();
         surface_.reset();
         update_all_ = true;
@@ -499,6 +519,10 @@ void Overlay::press(Point mouse) {
         announce_focus();
     }
     if (const auto button = layout_.hit(mouse)) { act(*button); return; }
+    if (tools_.in_place) {
+        if (selection_.contains(mouse) && tools_.translation_ready) { SetCapture(hwnd_); compare_original(true); }
+        return;
+    }
     if (embedded_ && !image_frame_.contains(mouse)) return;
     const auto p = image_point(mouse);
     cursor_ = p;
@@ -668,6 +692,7 @@ void Overlay::switch_tool(Tool tool) {
 }
 
 void Overlay::act(Item item) {
+    if (tools_.in_place && !in_place_tool_enabled(item, tools_.translation_ready)) return;
     if (is_barcode_item(item)) { show_barcode_menu(item); return; }
     if (const auto tool = tool_for(item)) {
         crop_before_.reset();
@@ -698,7 +723,7 @@ void Overlay::act(Item item) {
         case Item::Record: if (!editing_pin_) finish(Output::Record); return;
         case Item::Ocr: if (!editing_pin_) finish(Output::Ocr); return;
         case Item::Formula: if (!editing_pin_) finish(Output::Formula); return;
-        case Item::Translate: if (!editing_pin_) finish(Output::Translate); return;
+        case Item::Translate: if (!editing_pin_) toggle_translation(); return;
         case Item::Redact: start_redaction(); return;
         case Item::Save: finish(down(VK_SHIFT) ? Output::SaveAs : Output::Save); return;
         case Item::Cancel: finish({}); return;
@@ -718,6 +743,7 @@ void Overlay::act(Item item) {
 
 void Overlay::key(UINT key_code) {
     if (ended_) return;
+    if (tools_.in_place) { translation_key(key_code); return; }
     const bool control = down(VK_CONTROL);
     const bool shift = down(VK_SHIFT);
     if (key_code == VK_ESCAPE) {
@@ -941,7 +967,15 @@ void Overlay::finish(std::optional<Output> action) {
                                            std::wstring(watermark), changed};
                 }
             } else {
-                auto image = *action == Output::Formula ? frozen_->crop(selection_)
+                Image image;
+                if (tools_.translation_ready && *action != Output::Translate) {
+                    image = render_export(graphics_, *frozen_, selection_, document_, {});
+                    if (!image.empty()) {
+                        apply_translation_patches(image, translation_result_.patches);
+                        if (radius_ || !watermark.empty())
+                            image = render_export(graphics_, image, image.bounds(), Document{}, {radius_, watermark});
+                    }
+                } else image = *action == Output::Formula ? frozen_->crop(selection_)
                     : render_export(graphics_, *frozen_, selection_, document_, {radius_, watermark});
                 result_ = SelectionResult{*action, std::move(image), selection_.offset(screen_.left, screen_.top), down(VK_MENU)};
             }
@@ -950,6 +984,7 @@ void Overlay::finish(std::optional<Output> action) {
         }
     }
     ended_ = true;
+    translation_worker_.request_stop();
     clear_barcode_scan();
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();

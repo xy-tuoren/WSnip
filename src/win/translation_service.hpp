@@ -3,9 +3,11 @@
 #include <windows.h>
 
 #include <functional>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace wsnip::win {
 
@@ -13,6 +15,7 @@ inline constexpr int translation_text_limit = 12000;
 inline constexpr int translation_endpoint_limit = 2048;
 inline constexpr int translation_model_limit = 128;
 inline constexpr int translation_key_limit = 1200;
+inline constexpr size_t translation_block_limit = 128;
 
 struct TranslationProfile {
     bool enabled{};
@@ -40,6 +43,14 @@ struct TranslateResult {
 using TranslationUpdate = std::function<void(std::wstring_view)>;
 TranslateResult translate_text(const TranslationProfile& profile, std::wstring_view text, std::wstring_view from,
                                std::wstring_view to, std::stop_token stop, const TranslationUpdate& update);
+
+struct BlockTranslation {
+    TranslateResult result;
+    std::vector<std::wstring> blocks;
+};
+
+BlockTranslation translate_blocks(const TranslationProfile& profile, std::span<const std::wstring> blocks,
+                                  std::wstring_view to, std::stop_token stop);
 
 // Reads only the focus that existed when the command was invoked. Runs on a worker.
 std::wstring selected_text(HWND foreground_window);

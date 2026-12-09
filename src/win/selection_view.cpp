@@ -163,7 +163,7 @@ const wchar_t* item_label(Item item, bool chinese, bool redacting) {
     case Item::BarcodeFirst: break;
     case Item::Formula: return chinese ? L"公式转 LaTeX · Shift+T" : L"Formula to LaTeX · Shift+T";
     case Item::Ocr: return chinese ? L"离线识字 · T" : L"Offline OCR · T";
-    case Item::Translate: return chinese ? L"截图翻译 · Y" : L"Screenshot translation · Y";
+    case Item::Translate: return chinese ? L"原位翻译 · Y / 双栏 · Alt+Y" : L"In-place translation · Y / Review · Alt+Y";
     case Item::Radius: return chinese ? L"导出圆角 · B" : L"Rounded corners · B";
     case Item::Watermark: return chinese ? L"快捷水印 · J" : L"Watermark · J";
     case Item::LongShot: return chinese ? L"滚动长截图 · L" : L"Scrolling capture · L";
@@ -315,15 +315,16 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
     for (const auto& [item, r] : layout.buttons) {
         if (is_barcode_item(item)) continue;
         const bool primary = wide(item, state.pin_on_enter);
-        const bool disabled = (item == Item::Undo && !state.undo) || (item == Item::Redo && !state.redo);
+        const bool disabled = (item == Item::Undo && !state.undo) || (item == Item::Redo && !state.redo) ||
+            (state.in_place && !in_place_tool_enabled(item, state.translation_ready));
         const auto tool = tool_for(item);
         const bool active = (tool && *tool == state.active && *tool != Tool::Select) ||
             (item == Item::Radius && state.rounded) || (item == Item::Watermark && state.watermark) || (item == Item::Crop && state.cropping) ||
-            (item == Item::Capsule && state.capsule);
-        if (primary || active || state.hover == item)
+            (item == Item::Capsule && state.capsule) || (item == Item::Translate && state.in_place);
+        if (!disabled && (primary || active || state.hover == item))
             pen.round(r, 5 * scale, primary ? palette.blue_fill : active ? palette.selected : palette.hover);
         if (state.focus == item) pen.round_border(r.inflated(1), 5 * scale, palette.blue, 1.5f * scale);
-        auto ink = primary ? palette.on_blue : active ? palette.blue : disabled ? palette.muted : palette.ink;
+        auto ink = disabled ? palette.muted : primary ? palette.on_blue : active ? palette.blue : palette.ink;
         if (disabled) ink.a = 0.45f;
         const Point center{r.left + r.width() / 2, r.top + r.height() / 2};
         if (item >= Item::Color0 && item <= Item::Color6) {

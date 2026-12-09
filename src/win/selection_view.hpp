@@ -11,6 +11,10 @@ enum class Item {
     Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, Formula, Translate, BarcodeFirst,
 };
 
+constexpr bool in_place_tool_enabled(Item item, bool ready) {
+    return item == Item::Translate || item == Item::Cancel || (ready && (item == Item::Pin || item == Item::Save || item == Item::Copy));
+}
+
 constexpr bool is_barcode_item(Item item) { return item >= Item::BarcodeFirst; }
 constexpr size_t barcode_index(Item item) { return static_cast<size_t>(item) - static_cast<size_t>(Item::BarcodeFirst); }
 constexpr Item barcode_item(size_t index) { return static_cast<Item>(static_cast<size_t>(Item::BarcodeFirst) + index); }
@@ -46,6 +50,7 @@ struct ToolbarState {
     bool watermark{};
     bool capsule{};
     bool redacting{};
+    bool in_place{}, translation_ready{};
     uint32_t selected_color{annotation_colors.front()};
     std::optional<Item> hover;
     std::optional<Item> focus;

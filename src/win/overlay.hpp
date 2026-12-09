@@ -4,6 +4,7 @@
 #include "win/preferences.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/screen.hpp"
+#include "win/screenshot_translation.hpp"
 #include "win/selection_view.hpp"
 
 #include <memory>
@@ -52,6 +53,7 @@ public:
 private:
     enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase };
     static constexpr UINT redaction_done = WM_APP + 21;
+    static constexpr UINT translation_done = WM_APP + 56;
     static constexpr UINT_PTR redaction_status_timer = 1;
     static constexpr UINT_PTR barcode_scan_timer = 2;
 
@@ -97,6 +99,15 @@ private:
     void paint_barcodes(Painter& pen) const;
     void show_barcode_menu(Item item);
     std::wstring barcode_label(Item item) const;
+    void toggle_translation();
+    void start_translation(size_t language);
+    void stop_translation(bool resume_scan = true);
+    void complete_translation(WPARAM generation);
+    void set_translation_status(const wchar_t* zh, const wchar_t* en);
+    void compare_original(bool original);
+    void paint_translation(Painter& pen);
+    void translation_menu(Point location);
+    void translation_key(UINT key);
     void finish(std::optional<Output> action);
     int dpi() const { return layout_.dpi; }
     Rect local(Rect global) const { return global.offset(-screen_.left, -screen_.top); }
@@ -159,6 +170,13 @@ private:
     std::shared_ptr<BarcodeJob> barcode_job_;
     std::vector<BarcodeHit> barcodes_;
     std::array<bool, max_barcode_hits> dismissed_barcodes_{};
+    WPARAM translation_generation_{};
+    size_t target_language_{};
+    bool translation_pending_{}, comparing_original_{};
+    std::wstring translation_status_;
+    ScreenshotTranslation translation_result_;
+    std::vector<ComPtr<ID2D1Bitmap>> translation_bitmaps_;
+    std::jthread translation_worker_;
 };
 
 } // namespace wsnip::win

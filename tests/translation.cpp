@@ -1,7 +1,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
-#include "win/translation_service.hpp"
+#include "win/screenshot_translation.hpp"
 
 #include <atomic>
 #include <charconv>
@@ -54,7 +54,7 @@ std::string read_request(SOCKET client) {
 class Server {
 public:
     using Handler = std::function<void(SOCKET)>;
-    explicit Server(Handler handler) {
+    explicit Server(Handler handler, std::string expected = R"json("role":"user","content":"one \"two\"\u000d\u000a三")json") {
         listener_.value = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         check(listener_.value != INVALID_SOCKET, "Couldn't create a loopback listener");
         sockaddr_in addr{};
@@ -65,7 +65,7 @@ public:
         int length = sizeof(addr);
         check(getsockname(listener_.value, reinterpret_cast<sockaddr*>(&addr), &length) == 0, "Couldn't read loopback port");
         endpoint_ = L"http://127.0.0.1:" + std::to_wstring(ntohs(addr.sin_port)) + L"/v1/chat/completions";
-        worker_ = std::jthread([this, handler = std::move(handler)](std::stop_token stop) {
+        worker_ = std::jthread([this, handler = std::move(handler), expected = std::move(expected)](std::stop_token stop) {
             fd_set ready{};
             bool connected = false;
             for (int i = 0; i < 100 && !stop.stop_requested(); ++i) {
@@ -84,7 +84,7 @@ public:
             const auto request = read_request(client.value);
             if (!request.starts_with("POST /v1/chat/completions HTTP/") ||
                 request.find("\"stream\":true") == request.npos ||
-                request.find("\"role\":\"user\",\"content\":\"one \\\"two\\\"\\u000d\\u000a三\"") == request.npos) return;
+                request.find(expected) == request.npos) return;
             seen_ = true;
             handler(client.value);
         });
@@ -170,6 +170,62 @@ void canceled_response() {
     const auto status = translate_text(server.profile(), input, {}, L"English", stop.get_token(), [](std::wstring_view) {});
     check(server.request_received() && status.status == TranslateStatus::Canceled, "Stop must cancel a request with an outstanding read");
 }
+
+void block_response() {
+    const std::vector<std::wstring> blocks{L"one", L"two"};
+    const auto user_field = R"json("role":"user","content":"{\"0\":\"one\",\"1\":\"two\"}")json";
+    constexpr auto headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+    Server server([&](SOCKET client) {
+        write_all(client, headers);
+        write_all(client, R"json({"choices":[{"message":{"content":"{\"1\":\"second\",\"0\":\"first\"}"},"finish_reason":"stop"}]})json");
+    }, user_field);
+    const auto result = translate_blocks(server.profile(), blocks, L"English", {});
+    check(result.result.status == TranslateStatus::Complete && result.blocks == std::vector<std::wstring>{L"first", L"second"},
+        "Screenshot translations must map to the corresponding bounds even when service keys are reordered");
+    Server missing([&](SOCKET client) {
+        write_all(client, headers);
+        write_all(client, R"json({"choices":[{"message":{"content":"{\"0\":\"first\"}"},"finish_reason":"stop"}]})json");
+    }, user_field);
+    check(translate_blocks(missing.profile(), blocks, L"English", {}).result.status == TranslateStatus::InvalidResponse,
+        "Incomplete mapping must leave the screenshot unchanged");
+    check(translate_blocks({}, blocks, L"English", {}).result.status == TranslateStatus::Disabled,
+        "Screenshot translation also requires an enabled profile");
+}
+
+void patch_rendering() {
+    using namespace wsnip;
+    const std::vector<OcrLine> lines{
+        {{25, 19, 114, 37}, L"First line"}, {{26, 44, 102, 62}, L"second line"},
+        {{244, 44, 296, 62}, L"Different column"}, {{28, 132, 130, 152}, L"Dark card"},
+    };
+    Image source(320, 230, 0xfff6efe3);
+    for (int y = 110; y < source.height(); ++y) std::fill_n(source.row(y), source.width(), 0xff242832);
+    for (int y = 0; y < 110; ++y) std::fill_n(source.row(y) + 156, 13, 0xff1e5777); // A non-text divider.
+    const auto blocks = screenshot_text_blocks(lines, source.bounds());
+    check(blocks.size() == 3 && blocks.front().bounds == Rect{25, 19, 114, 62} &&
+          blocks.front().text == L"First line second line", "Paragraph grouping crossed a column or missed adjacent lines");
+    check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)), "Couldn't initialize the test rendering apartment");
+    struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+    const std::vector<std::wstring> output{L"A translated paragraph on two lines", L"Done", L"New dark text"};
+    const auto patches = render_translation_patches(source, blocks, output);
+    check(patches.size() == blocks.size() && patches.front().bounds.right <= 156,
+        "A translation patch must stay in its own column and clear the colored divider");
+    for (size_t i = 0; i < patches.size(); ++i) {
+        const auto& patch = patches[i];
+        check(intersect(source.bounds(), patch.bounds) == patch.bounds && intersect(patch.bounds, blocks[i].bounds) == blocks[i].bounds,
+            "Every patch must cover the original glyphs and stay inside the screenshot");
+        const auto bg = i == 2 ? 0xff242832u : 0xfff6efe3u;
+        check(patch.pixels.row(0)[0] == bg && std::ranges::all_of(patch.pixels.pixels(), [](auto px) { return (px >> 24) == 255; }) &&
+              std::ranges::any_of(patch.pixels.pixels(), [bg](auto px) { return px != bg; }),
+              "A patch needs an opaque, sampled background and visible translated text");
+    }
+    auto rendered = source;
+    apply_translation_patches(rendered, patches);
+    for (int y = 0; y < source.height(); ++y) for (int x = 0; x < source.width(); ++x) {
+        if (std::ranges::none_of(patches, [=](const auto& patch) { return patch.bounds.contains({x, y}); }))
+            check(rendered.row(y)[x] == source.row(y)[x], "Export changed pixels beyond a translated patch");
+    }
+}
 } // namespace
 
 int main() {
@@ -187,7 +243,9 @@ int main() {
         ordinary_response();
         transport_error();
         canceled_response();
-        std::cout << "Translation opt-in, SSE, JSON, truncation, redirect and cancellation passed\n";
+        block_response();
+        patch_rendering();
+        std::cout << "Translation transport, opt-in, paragraph mapping and screenshot rendering passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
