@@ -21,7 +21,7 @@ enum ControlId {
     ResetId, CloseId, RecordingCursorId, OcrPresentationId, OcrLanguageId, TranslationEnabled, TranslationEndpoint,
     TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
     FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ClipboardPathsId, TranslationProtocolId, TranslationServiceId,
-    TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, ShortcutFirst = 140,
+    TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -35,9 +35,13 @@ TranslationProtocol chosen_protocol(HWND settings) {
         ? static_cast<TranslationProtocol>(index) : TranslationProtocol::ChatCompletions;
 }
 
-void set_endpoint_hint(HWND settings, TranslationProtocol protocol) {
-    constexpr std::array hints{L"https://…/v1/chat/completions", L"https://…/v1/responses", L"https://…/v1/messages"};
+void set_endpoint_hint(HWND settings, const Preferences& prefs, TranslationProtocol protocol) {
+    constexpr std::array hints{L"https://…/v1/chat/completions", L"https://…/v1/responses", L"https://…/v1/messages",
+                               L"https://generativelanguage.googleapis.com/v1beta"};
     static_assert(hints.size() == static_cast<size_t>(TranslationProtocol::Count));
+    const auto label = protocol == TranslationProtocol::Gemini ? prefs.label(L"API 基础地址", L"API base URL")
+                                                               : prefs.label(L"完整接口地址", L"Full endpoint URL");
+    SetDlgItemTextW(settings, TranslationEndpointLabel, label);
     SendDlgItemMessageW(settings, TranslationEndpoint, EM_SETCUEBANNER, FALSE,
                         reinterpret_cast<LPARAM>(hints[static_cast<size_t>(protocol)]));
 }
@@ -337,13 +341,13 @@ void Settings::build(bool keep_draft) {
 
         label(L"翻译协议", L"Translation protocol", {38, 174, 212, 202});
         choice(TranslationProtocolId, {215, 175, 703, 306},
-               {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages"}, static_cast<int>(profile.protocol));
+               {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini"}, static_cast<int>(profile.protocol));
         check(TranslationEnabled, L"启用此服务", L"Enable this service", {38, 208, 420, 236}, profile.enabled);
-        label(L"完整接口地址", L"Full endpoint URL", {38, 243, 212, 270});
+        child(L"STATIC", L"", {38, 243, 212, 270}, SS_CENTERIMAGE, TranslationEndpointLabel);
         const auto url = child(L"EDIT", profile.endpoint.c_str(), {215, 244, 703, 269}, WS_TABSTOP | ES_AUTOHSCROLL,
             TranslationEndpoint, WS_EX_CLIENTEDGE);
         SendMessageW(url, EM_SETLIMITTEXT, translation_endpoint_limit, 0);
-        set_endpoint_hint(hwnd_, profile.protocol);
+        set_endpoint_hint(hwnd_, prefs_, profile.protocol);
         label(L"模型名称", L"Model", {38, 279, 212, 306});
         const auto model_edit = child(L"EDIT", profile.model.c_str(), {215, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
             TranslationModel, WS_EX_CLIENTEDGE);
@@ -518,7 +522,7 @@ void Settings::command(int id, int notice, HWND control) {
     }
     if (id == TranslationProtocolId && notice == CBN_SELCHANGE) {
         clear_key_edit(hwnd_);
-        set_endpoint_hint(hwnd_, chosen_protocol(hwnd_));
+        set_endpoint_hint(hwnd_, prefs_, chosen_protocol(hwnd_));
         return;
     }
     if (id == TranslationServiceId && notice == CBN_SELCHANGE) {

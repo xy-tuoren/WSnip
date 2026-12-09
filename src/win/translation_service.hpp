@@ -17,7 +17,7 @@ inline constexpr int translation_model_limit = 128;
 inline constexpr int translation_key_limit = 1200;
 inline constexpr size_t translation_block_limit = 128;
 
-enum class TranslationProtocol { ChatCompletions, Responses, Anthropic, Count };
+enum class TranslationProtocol { ChatCompletions, Responses, Anthropic, Gemini, Count };
 enum class TextTask { Translate, Polish, Correct, Explain };
 
 struct TranslationProfile {

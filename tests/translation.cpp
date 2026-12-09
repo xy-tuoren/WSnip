@@ -19,6 +19,7 @@ namespace {
 void check(bool success, const char* message) { if (!success) throw std::runtime_error(message); }
 constexpr auto chat_input = R"json("role":"user","content":"one \"two\"\u000d\u000a三")json";
 constexpr auto responses_input = R"json("input":"one \"two\"\u000d\u000a三")json";
+constexpr auto gemini_input = R"json("contents":[{"role":"user","parts":[{"text":"one \"two\"\u000d\u000a三"}]}])json";
 
 struct Socket {
     SOCKET value{INVALID_SOCKET};
@@ -70,9 +71,13 @@ public:
               listen(listener_.value, 1) == 0, "Couldn't open a loopback listener");
         int length = sizeof(addr);
         check(getsockname(listener_.value, reinterpret_cast<sockaddr*>(&addr), &length) == 0, "Couldn't read loopback port");
-        constexpr std::array paths{"/v1/chat/completions", "/v1/responses", "/v1/messages"};
+        constexpr std::array paths{"/v1/chat/completions", "/v1/responses", "/v1/messages",
+                                   "/proxy/v1/models/mock-model:streamGenerateContent?alt=sse"};
+        static_assert(paths.size() == static_cast<size_t>(TranslationProtocol::Count));
         const std::string_view path = paths[static_cast<size_t>(protocol)];
-        endpoint_ = L"http://127.0.0.1:" + std::to_wstring(ntohs(addr.sin_port)) + std::wstring(path.begin(), path.end());
+        endpoint_ = L"http://127.0.0.1:" + std::to_wstring(ntohs(addr.sin_port));
+        if (protocol == TranslationProtocol::Gemini) endpoint_ += L"/proxy/v1/models/";
+        else endpoint_.append(path.begin(), path.end());
         worker_ = std::jthread([this, handler = std::move(handler), expected = std::move(expected),
                                expected_prompt = std::move(expected_prompt), path](std::stop_token stop) {
             fd_set ready{};
@@ -91,19 +96,24 @@ public:
             DWORD milliseconds = 1200;
             setsockopt(client.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&milliseconds), sizeof(milliseconds));
             const auto request = read_request(client.value);
+            const bool gemini = protocol_ == TranslationProtocol::Gemini;
             if (!request.starts_with("POST " + std::string(path) + " HTTP/") ||
-                request.find("\"stream\":true") == request.npos ||
+                (!gemini && request.find("\"stream\":true") == request.npos) ||
                 request.find(expected) == request.npos || request.find(expected_prompt) == request.npos) return;
             if (protocol_ == TranslationProtocol::Responses &&
                 (request.find("\"store\":false") == request.npos || request.find("\"instructions\":") == request.npos)) return;
             if (protocol_ == TranslationProtocol::Anthropic &&
                 (request.find("\r\nanthropic-version: 2023-06-01\r\n") == request.npos ||
                  request.find("\"max_tokens\":8192") == request.npos || request.find("\"system\":") == request.npos)) return;
+            if (gemini && (request.find("\"systemInstruction\":{\"parts\":[{\"text\":") == request.npos ||
+                           request.find("\r\nAuthorization:") != request.npos)) return;
             seen_ = true;
             handler(client.value);
         });
     }
-    TranslationProfile profile() const { return {true, endpoint_, L"mock-model", protocol_}; }
+    TranslationProfile profile() const {
+        return {true, endpoint_, protocol_ == TranslationProtocol::Gemini ? L"models/mock-model" : L"mock-model", protocol_};
+    }
     bool request_received() const { return seen_; }
     void join() { if (worker_.joinable()) worker_.join(); }
 
@@ -207,6 +217,38 @@ void other_protocol_json() {
     check(translated.status == TranslateStatus::Complete && text == L"译文", "Anthropic JSON should expose only its text blocks");
 }
 
+void gemini_stream() {
+    Server server([](SOCKET client) {
+        write_all(client, sse_headers);
+        write_all(client, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"private thought\",\"thought\":true},");
+        write_all(client, "{\"text\":\"第一\"}]}}]}\r\n\r\n");
+        write_all(client, "data: {\"candidates\":[{\"index\":0,\"content\":{\"parts\":[{\"text\":\"行\"},{\"text\":\"。\"}]},\"finishReason\":\"STOP\"},"
+                          "{\"index\":1,\"content\":{\"parts\":[{\"text\":\"other candidate\"}]}}]}\r\n\r\n");
+    }, gemini_input, TranslationProtocol::Gemini, "Explain the meaning, usage or logic");
+    std::vector<std::wstring> parts;
+    const auto result = translate_text(server.profile(), input, {}, L"Chinese", {},
+        [&](std::wstring_view part) { parts.emplace_back(part); }, TextTask::Explain);
+    check(server.request_received() && result.status == TranslateStatus::Complete && parts == std::vector<std::wstring>{L"第一", L"行", L"。"},
+          "Gemini SSE must stream only the first candidate's visible text and recognize its STOP event");
+}
+
+void gemini_failures() {
+    constexpr std::pair<const char*, TranslateStatus> cases[]{
+        {R"json({"candidates":[{"content":{"parts":[{"text":"incomplete"}]}}]})json", TranslateStatus::InvalidResponse},
+        {R"json({"candidates":[{"finishReason":"MAX_TOKENS"}]})json", TranslateStatus::Limit},
+        {R"json({"candidates":[{"finishReason":"SAFETY"}]})json", TranslateStatus::InvalidResponse},
+        {R"json({"promptFeedback":{"blockReason":"SAFETY"}})json", TranslateStatus::InvalidResponse},
+    };
+    for (const auto& [payload, expected] : cases) {
+        Server server([&](SOCKET client) {
+            write_all(client, sse_headers);
+            write_all(client, std::string("data: ") + payload + "\r\n\r\n");
+        }, gemini_input, TranslationProtocol::Gemini);
+        const auto result = translate_text(server.profile(), input, {}, L"English", {}, [](std::wstring_view) {});
+        check(server.request_received() && result.status == expected, "A truncated or blocked Gemini response must stay incomplete");
+    }
+}
+
 void text_tasks() {
     struct Case {
         TextTask task;
@@ -265,19 +307,21 @@ void transport_error() {
 }
 
 void canceled_response() {
-    Server server([](SOCKET client) {
-        write_all(client, sse_headers);
-        char discard[1]{};
-        recv(client, discard, sizeof(discard), 0);
-    });
-    std::stop_source stop;
-    std::jthread cancel([&] {
-        for (int i = 0; i < 100 && !server.request_received(); ++i) std::this_thread::sleep_for(5ms);
-        std::this_thread::sleep_for(20ms);
-        stop.request_stop();
-    });
-    const auto status = translate_text(server.profile(), input, {}, L"English", stop.get_token(), [](std::wstring_view) {});
-    check(server.request_received() && status.status == TranslateStatus::Canceled, "Stop must cancel a request with an outstanding read");
+    for (const auto protocol : {TranslationProtocol::ChatCompletions, TranslationProtocol::Gemini}) {
+        Server server([](SOCKET client) {
+            write_all(client, sse_headers);
+            char discard[1]{};
+            recv(client, discard, sizeof(discard), 0);
+        }, protocol == TranslationProtocol::Gemini ? gemini_input : chat_input, protocol);
+        std::stop_source stop;
+        std::jthread cancel([&] {
+            for (int i = 0; i < 100 && !server.request_received(); ++i) std::this_thread::sleep_for(5ms);
+            std::this_thread::sleep_for(20ms);
+            stop.request_stop();
+        });
+        const auto status = translate_text(server.profile(), input, {}, L"English", stop.get_token(), [](std::wstring_view) {});
+        check(server.request_received() && status.status == TranslateStatus::Canceled, "Stop must cancel a request with an outstanding read");
+    }
 }
 
 void block_response() {
@@ -291,6 +335,14 @@ void block_response() {
     const auto result = translate_blocks(server.profile(), blocks, L"English", {});
     check(result.result.status == TranslateStatus::Complete && result.blocks == std::vector<std::wstring>{L"first", L"second"},
         "Screenshot translations must map to the corresponding bounds even when service keys are reordered");
+    Server gemini([&](SOCKET client) {
+        write_all(client, headers);
+        write_all(client, R"json({"candidates":[{"content":{"parts":[{"text":"{\"1\":\"second\",\"0\":\"first\"}"}]},"finishReason":"STOP"}]})json");
+    }, R"json("text":"{\"0\":\"one\",\"1\":\"two\"}")json", TranslationProtocol::Gemini,
+       "Translate each value in the user's JSON object into English.");
+    const auto native = translate_blocks(gemini.profile(), blocks, L"English", {});
+    check(gemini.request_received() && native.result.status == TranslateStatus::Complete && native.blocks == result.blocks,
+        "Gemini ordinary JSON must map back to the same screenshot blocks");
     Server missing([&](SOCKET client) {
         write_all(client, headers);
         write_all(client, R"json({"choices":[{"message":{"content":"{\"0\":\"first\"}"},"finish_reason":"stop"}]})json");
@@ -362,13 +414,17 @@ void stored_profiles() {
     profiles.entries[0] = {L"Legacy", {true, L"https://example.invalid/v1/chat/completions", L"first"}};
     profiles.entries.push_back({L"第二个账户", {false, L"https://example.invalid/v1/chat/completions", L"second",
                                                        TranslationProtocol::ChatCompletions, test_id}});
+    GUID gemini_id{};
+    check(SUCCEEDED(CoCreateGuid(&gemini_id)), "Create a Gemini fixture identity");
+    profiles.entries.push_back({L"Gemini", {true, L"https://example.invalid/v1beta", L"models/mock-model", TranslationProtocol::Gemini, gemini_id}});
     profiles.primary = 1;
     check(save_translation_profiles(profiles), "Couldn't save the translation profile fixture");
     const auto loaded = load_translation_profiles();
-    check(loaded && loaded->entries.size() == 2 && loaded->primary == 1 && loaded->entries[0].connection.enabled &&
+    check(loaded && loaded->entries.size() == 3 && loaded->primary == 1 && loaded->entries[0].connection.enabled &&
           !loaded->default_service().connection.enabled && loaded->default_service().name == L"第二个账户" &&
           loaded->default_service().connection.model == L"second" &&
-          IsEqualGUID(loaded->default_service().connection.credential_scope, test_id),
+          IsEqualGUID(loaded->default_service().connection.credential_scope, test_id) &&
+          loaded->entries[2].connection.protocol == TranslationProtocol::Gemini && loaded->entries[2].connection.enabled,
           "Profiles must retain each service's identity, endpoint, options and default selection");
 
     HKEY settings{};
@@ -395,11 +451,22 @@ int main() {
               valid_translation_profile({true, L"https://example.invalid/v1/chat/completions", L"model"}), "Endpoint validation failed");
         check(translate_text({}, input, {}, L"English", {}, [](std::wstring_view) {}).status == TranslateStatus::Disabled,
             "The default profile must keep network translation disabled");
+        const auto valid_gemini = [](std::wstring_view url, std::wstring_view model) {
+            return valid_translation_profile({true, std::wstring(url), std::wstring(model), TranslationProtocol::Gemini});
+        };
+        check(valid_gemini(L"https://example.invalid", L"models/mock-model") &&
+              valid_gemini(L"https://example.invalid/v1beta/", L"mock-model") &&
+              !valid_gemini(L"https://example.invalid/v1beta?key=fixture", L"mock-model") &&
+              !valid_gemini(L"https://example.invalid/v1beta", L"models/../mock-model") &&
+              !valid_gemini(L"https://example.invalid/v1beta", L"mock-model?key=fixture"),
+              "Gemini uses an API base URL and a single model ID, with credentials in the request header");
         streamed_response();
         truncated_response();
         ordinary_response();
         other_protocol_streams();
         other_protocol_json();
+        gemini_stream();
+        gemini_failures();
         text_tasks();
         other_protocol_failures();
         transport_error();
@@ -407,7 +474,7 @@ int main() {
         block_response();
         patch_rendering();
         stored_profiles();
-        std::cout << "Translation transport, opt-in, paragraph mapping, screenshot rendering and profile storage passed\n";
+        std::cout << "Translation protocols, text tasks, opt-in, paragraph mapping, screenshot rendering and profile storage passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

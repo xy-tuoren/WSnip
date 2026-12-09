@@ -43,6 +43,30 @@ Endpoint parse_endpoint(std::wstring_view value) {
     return {std::move(host), std::move(path), info.nPort, secure, local};
 }
 
+Endpoint request_endpoint(const TranslationProfile& profile) {
+    auto endpoint = parse_endpoint(profile.endpoint);
+    if (profile.protocol != TranslationProtocol::Gemini || endpoint.host.empty()) return endpoint;
+
+    std::wstring_view model = profile.model;
+    constexpr std::wstring_view model_prefix = L"models/";
+    if (model.starts_with(model_prefix)) model.remove_prefix(model_prefix.size());
+    if (model.empty() || !std::ranges::all_of(model, [](wchar_t ch) {
+            return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+                   (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'_' || ch == L'.';
+        })) return {};
+
+    auto& path = endpoint.path;
+    while (path.ends_with(L'/')) path.pop_back();
+    if (path.find_first_of(L"?:") != path.npos || path.find(L"/models/") != path.npos) return {};
+    constexpr std::wstring_view collection = L"/models";
+    if (path.ends_with(collection)) path.resize(path.size() - collection.size());
+    if (!path.ends_with(L"/v1beta") && !path.ends_with(L"/v1") && !path.ends_with(L"/v1alpha")) path += L"/v1beta";
+    path += L"/models/";
+    path += model;
+    path += L":streamGenerateContent?alt=sse";
+    return endpoint;
+}
+
 constexpr auto legacy_credential_target = L"WSnip/Translation/ChatCompletions";
 constexpr DWORD endpoint_digest_bytes = sizeof(wchar_t) * 64;
 
@@ -69,7 +93,7 @@ std::wstring endpoint_digest(std::wstring_view endpoint) {
 
 std::wstring credential_target(const TranslationProfile& profile, std::wstring_view digest) {
     if (digest.empty()) return {};
-    constexpr std::array names{L"ChatCompletions", L"Responses", L"Anthropic"};
+    constexpr std::array names{L"ChatCompletions", L"Responses", L"Anthropic", L"Gemini"};
     static_assert(names.size() == static_cast<size_t>(TranslationProtocol::Count));
     const auto index = static_cast<size_t>(profile.protocol);
     if (index >= names.size()) return {};
@@ -357,6 +381,7 @@ private:
         case TranslationProtocol::ChatCompletions: parse_chat(*object.Get(), stream); break;
         case TranslationProtocol::Responses: parse_responses(*object.Get(), stream); break;
         case TranslationProtocol::Anthropic: parse_anthropic(*object.Get(), stream); break;
+        case TranslationProtocol::Gemini: parse_gemini(*object.Get(), stream); break;
         case TranslationProtocol::Count: error_ = true; break;
         }
     }
@@ -450,6 +475,36 @@ private:
         }
     }
 
+    void parse_gemini(json::IJsonObject& object, bool stream) {
+        if (json_object(object, L"error")) { error_ = true; return; }
+        if (const auto feedback = json_object(object, L"promptFeedback")) {
+            const auto reason = json_string(*feedback.Get(), L"blockReason");
+            if (!reason.empty() && reason != L"BLOCK_REASON_UNSPECIFIED") { error_ = true; return; }
+        }
+        const HString candidates_key(L"candidates");
+        ComPtr<json::IJsonArray> candidates;
+        ComPtr<json::IJsonObject> first;
+        if (FAILED(object.GetNamedArray(candidates_key.value, &candidates)) || !candidates ||
+            FAILED(candidates->GetObjectAt(0, &first)) || !first) return;
+
+        const auto reason = json_string(*first.Get(), L"finishReason");
+        if (reason == L"MAX_TOKENS") { error_ = limit_ = true; return; }
+        const bool complete = reason == L"STOP";
+        if (!complete && (!stream || (!reason.empty() && reason != L"FINISH_REASON_UNSPECIFIED"))) {
+            error_ = true;
+            return;
+        }
+        if (const auto content = json_object(*first.Get(), L"content")) {
+            const HString thought_key(L"thought");
+            for_json_object(*content.Get(), L"parts", [&](json::IJsonObject& part) {
+                boolean thought{};
+                if (SUCCEEDED(part.GetNamedBoolean(thought_key.value, &thought)) && thought) return;
+                append(json_string(part, L"text"));
+            });
+        }
+        done_ = complete && !error_;
+    }
+
     TranslationProtocol protocol_;
     const TranslationUpdate& update_;
     ComPtr<json::IJsonValueStatics> json_;
@@ -461,8 +516,9 @@ private:
 
 bool valid_translation_profile(const TranslationProfile& profile) {
     return static_cast<size_t>(profile.protocol) < static_cast<size_t>(TranslationProtocol::Count) &&
-        !parse_endpoint(profile.endpoint).host.empty() && !profile.model.empty() && profile.model.size() <= translation_model_limit &&
-        std::ranges::all_of(profile.model, [](wchar_t ch) { return ch > 0x20 && ch != 0x7f; });
+        !profile.model.empty() && profile.model.size() <= translation_model_limit &&
+        std::ranges::all_of(profile.model, [](wchar_t ch) { return ch > 0x20 && ch != 0x7f; }) &&
+        !request_endpoint(profile).host.empty();
 }
 
 bool save_translation_key(const TranslationProfile& profile, std::wstring_view value) {
@@ -502,7 +558,7 @@ TranslateResult translate_service(const TranslationProfile& profile, std::string
     TranslationResponse response(profile.protocol, update);
     if (!response.available()) return {TranslateStatus::InvalidResponse};
 
-    const auto endpoint = parse_endpoint(profile.endpoint);
+    const auto endpoint = request_endpoint(profile);
     if (endpoint.host.empty()) return {TranslateStatus::InvalidProfile};
     Secret key, headers;
     load_key(profile, key);
@@ -510,13 +566,16 @@ TranslateResult translate_service(const TranslationProfile& profile, std::string
     headers.value.reserve(180 + key.value.size());
     headers.value = L"Content-Type: application/json; charset=utf-8\r\nAccept: text/event-stream, application/json\r\n";
     const bool anthropic = profile.protocol == TranslationProtocol::Anthropic;
+    const bool gemini = profile.protocol == TranslationProtocol::Gemini;
     if (anthropic) headers.value += L"anthropic-version: 2023-06-01\r\n";
     if (!key.value.empty()) {
-        headers.value += anthropic ? L"x-api-key: " : L"Authorization: Bearer ";
+        if (gemini) headers.value += L"x-goog-api-key: ";
+        else headers.value += anthropic ? L"x-api-key: " : L"Authorization: Bearer ";
         headers.value += key.value;
         headers.value += L"\r\n";
     }
-    std::string body = "{\"stream\":true,\"model\":" + quote(utf8(profile.model));
+    std::string body;
+    if (!gemini) body = "{\"stream\":true,\"model\":" + quote(utf8(profile.model));
     switch (profile.protocol) {
     case TranslationProtocol::ChatCompletions:
         body += ",\"messages\":[{\"role\":\"system\",\"content\":" + quote(prompt) +
@@ -528,6 +587,10 @@ TranslateResult translate_service(const TranslationProfile& profile, std::string
     case TranslationProtocol::Anthropic:
         body += ",\"max_tokens\":8192,\"system\":" + quote(prompt) +
             ",\"messages\":[{\"role\":\"user\",\"content\":" + quote(source) + "}]}";
+        break;
+    case TranslationProtocol::Gemini:
+        body = "{\"systemInstruction\":{\"parts\":[{\"text\":" + quote(prompt) +
+            "}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":" + quote(source) + "}]}]}";
         break;
     case TranslationProtocol::Count: return {TranslateStatus::InvalidProfile};
     }
