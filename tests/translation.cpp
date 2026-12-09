@@ -2,6 +2,7 @@
 #include <ws2tcpip.h>
 
 #include "win/screenshot_translation.hpp"
+#include "win/translation_history.hpp"
 #include "win/translation_profiles.hpp"
 
 #include <array>
@@ -388,6 +389,49 @@ void patch_rendering() {
     }
 }
 
+void translation_history() {
+    TranslationHistory history;
+    constexpr GUID service_a{1, 0, 0, {}};
+    constexpr GUID service_b{2, 0, 0, {}};
+    const std::wstring source = L"多引擎 & history";
+    history.record({source, TextTask::Polish, 2, 0, {{service_a, L"A", L"Old"}, {service_b, L"B", L"Second"}}});
+    history.record({source, TextTask::Explain, 2, 0, {{service_a, L"A", L"Explanation"}}});
+    history.record({source, TextTask::Polish, 2, 1, {{service_a, L"A", L"English revision"}}});
+    history.record({source, TextTask::Polish, 2, 0, {{service_a, L"Updated A", L"First"}, {{}, L"Empty", L" \r\n"}}});
+    {
+        const auto entries = history.entries();
+        check(entries.size() == 3 && entries[0].source == source && entries[0].results.size() == 2 &&
+              entries[0].results[0].name == L"Updated A" && entries[0].results[0].text == L"First" &&
+              IsEqualGUID(entries[0].results[1].profile, service_b) && entries[0].results[1].text == L"Second" &&
+              entries[1].to == 1 && entries[2].task == TextTask::Explain,
+              "History should move a repeated task to the front and merge results by service");
+    }
+    history.record({L"Invalid language", TextTask::Translate, 0, -1, {{service_a, L"A", L"Result"}}});
+    history.record({L"Empty result", TextTask::Translate, 0, 1, {{service_a, L"A", L"\t"}}});
+    history.record({L"\r\n", TextTask::Translate, 0, 1, {{service_a, L"A", L"Result"}}});
+    check(history.entries().size() == 3, "Ineligible sources and results must not enter history");
+
+    history.clear();
+    for (size_t i = 0; i <= TranslationHistory::count_limit; ++i) {
+        history.record({std::to_wstring(i), TextTask::Translate, 0, 1, {{service_a, L"A", L"Result"}}});
+    }
+    check(history.entries().size() == TranslationHistory::count_limit && history.entries().back().source == L"1" &&
+          history.entries().front().source == std::to_wstring(TranslationHistory::count_limit),
+          "History should remove the oldest entry when the count limit is reached");
+
+    history.clear();
+    const std::wstring big_result(TranslationHistory::text_limit / 2, L'字');
+    history.record({L"First", TextTask::Translate, 0, 1, {{service_a, L"A", big_result}}});
+    history.record({L"Second", TextTask::Translate, 0, 1, {{service_a, L"A", big_result}}});
+    history.record({L"Second", TextTask::Translate, 0, 1, {{service_b, L"B", big_result}}});
+    history.record({L"Oversized", TextTask::Translate, 0, 1, {{service_a, L"A", std::wstring(TranslationHistory::text_limit, L'字')}}});
+    check(history.entries().size() == 1 && history.entries().front().source == L"Second" &&
+          history.entries().front().results.size() == 1 && IsEqualGUID(history.entries().front().results[0].profile, service_b),
+          "The history text budget must bound merged results and evict older entries");
+    history.clear();
+    check(history.entries().empty(), "Cleared history must be empty");
+}
+
 void stored_profiles() {
     struct IsolatedRegistry {
         std::wstring path;
@@ -474,7 +518,8 @@ int main() {
         block_response();
         patch_rendering();
         stored_profiles();
-        std::cout << "Translation protocols, text tasks, opt-in, paragraph mapping, screenshot rendering and profile storage passed\n";
+        translation_history();
+        std::cout << "Translation protocols, text tasks, opt-in, paragraph mapping, screenshot rendering, profile storage and in-memory history passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

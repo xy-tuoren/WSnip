@@ -171,6 +171,7 @@ private:
     std::unique_ptr<Shelf> shelf_;
     std::unique_ptr<CollageStudio> collage_;
     std::unique_ptr<OcrWindow> ocr_;
+    TranslationHistory translation_history_;
     std::unique_ptr<TranslateWindow> translate_, screenshot_translate_;
     std::vector<std::unique_ptr<Pin>> pins_;
     std::array<bool, default_hotkeys.size()> registered_{};
@@ -606,7 +607,7 @@ bool App::open_collage(std::vector<CollageSource> sources) {
 void App::open_translation() {
     if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
     if (translate_) { translate_->activate(); return; }
-    auto window = std::make_unique<TranslateWindow>(host_, prefs_);
+    auto window = std::make_unique<TranslateWindow>(host_, prefs_, &translation_history_);
     if (window->open(GetForegroundWindow(), screen_cursor())) translate_ = std::move(window);
     else report(L"无法打开翻译窗口。", L"Couldn't open text translation.");
 }

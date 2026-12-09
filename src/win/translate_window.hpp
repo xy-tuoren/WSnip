@@ -3,7 +3,7 @@
 #include "win/ocr_engine.hpp"
 #include "win/preferences.hpp"
 #include "win/speech_playback.hpp"
-#include "win/translation_service.hpp"
+#include "win/translation_history.hpp"
 
 #include <array>
 #include <mutex>
@@ -15,7 +15,7 @@ inline constexpr UINT translate_window_closed = WM_APP + 55;
 
 class TranslateWindow {
 public:
-    TranslateWindow(HWND host, const Preferences& prefs);
+    TranslateWindow(HWND host, const Preferences& prefs, TranslationHistory* history = nullptr);
     ~TranslateWindow();
     bool open(HWND foreground, Point anchor, Image image = {});
     bool route(MSG& message);
@@ -35,6 +35,7 @@ private:
         std::wstring text;
         std::optional<TranslateResult> result;
         bool previous_cr{};
+        GUID profile{};
     };
     static constexpr UINT worker_done = WM_APP + 53;
     static constexpr UINT new_text = WM_APP + 54;
@@ -50,6 +51,9 @@ private:
     void select_task(TextTask task);
     const wchar_t* task_caption() const;
     void task_hint();
+    void remember_history();
+    void show_history();
+    void restore_history(const TranslationHistoryEntry& entry);
     void set_busy(bool running);
     void invalidate_result();
     void rebuild_result_picker();
@@ -70,9 +74,11 @@ private:
 
     HWND host_{};
     const Preferences& prefs_;
+    TranslationHistory* history_{};
     HWND window_{};
     TextTask task_{TextTask::Translate};
     std::array<HWND, 4> task_buttons_{};
+    HWND history_button_{};
     HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};
     HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, settings_{}, translate_{}, copy_{}, close_{};
     HWND service_label_{}, services_{};

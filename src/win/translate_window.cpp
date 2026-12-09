@@ -15,7 +15,7 @@ namespace {
 constexpr auto window_class = L"WSnip.Translate";
 enum Control {
     Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker,
-    ResultPicker, ComparisonPicker, FirstTask
+    ResultPicker, ComparisonPicker, History, FirstTask
 };
 constexpr int task_row_height = 34;
 constexpr std::pair<const wchar_t*, const wchar_t*> task_labels[] = {
@@ -31,7 +31,7 @@ COLORREF rgb(D2D1_COLOR_F color) {
 }
 } // namespace
 
-TranslateWindow::TranslateWindow(HWND host, const Preferences& prefs) : host_(host), prefs_(prefs) {}
+TranslateWindow::TranslateWindow(HWND host, const Preferences& prefs, TranslationHistory* history) : host_(host), prefs_(prefs), history_(history) {}
 
 TranslateWindow::~TranslateWindow() {
     speech_.stop();
@@ -79,6 +79,10 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
             if (!task_buttons_[i]) return false;
         }
         SendMessageW(task_buttons_.front(), BM_SETCHECK, BST_CHECKED, 0);
+        if (history_) {
+            history_button_ = child(L"BUTTON", prefs_.label(L"翻译历史", L"Translation history"), WS_GROUP | WS_TABSTOP, History);
+            if (!history_button_) return false;
+        }
     }
     source_label_ = child(L"STATIC", prefs_.label(L"源语言", L"Source language"), SS_CENTERIMAGE | SS_ENDELLIPSIS | WS_GROUP);
     from_ = child(L"COMBOBOX", L"", combo, SourceLanguage);
@@ -216,9 +220,12 @@ void TranslateWindow::layout() {
     if (task_buttons_.front()) {
         const int count = static_cast<int>(task_buttons_.size());
         const int spacing = unit(4);
-        const int width = std::clamp((w - 2 * edge - (count - 1) * spacing) / count, 1, unit(98));
+        const int history_width = history_button_ ? unit(138) : 0;
+        const int room = w - 2 * edge - (count - 1) * spacing - history_width - (history_button_ ? gap : 0);
+        const int width = std::clamp(room / count, 1, unit(98));
         for (int i = 0; i < count; ++i)
             place(task_buttons_[i], edge + i * (width + spacing), edge, width, height);
+        if (history_button_) place(history_button_, std::max(edge, w - edge - history_width), edge, history_width, height);
         language_row += unit(task_row_height);
     }
     place(source_label_, edge, language_row, language_label - unit(4), height);
@@ -305,6 +312,7 @@ const wchar_t* TranslateWindow::task_caption() const {
 void TranslateWindow::select_task(TextTask task) {
     if (job_ != Job::Idle || closing_ || task == task_) return;
     task_ = task;
+    CheckRadioButton(window_, FirstTask, FirstTask + static_cast<int>(task_buttons_.size()) - 1, FirstTask + static_cast<int>(task_));
     invalidate_result();
     const bool translation = task == TextTask::Translate;
     SetWindowTextW(translate_, task_caption());
@@ -347,7 +355,7 @@ void TranslateWindow::appearance() {
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, to_, service_label_, services_, source_, translated_,
                          result_service_label_, result_services_, read_source_, read_result_, comparison_service_label_, comparison_services_,
-                         comparison_label_, comparison_, status_, paste_, settings_, translate_, copy_, close_, image_label_})
+                         comparison_label_, comparison_, status_, paste_, settings_, translate_, copy_, close_, image_label_, history_button_})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     for (const auto control : task_buttons_)
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -485,6 +493,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         case Copy: copy(); return 0;
         case ReadSource: read_aloud(SpeechPart::Source); return 0;
         case ReadResult: read_aloud(SpeechPart::Result); return 0;
+        case History: show_history(); return 0;
         case Close: close(); return 0;
         }
         break;

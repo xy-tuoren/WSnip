@@ -82,6 +82,7 @@ add_library(wsnip_win STATIC
     src/win/speech_playback.cpp
     src/win/text_note.cpp
     src/win/translation_profiles.cpp
+    src/win/translation_history.cpp
     src/win/translation_selection.cpp
     src/win/translation_service.cpp
     src/win/annotation_view.cpp
@@ -127,6 +128,7 @@ add_executable(WSnip WIN32
     src/win/shelf.cpp
     src/win/settings.cpp
     src/win/translate_window.cpp
+    src/win/translate_window_history.cpp
     src/win/translate_window_jobs.cpp
     resources/wsnip.rc
 )

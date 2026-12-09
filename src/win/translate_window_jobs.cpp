@@ -19,6 +19,7 @@ std::wstring read_edit(HWND window, int limit = translation_text_limit) {
 void TranslateWindow::set_busy(bool running) {
     for (auto control : {from_, to_, services_, paste_, settings_}) EnableWindow(control, !running);
     for (const auto control : task_buttons_) if (control) EnableWindow(control, !running);
+    if (history_button_) EnableWindow(history_button_, !running);
     SendMessageW(source_, EM_SETREADONLY, running, 0);
     const bool stop_button = running && job_ != Job::Ocr;
     const auto stop_caption = task_ == TextTask::Translate ? prefs_.label(L"停止翻译", L"Stop") : prefs_.label(L"停止处理", L"Stop");
@@ -110,7 +111,8 @@ void TranslateWindow::start() {
     const auto target_language = translation_languages[to].en;
     invalidate_result();
     responses_.reserve(services.size());
-    for (const auto& service : services) responses_.push_back({service.display_name(prefs_.chinese()), {}, {}, false});
+    for (const auto& service : services)
+        responses_.push_back({service.display_name(prefs_.chinese()), {}, {}, false, service.connection.credential_scope});
     rebuild_result_picker();
     job_ = Job::Translation;
     set_busy(true);
@@ -196,7 +198,7 @@ void TranslateWindow::receive_response(size_t index, std::wstring_view text, std
 }
 
 void TranslateWindow::drain() {
-    if (closing_ || job_ != Job::Translation) return;
+    if (job_ != Job::Translation) return;
     std::array<PendingResponse, translation_service_limit> batch;
     {
         std::scoped_lock lock(chunks_mutex_);
@@ -216,8 +218,10 @@ void TranslateWindow::drain() {
                 response.previous_cr = ch == L'\r';
             }
             HWND edit = nullptr;
-            if (visible) edit = translated_;
-            else if (comparison_visible_ && i == shown_comparison_) edit = comparison_;
+            if (!closing_) {
+                if (visible) edit = translated_;
+                else if (comparison_visible_ && i == shown_comparison_) edit = comparison_;
+            }
             if (edit) {
                 SendMessageW(edit, EM_SETSEL, response.text.size(), response.text.size());
                 SendMessageW(edit, EM_SETREADONLY, FALSE, 0);
@@ -228,7 +232,7 @@ void TranslateWindow::drain() {
         }
         if (update.result) {
             response.result = update.result;
-            if (visible) refresh_result_status();
+            if (visible && !closing_) refresh_result_status();
         }
     }
 }
@@ -237,6 +241,10 @@ void TranslateWindow::finished() {
     if (!worker_.joinable()) return;
     const bool stopped = worker_.get_stop_token().stop_requested();
     worker_.join();
+    if (job_ == Job::Translation) {
+        drain();
+        remember_history();
+    }
     if (closing_) { PostMessageW(host_, translate_window_closed, 0, reinterpret_cast<LPARAM>(window_)); return; }
     if (job_ == Job::Ocr) {
         const bool empty = selection_.empty();
@@ -270,12 +278,26 @@ void TranslateWindow::finished() {
         activate();
         return;
     }
-    drain();
     job_ = Job::Idle;
     set_busy(false);
     for (auto& response : responses_)
         if (!response.result) response.result = TranslateResult{stopped ? TranslateStatus::Canceled : TranslateStatus::Network};
     refresh_result_status();
+}
+
+void TranslateWindow::remember_history() {
+    if (!history_button_) return;
+    TranslationHistoryEntry entry;
+    for (const auto& response : responses_) {
+        if (response.result && response.result->status == TranslateStatus::Complete)
+            entry.results.push_back({response.profile, response.name, response.text});
+    }
+    if (entry.results.empty()) return;
+    entry.source = read_edit(source_);
+    entry.task = task_;
+    entry.from = static_cast<int>(SendMessageW(from_, CB_GETCURSEL, 0, 0));
+    entry.to = static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0));
+    history_->record(std::move(entry));
 }
 
 void TranslateWindow::refresh_result_status() {
