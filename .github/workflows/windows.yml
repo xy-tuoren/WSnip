@@ -15,11 +15,15 @@ concurrency:
 jobs:
   build:
     name: Windows ${{ matrix.arch }}
-    runs-on: windows-2025-vs2026
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, ARM64]
+        include:
+          - arch: x64
+            runner: windows-2025-vs2026
+          - arch: ARM64
+            runner: windows-11-vs2026-arm
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -36,7 +40,6 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Test native code
-        if: matrix.arch == 'x64'
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Stage portable app
         run: |
