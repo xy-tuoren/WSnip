@@ -1,8 +1,13 @@
 #pragma once
 
 #include "win/hotkey_settings.hpp"
+#include "win/translation_models.hpp"
 
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
 
 namespace wsnip::win {
 
@@ -32,8 +37,31 @@ private:
     void paint();
     void command(int id, int notice, HWND control);
     void transfer_preferences(bool exporting);
+    struct ModelChoices {
+        TranslationProfile connection;
+        std::vector<std::wstring> models;
+        bool same_endpoint(const TranslationProfile& profile) const;
+        bool matches(const TranslationProfile& profile) const;
+    };
+    struct PendingModels {
+        TranslationProfile connection;
+        std::mutex mutex;
+        std::optional<TranslationModelList> outcome;
+        std::jthread worker;
+    };
+    static constexpr UINT translation_models_finished = WM_APP + 68;
+    static TranslationProtocol chosen_translation_protocol(HWND settings);
+    TranslationProfile translation_form_connection() const;
+    void build_translation_form(const NamedTranslationProfile& service, const wchar_t* key);
     bool persist_translation_profiles(TranslationProfiles profiles);
     void translation_command(int id);
+    bool model_settings_command(int id, int notice);
+    const std::vector<std::wstring>* translation_model_choices(const TranslationProfile& profile) const;
+    void refresh_translation_model_controls();
+    void edit_translation_model_connection();
+    void start_translation_model_fetch();
+    void finish_translation_model_fetch();
+    void pick_translation_model();
     void translation_status(const wchar_t* zh, const wchar_t* en);
     void close();
     void update_hotkey_display(size_t index, HWND control);
@@ -53,6 +81,9 @@ private:
     HFONT font_{};
     int selected_tab_{};
     size_t selected_service_{};
+    GUID translation_draft_scope_{};
+    ModelChoices saved_models_, draft_models_;
+    std::unique_ptr<PendingModels> pending_models_;
     int dpi_{96};
     bool building_{};
     bool closing_{};

@@ -103,6 +103,9 @@ add_library(wsnip_win STATIC
     src/win/shelf_edge.cpp
     src/win/speech_playback.cpp
     src/win/text_note.cpp
+    src/win/translation_credentials.cpp
+    src/win/translation_model_cache.cpp
+    src/win/translation_models.cpp
     src/win/translation_profiles.cpp
     src/win/translation_history.cpp
     src/win/translation_selection.cpp
@@ -141,6 +144,7 @@ add_executable(WSnip WIN32
     src/win/overlay_watermark.cpp
     src/win/overlay_window.cpp
     src/win/long_shot.cpp
+    src/win/model_picker.cpp
     src/win/ocr_service_settings.cpp
     src/win/ocr_window.cpp
     src/win/ocr_window_recognition.cpp
@@ -159,6 +163,7 @@ add_executable(WSnip WIN32
     src/win/shelf.cpp
     src/win/settings.cpp
     src/win/settings_tools.cpp
+    src/win/settings_translation.cpp
     src/win/translate_window.cpp
     src/win/translate_window_dictionary.cpp
     src/win/translate_window_history.cpp
@@ -220,7 +225,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipOcrTests COMMAND WSnipOcrTests)
     set_tests_properties(WSnipOcrTests PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
-    add_executable(WSnipTranslationTests tests/translation.cpp tests/signed_translation.cpp)
+    add_executable(WSnipTranslationTests tests/translation.cpp tests/signed_translation.cpp tests/translation_models.cpp)
     target_link_libraries(WSnipTranslationTests PRIVATE wsnip_win ws2_32)
     if(MINGW)
         target_link_options(WSnipTranslationTests PRIVATE -static)

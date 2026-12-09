@@ -1,0 +1,452 @@
+#include "win/settings.hpp"
+
+#include "win/messages.hpp"
+#include "win/model_picker.hpp"
+#include "win/settings_control_ids.hpp"
+#include "win/translation_credentials.hpp"
+#include "win/translation_model_cache.hpp"
+
+#include <commctrl.h>
+#include <objbase.h>
+#include <utility>
+
+namespace wsnip::win {
+namespace {
+bool same_model_endpoint(const TranslationProfile& a, const TranslationProfile& b) {
+    return a.protocol == b.protocol && a.endpoint == b.endpoint;
+}
+
+void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationProtocol protocol) {
+    constexpr std::array hints{L"https://…/v1/chat/completions", L"https://…/v1/responses", L"https://…/v1/messages",
+                               L"https://generativelanguage.googleapis.com/v1beta", L"https://api-free.deepl.com/v2/translate",
+                               L"https://api.cognitive.microsofttranslator.com/translate", L"",
+                               L"https://fanyi-api.baidu.com/api/trans/vip/translate", L"https://openapi.youdao.com/v2/api"};
+    static_assert(hints.size() == static_cast<size_t>(TranslationProtocol::Count));
+    const bool app_id = translation_uses_app_id(protocol);
+    const auto label = protocol == TranslationProtocol::Gemini ? prefs.label(L"API 基础地址", L"API base URL")
+        : app_id ? prefs.label(L"接口地址（可选）", L"Endpoint URL (optional)") : prefs.label(L"完整接口地址", L"Full endpoint URL");
+    SetDlgItemTextW(settings, TranslationEndpointLabel, label);
+    SetDlgItemTextW(settings, TranslationKeyLabel, app_id ? prefs.label(L"应用密钥", L"App secret")
+        : prefs.label(L"API Key（如需）", L"API key (if required)"));
+    SendDlgItemMessageW(settings, TranslationEndpoint, EM_SETCUEBANNER, FALSE,
+                        reinterpret_cast<LPARAM>(hints[static_cast<size_t>(protocol)]));
+    const bool azure = protocol == TranslationProtocol::Microsoft;
+    const bool offline = protocol == TranslationProtocol::Offline;
+    for (const auto id : {TranslationEndpointLabel, TranslationEndpoint, TranslationKeyLabel, TranslationKey, ClearTranslationKey})
+        ShowWindow(GetDlgItem(settings, id), offline ? SW_HIDE : SW_SHOWNA);
+    for (const auto id : {TranslationModelLabel, TranslationModel})
+        ShowWindow(GetDlgItem(settings, id), azure || offline || app_id ? SW_HIDE : SW_SHOWNA);
+    for (const auto id : {FetchTranslationModels, PickTranslationModel})
+        ShowWindow(GetDlgItem(settings, id), translation_uses_model(protocol) ? SW_SHOWNA : SW_HIDE);
+    for (const auto id : {TranslationRegionLabel, TranslationRegion}) ShowWindow(GetDlgItem(settings, id), azure ? SW_SHOWNA : SW_HIDE);
+    for (const auto id : {TranslationAppIdLabel, TranslationAppId}) ShowWindow(GetDlgItem(settings, id), app_id ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(GetDlgItem(settings, OfflineSetupHint), offline ? SW_SHOWNA : SW_HIDE);
+    const auto privacy = offline ? prefs.label(L"翻译在本机完成。", L"Translation runs on this PC.")
+        : translation_uses_model(protocol) ? prefs.label(L"翻译会向服务提交原文。拉取模型只查询列表。",
+             L"Translation sends source text. Fetch models only requests the list.")
+        : prefs.label(L"翻译时会将原文发送给选中的服务。", L"Translation sends source text to the selected service.");
+    SetDlgItemTextW(settings, TranslationPrivacy, privacy);
+    EnableWindow(GetDlgItem(settings, TranslationModel), translation_uses_model(protocol));
+    EnableWindow(GetDlgItem(settings, TranslationRegion), azure);
+}
+
+void clear_key_edit(HWND settings) {
+    SetDlgItemTextW(settings, TranslationKey, L"");
+    SendDlgItemMessageW(settings, TranslationKey, EM_EMPTYUNDOBUFFER, 0, 0);
+}
+
+} // namespace
+
+TranslationProtocol Settings::chosen_translation_protocol(HWND settings) {
+    const auto index = SendDlgItemMessageW(settings, TranslationProtocolId, CB_GETCURSEL, 0, 0);
+    return index >= 0 && index < static_cast<LPARAM>(TranslationProtocol::Count)
+        ? static_cast<TranslationProtocol>(index) : TranslationProtocol::ChatCompletions;
+}
+
+bool Settings::ModelChoices::same_endpoint(const TranslationProfile& profile) const {
+    return same_model_endpoint(connection, profile);
+}
+
+bool Settings::ModelChoices::matches(const TranslationProfile& profile) const {
+    return same_endpoint(profile) && IsEqualGUID(connection.credential_scope, profile.credential_scope);
+}
+
+void Settings::build_translation_form(const NamedTranslationProfile& service, const wchar_t* key) {
+    const auto& profiles = prefs_.translation_profiles;
+    const bool saved_service = selected_service_ < profiles.entries.size();
+    const auto& profile = service.connection;
+    label(L"翻译服务", L"Translation service", {38, 102, 212, 130});
+    const auto selector = child(WC_COMBOBOXW, L"", {215, 103, 523, 267}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, TranslationServiceId);
+    for (size_t i = 0; i < profiles.entries.size(); ++i) {
+        std::wstring title = profiles.entries[i].display_name(prefs_.chinese());
+        if (i == profiles.primary) title += prefs_.label(L"（默认）", L" (default)");
+        SendMessageW(selector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str()));
+    }
+    if (!saved_service) SendMessageW(selector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"新服务", L"New service")));
+    SendMessageW(selector, CB_SETCURSEL, static_cast<WPARAM>(selected_service_), 0);
+    button(AddTranslationService, L"新增", L"Add", {532, 102, 614, 130});
+    button(RemoveTranslationService, L"移除", L"Remove", {622, 102, 703, 130});
+    EnableWindow(GetDlgItem(hwnd_, AddTranslationService), saved_service && profiles.entries.size() < translation_service_limit);
+    EnableWindow(GetDlgItem(hwnd_, RemoveTranslationService), !saved_service || profiles.entries.size() > 1);
+
+    label(L"服务名称", L"Service name", {38, 138, 212, 166});
+    const auto name_edit = child(L"EDIT", service.name.c_str(), {215, 139, 523, 165}, WS_TABSTOP | ES_AUTOHSCROLL,
+        TranslationName, WS_EX_CLIENTEDGE);
+    SendMessageW(name_edit, EM_SETLIMITTEXT, translation_name_limit, 0);
+    SendMessageW(name_edit, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(prefs_.label(L"为服务命名", L"Name this service")));
+    button(DefaultTranslationService, L"设为默认", L"Set as default", {532, 138, 703, 166});
+    EnableWindow(GetDlgItem(hwnd_, DefaultTranslationService), saved_service && selected_service_ != profiles.primary);
+
+    label(L"翻译协议", L"Translation protocol", {38, 174, 212, 202});
+    choice(TranslationProtocolId, {215, 175, 703, 306},
+           {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini", L"DeepL", L"Azure Translator",
+            prefs_.label(L"离线翻译", L"Offline translation"), prefs_.label(L"百度翻译", L"Baidu Translate"),
+            prefs_.label(L"有道批量翻译", L"Youdao Batch Translation")},
+           static_cast<int>(profile.protocol));
+    check(TranslationEnabled, L"启用此服务", L"Enable this service", {38, 208, 420, 236}, profile.enabled);
+    child(L"STATIC", L"", {38, 243, 212, 270}, SS_CENTERIMAGE, TranslationEndpointLabel);
+    const auto url = child(L"EDIT", profile.endpoint.c_str(), {215, 244, 703, 269}, WS_TABSTOP | ES_AUTOHSCROLL,
+        TranslationEndpoint, WS_EX_CLIENTEDGE);
+    SendMessageW(url, EM_SETLIMITTEXT, translation_endpoint_limit, 0);
+    child(L"STATIC", prefs_.label(L"模型名称", L"Model"), {38, 279, 212, 306}, SS_CENTERIMAGE, TranslationModelLabel);
+    const auto model_edit = child(L"EDIT", profile.model.c_str(), {215, 280, 457, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
+        TranslationModel, WS_EX_CLIENTEDGE);
+    SendMessageW(model_edit, EM_SETLIMITTEXT, translation_model_limit, 0);
+    button(FetchTranslationModels, L"拉取模型", L"Fetch models", {466, 279, 574, 307});
+    button(PickTranslationModel, L"选择模型…", L"Choose model…", {582, 279, 703, 307});
+    child(L"STATIC", prefs_.label(L"Azure 区域（可选）", L"Azure region (optional)"), {38, 279, 212, 306}, SS_CENTERIMAGE, TranslationRegionLabel);
+    const auto region = child(L"EDIT", profile.region.c_str(), {215, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
+        TranslationRegion, WS_EX_CLIENTEDGE);
+    SendMessageW(region, EM_SETLIMITTEXT, translation_region_limit, 0);
+    SendMessageW(region, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"eastus"));
+    child(L"STATIC", prefs_.label(L"应用 ID", L"App ID"), {38, 279, 212, 306}, SS_CENTERIMAGE, TranslationAppIdLabel);
+    const auto app_id = child(L"EDIT", profile.app_id.c_str(), {215, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
+        TranslationAppId, WS_EX_CLIENTEDGE);
+    SendMessageW(app_id, EM_SETLIMITTEXT, translation_app_id_limit, 0);
+    child(L"STATIC", prefs_.label(L"API Key（如需）", L"API key (if required)"),
+          {38, 315, 212, 343}, SS_CENTERIMAGE, TranslationKeyLabel);
+    const auto key_edit = child(L"EDIT", key, {215, 316, 523, 342}, WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+        TranslationKey, WS_EX_CLIENTEDGE);
+    SendMessageW(key_edit, EM_SETLIMITTEXT, translation_key_limit, 0);
+    SendMessageW(key_edit, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(prefs_.label(L"留空保留该接口的密钥", L"Leave blank to keep the saved key")));
+    button(ClearTranslationKey, L"清除已存密钥", L"Clear saved key", {532, 315, 703, 343});
+    EnableWindow(GetDlgItem(hwnd_, ClearTranslationKey), saved_service);
+    child(L"STATIC", prefs_.label(L"支持简体中文、英语、日语和韩语。将离线组件解压到 WSnip 程序旁，再安装所需语言包。",
+          L"Supports English, Simplified Chinese, Japanese, and Korean. Extract the component beside WSnip and install the language packs you need."),
+          {38, 243, 703, 316}, SS_LEFT, OfflineSetupHint);
+    child(L"STATIC", L"", {38, 353, 704, 380}, SS_CENTERIMAGE, TranslationPrivacy);
+    set_protocol_fields(hwnd_, prefs_, profile.protocol);
+    child(L"STATIC", L"", {38, 393, 523, 421}, SS_CENTERIMAGE | SS_ENDELLIPSIS, TranslationStatus);
+    button(SaveTranslation, L"保存服务", L"Save service", {532, 393, 703, 421});
+    if (saved_service) {
+        const auto& saved = profiles.entries[selected_service_].connection;
+        if (!saved_models_.matches(saved)) saved_models_ = {saved, read_cached_translation_models(saved)};
+    }
+    refresh_translation_model_controls();
+    if (pending_models_) translation_status(L"正在拉取模型…", L"Fetching models…");
+}
+
+void Settings::translation_status(const wchar_t* zh, const wchar_t* en) {
+    SetDlgItemTextW(hwnd_, TranslationStatus, prefs_.label(zh, en));
+}
+
+bool Settings::persist_translation_profiles(TranslationProfiles profiles) {
+    if (!save_translation_profiles(profiles)) return false;
+    prefs_.translation_profiles = std::move(profiles);
+    SendMessageW(host_, translation_profiles_changed, 0, 0);
+    return true;
+}
+
+void Settings::translation_command(int id) {
+    if (selected_tab_ != 3 || closing_) return;
+    auto profiles = prefs_.translation_profiles;
+    const auto count = profiles.entries.size();
+    const bool existing = selected_service_ < count;
+    if (id == AddTranslationService) {
+        if (!existing || count >= translation_service_limit) return;
+        if (FAILED(CoCreateGuid(&translation_draft_scope_))) {
+            translation_status(L"无法新增翻译服务。", L"Couldn't add the translation service.");
+            return;
+        }
+        selected_service_ = count;
+        clear_key_edit(hwnd_);
+        build(false);
+        SetFocus(GetDlgItem(hwnd_, TranslationName));
+        return;
+    }
+    if (id == RemoveTranslationService || id == DefaultTranslationService) {
+        if (id == DefaultTranslationService) {
+            if (!existing || selected_service_ == profiles.primary) return;
+            profiles.primary = selected_service_;
+        }
+        std::optional<GUID> removed;
+        if (id == RemoveTranslationService && existing) {
+            if (count <= 1) return;
+            removed = profiles.entries[selected_service_].connection.credential_scope;
+            profiles.entries.erase(profiles.entries.begin() + static_cast<ptrdiff_t>(selected_service_));
+            if (profiles.primary == selected_service_) profiles.primary = 0;
+            else if (profiles.primary > selected_service_) --profiles.primary;
+        }
+        const auto next = profiles.primary;
+        if (existing && !persist_translation_profiles(std::move(profiles))) {
+            translation_status(L"无法保存翻译服务配置。", L"Couldn't save the translation services.");
+            return;
+        }
+        if (removed) clear_cached_translation_models(*removed);
+        selected_service_ = next;
+        if (id == RemoveTranslationService) clear_key_edit(hwnd_);
+        build(id == DefaultTranslationService);
+        SetFocus(GetDlgItem(hwnd_, TranslationServiceId));
+        if (id == DefaultTranslationService)
+            translation_status(L"已切换默认翻译服务。", L"Default translation service changed.");
+        return;
+    }
+
+    auto connection = translation_form_connection();
+    if (connection.protocol == TranslationProtocol::Offline) connection.endpoint.clear();
+    if (translation_uses_app_id(connection.protocol)) {
+        wchar_t app_id[translation_app_id_limit + 1]{};
+        GetDlgItemTextW(hwnd_, TranslationAppId, app_id, static_cast<int>(std::size(app_id)));
+        connection.app_id = app_id;
+    }
+    if (id == ClearTranslationKey) {
+        if (!existing) return;
+        if (clear_translation_key(connection)) {
+            pending_models_.reset();
+            clear_key_edit(hwnd_);
+            refresh_translation_model_controls();
+            translation_status(L"已清除翻译密钥。", L"The saved translation key was cleared.");
+        } else translation_status(L"无法从凭据管理器清除密钥。", L"Couldn't clear the key from Credential Manager.");
+        return;
+    }
+
+    wchar_t name[translation_name_limit + 1]{}, model[translation_model_limit + 1]{};
+    GetDlgItemTextW(hwnd_, TranslationName, name, static_cast<int>(std::size(name)));
+    GetDlgItemTextW(hwnd_, TranslationModel, model, static_cast<int>(std::size(model)));
+    const std::wstring_view caption(name);
+    const auto first = caption.find_first_not_of(L" \t");
+    const auto cleaned = first == caption.npos ? std::wstring_view{} : caption.substr(first, caption.find_last_not_of(L" \t") - first + 1);
+    if (!existing && cleaned.empty()) {
+        translation_status(L"请填写服务名称。", L"Enter a service name.");
+        SetFocus(GetDlgItem(hwnd_, TranslationName));
+        return;
+    }
+    const std::wstring title(cleaned);
+    for (size_t i = 0; i < count; ++i) {
+        if (i == selected_service_) continue;
+        if (_wcsicmp(profiles.entries[i].display_name(prefs_.chinese()), title.c_str()) == 0) {
+            translation_status(L"请输入不同的服务名称。", L"Choose a different service name.");
+            return;
+        }
+    }
+    if (translation_uses_model(connection.protocol)) connection.model = model;
+    if (connection.protocol == TranslationProtocol::Microsoft) {
+        wchar_t region[translation_region_limit + 1]{};
+        GetDlgItemTextW(hwnd_, TranslationRegion, region, static_cast<int>(std::size(region)));
+        connection.region = region;
+    }
+    connection.enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
+    if (connection.enabled && !valid_translation_profile(connection)) {
+        if (translation_uses_model(connection.protocol))
+            translation_status(L"请输入有效的接口地址和模型名称。", L"Enter a valid endpoint URL and model name.");
+        else if (connection.protocol == TranslationProtocol::Microsoft)
+            translation_status(L"请核对接口地址和 Azure 区域。", L"Check the endpoint URL and Azure region.");
+        else if (translation_uses_app_id(connection.protocol))
+            translation_status(L"请核对接口地址和应用 ID。", L"Check the endpoint URL and app ID.");
+        else translation_status(L"请输入有效的接口地址。", L"Enter a valid endpoint URL.");
+        return;
+    }
+    if (!existing && (count >= translation_service_limit || IsEqualGUID(connection.credential_scope, GUID{}))) {
+        translation_status(L"无法新增翻译服务。", L"Couldn't add the translation service.");
+        return;
+    }
+    const bool connection_changed = existing && !same_model_endpoint(profiles.entries[selected_service_].connection, connection);
+    NamedTranslationProfile updated{title, connection};
+    if (existing) profiles.entries[selected_service_] = std::move(updated);
+    else profiles.entries.push_back(std::move(updated));
+
+    wchar_t key[translation_key_limit + 1]{};
+    GetDlgItemTextW(hwnd_, TranslationKey, key, static_cast<int>(std::size(key)));
+    const bool has_key = *key != L'\0';
+    const bool key_saved = !has_key || save_translation_key(connection, key);
+    SecureZeroMemory(key, sizeof(key));
+    if (!key_saved) {
+        translation_status(L"无法保存密钥，请核对地址和密钥。", L"Couldn't save the key. Check the endpoint and API key.");
+        return;
+    }
+    if (!persist_translation_profiles(std::move(profiles))) {
+        if (has_key && !existing) clear_translation_key(connection);
+        if (has_key && existing)
+            translation_status(L"密钥已保存，服务配置保存失败。", L"Key saved. Couldn't save the service configuration.");
+        else translation_status(L"无法保存翻译服务配置。", L"Couldn't save the translation services.");
+        return;
+    }
+    const bool had_draft_models = draft_models_.matches(connection) && !draft_models_.models.empty();
+    if (connection_changed) clear_cached_translation_models(connection.credential_scope);
+    const bool models_saved = !had_draft_models || store_cached_translation_models(connection, draft_models_.models);
+    build(false);
+    SetFocus(GetDlgItem(hwnd_, SaveTranslation));
+    if (models_saved) translation_status(L"翻译服务已保存。", L"Translation service saved.");
+    else translation_status(L"服务已保存。模型列表未写入缓存。", L"Service saved. The model list couldn't be cached.");
+}
+
+TranslationProfile Settings::translation_form_connection() const {
+    wchar_t endpoint[translation_endpoint_limit + 1]{};
+    GetDlgItemTextW(hwnd_, TranslationEndpoint, endpoint, static_cast<int>(std::size(endpoint)));
+    TranslationProfile connection;
+    connection.protocol = chosen_translation_protocol(hwnd_);
+    connection.endpoint = endpoint;
+    const auto& services = prefs_.translation_profiles.entries;
+    connection.credential_scope = selected_service_ < services.size()
+        ? services[selected_service_].connection.credential_scope : translation_draft_scope_;
+    return connection;
+}
+
+const std::vector<std::wstring>* Settings::translation_model_choices(const TranslationProfile& profile) const {
+    if (draft_models_.matches(profile) && !draft_models_.models.empty()) return &draft_models_.models;
+    if (saved_models_.matches(profile) && !saved_models_.models.empty()) return &saved_models_.models;
+    return nullptr;
+}
+
+void Settings::refresh_translation_model_controls() {
+    const auto profile = translation_form_connection();
+    const bool supports_models = translation_uses_model(profile.protocol);
+    EnableWindow(GetDlgItem(hwnd_, FetchTranslationModels), supports_models && !pending_models_);
+    EnableWindow(GetDlgItem(hwnd_, PickTranslationModel), supports_models && !pending_models_ && translation_model_choices(profile));
+}
+
+void Settings::edit_translation_model_connection() {
+    pending_models_.reset();
+    refresh_translation_model_controls();
+    translation_status(L"", L"");
+}
+
+void Settings::start_translation_model_fetch() {
+    if (pending_models_) return;
+    auto connection = translation_form_connection();
+    if (!translation_uses_model(connection.protocol)) return;
+    // Keep the buffer sized to include the input's full allocation until it is wiped.
+    auto key = std::make_unique<TranslationSecret>();
+    key->value.resize(translation_key_limit + 1);
+    const auto length = GetDlgItemTextW(hwnd_, TranslationKey, key->value.data(), static_cast<int>(key->value.size()));
+    try {
+        auto job = std::make_unique<PendingModels>();
+        job->connection = std::move(connection);
+        job->worker = std::jthread([window = hwnd_, state = job.get(), key = std::move(key), length](std::stop_token stop) mutable {
+            TranslationModelList outcome;
+            try { outcome = fetch_translation_models(state->connection, {key->value.data(), static_cast<size_t>(length)}, stop); }
+            catch (...) {}
+            key.reset();
+            if (stop.stop_requested()) return;
+            {
+                std::lock_guard lock(state->mutex);
+                state->outcome = std::move(outcome);
+            }
+            PostMessageW(window, translation_models_finished, 0, 0);
+        });
+        pending_models_ = std::move(job);
+        translation_status(L"正在拉取模型…", L"Fetching models…");
+    } catch (...) {
+        translation_status(L"暂时无法拉取模型，请重试。", L"Couldn't fetch models. Try again.");
+    }
+    refresh_translation_model_controls();
+}
+
+void Settings::finish_translation_model_fetch() {
+    if (!pending_models_ || selected_tab_ != 3 || closing_) return;
+    TranslationModelList outcome;
+    {
+        std::lock_guard lock(pending_models_->mutex);
+        if (!pending_models_->outcome) return;
+        outcome = std::move(*pending_models_->outcome);
+    }
+    auto connection = pending_models_->connection;
+    pending_models_.reset();
+    const auto profile = translation_form_connection();
+    if (!same_model_endpoint(connection, profile) || !IsEqualGUID(profile.credential_scope, connection.credential_scope)) {
+        refresh_translation_model_controls();
+        return;
+    }
+    bool cached = true;
+    if (outcome.result.status == ServiceStatus::Complete) {
+        const auto& services = prefs_.translation_profiles.entries;
+        if (selected_service_ < services.size() && same_model_endpoint(connection, services[selected_service_].connection)) {
+            cached = store_cached_translation_models(connection, outcome.models);
+            if (draft_models_.matches(connection)) draft_models_ = {};
+            saved_models_ = {std::move(connection), std::move(outcome.models)};
+        } else {
+            draft_models_ = {std::move(connection), std::move(outcome.models)};
+        }
+    }
+    refresh_translation_model_controls();
+    switch (outcome.result.status) {
+    case ServiceStatus::Complete:
+        if (cached) translation_status(L"模型已拉取，可以打开选择列表。", L"Models fetched. Open the list to choose one.");
+        else translation_status(L"模型已拉取，本次未写入缓存。", L"Models fetched. Couldn't save the list for next time.");
+        break;
+    case ServiceStatus::InvalidProfile:
+        translation_status(L"请核对接口地址和 API Key。", L"Check the endpoint URL and API key.");
+        break;
+    case ServiceStatus::HttpError: {
+        const auto code = std::to_wstring(outcome.result.http_status);
+        const auto zh = L"拉取模型失败（HTTP " + code + L"）。可手填模型名。";
+        const auto en = L"Couldn't fetch models (HTTP " + code + L"). Enter a model name manually.";
+        translation_status(zh.c_str(), en.c_str());
+        break;
+    }
+    case ServiceStatus::InvalidResponse:
+        translation_status(L"未得到可用的模型列表，可手填模型名。", L"No usable model list. Enter a model name manually.");
+        break;
+    case ServiceStatus::Limit:
+        translation_status(L"模型列表超过上限，可手填模型名。", L"Model list is too large. Enter a model name manually.");
+        break;
+    case ServiceStatus::Canceled: translation_status(L"", L""); break;
+    default:
+        translation_status(L"无法连接服务，可重试拉取模型。", L"Couldn't reach the service. Try fetching again.");
+        break;
+    }
+}
+
+void Settings::pick_translation_model() {
+    if (pending_models_) return;
+    const auto profile = translation_form_connection();
+    if (!translation_uses_model(profile.protocol)) return;
+    const auto* models = translation_model_choices(profile);
+    if (!models) return;
+    wchar_t current[translation_model_limit + 1]{};
+    GetDlgItemTextW(hwnd_, TranslationModel, current, static_cast<int>(std::size(current)));
+    if (const auto model = choose_translation_model(hwnd_, prefs_, *models, current); !model.empty()) {
+        SetDlgItemTextW(hwnd_, TranslationModel, model.c_str());
+        SetFocus(GetDlgItem(hwnd_, TranslationModel));
+        translation_status(L"已选模型。请保存服务。", L"Model selected. Save the service to use it.");
+    }
+}
+
+bool Settings::model_settings_command(int id, int notice) {
+    if (selected_tab_ != 3 || closing_) return false;
+    if ((id == TranslationEndpoint || id == TranslationAppId) && notice == EN_CHANGE) {
+        if (GetWindowTextLengthW(GetDlgItem(hwnd_, TranslationKey))) clear_key_edit(hwnd_);
+        edit_translation_model_connection();
+        return true;
+    }
+    if (id == TranslationKey && notice == EN_CHANGE && pending_models_) {
+        edit_translation_model_connection();
+        return true;
+    }
+    if (id == TranslationProtocolId && notice == CBN_SELCHANGE) {
+        clear_key_edit(hwnd_);
+        set_protocol_fields(hwnd_, prefs_, chosen_translation_protocol(hwnd_));
+        edit_translation_model_connection();
+        return true;
+    }
+    if (notice != BN_CLICKED) return false;
+    switch (id) {
+    case FetchTranslationModels: start_translation_model_fetch(); return true;
+    case PickTranslationModel: pick_translation_model(); return true;
+    case AddTranslationService: case RemoveTranslationService: case DefaultTranslationService:
+    case SaveTranslation: case ClearTranslationKey: translation_command(id); return true;
+    default: return false;
+    }
+}
+
+} // namespace wsnip::win

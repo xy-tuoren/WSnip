@@ -3,6 +3,7 @@
 #include "win/formula_service.hpp"
 #include "win/screenshot_translation.hpp"
 #include "win/translation_history.hpp"
+#include "win/translation_model_cache.hpp"
 #include "win/translation_profiles.hpp"
 #include "win/vision_service.hpp"
 
@@ -20,6 +21,7 @@ using namespace wsnip::win;
 using namespace std::chrono_literals;
 
 void signed_translation_tests();
+void model_list_tests();
 
 namespace {
 using wsnip::tests::LoopbackHttp;
@@ -803,6 +805,24 @@ void stored_profiles() {
           loaded->entries[5].connection.endpoint.empty() && IsEqualGUID(loaded->entries[5].connection.credential_scope, signed_id),
           "Profiles must retain each service's identity, endpoint, options and default selection");
 
+    const auto& model_profile = loaded->entries[0].connection;
+    const std::vector<std::wstring> choices{L"fixture-one", L"fixture-two"};
+    check(store_cached_translation_models(model_profile, choices) && read_cached_translation_models(model_profile) == choices,
+          "Model lists persist in the matching service scope");
+    auto other = model_profile;
+    other.credential_scope = test_id;
+    check(read_cached_translation_models(other).empty(), "Profiles sharing an endpoint and protocol cannot share cached models");
+    other = model_profile;
+    other.endpoint += L"?fixture=other-endpoint";
+    check(read_cached_translation_models(other).empty(), "Changing the full endpoint hides the cached model list");
+    other = model_profile;
+    other.protocol = TranslationProtocol::Responses;
+    check(read_cached_translation_models(other).empty(), "Changing the protocol hides the cached model list");
+    check(!store_cached_translation_models(model_profile, std::vector<std::wstring>{L"invalid model"}) &&
+          read_cached_translation_models(model_profile) == choices, "A failed or invalid refresh preserves the last usable list");
+    clear_cached_translation_models(model_profile.credential_scope);
+    check(read_cached_translation_models(model_profile).empty(), "Removing a service clears its model list");
+
     check(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\WSnip", 0, KEY_SET_VALUE, &settings) == ERROR_SUCCESS,
           "Couldn't open the fixture settings key");
     constexpr DWORD truncated_header = 1;
@@ -914,6 +934,7 @@ int main() {
         deepl_translation();
         microsoft_translation();
         signed_translation_tests();
+        model_list_tests();
         offline_translation();
         patch_rendering();
         stored_profiles();
