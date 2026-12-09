@@ -6,6 +6,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace wsnip::win {
 
@@ -15,6 +16,7 @@ struct EditableSelection {
     std::wstring value;
     size_t first{}, last{};
     bool rich{};
+    std::vector<int> automation_runtime_id;
 
     bool whole() const { return first == last; }
     std::wstring_view source() const {
