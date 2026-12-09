@@ -32,6 +32,7 @@ private:
     HMODULE readwrite_{};
     bool started_{};
     bool has_audio_{};
+    bool allow_hardware_{};
     ComPtr<IMFSinkWriter> sink_;
     ComPtr<IMFMediaBuffer> pending_;
     Point size_;

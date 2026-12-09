@@ -7,8 +7,6 @@
 #include "win/mp4_remux.hpp"
 #include "win/mp4_writer.hpp"
 
-#include <mferror.h>
-
 namespace wsnip::win {
 namespace {
 constexpr auto cancelled = HRESULT_FROM_WIN32(ERROR_CANCELLED);
@@ -131,8 +129,7 @@ HRESULT append_mp4(Mp4ClipReader& reader, Mp4Writer& writer, ClipRange range, in
 }
 
 HRESULT trim_mp4(const std::filesystem::path& source, const std::filesystem::path& destination,
-                 std::span<const ClipRange> ranges, std::stop_token stop, ClipExportOptions options,
-                 Mp4Writer::Encoder encoder = Mp4Writer::Encoder::PreferHardware) {
+                 std::span<const ClipRange> ranges, std::stop_token stop, ClipExportOptions options) {
     Mp4ClipReader reader;
     auto status = reader.open(source, !options.mute_audio);
     if (FAILED(status)) return status;
@@ -146,7 +143,10 @@ HRESULT trim_mp4(const std::filesystem::path& source, const std::filesystem::pat
     const bool audio = info.audio && !options.mute_audio;
     const auto fps = static_cast<int>(std::clamp<int64_t>(clip_source_time(info.fps, options.speed), 1, 120));
     Mp4Writer writer;
-    if (FAILED(status = writer.open(destination, size, fps, RecordingQuality::Original, audio, false, encoder))) return status;
+    // A cut may contain a single held frame or end between frames. The software
+    // encoder preserves the duration supplied to the final sample.
+    if (FAILED(status = writer.open(destination, size, fps, RecordingQuality::Original, audio, false,
+                                    Mp4Writer::Encoder::LowLatencySoftware))) return status;
     Image frame;
     std::vector<int16_t> pcm;
     int64_t offset = 0;
@@ -195,14 +195,7 @@ HRESULT export_clip(const std::filesystem::path& source, const std::filesystem::
         status = export_clip_gif(source, staging.path, format, merged, stop, options);
     } else {
         status = can_copy ? try_remux_mp4(source, staging.path, merged.front(), stop) : S_FALSE;
-        if (status == S_FALSE) {
-            status = trim_mp4(source, staging.path, merged, stop, options);
-            if (status == MF_E_SINK_NO_SAMPLES_PROCESSED) {
-                // A short encode can reach finalization before a hardware transform emits a sample.
-                if (stop.stop_requested()) return cancelled;
-                status = trim_mp4(source, staging.path, merged, stop, options, Mp4Writer::Encoder::LowLatencySoftware);
-            }
-        }
+        if (status == S_FALSE) status = trim_mp4(source, staging.path, merged, stop, options);
     }
     if (FAILED(status)) return status;
     if (stop.stop_requested()) return cancelled;

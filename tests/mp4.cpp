@@ -75,7 +75,9 @@ void verify_clip(const std::filesystem::path& file, bool audio) {
         last = time;
         ++frames;
     }
-    if (frames != 3 || last < media_second * 3 / 2) throw std::runtime_error("decoded MP4 lost frames or hold time");
+    const bool kept_hold = (frames == 3 && last == media_second * 3 / 2) ||
+        (frames == 4 && last >= 2 * media_second - media_second / 20 && last < 2 * media_second);
+    if (!kept_hold) throw std::runtime_error("decoded MP4 lost frames or hold time");
     PROPVARIANT duration{};
     check(reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &duration), "Read clip duration");
     const auto time = duration.vt == VT_UI8 ? duration.uhVal.QuadPart : 0;

@@ -112,6 +112,7 @@ HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, Recordi
         FAILED(status = sink->BeginWriting())) return status;
     sink_ = std::move(sink);
     has_audio_ = audio;
+    allow_hardware_ = allow_hardware;
     return S_OK;
 }
 
@@ -166,7 +167,16 @@ HRESULT Mp4Writer::write_pending(int64_t until) {
 
 HRESULT Mp4Writer::finish(int64_t time, bool extend_last_frame) {
     if (!pending_ || !sink_) return E_UNEXPECTED;
-    const auto status = write_pending(std::max(time_ + (extend_last_frame ? frame_duration_ : 1), time));
+    const auto end = std::max(time_ + (extend_last_frame ? frame_duration_ : 1), time);
+    // Some H.264 encoders give the final sample a nominal frame duration.
+    // Keep the held image on screen by placing one copy a frame before the end.
+    // A difference under half a frame doesn't need another sample.
+    const auto tail_frame = end - frame_duration_;
+    if (allow_hardware_ && tail_frame > time_ && tail_frame - time_ >= frame_duration_ / 2) {
+        const auto status = write_pending(tail_frame);
+        if (FAILED(status)) return status;
+    }
+    const auto status = write_pending(end);
     return FAILED(status) ? status : sink_->Finalize();
 }
 
