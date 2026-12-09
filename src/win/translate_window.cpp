@@ -55,14 +55,12 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstr
     registration.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     if (!RegisterClassW(&registration) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
     dpi_ = monitor_dpi(anchor);
-    const auto work = work_area(anchor);
-    const int width = std::min(dip(865, dpi_), work.width());
-    const int height = std::min(dip(screenshot ? 560 : 480 + task_row_height, dpi_), work.height());
+    const auto frame = centered_window_frame(work_area(anchor), {865, screenshot ? 560 : 480 + task_row_height}, dpi_);
+    if (frame.empty()) return false;
     const auto title = screenshot ? prefs_.label(L"WSnip 截图翻译", L"WSnip Screenshot Translation")
                                   : prefs_.label(L"WSnip 划词与文本翻译", L"WSnip Text Translation");
     window_ = CreateWindowExW(WS_EX_TOOLWINDOW, window_class, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        work.left + (work.width() - width) / 2, work.top + (work.height() - height) / 2,
-        width, height, host_, nullptr, instance, this);
+        frame.left, frame.top, frame.width(), frame.height(), host_, nullptr, instance, this);
     if (!window_) return false;
     set_excluded_from_capture(window_);
     const auto child = [&](const wchar_t* type, const wchar_t* label, DWORD style, int id = 0, DWORD extended = 0) {
@@ -183,12 +181,36 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstr
     return true;
 }
 
-void TranslateWindow::activate() {
-    if (closing_ || job_ == Job::Selection) return;
-    if (IsIconic(window_)) ShowWindow(window_, SW_RESTORE);
-    else ShowWindow(window_, SW_SHOW);
+void TranslateWindow::activate(std::optional<Point> anchor) {
+    if (closing_ || !window_) return;
+    const auto focus = GetFocus();
+    if (job_ != Job::Selection && IsIconic(window_)) ShowWindow(window_, SW_RESTORE);
+    if (anchor) follow_screen(*anchor);
+    // Keep the source application focused while reading its selection.
+    if (job_ == Job::Selection) return;
+    ShowWindow(window_, SW_SHOW);
     SetForegroundWindow(window_);
-    SetFocus(job_ == Job::Ocr ? close_ : source_);
+    SetFocus(IsChild(window_, focus) ? focus : (job_ == Job::Ocr ? close_ : source_));
+}
+
+void TranslateWindow::follow_screen(Point anchor) {
+    const auto target = MonitorFromPoint({anchor.x, anchor.y}, MONITOR_DEFAULTTONEAREST);
+    if (!target || target == MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST)) return;
+    const auto area = work_area(anchor);
+    if (area.empty()) return;
+    const bool maximized = IsZoomed(window_);
+    if (maximized) ShowWindow(window_, SW_RESTORE);
+    RECT bounds{};
+    if (GetWindowRect(window_, &bounds)) {
+        const auto current = rect(bounds);
+        const auto next = centered_window_frame(area, {current.width(), current.height()}, monitor_dpi(anchor), dpi_);
+        if (!next.empty()) {
+            moving_to_anchor_ = true;
+            place(window_, next.left, next.top, next.width(), next.height());
+            moving_to_anchor_ = false;
+        }
+    }
+    if (maximized) ShowWindow(window_, SW_MAXIMIZE);
 }
 
 void TranslateWindow::reload_services() {
@@ -467,8 +489,11 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     }
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wp);
-        const auto bounds = rect(*reinterpret_cast<const RECT*>(lp));
-        place(window_, bounds.left, bounds.top, bounds.width(), bounds.height());
+        // A move to the invocation display already supplies a scaled work-area frame.
+        if (!moving_to_anchor_) {
+            const auto bounds = rect(*reinterpret_cast<const RECT*>(lp));
+            place(window_, bounds.left, bounds.top, bounds.width(), bounds.height());
+        }
         appearance();
         layout();
         return 0;

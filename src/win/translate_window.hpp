@@ -22,7 +22,7 @@ public:
     bool open(HWND foreground, Point anchor, Image image = {}, std::wstring expected_selection = {});
     bool route(MSG& message);
     HWND window() const { return window_; }
-    void activate();
+    void activate(std::optional<Point> anchor = {});
     void reload_services();
 
 private:
@@ -49,6 +49,7 @@ private:
     LRESULT message(UINT, WPARAM, LPARAM);
     void paint_preview();
     void pan_preview(int steps);
+    void follow_screen(Point anchor);
     void layout();
     void appearance();
     void select_task(TextTask task);
@@ -118,7 +119,7 @@ private:
     HBRUSH panel_{}, field_{};
     COLORREF ink_{}, panel_color_{}, field_color_{};
     int dpi_{96};
-    bool closing_{}, translated_ready_{}, translate_selection_on_open_{};
+    bool closing_{}, translated_ready_{}, translate_selection_on_open_{}, moving_to_anchor_{};
     bool dictionary_dialog_open_{};
     Job job_{Job::Idle};
     std::mutex chunks_mutex_;

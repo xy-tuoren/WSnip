@@ -98,6 +98,15 @@ int monitor_dpi(Point screen) {
     return static_cast<int>(x);
 }
 
+Rect centered_window_frame(Rect area, Point size, int target_dpi, int source_dpi) {
+    if (area.empty() || size.x <= 0 || size.y <= 0 || target_dpi <= 0 || source_dpi <= 0) return {};
+    const int width = std::clamp(MulDiv(size.x, target_dpi, source_dpi), 1, area.width());
+    const int height = std::clamp(MulDiv(size.y, target_dpi, source_dpi), 1, area.height());
+    const int x = area.left + (area.width() - width) / 2;
+    const int y = area.top + (area.height() - height) / 2;
+    return {x, y, x + width, y + height};
+}
+
 int capture_dpi(Rect region) {
     if (region.empty()) return 96;
     auto clipping = native(region);

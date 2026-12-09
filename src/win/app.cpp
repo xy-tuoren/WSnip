@@ -755,10 +755,13 @@ void App::sync_selection_bubble() {
 
 void App::open_translation(std::optional<SelectionBubble::Source> selection) {
     if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
-    if (translate_) { translate_->activate(); return; }
+    const auto anchor = selection ? selection->anchor : screen_cursor();
+    if (translate_) {
+        translate_->activate(anchor);
+        return;
+    }
     auto window = std::make_unique<TranslateWindow>(host_, prefs_, &translation_history_);
     const auto source = selection ? selection->window : GetForegroundWindow();
-    const auto anchor = selection ? selection->anchor : screen_cursor();
     if (window->open(source, anchor, {}, selection ? std::move(selection->text) : std::wstring{})) translate_ = std::move(window);
     else report(L"无法打开翻译窗口。", L"Couldn't open text translation.");
 }

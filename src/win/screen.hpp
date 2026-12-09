@@ -24,6 +24,7 @@ Rect desktop_bounds();
 Rect monitor_bounds(Point screen);
 Rect work_area(Point screen);
 int monitor_dpi(Point screen);
+Rect centered_window_frame(Rect area, Point size, int target_dpi, int source_dpi = 96);
 int capture_dpi(Rect region);
 // Keeps one bitmap and its DCs for the lifetime of a region sampling session.
 class ScreenGrabber {

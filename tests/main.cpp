@@ -601,6 +601,17 @@ void geometry() {
           "Rounded selection shares diagonal grip positions and hit targets while keeping edge grips fixed");
 }
 
+void window_placement() {
+    const Rect left_monitor{-2560, -60, 0, 1340};
+    check(centered_window_frame(left_monitor, {850, 500}, 144) == Rect{-1918, 265, -643, 1015},
+          "Center a window on a 150% display to the left of the primary screen");
+    check(centered_window_frame({0, 0, 1920, 1040}, {1275, 750}, 96, 144) == Rect{535, 270, 1385, 770},
+          "Moving a resized window back to 100% preserves its logical dimensions");
+    check(centered_window_frame({32, 0, 832, 620}, {1050, 580}, 144) == Rect{32, 0, 832, 620},
+          "A small work area can constrain both dimensions and reserve the taskbar");
+    check(centered_window_frame({}, {865, 514}, 96).empty(), "An unavailable work area has no window frame");
+}
+
 void native_control_geometry() {
     const Rect front{-345, 150, -145, 360};
     const Rect nested{-320, 169, -196, 192};
@@ -968,6 +979,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         geometry();
+        window_placement();
         native_control_geometry();
         semantic_control_probe(false);
         isolated_window_shadow();
