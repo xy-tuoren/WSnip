@@ -4,6 +4,8 @@
 #include "win/history_preview.hpp"
 #include "win/selection_view.hpp"
 #include "win/pin.hpp"
+#include <dwmapi.h>
+#include <cmath>
 #include <future>
 #include <iostream>
 #include <stdexcept>
@@ -89,6 +91,99 @@ void copy() {
     key(VK_CONTROL, false);
 }
 
+void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
+    const Rect place{188, 174, 428, 338};
+    Image image(place.width(), place.height(), 0xff914630u);
+    FinishStyle rounding;
+    rounding.radius = 24;
+    image = render_export(graphics, image, image.bounds(), {}, rounding);
+    const double expected = 24.0 / (place.height() / 2);
+    require(std::abs(pin_corner_ratio(image) - expected) < 0.04, "Rounded PNG alpha determines the glow radius");
+    Image shadow(place.width(), place.height(), 0);
+    std::fill_n(shadow.row(shadow.height() / 2) + 2, shadow.width() - 4, 0xffffffffu);
+    require(pin_corner_ratio(shadow) == 0, "A transparent border is not a rounded screenshot");
+
+    int changed = -1;
+    prefs.pin_glow_percent = default_pin_glow;
+    Pin pin(host, std::move(image), prefs, {}, {}, [&](int value) { changed = value; });
+    move({94, 125});
+    SetForegroundWindow(host);
+    const Point near_left{place.left - 1, center(place).y};
+    const auto pixel = [](Point p) {
+        DwmFlush();
+        const auto dc = GetDC(nullptr);
+        const auto result = dc ? GetPixel(dc, p.x, p.y) : CLR_INVALID;
+        if (dc) ReleaseDC(nullptr, dc);
+        require(result != CLR_INVALID, "Sample composited pin glow");
+        return result;
+    };
+    const auto backdrop = pixel(near_left);
+    const auto left_target = WindowFromPoint({near_left.x, near_left.y});
+    const auto center_target = WindowFromPoint({center(place).x, center(place).y});
+    require(pin.open(place), "Open rounded pin with glow");
+    pump(80);
+    RECT frame{};
+    GetWindowRect(pin.window(), &frame);
+    require(rect(frame) == place, "Glow leaves the pin's original pixel rectangle unchanged");
+    const auto idle = pixel(near_left);
+    require(idle != backdrop, "Idle glow is visible just outside the image");
+    require(WindowFromPoint({near_left.x, near_left.y}) == left_target, "Glow strips leave underlying windows reachable");
+    require(pixel(center(place)) == RGB(145, 70, 48), "Glow leaves interior image pixels untouched");
+
+    move(center(place));
+    const auto active = pixel(near_left);
+    require(active != idle && (high_contrast() || GetBValue(active) > GetRValue(active)), "Hover changes the idle edge to blue");
+    require(GetForegroundWindow() == host, "Glow and hover tools preserve foreground focus");
+    BYTE previous[256]{};
+    require(GetKeyboardState(previous) != FALSE, "Read fixture's thread keyboard state");
+    BYTE modifiers[256]{};
+    std::ranges::copy(previous, modifiers);
+    modifiers[VK_MENU] |= 0x80;
+    require(SetKeyboardState(modifiers) != FALSE, "Set Alt for a window-directed wheel event");
+    SendMessageW(pin.window(), WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+    SetKeyboardState(previous);
+    require(changed == default_pin_glow + 8, "Alt+wheel increments glow by eight percentage points");
+    GetWindowRect(pin.window(), &frame);
+    require(rect(frame) == place, "Alt+wheel leaves the pin position and size unchanged");
+
+    pin.set_passthrough(true);
+    pump(60);
+    const auto ghost = pixel(near_left);
+    require(high_contrast() ? ghost != backdrop : (ghost != active && GetBValue(ghost) > GetRValue(ghost)), "Click-through mode keeps a softer blue outline");
+    require(WindowFromPoint({center(place).x, center(place).y}) == center_target, "Click-through reaches the window below the pin");
+    pin.show(false);
+    pump(60);
+    struct GlowSurfaces { HWND pin; bool found; } surfaces{pin.window(), false};
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM value) -> BOOL {
+        auto& result = *reinterpret_cast<GlowSurfaces*>(value);
+        wchar_t name[32]{};
+        if (GetWindow(window, GW_OWNER) == result.pin && GetClassNameW(window, name, 32) && wcscmp(name, L"WSnip.PinGlow") == 0) {
+            result.found = true;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&surfaces));
+    require(!surfaces.found && !IsWindowVisible(pin.window()), "Hiding a pin destroys the glow surfaces");
+    const auto hidden_backdrop = pixel(near_left);
+    pin.set_passthrough(false);
+    prefs.pin_glow_percent = 0;
+    move({94, 125});
+    pin.reload_glow_preference();
+    pin.show(true);
+    pump(60);
+    require(pixel(near_left) == hidden_backdrop, "A zero-strength preference suppresses idle glow");
+    Pin above(host, Image(88, 96, 0xff186048u), prefs);
+    require(above.open({153, 210, 241, 306}), "Open a second pin overlapping the first pin's edge");
+    pump(50);
+    const auto front_pixel = pixel(near_left);
+    require(front_pixel == RGB(24, 96, 72), "The newer pin is above the first one's edge");
+    move(center(place));
+    require(pixel(near_left) == front_pixel, "The first pin's hover glow stays below the pin in front");
+    require(pixel({place.right, center(place).y}) != pixel({place.right + 16, center(place).y}),
+            "Hover retains a visible outline at zero idle strength");
+    std::cout << "Pin glow passes rounded alpha, idle and hover visuals, adjustment, click-through, stacking and hide\n";
+}
+
 void pin_round(HWND host, const Image& input, const OcrResult& ocr, const Preferences& prefs, bool transparent) {
     const Rect position{180, 140, 180 + input.width(), 140 + input.height()};
     auto image = input;
@@ -102,7 +197,7 @@ void pin_round(HWND host, const Image& input, const OcrResult& ocr, const Prefer
     require(GetForegroundWindow() == host, "Showing a pin must preserve the active window");
     RECT frame{};
     GetWindowRect(pin.window(), &frame);
-    auto at = [&](Rect expected) { const auto p = center(expected); return Point{frame.left + p.x + 2, frame.top + p.y + 2}; };
+    auto at = [&](Rect expected) { const auto p = center(expected); return Point{frame.left + p.x, frame.top + p.y}; };
     const auto hover = at(ocr.lines[0].words[1].bounds);
     const auto target = at(ocr.lines[1].words[0].bounds);
     move(hover);
@@ -273,6 +368,7 @@ int main() {
         Preferences prefs;
         prefs.language = Language::English;
         prefs.ocr_language = OcrLanguage::Profile;
+        pin_glow_round(host, graphics, prefs);
         pin_round(host, image, ocr, prefs, false);
         pin_round(host, image, ocr, prefs, true);
         history_round(host, image, ocr, prefs);

@@ -58,6 +58,7 @@ void file_round_trip() {
     source.watermark = L"水印 \"Windows\" \\ 📷";
     source.watermark_preset = {WatermarkMode::Tiled, 71, 63, true};
     source.capture_radius_percent = 72;
+    source.pin_glow_percent = 63;
     source.image_template = L"截图-{w}x{h}";
     source.hotkeys[0] = {MOD_ALT | MOD_SHIFT, VK_F23};
     source.hotkeys[static_cast<size_t>(Shortcut::Ocr)] = {0, VK_F6};
@@ -84,7 +85,8 @@ void file_round_trip() {
     check(import_preferences_file(file, target), "Read exported preferences");
     check(encode_preferences(target, PreferencesScope::Portable) == encode_preferences(source, PreferencesScope::Portable) &&
         target.watermark == source.watermark && target.watermark_preset == source.watermark_preset &&
-        target.capture_radius_percent == 72 && target.hotkeys == source.hotkeys && !target.hotkeys_enabled && target.delay_seconds == 42 &&
+        target.capture_radius_percent == 72 && target.pin_glow_percent == 63 && target.hotkeys == source.hotkeys &&
+        !target.hotkeys_enabled && target.delay_seconds == 42 &&
         target.shelf_trigger == ShelfTrigger::Hover && target.canvas_keys == source.canvas_keys,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
     check(target.folder == LR"(C:\current-screenshots)" && target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
@@ -94,7 +96,7 @@ void file_round_trip() {
     constexpr std::string_view shelf_field = "  \"shelfTrigger\": 1,\n";
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
-    for (const auto* field : {"watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent"}) {
+    for (const auto* field : {"watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent", "pinGlowPercent"}) {
         const auto start = legacy.find(std::string("  \"") + field + "\": ");
         legacy.erase(start, legacy.find('\n', start) - start + 1);
     }
@@ -108,18 +110,20 @@ void file_round_trip() {
     const auto current_canvas_keys = target.canvas_keys;
     target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] = {MOD_ALT, 'E'};
     check(decode_preferences(legacy, PreferencesScope::Portable, target) && target.shelf_trigger == ShelfTrigger::Manual &&
-        target.watermark_preset == WatermarkPreset{} && target.watermark == source.watermark && target.capture_radius_percent == 0,
-        "Older backups retain watermark text and default to the corner watermark, manual shelf and square corners");
+        target.watermark_preset == WatermarkPreset{} && target.watermark == source.watermark && target.capture_radius_percent == 0 &&
+        target.pin_glow_percent == default_pin_glow,
+        "Older backups default to the corner watermark, manual shelf, square corners and standard pin glow");
     check(target.hotkeys_enabled && target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] == Hotkey{MOD_ALT, 'E'} &&
           target.hotkeys[0] == source.hotkeys[0] && target.canvas_keys == current_canvas_keys,
         "Backups from earlier versions leave newly introduced shortcuts alone");
-    constexpr std::string_view radius_field = "\"captureRadiusPercent\": ";
-    const auto radius_start = plain.find(radius_field) + radius_field.size();
-    for (const std::string_view invalid : {"-1", "101", "70.5"}) {
-        auto broken = plain;
-        broken.replace(radius_start, 2, invalid);
-        check(!decode_preferences(broken, PreferencesScope::Portable, target) && target.capture_radius_percent == 0,
-              "Invalid radius percentages cannot overwrite the existing preferences");
+    for (const std::string_view field : {"\"captureRadiusPercent\": ", "\"pinGlowPercent\": "}) {
+        const auto number_start = plain.find(field) + field.size();
+        for (const std::string_view invalid : {"-1", "101", "70.5"}) {
+            auto broken = plain;
+            broken.replace(number_start, 2, invalid);
+            check(!decode_preferences(broken, PreferencesScope::Portable, target) && target.capture_radius_percent == 0 &&
+                  target.pin_glow_percent == default_pin_glow, "Invalid percentages leave the existing preferences intact");
+        }
     }
     constexpr std::string_view canvas_field = "\"canvasKeys\": ";
     const auto canvas_start = plain.find(canvas_field) + canvas_field.size();

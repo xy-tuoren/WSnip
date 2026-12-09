@@ -5,6 +5,9 @@
 #include "win/shelf_items.hpp"
 #include "wsnip_ids.h"
 
+#include <commctrl.h>
+#include <dwmapi.h>
+#include <oleacc.h>
 #include <shobjidl.h>
 
 namespace wsnip::win {
@@ -39,7 +42,74 @@ INT_PTR CALLBACK diagnostic_dialog(HWND window, UINT message, WPARAM wp, LPARAM 
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status, OBJID_CLIENT, CHILDID_SELF);
     return TRUE;
 }
+struct GlowDialog {
+    const Preferences& prefs;
+    int percent;
+    ComPtr<IAccPropServices> accessibility;
+};
+
+constexpr GUID acc_services{0xb5f8350b, 0x0548, 0x48b1, {0xa6, 0xee, 0x88, 0xbd, 0x00, 0xb4, 0xa5, 0xe7}};
+constexpr GUID acc_name{0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
+
+void show_glow_value(HWND dialog, int value) {
+    wchar_t text[6]{};
+    swprintf_s(text, L"%d%%", value);
+    SetDlgItemTextW(dialog, IDC_PIN_GLOW_VALUE, text);
+}
+
+INT_PTR CALLBACK pin_glow_dialog(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
+    if (message == WM_INITDIALOG) {
+        auto& state = *reinterpret_cast<GlowDialog*>(lp);
+        SetWindowLongPtrW(dialog, DWLP_USER, lp);
+        const auto& prefs = state.prefs;
+        const auto label = prefs.label(L"光晕强度", L"Glow strength");
+        SetWindowTextW(dialog, prefs.label(L"贴图光晕", L"Pin glow"));
+        SetDlgItemTextW(dialog, IDC_PIN_GLOW_LABEL, label);
+        SetDlgItemTextW(dialog, IDOK, prefs.label(L"应用", L"Apply"));
+        SetDlgItemTextW(dialog, IDCANCEL, prefs.label(L"取消", L"Cancel"));
+        const auto slider = GetDlgItem(dialog, IDC_PIN_GLOW_SLIDER);
+        SendMessageW(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
+        SendMessageW(slider, TBM_SETPAGESIZE, 0, 10);
+        SendMessageW(slider, TBM_SETPOS, TRUE, state.percent);
+        show_glow_value(dialog, state.percent);
+        if (SUCCEEDED(CoCreateInstance(acc_services, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices,
+                                       reinterpret_cast<void**>(state.accessibility.GetAddressOf())))) {
+            state.accessibility->SetHwndPropStr(slider, OBJID_CLIENT, CHILDID_SELF, acc_name, label);
+        }
+        const BOOL dark = prefs.appearance == Appearance::Dark || (prefs.appearance == Appearance::System && system_dark());
+        DwmSetWindowAttribute(dialog, 20, &dark, sizeof(dark));
+        return TRUE;
+    }
+    const auto state = reinterpret_cast<GlowDialog*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    if (!state) return FALSE;
+    const auto slider = GetDlgItem(dialog, IDC_PIN_GLOW_SLIDER);
+    if (message == WM_HSCROLL && reinterpret_cast<HWND>(lp) == slider) {
+        state->percent = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0));
+        show_glow_value(dialog, state->percent);
+        return TRUE;
+    }
+    if (message == WM_COMMAND && LOWORD(wp) == IDOK) {
+        state->percent = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0));
+        EndDialog(dialog, IDOK);
+        return TRUE;
+    }
+    if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
+        EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    if (message == WM_DESTROY && state->accessibility) {
+        state->accessibility->ClearHwndProps(slider, OBJID_CLIENT, CHILDID_SELF, &acc_name, 1);
+    }
+    return FALSE;
+}
 } // namespace
+
+std::optional<int> choose_pin_glow(HWND owner, const Preferences& prefs) {
+    GlowDialog draft{prefs, prefs.pin_glow_percent, {}};
+    if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_PIN_GLOW), owner, pin_glow_dialog,
+                        reinterpret_cast<LPARAM>(&draft)) == IDOK) return draft.percent;
+    return std::nullopt;
+}
 
 std::filesystem::path choose_preferences_file(HWND owner, const Preferences& prefs, bool exporting, HRESULT& status) {
     ComPtr<IFileDialog> dialog;

@@ -13,7 +13,7 @@ enum ControlId {
     TranslationKeyLabel, TranslationPrivacy, OfflineSetupHint, TranslationAppIdLabel, TranslationAppId, FetchTranslationModels, PickTranslationModel,
     TranslationTmtRegionLabel, TranslationTmtRegion, ShortcutFirst = 150,
     ShortcutPresetChoice = 180, ApplyShortcutPreset, ShortcutAudit, GlobalShortcutsEnabled,
-    SwitchShortcutPage, ResetCanvasShortcuts, CanvasShortcutStatus, CanvasShortcutFirst = 200,
+    SwitchShortcutPage, ResetCanvasShortcuts, CanvasShortcutStatus, PinGlowId, CanvasShortcutFirst = 200,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 

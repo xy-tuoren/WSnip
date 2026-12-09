@@ -114,7 +114,7 @@ std::optional<size_t> Pin::text_hit(Point client, bool nearest) const {
     if (!text_.size() || text_language_ != prefs_.ocr_language) return {};
     RECT bounds{};
     GetClientRect(hwnd_, &bounds);
-    const auto placement = image_bounds(rect(bounds));
+    const auto placement = rect(bounds);
     if (!nearest && !placement.contains(client)) return {};
     return text_.hit(image_text_pixel(client, placement, {image_->width(), image_->height()}), nearest);
 }

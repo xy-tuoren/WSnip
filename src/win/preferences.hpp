@@ -35,6 +35,8 @@ inline constexpr Hotkeys default_hotkeys{
     Hotkey{MOD_CONTROL | MOD_ALT, 'X'}, Hotkey{},
 };
 
+inline constexpr int default_pin_glow = 45;
+
 struct Preferences {
     Appearance appearance{Appearance::System};
     Language language{Language::System};
@@ -59,6 +61,7 @@ struct Preferences {
     std::wstring watermark{L"WSnip"};
     WatermarkPreset watermark_preset;
     int capture_radius_percent{};
+    int pin_glow_percent{default_pin_glow};
     bool hotkeys_enabled{true};
     Hotkeys hotkeys{default_hotkeys};
     CanvasKeys canvas_keys{default_canvas_keys};

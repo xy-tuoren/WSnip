@@ -305,6 +305,9 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case selection_bubble_preference_changed: sync_selection_bubble(); return 0;
     case shelf_trigger_changed: sync_shelf_trigger(); return 0;
+    case pin_glow_preference_changed:
+        for (const auto& pin : pins_) pin->reload_glow_preference();
+        return 0;
     case shelf_edge_pointer: shelf_edge_.pointer_changed(!shelf_ && can_open_shelf()); return 0;
     case WM_DISPLAYCHANGE: shelf_edge_.display_changed(); break;
     case selection_bubble_pointer: selection_bubble_.pointer(wp, lp, suppress_selection_bubble()); return 0;
@@ -1019,6 +1022,10 @@ bool App::add_pin(Image image, Rect region, int source_dpi) {
         quick_preview_.present(std::move(item), quick_preview_thumbnail(saved.image()), screen_cursor());
     }, [this](const Image& pixels, bool with_path) {
         return clipboard_.copy(host_, pixels, nullptr, with_path ? CaptureClipboard::Copy::WithPath : CaptureClipboard::Copy::Adaptive);
+    }, [this](int percent) {
+        if (prefs_.pin_glow_percent == percent) return;
+        const auto previous = std::exchange(prefs_.pin_glow_percent, percent);
+        if (!prefs_.save()) prefs_.pin_glow_percent = previous;
     });
     if (!pin->open(region, source_dpi)) { report(L"无法创建贴图。", L"Couldn't create a pin."); return false; }
     if (hidden_) for (const auto& other : pins_) other->show(true);

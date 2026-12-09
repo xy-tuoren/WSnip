@@ -13,6 +13,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <utility>
 
 namespace wsnip::win {
 namespace {
@@ -277,6 +278,7 @@ void Settings::build(bool keep_draft) {
         watermark_ = child(L"EDIT", prefs_.watermark.c_str(), {287, 358, 535, 384}, ES_AUTOHSCROLL | WS_TABSTOP,
                            WatermarkId, WS_EX_CLIENTEDGE);
         SendMessageW(watermark_, EM_SETLIMITTEXT, watermark_text_limit, 0);
+        button(PinGlowId, L"贴图光晕…", L"Pin glow…", {550, 358, 708, 384});
         check(SaveAt100PercentId, L"按 100% 缩放尺寸保存截图", L"Save at 100% display scale", {38, 389, 374, 417}, prefs_.save_at_100_percent);
         check(RecordingCursorId, L"录屏显示鼠标光标", L"Show cursor in recordings", {402, 389, 708, 417}, prefs_.recording_cursor);
         label(L"右下角速览卡", L"Quick preview", {38, 420, 260, 448});
@@ -374,6 +376,7 @@ void Settings::transfer_preferences(bool exporting) try {
         PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
         PostMessageW(host_, clipboard_preference_changed, 0, 0);
         PostMessageW(host_, shelf_trigger_changed, 0, 0);
+        PostMessageW(host_, pin_glow_preference_changed, 0, 0);
         PostMessageW(hwnd_, WM_APP + 41, 0, 0);
         show(L"已导入并应用设置。", L"Settings imported and applied.", MB_ICONINFORMATION);
         return;
@@ -405,6 +408,17 @@ void Settings::command(int id, int notice, HWND control) {
     }
     if (notice == BN_CLICKED && id == UpdateSettings) {
         PostMessageW(host_, show_release_check, 0, 0);
+        return;
+    }
+    if (notice == BN_CLICKED && id == PinGlowId) {
+        if (const auto percent = choose_pin_glow(hwnd_, prefs_)) {
+            const auto previous = std::exchange(prefs_.pin_glow_percent, *percent);
+            if (previous == *percent || prefs_.save()) PostMessageW(host_, pin_glow_preference_changed, 0, 0);
+            else {
+                prefs_.pin_glow_percent = previous;
+                MessageBoxW(hwnd_, prefs_.label(L"无法保存贴图光晕。", L"Couldn't save pin glow."), L"WSnip", MB_OK | MB_ICONWARNING);
+            }
+        }
         return;
     }
     if (notice == BN_CLICKED && id == DiagnosticSettings) {

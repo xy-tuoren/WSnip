@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win/image_text_scan.hpp"
+#include "win/pin_glow.hpp"
 #include "win/screen.hpp"
 
 #include <functional>
@@ -11,7 +12,8 @@ class Pin {
 public:
     using Saved = std::function<void(const Pin&, std::filesystem::path)>;
     using CopyImage = std::function<bool(const Image&, bool with_path)>;
-    Pin(HWND host, Image image, const Preferences& preferences, Saved saved = {}, CopyImage copy_image = {});
+    using GlowChanged = std::function<void(int)>;
+    Pin(HWND host, Image image, const Preferences& preferences, Saved saved = {}, CopyImage copy_image = {}, GlowChanged glow_changed = {});
     ~Pin();
     bool open(Rect captured, int source_dpi = 0);
     HWND window() const { return hwnd_; }
@@ -20,6 +22,7 @@ public:
     int source_dpi() const { return source_dpi_; }
     bool passing_mouse() const { return passthrough_; }
     void set_passthrough(bool enabled);
+    void reload_glow_preference();
     void show(bool visible);
     void apply(Image image, bool cropped);
     void select_text() { start_text_scan(true); }
@@ -27,8 +30,8 @@ public:
 private:
     enum class Drag { None, Move, Png, Text };
     enum Action : UINT {
-        Copy = 1, Save, SaveAs, Edit, Ocr, Formula, Crop, Rotate, Flip, Pass, Border, Close, CopyText, SelectText,
-        Translate, FocusTools, MovePin, CopyPath
+        Copy = 1, Save, SaveAs, Edit, Ocr, Formula, Crop, Rotate, Flip, Pass, GlowOff, Close, CopyText, SelectText,
+        Translate, FocusTools, MovePin, CopyPath, GlowLess, GlowMore, GlowDefault
     };
     static constexpr UINT text_ready = WM_APP + 1;
     static constexpr UINT_PTR hide_tools_timer = 1;
@@ -53,7 +56,8 @@ private:
     void begin_png_drag();
     void refresh_bitmap();
     Rect capture_bounds() const;
-    Rect image_bounds(Rect client) const;
+    void update_glow();
+    void set_glow_percent(int value);
     void notify_failure(const wchar_t* zh, const wchar_t* en);
     void close();
     void track_text_hover();
@@ -83,12 +87,15 @@ private:
     const Preferences& prefs_;
     Saved saved_;
     CopyImage copy_image_;
+    GlowChanged glow_changed_;
     Graphics graphics_;
     WindowSurface surface_;
+    PinGlow glow_;
+    int glow_percent_{};
+    double corner_ratio_{};
     bool alpha_{};
     bool passthrough_{};
     Drag drag_{Drag::None};
-    bool border_{true};
     bool closed_{};
     Point anchor_{};
     Rect start_;

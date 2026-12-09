@@ -90,6 +90,7 @@ add_library(wsnip_win STATIC
     src/win/ocr_service_json.cpp
     src/win/mp4_remux.cpp
     src/win/mp4_writer.cpp
+    src/win/pin_glow.cpp
     src/win/preferences.cpp
     src/win/preferences_file.cpp
     src/win/preferences_format.cpp

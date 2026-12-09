@@ -27,6 +27,7 @@ void Pin::show_tools(bool keyboard) {
     if (!tracking_tools_ && !keyboard) {
         track_leave(hwnd_);
         tracking_tools_ = true;
+        update_glow();
     }
     if (!toolbar_) {
         WNDCLASSW cls{};
@@ -73,7 +74,9 @@ void Pin::show_tools(bool keyboard) {
             }
         }
         place_tools();
-        ShowWindow(toolbar_, SW_SHOWNOACTIVATE);
+        SetWindowPos(toolbar_, nullptr, 0, 0, 0, 0,
+                     SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
+        if (keyboard) update_glow();
     }
     if (keyboard) {
         SetForegroundWindow(toolbar_);
@@ -84,9 +87,11 @@ void Pin::show_tools(bool keyboard) {
 void Pin::hide_tools() {
     if (hwnd_) KillTimer(hwnd_, hide_tools_timer);
     if (tooltips_) DestroyWindow(std::exchange(tooltips_, nullptr));
-    if (toolbar_) DestroyWindow(std::exchange(toolbar_, nullptr));
+    const auto previous = std::exchange(toolbar_, nullptr);
+    if (previous) DestroyWindow(previous);
     hovered_tool_ = nullptr;
     tool_renderer_.Reset();
+    if (previous) update_glow();
 }
 
 void Pin::place_tools() {
@@ -105,7 +110,7 @@ void Pin::place_tools() {
     if (y < area.top) y = pin.bottom + gap;
     if (y + height > area.bottom) y = pin.top + gap;
     y = std::clamp(y, area.top, std::max(area.top, area.bottom - height));
-    SetWindowPos(toolbar_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+    SetWindowPos(toolbar_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     int left = pad;
     for (auto child = GetWindow(toolbar_, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
         MoveWindow(child, left, dip(2, dpi), cell, height - dip(4, dpi), TRUE);

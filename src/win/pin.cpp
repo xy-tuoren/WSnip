@@ -11,8 +11,6 @@
 namespace wsnip::win {
 namespace {
 constexpr auto class_name = L"WSnip.Pin";
-constexpr auto edge_pixels = 2;
-constexpr uint32_t border_pixel = 0xff1565ed;
 
 bool has_alpha(const Image& image) {
     return std::ranges::any_of(image.pixels(), [](uint32_t pixel) { return (pixel >> 24) != 255u; });
@@ -108,12 +106,14 @@ BOOL CALLBACK snap_pins(HWND hwnd, LPARAM value) {
 }
 } // namespace
 
-Pin::Pin(HWND host, Image image, const Preferences& preferences, Saved saved, CopyImage copy_image)
+Pin::Pin(HWND host, Image image, const Preferences& preferences, Saved saved, CopyImage copy_image, GlowChanged glow_changed)
     : host_(host), image_(std::make_shared<const Image>(std::move(image))), prefs_(preferences), saved_(std::move(saved)),
-      copy_image_(std::move(copy_image)) {}
+      copy_image_(std::move(copy_image)), glow_changed_(std::move(glow_changed)), glow_percent_(preferences.pin_glow_percent) {}
 
 Pin::~Pin() {
+    closed_ = true;
     hide_tools();
+    glow_.reset();
     reset_text();
     if (hwnd_) DestroyWindow(hwnd_);
 }
@@ -133,12 +133,13 @@ bool Pin::open(Rect captured, int source_dpi) {
     if (area.empty()) area = desktop_bounds();
     const double scale = std::min({1.0, static_cast<double>(std::max(1, area.width() - 24)) / image_->width(),
                                   static_cast<double>(std::max(1, area.height() - 24)) / image_->height()});
-    const int w = std::max(1, static_cast<int>(std::lround(image_->width() * scale))) + 2 * edge_pixels;
-    const int h = std::max(1, static_cast<int>(std::lround(image_->height() * scale))) + 2 * edge_pixels;
-    const int x = captured.empty() ? mouse.x + 10 : captured.left - edge_pixels;
-    const int y = captured.empty() ? mouse.y + 10 : captured.top - edge_pixels;
+    const int w = std::max(1, static_cast<int>(std::lround(image_->width() * scale)));
+    const int h = std::max(1, static_cast<int>(std::lround(image_->height() * scale)));
+    const int x = captured.empty() ? mouse.x + 10 : captured.left;
+    const int y = captured.empty() ? mouse.y + 10 : captured.top;
     const auto placed = move_inside({x, y, x + w, y + h}, {}, area);
     alpha_ = has_alpha(image());
+    corner_ratio_ = alpha_ ? pin_corner_ratio(image()) : 0.0;
     const DWORD style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | (alpha_ ? WS_EX_LAYERED : 0);
     hwnd_ = CreateWindowExW(style, class_name,
                             prefs_.label(L"WSnip 桌面贴图", L"WSnip desktop pin"), WS_POPUP,
@@ -154,9 +155,11 @@ void Pin::show(bool visible) {
         SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(hwnd_, nullptr, FALSE);
     } else {
+        ShowWindow(hwnd_, SW_HIDE);
         hide_tools();
         reset_text();
-        ShowWindow(hwnd_, SW_HIDE);
+        glow_.reset();
+        tracking_tools_ = false;
         surface_.reset();
     }
 }
@@ -166,10 +169,12 @@ void Pin::set_passthrough(bool enabled) {
     if (enabled && !passthrough_) {
         hide_tools();
         reset_text();
+        tracking_tools_ = false;
     }
     passthrough_ = enabled;
     update_window_style();
     refresh_bitmap();
+    update_glow();
 }
 
 void Pin::update_window_style(bool reset_layer) {
@@ -193,20 +198,22 @@ void Pin::update_window_style(bool reset_layer) {
 void Pin::apply(Image image, bool cropped) {
     if (image.empty() || !hwnd_) return;
     const auto before = capture_bounds();
-    const double scale = static_cast<double>(std::max(1, before.width() - 2 * edge_pixels)) / image_->width();
+    const double scale = static_cast<double>(std::max(1, before.width())) / image_->width();
     reset_text();
     image_ = std::make_shared<const Image>(std::move(image));
     const auto alpha = has_alpha(this->image());
+    corner_ratio_ = alpha ? pin_corner_ratio(this->image()) : 0.0;
     if (alpha != alpha_) {
         alpha_ = alpha;
         update_window_style(true);
     }
     if (cropped) {
-        const int w = std::max(1, static_cast<int>(std::lround(image_->width() * scale))) + 2 * edge_pixels;
-        const int h = std::max(1, static_cast<int>(std::lround(image_->height() * scale))) + 2 * edge_pixels;
+        const int w = std::max(1, static_cast<int>(std::lround(image_->width() * scale)));
+        const int h = std::max(1, static_cast<int>(std::lround(image_->height() * scale)));
         SetWindowPos(hwnd_, nullptr, before.left, before.top, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
     }
     refresh_bitmap();
+    update_glow();
 }
 
 LRESULT CALLBACK Pin::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -238,7 +245,16 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(); return 0;
     case WM_SIZE: if (alpha_ || surface_.target) InvalidateRect(hwnd_, nullptr, FALSE); return 0;
-    case WM_WINDOWPOSCHANGED: if (toolbar_) place_tools(); break;
+    case WM_WINDOWPOSCHANGED: {
+        const auto* position = reinterpret_cast<const WINDOWPOS*>(lp);
+        if (toolbar_) place_tools();
+        if ((position->flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE) ||
+            (position->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))) update_glow();
+        break;
+    }
+    case WM_ACTIVATE: case WM_DPICHANGED: case WM_SYSCOLORCHANGE: case WM_SETTINGCHANGE:
+        update_glow();
+        break;
     case WM_TIMER:
         if (wp == hide_tools_timer) { check_tools_pointer(); return 0; }
         break;
@@ -290,6 +306,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         defer_hiding_tools();
         text_hover_tracking_ = false;
         if (text_job_ && !text_select_all_) cancel_text_scan();
+        if (!toolbar_) update_glow();
         return 0;
     case text_ready: finish_text_scan(wp); return 0;
     case WM_MOUSEMOVE:
@@ -315,8 +332,12 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         drag_ = Drag::None;
         if (GetCapture() == hwnd_) ReleaseCapture();
+        update_glow();
         return 0;
-    case WM_CAPTURECHANGED: case WM_CANCELMODE: drag_ = Drag::None; return 0;
+    case WM_CAPTURECHANGED: case WM_CANCELMODE:
+        drag_ = Drag::None;
+        update_glow();
+        return 0;
     case WM_MOUSEWHEEL: zoom(GET_WHEEL_DELTA_WPARAM(wp), screen_cursor()); return 0;
     case WM_SYSKEYDOWN:
         if (wp == VK_F10 && !(lp & (1L << 29))) { show_tools(true); return 0; }
@@ -353,11 +374,8 @@ void Pin::paint() {
         RECT client{};
         GetClientRect(hwnd_, &client);
         auto& target = *surface_.target.Get();
-        const auto background = rect(client);
-        const auto fill = Palette::load(prefs_.appearance);
+        const auto content = rect(client);
         target.BeginDraw();
-        target.Clear(border_ ? color(border_pixel) : fill.panel);
-        const auto content = image_bounds(background);
         const auto dest = box(content);
         target.DrawBitmap(surface_.bitmap.Get(), &dest, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         paint_text(target, content);
@@ -373,11 +391,10 @@ bool Pin::present_alpha() {
     RECT client{};
     if (!GetClientRect(hwnd_, &client)) return false;
     const auto frame = rect(client);
-    const auto content = image_bounds(frame);
     BgraDib layer;
     if (!layer.resize({frame.width(), frame.height()})) return false;
 
-    const Point view_size{content.width(), content.height()};
+    const Point view_size{frame.width(), frame.height()};
     Image preview;
     const Image* source = image_.get();
     if (view_size != Point{image_->width(), image_->height()}) {
@@ -385,27 +402,33 @@ bool Pin::present_alpha() {
         if (preview.empty()) return false;
         source = &preview;
     }
-    const int stride = frame.width();
-    for (int y = 0; y < frame.height(); ++y) {
-        auto* row = layer.pixels() + static_cast<size_t>(y) * stride;
-        if (y < content.top || y >= content.bottom) {
-            std::fill_n(row, stride, border_pixel);
-            continue;
-        }
-        std::fill_n(row, content.left, border_pixel);
-        std::copy_n(source->row(y - content.top), view_size.x, row + content.left);
-        std::fill(row + content.right, row + stride, border_pixel);
-    }
-    paint_text(layer, stride, content);
+    std::ranges::copy(source->pixels(), layer.pixels());
+    paint_text(layer, view_size.x, frame);
     SIZE size{frame.width(), frame.height()};
     POINT from{};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, static_cast<BYTE>(opacity_), AC_SRC_ALPHA};
     return UpdateLayeredWindow(hwnd_, nullptr, nullptr, &size, layer.dc(), &from, 0, &blend, ULW_ALPHA) != FALSE;
 }
 
-Rect Pin::image_bounds(Rect client) const {
-    if (!border_) return client;
-    return client.width() > 2 * edge_pixels && client.height() > 2 * edge_pixels ? client.inflated(-edge_pixels) : client;
+void Pin::update_glow() {
+    if (closed_ || !hwnd_ || !IsWindowVisible(hwnd_)) { glow_.reset(); return; }
+    const bool active = tracking_tools_ || toolbar_ || drag_ != Drag::None || GetForegroundWindow() == hwnd_;
+    const auto mode = passthrough_ ? PinGlow::Mode::Passthrough : active ? PinGlow::Mode::Active : PinGlow::Mode::Idle;
+    const int dpi = static_cast<int>(GetDpiForWindow(hwnd_));
+    glow_.update(hwnd_, capture_bounds(), dpi > 0 ? dpi : 96, corner_ratio_, mode, glow_percent_, static_cast<BYTE>(opacity_));
+}
+
+void Pin::reload_glow_preference() {
+    glow_percent_ = prefs_.pin_glow_percent;
+    update_glow();
+}
+
+void Pin::set_glow_percent(int value) {
+    value = std::clamp(value, 0, 100);
+    if (glow_percent_ == value) return;
+    glow_percent_ = value;
+    update_glow();
+    if (glow_changed_) glow_changed_(value);
 }
 
 Rect Pin::capture_bounds() const {
@@ -449,7 +472,15 @@ void Pin::menu(Point screen) {
     add(Crop, L"裁剪…", L"Crop…");
     add(Rotate, L"顺时针旋转", L"Rotate right");
     add(Flip, L"水平翻转", L"Flip horizontally");
-    add(Border, L"蓝色边框", L"Blue border", border_ ? MF_CHECKED : MF_STRING);
+    if (const auto glow = CreatePopupMenu()) {
+        AppendMenuW(glow, glow_percent_ ? MF_STRING : MF_GRAYED, GlowLess, prefs_.label(L"减弱光晕", L"Decrease glow"));
+        AppendMenuW(glow, glow_percent_ == 100 ? MF_GRAYED : MF_STRING, GlowMore, prefs_.label(L"增强光晕", L"Increase glow"));
+        AppendMenuW(glow, MF_STRING, GlowDefault, prefs_.label(L"恢复默认强度", L"Reset glow"));
+        AppendMenuW(glow, glow_percent_ ? MF_STRING : MF_CHECKED, GlowOff, prefs_.label(L"关闭静置光晕", L"Turn off idle glow"));
+        const std::wstring label = prefs_.label(L"贴图光晕", L"Pin glow");
+        const auto title = label + L" (" + std::to_wstring(glow_percent_) + L"%)";
+        if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(glow), title.c_str())) DestroyMenu(glow);
+    }
     add(Pass, L"鼠标穿透", L"Click through");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     add(FocusTools, L"打开贴图工具栏\tF10", L"Open pin tools\tF10");
@@ -491,7 +522,10 @@ void Pin::invoke(Action selected) {
         apply(std::move(flipped), false);
         break;
     }
-    case Border: border_ = !border_; InvalidateRect(hwnd_, nullptr, FALSE); break;
+    case GlowOff: set_glow_percent(0); break;
+    case GlowLess: set_glow_percent(glow_percent_ - 8); break;
+    case GlowMore: set_glow_percent(glow_percent_ + 8); break;
+    case GlowDefault: set_glow_percent(default_pin_glow); break;
     case Pass: set_passthrough(true); break;
     case Close: close(); break;
     case FocusTools: show_tools(true); break;
@@ -507,13 +541,13 @@ void Pin::zoom(int delta, Point location) {
         return;
     }
     if (GetKeyState(VK_MENU) & 0x8000) {
-        border_ = delta > 0;
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        const int step = std::max(1, MulDiv(std::abs(delta), 8, WHEEL_DELTA));
+        set_glow_percent(glow_percent_ + (delta > 0 ? step : -step));
         return;
     }
     const auto frame = capture_bounds();
-    const double old_width = frame.width() - 2 * edge_pixels;
-    const double old_height = frame.height() - 2 * edge_pixels;
+    const double old_width = frame.width();
+    const double old_height = frame.height();
     if (old_width <= 0 || old_height <= 0) return;
     const auto factor = std::pow(1.15, delta / static_cast<double>(WHEEL_DELTA));
     const auto limit = desktop_bounds();
@@ -521,8 +555,8 @@ void Pin::zoom(int delta, Point location) {
                                   static_cast<double>(std::max(18, limit.width() * 2)));
     const auto height = std::clamp(width * image_->height() / image_->width(), 1.0,
                                   static_cast<double>(std::max(1, limit.height() * 2)));
-    const int h = static_cast<int>(std::lround(height)) + 2 * edge_pixels;
-    const int w = static_cast<int>(std::lround(height * image_->width() / image_->height())) + 2 * edge_pixels;
+    const int h = static_cast<int>(std::lround(height));
+    const int w = static_cast<int>(std::lround(height * image_->width() / image_->height()));
     const int x = location.x - MulDiv(location.x - frame.left, w, frame.width());
     const int y = location.y - MulDiv(location.y - frame.top, h, frame.height());
     SetWindowPos(hwnd_, nullptr, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
@@ -544,16 +578,16 @@ void Pin::drag_to(Point cursor) {
         return;
     }
     const auto end = resize(start_, grip_, cursor, desktop_bounds().inflated(2048));
-    const auto width_scale = static_cast<double>(std::max(1, end.width() - 2 * edge_pixels)) /
-                             std::max(1, start_.width() - 2 * edge_pixels);
-    const auto height_scale = static_cast<double>(std::max(1, end.height() - 2 * edge_pixels)) /
-                              std::max(1, start_.height() - 2 * edge_pixels);
+    const auto width_scale = static_cast<double>(std::max(1, end.width())) /
+                             std::max(1, start_.width());
+    const auto height_scale = static_cast<double>(std::max(1, end.height())) /
+                              std::max(1, start_.height());
     const auto factor = grip_ == Handle::N || grip_ == Handle::S ? height_scale :
         grip_ == Handle::E || grip_ == Handle::W ? width_scale :
         std::abs(width_scale - 1) > std::abs(height_scale - 1) ? width_scale : height_scale;
-    const auto scale = std::max(18.0 / image_->width(), factor * (start_.width() - 2 * edge_pixels) / image_->width());
-    const int w = std::max(1, static_cast<int>(std::lround(image_->width() * scale))) + 2 * edge_pixels;
-    const int h = std::max(1, static_cast<int>(std::lround(image_->height() * scale))) + 2 * edge_pixels;
+    const auto scale = std::max(18.0 / image_->width(), factor * (start_.width()) / image_->width());
+    const int w = std::max(1, static_cast<int>(std::lround(image_->width() * scale)));
+    const int h = std::max(1, static_cast<int>(std::lround(image_->height() * scale)));
     const auto frame = size_from_anchor(start_, w, h, handle_point(start_, Handle::None), grip_);
     SetWindowPos(hwnd_, nullptr, frame.left, frame.top, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
 }
