@@ -140,8 +140,6 @@ void Overlay::translation_key(UINT key, std::optional<CanvasAction> action, bool
     const bool shift = pressed(VK_SHIFT), control = pressed(VK_CONTROL);
     if (!control && !alt && action == CanvasAction::Cancel) {
         finish({});
-    } else if (key == VK_ESCAPE) {
-        stop_translation();
     } else if (!control && action == CanvasAction::Translate) {
         if (alt) finish(Output::Translate);
         else stop_translation();

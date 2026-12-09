@@ -266,9 +266,9 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         tracking_pointer_ = pointer_on_canvas_ = false;
         refresh_inspection();
         return 0;
-    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
         color_shift_tap_ = false;
-        press(client_cursor(hwnd_));
+        press(client_cursor(hwnd_), msg == WM_LBUTTONDBLCLK);
         refresh_inspection();
         return 0;
     case WM_LBUTTONUP:
@@ -278,29 +278,16 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         } else release(client_cursor(hwnd_));
         refresh_inspection();
         return 0;
-    case WM_LBUTTONDBLCLK:
-        if (tools_.in_place || eyedropper_ || (inspection_enabled() && !selection_.empty() && down(VK_MENU))) {
-            press(client_cursor(hwnd_));
-            refresh_inspection();
-            return 0;
-        }
-        if (const auto hit = layout_.hit(client_cursor(hwnd_)); hit && is_barcode_item(*hit)) return 0;
-        if (crop_before_) { cancel_drag(); act(Item::Crop); }
-        else if (selected_ && document_.marks()[*selected_]->tool == Tool::Text) begin_text(cursor_, selected_);
-        else if (tools_.active == Tool::Select && selection_.contains(image_point(client_cursor(hwnd_))))
-            finish(start_action_.value_or(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy));
-        refresh_inspection();
-        return 0;
     case WM_RBUTTONUP:
-        if (escape_inspection()) return 0;
+        selection_click_ = {};
         if (tools_.in_place) { translation_menu(screen_cursor()); return 0; }
-        if (!selection_.empty() && layout_.hit(client_cursor(hwnd_)) == Item::Watermark) { edit_watermark(); return 0; }
-        if (!selection_.empty() && !editing_pin_) {
-            switch_tool(Tool::Select);
-            document_ = Document{};
-            update_selection({});
-            update_snap(client_cursor(hwnd_));
-        } else finish({});
+        if (!editor_ && !measuring_ && !eyedropper_ && drag_ == Drag::None && !selection_.empty() &&
+            layout_.hit(client_cursor(hwnd_)) == Item::Watermark) {
+            edit_watermark();
+        } else {
+            step_back();
+            refresh_inspection();
+        }
         return 0;
     case WM_HSCROLL: case WM_VSCROLL:
         if (scrollable() && msg == (vertical_viewport() ? WM_VSCROLL : WM_HSCROLL)) {
@@ -341,6 +328,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (tools_.in_place && wp == VK_SPACE) { compare_original(false); return 0; }
         break;
     case WM_KILLFOCUS:
+        selection_click_ = {};
         color_shift_tap_ = pointer_on_canvas_ = false;
         refresh_inspection();
         compare_original(false);
@@ -422,8 +410,11 @@ void Overlay::announce_description() const {
     if (!accessibility_) return;
     std::wstring description(status_caption());
     if (description.empty()) {
-        description = prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
-                                   L"Tab browses tools and Space activates them. Ctrl+Z undoes a change. Escape cancels.");
+        description = screenshot_canvas()
+            ? prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 逐层返回。",
+                           L"Tab browses tools and Space activates them. Ctrl+Z undoes a change. Escape goes back one step.")
+            : prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
+                           L"Tab browses tools and Space activates them. Ctrl+Z undoes a change. Escape cancels.");
         if (measuring_)
             description += prefs_.label(L" 像素卡尺已开启。未框选时按回车可选中测量区域。",
                 L" Pixel caliper on. Press Enter before selecting a region to select the measured area.");
@@ -528,6 +519,7 @@ void Overlay::update_selection(Rect value) {
     const bool changed = selection_ != next;
     const bool selection_started_or_cleared = selection_.empty() != next.empty();
     if (changed) {
+        selection_click_ = {};
         selected_window_ = nullptr;
         if (!window_status_.empty()) set_window_status({});
         if (selection_started_or_cleared) reset_snap();
@@ -689,7 +681,8 @@ Point Overlay::clamped_to_selection(Point p) const {
     return {std::clamp(p.x, selection_.left, selection_.right), std::clamp(p.y, selection_.top, selection_.bottom)};
 }
 
-void Overlay::press(Point mouse) {
+void Overlay::press(Point mouse, bool double_click) {
+    const auto previous_click = std::exchange(selection_click_, {});
     if (ended_) return;
     end_text(true);
     SetFocus(hwnd_);
@@ -697,7 +690,10 @@ void Overlay::press(Point mouse) {
         tools_.focus.reset();
         announce_focus();
     }
-    if (const auto button = layout_.hit(mouse)) { act(*button); return; }
+    if (const auto button = layout_.hit(mouse)) {
+        if (!double_click) act(*button);
+        return;
+    }
     if (tools_.in_place) {
         if (selection_.contains(mouse) && tools_.translation_ready) { SetCapture(hwnd_); compare_original(true); }
         return;
@@ -706,6 +702,17 @@ void Overlay::press(Point mouse) {
     const auto p = image_point(mouse);
     cursor_ = p;
     if (pick_annotation_color()) return;
+    if (double_click) {
+        if (crop_before_) { cancel_drag(); act(Item::Crop); return; }
+        if (tools_.active == Tool::Select && selection_.contains(p)) {
+            const auto mark = document_.hit(p, image_units(8));
+            if (mark && document_.marks()[*mark]->tool == Tool::Text) { begin_text(p, mark); return; }
+            if (!screenshot_canvas() || start_action_) {
+                finish(start_action_.value_or(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy));
+                return;
+            }
+        }
+    }
     anchor_ = p;
     before_ = selection_;
     if (embedded_ && crop_before_) {
@@ -763,6 +770,12 @@ void Overlay::press(Point mouse) {
             drag_ = Drag::Draw;
         }
     }
+    if (drag_ == Drag::MoveSelection && screenshot_canvas() && !start_action_ && !measuring_) {
+        const int distance = dip(8, dpi());
+        const bool repeats_click = previous_click.released_at && GetTickCount64() - previous_click.released_at <= GetDoubleClickTime() &&
+            std::abs(p.x - previous_click.point.x) <= distance && std::abs(p.y - previous_click.point.y) <= distance;
+        selection_click_ = {p, 0, true, repeats_click};
+    }
     if (drag_ == Drag::MakeSelection && tools_.redacting) cancel_redaction();
     if (selecting_region()) {
         const auto old_bounds = ui_bounds();
@@ -801,6 +814,9 @@ void Overlay::move(Point mouse) {
     if (drag_ == Drag::MakeSelection) {
         if (std::abs(delta.x) + std::abs(delta.y) >= image_units(3)) update_selection(between(anchor_, p));
     } else if (drag_ == Drag::MoveSelection) {
+        // Stay in click mode until the pointer passes the drag threshold.
+        if (selection_click_.pending && std::abs(delta.x) + std::abs(delta.y) < image_units(4)) return;
+        selection_click_ = {};
         if (delta != Point{}) update_selection(move_inside(before_, delta, frozen_->bounds()));
     } else if (drag_ == Drag::ResizeSelection) {
         update_selection(resize(before_, handle_, p, frozen_->bounds()));
@@ -830,6 +846,14 @@ void Overlay::release(Point mouse) {
     move(mouse);
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();
+    if (prior == Drag::MoveSelection && selection_click_.pending) {
+        if (selection_click_.armed) {
+            selection_click_ = {};
+            finish(tools_.pin_on_enter ? Output::Pin : Output::Copy);
+            return;
+        }
+        selection_click_ = {p, GetTickCount64()};
+    }
     if (prior == Drag::MakeSelection && std::abs(p.x - anchor_.x) + std::abs(p.y - anchor_.y) < image_units(3)) {
         if (before_.empty() && select_caliper_region()) return;
         if (before_.empty() && auto_snap_ && snap_layer_ == SnapLayer::Window && down(VK_MENU) && !start_action_) {
@@ -858,6 +882,7 @@ void Overlay::release(Point mouse) {
 }
 
 void Overlay::cancel_drag() {
+    selection_click_ = {};
     if (drag_ == Drag::None) return;
     const auto prior = drag_;
     drag_ = Drag::None;
@@ -869,6 +894,42 @@ void Overlay::cancel_drag() {
         if (selection_.empty()) update_snap(cursor_);
         schedule_barcode_scan();
     } else InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void Overlay::step_back() {
+    color_shift_tap_ = false;
+    if (editor_) { end_text(false); return; }
+    if (tools_.in_place) { stop_translation(); return; }
+    if (escape_inspection()) return;
+    if (tools_.redacting) { cancel_redaction(); return; }
+    if (drag_ != Drag::None) { cancel_drag(); return; }
+    if (crop_before_) {
+        const auto original = *crop_before_;
+        crop_before_.reset();
+        update_selection(original);
+        return;
+    }
+    if (!screenshot_canvas() || start_action_ || selection_.empty()) { finish({}); return; }
+    if (selected_) {
+        const auto mark = hit_mark_box();
+        selected_.reset();
+        invalidate(mark);
+        return;
+    }
+    if (tools_.active != Tool::Select) { switch_tool(Tool::Select); return; }
+
+    document_ = {};
+    active_watermark_ = {};
+    watermark_layout_ = {};
+    radius_ = 0;
+    tools_.watermark = false;
+    tools_.hover.reset();
+    if (tools_.focus) {
+        tools_.focus.reset();
+        announce_focus();
+    }
+    update_selection({});
+    update_snap(cursor_);
 }
 
 void Overlay::switch_tool(Tool tool) {
@@ -964,24 +1025,18 @@ bool Overlay::consume_registered_shortcut(Hotkey shortcut) {
 }
 
 void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_modifiers) {
+    selection_click_ = {};
     if (ended_) return;
     const bool control = registered_modifiers ? (*registered_modifiers & MOD_CONTROL) != 0 : down(VK_CONTROL);
     const bool shift = registered_modifiers ? (*registered_modifiers & MOD_SHIFT) != 0 : down(VK_SHIFT);
     const bool alt = registered_modifiers ? (*registered_modifiers & MOD_ALT) != 0 : down(VK_MENU);
     const auto action = canvas_action(canvas_keys(), key_code);
-    if (tools_.in_place) {
-        translation_key(key_code, action, alt);
+    if (key_code == VK_ESCAPE) {
+        if (!repeated) step_back();
         return;
     }
-    if (key_code == VK_ESCAPE) {
-        if (escape_inspection()) return;
-        if (drag_ != Drag::None) cancel_drag();
-        else if (crop_before_) {
-            const auto previous = *crop_before_;
-            crop_before_.reset();
-            update_selection(previous);
-        }
-        else finish({});
+    if (tools_.in_place) {
+        translation_key(key_code, action, alt);
         return;
     }
     if (scrollable() && !control && !alt && viewport_key(key_code)) return;

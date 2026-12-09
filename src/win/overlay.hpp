@@ -121,10 +121,11 @@ private:
     Rect snap_at(Point local, bool verify);
     const WindowCandidate* candidate_at(Point local) const;
     Rect window_at(Point local) const;
-    void press(Point local);
+    void press(Point local, bool double_click);
     void move(Point local);
     void release(Point local);
     void cancel_drag();
+    void step_back();
     bool selecting_region() const;
     bool screenshot_canvas() const { return !embedded_ && !editing_pin_; }
     const CanvasKeys& canvas_keys() const { return screenshot_canvas() ? prefs_.canvas_keys : default_canvas_keys; }
@@ -235,6 +236,11 @@ private:
     bool ended_{};
     bool update_all_{true};
     Drag drag_{Drag::None};
+    struct SelectionClick {
+        Point point;
+        ULONGLONG released_at{};
+        bool pending{}, armed{};
+    } selection_click_;
     Point anchor_{};
     Rect before_;
     Handle handle_{Handle::None};
