@@ -21,10 +21,11 @@ void TranslateWindow::set_busy(bool running) {
     for (const auto control : task_buttons_) if (control) EnableWindow(control, !running);
     if (history_button_) EnableWindow(history_button_, !running);
     SendMessageW(source_, EM_SETREADONLY, running, 0);
-    const bool stop_button = running && job_ != Job::Ocr;
+    if (replace_) EnableWindow(replace_, edit_target_ && !running && translated_ready_);
+    const bool stop_button = running && job_ == Job::Translation;
     const auto stop_caption = task_ == TextTask::Translate ? prefs_.label(L"停止翻译", L"Stop") : prefs_.label(L"停止处理", L"Stop");
     SetWindowTextW(translate_, stop_button ? stop_caption : task_caption());
-    EnableWindow(translate_, job_ != Job::Ocr);
+    EnableWindow(translate_, job_ == Job::Idle || job_ == Job::Translation);
     update_source_speech();
 }
 
@@ -32,6 +33,7 @@ void TranslateWindow::invalidate_result() {
     if (speaking_ == SpeechPart::Result) stop_speech();
     translated_ready_ = false;
     EnableWindow(copy_, FALSE);
+    if (replace_) EnableWindow(replace_, FALSE);
     EnableWindow(read_result_, FALSE);
     SetWindowTextW(translated_, L"");
     responses_.clear();
@@ -79,8 +81,9 @@ void TranslateWindow::show_comparison(size_t index) {
 }
 
 void TranslateWindow::start() {
-    if (job_ == Job::Selection || job_ == Job::Ocr || closing_) return;
+    if (closing_) return;
     if (job_ == Job::Translation) { worker_.request_stop(); return; }
+    if (job_ != Job::Idle) return;
     if (GetWindowTextLengthW(source_) > translation_text_limit) {
         status(L"原文超过 12,000 字符，请分段处理。", L"Source exceeds 12,000 characters. Try a shorter passage.");
         return;
@@ -149,7 +152,7 @@ void TranslateWindow::copy() {
 }
 
 void TranslateWindow::update_source_speech() {
-    EnableWindow(read_source_, job_ != Job::Selection && job_ != Job::Ocr && GetWindowTextLengthW(source_) > 0);
+    EnableWindow(read_source_, (job_ == Job::Idle || job_ == Job::Translation) && GetWindowTextLengthW(source_) > 0);
 }
 
 void TranslateWindow::set_speaking(SpeechPart part) {
@@ -266,10 +269,17 @@ void TranslateWindow::finished() {
         else status(L"已离线识字，核对原文后点击翻译。", L"OCR complete. Review the source text and choose Translate to send it.");
         return;
     }
+    if (job_ == Job::Replacement) { finish_replacement(); return; }
     if (job_ == Job::Selection) {
         job_ = Job::Idle;
         const auto hint = selection_.empty();
         SetWindowTextW(source_, selection_.c_str());
+        if (pending_edit_) {
+            edit_target_ = std::move(pending_edit_);
+            pending_edit_.reset();
+            ShowWindow(replace_, SW_SHOWNA);
+            layout();
+        }
         update_source_speech();
         selection_.clear();
         selection_.shrink_to_fit();
@@ -306,6 +316,7 @@ void TranslateWindow::refresh_result_status() {
     const auto result = response.result;
     translated_ready_ = result && result->status == TranslateStatus::Complete && response.text.find_first_not_of(L" \t\r\n") != response.text.npos;
     EnableWindow(copy_, translated_ready_);
+    if (replace_) EnableWindow(replace_, translated_ready_ && edit_target_ && job_ == Job::Idle);
     EnableWindow(read_result_, translated_ready_);
     const bool translation = task_ == TextTask::Translate;
     if (translated_ready_) {

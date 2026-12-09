@@ -4,6 +4,7 @@
 #include "win/preferences.hpp"
 #include "win/speech_playback.hpp"
 #include "win/translation_history.hpp"
+#include "win/translation_selection.hpp"
 
 #include <array>
 #include <mutex>
@@ -24,7 +25,7 @@ public:
     void reload_services();
 
 private:
-    enum class Job { Idle, Selection, Ocr, Translation };
+    enum class Job { Idle, Selection, Ocr, Translation, Replacement };
     enum class SpeechPart { None, Source, Result };
     struct PendingResponse {
         std::wstring text;
@@ -66,6 +67,9 @@ private:
     void set_speaking(SpeechPart part);
     void stop_speech();
     void update_source_speech();
+    void clear_edit_target();
+    void start_replacement();
+    void finish_replacement();
     void receive_response(size_t index, std::wstring_view text, std::optional<TranslateResult> result = {});
     void drain();
     void finished();
@@ -84,7 +88,7 @@ private:
     HWND service_label_{}, services_{};
     HWND result_service_label_{}, result_services_{};
     HWND comparison_service_label_{}, comparison_services_{}, comparison_label_{}, comparison_{};
-    HWND read_source_{}, read_result_{};
+    HWND read_source_{}, read_result_{}, replace_{};
     HWND image_label_{}, preview_{};
     SpeechPlayback speech_;
     SpeechPart speaking_{SpeechPart::None};
@@ -109,6 +113,8 @@ private:
     std::vector<Response> responses_;
     size_t shown_response_{}, shown_comparison_{1};
     std::wstring selection_;
+    std::optional<EditableSelection> pending_edit_, edit_target_;
+    ReplaceSelectionStatus replacement_status_{ReplaceSelectionStatus::Failed};
     std::jthread worker_;
 };
 

@@ -60,6 +60,7 @@ void TranslateWindow::show_history() {
 
 void TranslateWindow::restore_history(const TranslationHistoryEntry& entry) {
     stop_speech();
+    clear_edit_target();
     select_task(entry.task);
     invalidate_result();
     SendMessageW(from_, CB_SETCURSEL, entry.from, 0);

@@ -1,5 +1,7 @@
-#include "win/translation_service.hpp"
+#include "win/translation_selection.hpp"
+
 #include "win/graphics.hpp"
+#include "win/translation_service.hpp"
 
 #include <uiautomationclient.h>
 #include <oleauto.h>

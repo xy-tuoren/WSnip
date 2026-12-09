@@ -15,7 +15,7 @@ namespace {
 constexpr auto window_class = L"WSnip.Translate";
 enum Control {
     Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker,
-    ResultPicker, ComparisonPicker, History, FirstTask
+    ResultPicker, ComparisonPicker, History, Replace, FirstTask
 };
 constexpr int task_row_height = 34;
 constexpr std::pair<const wchar_t*, const wchar_t*> task_labels[] = {
@@ -113,6 +113,11 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
     comparison_ = child(L"EDIT", L"", edit | ES_READONLY, 0, WS_EX_CLIENTEDGE);
     for (const auto comparison : {comparison_service_label_, comparison_services_, comparison_label_, comparison_}) ShowWindow(comparison, SW_HIDE);
     status_ = child(L"STATIC", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS);
+    if (!screenshot) {
+        replace_ = child(L"BUTTON", prefs_.label(L"回填选区", L"Replace selection"), WS_TABSTOP | WS_DISABLED, Replace);
+        if (!replace_) return false;
+        ShowWindow(replace_, SW_HIDE);
+    }
     paste_ = child(L"BUTTON", prefs_.label(L"粘贴原文", L"Paste text"), WS_TABSTOP, Paste);
     settings_ = child(L"BUTTON", prefs_.label(L"服务设置", L"Service settings"), WS_TABSTOP, Service);
     translate_ = child(L"BUTTON", prefs_.label(L"翻译", L"Translate"), WS_TABSTOP, Translate);
@@ -156,7 +161,10 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
     } else {
         job_ = Job::Selection;
         worker_ = std::jthread([this, foreground, window = window_](std::stop_token stop) {
-            try { if (!stop.stop_requested()) selection_ = selected_text(foreground); } catch (...) {}
+            try {
+                if (!stop.stop_requested()) selection_ = selected_text(foreground);
+                if (!stop.stop_requested()) pending_edit_ = editable_selection(foreground, selection_);
+            } catch (...) {}
             PostMessageW(window, worker_done, 0, 0);
         });
     }
@@ -292,7 +300,9 @@ void TranslateWindow::layout() {
         place(source_, edge, input_top, column, content_bottom - input_top);
         result_edit(input_top);
     }
-    place(status_, edge, status_top, w - edge * 2, height);
+    const int replacement_space = edit_target_ ? unit(145) + gap : 0;
+    if (edit_target_) place(replace_, w - edge - unit(145), status_top, unit(145), height);
+    place(status_, edge, status_top, w - edge * 2 - replacement_space, height);
     const int space = unit(6);
     const int button = std::clamp((w - 2 * edge - 4 * space) / 5, 1, unit(128));
     place(paste_, edge, footer, button, height);
@@ -395,6 +405,10 @@ bool TranslateWindow::route(MSG& message) {
         close();
         return true;
     }
+    if (message.message == WM_SYSKEYDOWN && message.wParam == VK_RETURN && GetKeyState(VK_MENU) < 0 && edit_target_) {
+        start_replacement();
+        return true;
+    }
     if (message.message == WM_KEYDOWN && message.wParam == VK_RETURN && GetKeyState(VK_CONTROL) < 0) { start(); return true; }
     return IsDialogMessageW(window_, &message) != FALSE;
 }
@@ -437,6 +451,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_COMMAND: {
         const auto id = LOWORD(wp), event = HIWORD(wp);
         if (event == EN_CHANGE && reinterpret_cast<HWND>(lp) == source_ && job_ == Job::Idle) {
+            clear_edit_target();
             if (speaking_ == SpeechPart::Source) stop_speech();
             invalidate_result();
             update_source_speech();
@@ -481,6 +496,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             else if (text.empty()) status(L"剪贴板没有文本。", L"There is no text on the clipboard.");
             else {
                 stop_speech();
+                clear_edit_target();
                 SetWindowTextW(source_, text.c_str());
                 invalidate_result();
                 update_source_speech();
@@ -494,6 +510,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         case ReadSource: read_aloud(SpeechPart::Source); return 0;
         case ReadResult: read_aloud(SpeechPart::Result); return 0;
         case History: show_history(); return 0;
+        case Replace: start_replacement(); return 0;
         case Close: close(); return 0;
         }
         break;

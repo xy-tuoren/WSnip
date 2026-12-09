@@ -84,6 +84,7 @@ add_library(wsnip_win STATIC
     src/win/translation_profiles.cpp
     src/win/translation_history.cpp
     src/win/translation_selection.cpp
+    src/win/translation_selection_replace.cpp
     src/win/translation_service.cpp
     src/win/annotation_view.cpp
     src/win/window_capture.cpp
@@ -130,6 +131,7 @@ add_executable(WSnip WIN32
     src/win/translate_window.cpp
     src/win/translate_window_history.cpp
     src/win/translate_window_jobs.cpp
+    src/win/translate_window_replace.cpp
     resources/wsnip.rc
 )
 target_include_directories(WSnip PRIVATE resources)

@@ -59,7 +59,4 @@ struct BlockTranslation {
 BlockTranslation translate_blocks(const TranslationProfile& profile, std::span<const std::wstring> blocks,
                                   std::wstring_view to, std::stop_token stop);
 
-// Reads only the focus that existed when the command was invoked. Runs on a worker.
-std::wstring selected_text(HWND foreground_window);
-
 } // namespace wsnip::win
