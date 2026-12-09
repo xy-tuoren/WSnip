@@ -22,13 +22,28 @@ public:
 
 private:
     enum class Drag { None, Move, Png, Text };
+    enum Action : UINT {
+        Copy = 1, Save, SaveAs, Edit, Ocr, Formula, Crop, Rotate, Flip, Pass, Border, Close, CopyText, SelectText,
+        Translate, FocusTools, MovePin
+    };
     static constexpr UINT text_ready = WM_APP + 1;
+    static constexpr UINT_PTR hide_tools_timer = 1;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     void paint();
     bool present_alpha();
     void update_window_style(bool reset_layer = false);
     void menu(Point screen);
+    void invoke(Action action);
+    void show_tools(bool keyboard = false);
+    void hide_tools();
+    void place_tools();
+    void defer_hiding_tools();
+    void check_tools_pointer();
+    void draw_tool(const DRAWITEMSTRUCT& button);
+    static LRESULT CALLBACK dispatch_tools(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK dispatch_tool_button(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    LRESULT tools_message(UINT msg, WPARAM wp, LPARAM lp);
     void zoom(int delta, Point location);
     void drag_to(Point cursor);
     void begin_png_drag();
@@ -54,6 +69,12 @@ private:
 
     HWND host_{};
     HWND hwnd_{};
+    HWND toolbar_{};
+    HWND tooltips_{};
+    HWND hovered_tool_{};
+    ComPtr<ID2D1DCRenderTarget> tool_renderer_;
+    bool tracking_tools_{};
+    bool dragging_from_tools_{};
     std::shared_ptr<const Image> image_;
     const Preferences& prefs_;
     Graphics graphics_;

@@ -13,7 +13,6 @@ namespace {
 constexpr auto class_name = L"WSnip.Pin";
 constexpr auto edge_pixels = 2;
 constexpr uint32_t border_pixel = 0xff1565ed;
-enum Menu : UINT { Copy = 1, Save, SaveAs, Edit, Ocr, Formula, Crop, Rotate, Flip, Pass, Border, Close, CopyText, SelectText };
 
 bool has_alpha(const Image& image) {
     return std::ranges::any_of(image.pixels(), [](uint32_t pixel) { return (pixel >> 24) != 255u; });
@@ -113,6 +112,7 @@ Pin::Pin(HWND host, Image image, const Preferences& preferences)
     : host_(host), image_(std::make_shared<const Image>(std::move(image))), prefs_(preferences) {}
 
 Pin::~Pin() {
+    hide_tools();
     reset_text();
     if (hwnd_) DestroyWindow(hwnd_);
 }
@@ -153,6 +153,7 @@ void Pin::show(bool visible) {
         SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(hwnd_, nullptr, FALSE);
     } else {
+        hide_tools();
         reset_text();
         ShowWindow(hwnd_, SW_HIDE);
         surface_.reset();
@@ -161,7 +162,10 @@ void Pin::show(bool visible) {
 
 void Pin::set_passthrough(bool enabled) {
     if (!hwnd_) return;
-    if (enabled && !passthrough_) reset_text();
+    if (enabled && !passthrough_) {
+        hide_tools();
+        reset_text();
+    }
     passthrough_ = enabled;
     update_window_style();
     refresh_bitmap();
@@ -233,6 +237,10 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(); return 0;
     case WM_SIZE: if (alpha_ || surface_.target) InvalidateRect(hwnd_, nullptr, FALSE); return 0;
+    case WM_WINDOWPOSCHANGED: if (toolbar_) place_tools(); break;
+    case WM_TIMER:
+        if (wp == hide_tools_timer) { check_tools_pointer(); return 0; }
+        break;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
             const auto frame = capture_bounds();
@@ -245,6 +253,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_LBUTTONDOWN: {
+        hide_tools();
         anchor_ = screen_cursor();
         if (wp & MK_CONTROL) {
             clear_text_selection();
@@ -276,6 +285,8 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (drag_ == Drag::None) start_text_scan(false);
         return 0;
     case WM_MOUSELEAVE:
+        tracking_tools_ = false;
+        defer_hiding_tools();
         text_hover_tracking_ = false;
         if (text_job_ && !text_select_all_) cancel_text_scan();
         return 0;
@@ -290,7 +301,10 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
             const auto dpi = GetDpiForWindow(hwnd_);
             if (std::abs(cursor.x - anchor_.x) >= GetSystemMetricsForDpi(SM_CXDRAG, dpi) ||
                 std::abs(cursor.y - anchor_.y) >= GetSystemMetricsForDpi(SM_CYDRAG, dpi)) begin_png_drag();
-        } else track_text_hover();
+        } else {
+            show_tools();
+            track_text_hover();
+        }
         return 0;
     case WM_LBUTTONUP:
         if (drag_ == Drag::Move) drag_to(screen_cursor());
@@ -303,7 +317,11 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CAPTURECHANGED: case WM_CANCELMODE: drag_ = Drag::None; return 0;
     case WM_MOUSEWHEEL: zoom(GET_WHEEL_DELTA_WPARAM(wp), screen_cursor()); return 0;
+    case WM_SYSKEYDOWN:
+        if (wp == VK_F10 && !(lp & (1L << 29))) { show_tools(true); return 0; }
+        break;
     case WM_KEYDOWN:
+        if (wp == VK_F10) { show_tools(true); return 0; }
         if (handle_text_key(wp)) return 0;
         break;
     case WM_CONTEXTMENU: {
@@ -410,9 +428,10 @@ void Pin::begin_png_drag() {
 }
 
 void Pin::menu(Point screen) {
+    hide_tools();
     const HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    const auto add = [&](Menu id, const wchar_t* zh, const wchar_t* en, UINT flags = MF_STRING) {
+    const auto add = [&](Action id, const wchar_t* zh, const wchar_t* en, UINT flags = MF_STRING) {
         AppendMenuW(menu, flags, id, prefs_.label(zh, en));
     };
     if (text_.caret()) add(CopyText, L"复制所选文字\tCtrl+C", L"Copy selected text\tCtrl+C");
@@ -422,6 +441,7 @@ void Pin::menu(Point screen) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     add(Edit, L"标注…", L"Annotate…");
     add(Ocr, L"离线识字", L"Offline OCR");
+    add(Translate, L"翻译图片", L"Translate image");
     add(SelectText, L"选择全部文字\tCtrl+A", L"Select all text\tCtrl+A");
     add(Formula, L"公式转 LaTeX", L"Formula to LaTeX");
     add(Crop, L"裁剪…", L"Crop…");
@@ -430,11 +450,16 @@ void Pin::menu(Point screen) {
     add(Border, L"蓝色边框", L"Blue border", border_ ? MF_CHECKED : MF_STRING);
     add(Pass, L"鼠标穿透", L"Click through");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    add(FocusTools, L"打开贴图工具栏\tF10", L"Open pin tools\tF10");
     add(Close, L"关闭贴图", L"Close pin");
     SetForegroundWindow(host_);
     const auto selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, screen.x, screen.y, 0, hwnd_, nullptr);
     DestroyMenu(menu);
     PostMessageW(host_, WM_NULL, 0, 0);
+    if (selected) invoke(static_cast<Action>(selected));
+}
+
+void Pin::invoke(Action selected) {
     const int resize_from_dpi = prefs_.save_at_100_percent ? source_dpi_ : 96;
     switch (selected) {
     case SelectText: start_text_scan(true); break;
@@ -453,6 +478,7 @@ void Pin::menu(Point screen) {
     case Edit: case Crop: PostMessageW(host_, pin_edit, selected == Crop, reinterpret_cast<LPARAM>(hwnd_)); break;
     case Ocr: PostMessageW(host_, pin_ocr, GetKeyState(VK_MENU) < 0, reinterpret_cast<LPARAM>(hwnd_)); break;
     case Formula: PostMessageW(host_, pin_formula, 0, reinterpret_cast<LPARAM>(hwnd_)); break;
+    case Translate: PostMessageW(host_, pin_translate, 0, reinterpret_cast<LPARAM>(hwnd_)); break;
     case Rotate: apply(image_->rotated_right(), true); break;
     case Flip: {
         auto flipped = image();
@@ -463,6 +489,8 @@ void Pin::menu(Point screen) {
     case Border: border_ = !border_; InvalidateRect(hwnd_, nullptr, FALSE); break;
     case Pass: set_passthrough(true); break;
     case Close: close(); break;
+    case FocusTools: show_tools(true); break;
+    case MovePin: break;
     }
 }
 

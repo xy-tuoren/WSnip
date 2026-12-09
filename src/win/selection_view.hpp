@@ -62,6 +62,7 @@ std::optional<Tool> tool_for(Item item);
 const wchar_t* item_label(Item item, bool chinese, bool redacting = false);
 ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool active, bool pin_on_enter,
                              ToolbarUse use = ToolbarUse::Capture);
+void draw_tool_icon(Painter& pen, Item item, Point center, int dpi, D2D1_COLOR_F ink);
 void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState& state,
                    const Palette& palette, bool chinese, bool editing_pin = false);
 Rect selection_label_bounds(Rect selection, Rect available, int dpi, bool tentative);

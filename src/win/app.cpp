@@ -308,6 +308,14 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
             report(L"无法打开识别窗口。", L"Couldn't open the recognition window.");
         return 0;
     }
+    case pin_translate: {
+        if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return 0;
+        const auto window = reinterpret_cast<HWND>(lp);
+        RECT bounds{};
+        if (const auto* pin = find_pin(window); pin && GetWindowRect(window, &bounds))
+            output_selection({Output::Translate, pin->image(), rect(bounds)});
+        return 0;
+    }
     case settings_closed:
         if (settings_ && settings_->window() == reinterpret_cast<HWND>(lp)) settings_.reset();
         return 0;

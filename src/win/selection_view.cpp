@@ -16,7 +16,9 @@ bool wide(Item item, bool pin) {
     return item == Item::Apply || (item == Item::Copy && !pin) || (item == Item::Pin && pin);
 }
 
-void draw_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F ink) {
+} // namespace
+
+void draw_tool_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F ink) {
     const float scale = dpi / 96.0f;
     const auto at = [&](int x, int y) { return Point{middle.x + dip(x, dpi), middle.y + dip(y, dpi)}; };
     const auto area = [&](int l, int t, int r, int b) {
@@ -121,7 +123,6 @@ void draw_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F ink)
     default: break;
     }
 }
-} // namespace
 
 int dip(int value, int dpi) { return MulDiv(value, dpi, 96); }
 
@@ -341,11 +342,11 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
         } else if (primary) {
             const auto caption = editing_pin ? (chinese ? L"应用" : L"Apply") :
                 item == Item::Copy ? (chinese ? L"复制" : L"Copy") : (chinese ? L"贴图" : L"Pin");
-            draw_icon(pen, item, {r.left + dip(13, layout.dpi), center.y}, layout.dpi, ink);
+            draw_tool_icon(pen, item, {r.left + dip(13, layout.dpi), center.y}, layout.dpi, ink);
             pen.centered({r.left + dip(22, layout.dpi), r.top, r.right - dip(3, layout.dpi), r.bottom},
                          caption, 11.5f * scale, ink, true);
         } else {
-            draw_icon(pen, item, center, layout.dpi, ink);
+            draw_tool_icon(pen, item, center, layout.dpi, ink);
         }
     }
     if (!layout.style.empty()) {
