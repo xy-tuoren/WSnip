@@ -66,6 +66,7 @@ Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandida
 
 Overlay::~Overlay() {
     ended_ = true;
+    stop_snap_timer();
     clear_barcode_scan();
     redaction_worker_.request_stop();
     if (redaction_worker_.joinable()) redaction_worker_.join();
@@ -140,6 +141,7 @@ LRESULT CALLBACK Overlay::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!view) return DefWindowProcW(hwnd, msg, wp, lp);
     if (msg == WM_NCDESTROY) {
         view->ended_ = true;
+        view->stop_snap_timer();
         view->clear_barcode_scan();
         view->redaction_worker_.request_stop();
         if (view->redaction_worker_.joinable()) view->redaction_worker_.join();
@@ -162,6 +164,12 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     case redaction_done: complete_redaction(); return 0;
     case translation_done: complete_translation(wp); return 0;
     case WM_TIMER:
+        if (wp == visual_snap_timer) {
+            const bool pending = snap_timer_pending_;
+            stop_snap_timer();
+            if (pending && !ended_ && drag_ == Drag::None) update_snap(cursor_, true);
+            return 0;
+        }
         if (wp == barcode_scan_timer) { advance_barcode_scan(); return 0; }
         if (wp == redaction_status_timer) {
             if (!tools_.redacting) set_redaction_status({});
@@ -363,6 +371,7 @@ void Overlay::update_selection(Rect value) {
     const bool changed = selection_ != next;
     const bool selection_started_or_cleared = selection_.empty() != next.empty();
     if (changed) {
+        if (selection_started_or_cleared) reset_snap();
         clear_barcode_scan();
         if (tools_.redacting || !redaction_status_.empty()) cancel_redaction();
     }
@@ -373,50 +382,6 @@ void Overlay::update_selection(Rect value) {
     invalidate(unite(unite(old, snap_bounds), unite(selection_, ui_bounds())));
     if (selection_started_or_cleared) announce_description();
     if (changed) schedule_barcode_scan();
-}
-
-Rect Overlay::window_at(Point local_point) const {
-    for (const auto& candidate : windows_) if (candidate.bounds.contains(local_point)) return candidate.bounds;
-    return intersect(frozen_->bounds(), local(monitor_bounds(global(local_point))));
-}
-
-Rect Overlay::snap_at(Point p) const {
-    if (snap_layer_ == SnapLayer::Desktop) return frozen_->bounds();
-    if (snap_layer_ == SnapLayer::Display) return intersect(frozen_->bounds(), local(monitor_bounds(global(p))));
-    if (snap_layer_ == SnapLayer::Control) {
-        for (const auto& window : windows_) if (const auto area = snap_native_control(window, p); !area.empty()) return area;
-    }
-    return window_at(p);
-}
-
-const wchar_t* Overlay::snap_layer_label() const {
-    switch (snap_layer_) {
-    case SnapLayer::Control: return prefs_.label(L"控件", L"Control");
-    case SnapLayer::Window: return prefs_.label(L"窗口", L"Window");
-    case SnapLayer::Display: return prefs_.label(L"屏幕", L"Display");
-    case SnapLayer::Desktop: return prefs_.label(L"桌面", L"Desktop");
-    case SnapLayer::Count: break;
-    }
-    return L"";
-}
-
-void Overlay::cycle_snap_layer(bool previous, Point point) {
-    constexpr int count = static_cast<int>(SnapLayer::Count);
-    const int next = (static_cast<int>(snap_layer_) + (previous ? count - 1 : 1)) % count;
-    snap_layer_ = static_cast<SnapLayer>(next);
-    update_snap(point);
-    // The geometry can be identical for two layers, but the badge still changes.
-    invalidate(selection_label_bounds(tentative_, available_, dpi(), true));
-    announce_description();
-}
-
-void Overlay::update_snap(Point p) {
-    const auto next = auto_snap_ && selection_.empty() ? snap_at(p) : Rect{};
-    if (next == tentative_) return;
-    const auto before = unite(tentative_, selection_label_bounds(tentative_, available_, dpi(), true));
-    tentative_ = next;
-    refresh_layout();
-    invalidate(unite(before, unite(next, selection_label_bounds(next, available_, dpi(), true))));
 }
 
 void Overlay::paint_tip(Painter& pen, Point cursor) {
@@ -620,6 +585,7 @@ void Overlay::press(Point mouse) {
     if (drag_ == Drag::MakeSelection && tools_.redacting) cancel_redaction();
     if (selecting_region()) {
         const auto old_bounds = ui_bounds();
+        stop_snap_timer();
         clear_barcode_scan();
         refresh_layout();
         invalidate(unite(selection_, old_bounds));
@@ -683,7 +649,7 @@ void Overlay::release(Point mouse) {
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();
     if (prior == Drag::MakeSelection && std::abs(p.x - anchor_.x) + std::abs(p.y - anchor_.y) < image_units(3)) {
-        if (auto_snap_) update_selection(snap_at(p));
+        if (auto_snap_) update_selection(snap_at(p, true));
         else update_selection(before_);
     } else if (prior == Drag::Draw && draft_) document_.push(std::move(*draft_));
     else if ((prior == Drag::MoveMark || prior == Drag::ResizeMark) && draft_ && selected_ && p != anchor_)
@@ -709,6 +675,7 @@ void Overlay::cancel_drag() {
     if (GetCapture() == hwnd_) ReleaseCapture();
     if (prior == Drag::MakeSelection || prior == Drag::MoveSelection || prior == Drag::ResizeSelection) {
         update_selection(before_);
+        if (selection_.empty()) update_snap(cursor_);
         schedule_barcode_scan();
     } else InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -802,6 +769,7 @@ void Overlay::key(UINT key_code) {
     if ((key_code == VK_SPACE || key_code == VK_RETURN) && tools_.focus) { act(*tools_.focus); return; }
     if (key_code == 'U' && !control) {
         auto_snap_ = !auto_snap_;
+        reset_snap();
         update_snap(cursor_);
         announce_description();
         return;
@@ -812,7 +780,7 @@ void Overlay::key(UINT key_code) {
     }
     if (!control && (key_code == 'I' || key_code == 'X')) { copy_inspection(key_code == 'X'); return; }
     if (selection_.empty() && !tentative_.empty() && (key_code == VK_RETURN || (key_code == 'Y' && !control && !editing_pin_)))
-        update_selection(tentative_);
+        update_selection(snap_at(cursor_, true));
     if (selection_.empty()) return;
     if (key_code >= VK_LEFT && key_code <= VK_DOWN && (!editing_pin_ || cropping_pin_ || crop_before_)) {
         Point delta{};
@@ -1023,6 +991,7 @@ void Overlay::finish(std::optional<Output> action) {
         }
     }
     ended_ = true;
+    stop_snap_timer();
     translation_worker_.request_stop();
     clear_barcode_scan();
     drag_ = Drag::None;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/barcode.hpp"
+#include "core/visual_snap.hpp"
 #include "win/preferences.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/screen.hpp"
@@ -57,8 +58,10 @@ private:
     static constexpr UINT translation_done = WM_APP + 56;
     static constexpr UINT_PTR redaction_status_timer = 1;
     static constexpr UINT_PTR barcode_scan_timer = 2;
+    static constexpr UINT_PTR visual_snap_timer = 3;
 
     struct BarcodeJob;
+    struct SnapProbeResult { Point point; Rect match; };
 
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK dispatch_edit(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -74,10 +77,12 @@ private:
     Rect ui_bounds() const;
     void refresh_layout();
     void update_selection(Rect value);
-    void update_snap(Point local);
+    void update_snap(Point local, bool verify = false);
+    void stop_snap_timer();
+    void reset_snap();
     void cycle_snap_layer(bool previous, Point local);
     const wchar_t* snap_layer_label() const;
-    Rect snap_at(Point local) const;
+    Rect snap_at(Point local, bool verify);
     Rect window_at(Point local) const;
     void press(Point local);
     void move(Point local);
@@ -146,6 +151,9 @@ private:
     Point cursor_{};
     bool auto_snap_{};
     SnapLayer snap_layer_{SnapLayer::Control};
+    VisualSnapTrail snap_trail_;
+    std::optional<SnapProbeResult> snap_probe_;
+    bool snap_timer_pending_{};
     bool ended_{};
     bool update_all_{true};
     Drag drag_{Drag::None};

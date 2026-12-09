@@ -44,6 +44,7 @@ add_library(wsnip_core STATIC
     src/core/scroll_match.cpp
     src/core/scroll_stitcher.cpp
     src/core/sensitive_text.cpp
+    src/core/visual_snap.cpp
 )
 target_include_directories(wsnip_core PUBLIC src)
 target_link_libraries(wsnip_core PRIVATE ZXing::ZXing)
@@ -95,6 +96,7 @@ add_executable(WSnip WIN32
     src/win/overlay.cpp
     src/win/overlay_barcode.cpp
     src/win/overlay_redaction.cpp
+    src/win/overlay_snap.cpp
     src/win/overlay_translation.cpp
     src/win/long_shot.cpp
     src/win/ocr_window.cpp
@@ -175,9 +177,15 @@ if(BUILD_TESTING)
         target_link_options(WSnipBarcodeTests PRIVATE -static)
     endif()
     add_test(NAME WSnipBarcodeTests COMMAND WSnipBarcodeTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/barcodes.png")
+    add_executable(WSnipVisualSnapTests tests/visual_snap.cpp)
+    target_link_libraries(WSnipVisualSnapTests PRIVATE wsnip_core)
+    if(MINGW)
+        target_link_options(WSnipVisualSnapTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipVisualSnapTests COMMAND WSnipVisualSnapTests)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipVisualSnapTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")
