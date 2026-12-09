@@ -51,6 +51,7 @@ public:
     HWND window() const { return hwnd_; }
 
 private:
+    enum class SnapLayer { Control, Window, Display, Desktop, Count };
     enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase };
     static constexpr UINT redaction_done = WM_APP + 21;
     static constexpr UINT translation_done = WM_APP + 56;
@@ -74,6 +75,8 @@ private:
     void refresh_layout();
     void update_selection(Rect value);
     void update_snap(Point local);
+    void cycle_snap_layer(bool previous, Point local);
+    const wchar_t* snap_layer_label() const;
     Rect snap_at(Point local) const;
     Rect window_at(Point local) const;
     void press(Point local);
@@ -142,7 +145,7 @@ private:
     Rect available_;
     Point cursor_{};
     bool auto_snap_{};
-    unsigned snap_level_{};
+    SnapLayer snap_layer_{SnapLayer::Control};
     bool ended_{};
     bool update_all_{true};
     Drag drag_{Drag::None};

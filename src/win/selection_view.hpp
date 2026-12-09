@@ -66,6 +66,6 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
                    const Palette& palette, bool chinese, bool editing_pin = false);
 Rect selection_label_bounds(Rect selection, Rect available, int dpi, bool tentative);
 void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, const Palette& palette,
-                     bool tentative, bool chinese, Point native_size = {});
+                     bool tentative, bool chinese, Point native_size = {}, const wchar_t* snap_layer = nullptr);
 
 } // namespace wsnip::win

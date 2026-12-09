@@ -31,10 +31,44 @@ BOOL CALLBACK collect_window(HWND hwnd, LPARAM value) {
     if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) &&
         !GetWindowRect(hwnd, &bounds)) return TRUE;
     const auto pixels = intersect(found.screen, rect(bounds));
-    if (pixels.width() >= 12 && pixels.height() >= 12) found.results.push_back({hwnd, pixels});
+    if (pixels.width() >= 12 && pixels.height() >= 12) found.results.push_back({hwnd, pixels, {}});
     return TRUE;
 }
+
+void collect_controls(HWND parent, Rect clip, unsigned depth, int& budget, std::vector<ControlCandidate>& controls) {
+    constexpr unsigned max_depth = 10;
+    if (depth >= max_depth) return;
+    for (auto child = GetTopWindow(parent); child && budget > 0; child = GetWindow(child, GW_HWNDNEXT)) {
+        --budget;
+        if (!IsWindowVisible(child) || (GetWindowLongPtrW(child, GWL_EXSTYLE) & WS_EX_TRANSPARENT)) continue;
+        RECT raw{};
+        if (!GetWindowRect(child, &raw)) continue;
+        const auto bounds = intersect(clip, rect(raw));
+        if (bounds.empty()) continue;
+        const auto index = controls.size();
+        controls.push_back({bounds, index + 1});
+        collect_controls(child, bounds, depth + 1, budget, controls);
+        controls[index].subtree_end = controls.size();
+    }
+}
 } // namespace
+
+Rect snap_native_control(const WindowCandidate& window, Point point) {
+    if (!window.bounds.contains(point)) return {};
+    auto selected = window.bounds;
+    size_t end = window.controls.size();
+    // A higher-z sibling hides the subtree behind it. Only descend into the first hit.
+    for (size_t i = 0; i < end;) {
+        const auto& control = window.controls[i];
+        if (!control.bounds.contains(point)) { i = control.subtree_end; continue; }
+        if (control.bounds.width() >= 12 && control.bounds.height() >= 12 &&
+            (selected.width() - control.bounds.width() >= 6 || selected.height() - control.bounds.height() >= 6))
+            selected = control.bounds;
+        end = control.subtree_end;
+        ++i;
+    }
+    return selected;
+}
 
 Rect desktop_bounds() {
     const int x = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -98,6 +132,15 @@ Image capture_screen(Rect screen) {
 std::vector<WindowCandidate> capture_candidates(Rect screen) {
     Enumeration result{screen, {}};
     EnumWindows(collect_window, reinterpret_cast<LPARAM>(&result));
+    constexpr int budget_per_window = 160;
+    int remaining = 960;
+    for (auto& window : result.results) {
+        const int limit = std::min(budget_per_window, remaining);
+        int budget = limit;
+        collect_controls(window.window, window.bounds, 0, budget, window.controls);
+        remaining -= limit - budget;
+        if (remaining <= 0) break;
+    }
     return result.results;
 }
 

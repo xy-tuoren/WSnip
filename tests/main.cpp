@@ -5,6 +5,7 @@
 #include "win/file_clipboard.hpp"
 #include "win/image_clipboard.hpp"
 #include "win/image_io.hpp"
+#include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "core/formula.hpp"
 #include "core/ocr_table.hpp"
@@ -427,6 +428,21 @@ void geometry() {
     check(move_inside(region, {-5000, 0}, desktop) == Rect{-1920, -5, -1915, 17}, "move clips at desktop edge");
 }
 
+void native_control_geometry() {
+    const Rect front{-345, 150, -145, 360};
+    const Rect nested{-320, 169, -196, 192};
+    const Rect back{-510, 94, -121, 385};
+    const WindowCandidate root{nullptr, {-621, 80, -56, 468}, {
+        {front, 3}, {nested, 2}, {{-205, 340, -200, 345}, 3}, {back, 4},
+    }};
+    check(snap_native_control(root, {-260, 180}) == nested, "Pointer snaps to the deepest visible control on a negative-coordinate monitor");
+    check(snap_native_control(root, {-202, 341}) == front, "An undersized child should fall back to its nearest visible container");
+    check(snap_native_control(root, {-280, 220}) == front, "The foremost child hides overlapping sibling bounds");
+    check(snap_native_control(root, {-400, 220}) == back, "A miss must skip the entire subtree and consider its next sibling");
+    check(snap_native_control(root, {-570, 220}) == root.bounds, "A window with no control at the cursor is a valid snap target");
+    check(snap_native_control(root, {-56, 220}).empty(), "Right edges stay exclusive at window and display seams");
+}
+
 void pixels() {
     Image image(3, 2);
     for (size_t i = 0; i < image.pixels().size(); ++i) image.pixels()[i] |= static_cast<uint32_t>(i + 1);
@@ -623,6 +639,7 @@ int main() {
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
     try {
         geometry();
+        native_control_geometry();
         pixels();
         annotations();
         recording_composition();

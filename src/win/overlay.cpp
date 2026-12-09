@@ -58,7 +58,10 @@ Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandida
       cropping_pin_(cropping_pin), start_action_(start_action), windows_(std::move(windows)),
       palette_(Palette::load(preferences.appearance)), auto_snap_(preferences.auto_snap) {
     tools_.pin_on_enter = pin_on_enter;
-    for (auto& candidate : windows_) candidate.bounds = local(candidate.bounds);
+    for (auto& candidate : windows_) {
+        candidate.bounds = local(candidate.bounds);
+        for (auto& control : candidate.controls) control.bounds = local(control.bounds);
+    }
 }
 
 Overlay::~Overlay() {
@@ -118,6 +121,7 @@ bool Overlay::open(Rect initial, InlineEditor inline_editor) {
     const auto mouse = image_point(client_cursor(hwnd_));
     cursor_ = {std::clamp(mouse.x, 0, frozen_->width() - 1), std::clamp(mouse.y, 0, frozen_->height() - 1)};
     if (selection_.empty()) update_snap(cursor_);
+    announce_description();
     SetWindowPos(hwnd_, parent ? HWND_TOP : HWND_TOPMOST, frame.left, frame.top, frame.width(), frame.height(), SWP_SHOWWINDOW);
     if (!embedded_) SetForegroundWindow(hwnd_);
     SetFocus(hwnd_);
@@ -202,8 +206,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL:
         if (tools_.in_place) return 0;
         if (selection_.empty() && auto_snap_) {
-            snap_level_ = (snap_level_ + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 2 : 1)) % 3;
-            update_snap(client_cursor(hwnd_));
+            cycle_snap_layer(GET_WHEEL_DELTA_WPARAM(wp) > 0, client_cursor(hwnd_));
         } else if (layout_.hit(client_cursor(hwnd_)) == Item::Radius) {
             radius_ = std::clamp(radius_ + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 3 : -3), 0, 96);
             invalidate(unite(ui_bounds(), selection_));
@@ -271,6 +274,10 @@ void Overlay::announce_description() const {
     if (description.empty()) {
         description = prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
                                    L"Tab browses tools and Space activates them. Ctrl+Z undoes a change. Escape cancels.");
+        if (!embedded_ && !editing_pin_ && selection_.empty() && auto_snap_) {
+            description += prefs_.label(L" 吸附层级为", L" Snap layer is ");
+            description += snap_layer_label();
+        }
         if (std::any_of(layout_.buttons.begin(), layout_.buttons.end(), [](const ToolButton& b) { return is_barcode_item(b.item); }))
             description += prefs_.label(L" 已找到二维码或条码，可按 Shift+Tab 选中。",
                                         L" Codes found. Press Shift+Tab to reach them.");
@@ -354,6 +361,7 @@ void Overlay::update_selection(Rect value) {
     const auto snap_bounds = unite(tentative_, selection_label_bounds(tentative_, available_, dpi(), true));
     const auto next = intersect(value, frozen_->bounds());
     const bool changed = selection_ != next;
+    const bool selection_started_or_cleared = selection_.empty() != next.empty();
     if (changed) {
         clear_barcode_scan();
         if (tools_.redacting || !redaction_status_.empty()) cancel_redaction();
@@ -363,6 +371,7 @@ void Overlay::update_selection(Rect value) {
     tentative_ = {};
     refresh_layout();
     invalidate(unite(unite(old, snap_bounds), unite(selection_, ui_bounds())));
+    if (selection_started_or_cleared) announce_description();
     if (changed) schedule_barcode_scan();
 }
 
@@ -372,9 +381,33 @@ Rect Overlay::window_at(Point local_point) const {
 }
 
 Rect Overlay::snap_at(Point p) const {
-    if (snap_level_ == 2) return frozen_->bounds();
-    if (snap_level_ == 1) return intersect(frozen_->bounds(), local(monitor_bounds(global(p))));
+    if (snap_layer_ == SnapLayer::Desktop) return frozen_->bounds();
+    if (snap_layer_ == SnapLayer::Display) return intersect(frozen_->bounds(), local(monitor_bounds(global(p))));
+    if (snap_layer_ == SnapLayer::Control) {
+        for (const auto& window : windows_) if (const auto area = snap_native_control(window, p); !area.empty()) return area;
+    }
     return window_at(p);
+}
+
+const wchar_t* Overlay::snap_layer_label() const {
+    switch (snap_layer_) {
+    case SnapLayer::Control: return prefs_.label(L"控件", L"Control");
+    case SnapLayer::Window: return prefs_.label(L"窗口", L"Window");
+    case SnapLayer::Display: return prefs_.label(L"屏幕", L"Display");
+    case SnapLayer::Desktop: return prefs_.label(L"桌面", L"Desktop");
+    case SnapLayer::Count: break;
+    }
+    return L"";
+}
+
+void Overlay::cycle_snap_layer(bool previous, Point point) {
+    constexpr int count = static_cast<int>(SnapLayer::Count);
+    const int next = (static_cast<int>(snap_layer_) + (previous ? count - 1 : 1)) % count;
+    snap_layer_ = static_cast<SnapLayer>(next);
+    update_snap(point);
+    // The geometry can be identical for two layers, but the badge still changes.
+    invalidate(selection_label_bounds(tentative_, available_, dpi(), true));
+    announce_description();
 }
 
 void Overlay::update_snap(Point p) {
@@ -488,7 +521,8 @@ void Overlay::paint() {
         target.PopAxisAlignedClip();
         if (crop_before_) paint_selection(pen, window_rect(active), available_, dpi(), palette_,
             selection_.empty() || drag_ == Drag::MakeSelection, prefs_.chinese(), {active.width(), active.height()});
-    } else paint_selection(pen, active, available_, dpi(), palette_, selection_.empty() || drag_ == Drag::MakeSelection, prefs_.chinese());
+    } else paint_selection(pen, active, available_, dpi(), palette_, selection_.empty() || drag_ == Drag::MakeSelection,
+                          prefs_.chinese(), {}, selection_.empty() ? snap_layer_label() : L"");
     tools_.undo = document_.can_undo();
     tools_.redo = document_.can_redo();
     tools_.rounded = radius_ != 0;
@@ -766,14 +800,19 @@ void Overlay::key(UINT key_code) {
         return;
     }
     if ((key_code == VK_SPACE || key_code == VK_RETURN) && tools_.focus) { act(*tools_.focus); return; }
-    if (key_code == 'U' && !control) { auto_snap_ = !auto_snap_; update_snap(cursor_); return; }
-    if ((key_code == VK_OEM_4 || key_code == VK_OEM_6) && selection_.empty() && auto_snap_) {
-        snap_level_ = (snap_level_ + (key_code == VK_OEM_4 ? 2 : 1)) % 3;
+    if (key_code == 'U' && !control) {
+        auto_snap_ = !auto_snap_;
         update_snap(cursor_);
+        announce_description();
+        return;
+    }
+    if ((key_code == VK_OEM_4 || key_code == VK_OEM_6) && selection_.empty() && auto_snap_) {
+        cycle_snap_layer(key_code == VK_OEM_4, cursor_);
         return;
     }
     if (!control && (key_code == 'I' || key_code == 'X')) { copy_inspection(key_code == 'X'); return; }
-    if (selection_.empty() && key_code == VK_RETURN && !tentative_.empty()) update_selection(tentative_);
+    if (selection_.empty() && !tentative_.empty() && (key_code == VK_RETURN || (key_code == 'Y' && !control && !editing_pin_)))
+        update_selection(tentative_);
     if (selection_.empty()) return;
     if (key_code >= VK_LEFT && key_code <= VK_DOWN && (!editing_pin_ || cropping_pin_ || crop_before_)) {
         Point delta{};

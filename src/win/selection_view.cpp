@@ -364,7 +364,7 @@ Rect selection_label_bounds(Rect selection, Rect available, int dpi, bool tentat
 }
 
 void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, const Palette& palette,
-                     bool tentative, bool chinese, Point native_size) {
+                     bool tentative, bool chinese, Point native_size, const wchar_t* snap_layer) {
     if (selection.empty()) return;
     const auto scale = dpi / 96.0f;
     pen.border(selection, color(0xaa14274e), 3 * scale);
@@ -378,7 +378,10 @@ void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, cons
     }
     if (native_size == Point{}) native_size = {selection.width(), selection.height()};
     auto dimensions = std::to_wstring(native_size.x) + L" × " + std::to_wstring(native_size.y);
-    if (tentative) dimensions += chinese ? L" · 吸附" : L" · Snap";
+    if (tentative && (!snap_layer || *snap_layer)) {
+        dimensions += L" · ";
+        dimensions += snap_layer ? snap_layer : (chinese ? L"吸附" : L"Snap");
+    }
     const auto label = selection_label_bounds(selection, available, dpi, tentative);
     pen.round(label, 5 * scale, palette.panel);
     pen.round_border(label, 5 * scale, palette.edge);

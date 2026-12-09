@@ -6,10 +6,18 @@
 
 namespace wsnip::win {
 
+struct ControlCandidate {
+    Rect bounds;
+    size_t subtree_end;
+};
+
 struct WindowCandidate {
     HWND window{};
     Rect bounds;
+    std::vector<ControlCandidate> controls;
 };
+
+Rect snap_native_control(const WindowCandidate& window, Point point);
 
 Rect desktop_bounds();
 Rect monitor_bounds(Point screen);
