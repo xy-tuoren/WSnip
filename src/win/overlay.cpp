@@ -66,7 +66,7 @@ Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandida
 
 Overlay::~Overlay() {
     ended_ = true;
-    stop_snap_timer();
+    reset_snap();
     clear_barcode_scan();
     redaction_worker_.request_stop();
     if (redaction_worker_.joinable()) redaction_worker_.join();
@@ -141,7 +141,7 @@ LRESULT CALLBACK Overlay::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!view) return DefWindowProcW(hwnd, msg, wp, lp);
     if (msg == WM_NCDESTROY) {
         view->ended_ = true;
-        view->stop_snap_timer();
+        view->reset_snap();
         view->clear_barcode_scan();
         view->redaction_worker_.request_stop();
         if (view->redaction_worker_.joinable()) view->redaction_worker_.join();
@@ -163,7 +163,9 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case redaction_done: complete_redaction(); return 0;
     case translation_done: complete_translation(wp); return 0;
+    case control_probe_done: complete_control_probe(wp); return 0;
     case WM_TIMER:
+        if (wp == control_dwell_timer) { start_control_probe(); return 0; }
         if (wp == visual_snap_timer) {
             const bool pending = snap_timer_pending_;
             stop_snap_timer();
@@ -586,6 +588,7 @@ void Overlay::press(Point mouse) {
     if (selecting_region()) {
         const auto old_bounds = ui_bounds();
         stop_snap_timer();
+        stop_control_dwell();
         clear_barcode_scan();
         refresh_layout();
         invalidate(unite(selection_, old_bounds));
@@ -991,7 +994,7 @@ void Overlay::finish(std::optional<Output> action) {
         }
     }
     ended_ = true;
-    stop_snap_timer();
+    reset_snap();
     translation_worker_.request_stop();
     clear_barcode_scan();
     drag_ = Drag::None;

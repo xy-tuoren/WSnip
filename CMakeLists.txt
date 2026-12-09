@@ -54,6 +54,7 @@ add_library(wsnip_win STATIC
     src/win/capture_history.cpp
     src/win/collage_decoration.cpp
     src/win/collage_sources.cpp
+    src/win/control_probe.cpp
     src/win/graphics.cpp
     src/win/formula_preview.cpp
     src/win/clip_reader.cpp

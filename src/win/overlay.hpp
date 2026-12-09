@@ -2,6 +2,7 @@
 
 #include "core/barcode.hpp"
 #include "core/visual_snap.hpp"
+#include "win/control_probe.hpp"
 #include "win/preferences.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/screen.hpp"
@@ -56,9 +57,11 @@ private:
     enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase };
     static constexpr UINT redaction_done = WM_APP + 21;
     static constexpr UINT translation_done = WM_APP + 56;
+    static constexpr UINT control_probe_done = WM_APP + 57;
     static constexpr UINT_PTR redaction_status_timer = 1;
     static constexpr UINT_PTR barcode_scan_timer = 2;
     static constexpr UINT_PTR visual_snap_timer = 3;
+    static constexpr UINT_PTR control_dwell_timer = 4;
 
     struct BarcodeJob;
     struct SnapProbeResult { Point point; Rect match; };
@@ -79,6 +82,10 @@ private:
     void update_selection(Rect value);
     void update_snap(Point local, bool verify = false);
     void stop_snap_timer();
+    void stop_control_dwell();
+    void schedule_control_dwell(const ControlProbeRequest& request);
+    void start_control_probe();
+    void complete_control_probe(WPARAM serial);
     void reset_snap();
     void cycle_snap_layer(bool previous, Point local);
     const wchar_t* snap_layer_label() const;
@@ -154,6 +161,10 @@ private:
     VisualSnapTrail snap_trail_;
     std::optional<SnapProbeResult> snap_probe_;
     bool snap_timer_pending_{};
+    ControlProbe control_probe_;
+    std::optional<ControlProbeRequest> control_dwell_;
+    ULONGLONG control_due_{};
+    std::optional<ControlProbe::Reply> control_reply_;
     bool ended_{};
     bool update_all_{true};
     Drag drag_{Drag::None};

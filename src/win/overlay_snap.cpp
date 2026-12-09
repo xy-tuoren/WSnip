@@ -18,19 +18,26 @@ Rect Overlay::snap_at(Point point, bool verify) {
     for (const auto& window : windows_) {
         const auto scope = snap_native_control(window, point);
         if (scope.empty()) continue;
-        if (snap_probe_ && snap_probe_->point == point)
-            return snap_trail_.resolve(scope, point, snap_probe_->match);
-        if (verify) {
+        if (verify && (!snap_probe_ || snap_probe_->point != point)) {
             stop_snap_timer();
             const auto match = visual_snap_rect(*frozen_, scope, point, monitor_dpi(global(point)));
             snap_probe_ = SnapProbeResult{point, match};
-            return snap_trail_.resolve(scope, point, match);
-        }
-        if (!snap_timer_pending_) {
+        } else if (!verify && !snap_timer_pending_ && (!snap_probe_ || snap_probe_->point != point)) {
             // Coalesce pointer messages into one probe at the current position.
             snap_timer_pending_ = SetTimer(hwnd_, visual_snap_timer, 32, nullptr) != 0;
         }
-        return snap_trail_.resolve(scope, point);
+        const auto match = snap_probe_ && snap_probe_->point == point ? snap_probe_->match : Rect{};
+        auto result = snap_trail_.resolve(scope, point, match);
+        const auto screen_point = global(point);
+        const auto screen_scope = scope.offset(screen_.left, screen_.top);
+        const ControlProbeRequest request{window.window, screen_scope, screen_point};
+        if (control_reply_ && control_reply_->request.source == request.source &&
+            control_reply_->request.scope == request.scope && control_reply_->bounds.contains(screen_point)) {
+            result = snap_trail_.resolve(scope, point, local(control_reply_->bounds));
+        } else if (!verify && selection_.empty()) {
+            schedule_control_dwell(request);
+        }
+        return result;
     }
     reset_snap();
     return window_at(point);
@@ -44,8 +51,51 @@ void Overlay::stop_snap_timer() {
 
 void Overlay::reset_snap() {
     stop_snap_timer();
+    stop_control_dwell();
+    control_probe_.cancel();
+    control_reply_.reset();
     snap_probe_.reset();
     snap_trail_.reset();
+}
+
+void Overlay::stop_control_dwell() {
+    if (control_dwell_ && hwnd_) KillTimer(hwnd_, control_dwell_timer);
+    control_dwell_.reset();
+    control_due_ = 0;
+}
+
+void Overlay::schedule_control_dwell(const ControlProbeRequest& request) {
+    constexpr UINT dwell_ms = 135;
+    if (control_probe_.busy() || control_dwell_ == request) return;
+    if (control_reply_ && control_reply_->request == request) {
+        stop_control_dwell();
+        return;
+    }
+    if (SetTimer(hwnd_, control_dwell_timer, dwell_ms, nullptr)) {
+        control_dwell_ = request;
+        control_due_ = GetTickCount64() + dwell_ms;
+    }
+}
+
+void Overlay::start_control_probe() {
+    if (!control_dwell_ || GetTickCount64() < control_due_) return;
+    const auto request = *control_dwell_;
+    stop_control_dwell();
+    if (ended_ || !auto_snap_ || snap_layer_ != SnapLayer::Control || drag_ != Drag::None ||
+        !selection_.empty() || request.point != global(cursor_)) return;
+
+    DWORD process{};
+    GetWindowThreadProcessId(request.source, &process);
+    if (!process || process == GetCurrentProcessId()) return;
+    control_probe_.start(request, hwnd_, control_probe_done);
+}
+
+void Overlay::complete_control_probe(WPARAM serial) {
+    auto reply = control_probe_.take(serial);
+    if (!reply || ended_ || !auto_snap_ || snap_layer_ != SnapLayer::Control ||
+        !selection_.empty() || drag_ != Drag::None) return;
+    control_reply_ = std::move(reply);
+    update_snap(cursor_);
 }
 
 const wchar_t* Overlay::snap_layer_label() const {

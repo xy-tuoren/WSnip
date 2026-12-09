@@ -2,6 +2,7 @@
 #include "win/capture_history.hpp"
 #include "win/collage_sources.hpp"
 #include "win/collage_decoration.hpp"
+#include "win/control_probe.hpp"
 #include "win/file_clipboard.hpp"
 #include "win/image_clipboard.hpp"
 #include "win/image_io.hpp"
@@ -443,6 +444,62 @@ void native_control_geometry() {
     check(snap_native_control(root, {-56, 220}).empty(), "Right edges stay exclusive at window and display seams");
 }
 
+void semantic_control_probe() {
+    const auto instance = GetModuleHandleW(nullptr);
+    constexpr auto name = L"WSnip.Tests.ControlProbe";
+    WNDCLASSW registration{};
+    registration.hInstance = instance;
+    registration.lpszClassName = name;
+    registration.lpfnWndProc = DefWindowProcW;
+    check(RegisterClassW(&registration) != 0, "Register UI Automation fixture");
+    const HWND parent = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name, L"WSnip control fixture", WS_POPUP,
+                                       25, 30, 328, 186, nullptr, nullptr, instance, nullptr);
+    check(parent != nullptr, "Create UI Automation fixture");
+    struct Fixture {
+        HWND window;
+        ~Fixture() { DestroyWindow(window); }
+    } fixture{parent};
+    const HWND button = CreateWindowExW(0, L"BUTTON", L"Fixture button", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                       54, 29, 88, 30, parent, nullptr, instance, nullptr);
+    check(button != nullptr, "Create semantic button");
+    check(SetWindowPos(parent, nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER),
+          "Show the UI Automation fixture without changing focus");
+    RECT window_bounds{}, button_bounds{};
+    check(GetWindowRect(parent, &window_bounds) && GetWindowRect(button, &button_bounds), "Read fixture geometry");
+
+    constexpr UINT reply_message = WM_APP + 91;
+    ControlProbe probe;
+    const auto query = [&](Point cursor) {
+        const ControlProbeRequest request{parent, rect(window_bounds), cursor};
+        check(probe.start(request, parent, reply_message), "Start one background geometry query");
+        const auto deadline = GetTickCount64() + 2500;
+        while (GetTickCount64() < deadline) {
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 25, QS_ALLINPUT);
+            MSG message{};
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                if (message.hwnd == parent && message.message == reply_message) {
+                    check(!probe.take(message.wParam + 1), "An unrelated reply cannot consume this query");
+                    const auto reply = probe.take(message.wParam);
+                    check(reply && reply->request == request, "A completed probe returns its original request");
+                    return reply->bounds;
+                }
+                DispatchMessageW(&message);
+            }
+        }
+        throw std::runtime_error("Timed out waiting for the background control probe");
+    };
+    const auto hit = query(handle_point(rect(button_bounds), Handle::None));
+    if (IsWindowVisible(parent) && IsWindowVisible(button)) {
+        check(hit == rect(button_bounds), "UI Automation returns the button's exact screen pixels");
+    } else {
+        check(hit.empty(), "A service desktop keeps the native fallback when the test button is invisible");
+        std::cout << "The desktop does not expose visible fixture controls\n";
+    }
+    const auto bounds = rect(window_bounds);
+    check(query({bounds.right - 5, bounds.bottom - 5}).empty(),
+          "A location outside controls should keep the native fallback");
+}
+
 void pixels() {
     Image image(3, 2);
     for (size_t i = 0; i < image.pixels().size(); ++i) image.pixels()[i] |= static_cast<uint32_t>(i + 1);
@@ -640,6 +697,7 @@ int main() {
     try {
         geometry();
         native_control_geometry();
+        semantic_control_probe();
         pixels();
         annotations();
         recording_composition();
