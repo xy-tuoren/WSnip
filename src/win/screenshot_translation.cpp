@@ -43,9 +43,9 @@ bool flat_background(const Image& image, Rect strip, uint32_t background) {
     return true;
 }
 
-bool occupied(Rect area, size_t index, std::span<const ScreenshotTextBlock> blocks, std::span<const TranslationPatch> drawn) {
+bool occupied(Rect area, size_t index, std::span<const ScreenshotTextBlock> blocks, std::span<const Rect> drawn) {
     for (size_t i = 0; i < blocks.size(); ++i) if (i != index && !intersect(area, blocks[i].bounds).empty()) return true;
-    return std::ranges::any_of(drawn, [&](const auto& patch) { return !intersect(area, patch.bounds).empty(); });
+    return std::ranges::any_of(drawn, [&](Rect patch) { return !intersect(area, patch).empty(); });
 }
 
 ComPtr<IDWriteTextLayout> fit_text(const Graphics& graphics, std::wstring_view text, Rect box, int padding, float font) {
@@ -87,6 +87,62 @@ Image rasterize_patch(const Graphics& graphics, IWICImagingFactory& wic, Rect bo
     if (FAILED(canvas->CopyPixels(nullptr, stride, bytes, reinterpret_cast<BYTE*>(patch.pixels().data())))) return {};
     return patch;
 }
+
+// Preview and final output use the same placement rules and reserve the source
+// rectangles of every block, including the ones that have not arrived yet.
+struct PatchRenderer {
+    bool open() {
+        wic = imaging_factory();
+        if (wic && graphics.open()) return true;
+        wic.Reset();
+        return false;
+    }
+
+    TranslationPatch render(const Image& image, std::span<const ScreenshotTextBlock> blocks, size_t i,
+                            std::wstring_view text, std::stop_token stop) {
+        if (stop.stop_requested()) return {};
+        const auto& block = blocks[i];
+        const int pad = std::clamp(block.line_height / 8, 2, 6);
+        auto area = intersect(block.bounds.inflated(pad + 1), image.bounds());
+        if (occupied(area, i, blocks, drawn)) area = intersect(block.bounds, image.bounds());
+        if (area.empty() || occupied(area, i, blocks, drawn)) return {};
+        const auto background = sample_background(image, area);
+        const float preferred = std::clamp(block.line_height * 0.91f, 8.0f, 64.0f);
+        auto layout = fit_text(graphics, text, area, pad, preferred);
+        if (!layout) {
+            // Grow only into source pixels that still match the background.
+            const int max_right = std::min(image.width(), area.right + std::max(24, 8 * block.line_height));
+            const int max_bottom = std::min(image.height(), area.bottom + std::max(16, 4 * block.line_height));
+            while (area.right < max_right) {
+                const int next = std::min(max_right, area.right + 4);
+                const Rect strip{area.right, area.top, next, area.bottom};
+                if (occupied(strip, i, blocks, drawn) || !flat_background(image, strip, background)) break;
+                area.right = next;
+            }
+            layout = fit_text(graphics, text, area, pad, preferred);
+            while (!layout && area.bottom < max_bottom) {
+                if (stop.stop_requested()) return {};
+                const int next = std::min(max_bottom, area.bottom + 4);
+                const Rect strip{area.left, area.bottom, area.right, next};
+                if (occupied(strip, i, blocks, drawn) || !flat_background(image, strip, background)) break;
+                area.bottom = next;
+                layout = fit_text(graphics, text, area, pad, preferred);
+            }
+        }
+        for (float font = preferred - 1.f; !layout && font >= 7.f; font -= 1.f) {
+            layout = fit_text(graphics, text, area, pad, font);
+        }
+        if (!layout) return {};
+        auto pixels = rasterize_patch(graphics, *wic.Get(), area, pad, background, *layout.Get());
+        if (pixels.empty()) return {};
+        drawn.push_back(area);
+        return {area, std::move(pixels)};
+    }
+
+    Graphics graphics;
+    ComPtr<IWICImagingFactory> wic;
+    std::vector<Rect> drawn;
+};
 } // namespace
 
 std::vector<ScreenshotTextBlock> screenshot_text_blocks(std::span<const OcrLine> lines, Rect image_bounds) {
@@ -120,48 +176,15 @@ std::vector<ScreenshotTextBlock> screenshot_text_blocks(std::span<const OcrLine>
 std::vector<TranslationPatch> render_translation_patches(const Image& image, std::span<const ScreenshotTextBlock> blocks,
     std::span<const std::wstring> translations, std::stop_token stop) {
     if (image.empty() || blocks.size() != translations.size() || stop.stop_requested()) return {};
-    Graphics graphics;
-    const auto wic = imaging_factory();
-    if (!wic || !graphics.open()) return {};
+    PatchRenderer renderer;
+    if (!renderer.open()) return {};
     std::vector<TranslationPatch> patches;
     for (size_t i = 0; i < blocks.size(); ++i) {
         if (stop.stop_requested()) return {};
-        const auto& block = blocks[i];
-        const int pad = std::clamp(block.line_height / 8, 2, 6);
-        auto area = intersect(block.bounds.inflated(pad + 1), image.bounds());
-        if (occupied(area, i, blocks, patches)) area = intersect(block.bounds, image.bounds());
-        if (area.empty() || occupied(area, i, blocks, patches)) continue;
-        const auto background = sample_background(image, area);
-        const auto& text = translations[i];
-        const float preferred = std::clamp(block.line_height * 0.91f, 8.0f, 64.0f);
-        auto layout = fit_text(graphics, text, area, pad, preferred);
-        if (!layout) {
-            // Grow only into source pixels that still match the background.
-            const int max_right = std::min(image.width(), area.right + std::max(24, 8 * block.line_height));
-            const int max_bottom = std::min(image.height(), area.bottom + std::max(16, 4 * block.line_height));
-            while (area.right < max_right) {
-                const int next = std::min(max_right, area.right + 4);
-                const Rect strip{area.right, area.top, next, area.bottom};
-                if (occupied(strip, i, blocks, patches) || !flat_background(image, strip, background)) break;
-                area.right = next;
-            }
-            layout = fit_text(graphics, text, area, pad, preferred);
-            while (!layout && area.bottom < max_bottom) {
-                if (stop.stop_requested()) return {};
-                const int next = std::min(max_bottom, area.bottom + 4);
-                const Rect strip{area.left, area.bottom, area.right, next};
-                if (occupied(strip, i, blocks, patches) || !flat_background(image, strip, background)) break;
-                area.bottom = next;
-                layout = fit_text(graphics, text, area, pad, preferred);
-            }
-        }
-        for (float font = preferred - 1.f; !layout && font >= 7.f; font -= 1.f) {
-            layout = fit_text(graphics, text, area, pad, font);
-        }
-        if (!layout) continue;
-        auto pixels = rasterize_patch(graphics, *wic.Get(), area, pad, background, *layout.Get());
-        if (!pixels.empty()) patches.push_back({area, std::move(pixels)});
+        auto patch = renderer.render(image, blocks, i, translations[i], stop);
+        if (!patch.pixels.empty()) patches.push_back(std::move(patch));
     }
+    if (stop.stop_requested()) return {};
     return patches;
 }
 
@@ -176,7 +199,8 @@ void apply_translation_patches(Image& image, std::span<const TranslationPatch> p
 }
 
 ScreenshotTranslation translate_screenshot(const Image& image, const TranslationProfile& profile, std::wstring_view ocr_language,
-                                            std::wstring_view target, std::stop_token stop) {
+                                            std::wstring_view target, std::stop_token stop,
+                                            const ScreenshotTranslationUpdate& update) {
     ScreenshotTranslation output;
     const auto recognition = recognize_text(image, stop, ocr_language);
     output.ocr = recognition.status;
@@ -187,17 +211,44 @@ ScreenshotTranslation translate_screenshot(const Image& image, const Translation
     std::vector<std::wstring> sources;
     sources.reserve(blocks.size());
     for (const auto& block : blocks) sources.push_back(block.text);
-    auto translations = translate_blocks(profile, sources, target, stop);
+    const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    struct Apartment {
+        HRESULT result;
+        ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
+    } apartment{initialized};
+    std::optional<PatchRenderer> renderer;
+    std::vector<std::wstring> pending;
+    size_t next{};
+    BlockTranslationUpdate on_block;
+    if (update && SUCCEEDED(initialized) && translation_uses_model(profile.protocol)) {
+        pending.resize(blocks.size());
+        on_block = [&](size_t index, std::wstring_view text) {
+            pending[index] = text;
+            if (next == pending.size() || pending[next].empty() || stop.stop_requested()) return;
+            if (!renderer) {
+                renderer.emplace();
+                renderer->open();
+            }
+            if (!renderer->wic) return;
+            ScreenshotTranslationProgress progress{0, blocks.size(), {}};
+            while (next < blocks.size() && !pending[next].empty() && !stop.stop_requested()) {
+                auto patch = renderer->render(image, blocks, next, pending[next], stop);
+                if (!patch.pixels.empty()) progress.patches.push_back(std::move(patch));
+                ++next;
+            }
+            progress.completed = next;
+            if (!stop.stop_requested()) update(std::move(progress));
+        };
+    }
+    auto translations = translate_blocks(profile, sources, target, stop, on_block);
+    renderer.reset();
     output.service = translations.result;
     if (translations.result.status != TranslateStatus::Complete || stop.stop_requested()) return output;
     for (const auto& text : translations.blocks) {
         if (!output.text.empty()) output.text += L"\r\n\r\n";
         output.text += text;
     }
-    if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
-        struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
-        output.patches = render_translation_patches(image, blocks, translations.blocks, stop);
-    }
+    if (SUCCEEDED(initialized)) output.patches = render_translation_patches(image, blocks, translations.blocks, stop);
     return output;
 }
 

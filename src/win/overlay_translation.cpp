@@ -1,6 +1,8 @@
 #include "win/overlay.hpp"
 #include "win/shelf_items.hpp"
 
+#include <iterator>
+
 namespace wsnip::win {
 namespace {
 bool pressed(int key) { return GetKeyState(key) < 0; }
@@ -39,8 +41,22 @@ void Overlay::start_translation(size_t language) {
     const auto ocr = prefs_.ocr_language == OcrLanguage::English ? L"en-US" : prefs_.ocr_language == OcrLanguage::Chinese ? L"zh-Hans" : L"";
     translation_worker_ = std::jthread([this, window = hwnd_, generation, ocr, profile = prefs_.translation_profiles.default_service().connection,
                                       target = translation_languages[language].en, image = std::move(image)](std::stop_token stop) mutable {
-        try { translation_result_ = translate_screenshot(image, profile, ocr, target, stop); }
-        catch (...) { translation_result_ = {}; }
+        try {
+            translation_result_ = translate_screenshot(image, profile, ocr, target, stop,
+                [this, window, generation](ScreenshotTranslationProgress progress) {
+                    bool notify;
+                    {
+                        std::scoped_lock lock(translation_progress_mutex_);
+                        auto& pending = translation_progress_pending_;
+                        notify = pending.completed == 0;
+                        pending.patches.insert(pending.patches.end(), std::make_move_iterator(progress.patches.begin()),
+                                               std::make_move_iterator(progress.patches.end()));
+                        pending.completed = progress.completed;
+                        pending.total = progress.total;
+                    }
+                    if (notify) PostMessageW(window, translation_progress, generation, 0);
+                });
+        } catch (...) { translation_result_ = {}; }
         image = {};
         PostMessageW(window, translation_done, generation, 0);
     });
@@ -53,7 +69,7 @@ void Overlay::stop_translation(bool resume_scan) {
     if (translation_worker_.joinable()) translation_worker_.join();
     comparing_original_ = false;
     if (GetCapture() == hwnd_) ReleaseCapture();
-    translation_bitmaps_.clear();
+    clear_translation_preview();
     translation_result_ = {};
     translation_pending_ = false;
     tools_.in_place = tools_.translation_ready = false;
@@ -66,8 +82,10 @@ void Overlay::stop_translation(bool resume_scan) {
 void Overlay::complete_translation(WPARAM generation) {
     if (ended_ || generation != translation_generation_ || !translation_pending_) return;
     translation_worker_.join();
+    clear_translation_preview();
     translation_pending_ = false;
     tools_.translation_ready = !translation_result_.patches.empty();
+    if (!tools_.translation_ready) comparing_original_ = false;
     const auto suggest_review = [&](const wchar_t* zh, const wchar_t* en) {
         const auto key = canvas_key_name(canvas_keys()[canvas_index(CanvasAction::Translate)]);
         const auto caption = std::wstring(prefs_.label(zh, en)) + L" · Alt+" + key + prefs_.label(L" 双栏", L" opens review");
@@ -90,6 +108,28 @@ void Overlay::complete_translation(WPARAM generation) {
     else set_translation_status(L"按住对比 · 右键切语言 · Shift+Enter 复制译文", L"Hold to compare · Right-click for languages · Shift+Enter copies text");
 }
 
+void Overlay::receive_translation_progress(WPARAM generation) {
+    if (ended_ || generation != translation_generation_ || !translation_pending_) return;
+    ScreenshotTranslationProgress progress;
+    {
+        std::scoped_lock lock(translation_progress_mutex_);
+        progress = std::exchange(translation_progress_pending_, {});
+    }
+    if (!progress.completed) return;
+    translation_preview_.insert(translation_preview_.end(), std::make_move_iterator(progress.patches.begin()),
+                                std::make_move_iterator(progress.patches.end()));
+    auto caption = std::wstring(prefs_.label(L"正在翻译 ", L"Translating ")) + std::to_wstring(progress.completed) +
+        L" / " + std::to_wstring(progress.total) + prefs_.label(L" · Esc 取消", L" · Esc cancels");
+    set_translation_status(std::move(caption));
+}
+
+void Overlay::clear_translation_preview() {
+    // The worker has joined, so there can be no new preview patches in flight.
+    translation_progress_pending_ = {};
+    translation_preview_.clear();
+    translation_bitmaps_.clear();
+}
+
 void Overlay::set_translation_status(const wchar_t* zh, const wchar_t* en) {
     set_translation_status(zh ? prefs_.label(zh, en) : L"");
 }
@@ -101,14 +141,14 @@ void Overlay::set_translation_status(std::wstring caption) {
 }
 
 void Overlay::compare_original(bool original) {
-    if (!tools_.translation_ready || comparing_original_ == original) return;
+    if (!showing_translation() || comparing_original_ == original) return;
     comparing_original_ = original;
     invalidate(selection_);
 }
 
 void Overlay::paint_translation(Painter& pen) {
-    if (!tools_.translation_ready || comparing_original_) return;
-    const auto& patches = translation_result_.patches;
+    if (!showing_translation() || comparing_original_) return;
+    const auto& patches = tools_.translation_ready ? translation_result_.patches : translation_preview_;
     translation_bitmaps_.resize(patches.size());
     for (size_t i = 0; i < patches.size(); ++i) {
         auto& bitmap = translation_bitmaps_[i];

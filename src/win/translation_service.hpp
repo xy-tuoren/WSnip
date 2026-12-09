@@ -94,7 +94,8 @@ struct BlockTranslation {
 };
 
 bool split_translated_lines(std::wstring_view translation, std::span<const std::wstring> source, std::vector<std::wstring>& result);
+using BlockTranslationUpdate = std::function<void(size_t index, std::wstring_view text)>;
 BlockTranslation translate_blocks(const TranslationProfile& profile, std::span<const std::wstring> blocks,
-                                  std::wstring_view to, std::stop_token stop);
+                                  std::wstring_view to, std::stop_token stop, const BlockTranslationUpdate& update = {});
 
 } // namespace wsnip::win

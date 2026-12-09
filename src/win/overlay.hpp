@@ -13,6 +13,7 @@
 #include "win/window_capture.hpp"
 
 #include <memory>
+#include <mutex>
 #include <oleacc.h>
 #include <thread>
 
@@ -77,6 +78,7 @@ private:
     static constexpr UINT control_probe_done = WM_APP + 57;
     static constexpr UINT isolated_window_done = WM_APP + 58;
     static constexpr UINT viewport_render_done = WM_APP + 59;
+    static constexpr UINT translation_progress = WM_APP + 60;
     static constexpr UINT_PTR redaction_status_timer = 1;
     static constexpr UINT_PTR barcode_scan_timer = 2;
     static constexpr UINT_PTR visual_snap_timer = 3;
@@ -172,6 +174,9 @@ private:
     void start_translation(size_t language);
     void stop_translation(bool resume_scan = true);
     void complete_translation(WPARAM generation);
+    void receive_translation_progress(WPARAM generation);
+    void clear_translation_preview();
+    bool showing_translation() const { return tools_.translation_ready || !translation_preview_.empty(); }
     void set_translation_status(const wchar_t* zh, const wchar_t* en);
     void set_translation_status(std::wstring caption);
     void compare_original(bool original);
@@ -289,6 +294,9 @@ private:
     bool translation_pending_{}, comparing_original_{};
     std::wstring translation_status_;
     ScreenshotTranslation translation_result_;
+    std::mutex translation_progress_mutex_;
+    ScreenshotTranslationProgress translation_progress_pending_;
+    std::vector<TranslationPatch> translation_preview_;
     std::vector<ComPtr<ID2D1Bitmap>> translation_bitmaps_;
     std::jthread translation_worker_;
     Rect window_fallback_;

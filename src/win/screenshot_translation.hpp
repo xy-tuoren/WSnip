@@ -17,6 +17,13 @@ struct TranslationPatch {
     Image pixels;
 };
 
+struct ScreenshotTranslationProgress {
+    size_t completed{}, total{};
+    std::vector<TranslationPatch> patches;
+};
+
+using ScreenshotTranslationUpdate = std::function<void(ScreenshotTranslationProgress)>;
+
 struct ScreenshotTranslation {
     OcrStatus ocr{OcrStatus::Failed};
     TranslateResult service;
@@ -30,6 +37,7 @@ std::vector<TranslationPatch> render_translation_patches(const Image& image, std
     std::span<const std::wstring> translations, std::stop_token stop = {});
 void apply_translation_patches(Image& image, std::span<const TranslationPatch> patches);
 ScreenshotTranslation translate_screenshot(const Image& image, const TranslationProfile& profile, std::wstring_view ocr_language,
-                                            std::wstring_view target, std::stop_token stop);
+                                            std::wstring_view target, std::stop_token stop,
+                                            const ScreenshotTranslationUpdate& update = {});
 
 } // namespace wsnip::win

@@ -202,6 +202,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case redaction_done: complete_redaction(); return 0;
     case translation_done: complete_translation(wp); return 0;
+    case translation_progress: receive_translation_progress(wp); return 0;
     case control_probe_done: complete_control_probe(wp); return 0;
     case isolated_window_done: complete_isolated_window(); return 0;
     case viewport_render_done: complete_viewport_render(); return 0;
@@ -638,7 +639,7 @@ void Overlay::paint() {
         const bool moving = drag_ == Drag::MoveMark || drag_ == Drag::ResizeMark;
         if (!rounding || !intersect(selection_, clip).empty()) {
             const bool masked = rounding && rounded_corners_ &&
-                (!document_.marks().empty() || draft_ || tools_.watermark || tools_.translation_ready);
+                (!document_.marks().empty() || draft_ || tools_.watermark || showing_translation());
             if (masked) target.PushLayer(D2D1::LayerParameters(box(selection_), rounded_mask_.Get()), nullptr);
             draw_marks(pen, document_, *frozen_, selection_, effects_, draft_ ? &*draft_ : nullptr,
                        moving ? selected_ : std::nullopt, proxy_.empty() ? nullptr : &proxy_, viewport_.source);
@@ -720,7 +721,7 @@ void Overlay::press(Point mouse, bool double_click) {
         return;
     }
     if (tools_.in_place) {
-        if (selection_.contains(mouse) && tools_.translation_ready) { SetCapture(hwnd_); compare_original(true); }
+        if (selection_.contains(mouse) && showing_translation()) { SetCapture(hwnd_); compare_original(true); }
         return;
     }
     if (scaled_canvas() && !(scrollable() ? viewport_.visible : image_frame_).contains(mouse)) return;

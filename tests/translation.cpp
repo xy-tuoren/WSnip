@@ -2,6 +2,7 @@
 
 #include "win/formula_service.hpp"
 #include "win/screenshot_translation.hpp"
+#include "win/service_json.hpp"
 #include "win/translation_history.hpp"
 #include "win/translation_model_cache.hpp"
 #include "win/translation_profiles.hpp"
@@ -471,6 +472,47 @@ void block_response() {
         "Incomplete mapping must leave the screenshot unchanged");
     check(translate_blocks({}, blocks, L"English", {}).result.status == TranslateStatus::Disabled,
         "Screenshot translation also requires an enabled profile");
+}
+
+void streamed_block_progress() {
+    const std::vector<std::wstring> blocks{L"one", L"two"};
+    const auto delta = [](SOCKET client, std::string_view text) {
+        write_all(client, "data: {\"choices\":[{\"delta\":{\"content\":" + quote_json_utf8(text) + "}}]}\n\n");
+    };
+    std::atomic<bool> first_received{};
+    bool first_before_end = false;
+    Server server([&](SOCKET client) {
+        write_all(client, sse_headers);
+        delta(client, R"json( {"1":"second, } \)json");
+        delta(client, R"json("quoted\"", "0":"fir)json");
+        for (int i = 0; i < 100 && !first_received; ++i) std::this_thread::sleep_for(10ms);
+        first_before_end = first_received;
+        delta(client, "st\"}");
+        write_all(client, "data: [DONE]\n\n");
+    }, "");
+    std::vector<std::pair<size_t, std::wstring>> preview;
+    const auto update = [&](size_t index, std::wstring_view text) {
+        preview.emplace_back(index, text);
+        first_received = true;
+    };
+    const auto complete = translate_blocks(server.profile(), blocks, L"English", {}, update);
+    server.join();
+    const std::wstring quoted = L"second, } \"quoted\"";
+    check(server.request_received() && first_before_end &&
+          preview == std::vector<std::pair<size_t, std::wstring>>{{1, quoted}, {0, L"first"}},
+          "Stream previews contain only complete JSON strings and preserve their indexes and escapes");
+    check(complete.result.status == TranslateStatus::Complete && complete.blocks == std::vector<std::wstring>{L"first", quoted},
+          "The completed stream still validates and restores source order");
+    preview.clear();
+    Server missing([&](SOCKET client) {
+        write_all(client, sse_headers);
+        delta(client, R"json({"0":"first"})json");
+        write_all(client, "data: [DONE]\n\n");
+    }, "");
+    const auto incomplete = translate_blocks(missing.profile(), blocks, L"English", {}, update);
+    check(preview == std::vector<std::pair<size_t, std::wstring>>{{0, L"first"}} &&
+          incomplete.result.status == TranslateStatus::InvalidResponse && incomplete.blocks.empty(),
+          "An available preview cannot make an incomplete mapping exportable");
 }
 
 void deepl_translation() {
@@ -975,6 +1017,7 @@ int main() {
         transport_error();
         canceled_response();
         block_response();
+        streamed_block_progress();
         deepl_translation();
         microsoft_translation();
         signed_translation_tests();
