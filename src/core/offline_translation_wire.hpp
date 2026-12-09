@@ -18,7 +18,9 @@ inline constexpr size_t max_output_units = 48000;
 inline constexpr size_t max_input_bytes = max_input_units * 3;
 inline constexpr size_t max_output_bytes = max_output_units * 3;
 
-enum class Direction : uint32_t { EnglishToChinese, ChineseToEnglish };
+// The first two values remain compatible with the original component.
+enum class Direction : uint32_t { EnglishToChinese, ChineseToEnglish, EnglishToJapanese, JapaneseToEnglish,
+                                  EnglishToKorean, KoreanToEnglish };
 enum WorkerExit : uint32_t { WorkerComplete, WorkerMalformed, WorkerUnavailable, WorkerLimit, WorkerFailed };
 
 struct BlockList {

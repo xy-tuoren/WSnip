@@ -400,7 +400,7 @@ void Settings::build(bool keep_draft) {
         label(L"翻译协议", L"Translation protocol", {38, 174, 212, 202});
         choice(TranslationProtocolId, {215, 175, 703, 306},
                {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini", L"DeepL", L"Azure Translator",
-                prefs_.label(L"离线翻译（中英）", L"Offline translation (Chinese / English)")},
+                prefs_.label(L"离线翻译", L"Offline translation")},
                static_cast<int>(profile.protocol));
         check(TranslationEnabled, L"启用此服务", L"Enable this service", {38, 208, 420, 236}, profile.enabled);
         child(L"STATIC", L"", {38, 243, 212, 270}, SS_CENTERIMAGE, TranslationEndpointLabel);
@@ -424,8 +424,8 @@ void Settings::build(bool keep_draft) {
         SendMessageW(key_edit, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(prefs_.label(L"留空保留该接口的密钥", L"Leave blank to keep the saved key")));
         button(ClearTranslationKey, L"清除已存密钥", L"Clear saved key", {532, 315, 703, 343});
         EnableWindow(GetDlgItem(hwnd_, ClearTranslationKey), saved_service);
-        child(L"STATIC", prefs_.label(L"支持简体中文与英语。将对应架构的离线组件解压到 WSnip 程序旁，再运行语言包安装脚本。",
-              L"Translate between English and Simplified Chinese. Extract the component beside WSnip, then run its model installer."),
+        child(L"STATIC", prefs_.label(L"支持简体中文、英语、日语和韩语。将离线组件解压到 WSnip 程序旁，再安装所需语言包。",
+              L"Supports English, Simplified Chinese, Japanese, and Korean. Extract the component beside WSnip and install the language packs you need."),
               {38, 243, 703, 316}, SS_LEFT, OfflineSetupHint);
         child(L"STATIC", L"", {38, 353, 704, 380}, SS_CENTERIMAGE, TranslationPrivacy);
         set_protocol_fields(hwnd_, prefs_, profile.protocol);

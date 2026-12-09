@@ -12,4 +12,6 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 
 ## Models
 
-`InstallModels.ps1` installs the OPUS-MT translation models packaged for [Argos Translate](https://github.com/argosopentech/argospm-index), version 1.9. The original models by Jörg Tiedemann and Santhosh Thottingal are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the `README.md` retained with each pack and the [OPUS-MT paper](https://aclanthology.org/2020.eamt-1.61/).
+`InstallModels.ps1` installs models packaged for [Argos Translate](https://github.com/argosopentech/argospm-index). It uses version 1.9 for English–Chinese and version 1.1 for English–Japanese and English–Korean. It retains each pack's upstream `README.md` with its original notices and dataset credits.
+
+The Chinese packs use the original OPUS-MT models by Jörg Tiedemann and Santhosh Thottingal, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the [OPUS-MT paper](https://aclanthology.org/2020.eamt-1.61/).

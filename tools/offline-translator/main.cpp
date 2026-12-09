@@ -59,11 +59,11 @@ public:
 
     bool ready() const { return translator_ != nullptr; }
 
-    WorkerExit translate(std::string_view source, Direction direction, std::string& result) const {
+    WorkerExit translate(std::string_view source, bool separate_words, std::string& result) const {
         while (!source.empty()) {
             const auto end = source.find_first_of("\r\n");
             const auto line = source.substr(0, end);
-            const auto status = translate_line(line, direction, result);
+            const auto status = translate_line(line, separate_words, result);
             if (status != WorkerComplete) return status;
             source.remove_prefix(line.size());
             if (source.empty()) break;
@@ -81,7 +81,7 @@ private:
         return true;
     }
 
-    WorkerExit translate_line(std::string_view line, Direction direction, std::string& result) const {
+    WorkerExit translate_line(std::string_view line, bool separate_words, std::string& result) const {
         const auto first = line.find_first_not_of(" \t");
         if (first == line.npos) return append(result, line) ? WorkerComplete : WorkerLimit;
         const auto last = line.find_last_not_of(" \t");
@@ -116,7 +116,7 @@ private:
             const auto content = decoded.find_first_not_of(' ');
             if (content == decoded.npos) return WorkerFailed;
             if (content) decoded.erase(0, content);
-            if (offset && direction == Direction::ChineseToEnglish && !append(result, " ")) return WorkerLimit;
+            if (offset && separate_words && !append(result, " ")) return WorkerLimit;
             if (!append(result, decoded)) return WorkerLimit;
             offset = end;
         }
@@ -130,9 +130,14 @@ private:
 WorkerExit translate(TranslationTransfer& transfer) {
     if (transfer.version != protocol_version || !transfer.count || transfer.count > max_blocks) return WorkerMalformed;
     const wchar_t* pair{};
+    bool separate_words = true;
     switch (transfer.direction) {
-    case Direction::EnglishToChinese: pair = L"en-zh"; break;
+    case Direction::EnglishToChinese: pair = L"en-zh"; separate_words = false; break;
     case Direction::ChineseToEnglish: pair = L"zh-en"; break;
+    case Direction::EnglishToJapanese: pair = L"en-ja"; separate_words = false; break;
+    case Direction::JapaneseToEnglish: pair = L"ja-en"; break;
+    case Direction::EnglishToKorean: pair = L"en-ko"; break;
+    case Direction::KoreanToEnglish: pair = L"ko-en"; break;
     default: return WorkerMalformed;
     }
     std::array<std::string_view, max_blocks> inputs{};
@@ -147,7 +152,7 @@ WorkerExit translate(TranslationTransfer& transfer) {
     offset = 0;
     for (size_t i = 0; i < transfer.count; ++i) {
         std::string output;
-        const auto status = engine.translate(inputs[i], transfer.direction, output);
+        const auto status = engine.translate(inputs[i], separate_words, output);
         if (status != WorkerComplete) return status;
         if (!transfer.result.append(transfer.output, i, offset, output)) return WorkerLimit;
     }

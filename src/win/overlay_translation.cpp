@@ -77,7 +77,7 @@ void Overlay::complete_translation(WPARAM generation) {
     else if (translation_result_.service.status == TranslateStatus::OfflineUnavailable)
         set_translation_status(L"请检查离线组件和语言包 · Alt+Y 双栏", L"Check the offline component and language pack · Alt+Y opens review");
     else if (translation_result_.service.status == TranslateStatus::UnsupportedLanguage)
-        set_translation_status(L"请选择简体中文或英语", L"Choose English or Simplified Chinese");
+        set_translation_status(L"请选择离线支持的语种", L"Choose a supported offline language");
     else if (translation_result_.service.status != TranslateStatus::Complete)
         set_translation_status(L"未收到完整译文 · Alt+Y 双栏", L"Translation incomplete · Alt+Y opens review");
     else if (translation_result_.patches.size() < translation_result_.block_count)

@@ -66,9 +66,10 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item -Path dist/OfflineTranslation -Destination build/Release -Recurse
-          & build/Release/OfflineTranslation/InstallModels.ps1
+          & build/Release/OfflineTranslation/InstallModels.ps1 -Language All
           $env:WSNIP_OFFLINE_TESTS = '1'
-          ctest --test-dir build -C Release -R '^WSnipTranslationTests$' --timeout 90 --output-on-failure -V
+          $env:WSNIP_OFFLINE_MULTILINGUAL_TESTS = '1'
+          ctest --test-dir build -C Release -R '^WSnipTranslationTests$' --timeout 150 --output-on-failure -V
       - uses: actions/upload-artifact@v4
         with:
           name: WSnip-offline-translation-${{ matrix.arch }}

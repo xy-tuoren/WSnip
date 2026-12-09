@@ -378,7 +378,7 @@ void TranslateWindow::refresh_result_status() {
     case TranslateStatus::OfflineUnavailable:
         status(L"离线翻译不可用，请检查组件和语言包。", L"Offline translation unavailable. Check the component and language pack."); break;
     case TranslateStatus::UnsupportedLanguage:
-        status(L"离线翻译支持简体中文与英语互译。", L"Choose English and Simplified Chinese for offline translation."); break;
+        status(L"请为离线翻译选择不同的受支持语种。", L"Choose two different languages supported by offline translation."); break;
     }
 }
 

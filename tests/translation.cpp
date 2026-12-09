@@ -802,7 +802,8 @@ void offline_translation() {
     check(!valid_translation_profile(invalid) && !save_translation_key(invalid, L"fixture-key"),
           "Offline profiles reject endpoints and credentials");
     check(translate_text(offline, input, {}, L"French", {}, discard).status == TranslateStatus::UnsupportedLanguage &&
-          translate_text(offline, input, L"English", L"English", {}, discard).status == TranslateStatus::UnsupportedLanguage,
+          translate_text(offline, input, L"English", L"English", {}, discard).status == TranslateStatus::UnsupportedLanguage &&
+          translate_text(offline, L"This is a book.", {}, L"English", {}, discard).status == TranslateStatus::UnsupportedLanguage,
           "Reject unsupported and same-language offline pairs");
     if (!GetEnvironmentVariableW(L"WSNIP_OFFLINE_TESTS", nullptr, 0)) return;
 
@@ -830,6 +831,26 @@ void offline_translation() {
     check(stopped.result.status == TranslateStatus::Canceled && stopped.blocks.empty(), "Cancel a worker without returning partial text");
     std::cout << "Offline models in both directions, whitespace, paragraph order and cancellation passed ("
               << en_zh_ms << '/' << zh_en_ms << " ms cold)\n";
+
+    if (!GetEnvironmentVariableW(L"WSNIP_OFFLINE_MULTILINGUAL_TESTS", nullptr, 0)) return;
+    const auto expect_translation = [&](std::wstring_view original, std::wstring_view from, std::wstring_view to,
+                                        std::wstring_view expected, const char* description) {
+        std::wstring result;
+        const auto status = translate_text(offline, original, from, to, {}, [&](std::wstring_view part) { result.append(part); });
+        check(status.status == TranslateStatus::Complete && result.find(expected) != result.npos &&
+              result.find(L'\u2581') == result.npos, description);
+    };
+    expect_translation(L"This is a book.", L"English", L"Japanese", L"本です", "Translate English to Japanese offline");
+    expect_translation(L"これは本です。", {}, L"English", L"book", "Detect Japanese and translate it to English offline");
+    expect_translation(L"This is a book.", L"English", L"Korean", L"책", "Translate English to Korean offline");
+    expect_translation(L"이것은 책입니다.", {}, L"English", L"book", "Detect Korean and translate it to English offline");
+
+    const std::array japanese{std::wstring(L"ありがとうございます。"), std::wstring(L"これは本です。")};
+    const auto pivot = translate_blocks(offline, japanese, L"Korean", {});
+    check(pivot.result.status == TranslateStatus::Complete && pivot.blocks.size() == japanese.size() &&
+          pivot.blocks[0].find(L"감사") != message.npos && pivot.blocks[1].find(L"책") != message.npos,
+          "Translate Japanese screenshot paragraphs to Korean via English in source order");
+    std::cout << "Japanese and Korean offline models and two-pass block translation passed\n";
 }
 } // namespace
 

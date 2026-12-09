@@ -100,13 +100,13 @@ MP4 可以录制默认输出设备的系统声音、默认麦克风，或同时�
 
 使用微软翻译时，协议选「Azure Translator」，接口地址填 `https://api.cognitive.microsofttranslator.com/translate`，再填 Azure 订阅密钥。使用区域资源时，在「Azure 区域」填写资源所属区域，如 `eastus`。WSnip 会按所选语种生成请求参数。Azure Translator 支持文本翻译、截图双栏与原位翻译。
 
-#### 中英离线翻译
+#### 离线翻译
 
 1. 在仓库的 **Actions → Offline translation** 下载与 `WSnip.exe` 同架构的 `WSnip-offline-translation-x64` 或 `WSnip-offline-translation-ARM64`。把解压得到的 `OfflineTranslation` 文件夹放在 `WSnip.exe` 旁边。
-2. 在该文件夹打开 PowerShell，运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\InstallModels.ps1`。脚本下载并校验两份语言包，合计约 137 MiB。也可以预先下载 `translate-en_zh-1_9.argosmodel` 和 `translate-zh_en-1_9.argosmodel`，加 `-ArchiveFolder <存放目录>` 安装。
-3. 打开「设置 → 模型与服务」，新增服务并选「离线翻译（中英）」，填写服务名称，启用并保存。在文本或截图翻译窗口选择这个服务。要在原位翻译和「翻译并替换」中使用它，将它设为默认。选用简体中文和英语互译，源语言设为自动时按目标语言选用相反方向的模型。
+2. 在该文件夹打开 PowerShell，运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\InstallModels.ps1`。默认安装中英双向模型，下载约 137 MiB。加 `-Language Japanese` 或 `-Language Korean` 分别安装日英或韩英双向模型，每组下载约 227 MiB。用 `-Language All` 安装全部。已有安装包时，加 `-ArchiveFolder <存放目录>`，脚本会读本地 `.argosmodel` 文件并核对 SHA-256。
+3. 打开「设置 → 模型与服务」，新增服务并选「离线翻译」，填写服务名称，启用并保存。在文本或截图翻译窗口选择这个服务。要在原位翻译和「翻译并替换」中使用它，将它设为默认。
 
-翻译使用 OPUS-MT 语言包。WSnip 在每次翻译时启动本地推理进程，结束、取消或退出应用时释放它。语言包的出处和许可随组件及模型提供。
+支持简体中文、英语、日语和韩语。中、日、韩之间互译时，需要安装源语言和目标语言的模型包，译文经英语转译。源语言设为自动时，WSnip 根据字形判断语种。纯汉字的日语原文建议手动选日语。WSnip 按需启动本地推理进程，结束、取消或退出应用时释放它。模型出处见组件附带的第三方说明及语言包自带的说明。
 
 
 当前任务有至少两个已启用的服务时，可选择「并行翻译」或「并行处理」，再点击底部执行按钮。用「译文服务」或「结果服务」选择主结果，窗口有足够高度时可再选一个「对照服务」同时查看。主结果完成后可以直接复制或朗读，停止会取消仍在运行的请求。
@@ -141,7 +141,7 @@ MP4 可以录制默认输出设备的系统声音、默认麦克风，或同时�
 
 截图、离线识字、公式基础转换、离线查词和扫码在本机处理。`Ctrl+D` 只读取所选词典文件。词典路径保存在当前 Windows 用户的注册表中，可从「离线词典」菜单取消关联。扫码菜单的「打开链接」会交给系统浏览器或相应应用。
 
-运行 `InstallModels.ps1` 时，安装脚本从 Argos 下载中英语言包，也可从本地文件安装。正式翻译时，离线服务在电脑本地处理原文和译文。并行翻译会调用本次选择的其他已启用服务。
+运行 `InstallModels.ps1` 时，安装脚本从 Argos 下载所选语言包，也可从本地文件安装。离线服务在电脑本地处理原文和译文。并行翻译会调用本次选择的其他已启用服务。
 
 打开更新窗口后，点击「立即检查」才会向本仓库的 GitHub API 请求稳定版本元数据。自动检查默认关闭，可在同一窗口开启或关闭。请求携带 WSnip 标识，已取得版本元数据时可附带 GitHub 的 ETag。检查无需登录。只有点击「下载更新」才会请求对应架构的 GitHub 安装文件。应用校验大小、SHA-256、架构、版本和发布签名。Windows 可能联网检查签名证书。安装需再次点击「安装并重启」。
 
