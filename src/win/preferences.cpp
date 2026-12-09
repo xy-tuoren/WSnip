@@ -4,7 +4,8 @@ namespace wsnip::win {
 namespace {
 constexpr auto product_key = L"Software\\WSnip";
 constexpr auto startup_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr std::array value_names{L"Region", L"Pin", L"Fullscreen", L"Delay", L"LastRegion", L"TogglePins", L"Recording", L"Shelf"};
+constexpr std::array value_names{L"Region", L"Pin", L"Fullscreen", L"Delay", L"LastRegion", L"TogglePins", L"Recording", L"Shelf", L"Translation"};
+static_assert(value_names.size() == default_hotkeys.size());
 
 DWORD read_number(const wchar_t* name, DWORD fallback) {
     DWORD value{}, bytes = sizeof(value);
@@ -33,6 +34,9 @@ void Preferences::load() {
     recording_cursor = read_number(L"RecordingCursor", 1) != 0;
     ocr_presentation = static_cast<OcrPresentation>(std::min<DWORD>(2, read_number(L"OcrPresentation", 0)));
     ocr_language = static_cast<OcrLanguage>(std::min<DWORD>(2, read_number(L"OcrLanguage", 0)));
+    translation.endpoint = read_string(L"TranslationEndpoint", translation_endpoint_limit + 1);
+    translation.model = read_string(L"TranslationModel", translation_model_limit + 1);
+    translation.enabled = read_number(L"TranslationEnabled", 0) != 0;
     delay_seconds = static_cast<int>(std::clamp<DWORD>(read_number(L"DelaySeconds", 3), 1, 60));
     format = static_cast<ImageFormat>(std::min<DWORD>(3, read_number(L"ImageFormat", 0)));
     folder = read_string(L"SaveFolder", 32768);
@@ -66,6 +70,9 @@ void Preferences::save() const {
     number(L"RecordingCursor", recording_cursor);
     number(L"OcrPresentation", static_cast<DWORD>(ocr_presentation));
     number(L"OcrLanguage", static_cast<DWORD>(ocr_language));
+    number(L"TranslationEnabled", translation.enabled);
+    string(L"TranslationEndpoint", translation.endpoint);
+    string(L"TranslationModel", translation.model);
     number(L"DelaySeconds", static_cast<DWORD>(delay_seconds));
     number(L"ImageFormat", static_cast<DWORD>(format));
     string(L"SaveFolder", folder.native());

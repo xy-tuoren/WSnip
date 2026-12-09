@@ -1,13 +1,14 @@
 #pragma once
 
 #include "win/image_io.hpp"
+#include "win/translation_service.hpp"
 #include "core/ocr.hpp"
 
 namespace wsnip::win {
 
 enum class Language { System, Chinese, English };
 enum class OcrLanguage { Profile, Chinese, English };
-enum class Shortcut { Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Shelf, Count };
+enum class Shortcut { Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Shelf, Translation, Count };
 
 struct Hotkey {
     UINT modifiers{};
@@ -20,6 +21,7 @@ inline constexpr std::array default_hotkeys{
     Hotkey{MOD_CONTROL | MOD_ALT, 'S'}, Hotkey{MOD_CONTROL | MOD_ALT, 'W'},
     Hotkey{MOD_CONTROL | MOD_ALT, 'F'}, Hotkey{MOD_CONTROL | MOD_ALT, 'P'},
     Hotkey{MOD_CONTROL | MOD_ALT, 'R'}, Hotkey{MOD_CONTROL | MOD_ALT, 'Q'},
+    Hotkey{MOD_CONTROL | MOD_ALT, 'X'},
 };
 
 struct Preferences {
@@ -31,6 +33,7 @@ struct Preferences {
     bool recording_cursor{true};
     OcrPresentation ocr_presentation{OcrPresentation::Automatic};
     OcrLanguage ocr_language{OcrLanguage::Profile};
+    TranslationProfile translation;
     int delay_seconds{3};
     ImageFormat format{ImageFormat::PNG};
     std::filesystem::path folder;

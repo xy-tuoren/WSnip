@@ -72,9 +72,11 @@ add_library(wsnip_win STATIC
     src/win/selection_view.cpp
     src/win/shelf_items.cpp
     src/win/text_note.cpp
+    src/win/translation_selection.cpp
+    src/win/translation_service.cpp
     src/win/annotation_view.cpp
 )
-target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject)
+target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt oleaut32)
 target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 
 add_executable(WSnip WIN32
@@ -104,6 +106,7 @@ add_executable(WSnip WIN32
     src/win/pin.cpp
     src/win/shelf.cpp
     src/win/settings.cpp
+    src/win/translate_window.cpp
     resources/wsnip.rc
 )
 target_include_directories(WSnip PRIVATE resources)
@@ -157,6 +160,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipOcrTests COMMAND WSnipOcrTests)
     set_tests_properties(WSnipOcrTests PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+    add_executable(WSnipTranslationTests tests/translation.cpp)
+    target_link_libraries(WSnipTranslationTests PRIVATE wsnip_win ws2_32)
+    if(MINGW)
+        target_link_options(WSnipTranslationTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipTranslationTests COMMAND WSnipTranslationTests)
+    set_tests_properties(WSnipTranslationTests PROPERTIES TIMEOUT 20)
     add_executable(WSnipBarcodeTests tests/barcode.cpp)
     target_link_libraries(WSnipBarcodeTests PRIVATE wsnip_win)
     if(MINGW)
@@ -165,7 +175,7 @@ if(BUILD_TESTING)
     add_test(NAME WSnipBarcodeTests COMMAND WSnipBarcodeTests "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/barcodes.png")
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

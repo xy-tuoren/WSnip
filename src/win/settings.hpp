@@ -11,7 +11,7 @@ public:
     using RegisterShortcut = std::function<bool(size_t, Hotkey)>;
     Settings(HWND host, Preferences& preferences, RegisterShortcut register_shortcut);
     ~Settings();
-    bool open();
+    bool open(int tab = -1);
     HWND window() const { return hwnd_; }
 
 private:

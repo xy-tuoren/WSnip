@@ -15,12 +15,14 @@ constexpr int height = 477;
 constexpr auto use_dark_caption = 20u;
 enum ControlId {
     Tabs = 90, AppearanceId, LanguageId, SnapId, HintsId, LaunchId, DelayId, FormatId, FolderId, BrowseId, OpenFolderId, WatermarkId,
-    ResetId, CloseId, RecordingCursorId, OcrPresentationId, OcrLanguageId, ShortcutFirst = 140,
+    ResetId, CloseId, RecordingCursorId, OcrPresentationId, OcrLanguageId, TranslationEnabled, TranslationEndpoint,
+    TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
-constexpr std::array shortcut_zh{L"区域截图", L"桌面贴图", L"截取当前显示器", L"延时截图", L"重截上次选区", L"显示 / 隐藏贴图", L"区域录屏", L"顶部暂存架"};
-constexpr std::array shortcut_en{L"Region capture", L"Pin to desktop", L"Capture current display", L"Delayed capture", L"Repeat last region", L"Show / hide pins", L"Region recording", L"Capture shelf"};
+constexpr std::array shortcut_zh{L"区域截图", L"桌面贴图", L"截取当前显示器", L"延时截图", L"重截上次选区", L"显示 / 隐藏贴图", L"区域录屏", L"顶部暂存架", L"划词与文本翻译"};
+constexpr std::array shortcut_en{L"Region capture", L"Pin to desktop", L"Capture current display", L"Delayed capture", L"Repeat last region", L"Show / hide pins", L"Region recording", L"Capture shelf", L"Text translation"};
+static_assert(shortcut_en.size() == default_hotkeys.size() && shortcut_zh.size() == default_hotkeys.size());
 
 UINT hotkey_flags(UINT native) {
     UINT result = 0;
@@ -50,8 +52,11 @@ Settings::~Settings() {
 
 int Settings::units(int value) const { return dip(value, dpi_); }
 
-bool Settings::open() {
+bool Settings::open(int tab) {
+    const bool change_tab = tab >= 0 && tab != selected_tab_;
+    if (change_tab) selected_tab_ = tab;
     if (hwnd_) {
+        if (change_tab) build();
         ShowWindow(hwnd_, SW_RESTORE);
         SetForegroundWindow(hwnd_);
         return true;
@@ -170,6 +175,17 @@ void Settings::button(int id, const wchar_t* zh, const wchar_t* en, Rect area) {
 
 void Settings::build() {
     building_ = true;
+    const bool keep_translation_draft = selected_tab_ == 3 && GetDlgItem(hwnd_, TranslationEndpoint);
+    auto profile = prefs_.translation;
+    wchar_t endpoint[translation_endpoint_limit + 1]{}, model[translation_model_limit + 1]{}, key[translation_key_limit + 1]{};
+    if (keep_translation_draft) {
+        GetDlgItemTextW(hwnd_, TranslationEndpoint, endpoint, static_cast<int>(std::size(endpoint)));
+        GetDlgItemTextW(hwnd_, TranslationModel, model, static_cast<int>(std::size(model)));
+        GetDlgItemTextW(hwnd_, TranslationKey, key, static_cast<int>(std::size(key)));
+        profile.endpoint = endpoint;
+        profile.model = model;
+        profile.enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
+    }
     for (auto it = children_.rbegin(); it != children_.rend(); ++it) DestroyWindow(it->window);
     children_.clear();
     tab_ = folder_ = watermark_ = nullptr;
@@ -219,7 +235,7 @@ void Settings::build() {
     } else if (selected_tab_ == 1) {
         const auto& labels = prefs_.chinese() ? shortcut_zh : shortcut_en;
         for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
-            const int top = 110 + i * 40;
+            const int top = 110 + i * 35;
             child(L"STATIC", labels[i], {38, top, 271, top + 26}, SS_CENTERIMAGE);
             const auto control = child(HOTKEY_CLASSW, L"", {287, top, 526, top + 26}, WS_TABSTOP,
                                        ShortcutFirst + i, WS_EX_CLIENTEDGE);
@@ -238,9 +254,30 @@ void Settings::build() {
         label(L"按住 Alt 可临时切换展示方式。识字使用已安装的 Windows 语言包。",
               L"Hold Alt to switch modes. OCR uses the installed Windows language packs.", {38, 204, 698, 236});
     } else {
-        label(L"离线模型与云服务配置仍在移植。", L"Offline engines and cloud provider settings are in development.",
-              {38, 112, 698, 145});
+        label(L"文本翻译 · Chat Completions", L"Text translation · Chat Completions", {38, 102, 700, 130});
+        check(TranslationEnabled, L"启用联网翻译", L"Enable online translation", {38, 134, 420, 162}, profile.enabled);
+        label(L"完整接口地址", L"Full endpoint URL", {38, 172, 212, 201});
+        const auto url = child(L"EDIT", profile.endpoint.c_str(), {215, 173, 703, 199}, WS_TABSTOP | ES_AUTOHSCROLL,
+            TranslationEndpoint, WS_EX_CLIENTEDGE);
+        SendMessageW(url, EM_SETLIMITTEXT, translation_endpoint_limit, 0);
+        SendMessageW(url, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"https://…/v1/chat/completions"));
+        label(L"模型名称", L"Model", {38, 211, 212, 239});
+        const auto model_edit = child(L"EDIT", profile.model.c_str(), {215, 212, 703, 238}, WS_TABSTOP | ES_AUTOHSCROLL,
+            TranslationModel, WS_EX_CLIENTEDGE);
+        SendMessageW(model_edit, EM_SETLIMITTEXT, translation_model_limit, 0);
+        label(L"API Key（如需）", L"API key (if required)", {38, 251, 212, 279});
+        const auto key_edit = child(L"EDIT", key, {215, 252, 534, 278}, WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+            TranslationKey, WS_EX_CLIENTEDGE);
+        SendMessageW(key_edit, EM_SETLIMITTEXT, translation_key_limit, 0);
+        SendMessageW(key_edit, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(prefs_.label(L"留空保留该接口的密钥", L"Leave blank to keep the saved key")));
+        button(ClearTranslationKey, L"清除已存密钥", L"Clear saved key", {545, 251, 702, 279});
+        label(L"点击翻译时，原文会发送到这里配置的服务。", L"Translate sends the source text to the service configured here.",
+              {38, 294, 704, 322});
+        child(L"STATIC", prefs_.label(L"应用更改后会保存配置。", L"Choose Save service to apply changes."),
+              {38, 350, 540, 379}, SS_CENTERIMAGE | SS_ENDELLIPSIS, TranslationStatus);
+        button(SaveTranslation, L"保存服务", L"Save service", {548, 350, 703, 379});
     }
+    SecureZeroMemory(key, sizeof(key));
     button(CloseId, L"关闭", L"Close", {638, 435, 727, 464});
     building_ = false;
     InvalidateRect(hwnd_, nullptr, FALSE);
@@ -292,6 +329,39 @@ void Settings::command(int id, int notice, HWND control) {
         PostMessageW(hwnd_, WM_APP + 41, 0, 0);
         if (!success) MessageBoxW(hwnd_, prefs_.label(L"部分默认组合键已被占用。", L"Some default shortcuts are already in use."),
                                   L"WSnip", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (notice == BN_CLICKED && (id == SaveTranslation || id == ClearTranslationKey)) {
+        wchar_t endpoint[translation_endpoint_limit + 1]{};
+        GetDlgItemTextW(hwnd_, TranslationEndpoint, endpoint, static_cast<int>(std::size(endpoint)));
+        const auto status = GetDlgItem(hwnd_, TranslationStatus);
+        const auto message = [&](const wchar_t* zh, const wchar_t* en) { SetWindowTextW(status, prefs_.label(zh, en)); };
+        if (id == ClearTranslationKey) {
+            if (clear_translation_key()) {
+                SetDlgItemTextW(hwnd_, TranslationKey, L"");
+                SendDlgItemMessageW(hwnd_, TranslationKey, EM_EMPTYUNDOBUFFER, 0, 0);
+                message(L"已清除翻译密钥。", L"The saved translation key was cleared.");
+            } else message(L"无法从凭据管理器清除密钥。", L"Couldn't clear the key from Credential Manager.");
+            return;
+        }
+        wchar_t model[translation_model_limit + 1]{};
+        GetDlgItemTextW(hwnd_, TranslationModel, model, static_cast<int>(std::size(model)));
+        const bool enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
+        TranslationProfile updated{enabled, endpoint, model};
+        if (updated.enabled && !valid_translation_profile(updated)) {
+            message(L"请输入 HTTPS 接口地址与模型名称。", L"Enter an HTTPS endpoint URL and a model name.");
+            return;
+        }
+        wchar_t key[translation_key_limit + 1]{};
+        GetDlgItemTextW(hwnd_, TranslationKey, key, static_cast<int>(std::size(key)));
+        const bool saved = !*key || save_translation_key(updated.endpoint, key);
+        SecureZeroMemory(key, sizeof(key));
+        if (!saved) { message(L"无法保存密钥，请核对地址和密钥。", L"Couldn't save the key. Check the endpoint and API key."); return; }
+        SetDlgItemTextW(hwnd_, TranslationKey, L"");
+        SendDlgItemMessageW(hwnd_, TranslationKey, EM_EMPTYUNDOBUFFER, 0, 0);
+        prefs_.translation = std::move(updated);
+        prefs_.save();
+        message(L"翻译服务已保存。", L"Translation service saved.");
         return;
     }
     if (notice == CBN_SELCHANGE) {

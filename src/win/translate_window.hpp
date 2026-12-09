@@ -1,0 +1,55 @@
+#pragma once
+
+#include "win/preferences.hpp"
+#include "win/translation_service.hpp"
+
+#include <mutex>
+#include <thread>
+
+namespace wsnip::win {
+
+inline constexpr UINT translate_window_closed = WM_APP + 55;
+
+class TranslateWindow {
+public:
+    TranslateWindow(HWND host, const Preferences& prefs);
+    ~TranslateWindow();
+    bool open(HWND foreground, Point anchor);
+    bool route(MSG& message);
+    HWND window() const { return window_; }
+    void activate();
+
+private:
+    enum class Job { Idle, Selection, Translation };
+    static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
+    LRESULT message(UINT, WPARAM, LPARAM);
+    void layout();
+    void appearance();
+    void set_busy(bool running);
+    void invalidate_result();
+    void start();
+    void copy();
+    void receive_chunk(std::wstring_view);
+    void drain();
+    void finished();
+    void status(const wchar_t* zh, const wchar_t* en);
+    void close();
+
+    HWND host_{};
+    const Preferences& prefs_;
+    HWND window_{};
+    HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};
+    HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, settings_{}, translate_{}, copy_{}, close_{};
+    HFONT font_{};
+    HBRUSH panel_{}, field_{};
+    COLORREF ink_{}, panel_color_{}, field_color_{};
+    int dpi_{96};
+    bool closing_{}, translated_ready_{}, previous_cr_{};
+    Job job_{Job::Idle};
+    std::mutex chunks_mutex_;
+    std::wstring pending_, output_, selection_;
+    TranslateResult result_;
+    std::jthread worker_;
+};
+
+} // namespace wsnip::win

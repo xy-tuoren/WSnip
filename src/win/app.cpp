@@ -13,6 +13,7 @@
 #include "win/settings.hpp"
 #include "win/shelf.hpp"
 #include "win/text_note.hpp"
+#include "win/translate_window.hpp"
 
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -36,7 +37,7 @@ constexpr int initial_countdown_size = 82;
 #endif
 
 enum class Command : UINT { None, Region, NewPin, PastePin, OpenImage, Fullscreen, Delay, Repeat, TogglePins,
-                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr, Formula };
+                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr, Formula, Translation };
 
 struct Arguments {
     Command command{Command::None};
@@ -60,6 +61,7 @@ Arguments read_arguments() {
         else if (flag == L"--record") result.command = Command::Record;
         else if (flag == L"--ocr") result.command = Command::Ocr;
         else if (flag == L"--formula") result.command = Command::Formula;
+        else if (flag == L"--translate") result.command = Command::Translation;
         else if (flag == L"--settings") result.command = Command::Settings;
         else if (flag == L"--shelf") result.command = Command::OpenShelf;
         else if (!flag.empty() && flag.front() != L'-') {
@@ -99,6 +101,7 @@ public:
         shelf_.reset();
         collage_.reset();
         ocr_.reset();
+        translate_.reset();
         pins_.clear();
         if (countdown_) DestroyWindow(countdown_);
         if (host_) DestroyWindow(host_);
@@ -119,7 +122,8 @@ private:
     void delayed_capture();
     void end_countdown(bool capture);
     void paint_countdown(HWND window);
-    void open_settings();
+    void open_settings(int tab = -1);
+    void open_translation();
     void toggle_shelf();
     bool open_collage(std::vector<CollageSource> sources);
     void finish_overlay();
@@ -154,6 +158,7 @@ private:
     std::unique_ptr<Shelf> shelf_;
     std::unique_ptr<CollageStudio> collage_;
     std::unique_ptr<OcrWindow> ocr_;
+    std::unique_ptr<TranslateWindow> translate_;
     std::vector<std::unique_ptr<Pin>> pins_;
     std::array<bool, default_hotkeys.size()> registered_{};
     Rect last_;
@@ -203,6 +208,7 @@ int App::run(const Arguments& args) {
         if (collage_ && collage_->route(msg)) continue;
         if (history_preview_ && history_preview_->route(msg)) continue;
         if (ocr_ && ocr_->route(msg)) continue;
+        if (translate_ && translate_->route(msg)) continue;
         const auto dialog = settings_ ? settings_->window() : nullptr;
         const bool for_dialog = dialog && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd));
         if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
@@ -251,7 +257,8 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_HOTKEY: {
         constexpr std::array commands{Command::Region, Command::NewPin, Command::Fullscreen,
-                                      Command::Delay, Command::Repeat, Command::TogglePins, Command::Record, Command::OpenShelf};
+                                      Command::Delay, Command::Repeat, Command::TogglePins, Command::Record, Command::OpenShelf, Command::Translation};
+        static_assert(commands.size() == default_hotkeys.size());
         if (wp >= shortcut_base && wp - shortcut_base < commands.size()) act(commands[wp - shortcut_base]);
         return 0;
     }
@@ -309,8 +316,12 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     case history_preview_closed:
         if (history_preview_ && history_preview_->window() == reinterpret_cast<HWND>(lp)) history_preview_.reset();
         return 0;
+    case translate_window_closed:
+        if (translate_ && translate_->window() == reinterpret_cast<HWND>(lp)) translate_.reset();
+        return 0;
+    case translation_settings: open_settings(3); return 0;
     case instance_command:
-        if (wp <= static_cast<WPARAM>(Command::Formula)) act(static_cast<Command>(wp));
+        if (wp <= static_cast<WPARAM>(Command::Translation)) act(static_cast<Command>(wp));
         return 0;
     case WM_COPYDATA: {
         const auto data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
@@ -382,6 +393,7 @@ void App::menu(Point location) {
     entry(Command::OpenShelf, L"顶部暂存架", L"Capture shelf");
     entry(Command::Ocr, L"截图识字", L"Capture text (OCR)");
     entry(Command::Formula, L"公式转 LaTeX", L"Formula to LaTeX");
+    entry(Command::Translation, L"划词与文本翻译", L"Text translation");
     HistoryMenu history_menu(popup, history_, prefs_, monitor_dpi(location));
     entry(Command::Settings, L"设置…", L"Settings…");
     entry(Command::Quit, L"退出 WSnip", L"Quit WSnip");
@@ -458,6 +470,7 @@ void App::act(Command command) {
     case Command::OpenShelf: toggle_shelf(); break;
     case Command::Ocr: start_capture(false, false, Output::Ocr); break;
     case Command::Formula: start_capture(false, false, Output::Formula); break;
+    case Command::Translation: open_translation(); break;
     case Command::PastePin: {
         auto image = paste_image(host_);
         if (image.empty()) image = render_text_note(clipboard_text(host_), prefs_.chinese());
@@ -531,11 +544,19 @@ bool App::open_collage(std::vector<CollageSource> sources) {
     return true;
 }
 
-void App::open_settings() {
+void App::open_translation() {
+    if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
+    if (translate_) { translate_->activate(); return; }
+    auto window = std::make_unique<TranslateWindow>(host_, prefs_);
+    if (window->open(GetForegroundWindow(), screen_cursor())) translate_ = std::move(window);
+    else report(L"无法打开翻译窗口。", L"Couldn't open text translation.");
+}
+
+void App::open_settings(int tab) {
     if (!settings_) {
         settings_ = std::make_unique<win::Settings>(host_, prefs_, [this](size_t i, Hotkey key) { return register_shortcut(i, key); });
     }
-    if (!settings_->open()) settings_.reset();
+    if (!settings_->open(tab)) settings_.reset();
 }
 
 void App::finish_overlay() {

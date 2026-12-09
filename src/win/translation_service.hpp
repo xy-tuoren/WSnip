@@ -1,0 +1,47 @@
+#pragma once
+
+#include <windows.h>
+
+#include <functional>
+#include <stop_token>
+#include <string>
+#include <string_view>
+
+namespace wsnip::win {
+
+inline constexpr int translation_text_limit = 12000;
+inline constexpr int translation_endpoint_limit = 2048;
+inline constexpr int translation_model_limit = 128;
+inline constexpr int translation_key_limit = 1200;
+
+struct TranslationProfile {
+    bool enabled{};
+    std::wstring endpoint;
+    std::wstring model;
+};
+
+struct TranslationLanguage { const wchar_t* zh; const wchar_t* en; };
+inline constexpr TranslationLanguage translation_languages[] = {
+    {L"简体中文", L"Simplified Chinese"}, {L"英语", L"English"}, {L"繁體中文", L"Traditional Chinese"},
+    {L"日语", L"Japanese"}, {L"韩语", L"Korean"}, {L"法语", L"French"}, {L"德语", L"German"},
+    {L"西班牙语", L"Spanish"}, {L"俄语", L"Russian"}, {L"葡萄牙语", L"Portuguese"},
+};
+
+bool valid_translation_profile(const TranslationProfile& profile);
+bool save_translation_key(std::wstring_view endpoint, std::wstring_view key);
+bool clear_translation_key();
+
+enum class TranslateStatus { Complete, Canceled, Disabled, InvalidProfile, Network, HttpError, InvalidResponse, Limit };
+struct TranslateResult {
+    TranslateStatus status{TranslateStatus::Network};
+    unsigned http_status{};
+};
+
+using TranslationUpdate = std::function<void(std::wstring_view)>;
+TranslateResult translate_text(const TranslationProfile& profile, std::wstring_view text, std::wstring_view from,
+                               std::wstring_view to, std::stop_token stop, const TranslationUpdate& update);
+
+// Reads only the focus that existed when the command was invoked. Runs on a worker.
+std::wstring selected_text(HWND foreground_window);
+
+} // namespace wsnip::win
