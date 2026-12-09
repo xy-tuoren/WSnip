@@ -18,6 +18,7 @@
 #include "win/text_note.hpp"
 
 #include <array>
+#include <cmath>
 #include <shlobj.h>
 #include <fstream>
 #include <iostream>
@@ -850,6 +851,59 @@ void tiled_annotation_export() {
     cancel.request_stop();
     check(render_export(graphics, wide, clip, document, {}, cancel.get_token()).empty(), "Canceled export has no partial image");
 }
+
+void capture_watermark() {
+    SYSTEMTIME date{};
+    date.wYear = 2026;
+    date.wMonth = 1;
+    date.wDay = 9;
+    auto preset = WatermarkPreset{};
+    preset.include_date = true;
+    const auto dated = resolve_watermark(L"  测试\n图片  ", preset, date);
+    check(dated.text == L"测试 图片 · 2026-01-09" && resolve_watermark(L"  ", {}, date).text == L"WSnip",
+          "Capture watermark text and local date format");
+    check(watermark_size_scale(40) == 1 && watermark_size_scale(0) == watermark_size_scale(1) &&
+          watermark_size_scale(101) == watermark_size_scale(100), "Size scale keeps the default and clamps outliers");
+    for (int level = 2; level <= 100; ++level)
+        check(watermark_size_scale(level) > watermark_size_scale(level - 1), "Size slider levels are strictly increasing");
+
+    Graphics graphics;
+    check(graphics.open(), "Open watermark renderer");
+    const Image light(400, 250, 0xffeeeeee);
+    const Image dark(400, 250, 0xff111111);
+    const Rect selection{13, 9, 386, 235};
+    preset = {WatermarkMode::Corner, 60, 100, false};
+    auto watermark = resolve_watermark(L"WSnip", preset, date);
+    const auto corner = render_export(graphics, light, selection, {}, {0, watermark});
+    check(corner.bounds() == Rect{0, 0, selection.width(), selection.height()} && corner.row(40)[40] == 0xffeeeeee,
+          "Corner watermark stays near the bottom right without changing the crop");
+    const auto darkest = std::ranges::min(corner.pixels());
+    check((darkest & 255) < 90, "A bright capture uses dark watermark glyphs");
+    const auto inverted = render_export(graphics, dark, selection, {}, {0, watermark});
+    check(!inverted.empty() && (std::ranges::max(inverted.pixels()) & 255) > 190, "A dark capture uses light watermark glyphs");
+    watermark.preset.opacity = 15;
+    const auto faded = render_export(graphics, light, selection, {}, {0, watermark});
+    check(!faded.empty() && (std::ranges::min(faded.pixels()) & 255) > 160 && !std::ranges::equal(faded.pixels(), corner.pixels()),
+          "The opacity control changes the exported pixels");
+
+    const Image wide(4300, 230, 0xffeeeeee);
+    const Rect crop{17, 7, 4295, 225};
+    watermark.preset = {WatermarkMode::Tiled, 55, 100, false};
+    const auto layout = layout_watermark(graphics, wide, crop, watermark);
+    const auto tiled = render_export(graphics, wide, crop, {}, {0, watermark});
+    check(tiled.width() == crop.width() && tiled.height() == crop.height(), "Watermark preserves output across render tiles");
+    const int step = std::max(48, layout.label.x + static_cast<int>(std::ceil(layout.size * 2.8f)));
+    size_t marked{}, different{};
+    for (int y = 0; y < tiled.height(); ++y) {
+        for (int x = 4086; x < 4106; ++x) {
+            const auto left = static_cast<int>(tiled.row(y)[x - step] & 255);
+            const auto seam = static_cast<int>(tiled.row(y)[x] & 255);
+            if (seam < 230) ++marked;
+            if (std::abs(left - seam) > 6) ++different;
+        }
+    }
+    check(marked > 30 && different < 12, "Diagonal watermark repeats carry their phase through the render seam");
+}
 } // namespace
 
 int main() {
@@ -879,6 +933,7 @@ int main() {
         layout();
         native_render();
         tiled_annotation_export();
+        capture_watermark();
         std::cout << "WSnip tests passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -65,7 +65,8 @@ void Preferences::load() {
         folder = read_string(L"SaveFolder", 32768);
         image_template = read_string(L"ImageFilenameTemplate", image_template_limit + 1);
         if (image_template.empty()) image_template = default_image_template;
-        auto mark = read_string(L"Watermark", 121);
+        watermark_preset = {};
+        auto mark = read_string(L"Watermark", watermark_text_limit + 1);
         if (!mark.empty()) watermark = std::move(mark);
         for (size_t i = 0; i < hotkeys.size(); ++i) {
             const auto value = read_number(value_names[i], MAKELONG(hotkeys[i].key, hotkeys[i].modifiers));

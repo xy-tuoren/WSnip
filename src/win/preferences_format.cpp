@@ -107,7 +107,7 @@ bool read_hotkeys(json::IJsonObject& object, std::array<Hotkey, default_hotkeys.
 } // namespace
 
 std::string encode_preferences(const Preferences& settings, PreferencesScope scope) {
-    if (!valid_string(settings.image_template, image_template_limit) || !valid_string(settings.watermark, 120) ||
+    if (!valid_string(settings.image_template, image_template_limit) || !valid_string(settings.watermark, watermark_text_limit) ||
         (scope == PreferencesScope::Local && !valid_string(settings.folder.native(), 32767))) return {};
     JsonWriter output;
     output.number("appearance", settings.appearance);
@@ -129,6 +129,10 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("imageFormat", settings.format);
     output.string("imageTemplate", settings.image_template);
     output.string("watermark", settings.watermark);
+    output.number("watermarkMode", settings.watermark_preset.mode);
+    output.number("watermarkSizeLevel", settings.watermark_preset.size_level);
+    output.number("watermarkOpacity", settings.watermark_preset.opacity);
+    output.boolean("watermarkDate", settings.watermark_preset.include_date);
     if (scope == PreferencesScope::Local) output.string("folder", settings.folder.native());
     output.field("hotkeys");
     output.bytes += '[';
@@ -173,15 +177,24 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         !input.number(L"quickPreview", 0, static_cast<int>(QuickPreviewMode::All), draft.quick_preview) ||
         !input.number(L"imageFormat", 0, static_cast<int>(ImageFormat::AVIF), draft.format) ||
         !input.string(L"imageTemplate", image_template_limit, draft.image_template) ||
-        !input.string(L"watermark", 120, draft.watermark) ||
+        !input.string(L"watermark", watermark_text_limit, draft.watermark) ||
         !read_hotkeys(*object.Get(), draft.hotkeys)) return false;
     using JsonMap = ABI::Windows::Foundation::Collections::IMap<HSTRING, json::IJsonValue*>;
-    const HString shelf_key(L"shelfTrigger");
     ComPtr<JsonMap> fields;
-    ::boolean has_shelf_trigger{};
+    if (FAILED(object.As(&fields))) return false;
+    const auto optional = [&](const wchar_t* name, auto read) {
+        const HString key(name);
+        ::boolean present{};
+        return SUCCEEDED(fields->HasKey(key.value, &present)) && (!present || read());
+    };
     draft.shelf_trigger = ShelfTrigger::Manual;
-    if (FAILED(object.As(&fields)) || FAILED(fields->HasKey(shelf_key.value, &has_shelf_trigger)) ||
-        (has_shelf_trigger && !input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger))) return false;
+    auto& mark = draft.watermark_preset;
+    mark = {};
+    if (!optional(L"shelfTrigger", [&] { return input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger); }) ||
+        !optional(L"watermarkMode", [&] { return input.number(L"watermarkMode", 0, static_cast<int>(WatermarkMode::Tiled), mark.mode); }) ||
+        !optional(L"watermarkSizeLevel", [&] { return input.number(L"watermarkSizeLevel", 1, 100, mark.size_level); }) ||
+        !optional(L"watermarkOpacity", [&] { return input.number(L"watermarkOpacity", 15, 100, mark.opacity); }) ||
+        !optional(L"watermarkDate", [&] { return input.boolean(L"watermarkDate", mark.include_date); })) return false;
     if (scope == PreferencesScope::Local) {
         std::wstring folder;
         if (!input.string(L"folder", 32767, folder)) return false;

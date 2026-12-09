@@ -179,6 +179,9 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
         SetFocus(GetDlgItem(hwnd_, TranslationServiceId));
         return 0;
     }
+    case WM_ACTIVATE:
+        if (LOWORD(wp) != WA_INACTIVE && watermark_) SetWindowTextW(watermark_, prefs_.watermark.c_str());
+        break;
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -304,7 +307,7 @@ void Settings::build(bool keep_draft) {
         label(L"快捷水印", L"Watermark", {38, 357, 260, 385});
         watermark_ = child(L"EDIT", prefs_.watermark.c_str(), {287, 358, 535, 384}, ES_AUTOHSCROLL | WS_TABSTOP,
                            WatermarkId, WS_EX_CLIENTEDGE);
-        SendMessageW(watermark_, EM_SETLIMITTEXT, 120, 0);
+        SendMessageW(watermark_, EM_SETLIMITTEXT, watermark_text_limit, 0);
         check(SaveAt100PercentId, L"按 100% 缩放尺寸保存截图", L"Save at 100% display scale", {38, 389, 374, 417}, prefs_.save_at_100_percent);
         check(RecordingCursorId, L"录屏显示鼠标光标", L"Show cursor in recordings", {402, 389, 708, 417}, prefs_.recording_cursor);
         label(L"右下角速览卡", L"Quick preview", {38, 420, 260, 448});

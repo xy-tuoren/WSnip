@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win/image_io.hpp"
+#include "win/capture_watermark.hpp"
 #include "win/translation_profiles.hpp"
 #include "core/ocr.hpp"
 
@@ -49,6 +50,7 @@ struct Preferences {
     std::filesystem::path folder;
     std::wstring image_template{default_image_template};
     std::wstring watermark{L"WSnip"};
+    WatermarkPreset watermark_preset;
     std::array<Hotkey, default_hotkeys.size()> hotkeys{default_hotkeys};
 
     void load();

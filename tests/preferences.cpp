@@ -56,6 +56,7 @@ void file_round_trip() {
     source.save_at_100_percent = true;
     source.shelf_trigger = ShelfTrigger::Hover;
     source.watermark = L"水印 \"Windows\" \\ 📷";
+    source.watermark_preset = {WatermarkMode::Tiled, 71, 63, true};
     source.image_template = L"截图-{w}x{h}";
     source.hotkeys[0] = {MOD_ALT | MOD_SHIFT, VK_F23};
     source.format = ImageFormat::TIFF;
@@ -67,7 +68,8 @@ void file_round_trip() {
     target.translation_profiles.entries.front().connection.endpoint = L"https://current.example/models";
     check(import_preferences_file(file, target), "Read exported preferences");
     check(encode_preferences(target, PreferencesScope::Portable) == encode_preferences(source, PreferencesScope::Portable) &&
-        target.watermark == source.watermark && target.hotkeys == source.hotkeys && target.delay_seconds == 42 &&
+        target.watermark == source.watermark && target.watermark_preset == source.watermark_preset &&
+        target.hotkeys == source.hotkeys && target.delay_seconds == 42 &&
         target.shelf_trigger == ShelfTrigger::Hover,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
     check(target.folder == LR"(C:\current-screenshots)" && target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
@@ -77,8 +79,18 @@ void file_round_trip() {
     constexpr std::string_view shelf_field = "  \"shelfTrigger\": 1,\n";
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
-    check(decode_preferences(legacy, PreferencesScope::Portable, target) && target.shelf_trigger == ShelfTrigger::Manual,
-        "Backups from before the shelf setting default to manual activation");
+    for (const auto* field : {"watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate"}) {
+        const auto start = legacy.find(std::string("  \"") + field + "\": ");
+        legacy.erase(start, legacy.find('\n', start) - start + 1);
+    }
+    check(decode_preferences(legacy, PreferencesScope::Portable, target) && target.shelf_trigger == ShelfTrigger::Manual &&
+        target.watermark_preset == WatermarkPreset{} && target.watermark == source.watermark,
+        "Older backups retain watermark text and default to the corner watermark and manual shelf");
+    auto invalid_opacity = plain;
+    const auto opacity = invalid_opacity.find("\"watermarkOpacity\": 63") + std::string_view("\"watermarkOpacity\": ").size();
+    invalid_opacity.replace(opacity, 2, "14");
+    check(!decode_preferences(invalid_opacity, PreferencesScope::Portable, target) && target.watermark_preset == WatermarkPreset{},
+        "An invalid watermark opacity cannot partially apply the preferences");
     for (const std::string_view invalid : {"null", "true", "-1", "3", "1.5", "\"1\""}) {
         auto broken = plain;
         broken.replace(broken.find(shelf_field) + shelf_field.find('1'), 1, invalid);
@@ -126,11 +138,12 @@ void registry_round_trip() {
     prefs.folder = LR"(C:\new-folder)";
     prefs.hotkeys[4] = {MOD_SHIFT | MOD_CONTROL, VK_F24};
     prefs.shelf_trigger = ShelfTrigger::Always;
+    prefs.watermark_preset = {WatermarkMode::Tiled, 69, 54, true};
     check(prefs.save(), "Persist a complete settings snapshot");
     Preferences reloaded;
     reloaded.load();
     check(reloaded.delay_seconds == 27 && reloaded.folder == prefs.folder && reloaded.hotkeys == prefs.hotkeys &&
-        reloaded.shelf_trigger == ShelfTrigger::Always,
+        reloaded.shelf_trigger == ShelfTrigger::Always && reloaded.watermark_preset == prefs.watermark_preset,
         "Current settings are restored as a unit, with local directory preserved");
     reloaded.language = Language::English;
     check(checks_for_updates_on_open() && set_checks_for_updates_on_open(false) && !checks_for_updates_on_open(),

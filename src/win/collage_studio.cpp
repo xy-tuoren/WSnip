@@ -28,7 +28,7 @@ void place(HWND window, int x, int y, int width, int height) {
 }
 } // namespace
 
-CollageStudio::CollageStudio(HWND host, const Preferences& preferences, std::vector<CollageSource> sources, Pin pin)
+CollageStudio::CollageStudio(HWND host, Preferences& preferences, std::vector<CollageSource> sources, Pin pin)
     : host_(host), preferences_(preferences), pin_(std::move(pin)), sources_(std::move(sources)) {
     decoration_.chinese = preferences_.chinese();
     custom_colors_.fill(RGB(255, 255, 255));

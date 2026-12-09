@@ -166,7 +166,7 @@ const wchar_t* item_label(Item item, bool chinese, bool redacting) {
     case Item::Ocr: return chinese ? L"离线识字 · T" : L"Offline OCR · T";
     case Item::Translate: return chinese ? L"原位翻译 · Y / 双栏 · Alt+Y" : L"In-place translation · Y / Review · Alt+Y";
     case Item::Radius: return chinese ? L"导出圆角 · B" : L"Rounded corners · B";
-    case Item::Watermark: return chinese ? L"快捷水印 · J" : L"Watermark · J";
+    case Item::Watermark: return chinese ? L"快捷水印 · J / Shift+J 设置" : L"Watermark · J / Shift+J settings";
     case Item::LongShot: return chinese ? L"滚动长截图 · L" : L"Scrolling capture · L";
     case Item::Record: return chinese ? L"区域录屏 · V" : L"Region recording · V";
     case Item::MatchWindow: return chinese ? L"对齐窗口 · F / 独立截图 · Alt+F" : L"Align window · F / Capture window · Alt+F";

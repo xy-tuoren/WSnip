@@ -57,6 +57,7 @@ add_library(wsnip_win STATIC
     src/win/barcode_actions.cpp
     src/win/capture_history.cpp
     src/win/capture_worker.cpp
+    src/win/capture_watermark.cpp
     src/win/collage_decoration.cpp
     src/win/collage_sources.cpp
     src/win/control_probe.cpp
@@ -132,6 +133,7 @@ add_executable(WSnip WIN32
     src/win/overlay_snap.cpp
     src/win/overlay_translation.cpp
     src/win/overlay_viewport.cpp
+    src/win/overlay_watermark.cpp
     src/win/overlay_window.cpp
     src/win/long_shot.cpp
     src/win/ocr_service_settings.cpp

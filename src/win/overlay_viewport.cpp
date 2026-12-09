@@ -5,7 +5,7 @@
 
 namespace wsnip::win {
 
-Overlay::Overlay(HWND host, Rect screen, std::shared_ptr<const Image> pinned, const Preferences& preferences, Rect viewport)
+Overlay::Overlay(HWND host, Rect screen, std::shared_ptr<const Image> pinned, Preferences& preferences, Rect viewport)
     : host_(host), screen_(screen), frozen_(std::move(pinned)), viewport_frame_(viewport), prefs_(preferences),
       editing_pin_(true), palette_(Palette::load(preferences.appearance)) {}
 
@@ -100,19 +100,19 @@ bool Overlay::viewport_key(UINT key) {
     }
 }
 
-void Overlay::start_viewport_render(Output action, std::wstring watermark) {
+void Overlay::start_viewport_render(Output action, CaptureWatermark watermark) {
     if (action == Output::Apply && document_.marks().empty() && !radius_ && watermark.empty()) {
         dismiss();
         return;
     }
     try {
         viewport_worker_ = std::jthread([this, window = hwnd_, action, source = frozen_, region = selection_,
-                                         document = document_, radius = radius_, text = std::move(watermark)](std::stop_token stop) {
+                                         document = document_, style = FinishStyle{radius_, std::move(watermark)}](std::stop_token stop) {
             Image output;
             if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
                 try {
                     Graphics graphics;
-                    if (graphics.open()) output = render_export(graphics, *source, region, document, {radius, text}, stop);
+                    if (graphics.open()) output = render_export(graphics, *source, region, document, style, stop);
                 } catch (...) {}
                 CoUninitialize();
             }

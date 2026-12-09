@@ -16,7 +16,7 @@ class CollageStudio {
 public:
     using Pin = std::function<bool(Image)>;
 
-    CollageStudio(HWND host, const Preferences& preferences, std::vector<CollageSource> sources, Pin pin);
+    CollageStudio(HWND host, Preferences& preferences, std::vector<CollageSource> sources, Pin pin);
     ~CollageStudio();
     bool open();
     void focus();
@@ -78,7 +78,7 @@ private:
     void close();
 
     HWND host_;
-    const Preferences& preferences_;
+    Preferences& preferences_;
     Pin pin_;
     HWND window_{};
     HWND canvas_{};

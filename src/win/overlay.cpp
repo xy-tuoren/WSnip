@@ -54,7 +54,7 @@ void shade_outside(Painter& pen, Rect full, Rect selection, D2D1_COLOR_F shade) 
 } // namespace
 
 Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
-                 const Preferences& preferences, bool pin_on_enter, bool editing_pin, bool cropping_pin, std::optional<Output> start_action)
+                 Preferences& preferences, bool pin_on_enter, bool editing_pin, bool cropping_pin, std::optional<Output> start_action)
     : host_(host), screen_(screen), owned_image_(std::make_shared<Image>(std::move(frozen))), frozen_(owned_image_),
       prefs_(preferences), editing_pin_(editing_pin),
       cropping_pin_(cropping_pin), start_action_(start_action), windows_(std::move(windows)),
@@ -259,6 +259,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_RBUTTONUP:
         if (tools_.in_place) { translation_menu(screen_cursor()); return 0; }
+        if (!selection_.empty() && layout_.hit(client_cursor(hwnd_)) == Item::Watermark) { edit_watermark(); return 0; }
         if (!selection_.empty() && !editing_pin_) {
             switch_tool(Tool::Select);
             document_ = Document{};
@@ -564,7 +565,14 @@ void Overlay::paint() {
         draw_marks(pen, document_, *frozen_, selection_, effects_, draft_ ? &*draft_ : nullptr,
                    moving ? selected_ : std::nullopt, proxy_.empty() ? nullptr : &proxy_, viewport_.source);
         paint_translation(pen);
-        draw_finish_style(pen, selection_, {radius_, tools_.watermark ? std::wstring_view(prefs_.watermark) : std::wstring_view{}});
+        if (tools_.watermark) {
+            if (watermark_layout_.region != selection_)
+                watermark_layout_ = layout_watermark(graphics_, *frozen_, selection_, active_watermark_);
+            const auto visible = scrollable() ? viewport_.source : scaled_canvas() ? selection_ : clip;
+            draw_watermark(pen, watermark_layout_, visible);
+        }
+        const auto radius = std::min({radius_, selection_.width() / 2, selection_.height() / 2});
+        if (radius > 0) pen.round_border(selection_, static_cast<float>(radius), color(0x99ffffff));
         const auto hint = tools_.in_place ? Rect{} : intersect(selection_, moving && draft_ ? draft_->bounds().inflated(3) : hit_mark_box());
         if (!hint.empty() && tools_.active == Tool::Select) {
             pen.border(hint, color(0xccffffff), 3);
@@ -848,7 +856,12 @@ void Overlay::act(Item item) {
             }
             return;
         case Item::Radius: radius_ = radius_ > 0 ? 0 : image_units(15); break;
-        case Item::Watermark: tools_.watermark = !tools_.watermark; break;
+        case Item::Watermark: {
+            SYSTEMTIME date{};
+            GetLocalTime(&date);
+            update_watermark(!tools_.watermark, prefs_.watermark, prefs_.watermark_preset, date);
+            break;
+        }
         case Item::Thinner: tools_.thickness = std::max(1, tools_.thickness - 1); break;
         case Item::Thicker: tools_.thickness = std::min(24, tools_.thickness + 1); break;
         case Item::Capsule: tools_.capsule = !tools_.capsule; break;
@@ -949,7 +962,7 @@ void Overlay::key(UINT key_code) {
     case 'K': if (embedded_) act(Item::Crop); break;
     case 'R': if (embedded_) act(Item::Rotate); break;
     case 'B': act(Item::Radius); break;
-    case 'J': act(Item::Watermark); break;
+    case 'J': if (down(VK_SHIFT)) edit_watermark(); else act(Item::Watermark); break;
     case '0': switch_tool(Tool::Select); break;
     case '1': act(Item::Rectangle); break;
     case '2': act(Item::Ellipse); break;
@@ -1091,9 +1104,9 @@ void Overlay::finish(std::optional<Output> action) {
     } else if (action) {
         try {
             end_text(true);
-            const auto watermark = tools_.watermark ? std::wstring_view(prefs_.watermark) : std::wstring_view{};
+            auto watermark = active_watermark_;
             if (scrollable()) {
-                start_viewport_render(*action, std::wstring(watermark));
+                start_viewport_render(*action, std::move(watermark));
                 return;
             }
             if (embedded_) {
@@ -1102,7 +1115,7 @@ void Overlay::finish(std::optional<Output> action) {
                 if (changed || *action != Output::Apply) {
                     if (redaction_worker_.joinable()) redaction_worker_.join();
                     edit_ = AnnotationEdit{*action, std::move(*owned_image_), selection_, std::move(document_), radius_,
-                                           std::wstring(watermark), changed};
+                                           std::move(watermark), changed};
                 }
             } else {
                 Image image;

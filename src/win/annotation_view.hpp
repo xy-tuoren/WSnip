@@ -1,7 +1,7 @@
 #pragma once
 
 #include "core/document.hpp"
-#include "win/graphics.hpp"
+#include "win/capture_watermark.hpp"
 
 #include <stop_token>
 #include <unordered_map>
@@ -25,15 +25,14 @@ private:
 
 struct FinishStyle {
     int radius{};
-    std::wstring_view watermark;
+    CaptureWatermark watermark;
 };
 
 void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity = 1.0f, float ui_scale = 1.0f);
 void draw_marks(Painter& pen, const Document& document, const Image& source, Rect selection,
                 EffectBitmaps& effects, const Mark* pending = nullptr, std::optional<size_t> skip = {},
                 const Image* source_preview = nullptr, Rect visible_source = {});
-void draw_finish_style(Painter& pen, Rect selection, FinishStyle style, bool preview = true);
 Image render_export(const Graphics& graphics, const Image& frozen, Rect selection, const Document& document,
-                    FinishStyle style = {}, std::stop_token stop = {});
+                    const FinishStyle& style = {}, std::stop_token stop = {});
 
 } // namespace wsnip::win

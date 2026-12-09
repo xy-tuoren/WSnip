@@ -32,7 +32,7 @@ struct AnnotationEdit {
     Rect region;
     Document document;
     int radius;
-    std::wstring watermark;
+    CaptureWatermark watermark;
     bool changed;
 };
 
@@ -46,9 +46,9 @@ struct InlineEditor {
 class Overlay {
 public:
     Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
-            const Preferences& preferences, bool pin_on_enter, bool editing_pin = false,
+            Preferences& preferences, bool pin_on_enter, bool editing_pin = false,
             bool cropping_pin = false, std::optional<Output> start_action = {});
-    Overlay(HWND host, Rect screen, std::shared_ptr<const Image> pinned, const Preferences& preferences, Rect viewport);
+    Overlay(HWND host, Rect screen, std::shared_ptr<const Image> pinned, Preferences& preferences, Rect viewport);
     ~Overlay();
     bool open(Rect initial = {}, InlineEditor inline_editor = {});
     std::optional<SelectionResult> take_result() { return std::move(result_); }
@@ -94,7 +94,7 @@ private:
     void scroll_viewport(int position);
     void viewport_scroll_command(unsigned command);
     bool viewport_key(UINT key);
-    void start_viewport_render(Output action, std::wstring watermark);
+    void start_viewport_render(Output action, CaptureWatermark watermark);
     void complete_viewport_render();
     void update_selection(Rect value);
     void update_snap(Point local, bool verify = false);
@@ -146,6 +146,8 @@ private:
     void complete_isolated_window();
     void set_window_status(std::wstring text);
     std::wstring_view status_caption() const;
+    void update_watermark(bool enabled, std::wstring_view text, WatermarkPreset preset, const SYSTEMTIME& date);
+    void edit_watermark();
     void finish(std::optional<Output> action);
     void dismiss();
     int dpi() const { return layout_.dpi; }
@@ -169,7 +171,7 @@ private:
     InlineEditor embedded_;
     std::optional<Rect> crop_before_;
     ComPtr<IAccPropServices> accessibility_;
-    const Preferences& prefs_;
+    Preferences& prefs_;
     bool editing_pin_{};
     bool cropping_pin_{};
     std::optional<Output> start_action_;
@@ -207,6 +209,8 @@ private:
     std::optional<Mark> copied_mark_;
     std::vector<Point> sweep_;
     int radius_{};
+    CaptureWatermark active_watermark_;
+    WatermarkLayout watermark_layout_{};
     HWND editor_{};
     HFONT editor_font_{};
     Point text_origin_{};

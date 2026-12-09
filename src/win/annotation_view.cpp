@@ -221,24 +221,9 @@ void draw_marks(Painter& pen, const Document& document, const Image& source, Rec
     pen.target().PopAxisAlignedClip();
 }
 
-void draw_finish_style(Painter& pen, Rect selection, FinishStyle style, bool preview) {
-    if (!style.watermark.empty()) {
-        pen.target().PushAxisAlignedClip(box(selection), D2D1_ANTIALIAS_MODE_ALIASED);
-        const auto measured = pen.measure(style.watermark, 16, true);
-        const auto x = std::max(selection.left, selection.right - measured.x - 24);
-        const auto y = std::max(selection.top, selection.bottom - measured.y - 20);
-        pen.round({x - 5, y - 4, x + measured.x + 7, y + measured.y + 4}, 5, color(0x66060b15));
-        pen.text({x, y}, style.watermark, 16, color(0xccffffff), true);
-        pen.target().PopAxisAlignedClip();
-    }
-    const auto radius = static_cast<float>(std::min({style.radius, selection.width() / 2, selection.height() / 2}));
-    if (preview && radius > 0)
-        pen.round_border(selection, radius, color(0x99ffffff), 1.0f);
-}
-
 namespace {
 bool render_tile(const Graphics& graphics, IWICImagingFactory& wic, const Image& source, Rect selection,
-                 Rect tile, const Document& document, FinishStyle style, Image& output, std::stop_token stop) {
+                 Rect tile, const Document& document, const WatermarkLayout& watermark, Image& output, std::stop_token stop) {
     ComPtr<IWICBitmap> canvas;
     ComPtr<ID2D1RenderTarget> target;
     if (FAILED(wic.CreateBitmap(static_cast<UINT>(tile.width()), static_cast<UINT>(tile.height()),
@@ -271,7 +256,7 @@ bool render_tile(const Graphics& graphics, IWICImagingFactory& wic, const Image&
         if (!effect) { rendered = false; break; }
         target->DrawBitmap(effect.Get(), box(visible), 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
     }
-    if (rendered) draw_finish_style(pen, selection, style, false);
+    if (rendered) draw_watermark(pen, watermark, tile);
     if (FAILED(target->EndDraw()) || !rendered) return false;
     ComPtr<IWICBitmapLock> lock;
     UINT bytes{}, stride{};
@@ -287,7 +272,7 @@ bool render_tile(const Graphics& graphics, IWICImagingFactory& wic, const Image&
 } // namespace
 
 Image render_export(const Graphics& graphics, const Image& frozen, Rect selection, const Document& document,
-                    FinishStyle style, std::stop_token stop) {
+                    const FinishStyle& style, std::stop_token stop) {
     selection = intersect(frozen.bounds(), selection);
     if (selection.empty() || stop.stop_requested()) return {};
     if (document.marks().empty() && style.watermark.empty()) {
@@ -297,13 +282,15 @@ Image render_export(const Graphics& graphics, const Image& frozen, Rect selectio
     }
     const auto wic = imaging_factory();
     if (!wic) return {};
+    const auto watermark = layout_watermark(graphics, frozen, selection, style.watermark);
+    if (!style.watermark.empty() && !watermark.text) return {};
     Image result(selection.width(), selection.height());
     // Keep each WIC target within the Direct2D bitmap limit, including extra-wide collages.
     constexpr int tile_edge = 4096;
     for (int y = selection.top; y < selection.bottom; y += tile_edge) {
         for (int x = selection.left; x < selection.right; x += tile_edge) {
             const auto tile = intersect(selection, {x, y, x + tile_edge, y + tile_edge});
-            if (stop.stop_requested() || !render_tile(graphics, *wic.Get(), frozen, selection, tile, document, style, result, stop))
+            if (stop.stop_requested() || !render_tile(graphics, *wic.Get(), frozen, selection, tile, document, watermark, result, stop))
                 return {};
         }
     }
