@@ -16,7 +16,6 @@ namespace {
 constexpr auto window_class = L"WSnip.Selection";
 constexpr UINT finish_text = WM_APP + 20;
 constexpr GUID accessibility_services{0xb5f8350b, 0x0548, 0x48b1, {0xa6, 0xee, 0x88, 0xbd, 0, 0xb4, 0xa5, 0xe7}};
-constexpr GUID accessibility_name{0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
 constexpr GUID accessibility_description{0x4d48dfe4, 0xbd3f, 0x491f, {0xa6, 0x48, 0x49, 0x2d, 0x6f, 0x20, 0xc5, 0x88}};
 
 bool down(int key) { return (GetKeyState(key) & 0x8000) != 0; }
@@ -1327,16 +1326,19 @@ void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate
                                                  std::move(watermark), embedded_.transformed}};
             } else {
                 Image image;
-                const int radius = effective_radius();
-                if (tools_.translation_ready && *action != Output::Translate) {
+                const bool for_recognition = *action == Output::Ocr || *action == Output::Formula || *action == Output::Translate;
+                const FinishStyle style{effective_radius(), std::move(watermark)};
+                if (for_recognition) {
+                    // Keep existing annotations, including redactions, on the source image for recognition.
+                    image = render_export(graphics_, *frozen_, selection_, document_);
+                } else if (tools_.translation_ready) {
                     image = render_export(graphics_, *frozen_, selection_, document_, {});
                     if (!image.empty()) {
                         apply_translation_patches(image, translation_result_.patches);
-                        if (radius || !watermark.empty())
-                            image = render_export(graphics_, image, image.bounds(), Document{}, {radius, watermark});
+                        if (style.radius || !style.watermark.empty())
+                            image = render_export(graphics_, image, image.bounds(), Document{}, style);
                     }
-                } else image = *action == Output::Formula ? frozen_->crop(selection_)
-                    : render_export(graphics_, *frozen_, selection_, document_, {radius, watermark});
+                } else image = render_export(graphics_, *frozen_, selection_, document_, style);
                 result_ = SelectionResult{*action, std::move(image), selection_.offset(screen_.left, screen_.top),
                                           alternate.value_or(down(VK_MENU))};
             }

@@ -69,6 +69,7 @@ public:
     bool route(MSG& message);
 
 private:
+    static constexpr GUID accessibility_name{0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
     enum class SnapLayer { Control, Window, Display, Desktop, Count };
     enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase };
     static constexpr UINT redaction_done = WM_APP + 21;
