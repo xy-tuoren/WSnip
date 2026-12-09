@@ -196,34 +196,12 @@ void TranslateWindow::activate(std::optional<Point> anchor) {
     if (closing_ || !window_) return;
     const auto focus = GetFocus();
     if (job_ != Job::Selection && IsIconic(window_)) ShowWindow(window_, SW_RESTORE);
-    if (anchor) follow_screen(*anchor);
+    if (anchor) follow_result_window_screen(window_, *anchor, pin_.kind(), dpi_, placement_frame_, moving_to_anchor_);
     // Keep the source application focused while reading its selection.
     if (job_ == Job::Selection) return;
     ShowWindow(window_, SW_SHOW);
     SetForegroundWindow(window_);
     SetFocus(IsChild(window_, focus) ? focus : (job_ == Job::Ocr ? close_ : source_));
-}
-
-void TranslateWindow::follow_screen(Point anchor) {
-    const auto target = MonitorFromPoint({anchor.x, anchor.y}, MONITOR_DEFAULTTONEAREST);
-    if (!target || target == MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST)) return;
-    const auto area = work_area(anchor);
-    if (area.empty()) return;
-    const bool maximized = IsZoomed(window_);
-    if (maximized) ShowWindow(window_, SW_RESTORE);
-    RECT bounds{};
-    if (GetWindowRect(window_, &bounds)) {
-        const auto current = rect(bounds);
-        remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
-        const auto next = centered_window_frame(area, {current.width(), current.height()}, monitor_dpi(anchor), dpi_);
-        if (!next.empty()) {
-            moving_to_anchor_ = true;
-            place(window_, next.left, next.top, next.width(), next.height());
-            moving_to_anchor_ = false;
-            placement_frame_ = GetWindowRect(window_, &bounds) ? rect(bounds) : next;
-        }
-    }
-    if (maximized) ShowWindow(window_, SW_MAXIMIZE);
 }
 
 void TranslateWindow::reload_services() {

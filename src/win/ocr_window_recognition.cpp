@@ -113,6 +113,14 @@ void OcrWindow::recognize_again() {
     start_recognition(*selected);
 }
 
+void OcrWindow::start_next_recognition() {
+    if (auto seed = std::exchange(seed_, std::nullopt)) {
+        using_remote_ = false;
+        update_engine_button();
+        finish_result(std::move(*seed));
+    } else start_recognition();
+}
+
 void OcrWindow::start_recognition(std::optional<RemoteEngine> remote) {
     const auto language = prefs_.ocr_language;
     const bool formula = mode_ == OcrMode::Formula;
@@ -124,22 +132,23 @@ void OcrWindow::start_recognition(std::optional<RemoteEngine> remote) {
     if (using_remote_) status(L"正在发送图片并识别…", L"Sending image for recognition…");
     else if (formula) status(L"正在离线识别公式…", L"Recognizing formula offline…");
     else status(L"正在离线识字…", L"Recognizing text offline…");
-    worker_ = std::jthread([this, hwnd = window_, language, formula, scan_codes, remote = std::move(remote)](std::stop_token stop) {
+    worker_ = std::jthread([this, hwnd = window_, image = source_, language, formula, scan_codes,
+                            remote = std::move(remote)](std::stop_token stop) {
         if (remote) {
             try {
                 if (const auto* model = std::get_if<TranslationProfile>(&*remote))
-                    pending_.remote = recognize_with_model(*model, source_, mode_, stop);
+                    pending_.remote = recognize_with_model(*model, *image, mode_, stop);
                 else if (const auto* service = std::get_if<FormulaService>(&*remote))
-                    pending_.remote = recognize_with_formula_service(*service, source_, stop);
-                else pending_.remote = recognize_with_ocr_service(std::get<OcrServiceSelection>(*remote), source_, stop);
+                    pending_.remote = recognize_with_formula_service(*service, *image, stop);
+                else pending_.remote = recognize_with_ocr_service(std::get<OcrServiceSelection>(*remote), *image, stop);
             } catch (...) { pending_.remote = {}; }
         } else {
             const auto tag = language == OcrLanguage::Chinese ? L"zh-Hans" : language == OcrLanguage::English ? L"en-US" : L"";
-            try { pending_.offline = formula ? recognize_formula(source_, stop, tag) : recognize_text(source_, stop, tag); }
+            try { pending_.offline = formula ? recognize_formula(*image, stop, tag) : recognize_text(*image, stop, tag); }
             catch (...) { pending_.offline = {}; }
         }
         if (scan_codes && !stop.stop_requested()) {
-            try { pending_.codes = read_barcodes(source_, source_.bounds(), stop); } catch (...) { pending_.codes.clear(); }
+            try { pending_.codes = read_barcodes(*image, image->bounds(), stop); } catch (...) { pending_.codes.clear(); }
             pending_.scanned_codes = !stop.stop_requested();
         }
         PostMessageW(hwnd, recognition_ready, 0, 0);
@@ -167,9 +176,14 @@ void OcrWindow::ready() {
     worker_.join();
     auto completed = std::exchange(pending_, {});
     if (closing_) { PostMessageW(host_, ocr_window_closed, 0, reinterpret_cast<LPARAM>(window_)); return; }
+    if (std::exchange(restart_pending_, false)) { start_next_recognition(); return; }
     update_engine_button();
     if (mode_ == OcrMode::Formula) SendMessageW(text_, EM_SETREADONLY, FALSE, 0);
     if (canceled) { status(L"已停止识别", L"Recognition stopped"); return; }
+    finish_result(std::move(completed));
+}
+
+void OcrWindow::finish_result(RecognitionResult completed) {
     if (completed.scanned_codes) {
         codes_scanned_ = true;
         codes_ = std::move(completed.codes);
@@ -218,8 +232,8 @@ void OcrWindow::finish_offline(OcrResult result) {
     }
     if (text.empty()) {
         if (codes_ready_ && recognized_.empty()) {
+            if (&request_review() != this) return;
             preview_center_ = handle_point(codes_.front().bounds, Handle::None);
-            show_review();
             layout_preview();
             SetFocus(codes_button_);
             status(L"已找到二维码或条码", L"QR codes or barcodes found");
@@ -238,7 +252,7 @@ void OcrWindow::finish_offline(OcrResult result) {
         else status(L"离线识字已完成", L"Offline recognition complete");
     } else {
         copy_result(false);
-        if (review_long_ && (result_.lines.size() > 15 || table_ready_)) show_review();
+        if (review_long_ && (result_.lines.size() > 15 || table_ready_)) request_review();
     }
 }
 

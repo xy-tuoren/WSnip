@@ -11,6 +11,7 @@
 #include <dwmapi.h>
 #include <oleacc.h>
 #include <windowsx.h>
+#include <utility>
 
 namespace wsnip::win {
 namespace {
@@ -25,10 +26,20 @@ COLORREF rgb(D2D1_COLOR_F value) {
 void place(HWND window, Rect area) {
     SetWindowPos(window, nullptr, area.left, area.top, std::max(1, area.width()), std::max(1, area.height()), SWP_NOACTIVATE | SWP_NOZORDER);
 }
+
+Rect compact_frame(Point anchor, int dpi) {
+    const auto area = work_area(anchor);
+    const int width = std::min(area.width(), dip(478, dpi));
+    const int height = std::min(area.height(), dip(123, dpi));
+    const int edge = dip(18, dpi);
+    const int left = std::max(area.left, area.right - width - edge);
+    const int top = std::max(area.top, area.bottom - height - edge);
+    return {left, top, left + width, top + height};
+}
 } // namespace
 
-OcrWindow::OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, OcrMode mode)
-    : host_(host), prefs_(prefs), notice_(notice), mode_(mode) {}
+OcrWindow::OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, OcrMode mode, ReviewAction review_action)
+    : host_(host), prefs_(prefs), notice_(notice), mode_(mode), review_action_(std::move(review_action)) {}
 
 OcrWindow::~OcrWindow() {
     if (reviewing_ && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
@@ -42,15 +53,23 @@ OcrWindow::~OcrWindow() {
     if (field_) DeleteObject(field_);
 }
 
-bool OcrWindow::open(Image image, Point anchor, bool alternate) {
-    if (image.empty() || !graphics_.open()) return false;
-    const Point size{image.width(), image.height()};
-    panoramic_ = size.y >= 3LL * size.x || size.x >= 3LL * size.y;
+bool OcrWindow::wants_review(const Preferences& prefs, const Image& image, Point anchor, bool alternate, OcrMode mode) {
+    if (mode == OcrMode::Formula) return true;
     const auto monitor = monitor_bounds(anchor);
+    return review_ocr(prefs.ocr_presentation, {image.width(), image.height()}, {monitor.width(), monitor.height()}, alternate);
+}
+
+bool OcrWindow::open(Image image, Point anchor, bool alternate) {
+    if (image.empty() || (!window_ && !create(anchor))) return false;
+    const bool review = wants_review(prefs_, image, anchor, alternate, mode_);
+    const bool review_long = prefs_.ocr_presentation == OcrPresentation::Automatic && !alternate && !review;
+    present(std::make_shared<const Image>(std::move(image)), anchor, review, review_long);
+    return true;
+}
+
+bool OcrWindow::create(Point anchor) {
+    if (!graphics_.open()) return false;
     const bool formula = mode_ == OcrMode::Formula;
-    const bool review = formula || review_ocr(prefs_.ocr_presentation, size, {monitor.width(), monitor.height()}, alternate);
-    review_long_ = prefs_.ocr_presentation == OcrPresentation::Automatic && !alternate && !review;
-    source_ = std::move(image);
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSEXW type{};
     type.cbSize = sizeof(type);
@@ -60,15 +79,12 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
     type.lpszClassName = window_class;
     if (!RegisterClassExW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
     dpi_ = monitor_dpi(anchor);
-    const auto area = work_area(anchor);
-    const int width = std::min(area.width(), dip(478, dpi_));
-    const int height = std::min(area.height(), dip(123, dpi_));
-    const int edge = dip(18, dpi_);
+    const auto frame = compact_frame(anchor, dpi_);
     const auto title = formula ? prefs_.label(L"WSnip 公式识别", L"WSnip Formula Recognition")
                                : prefs_.label(L"WSnip 识字", L"WSnip OCR");
     window_ = CreateWindowExW(WS_EX_TOOLWINDOW, window_class, title,
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
-        std::max(area.left, area.right - width - edge), std::max(area.top, area.bottom - height - edge), width, height,
+        frame.left, frame.top, frame.width(), frame.height(),
         host_, nullptr, instance, this);
     if (!window_) return false;
     set_excluded_from_capture(window_);
@@ -80,10 +96,8 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
     engine_ = child(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS, Button::Engine);
     recognize_ = child(L"BUTTON", prefs_.label(L"重识", L"Recognize again"), WS_TABSTOP, Button::Recognize);
     if (!pin_.create(window_, Button::PinWindow, formula ? ResultWindowKind::Formula : ResultWindowKind::Ocr, prefs_)) return false;
-    const auto source_label = panoramic_ ? prefs_.label(L"原图 · 滚轮或方向键查看", L"Source image · scroll or use arrows")
-                                         : prefs_.label(L"原图", L"Source image");
-    source_label_ = child(L"STATIC", source_label, SS_CENTERIMAGE | SS_ENDELLIPSIS);
-    preview_ = child(L"STATIC", prefs_.label(L"原图预览", L"Source preview"), SS_NOTIFY | (panoramic_ ? WS_TABSTOP : 0));
+    source_label_ = child(L"STATIC", prefs_.label(L"原图", L"Source image"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
+    preview_ = child(L"STATIC", prefs_.label(L"原图预览", L"Source preview"), SS_NOTIFY);
     if (formula) {
         formula_label_ = child(L"STATIC", prefs_.label(L"公式预览", L"Formula preview"), SS_CENTERIMAGE);
         formula_preview_ = child(L"STATIC", prefs_.label(L"公式预览 · 方向键滚动", L"Formula preview · arrow keys scroll"),
@@ -114,13 +128,78 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
         (formula && (!formula_label_ || !formula_format_label_ || !formula_format_ || !math_.attach(formula_preview_, graphics_))) ||
         !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this)) ||
         !SetWindowSubclass(text_, text_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
-    EnableWindow(copy_, FALSE);
     appearance();
-    layout();
-    start_recognition();
-    if (review) show_review();
-    else SetWindowPos(window_, nullptr, 0, 0, 0, 0, SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     return true;
+}
+
+void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool review, bool review_long,
+                        std::optional<RecognitionResult> seed) {
+    closing_ = false;
+    anchor_ = anchor;
+    review_long_ = review_long;
+    cancel_fade();
+    source_ = std::move(image);
+    seed_ = std::move(seed);
+    clear_result();
+    if (review || reviewing_) show_review();
+    else {
+        const auto frame = compact_frame(anchor, monitor_dpi(anchor));
+        moving_to_anchor_ = true;
+        SetWindowPos(window_, nullptr, frame.left, frame.top, frame.width(), frame.height(),
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        moving_to_anchor_ = false;
+        layout();
+    }
+    if (worker_.joinable()) {
+        // Replace only the queued request. The worker owns its image until it acknowledges cancellation.
+        restart_pending_ = true;
+        worker_.request_stop();
+        status(L"正在切换到新截图…", L"Switching to the new capture…");
+        update_engine_button();
+    } else start_next_recognition();
+}
+
+void OcrWindow::clear_result() {
+    const int width = source_->width(), height = source_->height();
+    panoramic_ = height >= 3LL * width || width >= 3LL * height;
+    SetWindowTextW(source_label_, panoramic_ ? prefs_.label(L"原图 · 滚轮或方向键查看", L"Source image · scroll or use arrows")
+                                            : prefs_.label(L"原图", L"Source image"));
+    const auto style = GetWindowLongPtrW(preview_, GWL_STYLE);
+    SetWindowLongPtrW(preview_, GWL_STYLE, panoramic_ ? style | WS_TABSTOP : style & ~WS_TABSTOP);
+    preview_center_ = {};
+    wheel_remainder_ = 0;
+    proxy_ = {};
+    proxy_region_ = {};
+    surface_.bitmap.Reset();
+    recognized_ = {};
+    result_ = {};
+    line_offsets_.clear();
+    active_line_.reset();
+    codes_.clear();
+    codes_scanned_ = codes_ready_ = table_ready_ = false;
+    SendMessageW(engine_, CB_SETCURSEL, 0, 0);
+    SetWindowTextW(text_, L"");
+    SendMessageW(text_, EM_EMPTYUNDOBUFFER, 0, 0);
+    if (mode_ == OcrMode::Formula) math_.set_source({});
+    EnableWindow(copy_, FALSE);
+    ShowWindow(copy_table_, SW_HIDE);
+    ShowWindow(codes_button_, SW_HIDE);
+}
+
+OcrWindow& OcrWindow::request_review() {
+    if (!reviewing_ && !closing_) {
+        if (review_action_) return review_action_(*this);
+        show_review();
+    }
+    return *this;
+}
+
+void OcrWindow::review_from(OcrWindow& compact) {
+    std::optional<RecognitionResult> seed;
+    if (!compact.recognized_.empty() || compact.codes_ready_)
+        seed = RecognitionResult{compact.result_, {}, compact.codes_, compact.codes_scanned_};
+    present(compact.source_, compact.anchor_, true, false, std::move(seed));
+    compact.close();
 }
 
 void OcrWindow::appearance() {
@@ -205,18 +284,24 @@ void OcrWindow::layout() {
 }
 
 void OcrWindow::show_review() {
-    if (reviewing_) return;
+    const bool visible_review = reviewing_ && IsWindowVisible(window_);
     reviewing_ = true;
     reload_pin();
-    KillTimer(window_, fade_timer);
-    RECT current{};
-    GetWindowRect(window_, &current);
-    const auto area = work_area(handle_point(rect(current), Handle::None));
-    const auto frame = resolve_result_window_frame(area, dpi_, {920, 565}, {455, 300}, load_result_window_frame(pin_.kind()));
-    SetWindowLongPtrW(window_, GWL_STYLE, GetWindowLongPtrW(window_, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
-    SetWindowPos(window_, nullptr, frame.left, frame.top, frame.width(), frame.height(),
-                 SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-    placement_frame_ = GetWindowRect(window_, &current) ? rect(current) : frame;
+    cancel_fade();
+    if (IsIconic(window_)) ShowWindow(window_, SW_RESTORE);
+    if (visible_review) {
+        follow_result_window_screen(window_, anchor_, pin_.kind(), dpi_, placement_frame_, moving_to_anchor_);
+    } else {
+        const auto frame = resolve_result_window_frame(work_area(anchor_), monitor_dpi(anchor_), {920, 565}, {455, 300},
+                                                       load_result_window_frame(pin_.kind()));
+        SetWindowLongPtrW(window_, GWL_STYLE, GetWindowLongPtrW(window_, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
+        moving_to_anchor_ = true;
+        SetWindowPos(window_, nullptr, frame.left, frame.top, frame.width(), frame.height(),
+                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        moving_to_anchor_ = false;
+        RECT current{};
+        placement_frame_ = GetWindowRect(window_, &current) ? rect(current) : frame;
+    }
     ShowWindow(review_, SW_HIDE);
     refresh_engines();
     for (auto control : {engine_label_, engine_, recognize_, pin_.control(), source_label_, preview_, text_label_, text_, copy_})
@@ -238,10 +323,11 @@ void OcrWindow::reload_pin() {
 }
 
 void OcrWindow::layout_preview() {
+    if (!source_) return;
     RECT client{};
     GetClientRect(preview_, &client);
     const auto viewport = rect(client).inflated(-dip(5, dpi_));
-    preview_region_ = ocr_preview_region({source_.width(), source_.height()}, {viewport.width(), viewport.height()}, preview_center_);
+    preview_region_ = ocr_preview_region({source_->width(), source_->height()}, {viewport.width(), viewport.height()}, preview_center_);
     drawn_ = aspect_fit_rect(viewport, {preview_region_.width(), preview_region_.height()});
     InvalidateRect(preview_, nullptr, FALSE);
 }
@@ -252,7 +338,7 @@ void OcrWindow::paint_preview() {
     const auto fit = aspect_fit_rect({0, 0, std::min({1440, drawn_.width(), crop.width()}),
                                             std::min({1080, drawn_.height(), crop.height()})}, {crop.width(), crop.height()});
     if (crop != proxy_region_ || proxy_.width() != fit.width() || proxy_.height() != fit.height()) {
-        proxy_ = sample_collage_image(source_, crop, {fit.width(), fit.height()});
+        proxy_ = sample_collage_image(*source_, crop, {fit.width(), fit.height()});
         proxy_region_ = crop;
         surface_.bitmap.Reset();
     }
@@ -330,7 +416,7 @@ void OcrWindow::select_text_line() {
 void OcrWindow::pan_preview(int steps) {
     if (!panoramic_ || !steps || preview_region_.empty()) return;
     auto center = handle_point(preview_region_, Handle::None);
-    if (source_.height() > source_.width()) center.y += steps * std::max(1, preview_region_.height() / 4);
+    if (source_->height() > source_->width()) center.y += steps * std::max(1, preview_region_.height() / 4);
     else center.x += steps * std::max(1, preview_region_.width() / 4);
     preview_center_ = center;
     layout_preview();
@@ -358,10 +444,13 @@ void OcrWindow::copy_result(bool selection) {
         if (mode_ == OcrMode::Formula) finish_copy(L"LaTeX 已复制", L"LaTeX copied");
         else if (codes_ready_ && !reviewing_) status(L"文字已复制 · 可查看码结果", L"Text copied · codes are available");
         else finish_copy(L"文字已复制", L"Text copied");
-        if (!reviewing_) SetTimer(window_, fade_timer, 2200, nullptr);
+        if (!reviewing_) {
+            constexpr UINT duration = 2200;
+            fade_deadline_ = GetTickCount64() + duration;
+            SetTimer(window_, fade_timer, duration, nullptr);
+        }
     } else {
-        show_review();
-        status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
+        request_review().status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
     }
 }
 
@@ -395,7 +484,7 @@ void OcrWindow::update_formula_preview() {
 
 void OcrWindow::show_codes(std::optional<size_t> index) {
     if (closing_ || !codes_ready_ || (index && *index >= codes_.size())) return;
-    KillTimer(window_, fade_timer);
+    cancel_fade();
     SetForegroundWindow(window_);
     auto choices = std::span<const BarcodeHit>{codes_};
     if (index) choices = choices.subspan(*index, 1);
@@ -403,8 +492,8 @@ void OcrWindow::show_codes(std::optional<size_t> index) {
     GetWindowRect(codes_button_, &button);
     const auto anchor = index ? screen_cursor() : point(POINT{button.left, button.bottom});
     const auto owner = window_;
-    const auto is_current = [owner, identity = reinterpret_cast<LONG_PTR>(this)] {
-        return GetWindowLongPtrW(owner, GWLP_USERDATA) == identity;
+    const auto is_current = [this, owner, source = source_] {
+        return GetWindowLongPtrW(owner, GWLP_USERDATA) == reinterpret_cast<LONG_PTR>(this) && source_ == source;
     };
     const auto choice = choose_barcode_action(owner, anchor, choices, prefs_.chinese());
     if (!is_current() || closing_ || choice.command == BarcodeCommand::None) return;
@@ -423,12 +512,21 @@ void OcrWindow::show_codes(std::optional<size_t> index) {
     } else status(L"无法写入剪贴板", L"Could not write to clipboard");
 }
 
+void OcrWindow::cancel_fade() {
+    if (!fade_deadline_) return;
+    fade_deadline_ = 0;
+    KillTimer(window_, fade_timer);
+}
+
 void OcrWindow::close() {
     if (closing_) return;
     if (reviewing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
     closing_ = true;
-    KillTimer(window_, fade_timer);
+    restart_pending_ = false;
+    seed_.reset();
+    cancel_fade();
     KillTimer(window_, progress_timer);
+    if (reviewing_) pin_.activation_changed(false);
     pin_.await_activation();
     ShowWindow(window_, SW_HIDE);
     if (worker_.joinable()) worker_.request_stop();
@@ -467,7 +565,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (!wp && reviewing_ && !closing_) pin_.activation_changed(false);
         break;
     case WM_TIMER:
-        if (wp == fade_timer) close();
+        if (wp == fade_timer && fade_deadline_ && GetTickCount64() >= fade_deadline_) close();
         if (wp == progress_timer) show_progress();
         if (wp == ResultWindowPin::dismiss_timer && pin_.should_dismiss()) close();
         return 0;
@@ -485,7 +583,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     }
     case WM_DPICHANGED:
         dpi_ = HIWORD(wp);
-        place(window_, rect(*reinterpret_cast<const RECT*>(lp)));
+        if (!moving_to_anchor_) place(window_, rect(*reinterpret_cast<const RECT*>(lp)));
         appearance();
         layout();
         return 0;
@@ -518,7 +616,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             case Button::Copy: copy_result(false); return 0;
             case Button::CopyTable: copy_table(); return 0;
             case Button::Codes: show_codes(); return 0;
-            case Button::Review: show_review(); return 0;
+            case Button::Review: request_review(); return 0;
             case Button::Recognize: recognize_again(); return 0;
             case Button::PinWindow:
                 if (!pin_.toggle()) status(L"无法保存窗口置顶状态。", L"Couldn't save the window pin setting.");

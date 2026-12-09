@@ -50,7 +50,6 @@ private:
     LRESULT message(UINT, WPARAM, LPARAM);
     void paint_preview();
     void pan_preview(int steps);
-    void follow_screen(Point anchor);
     void layout();
     void appearance();
     void select_task(TextTask task);

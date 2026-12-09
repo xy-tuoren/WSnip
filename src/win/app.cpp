@@ -116,6 +116,8 @@ public:
         shelf_.reset();
         collage_.reset();
         ocr_.reset();
+        formula_.reset();
+        silent_ocr_.reset();
         translate_.reset();
         screenshot_translate_.reset();
         pins_.clear();
@@ -150,6 +152,7 @@ private:
     bool open_collage(std::vector<CollageSource> sources);
     void finish_overlay();
     bool open_ocr(Image image, Point where, bool alternate, OcrMode mode = OcrMode::Text);
+    OcrWindow& review_silent_ocr(OcrWindow& compact);
     void start_long_shot(Rect region);
     void finish_long_shot();
     void start_recording(Rect region);
@@ -189,6 +192,8 @@ private:
     ShelfTrigger shelf_trigger_{ShelfTrigger::Manual};
     std::unique_ptr<CollageStudio> collage_;
     std::unique_ptr<OcrWindow> ocr_;
+    std::unique_ptr<OcrWindow> formula_;
+    std::unique_ptr<OcrWindow> silent_ocr_;
     TranslationHistory translation_history_;
     InputTranslation input_translation_;
     SelectionBubble selection_bubble_;
@@ -244,6 +249,8 @@ int App::run(const Arguments& args) {
         if (collage_ && collage_->route(msg)) continue;
         if (history_preview_ && history_preview_->route(msg)) continue;
         if (ocr_ && ocr_->route(msg)) continue;
+        if (formula_ && formula_->route(msg)) continue;
+        if (silent_ocr_ && silent_ocr_->route(msg)) continue;
         if (translate_ && translate_->route(msg)) continue;
         if (screenshot_translate_ && screenshot_translate_->route(msg)) continue;
         const auto dialog = settings_ ? settings_->window() : nullptr;
@@ -362,7 +369,9 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (popup_ && popup_->window() == reinterpret_cast<HWND>(lp)) finish_overlay();
         return 0;
     case ocr_window_closed:
-        if (ocr_ && ocr_->window() == reinterpret_cast<HWND>(lp)) ocr_.reset();
+        for (auto* slot : {&ocr_, &formula_, &silent_ocr_}) {
+            if (*slot && (*slot)->window() == reinterpret_cast<HWND>(lp) && (*slot)->ready_to_release()) slot->reset();
+        }
         return 0;
     case long_shot_done:
         if (long_shot_ && long_shot_->window() == reinterpret_cast<HWND>(lp)) finish_long_shot();
@@ -416,6 +425,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case result_window_pin_changed:
         if (ocr_) ocr_->reload_pin();
+        if (formula_) formula_->reload_pin();
         if (translate_) translate_->reload_pin();
         if (screenshot_translate_) screenshot_translate_->reload_pin();
         return 0;
@@ -1025,11 +1035,24 @@ void App::act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item)
 
 bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode) {
     if (image.empty() || popup_ || long_shot_ || recording_ || countdown_ || reporting_) return false;
-    ocr_.reset();
-    auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, mode);
+    const bool review = OcrWindow::wants_review(prefs_, image, where, alternate, mode);
+    auto& slot = mode == OcrMode::Formula ? formula_ : review ? ocr_ : silent_ocr_;
+    if (slot) return slot->open(std::move(image), where, alternate);
+    OcrWindow::ReviewAction review_action;
+    if (!review) review_action = [this](OcrWindow& compact) -> OcrWindow& { return review_silent_ocr(compact); };
+    auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, mode, std::move(review_action));
     if (!window->open(std::move(image), where, alternate)) return false;
-    ocr_ = std::move(window);
+    slot = std::move(window);
     return true;
+}
+
+OcrWindow& App::review_silent_ocr(OcrWindow& compact) {
+    if (ocr_) ocr_->review_from(compact);
+    else {
+        ocr_ = std::move(silent_ocr_);
+        ocr_->show_review();
+    }
+    return *ocr_;
 }
 
 bool App::add_pin(Image image, Rect region, int source_dpi) {

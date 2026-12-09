@@ -75,4 +75,26 @@ Rect resolve_result_window_frame(Rect area, int dpi, Point defaults, Point minim
     return frame.offset(position.x - frame.left, position.y - frame.top);
 }
 
+void follow_result_window_screen(HWND window, Point anchor, ResultWindowKind kind, int dpi, Rect& prior, bool& moving) {
+    const auto target = MonitorFromPoint({anchor.x, anchor.y}, MONITOR_DEFAULTTONEAREST);
+    if (!target || target == MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)) return;
+    const auto area = work_area(anchor);
+    if (area.empty()) return;
+    const bool maximized = IsZoomed(window);
+    if (maximized) ShowWindow(window, SW_RESTORE);
+    RECT bounds{};
+    if (GetWindowRect(window, &bounds)) {
+        const auto current = rect(bounds);
+        remember_result_window_frame(kind, window, dpi, prior);
+        const auto next = centered_window_frame(area, {current.width(), current.height()}, monitor_dpi(anchor), dpi);
+        if (!next.empty()) {
+            moving = true;
+            SetWindowPos(window, nullptr, next.left, next.top, next.width(), next.height(), SWP_NOACTIVATE | SWP_NOZORDER);
+            moving = false;
+            prior = GetWindowRect(window, &bounds) ? rect(bounds) : next;
+        }
+    }
+    if (maximized) ShowWindow(window, SW_MAXIMIZE);
+}
+
 } // namespace wsnip::win
