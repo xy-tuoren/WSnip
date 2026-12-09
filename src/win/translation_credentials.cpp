@@ -17,7 +17,7 @@ constexpr DWORD endpoint_digest_bytes = sizeof(wchar_t) * 64;
 } // namespace
 
 std::wstring translation_endpoint_digest(const TranslationProfile& profile) {
-    const std::wstring_view endpoint = translation_uses_app_id(profile.protocol) ? signed_translation_endpoint(profile) : profile.endpoint;
+    const auto endpoint = effective_translation_endpoint(profile);
     if (parse_service_url(endpoint).host.empty()) return {};
     // Keep digests for existing protocols stable. Signed services also bind the key to the account ID.
     std::wstring target(endpoint);
@@ -39,7 +39,8 @@ std::wstring translation_endpoint_digest(const TranslationProfile& profile) {
 namespace {
 std::wstring credential_target(const TranslationProfile& profile, std::wstring_view digest) {
     if (digest.empty()) return {};
-    constexpr std::array names{L"ChatCompletions", L"Responses", L"Anthropic", L"Gemini", L"DeepL", L"Microsoft", L"", L"Baidu", L"Youdao", L"Tencent"};
+    constexpr std::array names{L"ChatCompletions", L"Responses", L"Anthropic", L"Gemini", L"DeepL", L"Microsoft",
+                               L"", L"Baidu", L"Youdao", L"Tencent", L"Caiyun"};
     static_assert(names.size() == static_cast<size_t>(TranslationProtocol::Count));
     const auto index = static_cast<size_t>(profile.protocol);
     if (index >= names.size() || !*names[index]) return {};

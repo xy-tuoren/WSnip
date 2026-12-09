@@ -20,8 +20,12 @@ inline constexpr int translation_region_limit = 64;
 inline constexpr int translation_app_id_limit = 128;
 inline constexpr int translation_key_limit = 1200;
 inline constexpr size_t translation_block_limit = 128;
+inline constexpr wchar_t caiyun_translation_endpoint[] = L"https://api.interpreter.caiyunai.com/v1/translator";
 
-enum class TranslationProtocol { ChatCompletions, Responses, Anthropic, Gemini, DeepL, Microsoft, Offline, Baidu, Youdao, Tencent, Count };
+// The ordinal is stored in translation profiles. Append new protocols before Count.
+enum class TranslationProtocol {
+    ChatCompletions, Responses, Anthropic, Gemini, DeepL, Microsoft, Offline, Baidu, Youdao, Tencent, Caiyun, Count
+};
 enum class TextTask { Translate, Polish, Correct, Explain };
 
 constexpr bool translation_uses_model(TranslationProtocol protocol) {
@@ -39,7 +43,8 @@ constexpr bool translation_uses_region(TranslationProtocol protocol) {
 constexpr bool supports_text_task(TranslationProtocol protocol, TextTask task) {
     return translation_uses_model(protocol) ||
         (task == TextTask::Translate && (protocol == TranslationProtocol::DeepL ||
-            protocol == TranslationProtocol::Microsoft || protocol == TranslationProtocol::Offline || translation_uses_app_id(protocol)));
+            protocol == TranslationProtocol::Microsoft || protocol == TranslationProtocol::Offline ||
+            protocol == TranslationProtocol::Caiyun || translation_uses_app_id(protocol)));
 }
 
 struct TranslationProfile {
@@ -61,6 +66,7 @@ inline constexpr TranslationLanguage translation_languages[] = {
 };
 
 bool valid_translation_profile(const TranslationProfile& profile);
+std::wstring_view effective_translation_endpoint(const TranslationProfile& profile);
 bool save_translation_key(const TranslationProfile& profile, std::wstring_view key);
 bool clear_translation_key(const TranslationProfile& profile);
 

@@ -21,16 +21,17 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
                                L"https://generativelanguage.googleapis.com/v1beta", L"https://api-free.deepl.com/v2/translate",
                                L"https://api.cognitive.microsofttranslator.com/translate", L"",
                                L"https://fanyi-api.baidu.com/api/trans/vip/translate", L"https://openapi.youdao.com/v2/api",
-                               L"https://tmt.tencentcloudapi.com/"};
+                               L"https://tmt.tencentcloudapi.com/", caiyun_translation_endpoint};
     static_assert(hints.size() == static_cast<size_t>(TranslationProtocol::Count));
     const bool app_id = translation_uses_app_id(protocol);
     const bool tencent = protocol == TranslationProtocol::Tencent;
+    const bool caiyun = protocol == TranslationProtocol::Caiyun;
     const auto label = protocol == TranslationProtocol::Gemini ? prefs.label(L"API 基础地址", L"API base URL")
-        : app_id ? prefs.label(L"接口地址（可选）", L"Endpoint URL (optional)") : prefs.label(L"完整接口地址", L"Full endpoint URL");
+        : (app_id || caiyun) ? prefs.label(L"接口地址（可选）", L"Endpoint URL (optional)") : prefs.label(L"完整接口地址", L"Full endpoint URL");
     SetDlgItemTextW(settings, TranslationEndpointLabel, label);
     SetDlgItemTextW(settings, TranslationAppIdLabel, tencent ? L"SecretId" : prefs.label(L"应用 ID", L"App ID"));
     const auto key_label = tencent ? L"SecretKey" : app_id ? prefs.label(L"应用密钥", L"App secret")
-        : prefs.label(L"API Key（如需）", L"API key (if required)");
+        : caiyun ? prefs.label(L"访问令牌（Token）", L"Access token") : prefs.label(L"API Key（如需）", L"API key (if required)");
     SetDlgItemTextW(settings, TranslationKeyLabel, key_label);
     SendDlgItemMessageW(settings, TranslationEndpoint, EM_SETCUEBANNER, FALSE,
                         reinterpret_cast<LPARAM>(hints[static_cast<size_t>(protocol)]));
@@ -39,7 +40,7 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
     for (const auto id : {TranslationEndpointLabel, TranslationEndpoint, TranslationKeyLabel, TranslationKey, ClearTranslationKey})
         ShowWindow(GetDlgItem(settings, id), offline ? SW_HIDE : SW_SHOWNA);
     for (const auto id : {TranslationModelLabel, TranslationModel})
-        ShowWindow(GetDlgItem(settings, id), azure || offline || app_id ? SW_HIDE : SW_SHOWNA);
+        ShowWindow(GetDlgItem(settings, id), azure || offline || app_id || caiyun ? SW_HIDE : SW_SHOWNA);
     for (const auto id : {FetchTranslationModels, PickTranslationModel})
         ShowWindow(GetDlgItem(settings, id), translation_uses_model(protocol) ? SW_SHOWNA : SW_HIDE);
     for (const auto id : {TranslationRegionLabel, TranslationRegion}) ShowWindow(GetDlgItem(settings, id), azure ? SW_SHOWNA : SW_HIDE);
@@ -107,7 +108,8 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     choice(TranslationProtocolId, {215, 175, 703, 306},
            {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini", L"DeepL", L"Azure Translator",
             prefs_.label(L"离线翻译", L"Offline translation"), prefs_.label(L"百度翻译", L"Baidu Translate"),
-            prefs_.label(L"有道批量翻译", L"Youdao Batch Translation"), prefs_.label(L"腾讯云机器翻译 TMT", L"Tencent Cloud TMT")},
+            prefs_.label(L"有道批量翻译", L"Youdao Batch Translation"), prefs_.label(L"腾讯云机器翻译 TMT", L"Tencent Cloud TMT"),
+            prefs_.label(L"彩云小译", L"Caiyun Lingocloud")},
            static_cast<int>(profile.protocol));
     check(TranslationEnabled, L"启用此服务", L"Enable this service", {38, 208, 420, 236}, profile.enabled);
     child(L"STATIC", L"", {38, 243, 212, 270}, SS_CENTERIMAGE, TranslationEndpointLabel);

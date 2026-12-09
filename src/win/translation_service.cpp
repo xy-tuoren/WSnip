@@ -18,13 +18,12 @@ constexpr size_t result_character_limit = 48000;
 
 ServiceUrl request_endpoint(const TranslationProfile& profile, bool streaming = true) {
     if (profile.protocol == TranslationProtocol::Offline) return {};
+    auto endpoint = parse_service_url(effective_translation_endpoint(profile));
     if (translation_uses_app_id(profile.protocol)) {
-        auto endpoint = parse_service_url(signed_translation_endpoint(profile));
         if (endpoint.path.find(L'?') != endpoint.path.npos ||
             (profile.protocol == TranslationProtocol::Tencent && endpoint.path != L"/")) return {};
         return endpoint;
     }
-    auto endpoint = parse_service_url(profile.endpoint);
     if (profile.protocol == TranslationProtocol::Microsoft && !endpoint.host.empty()) {
         if (endpoint.path.find(L'?') != endpoint.path.npos) return {};
         if (endpoint.path == L"/") endpoint.path = L"/translate";
@@ -130,6 +129,7 @@ private:
         case TranslationProtocol::Baidu:
         case TranslationProtocol::Youdao:
         case TranslationProtocol::Tencent:
+        case TranslationProtocol::Caiyun:
         case TranslationProtocol::Count: error_ = true; break;
         }
     }
@@ -262,6 +262,12 @@ private:
 };
 } // namespace
 
+std::wstring_view effective_translation_endpoint(const TranslationProfile& profile) {
+    if (translation_uses_app_id(profile.protocol)) return signed_translation_endpoint(profile);
+    if (profile.protocol == TranslationProtocol::Caiyun && profile.endpoint.empty()) return caiyun_translation_endpoint;
+    return profile.endpoint;
+}
+
 bool valid_translation_profile(const TranslationProfile& profile) {
     if (profile.protocol == TranslationProtocol::Offline)
         return profile.endpoint.empty() && profile.model.empty() && profile.region.empty() && profile.app_id.empty();
@@ -332,6 +338,7 @@ std::string model_request_body(const TranslationProfile& profile, std::string_vi
     case TranslationProtocol::Baidu:
     case TranslationProtocol::Youdao:
     case TranslationProtocol::Tencent:
+    case TranslationProtocol::Caiyun:
     case TranslationProtocol::Count: break;
     }
     return body;
@@ -383,7 +390,7 @@ std::vector<std::wstring> parse_block_response(std::wstring_view response, size_
     return translations;
 }
 
-std::string_view service_language(std::wstring_view language, bool source, bool microsoft) {
+std::string_view service_language(std::wstring_view language, bool source, TranslationProtocol protocol) {
     struct Codes { std::wstring_view name; const char* deepl_source; const char* deepl_target; const char* azure; };
     constexpr Codes languages[]{
         {L"Simplified Chinese", "ZH", "ZH-HANS", "zh-Hans"}, {L"English", "EN", "EN-US", "en"},
@@ -394,22 +401,60 @@ std::string_view service_language(std::wstring_view language, bool source, bool 
     static_assert(std::size(languages) == std::size(translation_languages));
     for (const auto& codes : languages) {
         if (codes.name != language) continue;
-        if (microsoft) return codes.azure;
+        if (protocol == TranslationProtocol::Caiyun)
+            return codes.name == L"Simplified Chinese" ? "zh" : codes.azure;
+        if (protocol == TranslationProtocol::Microsoft) return codes.azure;
         return source ? codes.deepl_source : codes.deepl_target;
     }
     return {};
 }
 
-ComPtr<json::IJsonArray> service_translation_array(json::IJsonValueStatics& factory, std::string_view response, bool microsoft) {
+bool caiyun_supports_direction(std::string_view from, std::string_view to) {
+    if (from == to) return false;
+    if (to == "zh" || to == "zh-Hant") return true;
+    const bool target_supported = to == "en" || to == "ja" || to == "ko";
+    return target_supported && (from.empty() || from == "zh" || from == "zh-Hant");
+}
+
+ComPtr<json::IJsonArray> service_translation_array(json::IJsonValueStatics& factory, std::string_view response,
+                                                  TranslationProtocol protocol) {
     const auto decoded = wide(response);
-    if (!microsoft) {
+    if (protocol != TranslationProtocol::Microsoft) {
         const auto object = parse_json_object(factory, decoded);
-        return object ? json_array(*object.Get(), L"translations") : ComPtr<json::IJsonArray>{};
+        if (!object) return {};
+        if (protocol == TranslationProtocol::Caiyun) {
+            const HString rc(L"rc");
+            ComPtr<json::IJsonValue> status;
+            double code{};
+            if (SUCCEEDED(object->GetNamedValue(rc.value, &status)) &&
+                (!status || FAILED(status->GetNumber(&code)) || code != 0)) return {};
+            return json_array(*object.Get(), L"target");
+        }
+        return json_array(*object.Get(), L"translations");
     }
     const auto value = parse_json_value(factory, decoded);
     ComPtr<json::IJsonArray> array;
     if (!value || FAILED(value->GetArray(&array))) return {};
     return array;
+}
+
+std::wstring service_translation_at(json::IJsonArray& array, UINT32 index, TranslationProtocol protocol,
+                                    const std::wstring& target_code) {
+    if (protocol == TranslationProtocol::Caiyun) {
+        HString text;
+        return SUCCEEDED(array.GetStringAt(index, &text.value)) ? text.str() : std::wstring{};
+    }
+    ComPtr<json::IJsonObject> item;
+    if (FAILED(array.GetObjectAt(index, &item)) || !item) return {};
+    if (protocol == TranslationProtocol::Microsoft) {
+        const auto alternatives = json_array(*item.Get(), L"translations");
+        UINT32 alternatives_count{};
+        if (!array_size(alternatives, alternatives_count) || alternatives_count != 1 ||
+            FAILED(alternatives->GetObjectAt(0, item.ReleaseAndGetAddressOf())) || !item) return {};
+        const auto returned_code = json_string(*item.Get(), L"to");
+        if (returned_code.size() != target_code.size() || _wcsicmp(returned_code.c_str(), target_code.c_str()) != 0) return {};
+    }
+    return json_string(*item.Get(), L"text");
 }
 
 BlockTranslation request_text_service(const TranslationProfile& profile, std::span<const std::wstring> blocks,
@@ -420,10 +465,15 @@ BlockTranslation request_text_service(const TranslationProfile& profile, std::sp
         if (key.value.empty() || !valid_translation_key(key.value)) return {{TranslateStatus::InvalidProfile}, {}};
         return request_signed_translation(profile, request_endpoint(profile), key.value, blocks, from, to, stop);
     }
-    const bool microsoft = profile.protocol == TranslationProtocol::Microsoft;
-    const auto source_language = service_language(from, true, microsoft);
-    const auto target_language = service_language(to, false, microsoft);
-    if (target_language.empty() || (!from.empty() && source_language.empty())) return {{TranslateStatus::InvalidProfile}, {}};
+    const auto protocol = profile.protocol;
+    const bool microsoft = protocol == TranslationProtocol::Microsoft;
+    const bool caiyun = protocol == TranslationProtocol::Caiyun;
+    const auto source_language = service_language(from, true, protocol);
+    const auto target_language = service_language(to, false, protocol);
+    const bool missing_code = target_language.empty() || (!from.empty() && source_language.empty());
+    if (caiyun && (missing_code || !caiyun_supports_direction(source_language, target_language)))
+        return {{TranslateStatus::UnsupportedLanguage}, {}};
+    if (missing_code) return {{TranslateStatus::InvalidProfile}, {}};
     auto endpoint = request_endpoint(profile);
     const auto target_code = wide(target_language);
     if (microsoft) {
@@ -432,11 +482,12 @@ BlockTranslation request_text_service(const TranslationProfile& profile, std::sp
     }
     TranslationSecret key, headers;
     load_translation_key(profile, key);
-    if ((!endpoint.local && key.value.empty()) || !valid_translation_key(key.value)) return {{TranslateStatus::InvalidProfile}, {}};
+    if (((caiyun || !endpoint.local) && key.value.empty()) || !valid_translation_key(key.value)) return {{TranslateStatus::InvalidProfile}, {}};
     headers.value.reserve(146 + key.value.size() + profile.region.size());
     headers.value = L"Content-Type: application/json; charset=utf-8\r\nAccept: application/json\r\n";
     if (!key.value.empty()) {
-        const auto name = microsoft ? L"Ocp-Apim-Subscription-Key: " : L"Authorization: DeepL-Auth-Key ";
+        const auto name = microsoft ? L"Ocp-Apim-Subscription-Key: "
+            : caiyun ? L"X-Authorization: token " : L"Authorization: DeepL-Auth-Key ";
         headers.value.append(name).append(key.value).append(L"\r\n");
     }
     if (microsoft && !profile.region.empty()) headers.value.append(L"Ocp-Apim-Subscription-Region: ").append(profile.region).append(L"\r\n");
@@ -465,7 +516,13 @@ BlockTranslation request_text_service(const TranslationProfile& profile, std::sp
         const auto count = std::min(batch_limit, excerpts.size() - first);
         std::string body;
         if (microsoft) body = "[";
-        else {
+        else if (caiyun) {
+            std::string direction(source_language.empty() ? "auto" : source_language);
+            direction.append("2").append(target_language);
+            body = "{\"trans_type\":" + quote_json_utf8(direction);
+            body += source_language.empty() ? ",\"detect\":true" : ",\"detect\":false";
+            body += ",\"media\":\"text\",\"source\":[";
+        } else {
             body = "{\"target_lang\":" + quote_json_utf8(target_language);
             if (!source_language.empty()) body += ",\"source_lang\":" + quote_json_utf8(source_language);
             body += ",\"preserve_formatting\":true,\"text\":[";
@@ -483,23 +540,11 @@ BlockTranslation request_text_service(const TranslationProfile& profile, std::sp
         const auto received = post_service(endpoint, headers.value, body, response_byte_limit, stop,
             [&](std::string_view part, bool stream) { if (!stream) response.append(part); return !stream; });
         if (received.result.status != TranslateStatus::Complete) return {received.result, {}};
-        const auto array = service_translation_array(*factory.Get(), response, microsoft);
+        const auto array = service_translation_array(*factory.Get(), response, protocol);
         UINT32 size{};
         if (!array_size(array, size) || size != count) return {{TranslateStatus::InvalidResponse}, {}};
         for (UINT32 i = 0; i < size; ++i) {
-            ComPtr<json::IJsonObject> item;
-            if (FAILED(array->GetObjectAt(i, &item)) || !item) return {{TranslateStatus::InvalidResponse}, {}};
-            if (microsoft) {
-                const auto alternatives = json_array(*item.Get(), L"translations");
-                UINT32 alternatives_count{};
-                if (!array_size(alternatives, alternatives_count) || alternatives_count != 1 ||
-                    FAILED(alternatives->GetObjectAt(0, item.ReleaseAndGetAddressOf())) || !item)
-                    return {{TranslateStatus::InvalidResponse}, {}};
-                const auto returned_code = json_string(*item.Get(), L"to");
-                if (returned_code.size() != target_code.size() || _wcsicmp(returned_code.c_str(), target_code.c_str()) != 0)
-                    return {{TranslateStatus::InvalidResponse}, {}};
-            }
-            auto translated = json_string(*item.Get(), L"text");
+            auto translated = service_translation_at(*array.Get(), i, protocol, target_code);
             if (translated.find(L'\0') != translated.npos || translated.find_first_not_of(L" \r\n\t") == translated.npos)
                 return {{TranslateStatus::InvalidResponse}, {}};
             if (translated.size() > result_character_limit - written) return {{TranslateStatus::Limit}, {}};

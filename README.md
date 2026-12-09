@@ -122,6 +122,8 @@ OpenAI Chat Completions、OpenAI Responses、Anthropic 和 Gemini 可先点「�
 
 已有腾讯云机器翻译凭据时，协议选「腾讯云机器翻译 TMT」，填写 SecretId 和 SecretKey。留空使用官方接口与 `ap-guangzhou`，也可手动填写服务地域。文本、截图翻译和回填均可使用 TMT。每批原文最多 1,999 个 UTF-16 代码单元，单行超限时先断行。
 
+使用彩云小译时，协议选「彩云小译」，填写访问令牌（Token）。接口地址留空时使用官方接口。文本、截图双栏、原位翻译和回填都可使用该服务。目标语种支持简体中文、繁体中文、英语、日语和韩语。可自动检测原文语种。[彩云小译 API 文档](https://docs.caiyunapp.com/lingocloud-api/)
+
 使用腾讯混元时，协议选「OpenAI Chat Completions」，完整接口地址填 `https://tokenhub.tencentmaas.com/v1/chat/completions`，再填 TokenHub API Key 与账号可用的模型 ID，例如 `hy4-flash`。
 
 #### 离线翻译
@@ -176,6 +178,8 @@ OpenAI Chat Completions、OpenAI Responses、Anthropic 和 Gemini 可先点「�
 云识字服务在双栏中点击「发送图片」时接收当前图片的 PNG。百度、腾讯和有道使用各自的官方接口，自定义服务使用保存的地址。Windows DPAPI 保护这些服务的本地配置。更换自定义地址时需要重新填写请求头，可在「云识字服务」中清除配置。
 
 联网翻译默认关闭。在「设置 → 模型与服务」选择翻译协议，填写 HTTPS 地址和该服务所需的字段，勾选「启用此服务」并保存。也可以配置本机 `localhost` 或回环地址上的 HTTP 服务。执行时，选中的服务接收原文和所选语种。模型服务也接收任务指令和模型，DeepL 接收格式选项，Azure Translator 接收所填写的资源区域。并行执行时发往支持当前任务的所有已启用服务。密钥按服务、协议和接口地址存放在 Windows 凭据管理器中。百度和有道按应用 ID 隔离密钥。腾讯云 TMT 按 SecretId 隔离 SecretKey。三项服务都在本机签名，请求只发送相应标识和签名。模型服务、DeepL 与 Azure Translator 在请求头里携带密钥。取消勾选并保存可停用对应服务。
+
+彩云小译将原文、翻译方向和自动检测设置发送到所配置的接口，地址留空时发往彩云官方接口。访问令牌存入 Windows 凭据管理器，翻译请求通过 `X-Authorization` 请求头传递令牌。
 
 点击「拉取模型」时，WSnip 向当前配置的接口查询该账号可用的模型 ID。请求头使用表单中的 API Key 或当前服务和地址对应的已存密钥。列表按服务、协议和接口地址缓存在当前 Windows 用户的注册表中。
 

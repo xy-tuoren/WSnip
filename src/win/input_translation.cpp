@@ -108,7 +108,7 @@ void InputTranslation::finish(TranslationHistory& history) {
     case Outcome::OfflineUnavailable:
         notice(L"请检查离线译包与语言模型。", L"Check the offline component and models.", false); break;
     case Outcome::UnsupportedLanguage:
-        notice(L"回填请选择离线支持的语种。", L"Choose a supported offline language for replacement.", false); break;
+        notice(L"请选择当前服务支持的语种再回填。", L"Choose a language supported by this service for replacement.", false); break;
     case Outcome::Failed: notice(L"未能翻译并替换，请核对输入框和服务。", L"Couldn't replace the text. Check the field and service.", false); break;
     }
 }

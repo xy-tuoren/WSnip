@@ -21,6 +21,7 @@ using namespace wsnip::win;
 using namespace std::chrono_literals;
 
 void signed_translation_tests();
+void caiyun_translation_tests();
 void model_list_tests();
 
 namespace {
@@ -789,10 +790,13 @@ void stored_profiles() {
     GUID signed_id{};
     check(SUCCEEDED(CoCreateGuid(&signed_id)), "Create a unique signed translation profile");
     profiles.entries.push_back({L"Baidu", {true, {}, {}, TranslationProtocol::Baidu, signed_id, {}, L"fixture-app"}});
+    GUID caiyun_id{};
+    check(SUCCEEDED(CoCreateGuid(&caiyun_id)), "Create a Caiyun fixture identity");
+    profiles.entries.push_back({L"彩云小译", {true, {}, {}, TranslationProtocol::Caiyun, caiyun_id}});
     profiles.primary = 1;
     check(save_translation_profiles(profiles), "Couldn't save the translation profile fixture");
     const auto loaded = load_translation_profiles();
-    check(loaded && loaded->entries.size() == 6 && loaded->primary == 1 && loaded->entries[0].connection.enabled &&
+    check(loaded && loaded->entries.size() == 7 && loaded->primary == 1 && loaded->entries[0].connection.enabled &&
           !loaded->default_service().connection.enabled && loaded->default_service().name == L"第二个账户" &&
           loaded->default_service().connection.model == L"second" &&
           IsEqualGUID(loaded->default_service().connection.credential_scope, test_id) &&
@@ -802,7 +806,9 @@ void stored_profiles() {
           loaded->entries[4].connection.protocol == TranslationProtocol::Microsoft && loaded->entries[4].connection.region == L"eastus" &&
           loaded->entries[4].connection.model.empty() && IsEqualGUID(loaded->entries[4].connection.credential_scope, azure_id) &&
           loaded->entries[5].connection.protocol == TranslationProtocol::Baidu && loaded->entries[5].connection.app_id == L"fixture-app" &&
-          loaded->entries[5].connection.endpoint.empty() && IsEqualGUID(loaded->entries[5].connection.credential_scope, signed_id),
+          loaded->entries[5].connection.endpoint.empty() && IsEqualGUID(loaded->entries[5].connection.credential_scope, signed_id) &&
+          loaded->entries[6].connection.enabled && loaded->entries[6].connection.protocol == TranslationProtocol::Caiyun &&
+          loaded->entries[6].connection.endpoint.empty() && IsEqualGUID(loaded->entries[6].connection.credential_scope, caiyun_id),
           "Profiles must retain each service's identity, endpoint, options and default selection");
 
     const auto& model_profile = loaded->entries[0].connection;
@@ -934,6 +940,7 @@ int main() {
         deepl_translation();
         microsoft_translation();
         signed_translation_tests();
+        caiyun_translation_tests();
         model_list_tests();
         offline_translation();
         patch_rendering();
