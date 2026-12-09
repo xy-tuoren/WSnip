@@ -98,6 +98,7 @@ add_library(wsnip_win STATIC
     src/win/preferences_file.cpp
     src/win/preferences_format.cpp
     src/win/recording_compositor.cpp
+    src/win/result_window_frame.cpp
     src/win/release_check.cpp
     src/win/release_install.cpp
     src/win/screen.cpp

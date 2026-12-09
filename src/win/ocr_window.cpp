@@ -2,6 +2,7 @@
 #include "win/barcode_actions.hpp"
 #include "core/collage.hpp"
 #include "core/formula.hpp"
+#include "win/result_window_frame.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/shelf_items.hpp"
@@ -30,6 +31,7 @@ OcrWindow::OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, O
     : host_(host), prefs_(prefs), notice_(notice), mode_(mode) {}
 
 OcrWindow::~OcrWindow() {
+    if (reviewing_ && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
     if (worker_.joinable()) {
         worker_.request_stop();
         worker_.join();
@@ -209,12 +211,12 @@ void OcrWindow::show_review() {
     KillTimer(window_, fade_timer);
     RECT current{};
     GetWindowRect(window_, &current);
-    const auto rect_ = work_area(handle_point(rect(current), Handle::None));
-    const int width = std::min(rect_.width(), dip(920, dpi_));
-    const int height = std::min(rect_.height(), dip(565, dpi_));
+    const auto area = work_area(handle_point(rect(current), Handle::None));
+    const auto frame = resolve_result_window_frame(area, dpi_, {920, 565}, {455, 300}, load_result_window_frame(pin_.kind()));
     SetWindowLongPtrW(window_, GWL_STYLE, GetWindowLongPtrW(window_, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
-    SetWindowPos(window_, nullptr, rect_.left + (rect_.width() - width) / 2, rect_.top + (rect_.height() - height) / 2,
-                 width, height, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    SetWindowPos(window_, nullptr, frame.left, frame.top, frame.width(), frame.height(),
+                 SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    placement_frame_ = GetWindowRect(window_, &current) ? rect(current) : frame;
     ShowWindow(review_, SW_HIDE);
     refresh_engines();
     for (auto control : {engine_label_, engine_, recognize_, pin_.control(), source_label_, preview_, text_label_, text_, copy_})
@@ -423,6 +425,7 @@ void OcrWindow::show_codes(std::optional<size_t> index) {
 
 void OcrWindow::close() {
     if (closing_) return;
+    if (reviewing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
     closing_ = true;
     KillTimer(window_, fade_timer);
     KillTimer(window_, progress_timer);
@@ -469,6 +472,9 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (wp == ResultWindowPin::dismiss_timer && pin_.should_dismiss()) close();
         return 0;
     case WM_SIZE: layout(); return 0;
+    case WM_EXITSIZEMOVE:
+        if (reviewing_ && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
+        return 0;
     case WM_GETMINMAXINFO: {
         RECT bounds{};
         GetWindowRect(window_, &bounds);
@@ -516,6 +522,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             case Button::Recognize: recognize_again(); return 0;
             case Button::PinWindow:
                 if (!pin_.toggle()) status(L"无法保存窗口置顶状态。", L"Couldn't save the window pin setting.");
+                else if (pin_.pinned()) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_, true);
                 return 0;
             case Button::Close: close(); return 0;
             }

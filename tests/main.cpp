@@ -7,6 +7,7 @@
 #include "win/file_clipboard.hpp"
 #include "win/image_clipboard.hpp"
 #include "win/image_io.hpp"
+#include "win/result_window_frame.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "core/formula.hpp"
@@ -610,6 +611,19 @@ void window_placement() {
     check(centered_window_frame({32, 0, 832, 620}, {1050, 580}, 144) == Rect{32, 0, 832, 620},
           "A small work area can constrain both dimensions and reserve the taskbar");
     check(centered_window_frame({}, {865, 514}, 96).empty(), "An unavailable work area has no window frame");
+    const ResultWindowFrame saved{{-2460, 0, -1260, 720}, 144};
+    check(resolve_result_window_frame(left_monitor, 144, {920, 565}, {455, 300}, saved) == saved.bounds,
+          "Reopen a result window at its prior position on a negative-coordinate display");
+    const Rect primary{0, 0, 1920, 1040};
+    check(resolve_result_window_frame(primary, 96, {920, 565}, {455, 300}, saved) == Rect{560, 280, 1360, 760},
+          "Reopen on a different display at the saved logical dimensions");
+    check(resolve_result_window_frame(primary, 96, {865, 514}, {645, 334}, saved, Point{30, 60}) == Rect{44, 74, 844, 554},
+          "An unpinned text panel uses the invocation point and remembers its size");
+    const ResultWindowFrame partly_offscreen{{1710, 850, 2540, 1420}, 96};
+    check(resolve_result_window_frame(primary, 96, {920, 565}, {455, 300}, partly_offscreen) == Rect{1090, 470, 1920, 1040},
+          "Clamp a remembered frame after the work area shrinks");
+    check(resolve_result_window_frame({32, 0, 432, 340}, 144, {865, 514}, {645, 334}, saved) == Rect{32, 0, 432, 340},
+          "A work area smaller than the panel minimum stays usable");
 }
 
 void native_control_geometry() {

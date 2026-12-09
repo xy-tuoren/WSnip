@@ -100,6 +100,7 @@ private:
     Rect preview_region_;
     Rect proxy_region_;
     Rect drawn_;
+    Rect placement_frame_;
     Point preview_center_;
     std::vector<size_t> line_offsets_;
     std::wstring recognized_;

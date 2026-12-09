@@ -12,6 +12,7 @@ public:
     bool create(HWND owner, int id, ResultWindowKind kind, const Preferences& prefs);
     HWND control() const { return control_; }
     bool pinned() const { return pinned_; }
+    ResultWindowKind kind() const { return kind_; }
     void reload();
     bool toggle();
     void activation_changed(bool active);

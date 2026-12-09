@@ -1,6 +1,7 @@
 #include "win/diagnostic_report.hpp"
 #include "win/hotkey_settings.hpp"
 #include "win/preferences_file.hpp"
+#include "win/result_window_frame.hpp"
 #include "win/shelf_edge.hpp"
 
 #include <objbase.h>
@@ -253,6 +254,17 @@ void result_window_pins() {
           result_window_pinned(Kind::TextTranslation), "Preference saves preserve the latest window pin states");
 }
 
+void result_window_frames() {
+    using Kind = ResultWindowKind;
+    const ResultWindowFrame saved{{-835, 141, 4, 720}, 120};
+    check(!load_result_window_frame(Kind::Ocr) && save_result_window_frame(Kind::Ocr, saved) &&
+          load_result_window_frame(Kind::Ocr) == saved && !load_result_window_frame(Kind::TextTranslation),
+          "Restore only the selected result window's saved geometry");
+    check(!save_result_window_frame(Kind::Ocr, {{10, 10, 9, 20}, 96}) &&
+          !save_result_window_frame(Kind::Ocr, {saved.bounds, 0}) && load_result_window_frame(Kind::Ocr) == saved,
+          "Invalid geometry leaves the prior window frame available");
+}
+
 void shortcut_transaction() {
     if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return;
     struct Window { HWND hwnd; ~Window() { if (hwnd) DestroyWindow(hwnd); } } owner{
@@ -339,6 +351,7 @@ int main() {
         registry.redirect();
         registry_round_trip();
         result_window_pins();
+        result_window_frames();
         shelf_geometry();
         shortcut_transaction();
         std::cout << "Preference portability, persistence and diagnostics passed\n";

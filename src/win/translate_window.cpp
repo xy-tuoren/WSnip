@@ -2,6 +2,7 @@
 
 #include "core/collage.hpp"
 #include "win/messages.hpp"
+#include "win/result_window_frame.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/shelf_items.hpp"
@@ -35,6 +36,7 @@ TranslateWindow::TranslateWindow(HWND host, const Preferences& prefs, BriefNotic
     : host_(host), prefs_(prefs), notice_(notice), history_(history) {}
 
 TranslateWindow::~TranslateWindow() {
+    if (pin_.control() && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
     speech_.stop();
     if (worker_.joinable()) { worker_.request_stop(); worker_.join(); }
     if (window_) DestroyWindow(window_);
@@ -56,13 +58,18 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstr
     registration.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     if (!RegisterClassW(&registration) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
     dpi_ = monitor_dpi(anchor);
-    const auto frame = centered_window_frame(work_area(anchor), {865, screenshot ? 560 : 480 + task_row_height}, dpi_);
+    const auto kind = screenshot ? ResultWindowKind::Ocr : ResultWindowKind::TextTranslation;
+    const auto invocation_point = !screenshot && !result_window_pinned(kind) ? std::optional{anchor} : std::nullopt;
+    const auto frame = resolve_result_window_frame(work_area(anchor), dpi_, {865, screenshot ? 560 : 480 + task_row_height},
+        {645, screenshot ? 340 : 300 + task_row_height}, load_result_window_frame(kind), invocation_point);
     if (frame.empty()) return false;
     const auto title = screenshot ? prefs_.label(L"WSnip 截图翻译", L"WSnip Screenshot Translation")
                                   : prefs_.label(L"WSnip 划词与文本翻译", L"WSnip Text Translation");
     window_ = CreateWindowExW(WS_EX_TOOLWINDOW, window_class, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         frame.left, frame.top, frame.width(), frame.height(), host_, nullptr, instance, this);
     if (!window_) return false;
+    RECT initial{};
+    placement_frame_ = GetWindowRect(window_, &initial) ? rect(initial) : frame;
     set_excluded_from_capture(window_);
     const auto child = [&](const wchar_t* type, const wchar_t* label, DWORD style, int id = 0, DWORD extended = 0) {
         return CreateWindowExW(extended, type, label, WS_CHILD | WS_VISIBLE | style, 0, 0, 1, 1, window_,
@@ -127,7 +134,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstr
         if (!replace_) return false;
         ShowWindow(replace_, SW_HIDE);
     }
-    if (!pin_.create(window_, PinWindow, screenshot ? ResultWindowKind::Ocr : ResultWindowKind::TextTranslation, prefs_)) return false;
+    if (!pin_.create(window_, PinWindow, kind, prefs_)) return false;
     reload_pin();
     ShowWindow(pin_.control(), SW_SHOWNA);
     paste_ = child(L"BUTTON", prefs_.label(L"粘贴原文", L"Paste text"), WS_TABSTOP, Paste);
@@ -207,11 +214,13 @@ void TranslateWindow::follow_screen(Point anchor) {
     RECT bounds{};
     if (GetWindowRect(window_, &bounds)) {
         const auto current = rect(bounds);
+        remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
         const auto next = centered_window_frame(area, {current.width(), current.height()}, monitor_dpi(anchor), dpi_);
         if (!next.empty()) {
             moving_to_anchor_ = true;
             place(window_, next.left, next.top, next.width(), next.height());
             moving_to_anchor_ = false;
+            placement_frame_ = GetWindowRect(window_, &bounds) ? rect(bounds) : next;
         }
     }
     if (maximized) ShowWindow(window_, SW_MAXIMIZE);
@@ -450,6 +459,7 @@ void TranslateWindow::status(const wchar_t* zh, const wchar_t* en) {
 
 void TranslateWindow::close() {
     if (closing_) return;
+    remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
     closing_ = true;
     pin_.await_activation();
     stop_speech();
@@ -513,6 +523,9 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_SIZE: layout(); return 0;
+    case WM_EXITSIZEMOVE:
+        if (!closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
+        return 0;
     case WM_GETMINMAXINFO: {
         RECT bounds{};
         GetWindowRect(window_, &bounds);
@@ -617,6 +630,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         case Replace: start_replacement(); return 0;
         case PinWindow:
             if (!pin_.toggle()) status(L"无法保存窗口置顶状态。", L"Couldn't save the window pin setting.");
+            else if (pin_.pinned()) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_, true);
             return 0;
         case Close: close(); return 0;
         }

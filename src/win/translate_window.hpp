@@ -113,6 +113,7 @@ private:
     WindowSurface preview_surface_;
     Image image_, preview_proxy_;
     Rect sampled_, visible_;
+    Rect placement_frame_;
     Point preview_center_;
     bool panoramic_{}, service_row_{}, choose_all_services_{}, result_service_row_{}, comparison_visible_{};
     std::optional<GUID> chosen_service_;
