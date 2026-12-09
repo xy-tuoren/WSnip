@@ -1,4 +1,4 @@
-#include "win/window_capture.hpp"
+#include "win/window_capture_frame.hpp"
 #include "win/graphics.hpp"
 
 #include <atomic>
@@ -11,7 +11,7 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <winstring.h>
 
-namespace wsnip::win {
+namespace wsnip::win::window_capture_detail {
 namespace {
 
 namespace gfx = ABI::Windows::Graphics;
@@ -80,37 +80,36 @@ bool is_current(WindowCaptureTarget target) {
     return FAILED(DwmGetWindowAttribute(target.window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) || !cloaked;
 }
 
-bool valid_size(gfx::SizeInt32 size) {
-    constexpr int texture_limit = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
-    return size.Width > 0 && size.Height > 0 && size.Width <= texture_limit && size.Height <= texture_limit &&
-           static_cast<uint64_t>(size.Width) * size.Height <= Image::max_pixels;
-}
+struct DpiContext {
+    DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    ~DpiContext() { if (previous) SetThreadDpiAwarenessContext(previous); }
+};
 
-Image read_frame(capture::IDirect3D11CaptureFrame& frame, gfx::SizeInt32 size,
-                 ID3D11Device& device, ID3D11DeviceContext& context, std::stop_token stop) {
+bool read_frame(capture::IDirect3D11CaptureFrame& frame, gfx::SizeInt32 size,
+                ID3D11Device& device, ID3D11DeviceContext& context, std::span<std::byte> pixels) {
     ComPtr<dx::Direct3D11::IDirect3DSurface> surface;
     ComPtr<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess> access;
     ComPtr<ID3D11Texture2D> texture, staging;
     if (FAILED(frame.get_Surface(&surface)) || !surface || FAILED(surface.As(&access)) ||
-        FAILED(access->GetInterface(IID_PPV_ARGS(&texture)))) return {};
+        FAILED(access->GetInterface(IID_PPV_ARGS(&texture)))) return false;
 
     D3D11_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
     const auto width = static_cast<UINT>(size.Width);
     const auto height = static_cast<UINT>(size.Height);
     if (desc.Width < width || desc.Height < height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
-        desc.SampleDesc.Count != 1) return {};
+        desc.SampleDesc.Count != 1) return false;
     desc.Width = width;
     desc.Height = height;
     desc.Usage = D3D11_USAGE_STAGING;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     desc.MiscFlags = desc.BindFlags = 0;
-    if (FAILED(device.CreateTexture2D(&desc, nullptr, &staging))) return {};
+    if (FAILED(device.CreateTexture2D(&desc, nullptr, &staging))) return false;
 
     const D3D11_BOX region{0, 0, 0, width, height, 1};
     context.CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(), 0, &region);
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
+    if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
     struct Unmap {
         ID3D11DeviceContext& context;
         ID3D11Texture2D& texture;
@@ -118,14 +117,11 @@ Image read_frame(capture::IDirect3D11CaptureFrame& frame, gfx::SizeInt32 size,
     } unmap{context, *staging.Get()};
 
     const auto row_bytes = static_cast<size_t>(width) * sizeof(uint32_t);
-    if (!mapped.pData || mapped.RowPitch < row_bytes || stop.stop_requested()) return {};
-    Image image(size.Width, size.Height, 0);
-    const auto* pixels = static_cast<const std::byte*>(mapped.pData);
-    for (int y = 0; y < size.Height; ++y) {
-        if (stop.stop_requested()) return {};
-        std::memcpy(image.row(y), pixels + static_cast<size_t>(y) * mapped.RowPitch, row_bytes);
-    }
-    return image;
+    if (!mapped.pData || mapped.RowPitch < row_bytes || pixels.size() < row_bytes * height) return false;
+    const auto* source = static_cast<const std::byte*>(mapped.pData);
+    for (size_t y = 0; y < height; ++y)
+        std::memcpy(pixels.data() + y * row_bytes, source + y * mapped.RowPitch, row_bytes);
+    return true;
 }
 
 Rect frame_bounds(HWND window, gfx::SizeInt32 size) {
@@ -139,19 +135,33 @@ Rect frame_bounds(HWND window, gfx::SizeInt32 size) {
 
 } // namespace
 
-std::optional<IsolatedWindow> capture_isolated_window(WindowCaptureTarget target, std::stop_token stop) {
-    if (stop.stop_requested() || !is_current(target) || FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return {};
+size_t pixel_count(Rect bounds) {
+    const auto width = static_cast<int64_t>(bounds.right) - bounds.left;
+    const auto height = static_cast<int64_t>(bounds.bottom) - bounds.top;
+    constexpr int limit = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    if (width <= 0 || height <= 0 || width > limit || height > limit) return 0;
+    const auto area = static_cast<uint64_t>(width * height);
+    return area <= Image::max_pixels ? static_cast<size_t>(area) : 0;
+}
+
+size_t frame_capacity(WindowCaptureTarget target) {
+    const DpiContext dpi_context;
+    RECT outer{}, visible{};
+    if (!is_current(target) || !GetWindowRect(target.window, &outer)) return 0;
+    DwmGetWindowAttribute(target.window, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof(visible));
+    return std::max(pixel_count(rect(outer)), pixel_count(rect(visible)));
+}
+
+std::optional<Rect> read_window_frame(WindowCaptureTarget target, std::span<std::byte> pixels) {
+    if (!is_current(target) || FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return {};
     struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
-    struct DpiContext {
-        DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        ~DpiContext() { if (previous) SetThreadDpiAwarenessContext(previous); }
-    } dpi_context;
+    const DpiContext dpi_context;
 
     const auto interop = activation_factory<IGraphicsCaptureItemInterop>(L"Windows.Graphics.Capture.GraphicsCaptureItem");
     ComPtr<capture::IGraphicsCaptureItem> item;
     gfx::SizeInt32 size{};
     if (!interop || FAILED(interop->CreateForWindow(target.window, IID_PPV_ARGS(&item))) || !item ||
-        FAILED(item->get_Size(&size)) || !valid_size(size)) return {};
+        FAILED(item->get_Size(&size)) || !pixel_count({0, 0, size.Width, size.Height})) return {};
 
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -166,9 +176,9 @@ std::optional<IsolatedWindow> capture_isolated_window(WindowCaptureTarget target
         L"Windows.Graphics.Capture.Direct3D11CaptureFramePool");
     CaptureResource<capture::IDirect3D11CaptureFramePool> pool;
     CaptureResource<capture::IGraphicsCaptureSession> session;
-    if (!factory || stop.stop_requested() || FAILED(factory->CreateFreeThreaded(direct.Get(),
+    if (!factory || FAILED(factory->CreateFreeThreaded(direct.Get(),
             dx::DirectXPixelFormat_B8G8R8A8UIntNormalized, 1, size, &pool.value)) ||
-        FAILED(pool.value->CreateCaptureSession(item.Get(), &session.value))) return {};
+        !pool.value || FAILED(pool.value->CreateCaptureSession(item.Get(), &session.value)) || !session.value) return {};
     ComPtr<capture::IGraphicsCaptureSession2> settings;
     if (FAILED(session.value.As(&settings)) || FAILED(settings->put_IsCursorCaptureEnabled(false))) return {};
 
@@ -183,28 +193,24 @@ std::optional<IsolatedWindow> capture_isolated_window(WindowCaptureTarget target
         EventRegistrationToken token;
         ~Subscription() { pool.remove_FrameArrived(token); }
     } subscription{*pool.value.Get(), token};
-    const std::stop_callback cancel(stop, [event] { SetEvent(event); });
-    if (stop.stop_requested() || FAILED(session.value->StartCapture())) return {};
+    if (FAILED(session.value->StartCapture())) return {};
 
     const auto deadline = GetTickCount64() + 450;
     // The frame and all surface references must be released before the pool.
     CaptureResource<capture::IDirect3D11CaptureFrame> frame;
-    while (!stop.stop_requested()) {
+    while (!frame.value) {
         const auto now = GetTickCount64();
         if (now >= deadline || WaitForSingleObject(event, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0) return {};
         if (FAILED(pool.value->TryGetNextFrame(&frame.value))) return {};
-        if (frame.value) break;
     }
     gfx::SizeInt32 content{};
     // The pool can include the invisible resize border. ContentSize carries
     // the actual pixels, and may be smaller even if the window never resized.
-    if (stop.stop_requested() || !frame.value || FAILED(frame.value->get_ContentSize(&content)) ||
-        !valid_size(content) || content.Width > size.Width || content.Height > size.Height || !is_current(target)) return {};
+    if (FAILED(frame.value->get_ContentSize(&content)) || !pixel_count({0, 0, content.Width, content.Height}) ||
+        content.Width > size.Width || content.Height > size.Height || !is_current(target)) return {};
     const auto bounds = frame_bounds(target.window, content);
-    if (bounds.empty()) return {};
-    auto image = read_frame(*frame.value.Get(), content, *device.Get(), *context.Get(), stop);
-    if (image.empty()) return {};
-    return IsolatedWindow{std::move(image), bounds};
+    if (bounds.empty() || !read_frame(*frame.value.Get(), content, *device.Get(), *context.Get(), pixels)) return {};
+    return bounds;
 }
 
-} // namespace wsnip::win
+} // namespace wsnip::win::window_capture_detail

@@ -80,6 +80,7 @@ add_library(wsnip_win STATIC
     src/win/translation_service.cpp
     src/win/annotation_view.cpp
     src/win/window_capture.cpp
+    src/win/window_capture_worker.cpp
 )
 target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt oleaut32)
 target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
@@ -187,9 +188,16 @@ if(BUILD_TESTING)
         target_link_options(WSnipVisualSnapTests PRIVATE -static)
     endif()
     add_test(NAME WSnipVisualSnapTests COMMAND WSnipVisualSnapTests)
+    add_executable(WSnipWindowCaptureTests tests/window_capture.cpp)
+    target_link_libraries(WSnipWindowCaptureTests PRIVATE wsnip_win)
+    if(MINGW)
+        target_link_options(WSnipWindowCaptureTests PRIVATE -municode -static)
+    endif()
+    add_test(NAME WSnipWindowCaptureTests COMMAND WSnipWindowCaptureTests)
+    set_tests_properties(WSnipWindowCaptureTests PROPERTIES TIMEOUT 75 SKIP_RETURN_CODE 77 LABELS desktop)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipVisualSnapTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipVisualSnapTests WSnipWindowCaptureTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")
