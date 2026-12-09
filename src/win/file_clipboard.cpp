@@ -10,6 +10,31 @@
 
 namespace wsnip::win {
 namespace {
+class CopyDragSource final : public IDropSource {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** output) override {
+        if (!output) return E_POINTER;
+        *output = nullptr;
+        if (id != IID_IUnknown && id != IID_IDropSource) return E_NOINTERFACE;
+        *output = static_cast<IDropSource*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&count_)); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto count = static_cast<ULONG>(InterlockedDecrement(&count_));
+        if (!count) delete this;
+        return count;
+    }
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escape, DWORD keys) override {
+        if (escape) return DRAGDROP_S_CANCEL;
+        return keys & MK_LBUTTON ? S_OK : DRAGDROP_S_DROP;
+    }
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+private:
+    long count_{1};
+};
+
 struct TemporaryFile {
     std::filesystem::path path;
     bool adopted{};
@@ -229,6 +254,14 @@ HRESULT put_recording_on_clipboard(const std::filesystem::path& temporary, bool 
         }
         return status;
     } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+}
+
+HRESULT drag_copy(IDataObject& object) {
+    ComPtr<IDropSource> source;
+    source.Attach(new (std::nothrow) CopyDragSource);
+    if (!source) return E_OUTOFMEMORY;
+    DWORD effect{};
+    return DoDragDrop(&object, source.Get(), DROPEFFECT_COPY, &effect);
 }
 
 } // namespace wsnip::win

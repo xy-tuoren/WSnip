@@ -18,12 +18,14 @@ public:
     void apply(Image image, bool cropped);
 
 private:
+    enum class Drag { None, Move, Png };
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     void paint();
     void menu(Point screen);
     void zoom(int delta, Point location);
     void drag_to(Point cursor);
+    void begin_png_drag();
     void refresh_bitmap();
     Rect capture_bounds() const;
     Rect image_bounds(Rect client) const;
@@ -37,7 +39,7 @@ private:
     Graphics graphics_;
     WindowSurface surface_;
     bool passthrough_{};
-    bool dragging_{};
+    Drag drag_{Drag::None};
     bool border_{true};
     bool closed_{};
     Point anchor_{};

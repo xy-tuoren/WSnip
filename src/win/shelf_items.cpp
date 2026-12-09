@@ -7,7 +7,6 @@
 #include <cwchar>
 #include <cwctype>
 #include <cstring>
-#include <new>
 
 namespace wsnip::win {
 namespace {
@@ -96,30 +95,6 @@ bool copy_bytes(HWND owner, UINT format, std::span<const std::byte> bytes) {
     return false;
 }
 
-class CopyDragSource final : public IDropSource {
-public:
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** output) override {
-        if (!output) return E_POINTER;
-        *output = nullptr;
-        if (id != IID_IUnknown && id != IID_IDropSource) return E_NOINTERFACE;
-        *output = static_cast<IDropSource*>(this);
-        AddRef();
-        return S_OK;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&count_)); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        const auto count = static_cast<ULONG>(InterlockedDecrement(&count_));
-        if (!count) delete this;
-        return count;
-    }
-    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escape, DWORD keys) override {
-        if (escape) return DRAGDROP_S_CANCEL;
-        return keys & MK_LBUTTON ? S_OK : DRAGDROP_S_DROP;
-    }
-    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
-private:
-    long count_{1};
-};
 } // namespace
 
 std::filesystem::path shelf_items_path(const std::filesystem::path& history_directory) {
@@ -338,11 +313,7 @@ HRESULT drag_shelf_file(HWND owner, const std::filesystem::path& file) {
     ComPtr<IDataObject> data;
     if (FAILED(status = parent->GetUIObjectOf(owner, 1, &child, IID_IDataObject, nullptr,
                                              reinterpret_cast<void**>(data.GetAddressOf())))) return status;
-    ComPtr<IDropSource> source;
-    source.Attach(new (std::nothrow) CopyDragSource);
-    if (!source) return E_OUTOFMEMORY;
-    DWORD effect{};
-    return DoDragDrop(data.Get(), source.Get(), DROPEFFECT_COPY, &effect);
+    return drag_copy(*data.Get());
 }
 
 } // namespace wsnip::win

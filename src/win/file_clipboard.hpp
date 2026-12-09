@@ -15,5 +15,6 @@ HRESULT make_clipboard_file(const std::filesystem::path& temporary, const wchar_
                             ComPtr<IDataObject>& object);
 // Leaves the source in place on failure. Keep object alive while archiving.
 HRESULT put_recording_on_clipboard(const std::filesystem::path& temporary, bool gif, ComPtr<IDataObject>& object);
+HRESULT drag_copy(IDataObject& object);
 
 } // namespace wsnip::win

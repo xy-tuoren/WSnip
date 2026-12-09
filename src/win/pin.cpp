@@ -1,4 +1,6 @@
 #include "win/pin.hpp"
+#include "win/file_clipboard.hpp"
+#include "win/image_clipboard.hpp"
 #include "win/messages.hpp"
 #include "win/selection_view.hpp"
 
@@ -218,6 +220,11 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_LBUTTONDOWN: {
         anchor_ = screen_cursor();
+        if (wp & MK_CONTROL) {
+            drag_ = Drag::Png;
+            SetCapture(hwnd_);
+            return 0;
+        }
         start_ = capture_bounds();
         const int tolerance = dip(9, static_cast<int>(GetDpiForWindow(hwnd_)));
         grip_ = hit_handle(start_, anchor_, tolerance);
@@ -227,20 +234,26 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
             else if (anchor_.y <= start_.top + tolerance) grip_ = Handle::N;
             else if (anchor_.y >= start_.bottom - tolerance) grip_ = Handle::S;
         }
-        dragging_ = true;
+        drag_ = Drag::Move;
         SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetCapture(hwnd_);
         return 0;
     }
-    case WM_MOUSEMOVE: if (dragging_) drag_to(screen_cursor()); return 0;
-    case WM_LBUTTONUP:
-        if (dragging_) {
-            drag_to(screen_cursor());
-            dragging_ = false;
-            if (GetCapture() == hwnd_) ReleaseCapture();
+    case WM_MOUSEMOVE:
+        if (drag_ == Drag::Move) drag_to(screen_cursor());
+        else if (drag_ == Drag::Png) {
+            const auto cursor = screen_cursor();
+            const auto dpi = GetDpiForWindow(hwnd_);
+            if (std::abs(cursor.x - anchor_.x) >= GetSystemMetricsForDpi(SM_CXDRAG, dpi) ||
+                std::abs(cursor.y - anchor_.y) >= GetSystemMetricsForDpi(SM_CYDRAG, dpi)) begin_png_drag();
         }
         return 0;
-    case WM_CAPTURECHANGED: case WM_CANCELMODE: dragging_ = false; return 0;
+    case WM_LBUTTONUP:
+        if (drag_ == Drag::Move) drag_to(screen_cursor());
+        drag_ = Drag::None;
+        if (GetCapture() == hwnd_) ReleaseCapture();
+        return 0;
+    case WM_CAPTURECHANGED: case WM_CANCELMODE: drag_ = Drag::None; return 0;
     case WM_MOUSEWHEEL: zoom(GET_WHEEL_DELTA_WPARAM(wp), screen_cursor()); return 0;
     case WM_RBUTTONUP: menu(screen_cursor()); return 0;
     case WM_CLOSE: close(); return 0;
@@ -283,6 +296,15 @@ Rect Pin::capture_bounds() const {
 void Pin::refresh_bitmap() {
     surface_.reset();
     InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void Pin::begin_png_drag() {
+    ComPtr<IDataObject> image;
+    const auto prepared = make_image_clipboard_data(image_, image);
+    drag_ = Drag::None;
+    if (GetCapture() == hwnd_) ReleaseCapture();
+    // A target may pump messages during the drop. The offer owns the source pixels.
+    if (FAILED(prepared) || FAILED(drag_copy(*image.Get()))) MessageBeep(MB_ICONWARNING);
 }
 
 void Pin::menu(Point screen) {
