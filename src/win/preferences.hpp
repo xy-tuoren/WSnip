@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win/canvas_shortcuts.hpp"
+#include "win/capture_history.hpp"
 #include "win/image_io.hpp"
 #include "win/capture_watermark.hpp"
 #include "win/translation_profiles.hpp"
@@ -36,6 +37,8 @@ inline constexpr Hotkeys default_hotkeys{
 };
 
 inline constexpr int default_pin_glow = 45;
+inline constexpr int default_notification_tenths = 20;
+inline constexpr int maximum_notification_tenths = 300;
 
 struct Preferences {
     Appearance appearance{Appearance::System};
@@ -43,6 +46,8 @@ struct Preferences {
     bool auto_snap{true};
     bool hints{true};
     bool capture_history{true};
+    int capture_history_limit{CaptureHistory::capacity};
+    int notification_tenths{default_notification_tenths};
     bool adaptive_image_clipboard{true};
     bool recording_cursor{true};
     bool save_at_100_percent{};

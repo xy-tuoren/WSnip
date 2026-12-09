@@ -32,7 +32,7 @@ void HistoryMenu::open(HMENU menu) {
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, prefs_.label(L"点击复制，Ctrl 贴图，Shift 预览", L"Select to copy, Ctrl to pin, Shift to preview"));
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
-    for (size_t i = 0; i < entries_.size(); ++i) {
+    for (size_t i = 0; i < std::min(entries_.size(), bitmaps_.size()); ++i) {
         const auto& item = entries_[i];
         FILETIME local{};
         SYSTEMTIME date{};
@@ -58,12 +58,13 @@ void HistoryMenu::open(HMENU menu) {
     AppendMenuW(menu, MF_STRING, open_folder, prefs_.label(L"打开截图目录…", L"Open capture folder…"));
     AppendMenuW(menu, entries_.empty() ? MF_STRING | MF_GRAYED : MF_STRING, clear_history,
                 prefs_.label(L"清空记录", L"Clear history"));
-    AppendMenuW(menu, prefs_.capture_history ? MF_STRING | MF_CHECKED : MF_STRING, toggle_history,
+    const UINT capture_flags = !prefs_.capture_history_limit ? MF_GRAYED : prefs_.capture_history ? MF_CHECKED : 0;
+    AppendMenuW(menu, MF_STRING | capture_flags, toggle_history,
                 prefs_.label(L"自动保留截图", L"Keep recent captures"));
 }
 
 const CaptureEntry* HistoryMenu::selected(UINT command) const {
-    if (command < first_item || command - first_item >= entries_.size()) return nullptr;
+    if (command < first_item || command - first_item >= std::min(entries_.size(), bitmaps_.size())) return nullptr;
     return &entries_[command - first_item];
 }
 

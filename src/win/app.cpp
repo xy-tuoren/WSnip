@@ -1,4 +1,5 @@
 #include "win/messages.hpp"
+#include "win/brief_notice.hpp"
 #include "win/clip_editor.hpp"
 #include "win/collage_studio.hpp"
 #include "win/file_clipboard.hpp"
@@ -163,6 +164,8 @@ private:
     void open_image();
     void edit_pin(HWND window, bool crop);
     void report(const wchar_t* zh, const wchar_t* en);
+    void notice(const wchar_t* zh, const wchar_t* en, Point anchor);
+    void dismiss_capture_feedback();
     Pin* find_pin(HWND pin) const;
 
     HWND host_{};
@@ -172,6 +175,7 @@ private:
     CaptureHistory history_;
     CaptureClipboard clipboard_;
     QuickPreview quick_preview_;
+    BriefNotice notice_;
     HistoryMenu* history_menu_{};
     std::unique_ptr<HistoryPreview> history_preview_;
     std::unique_ptr<Overlay> popup_;
@@ -220,6 +224,8 @@ int App::run(const Arguments& args) {
     clipboard_.open(host_, prefs_.adaptive_image_clipboard);
     if (prefs_.hotkeys_enabled) register_missing_hotkeys(host_, shortcut_base, prefs_.hotkeys, registered_);
     tray_icon(NIM_ADD);
+    if (!history_.set_limit(prefs_.capture_history_limit))
+        report(L"部分旧截图未能删除。", L"Some older captures couldn't be removed.");
     sync_selection_bubble();
     sync_shelf_trigger(args.command != Command::OpenShelf);
     if (!args.file.empty()) {
@@ -246,6 +252,7 @@ int App::run(const Arguments& args) {
             SendMessageW(dialog, WM_CLOSE, 0, 0);
             continue;
         }
+        if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && settings_->commit_capture_number(msg.hwnd)) continue;
         if (!for_dialog || !IsDialogMessageW(dialog, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -306,6 +313,15 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case selection_bubble_preference_changed: sync_selection_bubble(); return 0;
     case shelf_trigger_changed: sync_shelf_trigger(); return 0;
+    case capture_behavior_changed:
+        if (!prefs_.notification_tenths) notice_.close();
+        if (wp) {
+            if (history_preview_) SendMessageW(history_preview_->window(), WM_CLOSE, 0, 0);
+            const bool trimmed = history_.set_limit(prefs_.capture_history_limit);
+            if (shelf_) shelf_->history_changed();
+            if (!trimmed) report(L"部分旧截图未能删除。", L"Some older captures couldn't be removed.");
+        }
+        return 0;
     case pin_glow_preference_changed:
         for (const auto& pin : pins_) pin->reload_glow_preference();
         return 0;
@@ -530,9 +546,11 @@ bool App::act_history(UINT command, const HistoryMenu& menu, bool pin, bool prev
         if (image.empty()) report(L"无法读取这张截图。", L"Couldn't read this capture.");
         else if (pin) add_pin(std::move(image));
         else if (!clipboard_.copy(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+        else notice(L"已复制历史截图", L"Recent capture copied", screen_cursor());
     } else if (command == HistoryMenu::clear_history) {
         if (history_preview_) SendMessageW(history_preview_->window(), WM_CLOSE, 0, 0);
         if (!history_.clear()) report(L"部分截图未能删除。", L"Some captures couldn't be removed.");
+        else notice(L"已清空截图记录", L"Capture history cleared", screen_cursor());
         if (shelf_) shelf_->history_changed();
     } else if (command == HistoryMenu::toggle_history) {
         prefs_.capture_history = !prefs_.capture_history;
@@ -617,7 +635,7 @@ void App::act(Command command) {
 void App::start_capture(bool pin, bool use_last, std::optional<Output> start_action) {
     if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
     if (shelf_ && shelf_trigger_ != ShelfTrigger::Always) shelf_->close();
-    if (quick_preview_.visible()) { quick_preview_.close(); DwmFlush(); }
+    dismiss_capture_feedback();
     const auto screen = desktop_bounds();
     auto candidates = capture_candidates(screen);
     auto image = capture_screen(screen);
@@ -631,7 +649,7 @@ void App::start_capture(bool pin, bool use_last, std::optional<Output> start_act
 
 void App::full_screen() {
     if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
-    if (quick_preview_.visible()) { quick_preview_.close(); DwmFlush(); }
+    dismiss_capture_feedback();
     const auto region = monitor_bounds(screen_cursor());
     auto image = capture_screen(region);
     if (image.empty()) { report(L"无法截取当前显示器。", L"Couldn't capture the current display."); return; }
@@ -896,6 +914,8 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
         if (!clipboard_.copy(host_, image, &ticket, action == Output::CopyWithPath ? CaptureClipboard::Copy::WithPath
                                                                                    : CaptureClipboard::Copy::Adaptive))
             report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+        else if (action == Output::CopyWithPath && prefs_.quick_preview != QuickPreviewMode::All)
+            notice(L"已复制截图与临时 PNG 路径", L"Capture and temporary PNG path copied", handle_point(region, Handle::None));
         break;
     case Output::Pin: case Output::PinAndEdit:
         if (prefs_.capture_history && history_.record_copy(image) && shelf_) shelf_->history_changed();
@@ -921,6 +941,7 @@ void App::finish_image_output(Image image, Rect region, int dpi, uint64_t clipbo
         (!saved.empty() || (clipboard_ticket && (display || prefs_.quick_preview == QuickPreviewMode::All)));
     if (!show) {
         if (prefs_.capture_history && history_.record(std::move(image)) && shelf_) shelf_->history_changed();
+        if (!saved.empty()) notice(L"已保存截图", L"Screenshot saved", handle_point(region, Handle::None));
         return;
     }
     QuickPreviewItem item;
@@ -1117,6 +1138,17 @@ void App::report(const wchar_t* zh, const wchar_t* en) {
     reporting_ = true;
     MessageBoxW(host_, prefs_.label(zh, en), L"WSnip", MB_OK | MB_ICONWARNING);
     reporting_ = false;
+}
+
+void App::notice(const wchar_t* zh, const wchar_t* en, Point anchor) {
+    notice_.present(prefs_.label(zh, en), anchor, prefs_.appearance, prefs_.notification_tenths);
+}
+
+void App::dismiss_capture_feedback() {
+    if (!quick_preview_.visible() && !notice_.visible()) return;
+    notice_.close();
+    quick_preview_.close();
+    DwmFlush();
 }
 
 void App::delayed_capture() {

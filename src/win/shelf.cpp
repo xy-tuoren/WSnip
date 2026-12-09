@@ -352,7 +352,8 @@ void Shelf::add_clipboard() {
         if (attachments_.add_files(files)) refresh();
         else status(L"无法加入这些文件", L"Couldn't add these files");
     } else if (!image.empty()) {
-        if (history_.record(std::move(image))) refresh();
+        if (!prefs_.capture_history_limit) status(L"请在设置中启用截图历史后再加入图片", L"Enable capture history in Settings to add images");
+        else if (history_.record(std::move(image))) refresh();
         else status(L"无法加入这张图片", L"Couldn't add this image");
     } else if (attachments_.add_text(clipboard_text(window_))) refresh();
     else status(L"剪贴板中没有可加入的内容", L"No file, image, or text to add");

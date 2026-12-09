@@ -55,6 +55,8 @@ void file_round_trip() {
     source.recording_cursor = false;
     source.save_at_100_percent = true;
     source.shelf_trigger = ShelfTrigger::Hover;
+    source.capture_history_limit = 80;
+    source.notification_tenths = 15;
     source.watermark = L"水印 \"Windows\" \\ 📷";
     source.watermark_preset = {WatermarkMode::Tiled, 71, 63, true};
     source.capture_radius_percent = 72;
@@ -87,7 +89,8 @@ void file_round_trip() {
         target.watermark == source.watermark && target.watermark_preset == source.watermark_preset &&
         target.capture_radius_percent == 72 && target.pin_glow_percent == 63 && target.hotkeys == source.hotkeys &&
         !target.hotkeys_enabled && target.delay_seconds == 42 &&
-        target.shelf_trigger == ShelfTrigger::Hover && target.canvas_keys == source.canvas_keys,
+        target.shelf_trigger == ShelfTrigger::Hover && target.canvas_keys == source.canvas_keys &&
+        target.capture_history_limit == 80 && target.notification_tenths == 15,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
     check(target.folder == LR"(C:\current-screenshots)" && target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
         "Backup preserves the destination's local folder and unrelated service configuration");
@@ -96,7 +99,8 @@ void file_round_trip() {
     constexpr std::string_view shelf_field = "  \"shelfTrigger\": 1,\n";
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
-    for (const auto* field : {"watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent", "pinGlowPercent"}) {
+    for (const auto* field : {"watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent", "pinGlowPercent",
+                              "captureHistoryLimit", "notificationTenths"}) {
         const auto start = legacy.find(std::string("  \"") + field + "\": ");
         legacy.erase(start, legacy.find('\n', start) - start + 1);
     }
@@ -111,8 +115,11 @@ void file_round_trip() {
     target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] = {MOD_ALT, 'E'};
     check(decode_preferences(legacy, PreferencesScope::Portable, target) && target.shelf_trigger == ShelfTrigger::Manual &&
         target.watermark_preset == WatermarkPreset{} && target.watermark == source.watermark && target.capture_radius_percent == 0 &&
-        target.pin_glow_percent == default_pin_glow,
-        "Older backups default to the corner watermark, manual shelf, square corners and standard pin glow");
+        target.pin_glow_percent == default_pin_glow && target.capture_history_limit == 80 && target.notification_tenths == 15,
+        "Older backups preserve active history retention and notification settings");
+    Preferences fresh;
+    check(decode_preferences(legacy, PreferencesScope::Portable, fresh) && fresh.capture_history_limit == CaptureHistory::capacity &&
+        fresh.notification_tenths == default_notification_tenths, "On a fresh install a legacy backup uses the defaults");
     check(target.hotkeys_enabled && target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] == Hotkey{MOD_ALT, 'E'} &&
           target.hotkeys[0] == source.hotkeys[0] && target.canvas_keys == current_canvas_keys,
         "Backups from earlier versions leave newly introduced shortcuts alone");
@@ -124,6 +131,14 @@ void file_round_trip() {
             check(!decode_preferences(broken, PreferencesScope::Portable, target) && target.capture_radius_percent == 0 &&
                   target.pin_glow_percent == default_pin_glow, "Invalid percentages leave the existing preferences intact");
         }
+    }
+    for (const std::string_view field : {"\"captureHistoryLimit\": ", "\"notificationTenths\": "}) {
+        auto broken = plain;
+        const auto number_start = broken.find(field) + field.size();
+        broken.replace(number_start, 2, "301");
+        check(!decode_preferences(broken, PreferencesScope::Portable, target) &&
+            target.capture_history_limit == 80 && target.notification_tenths == 15,
+            "Invalid capture behavior settings leave the active preferences intact");
     }
     constexpr std::string_view canvas_field = "\"canvasKeys\": ";
     const auto canvas_start = plain.find(canvas_field) + canvas_field.size();
@@ -200,13 +215,15 @@ void registry_round_trip() {
     prefs.hotkeys[4] = {MOD_SHIFT | MOD_CONTROL, VK_F24};
     bind_canvas_key(prefs.canvas_keys, CanvasAction::Translate, VK_OEM_COMMA);
     prefs.shelf_trigger = ShelfTrigger::Always;
+    prefs.capture_history_limit = 0;
+    prefs.notification_tenths = 0;
     prefs.watermark_preset = {WatermarkMode::Tiled, 69, 54, true};
     check(prefs.save(), "Persist a complete settings snapshot");
     Preferences reloaded;
     reloaded.load();
     check(reloaded.delay_seconds == 27 && reloaded.folder == prefs.folder && reloaded.hotkeys == prefs.hotkeys &&
         reloaded.shelf_trigger == ShelfTrigger::Always && reloaded.watermark_preset == prefs.watermark_preset &&
-        reloaded.canvas_keys == prefs.canvas_keys,
+        reloaded.canvas_keys == prefs.canvas_keys && reloaded.capture_history_limit == 0 && reloaded.notification_tenths == 0,
         "Current settings are restored as a unit, with local directory preserved");
     reloaded.language = Language::English;
     check(checks_for_updates_on_open() && set_checks_for_updates_on_open(false) && !checks_for_updates_on_open(),

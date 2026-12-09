@@ -170,6 +170,8 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.boolean("autoSnap", settings.auto_snap);
     output.boolean("hints", settings.hints);
     output.boolean("captureHistory", settings.capture_history);
+    output.number("captureHistoryLimit", settings.capture_history_limit);
+    output.number("notificationTenths", settings.notification_tenths);
     output.boolean("adaptiveImageClipboard", settings.adaptive_image_clipboard);
     output.boolean("recordingCursor", settings.recording_cursor);
     output.boolean("saveAt100Percent", settings.save_at_100_percent);
@@ -266,6 +268,8 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
             return read_hotkeys(*object.Get(), L"extraHotkeys", std::span(draft.hotkeys).subspan<legacy_hotkey_count>());
         }) ||
         !optional(L"shelfTrigger", [&] { return input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger); }) ||
+        !optional(L"captureHistoryLimit", [&] { return input.number(L"captureHistoryLimit", 0, CaptureHistory::maximum, draft.capture_history_limit); }) ||
+        !optional(L"notificationTenths", [&] { return input.number(L"notificationTenths", 0, maximum_notification_tenths, draft.notification_tenths); }) ||
         !optional(L"captureRadiusPercent", [&] { return input.number(L"captureRadiusPercent", 0, 100, draft.capture_radius_percent); }) ||
         !optional(L"pinGlowPercent", [&] { return input.number(L"pinGlowPercent", 0, 100, draft.pin_glow_percent); }) ||
         !optional(L"watermarkMode", [&] { return input.number(L"watermarkMode", 0, static_cast<int>(WatermarkMode::Tiled), mark.mode); }) ||

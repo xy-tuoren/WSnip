@@ -82,13 +82,15 @@ bool remove_entry(const std::filesystem::path& directory, const CaptureEntry& en
     return removed && removed_thumb;
 }
 
-void prune(const std::filesystem::path& directory) {
-    const auto entries = files_in(directory);
+bool prune(const std::filesystem::path& directory, size_t limit) {
+    bool removed{};
+    const auto entries = files_in(directory, &removed);
     uint64_t total = 0;
     for (size_t i = 0; i < entries.size(); ++i) {
-        if (i >= CaptureHistory::capacity || entries[i].bytes > disk_bytes - total) remove_entry(directory, entries[i].entry);
+        if (i >= limit || entries[i].bytes > disk_bytes - total) removed = remove_entry(directory, entries[i].entry) && removed;
         else total += entries[i].bytes;
     }
+    return removed;
 }
 
 void remove_stale_writes(const std::filesystem::path& directory) {
@@ -133,7 +135,7 @@ bool CaptureHistory::enqueue(const Image& image, Image* movable, CaptureEntry* r
     try {
         std::lock_guard lock(state_);
         const auto bytes = image.pixels().size_bytes();
-        if (jobs_.size() + active_.has_value() >= pending_jobs || bytes > pending_bytes - bytes_) return false;
+        if (!limit_ || jobs_.size() + active_.has_value() >= pending_jobs || bytes > pending_bytes - bytes_) return false;
         if (!work_) work_ = CreateThreadpoolWork(on_work, this, nullptr);
         if (!work_) return false;
         auto entry = entry_for({image.width(), image.height()});
@@ -200,15 +202,16 @@ void CaptureHistory::store(const Job& job) {
     const auto image_path = folder / job.entry.name;
     if (MoveFileExW(stage.image.c_str(), image_path.c_str(), MOVEFILE_WRITE_THROUGH)) {
         if (has_thumb) MoveFileExW(stage.thumb.c_str(), (folder / thumbnail_file).c_str(), MOVEFILE_WRITE_THROUGH);
-        prune(folder);
+        prune(folder, limit_);
     }
 }
 
 std::vector<CaptureEntry> CaptureHistory::recent() {
     std::lock_guard lock_disk(disk_);
+    if (!limit_) return {};
     auto entries = files_in(directory());
     std::vector<CaptureEntry> result;
-    result.reserve(capacity + pending_jobs);
+    result.reserve(entries.size() + pending_jobs);
     for (auto& file : entries) result.push_back(std::move(file.entry));
     {
         std::lock_guard lock_state(state_);
@@ -220,7 +223,7 @@ std::vector<CaptureEntry> CaptureHistory::recent() {
     }
     std::ranges::sort(result, std::greater{}, &CaptureEntry::name);
     result.erase(std::unique(result.begin(), result.end(), [](const auto& a, const auto& b) { return a.name == b.name; }), result.end());
-    if (result.size() > capacity) result.resize(capacity);
+    if (result.size() > limit_) result.resize(limit_);
     return result;
 }
 
@@ -275,16 +278,29 @@ bool CaptureHistory::remove(const CaptureEntry& entry) {
 
 bool CaptureHistory::clear() {
     std::lock_guard lock_disk(disk_);
+    discard_pending();
+    return prune(directory(), 0);
+}
+
+bool CaptureHistory::set_limit(size_t limit) {
+    limit = std::min(limit, maximum);
+    std::lock_guard lock_disk(disk_);
+    const bool trim = limit < limit_;
     {
         std::lock_guard lock_state(state_);
-        ++generation_;
-        for (const auto& job : jobs_) bytes_ -= job.pixels->pixels().size_bytes();
-        jobs_.clear();
+        limit_ = limit;
     }
-    const auto& folder = directory();
-    bool removed{};
-    for (const auto& item : files_in(folder, &removed)) removed = remove_entry(folder, item.entry) && removed;
-    return removed;
+    if (!trim) return true;
+    if (!limit) discard_pending();
+    return prune(directory(), limit);
+}
+
+void CaptureHistory::discard_pending() {
+    // The caller holds disk_, so a staged write cannot publish during this reset.
+    std::lock_guard lock(state_);
+    ++generation_;
+    for (const auto& job : jobs_) bytes_ -= job.pixels->pixels().size_bytes();
+    jobs_.clear();
 }
 
 } // namespace wsnip::win

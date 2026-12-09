@@ -16,6 +16,7 @@ struct CaptureEntry {
 class CaptureHistory {
 public:
     static constexpr size_t capacity = 15;
+    static constexpr size_t maximum = 200;
 
     explicit CaptureHistory(std::filesystem::path location = {});
     ~CaptureHistory();
@@ -30,6 +31,7 @@ public:
     const std::filesystem::path& directory();
     bool remove(const CaptureEntry& entry);
     bool clear();
+    bool set_limit(size_t limit);
 
 private:
     struct Job {
@@ -42,6 +44,7 @@ private:
     bool enqueue(const Image& image, Image* movable, CaptureEntry* receipt) noexcept;
     void run();
     void store(const Job& job);
+    void discard_pending();
 
     std::filesystem::path location_;
     std::once_flag resolve_directory_;
@@ -50,6 +53,7 @@ private:
     std::deque<Job> jobs_;
     std::optional<Job> active_;
     size_t bytes_{};
+    size_t limit_{capacity};
     uint64_t generation_{};
     PTP_WORK work_{};
     bool submitted_{};

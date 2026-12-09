@@ -129,6 +129,7 @@ target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN
 
 add_executable(WSnip WIN32
     src/win/app.cpp
+    src/win/brief_notice.cpp
     src/win/collage_jobs.cpp
     src/win/collage_studio.cpp
     src/win/clip_crop_view.cpp

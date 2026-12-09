@@ -429,6 +429,16 @@ void capture_history() {
     check(items.size() == CaptureHistory::capacity && items.back().size == Point{16, 9}, "Older captures and thumbnails are evicted");
     check(std::distance(std::filesystem::directory_iterator(scratch.directory), std::filesystem::directory_iterator{}) ==
           2 * static_cast<ptrdiff_t>(CaptureHistory::capacity), "A pruned original leaves no orphaned thumbnail");
+    check(history.set_limit(3), "Shrink the history retention limit");
+    const auto trimmed = history.recent();
+    check(trimmed.size() == 3 && trimmed.front().name == items.front().name && history.load(items.back()).empty(),
+          "Lowering the limit keeps the newest captures and removes old originals");
+    check(std::distance(std::filesystem::directory_iterator(scratch.directory), std::filesystem::directory_iterator{}) == 6,
+          "Lowering the limit removes old thumbnails as well as originals");
+    check(history.record(Image(320, 180)), "Queue a capture before disabling history");
+    check(history.set_limit(0) && history.recent().empty() && !history.record(Image(8, 8)),
+          "Zero clears the history and prevents new writes while disabled");
+    check(history.set_limit(30) && history.recent().empty(), "Re-enabling history does not revive discarded entries");
     history.record(Image(320, 180));
     check(history.clear() && history.recent().empty(), "Clearing history discards in-progress writes too");
     history.record(Image(8, 8));

@@ -21,6 +21,7 @@ public:
     void refresh_selection_bubble();
     void refresh_shelf_trigger();
     bool capture_registered_shortcut(Hotkey shortcut);
+    bool commit_capture_number(HWND field, int step = 0);
     HWND window() const { return hwnd_; }
 
 private:
@@ -35,6 +36,7 @@ private:
     void choice(int id, Rect area, std::initializer_list<const wchar_t*> names, int selected);
     void check(int id, const wchar_t* zh, const wchar_t* en, Rect area, bool selected);
     void button(int id, const wchar_t* zh, const wchar_t* en, Rect area);
+    void capture_number(int id, int step_id, Rect area, const std::wstring& value, bool whole_number);
     void paint();
     void command(int id, int notice, HWND control);
     void transfer_preferences(bool exporting);

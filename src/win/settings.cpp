@@ -11,6 +11,9 @@
 #include "win/settings_tools.hpp"
 
 #include <commctrl.h>
+#include <cmath>
+#include <cwchar>
+#include <cwctype>
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <utility>
@@ -19,11 +22,17 @@ namespace wsnip::win {
 namespace {
 constexpr auto settings_class = L"WSnip.Settings";
 constexpr int width = 746;
-constexpr int height = 507;
+constexpr int height = 539;
 constexpr auto use_dark_caption = 20u;
 constexpr UINT choose_translation_service = WM_APP + 67;
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
+
+std::wstring duration_field_text(int tenths) {
+    auto text = std::to_wstring(tenths / 10);
+    if (tenths % 10) text += L"." + std::to_wstring(tenths % 10);
+    return text;
+}
 } // namespace
 
 Settings::Settings(HWND host, Preferences& preferences, const HotkeyRegistrations& registered,
@@ -115,12 +124,21 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
         if (!building_) command(LOWORD(wp), HIWORD(wp), reinterpret_cast<HWND>(lp));
         return 0;
-    case WM_NOTIFY:
-        if (reinterpret_cast<NMHDR*>(lp)->hwndFrom == tab_ && reinterpret_cast<NMHDR*>(lp)->code == TCN_SELCHANGE) {
+    case WM_NOTIFY: {
+        const auto& notice = *reinterpret_cast<const NMHDR*>(lp);
+        if (notice.hwndFrom == tab_ && notice.code == TCN_SELCHANGE) {
             selected_tab_ = std::max(0, TabCtrl_GetCurSel(tab_));
             PostMessageW(hwnd_, WM_APP + 41, 0, 0);
         }
+        if (!building_ && notice.code == UDN_DELTAPOS &&
+            (notice.idFrom == HistoryLimitStepId || notice.idFrom == NotificationDurationStepId)) {
+            const auto delta = reinterpret_cast<const NMUPDOWN*>(lp)->iDelta;
+            const auto field = notice.idFrom == HistoryLimitStepId ? HistoryLimitId : NotificationDurationId;
+            commit_capture_number(GetDlgItem(hwnd_, field), (delta > 0) - (delta < 0));
+            return TRUE;
+        }
         break;
+    }
     case WM_APP + 41: build(); SetFocus(tab_); return 0;
     case translation_models_finished: finish_translation_model_fetch(); return 0;
     case choose_translation_service: {
@@ -186,6 +204,47 @@ void Settings::check(int id, const wchar_t* zh, const wchar_t* en, Rect area, bo
 
 void Settings::button(int id, const wchar_t* zh, const wchar_t* en, Rect area) {
     child(L"BUTTON", prefs_.label(zh, en), area, BS_PUSHBUTTON | WS_TABSTOP, id);
+}
+
+void Settings::capture_number(int id, int step_id, Rect area, const std::wstring& value, bool whole_number) {
+    const Rect input{area.left, area.top, area.right - 18, area.bottom};
+    const auto edit = child(L"EDIT", value.c_str(), input, WS_TABSTOP | ES_AUTOHSCROLL | (whole_number ? ES_NUMBER : 0),
+                            id, WS_EX_CLIENTEDGE);
+    SendMessageW(edit, EM_SETLIMITTEXT, whole_number ? 3 : 9, 0);
+    const auto step = child(UPDOWN_CLASSW, L"", {input.right, area.top, area.right, area.bottom}, UDS_ARROWKEYS, step_id);
+    SendMessageW(step, UDM_SETBUDDY, reinterpret_cast<WPARAM>(edit), 0);
+    SendMessageW(step, UDM_SETRANGE32, static_cast<WPARAM>(-1), 1);
+    SendMessageW(step, UDM_SETPOS32, 0, 0);
+}
+
+bool Settings::commit_capture_number(HWND field, int step) {
+    if (!field || GetParent(field) != hwnd_ || building_) return false;
+    const int id = GetDlgCtrlID(field);
+    if (id != HistoryLimitId && id != NotificationDurationId) return false;
+    const bool history = id == HistoryLimitId;
+    auto& stored = history ? prefs_.capture_history_limit : prefs_.notification_tenths;
+    wchar_t input[12]{}, *end{};
+    GetWindowTextW(field, input, static_cast<int>(std::size(input)));
+    const double parsed = history ? static_cast<double>(std::wcstol(input, &end, 10)) : std::wcstod(input, &end);
+    const bool digits = end != input;
+    while (std::iswspace(*end)) ++end;
+    const int maximum = history ? static_cast<int>(CaptureHistory::maximum) : maximum_notification_tenths;
+    auto value = stored;
+    if (digits && !*end && std::isfinite(parsed))
+        value = static_cast<int>(std::lround(std::clamp(history ? parsed : parsed * 10, 0.0, static_cast<double>(maximum))));
+    const int increment = history || value < 50 || (value == 50 && step < 0) ? 5 : 10;
+    value = std::clamp(value + step * increment, 0, maximum);
+    if (value != stored) {
+        const auto previous = std::exchange(stored, value);
+        if (prefs_.save()) PostMessageW(host_, capture_behavior_changed, history ? TRUE : FALSE, 0);
+        else {
+            stored = previous;
+            MessageBoxW(hwnd_, prefs_.label(L"无法保存此设置。", L"Couldn't save this setting."), L"WSnip", MB_OK | MB_ICONWARNING);
+        }
+    }
+    const auto text = history ? std::to_wstring(stored) : duration_field_text(stored);
+    if (std::wstring_view(input) != text) SetWindowTextW(field, text.c_str());
+    return true;
 }
 
 void Settings::build(bool keep_draft) {
@@ -287,6 +346,12 @@ void Settings::build(bool keep_draft) {
             prefs_.label(L"保存、整屏与录屏", L"Saves, full screen and recordings"),
             prefs_.label(L"全部截图", L"All captures")}, static_cast<int>(prefs_.quick_preview));
         check(ClipboardPathsId, L"终端粘贴路径", L"Terminal paste paths", {550, 420, 711, 448}, prefs_.adaptive_image_clipboard);
+        label(L"保留历史截图数量", L"Captures to keep", {38, 453, 208, 481});
+        capture_number(HistoryLimitId, HistoryLimitStepId, {209, 454, 288, 480}, std::to_wstring(prefs_.capture_history_limit), true);
+        label(L"0 清空", L"0 clears", {297, 453, 370, 481});
+        label(L"通知停留时间", L"Notification duration", {383, 453, 550, 481});
+        capture_number(NotificationDurationId, NotificationDurationStepId, {551, 454, 630, 480}, duration_field_text(prefs_.notification_tenths), false);
+        label(L"秒（0 关闭）", L"s (0 off)", {639, 453, 711, 481});
     } else if (selected_tab_ == 1) {
         build_shortcuts();
     } else if (selected_tab_ == 2) {
@@ -322,12 +387,12 @@ void Settings::build(bool keep_draft) {
     }
     SecureZeroMemory(key, sizeof(key));
     if (selected_tab_ == 0) {
-        button(UpdateSettings, L"检查更新…", L"Check for updates…", {22, 465, 170, 494});
-        button(ImportSettings, L"导入设置…", L"Import settings…", {243, 465, 366, 494});
-        button(ExportSettings, L"导出设置…", L"Export settings…", {373, 465, 496, 494});
-        button(DiagnosticSettings, L"诊断报告…", L"Diagnostic report…", {503, 465, 630, 494});
+        button(UpdateSettings, L"检查更新…", L"Check for updates…", {22, 497, 170, 526});
+        button(ImportSettings, L"导入设置…", L"Import settings…", {243, 497, 366, 526});
+        button(ExportSettings, L"导出设置…", L"Export settings…", {373, 497, 496, 526});
+        button(DiagnosticSettings, L"诊断报告…", L"Diagnostic report…", {503, 497, 630, 526});
     }
-    button(CloseId, L"关闭", L"Close", {638, 465, 727, 494});
+    button(CloseId, L"关闭", L"Close", {638, 497, 727, 526});
     building_ = false;
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -345,8 +410,8 @@ void Settings::paint() {
         const Rect version{units(94), units(21), units(150), units(44)};
         pen.round(version, static_cast<float>(units(6)), palette.hover);
         pen.centered(version, L"v" + std::wstring(installed_release_version()), static_cast<float>(units(11)), palette.muted, true);
-        pen.line({units(18), units(426)}, {units(728), units(426)}, palette.edge);
-        pen.text({units(22), units(442)}, prefs_.label(L"设置自动保存", L"Settings are saved automatically"),
+        pen.line({units(18), units(486)}, {units(728), units(486)}, palette.edge);
+        pen.text({units(188), units(505)}, prefs_.label(L"自动保存", L"Autosaved"),
                  static_cast<float>(units(12)), palette.muted);
         if (FAILED(target.EndDraw())) surface_.reset();
     }
@@ -374,6 +439,7 @@ void Settings::transfer_preferences(bool exporting) try {
     const auto result = apply_settings_(std::move(draft));
     switch (result.outcome) {
     case ApplyPreferences::Saved:
+        PostMessageW(host_, capture_behavior_changed, TRUE, 0);
         PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
         PostMessageW(host_, clipboard_preference_changed, 0, 0);
         PostMessageW(host_, shelf_trigger_changed, 0, 0);
@@ -398,6 +464,7 @@ void Settings::transfer_preferences(bool exporting) try {
 
 void Settings::command(int id, int notice, HWND control) {
     if (id == IDCANCEL || (id == CloseId && notice == BN_CLICKED)) { close(); return; }
+    if (notice == EN_KILLFOCUS && commit_capture_number(control)) return;
     if (selected_tab_ == 1 && shortcut_command(id, notice)) return;
     if (notice == BN_CLICKED && (id == SimpleTexSettings || id == MathpixSettings)) {
         edit_formula_credentials(hwnd_, prefs_, id == SimpleTexSettings ? FormulaService::SimpleTex : FormulaService::Mathpix);
