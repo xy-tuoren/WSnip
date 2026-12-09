@@ -264,6 +264,30 @@ void screenshot_filename() {
         [](const auto& entry) { return entry.path().filename().native().starts_with(L"capture-301x181-"); });
     check(saved != std::filesystem::directory_iterator{} && load_image(saved->path()).bounds() == Rect{0, 0, 201, 121},
           "A scaled quick save names the original capture dimensions");
+
+    const auto formats = image_export_formats();
+    for (const auto base : {ImageFormat::PNG, ImageFormat::JPEG, ImageFormat::BMP, ImageFormat::TIFF}) {
+        check(std::ranges::any_of(formats, [base](const auto& item) { return item.format == base; }),
+              "Keep the four basic formats available");
+    }
+    const Image codec_sample(256, 256, 0xff4183da);
+    for (const auto codec : {ImageFormat::HEIC, ImageFormat::AVIF}) {
+        const bool present = std::ranges::any_of(formats, [codec](const auto& item) { return item.format == codec; });
+        const auto selected = effective_image_format(codec);
+        check(selected == (present ? codec : ImageFormat::PNG), "The format list matches actual encoding capability");
+        std::filesystem::path output;
+        check(quick_save_image(codec_sample, codec, scratch.directory, L"optional-codec-{w}-{SSS}", 96, &output),
+              "Quick save uses the available system codec or falls back to PNG");
+        check(output.extension() == (std::wstring(L".") + extension(selected)), "Write the actual format's extension");
+        if (!present) {
+            const auto explicit_path = scratch.directory / (std::wstring(L"unsupported.") + extension(codec));
+            check(!save_image(codec_sample, codec, explicit_path) && !std::filesystem::exists(explicit_path),
+                  "An explicit unsupported export cannot leave a misleading file on disk");
+            const auto fallback = load_image(output);
+            check(fallback.bounds() == codec_sample.bounds() && std::ranges::equal(fallback.pixels(), codec_sample.pixels()),
+                  "Fallback outputs the original pixels as a standard PNG");
+        }
+    }
 }
 
 void ocr_geometry() {

@@ -12,7 +12,7 @@ struct FilenameDialog {
     void preview(HWND window) const {
         wchar_t pattern[image_template_limit + 1]{};
         GetDlgItemTextW(window, IDC_FILENAME_PATTERN, pattern, static_cast<int>(std::size(pattern)));
-        const auto example = image_filename(pattern, preview_time, {1920, 1080}, prefs.format, true);
+        const auto example = image_filename(pattern, preview_time, {1920, 1080}, effective_image_format(prefs.format), true);
         SetDlgItemTextW(window, IDC_FILENAME_PREVIEW, example.c_str());
     }
 };

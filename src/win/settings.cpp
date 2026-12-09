@@ -223,7 +223,14 @@ void Settings::build() {
         button(BrowseId, L"更改…", L"Change…", {562, 224, 639, 250});
         button(OpenFolderId, L"打开", L"Open", {644, 224, 708, 250});
         label(L"截图保存格式", L"Image format", {38, 256, 260, 284});
-        choice(FormatId, {287, 258, 535, 394}, {L"PNG", L"JPEG", L"BMP", L"TIFF"}, static_cast<int>(prefs_.format));
+        const auto format = child(WC_COMBOBOXW, L"", {287, 258, 535, 421}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, FormatId);
+        const auto selected = effective_image_format(prefs_.format);
+        for (const auto& item : image_export_formats()) {
+            const auto index = SendMessageW(format, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item.name));
+            if (index < 0) continue;
+            SendMessageW(format, CB_SETITEMDATA, index, static_cast<LPARAM>(item.format));
+            if (item.format == selected) SendMessageW(format, CB_SETCURSEL, index, 0);
+        }
         button(FilenameTemplateId, L"文件名模板…", L"Filename template…", {550, 257, 708, 283});
         label(L"截取当前显示器后", L"After capturing the display", {38, 290, 260, 318});
         choice(FullscreenActionId, {287, 292, 535, 429}, {prefs_.label(L"仅复制", L"Copy only"), prefs_.label(L"仅保存", L"Save only"),
@@ -384,7 +391,11 @@ void Settings::command(int id, int notice, HWND control) {
         } else if (id == LanguageId) {
             prefs_.language = static_cast<Language>(selection);
             PostMessageW(hwnd_, WM_APP + 41, 0, 0);
-        } else if (id == FormatId) prefs_.format = static_cast<ImageFormat>(selection);
+        } else if (id == FormatId) {
+            const auto format = SendMessageW(control, CB_GETITEMDATA, static_cast<WPARAM>(selection), 0);
+            if (format < 0 || format > static_cast<LPARAM>(ImageFormat::AVIF)) return;
+            prefs_.format = static_cast<ImageFormat>(format);
+        }
         else if (id == FullscreenActionId) prefs_.fullscreen_action = static_cast<FullscreenAction>(selection);
         else if (id == QuickPreviewId) prefs_.quick_preview = static_cast<QuickPreviewMode>(selection);
         else if (id == OcrPresentationId) prefs_.ocr_presentation = static_cast<OcrPresentation>(selection);

@@ -32,8 +32,40 @@ const GUID& container(ImageFormat format) {
     case ImageFormat::JPEG: return GUID_ContainerFormatJpeg;
     case ImageFormat::BMP: return GUID_ContainerFormatBmp;
     case ImageFormat::TIFF: return GUID_ContainerFormatTiff;
+    case ImageFormat::HEIC: case ImageFormat::AVIF: return GUID_ContainerFormatHeif;
     default: return GUID_ContainerFormatPng;
     }
+}
+
+constexpr ImageExportFormat export_formats[]{
+    {ImageFormat::PNG, L"PNG", L"*.png"}, {ImageFormat::JPEG, L"JPEG", L"*.jpg;*.jpeg"},
+    {ImageFormat::BMP, L"BMP", L"*.bmp"}, {ImageFormat::TIFF, L"TIFF", L"*.tiff;*.tif"},
+    {ImageFormat::HEIC, L"HEIC", L"*.heic"}, {ImageFormat::AVIF, L"AVIF", L"*.avif"},
+};
+
+bool heif_format(ImageFormat format) {
+    return format == ImageFormat::HEIC || format == ImageFormat::AVIF;
+}
+
+bool matches_heif_brand(IStream& stream, ImageFormat format) {
+    std::array<uint8_t, 256> bytes{};
+    ULONG count{};
+    if (FAILED(stream.Seek({}, STREAM_SEEK_SET, nullptr)) ||
+        FAILED(stream.Read(bytes.data(), static_cast<ULONG>(bytes.size()), &count)) || count < 16 ||
+        std::memcmp(bytes.data() + 4, "ftyp", 4) != 0) return false;
+    const auto box_size = (uint32_t(bytes[0]) << 24) | (uint32_t(bytes[1]) << 16) | (uint32_t(bytes[2]) << 8) | bytes[3];
+    const auto matches = [&](const uint8_t* brand) {
+        if (format == ImageFormat::AVIF) return std::memcmp(brand, "avif", 4) == 0;
+        constexpr const char* hevc_brands[]{"heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs"};
+        return std::ranges::any_of(hevc_brands, [brand](const char* value) { return std::memcmp(brand, value, 4) == 0; });
+    };
+    if (box_size < 16) return false;
+    if (matches(bytes.data() + 8)) return true;
+    const auto end = std::min<uint32_t>(box_size, count);
+    for (uint32_t offset = 16; offset + 4 <= end; offset += 4) {
+        if (matches(bytes.data() + offset)) return true;
+    }
+    return false;
 }
 
 std::wstring timestamp() {
@@ -131,6 +163,8 @@ const wchar_t* extension(ImageFormat format) {
     case ImageFormat::JPEG: return L"jpg";
     case ImageFormat::BMP: return L"bmp";
     case ImageFormat::TIFF: return L"tiff";
+    case ImageFormat::HEIC: return L"heic";
+    case ImageFormat::AVIF: return L"avif";
     default: return L"png";
     }
 }
@@ -173,6 +207,17 @@ bool encode_at_display_scale(const Image& image, ImageFormat format, IStream& st
         value.fltVal = 0.92f;
         options->Write(1, &property, &value);
     }
+    if (heif_format(format)) {
+        PROPBAG2 property{};
+        wchar_t compression[] = L"HeifCompressionMethod";
+        property.pstrName = compression;
+        VARIANT value{};
+        value.vt = VT_UI1;
+        // WICHeifCompressionOption names are absent in some SDK headers.
+        constexpr BYTE hevc = 2, av1 = 3;
+        value.bVal = format == ImageFormat::HEIC ? hevc : av1;
+        if (!options || FAILED(options->Write(1, &property, &value))) return false;
+    }
     UINT output_width = w;
     UINT output_height = h;
     if (resize_from_dpi > 96) {
@@ -201,10 +246,41 @@ bool encode_at_display_scale(const Image& image, ImageFormat format, IStream& st
     if (FAILED(wic->CreateFormatConverter(&converter)) ||
         FAILED(converter->Initialize(pixels, pixel_format, WICBitmapDitherTypeNone,
                                      nullptr, 0, WICBitmapPaletteTypeCustom))) return false;
-    return SUCCEEDED(frame->WriteSource(converter.Get(), nullptr)) && SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+    return SUCCEEDED(frame->WriteSource(converter.Get(), nullptr)) && SUCCEEDED(frame->Commit()) &&
+        SUCCEEDED(encoder->Commit()) && (!heif_format(format) || matches_heif_brand(stream, format));
+}
+
+bool probe_export(ImageFormat format) try {
+    ComPtr<IStream> stream;
+    // Encoder discovery can succeed even if the required Media Foundation
+    // codec is missing. Verify an actual frame and the requested file type.
+    return SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+        encode_at_display_scale(Image(256, 256, 0xff4183da), format, *stream.Get(), 96);
+} catch (...) {
+    return false;
 }
 
 } // namespace
+
+ImageFormat effective_image_format(ImageFormat requested) {
+    if (requested == ImageFormat::HEIC) {
+        static const bool available = probe_export(ImageFormat::HEIC);
+        if (!available) return ImageFormat::PNG;
+    } else if (requested == ImageFormat::AVIF) {
+        static const bool available = probe_export(ImageFormat::AVIF);
+        if (!available) return ImageFormat::PNG;
+    }
+    return requested;
+}
+
+std::vector<ImageExportFormat> image_export_formats() {
+    std::vector<ImageExportFormat> available;
+    available.reserve(std::size(export_formats));
+    for (const auto& item : export_formats) {
+        if (effective_image_format(item.format) == item.format) available.push_back(item);
+    }
+    return available;
+}
 
 bool encode_image(const Image& image, ImageFormat format, IStream& stream) {
     return encode_at_display_scale(image, format, stream, 96);
@@ -226,7 +302,8 @@ bool save_image(const Image& image, ImageFormat format, const Path& path, Existi
         ~RemoveStage() { if (!moved) DeleteFileW(path.c_str()); }
     } stage{temporary};
     ComPtr<IStream> stream;
-    if (FAILED(SHCreateStreamOnFileEx(temporary.c_str(), STGM_WRITE | STGM_SHARE_EXCLUSIVE | STGM_CREATE,
+    const DWORD access = heif_format(format) ? STGM_READWRITE : STGM_WRITE;
+    if (FAILED(SHCreateStreamOnFileEx(temporary.c_str(), access | STGM_SHARE_EXCLUSIVE | STGM_CREATE,
                                       FILE_ATTRIBUTE_NORMAL, TRUE, nullptr, &stream))) return false;
     const bool written = encode_at_display_scale(image, format, *stream.Get(), resize_from_dpi) &&
         SUCCEEDED(stream->Commit(STGC_DEFAULT));
@@ -256,6 +333,7 @@ bool save_image(const Image& image, ImageFormat format, const Path& path, Existi
 bool quick_save_image(const Image& image, ImageFormat format, const Path& folder, std::wstring_view pattern, int resize_from_dpi,
                       Path* saved) {
     if (!folder.is_absolute()) return false;
+    format = effective_image_format(format);
     return save_image(image, format, default_image_path(folder, image, format, pattern), ExistingImage::KeepBoth, resize_from_dpi,
                       saved);
 }
@@ -270,14 +348,14 @@ Image load_image(const Path& path, Point limit) {
 
 Path choose_image_destination(HWND owner, const Path& folder, ImageFormat& format, const wchar_t* title,
                               const wchar_t* name, HRESULT& status) {
-    struct Entry { ImageFormat value; COMDLG_FILTERSPEC filter; };
-    constexpr Entry entries[]{{ImageFormat::PNG, {L"PNG", L"*.png"}}, {ImageFormat::JPEG, {L"JPEG", L"*.jpg;*.jpeg"}},
-                              {ImageFormat::BMP, {L"BMP", L"*.bmp"}}, {ImageFormat::TIFF, {L"TIFF", L"*.tiff;*.tif"}}};
-    std::array<COMDLG_FILTERSPEC, std::size(entries)> filters{};
+    const auto entries = image_export_formats();
+    format = effective_image_format(format);
+    std::vector<COMDLG_FILTERSPEC> filters;
+    filters.reserve(entries.size());
     UINT selected = 1;
-    for (UINT i = 0; i < filters.size(); ++i) {
-        filters[i] = entries[i].filter;
-        if (entries[i].value == format) selected = i + 1;
+    for (const auto& entry : entries) {
+        filters.push_back({entry.name, entry.filter});
+        if (entry.format == format) selected = static_cast<UINT>(filters.size());
     }
     ComPtr<IFileSaveDialog> dialog;
     if (FAILED(status = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))) ||
@@ -289,7 +367,7 @@ Path choose_image_destination(HWND owner, const Path& folder, ImageFormat& forma
     set_folder(*dialog.Get(), folder);
     if (FAILED(status = dialog->Show(owner)) || FAILED(status = dialog->GetFileTypeIndex(&selected))) return {};
     if (selected < 1 || selected > filters.size()) { status = E_INVALIDARG; return {}; }
-    format = entries[selected - 1].value;
+    format = entries[selected - 1].format;
     return dialog_result(*dialog.Get(), &status);
 }
 

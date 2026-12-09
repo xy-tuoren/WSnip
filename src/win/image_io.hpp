@@ -6,12 +6,19 @@
 
 namespace wsnip::win {
 
-enum class ImageFormat { PNG, JPEG, BMP, TIFF };
+enum class ImageFormat { PNG, JPEG, BMP, TIFF, HEIC, AVIF };
 enum class ExistingImage { Replace, KeepBoth };
 inline constexpr size_t image_template_limit = 100;
 inline constexpr auto default_image_template = L"WSnip-{date}-{time}-{SSS}-{w}x{h}";
 
 const wchar_t* extension(ImageFormat format);
+struct ImageExportFormat {
+    ImageFormat format;
+    const wchar_t* name;
+    const wchar_t* filter;
+};
+std::vector<ImageExportFormat> image_export_formats();
+ImageFormat effective_image_format(ImageFormat requested);
 std::wstring image_filename(std::wstring_view pattern, SYSTEMTIME time, Point size, ImageFormat format,
                             bool add_milliseconds = false);
 std::filesystem::path pictures_directory();

@@ -45,7 +45,8 @@ void Preferences::load() {
     const auto preview = read_number(L"QuickPreviewMode", 1);
     quick_preview = preview <= static_cast<DWORD>(QuickPreviewMode::All)
         ? static_cast<QuickPreviewMode>(preview) : QuickPreviewMode::SavesAndDisplay;
-    format = static_cast<ImageFormat>(std::min<DWORD>(3, read_number(L"ImageFormat", 0)));
+    const auto image_format = read_number(L"ImageFormat", 0);
+    format = image_format <= static_cast<DWORD>(ImageFormat::AVIF) ? static_cast<ImageFormat>(image_format) : ImageFormat::PNG;
     folder = read_string(L"SaveFolder", 32768);
     if (folder.empty() || !folder.is_absolute()) folder = pictures_directory();
     image_template = read_string(L"ImageFilenameTemplate", image_template_limit + 1);
