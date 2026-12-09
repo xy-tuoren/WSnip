@@ -50,6 +50,11 @@ void mouse(DWORD event) {
     pump(30);
 }
 
+void click() {
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    mouse(MOUSEEVENTF_LEFTUP);
+}
+
 void move(Point screen) {
     require(SetCursorPos(screen.x, screen.y) != FALSE, "Move desktop cursor");
     pump(35);
@@ -236,6 +241,16 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     mouse(MOUSEEVENTF_LEFTUP);
     GetWindowRect(pin.window(), &frame);
     require(frame.left == other.right && rect(frame).width() == place.width(), "Moving a pin snaps the actual image edges together");
+    const auto middle = center(rect(frame));
+    move(middle);
+    mouse(MOUSEEVENTF_MIDDLEDOWN);
+    move({middle.x + 16, middle.y});
+    mouse(MOUSEEVENTF_MIDDLEUP);
+    require(IsWindowVisible(pin.window()), "A middle click with pointer movement leaves the pin open");
+    mouse(MOUSEEVENTF_MIDDLEDOWN);
+    require(IsWindowVisible(pin.window()), "A middle press does not close until release");
+    mouse(MOUSEEVENTF_MIDDLEUP);
+    require(!IsWindowVisible(pin.window()) && GetForegroundWindow() == host, "A stationary middle click closes the pin without taking focus");
     std::cout << "Pin glow and exterior resize pass rounded alpha, DPI geometry, cursor, drag, click-through, stacking and hide\n";
 }
 
@@ -264,6 +279,12 @@ void pin_round(HWND host, const Image& input, const OcrResult& ocr, const Prefer
         if (GetCursorInfo(&ci) && ci.hCursor == LoadCursorW(nullptr, IDC_IBEAM)) break;
     }
     require(GetTickCount64() < limit && GetForegroundWindow() == host, "On-demand OCR hover reaches the text cursor without moving focus");
+    const auto below_word = frame.top + ocr.lines[0].words[1].bounds.bottom + 2;
+    move({hover.x, below_word});
+    click();
+    click();
+    require(IsWindowVisible(pin.window()), "An ordinary double-click in the protected word margin keeps the pin open");
+    move(hover);
     const auto dc = GetDC(nullptr);
     const auto before = GetPixel(dc, hover.x, hover.y);
     mouse(MOUSEEVENTF_LEFTDOWN);
@@ -301,15 +322,86 @@ void pin_round(HWND host, const Image& input, const OcrResult& ocr, const Prefer
     RECT moved{};
     GetWindowRect(pin.window(), &moved);
     require(moved.left - frame.left == 48 && moved.top - frame.top == 31, "Alt+drag over a word moves the pin");
-    const auto new_image = Image(input.width(), input.height(), 0xffffffffu);
+    auto new_image = Image(input.width(), input.height(), 0xffffffffu);
+    new_image.row(8)[12] = 0xff812673u;
     pin.apply(new_image, false);
     pump(250);
     copy();
     require(IsClipboardFormatAvailable(CF_DIBV5) && !IsClipboardFormatAvailable(CF_UNICODETEXT),
             "After replacing pixels, Ctrl+C copies the image instead of stale words");
-    pin.set_passthrough(true);
+    require(SetForegroundWindow(pin.window()), "Focus the pin before sending its action keys");
+    SetFocus(pin.window());
+    key('H', true);
+    key('H', false);
+    require(pin.image().row(8)[new_image.width() - 13] == 0xff812673u, "H flips a keyboard-focused pin");
+    key('P', true);
+    key('P', false);
+    require(pin.passing_mouse(), "P enables click-through on a keyboard-focused pin");
     require(WindowFromPoint({hover.x + 48, hover.y + 31}) != pin.window(), "Click-through stays active over the former word");
     std::cout << (transparent ? "Layered pin" : "Opaque pin") << " passes hover, text range, pixels, keyboard, accessibility, drag, and replacement\n";
+}
+
+void pin_close_round(HWND host, const Image& input, const OcrResult& ocr, const Preferences& prefs) {
+    const Rect place{184, 154, 184 + input.width(), 154 + input.height()};
+    const Point blank{center(place).x, place.bottom - 26};
+    const auto word = center(ocr.lines[0].words[1].bounds.offset(place.left, place.top));
+    {
+        Pin pin(host, input, prefs);
+        move({70, 70});
+        require(pin.open(place), "Open pin for close gestures");
+        move(blank);
+        click();
+        click();
+        require(IsWindowVisible(pin.window()), "A double-click during the first OCR scan keeps the pin open");
+        move(word);
+        const auto until = GetTickCount64() + 7000;
+        for (;;) {
+            CURSORINFO cursor{};
+            cursor.cbSize = sizeof(cursor);
+            if (GetCursorInfo(&cursor) && cursor.hCursor == LoadCursorW(nullptr, IDC_IBEAM)) break;
+            require(GetTickCount64() < until, "Wait for OCR to settle before the close gesture");
+            pump(25);
+        }
+        click();
+        require(!acc_value(pin.window()).empty(), "Select a word before testing dismissal");
+        move(blank);
+        click();
+        click();
+        require(IsWindowVisible(pin.window()) && acc_value(pin.window()).empty(), "Clearing text with a double-click keeps the pin open");
+        const Point shifted{blank.x + 19, blank.y};
+        mouse(MOUSEEVENTF_LEFTDOWN);
+        move(shifted);
+        mouse(MOUSEEVENTF_LEFTUP);
+        require(IsWindowVisible(pin.window()), "Moving the pin cancels a pending double-click close");
+        click();
+        require(IsWindowVisible(pin.window()), "The first stationary click after a drag keeps the pin open");
+        mouse(MOUSEEVENTF_LEFTDOWN);
+        require(IsWindowVisible(pin.window()), "The second down keeps the pin open until release");
+        mouse(MOUSEEVENTF_LEFTUP);
+        require(!IsWindowVisible(pin.window()), "Two clean clicks close the pin after OCR is ready");
+    }
+    {
+        Pin pin(host, input, prefs);
+        require(pin.open(place), "Open a new pin for Alt+double-click");
+        move(word);
+        key(VK_MENU, true);
+        click();
+        click();
+        key(VK_MENU, false);
+        require(!IsWindowVisible(pin.window()), "Alt+double-click can close a pin over text");
+    }
+    {
+        Pin pin(host, input, prefs);
+        require(pin.open(place), "Open a pin for keyboard close");
+        require(SetForegroundWindow(pin.window()), "Explicitly focus the pin for keyboard commands");
+        key('R', true);
+        key('R', false);
+        require(pin.image().width() == input.height() && pin.image().height() == input.width(), "R rotates the focused pin");
+        key(VK_ESCAPE, true);
+        key(VK_ESCAPE, false);
+        require(!IsWindowVisible(pin.window()), "Esc closes a focused pin with no text selection");
+    }
+    std::cout << "Pin close passes text guards, drag cancellation, Alt override and keyboard focus\n";
 }
 
 void history_round(HWND host, const Image& input, const OcrResult& ocr, const Preferences& prefs) {
@@ -426,6 +518,7 @@ int main() {
         pin_glow_round(host, graphics, prefs);
         pin_round(host, image, ocr, prefs, false);
         pin_round(host, image, ocr, prefs, true);
+        pin_close_round(host, image, ocr, prefs);
         history_round(host, image, ocr, prefs);
         return 0;
     } catch (const std::exception& error) {

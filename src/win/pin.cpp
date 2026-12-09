@@ -5,8 +5,10 @@
 #include "win/messages.hpp"
 #include "win/selection_view.hpp"
 
+#include <imm.h>
 #include <windowsx.h>
 #include <cmath>
+#include <utility>
 
 namespace wsnip::win {
 namespace {
@@ -14,6 +16,10 @@ constexpr auto class_name = L"WSnip.Pin";
 
 bool has_alpha(const Image& image) {
     return std::ranges::any_of(image.pixels(), [](uint32_t pixel) { return (pixel >> 24) != 255u; });
+}
+
+double pointer_distance(Point a, Point b) {
+    return std::hypot(static_cast<double>(a.x) - b.x, static_cast<double>(a.y) - b.y);
 }
 
 HCURSOR cursor_for(Handle handle) {
@@ -145,6 +151,8 @@ bool Pin::open(Rect captured, int source_dpi) {
                             prefs_.label(L"WSnip 桌面贴图", L"WSnip desktop pin"), WS_POPUP,
                             placed.left, placed.top, placed.width(), placed.height(), nullptr, nullptr, cls.hInstance, this);
     if (!hwnd_ || !(alpha_ ? present_alpha() : prepare_preview(surface_, graphics_, hwnd_, image()))) return false;
+    // The pin uses letter shortcuts and has no text input. Annotation opens its own editor.
+    ImmAssociateContextEx(hwnd_, nullptr, 0);
     show(true);
     return true;
 }
@@ -161,6 +169,8 @@ void Pin::show(bool visible) {
         reset_text();
         glow_.reset();
         tracking_tools_ = false;
+        last_blank_click_ = {};
+        middle_press_.reset();
         surface_.reset();
     }
 }
@@ -172,6 +182,8 @@ void Pin::set_passthrough(bool enabled) {
         hide_tools();
         reset_text();
         tracking_tools_ = false;
+        last_blank_click_ = {};
+        middle_press_.reset();
     }
     passthrough_ = enabled;
     update_window_style();
@@ -277,6 +289,7 @@ LRESULT CALLBACK Pin::dispatch_resize_band(HWND window, UINT msg, WPARAM wp, LPA
             pin->anchor_ = cursor;
             pin->start_ = frame;
             pin->grip_ = grip;
+            pin->last_blank_click_ = {};
             pin->begin_move_or_resize();
             return 0;
         }
@@ -300,8 +313,9 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_WINDOWPOSCHANGED: {
         const auto* position = reinterpret_cast<const WINDOWPOS*>(lp);
         if (toolbar_) place_tools();
-        if ((position->flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE) ||
-            (position->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))) update_glow();
+        const bool moved_or_resized = (position->flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE);
+        if (moved_or_resized) last_blank_click_ = {};
+        if (moved_or_resized || (position->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))) update_glow();
         break;
     }
     case WM_ACTIVATE: case WM_DPICHANGED: case WM_SYSCOLORCHANGE: case WM_SETTINGCHANGE:
@@ -322,9 +336,12 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_LBUTTONDOWN: {
+        if (passthrough_ || closed_) return 0;
         hide_tools();
         anchor_ = screen_cursor();
+        middle_press_.reset();
         if (wp & MK_CONTROL) {
+            last_blank_click_ = {};
             clear_text_selection();
             drag_ = Drag::Png;
             SetCapture(hwnd_);
@@ -332,8 +349,10 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         start_ = capture_bounds();
         grip_ = resize_grip(start_, anchor_);
+        const Point client{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        note_blank_press(client, anchor_, wp);
         if (grip_ == Handle::None && GetKeyState(VK_MENU) >= 0) {
-            if (const auto word = text_hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) {
+            if (const auto word = text_hit(client)) {
                 drag_ = Drag::Text;
                 if (!(wp & MK_SHIFT) || !text_.caret()) text_.select(*word, *word);
                 else text_.extend(*word);
@@ -346,12 +365,21 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         begin_move_or_resize();
         return 0;
     }
+    case WM_MBUTTONDOWN:
+        last_blank_click_ = {};
+        if (!passthrough_ && drag_ == Drag::None) middle_press_ = screen_cursor();
+        return 0;
+    case WM_MBUTTONUP:
+        if (const auto start = std::exchange(middle_press_, {}); start && !passthrough_ &&
+            pointer_distance(*start, screen_cursor()) < dip(6, static_cast<int>(GetDpiForWindow(hwnd_)))) close();
+        return 0;
     case WM_MOUSEHOVER:
         text_hover_tracking_ = false;
         if (drag_ == Drag::None) start_text_scan(false);
         return 0;
     case WM_MOUSELEAVE:
         tracking_tools_ = false;
+        middle_press_.reset();
         defer_hiding_tools();
         text_hover_tracking_ = false;
         if (text_job_ && !text_select_all_) cancel_text_scan();
@@ -362,7 +390,14 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (drag_ == Drag::Text) {
             if (const auto word = text_hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, true); word && text_.extend(*word))
                 text_changed(false);
-        } else if (drag_ == Drag::Move) drag_to(screen_cursor());
+        } else if (drag_ == Drag::Move) {
+            const auto cursor = screen_cursor();
+            if (blank_press_ && pointer_distance(anchor_, cursor) >= dip(4, static_cast<int>(GetDpiForWindow(hwnd_)))) {
+                blank_press_ = false;
+                close_on_release_ = false;
+            }
+            if (!blank_press_) drag_to(cursor);
+        }
         else if (drag_ == Drag::Png) {
             const auto cursor = screen_cursor();
             const auto dpi = GetDpiForWindow(hwnd_);
@@ -374,8 +409,13 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_LBUTTONUP:
-        if (drag_ == Drag::Move) drag_to(screen_cursor());
-        else if (drag_ == Drag::Text) {
+        if (drag_ == Drag::Move) {
+            const auto cursor = screen_cursor();
+            if (blank_press_ && pointer_distance(anchor_, cursor) < dip(4, static_cast<int>(GetDpiForWindow(hwnd_)))) {
+                if (close_on_release_) { close(); return 0; }
+                last_blank_click_ = {anchor_, GetTickCount64()};
+            } else drag_to(cursor);
+        } else if (drag_ == Drag::Text) {
             if (const auto word = text_hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, true)) text_.extend(*word);
             text_changed(true);
         }
@@ -388,6 +428,9 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         [[fallthrough]];
     case WM_CAPTURECHANGED:
         drag_ = Drag::None;
+        blank_press_ = false;
+        close_on_release_ = false;
+        middle_press_.reset();
         update_glow();
         return 0;
     case WM_MOUSEWHEEL: zoom(GET_WHEEL_DELTA_WPARAM(wp), screen_cursor()); return 0;
@@ -397,6 +440,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
         if (wp == VK_F10) { show_tools(true); return 0; }
         if (handle_text_key(wp)) return 0;
+        if (handle_action_key(wp, lp)) return 0;
         break;
     case WM_CONTEXTMENU: {
         const Point requested{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -406,6 +450,24 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CLOSE: close(); return 0;
     }
     return DefWindowProcW(hwnd_, msg, wp, lp);
+}
+
+void Pin::note_blank_press(Point client, Point screen, WPARAM flags) {
+    const auto previous = std::exchange(last_blank_click_, {});
+    blank_press_ = false;
+    close_on_release_ = false;
+    if (grip_ != Handle::None || (flags & MK_SHIFT)) return;
+    const auto dpi = static_cast<int>(GetDpiForWindow(hwnd_));
+    if (GetKeyState(VK_MENU) >= 0) {
+        if (!text_scan_attempted_ || text_language_ != prefs_.ocr_language) {
+            start_text_scan(false);
+            return;
+        }
+        if (text_.caret() || text_select_all_ || near_text(client, dip(6, dpi))) return;
+    }
+    blank_press_ = true;
+    close_on_release_ = previous.released_at && GetTickCount64() - previous.released_at <= GetDoubleClickTime() &&
+        pointer_distance(previous.point, screen) <= dip(8, dpi);
 }
 
 Handle Pin::resize_grip(Rect frame, Point pointer) const {
@@ -500,6 +562,7 @@ void Pin::begin_png_drag() {
 
 void Pin::menu(Point screen) {
     hide_tools();
+    last_blank_click_ = {};
     const HMENU menu = CreatePopupMenu();
     if (!menu) return;
     const auto add = [&](Action id, const wchar_t* zh, const wchar_t* en, UINT flags = MF_STRING) {
@@ -508,17 +571,17 @@ void Pin::menu(Point screen) {
     if (text_.caret()) add(CopyText, L"复制所选文字\tCtrl+C", L"Copy selected text\tCtrl+C");
     add(Copy, L"复制图片", L"Copy image");
     if (copy_image_) add(CopyPath, L"复制图片和临时 PNG 路径", L"Copy image and temporary PNG path");
-    add(Save, L"保存图片", L"Save image");
-    add(SaveAs, L"另存为…", L"Save as…");
+    add(Save, L"保存图片\tCtrl+S", L"Save image\tCtrl+S");
+    add(SaveAs, L"另存为…\tCtrl+Shift+S", L"Save as…\tCtrl+Shift+S");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    add(Edit, L"标注…", L"Annotate…");
-    add(Ocr, L"离线识字", L"Offline OCR");
-    add(Translate, L"翻译图片", L"Translate image");
+    add(Edit, L"标注…\tE", L"Annotate…\tE");
+    add(Ocr, L"离线识字\tT", L"Offline OCR\tT");
+    add(Translate, L"翻译图片\tY", L"Translate image\tY");
     add(SelectText, L"选择全部文字\tCtrl+A", L"Select all text\tCtrl+A");
     add(Formula, L"公式转 LaTeX", L"Formula to LaTeX");
-    add(Crop, L"裁剪…", L"Crop…");
-    add(Rotate, L"顺时针旋转", L"Rotate right");
-    add(Flip, L"水平翻转", L"Flip horizontally");
+    add(Crop, L"裁剪…\tC", L"Crop…\tC");
+    add(Rotate, L"顺时针旋转\tR", L"Rotate right\tR");
+    add(Flip, L"水平翻转\tH", L"Flip horizontally\tH");
     if (const auto glow = CreatePopupMenu()) {
         AppendMenuW(glow, glow_percent_ ? MF_STRING : MF_GRAYED, GlowLess, prefs_.label(L"减弱光晕", L"Decrease glow"));
         AppendMenuW(glow, glow_percent_ == 100 ? MF_GRAYED : MF_STRING, GlowMore, prefs_.label(L"增强光晕", L"Increase glow"));
@@ -528,7 +591,7 @@ void Pin::menu(Point screen) {
         const auto title = label + L" (" + std::to_wstring(glow_percent_) + L"%)";
         if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(glow), title.c_str())) DestroyMenu(glow);
     }
-    add(Pass, L"鼠标穿透", L"Click through");
+    add(Pass, L"鼠标穿透\tP", L"Click through\tP");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     add(FocusTools, L"打开贴图工具栏\tF10", L"Open pin tools\tF10");
     add(Close, L"关闭贴图", L"Close pin");
@@ -537,6 +600,32 @@ void Pin::menu(Point screen) {
     DestroyMenu(menu);
     PostMessageW(host_, WM_NULL, 0, 0);
     if (selected) invoke(static_cast<Action>(selected));
+}
+
+bool Pin::handle_action_key(WPARAM key, LPARAM flags) {
+    if (closed_ || GetKeyState(VK_MENU) < 0 || GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) return false;
+    const bool control = GetKeyState(VK_CONTROL) < 0;
+    const bool shift = GetKeyState(VK_SHIFT) < 0;
+    Action action;
+    if (control) {
+        if (key == 'S') action = shift ? SaveAs : Save;
+        else if (key == 'O' && !shift) action = Ocr;
+        else return false;
+    } else if (!shift) {
+        switch (key) {
+        case 'E': action = Edit; break;
+        case 'C': action = Crop; break;
+        case 'T': action = Ocr; break;
+        case 'Y': action = Translate; break;
+        case 'R': action = Rotate; break;
+        case 'H': action = Flip; break;
+        case 'P': action = Pass; break;
+        case VK_ESCAPE: action = Close; break;
+        default: return false;
+        }
+    } else return false;
+    if (!(flags & (1L << 30))) invoke(action);
+    return true;
 }
 
 void Pin::invoke(Action selected) {

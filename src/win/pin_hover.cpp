@@ -3,6 +3,7 @@
 
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <imm.h>
 #include <utility>
 
 namespace wsnip::win {
@@ -73,6 +74,7 @@ void Pin::show_tools(bool keyboard) {
                 SendMessageW(tooltips_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
             }
         }
+        ImmAssociateContextEx(toolbar_, nullptr, IACE_CHILDREN);
         place_tools();
         SetWindowPos(toolbar_, nullptr, 0, 0, 0, 0,
                      SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
@@ -224,6 +226,7 @@ LRESULT CALLBACK Pin::dispatch_tool_button(HWND window, UINT msg, WPARAM wp, LPA
                          SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             return 0;
         }
+        if (pin.handle_action_key(wp, lp)) return 0;
         break;
     }
     return DefSubclassProc(window, msg, wp, lp);

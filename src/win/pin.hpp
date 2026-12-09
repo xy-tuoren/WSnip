@@ -43,6 +43,7 @@ private:
     void update_window_style(bool reset_layer = false);
     void menu(Point screen);
     void invoke(Action action);
+    bool handle_action_key(WPARAM key, LPARAM flags);
     void show_tools(bool keyboard = false);
     void hide_tools();
     void place_tools();
@@ -55,6 +56,7 @@ private:
     void zoom(int delta, Point location);
     void begin_move_or_resize();
     void drag_to(Point cursor);
+    void note_blank_press(Point client, Point screen, WPARAM flags);
     void begin_png_drag();
     void refresh_bitmap();
     Rect capture_bounds() const;
@@ -73,6 +75,7 @@ private:
     void paint_text(ID2D1RenderTarget& target, Rect content);
     void paint_text(BgraDib& layer, int stride, Rect content);
     std::optional<size_t> text_hit(Point client, bool nearest = false) const;
+    bool near_text(Point client, int margin) const;
     bool handle_text_key(WPARAM key);
     bool copy_selected_text();
     Handle resize_grip(Rect frame, Point pointer) const;
@@ -103,6 +106,11 @@ private:
     Point anchor_{};
     Rect start_;
     Handle grip_{Handle::None};
+    struct BlankClick { Point point; ULONGLONG released_at{}; };
+    BlankClick last_blank_click_{};
+    bool blank_press_{};
+    bool close_on_release_{};
+    std::optional<Point> middle_press_;
     int opacity_{255};
     int source_dpi_{96};
     ImageText text_;

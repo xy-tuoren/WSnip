@@ -23,6 +23,7 @@ public:
     bool extend(size_t caret) { return anchor_ && select(*anchor_, caret); }
     bool clear();
     std::optional<size_t> caret() const { return caret_; }
+    std::span<const Word> words() const { return words_; }
     std::span<const Word> selected() const;
     std::wstring_view text() const;
 

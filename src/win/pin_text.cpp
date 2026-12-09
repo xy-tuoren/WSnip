@@ -78,6 +78,7 @@ void Pin::cancel_text_scan() {
 
 void Pin::reset_text() {
     cancel_text_scan();
+    last_blank_click_ = {};
     if (hwnd_) {
         TRACKMOUSEEVENT tracking{sizeof(tracking), TME_CANCEL | TME_HOVER | TME_LEAVE, hwnd_, 0};
         TrackMouseEvent(&tracking);
@@ -119,6 +120,16 @@ std::optional<size_t> Pin::text_hit(Point client, bool nearest) const {
     return text_.hit(image_text_pixel(client, placement, {image_->width(), image_->height()}), nearest);
 }
 
+bool Pin::near_text(Point client, int margin) const {
+    RECT bounds{};
+    GetClientRect(hwnd_, &bounds);
+    const Point image_size{image_->width(), image_->height()};
+    const auto placement = rect(bounds);
+    return std::ranges::any_of(text_.words(), [&](const auto& word) {
+        return image_text_placement(word.bounds, image_size, placement).inflated(margin).contains(client);
+    });
+}
+
 bool Pin::handle_text_key(WPARAM key) {
     const bool control = GetKeyState(VK_CONTROL) < 0;
     if (control && key == 'A') {
@@ -130,7 +141,7 @@ bool Pin::handle_text_key(WPARAM key) {
         else invoke(Copy);
         return true;
     }
-    if (key == VK_ESCAPE) {
+    if (key == VK_ESCAPE && (text_.caret() || text_select_all_)) {
         clear_text_selection();
         return true;
     }
