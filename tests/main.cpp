@@ -233,8 +233,10 @@ void screenshot_filename() {
     } scratch{std::filesystem::temp_directory_path() / (std::wstring(L"WSnip-save-") + key)};
     const auto path = scratch.directory / L"collision.png";
     const Image first(2, 1, 0xff123456), second(2, 1, 0xff654321);
-    check(save_image(first, ImageFormat::PNG, path, ExistingImage::KeepBoth) &&
-        save_image(second, ImageFormat::PNG, path, ExistingImage::KeepBoth), "Quick save keeps both images at a name collision");
+    std::filesystem::path receipt;
+    check(save_image(first, ImageFormat::PNG, path, ExistingImage::KeepBoth, 96, &receipt) && receipt == path &&
+        save_image(second, ImageFormat::PNG, path, ExistingImage::KeepBoth, 96, &receipt) &&
+        receipt == scratch.directory / L"collision-2.png", "Quick save returns the actual path after a name collision");
     const auto original = load_image(path);
     const auto sibling = load_image(scratch.directory / L"collision-2.png");
     check(std::ranges::equal(original.pixels(), first.pixels()) && std::ranges::equal(sibling.pixels(), second.pixels()),
@@ -346,10 +348,11 @@ void capture_history() {
     } scratch{std::filesystem::temp_directory_path() / (std::wstring(L"WSnip-history-") + key)};
     {
         CaptureHistory history(scratch.directory);
-        history.record(Image(256, 144, 0x80800000));
+        const auto entry = history.record_with_entry(Image(256, 144, 0x80800000));
         const auto items = history.recent();
-        check(items.size() == 1 && items.front().size == Point{256, 144}, "A newly captured image is visible while it writes");
-        const auto original = history.load(items.front());
+        check(entry && items.size() == 1 && items.front().size == Point{256, 144} && items.front().name == entry->name,
+              "The capture receipt identifies the newly captured image before or after writing");
+        const auto original = history.load(*entry);
         check(!original.empty() && original.row(0)[0] == 0x80800000, "The available original retains transparency");
         const auto preview = history.preview(items.front(), {128, 100});
         check(preview.bounds() == Rect{0, 0, 128, 72} && preview.row(0)[0] == 0x80800000,
@@ -417,8 +420,9 @@ void shelf_attachments() {
     std::ofstream(temporary, std::ios::binary) << "Encoded clip";
     ComPtr<IDataObject> clipboard;
     check(SUCCEEDED(make_clipboard_file(temporary, L"Recording.mp4", clipboard)), "Create independent clipboard ownership");
-    check(reopened.add_recording_copy(temporary, false), "Put a clipboard recording into the shelf cache");
-    const auto archived = std::filesystem::path(reopened.attachments().front().value);
+    std::filesystem::path archived;
+    check(reopened.add_recording_copy(temporary, false, &archived) && archived == reopened.attachments().front().value,
+          "Put a clipboard recording into the shelf cache and return its durable path");
     clipboard.Reset();
     check(!std::filesystem::exists(temporary) && std::filesystem::file_size(archived) == 12,
           "Cached recording survives release of the clipboard file");

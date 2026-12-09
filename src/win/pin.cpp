@@ -108,8 +108,8 @@ BOOL CALLBACK snap_pins(HWND hwnd, LPARAM value) {
 }
 } // namespace
 
-Pin::Pin(HWND host, Image image, const Preferences& preferences)
-    : host_(host), image_(std::make_shared<const Image>(std::move(image))), prefs_(preferences) {}
+Pin::Pin(HWND host, Image image, const Preferences& preferences, Saved saved)
+    : host_(host), image_(std::make_shared<const Image>(std::move(image))), prefs_(preferences), saved_(std::move(saved)) {}
 
 Pin::~Pin() {
     hide_tools();
@@ -117,9 +117,9 @@ Pin::~Pin() {
     if (hwnd_) DestroyWindow(hwnd_);
 }
 
-bool Pin::open(Rect captured) {
+bool Pin::open(Rect captured, int source_dpi) {
     if (image_->empty() || !graphics_.open()) return false;
-    source_dpi_ = capture_dpi(captured);
+    source_dpi_ = source_dpi > 0 ? source_dpi : capture_dpi(captured);
     WNDCLASSEXW cls{};
     cls.cbSize = sizeof(cls);
     cls.lpfnWndProc = dispatch;
@@ -467,14 +467,16 @@ void Pin::invoke(Action selected) {
     case Copy:
         if (!copy_image(hwnd_, image())) notify_failure(L"复制图片失败。", L"Couldn't copy the image.");
         break;
-    case Save:
-        if (!quick_save_image(image(), prefs_.format, prefs_.folder, prefs_.image_template, resize_from_dpi))
+    case Save: case SaveAs: {
+        std::filesystem::path path;
+        const bool ok = selected == Save
+            ? quick_save_image(image(), prefs_.format, prefs_.folder, prefs_.image_template, resize_from_dpi, &path)
+            : save_dialog(hwnd_, image(), prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, resize_from_dpi, &path);
+        if (!ok)
             notify_failure(L"保存图片失败。", L"Couldn't save the image.");
+        else if (saved_ && !path.empty()) saved_(*this, std::move(path));
         break;
-    case SaveAs:
-        if (!save_dialog(hwnd_, image(), prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, resize_from_dpi))
-            notify_failure(L"保存图片失败。", L"Couldn't save the image.");
-        break;
+    }
     case Edit: case Crop: PostMessageW(host_, pin_edit, selected == Crop, reinterpret_cast<LPARAM>(hwnd_)); break;
     case Ocr: PostMessageW(host_, pin_ocr, GetKeyState(VK_MENU) < 0, reinterpret_cast<LPARAM>(hwnd_)); break;
     case Formula: PostMessageW(host_, pin_formula, 0, reinterpret_cast<LPARAM>(hwnd_)); break;

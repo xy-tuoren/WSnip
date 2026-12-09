@@ -210,7 +210,8 @@ bool encode_image(const Image& image, ImageFormat format, IStream& stream) {
     return encode_at_display_scale(image, format, stream, 96);
 }
 
-bool save_image(const Image& image, ImageFormat format, const Path& path, ExistingImage existing, int resize_from_dpi) {
+bool save_image(const Image& image, ImageFormat format, const Path& path, ExistingImage existing, int resize_from_dpi,
+                Path* saved) {
     if (image.empty() || path.empty()) return false;
     std::error_code error;
     if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path(), error);
@@ -235,21 +236,28 @@ bool save_image(const Image& image, ImageFormat format, const Path& path, Existi
         stage.moved = MoveFileExW(temporary.c_str(), destination.c_str(), flags | MOVEFILE_WRITE_THROUGH) != FALSE;
         return stage.moved;
     };
-    if (existing == ExistingImage::Replace) return publish(path, MOVEFILE_REPLACE_EXISTING);
+    auto candidate = path;
+    const auto committed = [&](DWORD flags) {
+        if (!publish(candidate, flags)) return false;
+        if (saved) *saved = std::move(candidate);
+        return true;
+    };
+    if (existing == ExistingImage::Replace) return committed(MOVEFILE_REPLACE_EXISTING);
 
     // Encode once and try another name if a prior capture already used this one.
-    auto candidate = path;
     for (unsigned index = 2;; ++index) {
-        if (publish(candidate, 0)) return true;
+        if (committed(0)) return true;
         const auto error = GetLastError();
         if (index > 1000 || (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)) return false;
         candidate = path.parent_path() / (path.stem().native() + L"-" + std::to_wstring(index) + path.extension().native());
     }
 }
 
-bool quick_save_image(const Image& image, ImageFormat format, const Path& folder, std::wstring_view pattern, int resize_from_dpi) {
+bool quick_save_image(const Image& image, ImageFormat format, const Path& folder, std::wstring_view pattern, int resize_from_dpi,
+                      Path* saved) {
     if (!folder.is_absolute()) return false;
-    return save_image(image, format, default_image_path(folder, image, format, pattern), ExistingImage::KeepBoth, resize_from_dpi);
+    return save_image(image, format, default_image_path(folder, image, format, pattern), ExistingImage::KeepBoth, resize_from_dpi,
+                      saved);
 }
 
 Image load_image(const Path& path, Point limit) {
@@ -286,14 +294,14 @@ Path choose_image_destination(HWND owner, const Path& folder, ImageFormat& forma
 }
 
 bool save_dialog(HWND owner, const Image& image, const Path& folder, ImageFormat format, bool chinese,
-                 std::wstring_view pattern, int resize_from_dpi) {
+                 std::wstring_view pattern, int resize_from_dpi, Path* saved) {
     HRESULT status{};
     SYSTEMTIME time{};
     GetLocalTime(&time);
     const auto name = Path(image_filename(pattern, time, {image.width(), image.height()}, format)).stem();
     const auto path = choose_image_destination(owner, folder, format, chinese ? L"保存截图" : L"Save screenshot", name.c_str(), status);
     if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return true;
-    return SUCCEEDED(status) && save_image(image, format, path, ExistingImage::Replace, resize_from_dpi);
+    return SUCCEEDED(status) && save_image(image, format, path, ExistingImage::Replace, resize_from_dpi, saved);
 }
 
 Path choose_folder(HWND owner, const Path& initial, bool chinese) {

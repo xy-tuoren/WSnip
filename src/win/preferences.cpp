@@ -42,6 +42,9 @@ void Preferences::load() {
     const auto action = read_number(L"FullscreenAction", 0);
     fullscreen_action = action <= static_cast<DWORD>(FullscreenAction::CopyAndSave)
         ? static_cast<FullscreenAction>(action) : FullscreenAction::Copy;
+    const auto preview = read_number(L"QuickPreviewMode", 1);
+    quick_preview = preview <= static_cast<DWORD>(QuickPreviewMode::All)
+        ? static_cast<QuickPreviewMode>(preview) : QuickPreviewMode::SavesAndDisplay;
     format = static_cast<ImageFormat>(std::min<DWORD>(3, read_number(L"ImageFormat", 0)));
     folder = read_string(L"SaveFolder", 32768);
     if (folder.empty() || !folder.is_absolute()) folder = pictures_directory();
@@ -82,6 +85,7 @@ void Preferences::save() const {
     string(L"TranslationModel", translation.model);
     number(L"DelaySeconds", static_cast<DWORD>(delay_seconds));
     number(L"FullscreenAction", static_cast<DWORD>(fullscreen_action));
+    number(L"QuickPreviewMode", static_cast<DWORD>(quick_preview));
     number(L"ImageFormat", static_cast<DWORD>(format));
     string(L"SaveFolder", folder.native());
     string(L"ImageFilenameTemplate", image_template);

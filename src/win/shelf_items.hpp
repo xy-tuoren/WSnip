@@ -27,7 +27,7 @@ public:
     const std::vector<ShelfAttachment>& attachments() const { return items_; }
     bool add_files(std::span<const std::filesystem::path> paths);
     bool add_text(std::wstring text);
-    bool add_recording_copy(const std::filesystem::path& source, bool gif);
+    bool add_recording_copy(const std::filesystem::path& source, bool gif, std::filesystem::path* saved = nullptr);
     bool remove(const ShelfAttachment& item);
 
 private:

@@ -323,8 +323,8 @@ void Shelf::make_collage() {
     else status(L"无法打开拼图工作室", L"Couldn't open the collage studio");
 }
 
-bool Shelf::track_file(const std::filesystem::path& file, bool copied, bool gif) {
-    const bool added = copied ? attachments_.add_recording_copy(file, gif) : attachments_.add_files(std::span(&file, 1));
+bool Shelf::track_file(const std::filesystem::path& file, bool copied, bool gif, std::filesystem::path* saved) {
+    const bool added = copied ? attachments_.add_recording_copy(file, gif, saved) : attachments_.add_files(std::span(&file, 1));
     if (added && !closing_) refresh();
     return added;
 }

@@ -198,7 +198,7 @@ bool ShelfItems::add_text(std::wstring text) {
     return publish(std::move(next));
 }
 
-bool ShelfItems::add_recording_copy(const Path& source, bool gif) {
+bool ShelfItems::add_recording_copy(const Path& source, bool gif, Path* saved) {
     const auto bytes = recording_size(source);
     if (file_.empty() || !bytes || bytes > recording_bytes || !reap_recordings(file_, items_)) return false;
     const auto root = recording_directory(file_);
@@ -239,6 +239,7 @@ bool ShelfItems::add_recording_copy(const Path& source, bool gif) {
         ~Rollback() { if (!kept) DeleteFileW(path.c_str()); }
     } copy{archived};
     copy.kept = recording_size(archived) == bytes && publish(std::move(next));
+    if (copy.kept && saved) *saved = archived;
     return copy.kept;
 }
 

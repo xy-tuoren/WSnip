@@ -9,6 +9,7 @@ namespace wsnip::win {
 enum class Language { System, Chinese, English };
 enum class OcrLanguage { Profile, Chinese, English };
 enum class FullscreenAction { Copy, Save, CopyAndSave };
+enum class QuickPreviewMode { Off, SavesAndDisplay, All };
 enum class Shortcut { Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Shelf, Translation, Count };
 
 struct Hotkey {
@@ -38,6 +39,7 @@ struct Preferences {
     TranslationProfile translation;
     int delay_seconds{3};
     FullscreenAction fullscreen_action{FullscreenAction::Copy};
+    QuickPreviewMode quick_preview{QuickPreviewMode::SavesAndDisplay};
     ImageFormat format{ImageFormat::PNG};
     std::filesystem::path folder;
     std::wstring image_template{default_image_template};

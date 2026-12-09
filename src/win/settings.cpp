@@ -12,13 +12,13 @@ namespace wsnip::win {
 namespace {
 constexpr auto settings_class = L"WSnip.Settings";
 constexpr int width = 746;
-constexpr int height = 477;
+constexpr int height = 507;
 constexpr auto use_dark_caption = 20u;
 enum ControlId {
     Tabs = 90, AppearanceId, LanguageId, SnapId, HintsId, LaunchId, DelayId, FormatId, FolderId, BrowseId, OpenFolderId, WatermarkId,
     ResetId, CloseId, RecordingCursorId, OcrPresentationId, OcrLanguageId, TranslationEnabled, TranslationEndpoint,
     TranslationModel, TranslationKey, SaveTranslation, ClearTranslationKey, TranslationStatus, FullscreenActionId,
-    FilenameTemplateId, SaveAt100PercentId, ShortcutFirst = 140,
+    FilenameTemplateId, SaveAt100PercentId, QuickPreviewId, ShortcutFirst = 140,
 };
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -197,7 +197,7 @@ void Settings::build() {
     SetWindowTextW(hwnd_, prefs_.label(L"WSnip 设置", L"WSnip settings"));
     const BOOL dark = prefs_.appearance == Appearance::Dark || (prefs_.appearance == Appearance::System && system_dark());
     DwmSetWindowAttribute(hwnd_, use_dark_caption, &dark, sizeof(dark));
-    tab_ = child(WC_TABCONTROLW, L"", {18, 62, 728, 425}, TCS_FIXEDWIDTH | WS_TABSTOP, Tabs);
+    tab_ = child(WC_TABCONTROLW, L"", {18, 62, 728, 455}, TCS_FIXEDWIDTH | WS_TABSTOP, Tabs);
     TabCtrl_SetItemSize(tab_, units(173), units(29));
     SetWindowPos(tab_, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     const auto& names = prefs_.chinese() ? tabs_zh : tabs_en;
@@ -239,6 +239,10 @@ void Settings::build() {
         SendMessageW(watermark_, EM_SETLIMITTEXT, 120, 0);
         check(SaveAt100PercentId, L"按 100% 缩放尺寸保存截图", L"Save at 100% display scale", {38, 389, 374, 417}, prefs_.save_at_100_percent);
         check(RecordingCursorId, L"录屏显示鼠标光标", L"Show cursor in recordings", {402, 389, 708, 417}, prefs_.recording_cursor);
+        label(L"右下角速览卡", L"Quick preview", {38, 420, 260, 448});
+        choice(QuickPreviewId, {287, 421, 535, 551}, {prefs_.label(L"关闭", L"Off"),
+            prefs_.label(L"保存、整屏与录屏", L"Saves, full screen and recordings"),
+            prefs_.label(L"全部截图", L"All captures")}, static_cast<int>(prefs_.quick_preview));
     } else if (selected_tab_ == 1) {
         const auto& labels = prefs_.chinese() ? shortcut_zh : shortcut_en;
         for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
@@ -285,7 +289,7 @@ void Settings::build() {
         button(SaveTranslation, L"保存服务", L"Save service", {548, 350, 703, 379});
     }
     SecureZeroMemory(key, sizeof(key));
-    button(CloseId, L"关闭", L"Close", {638, 435, 727, 464});
+    button(CloseId, L"关闭", L"Close", {638, 465, 727, 494});
     building_ = false;
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -382,6 +386,7 @@ void Settings::command(int id, int notice, HWND control) {
             PostMessageW(hwnd_, WM_APP + 41, 0, 0);
         } else if (id == FormatId) prefs_.format = static_cast<ImageFormat>(selection);
         else if (id == FullscreenActionId) prefs_.fullscreen_action = static_cast<FullscreenAction>(selection);
+        else if (id == QuickPreviewId) prefs_.quick_preview = static_cast<QuickPreviewMode>(selection);
         else if (id == OcrPresentationId) prefs_.ocr_presentation = static_cast<OcrPresentation>(selection);
         else if (id == OcrLanguageId) prefs_.ocr_language = static_cast<OcrLanguage>(selection);
         else return;

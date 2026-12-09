@@ -122,7 +122,13 @@ const std::filesystem::path& CaptureHistory::directory() {
     return location_;
 }
 
-bool CaptureHistory::enqueue(const Image& image, Image* movable) noexcept {
+std::optional<CaptureEntry> CaptureHistory::record_with_entry(Image&& image) noexcept {
+    CaptureEntry receipt;
+    if (!enqueue(image, &image, &receipt)) return {};
+    return receipt;
+}
+
+bool CaptureHistory::enqueue(const Image& image, Image* movable, CaptureEntry* receipt) noexcept {
     if (image.empty()) return false;
     try {
         std::lock_guard lock(state_);
@@ -132,6 +138,7 @@ bool CaptureHistory::enqueue(const Image& image, Image* movable) noexcept {
         if (!work_) return false;
         auto entry = entry_for({image.width(), image.height()});
         if (entry.name.empty()) return false;
+        if (receipt) *receipt = entry;
         auto pixels = movable ? std::make_shared<Image>(std::move(*movable)) : std::make_shared<Image>(image);
         jobs_.push_back({std::move(entry), std::move(pixels), generation_});
         bytes_ += bytes;

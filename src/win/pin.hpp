@@ -3,13 +3,16 @@
 #include "win/image_text_scan.hpp"
 #include "win/screen.hpp"
 
+#include <functional>
+
 namespace wsnip::win {
 
 class Pin {
 public:
-    Pin(HWND host, Image image, const Preferences& preferences);
+    using Saved = std::function<void(const Pin&, std::filesystem::path)>;
+    Pin(HWND host, Image image, const Preferences& preferences, Saved saved = {});
     ~Pin();
-    bool open(Rect captured);
+    bool open(Rect captured, int source_dpi = 0);
     HWND window() const { return hwnd_; }
     const Image& image() const { return *image_; }
     std::shared_ptr<const Image> image_snapshot() const { return image_; }
@@ -77,6 +80,7 @@ private:
     bool dragging_from_tools_{};
     std::shared_ptr<const Image> image_;
     const Preferences& prefs_;
+    Saved saved_;
     Graphics graphics_;
     WindowSurface surface_;
     bool alpha_{};

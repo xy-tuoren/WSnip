@@ -20,6 +20,8 @@ public:
         GetSystemTimeAsFileTime(&file_.ftLastWriteTime);
     }
 
+    const Image& image() const { return image_; }
+
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override {
         if (!object) return E_POINTER;
         *object = nullptr;
@@ -133,13 +135,29 @@ HRESULT make_image_clipboard_data(const Image& image, ComPtr<IDataObject>& objec
 
 void CaptureClipboard::open(HWND owner) { listening_ = AddClipboardFormatListener(owner) != FALSE; }
 
-bool CaptureClipboard::copy(HWND owner, const Image& image) {
+bool CaptureClipboard::copy(HWND owner, const Image& image, uint64_t* ticket) {
     ComPtr<IDataObject> offer;
     if (listening_ && SUCCEEDED(make_image_clipboard_data(image, offer)) && SUCCEEDED(OleSetClipboard(offer.Get()))) {
         current_ = std::move(offer);
-        return true;
+        eager_sequence_ = 0;
+    } else {
+        if (!copy_image(owner, image)) return false;
+        current_.Reset();
+        eager_sequence_ = GetClipboardSequenceNumber();
     }
-    return copy_image(owner, image);
+    ++ticket_;
+    if (ticket) *ticket = ticket_;
+    return true;
+}
+
+Image CaptureClipboard::snapshot(HWND owner, uint64_t ticket) const {
+    if (!ticket || ticket_ != ticket) return {};
+    if (current_ && OleIsCurrentClipboard(current_.Get()) == S_OK)
+        return static_cast<const ClipboardImageData*>(current_.Get())->image();
+    if (!eager_sequence_ || GetClipboardSequenceNumber() != eager_sequence_) return {};
+    auto image = paste_image(owner);
+    if (GetClipboardSequenceNumber() != eager_sequence_) return {};
+    return image;
 }
 
 void CaptureClipboard::changed() {
@@ -151,6 +169,7 @@ void CaptureClipboard::close(HWND owner) {
     listening_ = false;
     if (current_ && OleIsCurrentClipboard(current_.Get()) == S_OK) OleFlushClipboard();
     current_.Reset();
+    eager_sequence_ = 0;
 }
 
 } // namespace wsnip::win

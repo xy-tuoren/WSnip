@@ -19,14 +19,15 @@ std::filesystem::path default_image_path(const std::filesystem::path& directory,
                                          std::wstring_view pattern = {});
 bool encode_image(const Image& image, ImageFormat format, IStream& stream);
 bool save_image(const Image& image, ImageFormat format, const std::filesystem::path& path,
-                ExistingImage existing = ExistingImage::Replace, int resize_from_dpi = 96);
+                ExistingImage existing = ExistingImage::Replace, int resize_from_dpi = 96,
+                std::filesystem::path* saved = nullptr);
 bool quick_save_image(const Image& image, ImageFormat format, const std::filesystem::path& folder, std::wstring_view pattern,
-                      int resize_from_dpi = 96);
+                      int resize_from_dpi = 96, std::filesystem::path* saved = nullptr);
 Image load_image(const std::filesystem::path& path, Point limit = {});
 std::filesystem::path choose_image_destination(HWND owner, const std::filesystem::path& folder, ImageFormat& format,
                                                 const wchar_t* title, const wchar_t* name, HRESULT& status);
 bool save_dialog(HWND owner, const Image& image, const std::filesystem::path& folder, ImageFormat format, bool chinese,
-                 std::wstring_view pattern = {}, int resize_from_dpi = 96);
+                 std::wstring_view pattern = {}, int resize_from_dpi = 96, std::filesystem::path* saved = nullptr);
 std::filesystem::path choose_recording_destination(HWND owner, const std::filesystem::path& folder, bool gif, bool chinese, HRESULT& status);
 bool save_recording_dialog(HWND owner, const std::filesystem::path& recording, const std::filesystem::path& folder,
                            bool gif, bool chinese, std::filesystem::path& saved);

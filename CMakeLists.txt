@@ -120,6 +120,7 @@ add_executable(WSnip WIN32
     src/win/pin.cpp
     src/win/pin_hover.cpp
     src/win/pin_text.cpp
+    src/win/quick_preview.cpp
     src/win/shelf.cpp
     src/win/settings.cpp
     src/win/translate_window.cpp
