@@ -1,5 +1,6 @@
 #pragma once
 
+#include "win/ocr_engine.hpp"
 #include "win/preferences.hpp"
 #include "win/translation_service.hpp"
 
@@ -14,15 +15,18 @@ class TranslateWindow {
 public:
     TranslateWindow(HWND host, const Preferences& prefs);
     ~TranslateWindow();
-    bool open(HWND foreground, Point anchor);
+    bool open(HWND foreground, Point anchor, Image image = {});
     bool route(MSG& message);
     HWND window() const { return window_; }
     void activate();
 
 private:
-    enum class Job { Idle, Selection, Translation };
+    enum class Job { Idle, Selection, Ocr, Translation };
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK preview_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT message(UINT, WPARAM, LPARAM);
+    void paint_preview();
+    void pan_preview(int steps);
     void layout();
     void appearance();
     void set_busy(bool running);
@@ -40,6 +44,15 @@ private:
     HWND window_{};
     HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};
     HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, settings_{}, translate_{}, copy_{}, close_{};
+    HWND image_label_{}, preview_{};
+    Graphics graphics_;
+    WindowSurface preview_surface_;
+    Image image_, preview_proxy_;
+    Rect sampled_, visible_;
+    Point preview_center_;
+    bool panoramic_{};
+    int wheel_remainder_{};
+    OcrStatus ocr_status_{OcrStatus::Failed};
     HFONT font_{};
     HBRUSH panel_{}, field_{};
     COLORREF ink_{}, panel_color_{}, field_color_{};

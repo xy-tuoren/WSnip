@@ -1,10 +1,12 @@
 #include "win/translate_window.hpp"
 
+#include "core/collage.hpp"
 #include "win/messages.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/shelf_items.hpp"
 
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <oleacc.h>
 
@@ -41,7 +43,11 @@ TranslateWindow::~TranslateWindow() {
     if (field_) DeleteObject(field_);
 }
 
-bool TranslateWindow::open(HWND foreground, Point anchor) {
+bool TranslateWindow::open(HWND foreground, Point anchor, Image image) {
+    image_ = std::move(image);
+    const bool screenshot = !image_.empty();
+    panoramic_ = screenshot && (image_.height() >= 3LL * image_.width() || image_.width() >= 3LL * image_.height());
+    if (screenshot && !graphics_.open()) return false;
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW registration{};
     registration.hInstance = instance;
@@ -52,8 +58,9 @@ bool TranslateWindow::open(HWND foreground, Point anchor) {
     dpi_ = monitor_dpi(anchor);
     const auto work = work_area(anchor);
     const int width = std::min(dip(865, dpi_), work.width());
-    const int height = std::min(dip(480, dpi_), work.height());
-    const auto title = prefs_.label(L"WSnip 划词与文本翻译", L"WSnip Text Translation");
+    const int height = std::min(dip(screenshot ? 560 : 480, dpi_), work.height());
+    const auto title = screenshot ? prefs_.label(L"WSnip 截图翻译", L"WSnip Screenshot Translation")
+                                  : prefs_.label(L"WSnip 划词与文本翻译", L"WSnip Text Translation");
     window_ = CreateWindowExW(WS_EX_TOOLWINDOW, window_class, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         work.left + (work.width() - width) / 2, work.top + (work.height() - height) / 2,
         width, height, host_, nullptr, instance, this);
@@ -69,6 +76,13 @@ bool TranslateWindow::open(HWND foreground, Point anchor) {
     from_ = child(L"COMBOBOX", L"", combo, SourceLanguage);
     target_label_ = child(L"STATIC", prefs_.label(L"译文语言", L"Target language"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
     to_ = child(L"COMBOBOX", L"", combo, TargetLanguage);
+    if (screenshot) {
+        const auto caption = panoramic_ ? prefs_.label(L"原图 · 滚轮或方向键查看", L"Source image · scroll or use arrows")
+                                        : prefs_.label(L"原图", L"Source image");
+        image_label_ = child(L"STATIC", caption, SS_CENTERIMAGE | SS_ENDELLIPSIS);
+        preview_ = child(L"STATIC", prefs_.label(L"原图预览", L"Source image preview"), SS_NOTIFY | (panoramic_ ? WS_TABSTOP : 0));
+        if (!image_label_ || !preview_ || !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
+    }
     original_label_ = child(L"STATIC", prefs_.label(L"原文", L"Source text"), SS_CENTERIMAGE);
     source_ = child(L"EDIT", L"", edit, 0, WS_EX_CLIENTEDGE);
     translated_label_ = child(L"STATIC", prefs_.label(L"译文", L"Translation"), SS_CENTERIMAGE);
@@ -94,7 +108,21 @@ bool TranslateWindow::open(HWND foreground, Point anchor) {
     appearance();
     layout();
     EnableWindow(copy_, FALSE);
-    if (!foreground) {
+    if (screenshot) {
+        job_ = Job::Ocr;
+        set_busy(true);
+        status(L"正在离线识别原图…", L"Recognizing text on this device…");
+        activate();
+        worker_ = std::jthread([this, window = window_, language = prefs_.ocr_language](std::stop_token stop) {
+            try {
+                const std::wstring_view tag = language == OcrLanguage::Chinese ? L"zh-Hans" : language == OcrLanguage::English ? L"en-US" : L"";
+                auto result = recognize_text(image_, stop, tag);
+                selection_ = join_ocr_lines(result.lines);
+                ocr_status_ = result.status;
+            } catch (...) { ocr_status_ = OcrStatus::Failed; }
+            PostMessageW(window, worker_done, 0, 0);
+        });
+    } else if (!foreground) {
         set_busy(false);
         status(L"输入或粘贴原文，再点击翻译。", L"Enter or paste source text, then choose Translate.");
         activate();
@@ -113,7 +141,7 @@ void TranslateWindow::activate() {
     if (IsIconic(window_)) ShowWindow(window_, SW_RESTORE);
     else ShowWindow(window_, SW_SHOW);
     SetForegroundWindow(window_);
-    SetFocus(source_);
+    SetFocus(job_ == Job::Ocr ? close_ : source_);
 }
 
 void TranslateWindow::layout() {
@@ -132,10 +160,22 @@ void TranslateWindow::layout() {
     place(to_, second + language_label, edge, column - language_label, unit(252));
     const int panel_top = edge + height + gap, input_top = panel_top + unit(26);
     const int footer = h - edge - height, status_top = footer - height - unit(5);
-    place(original_label_, edge, panel_top, column, unit(26));
-    place(translated_label_, second, panel_top, column, unit(26));
-    place(source_, edge, input_top, column, status_top - input_top - unit(4));
-    place(translated_, second, input_top, column, status_top - input_top - unit(4));
+    const int content_bottom = status_top - unit(4);
+    if (preview_) {
+        const int split = input_top + std::max(1, (content_bottom - input_top) * 2 / 5);
+        place(image_label_, edge, panel_top, column, unit(26));
+        place(preview_, edge, input_top, column, content_bottom - input_top);
+        place(original_label_, second, panel_top, column, unit(26));
+        place(source_, second, input_top, column, split - input_top);
+        place(translated_label_, second, split + unit(6), column, unit(26));
+        const int result_top = split + unit(32);
+        place(translated_, second, result_top, column, content_bottom - result_top);
+    } else {
+        place(original_label_, edge, panel_top, column, unit(26));
+        place(translated_label_, second, panel_top, column, unit(26));
+        place(source_, edge, input_top, column, content_bottom - input_top);
+        place(translated_, second, input_top, column, content_bottom - input_top);
+    }
     place(status_, edge, status_top, w - edge * 2, height);
     const int space = unit(6);
     const int button = std::clamp((w - 2 * edge - 4 * space) / 5, 1, unit(128));
@@ -165,18 +205,20 @@ void TranslateWindow::appearance() {
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, to_, source_, translated_,
-                         status_, paste_, settings_, translate_, copy_, close_})
-        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+                         status_, paste_, settings_, translate_, copy_, close_, image_label_})
+        if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     if (font_) DeleteObject(font_);
     font_ = font;
     InvalidateRect(window_, nullptr, TRUE);
+    if (preview_) InvalidateRect(preview_, nullptr, FALSE);
 }
 
 void TranslateWindow::set_busy(bool running) {
     for (auto control : {from_, to_, paste_, settings_}) EnableWindow(control, !running);
     SendMessageW(source_, EM_SETREADONLY, running, 0);
-    SetWindowTextW(translate_, running ? prefs_.label(L"停止翻译", L"Stop") : prefs_.label(L"翻译", L"Translate"));
-    EnableWindow(translate_, TRUE);
+    const bool stop_button = running && job_ != Job::Ocr;
+    SetWindowTextW(translate_, stop_button ? prefs_.label(L"停止翻译", L"Stop") : prefs_.label(L"翻译", L"Translate"));
+    EnableWindow(translate_, job_ != Job::Ocr);
 }
 
 void TranslateWindow::invalidate_result() {
@@ -188,8 +230,12 @@ void TranslateWindow::invalidate_result() {
 }
 
 void TranslateWindow::start() {
-    if (job_ == Job::Selection || closing_) return;
+    if (job_ == Job::Selection || job_ == Job::Ocr || closing_) return;
     if (job_ == Job::Translation) { worker_.request_stop(); return; }
+    if (GetWindowTextLengthW(source_) > translation_text_limit) {
+        status(L"原文超过 12,000 字符，请分段翻译。", L"Source exceeds 12,000 characters. Translate a shorter passage.");
+        return;
+    }
     auto text = read_edit(source_);
     if (text.find_first_not_of(L" \r\n\t") == text.npos) { status(L"请先输入原文。", L"Enter source text first."); return; }
     const auto profile = prefs_.translation;
@@ -255,6 +301,26 @@ void TranslateWindow::finished() {
     const bool stopped = worker_.get_stop_token().stop_requested();
     worker_.join();
     if (closing_) { PostMessageW(host_, translate_window_closed, 0, reinterpret_cast<LPARAM>(window_)); return; }
+    if (job_ == Job::Ocr) {
+        const bool empty = selection_.empty();
+        const bool over_limit = selection_.size() > translation_text_limit;
+        const bool focus_source = GetFocus() == close_;
+        SetWindowTextW(source_, selection_.c_str());
+        std::wstring{}.swap(selection_);
+        job_ = Job::Idle;
+        set_busy(false);
+        if (focus_source) SetFocus(source_);
+        if (ocr_status_ == OcrStatus::Unavailable)
+            status(L"识字语言不可用，可输入原文。", L"OCR language unavailable. You can enter the source text.");
+        else if (ocr_status_ != OcrStatus::Complete)
+            status(L"未能识字，可输入原文。", L"Couldn't recognize text. You can enter the source text.");
+        else if (empty)
+            status(L"未找到文字，可输入原文。", L"No text found. You can enter the source text.");
+        else if (over_limit)
+            status(L"原文超过 12,000 字符，请分段翻译。", L"Source exceeds 12,000 characters. Translate a shorter passage.");
+        else status(L"已离线识字，核对原文后点击翻译。", L"OCR complete. Review the source text and choose Translate to send it.");
+        return;
+    }
     if (job_ == Job::Selection) {
         job_ = Job::Idle;
         const auto hint = selection_.empty();
@@ -305,6 +371,12 @@ void TranslateWindow::close() {
 
 bool TranslateWindow::route(MSG& message) {
     if (closing_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    if (preview_ && panoramic_ && message.message == WM_MOUSEWHEEL && WindowFromPoint(message.pt) == preview_) {
+        wheel_remainder_ += GET_WHEEL_DELTA_WPARAM(message.wParam);
+        pan_preview(-(wheel_remainder_ / WHEEL_DELTA));
+        wheel_remainder_ %= WHEEL_DELTA;
+        return true;
+    }
     if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
         for (const auto combo : {from_, to_}) if (SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0)) {
             SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
@@ -324,7 +396,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         RECT bounds{};
         GetWindowRect(window_, &bounds);
         const auto area = work_area(handle_point(rect(bounds), Handle::None));
-        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {std::min(area.width(), dip(645, dpi_)), std::min(area.height(), dip(300, dpi_))};
+        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {std::min(area.width(), dip(645, dpi_)), std::min(area.height(), dip(preview_ ? 340 : 300, dpi_))};
         return 0;
     }
     case WM_DPICHANGED: {
@@ -376,6 +448,69 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_CLOSE: close(); return 0;
     }
     return DefWindowProcW(window_, message, wp, lp);
+}
+
+void TranslateWindow::paint_preview() {
+    if (!preview_surface_.open(graphics_, preview_, preview_proxy_, false)) return;
+    RECT client{};
+    GetClientRect(preview_, &client);
+    const auto viewport = rect(client).inflated(-dip(4, dpi_));
+    visible_ = ocr_preview_region({image_.width(), image_.height()}, {viewport.width(), viewport.height()}, preview_center_);
+    const auto drawn = aspect_fit_rect(viewport, {visible_.width(), visible_.height()});
+    if (drawn.empty()) return;
+    const auto proxy = aspect_fit_rect({0, 0, std::min({1440, drawn.width(), visible_.width()}),
+                                             std::min({1080, drawn.height(), visible_.height()})},
+                                       {visible_.width(), visible_.height()});
+    if (sampled_ != visible_ || proxy.width() != preview_proxy_.width() || proxy.height() != preview_proxy_.height()) {
+        preview_proxy_ = sample_collage_image(image_, visible_, {proxy.width(), proxy.height()});
+        sampled_ = visible_;
+        preview_surface_.bitmap.Reset();
+    }
+    const auto palette = Palette::load(prefs_.appearance);
+    auto& target = *preview_surface_.target.Get();
+    if (!preview_surface_.bitmap && !preview_proxy_.empty()) preview_surface_.bitmap = make_bitmap(target, preview_proxy_);
+    Painter pen(target, graphics_);
+    target.BeginDraw();
+    target.Clear(palette.panel);
+    if (preview_surface_.bitmap) target.DrawBitmap(preview_surface_.bitmap.Get(), box(drawn));
+    pen.border(rect(client).inflated(-1), GetFocus() == preview_ ? palette.blue : palette.edge, GetFocus() == preview_ ? 2 : 1);
+    if (FAILED(target.EndDraw())) preview_surface_.reset();
+}
+
+void TranslateWindow::pan_preview(int steps) {
+    if (visible_.empty() || steps == 0) return;
+    const bool vertical = image_.height() >= 3LL * image_.width();
+    const int length = vertical ? image_.height() : image_.width();
+    const int page = vertical ? visible_.height() : visible_.width();
+    auto center = handle_point(visible_, Handle::None);
+    auto& value = vertical ? center.y : center.x;
+    value = static_cast<int>(std::clamp<int64_t>(value + int64_t{steps} * std::max(1, page / 3), 0, length));
+    preview_center_ = center;
+    InvalidateRect(preview_, nullptr, FALSE);
+}
+
+LRESULT CALLBACK TranslateWindow::preview_proc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR custom) {
+    auto& self = *reinterpret_cast<TranslateWindow*>(custom);
+    switch (message) {
+    case WM_GETDLGCODE: if (self.panoramic_) return DLGC_WANTARROWS; break;
+    case WM_KEYDOWN:
+        if (!self.panoramic_) break;
+        if (wp == VK_LEFT || wp == VK_UP || wp == VK_PRIOR) { self.pan_preview(wp == VK_PRIOR ? -3 : -1); return 0; }
+        if (wp == VK_RIGHT || wp == VK_DOWN || wp == VK_NEXT) { self.pan_preview(wp == VK_NEXT ? 3 : 1); return 0; }
+        break;
+    case WM_LBUTTONDOWN: if (self.panoramic_) SetFocus(window); return 0;
+    case WM_SETFOCUS: case WM_KILLFOCUS: case WM_SIZE: InvalidateRect(window, nullptr, FALSE); break;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        BeginPaint(window, &paint);
+        try { self.paint_preview(); } catch (...) { self.preview_surface_.reset(); }
+        EndPaint(window, &paint);
+        return 0;
+    }
+    case WM_NCDESTROY: RemoveWindowSubclass(window, preview_proc, id); break;
+    }
+    return DefSubclassProc(window, message, wp, lp);
 }
 
 LRESULT CALLBACK TranslateWindow::dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp) {

@@ -90,6 +90,10 @@ void draw_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F ink)
         line(0, -7, 0, 7); line(-2, -4, -7, 3); line(-7, 3, -2, 3);
         line(2, -4, 7, 3); line(7, 3, 2, 3);
         break;
+    case Item::Translate:
+        line(-8, 3, -4, -6); line(-4, -6, 0, 3); line(-6, -1, -2, -1);
+        line(1, -2, 8, -2); line(4, -5, 4, -2); line(2, 0, 7, 6); line(7, 0, 2, 6);
+        break;
     case Item::Formula:
         line(-7, 0, -5, 0); line(-5, 0, -3, 5); line(-3, 5, 0, -6); line(0, -6, 7, -6);
         line(1, 3, 6, -2); line(1, -2, 6, 3);
@@ -159,6 +163,7 @@ const wchar_t* item_label(Item item, bool chinese, bool redacting) {
     case Item::BarcodeFirst: break;
     case Item::Formula: return chinese ? L"公式转 LaTeX · Shift+T" : L"Formula to LaTeX · Shift+T";
     case Item::Ocr: return chinese ? L"离线识字 · T" : L"Offline OCR · T";
+    case Item::Translate: return chinese ? L"截图翻译 · Y" : L"Screenshot translation · Y";
     case Item::Radius: return chinese ? L"导出圆角 · B" : L"Rounded corners · B";
     case Item::Watermark: return chinese ? L"快捷水印 · J" : L"Watermark · J";
     case Item::LongShot: return chinese ? L"滚动长截图 · L" : L"Scrolling capture · L";
@@ -265,7 +270,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         } else add_style(Item::Capsule, dip(18, dpi));
     }
     const int side_width = dip(30, dpi);
-    const int side_height = unit * (embedded ? 5 : use == ToolbarUse::Capture ? 5 : 3) + 2 * pad;
+    const int side_height = unit * (embedded ? 5 : use == ToolbarUse::Capture ? 6 : 3) + 2 * pad;
     x = selection.right + spacing;
     if (x + side_width > available.right) x = selection.left - spacing - side_width;
     int y = std::clamp(selection.top, available.top, std::max(available.top, available.bottom - side_height));
@@ -288,6 +293,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         if (use == ToolbarUse::Capture) {
             add_side(Item::Ocr);
             add_side(Item::Formula);
+            add_side(Item::Translate);
         }
     }
     return layout;

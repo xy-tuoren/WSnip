@@ -518,6 +518,10 @@ void layout() {
         check(bar.hit(handle_point(bar.frame(Item::Copy), Handle::None)) == Item::Copy, "painted primary button hit target");
         check(bar.hit(handle_point(bar.frame(Item::Color4), Handle::None)) == Item::Color4, "style palette hit target");
         check(bar.frame(Item::Redact).empty(), "Redaction action appears only in a pixel effect toolbar");
+        const auto translate = bar.frame(Item::Translate);
+        check(!translate.empty() && intersect(translate, monitor) == translate &&
+              bar.hit(handle_point(translate, Handle::None)) == Item::Translate,
+              "Screenshot translation stays reachable from the side toolbar at each DPI");
         for (const auto tool : {Tool::Mosaic, Tool::Blur}) {
             const auto redact = layout_toolbar(selection, monitor, dpi, tool, false);
             const auto button = redact.frame(Item::Redact);

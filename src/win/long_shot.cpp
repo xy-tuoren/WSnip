@@ -139,6 +139,10 @@ bool LongShot::route(MSG& msg) {
         act(Action::Ocr);
         return true;
     }
+    if (msg.message == WM_KEYDOWN && msg.wParam == 'Y' && GetKeyState(VK_CONTROL) >= 0) {
+        act(Action::Translate);
+        return true;
+    }
     if (msg.message == WM_KEYDOWN) {
         if (msg.wParam == VK_ESCAPE) { act(Action::Cancel); return true; }
         if (GetKeyState(VK_CONTROL) & 0x8000) {
@@ -269,6 +273,7 @@ const wchar_t* LongShot::caption(Action action) const {
     case Action::Pin: return prefs_.label(L"贴图", L"Pin");
     case Action::Save: return prefs_.label(L"另存为", L"Save as");
     case Action::Ocr: return prefs_.label(L"识字", L"OCR");
+    case Action::Translate: return prefs_.label(L"翻译", L"Translate");
     case Action::Cancel: return prefs_.label(L"取消", L"Cancel");
     case Action::Copy: return prefs_.label(L"完成", L"Copy");
     }
@@ -368,6 +373,7 @@ void LongShot::act(Action action) {
     case Action::Pin: finish(Output::Pin); break;
     case Action::Save: finish(Output::SaveAs); break;
     case Action::Ocr: finish(Output::Ocr); break;
+    case Action::Translate: finish(Output::Translate); break;
     case Action::Cancel: finish({}); break;
     case Action::Copy: finish(Output::Copy); break;
     }

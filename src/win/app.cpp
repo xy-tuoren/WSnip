@@ -37,7 +37,7 @@ constexpr int initial_countdown_size = 82;
 #endif
 
 enum class Command : UINT { None, Region, NewPin, PastePin, OpenImage, Fullscreen, Delay, Repeat, TogglePins,
-                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr, Formula, Translation };
+                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr, Formula, Translation, ScreenshotTranslation };
 
 struct Arguments {
     Command command{Command::None};
@@ -62,6 +62,7 @@ Arguments read_arguments() {
         else if (flag == L"--ocr") result.command = Command::Ocr;
         else if (flag == L"--formula") result.command = Command::Formula;
         else if (flag == L"--translate") result.command = Command::Translation;
+        else if (flag == L"--translate-image") result.command = Command::ScreenshotTranslation;
         else if (flag == L"--settings") result.command = Command::Settings;
         else if (flag == L"--shelf") result.command = Command::OpenShelf;
         else if (!flag.empty() && flag.front() != L'-') {
@@ -102,6 +103,7 @@ public:
         collage_.reset();
         ocr_.reset();
         translate_.reset();
+        screenshot_translate_.reset();
         pins_.clear();
         if (countdown_) DestroyWindow(countdown_);
         if (host_) DestroyWindow(host_);
@@ -158,7 +160,7 @@ private:
     std::unique_ptr<Shelf> shelf_;
     std::unique_ptr<CollageStudio> collage_;
     std::unique_ptr<OcrWindow> ocr_;
-    std::unique_ptr<TranslateWindow> translate_;
+    std::unique_ptr<TranslateWindow> translate_, screenshot_translate_;
     std::vector<std::unique_ptr<Pin>> pins_;
     std::array<bool, default_hotkeys.size()> registered_{};
     Rect last_;
@@ -209,6 +211,7 @@ int App::run(const Arguments& args) {
         if (history_preview_ && history_preview_->route(msg)) continue;
         if (ocr_ && ocr_->route(msg)) continue;
         if (translate_ && translate_->route(msg)) continue;
+        if (screenshot_translate_ && screenshot_translate_->route(msg)) continue;
         const auto dialog = settings_ ? settings_->window() : nullptr;
         const bool for_dialog = dialog && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd));
         if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
@@ -318,10 +321,11 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case translate_window_closed:
         if (translate_ && translate_->window() == reinterpret_cast<HWND>(lp)) translate_.reset();
+        if (screenshot_translate_ && screenshot_translate_->window() == reinterpret_cast<HWND>(lp)) screenshot_translate_.reset();
         return 0;
     case translation_settings: open_settings(3); return 0;
     case instance_command:
-        if (wp <= static_cast<WPARAM>(Command::Translation)) act(static_cast<Command>(wp));
+        if (wp <= static_cast<WPARAM>(Command::ScreenshotTranslation)) act(static_cast<Command>(wp));
         return 0;
     case WM_COPYDATA: {
         const auto data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
@@ -393,6 +397,7 @@ void App::menu(Point location) {
     entry(Command::OpenShelf, L"顶部暂存架", L"Capture shelf");
     entry(Command::Ocr, L"截图识字", L"Capture text (OCR)");
     entry(Command::Formula, L"公式转 LaTeX", L"Formula to LaTeX");
+    entry(Command::ScreenshotTranslation, L"截图翻译", L"Screenshot translation");
     entry(Command::Translation, L"划词与文本翻译", L"Text translation");
     HistoryMenu history_menu(popup, history_, prefs_, monitor_dpi(location));
     entry(Command::Settings, L"设置…", L"Settings…");
@@ -471,6 +476,7 @@ void App::act(Command command) {
     case Command::Ocr: start_capture(false, false, Output::Ocr); break;
     case Command::Formula: start_capture(false, false, Output::Formula); break;
     case Command::Translation: open_translation(); break;
+    case Command::ScreenshotTranslation: start_capture(false, false, Output::Translate); break;
     case Command::PastePin: {
         auto image = paste_image(host_);
         if (image.empty()) image = render_text_note(clipboard_text(host_), prefs_.chinese());
@@ -679,6 +685,12 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
                       action == Output::Formula ? OcrMode::Formula : OcrMode::Text))
             report(L"无法打开识别窗口。", L"Couldn't open the recognition window.");
         return;
+    case Output::Translate: {
+        auto window = std::make_unique<TranslateWindow>(host_, prefs_);
+        if (window->open(nullptr, handle_point(region, Handle::None), std::move(image))) screenshot_translate_ = std::move(window);
+        else report(L"无法打开截图翻译。", L"Couldn't open screenshot translation.");
+        return;
+    }
     case Output::Copy:
         if (!clipboard_.copy(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
         break;

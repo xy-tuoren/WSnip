@@ -18,7 +18,7 @@ public:
     bool capture_failed() const { return capture_failed_; }
 
 private:
-    enum class Action { Auto, Axis, Undo, Pin, Save, Ocr, Cancel, Copy };
+    enum class Action { Auto, Axis, Undo, Pin, Save, Ocr, Translate, Cancel, Copy };
     enum class Part { Frame, Preview, Controls };
     struct Panel { LongShot* owner; Part kind; HWND hwnd{}; };
 
