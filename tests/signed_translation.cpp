@@ -6,6 +6,7 @@
 #include <objbase.h>
 #include <array>
 #include <chrono>
+#include <ctime>
 
 using namespace wsnip::win;
 using namespace wsnip::tests;
@@ -47,9 +48,91 @@ bool has_signature(std::string_view request, bool baidu, std::string_view input)
 LoopbackHttp::Handler reply(std::string_view body) {
     return [body](SOCKET client) { write_all(client, headers); write_all(client, body); };
 }
+
+std::string_view http_header(std::string_view request, std::string_view name) {
+    const auto start = request.find("\r\n" + std::string(name) + ": ");
+    if (start == request.npos) return {};
+    const auto value = request.substr(start + name.size() + 4);
+    return value.substr(0, value.find("\r\n"));
+}
+
+std::string tencent_hash(std::string_view message, std::string_view key = {}) {
+    BCRYPT_ALG_HANDLE algorithm{};
+    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, key.empty() ? 0 : BCRYPT_ALG_HANDLE_HMAC_FLAG) < 0) return {};
+    std::string digest(32, '\0');
+    const auto status = BCryptHash(algorithm, reinterpret_cast<UCHAR*>(const_cast<char*>(key.data())), static_cast<ULONG>(key.size()),
+        reinterpret_cast<UCHAR*>(const_cast<char*>(message.data())), static_cast<ULONG>(message.size()),
+        reinterpret_cast<UCHAR*>(digest.data()), static_cast<ULONG>(digest.size()));
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    return status < 0 ? std::string{} : digest;
+}
+
+std::string tencent_hex(std::string_view bytes) {
+    constexpr auto digits = "0123456789abcdef";
+    std::string text;
+    for (const unsigned char ch : bytes) { text += digits[ch >> 4]; text += digits[ch & 15]; }
+    return text;
+}
+
+bool verifies_tencent(std::string_view request, std::string_view body, std::string_view region) {
+    const auto date_header = http_header(request, "X-TC-Timestamp");
+    const auto host = http_header(request, "Host");
+    if (!request.starts_with("POST / HTTP/") || !request.ends_with(body) || request.find(secret) != request.npos || host.empty() ||
+        http_header(request, "X-TC-Version") != "2018-03-21" || http_header(request, "X-TC-Action") != "TextTranslateBatch" ||
+        http_header(request, "X-TC-Region") != region || date_header.empty()) return false;
+    std::time_t stamp{};
+    std::tm utc{};
+    char day[11]{};
+    if (std::from_chars(date_header.data(), date_header.data() + date_header.size(), stamp).ec != std::errc{} ||
+        gmtime_s(&utc, &stamp) != 0 || std::strftime(day, sizeof(day), "%Y-%m-%d", &utc) != 10) return false;
+    const auto scope = std::string(day) + "/tmt/tc3_request";
+    const auto canonical = "POST\n/\n\ncontent-type:application/json; charset=utf-8\nhost:" + std::string(host) +
+        "\n\ncontent-type;host\n" + tencent_hex(tencent_hash(body));
+    const auto sign = "TC3-HMAC-SHA256\n" + std::string(date_header) + "\n" + scope + "\n" + tencent_hex(tencent_hash(canonical));
+    const auto key = tencent_hash("tc3_request", tencent_hash("tmt", tencent_hash(day, "TC3fixture-secret")));
+    return http_header(request, "Authorization") == "TC3-HMAC-SHA256 Credential=fixture-app/" + scope +
+        ", SignedHeaders=content-type;host, Signature=" + tencent_hex(tencent_hash(sign, key));
+}
+
+void tencent_translation() {
+    TranslationProfile profile{true, {}, {}, TranslationProtocol::Tencent, {}, L"ap-shanghai", L"fixture-app"};
+    check(valid_translation_profile(profile) && signed_translation_endpoint(profile) == L"https://tmt.tencentcloudapi.com/" &&
+          !supports_text_task(profile.protocol, TextTask::Correct), "TMT uses its default root and translates without an LLM model");
+    auto invalid = profile;
+    invalid.region = L"bad region";
+    check(!valid_translation_profile(invalid), "Reject an invalid TMT region");
+    invalid = profile;
+    invalid.endpoint = L"https://tmt.tencentcloudapi.com/other-path";
+    check(!valid_translation_profile(invalid), "TMT signs only root API requests");
+
+    const std::string first(1100, 'a'), second(1000, 'b');
+    const auto body = [](std::string_view text) {
+        return R"({"Source":"zh-TW","Target":"en","ProjectId":0,"SourceTextList":[")" + std::string(text) + R"("]})";
+    };
+    LoopbackHttp server({
+        {reply(R"({"Response":{"Target":"en","TargetTextList":["First"]}})"),
+            [&](std::string_view request) { return verifies_tencent(request, body(first), "ap-shanghai"); }},
+        {reply(R"({"Response":{"Target":"en","TargetTextList":["Second"]}})"),
+            [&](std::string_view request) { return verifies_tencent(request, body(second), "ap-shanghai"); }},
+    });
+    profile.endpoint = server.origin();
+    const std::array blocks{L" \t" + std::wstring(first.begin(), first.end()) + L"\r\n", std::wstring(second.begin(), second.end())};
+    const auto result = request_signed_translation(profile, parse_service_url(profile.endpoint), wide_secret, blocks,
+                                                   L"Traditional Chinese", L"English", {});
+    check(server.request_count() == 2 && result.result.status == ServiceStatus::Complete &&
+          result.blocks == std::vector<std::wstring>{L" \tFirst\r\n", L"Second"}, "TMT signs each batch, preserves order and restores whitespace");
+    LoopbackHttp incomplete(reply(R"({"Response":{"Error":{"Code":"FailedOperation"},"TargetTextList":["Wrong"]}})"), {});
+    profile.endpoint = incomplete.origin();
+    profile.region.clear();
+    const std::array input{std::wstring(L"hello")};
+    const auto failed = request_signed_translation(profile, parse_service_url(profile.endpoint), wide_secret, input, {}, L"Simplified Chinese", {});
+    check(incomplete.request_received() && failed.result.status == ServiceStatus::InvalidResponse && failed.blocks.empty(),
+          "Reject an API-level Tencent error even if HTTP succeeds");
+}
 } // namespace
 
 void signed_translation_tests() {
+    tencent_translation();
     const std::array paragraphs{std::wstring(L"\t你好 & 世界\r\n\r\n谢谢 \t")};
     TranslationProfile baidu{true, {}, {}, TranslationProtocol::Baidu, {}, {}, L"fixture-app"};
     check(valid_translation_profile(baidu) && supports_text_task(baidu.protocol, TextTask::Translate) &&

@@ -20,7 +20,8 @@ ServiceUrl request_endpoint(const TranslationProfile& profile, bool streaming = 
     if (profile.protocol == TranslationProtocol::Offline) return {};
     if (translation_uses_app_id(profile.protocol)) {
         auto endpoint = parse_service_url(signed_translation_endpoint(profile));
-        if (endpoint.path.find(L'?') != endpoint.path.npos) return {};
+        if (endpoint.path.find(L'?') != endpoint.path.npos ||
+            (profile.protocol == TranslationProtocol::Tencent && endpoint.path != L"/")) return {};
         return endpoint;
     }
     auto endpoint = parse_service_url(profile.endpoint);
@@ -48,18 +49,6 @@ std::string utf8(std::wstring_view input) {
     std::string result(length, '\0');
     if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, input.data(), static_cast<int>(input.size()), result.data(), length, nullptr, nullptr)) return {};
     return result;
-}
-
-std::string quote(std::string_view input) {
-    constexpr auto hex = "0123456789abcdef";
-    std::string output = "\"";
-    for (const unsigned char c : input) {
-        if (c == '\\' || c == '"') { output += '\\'; output += static_cast<char>(c); }
-        else if (c < 0x20) { output += "\\u00"; output += hex[c >> 4]; output += hex[c & 15]; }
-        else output += static_cast<char>(c);
-    }
-    output += '"';
-    return output;
 }
 
 template<class Visit>
@@ -140,6 +129,7 @@ private:
         case TranslationProtocol::Offline:
         case TranslationProtocol::Baidu:
         case TranslationProtocol::Youdao:
+        case TranslationProtocol::Tencent:
         case TranslationProtocol::Count: error_ = true; break;
         }
     }
@@ -277,11 +267,11 @@ bool valid_translation_profile(const TranslationProfile& profile) {
         return profile.endpoint.empty() && profile.model.empty() && profile.region.empty() && profile.app_id.empty();
     if (static_cast<size_t>(profile.protocol) >= static_cast<size_t>(TranslationProtocol::Count) ||
         request_endpoint(profile).host.empty()) return false;
-    if (translation_uses_app_id(profile.protocol)) return valid_translation_app_id(profile.app_id);
-    if (profile.protocol == TranslationProtocol::Microsoft)
-        return profile.region.size() <= translation_region_limit && std::ranges::all_of(profile.region, [](wchar_t ch) {
+    if (translation_uses_app_id(profile.protocol) && !valid_translation_app_id(profile.app_id)) return false;
+    if (translation_uses_region(profile.protocol) && (profile.region.size() > translation_region_limit ||
+        !std::ranges::all_of(profile.region, [](wchar_t ch) {
             return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9') || ch == L'-';
-        });
+        }))) return false;
     if (!translation_uses_model(profile.protocol)) return true;
     return valid_translation_model(profile.protocol, profile.model);
 }
@@ -290,12 +280,12 @@ namespace {
 std::string model_request_body(const TranslationProfile& profile, std::string_view prompt, std::string_view source,
                                std::string_view png) {
     const bool image = !png.empty();
-    const auto system = quote(prompt), text = quote(source);
+    const auto system = quote_json_utf8(prompt), text = quote_json_utf8(source);
     std::string body;
     if (image) body.reserve(system.size() + text.size() + png.size() + 640);
     if (profile.protocol != TranslationProtocol::Gemini) {
         body += image ? "{\"stream\":false,\"model\":" : "{\"stream\":true,\"model\":";
-        body += quote(utf8(profile.model));
+        body += quote_json_utf8(utf8(profile.model));
     }
     switch (profile.protocol) {
     case TranslationProtocol::ChatCompletions:
@@ -341,6 +331,7 @@ std::string model_request_body(const TranslationProfile& profile, std::string_vi
     case TranslationProtocol::Offline:
     case TranslationProtocol::Baidu:
     case TranslationProtocol::Youdao:
+    case TranslationProtocol::Tencent:
     case TranslationProtocol::Count: break;
     }
     return body;
@@ -458,7 +449,7 @@ BlockTranslation request_text_service(const TranslationProfile& profile, std::sp
         characters += block.size();
         const auto text = utf8(block);
         if (text.empty() || block.find(L'\0') != block.npos) return {{TranslateStatus::InvalidResponse}, {}};
-        excerpts.push_back(quote(text));
+        excerpts.push_back(quote_json_utf8(text));
     }
 
     if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return {};
@@ -475,8 +466,8 @@ BlockTranslation request_text_service(const TranslationProfile& profile, std::sp
         std::string body;
         if (microsoft) body = "[";
         else {
-            body = "{\"target_lang\":" + quote(target_language);
-            if (!source_language.empty()) body += ",\"source_lang\":" + quote(source_language);
+            body = "{\"target_lang\":" + quote_json_utf8(target_language);
+            if (!source_language.empty()) body += ",\"source_lang\":" + quote_json_utf8(source_language);
             body += ",\"preserve_formatting\":true,\"text\":[";
         }
         for (size_t i = 0; i < count; ++i) {
@@ -592,7 +583,7 @@ BlockTranslation translate_blocks(const TranslationProfile& profile, std::span<c
         const auto text = utf8(blocks[i]);
         if (text.empty()) return {{TranslateStatus::InvalidResponse}, {}};
         if (i) source += ',';
-        source += quote(std::to_string(i)) + ':' + quote(text);
+        source += quote_json_utf8(std::to_string(i)) + ':' + quote_json_utf8(text);
     }
     source += '}';
     const std::string prompt = "Translate each value in the user's JSON object into " + language +

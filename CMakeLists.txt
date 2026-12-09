@@ -103,6 +103,7 @@ add_library(wsnip_win STATIC
     src/win/shelf_edge.cpp
     src/win/speech_playback.cpp
     src/win/text_note.cpp
+    src/win/tencent_cloud.cpp
     src/win/translation_credentials.cpp
     src/win/translation_model_cache.cpp
     src/win/translation_models.cpp

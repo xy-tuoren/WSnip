@@ -20,14 +20,18 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
     constexpr std::array hints{L"https://…/v1/chat/completions", L"https://…/v1/responses", L"https://…/v1/messages",
                                L"https://generativelanguage.googleapis.com/v1beta", L"https://api-free.deepl.com/v2/translate",
                                L"https://api.cognitive.microsofttranslator.com/translate", L"",
-                               L"https://fanyi-api.baidu.com/api/trans/vip/translate", L"https://openapi.youdao.com/v2/api"};
+                               L"https://fanyi-api.baidu.com/api/trans/vip/translate", L"https://openapi.youdao.com/v2/api",
+                               L"https://tmt.tencentcloudapi.com/"};
     static_assert(hints.size() == static_cast<size_t>(TranslationProtocol::Count));
     const bool app_id = translation_uses_app_id(protocol);
+    const bool tencent = protocol == TranslationProtocol::Tencent;
     const auto label = protocol == TranslationProtocol::Gemini ? prefs.label(L"API 基础地址", L"API base URL")
         : app_id ? prefs.label(L"接口地址（可选）", L"Endpoint URL (optional)") : prefs.label(L"完整接口地址", L"Full endpoint URL");
     SetDlgItemTextW(settings, TranslationEndpointLabel, label);
-    SetDlgItemTextW(settings, TranslationKeyLabel, app_id ? prefs.label(L"应用密钥", L"App secret")
-        : prefs.label(L"API Key（如需）", L"API key (if required)"));
+    SetDlgItemTextW(settings, TranslationAppIdLabel, tencent ? L"SecretId" : prefs.label(L"应用 ID", L"App ID"));
+    const auto key_label = tencent ? L"SecretKey" : app_id ? prefs.label(L"应用密钥", L"App secret")
+        : prefs.label(L"API Key（如需）", L"API key (if required)");
+    SetDlgItemTextW(settings, TranslationKeyLabel, key_label);
     SendDlgItemMessageW(settings, TranslationEndpoint, EM_SETCUEBANNER, FALSE,
                         reinterpret_cast<LPARAM>(hints[static_cast<size_t>(protocol)]));
     const bool azure = protocol == TranslationProtocol::Microsoft;
@@ -39,6 +43,7 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
     for (const auto id : {FetchTranslationModels, PickTranslationModel})
         ShowWindow(GetDlgItem(settings, id), translation_uses_model(protocol) ? SW_SHOWNA : SW_HIDE);
     for (const auto id : {TranslationRegionLabel, TranslationRegion}) ShowWindow(GetDlgItem(settings, id), azure ? SW_SHOWNA : SW_HIDE);
+    for (const auto id : {TranslationTmtRegionLabel, TranslationTmtRegion}) ShowWindow(GetDlgItem(settings, id), tencent ? SW_SHOWNA : SW_HIDE);
     for (const auto id : {TranslationAppIdLabel, TranslationAppId}) ShowWindow(GetDlgItem(settings, id), app_id ? SW_SHOWNA : SW_HIDE);
     ShowWindow(GetDlgItem(settings, OfflineSetupHint), offline ? SW_SHOWNA : SW_HIDE);
     const auto privacy = offline ? prefs.label(L"翻译在本机完成。", L"Translation runs on this PC.")
@@ -48,6 +53,7 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
     SetDlgItemTextW(settings, TranslationPrivacy, privacy);
     EnableWindow(GetDlgItem(settings, TranslationModel), translation_uses_model(protocol));
     EnableWindow(GetDlgItem(settings, TranslationRegion), azure);
+    EnableWindow(GetDlgItem(settings, TranslationTmtRegion), tencent);
 }
 
 void clear_key_edit(HWND settings) {
@@ -101,7 +107,7 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     choice(TranslationProtocolId, {215, 175, 703, 306},
            {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini", L"DeepL", L"Azure Translator",
             prefs_.label(L"离线翻译", L"Offline translation"), prefs_.label(L"百度翻译", L"Baidu Translate"),
-            prefs_.label(L"有道批量翻译", L"Youdao Batch Translation")},
+            prefs_.label(L"有道批量翻译", L"Youdao Batch Translation"), prefs_.label(L"腾讯云机器翻译 TMT", L"Tencent Cloud TMT")},
            static_cast<int>(profile.protocol));
     check(TranslationEnabled, L"启用此服务", L"Enable this service", {38, 208, 420, 236}, profile.enabled);
     child(L"STATIC", L"", {38, 243, 212, 270}, SS_CENTERIMAGE, TranslationEndpointLabel);
@@ -115,14 +121,20 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     button(FetchTranslationModels, L"拉取模型", L"Fetch models", {466, 279, 574, 307});
     button(PickTranslationModel, L"选择模型…", L"Choose model…", {582, 279, 703, 307});
     child(L"STATIC", prefs_.label(L"Azure 区域（可选）", L"Azure region (optional)"), {38, 279, 212, 306}, SS_CENTERIMAGE, TranslationRegionLabel);
-    const auto region = child(L"EDIT", profile.region.c_str(), {215, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
+    const auto region = child(L"EDIT", profile.protocol == TranslationProtocol::Microsoft ? profile.region.c_str() : L"",
+        {215, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
         TranslationRegion, WS_EX_CLIENTEDGE);
     SendMessageW(region, EM_SETLIMITTEXT, translation_region_limit, 0);
     SendMessageW(region, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"eastus"));
     child(L"STATIC", prefs_.label(L"应用 ID", L"App ID"), {38, 279, 212, 306}, SS_CENTERIMAGE, TranslationAppIdLabel);
-    const auto app_id = child(L"EDIT", profile.app_id.c_str(), {215, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
+    const auto app_id = child(L"EDIT", profile.app_id.c_str(), {215, 280, 456, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
         TranslationAppId, WS_EX_CLIENTEDGE);
     SendMessageW(app_id, EM_SETLIMITTEXT, translation_app_id_limit, 0);
+    child(L"STATIC", prefs_.label(L"地域", L"Region"), {469, 279, 528, 306}, SS_CENTERIMAGE, TranslationTmtRegionLabel);
+    const auto tmt_region = child(L"EDIT", profile.protocol == TranslationProtocol::Tencent ? profile.region.c_str() : L"",
+        {532, 280, 703, 305}, WS_TABSTOP | ES_AUTOHSCROLL, TranslationTmtRegion, WS_EX_CLIENTEDGE);
+    SendMessageW(tmt_region, EM_SETLIMITTEXT, translation_region_limit, 0);
+    SendMessageW(tmt_region, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"ap-guangzhou"));
     child(L"STATIC", prefs_.label(L"API Key（如需）", L"API key (if required)"),
           {38, 315, 212, 343}, SS_CENTERIMAGE, TranslationKeyLabel);
     const auto key_edit = child(L"EDIT", key, {215, 316, 523, 342}, WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
@@ -240,9 +252,10 @@ void Settings::translation_command(int id) {
         }
     }
     if (translation_uses_model(connection.protocol)) connection.model = model;
-    if (connection.protocol == TranslationProtocol::Microsoft) {
+    if (translation_uses_region(connection.protocol)) {
         wchar_t region[translation_region_limit + 1]{};
-        GetDlgItemTextW(hwnd_, TranslationRegion, region, static_cast<int>(std::size(region)));
+        const auto region_id = connection.protocol == TranslationProtocol::Tencent ? TranslationTmtRegion : TranslationRegion;
+        GetDlgItemTextW(hwnd_, region_id, region, static_cast<int>(std::size(region)));
         connection.region = region;
     }
     connection.enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
@@ -251,6 +264,8 @@ void Settings::translation_command(int id) {
             translation_status(L"请输入有效的接口地址和模型名称。", L"Enter a valid endpoint URL and model name.");
         else if (connection.protocol == TranslationProtocol::Microsoft)
             translation_status(L"请核对接口地址和 Azure 区域。", L"Check the endpoint URL and Azure region.");
+        else if (connection.protocol == TranslationProtocol::Tencent)
+            translation_status(L"请核对接口地址、SecretId 和地域。", L"Check the endpoint URL, SecretId, and region.");
         else if (translation_uses_app_id(connection.protocol))
             translation_status(L"请核对接口地址和应用 ID。", L"Check the endpoint URL and app ID.");
         else translation_status(L"请输入有效的接口地址。", L"Enter a valid endpoint URL.");

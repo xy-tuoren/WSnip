@@ -13,6 +13,18 @@ std::wstring wide(std::string_view input) {
     return result;
 }
 
+std::string quote_json_utf8(std::string_view input) {
+    constexpr auto hex = "0123456789abcdef";
+    std::string output = "\"";
+    for (const unsigned char c : input) {
+        if (c == '\\' || c == '"') { output += '\\'; output += static_cast<char>(c); }
+        else if (c < 0x20) { output += "\\u00"; output += hex[c >> 4]; output += hex[c & 15]; }
+        else output += static_cast<char>(c);
+    }
+    output += '"';
+    return output;
+}
+
 std::wstring json_string(json::IJsonObject& object, std::wstring_view name) {
     const HString key(name);
     HString value;

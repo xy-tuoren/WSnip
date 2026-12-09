@@ -10,8 +10,8 @@ enum ControlId {
     TranslationName, AddTranslationService, RemoveTranslationService, DefaultTranslationService, TranslationEndpointLabel,
     InputTranslationTarget, SelectionBubbleId, SimpleTexSettings, MathpixSettings, CloudOcrSettings, ImportSettings, ExportSettings, DiagnosticSettings, UpdateSettings, ShelfTriggerId,
     TranslationModelLabel, TranslationRegionLabel, TranslationRegion,
-    TranslationKeyLabel, TranslationPrivacy, OfflineSetupHint, TranslationAppIdLabel, TranslationAppId, FetchTranslationModels, PickTranslationModel, ShortcutFirst = 150,
+    TranslationKeyLabel, TranslationPrivacy, OfflineSetupHint, TranslationAppIdLabel, TranslationAppId, FetchTranslationModels, PickTranslationModel, TranslationTmtRegionLabel, TranslationTmtRegion, ShortcutFirst = 150,
 };
-static_assert(PickTranslationModel < ShortcutFirst);
+static_assert(TranslationTmtRegion < ShortcutFirst);
 
 } // namespace wsnip::win

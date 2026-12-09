@@ -29,6 +29,7 @@ struct HString {
 };
 
 std::wstring wide(std::string_view utf8);
+std::string quote_json_utf8(std::string_view text);
 ComPtr<json::IJsonValueStatics> service_json_factory();
 ComPtr<json::IJsonValue> parse_json_value(json::IJsonValueStatics& factory, std::wstring_view text);
 ComPtr<json::IJsonObject> parse_json_object(json::IJsonValueStatics& factory, std::wstring_view text);

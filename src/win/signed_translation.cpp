@@ -1,6 +1,8 @@
 #include "win/signed_translation.hpp"
 
 #include "win/service_json.hpp"
+#include "win/tencent_cloud.hpp"
+#include "win/translation_credentials.hpp"
 
 #include <bcrypt.h>
 
@@ -15,6 +17,7 @@ namespace wsnip::win {
 namespace {
 constexpr size_t baidu_bytes_per_request = 6000;
 constexpr size_t youdao_units_per_request = 5000;
+constexpr size_t tencent_units_per_request = 1999;
 constexpr size_t response_limit = 2 * 1024 * 1024;
 constexpr size_t result_limit = 48000;
 constexpr std::wstring_view whitespace = L" \t\r\n";
@@ -35,15 +38,23 @@ std::string utf8(std::wstring_view text, DWORD flags = WC_ERR_INVALID_CHARS) {
     return result;
 }
 
-std::string_view language_code(std::wstring_view label, bool baidu) {
-    struct Language { std::wstring_view label; std::string_view baidu, youdao; };
+std::string_view language_code(std::wstring_view label, TranslationProtocol protocol) {
+    struct Language { std::wstring_view label; std::string_view baidu, youdao, tencent; };
     constexpr Language languages[]{
-        {L"Simplified Chinese", "zh", "zh-CHS"}, {L"Traditional Chinese", "cht", "zh-CHT"},
-        {L"English", "en", "en"}, {L"Japanese", "jp", "ja"}, {L"Korean", "kor", "ko"}, {L"French", "fra", "fr"},
-        {L"German", "de", "de"}, {L"Spanish", "spa", "es"}, {L"Russian", "ru", "ru"}, {L"Portuguese", "pt", "pt"},
+        {L"Simplified Chinese", "zh", "zh-CHS", "zh"}, {L"Traditional Chinese", "cht", "zh-CHT", "zh-TW"},
+        {L"English", "en", "en", "en"}, {L"Japanese", "jp", "ja", "ja"}, {L"Korean", "kor", "ko", "ko"},
+        {L"French", "fra", "fr", "fr"}, {L"German", "de", "de", "de"}, {L"Spanish", "spa", "es", "es"},
+        {L"Russian", "ru", "ru", "ru"}, {L"Portuguese", "pt", "pt", "pt"},
     };
-    for (const auto& language : languages)
-        if (label == language.label) return baidu ? language.baidu : language.youdao;
+    for (const auto& language : languages) {
+        if (label != language.label) continue;
+        switch (protocol) {
+        case TranslationProtocol::Baidu: return language.baidu;
+        case TranslationProtocol::Youdao: return language.youdao;
+        case TranslationProtocol::Tencent: return language.tencent;
+        default: return {};
+        }
+    }
     return {};
 }
 
@@ -130,6 +141,30 @@ std::string signed_form(bool baidu, std::span<const Phrase> phrases, std::string
     return body;
 }
 
+std::string tencent_host(const ServiceUrl& endpoint) {
+    std::string host;
+    const bool ipv6 = endpoint.host.find(L':') != endpoint.host.npos;
+    if (ipv6 && !endpoint.host.starts_with(L'[')) host += '[';
+    for (const auto ch : endpoint.host) {
+        if (ch < L'!' || ch > L'~') return {};
+        host += static_cast<char>(ch >= L'A' && ch <= L'Z' ? ch + (L'a' - L'A') : ch);
+    }
+    if (ipv6 && !endpoint.host.ends_with(L']')) host += ']';
+    if (endpoint.port != (endpoint.secure ? 443 : 80)) host += ':' + std::to_string(endpoint.port);
+    return host;
+}
+
+std::string tencent_body(std::span<const Phrase> phrases, std::string_view from, std::string_view to) {
+    auto body = "{\"Source\":" + quote_json_utf8(from) + ",\"Target\":" + quote_json_utf8(to) +
+        ",\"ProjectId\":0,\"SourceTextList\":[";
+    for (size_t i = 0; i < phrases.size(); ++i) {
+        if (i) body += ',';
+        body += quote_json_utf8(phrases[i].utf8);
+    }
+    body += "]}";
+    return body;
+}
+
 bool is_error(json::IJsonObject& reply, bool baidu) {
     if (baidu) {
         ComPtr<json::IJsonValue> error;
@@ -144,7 +179,7 @@ bool is_error(json::IJsonObject& reply, bool baidu) {
     return FAILED(reply.GetNamedNumber(HString(L"errorCode").value, &number)) || number != 0;
 }
 
-bool wait_for_baidu(std::chrono::steady_clock::time_point deadline, std::stop_token stop) {
+bool wait_for_next_batch(std::chrono::steady_clock::time_point deadline, std::stop_token stop) {
     if (std::chrono::steady_clock::now() < deadline) {
         std::mutex mutex;
         std::unique_lock lock(mutex);
@@ -157,8 +192,12 @@ bool wait_for_baidu(std::chrono::steady_clock::time_point deadline, std::stop_to
 
 std::wstring_view signed_translation_endpoint(const TranslationProfile& profile) {
     if (!profile.endpoint.empty()) return profile.endpoint;
-    return profile.protocol == TranslationProtocol::Baidu ? L"https://fanyi-api.baidu.com/api/trans/vip/translate" :
-        L"https://openapi.youdao.com/v2/api";
+    switch (profile.protocol) {
+    case TranslationProtocol::Baidu: return L"https://fanyi-api.baidu.com/api/trans/vip/translate";
+    case TranslationProtocol::Youdao: return L"https://openapi.youdao.com/v2/api";
+    case TranslationProtocol::Tencent: return L"https://tmt.tencentcloudapi.com/";
+    default: return {};
+    }
 }
 
 bool valid_translation_app_id(std::wstring_view id) {
@@ -171,11 +210,15 @@ BlockTranslation request_signed_translation(const TranslationProfile& profile, c
                                              std::wstring_view secret, std::span<const std::wstring> blocks,
                                              std::wstring_view from, std::wstring_view to, std::stop_token stop) {
     using Clock = std::chrono::steady_clock;
-    const bool baidu = profile.protocol == TranslationProtocol::Baidu;
-    const auto source = from.empty() ? std::string_view("auto") : language_code(from, baidu);
-    const auto target = language_code(to, baidu);
+    const auto protocol = profile.protocol;
+    const bool baidu = protocol == TranslationProtocol::Baidu;
+    const bool tencent = protocol == TranslationProtocol::Tencent;
+    const auto host = tencent ? tencent_host(endpoint) : std::string{};
+    if (endpoint.host.empty() || (tencent && (endpoint.path != L"/" || host.empty()))) return {{TranslateStatus::InvalidProfile}, {}};
+    const auto source = from.empty() ? std::string_view("auto") : language_code(from, protocol);
+    const auto target = language_code(to, protocol);
     if (source.empty() || target.empty()) return {{TranslateStatus::UnsupportedLanguage}, {}};
-    const auto limit = baidu ? baidu_bytes_per_request : youdao_units_per_request;
+    const auto limit = baidu ? baidu_bytes_per_request : tencent ? tencent_units_per_request : youdao_units_per_request;
     const auto size = [baidu](const Phrase& phrase) { return baidu ? phrase.utf8.size() : phrase.text.size(); };
     std::vector<Phrase> phrases;
     size_t read{};
@@ -216,26 +259,53 @@ BlockTranslation request_signed_translation(const TranslationProfile& profile, c
             ++end;
         }
         const std::span<const Phrase> batch(phrases.data() + start, end - start);
-        auto body = signed_form(baidu, batch, source, target, profile.app_id, secret);
-        if (body.empty()) return {{TranslateStatus::Network}, {}};
-        if (!wait_for_baidu(next_request, stop)) return {{TranslateStatus::Canceled}, {}};
+        if (!wait_for_next_batch(next_request, stop)) return {{TranslateStatus::Canceled}, {}};
         if (baidu && !endpoint.local) next_request = Clock::now() + std::chrono::seconds(1);
+        TranslationSecret signed_headers;
+        std::wstring_view headers = L"Content-Type: application/x-www-form-urlencoded; charset=utf-8\r\nAccept: application/json\r\n";
+        std::string body;
+        if (tencent) {
+            body = tencent_body(batch, source, target);
+            if (!tencent_cloud_headers({"tmt", L"TextTranslateBatch", L"2018-03-21"}, host, profile.app_id, secret,
+                                       profile.region, body, std::time(nullptr), signed_headers.value)) return {{ServiceStatus::Network}, {}};
+            headers = signed_headers.value;
+        } else {
+            body = signed_form(baidu, batch, source, target, profile.app_id, secret);
+            if (body.empty()) return {{ServiceStatus::Network}, {}};
+        }
         std::string response;
-        const auto received = post_service(endpoint, L"Content-Type: application/x-www-form-urlencoded; charset=utf-8\r\nAccept: application/json\r\n",
-            body, response_limit, stop, [&](std::string_view part, bool stream) { if (!stream) response.append(part); return !stream; });
+        const auto received = post_service(endpoint, headers, body, response_limit, stop,
+            [&](std::string_view part, bool stream) { if (!stream) response.append(part); return !stream; });
         if (received.result.status != TranslateStatus::Complete) return {received.result, {}};
         if (received.streaming) return {{TranslateStatus::InvalidResponse}, {}};
-        const auto reply = parse_json_object(*factory.Get(), wide(response));
-        if (!reply || is_error(*reply.Get(), baidu)) return {{TranslateStatus::InvalidResponse}, {}};
-        const auto results = json_array(*reply.Get(), baidu ? L"trans_result" : L"translateResults");
+        const auto root = parse_json_object(*factory.Get(), wide(response));
+        if (!root) return {{TranslateStatus::InvalidResponse}, {}};
+        ComPtr<json::IJsonArray> results;
+        if (tencent) {
+            const auto reply = json_object(*root.Get(), L"Response");
+            if (!reply || json_object(*reply.Get(), L"Error")) return {{TranslateStatus::InvalidResponse}, {}};
+            const auto reply_target = json_string(*reply.Get(), L"Target");
+            if (!reply_target.empty() && reply_target != wide(target)) return {{TranslateStatus::InvalidResponse}, {}};
+            results = json_array(*reply.Get(), L"TargetTextList");
+        } else {
+            if (is_error(*root.Get(), baidu)) return {{TranslateStatus::InvalidResponse}, {}};
+            results = json_array(*root.Get(), baidu ? L"trans_result" : L"translateResults");
+        }
         UINT32 count{};
         if (!array_size(results, count) || count != batch.size()) return {{TranslateStatus::InvalidResponse}, {}};
         for (UINT32 i = 0; i < count; ++i) {
-            ComPtr<json::IJsonObject> item;
             const auto& phrase = batch[i];
-            if (FAILED(results->GetObjectAt(i, &item)) || !item || json_string(*item.Get(), baidu ? L"src" : L"query") != phrase.text)
-                return {{TranslateStatus::InvalidResponse}, {}};
-            auto text = json_string(*item.Get(), baidu ? L"dst" : L"translation");
+            std::wstring text;
+            if (tencent) {
+                HString translated;
+                if (FAILED(results->GetStringAt(i, &translated.value))) return {{TranslateStatus::InvalidResponse}, {}};
+                text = translated.str();
+            } else {
+                ComPtr<json::IJsonObject> item;
+                if (FAILED(results->GetObjectAt(i, &item)) || !item || json_string(*item.Get(), baidu ? L"src" : L"query") != phrase.text)
+                    return {{TranslateStatus::InvalidResponse}, {}};
+                text = json_string(*item.Get(), baidu ? L"dst" : L"translation");
+            }
             if (text.find(L'\0') != text.npos || text.find_first_not_of(whitespace) == text.npos)
                 return {{TranslateStatus::InvalidResponse}, {}};
             auto& cursor = offsets[phrase.block];

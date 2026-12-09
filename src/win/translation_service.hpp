@@ -21,7 +21,7 @@ inline constexpr int translation_app_id_limit = 128;
 inline constexpr int translation_key_limit = 1200;
 inline constexpr size_t translation_block_limit = 128;
 
-enum class TranslationProtocol { ChatCompletions, Responses, Anthropic, Gemini, DeepL, Microsoft, Offline, Baidu, Youdao, Count };
+enum class TranslationProtocol { ChatCompletions, Responses, Anthropic, Gemini, DeepL, Microsoft, Offline, Baidu, Youdao, Tencent, Count };
 enum class TextTask { Translate, Polish, Correct, Explain };
 
 constexpr bool translation_uses_model(TranslationProtocol protocol) {
@@ -29,7 +29,11 @@ constexpr bool translation_uses_model(TranslationProtocol protocol) {
 }
 
 constexpr bool translation_uses_app_id(TranslationProtocol protocol) {
-    return protocol == TranslationProtocol::Baidu || protocol == TranslationProtocol::Youdao;
+    return protocol == TranslationProtocol::Baidu || protocol == TranslationProtocol::Youdao || protocol == TranslationProtocol::Tencent;
+}
+
+constexpr bool translation_uses_region(TranslationProtocol protocol) {
+    return protocol == TranslationProtocol::Microsoft || protocol == TranslationProtocol::Tencent;
 }
 
 constexpr bool supports_text_task(TranslationProtocol protocol, TextTask task) {

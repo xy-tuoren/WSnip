@@ -2,7 +2,8 @@
 
 #include "win/ocr_service_json.hpp"
 
-#include <bcrypt.h>
+#include "win/service_sha256.hpp"
+#include "win/tencent_cloud.hpp"
 #include <objbase.h>
 
 #include <algorithm>
@@ -32,39 +33,6 @@ struct SecretHeaders {
 struct SecretText {
     std::string value;
     ~SecretText() { SecureZeroMemory(value.data(), value.size()); }
-};
-
-struct ShaDigest {
-    std::array<UCHAR, 32> bytes{};
-    ~ShaDigest() { SecureZeroMemory(bytes.data(), bytes.size()); }
-    std::string hex() const {
-        constexpr auto digits = "0123456789abcdef";
-        std::string out;
-        out.reserve(bytes.size() * 2);
-        for (const auto byte : bytes) {
-            out += digits[byte >> 4];
-            out += digits[byte & 15];
-        }
-        return out;
-    }
-};
-
-class Sha256 {
-public:
-    explicit Sha256(bool keyed = false) {
-        if (BCryptOpenAlgorithmProvider(&handle_, BCRYPT_SHA256_ALGORITHM, nullptr, keyed ? BCRYPT_ALG_HANDLE_HMAC_FLAG : 0) < 0)
-            handle_ = nullptr;
-    }
-    ~Sha256() { if (handle_) BCryptCloseAlgorithmProvider(handle_, 0); }
-    Sha256(const Sha256&) = delete;
-    Sha256& operator=(const Sha256&) = delete;
-    bool hash(std::string_view text, ShaDigest& out, const UCHAR* key = nullptr, ULONG key_size = 0) const {
-        return handle_ && BCryptHash(handle_, const_cast<UCHAR*>(key), key_size,
-            reinterpret_cast<UCHAR*>(const_cast<char*>(text.data())), static_cast<ULONG>(text.size()),
-            out.bytes.data(), static_cast<ULONG>(out.bytes.size())) >= 0;
-    }
-private:
-    BCRYPT_ALG_HANDLE handle_{};
 };
 
 bool token(std::wstring_view text, size_t limit) {
@@ -129,41 +97,12 @@ ServiceResult baidu_authorize(const OcrServiceConfig& config, ServiceUrl url, st
 }
 
 bool tencent_request(const OcrServiceConfig& config, std::string_view png, std::time_t now, std::wstring& headers, std::string& body) {
-    constexpr auto content_type = "application/json; charset=utf-8";
-    constexpr auto action = L"GeneralAccurateOCR";
-    constexpr auto signed_headers = "content-type;host";
-    constexpr auto host = "ocr.tencentcloudapi.com";
-    std::tm utc{};
-    if (gmtime_s(&utc, &now) != 0) return false;
-    char date[11]{};
-    if (std::strftime(date, sizeof(date), "%Y-%m-%d", &utc) != 10) return false;
-    const auto timestamp = std::to_string(now);
     body.reserve(png.size() + 24);
     body = "{\"ImageBase64\":\"";
     body += png;
     body += "\"}";
-    Sha256 sha, hmac(true);
-    ShaDigest body_digest, request_digest, date_key, service_key, signing_key, signature;
-    if (!sha.hash(body, body_digest)) return false;
-    const auto canonical = std::string("POST\n/\n\ncontent-type:") + content_type + "\nhost:" + host + "\n\n" + signed_headers + "\n" + body_digest.hex();
-    if (!sha.hash(canonical, request_digest)) return false;
-    const auto scope = std::string(date) + "/ocr/tc3_request";
-    const auto sign = "TC3-HMAC-SHA256\n" + timestamp + "\n" + scope + "\n" + request_digest.hex();
-    SecretText tc3_key;
-    tc3_key.value.reserve(3 + config.secret.size());
-    tc3_key.value = "TC3";
-    tc3_key.value.append(config.secret.begin(), config.secret.end());
-    if (!hmac.hash(date, date_key, reinterpret_cast<const UCHAR*>(tc3_key.value.data()), static_cast<ULONG>(tc3_key.value.size())) ||
-        !hmac.hash("ocr", service_key, date_key.bytes.data(), static_cast<ULONG>(date_key.bytes.size())) ||
-        !hmac.hash("tc3_request", signing_key, service_key.bytes.data(), static_cast<ULONG>(service_key.bytes.size())) ||
-        !hmac.hash(sign, signature, signing_key.bytes.data(), static_cast<ULONG>(signing_key.bytes.size()))) return false;
-    headers = L"Content-Type: " + wide(content_type) + L"\r\nX-TC-Action: ";
-    headers += action;
-    headers += L"\r\nX-TC-Version: 2018-11-19\r\nX-TC-Timestamp: " + wide(timestamp) + L"\r\nX-TC-Region: ";
-    headers += config.region.empty() ? L"ap-guangzhou" : config.region;
-    headers += L"\r\nAuthorization: TC3-HMAC-SHA256 Credential=" + config.account + L"/" + wide(scope) +
-        L", SignedHeaders=" + wide(signed_headers) + L", Signature=" + wide(signature.hex()) + L"\r\n";
-    return true;
+    return tencent_cloud_headers({"ocr", L"GeneralAccurateOCR", L"2018-11-19"}, "ocr.tencentcloudapi.com",
+        config.account, config.secret, config.region, body, now, headers);
 }
 
 bool youdao_request(const OcrServiceConfig& config, std::string_view png, std::time_t now, std::string& body) {

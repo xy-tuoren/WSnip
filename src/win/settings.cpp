@@ -219,7 +219,9 @@ void Settings::build(bool keep_draft) {
         GetDlgItemTextW(hwnd_, TranslationEndpoint, endpoint, static_cast<int>(std::size(endpoint)));
         GetDlgItemTextW(hwnd_, TranslationModel, model, static_cast<int>(std::size(model)));
         wchar_t region[translation_region_limit + 1]{}, app_id[translation_app_id_limit + 1]{};
-        GetDlgItemTextW(hwnd_, TranslationRegion, region, static_cast<int>(std::size(region)));
+        profile.protocol = chosen_translation_protocol(hwnd_);
+        const auto region_id = profile.protocol == TranslationProtocol::Tencent ? TranslationTmtRegion : TranslationRegion;
+        GetDlgItemTextW(hwnd_, region_id, region, static_cast<int>(std::size(region)));
         GetDlgItemTextW(hwnd_, TranslationAppId, app_id, static_cast<int>(std::size(app_id)));
         GetDlgItemTextW(hwnd_, TranslationKey, key, static_cast<int>(std::size(key)));
         profile.endpoint = endpoint;
@@ -227,7 +229,6 @@ void Settings::build(bool keep_draft) {
         profile.region = region;
         profile.app_id = app_id;
         profile.enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
-        profile.protocol = chosen_translation_protocol(hwnd_);
         service.name = name;
     }
     for (auto it = children_.rbegin(); it != children_.rend(); ++it) DestroyWindow(it->window);
