@@ -213,6 +213,10 @@ void direction_cases() {
     pair(3, automatic_translation_target, L"an explicit Traditional Chinese source", L"zh-TW", L"en-US");
     pair(0, 1, L"English", L"zh-CN", L"en-US");
     pair(0, 0, L"中文", L"en-US", L"zh-CN");
+    const std::array<std::wstring, 2> chinese_image{L"Header", L"这是截图上的中文正文"};
+    const std::array<std::wstring, 2> japanese_image{L"漢字", L"を読む"};
+    check(automatic_block_translation_target(chinese_image) == 1 && automatic_block_translation_target(japanese_image) == 0,
+          "Use letters from all OCR blocks to choose one target for the entire capture");
     const auto same = resolve_text_direction(3, 2, L"")->swapped();
     check(same.source == 2 && same.target == 1, "Reverse equal explicit Chinese choices into English");
     check(!resolve_text_direction(-1, 0, L"") && !resolve_text_direction(0, automatic_translation_target + 1, L""),
@@ -283,15 +287,18 @@ void swap_in_window(HWND owner, bool keyboard) {
     expect(5, L"短い文");
     check(selected(from) == 2 && selected(to) == 3 && history.entries().size() == 1 && history.entries()[0].results[0].text == L"Reversed",
           "Coalesce the swaps and record only the final direction");
+    check(prefs.translation_target_choice() == 1, "Reversing a pair in the text window preserves the last manually chosen target");
     choose(to, 5); expect(6, L"短い文");
     click(swap);
     check(selected(from) == 2 && selected(to) == 5 && text(source) == L"短い文" && text(result) == too_long && IsWindowEnabled(copy),
           "Preserve the source, selectors and complete result when promotion would exceed the input limit");
-    TranslateWindow second(owner, prefs);
+    Preferences restored; restored.load();
+    check(restored.translation_target_choice() == 5 && restored.input_translation_target == 0, "Reload the explicit target separately from input translation");
+    TranslateWindow second(owner, restored);
     check(second.open(nullptr, {120, 120}), "Open a second translation window using the same preferences");
     const auto second_from = FindWindowExW(second.window(), nullptr, L"COMBOBOX", nullptr);
-    check(selected(second_from) == 0 && selected(FindWindowExW(second.window(), second_from, L"COMBOBOX", nullptr)) == automatic_translation_target,
-          "Keep source and target changes scoped to the original window");
+    check(selected(second_from) == 0 && selected(FindWindowExW(second.window(), second_from, L"COMBOBOX", nullptr)) == 5,
+          "Reopen with automatic source and the last explicitly selected target");
 }
 
 void swap_compared_result(HWND owner) {

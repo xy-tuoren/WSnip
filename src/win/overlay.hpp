@@ -188,7 +188,7 @@ private:
     std::wstring barcode_label(Item item) const;
     void confirm_start_action(bool alternate);
     void toggle_translation(bool alternate);
-    void start_translation(size_t language);
+    void start_translation(int language);
     void stop_translation(bool resume_scan = true);
     void complete_translation(WPARAM generation);
     void receive_translation_progress(WPARAM generation);
@@ -306,7 +306,7 @@ private:
     std::shared_ptr<BarcodeJob> barcode_job_;
     std::vector<BarcodeBadge> barcodes_;
     WPARAM translation_generation_{};
-    size_t target_language_{};
+    int target_language_{};
     bool translation_pending_{}, comparing_original_{};
     std::wstring translation_status_;
     ScreenshotTranslation translation_result_;

@@ -14,8 +14,13 @@ int bilingual_target(int source) {
     return std::wstring_view(translation_languages[source].tag).starts_with(L"zh-") ? english : chinese;
 }
 
-int guess_source(std::wstring_view text) {
+struct ScriptCounts {
     size_t han{}, kana{}, hangul{}, other_letters{};
+    void count(std::wstring_view text);
+    int source_language() const;
+};
+
+void ScriptCounts::count(std::wstring_view text) {
     for (size_t i = 0; i < text.size(); ++i) {
         const auto ch = text[i];
         if (ch >= 0x3040 && ch <= 0x30ff) ++kana;
@@ -29,6 +34,9 @@ int guess_source(std::wstring_view text) {
             if (pair) ++i;
         }
     }
+}
+
+int ScriptCounts::source_language() const {
     const auto letters = han + kana + hangul + other_letters;
     if (kana && kana * 8 >= letters) return japanese;
     if (hangul && hangul * 6 >= letters) return korean;
@@ -40,10 +48,18 @@ int guess_source(std::wstring_view text) {
 std::optional<TextTranslationDirection> resolve_text_direction(int source_choice, int target_choice, std::wstring_view sample) {
     if (source_choice < 0 || source_choice > automatic_translation_target || target_choice < 0 || target_choice > automatic_translation_target) return {};
     const bool detect = source_choice == 0;
-    int source = detect ? guess_source(sample) : source_choice - 1;
+    ScriptCounts scripts;
+    if (detect) scripts.count(sample);
+    int source = detect ? scripts.source_language() : source_choice - 1;
     if (target_choice == automatic_translation_target) return TextTranslationDirection{source, bilingual_target(source)};
     if (detect && source == target_choice) source = target_choice == english ? chinese : english;
     return TextTranslationDirection{source, target_choice};
+}
+
+int automatic_block_translation_target(std::span<const std::wstring> blocks) {
+    ScriptCounts scripts;
+    for (const auto& block : blocks) scripts.count(block);
+    return bilingual_target(scripts.source_language());
 }
 
 TextTranslationDirection TextTranslationDirection::swapped() const {

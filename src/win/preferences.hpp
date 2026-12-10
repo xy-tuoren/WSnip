@@ -62,6 +62,7 @@ struct Preferences {
     TranslationProfiles translation_profiles;
     bool screenshot_translation_review{};
     bool merge_translation_line_breaks{};
+    int translation_target{}; // 0 = Auto, 1-based explicit language, stable in exported settings
     int input_translation_target{};
     bool selection_bubble{};
     ShelfTrigger shelf_trigger{ShelfTrigger::Manual};
@@ -81,6 +82,8 @@ struct Preferences {
 
     void load();
     bool save() const;
+    int translation_target_choice() const;
+    bool remember_translation_target(int picker_choice);
     bool chinese() const;
     const wchar_t* label(const wchar_t* zh, const wchar_t* en) const { return chinese() ? zh : en; }
 };

@@ -1,6 +1,7 @@
 #include "win/preferences.hpp"
 
 #include "win/preferences_format.hpp"
+#include "win/translation_direction.hpp"
 
 namespace wsnip::win {
 namespace {
@@ -96,6 +97,21 @@ void Preferences::load() {
         if (protocol < static_cast<DWORD>(TranslationProtocol::Count)) connection.protocol = static_cast<TranslationProtocol>(protocol);
         connection.enabled = read_number(L"TranslationEnabled", 0) != 0 && valid_translation_profile(connection);
     }
+}
+
+int Preferences::translation_target_choice() const {
+    return translation_target > 0 && translation_target <= automatic_translation_target ? translation_target - 1 : automatic_translation_target;
+}
+
+bool Preferences::remember_translation_target(int picker_choice) {
+    if (picker_choice < 0 || picker_choice > automatic_translation_target) return false;
+    const int value = picker_choice == automatic_translation_target ? 0 : picker_choice + 1;
+    if (translation_target == value) return true;
+    const int previous = translation_target;
+    translation_target = value;
+    if (save()) return true;
+    translation_target = previous;
+    return false;
 }
 
 bool Preferences::save() const {

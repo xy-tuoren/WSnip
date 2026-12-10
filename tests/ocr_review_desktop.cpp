@@ -8,6 +8,7 @@
 #include "win/selection_view.hpp"
 #include "win/service_json.hpp"
 #include "win/shelf_items.hpp"
+#include "win/translation_direction.hpp"
 
 #include <cstdio>
 #include <future>
@@ -376,8 +377,11 @@ void screenshot_translation_review(HWND owner, Point anchor) {
     constexpr auto partial = "data: {\"choices\":[{\"delta\":{\"content\":\"Partial result\"}}]}\n\n";
     constexpr auto late = "data: {\"choices\":[{\"delta\":{\"content\":\"Late result\"}}]}\n\n";
     constexpr auto refreshed = "data: {\"choices\":[{\"delta\":{\"content\":\"Replacement result\"}}]}\n\n";
-    const auto expect = [](std::wstring_view text) {
-        return [source = quote_json_utf8(utf8_from_wide(text))](std::string_view request) { return request.find(source) != request.npos; };
+    const auto expect = [](std::wstring_view text, std::string target) {
+        return [source = quote_json_utf8(utf8_from_wide(text)), target = std::move(target)](std::string_view request) {
+            return request.find(source) != request.npos && request.find("into " + target + ".") != request.npos &&
+                   request.find("The source language is ") == request.npos;
+        };
     };
     const auto respond = [](const char* response) {
         return [response](SOCKET socket) {
@@ -385,9 +389,9 @@ void screenshot_translation_review(HWND owner, Point anchor) {
         };
     };
     LoopbackHttp primary(std::vector<LoopbackHttp::Exchange>{
-        {respond(first), expect(expected_ocr)},
-        {respond(first), expect(L"Reviewed screenshot source")},
-        {respond(refreshed), expect(replacement_text)},
+        {respond(first), expect(expected_ocr, "Simplified Chinese")},
+        {respond(first), expect(L"Reviewed screenshot source", "French")},
+        {respond(refreshed), expect(replacement_text, "French")},
         {respond(late), {}},
     });
     const auto delayed = [&](SOCKET socket) {
@@ -396,8 +400,8 @@ void screenshot_translation_review(HWND owner, Point anchor) {
         if (write_all(socket, late)) write_all(socket, "data: [DONE]\n\n");
     };
     LoopbackHttp secondary(std::vector<LoopbackHttp::Exchange>{
-        {delayed, expect(L"Reviewed screenshot source")},
-        {delayed, expect(L"Reviewed screenshot source")},
+        {delayed, expect(L"Reviewed screenshot source", "French")},
+        {delayed, expect(L"Reviewed screenshot source", "French")},
         {respond(late), {}},
     });
     prefs.translation_profiles.entries = {
@@ -448,6 +452,7 @@ void screenshot_translation_review(HWND owner, Point anchor) {
     };
     check(SendMessageW(service, CB_GETCOUNT, 0, 0) == 4, "Offer each service and explicit parallel translation");
     set_text(source, L"Reviewed screenshot source");
+    choose(to, 5);
     choose(service, 3);
     SendMessageW(submit, BM_CLICK, 0, 0);
     check(wait_for(panel, [&] { return caption(result) == L"First result" && IsWindowEnabled(copy) && secondary.request_received(); }),
@@ -463,18 +468,19 @@ void screenshot_translation_review(HWND owner, Point anchor) {
           "Keep a selected result partial until its own service finishes");
 
     ScreenshotTranslationReview seed{{OcrStatus::Complete, {{{40, 28, 300, 72}, L"Original in-place text"}}},
-        L"Completed in place\nSecond paragraph", prefs.translation_profiles.entries[1].connection.credential_scope, L"Secondary fixture", 3};
+        L"Completed in place\nSecond paragraph", prefs.translation_profiles.entries[1].connection.credential_scope, L"Secondary fixture", automatic_translation_target};
     check(panel.open_translation(image, anchor, std::move(seed)) && panel.window() == window, "Reuse the OCR window for the completed in-place translation");
     release = true;
     check(wait_for(panel, [&] { return IsWindowEnabled(submit) && IsWindowEnabled(copy); }) &&
           caption(source) == L"Original in-place text" && caption(result) == L"Completed in place\r\nSecond paragraph" &&
-          SendMessageW(to, CB_GETCURSEL, 0, 0) == 3 && SendMessageW(service, CB_GETCURSEL, 0, 0) == 2,
+          SendMessageW(to, CB_GETCURSEL, 0, 0) == automatic_translation_target && prefs.translation_target_choice() == 5 && SendMessageW(service, CB_GETCURSEL, 0, 0) == 2,
           "Use the cached OCR and translation with the original language and service, rejecting the old completion");
     check(primary.request_count() == 2 && secondary.request_count() == 1, "Reviewing a completed in-place translation sends no additional requests");
     set_text(source, L"Edited cached source");
     check(caption(result).empty() && !IsWindowEnabled(copy), "Changing a seeded source invalidates its translation");
 
     release = false;
+    choose(to, 5);
     set_text(source, L"Reviewed screenshot source");
     SendMessageW(submit, BM_CLICK, 0, 0);
     check(wait_for(panel, [&] { return caption(result) == L"Partial result" && secondary.request_count() == 2; }),
@@ -489,7 +495,7 @@ void screenshot_translation_review(HWND owner, Point anchor) {
     check(replacement_ready && waited_for_worker &&
           wait_for(panel, [&] { return IsWindowEnabled(submit) && IsWindowEnabled(copy) && caption(result) == L"Replacement result"; }) &&
           primary.request_count() == 3 && secondary.request_count() == 2 &&
-          SendMessageW(service, CB_GETCURSEL, 0, 0) == 1 && SendMessageW(to, CB_GETCURSEL, 0, 0) == 1,
+          SendMessageW(service, CB_GETCURSEL, 0, 0) == 1 && SendMessageW(to, CB_GETCURSEL, 0, 0) == 5,
           "Translate only the latest capture with the default service once the stale worker drains");
 
     auto& profile = prefs.translation_profiles.entries[0].connection;
@@ -608,7 +614,9 @@ void backup_translation_review(HWND owner, Point anchor) {
     const auto delta = [](SOCKET socket, std::string_view text) {
         return write_all(socket, "data: {\"choices\":[{\"delta\":{\"content\":" + quote_json_utf8(text) + "}}]}\n\n");
     };
-    const auto expect = [](std::string_view request) { return request.find("BACKUP ROUTE") != request.npos; };
+    const auto expect = [](std::string_view request) {
+        return request.find("BACKUP ROUTE") != request.npos && request.find("Simplified Chinese") != request.npos;
+    };
     std::atomic<bool> primary_visible{};
     LoopbackHttp primary(std::vector<LoopbackHttp::Exchange>{
         {[&](SOCKET socket) {
@@ -650,7 +658,7 @@ void backup_translation_review(HWND owner, Point anchor) {
     std::vector<std::pair<size_t, bool>> progress;
     const auto translated = std::async(std::launch::async, [&] {
         return translate_screenshot(image, profiles.default_service(), profiles.backup_for(profiles.default_service()), {},
-            L"English", {}, [&](ScreenshotTranslationProgress update) { progress.emplace_back(update.completed, update.reset); });
+            automatic_translation_target, {}, [&](ScreenshotTranslationProgress update) { progress.emplace_back(update.completed, update.reset); });
     }).get();
     if (primary.request_count() != 2 || backup.request_count() != 2)
         std::fprintf(stderr, "In-place OCR %d, translation %d, blocks %zu, requests %zu / %zu\n", static_cast<int>(translated.ocr),

@@ -1,4 +1,5 @@
 #include "win/screenshot_translation.hpp"
+#include "win/translation_direction.hpp"
 
 #include <cmath>
 
@@ -192,9 +193,10 @@ void apply_translation_patches(Image& image, std::span<const TranslationPatch> p
 }
 
 ScreenshotTranslation translate_screenshot(const Image& image, const NamedTranslationProfile& service,
-    const NamedTranslationProfile* backup, std::wstring_view ocr_language, std::wstring_view target, std::stop_token stop,
+    const NamedTranslationProfile* backup, std::wstring_view ocr_language, int target_choice, std::stop_token stop,
     const ScreenshotTranslationUpdate& update) {
     ScreenshotTranslation output;
+    if (target_choice < 0 || target_choice > automatic_translation_target) return output;
     auto recognition = recognize_text(image, stop, ocr_language);
     output.ocr = recognition.status;
     if (recognition.status != OcrStatus::Complete) return output;
@@ -204,6 +206,8 @@ ScreenshotTranslation translate_screenshot(const Image& image, const NamedTransl
     std::vector<std::wstring> sources;
     sources.reserve(blocks.size());
     for (const auto& block : blocks) sources.push_back(block.text);
+    const auto language = target_choice == automatic_translation_target ? automatic_block_translation_target(sources) : target_choice;
+    const auto target = translation_languages[language].en;
     const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     struct Apartment {
         HRESULT result;

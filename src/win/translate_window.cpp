@@ -146,7 +146,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     }
     SendMessageW(from_, CB_SETCURSEL, 0, 0);
     SendMessageW(to_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动互译", L"Auto translate")));
-    SendMessageW(to_, CB_SETCURSEL, automatic_translation_target, 0);
+    SendMessageW(to_, CB_SETCURSEL, prefs_.translation_target_choice(), 0);
     appearance();
     reload_services();
     EnableWindow(copy_, FALSE);
@@ -529,8 +529,10 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         }
         if (event == CBN_SELCHANGE && (id == SourceLanguage || id == TargetLanguage) &&
             (job_ == Job::Idle || job_ == Job::Translation)) {
+            const bool saved = id != TargetLanguage || prefs_.remember_translation_target(static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0)));
             source_changed();
             rerun_current_source();
+            if (!saved) status(L"已在本窗切换语种，无法保存到设置。", L"Language changed for this window. Couldn't save the preference.");
             return 0;
         }
         if (event == CBN_SELCHANGE && id == ServicePicker && job_ == Job::Idle) {

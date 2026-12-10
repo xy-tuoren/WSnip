@@ -4,6 +4,7 @@
 
 #include <iterator>
 #include <optional>
+#include <span>
 
 namespace wsnip::win {
 
@@ -17,5 +18,7 @@ struct TextTranslationDirection {
 };
 
 std::optional<TextTranslationDirection> resolve_text_direction(int source_choice, int target_choice, std::wstring_view sample);
+
+int automatic_block_translation_target(std::span<const std::wstring> blocks);
 
 } // namespace wsnip::win

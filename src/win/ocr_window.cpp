@@ -180,7 +180,7 @@ void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool r
     if ((translation_entry && !translation_visible_) || (leaving_translation && translation_visible_)) toggle_translation();
     if (translation_entry && !translation_seed_) {
         SendMessageW(from_, CB_SETCURSEL, 0, 0);
-        SendMessageW(to_, CB_SETCURSEL, prefs_.chinese() ? 0 : 1, 0);
+        SendMessageW(to_, CB_SETCURSEL, prefs_.translation_target_choice(), 0);
         automatic_translation_ = AutomaticTranslation::AfterRecognition;
     }
     if (worker_.joinable()) {
@@ -762,7 +762,9 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             (reinterpret_cast<HWND>(lp) == from_ || reinterpret_cast<HWND>(lp) == to_ || reinterpret_cast<HWND>(lp) == services_)) {
             stop_speech();
             invalidate_translation();
-            status(L"翻译选项已更改。", L"Translation options changed.");
+            if (reinterpret_cast<HWND>(lp) == to_ && !prefs_.remember_translation_target(static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0))))
+                status(L"已在本窗切换语种，无法保存到设置。", L"Language changed for this window. Couldn't save the preference.");
+            else status(L"翻译选项已更改。", L"Translation options changed.");
             return 0;
         }
         if (lp && HIWORD(wp) == CBN_SELCHANGE && (LOWORD(wp) == Button::ResultService || LOWORD(wp) == Button::ComparisonService)) {
