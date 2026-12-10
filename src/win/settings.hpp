@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win/hotkey_settings.hpp"
+#include "win/translation_credentials.hpp"
 #include "win/translation_models.hpp"
 
 #include <functional>
@@ -52,13 +53,31 @@ private:
         std::optional<TranslationModelList> outcome;
         std::jthread worker;
     };
+    struct TranslationTestResult {
+        TranslateResult result;
+        std::wstring sample;
+        long long elapsed_ms{};
+    };
+    struct PendingTranslationTest {
+        NamedTranslationProfile service;
+        TranslationSecret key;
+        std::mutex mutex;
+        std::optional<TranslationTestResult> outcome;
+        std::jthread worker;
+    };
+    static constexpr UINT translation_test_finished = WM_APP + 76;
     static constexpr UINT translation_models_finished = WM_APP + 68;
     static TranslationProtocol chosen_translation_protocol(HWND settings);
     static void read_webhook_fields(HWND settings, TranslationProfile& profile);
     TranslationProfile translation_form_connection() const;
     void build_translation_form(const NamedTranslationProfile& service, const wchar_t* key);
     bool persist_translation_profiles(TranslationProfiles profiles);
+    std::optional<NamedTranslationProfile> read_translation_form(bool enable);
+    void save_translation_service(NamedTranslationProfile service, std::wstring_view key, std::wstring test_summary = {});
     void translation_command(int id);
+    void start_translation_test();
+    void finish_translation_test(WPARAM generation);
+    void cancel_translation_test();
     bool model_settings_command(int id, int notice);
     const std::vector<std::wstring>* translation_model_choices(const TranslationProfile& profile) const;
     void refresh_translation_model_controls();
@@ -100,6 +119,8 @@ private:
     GUID translation_draft_scope_{};
     ModelChoices saved_models_, draft_models_;
     std::unique_ptr<PendingModels> pending_models_;
+    std::unique_ptr<PendingTranslationTest> pending_test_;
+    WPARAM translation_test_generation_{};
     int dpi_{96};
     bool canvas_shortcuts_page_{};
     bool building_{};

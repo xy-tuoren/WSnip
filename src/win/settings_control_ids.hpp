@@ -15,7 +15,7 @@ enum ControlId {
     ShortcutPresetChoice = 180, ApplyShortcutPreset, ShortcutAudit, GlobalShortcutsEnabled,
     SwitchShortcutPage, ResetCanvasShortcuts, CanvasShortcutStatus, PinGlowId, CanvasShortcutFirst = 200,
     WebhookBodyLabel = 260, WebhookBody, WebhookPathLabel, WebhookPath, WebhookPrivacy,
-    HistoryLimitId, HistoryLimitStepId, NotificationDurationId, NotificationDurationStepId, TranslationBackupId,
+    HistoryLimitId, HistoryLimitStepId, NotificationDurationId, NotificationDurationStepId, TranslationBackupId, TestTranslation,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 

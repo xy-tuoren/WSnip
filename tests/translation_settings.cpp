@@ -1,0 +1,265 @@
+#include "loopback_http.hpp"
+
+#include "win/settings.hpp"
+#include "win/settings_control_ids.hpp"
+
+#include <commctrl.h>
+#include <oleacc.h>
+
+#include <cstdio>
+
+using namespace wsnip;
+using namespace wsnip::tests;
+using namespace wsnip::win;
+
+namespace {
+struct IsolatedPreferences {
+    std::wstring path = L"Software\\WSnip-TranslationSettingsTest-" + std::to_wstring(GetCurrentProcessId());
+    HKEY key{};
+    ~IsolatedPreferences() {
+        RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
+        if (key) RegCloseKey(key);
+        RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str());
+    }
+    void open() {
+        check(RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr) == ERROR_SUCCESS &&
+              RegOverridePredefKey(HKEY_CURRENT_USER, key) == ERROR_SUCCESS, "Isolate the settings registry");
+    }
+};
+
+std::wstring caption(HWND hwnd) {
+    std::wstring value(static_cast<size_t>(GetWindowTextLengthW(hwnd)) + 1, L'\0');
+    value.resize(GetWindowTextW(hwnd, value.data(), static_cast<int>(value.size())));
+    return value;
+}
+
+std::wstring accessible_name(HWND hwnd) {
+    ComPtr<IAccessible> accessible;
+    if (FAILED(AccessibleObjectFromWindow(hwnd, OBJID_CLIENT, IID_IAccessible,
+              reinterpret_cast<void**>(accessible.GetAddressOf())))) return {};
+    VARIANT self{};
+    self.vt = VT_I4;
+    self.lVal = CHILDID_SELF;
+    BSTR label{};
+    accessible->get_accName(self, &label);
+    std::wstring name = label ? label : L"";
+    SysFreeString(label);
+    return name;
+}
+
+bool until(auto condition, HWND dialog = nullptr) {
+    const auto deadline = GetTickCount64() + 4500;
+    do {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (dialog && IsDialogMessageW(dialog, &message)) continue;
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if (condition()) return true;
+        Sleep(5);
+    } while (GetTickCount64() < deadline);
+    return false;
+}
+
+void click(HWND window, int id) {
+    SendMessageW(window, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), reinterpret_cast<LPARAM>(GetDlgItem(window, id)));
+}
+
+void choose_service(HWND window, size_t index) {
+    const auto combo = GetDlgItem(window, TranslationServiceId);
+    check(SendMessageW(combo, CB_SETCURSEL, index, 0) == static_cast<LRESULT>(index), "Choose the service");
+    SendMessageW(window, WM_COMMAND, MAKEWPARAM(TranslationServiceId, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+}
+
+void press(WORD key) {
+    INPUT events[2]{};
+    events[0].type = events[1].type = INPUT_KEYBOARD;
+    events[0].ki.wVk = events[1].ki.wVk = key;
+    events[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    check(SendInput(2, events, sizeof(INPUT)) == 2, "Send native keyboard input");
+}
+
+bool sample_request(std::string_view request) {
+    return request.starts_with("POST /v1/chat/completions HTTP/") &&
+        request.find("\r\nAuthorization: Bearer draft-key\r\n") != request.npos &&
+        request.find(R"("model":"draft-model")") != request.npos &&
+        request.find("Simplified Chinese") != request.npos && request.find("source language is English") != request.npos &&
+        request.find(R"({"role":"user","content":"Screenshot translation is ready."})") != request.npos;
+}
+
+void reply_sample(SOCKET client) {
+    write_all(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n");
+    write_all(client, R"({"choices":[{"message":{"content":"\u622a\u56fe\u7ffb\u8bd1\u5df2\u5c31\u7eea & OK"}}]})");
+}
+
+void use_draft(HWND window) {
+    SetDlgItemTextW(window, TranslationModel, L"draft-model");
+    SetDlgItemTextW(window, TranslationKey, L"draft-key");
+}
+
+struct ScopedCredential {
+    TranslationProfile profile;
+    explicit ScopedCredential(const std::wstring& origin) : profile{false, origin + L"/v1/chat/completions", L"saved-model"} {
+        check(SUCCEEDED(CoCreateGuid(&profile.credential_scope)), "Generate an isolated credential scope");
+        check(save_translation_key(profile, L"saved-key"), "Store an isolated test credential");
+    }
+    ~ScopedCredential() { clear_translation_key(profile); }
+    bool key_is(std::wstring_view expected) const {
+        TranslationSecret key;
+        load_translation_key(profile, key);
+        return key.value == expected;
+    }
+};
+
+void wait_for_service(HWND window) {
+    choose_service(window, 1);
+    check(until([&] { return caption(GetDlgItem(window, TranslationName)) == L"Fixture"; }), "Show the selected service form");
+}
+
+void connection_status(bool chinese, bool desktop) {
+    LoopbackHttp server({
+        {[](SOCKET client) { write_all(client, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); }, sample_request},
+        {reply_sample, sample_request},
+        {reply_sample, sample_request},
+    });
+    ScopedCredential credentials(server.origin());
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    prefs.translation_profiles.entries.push_back({L"Fixture", credentials.profile});
+    prefs.translation_profiles.backup = credentials.profile.credential_scope;
+    check(save_translation_profiles(prefs.translation_profiles), "Store the original configuration");
+    const HotkeyRegistrations registered{};
+    Settings settings(nullptr, prefs, registered, [](Preferences) { return PreferenceChange{}; }, [] {});
+    check(settings.open(3), "Open the native translation settings");
+    const auto window = settings.window();
+    wait_for_service(window);
+    if (chinese) {
+        RECT bounds{};
+        GetWindowRect(window, &bounds);
+        const auto dpi = static_cast<int>(GetDpiForWindow(window));
+        check(dpi > 0, "Read the native settings DPI");
+        bounds.right = bounds.left + MulDiv(bounds.right - bounds.left, 144, dpi);
+        bounds.bottom = bounds.top + MulDiv(bounds.bottom - bounds.top, 144, dpi);
+        SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&bounds));
+    }
+    const auto test = GetDlgItem(window, TestTranslation);
+    check(accessible_name(test) == (chinese ? L"测试并启用" : L"Test and enable"), "Expose the localized test action");
+    use_draft(window);
+    if (desktop) {
+        SetForegroundWindow(window);
+        SetFocus(GetDlgItem(window, ClearTranslationKey));
+        press(VK_TAB);
+        check(until([&] { return GetFocus() == test; }, window), "Tab reaches the test button");
+        press(VK_SPACE);
+    } else click(window, TestTranslation);
+    check(until([&] { return caption(GetDlgItem(window, TranslationStatus)).find(L"HTTP 401") != std::wstring::npos; },
+                desktop ? window : nullptr), "Surface the HTTP failure without using the backup");
+    const auto after_failure = load_translation_profiles();
+    check(server.request_count() == 1 && after_failure && after_failure->primary == 0 && after_failure->backup &&
+          after_failure->entries[1].connection.model == L"saved-model" && !after_failure->entries[1].connection.enabled &&
+          credentials.key_is(L"saved-key"), "The failed probe must leave the saved profile and credential intact");
+    check(GetWindowTextLengthW(GetDlgItem(window, TranslationKey)) != 0, "Keep failed draft credentials available for correction");
+    if (!chinese) {
+        click(window, TestTranslation);
+        prefs.translation_profiles.entries[0].name = L"Invalid\nservice name";
+        check(until([&] { return caption(GetDlgItem(window, TranslationStatus)) == L"Couldn't save the translation services."; }),
+              "Report a settings write rejected after the network test succeeds");
+        check(credentials.key_is(L"saved-key") && prefs.translation_profiles.primary == 0,
+              "Restore the previous credential if the tested configuration cannot be saved");
+        prefs.translation_profiles.entries[0].name.clear();
+    }
+    click(window, TestTranslation);
+    check(until([&] { return caption(GetDlgItem(window, TranslationStatus)).find(L"截图翻译已就绪 & OK") != std::wstring::npos; }),
+          "Display the completed sample translation and latency");
+    const auto stored = load_translation_profiles();
+    check(server.request_count() == (chinese ? 2u : 3u) && stored && stored->primary == 1 && !stored->backup &&
+          stored->entries[1].connection.enabled && stored->entries[1].connection.model == L"draft-model" &&
+          credentials.key_is(L"draft-key"), "Save the tested form, promote the service and clear its backup slot");
+    check(accessible_name(GetDlgItem(window, TestTranslation)) == (chinese ? L"测试连接" : L"Test connection") &&
+          caption(GetDlgItem(window, TranslationStatus)).find(L" ms") != std::wstring::npos &&
+          !GetWindowTextLengthW(GetDlgItem(window, TranslationKey)), "Refresh the default action, include latency and clear the key edit");
+}
+
+void cancel_connection_test() {
+    constexpr size_t actions = 5;
+    std::atomic_size_t released{};
+    std::vector<LoopbackHttp::Exchange> replies;
+    for (size_t i = 0; i < actions; ++i) {
+        replies.push_back({[&, i](SOCKET client) {
+            const auto deadline = GetTickCount64() + 4800;
+            while (released <= i && GetTickCount64() < deadline) Sleep(5);
+            reply_sample(client);
+        }, sample_request});
+    }
+    LoopbackHttp server(std::move(replies));
+    ScopedCredential credentials(server.origin());
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.translation_profiles.entries.push_back({L"Fixture", credentials.profile});
+    check(save_translation_profiles(prefs.translation_profiles), "Store the test profile");
+    const HotkeyRegistrations registered{};
+    Settings settings(nullptr, prefs, registered, [](Preferences) { return PreferenceChange{}; }, [] {});
+    check(settings.open(3), "Open the settings for cancellation");
+    const auto window = settings.window();
+    wait_for_service(window);
+    for (size_t action = 0; action < actions; ++action) {
+        use_draft(window);
+        click(window, TestTranslation);
+        check(until([&] { return server.request_count() == action + 1; }), "Start the loopback request before canceling it");
+        check(caption(GetDlgItem(window, TestTranslation)) == L"Cancel test", "Offer an explicit cancellation action");
+        if (action == 0) click(window, TestTranslation);
+        if (action == 1) {
+            // Let the success message reach the queue while the form still contains the tested draft.
+            released = action + 1;
+            MSG queued{};
+            const auto deadline = GetTickCount64() + 4500;
+            while (!PeekMessageW(&queued, window, WM_APP, 0xbfff, PM_NOREMOVE)) {
+                check(GetTickCount64() < deadline, "The connection result reached the window queue");
+                Sleep(5);
+            }
+            SetDlgItemTextW(window, TranslationModel, L"newly-edited-model");
+            until([] { return true; });
+        }
+        if (action == 2) choose_service(window, 0);
+        if (action == 3) check(settings.open(0), "Switch away from Models & services");
+        if (action == 4) SendMessageW(window, WM_CLOSE, 0, 0);
+        released = action + 1;
+        const auto stored = load_translation_profiles();
+        check(stored && stored->primary == 0 && !stored->entries[1].connection.enabled &&
+              stored->entries[1].connection.model == L"saved-model" && credentials.key_is(L"saved-key"),
+              "Cancel and discard the in-flight result without saving it");
+        if (action == 2) {
+            check(until([&] { return caption(GetDlgItem(window, TranslationName)).empty(); }), "Finish switching services");
+            wait_for_service(window);
+        }
+        if (action == 3) check(settings.open(3), "Return to Models & services");
+        if (action + 1 < actions) check(caption(GetDlgItem(window, TestTranslation)) == L"Test and enable", "Restore the test action");
+    }
+    server.join();
+}
+} // namespace
+
+int main() {
+    const bool desktop = GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0) != 0;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (FAILED(OleInitialize(nullptr))) return 2;
+    struct Ole { ~Ole() { OleUninitialize(); } } ole;
+    WSADATA data{};
+    if (WSAStartup(MAKEWORD(2, 2), &data)) return 2;
+    struct Network { ~Network() { WSACleanup(); } } network;
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES | ICC_TAB_CLASSES};
+    if (!InitCommonControlsEx(&controls)) return 2;
+    try {
+        IsolatedPreferences isolation;
+        isolation.open();
+        connection_status(false, desktop);
+        connection_status(true, desktop);
+        cancel_connection_test();
+        std::puts("Bilingual translation settings test passed at 100% and simulated 150% DPI");
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}

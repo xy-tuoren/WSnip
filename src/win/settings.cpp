@@ -42,6 +42,7 @@ Settings::Settings(HWND host, Preferences& preferences, const HotkeyRegistration
       selected_service_(preferences.translation_profiles.primary) {}
 
 Settings::~Settings() {
+    pending_test_.reset();
     pending_models_.reset();
     if (hwnd_) DestroyWindow(hwnd_);
     if (font_) DeleteObject(font_);
@@ -127,7 +128,9 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NOTIFY: {
         const auto& notice = *reinterpret_cast<const NMHDR*>(lp);
         if (notice.hwndFrom == tab_ && notice.code == TCN_SELCHANGE) {
-            selected_tab_ = std::max(0, TabCtrl_GetCurSel(tab_));
+            const auto selected = std::max(0, TabCtrl_GetCurSel(tab_));
+            if (selected != selected_tab_) cancel_translation_test();
+            selected_tab_ = selected;
             PostMessageW(hwnd_, WM_APP + 41, 0, 0);
         }
         if (!building_ && notice.code == UDN_DELTAPOS &&
@@ -140,6 +143,7 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     }
     case WM_APP + 41: build(); SetFocus(tab_); return 0;
+    case translation_test_finished: finish_translation_test(wp); return 0;
     case translation_models_finished: finish_translation_model_fetch(); return 0;
     case choose_translation_service: {
         if (selected_tab_ != 3 || closing_) return 0;
@@ -251,6 +255,7 @@ void Settings::build(bool keep_draft) {
     building_ = true;
     const bool keep_translation_draft = keep_draft && selected_tab_ == 3 && GetDlgItem(hwnd_, TranslationEndpoint);
     if (!keep_translation_draft) {
+        pending_test_.reset();
         pending_models_.reset();
         draft_models_ = {};
         saved_models_ = {};
@@ -510,6 +515,7 @@ void Settings::command(int id, int notice, HWND control) {
         return;
     }
     if (id == TranslationServiceId && notice == CBN_SELCHANGE) {
+        cancel_translation_test();
         PostMessageW(hwnd_, choose_translation_service, 0, 0);
         return;
     }
@@ -583,6 +589,7 @@ void Settings::command(int id, int notice, HWND control) {
 void Settings::close() {
     if (closing_) return;
     closing_ = true;
+    pending_test_.reset();
     pending_models_.reset();
     if (hwnd_) {
         SetFocus(hwnd_);

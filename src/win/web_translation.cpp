@@ -105,7 +105,7 @@ bool read_deeplx(json::IJsonObject& root, std::span<const std::wstring> blocks, 
 
 BlockTranslation request_web_translation(const TranslationProfile& profile, const ServiceUrl& endpoint,
                                          std::span<const std::wstring> blocks, std::string_view from,
-                                         std::string_view to, std::stop_token stop) {
+                                         std::string_view to, std::stop_token stop, std::wstring_view key) {
     const bool google = profile.protocol == TranslationProtocol::GoogleDirect;
     const auto batch_limit = google ? google_batch_chars : dlx_batch_chars;
     std::vector<std::string> source;
@@ -123,12 +123,10 @@ BlockTranslation request_web_translation(const TranslationProfile& profile, cons
     TranslationSecret headers;
     if (google) headers.value = L"Content-Type: application/x-www-form-urlencoded; charset=utf-8\r\nAccept: application/json\r\n";
     else {
-        TranslationSecret key;
-        load_translation_key(profile, key);
-        if (!valid_translation_key(key.value)) return {{TranslateStatus::InvalidProfile}, {}};
-        headers.value.reserve(112 + key.value.size());
+        if (!valid_translation_key(key)) return {{TranslateStatus::InvalidProfile}, {}};
+        headers.value.reserve(112 + key.size());
         headers.value = L"Content-Type: application/json; charset=utf-8\r\nAccept: application/json\r\n";
-        if (!key.value.empty()) headers.value.append(L"Authorization: Bearer ").append(key.value).append(L"\r\n");
+        if (!key.empty()) headers.value.append(L"Authorization: Bearer ").append(key).append(L"\r\n");
     }
     const JsonApartment apartment;
     if (!apartment.available()) return {};

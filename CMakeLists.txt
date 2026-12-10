@@ -128,7 +128,20 @@ target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windows
 target_compile_definitions(wsnip_win PRIVATE WSNIP_VERSION=L"${PROJECT_VERSION}")
 target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 
+set(wsnip_settings_sources
+    src/win/filename_settings.cpp
+    src/win/formula_settings.cpp
+    src/win/model_picker.cpp
+    src/win/ocr_service_settings.cpp
+    src/win/settings.cpp
+    src/win/settings_canvas_shortcuts.cpp
+    src/win/settings_shortcuts.cpp
+    src/win/settings_tools.cpp
+    src/win/settings_translation.cpp
+)
+
 add_executable(WSnip WIN32
+    ${wsnip_settings_sources}
     src/win/app.cpp
     src/win/brief_notice.cpp
     src/win/collage_jobs.cpp
@@ -139,8 +152,6 @@ add_executable(WSnip WIN32
     src/win/clip_playback.cpp
     src/win/clip_previews.cpp
     src/win/clip_snapshot.cpp
-    src/win/filename_settings.cpp
-    src/win/formula_settings.cpp
     src/win/history_menu.cpp
     src/win/history_preview.cpp
     src/win/input_translation.cpp
@@ -155,8 +166,6 @@ add_executable(WSnip WIN32
     src/win/overlay_watermark.cpp
     src/win/overlay_window.cpp
     src/win/long_shot.cpp
-    src/win/model_picker.cpp
-    src/win/ocr_service_settings.cpp
     src/win/ocr_window.cpp
     src/win/ocr_window_recognition.cpp
     src/win/ocr_window_translation.cpp
@@ -174,11 +183,6 @@ add_executable(WSnip WIN32
     src/win/quick_preview.cpp
     src/win/selection_bubble.cpp
     src/win/shelf.cpp
-    src/win/settings.cpp
-    src/win/settings_canvas_shortcuts.cpp
-    src/win/settings_shortcuts.cpp
-    src/win/settings_tools.cpp
-    src/win/settings_translation.cpp
     src/win/translate_window.cpp
     src/win/translate_window_dictionary.cpp
     src/win/translate_window_history.cpp
@@ -325,9 +329,17 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipOcrReviewTests PROPERTIES TIMEOUT 55 SKIP_RETURN_CODE 77 LABELS desktop)
     add_test(NAME WSnipOcrReviewMessageTests COMMAND WSnipOcrReviewTests --messages-only)
     set_tests_properties(WSnipOcrReviewMessageTests PROPERTIES TIMEOUT 55)
+    add_executable(WSnipTranslationSettingsTests tests/translation_settings.cpp ${wsnip_settings_sources})
+    target_include_directories(WSnipTranslationSettingsTests PRIVATE resources)
+    target_link_libraries(WSnipTranslationSettingsTests PRIVATE wsnip_win comctl32 comdlg32 imm32 oleacc ws2_32)
+    if(MINGW)
+        target_link_options(WSnipTranslationSettingsTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipTranslationSettingsTests COMMAND WSnipTranslationSettingsTests)
+    set_tests_properties(WSnipTranslationSettingsTests PROPERTIES TIMEOUT 35)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipTranslationSettingsTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

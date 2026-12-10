@@ -147,9 +147,8 @@ bool valid_webhook_credential(std::wstring_view credential) {
 
 BlockTranslation request_webhook(const TranslationProfile& profile, const ServiceUrl& endpoint,
                                  std::span<const std::wstring> blocks, std::string_view from,
-                                 std::string_view to, std::stop_token stop) {
-    TranslationSecret key, headers;
-    load_translation_key(profile, key);
+                                 std::string_view to, std::stop_token stop, std::wstring_view key) {
+    TranslationSecret headers;
     const JsonApartment apartment;
     if (!apartment.available()) return {};
     const auto factory = service_json_factory();
@@ -163,7 +162,7 @@ BlockTranslation request_webhook(const TranslationProfile& profile, const Servic
     if (!expand_body(body_text, input, from, to, body)) return {{TranslateStatus::Limit}, {}};
     if (!parse_json_value(*factory.Get(), wide(body))) return {{TranslateStatus::InvalidProfile}, {}};
 
-    if (!build_headers(*factory.Get(), key.value, headers)) return {{TranslateStatus::InvalidProfile}, {}};
+    if (!build_headers(*factory.Get(), key, headers)) return {{TranslateStatus::InvalidProfile}, {}};
     std::string response;
     const auto sent = post_service(endpoint, headers.value, body, response_limit, stop,
         [&](std::string_view bytes, bool streaming) { if (!streaming) response.append(bytes); return !streaming; });
