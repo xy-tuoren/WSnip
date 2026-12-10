@@ -1,10 +1,12 @@
 #pragma once
 
 #include <windows.h>
-#include <uiautomationclient.h>
 #include <optional>
 #include <stop_token>
 #include <string>
+
+struct IUIAutomation;
+struct IUIAutomationElement;
 
 namespace wsnip::win {
 

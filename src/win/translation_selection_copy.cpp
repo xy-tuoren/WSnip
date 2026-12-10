@@ -4,6 +4,8 @@
 #include "win/translation_service.hpp"
 #include "win/graphics.hpp"
 
+#include <ole2.h>
+#include <uiautomationclient.h>
 #include <roapi.h>
 #include <winstring.h>
 #include <windows.applicationmodel.datatransfer.h>
