@@ -207,6 +207,133 @@ void terminal_repeats() {
     run_track(page, both, "terminal fast reversal across initial frame");
 }
 
+struct PanelPage {
+    Page page;
+    int left;
+    int right;
+    int panel_end;
+    bool highlight;
+
+    Image frame(int offset) const {
+        auto image = page.frame(offset);
+        const int push = std::max(0, offset + page.content_height() - panel_end);
+        if (push >= page.content_height()) return image;
+        // The directory has unique labels and the selected section changes with scrolling.
+        const auto panel = [&](int x, int width) {
+            if (!width) return;
+            Image directory(width, page.content_height(), 0xffe8ebee);
+            const int line_x = x ? 0 : width - 1;
+            fill(directory, {line_x, 0, line_x + 1, directory.height()}, 0xffa1a5ab);
+            if (highlight) {
+                const int top = 13 + (offset / 37 % 7) * 23;
+                fill(directory, {6, top, width - 6, top + 28}, 0xffb0ceef);
+            }
+            for (int i = 0; i < 8; ++i) line(directory, {12, 17 + i * 23}, 3 + i % 5, 333 + i * 11, 0xff3b444d);
+            for (int y = 0; y + push < directory.height(); ++y)
+                std::copy_n(directory.row(y + push), width, image.row(y + page.header.height()) + x);
+        };
+        panel(0, left);
+        panel(right, page.pixels.width() - right);
+        return image;
+    }
+
+    Image expected(int first, int last, int anchor) const {
+        auto result = page.expected(first, last);
+        auto initial = frame(anchor);
+        const int y = page.header.height() + anchor - first;
+        const int width = result.width();
+        for (int r = 0; r < page.content_height(); ++r) {
+            const auto pixels = initial.row(r + page.header.height());
+            std::copy_n(pixels, left, result.row(y + r));
+            std::copy(pixels + right, pixels + width, result.row(y + r) + right);
+        }
+        return result;
+    }
+};
+
+PanelPage panel_page(bool left, bool right, bool highlight, bool header_footer, bool pushed = false) {
+    constexpr int width = 480, height = 1380;
+    const int panel_end = pushed ? 980 : height;
+    Page page{Image(width, height, 0xfffafafa), 272,
+              header_footer ? banner(width, 30, 0xffe0ccd0, 0xff222222, 341) : Image{},
+              header_footer ? banner(width, 32, 0xff303235, 0xffdddddd, 457) : Image{}};
+    const int middle_left = left ? 103 : 0, middle_right = right ? 374 : width;
+    fill(page.pixels, {0, 0, middle_left, panel_end}, 0xffe8ebee);
+    fill(page.pixels, {middle_right, 0, width, panel_end}, 0xffe8ebee);
+    if (left) fill(page.pixels, {middle_left - 1, 0, middle_left, panel_end}, 0xffa1a5ab);
+    if (right) fill(page.pixels, {middle_right, 0, middle_right + 1, panel_end}, 0xffa1a5ab);
+    for (int i = 0, y = 13; y + 10 < panel_end; ++i, y += 18 + (i * 7 % 12))
+        line(page.pixels, {middle_left + 20 + (i % 4) * 9, y}, 10 + i * 11 % 11, 840 + i * 97, 0xff38393c);
+    if (pushed) {
+        fill(page.pixels, {0, panel_end, width, panel_end + 4}, 0xff849ab7);
+        for (int i = 0, y = panel_end + 10; y + 10 < height; ++i, y += 19 + (i * 7 % 12))
+            line(page.pixels, {8 + i % 6, y}, 40 + i % 8, 1771 + i * 11, 0xff32383a);
+    }
+    return {std::move(page), middle_left, middle_right, panel_end, highlight};
+}
+
+void side_panels() {
+    for (const auto& example : {std::array{1, 0, 0, 0, 0}, std::array{0, 1, 1, 0, 0},
+                                std::array{1, 1, 1, 1, 0}, std::array{1, 0, 1, 1, 1}}) {
+        const auto [left, right, highlight, chrome, sideways] = example;
+        const auto viewport = panel_page(left, right, highlight, chrome);
+        const bool two_directions = left && (right || sideways);
+        const int anchor = two_directions ? 508 : 0;
+        std::vector<int> offsets{anchor, anchor};
+        if (two_directions) glide(offsets, 0, {46, 57, 33}, 0.82);
+        glide(offsets, viewport.page.end(), {42, 57, 36}, 0.84);
+        const auto axis = sideways ? ScrollAxis::Horizontal : ScrollAxis::Vertical;
+        ScrollStitcher stitch(axis);
+        for (const auto offset : offsets) {
+            auto frame = viewport.frame(offset);
+            stitch.ingest(sideways ? transpose(frame) : std::move(frame));
+            require(stitch.position() == offset - anchor,
+                    std::string("track document with sticky panels at ") + std::to_string(offset));
+        }
+        const auto expected = viewport.expected(0, viewport.page.end(), anchor);
+        const auto image = stitch.finish();
+        check_image(sideways ? transpose(image) : image, expected, "keep each sticky directory once");
+        const auto preview = stitch.preview(expected.width(), expected.height());
+        check_image(sideways ? transpose(preview.image) : preview.image, expected, "preview matches the cleaned export");
+        require(stitch.undo(), "undo the last addition to a document with a sticky directory");
+        const int previous_end = stitch.output_size().x == expected.width() && !sideways
+            ? stitch.output_size().y - viewport.page.height : stitch.output_size().x - viewport.page.height;
+        const auto after = stitch.finish();
+        check_image(sideways ? transpose(after) : after, viewport.expected(0, previous_end, anchor), "undo keeps the directory anchored");
+    }
+}
+
+void panels_at_document_end() {
+    const auto viewport = panel_page(true, false, false, false, true);
+    std::vector<int> offsets{0};
+    glide(offsets, viewport.page.end(), {43, 57, 39}, 0.82);
+    ScrollStitcher stitch;
+    for (const auto offset : offsets) {
+        stitch.ingest(viewport.frame(offset));
+        require(stitch.position() == offset, "follow the directory being pushed out by the document footer");
+    }
+    check_image(stitch.finish(), viewport.expected(0, viewport.page.end(), 0),
+                "preserve the first full-width footer row after the fixed directory");
+}
+
+void revisit_with_side_panels() {
+    const auto viewport = panel_page(true, true, true, true);
+    std::vector<int> offsets{0};
+    const auto end = viewport.page.end();
+    glide(offsets, end, {42, 57, 36}, 0.84);
+    ScrollStitcher stitch;
+    for (const auto offset : offsets) {
+        stitch.ingest(viewport.frame(offset));
+        require(stitch.position() == offset, "reach the end of a document with two side panels");
+    }
+    const int target = end - viewport.page.height - 75;
+    require(stitch.ingest(viewport.frame(target)) == ScrollStep::Revisited && stitch.position() == target,
+            "recover a non-overlapping revisit despite both directory highlights changing");
+    require(stitch.ingest(viewport.frame(target + 34)) == ScrollStep::Revisited && stitch.position() == target + 34,
+            "continue following the document after the revisit");
+    check_image(stitch.finish(), viewport.expected(0, end, 0), "a revisit leaves the assembled page intact");
+}
+
 void long_shot_layout() {
     for (int dpi : {96, 144, 192}) {
         const Rect monitor{-1920, -130, 0, 930};
@@ -285,7 +412,9 @@ void session_state() {
 
 int main() {
     int failures = 0;
-    for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, long_shot_layout, annotation_viewport, session_state}) {
+    for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, side_panels, panels_at_document_end,
+                            revisit_with_side_panels,
+                            long_shot_layout, annotation_viewport, session_state}) {
         try { test(); }
         catch (const std::exception& error) { ++failures; std::cerr << error.what() << '\n'; }
     }

@@ -68,15 +68,17 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
 
     Frame current(std::move(pixels));
     const bool initial_span = span_.first == span_.last;
-    const auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span);
+    const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
+    const auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets);
     if (next) {
         if (initial_span && next->displacement && (next->fixed.top || next->fixed.bottom)) configure_margins(next->fixed);
         const auto offset = position_ + next->displacement;
         lost_.reset();
-        return commit(std::move(current), offset);
+        return commit(std::move(current), offset, next->panels);
     }
     if (const auto known = find_nearby(current)) {
         lost_.reset();
+        panels_.clear_candidates();
         return commit(std::move(current), *known);
     }
     if (lost_) {
@@ -88,7 +90,7 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
                 lost_.reset();
                 const auto first = commit(std::move(gap), position_ + *blank);
                 if (first == ScrollStep::Limit || first == ScrollStep::LostOverlap) return first;
-                const auto second = commit(std::move(current), position_ + stable->displacement);
+                const auto second = commit(std::move(current), position_ + stable->displacement, stable->panels);
                 return second == ScrollStep::Revisited && first == ScrollStep::Extended ? first : second;
             }
         }
@@ -97,7 +99,7 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
     return ScrollStep::LostOverlap;
 }
 
-ScrollStep ScrollStitcher::commit(Frame frame, int offset) {
+ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::PanelGaps& gaps) {
     const int first = std::min(span_.first, offset), last = std::max(span_.last, offset);
     const auto candidate = static_cast<uint64_t>(last - first) + height_;
     if (candidate > static_cast<uint64_t>(max_length_) || candidate * width_ > max_pixels_) return ScrollStep::Limit;
@@ -106,7 +108,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset) {
         return ScrollStep::LostOverlap;
     const bool extends = first != span_.first || last != span_.last;
     if (extends) {
-        undo_.push_back(span_);
+        undo_.push_back({span_, panels_.snapshot()});
         if (undo_.size() > 100) undo_.pop_front();
     }
     if (first < span_.first)
@@ -115,6 +117,8 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset) {
         const int old_end = span_.last + body_end;
         strips_.emplace(old_end, frame.image.crop({0, old_end - offset, width_, body_end}));
     }
+    panels_.observe(*previous_, frame, fixed_, gaps, position_, offset,
+                    {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end});
     span_ = {first, last};
     repair_overlap(frame, offset);
     if (offset != position_) motion_ = offset - position_;
@@ -149,18 +153,36 @@ const uint32_t* ScrollStitcher::output_row(int y) const {
     return body_row(y + span_.first);
 }
 
+std::array<scroll_detail::ScrollPanels::Row, 2> ScrollStitcher::output_panels(int y) const {
+    const int body_end = span_.last - span_.first + height_ - fixed_.bottom;
+    return y >= fixed_.top && y < body_end ? panels_.rows(y + span_.first)
+                                           : std::array<scroll_detail::ScrollPanels::Row, 2>{};
+}
+
 std::optional<int> ScrollStitcher::find_nearby(const Frame& frame) const {
     if (span_.first >= span_.last) return {};
     const int w = scroll_detail::scrollbar_start(width_);
     int probe = -1, diversity = 0;
     const auto frame_top = fixed_.top;
     const auto frame_end = height_ - fixed_.bottom;
+    const auto insets = panels_.insets(width_, span_.first + frame_top, span_.last + frame_end);
+    const auto mask = scroll_detail::document_bands(width_, insets);
     for (int y = frame_top; y < frame_end; ++y) {
         int detail = 0;
-        for (const auto& band : frame.rows[y]) detail += band.range;
+        for (int band = 0; band < scroll_detail::bands; ++band)
+            if (!mask || (mask & (1u << band))) detail += frame.rows[y][band].range;
         if (detail > diversity) { probe = y; diversity = detail; }
     }
     if (probe < 0 || diversity < 28) return {};
+    const auto already_stored = [&](int doc_y, int frame_y) {
+        const auto read = body_row(doc_y);
+        if (!read) return false;
+        const auto panels = panels_.insets(width_, doc_y, doc_y + 1);
+        const int end = std::min(w, width_ - panels.right);
+        const auto incoming = frame.image.row(frame_y);
+        if (end - panels.left < width_ * 3 / 10) return equal_rows(read, incoming, w);
+        return equal_rows(read + panels.left, incoming + panels.left, end - panels.left);
+    };
     const int look = height_ * 2;
     const int low = std::max(span_.first, position_ - look);
     const int high = std::min(span_.last, position_ + look);
@@ -168,12 +190,10 @@ std::optional<int> ScrollStitcher::find_nearby(const Frame& frame) const {
     for (int deviation = 0; deviation <= std::max(expect - low, high - expect); ++deviation) {
         for (const int candidate : {expect - deviation, expect + deviation}) {
             if (candidate < low || candidate > high) continue;
-            const auto reference = body_row(candidate + probe);
-            if (!reference || !equal_rows(reference, frame.image.row(probe), w)) continue;
+            if (!already_stored(candidate + probe, probe)) continue;
             int differences = 0;
             for (int y = frame_top; y < frame_end; ++y) {
-                const auto line = body_row(candidate + y);
-                if (!line || !equal_rows(line, frame.image.row(y), w)) {
+                if (!already_stored(candidate + y, y)) {
                     if (++differences > 1) break;
                 }
             }
@@ -210,7 +230,8 @@ Image ScrollStitcher::known_frame(int offset) const {
 
 bool ScrollStitcher::undo() {
     if (undo_.empty()) return false;
-    span_ = undo_.back();
+    span_ = undo_.back().span;
+    panels_.restore(std::move(undo_.back().panels));
     undo_.pop_back();
     crop_body(span_.first + fixed_.top, span_.last + height_ - fixed_.bottom);
     position_ = std::clamp(position_, span_.first, span_.last);
@@ -243,10 +264,18 @@ ScrollPreview ScrollStitcher::preview(int cross_pixels, int along_pixels) const 
     const int along = std::max(1, std::min(along_pixels, static_cast<int>(std::lround(rows * scale))));
     Image sampled(cross, along);
     for (int y = 0; y < along; ++y) {
-        const auto* read = output_row(start + static_cast<int>(static_cast<int64_t>(y) * rows / along));
+        const int source_y = start + static_cast<int>(static_cast<int64_t>(y) * rows / along);
+        const auto* read = output_row(source_y);
         if (!read) continue;
         auto* write = sampled.row(y);
-        for (int x = 0; x < cross; ++x) write[x] = read[static_cast<int>(static_cast<int64_t>(x) * width_ / cross)];
+        const auto sample_x = [&](int x) { return static_cast<int>(static_cast<int64_t>(x) * width_ / cross); };
+        for (int x = 0; x < cross; ++x) write[x] = read[sample_x(x)];
+        for (const auto& panel : output_panels(source_y)) {
+            if (panel.pixels.empty()) continue;
+            const auto left = (static_cast<int64_t>(panel.x) * cross + width_ - 1) / width_;
+            const auto right = (static_cast<int64_t>(panel.x + panel.pixels.size()) * cross + width_ - 1) / width_;
+            for (int x = static_cast<int>(left); x < right; ++x) write[x] = panel.pixels[sample_x(x) - panel.x];
+        }
     }
     const int top = std::clamp(static_cast<int>(std::lround((view.top - start) * scale)), 0, along - 1);
     const int bottom = std::clamp(static_cast<int>(std::lround((view.bottom - start) * scale)), top + 1, along);
@@ -265,14 +294,19 @@ Image ScrollStitcher::finish() const {
     const int length = height_ + span_.last - span_.first;
     if (axis_ == ScrollAxis::Vertical) {
         Image result(width_, length);
-        for (int y = 0; y < length; ++y)
+        for (int y = 0; y < length; ++y) {
             if (const auto* row = output_row(y)) std::copy_n(row, width_, result.row(y));
+            for (const auto& panel : output_panels(y))
+                if (!panel.pixels.empty()) std::copy(panel.pixels.begin(), panel.pixels.end(), result.row(y) + panel.x);
+        }
         return result;
     }
     Image result(length, width_);
     for (int y = 0; y < length; ++y) {
         if (const auto* row = output_row(y))
             for (int x = 0; x < width_; ++x) result.row(x)[y] = row[x];
+        for (const auto& panel : output_panels(y))
+            for (size_t x = 0; x < panel.pixels.size(); ++x) result.row(panel.x + static_cast<int>(x))[y] = panel.pixels[x];
     }
     return result;
 }

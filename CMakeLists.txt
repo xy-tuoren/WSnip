@@ -46,6 +46,7 @@ add_library(wsnip_core STATIC
     src/core/recording.cpp
     src/core/recording_overlay.cpp
     src/core/scroll_match.cpp
+    src/core/scroll_panels.cpp
     src/core/scroll_stitcher.cpp
     src/core/sensitive_text.cpp
     src/core/visual_snap.cpp

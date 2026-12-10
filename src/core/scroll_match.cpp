@@ -1,4 +1,4 @@
-#include "core/scroll_match.hpp"
+#include "core/scroll_panels.hpp"
 
 #include <cmath>
 #include <limits>
@@ -152,6 +152,16 @@ Candidate verify(const std::vector<RowEntry>& a, const std::vector<RowEntry>& b,
 
 int scrollbar_start(int width) { return std::max(1, width - std::clamp(width / 18, 10, 42)); }
 
+unsigned document_bands(int width, PanelInsets insets) {
+    const int sampled_width = scrollbar_start(width);
+    const int right = width - insets.right;
+    unsigned mask = 0;
+    for (int band = 0; band < bands; ++band)
+        if (band * sampled_width / bands >= insets.left && (band + 1) * sampled_width / bands <= right)
+            mask |= 1u << band;
+    return mask;
+}
+
 Frame::Frame(Image pixels) : image(std::move(pixels)) {
     const int width = scrollbar_start(image.width());
     rows.resize(image.height());
@@ -174,9 +184,9 @@ Frame::Frame(Image pixels) : image(std::move(pixels)) {
     }
 }
 
-std::optional<Match> match(const Frame& a, const Frame& b, Margins locked, int predicted, bool detect_fixed) {
-    const auto active = active_bands(a, b);
-    if (!active) return Match{0, locked};
+namespace {
+std::optional<Match> match_bands(const Frame& a, const Frame& b, Margins locked, int predicted, bool detect_fixed,
+                                 unsigned active) {
     const int height = a.image.height();
     const Margins detected = detect_fixed
         ? Margins{fixed_edge(a, b, active, false), fixed_edge(a, b, active, true)} : Margins{};
@@ -217,7 +227,43 @@ std::optional<Match> match(const Frame& a, const Frame& b, Margins locked, int p
         if (checked.score < best.score) best = checked;
     }
     if (!std::isfinite(best.score)) return {};
-    return Match{best.dy, best.dy == 0 ? locked : fixed};
+    return Match{best.dy, best.dy == 0 ? locked : fixed, {}};
+}
+} // namespace
+
+std::optional<Match> match(const Frame& a, const Frame& b, Margins locked, int predicted, bool detect_fixed,
+                           PanelInsets insets) {
+    const auto active = active_bands(a, b);
+    if (!active) return Match{0, locked, {}};
+    if (auto result = match_bands(a, b, locked, predicted, detect_fixed, active)) {
+        result->panels = detect_panels(a, b, result->fixed, result->displacement);
+        return result;
+    }
+    if (a.image.width() < 160) return {};
+    if (insets.left || insets.right) {
+        if (const auto document = document_bands(a.image.width(), insets) & active; document && document != active) {
+            auto result = match_bands(a, b, locked, predicted, detect_fixed, document);
+            if (result && body_matches(a, b, result->fixed, result->displacement, insets)) {
+                result->panels = detect_panels(a, b, result->fixed, result->displacement);
+                return result;
+            }
+        } else if (!document && body_matches(a, b, locked, 0, insets)) {
+            return Match{0, locked, {}};
+        }
+    }
+    // A moving highlight or independent scroll in a sidebar can spoil full-row votes.
+    // Recover a candidate inside the document, then confirm both its sidebars and its body.
+    unsigned attempted = active;
+    for (const auto mask : {0x0ff0u, 0x03c0u, 0x07ffu, 0xffe0u}) {
+        const auto interior = active & mask;
+        if (!interior || interior == attempted || interior == active) continue;
+        attempted = interior;
+        auto result = match_bands(a, b, locked, predicted, detect_fixed, interior);
+        if (!result) continue;
+        result->panels = detect_panels(a, b, result->fixed, result->displacement);
+        if (result->panels[0] || result->panels[1]) return result;
+    }
+    return {};
 }
 
 std::optional<int> infer_blank_displacement(const Frame& a, const Frame& b, Margins locked, int predicted) {

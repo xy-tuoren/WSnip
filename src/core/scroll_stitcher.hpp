@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/scroll_match.hpp"
+#include "core/scroll_panels.hpp"
 
 #include <deque>
 #include <map>
@@ -34,11 +34,13 @@ private:
     using Frame = scroll_detail::Frame;
     using Margins = scroll_detail::Margins;
     struct Span { int first; int last; };
+    struct UndoStep { Span span; scroll_detail::ScrollPanels::Snapshot panels; };
 
-    ScrollStep commit(Frame frame, int offset);
+    ScrollStep commit(Frame frame, int offset, const scroll_detail::PanelGaps& gaps = {});
     void configure_margins(Margins fixed);
     const uint32_t* body_row(int y) const;
     const uint32_t* output_row(int y) const;
+    std::array<scroll_detail::ScrollPanels::Row, 2> output_panels(int y) const;
     void crop_body(int first, int end);
     void repair_overlap(const Frame& current, int offset);
     std::optional<int> find_nearby(const Frame& frame) const;
@@ -58,7 +60,8 @@ private:
     std::map<int, Image> strips_;
     Image header_;
     Image footer_;
-    std::deque<Span> undo_;
+    scroll_detail::ScrollPanels panels_;
+    std::deque<UndoStep> undo_;
     std::optional<Frame> previous_;
     std::optional<Frame> lost_;
 };
