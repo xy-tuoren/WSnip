@@ -138,4 +138,26 @@ void show_diagnostic_report(HWND owner, const Preferences& prefs) {
         diagnostic_dialog, reinterpret_cast<LPARAM>(&report));
 }
 
+std::wstring service_test_excerpt(std::wstring sample, size_t limit) {
+    size_t output = 0;
+    for (size_t index = 0; index < sample.size(); ++index) {
+        auto ch = sample[index];
+        if (ch == L'\r' && index + 1 < sample.size() && sample[index + 1] == L'\n') ++index;
+        if (ch < L' ' || (ch >= 0x7f && ch <= 0x9f) || (ch >= 0x2028 && ch <= 0x202e) ||
+            (ch >= 0x2066 && ch <= 0x2069)) ch = L' ';
+        sample[output++] = ch;
+    }
+    sample.resize(output);
+    const auto first = sample.find_first_not_of(L' ');
+    if (first == sample.npos || !limit) return {};
+    const auto length = sample.find_last_not_of(L' ') - first + 1;
+    auto excerpt = sample.substr(first, std::min(length, limit));
+    if (length > limit) {
+        // Keep the UTF-16 pair together at the truncation boundary.
+        if (excerpt.back() >= 0xd800 && excerpt.back() <= 0xdbff) excerpt.pop_back();
+        excerpt += L'…';
+    }
+    return excerpt;
+}
+
 } // namespace wsnip::win

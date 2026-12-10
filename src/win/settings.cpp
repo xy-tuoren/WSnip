@@ -43,6 +43,7 @@ Settings::Settings(HWND host, Preferences& preferences, const HotkeyRegistration
       selected_service_(preferences.translation_profiles.primary) {}
 
 Settings::~Settings() {
+    pending_recognition_test_.reset();
     pending_test_.reset();
     pending_models_.reset();
     if (hwnd_) DestroyWindow(hwnd_);
@@ -130,7 +131,10 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
         const auto& notice = *reinterpret_cast<const NMHDR*>(lp);
         if (notice.hwndFrom == tab_ && notice.code == TCN_SELCHANGE) {
             const auto selected = std::max(0, TabCtrl_GetCurSel(tab_));
-            if (selected != selected_tab_) cancel_translation_test();
+            if (selected != selected_tab_) {
+                cancel_translation_test();
+                if (selected_tab_ == 2) cancel_recognition_test();
+            }
             selected_tab_ = selected;
             PostMessageW(hwnd_, WM_APP + 41, 0, 0);
         }
@@ -145,6 +149,7 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_APP + 41: build(); SetFocus(tab_); return 0;
     case translation_test_finished: finish_translation_test(wp); return 0;
+    case recognition_test_finished: finish_recognition_test(wp); return 0;
     case translation_models_finished: finish_translation_model_fetch(); return 0;
     case choose_translation_service: {
         if (selected_tab_ != 3 || closing_) return 0;
@@ -254,6 +259,7 @@ bool Settings::commit_capture_number(HWND field, int step) {
 
 void Settings::build(bool keep_draft) {
     building_ = true;
+    if (selected_tab_ != 2) cancel_recognition_test();
     const bool keep_translation_draft = keep_draft && selected_tab_ == 3 && GetDlgItem(hwnd_, TranslationEndpoint);
     if (!keep_translation_draft) {
         pending_test_.reset();
@@ -372,6 +378,7 @@ void Settings::build(bool keep_draft) {
         label(L"离线识字语言", L"Offline OCR language", {38, 181, 260, 209});
         choice(OcrLanguageId, {287, 182, 535, 309}, {prefs_.label(L"跟随 Windows", L"Follow Windows"),
             prefs_.label(L"简体中文", L"Chinese (Simplified)"), L"English"}, static_cast<int>(prefs_.ocr_language));
+        button(TestOcr, L"测试识字", L"Test OCR", {544, 181, 708, 209});
         label(L"默认云引擎会自动上传当前图片。按住 Alt 可临时切换识字展示方式。",
               L"Default cloud engines receive images automatically. Hold Alt to switch OCR presentation.", {38, 214, 703, 239});
         const bool automatic = prefs_.ocr_presentation == OcrPresentation::Automatic;
@@ -389,6 +396,7 @@ void Settings::build(bool keep_draft) {
         label(L"再按一次回填热键可取消。", L"Press the replace shortcut again to cancel.", {38, y + 33, 367, y + 61});
         check(SelectionBubbleId, L"划词后显示悬浮译标", L"Show a translation button after selecting text",
               {374, y + 33, 709, y + 61}, prefs_.selection_bubble);
+        build_recognition_test_status();
     } else {
         build_translation_form(service, key);
     }
@@ -418,8 +426,10 @@ void Settings::paint() {
         pen.round(version, static_cast<float>(units(6)), palette.hover);
         pen.centered(version, L"v" + std::wstring(installed_release_version()), static_cast<float>(units(11)), palette.muted, true);
         pen.line({units(18), units(486)}, {units(728), units(486)}, palette.edge);
-        pen.text({units(188), units(505)}, prefs_.label(L"自动保存", L"Autosaved"),
-                 static_cast<float>(units(12)), palette.muted);
+        if (selected_tab_ != 2) {
+            pen.text({units(188), units(505)}, prefs_.label(L"自动保存", L"Autosaved"),
+                     static_cast<float>(units(12)), palette.muted);
+        }
         if (FAILED(target.EndDraw())) surface_.reset();
     }
     EndPaint(hwnd_, &state);
@@ -473,7 +483,12 @@ void Settings::command(int id, int notice, HWND control) {
     if (id == IDCANCEL || (id == CloseId && notice == BN_CLICKED)) { close(); return; }
     if (notice == EN_KILLFOCUS && commit_capture_number(control)) return;
     if (selected_tab_ == 1 && shortcut_command(id, notice)) return;
+    if (notice == BN_CLICKED && (id == TestOcr || id == TestFormula)) {
+        start_recognition_test(id == TestFormula ? OcrMode::Formula : OcrMode::Text);
+        return;
+    }
     if (notice == BN_CLICKED && (id == SimpleTexSettings || id == MathpixSettings)) {
+        cancel_recognition_test();
         edit_formula_credentials(hwnd_, prefs_, id == SimpleTexSettings ? FormulaService::SimpleTex : FormulaService::Mathpix);
         load_recognition_engines(OcrMode::Formula);
         return;
@@ -505,6 +520,7 @@ void Settings::command(int id, int notice, HWND control) {
         return;
     }
     if (notice == BN_CLICKED && id == CloudOcrSettings) {
+        cancel_recognition_test();
         choose_ocr_service_settings(hwnd_, control, prefs_);
         load_recognition_engines(OcrMode::Text);
         return;
@@ -548,7 +564,11 @@ void Settings::command(int id, int notice, HWND control) {
             prefs_.ocr_presentation = static_cast<OcrPresentation>(selection);
             PostMessageW(hwnd_, WM_APP + 41, 0, 0);
         }
-        else if (id == OcrLanguageId) prefs_.ocr_language = static_cast<OcrLanguage>(selection);
+        else if (id == OcrLanguageId) {
+            const auto language = static_cast<OcrLanguage>(selection);
+            if (prefs_.ocr_language != language) cancel_recognition_test();
+            prefs_.ocr_language = language;
+        }
         else return;
     } else if (notice == BN_CLICKED) {
         if (id == SelectionBubbleId) {
@@ -616,6 +636,7 @@ bool Settings::route(MSG& message) {
 void Settings::close() {
     if (closing_) return;
     closing_ = true;
+    pending_recognition_test_.reset();
     pending_test_.reset();
     pending_models_.reset();
     if (hwnd_) {

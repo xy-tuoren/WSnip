@@ -46,6 +46,7 @@ void Settings::build_formula_settings(int top) {
     const auto formats = formula_wrap_labels(prefs_);
     choice(FormulaWrapId, {287, top + 37, 535, top + 187}, {formats[0], formats[1], formats[2], formats[3]},
            static_cast<int>(prefs_.formula_wrap));
+    button(TestFormula, L"测试公式", L"Test formula", {544, top + 36, 708, top + 64});
 }
 
 void Settings::load_recognition_engines(OcrMode mode) {
@@ -95,7 +96,11 @@ bool Settings::recognition_option_command(int id, int notice, HWND control) {
     if (static_cast<size_t>(selection) >= keys.size()) return true;
     auto& preferred = formula ? prefs_.default_formula_engine : prefs_.default_ocr_engine;
     const auto previous = std::exchange(preferred, keys[static_cast<size_t>(selection)]);
-    if (previous == preferred || prefs_.save()) return true;
+    if (previous == preferred) return true;
+    if (prefs_.save()) {
+        cancel_recognition_test();
+        return true;
+    }
     preferred = previous;
     load_recognition_engines(formula ? OcrMode::Formula : OcrMode::Text);
     MessageBoxW(hwnd_, prefs_.label(L"无法保存默认识别引擎。", L"Couldn't save the default recognition engine."),

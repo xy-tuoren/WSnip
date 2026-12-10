@@ -69,7 +69,13 @@ private:
         std::optional<TranslationTestResult> outcome;
         std::jthread worker;
     };
+    struct PendingRecognitionTest {
+        OcrMode mode{};
+        std::wstring outcome;
+        std::jthread worker;
+    };
     static constexpr UINT translation_test_finished = WM_APP + 76;
+    static constexpr UINT recognition_test_finished = WM_APP + 77;
     static constexpr UINT translation_models_finished = WM_APP + 68;
     static TranslationProtocol chosen_translation_protocol(HWND settings);
     static void read_webhook_fields(HWND settings, TranslationProfile& profile);
@@ -93,6 +99,12 @@ private:
     void close();
     void build_ocr_rules(int top);
     void build_formula_settings(int top);
+    void build_recognition_test_status();
+    void start_recognition_test(OcrMode mode);
+    void finish_recognition_test(WPARAM generation);
+    void cancel_recognition_test(bool announce = false);
+    void refresh_recognition_test_controls();
+    void set_recognition_test_status(std::wstring message);
     void load_recognition_engines(OcrMode mode);
     bool recognition_option_command(int id, int notice, HWND control);
     bool ocr_rule_command(int id, int notice, HWND control);
@@ -132,6 +144,9 @@ private:
     std::unique_ptr<PendingModels> pending_models_;
     std::unique_ptr<PendingTranslationTest> pending_test_;
     WPARAM translation_test_generation_{};
+    std::unique_ptr<PendingRecognitionTest> pending_recognition_test_;
+    WPARAM recognition_test_generation_{};
+    std::wstring recognition_test_status_;
     int dpi_{96};
     bool canvas_shortcuts_page_{};
     bool building_{};

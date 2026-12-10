@@ -51,4 +51,10 @@ std::vector<OcrEngineOption> ocr_engine_options(const Preferences& prefs, OcrMod
     return options;
 }
 
+VisionResult recognize_with_remote_engine(const RemoteOcrEngine& engine, const Image& image, OcrMode mode, std::stop_token stop) {
+    if (const auto* model = std::get_if<TranslationProfile>(&engine)) return recognize_with_model(*model, image, mode, stop);
+    if (const auto* formula = std::get_if<FormulaService>(&engine)) return recognize_with_formula_service(*formula, image, stop);
+    return recognize_with_ocr_service(std::get<OcrServiceSelection>(engine), image, stop);
+}
+
 } // namespace wsnip::win

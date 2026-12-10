@@ -148,13 +148,8 @@ void OcrWindow::start_recognition(std::optional<RemoteOcrEngine> remote, bool fa
     worker_ = std::jthread([this, hwnd = window_, image = source_, language, formula, scan_codes,
                             remote = std::move(remote), fallback_offline](std::stop_token stop) {
         if (remote) {
-            try {
-                if (const auto* model = std::get_if<TranslationProfile>(&*remote))
-                    pending_.remote = recognize_with_model(*model, *image, mode_, stop);
-                else if (const auto* service = std::get_if<FormulaService>(&*remote))
-                    pending_.remote = recognize_with_formula_service(*service, *image, stop);
-                else pending_.remote = recognize_with_ocr_service(std::get<OcrServiceSelection>(*remote), *image, stop);
-            } catch (...) { pending_.remote.emplace(); }
+            try { pending_.remote = recognize_with_remote_engine(*remote, *image, mode_, stop); }
+            catch (...) { pending_.remote.emplace(); }
             if (fallback_offline && pending_.remote->request.status != TranslateStatus::Complete && !stop.stop_requested()) {
                 pending_.remote.reset();
                 pending_.used_offline_fallback = true;

@@ -1,4 +1,5 @@
 #include "win/settings.hpp"
+#include "win/settings_tools.hpp"
 
 #include "win/messages.hpp"
 #include "win/model_picker.hpp"
@@ -546,23 +547,10 @@ void Settings::finish_translation_test(WPARAM generation) {
     }
     switch (outcome.result.status) {
     case TranslateStatus::Complete: {
-        auto& sample = outcome.sample;
-        for (auto& ch : sample) {
-            if (ch < L' ' || (ch >= 0x7f && ch <= 0x9f) || (ch >= 0x2028 && ch <= 0x202e) ||
-                (ch >= 0x2066 && ch <= 0x2069)) ch = L' ';
-        }
-        const auto first = sample.find_first_not_of(L' ');
-        if (first == sample.npos) {
+        const auto preview = service_test_excerpt(std::move(outcome.sample), 120);
+        if (preview.empty()) {
             translation_status(L"服务未返回可用的示例译文。", L"The service returned no usable sample translation.");
             return;
-        }
-        const auto length = sample.find_last_not_of(L' ') - first + 1;
-        constexpr size_t preview_limit = 120;
-        auto preview = sample.substr(first, std::min(length, preview_limit));
-        // Avoid cutting a UTF-16 surrogate pair at the preview boundary.
-        if (length > preview_limit) {
-            if (preview.back() >= 0xd800 && preview.back() <= 0xdbff) preview.pop_back();
-            preview += L'…';
         }
         const auto& profiles = prefs_.translation_profiles;
         const bool was_active = selected_service_ == profiles.primary && profiles.default_service().connection.enabled;

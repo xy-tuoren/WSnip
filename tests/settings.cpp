@@ -376,7 +376,10 @@ void default_formula_settings(bool chinese, bool desktop) {
           SendMessageW(engine, CB_GETCOUNT, 0, 0) >= 2 &&
           SendMessageW(format, CB_GETCOUNT, 0, 0) == 4 && SendMessageW(format, CB_GETCURSEL, 0, 0) == 2,
           "Use offline by default and show all four LaTeX formats");
-    check(GetNextDlgTabItem(window, format, FALSE) == GetDlgItem(window, InputTranslationTarget), "Keep the formula settings in the native Tab order");
+    const auto test = GetDlgItem(window, TestFormula);
+    check(test && GetNextDlgTabItem(window, format, FALSE) == test &&
+          GetNextDlgTabItem(window, test, FALSE) == GetDlgItem(window, InputTranslationTarget),
+          "Keep the formula format and test action in the native Tab order");
     const auto pick = [&](HWND control, int selected) {
         check(SendMessageW(control, CB_SETCURSEL, selected, 0) == selected, "Choose an item from the formula list");
         SendMessageW(window, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(control), CBN_SELENDOK), reinterpret_cast<LPARAM>(control));
@@ -411,6 +414,160 @@ void default_formula_settings(bool chinese, bool desktop) {
     check(reloaded.default_formula_engine.empty(), "Switch back to local formula recognition");
 }
 
+bool has_recognition_sample(std::string_view request, std::string_view field) {
+    // PNG signature, IHDR and the 320 x 88 dimensions, encoded as Base64.
+    constexpr auto sample_header = "iVBORw0KGgoAAAANSUhEUgAAAUAAAABY";
+    const auto at = request.find(field);
+    return at != request.npos && request.substr(at + field.size()).starts_with(sample_header);
+}
+
+void reply_ocr_sample(SOCKET client) {
+    write_all(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+                      R"({"data":{"text":"WSnip OCR\n123 & OK"}})");
+}
+
+bool is_custom_ocr_sample(std::string_view request) {
+    return request.starts_with("POST /ocr HTTP/") && has_recognition_sample(request, R"({"image":")");
+}
+
+void configure_sample_ocr(const LoopbackHttp& server) {
+    OcrServiceConfig custom;
+    custom.endpoint = server.origin() + L"/ocr";
+    custom.body = LR"({"image":"{{image_base64}}"})";
+    custom.response_path = L"data.text";
+    check(save_ocr_service_config(OcrService::Custom, custom), "Configure the loopback OCR service");
+}
+
+void recognition_samples(bool chinese, bool desktop) {
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    const HotkeyRegistrations registered{};
+    Settings settings(nullptr, prefs, registered, [](Preferences) { return PreferenceChange{}; }, [] {});
+    check(settings.open(2), "Open the recognition sample tests");
+    const auto window = settings.window();
+    if (chinese) {
+        RECT bounds{};
+        GetWindowRect(window, &bounds);
+        const auto dpi = static_cast<int>(GetDpiForWindow(window));
+        bounds.right = bounds.left + MulDiv(bounds.right - bounds.left, 144, dpi);
+        bounds.bottom = bounds.top + MulDiv(bounds.bottom - bounds.top, 144, dpi);
+        SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&bounds));
+    }
+    const auto ocr = GetDlgItem(window, TestOcr);
+    const auto formula = GetDlgItem(window, TestFormula);
+    check(ocr && formula && accessible_name(ocr) == (chinese ? L"测试识字" : L"Test OCR") &&
+          accessible_name(formula) == (chinese ? L"测试公式" : L"Test formula") &&
+          GetNextDlgTabItem(window, GetDlgItem(window, OcrLanguageId), FALSE) == ocr,
+          "Expose localized sample tests and include OCR in the native Tab order");
+    const auto status = [&] { return caption(GetDlgItem(window, RecognitionTestStatus)); };
+    const auto see = [&](std::wstring_view text) {
+        return until([&] { return status().find(text) != std::wstring::npos; }, window, &settings);
+    };
+    if (desktop) {
+        until([] { return true; }, window, &settings);
+        const auto action = GetDlgItem(window, TestOcr);
+        SetFocus(action);
+        check(GetFocus() == action, "Focus the OCR sample test");
+        check(PostMessageW(action, WM_KEYDOWN, VK_SPACE, 1) && PostMessageW(action, WM_KEYUP, VK_SPACE, 0xc0000001),
+              "Activate the focused OCR sample test through the native keyboard message route");
+    } else click(window, TestOcr);
+    const auto local_ready = chinese ? L"离线就绪" : L"Offline ready";
+    const auto missing_pack = chinese ? L"OCR 语言包" : L"Windows OCR language pack";
+    const auto local_finished = [&](const wchar_t* prefix) {
+        const bool finished = until([&] {
+            const auto text = status();
+            return text.starts_with(prefix) &&
+                (text.find(local_ready) != text.npos || (!desktop && text.find(missing_pack) != text.npos));
+        }, window, &settings);
+        if (!finished) std::fwprintf(stderr, L"Unexpected local sample status: %ls\n", status().c_str());
+        return finished;
+    };
+    check(local_finished(chinese ? L"识字测试" : L"OCR test"), "Use the Windows profile's OCR engine or offer the installed-language remedy");
+    click(window, TestFormula);
+    check(local_finished(chinese ? L"公式测试" : L"Formula test"), "Use the Windows profile's offline formula engine");
+
+    LoopbackHttp server({
+        {[](SOCKET client) { write_all(client, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); },
+         is_custom_ocr_sample},
+        {reply_ocr_sample, is_custom_ocr_sample},
+        {[](SOCKET client) {
+             write_all(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+                               R"({"choices":[{"message":{"content":"$$x^{2}+y^{2}=1$$"}}]})");
+         }, [](std::string_view request) {
+             return request.starts_with("POST /v1/chat/completions HTTP/") &&
+                 request.find("Transcribe the visible mathematical notation as LaTeX") != request.npos &&
+                 has_recognition_sample(request, "data:image/png;base64,");
+         }},
+    });
+    configure_sample_ocr(server);
+    auto& model = prefs.translation_profiles.entries.front().connection;
+    model = {true, server.origin() + L"/v1/chat/completions", L"vision-sample"};
+    check(SUCCEEDED(CoCreateGuid(&model.credential_scope)), "Assign an isolated sample model ID");
+    wchar_t model_key[39]{};
+    check(StringFromGUID2(model.credential_scope, model_key, 39) == 39, "Format the sample model ID");
+    prefs.default_ocr_engine = L"custom";
+    prefs.default_formula_engine = model_key;
+    click(window, TestOcr);
+    check(see(L"HTTP 401") && server.request_count() == 1, "Report a cloud OCR failure without falling back to offline");
+    click(window, TestOcr);
+    check(see(L"WSnip OCR 123 & OK") && status().find(L" ms") != std::wstring::npos,
+          "Show cloud OCR latency and a single-line preview with the ampersand intact");
+    click(window, TestFormula);
+    check(see(L"x^{2}+y^{2}=1") && status().find(L"$$") == std::wstring::npos && server.request_count() == 3,
+          "Send the formula sample to the model and show raw LaTeX");
+    model.enabled = false;
+    click(window, TestFormula);
+    check(see(chinese ? L"引擎不可用" : L"Engine unavailable") && server.request_count() == 3,
+          "Report that the selected model was disabled without sending an image");
+    server.join();
+}
+
+void cancel_recognition_samples() {
+    std::atomic_size_t release{};
+    std::vector<LoopbackHttp::Exchange> exchanges;
+    for (size_t i = 0; i < 3; ++i) {
+        exchanges.push_back({[&, i](SOCKET client) {
+            const auto deadline = GetTickCount64() + 4800;
+            while (release <= i && GetTickCount64() < deadline) Sleep(5);
+            reply_ocr_sample(client);
+        }, is_custom_ocr_sample});
+    }
+    LoopbackHttp server(std::move(exchanges));
+    configure_sample_ocr(server);
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.default_ocr_engine = L"custom";
+    const HotkeyRegistrations registered{};
+    Settings settings(nullptr, prefs, registered, [](Preferences) { return PreferenceChange{}; }, [] {});
+    check(settings.open(2), "Open recognition settings for cancellation");
+    const auto window = settings.window();
+    const auto status = [&] { return caption(GetDlgItem(window, RecognitionTestStatus)); };
+    for (size_t i = 0; i < 3; ++i) {
+        click(window, TestOcr);
+        check(until([&] { return server.request_count() == i + 1; }) &&
+              caption(GetDlgItem(window, TestOcr)) == L"Cancel test" && !IsWindowEnabled(GetDlgItem(window, TestFormula)),
+              "Offer cancellation and keep the other test from replacing a running test");
+        if (i == 0) {
+            click(window, TestOcr);
+            check(status().find(L"Canceled") != std::wstring::npos && IsWindowEnabled(GetDlgItem(window, TestFormula)),
+                  "Cancel the test and restore both actions");
+        } else if (i == 1) {
+            const auto engine = GetDlgItem(window, DefaultOcrEngine);
+            SendMessageW(engine, CB_SETCURSEL, 0, 0);
+            SendMessageW(window, WM_COMMAND, MAKEWPARAM(DefaultOcrEngine, CBN_SELENDOK), reinterpret_cast<LPARAM>(engine));
+            check(prefs.default_ocr_engine.empty() && caption(GetDlgItem(window, TestOcr)) == L"Test OCR",
+                  "Cancel the old request on engine change");
+            prefs.default_ocr_engine = L"custom";
+        } else {
+            check(settings.open(0) && settings.open(2), "Switch away and return without retaining the recognition test");
+        }
+        release = i + 1;
+    }
+    server.join();
+    until([] { return true; });
+    check(status() == L"Recognition tests use a built-in image.", "Do not display a late sample reply after switching tabs");
+}
+
 } // namespace
 
 int main() {
@@ -435,7 +592,10 @@ int main() {
         default_ocr_engine_settings(true, desktop);
         default_formula_settings(false, desktop);
         default_formula_settings(true, desktop);
-        std::puts("Bilingual translation service, OCR and formula settings passed at 100% and simulated 150% DPI");
+        recognition_samples(false, desktop);
+        recognition_samples(true, desktop);
+        cancel_recognition_samples();
+        std::puts("Bilingual translation service and recognition settings, including sample tests, passed at 100% and simulated 150% DPI");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
