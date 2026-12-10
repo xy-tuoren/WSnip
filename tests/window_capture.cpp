@@ -1,4 +1,5 @@
 #include "win/capture_worker.hpp"
+#include "win/desktop_duplication.hpp"
 #include "win/window_capture_frame.hpp"
 
 #include <algorithm>
@@ -37,6 +38,7 @@ struct CaptureWindow {
     bool open() {
         WNDCLASSW cls{};
         cls.hbrBackground = brush;
+        cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         cls.hInstance = instance;
         cls.lpfnWndProc = paint_window;
         cls.lpszClassName = class_name;
@@ -136,6 +138,43 @@ bool capture_fp16_window(WindowCaptureTarget target) {
     return matches;
 }
 
+bool capture_region_without_pointer(HWND target) {
+    using namespace wsnip;
+    if (!SetWindowPos(target, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) return false;
+    struct RestoreOrder {
+        HWND window;
+        ~RestoreOrder() { SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+    } restore_order{target};
+    POINT corner{64, 64};
+    if (!ClientToScreen(target, &corner)) return false;
+    const Rect region{static_cast<int>(corner.x), static_cast<int>(corner.y),
+                      static_cast<int>(corner.x + 128), static_cast<int>(corner.y + 96)};
+    if (WindowFromPoint({region.left + 26, region.top + 24}) != target) return false;
+    POINT original{};
+    if (!GetCursorPos(&original)) return false;
+    struct RestoreCursor { POINT position; ~RestoreCursor() { SetCursorPos(position.x, position.y); } } restore{original};
+    if (!SetCursorPos(region.left - 32, region.top + 24)) return false;
+    DwmFlush();
+    ScreenGrabber reference(region);
+    if (!reference.sample()) return false;
+    if (!SetCursorPos(region.left + 26, region.top + 24)) return false;
+    MSG message{};
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+    DwmFlush();
+    CURSORINFO pointer{};
+    pointer.cbSize = sizeof(pointer);
+    if (!GetCursorInfo(&pointer) || pointer.flags != CURSOR_SHOWING || !region.contains(point(pointer.ptScreenPos))) return false;
+    RegionCaptureSource source(region, RegionCaptureSource::Mode::WithoutCursor);
+    Image actual;
+    const auto state = source.sample(actual, true);
+    if (state != DesktopDuplication::State::Changed || actual.bounds() != Rect{0, 0, 128, 96}) return false;
+    const auto expected = reference.image();
+    const bool exact = std::ranges::equal(actual.pixels(), expected.pixels());
+    std::printf("Scrolling sample via %s with a visible pointer: %s\n", source.last_from_gdi() ? "GDI" : "DXGI",
+                exact ? "all pixels match" : "unexpected pixels");
+    return exact;
+}
+
 int run_fixture() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CaptureWindow target;
@@ -162,7 +201,8 @@ int run_fixture() {
     std::printf("Process handles %lu -> %lu, GDI %lu -> %lu, USER %lu -> %lu\n",
                 before.handles, after.handles, before.gdi, after.gdi, before.user, after.user);
     if (before != after) return 5;
-    return capture_fp16_window(source) ? 0 : 6;
+    if (!capture_fp16_window(source)) return 6;
+    return capture_region_without_pointer(target.window) ? 0 : 7;
 }
 
 } // namespace

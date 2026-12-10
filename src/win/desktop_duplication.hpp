@@ -20,7 +20,7 @@ struct DuplicationPointer {
 // update. Owns its device and staging texture only for the active session.
 class DesktopDuplication {
 public:
-    bool open(Rect region);
+    bool open(Rect region, bool without_cursor = false);
     enum class State { Changed, Unchanged, Unavailable };
     State read(Image& image, bool force, DuplicationPointer* pointer = nullptr);
     void close();
@@ -30,17 +30,19 @@ private:
     void update_pointer(DuplicationPointer& pointer, const DXGI_OUTDUPL_FRAME_INFO& info);
 
     Rect crop_;
+    Rect cursor_free_region_;
     ComPtr<ID3D11DeviceContext> context_;
     ComPtr<IDXGIOutputDuplication> duplication_;
     ComPtr<ID3D11Texture2D> staging_;
     std::vector<RECT> dirty_;
     std::vector<DXGI_OUTDUPL_MOVE_RECT> moved_;
     bool has_image_{};
+    bool separate_cursor_{};
 };
 
 class RegionCaptureSource {
 public:
-    enum class Mode { Automatic, Gdi };
+    enum class Mode { Automatic, WithoutCursor, Gdi };
     explicit RegionCaptureSource(Rect region, Mode mode = Mode::Automatic);
     DesktopDuplication::State sample(Image& frame, bool force = false, DuplicationPointer* pointer = nullptr);
     bool last_from_gdi() const { return last_from_gdi_; }

@@ -37,9 +37,18 @@ MonitorOutput find_output(Rect region) {
     }
     return {};
 }
+
+bool visible_cursor_near(Rect region) {
+    CURSORINFO pointer{};
+    pointer.cbSize = sizeof(pointer);
+    if (!GetCursorInfo(&pointer) || pointer.flags != CURSOR_SHOWING) return false;
+    const int dpi = monitor_dpi(point(pointer.ptScreenPos));
+    const int reach = std::max(GetSystemMetricsForDpi(SM_CXCURSOR, dpi), GetSystemMetricsForDpi(SM_CYCURSOR, dpi));
+    return region.inflated(reach).contains(point(pointer.ptScreenPos));
+}
 } // namespace
 
-bool DesktopDuplication::open(Rect region) {
+bool DesktopDuplication::open(Rect region, bool without_cursor) {
     if (region.empty() || static_cast<uint64_t>(region.width()) * region.height() > Image::max_pixels) return false;
     const auto source = find_output(region);
     if (!source.output) return false;
@@ -60,6 +69,7 @@ bool DesktopDuplication::open(Rect region) {
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging_))) { close(); return false; }
     crop_ = region.offset(-source.desktop.left, -source.desktop.top);
+    if (without_cursor) cursor_free_region_ = region;
     return true;
 }
 
@@ -119,8 +129,12 @@ DesktopDuplication::State DesktopDuplication::read(Image& image, bool force, Dup
         ~FrameLease() { source.ReleaseFrame(); }
     } lease{*duplication_.Get()};
     if (pointer) update_pointer(*pointer, info);
+    if (info.LastMouseUpdateTime.QuadPart) separate_cursor_ = info.PointerPosition.Visible != FALSE;
     if (has_image_ && !force && (!info.LastPresentTime.QuadPart || !intersects_update(info.TotalMetadataBufferSize)))
         return State::Unchanged;
+    // Some display drivers compose the pointer into the desktop texture. Switch to GDI before using that frame.
+    if (!cursor_free_region_.empty() && !separate_cursor_ && visible_cursor_near(cursor_free_region_))
+        return State::Unavailable;
     ComPtr<ID3D11Texture2D> texture;
     if (FAILED(resource.As(&texture))) return State::Unavailable;
     D3D11_TEXTURE2D_DESC desc{};
@@ -151,11 +165,13 @@ void DesktopDuplication::close() {
     staging_.Reset();
     duplication_.Reset();
     context_.Reset();
+    cursor_free_region_ = {};
     has_image_ = false;
+    separate_cursor_ = false;
 }
 
 RegionCaptureSource::RegionCaptureSource(Rect region, Mode mode)
-    : region_(region), use_duplication_(mode == Mode::Automatic && duplication_.open(region)) {}
+    : region_(region), use_duplication_(mode != Mode::Gdi && duplication_.open(region, mode == Mode::WithoutCursor)) {}
 
 DesktopDuplication::State RegionCaptureSource::sample(Image& frame, bool force, DuplicationPointer* pointer) {
     using State = DesktopDuplication::State;

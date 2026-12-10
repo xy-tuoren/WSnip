@@ -76,7 +76,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     // The selection window has been destroyed on the UI thread. Wait for the
     // composition presenting that change before taking the first live frame.
     DwmFlush();
-    RegionCaptureSource source(region);
+    RegionCaptureSource source(region, RegionCaptureSource::Mode::WithoutCursor);
     ScrollStitcher stitch(spec.axis);
     Image undo_frame;
     bool wait_for_scroll = false;
