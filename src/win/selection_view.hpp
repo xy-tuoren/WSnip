@@ -12,11 +12,12 @@ enum class Item {
     Undo, Redo, Pin, Save, Cancel, Copy, Radius, Watermark, MatchWindow,
     Color0, Color1, Color2, Color3, Color4, Color5, Color6, Thinner, Thicker, Capsule, LongShot, Record,
     Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, Formula, Translate,
-    ShapeGroup, BrushGroup, MaskGroup, BarcodeFirst,
+    ShapeGroup, BrushGroup, MaskGroup, MoveToolbar, BarcodeFirst,
 };
 
 constexpr bool in_place_tool_enabled(Item item, bool ready) {
-    return item == Item::Translate || item == Item::Cancel || (ready && (item == Item::Pin || item == Item::Save || item == Item::Copy));
+    return item == Item::Translate || item == Item::Cancel || item == Item::MoveToolbar ||
+           (ready && (item == Item::Pin || item == Item::Save || item == Item::Copy));
 }
 
 enum class BarcodeButton { Primary, Copy, Dismiss, Count };
@@ -80,7 +81,8 @@ std::optional<Item> tool_group(Tool tool);
 std::span<const Item> group_variants(Item item);
 std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKeys* keys, bool review_translation);
 ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool active, bool pin_on_enter,
-                             ToolbarUse use = ToolbarUse::Capture, bool has_history = false);
+                             ToolbarUse use = ToolbarUse::Capture, bool has_history = false,
+                             std::optional<Point> manual_top_right = {});
 void draw_tool_icon(Painter& pen, Item item, Point center, int dpi, D2D1_COLOR_F ink);
 void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState& state,
                    const Palette& palette, bool chinese, bool editing_pin = false);

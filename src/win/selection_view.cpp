@@ -1,5 +1,8 @@
 #include "win/selection_view.hpp"
 
+#include <cstdlib>
+#include <limits>
+
 namespace wsnip::win {
 namespace {
 constexpr int padding = 4;
@@ -36,6 +39,9 @@ void draw_tool_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F
     const auto ring = [&](float r) { pen.ring(middle, r * scale, ink, 1.4f * scale); };
     const auto outline = [&](Rect r) { pen.round_border(r, 1.8f * scale, ink, 1.4f * scale); };
     switch (item) {
+    case Item::MoveToolbar:
+        for (int y : {-4, 0, 4}) for (int x : {-2, 2}) pen.circle(at(x, y), 1.2f * scale, ink);
+        break;
     case Item::Pointer:
         line(-5, -7, -5, 6); line(-5, -7, 6, 2); line(-5, 6, -1, 2); line(-1, 2, 6, 2); line(-1, 2, 2, 7);
         break;
@@ -180,6 +186,8 @@ std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKey
     };
     switch (item) {
     case Item::Pointer: return chinese ? L"选择" : L"Select";
+    case Item::MoveToolbar: return chinese ? L"移动标注栏 · 拖动或按方向键，双击或回车复位"
+                                           : L"Move toolbar · Drag or use arrows, double-click or press Enter to reset";
     case Item::ShapeGroup: return chinese ? L"形状" : L"Shapes";
     case Item::BrushGroup: return chinese ? L"笔刷" : L"Brushes";
     case Item::MaskGroup: return chinese ? L"打码" : L"Masking";
@@ -257,11 +265,12 @@ Rect ToolbarLayout::frame(Item item) const {
 }
 
 ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool active, bool pin_on_enter,
-                             ToolbarUse use, bool has_history) {
+                             ToolbarUse use, bool has_history, std::optional<Point> manual_top_right) {
     ToolbarLayout layout;
     layout.dpi = dpi;
     if (available.empty() || selection.empty()) return layout;
     const bool embedded = use == ToolbarUse::CollageSource || use == ToolbarUse::CollageResult;
+    if (embedded) manual_top_right.reset();
     auto include = [use](Item item) {
         if (item == Item::LongShot || item == Item::Record) return use == ToolbarUse::Capture;
         if (item == Item::Pin) return use != ToolbarUse::CollageSource && use != ToolbarUse::PinViewport;
@@ -276,9 +285,11 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
     const int flexible = available.width() - 4 * pad - slots;
     if (flexible < 0 || available.height() < height) return layout;
     constexpr int groups = 3;
-    const int chevron_width = std::min(dip(10, dpi), flexible / (groups * 2));
-    const int primary_extra = std::min(dip(40, dpi), flexible - groups * chevron_width);
-    const int gap_width = 4 * pad + groups * chevron_width + primary_extra;
+    const int grip_width = embedded ? 0 : std::min(dip(18, dpi), flexible / 3);
+    const int remaining = flexible - grip_width;
+    const int chevron_width = std::min(dip(10, dpi), remaining / (groups * 2));
+    const int primary_extra = std::min(dip(40, dpi), remaining - groups * chevron_width);
+    const int gap_width = 4 * pad + grip_width + groups * chevron_width + primary_extra;
     const int unit = std::min(dip(button, dpi), (available.width() - gap_width) / slots);
     const int width = unit * slots + gap_width;
     const int history_width = 2 * unit + pad;
@@ -286,16 +297,24 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
     const int style_height = active != Tool::Select && available.height() >= 2 * height + spacing ? height + spacing : 0;
     const int below = selection.bottom + spacing;
     const int above = selection.top - spacing - height - style_height - dip(label_height + 4, dpi);
-    const int right = std::clamp(selection.right, available.left + width, available.right);
+    const int right = std::clamp(manual_top_right ? manual_top_right->x : selection.right, available.left + width, available.right);
     int top = below;
-    if (below + height + style_height > available.bottom) {
+    bool style_above = false;
+    if (manual_top_right) {
+        top = std::clamp(manual_top_right->y, available.top, available.bottom - height);
+        if (top + height + style_height > available.bottom) {
+            if (top - style_height >= available.top) style_above = true;
+            else top = available.bottom - height - style_height;
+        }
+    } else if (below + height + style_height > available.bottom) {
         top = above;
         if (top < available.top) top = std::max(available.top, available.bottom - height - style_height - spacing);
     }
     // Reserve the history prefix when placing the toolbar, even when it is hidden.
     const int main_tools_left = right - width + history_width;
     layout.main = {has_history ? right - width : main_tools_left, top, right, top + height};
-    int x = layout.main.left + pad;
+    const Rect grip{layout.main.left + pad, top + pad, layout.main.left + pad + grip_width, top + height - pad};
+    int x = grip.right;
     const auto add = [&](Item item) {
         int size = unit;
         if (wide(item, pin_on_enter && !embedded && use != ToolbarUse::PinViewport)) size += primary_extra;
@@ -330,8 +349,8 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
             (redact ? 0 : static_cast<int>(annotation_colors.size()));
         const int style_unit = std::max(1, std::min(unit, (available.width() - style_fixed) / style_slots));
         const int style_width = style_slots * style_unit + style_fixed;
-        const int style_top = top + height + spacing;
-        const int left = std::clamp(main_tools_left, available.left, std::max(available.left, available.right - style_width));
+        const int style_top = style_above ? top - style_height : top + height + spacing;
+        const int left = std::clamp(main_tools_left + grip_width, available.left, std::max(available.left, available.right - style_width));
         layout.style = {left, style_top, std::min(left + style_width, available.right), style_top + height};
         x = left + pad;
         const auto add_style = [&](Item item, int width) {
@@ -364,6 +383,25 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         y = std::max(available.top, y + spacing);
     }
     layout.side = {x, y, x + side_width, y + side_height};
+    if (manual_top_right) {
+        // Keep the selection actions reachable even when the user parks the toolbar over them.
+        const Rect reserved = unite({right - width, top, right, top + height}, layout.style);
+        if (!intersect(reserved, layout.side).empty()) {
+            const auto side = layout.side;
+            int distance = std::numeric_limits<int>::max();
+            for (Point delta : {Point{0, reserved.top - spacing - side.bottom}, Point{0, reserved.bottom + spacing - side.top},
+                                Point{reserved.left - spacing - side.right, 0}, Point{reserved.right + spacing - side.left, 0}}) {
+                const Rect candidate = side.offset(delta.x, delta.y);
+                const int travel = std::abs(delta.x) + std::abs(delta.y);
+                if (intersect(candidate, available) == candidate && travel < distance) {
+                    layout.side = candidate;
+                    distance = travel;
+                }
+            }
+        }
+    }
+    x = layout.side.left;
+    y = layout.side.top;
     y += pad;
     const auto add_side = [&](Item item) {
         layout.buttons.push_back({item, {x + pad, y, x + side_width - pad, y + unit}});
@@ -381,6 +419,8 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
             add_side(Item::Translate);
         }
     }
+    // Keep the first Tab on the primary actions. Shift+Tab can reach the grip from the canvas.
+    if (!grip.empty()) layout.buttons.push_back({Item::MoveToolbar, grip});
     return layout;
 }
 

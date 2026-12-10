@@ -1017,6 +1017,13 @@ void layout() {
                 check(clean.style == edited.style && clean.side == edited.side && clean.main.right == edited.main.right,
                       "Adding history leaves the style bar and side bar anchored");
                 for (const auto& [item, box] : clean.buttons) {
+                    if (item == Item::MoveToolbar) {
+                        const auto moved = edited.frame(item);
+                        check(moved == box.offset(edited.main.left - clean.main.left, 0) &&
+                              edited.hit(handle_point(moved, Handle::None)) == item,
+                              "Drag grip follows the left edge when Undo and Redo appear");
+                        continue;
+                    }
                     check(edited.frame(item) == box && edited.hit(handle_point(box, Handle::None)) == item &&
                           intersect(box, narrow) == box, "Common tools and hit targets remain in place when history appears");
                 }
@@ -1034,6 +1041,27 @@ void layout() {
                       "The text capsule control appears with the text tool");
             }
         }
+        const Rect work{-dip(1100, dpi), -dip(120, dpi), dip(120, dpi), dip(560, dpi)};
+        const Rect region{-dip(680, dpi), dip(20, dpi), -dip(110, dpi), dip(240, dpi)};
+        const auto original = layout_toolbar(region, work, dpi, Tool::Pen, false);
+        // Park the bar across the sidebar, and separately in each extreme corner of the screen.
+        for (const Point anchor : {Point{original.side.right, original.side.top}, Point{work.left, work.top},
+                                   Point{work.right, work.bottom}}) {
+            const auto movable = layout_toolbar(region, work, dpi, Tool::Pen, false, ToolbarUse::Capture, false, anchor);
+            const auto edited = layout_toolbar(region, work, dpi, Tool::Pen, false, ToolbarUse::Capture, true, anchor);
+            check(movable.frame(Item::Pointer) == edited.frame(Item::Pointer) && movable.style == edited.style &&
+                  movable.side == edited.side, "The manually placed controls keep their positions when history appears");
+            check(intersect(movable.main, movable.side).empty() && intersect(movable.style, movable.side).empty(),
+                  "Other capture actions remain reachable when dragging over the sidebar");
+            for (const auto& [item, frame] : movable.buttons) {
+                check(intersect(frame, work) == frame && movable.hit(handle_point(frame, Handle::None)) == item,
+                      "Manual placement keeps each painted control reachable inside the monitor");
+            }
+            if (anchor.y == work.bottom) check(movable.style.bottom < movable.main.top && movable.main.bottom == work.bottom,
+                                              "A toolbar parked at the bottom opens its styles upwards");
+        }
+        check(inline_bar.frame(Item::MoveToolbar).empty() && collage_bar.frame(Item::MoveToolbar).empty(),
+              "Collage studio owns its inline toolbar position");
     }
     ToolbarState state;
     check(!state.enabled(Item::Undo) && !state.enabled(Item::Redo), "Unusable history controls are disabled");

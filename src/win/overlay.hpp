@@ -76,7 +76,7 @@ public:
 private:
     static constexpr GUID accessibility_name{0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
     enum class SnapLayer { Control, Window, Display, Desktop, Count };
-    enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase };
+    enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase, MoveToolbar };
     static constexpr UINT redaction_done = WM_APP + 21;
     static constexpr UINT translation_done = WM_APP + 56;
     static constexpr UINT control_probe_done = WM_APP + 57;
@@ -114,6 +114,7 @@ private:
     void invalidate(Rect area);
     Rect ui_bounds() const;
     void refresh_layout();
+    void position_toolbar(std::optional<Point> top_right);
     void annotation_changed();
     bool scrollable() const { return !viewport_frame_.empty(); }
     bool scaled_canvas() const { return embedded_ || scrollable(); }
@@ -240,6 +241,8 @@ private:
     EffectBitmaps effects_;
     Palette palette_;
     ToolbarLayout layout_;
+    std::optional<Point> toolbar_top_right_, toolbar_before_drag_;
+    Point toolbar_grab_offset_{};
     ToolbarState tools_;
     Document document_;
     Rect selection_;

@@ -273,7 +273,8 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         refresh_inspection();
         return 0;
     case WM_LBUTTONUP:
-        if (tools_.in_place) {
+        if (drag_ == Drag::MoveToolbar) release(client_cursor(hwnd_));
+        else if (tools_.in_place) {
             compare_original(false);
             if (GetCapture() == hwnd_) ReleaseCapture();
         } else release(client_cursor(hwnd_));
@@ -281,6 +282,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_RBUTTONUP:
         selection_click_ = {};
+        if (drag_ == Drag::MoveToolbar) { cancel_drag(); return 0; }
         if (tools_.in_place) { translation_menu(screen_cursor()); return 0; }
         if (!radius_dialog_ && !editor_ && !measuring_ && !eyedropper_ && drag_ == Drag::None && !selection_.empty()) {
             if (const auto item = layout_.hit(client_cursor(hwnd_))) {
@@ -377,7 +379,9 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             const auto p = image_point(mouse);
             auto value = LoadCursorW(nullptr, IDC_CROSS);
             const bool inspecting = regular_capture() && (eyedropper_ || measuring_ || (!selection_.empty() && down(VK_MENU)));
-            if (layout_.hit(mouse)) value = LoadCursorW(nullptr, IDC_HAND);
+            const auto button = layout_.hit(mouse);
+            if (drag_ == Drag::MoveToolbar || button == Item::MoveToolbar) value = LoadCursorW(nullptr, IDC_SIZEALL);
+            else if (button) value = LoadCursorW(nullptr, IDC_HAND);
             else if (!inspecting && tools_.active == Tool::Select) {
                 const auto grip = !embedded_ || crop_before_ ? hit_handle(selection_, p, image_units(7), radius_for(selection_)) : Handle::None;
                 if (grip != Handle::None) value = resize_cursor(grip);
@@ -591,10 +595,25 @@ void Overlay::refresh_layout() {
         const bool showing_toolbar = !selection_.empty() && !selecting_region();
         const auto use = editing_pin_ ? ToolbarUse::Pin : ToolbarUse::Capture;
         layout_ = layout_toolbar(showing_toolbar ? selection_ : Rect{}, available_, scale,
-                                 tools_.active, tools_.pin_on_enter, use, has_history);
+                                 tools_.active, tools_.pin_on_enter, use, has_history, toolbar_top_right_);
         layout_barcodes();
     }
     refresh_toolbar_focus();
+}
+
+void Overlay::position_toolbar(std::optional<Point> top_right) {
+    if (toolbar_top_right_ == top_right) return;
+    // During a mouse drag the hint is hidden. Damage only the panels and any relocated code badges.
+    const bool dragging = drag_ == Drag::MoveToolbar && !scaled_canvas();
+    auto damage = [&] {
+        for (Rect panel : {layout_.main, layout_.style, layout_.side}) invalidate(panel);
+        for (const auto& button : layout_.buttons) if (is_barcode_item(button.item)) invalidate(button.frame);
+    };
+    if (dragging) damage();
+    toolbar_top_right_ = top_right;
+    refresh_layout();
+    if (dragging) damage();
+    else InvalidateRect(hwnd_, nullptr, FALSE); // keyboard focus and its hint may move with the grip
 }
 
 void Overlay::annotation_changed() {
@@ -618,6 +637,7 @@ void Overlay::update_selection(Rect value) {
         if (tools_.redacting || !redaction_status_.empty()) cancel_redaction();
     }
     selection_ = next;
+    if (next.empty()) toolbar_top_right_.reset();
     invalid_region_.reset();
     tentative_ = {};
     refresh_layout();
@@ -796,10 +816,19 @@ void Overlay::press(Point mouse, bool double_click) {
     end_text(true);
     SetFocus(hwnd_);
     set_toolbar_focus({});
-    if (button) {
-        if (!double_click) act(*button, true);
+    if (button == Item::MoveToolbar && !double_click) {
+        toolbar_before_drag_ = toolbar_top_right_;
+        toolbar_grab_offset_ = {layout_.main.right - mouse.x, layout_.main.top - mouse.y};
+        drag_ = Drag::MoveToolbar;
+        SetCapture(hwnd_);
+        InvalidateRect(hwnd_, nullptr, FALSE); // hide the hover hint
         return;
     }
+    if (button) {
+        if (!double_click || button == Item::MoveToolbar) act(*button, true);
+        return;
+    }
+    if (layout_.main.contains(mouse) || layout_.style.contains(mouse) || layout_.side.contains(mouse)) return;
     if (tools_.in_place) {
         if (selection_.contains(mouse) && showing_translation()) { SetCapture(hwnd_); compare_original(true); }
         return;
@@ -897,6 +926,11 @@ void Overlay::press(Point mouse, bool double_click) {
 
 void Overlay::move(Point mouse) {
     if (ended_) return;
+    if (drag_ == Drag::MoveToolbar) {
+        const Point target{mouse.x + toolbar_grab_offset_.x, mouse.y + toolbar_grab_offset_.y};
+        if (target != Point{layout_.main.right, layout_.main.top}) position_toolbar(target);
+        return;
+    }
     const auto p = image_point(mouse);
     const auto old_cursor = cursor_;
     cursor_ = p;
@@ -951,6 +985,10 @@ void Overlay::release(Point mouse) {
     move(mouse);
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();
+    if (prior == Drag::MoveToolbar) {
+        move(mouse);
+        return;
+    }
     if (prior == Drag::MoveSelection && selection_click_.pending) {
         if (selection_click_.armed) {
             selection_click_ = {};
@@ -994,6 +1032,7 @@ void Overlay::cancel_drag() {
     draft_.reset();
     sweep_.clear();
     if (GetCapture() == hwnd_) ReleaseCapture();
+    if (prior == Drag::MoveToolbar) { position_toolbar(toolbar_before_drag_); return; }
     if (prior == Drag::MakeSelection || prior == Drag::MoveSelection || prior == Drag::ResizeSelection) {
         update_selection(before_);
         if (selection_.empty()) update_snap(cursor_);
@@ -1070,6 +1109,7 @@ void Overlay::act(Item item, bool from_toolbar) {
         tools_.selected_color = annotation_colors[static_cast<size_t>(item) - static_cast<size_t>(Item::Color0)];
     } else {
         switch (item) {
+        case Item::MoveToolbar: position_toolbar({}); return;
         case Item::Undo: document_.undo(); selected_.reset(); annotation_changed(); return;
         case Item::Redo: document_.redo(); selected_.reset(); annotation_changed(); return;
         case Item::Pin: finish(editing_pin_ && !embedded_ ? Output::Apply : Output::Pin); return;
@@ -1150,6 +1190,20 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
     const bool shift = registered_modifiers ? (*registered_modifiers & MOD_SHIFT) != 0 : down(VK_SHIFT);
     const bool alt = registered_modifiers ? (*registered_modifiers & MOD_ALT) != 0 : down(VK_MENU);
     const auto action = canvas_action(canvas_keys(), key_code);
+    if (drag_ == Drag::MoveToolbar) {
+        if (key_code == VK_ESCAPE) cancel_drag();
+        return;
+    }
+    if (tools_.focus == Item::MoveToolbar && !control && !alt && key_code >= VK_LEFT && key_code <= VK_DOWN) {
+        const int step = dip(shift ? 1 : 8, dpi());
+        Point target{layout_.main.right, layout_.main.top};
+        if (key_code == VK_LEFT) target.x -= step;
+        if (key_code == VK_RIGHT) target.x += step;
+        if (key_code == VK_UP) target.y -= step;
+        if (key_code == VK_DOWN) target.y += step;
+        position_toolbar(target);
+        return;
+    }
     if (key_code == VK_ESCAPE) {
         if (!repeated) step_back();
         return;
