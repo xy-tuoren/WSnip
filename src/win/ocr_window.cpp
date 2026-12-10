@@ -267,7 +267,7 @@ void OcrWindow::appearance() {
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {engine_label_, engine_, recognize_, source_label_, preview_, text_label_, merge_paragraphs_, text_, status_,
                          copy_, copy_table_, codes_button_, review_, close_, pin_.control(), translation_toggle_,
-                         from_label_, from_, to_label_, to_, service_label_, services_, translate_, translation_label_,
+                         from_label_, from_, swap_languages_, to_label_, to_, service_label_, services_, translate_, translation_label_,
                          translation_edit_, copy_translation_, read_source_, read_translation_, translation_settings_,
                          result_label_, result_services_, comparison_label_, comparison_services_, comparison_text_label_, comparison_edit_})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -781,6 +781,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             case Button::MergeParagraphs: toggle_text_flow(); return 0;
             case Button::TranslationPane: toggle_translation(); return 0;
             case Button::Translate: start_translation(); return 0;
+            case Button::SwapLanguages: swap_translation_languages(); return 0;
             case Button::CopyTranslation: copy_translation(false); return 0;
             case Button::ReadSource: read_aloud(SpeechPart::Source); return 0;
             case Button::ReadTranslation: read_aloud(SpeechPart::Translation); return 0;

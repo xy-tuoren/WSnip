@@ -46,7 +46,7 @@ private:
     static constexpr int translation_minimum_height = 470;
     enum Button { Copy = 1, Review, Close, CopyTable, Codes, FormulaFormat, Engine, Recognize, PinWindow,
                   TranslationPane, Translate, CopyTranslation, TranslationFrom, TranslationTo, TranslationService,
-                  TranslationSettings, ReadSource, ReadTranslation, ResultService, ComparisonService, MergeParagraphs };
+                  TranslationSettings, ReadSource, ReadTranslation, ResultService, ComparisonService, MergeParagraphs, SwapLanguages };
     enum class SpeechPart { None, Source, Translation };
     enum class AutomaticTranslation { None, AfterRecognition, ReadyDefault, ReadySelected };
     struct RecognitionResult {
@@ -119,6 +119,8 @@ private:
     void invalidate_translation();
     void start_automatic_translation();
     void start_translation();
+    void swap_translation_languages();
+    bool translation_source_fits();
     void seed_translation(ScreenshotTranslationReview seed);
     void receive_translation(size_t index, TranslationRequestEvent event, bool chinese);
     void drain_translation();
@@ -158,7 +160,7 @@ private:
     HWND codes_button_{};
     HWND review_{};
     HWND close_{};
-    HWND translation_toggle_{}, from_label_{}, from_{}, to_label_{}, to_{};
+    HWND translation_toggle_{}, from_label_{}, from_{}, swap_languages_{}, to_label_{}, to_{};
     HWND service_label_{}, services_{}, translate_{}, translation_label_{}, translation_edit_{}, copy_translation_{};
     HWND translation_settings_{}, read_source_{}, read_translation_{};
     HWND result_label_{}, result_services_{}, comparison_label_{}, comparison_services_{}, comparison_text_label_{}, comparison_edit_{};

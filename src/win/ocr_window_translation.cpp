@@ -31,6 +31,7 @@ bool OcrWindow::create_translation() {
     constexpr DWORD combo = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS;
     from_label_ = create_child(L"STATIC", prefs_.label(L"源语种", L"From"), label);
     from_ = create_child(L"COMBOBOX", L"", combo, Button::TranslationFrom);
+    swap_languages_ = create_child(L"BUTTON", prefs_.label(L"互换语种", L"Swap languages"), WS_TABSTOP, Button::SwapLanguages);
     to_label_ = create_child(L"STATIC", prefs_.label(L"目标语种", L"To"), label);
     to_ = create_child(L"COMBOBOX", L"", combo, Button::TranslationTo);
     service_label_ = create_child(L"STATIC", prefs_.label(L"服务", L"Service"), label);
@@ -51,7 +52,7 @@ bool OcrWindow::create_translation() {
     comparison_text_label_ = create_child(L"STATIC", prefs_.label(L"对照译文", L"Comparison text"), label);
     comparison_edit_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
                                      0, WS_EX_CLIENTEDGE);
-    const auto controls = {&from_label_, &from_, &to_label_, &to_, &service_label_, &services_, &translate_,
+    const auto controls = {&from_label_, &from_, &swap_languages_, &to_label_, &to_, &service_label_, &services_, &translate_,
                            &read_source_, &translation_settings_, &result_label_, &result_services_, &translation_label_,
                            &translation_edit_, &read_translation_, &copy_translation_, &comparison_label_,
                            &comparison_services_, &comparison_text_label_, &comparison_edit_};
@@ -145,7 +146,7 @@ void OcrWindow::toggle_translation() {
         if (running) status(L"翻译已停止", L"Translation stopped");
         else if (had_result) status(L"已收起译文", L"Translation pane closed");
     }
-    for (auto control : {from_label_, from_, to_label_, to_, service_label_, services_, translate_, translation_label_,
+    for (auto control : {from_label_, from_, swap_languages_, to_label_, to_, service_label_, services_, translate_, translation_label_,
                          translation_edit_, copy_translation_, read_source_, read_translation_, translation_settings_}) {
         if (!translation_visible_ && GetFocus() == control) SetFocus(translation_toggle_);
         ShowWindow(control, translation_visible_ ? SW_SHOWNA : SW_HIDE);
@@ -167,7 +168,8 @@ void OcrWindow::layout_translation(Rect area) {
     area.top += row + gap;
     if (!translation_visible_) { place(text_, area); return; }
 
-    const bool stack_languages = area.width() < dip(405, dpi_);
+    const int swap_width = dip(prefs_.chinese() ? 76 : 110, dpi_);
+    const bool stack_languages = area.width() < dip(400, dpi_) + swap_width;
     const bool stack_submit = area.width() < dip(300, dpi_);
     const bool multiple = translation_responses_.size() > 1;
     const bool stack_result = area.width() < dip(330, dpi_);
@@ -182,9 +184,11 @@ void OcrWindow::layout_translation(Rect area) {
         SendMessageW(combo, CB_SETDROPPEDWIDTH, dip(185, dpi_), 0);
     };
     const int half = area.left + area.width() / 2;
-    option(from_label_, from_, area.left, stack_languages ? area.right : half - gap);
+    const int swap_left = stack_languages ? area.left : half - swap_width / 2;
+    option(from_label_, from_, area.left, stack_languages ? area.right : swap_left - gap, 50);
     if (stack_languages) y += row + gap;
-    option(to_label_, to_, stack_languages ? area.left : half + gap, area.right);
+    place(swap_languages_, {swap_left, y, swap_left + swap_width, y + row});
+    option(to_label_, to_, swap_left + swap_width + gap, area.right, prefs_.chinese() ? 48 : 25);
     y += row + gap;
     const int translate_width = std::min(dip(100, dpi_), area.width() / 2);
     option(service_label_, services_, area.left, stack_submit ? area.right : area.right - translate_width - gap);
@@ -229,6 +233,7 @@ void OcrWindow::update_translation_controls() {
     const bool has_source = !worker_.joinable() && GetWindowTextLengthW(text_) > 0;
     SetWindowTextW(translate_, running ? prefs_.label(L"停止", L"Stop") : prefs_.label(L"翻译", L"Translate"));
     EnableWindow(translate_, translation_visible_ && (running || (!busy && has_source)));
+    EnableWindow(swap_languages_, translation_visible_ && !worker_.joinable());
     EnableWindow(read_source_, translation_visible_ && has_source);
     EnableWindow(read_translation_, translation_visible_ && translation_ready());
     EnableWindow(copy_translation_, translation_visible_ && translation_ready());
@@ -290,6 +295,29 @@ void OcrWindow::start_automatic_translation() {
     start_translation();
 }
 
+bool OcrWindow::translation_source_fits() {
+    if (GetWindowTextLengthW(text_) <= translation_text_limit) return true;
+    status(L"原文超过 12,000 字符，请分段翻译。", L"Source exceeds 12,000 characters. Try a shorter passage.");
+    return false;
+}
+
+void OcrWindow::swap_translation_languages() {
+    if (closing_ || !translation_visible_ || worker_.joinable() || !translation_source_fits()) return;
+    const auto from = static_cast<int>(SendMessageW(from_, CB_GETCURSEL, 0, 0));
+    const auto to = static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0));
+    const auto direction = resolve_text_direction(from, to, read_text(text_));
+    if (!direction) return;
+    const auto reverse = direction->swapped();
+    SendMessageW(from_, CB_SETCURSEL, reverse.source + 1, 0);
+    SendMessageW(to_, CB_SETCURSEL, reverse.target, 0);
+    stop_speech();
+    invalidate_translation();
+    // Keep the editable OCR text, its selection and its native undo buffer.
+    automatic_translation_ = AutomaticTranslation::ReadySelected;
+    if (translation_worker_.joinable()) status(L"正在按当前语种重新翻译…", L"Restarting with the selected languages…");
+    start_automatic_translation();
+}
+
 void OcrWindow::start_translation() {
     if (closing_ || !translation_visible_ || worker_.joinable()) return;
     if (translation_worker_.joinable()) {
@@ -299,10 +327,7 @@ void OcrWindow::start_translation() {
         }
         return;
     }
-    if (GetWindowTextLengthW(text_) > translation_text_limit) {
-        status(L"原文超过 12,000 字符，请分段翻译。", L"Source exceeds 12,000 characters. Try a shorter passage.");
-        return;
-    }
+    if (!translation_source_fits()) return;
     auto text = read_text(text_);
     if (text.find_first_not_of(whitespace) == text.npos) return;
     const auto selection = SendMessageW(services_, CB_GETCURSEL, 0, 0);

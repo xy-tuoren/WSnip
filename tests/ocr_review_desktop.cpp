@@ -161,8 +161,10 @@ void verify_controls(OcrWindow& panel, bool chinese, int simulate_dpi = 0) {
     const auto result = child(window, L"Edit", nullptr, source);
     const auto toggle = child(window, L"Button", chinese ? L"翻译对照" : L"Translation pane");
     const auto merge = child(window, L"Button", chinese ? L"合并段落" : L"Merge paragraphs");
-    const auto providers = child(window, L"ComboBox", nullptr, child(window, L"ComboBox", nullptr,
-        child(window, L"ComboBox", nullptr, child(window, L"ComboBox"))));
+    const auto from = child(window, L"ComboBox", nullptr, child(window, L"ComboBox"));
+    const auto swap = child(window, L"Button", chinese ? L"互换语种" : L"Swap languages");
+    const auto to = child(window, L"ComboBox", nullptr, from);
+    const auto providers = child(window, L"ComboBox", nullptr, to);
     name(source, chinese ? L"识字结果" : L"Source text");
     name(result, chinese ? L"译文" : L"Translation");
     name(toggle, chinese ? L"翻译对照" : L"Translation pane");
@@ -170,6 +172,11 @@ void verify_controls(OcrWindow& panel, bool chinese, int simulate_dpi = 0) {
     name(providers, chinese ? L"服务" : L"Service");
     check(SendMessageW(toggle, BM_GETCHECK, 0, 0) == BST_CHECKED, "Expose an active translation pane toggle");
     const auto bounds_of = [](HWND control) { RECT box{}; GetWindowRect(control, &box); return rect(box); };
+    name(swap, chinese ? L"互换语种" : L"Swap languages");
+    const auto swap_box = bounds_of(swap);
+    check(GetNextDlgTabItem(window, from, FALSE) == swap && GetNextDlgTabItem(window, swap, FALSE) == to &&
+          intersect(swap_box, bounds_of(from)).empty() && swap_box.right <= bounds_of(to).left,
+          "Keep the language pickers and swap button visible in reading and keyboard order");
     const auto merge_box = bounds_of(merge);
     check(intersect(merge_box, bounds_of(toggle)).empty() && intersect(merge_box, bounds_of(source)).empty() &&
           intersect(merge_box, bounds_of(child(window, L"Static", chinese ? L"识字结果" : L"Source text"))).empty(),
@@ -311,7 +318,8 @@ void review(HWND owner, Point anchor, bool chinese) {
     const auto copy = child(window, L"Button", language(L"复制译文", L"Copy translation"));
     check(caption(editor) == L"Edited draft" && server.request_count() == 0, "Expanding keeps the text and waits for explicit submission");
     SetFocus(editor);
-    for (const auto expected : {language(L"源语种", L"From"), language(L"目标语种", L"To"), language(L"服务", L"Service"),
+    for (const auto expected : {language(L"源语种", L"From"), language(L"互换语种", L"Swap languages"),
+                                language(L"目标语种", L"To"), language(L"服务", L"Service"),
                                 language(L"翻译", L"Translate")}) {
         const auto previous = GetFocus();
         key(VK_TAB);
@@ -519,7 +527,7 @@ void screenshot_translation_review(HWND owner, Point anchor) {
           "Disabled, invalid, and closed reviews send no automatic requests");
 }
 
-void reflow_translation(HWND owner, Point anchor) {
+void reflow_translation(HWND owner, Point anchor, bool keyboard) {
     const auto image = wrapped_sample();
     const auto ocr = std::async(std::launch::async, [&] { return recognize_text(image); }).get();
     const auto original = join_ocr_lines(ocr.lines);
@@ -530,7 +538,8 @@ void reflow_translation(HWND owner, Point anchor) {
     const auto answer = [](SOCKET socket, std::string_view text) {
         return write_all(socket, "data: {\"choices\":[{\"delta\":{\"content\":" + quote_json_utf8(text) + "}}]}\n\n");
     };
-    const auto response = [&](std::wstring_view source, const char* result, bool pause = false) {
+    const auto response = [&](std::wstring_view source, const char* result, bool pause = false,
+                              std::string from = {}, std::string to = {}) {
         return LoopbackHttp::Exchange{[&, result, pause](SOCKET socket) {
             if (!write_all(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n") ||
                 !answer(socket, result)) return;
@@ -539,13 +548,18 @@ void reflow_translation(HWND owner, Point anchor) {
                 answer(socket, "Stale completion");
             }
             write_all(socket, "data: [DONE]\n\n");
-        }, [content = quote_json_utf8(utf8_from_wide(source))](std::string_view request) {
-            return request.find(content) != request.npos;
+        }, [content = quote_json_utf8(utf8_from_wide(source)), from, to](std::string_view request) {
+            return request.find(content) != request.npos && (from.empty() ||
+                   (request.find("The source language is " + from + ".") != request.npos &&
+                    request.find("into " + to + ".") != request.npos));
         }};
     };
     LoopbackHttp server(std::vector<LoopbackHttp::Exchange>{
         response(merged, "Merged result"), response(original, "Old layout", true),
         response(merged, "Current layout"), response(original, "Preserved result"),
+        response(original, "Reversed result", false, "English", "Simplified Chinese"),
+        response(L"Corrected draft", "Old direction", true, "Simplified Chinese", "English"),
+        response(L"Corrected draft", "Current direction", false, "English", "Simplified Chinese"),
     });
     Preferences prefs;
     prefs.language = Language::English;
@@ -606,6 +620,44 @@ void reflow_translation(HWND owner, Point anchor) {
     SendMessageW(flow, BM_CLICK, 0, 0);
     check(wait_for(ordinary, [&] { return caption(result) == L"Preserved result"; }) && caption(source) == original &&
           server.request_count() == 4, "Retranslate the preserved line layout only after an explicit switch in the seeded review");
+
+    const auto swap = child(window, L"Button", L"Swap languages");
+    const auto from = child(window, L"ComboBox", nullptr, child(window, L"ComboBox"));
+    const auto to = child(window, L"ComboBox", nullptr, from);
+    const auto copy = child(window, L"Button", L"Copy translation");
+    const auto selected = [](HWND combo) { return SendMessageW(combo, CB_GETCURSEL, 0, 0); };
+    const auto click_swap = [&] { SendMessageW(swap, BM_CLICK, 0, 0); };
+    if (keyboard) {
+        SetFocus(from);
+        key(VK_TAB);
+        check(wait_for(ordinary, [&] { return GetFocus() == swap; }), "Tab from source language to Swap languages");
+        key(VK_SPACE);
+    } else click_swap();
+    check(wait_for(ordinary, [&] { return caption(result) == L"Reversed result" && IsWindowEnabled(copy); }) &&
+          caption(source) == original && selected(from) == 2 && selected(to) == 0 && server.request_count() == 5,
+          "Reverse a cached pair and retranslate the recognized source even when the previous result is complete");
+    set_text(source, L"Corrected draft");
+    SendMessageW(source, EM_SETSEL, 1, 7);
+    release = false;
+    click_swap();
+    check(wait_for(ordinary, [&] { return caption(result) == L"Old direction"; }), "Start translating the corrected OCR text");
+    click_swap(); click_swap(); click_swap();
+    check(caption(result).empty() && !IsWindowEnabled(copy), "Withdraw the old stream before submitting the final direction");
+    release = true;
+    check(wait_for(ordinary, [&] { return caption(result) == L"Current direction" && IsWindowEnabled(copy); }) &&
+          server.request_count() == 7 && caption(source) == L"Corrected draft" && selected(from) == 2 && selected(to) == 0 &&
+          prefs.translation_target_choice() == automatic_translation_target,
+          "Coalesce rapid reversals, keep the edited source and leave the shared target on automatic");
+    DWORD start{}, end{};
+    SendMessageW(source, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    check(start == 1 && end == 7 && SendMessageW(source, EM_UNDO, 0, 0) && caption(source) == original,
+          "Preserve the OCR selection and native undo history across retranslation");
+    const std::wstring oversized(translation_text_limit + 1, L'a');
+    set_text(source, oversized);
+    click_swap();
+    check(selected(from) == 2 && selected(to) == 0 && caption(source) == oversized && !IsWindowEnabled(copy) &&
+          child(window, L"Static", L"Source exceeds 12,000 characters. Try a shorter passage."),
+          "Explain the length limit before changing the direction of an oversized OCR draft");
 }
 
 void backup_translation_review(HWND owner, Point anchor) {
@@ -884,7 +936,7 @@ int wmain(int argc, wchar_t** argv) {
             screenshot_translation_review(owner, anchor);
             automatic_review_rules(owner, anchor);
         }
-        reflow_translation(owner, anchor);
+        reflow_translation(owner, anchor, !messages_only);
         backup_translation_review(owner, anchor);
         default_cloud_ocr(owner, anchor, !messages_only);
         default_formula_recognition(owner, anchor, !messages_only);
