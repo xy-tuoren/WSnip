@@ -378,9 +378,35 @@ void default_formula_settings(bool chinese, bool desktop) {
           SendMessageW(format, CB_GETCOUNT, 0, 0) == 4 && SendMessageW(format, CB_GETCURSEL, 0, 0) == 2,
           "Use offline by default and show all four LaTeX formats");
     const auto test = GetDlgItem(window, TestFormula);
+    const auto presentation = GetDlgItem(window, ScreenshotTranslationReviewId);
     check(test && GetNextDlgTabItem(window, format, FALSE) == test &&
-          GetNextDlgTabItem(window, test, FALSE) == GetDlgItem(window, InputTranslationTarget),
-          "Keep the formula format and test action in the native Tab order");
+          presentation && GetNextDlgTabItem(window, test, FALSE) == presentation &&
+          GetNextDlgTabItem(window, presentation, FALSE) == GetDlgItem(window, InputTranslationTarget),
+          "Keep the formula and translation settings in the native Tab order");
+    check(accessible_name(presentation) == (chinese ? L"截图翻译展示方式" : L"Screenshot translation") &&
+          SendMessageW(presentation, CB_GETCOUNT, 0, 0) == 2 && SendMessageW(presentation, CB_GETCURSEL, 0, 0) == 0,
+          "Screen readers can name the presentation control, which defaults to in-place translation");
+    const auto post_combo_key = [](HWND combo, WPARAM key) {
+        check(PostMessageW(combo, WM_KEYDOWN, key, 1) && PostMessageW(combo, WM_KEYUP, key, 0xc0000001),
+              "Send a key to the focused combo");
+    };
+    if (desktop && !chinese) {
+        SetForegroundWindow(window);
+        SetFocus(presentation);
+        check(GetFocus() == presentation, "Focus the screenshot translation presentation dropdown");
+        post_combo_key(presentation, VK_F4);
+        check(until([&] { return SendMessageW(presentation, CB_GETDROPPEDSTATE, 0, 0) != 0; }, window, &settings),
+              "Open the screenshot translation dropdown with F4");
+        post_combo_key(presentation, VK_DOWN);
+        post_combo_key(presentation, VK_RETURN);
+        check(until([&] { return prefs.screenshot_translation_review; }, window, &settings), "Choose review with the keyboard");
+    } else {
+        SendMessageW(presentation, CB_SETCURSEL, 1, 0);
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(ScreenshotTranslationReviewId, CBN_SELCHANGE), reinterpret_cast<LPARAM>(presentation));
+    }
+    Preferences updated_presentation;
+    updated_presentation.load();
+    check(updated_presentation.screenshot_translation_review, "Persist the selected screenshot translation presentation");
     const auto pick = [&](HWND control, int selected) {
         check(SendMessageW(control, CB_SETCURSEL, selected, 0) == selected, "Choose an item from the formula list");
         SendMessageW(window, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(control), CBN_SELENDOK), reinterpret_cast<LPARAM>(control));
@@ -389,15 +415,11 @@ void default_formula_settings(bool chinese, bool desktop) {
         SetForegroundWindow(window);
         SetFocus(engine);
         check(GetFocus() == engine, "Focus the default formula engine dropdown");
-        const auto post_key = [&](WPARAM key) {
-            check(PostMessageW(engine, WM_KEYDOWN, key, 1) && PostMessageW(engine, WM_KEYUP, key, 0xc0000001),
-                  "Send a key to the focused formula engine combo");
-        };
-        post_key(VK_F4);
+        post_combo_key(engine, VK_F4);
         check(until([&] { return SendMessageW(engine, CB_GETDROPPEDSTATE, 0, 0) != 0; }, window, &settings),
               "Open the formula engine dropdown with F4");
-        post_key(VK_DOWN);
-        post_key(VK_RETURN);
+        post_combo_key(engine, VK_DOWN);
+        post_combo_key(engine, VK_RETURN);
         check(until([&] { return prefs.default_formula_engine == expected_key; }, window, &settings),
               "Choose a formula model through the native keyboard message route");
     } else pick(engine, 1);

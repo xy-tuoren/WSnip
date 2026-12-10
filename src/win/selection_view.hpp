@@ -78,7 +78,7 @@ int dip(int value, int dpi);
 std::optional<Tool> tool_for(Item item);
 std::optional<Item> tool_group(Tool tool);
 std::span<const Item> group_variants(Item item);
-std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKeys* keys);
+std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKeys* keys, bool review_translation);
 ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool active, bool pin_on_enter,
                              ToolbarUse use = ToolbarUse::Capture, bool has_history = false);
 void draw_tool_icon(Painter& pen, Item item, Point center, int dpi, D2D1_COLOR_F ink);

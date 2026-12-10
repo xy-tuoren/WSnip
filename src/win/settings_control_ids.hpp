@@ -17,7 +17,7 @@ enum ControlId {
     WebhookBodyLabel = 260, WebhookBody, WebhookPathLabel, WebhookPath, WebhookPrivacy,
     HistoryLimitId, HistoryLimitStepId, NotificationDurationId, NotificationDurationStepId, TranslationBackupId, TestTranslation,
     OcrAutoLineLimit, OcrAutoCharacterLimit, OcrAutoTable, OcrAutoLargeRegion, DefaultOcrEngine, DefaultFormulaEngine, FormulaWrapId,
-    TestOcr, TestFormula, RecognitionTestStatus,
+    TestOcr, TestFormula, RecognitionTestStatus, ScreenshotTranslationReviewId,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 

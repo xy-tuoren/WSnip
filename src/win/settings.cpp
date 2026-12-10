@@ -300,7 +300,7 @@ void Settings::build(bool keep_draft) {
     SetWindowTextW(hwnd_, prefs_.label(L"WSnip 设置", L"WSnip settings"));
     const BOOL dark = prefs_.appearance == Appearance::Dark || (prefs_.appearance == Appearance::System && system_dark());
     DwmSetWindowAttribute(hwnd_, use_dark_caption, &dark, sizeof(dark));
-    tab_ = child(WC_TABCONTROLW, L"", {18, 62, 728, selected_tab_ == 2 ? 485 : 455}, TCS_FIXEDWIDTH | WS_TABSTOP, Tabs);
+    tab_ = child(WC_TABCONTROLW, L"", {18, 62, 728, selected_tab_ == 2 ? 495 : 455}, TCS_FIXEDWIDTH | WS_TABSTOP, Tabs);
     TabCtrl_SetItemSize(tab_, units(173), units(29));
     SetWindowPos(tab_, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     const auto& names = prefs_.chinese() ? tabs_zh : tabs_en;
@@ -385,17 +385,22 @@ void Settings::build(bool keep_draft) {
         if (automatic) build_ocr_rules(245);
         const int formula_top = automatic ? 351 : 245;
         build_formula_settings(formula_top);
-        const int y = formula_top + 72;
-        label(L"快捷回填目标语言", L"Replace target language", {38, y, 271, y + 28});
-        const auto target = child(WC_COMBOBOXW, L"", {287, y + 1, 535, y + 191},
+        const int y = formula_top + 68;
+        label(L"截图翻译展示方式", L"Screenshot translation", {38, y, 271, y + 24});
+        choice(ScreenshotTranslationReviewId, {287, y + 1, 535, y + 126},
+            {prefs_.label(L"原位译文", L"In-place translation"), prefs_.label(L"双栏对照", L"Side-by-side review")},
+            prefs_.screenshot_translation_review ? 1 : 0);
+        label(L"按住 Alt 临时切换", L"Hold Alt to switch", {544, y, 708, y + 24});
+        label(L"快捷回填目标语言", L"Replace target language", {38, y + 25, 271, y + 49});
+        const auto target = child(WC_COMBOBOXW, L"", {287, y + 26, 535, y + 216},
                                   CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, InputTranslationTarget);
         SendMessageW(target, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动（中英互译）", L"Auto (Chinese and English)")));
         for (const auto& language : translation_languages)
             SendMessageW(target, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(language.zh, language.en)));
         SendMessageW(target, CB_SETCURSEL, prefs_.input_translation_target, 0);
-        label(L"再按一次回填热键可取消。", L"Press the replace shortcut again to cancel.", {38, y + 33, 367, y + 61});
+        label(L"再按一次回填热键可取消。", L"Press the replace shortcut again to cancel.", {38, y + 50, 367, y + 74});
         check(SelectionBubbleId, L"划词后显示悬浮译标", L"Show a translation button after selecting text",
-              {374, y + 33, 709, y + 61}, prefs_.selection_bubble);
+              {374, y + 50, 709, y + 74}, prefs_.selection_bubble);
         build_recognition_test_status();
     } else {
         build_translation_form(service, key);
@@ -556,6 +561,7 @@ void Settings::command(int id, int notice, HWND control) {
         }
         else if (id == FullscreenActionId) prefs_.fullscreen_action = static_cast<FullscreenAction>(selection);
         else if (id == QuickPreviewId) prefs_.quick_preview = static_cast<QuickPreviewMode>(selection);
+        else if (id == ScreenshotTranslationReviewId) prefs_.screenshot_translation_review = selection == 1;
         else if (id == ShelfTriggerId) {
             prefs_.shelf_trigger = static_cast<ShelfTrigger>(selection);
             PostMessageW(host_, shelf_trigger_changed, 0, 0);

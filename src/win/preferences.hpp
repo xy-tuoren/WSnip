@@ -60,6 +60,7 @@ struct Preferences {
     std::wstring default_formula_engine;
     FormulaWrap formula_wrap{FormulaWrap::DisplayDollar};
     TranslationProfiles translation_profiles;
+    bool screenshot_translation_review{};
     int input_translation_target{};
     bool selection_bubble{};
     ShelfTrigger shelf_trigger{ShelfTrigger::Manual};

@@ -399,7 +399,8 @@ std::wstring Overlay::toolbar_label(Item item) const {
     if (!embedded_ && editing_pin_ && (item == Item::Pin || item == Item::Copy))
         return prefs_.label(L"应用修改 · Enter", L"Apply edits · Enter");
     const auto label = [&](Item button) {
-        return item_label(button, prefs_.chinese(), tools_.redacting, screenshot_canvas() ? &prefs_.canvas_keys : nullptr);
+        return item_label(button, prefs_.chinese(), tools_.redacting, screenshot_canvas() ? &prefs_.canvas_keys : nullptr,
+                          prefs_.screenshot_translation_review && !tools_.in_place);
     };
     const auto variant = tools_.displayed_tool(item);
     return variant == item ? label(item) : label(item) + L" · " + label(variant);
@@ -811,8 +812,9 @@ void Overlay::press(Point mouse, bool double_click) {
         if (tools_.active == Tool::Select && selection_.contains(p)) {
             const auto mark = document_.hit(p, image_units(8));
             if (mark && document_.marks()[*mark]->tool == Tool::Text) { begin_text(p, mark); return; }
-            if (!screenshot_canvas() || start_action_) {
-                finish(start_action_.value_or(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy));
+            if (start_action_) { confirm_start_action(down(VK_MENU)); return; }
+            if (!screenshot_canvas()) {
+                finish(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy);
                 return;
             }
         }
@@ -978,7 +980,7 @@ void Overlay::release(Point mouse) {
     refresh_layout();
     invalidate(unite(selection_, unite(old_toolbar, ui_bounds())));
     if (prior == Drag::MakeSelection || prior == Drag::ResizeSelection || prior == Drag::MoveSelection) {
-        if (start_action_ && !selection_.empty()) finish(start_action_);
+        if (start_action_ && !selection_.empty()) confirm_start_action(down(VK_MENU));
         else schedule_barcode_scan();
     }
 }
@@ -1087,7 +1089,7 @@ void Overlay::act(Item item, bool from_toolbar) {
         case Item::Record: if (!editing_pin_) finish(Output::Record); return;
         case Item::Ocr: if (!editing_pin_) finish(Output::Ocr); return;
         case Item::Formula: if (!editing_pin_) finish(Output::Formula); return;
-        case Item::Translate: if (!editing_pin_) toggle_translation(); return;
+        case Item::Translate: if (!editing_pin_) toggle_translation(down(VK_MENU)); return;
         case Item::Redact: start_redaction(); return;
         case Item::Save: finish(down(VK_SHIFT) ? Output::SaveAs : Output::Save); return;
         case Item::Cancel: finish({}); return;
@@ -1273,7 +1275,7 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
         switch (key_code) {
         case VK_RETURN:
             if (crop_before_) act(Item::Crop);
-            else if (start_action_) finish(start_action_);
+            else if (start_action_) confirm_start_action(alt);
             else finish(editing_pin_ ? Output::Apply : tools_.pin_on_enter ? Output::Pin : Output::Copy);
             return;
         case '0': switch_tool(Tool::Select); return;
@@ -1305,10 +1307,7 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
         if (!editing_pin_) finish(shift ? Output::Formula : Output::Ocr, alt);
         break;
     case CanvasAction::Translate:
-        if (!editing_pin_) {
-            if (alt) finish(Output::Translate);
-            else act(Item::Translate);
-        }
+        if (!editing_pin_ && tools_.enabled(Item::Translate)) toggle_translation(alt);
         break;
     case CanvasAction::Scroll: act(Item::LongShot); break;
     case CanvasAction::Record: act(Item::Record); break;

@@ -185,7 +185,8 @@ private:
     void show_barcode_menu(Item item);
     void apply_barcode_choice(const BarcodeChoice& choice);
     std::wstring barcode_label(Item item) const;
-    void toggle_translation();
+    void confirm_start_action(bool alternate);
+    void toggle_translation(bool alternate);
     void start_translation(size_t language);
     void stop_translation(bool resume_scan = true);
     void complete_translation(WPARAM generation);

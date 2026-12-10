@@ -8,14 +8,21 @@ namespace {
 bool pressed(int key) { return GetKeyState(key) < 0; }
 } // namespace
 
-void Overlay::toggle_translation() {
-    if (pressed(VK_MENU)) { finish(Output::Translate); return; }
+void Overlay::confirm_start_action(bool alternate) {
+    if (start_action_ == Output::Translate) toggle_translation(alternate);
+    else finish(start_action_, alternate);
+}
+
+void Overlay::toggle_translation(bool alternate) {
+    const bool review = tools_.in_place ? alternate : alternate != prefs_.screenshot_translation_review;
+    if (review) { finish(Output::Translate); return; }
     if (tools_.in_place) { stop_translation(); return; }
     const auto& profile = prefs_.translation_profiles.default_service().connection;
     if (!profile.enabled || !valid_translation_profile(profile)) {
         finish(Output::Translate);
         return;
     }
+    if (start_action_ == Output::Translate) start_action_.reset();
     start_translation(prefs_.chinese() ? 0 : 1);
 }
 

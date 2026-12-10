@@ -57,6 +57,7 @@ void file_round_trip() {
     source.default_ocr_engine = L"custom";
     source.default_formula_engine = L"mathpix";
     source.formula_wrap = FormulaWrap::InlineDollar;
+    source.screenshot_translation_review = true;
     source.ocr_auto_review = {0, 640, false, false};
     source.delay_seconds = 42;
     source.auto_snap = false;
@@ -101,7 +102,7 @@ void file_round_trip() {
         !target.hotkeys_enabled && target.delay_seconds == 42 &&
         target.shelf_trigger == ShelfTrigger::Hover && target.canvas_keys == source.canvas_keys &&
         target.capture_history_limit == 80 && target.notification_tenths == 15 && target.ocr_auto_review == source.ocr_auto_review &&
-        target.formula_wrap == FormulaWrap::InlineDollar,
+        target.formula_wrap == FormulaWrap::InlineDollar && target.screenshot_translation_review,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
     check(target.folder == LR"(C:\current-screenshots)" && target.default_ocr_engine == L"baidu" &&
           target.default_formula_engine == L"simpletex" && target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
@@ -114,7 +115,8 @@ void file_round_trip() {
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
     for (const auto* field : {"watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent", "pinGlowPercent",
-                              "captureHistoryLimit", "notificationTenths", "ocrAutoLines", "ocrAutoCharacters", "ocrAutoTable", "ocrAutoLargeRegion", "formulaWrap"}) {
+                              "captureHistoryLimit", "notificationTenths", "ocrAutoLines", "ocrAutoCharacters", "ocrAutoTable",
+                              "ocrAutoLargeRegion", "formulaWrap", "screenshotTranslationReview"}) {
         const auto start = legacy.find(std::string("  \"") + field + "\": ");
         legacy.erase(start, legacy.find('\n', start) - start + 1);
     }
@@ -130,12 +132,12 @@ void file_round_trip() {
     check(decode_preferences(legacy, PreferencesScope::Portable, target) && target.shelf_trigger == ShelfTrigger::Manual &&
         target.watermark_preset == WatermarkPreset{} && target.watermark == source.watermark && target.capture_radius_percent == 0 &&
         target.pin_glow_percent == default_pin_glow && target.capture_history_limit == 80 && target.notification_tenths == 15 &&
-        target.ocr_auto_review == source.ocr_auto_review && target.formula_wrap == FormulaWrap::InlineDollar,
+        target.ocr_auto_review == source.ocr_auto_review && target.formula_wrap == FormulaWrap::InlineDollar && target.screenshot_translation_review,
         "Older backups preserve active capture and recognition settings");
     Preferences fresh;
     check(decode_preferences(legacy, PreferencesScope::Portable, fresh) && fresh.capture_history_limit == CaptureHistory::capacity &&
         fresh.notification_tenths == default_notification_tenths && fresh.ocr_auto_review == wsnip::OcrAutoReview{} &&
-        fresh.formula_wrap == FormulaWrap::DisplayDollar && fresh.default_formula_engine.empty(),
+        fresh.formula_wrap == FormulaWrap::DisplayDollar && fresh.default_formula_engine.empty() && !fresh.screenshot_translation_review,
         "On a fresh install a legacy backup uses the defaults");
     check(target.hotkeys_enabled && target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] == Hotkey{MOD_ALT, 'E'} &&
           target.hotkeys[0] == source.hotkeys[0] && target.canvas_keys == current_canvas_keys,

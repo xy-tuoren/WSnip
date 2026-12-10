@@ -171,7 +171,7 @@ bool ToolbarState::enabled(Item item) const {
     return !in_place || in_place_tool_enabled(item, translation_ready);
 }
 
-std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKeys* keys) {
+std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKeys* keys, bool review_translation) {
     const auto key = [&](CanvasAction action) {
         return canvas_key_name((keys ? *keys : default_canvas_keys)[canvas_index(action)]);
     };
@@ -214,9 +214,13 @@ std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKey
     case Item::BarcodeFirst: break;
     case Item::Formula: return caption(chinese ? L"公式转 LaTeX" : L"Formula to LaTeX", L"Shift+" + key(CanvasAction::Ocr));
     case Item::Ocr: return caption(chinese ? L"离线识字" : L"Offline OCR", key(CanvasAction::Ocr));
-    case Item::Translate:
-        return caption(chinese ? L"原位翻译" : L"In-place translation", key(CanvasAction::Translate)) +
-            (chinese ? L" / 双栏 · Alt+" : L" / Review · Alt+") + key(CanvasAction::Translate);
+    case Item::Translate: {
+        const auto in_place = chinese ? L"原位翻译" : L"In-place translation";
+        const auto review = chinese ? L"双栏翻译" : L"Translation review";
+        const auto shortcut = key(CanvasAction::Translate);
+        return caption(review_translation ? review : in_place, shortcut) + L" / " +
+               caption(review_translation ? in_place : review, L"Alt+" + shortcut);
+    }
     case Item::Radius: return caption(chinese ? L"导出圆角" : L"Rounded corners", key(CanvasAction::Radius));
     case Item::Watermark:
         return caption(chinese ? L"快捷水印" : L"Watermark", key(CanvasAction::Watermark)) +
