@@ -22,5 +22,6 @@ Rect resolve_result_window_frame(Rect area, int dpi, Point defaults, Point minim
     std::optional<ResultWindowFrame> saved, std::optional<Point> invocation_point = {});
 void follow_result_window_screen(HWND window, Point anchor, ResultWindowKind kind, int dpi,
                                  Rect& prior, bool& moving);
+Rect selection_bubble_frame(Point anchor, Rect work, int dpi);
 
 } // namespace wsnip::win

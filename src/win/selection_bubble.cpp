@@ -1,8 +1,11 @@
 #include "win/selection_bubble.hpp"
 
+#include "win/result_window_frame.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/translation_selection.hpp"
+
+#include <commctrl.h>
 
 #include <algorithm>
 #include <array>
@@ -15,6 +18,9 @@ namespace {
 constexpr auto bubble_class = L"WSnip.SelectionBubble";
 constexpr UINT_PTR hide_timer = 1;
 constexpr UINT_PTR translate_after_focus_timer = 2;
+constexpr UINT initial_timeout = 4500;
+constexpr UINT leave_timeout = 1800;
+constexpr UINT menu_timeout = 1500;
 constexpr size_t selection_limit = 4000;
 
 bool has_letter(std::wstring_view text) {
@@ -37,6 +43,14 @@ HWND focus_for(HWND window) {
     GUITHREADINFO info{};
     info.cbSize = sizeof(info);
     return GetGUIThreadInfo(thread, &info) ? info.hwndFocus : nullptr;
+}
+
+bool apply_round_region(HWND window, int diameter) {
+    const auto shape = CreateEllipticRgn(0, 0, diameter, diameter);
+    if (!shape) return false;
+    if (SetWindowRgn(window, shape, TRUE)) return true; // The window owns the region on success.
+    DeleteObject(shape);
+    return false;
 }
 } // namespace
 
@@ -85,15 +99,14 @@ void CALLBACK SelectionBubble::foreground_hook(HWINEVENTHOOK hook, DWORD, HWND w
 void SelectionBubble::pointer(WPARAM event, LPARAM coordinates, bool suppressed) {
     if (!mouse_ || menu_open_) return;
     const auto position = position_from(coordinates);
-    RECT bubble{};
-    if (window_ && GetWindowRect(window_, &bubble) && PtInRect(&bubble, position)) return;
+    const auto root = GetAncestor(WindowFromPoint(position), GA_ROOT);
+    if (owns(root)) return;
     if (suppressed || event == WM_RBUTTONDOWN || event == WM_MOUSEWHEEL) {
         dismiss();
         down_.reset();
         click_.reset();
         return;
     }
-    const auto root = GetAncestor(WindowFromPoint(position), GA_ROOT);
     if (event == WM_LBUTTONDOWN) {
         dismiss();
         down_.reset();
@@ -169,41 +182,95 @@ void SelectionBubble::dismiss() {
     disregard_result_ = true;
     worker_.request_stop();
     if (window_) DestroyWindow(window_);
-    if (font_) DeleteObject(std::exchange(font_, nullptr));
+    renderer_.Reset();
+    graphics_ = {};
     std::wstring{}.swap(pending_);
     source_ = focus_ = nullptr;
 }
 
 void SelectionBubble::show(const Preferences& prefs) {
     chinese_ = prefs.chinese();
+    appearance_ = prefs.appearance;
+    const auto dpi = monitor_dpi(anchor_);
+    const auto frame = selection_bubble_frame(anchor_, work_area(anchor_), dpi);
+    if (frame.empty() || !graphics_.open()) { dismiss(); return; }
     const auto instance = GetModuleHandleW(nullptr);
     WNDCLASSW type{};
     type.lpfnWndProc = dispatch;
     type.hInstance = instance;
     type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    type.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
     type.lpszClassName = bubble_class;
     if (!RegisterClassW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) { dismiss(); return; }
-    const auto area = work_area(anchor_);
-    const auto dpi = monitor_dpi(anchor_);
-    const int width = std::min(dip(chinese_ ? 54 : 90, dpi), area.width());
-    const int height = std::min(dip(32, dpi), area.height());
-    if (width <= 0 || height <= 0) { dismiss(); return; }
-    const int left = std::clamp(anchor_.x + dip(9, dpi), area.left, area.right - width);
-    const int below = anchor_.y + dip(16, dpi);
-    const int top = std::clamp(below + height <= area.bottom ? below : anchor_.y - height - dip(6, dpi), area.top, area.bottom - height);
     if (!CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, type.lpszClassName, L"WSnip",
-                         WS_POPUP, left, top, width, height, host_, nullptr, instance, this)) {
+                         WS_POPUP | WS_CLIPCHILDREN, frame.left, frame.top, frame.width(), frame.height(),
+                         host_, nullptr, instance, this)) {
         dismiss();
         return;
     }
-    const auto translate = CreateWindowW(L"BUTTON", chinese_ ? L"翻译" : L"Translate", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        0, 0, width, height, window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(Translate)), instance, nullptr);
-    if (!translate || !SetTimer(window_, hide_timer, 4500, nullptr)) { dismiss(); return; }
-    font_ = CreateFontW(-dip(14, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    if (font_) SendMessageW(translate, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
+    if (!apply_round_region(window_, frame.width())) {
+        dismiss();
+        return;
+    }
+    const auto translate = CreateWindowW(L"BUTTON", prefs.label(L"翻译选中文字", L"Translate selected text"),
+        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, frame.width(), frame.height(), window_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(Translate)), instance, nullptr);
+    if (!translate || !SetWindowSubclass(translate, button_message, 1, reinterpret_cast<DWORD_PTR>(this)) ||
+        !schedule_hide(initial_timeout)) { dismiss(); return; }
+    tooltip_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, TOOLTIPS_CLASSW, nullptr,
+        WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+        window_, nullptr, instance, nullptr);
+    if (tooltip_) {
+        TOOLINFOW tip{};
+        tip.cbSize = sizeof(tip);
+        tip.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        tip.hwnd = window_;
+        tip.uId = reinterpret_cast<UINT_PTR>(translate);
+        tip.lpszText = const_cast<wchar_t*>(prefs.label(L"翻译选中文字（右键可关闭悬浮译标）",
+            L"Translate selected text (right-click to disable this button)"));
+        SendMessageW(tooltip_, TTM_SETMAXTIPWIDTH, 0, dip(280, dpi));
+        SendMessageW(tooltip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tip));
+        set_excluded_from_capture(tooltip_);
+    }
     set_excluded_from_capture(window_);
     ShowWindow(window_, SW_SHOWNOACTIVATE);
+}
+
+bool SelectionBubble::schedule_hide(UINT delay) {
+    hide_deadline_ = GetTickCount64() + delay;
+    return SetTimer(window_, hide_timer, delay, nullptr) != 0;
+}
+
+void SelectionBubble::draw_badge(const DRAWITEMSTRUCT& button) {
+    if (!renderer_) {
+        const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+        if (FAILED(graphics_.d2d->CreateDCRenderTarget(&props, &renderer_))) return;
+    }
+    if (FAILED(renderer_->BindDC(button.hDC, &button.rcItem))) return;
+    const auto palette = Palette::load(appearance_);
+    const bool contrast = high_contrast();
+    const bool pressed = (button.itemState & ODS_SELECTED) != 0;
+    const bool active = pressed || hovered_;
+    const bool focused = (button.itemState & ODS_FOCUS) != 0;
+    const auto edge = focused || (active && !contrast) ? palette.blue : palette.edge;
+    auto fill = palette.panel;
+    auto ink = contrast ? palette.ink : palette.blue;
+    if (active && contrast) {
+        fill = palette.blue_fill;
+        ink = palette.on_blue;
+    } else if (active) {
+        fill = pressed ? palette.selected : palette.hover;
+    }
+    const int size = button.rcItem.right - button.rcItem.left;
+    const Point center{size / 2, size / 2};
+    Painter pen(*renderer_.Get(), graphics_);
+    renderer_->BeginDraw();
+    renderer_->Clear(edge);
+    const float scale = size / 24.0f;
+    const float radius = std::max(0.5f, size / 2.0f - (focused ? 2.0f : 1.0f) * scale);
+    renderer_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(size / 2.0f, size / 2.0f), radius, radius), pen.brush(fill));
+    draw_tool_icon(pen, Item::Translate, center, MulDiv(size, 96, 24), ink);
+    if (FAILED(renderer_->EndDraw())) renderer_.Reset();
 }
 
 void SelectionBubble::menu(POINT point) {
@@ -216,6 +283,7 @@ void SelectionBubble::menu(POINT point) {
     const auto window = window_;
     menu_open_ = true;
     KillTimer(window, hide_timer);
+    if (tooltip_) SendMessageW(tooltip_, TTM_POP, 0, 0);
     SetForegroundWindow(window);
     const auto choice = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, point.x, point.y, window, nullptr);
     DestroyMenu(menu);
@@ -228,7 +296,43 @@ void SelectionBubble::menu(POINT point) {
         return;
     }
     if (choice) PostMessageW(host_, selection_bubble_action, choice, reinterpret_cast<LPARAM>(window));
-    else if (!SetTimer(window, hide_timer, 1500, nullptr)) dismiss();
+    else if (!hovered_ && !schedule_hide(menu_timeout)) dismiss();
+}
+
+LRESULT CALLBACK SelectionBubble::button_message(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
+    auto& bubble = *reinterpret_cast<SelectionBubble*>(ref);
+    switch (message) {
+    case WM_MOUSEMOVE: {
+        if (bubble.hovered_) break;
+        const auto cursor = screen_cursor();
+        if (bubble.owns(GetAncestor(WindowFromPoint({cursor.x, cursor.y}), GA_ROOT))) {
+            TRACKMOUSEEVENT event{sizeof(event), TME_LEAVE, window, 0};
+            if (TrackMouseEvent(&event)) {
+                bubble.hovered_ = true;
+                KillTimer(bubble.window_, hide_timer);
+                InvalidateRect(window, nullptr, FALSE);
+            }
+        }
+        break;
+    }
+    case WM_MOUSELEAVE:
+        if (bubble.hovered_) {
+            bubble.hovered_ = false;
+            InvalidateRect(window, nullptr, FALSE);
+            if (!bubble.menu_open_ && !bubble.schedule_hide(leave_timeout)) {
+                bubble.dismiss();
+                return 0;
+            }
+        }
+        break;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        break;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(window, button_message, id);
+        break;
+    }
+    return DefSubclassProc(window, message, wp, lp);
 }
 
 LRESULT CALLBACK SelectionBubble::dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp) {
@@ -241,6 +345,33 @@ LRESULT CALLBACK SelectionBubble::dispatch(HWND window, UINT message, WPARAM wp,
     if (!self) return DefWindowProcW(window, message, wp, lp);
     switch (message) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_DRAWITEM:
+        if (wp != Translate || !lp) break;
+        try { self->draw_badge(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp)); }
+        catch (...) { self->renderer_.Reset(); }
+        return TRUE;
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE:
+    case WM_THEMECHANGED:
+        if (const auto button = GetDlgItem(window, Translate)) InvalidateRect(button, nullptr, FALSE);
+        break;
+    case WM_DPICHANGED: {
+        const auto button = GetDlgItem(window, Translate);
+        if (!button) break;
+        const int dpi = HIWORD(wp);
+        const auto frame = selection_bubble_frame(self->anchor_, work_area(self->anchor_), dpi);
+        if (frame.empty() || !SetWindowPos(window, nullptr, frame.left, frame.top, frame.width(), frame.height(),
+                SWP_NOACTIVATE | SWP_NOZORDER) || !MoveWindow(button, 0, 0, frame.width(), frame.height(), TRUE) ||
+                !apply_round_region(window, frame.width())) {
+            self->dismiss();
+        } else if (self->tooltip_) {
+            SendMessageW(self->tooltip_, TTM_SETMAXTIPWIDTH, 0, dip(280, dpi));
+        }
+        return 0;
+    }
+    case WM_DISPLAYCHANGE:
+        self->dismiss();
+        return 0;
     case WM_COMMAND:
         if (LOWORD(wp) == Translate && HIWORD(wp) == BN_CLICKED)
             PostMessageW(self->host_, selection_bubble_action, Translate, reinterpret_cast<LPARAM>(window));
@@ -257,15 +388,13 @@ LRESULT CALLBACK SelectionBubble::dispatch(HWND window, UINT message, WPARAM wp,
             return 0;
         }
         if (wp == hide_timer) {
-            POINT cursor{};
-            RECT bounds{};
-            const bool hover = GetCursorPos(&cursor) && GetWindowRect(window, &bounds) && PtInRect(&bounds, cursor);
-            if (!hover || !SetTimer(window, hide_timer, 1000, nullptr)) self->dismiss();
+            if (!self->hovered_ && !self->menu_open_ && GetTickCount64() >= self->hide_deadline_) self->dismiss();
             return 0;
         }
         break;
     case WM_NCDESTROY:
-        self->window_ = nullptr;
+        self->window_ = self->tooltip_ = nullptr;
+        self->hovered_ = false;
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
         break;
     }

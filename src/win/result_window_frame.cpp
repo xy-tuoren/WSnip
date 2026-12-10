@@ -97,4 +97,20 @@ void follow_result_window_screen(HWND window, Point anchor, ResultWindowKind kin
     if (maximized) ShowWindow(window, SW_MAXIMIZE);
 }
 
+Rect selection_bubble_frame(Point anchor, Rect work, int dpi) {
+    if (work.empty() || dpi <= 0) return {};
+    const int size = std::min({dip(24, dpi), work.width(), work.height()});
+    const int gap = dip(8, dpi);
+    const int inset_x = std::min(gap, (work.width() - size) / 2);
+    const int inset_y = std::min(gap, (work.height() - size) / 2);
+    const Rect available{work.left + inset_x, work.top + inset_y, work.right - inset_x, work.bottom - inset_y};
+    int left = anchor.x + gap;
+    if (left + size > available.right) left = anchor.x - gap - size;
+    int top = anchor.y - dip(6, dpi) - size;
+    if (top < available.top) top = anchor.y + gap;
+    left = std::clamp(left, available.left, available.right - size);
+    top = std::clamp(top, available.top, available.bottom - size);
+    return {left, top, left + size, top + size};
+}
+
 } // namespace wsnip::win

@@ -30,19 +30,25 @@ private:
     static LRESULT CALLBACK mouse_hook(int, WPARAM, LPARAM);
     static void CALLBACK foreground_hook(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK button_message(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     void show(const Preferences& prefs);
     void menu(POINT position);
+    void draw_badge(const DRAWITEMSTRUCT& button);
+    bool schedule_hide(UINT delay);
 
     static SelectionBubble* listener_;
-    HWND host_{}, window_{}, source_{}, focus_{};
+    HWND host_{}, window_{}, tooltip_{}, source_{}, focus_{};
     HHOOK mouse_{};
     HWINEVENTHOOK foreground_{};
-    HFONT font_{};
+    Graphics graphics_;
+    ComPtr<ID2D1DCRenderTarget> renderer_;
+    Appearance appearance_{};
+    ULONGLONG hide_deadline_{};
     std::optional<Gesture> down_, click_, queued_;
     Point anchor_{};
     std::wstring pending_;
     std::wstring result_;
-    bool disregard_result_{}, menu_open_{}, chinese_{};
+    bool disregard_result_{}, menu_open_{}, hovered_{}, chinese_{};
     std::jthread worker_;
 };
 

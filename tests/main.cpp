@@ -720,6 +720,14 @@ void window_placement() {
           "Clamp a remembered frame after the work area shrinks");
     check(resolve_result_window_frame({32, 0, 432, 340}, 144, {865, 514}, {645, 334}, saved) == Rect{32, 0, 432, 340},
           "A work area smaller than the panel minimum stays usable");
+    check(selection_bubble_frame({120, 140}, primary, 96) == Rect{128, 110, 152, 134},
+          "Place the 24-DIP translation badge above and to the right of the pointer");
+    check(selection_bubble_frame({1912, 12}, primary, 96) == Rect{1880, 20, 1904, 44},
+          "Flip the badge at both the top and the right edge of the work area");
+    check(selection_bubble_frame({-2556, -49}, left_monitor, 144) == Rect{-2544, -37, -2508, -1},
+          "Scale the badge and its offsets on a negative-coordinate 150% display");
+    check(selection_bubble_frame({5, 9}, {4, 8, 17, 23}, 96) == Rect{4, 9, 17, 22},
+          "Keep the badge circular inside a tiny work area");
 }
 
 void native_control_geometry() {
