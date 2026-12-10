@@ -397,6 +397,36 @@ bool verify_local_changes(const Frame& a, const Frame& b, Margins known, int dy,
     return different > 0 && different * 6 <= compared && moving_rows >= 12 && last - first >= (end - start) / 3;
 }
 
+// When playback fills the height, use the article's typographic lines on either
+// side. Two directories may have occasional labels at the same height, so check
+// both the common line starts and how much of their ink actually shares a line.
+bool shares_text_lines(const Frame& frame, int left_lane, int right_lane, int top, int end) {
+    const int width = scrollbar_start(frame.image.width());
+    const int left_x = left_lane * width / bands, right_x = right_lane * width / bands;
+    int blank_row = -1, first_line = -1, last_line = -1;
+    int lines = 0, shared_ink = 0, ink_rows = 0;
+    for (int y = top; y < end; ++y) {
+        const auto& row = frame.rows[y];
+        const bool left_ink = row[left_lane].range >= 20, right_ink = row[right_lane].range >= 20;
+        if (!left_ink && !right_ink) {
+            const auto pixels = frame.image.row(y);
+            blank_row = rgb_distance(pixels[left_x], pixels[right_x]) <= 12 ? y : -1;
+            continue;
+        }
+        ++ink_rows;
+        if (left_ink && right_ink) {
+            ++shared_ink;
+            if (blank_row >= 0 && y - blank_row <= 2) {
+                if (!lines) first_line = y;
+                ++lines;
+                last_line = y;
+                blank_row = -1;
+            }
+        }
+    }
+    return lines >= 3 && last_line - first_line >= (end - top) / 3 && shared_ink * 5 >= ink_rows * 4;
+}
+
 // Test the text around a single changing rectangle. Ordinary full-row votes either lose
 // all rows through a playing demo, or take its internal motion as the document's offset.
 bool matches_around_patch(const Frame& a, const Frame& b, Margins known, int dy, unsigned document) {
@@ -438,10 +468,14 @@ bool matches_around_patch(const Frame& a, const Frame& b, Margins known, int dy,
         return false;
     };
     if (dy && supports(left, top, end, 4) && supports(right, top, end, 4)) return true;
-    // Fixed sidebars beside a scrolling pane also agree at zero. Look for texture in
-    // the same columns above and below the object before interpreting this as playback.
-    return (last - first + 1) * 4 <= (end - top) * 3 && supports(middle, top, first, 2) &&
-        supports(middle, last + 1, end, 2) && supports(left | right, first, last + 1, 3);
+    // Only the immediate neighbours describe the surrounding article. Labels in a
+    // distant directory can stand still even when the entire central pane scrolls.
+    const unsigned left_edge = std::bit_floor(left);
+    const unsigned right_edge = right & (0u - right); // lowest set band
+    if ((last - first + 1) * 4 <= (end - top) * 3 && supports(middle, top, first, 2) &&
+        supports(middle, last + 1, end, 2) && supports(left_edge | right_edge, first, last + 1, 3)) return true;
+    if (dy || !left_edge || !right_edge) return false;
+    return shares_text_lines(b, std::countr_zero(left_edge), std::countr_zero(right_edge), first, last + 1);
 }
 
 std::optional<Match> match_local_changes(const Frame& a, const Frame& b, Margins known, int predicted,

@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace {
 using namespace wsnip;
@@ -220,31 +221,33 @@ Image article(int width, int height, unsigned seed) {
 }
 
 void embedded_animation() {
-    constexpr int width = 320, height = 220, origin = 180;
+    constexpr int width = 320, height = 220;
     const auto page = article(width, 650, 1337), demo = article(width, 480, 7653);
-    for (Rect area : {Rect{94, 72, 217, 164}, Rect{89, 48, 200, 180}}) {
+    for (Rect area : {Rect{94, 72, 217, 164}, Rect{89, 48, 200, 180},
+                      Rect{86, 8, 236, 211}, Rect{100, 0, 189, height}}) {
         const auto frame = [&](int offset, int phase) {
-            auto image = page.crop({0, origin + offset, width, origin + offset + height});
+            auto image = page.crop({0, offset, width, offset + height});
             for (int y = area.top; y < area.bottom; ++y)
                 std::copy_n(demo.row(y + phase) + 6, area.width(), image.row(y) + area.left);
             return image;
         };
-        for (int dy : {-65, 65}) {
+        for (auto [origin, dy] : {std::pair{0, 65}, std::pair{180, -65}, std::pair{180, 65}}) {
             ScrollStitcher stitch;
-            stitch.ingest(frame(0, 0));
+            const auto initial = frame(origin, 0);
+            stitch.ingest(initial);
             for (int phase : {5, 11, 18, 27, 35}) {
-                require(stitch.ingest(frame(0, phase)) == ScrollStep::Unchanged,
-                        "motion inside a stationary article must not move or lose the viewport");
+                require(stitch.ingest(frame(origin, phase)) == ScrollStep::Unchanged,
+                        "stationary article, playback height " + std::to_string(area.height()) + " phase " + std::to_string(phase));
             }
             require(!stitch.can_undo() && stitch.position() == 0, "playback did not append any strips");
-            check_image(stitch.finish(), frame(0, 0), "a stationary article keeps its first frame");
-            require(stitch.ingest(frame(dy, 41)) == ScrollStep::Extended && stitch.position() == dy,
+            check_image(stitch.finish(), initial, "a stationary article keeps its first frame");
+            const auto incoming = frame(origin + dy, 41);
+            require(stitch.ingest(incoming) == ScrollStep::Extended && stitch.position() == dy,
                     "follow the surrounding article when it scrolls during playback");
-            const int first = origin + std::min(0, dy);
-            const auto result = stitch.finish();
-            require(result.height() == height + std::abs(dy), "only actual page travel changes the export length");
-            for (auto strip : {Rect{0, 0, area.left, result.height()}, Rect{area.right, 0, width, result.height()}})
-                check_image(result.crop(strip), page.crop(strip.offset(0, first)), "text beside animation keeps its pixels");
+            Image expected(width, height + std::abs(dy));
+            std::copy(incoming.pixels().begin(), incoming.pixels().end(), expected.row(std::max(0, dy)));
+            std::copy(initial.pixels().begin(), initial.pixels().end(), expected.row(std::max(0, -dy)));
+            check_image(stitch.finish(), expected, "export only the new strip beside a playing animation");
         }
     }
 }
@@ -381,6 +384,41 @@ PanelPage panel_page(bool left, bool right, bool highlight, bool header_footer, 
             line(page.pixels, {8 + i % 6, y}, 40 + i % 8, 1771 + i * 11, 0xff32383a);
     }
     return {std::move(page), middle_left, middle_right, panel_end, highlight};
+}
+
+void small_scroll_between_fixed_panels() {
+    const auto viewport = panel_page(true, true, false, true);
+    for (int direction : {-1, 1}) {
+        const int origin = direction > 0 ? 0 : 15;
+        ScrollStitcher stitch;
+        stitch.ingest(viewport.frame(origin));
+        for (int travel : {5, 10, 15}) {
+            const int dy = direction * travel;
+            require(stitch.ingest(viewport.frame(origin + dy)) == ScrollStep::Extended && stitch.position() == dy,
+                    "a small movement of the document between fixed directories must be captured at " + std::to_string(dy));
+        }
+        check_image(stitch.finish(), viewport.expected(0, 15, origin), "small scroll with fixed directories and toolbars");
+    }
+}
+
+// The directories use the same paper and line spacing, but the right one has
+// a label on only every other line. Occasional shared baselines are ambiguous.
+void independent_side_labels() {
+    constexpr int width = 320, height = 220, left = 86, right = 236;
+    const auto text = article(width, 600, 511), labels = article(width, height, 121);
+    const auto frame = [&](int offset) {
+        auto image = text.crop({0, offset, width, offset + height});
+        for (int y = 0; y < height; ++y) {
+            std::copy_n(labels.row(y), left, image.row(y));
+            if (y / 17 % 2) std::fill(image.row(y) + right, image.row(y) + width, 0xfff7f4e8);
+            else std::copy_n(labels.row(y) + right, width - right, image.row(y) + right);
+        }
+        return image;
+    };
+    ScrollStitcher stitch;
+    stitch.ingest(frame(0));
+    require(stitch.ingest(frame(5)) == ScrollStep::Extended && stitch.position() == 5,
+            "a few coincident directory labels do not hide a central scroll");
 }
 
 void side_panels() {
@@ -656,9 +694,10 @@ void session_state() {
 
 int main() {
     int failures = 0;
-    for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation, short_selection_context, side_panels, panels_at_document_end,
-                            revisit_with_side_panels,
-                            long_shot_layout, annotation_viewport, session_state, frosted_header_scroll, floating_overlay_scroll}) {
+    for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
+                            short_selection_context, small_scroll_between_fixed_panels, independent_side_labels,
+                            side_panels, panels_at_document_end, revisit_with_side_panels, long_shot_layout,
+                            annotation_viewport, session_state, frosted_header_scroll, floating_overlay_scroll}) {
         try { test(); }
         catch (const std::exception& error) { ++failures; std::cerr << error.what() << '\n'; }
     }

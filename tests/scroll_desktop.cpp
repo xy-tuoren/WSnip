@@ -2,8 +2,10 @@
 #include "win/messages.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <dwmapi.h>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 using namespace wsnip;
@@ -23,19 +25,30 @@ void pump(int milliseconds) {
     } while (GetTickCount64() < end);
 }
 
+Image printed_page(int rows, unsigned seed) {
+    Image pixels(width, rows, 0xfff7f4e8);
+    for (int y = 0; y < rows; ++y) {
+        if (y % 17 < 3 || y % 17 >= 12) continue;
+        for (int x = 7; x < width - 12; ++x) {
+            const unsigned bits = (seed + y / 17 * 257 + x / 8 * 919) * 2654435761u;
+            if ((bits >> (x % 8 + 3)) & 1u) pixels.row(y)[x] = 0xff373a40 + (bits >> 27);
+        }
+    }
+    return pixels;
+}
+
 struct Article {
-    Image pixels{width, 1700, 0xfff7f4e8};
-    int position{500};
+    Image pixels = printed_page(1700, 1337);
+    Image demo = printed_page(height + 64, 7653);
+    Rect playback;
+    int position{500}, phase{};
     bool finished{};
 
-    Article() {
-        for (int y = 0; y < pixels.height(); ++y) {
-            if (y % 17 < 3 || y % 17 >= 12) continue;
-            for (int x = 7; x < width - 12; ++x) {
-                const unsigned bits = (1337u + y / 17 * 257 + x / 8 * 919) * 2654435761u;
-                if ((bits >> (x % 8 + 3)) & 1u) pixels.row(y)[x] = 0xff373a40 + (bits >> 27);
-            }
-        }
+    Image view() const {
+        auto image = pixels.crop({0, position, width, position + height});
+        for (int y = playback.top; y < playback.bottom; ++y)
+            std::copy_n(demo.row(y - playback.top + phase) + 6, playback.width(), image.row(y) + playback.left);
+        return image;
     }
 
     static LRESULT CALLBACK message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -54,7 +67,8 @@ struct Article {
             info.bmiHeader.biHeight = -height;
             info.bmiHeader.biPlanes = 1;
             info.bmiHeader.biBitCount = 32;
-            SetDIBitsToDevice(dc, 0, 0, width, height, 0, 0, 0, height, article->pixels.row(article->position), &info, DIB_RGB_COLORS);
+            const auto frame = article->view();
+            SetDIBitsToDevice(dc, 0, 0, width, height, 0, 0, 0, height, frame.row(0), &info, DIB_RGB_COLORS);
             EndPaint(hwnd, &paint);
             return 0;
         }
@@ -62,22 +76,41 @@ struct Article {
     }
 };
 
-void run(HWND window, Article& article, Rect selected) {
-    constexpr int origin = 500, selection_top = (height - 84) / 2;
-    Preferences prefs;
-    prefs.language = Language::English;
-    LongShot shot(window, selected, prefs);
+std::pair<HWND, HWND> open_capture(LongShot& shot) {
     require(shot.open(), "open scrolling capture controls");
     const auto automatic = FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll");
     const auto undo = FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Undo strip");
     const auto deadline = GetTickCount64() + 4000;
     while (!IsWindowEnabled(automatic) && GetTickCount64() < deadline) pump(20);
     require(automatic && IsWindowEnabled(automatic) && undo, "first selected frame reaches the controls");
+    return {automatic, undo};
+}
+
+void repaint(HWND window) {
+    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    DwmFlush();
+    pump(240);
+}
+
+Image pin(LongShot& shot, Article& article, Rect selected) {
+    article.finished = false;
+    shot.pin_current();
+    const auto finish = GetTickCount64() + 4000;
+    while (!article.finished && GetTickCount64() < finish) pump(10);
+    auto result = shot.take_result();
+    require(article.finished && result && result->action == Output::Pin && result->region == selected, "finish through the Pin command");
+    return std::move(result->image);
+}
+
+void run(HWND window, Article& article, Rect selected) {
+    constexpr int origin = 500, selection_top = (height - 84) / 2;
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, selected, prefs);
+    const auto undo = open_capture(shot).second;
     const auto move = [&](int travel) {
         article.position = origin + travel;
-        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
-        DwmFlush();
-        pump(240);
+        repaint(window);
     };
     move(205);
     require(IsWindowEnabled(undo), "first fling greater than the selected height was stitched");
@@ -85,17 +118,45 @@ void run(HWND window, Article& article, Rect selected) {
     pump(200);
     require(!IsWindowEnabled(undo), "one undo restores the entire starting selection");
     for (int travel : {0, 205, 278, 388, 278, 112, -52, -190}) move(travel);
-    shot.pin_current();
-    const auto finish = GetTickCount64() + 4000;
-    while (!article.finished && GetTickCount64() < finish) pump(10);
-    const auto result = shot.take_result();
-    require(article.finished && result && result->action == Output::Pin && result->region == selected, "finish through the Pin command");
+    const auto result = pin(shot, article, selected);
     const auto expected = article.pixels.crop({0, origin + selection_top - 190, width, origin + selection_top + 84 + 388});
-    require(result->image.bounds() == expected.bounds(), "export covers the selected span in both directions");
-    require(std::equal(expected.pixels().begin(), expected.pixels().end(), result->image.pixels().begin()),
+    require(result.bounds() == expected.bounds(), "export covers the selected span in both directions");
+    require(std::equal(expected.pixels().begin(), expected.pixels().end(), result.pixels().begin()),
             "every exported pixel matches the article");
     std::printf("84 px viewport, +205/+278/+388 and reverse to -190, undo and pin: %d x %d, zero differing pixels\n",
                 expected.width(), expected.height());
+}
+void run_playback(HWND window, Article& article, Point corner, Rect area, int travel) {
+    constexpr int selection_height = 220, top = (height - selection_height) / 2;
+    const Rect local{0, top, width, top + selection_height};
+    const auto selected = local.offset(corner.x, corner.y);
+    article.position = 340;
+    article.phase = 0;
+    article.playback = area.offset(0, top);
+    repaint(window);
+    const auto initial = article.view().crop(local);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, selected, prefs);
+    const auto [automatic, undo] = open_capture(shot);
+    for (int phase : {5, 11, 18, 27, 35}) {
+        article.phase = phase;
+        repaint(window);
+        require(IsWindowEnabled(automatic) && !IsWindowEnabled(undo), "playback alone keeps the viewport aligned and stationary");
+    }
+    article.position += travel;
+    article.phase = 41;
+    repaint(window);
+    require(IsWindowEnabled(undo), "capture the scroll beside the tall animation");
+    const auto result = pin(shot, article, selected);
+    Image expected(width, selection_height + std::abs(travel));
+    const auto incoming = article.view().crop(local);
+    std::copy(incoming.pixels().begin(), incoming.pixels().end(), expected.row(std::max(0, travel)));
+    std::copy(initial.pixels().begin(), initial.pixels().end(), expected.row(std::max(0, -travel)));
+    require(result.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), result.pixels().begin()),
+            "pinned image keeps the initial pixels and includes only rows revealed by the article");
+    std::printf("%d x %d playback, article scroll %+d, pin: %d x %d, zero differing pixels\n",
+                area.width(), area.height(), travel, result.width(), result.height());
 }
 } // namespace
 
@@ -120,6 +181,8 @@ int main() {
         pump(120);
         const int top = y + (height - 84) / 2;
         run(window, article, {x, top, x + width, top + 84});
+        run_playback(window, article, {x, y}, {86, 8, 236, 211}, 65);
+        run_playback(window, article, {x, y}, {100, 0, 189, 220}, -65);
     } catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); code = 1; }
     DestroyWindow(window);
     return code;
