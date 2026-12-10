@@ -140,7 +140,8 @@ private:
     bool act_history(UINT command, const HistoryMenu& menu, bool pin, bool preview);
     void preview_history(const std::vector<CaptureEntry>& entries, size_t index);
     void act(Command command);
-    void start_capture(bool pin, bool use_last, std::optional<Output> start_action = {});
+    void start_capture(bool pin = false, std::optional<Output> start_action = {});
+    void repeat_capture();
     void full_screen();
     void delayed_capture();
     void end_countdown(bool capture);
@@ -208,7 +209,7 @@ private:
     std::unique_ptr<TranslateWindow> translate_;
     std::vector<std::unique_ptr<Pin>> pins_;
     HotkeyRegistrations registered_{};
-    Rect last_;
+    Rect last_region_;
     bool crop_pin_{};
     bool hidden_{};
     bool reporting_{};
@@ -331,7 +332,10 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         for (const auto& pin : pins_) pin->reload_glow_preference();
         return 0;
     case shelf_edge_pointer: shelf_edge_.pointer_changed(!shelf_ && can_open_shelf()); return 0;
-    case WM_DISPLAYCHANGE: shelf_edge_.display_changed(); break;
+    case WM_DISPLAYCHANGE:
+        last_region_ = {};
+        shelf_edge_.display_changed();
+        break;
     case selection_bubble_pointer: selection_bubble_.pointer(wp, lp, suppress_selection_bubble()); return 0;
     case selection_bubble_ready: selection_bubble_.finish(suppress_selection_bubble(), prefs_); return 0;
     case selection_bubble_action:
@@ -509,7 +513,7 @@ void App::menu(Point location) {
     else entry(Command::Record, L"区域录屏", L"Region recording");
     entry(Command::Fullscreen, L"截取当前显示器", L"Capture current display");
     entry(Command::Delay, L"延时截图", L"Delayed capture");
-    entry(Command::Repeat, L"重截上次选区", L"Repeat last region", last_.empty() ? MF_GRAYED : MF_STRING);
+    entry(Command::Repeat, L"重截上次选区", L"Repeat last region");
     AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
     entry(Command::PastePin, L"贴出剪贴板图片或文字", L"Pin clipboard image or text");
     entry(Command::OpenImage, L"打开图片为贴图…", L"Open image as a pin…");
@@ -548,7 +552,10 @@ void App::menu(Point location) {
     PostMessageW(host_, WM_NULL, 0, 0);
     if (act_history(static_cast<UINT>(selected), history_menu, pin, preview)) return;
     if (selected == static_cast<UINT>(Command::Record) && recording_) recording_->activate(true);
-    else if (selected) act(static_cast<Command>(selected));
+    else if (selected) {
+        if (selected == static_cast<UINT>(Command::Repeat)) DwmFlush();
+        act(static_cast<Command>(selected));
+    }
 }
 
 void App::preview_history(const std::vector<CaptureEntry>& entries, size_t index) {
@@ -594,19 +601,19 @@ bool App::act_history(UINT command, const HistoryMenu& menu, bool pin, bool prev
 void App::act(Command command) {
     if (prefs_.selection_bubble) selection_bubble_.dismiss();
     switch (command) {
-    case Command::Region: start_capture(false, false); break;
+    case Command::Region: start_capture(); break;
     case Command::Scroll:
         if (long_shot_) long_shot_->focus_controls();
-        else start_capture(false, false, Output::Scroll);
+        else start_capture(false, Output::Scroll);
         break;
     case Command::Record: case Command::RecordControls:
         if (recording_) recording_->activate(command == Command::RecordControls);
-        else start_capture(false, false, Output::Record);
+        else start_capture(false, Output::Record);
         break;
-    case Command::NewPin: start_capture(true, false); break;
+    case Command::NewPin: start_capture(true); break;
     case Command::Fullscreen: full_screen(); break;
     case Command::Delay: delayed_capture(); break;
-    case Command::Repeat: start_capture(false, true); break;
+    case Command::Repeat: repeat_capture(); break;
     case Command::Settings:
         if (!popup_ && !long_shot_ && !recording_active()) open_settings();
         break;
@@ -617,15 +624,15 @@ void App::act(Command command) {
             })) PostMessageW(host_, WM_CLOSE, 0, 0);
         break;
     case Command::OpenShelf: toggle_shelf(); break;
-    case Command::Ocr: start_capture(false, false, Output::Ocr); break;
-    case Command::SilentOcr: start_capture(false, false, Output::SilentOcr); break;
-    case Command::Formula: start_capture(false, false, Output::Formula); break;
+    case Command::Ocr: start_capture(false, Output::Ocr); break;
+    case Command::SilentOcr: start_capture(false, Output::SilentOcr); break;
+    case Command::Formula: start_capture(false, Output::Formula); break;
     case Command::Translation: open_translation(); break;
     case Command::TranslateReplace:
         if (!popup_ && !long_shot_ && !recording_active() && !countdown_ && !reporting_)
             input_translation_.invoke(host_, GetForegroundWindow(), screen_cursor(), prefs_);
         break;
-    case Command::ScreenshotTranslation: start_capture(false, false, Output::Translate); break;
+    case Command::ScreenshotTranslation: start_capture(false, Output::Translate); break;
     case Command::FocusQuickPreview: quick_preview_.focus(); break;
     case Command::PastePin: {
         auto image = paste_image(host_);
@@ -658,7 +665,7 @@ void App::act(Command command) {
     }
 }
 
-void App::start_capture(bool pin, bool use_last, std::optional<Output> start_action) {
+void App::start_capture(bool pin, std::optional<Output> start_action) {
     if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return;
     if (shelf_ && shelf_trigger_ != ShelfTrigger::Always) shelf_->close();
     dismiss_capture_feedback();
@@ -667,10 +674,31 @@ void App::start_capture(bool pin, bool use_last, std::optional<Output> start_act
     auto image = capture_screen(screen);
     if (image.empty()) { report(L"无法截取桌面。", L"Couldn't capture the desktop."); return; }
     popup_ = std::make_unique<Overlay>(host_, screen, std::move(image), std::move(candidates), prefs_, pin, false, false, start_action);
-    if (!popup_->open(use_last ? last_ : Rect{})) {
+    if (!popup_->open()) {
         popup_.reset();
         report(L"无法打开截图选区。", L"Couldn't open the screenshot overlay.");
     }
+}
+
+void App::repeat_capture() {
+    if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return;
+    const auto region = intersect(last_region_, desktop_bounds());
+    if (region.empty()) {
+        start_capture();
+        return;
+    }
+    const bool dismiss_shelf = shelf_ && shelf_trigger_ != ShelfTrigger::Always;
+    if (dismiss_shelf) shelf_->close();
+    dismiss_capture_feedback();
+    if (dismiss_shelf) DwmFlush();
+    auto image = capture_screen(region);
+    if (image.empty()) { report(L"无法重截上次选区。", L"Couldn't capture the last region."); return; }
+    uint64_t ticket{};
+    const bool copied = clipboard_.copy(host_, image, &ticket);
+    finish_image_output(std::move(image), region, capture_dpi(region), ticket, {}, true);
+    if (!copied) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+    else if (prefs_.quick_preview == QuickPreviewMode::Off)
+        notice(L"已重截并复制上次选区", L"Last region captured and copied", handle_point(region, Handle::None));
 }
 
 void App::full_screen() {
@@ -690,7 +718,7 @@ void App::full_screen() {
     const int resize_from_dpi = prefs_.save_at_100_percent ? dpi : 96;
     const bool saved = save && quick_save_image(image, prefs_.format, prefs_.folder, prefs_.image_template, resize_from_dpi, &path);
     finish_image_output(std::move(image), region, dpi, ticket, std::move(path), true);
-    if (copied || saved) last_ = region;
+    if (copied || saved) last_region_ = region;
 
     if (copy && !copied && save && !saved)
         report(L"无法复制或保存截图。", L"Couldn't copy or save the screenshot.");
@@ -814,12 +842,12 @@ void App::finish_overlay() {
     if (!result) return;
     if (result->action == Output::Scroll) { start_long_shot(result->region); return; }
     if (result->action == Output::Record) { start_recording(result->region); return; }
-    if (!edited && !result->image.empty()) last_ = result->region;
+    if (!edited && !result->image.empty()) last_region_ = result->region;
     output_selection(std::move(*result), pin, cropped);
 }
 
 void App::start_long_shot(Rect region) {
-    last_ = region;
+    last_region_ = region;
     const auto center = handle_point(region, Handle::None);
     if (const auto target = GetAncestor(WindowFromPoint({center.x, center.y}), GA_ROOT); target && target != host_)
         SetForegroundWindow(target);
