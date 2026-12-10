@@ -640,6 +640,22 @@ void native_text_notes() {
     check(!ink.empty() && std::ranges::any_of(ink.pixels(), [](uint32_t pixel) { return (pixel & 0xff) > 200; }) &&
           std::ranges::all_of(card.pixels(), [](uint32_t pixel) { return (pixel >> 24) == 255; }),
           "Multiline note has visible text on an opaque background");
+    const auto logical = render_text_note(note, true, 96);
+    check(render_text_note(L"Native note", false, 96).bounds() == Rect{0, 0, 240, 82} &&
+          logical.width() >= 240 && logical.width() <= 520 &&
+          card.width() == 2 * logical.width() && card.height() == 2 * logical.height(),
+          "A short note uses 240 DIPs, longer lines grow to fit, and the collage keeps a 2x raster");
+    for (const int dpi : {120, 144, 192}) {
+        const auto scaled = render_text_note(note, true, dpi);
+        check(scaled.width() == MulDiv(logical.width(), dpi, 96) && scaled.height() == MulDiv(logical.height(), dpi, 96),
+              "Scale a text note raster on the target display without changing logical line breaks or size");
+        const auto body_pixels = scaled.crop({MulDiv(18, dpi, 96), MulDiv(16, dpi, 96),
+                                             scaled.width() - MulDiv(18, dpi, 96), scaled.height() - MulDiv(40, dpi, 96)});
+        check(!body_pixels.empty() && std::ranges::any_of(body_pixels.pixels(), [](uint32_t p) { return (p & 0xff) > 200; }),
+              "Text ink reaches the body of the note at each display scale");
+    }
+    check(render_text_note(note, false, 0).empty() && render_text_note(note, false, INT_MAX).empty(),
+          "Refuse invalid or oversized note rasters before allocating them");
     const auto long_card = render_text_note(std::wstring(16'000, L'W'), false);
     check(!long_card.empty() && long_card.pixels().size() <= text_note_pixel_budget, "Long clipboard notes have a pixel budget");
 
@@ -647,7 +663,7 @@ void native_text_notes() {
     check(!!wic, "Open WIC for a text note source");
     const auto prepared = prepare_collage_source(*wic.Get(), {L"Note", {}, {}, note, true});
     check(prepared.size == Point{card.width(), card.height()} && !prepared.preview.empty() && prepared.source.note.empty(),
-          "A collage note keeps the same size as a pinned note and a bounded preview");
+          "A collage note keeps its high-resolution source and a bounded preview");
     const auto rendered = collage_source_pixels(*wic.Get(), prepared, card.bounds(), prepared.size);
     check(std::ranges::equal(rendered.pixels(), card.pixels()), "Full-size collage note preserves text pixels");
 }

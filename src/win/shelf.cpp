@@ -407,12 +407,15 @@ void Shelf::command(Button button) {
         return;
     }
     Image image;
+    int source_dpi = 0;
     if (capture) image = history_.load(*capture);
-    else if (file->kind == AttachmentKind::Text) image = render_text_note(file->value, prefs_.chinese());
-    else if (image_path(*file)) image = load_image(file->value);
+    else if (file->kind == AttachmentKind::Text) {
+        source_dpi = monitor_dpi(screen_cursor());
+        image = render_text_note(file->value, prefs_.chinese(), source_dpi);
+    } else if (image_path(*file)) image = load_image(file->value);
     if (image.empty()) status(L"无法读取图片", L"Couldn't read this image");
     else if (button == PinImage) {
-        if (pin_) pin_(std::move(image));
+        if (pin_) pin_(std::move(image), source_dpi);
     } else if (button == Copy) {
         if (copy_image(window_, image)) status(L"已复制原图", L"Copied original image");
         else status(L"无法写入剪贴板", L"Couldn't write to the clipboard");

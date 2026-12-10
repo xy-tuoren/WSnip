@@ -8,8 +8,9 @@ namespace {
 constexpr auto space = L" \t\r\n";
 constexpr size_t max_characters = 2200;
 constexpr size_t max_lines = 28;
-constexpr int max_width = 1040, max_body = 1120;
-constexpr int pad = 36, top = 32, footer = 52, bottom = 28;
+constexpr int max_width = 520, max_body = 560;
+constexpr int pad = 18, top = 16, footer = 26, bottom = 14;
+constexpr uint64_t max_display_pixels = 8ull * 1024 * 1024;
 
 bool looks_like_code(std::wstring_view text) {
     if (text.empty()) return false;
@@ -42,7 +43,8 @@ size_t visible_length(std::wstring_view text) {
 }
 } // namespace
 
-Image render_text_note(std::wstring_view text, bool chinese) {
+Image render_text_note(std::wstring_view text, bool chinese, int dpi) {
+    if (dpi <= 0) return {};
     const auto start = text.find_first_not_of(space);
     if (start == text.npos) return {};
     const auto normalized = line_breaks(text.substr(start, text.find_last_not_of(space) - start + 1));
@@ -55,11 +57,11 @@ Image render_text_note(std::wstring_view text, bool chinese) {
     Graphics graphics;
     if (!wic || !graphics.open()) return {};
     ComPtr<IDWriteTextFormat> style;
-    const float size = code ? 26.0f : 28.0f;
+    const float size = code ? 13.0f : 14.0f;
     if (FAILED(graphics.type->CreateTextFormat(code ? L"Consolas" : L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"", &style))) return {};
     style->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-    style->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, size + 12, size);
+    style->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, size + (code ? 4 : 5), size);
     const auto make_layout = [&](float width) {
         ComPtr<IDWriteTextLayout> layout;
         graphics.type->CreateTextLayout(shown.c_str(), static_cast<UINT32>(shown.size()), style.Get(), width,
@@ -69,23 +71,26 @@ Image render_text_note(std::wstring_view text, bool chinese) {
     DWRITE_TEXT_METRICS metrics{};
     const auto natural = make_layout(static_cast<float>(max_width - 2 * pad));
     if (!natural || FAILED(natural->GetMetrics(&metrics))) return {};
-    const auto width = std::clamp(static_cast<int>(std::ceil(metrics.widthIncludingTrailingWhitespace)) + 2 * pad + 8, 480, max_width);
+    const auto width = std::clamp(static_cast<int>(std::ceil(metrics.widthIncludingTrailingWhitespace)) + 2 * pad + 8, 240, max_width);
     style->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
     const auto body = make_layout(static_cast<float>(width - 2 * pad));
     if (!body || FAILED(body->GetMetrics(&metrics))) return {};
-    const int body_height = std::clamp(static_cast<int>(std::ceil(metrics.height)), 52, max_body);
+    const int body_height = std::clamp(static_cast<int>(std::ceil(metrics.height)), 26, max_body);
     const int height = top + body_height + bottom + footer;
+    const int pixels_wide = MulDiv(width, dpi, 96);
+    const int pixels_high = MulDiv(height, dpi, 96);
+    if (pixels_wide < 1 || pixels_high < 1 || static_cast<uint64_t>(pixels_wide) * pixels_high > max_display_pixels) return {};
     ComPtr<IWICBitmap> surface;
-    if (FAILED(wic->CreateBitmap(width, height, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &surface))) return {};
+    if (FAILED(wic->CreateBitmap(pixels_wide, pixels_high, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &surface))) return {};
     ComPtr<ID2D1RenderTarget> target;
     const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), static_cast<float>(dpi), static_cast<float>(dpi));
     if (FAILED(graphics.d2d->CreateWicBitmapRenderTarget(surface.Get(), properties, &target))) return {};
     target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     target->BeginDraw();
     target->Clear(color(0xff1c1f25u));
     Painter painter(*target.Get(), graphics);
-    painter.fill({0, 0, width, 6}, color(0xff408ffau));
+    painter.fill({0, 0, width, 3}, color(0xff408ffau));
     const Rect text_area{pad, top, width - pad, top + body_height};
     target->PushAxisAlignedClip(box(text_area), D2D1_ANTIALIAS_MODE_ALIASED);
     const auto ink = painter.brush(color(0xffeff2f7u));
@@ -99,10 +104,10 @@ Image render_text_note(std::wstring_view text, bool chinese) {
         meta += std::to_wstring(lines);
         meta += chinese ? L" 行（预览）" : L" lines (excerpt)";
     }
-    painter.text({pad, divider + 11}, meta, 21, color(0xffaab3c1u));
+    painter.text({pad, divider + 6}, meta, 10.5f, color(0xffaab3c1u));
     if (!ink || FAILED(target->EndDraw())) return {};
-    Image card(width, height);
-    if (FAILED(surface->CopyPixels(nullptr, static_cast<UINT>(width * 4), static_cast<UINT>(card.pixels().size_bytes()),
+    Image card(pixels_wide, pixels_high);
+    if (FAILED(surface->CopyPixels(nullptr, static_cast<UINT>(pixels_wide * 4), static_cast<UINT>(card.pixels().size_bytes()),
                                    reinterpret_cast<BYTE*>(card.pixels().data())))) return {};
     return card;
 }

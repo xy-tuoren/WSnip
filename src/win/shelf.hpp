@@ -15,7 +15,7 @@ inline constexpr UINT shelf_closed = WM_APP + 40;
 
 class Shelf {
 public:
-    using Pin = std::function<void(Image)>;
+    using Pin = std::function<void(Image, int source_dpi)>;
     using Recognize = std::function<bool(Image, Point, bool)>;
     using OpenCollage = std::function<bool(std::vector<CollageSource>)>;
 

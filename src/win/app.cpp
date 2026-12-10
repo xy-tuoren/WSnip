@@ -650,11 +650,9 @@ void App::act(Command command) {
         int source_dpi = 0;
         if (image.empty()) {
             const auto text = clipboard_text(host_);
-            if (const auto pixel = parse_clipboard_color(text)) {
-                image = render_color_card(*pixel, dpi);
-                if (!image.empty()) source_dpi = dpi;
-            }
-            if (image.empty()) image = render_text_note(text, prefs_.chinese());
+            if (const auto pixel = parse_clipboard_color(text)) image = render_color_card(*pixel, dpi);
+            if (image.empty()) image = render_text_note(text, prefs_.chinese(), dpi);
+            source_dpi = dpi;
         }
         if (!image.empty()) {
             const int offset = dip(22 * static_cast<int>(pins_.size() % 6), dpi);
@@ -761,7 +759,7 @@ void App::toggle_shelf() {
 
 void App::open_shelf(bool activate) {
     if (shelf_ || !can_open_shelf()) return;
-    shelf_ = std::make_unique<Shelf>(host_, history_, prefs_, [this](Image image) { add_pin(std::move(image)); },
+    shelf_ = std::make_unique<Shelf>(host_, history_, prefs_, [this](Image image, int dpi) { add_pin(std::move(image), {}, dpi); },
         [this](std::vector<CollageSource> sources) { return open_collage(std::move(sources)); },
         [this](Image image, Point where, bool alternate) { return open_ocr(std::move(image), where, alternate); });
     if (!shelf_->open(activate, shelf_trigger_ == ShelfTrigger::Always)) {

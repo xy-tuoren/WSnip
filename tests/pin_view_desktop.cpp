@@ -1,5 +1,6 @@
 #include "win/pin.hpp"
 #include "win/pin_layout.hpp"
+#include "win/shelf.hpp"
 
 #include <commctrl.h>
 #include <future>
@@ -81,6 +82,35 @@ void keyboard_reset(HWND pin) {
     pump(160);
 }
 
+void shelf_note(HWND owner) {
+    GUID id{};
+    wchar_t key[39]{};
+    expect(SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, key, 39), "Allocate a private shelf fixture");
+    const auto root = std::filesystem::temp_directory_path() / (std::wstring(L"WSnip-note-test-") + key);
+    expect(std::filesystem::create_directory(root), "Create the shelf test directory");
+    struct Remove { std::filesystem::path path; ~Remove() { std::error_code ec; std::filesystem::remove_all(path, ec); } } remove{root};
+    CaptureHistory history(root / L"History");
+    ShelfItems items(shelf_items_path(history.directory()));
+    expect(items.add_text(L"Native note"), "Store the fixture note");
+    Preferences prefs;
+    prefs.language = Language::English;
+    Point pixels{};
+    int source_dpi = 0;
+    Shelf shelf(owner, history, prefs, [&](Image image, int dpi) {
+        source_dpi = dpi;
+        pixels = {image.width(), image.height()};
+    }, {}, {});
+    expect(shelf.open(true, false), "Open the shelf containing the fixture note");
+    const auto list = FindWindowExW(shelf.window(), nullptr, WC_LISTVIEWW, nullptr);
+    const auto pin = FindWindowExW(shelf.window(), nullptr, L"BUTTON", L"Pin");
+    expect(list && ListView_GetItemCount(list) == 1 && pin, "Find the shelf note and Pin button");
+    ListView_SetItemState(list, 0, LVIS_FOCUSED | LVIS_SELECTED, LVIS_FOCUSED | LVIS_SELECTED);
+    const int dpi = monitor_dpi(screen_cursor());
+    SendMessageW(pin, BM_CLICK, 0, 0);
+    expect(source_dpi == dpi && pixels == Point{MulDiv(240, dpi, 96), MulDiv(82, dpi, 96)},
+           "Shelf pinning supplies the note raster and its monitor DPI together");
+}
+
 void exercise(HWND owner, bool chinese) {
     Preferences prefs;
     prefs.language = chinese ? Language::Chinese : Language::English;
@@ -141,7 +171,8 @@ void verify_pin_view_desktop() {
         expect(file.open({}) && file.source_dpi() == 0 &&
                bounds(file.window()) == fitted_pin_frame({151, 87}, area, dpi), "Open a raw bitmap centered, pixel-for-pixel");
     }
+    shelf_note(owner);
     exercise(owner, false);
     exercise(owner, true);
-    std::cout << "Native pin menus, fit, original size, comparison opacity, keyboard reset and original pixel copy passed\n";
+    std::cout << "Shelf note raster and DPI, native pin menus, fit, original size, comparison opacity, keyboard reset and original pixel copy passed\n";
 }
