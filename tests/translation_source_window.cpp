@@ -211,6 +211,9 @@ void direction_cases() {
     pair(0, automatic_translation_target, L"漢字を読む", L"ja-JP", L"zh-CN");
     pair(0, automatic_translation_target, L"한글 문장", L"ko-KR", L"zh-CN");
     pair(3, automatic_translation_target, L"an explicit Traditional Chinese source", L"zh-TW", L"en-US");
+    pair(11, automatic_translation_target, L"English text with a manually chosen source", L"yue-HK", L"en-US");
+    pair(12, automatic_translation_target, L"古文", L"lzh", L"en-US");
+    pair(0, 15, L"Hello", L"en-US", L"ar-SA");
     pair(0, 1, L"English", L"zh-CN", L"en-US");
     pair(0, 0, L"中文", L"en-US", L"zh-CN");
     const std::array<std::wstring, 2> chinese_image{L"Header", L"这是截图上的中文正文"};
@@ -264,6 +267,10 @@ void swap_in_window(HWND owner, bool keyboard) {
         check(until(panel, [&] { return server.request_count() == count && text(run) == L"Translate" && IsWindowEnabled(copy) && text(source) == expected; }),
               "Send the exact source and language pair and finish translation");
     };
+    check(SendMessageW(from, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"Cantonese")) == 11 &&
+          SendMessageW(to, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"Classical Chinese")) == 11 &&
+          SendMessageW(to, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"Arabic")) == 15,
+          "Keep source and target indices aligned with the additional languages in the text window");
     check(selected(from) == 0 && selected(to) == automatic_translation_target, "Start with detection and bilingual translation");
     click(swap);
     check(selected(from) == 1 && selected(to) == 1 && server.request_count() == 0 && text(run) == L"Translate", "Swap empty input without a request");

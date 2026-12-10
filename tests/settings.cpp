@@ -386,6 +386,15 @@ void default_formula_settings(bool chinese, bool desktop) {
     check(accessible_name(presentation) == (chinese ? L"截图翻译展示方式" : L"Screenshot translation") &&
           SendMessageW(presentation, CB_GETCOUNT, 0, 0) == 2 && SendMessageW(presentation, CB_GETCURSEL, 0, 0) == 0,
           "Screen readers can name the presentation control, which defaults to in-place translation");
+    const auto input_target = GetDlgItem(window, InputTranslationTarget);
+    const auto arabic = chinese ? L"阿拉伯语" : L"Arabic";
+    check(SendMessageW(input_target, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(arabic)) == 16 &&
+          SendMessageW(input_target, CB_SETCURSEL, 16, 0) == 16, "Select Arabic for translation in an input field");
+    SendMessageW(window, WM_COMMAND, MAKEWPARAM(InputTranslationTarget, CBN_SELCHANGE), reinterpret_cast<LPARAM>(input_target));
+    Preferences input_settings;
+    input_settings.load();
+    check(input_settings.input_translation_target == 16 && input_settings.translation_target == 0,
+          "Persist the replacement language independently of the text and screenshot target");
     const auto post_combo_key = [](HWND combo, WPARAM key) {
         check(PostMessageW(combo, WM_KEYDOWN, key, 1) && PostMessageW(combo, WM_KEYUP, key, 0xc0000001),
               "Send a key to the focused combo");

@@ -117,6 +117,8 @@ void gates_and_cancellation() {
           translate_text(service.value, L"你好", {}, L"English", {}, ignore, TextTask::Polish).status == TranslateStatus::InvalidProfile &&
           translate_text(service.value, L"你好", {}, L"French", {}, ignore).status == TranslateStatus::UnsupportedLanguage &&
           translate_text(service.value, L"Hello", L"English", L"Japanese", {}, ignore).status == TranslateStatus::UnsupportedLanguage &&
+          translate_text(service.value, L"مرحبا", L"Arabic", L"Simplified Chinese", {}, ignore).status == TranslateStatus::UnsupportedLanguage &&
+          translate_text(service.value, L"hello", L"English", L"Classical Chinese", {}, ignore).status == TranslateStatus::UnsupportedLanguage &&
           !idle.request_received(), "Caiyun checks opt-in, credentials, task type and supported languages before sending text");
 
     LoopbackHttp denied([](SOCKET client) { write_all(client, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"); }, matches(auto_body));

@@ -11,7 +11,8 @@ constexpr int chinese = catalog_index(L"zh-CN"), english = catalog_index(L"en-US
 constexpr int japanese = catalog_index(L"ja-JP"), korean = catalog_index(L"ko-KR");
 
 int bilingual_target(int source) {
-    return std::wstring_view(translation_languages[source].tag).starts_with(L"zh-") ? english : chinese;
+    const std::string_view code = translation_languages[source].codes.standard;
+    return (code.starts_with("zh-") || code == "yue" || code == "lzh") ? english : chinese;
 }
 
 struct ScriptCounts {
@@ -44,6 +45,27 @@ int ScriptCounts::source_language() const {
     return english;
 }
 } // namespace
+
+std::string_view translation_language_code(std::wstring_view name, TranslationProtocol protocol, bool source) {
+    for (const auto& language : translation_languages) {
+        if (name != language.en) continue;
+        const auto& codes = language.codes;
+        switch (protocol) {
+        case TranslationProtocol::Microsoft: return codes.standard;
+        case TranslationProtocol::DeepL: return source ? codes.deepl : codes.deepl_target;
+        case TranslationProtocol::DeepLX: return codes.deepl;
+        case TranslationProtocol::Baidu: return codes.baidu;
+        case TranslationProtocol::Youdao: return codes.youdao;
+        case TranslationProtocol::Tencent: return codes.tencent;
+        case TranslationProtocol::Caiyun: return codes.caiyun;
+        case TranslationProtocol::NiuTrans: return codes.niutrans;
+        case TranslationProtocol::GoogleDirect: return codes.google;
+        case TranslationProtocol::Webhook: return codes.webhook;
+        default: return {};
+        }
+    }
+    return {};
+}
 
 std::optional<TextTranslationDirection> resolve_text_direction(int source_choice, int target_choice, std::wstring_view sample) {
     if (source_choice < 0 || source_choice > automatic_translation_target || target_choice < 0 || target_choice > automatic_translation_target) return {};

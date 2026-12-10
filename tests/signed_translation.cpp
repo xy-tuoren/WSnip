@@ -148,6 +148,16 @@ void signed_translation_tests() {
           translated.blocks == std::vector<std::wstring>{L"\tHello & world\r\n\r\nThank you \t"},
           "Baidu verifies the MD5 form and preserves whitespace and CRLF across translated lines");
 
+    const std::array dialect_input{std::wstring(L"hello")};
+    LoopbackHttp dialect(reply(R"({"from":"yue","to":"wyw","trans_result":[{"src":"hello","dst":"善"}]})"), [](std::string_view request) {
+        return request.find("&from=yue&to=wyw&") != request.npos && has_signature(request, true, "hello");
+    });
+    auto dialect_profile = baidu;
+    dialect_profile.endpoint = dialect.origin() + L"/baidu";
+    const auto classical = request_signed_translation(dialect_profile, parse_service_url(dialect_profile.endpoint), wide_secret,
+                                                      dialect_input, L"Cantonese", L"Classical Chinese", {});
+    check(dialect.request_received() && classical.result.status == TranslateStatus::Complete && classical.blocks == std::vector<std::wstring>{L"善"},
+          "Sign a Baidu request using the distinct Cantonese and Classical Chinese codes");
     const std::array youdao_paragraphs{std::wstring(L"The quick brown fox"), std::wstring(L"老狗+🐕")};
     TranslationProfile youdao{true, {}, {}, TranslationProtocol::Youdao, {}, {}, L"fixture-app"};
     LoopbackHttp batch(reply(youdao_reply), [](std::string_view request) {

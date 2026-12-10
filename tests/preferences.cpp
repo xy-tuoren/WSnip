@@ -145,6 +145,25 @@ void file_round_trip() {
     check(target.hotkeys_enabled && target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] == Hotkey{MOD_ALT, 'E'} &&
           target.hotkeys[0] == source.hotkeys[0] && target.canvas_keys == current_canvas_keys,
         "Backups from earlier versions leave newly introduced shortcuts alone");
+    struct SavedLanguage { int ordinal; const wchar_t* name; };
+    for (const auto [stored, expected] : {SavedLanguage{0, nullptr}, {10, L"Portuguese"}, {11, L"Cantonese"}, {16, L"Arabic"}}) {
+        auto backup = plain;
+        const auto replace_ordinal = [&](std::string_view field, int value) {
+            const auto pos = backup.find(field);
+            check(pos != backup.npos, "Find the saved language field");
+            backup.replace(pos + field.size(), 1, std::to_string(value));
+        };
+        replace_ordinal("\"translationTarget\": ", stored);
+        replace_ordinal("\"inputTranslationTarget\": ", stored);
+        Preferences restored;
+        check(decode_preferences(backup, PreferencesScope::Portable, restored) && restored.translation_target == stored &&
+              restored.input_translation_target == stored, "Import legacy and appended language ordinals in both settings");
+        const auto menu = restored.translation_target_choice();
+        if (expected) {
+            check(menu == stored - 1 && std::wstring_view(translation_languages[menu].en) == expected,
+                  "Resolve imported ordinals to the original explicit choice");
+        } else check(menu == static_cast<int>(std::size(translation_languages)), "Keep Auto after all explicit choices");
+    }
     for (const auto invalid : {"-1", "999", "2.5"}) {
         auto broken = plain;
         const std::string token = "\"translationTarget\": 4";

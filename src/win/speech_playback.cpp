@@ -57,8 +57,9 @@ std::wstring detect_language(std::wstring_view text) {
 }
 
 LANGID language_id(const wchar_t* tag) {
-    if (wcscmp(tag, L"zh-Hans") == 0 || wcscmp(tag, L"zh") == 0) tag = L"zh-CN";
+    if (wcscmp(tag, L"zh-Hans") == 0 || wcscmp(tag, L"zh") == 0 || wcscmp(tag, L"lzh") == 0) tag = L"zh-CN";
     if (wcscmp(tag, L"zh-Hant") == 0) tag = L"zh-TW";
+    if (wcscmp(tag, L"yue-HK") == 0 || wcscmp(tag, L"yue") == 0) tag = L"zh-HK";
     return LANGIDFROMLCID(LocaleNameToLCID(tag, 0));
 }
 

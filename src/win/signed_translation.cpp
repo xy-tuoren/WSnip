@@ -38,26 +38,6 @@ std::string utf8(std::wstring_view text, DWORD flags = WC_ERR_INVALID_CHARS) {
     return result;
 }
 
-std::string_view language_code(std::wstring_view label, TranslationProtocol protocol) {
-    struct Language { std::wstring_view label; std::string_view baidu, youdao, tencent; };
-    constexpr Language languages[]{
-        {L"Simplified Chinese", "zh", "zh-CHS", "zh"}, {L"Traditional Chinese", "cht", "zh-CHT", "zh-TW"},
-        {L"English", "en", "en", "en"}, {L"Japanese", "jp", "ja", "ja"}, {L"Korean", "kor", "ko", "ko"},
-        {L"French", "fra", "fr", "fr"}, {L"German", "de", "de", "de"}, {L"Spanish", "spa", "es", "es"},
-        {L"Russian", "ru", "ru", "ru"}, {L"Portuguese", "pt", "pt", "pt"},
-    };
-    for (const auto& language : languages) {
-        if (label != language.label) continue;
-        switch (protocol) {
-        case TranslationProtocol::Baidu: return language.baidu;
-        case TranslationProtocol::Youdao: return language.youdao;
-        case TranslationProtocol::Tencent: return language.tencent;
-        default: return {};
-        }
-    }
-    return {};
-}
-
 std::string new_salt(bool baidu) {
     if (baidu) {
         uint32_t nonce{};
@@ -204,8 +184,8 @@ BlockTranslation request_signed_translation(const TranslationProfile& profile, c
     const bool tencent = protocol == TranslationProtocol::Tencent;
     const auto host = tencent ? tencent_host(endpoint) : std::string{};
     if (endpoint.host.empty() || (tencent && (endpoint.path != L"/" || host.empty()))) return {{TranslateStatus::InvalidProfile}, {}};
-    const auto source = from.empty() ? std::string_view("auto") : language_code(from, protocol);
-    const auto target = language_code(to, protocol);
+    const auto source = from.empty() ? std::string_view("auto") : translation_language_code(from, protocol, true);
+    const auto target = translation_language_code(to, protocol, false);
     if (source.empty() || target.empty()) return {{TranslateStatus::UnsupportedLanguage}, {}};
     const auto limit = baidu ? baidu_bytes_per_request : tencent ? tencent_units_per_request : youdao_units_per_request;
     const auto size = [baidu](const Phrase& phrase) { return baidu ? phrase.utf8.size() : phrase.text.size(); };

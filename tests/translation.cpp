@@ -740,6 +740,14 @@ void microsoft_translation() {
     check(direct.request_received() && result.status == TranslateStatus::Complete && text == L"Hello",
           "Azure custom endpoint, explicit source, key, and region headers");
 
+    LoopbackHttp dialect([](SOCKET client) {
+        write_all(client, headers);
+        write_all(client, R"([{"translations":[{"text":"你好呀","to":"yue"}]}])");
+    }, [](std::string_view request) { return request.starts_with("POST /translate?api-version=3.0&to=yue&from=lzh HTTP/"); });
+    profile.endpoint = dialect.origin();
+    text.clear();
+    check(translate_text(profile, L"安好", L"Classical Chinese", L"Cantonese", {}, [&](std::wstring_view part) { text += part; }).status ==
+          TranslateStatus::Complete && dialect.request_received() && text == L"你好呀", "Azure preserves both explicit Chinese varieties");
     LoopbackHttp wrong_language([](SOCKET client) {
         write_all(client, headers);
         write_all(client, R"([{"translations":[{"text":"Bonjour","to":"fr"}]}])");

@@ -478,37 +478,6 @@ std::vector<std::wstring> parse_block_response(std::wstring_view response, size_
     return translations;
 }
 
-std::string_view service_language(std::wstring_view language, bool source, TranslationProtocol protocol) {
-    struct Codes { std::wstring_view name; const char* deepl_source; const char* deepl_target; const char* azure; };
-    constexpr Codes languages[]{
-        {L"Simplified Chinese", "ZH", "ZH-HANS", "zh-Hans"}, {L"English", "EN", "EN-US", "en"},
-        {L"Traditional Chinese", "ZH", "ZH-HANT", "zh-Hant"}, {L"Japanese", "JA", "JA", "ja"},
-        {L"Korean", "KO", "KO", "ko"}, {L"French", "FR", "FR", "fr"}, {L"German", "DE", "DE", "de"},
-        {L"Spanish", "ES", "ES", "es"}, {L"Russian", "RU", "RU", "ru"}, {L"Portuguese", "PT", "PT-BR", "pt"},
-    };
-    static_assert(std::size(languages) == std::size(translation_languages));
-    for (const auto& codes : languages) {
-        if (codes.name != language) continue;
-        if (protocol == TranslationProtocol::Caiyun || protocol == TranslationProtocol::NiuTrans || protocol == TranslationProtocol::Webhook) {
-            if (codes.name == L"Simplified Chinese") return "zh";
-            if (codes.name == L"Traditional Chinese") {
-                if (protocol == TranslationProtocol::NiuTrans) return "cht";
-                if (protocol == TranslationProtocol::Webhook) return "zh-TW";
-            }
-            return codes.azure;
-        }
-        if (protocol == TranslationProtocol::GoogleDirect) {
-            if (codes.name == L"Simplified Chinese") return "zh-CN";
-            if (codes.name == L"Traditional Chinese") return "zh-TW";
-            return codes.azure;
-        }
-        if (protocol == TranslationProtocol::DeepLX) return codes.deepl_source;
-        if (protocol == TranslationProtocol::Microsoft) return codes.azure;
-        return source ? codes.deepl_source : codes.deepl_target;
-    }
-    return {};
-}
-
 bool caiyun_supports_direction(std::string_view from, std::string_view to) {
     if (from == to) return false;
     if (to == "zh" || to == "zh-Hant") return true;
@@ -598,12 +567,11 @@ BlockTranslation request_text_service(const TranslationProfile& profile, std::sp
     const bool microsoft = protocol == TranslationProtocol::Microsoft;
     const bool caiyun = protocol == TranslationProtocol::Caiyun;
     const bool niutrans = protocol == TranslationProtocol::NiuTrans;
-    const auto source_language = service_language(from, true, protocol);
-    const auto target_language = service_language(to, false, protocol);
+    const auto source_language = translation_language_code(from, protocol, true);
+    const auto target_language = translation_language_code(to, protocol, false);
     const bool missing_code = target_language.empty() || (!from.empty() && source_language.empty());
-    if (caiyun && (missing_code || !caiyun_supports_direction(source_language, target_language)))
+    if (missing_code || (caiyun && !caiyun_supports_direction(source_language, target_language)))
         return {{TranslateStatus::UnsupportedLanguage}, {}};
-    if (missing_code) return {{niutrans ? TranslateStatus::UnsupportedLanguage : TranslateStatus::InvalidProfile}, {}};
     auto endpoint = request_endpoint(profile);
     if (protocol == TranslationProtocol::Webhook) return request_webhook(profile, endpoint, blocks, source_language, target_language, stop, key);
     if (protocol == TranslationProtocol::GoogleDirect || protocol == TranslationProtocol::DeepLX)

@@ -626,6 +626,9 @@ void reflow_translation(HWND owner, Point anchor, bool keyboard) {
     const auto to = child(window, L"ComboBox", nullptr, from);
     const auto copy = child(window, L"Button", L"Copy translation");
     const auto selected = [](HWND combo) { return SendMessageW(combo, CB_GETCURSEL, 0, 0); };
+    check(SendMessageW(from, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"Vietnamese")) == 14 &&
+          SendMessageW(to, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"Thai")) == 14,
+          "Populate both OCR review pickers with the additional common languages");
     const auto click_swap = [&] { SendMessageW(swap, BM_CLICK, 0, 0); };
     if (keyboard) {
         SetFocus(from);
