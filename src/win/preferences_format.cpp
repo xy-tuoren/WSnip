@@ -187,6 +187,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("ocrLanguage", settings.ocr_language);
     output.number("formulaWrap", settings.formula_wrap);
     output.boolean("screenshotTranslationReview", settings.screenshot_translation_review);
+    output.boolean("mergeTranslationLineBreaks", settings.merge_translation_line_breaks);
     output.number("inputTranslationTarget", settings.input_translation_target);
     output.boolean("selectionBubble", settings.selection_bubble);
     output.number("shelfTrigger", settings.shelf_trigger);
@@ -283,6 +284,7 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         }) ||
         !optional(L"shelfTrigger", [&] { return input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger); }) ||
         !optional(L"screenshotTranslationReview", [&] { return input.boolean(L"screenshotTranslationReview", draft.screenshot_translation_review); }) ||
+        !optional(L"mergeTranslationLineBreaks", [&] { return input.boolean(L"mergeTranslationLineBreaks", draft.merge_translation_line_breaks); }) ||
         !optional(L"ocrAutoLines", [&] { return input.number(L"ocrAutoLines", 0, OcrAutoReview::line_limit, draft.ocr_auto_review.max_silent_lines); }) ||
         !optional(L"ocrAutoCharacters", [&] { return input.number(L"ocrAutoCharacters", 0, OcrAutoReview::character_limit, draft.ocr_auto_review.max_silent_characters); }) ||
         !optional(L"ocrAutoTable", [&] { return input.boolean(L"ocrAutoTable", draft.ocr_auto_review.open_on_table); }) ||

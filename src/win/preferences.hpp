@@ -61,6 +61,7 @@ struct Preferences {
     FormulaWrap formula_wrap{FormulaWrap::DisplayDollar};
     TranslationProfiles translation_profiles;
     bool screenshot_translation_review{};
+    bool merge_translation_line_breaks{};
     int input_translation_target{};
     bool selection_bubble{};
     ShelfTrigger shelf_trigger{ShelfTrigger::Manual};

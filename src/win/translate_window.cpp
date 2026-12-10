@@ -15,7 +15,8 @@ namespace {
 constexpr auto window_class = L"WSnip.Translate";
 enum Control {
     Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker,
-    ResultPicker, ComparisonPicker, History, Replace, FirstTask, Dictionary = FirstTask + 4, ReadWord, HideDefinition, PinWindow
+    ResultPicker, ComparisonPicker, History, Replace, FirstTask, Dictionary = FirstTask + 4, ReadWord, HideDefinition, PinWindow,
+    MergeLines, SplitNames
 };
 constexpr int task_row_height = 34;
 constexpr std::pair<const wchar_t*, const wchar_t*> task_labels[] = {
@@ -31,7 +32,7 @@ COLORREF rgb(D2D1_COLOR_F color) {
 }
 } // namespace
 
-TranslateWindow::TranslateWindow(HWND host, const Preferences& prefs, TranslationHistory* history)
+TranslateWindow::TranslateWindow(HWND host, Preferences& prefs, TranslationHistory* history)
     : host_(host), prefs_(prefs), history_(history) {}
 
 TranslateWindow::~TranslateWindow() {
@@ -92,6 +93,10 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     services_ = child(L"COMBOBOX", L"", combo, ServicePicker);
     original_label_ = child(L"STATIC", prefs_.label(L"原文", L"Source text"), SS_CENTERIMAGE);
     source_ = child(L"EDIT", L"", edit, 0, WS_EX_CLIENTEDGE);
+    merge_lines_ = child(L"BUTTON", prefs_.label(L"合并断行", L"Merge lines"), WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE, MergeLines);
+    split_names_ = child(L"BUTTON", prefs_.label(L"拆分标识符", L"Split identifiers"), WS_TABSTOP, SplitNames);
+    if (!merge_lines_ || !split_names_) return false;
+    SendMessageW(merge_lines_, BM_SETCHECK, prefs_.merge_translation_line_breaks ? BST_CHECKED : BST_UNCHECKED, 0);
     read_source_ = child(L"BUTTON", prefs_.label(L"朗读原文", L"Read source"), WS_TABSTOP | WS_DISABLED, ReadSource);
     definition_label_ = child(L"STATIC", prefs_.label(L"词典释义", L"Definition"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
     definition_ = child(L"EDIT", L"", edit | ES_READONLY, 0, WS_EX_CLIENTEDGE);
@@ -282,16 +287,31 @@ void TranslateWindow::layout() {
         const int comparison_edit_top = top + first_height + comparison_header;
         place(comparison_, second, comparison_edit_top, column, content_bottom - comparison_edit_top);
     };
-    text_header(original_label_, read_source_, edge, panel_top);
+    const int spacing = unit(4), merge_width = unit(90), split_width = unit(108), read_width = unit(145);
+    const bool wrap_tools = column < unit(76) + merge_width + split_width + read_width + 3 * spacing;
+    const int source_top = input_top + (wrap_tools ? unit(28) : 0);
+    if (wrap_tools) {
+        text_header(original_label_, read_source_, edge, panel_top);
+        place(merge_lines_, edge, input_top, merge_width, unit(24));
+        place(split_names_, edge + merge_width + spacing, input_top, split_width, unit(24));
+    } else {
+        const int read_x = edge + column - read_width;
+        const int split_x = read_x - spacing - split_width;
+        const int merge_x = split_x - spacing - merge_width;
+        place(original_label_, edge, panel_top, merge_x - spacing - edge, unit(26));
+        place(merge_lines_, merge_x, panel_top, merge_width, unit(24));
+        place(split_names_, split_x, panel_top, split_width, unit(24));
+        place(read_source_, read_x, panel_top, read_width, unit(24));
+    }
     text_header(translated_label_, read_result_, second, panel_top);
-    const int content_height = content_bottom - input_top;
+    const int content_height = content_bottom - source_top;
     const bool has_definition = !dictionary_word_.empty();
     const bool narrow = column < unit(276);
     const int definition_header = unit(6) + (narrow ? unit(24) : 0) + unit(26);
     const int source_height = has_definition ? std::clamp((content_height - definition_header) * 2 / 5, 1, unit(125)) : content_height;
-    place(source_, edge, input_top, column, source_height);
+    place(source_, edge, source_top, column, source_height);
     if (has_definition) {
-        const int top = input_top + source_height + unit(6);
+        const int top = source_top + source_height + unit(6);
         const int spacing = unit(4);
         const int read_width = narrow ? std::min(unit(98), (column - spacing) / 2) : unit(98);
         const int hide_width = narrow ? std::min(unit(104), column - spacing - read_width) : unit(104);
@@ -374,7 +394,7 @@ void TranslateWindow::appearance() {
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, to_, service_label_, services_, source_, translated_,
-                         result_service_label_, result_services_, read_source_, read_result_, comparison_service_label_, comparison_services_,
+                         result_service_label_, result_services_, merge_lines_, split_names_, read_source_, read_result_, comparison_service_label_, comparison_services_,
                          comparison_label_, comparison_, status_, paste_, settings_, translate_, copy_, close_, history_button_,
                          dictionary_menu_, definition_label_, definition_, read_word_, hide_definition_, pin_.control()})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -490,12 +510,10 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     }
     case WM_COMMAND: {
         const auto id = LOWORD(wp), event = HIWORD(wp);
-        if (event == EN_CHANGE && reinterpret_cast<HWND>(lp) == source_ && job_ == Job::Idle) {
+        if (event == EN_CHANGE && reinterpret_cast<HWND>(lp) == source_ && job_ == Job::Idle && !writing_source_) {
+            source_before_merge_.reset();
             clear_edit_target();
-            hide_definition();
-            if (speaking_ == SpeechPart::Source) stop_speech();
-            invalidate_result();
-            update_source_speech();
+            source_changed();
         }
         if (event == CBN_SELCHANGE && (id == SourceLanguage || id == TargetLanguage) && job_ == Job::Idle) {
             if (id == SourceLanguage && (speaking_ == SpeechPart::Source || speaking_ == SpeechPart::Headword)) stop_speech();
@@ -535,18 +553,16 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             auto text = clipboard_text(window_);
             if (text.size() > translation_text_limit) status(L"原文太长，请分段粘贴。", L"Source text is too long. Paste a shorter passage.");
             else if (text.empty()) status(L"剪贴板没有文本。", L"There is no text on the clipboard.");
-            else {
-                stop_speech();
+            else if (load_source(std::move(text))) {
                 clear_edit_target();
-                SetWindowTextW(source_, text.c_str());
-                invalidate_result();
-                update_source_speech();
                 SetFocus(source_);
             }
             return 0;
         }
         case Service: PostMessageW(host_, translation_settings, 0, 0); return 0;
         case Translate: start(); return 0;
+        case MergeLines: toggle_merge_lines(); return 0;
+        case SplitNames: split_identifiers(); return 0;
         case Copy: copy(); return 0;
         case ReadSource: read_aloud(SpeechPart::Source); return 0;
         case ReadResult: read_aloud(SpeechPart::Result); return 0;

@@ -62,11 +62,10 @@ void TranslateWindow::restore_history(const TranslationHistoryEntry& entry) {
     stop_speech();
     clear_edit_target();
     select_task(entry.task);
-    invalidate_result();
     SendMessageW(from_, CB_SETCURSEL, entry.from, 0);
     SendMessageW(to_, CB_SETCURSEL, entry.to, 0);
-    SetWindowTextW(source_, entry.source.c_str());
-    update_source_speech();
+    source_before_merge_.reset();
+    write_source(entry.source);
 
     const auto& profiles = prefs_.translation_profiles;
     const auto wanted = chosen_service_.value_or(profiles.default_service().connection.credential_scope);

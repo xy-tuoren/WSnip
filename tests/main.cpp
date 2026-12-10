@@ -17,6 +17,7 @@
 #include "core/image_text.hpp"
 #include "core/ocr_table.hpp"
 #include "core/sensitive_text.hpp"
+#include "core/translation_text.hpp"
 #include "core/window_shadow.hpp"
 #include "win/recording_compositor.hpp"
 #include "win/shelf_items.hpp"
@@ -316,6 +317,19 @@ void screenshot_filename() {
                   "Fallback outputs the original pixels as a standard PNG");
         }
     }
+}
+
+void translation_source_text() {
+    check(merge_translation_lines(L"This is a broken\nline from a PDF.\r\n\r\nSecond para-\rgraph here.") ==
+          L"This is a broken line from a PDF.\r\n\r\nSecond paragraph here.", "Reflow PDF lines and dehyphenate across line endings");
+    check(merge_translation_lines(L"\ufeff\u00a0中文\u200b\n断行\u3000") == L"中文断行" &&
+          merge_translation_lines(L" \ufeff  ").empty(), "Clean copied text before determining line boundaries");
+    check(split_code_identifiers(L"fetchUserProfile_v2\r\nHTTPRequest-handler") == L"fetch User Profile v2\r\nHTTP Request handler",
+          "Split code words, including acronym and number boundaries");
+    const std::wstring sample = L"参数(JSON2XML, snake_case)\n\n__hello--world -42\r\t🐈 小猫";
+    const std::wstring expected = L"参数(JSON2 XML, snake case)\n\nhello--world -42\r\t🐈 小猫";
+    check(split_code_identifiers(sample) == expected && split_code_identifiers(expected) == expected,
+          "Preserve indentation, paragraph breaks, punctuation and non-Latin text on repeated formatting");
 }
 
 void ocr_geometry() {
@@ -1183,6 +1197,7 @@ int main(int argc, char** argv) {
         annotations();
         recording_composition();
         ocr_geometry();
+        translation_source_text();
         ocr_table_layout();
         formula_conversion();
         sensitive_regions();

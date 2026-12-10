@@ -16,7 +16,7 @@ inline constexpr UINT translate_window_closed = WM_APP + 55;
 
 class TranslateWindow {
 public:
-    TranslateWindow(HWND host, const Preferences& prefs, TranslationHistory* history = nullptr);
+    TranslateWindow(HWND host, Preferences& prefs, TranslationHistory* history = nullptr);
     ~TranslateWindow();
     bool open(HWND foreground, Point anchor, std::wstring expected_selection = {});
     bool route(MSG& message);
@@ -61,6 +61,12 @@ private:
     void show_definition(const DictionaryEntry& entry, bool focus);
     void hide_definition();
     std::wstring read_edit(HWND window, int limit = translation_text_limit) const;
+    bool load_source(std::wstring text);
+    void write_source(const std::wstring& text);
+    void source_changed();
+    void toggle_merge_lines();
+    void split_identifiers();
+    void translate_formatted_source(const std::wstring& text);
     void set_busy(bool running);
     void invalidate_result();
     void rebuild_result_picker();
@@ -83,7 +89,7 @@ private:
     void close();
 
     HWND host_{};
-    const Preferences& prefs_;
+    Preferences& prefs_;
     TranslationHistory* history_{};
     HWND window_{};
     ResultWindowPin pin_;
@@ -97,6 +103,9 @@ private:
     HWND result_service_label_{}, result_services_{};
     HWND comparison_service_label_{}, comparison_services_{}, comparison_label_{}, comparison_{};
     HWND read_source_{}, read_result_{}, replace_{};
+    HWND merge_lines_{}, split_names_{};
+    std::optional<std::wstring> source_before_merge_;
+    bool writing_source_{}, retranslate_after_format_{};
     SpeechPlayback speech_;
     SpeechPart speaking_{SpeechPart::None};
     Rect placement_frame_;

@@ -127,7 +127,7 @@ void TranslateWindow::drain_dictionary() {
         std::scoped_lock lock(chunks_mutex_);
         entry.swap(pending_dictionary_);
     }
-    if (entry && !closing_ && job_ == Job::Translation) show_definition(*entry, false);
+    if (entry && !closing_ && job_ == Job::Translation && !responses_.empty()) show_definition(*entry, false);
 }
 
 void TranslateWindow::show_definition(const DictionaryEntry& entry, bool focus) {

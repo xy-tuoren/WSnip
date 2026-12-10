@@ -15,6 +15,7 @@ std::wstring TranslateWindow::read_edit(HWND window, int limit) const {
 
 void TranslateWindow::set_busy(bool running) {
     for (auto control : {from_, to_, services_, paste_, settings_}) EnableWindow(control, !running);
+    for (auto control : {merge_lines_, split_names_}) EnableWindow(control, !running || job_ == Job::Translation);
     for (const auto control : task_buttons_) if (control) EnableWindow(control, !running);
     if (history_button_) EnableWindow(history_button_, !running);
     if (dictionary_menu_) EnableWindow(dictionary_menu_, !running);
@@ -81,7 +82,7 @@ void TranslateWindow::show_comparison(size_t index) {
 
 void TranslateWindow::start() {
     if (closing_ || dictionary_dialog_open_) return;
-    if (job_ == Job::Translation) { worker_.request_stop(); return; }
+    if (job_ == Job::Translation) { retranslate_after_format_ = false; worker_.request_stop(); return; }
     if (job_ != Job::Idle) return;
     if (GetWindowTextLengthW(source_) > translation_text_limit) {
         status(L"原文超过 12,000 字符，请分段处理。", L"Source exceeds 12,000 characters. Try a shorter passage.");
@@ -277,26 +278,31 @@ void TranslateWindow::finished() {
     if (job_ == Job::Selection) {
         job_ = Job::Idle;
         const auto hint = selection_.empty();
-        SetWindowTextW(source_, selection_.c_str());
-        if (pending_edit_) {
+        const bool loaded = load_source(std::move(selection_));
+        if (loaded && pending_edit_) {
             edit_target_ = std::move(pending_edit_);
-            pending_edit_.reset();
             ShowWindow(replace_, SW_SHOWNA);
             layout();
         }
-        update_source_speech();
-        selection_.clear();
-        selection_.shrink_to_fit();
+        pending_edit_.reset();
+        activate();
+        if (!loaded) return;
         if (hint && translate_selection_on_open_)
             status(L"选区已变化，请重新划词。", L"The selection changed. Select the text again.");
         else if (hint) status(L"未取得选区，可输入或粘贴原文。", L"No selection available. Enter or paste source text.");
         else status(L"已读取选区。点击开始翻译。", L"Selection loaded. Choose Translate to continue.");
-        activate();
         if (!hint && translate_selection_on_open_) start();
         return;
     }
     job_ = Job::Idle;
     set_busy(false);
+    if (retranslate_after_format_) {
+        retranslate_after_format_ = false;
+        if (GetWindowTextLengthW(source_) != 0) start();
+        else task_hint();
+        return;
+    }
+    if (stopped && responses_.empty()) { status(L"处理已停止", L"Processing stopped"); return; }
     for (auto& response : responses_)
         if (!response.result) response.result = TranslateResult{stopped ? TranslateStatus::Canceled : TranslateStatus::Network};
     refresh_result_status();
