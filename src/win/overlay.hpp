@@ -19,7 +19,8 @@
 
 namespace wsnip::win {
 
-enum class Output { Copy, CopyWithPath, Pin, PinAndEdit, Save, SaveAs, Apply, Scroll, Record, Rotate, Flip, Ocr, Formula, Translate };
+enum class Output { Copy, CopyWithPath, Pin, PinAndEdit, Save, SaveAs, Apply, Scroll, Record, Rotate, Flip,
+                    Ocr, Formula, Translate, SilentOcr };
 
 struct SelectionResult {
     Output action;

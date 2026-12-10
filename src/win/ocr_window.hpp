@@ -27,8 +27,8 @@ public:
               ReviewAction review_action = {});
     ~OcrWindow();
     static OcrReviewDecision presentation(const Preferences& prefs, const Image& image, Point anchor, bool alternate,
-                                          OcrMode mode, int source_dpi = 0, bool scrolling_capture = false);
-    bool open(Image image, Point anchor, bool alternate, int source_dpi = 0, bool scrolling_capture = false);
+                                          OcrMode mode, int source_dpi = 0, bool scrolling_capture = false, bool force_copy = false);
+    bool open(Image image, Point anchor, bool alternate, int source_dpi = 0, bool scrolling_capture = false, bool force_copy = false);
     bool open_translation(Image image, Point anchor, std::optional<ScreenshotTranslationReview> seed = {});
     void show_review();
     void review_from(OcrWindow& compact);

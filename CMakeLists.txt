@@ -82,6 +82,7 @@ add_library(wsnip_win STATIC
     src/win/image_filename.cpp
     src/win/image_io.cpp
     src/win/image_text_scan.cpp
+    src/win/launch_command.cpp
     src/win/local_dictionary.cpp
     src/win/long_shot_layout.cpp
     src/win/ocr_engine.cpp

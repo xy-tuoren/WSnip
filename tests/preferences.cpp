@@ -1,8 +1,10 @@
 #include "win/diagnostic_report.hpp"
 #include "win/hotkey_settings.hpp"
+#include "win/launch_command.hpp"
 #include "win/preferences_file.hpp"
 #include "win/result_window_frame.hpp"
 #include "win/shelf_edge.hpp"
+#include "win/worker_process.hpp"
 
 #include <objbase.h>
 
@@ -378,6 +380,64 @@ void shelf_geometry() {
     check(shelf_edge_band({0, -10, 220, -9}, 192) == wsnip::Rect{0, -10, 220, -9}, "Clamp the hit band to a small display");
     check(shelf_edge_band({}, 96).empty(), "Handle an empty display");
 }
+
+void launch_commands() {
+    constexpr std::pair<std::wstring_view, Command> uri_actions[] = {
+        {L"WSniP://Capture", Command::Region}, {L"wsnip://fullscreen", Command::Region},
+        {L"wsnip://delay", Command::Delay}, {L"wsnip://pin", Command::NewPin}, {L"wsnip://ocr", Command::Ocr},
+        {L"wsnip:///SILENT_OCR/", Command::SilentOcr}, {L"wsnip://translate", Command::ScreenshotTranslation},
+        {L"wsnip://text-translate", Command::Translation}, {L"wsnip://translate-replace", Command::Translation},
+        {L"wsnip://long", Command::Scroll}, {L"wsnip://record", Command::RecordControls},
+        {L"wsnip://latex", Command::Formula}, {L"wsnip://shelf", Command::OpenShelf},
+        {L"wsnip://settings", Command::Settings}, {L"wsnip://tray", Command::Tray},
+    };
+    for (const auto& [uri, command] : uri_actions) {
+        check(launch_uri(uri) == command, "Resolve a supported URI to its interactive action");
+        check(can_forward_launch_command(static_cast<WPARAM>(command)) == (command != Command::Tray),
+              "Forward the action to the tray instance unless it is already running in the tray");
+    }
+    for (const auto uri : {L"msnip://ocr", L"wsnip:/ocr", L"wsnip://", L"wsnip://ocr/pin", L"wsnip://ocr?extra",
+                           L"wsnip://ocr%20", L"wsnip://ocr#pin", L"wsnip://settings --fullscreen", L"wsnip://quit",
+                           L"wsnip://pin-clipboard", L"wsnip://repeat", L"wsnip://ocr@settings", L"wsnip://ocr\""})
+        check(!launch_uri(uri), "Reject a URI that supplies anything beyond a supported action");
+    check(has_launch_scheme(L"wSnIp:/bad") && !has_launch_scheme(L"C:\\Pictures\\file.png"),
+          "Recognize malformed WSnip URLs without treating them as file paths");
+    check(launch_flag(L"--translate") == Command::Translation && launch_flag(L"--translate-image") == Command::ScreenshotTranslation &&
+          launch_flag(L"--enter=translate") == Command::ScreenshotTranslation && launch_flag(L"--fullscreen") == Command::Fullscreen &&
+          launch_flag(L"--repeat") == Command::Repeat && launch_flag(L"--pin-clipboard") == Command::PastePin &&
+          launch_flag(L"--record") == Command::Record && launch_flag(L"--tray") == Command::Tray,
+          "Keep the existing CLI actions while accepting MSnip-style aliases");
+    check(!can_forward_launch_command(static_cast<WPARAM>(Command::Quit)) && !can_forward_launch_command(static_cast<WPARAM>(-1)),
+          "Reject internal and out-of-range actions from the launch channel");
+}
+
+void protocol_registration() {
+    constexpr auto path = L"Software\\Classes\\wsnip";
+    constexpr auto commands = L"Software\\Classes\\wsnip\\shell\\open\\command";
+    check(set_launch_protocol(false) == ERROR_SUCCESS && set_launch_protocol(true) == ERROR_SUCCESS &&
+          set_launch_protocol(true) == ERROR_SUCCESS, "Registration is opt-in and repeatable");
+    check(RegGetValueW(HKEY_CURRENT_USER, path, L"URL Protocol", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS,
+          "Register a URL scheme for the current user");
+    std::wstring command(32768, L'\0');
+    auto bytes = static_cast<DWORD>(command.size() * sizeof(wchar_t));
+    check(RegGetValueW(HKEY_CURRENT_USER, commands, nullptr, RRF_RT_REG_SZ, nullptr, command.data(), &bytes) == ERROR_SUCCESS,
+          "Register the Shell open command");
+    command.resize(bytes / sizeof(wchar_t) - 1);
+    check(command == L"\"" + current_executable() + L"\" --open-uri \"%1\"", "Quote both the executable and URI arguments");
+    check(set_launch_protocol(false) == ERROR_SUCCESS && set_launch_protocol(false) == ERROR_SUCCESS &&
+          RegGetValueW(HKEY_CURRENT_USER, commands, nullptr, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND,
+          "Remove the association and open command without leaving a stale path");
+
+    constexpr wchar_t foreign[] = L"Another handler";
+    check(RegSetKeyValueW(HKEY_CURRENT_USER, path, nullptr, REG_SZ, foreign, sizeof(foreign)) == ERROR_SUCCESS,
+          "Create an association not owned by WSnip");
+    check(set_launch_protocol(true) == ERROR_ALREADY_EXISTS && set_launch_protocol(false) == ERROR_ALREADY_EXISTS,
+          "Keep an association that WSnip did not create");
+    wchar_t stored[std::size(foreign)]{};
+    bytes = sizeof(stored);
+    check(RegGetValueW(HKEY_CURRENT_USER, path, nullptr, RRF_RT_REG_SZ, nullptr, stored, &bytes) == ERROR_SUCCESS &&
+          std::wstring_view{stored} == foreign, "Both conflicting operations leave the other association intact");
+}
 } // namespace
 
 int main() {
@@ -390,7 +450,9 @@ int main() {
         result_window_frames();
         shelf_geometry();
         shortcut_transaction();
-        std::cout << "Preference portability, persistence and diagnostics passed\n";
+        launch_commands();
+        protocol_registration();
+        std::cout << "Preference portability, persistence, diagnostics and URI launch passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

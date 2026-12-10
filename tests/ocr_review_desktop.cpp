@@ -669,12 +669,18 @@ void automatic_review_rules(HWND owner, Point anchor) {
     const auto recognized = std::async(std::launch::async, [&] { return recognize_text(image); }).get();
     const auto expected = join_ocr_lines(recognized.lines);
     check(recognized.status == OcrStatus::Complete && !expected.empty(), "Recognize the automatic OCR sample with an installed language");
-    struct Case { int char_limit; bool scrolling, alternate, promote; };
-    const std::array cases{Case{1, false, false, true}, Case{0, false, false, false}, Case{1, true, true, false}};
-    for (const auto [char_limit, scrolling, alternate, promote] : cases) {
+    struct Case { int char_limit; bool scrolling, alternate, promote, force_copy{}; };
+    const std::array cases{Case{1, false, false, true}, Case{0, false, false, false}, Case{1, true, true, false},
+                           Case{1, false, false, false, true}};
+    for (const auto [char_limit, scrolling, alternate, promote, force_copy] : cases) {
         Preferences prefs;
         prefs.language = Language::English;
         prefs.ocr_auto_review = {0, char_limit, false, true};
+        if (force_copy) {
+            prefs.ocr_presentation = OcrPresentation::Review;
+            check(OcrWindow::presentation(prefs, image, anchor, true, OcrMode::Text, monitor_dpi(anchor), scrolling, true).opens_review,
+                  "Alt can still open the review panel from the forced copy entry point");
+        }
         BriefNotice notice;
         auto layout = OcrTextFlow::Lines;
         bool opened_review = false;
@@ -686,7 +692,7 @@ void automatic_review_rules(HWND owner, Point anchor) {
             compact.show_review();
             return compact;
         });
-        check(panel.open(image, anchor, alternate, monitor_dpi(anchor), scrolling), "Start the automatic OCR workflow");
+        check(panel.open(image, anchor, alternate, monitor_dpi(anchor), scrolling, force_copy), "Start the automatic OCR workflow");
         const auto window = panel.window();
         check((GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME) == 0, "Start as a compact OCR notice");
         check(wait_for(panel, copied, 8000), "Copy successful OCR results in automatic and forced silent modes");

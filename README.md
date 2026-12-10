@@ -6,6 +6,22 @@
 
 测试版在仓库的 **Actions › Windows**，文件为 `WSnip-windows-x64` 或 `WSnip-windows-ARM64`。正式版发布后可从 GitHub Releases 下载。选对系统架构，解压后运行 `WSnip.exe`。运行后可从任务栏通知区域打开设置或发起截图。需要 Windows 11。
 
+### 命令行与 URL 唤起
+
+PowerShell、快捷方式和启动器可以用 `WSnip.exe --enter=ocr`、`WSnip.exe --scroll` 或 `WSnip.exe --settings` 唤起托盘中的 WSnip。要让 Windows 识别 `wsnip://` 链接，在解压目录执行一次注册命令。
+
+```powershell
+Start-Process .\WSnip.exe -ArgumentList '--register-protocol' -Wait
+Start-Process 'wsnip://capture'
+Start-Process 'wsnip://silent-ocr'
+```
+
+链接动作包括 `capture`、`fullscreen`、`delay`、`pin`、`ocr`、`silent-ocr`、`translate`（截图翻译）、`text-translate`、`translate-replace`、`long`、`record`、`latex`、`shelf`、`settings` 和 `tray`。`fullscreen` 链接打开选区，由你确认截图范围。`translate-replace` 链接打开文本翻译窗口，译文生成后可以手动回填。`record` 链接打开录屏选区，已有录屏时聚焦控制栏。`silent-ocr` 在确认选区后直接复制文字，选区时按住 `Alt` 可切换到双栏核对。
+
+链接注册只作用于当前 Windows 用户。移动便携程序后可从新位置再次注册，卸载前执行 `Start-Process .\WSnip.exe -ArgumentList '--unregister-protocol' -Wait` 移除链接关联。
+
+### 截图与标注
+
 | 默认快捷键 | 操作 |
 | --- | --- |
 | `Ctrl+Alt+A` | 区域截图 |

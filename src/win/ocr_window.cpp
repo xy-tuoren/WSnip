@@ -64,18 +64,18 @@ HWND OcrWindow::create_child(const wchar_t* kind, const wchar_t* label, DWORD st
 }
 
 OcrReviewDecision OcrWindow::presentation(const Preferences& prefs, const Image& image, Point anchor, bool alternate,
-                                          OcrMode mode, int source_dpi, bool scrolling_capture) {
+                                          OcrMode mode, int source_dpi, bool scrolling_capture, bool force_copy) {
     if (mode == OcrMode::Formula) return {true, false};
     const auto monitor = monitor_bounds(anchor);
     const int target_dpi = monitor_dpi(anchor);
     const int image_dpi = source_dpi > 0 ? source_dpi : target_dpi;
-    return review_ocr(prefs.ocr_presentation, {image.width(), image.height()}, image_dpi,
+    return review_ocr(force_copy ? OcrPresentation::Copy : prefs.ocr_presentation, {image.width(), image.height()}, image_dpi,
                       {monitor.width(), monitor.height()}, target_dpi, scrolling_capture, alternate, prefs.ocr_auto_review);
 }
 
-bool OcrWindow::open(Image image, Point anchor, bool alternate, int source_dpi, bool scrolling_capture) {
+bool OcrWindow::open(Image image, Point anchor, bool alternate, int source_dpi, bool scrolling_capture, bool force_copy) {
     if (image.empty() || (!window_ && !create(anchor))) return false;
-    const auto decision = presentation(prefs_, image, anchor, alternate, mode_, source_dpi, scrolling_capture);
+    const auto decision = presentation(prefs_, image, anchor, alternate, mode_, source_dpi, scrolling_capture, force_copy);
     present(std::make_shared<const Image>(std::move(image)), anchor, decision.opens_review, decision.review_result);
     return true;
 }

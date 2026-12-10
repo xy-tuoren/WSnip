@@ -650,7 +650,8 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
             : prefs_.label(L"请在单屏内框选至少 48 × 48 DIP 的录屏范围。", L"Select a recording region of at least 48 × 48 on one display.");
         else if (start_action_ == Output::Scroll) caption = prefs_.label(L"框选要滚动的区域 · Esc 取消", L"Select a scrolling region · Esc to cancel");
         else if (start_action_ == Output::Formula) caption = prefs_.label(L"框选公式 · Esc 取消", L"Select a formula · Esc to cancel");
-        else if (start_action_ == Output::Ocr) caption = prefs_.label(L"框选要识字的区域 · Esc 取消", L"Select the text region · Esc to cancel");
+        else if (start_action_ == Output::Ocr || start_action_ == Output::SilentOcr)
+            caption = prefs_.label(L"框选要识字的区域 · Esc 取消", L"Select the text region · Esc to cancel");
         else if (start_action_ == Output::Translate) caption = prefs_.label(L"框选要翻译的区域 · Esc 取消", L"Select a region to translate · Esc to cancel");
         else if (start_action_ == Output::Record) caption = prefs_.label(L"框选要录制的区域 · Esc 取消", L"Select a region to record · Esc to cancel");
         else if (auto_snap_ && snap_layer_ == SnapLayer::Window)
@@ -1436,7 +1437,8 @@ void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate
                                                  std::move(watermark), embedded_.transformed}};
             } else {
                 Image image;
-                const bool for_recognition = *action == Output::Ocr || *action == Output::Formula || *action == Output::Translate;
+                const bool for_recognition = *action == Output::Ocr || *action == Output::SilentOcr ||
+                                             *action == Output::Formula || *action == Output::Translate;
                 const FinishStyle style{effective_radius(), std::move(watermark)};
                 if (for_recognition) {
                     // Keep existing annotations, including redactions, on the source image for recognition.

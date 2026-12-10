@@ -6,6 +6,7 @@
 #include "win/history_menu.hpp"
 #include "win/history_preview.hpp"
 #include "win/input_translation.hpp"
+#include "win/launch_command.hpp"
 #include "win/long_shot.hpp"
 #include "win/ocr_window.hpp"
 #include "win/ocr_worker.hpp"
@@ -49,11 +50,8 @@ constexpr int initial_countdown_size = 82;
 #pragma comment(lib, "comctl32.lib")
 #endif
 
-enum class Command : UINT { None, Region, NewPin, PastePin, OpenImage, Fullscreen, Delay, Repeat, TogglePins,
-                           ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr, Formula, Translation,
-                           ScreenshotTranslation, SelectPinText, FocusQuickPreview, TranslateReplace, Updates };
-
 struct Arguments {
+    enum class Intent { Open, Register, Unregister, Invalid } intent{Intent::Open};
     Command command{Command::None};
     std::filesystem::path file;
 };
@@ -61,46 +59,52 @@ struct Arguments {
 Arguments read_arguments() {
     int count{};
     auto args = CommandLineToArgvW(GetCommandLineW(), &count);
-    if (!args) return {};
+    if (!args) return {Arguments::Intent::Invalid, Command::None, {}};
+    struct FreeArguments { LPWSTR* value; ~FreeArguments() { LocalFree(value); } } free{args};
     Arguments result;
     if (count > 1) {
         const std::wstring_view flag = args[1];
-        if (flag == L"--capture") result.command = Command::Region;
-        else if (flag == L"--pin") result.command = Command::NewPin;
-        else if (flag == L"--pin-clipboard") result.command = Command::PastePin;
-        else if (flag == L"--fullscreen") result.command = Command::Fullscreen;
-        else if (flag == L"--delay") result.command = Command::Delay;
-        else if (flag == L"--repeat") result.command = Command::Repeat;
-        else if (flag == L"--scroll") result.command = Command::Scroll;
-        else if (flag == L"--record") result.command = Command::Record;
-        else if (flag == L"--ocr") result.command = Command::Ocr;
-        else if (flag == L"--formula") result.command = Command::Formula;
-        else if (flag == L"--translate") result.command = Command::Translation;
-        else if (flag == L"--translate-image") result.command = Command::ScreenshotTranslation;
-        else if (flag == L"--settings") result.command = Command::Settings;
-        else if (flag == L"--shelf") result.command = Command::OpenShelf;
-        else if (!flag.empty() && flag.front() != L'-') {
+        if (flag == L"--register-protocol" || flag == L"--unregister-protocol") {
+            if (count != 2) result.intent = Arguments::Intent::Invalid;
+            else result.intent = flag == L"--register-protocol" ? Arguments::Intent::Register : Arguments::Intent::Unregister;
+        } else if (flag == L"--open-uri" || has_launch_scheme(flag)) {
+            std::optional<Command> command;
+            if (flag == L"--open-uri" && count == 3) command = launch_uri(args[2]);
+            else if (has_launch_scheme(flag) && count == 2) command = launch_uri(flag);
+            if (command) result.command = *command;
+            else result.intent = Arguments::Intent::Invalid;
+        } else if (const auto command = launch_flag(flag)) result.command = *command;
+        else if (!flag.empty() && !flag.starts_with(L'-')) {
             std::error_code error;
             auto path = std::filesystem::absolute(args[1], error);
             if (!error) result.file = std::move(path);
         }
     }
-    LocalFree(args);
     return result;
 }
 
-void send_to_running(const Arguments& arguments) {
-    const auto running = FindWindowW(host_class, nullptr);
-    if (!running) return;
+bool send_to_running(const Arguments& arguments) {
+    if (arguments.command == Command::Tray) return true;
+    const auto deadline = GetTickCount64() + 1500;
+    auto running = FindWindowW(host_class, nullptr);
+    // Explorer can dispatch another link before the first process has created its message window.
+    while (!running && GetTickCount64() < deadline) {
+        Sleep(25);
+        running = FindWindowW(host_class, nullptr);
+    }
+    if (!running) return false;
     DWORD pid{};
     GetWindowThreadProcessId(running, &pid);
     if (pid) AllowSetForegroundWindow(pid);
     if (arguments.file.empty()) {
-        PostMessageW(running, instance_command, static_cast<WPARAM>(arguments.command == Command::None ? Command::Settings : arguments.command), 0);
+        return PostMessageW(running, instance_command,
+                            static_cast<WPARAM>(arguments.command == Command::None ? Command::Settings : arguments.command), 0) != FALSE;
     } else {
+        if (arguments.file.native().size() >= 32768) return false;
         COPYDATASTRUCT data{1, static_cast<DWORD>((arguments.file.native().size() + 1) * sizeof(wchar_t)),
                             const_cast<wchar_t*>(arguments.file.c_str())};
-        SendMessageTimeoutW(running, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data), SMTO_ABORTIFHUNG, 2000, nullptr);
+        DWORD_PTR reply{};
+        return SendMessageTimeoutW(running, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data), SMTO_ABORTIFHUNG, 2000, &reply) && reply;
     }
 }
 
@@ -152,7 +156,8 @@ private:
     void on_shelf_edge_timer();
     bool open_collage(std::vector<CollageSource> sources);
     void finish_overlay();
-    bool open_ocr(Image image, Point where, bool alternate, OcrMode mode = OcrMode::Text, int source_dpi = 0, bool scrolling_capture = false);
+    bool open_ocr(Image image, Point where, bool alternate, OcrMode mode = OcrMode::Text, int source_dpi = 0,
+                  bool scrolling_capture = false, bool force_copy = false);
     bool open_screenshot_translation(Image image, Point where, std::optional<ScreenshotTranslationReview> seed);
     OcrWindow& review_silent_ocr(OcrWindow& compact);
     void start_long_shot(Rect region);
@@ -435,7 +440,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (translate_) translate_->reload_services();
         return 0;
     case instance_command:
-        if (wp <= static_cast<WPARAM>(Command::FocusQuickPreview)) act(static_cast<Command>(wp));
+        if (can_forward_launch_command(wp)) act(static_cast<Command>(wp));
         return 0;
     case WM_COPYDATA: {
         const auto data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
@@ -594,8 +599,8 @@ void App::act(Command command) {
         if (long_shot_) long_shot_->focus_controls();
         else start_capture(false, false, Output::Scroll);
         break;
-    case Command::Record:
-        if (recording_) recording_->activate(false);
+    case Command::Record: case Command::RecordControls:
+        if (recording_) recording_->activate(command == Command::RecordControls);
         else start_capture(false, false, Output::Record);
         break;
     case Command::NewPin: start_capture(true, false); break;
@@ -613,6 +618,7 @@ void App::act(Command command) {
         break;
     case Command::OpenShelf: toggle_shelf(); break;
     case Command::Ocr: start_capture(false, false, Output::Ocr); break;
+    case Command::SilentOcr: start_capture(false, false, Output::SilentOcr); break;
     case Command::Formula: start_capture(false, false, Output::Formula); break;
     case Command::Translation: open_translation(); break;
     case Command::TranslateReplace:
@@ -648,7 +654,7 @@ void App::act(Command command) {
         }
         break;
     case Command::Quit: DestroyWindow(host_); break;
-    case Command::None: break;
+    case Command::None: case Command::Tray: break;
     }
 }
 
@@ -915,9 +921,9 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
     const int dpi = pin ? pin->source_dpi() : capture_dpi(region);
     switch (action) {
     case Output::Apply: if (pin) pin->apply(std::move(image), cropped); return;
-    case Output::Ocr: case Output::Formula:
+    case Output::Ocr: case Output::SilentOcr: case Output::Formula:
         if (!open_ocr(std::move(image), handle_point(region, Handle::None), alternate,
-                      action == Output::Formula ? OcrMode::Formula : OcrMode::Text, dpi, scrolling_capture))
+                      action == Output::Formula ? OcrMode::Formula : OcrMode::Text, dpi, scrolling_capture, action == Output::SilentOcr))
             report(L"无法打开识别窗口。", L"Couldn't open the recognition window.");
         return;
     case Output::Translate:
@@ -1029,15 +1035,15 @@ void App::act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item)
     }
 }
 
-bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode, int source_dpi, bool scrolling_capture) {
+bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode, int source_dpi, bool scrolling_capture, bool force_copy) {
     if (image.empty() || popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return false;
-    const bool review = OcrWindow::presentation(prefs_, image, where, alternate, mode, source_dpi, scrolling_capture).opens_review;
+    const bool review = OcrWindow::presentation(prefs_, image, where, alternate, mode, source_dpi, scrolling_capture, force_copy).opens_review;
     auto& slot = mode == OcrMode::Formula ? formula_ : review ? ocr_ : silent_ocr_;
-    if (slot) return slot->open(std::move(image), where, alternate, source_dpi, scrolling_capture);
+    if (slot) return slot->open(std::move(image), where, alternate, source_dpi, scrolling_capture, force_copy);
     OcrWindow::ReviewAction review_action;
     if (!review) review_action = [this](OcrWindow& compact) -> OcrWindow& { return review_silent_ocr(compact); };
     auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, ocr_text_flow_, mode, std::move(review_action));
-    if (!window->open(std::move(image), where, alternate, source_dpi, scrolling_capture)) return false;
+    if (!window->open(std::move(image), where, alternate, source_dpi, scrolling_capture, force_copy)) return false;
     slot = std::move(window);
     return true;
 }
@@ -1270,15 +1276,15 @@ void App::end_countdown(bool capture) {
 } // namespace
 
 int run_application() {
+    const auto args = read_arguments();
+    if (args.intent == Arguments::Intent::Invalid) return ERROR_BAD_ARGUMENTS;
+    if (args.intent == Arguments::Intent::Register || args.intent == Arguments::Intent::Unregister)
+        return set_launch_protocol(args.intent == Arguments::Intent::Register);
     const auto mutex = CreateMutexW(nullptr, FALSE, instance_mutex);
     const auto prior = GetLastError();
     if (!mutex) return 2;
     struct Close { HANDLE value; ~Close() { CloseHandle(value); } } close{mutex};
-    const auto args = read_arguments();
-    if (prior == ERROR_ALREADY_EXISTS) {
-        send_to_running(args);
-        return 0;
-    }
+    if (prior == ERROR_ALREADY_EXISTS) return send_to_running(args) ? 0 : 2;
     const HRESULT initialized = OleInitialize(nullptr);
     if (FAILED(initialized)) return 2;
     struct Apartment { ~Apartment() { OleUninitialize(); } } apartment;
