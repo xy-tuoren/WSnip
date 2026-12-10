@@ -16,9 +16,15 @@ constexpr bool in_place_tool_enabled(Item item, bool ready) {
     return item == Item::Translate || item == Item::Cancel || (ready && (item == Item::Pin || item == Item::Save || item == Item::Copy));
 }
 
+enum class BarcodeButton { Primary, Copy, Dismiss, Count };
+inline constexpr size_t barcode_button_count = static_cast<size_t>(BarcodeButton::Count);
 constexpr bool is_barcode_item(Item item) { return item >= Item::BarcodeFirst; }
-constexpr size_t barcode_index(Item item) { return static_cast<size_t>(item) - static_cast<size_t>(Item::BarcodeFirst); }
-constexpr Item barcode_item(size_t index) { return static_cast<Item>(static_cast<size_t>(Item::BarcodeFirst) + index); }
+constexpr size_t barcode_slot(Item item) { return static_cast<size_t>(item) - static_cast<size_t>(Item::BarcodeFirst); }
+constexpr size_t barcode_index(Item item) { return barcode_slot(item) / barcode_button_count; }
+constexpr BarcodeButton barcode_button(Item item) { return static_cast<BarcodeButton>(barcode_slot(item) % barcode_button_count); }
+constexpr Item barcode_item(size_t index, BarcodeButton button) {
+    return static_cast<Item>(static_cast<size_t>(Item::BarcodeFirst) + index * barcode_button_count + static_cast<size_t>(button));
+}
 
 enum class ToolbarUse { Capture, Pin, PinViewport, CollageSource, CollageResult };
 

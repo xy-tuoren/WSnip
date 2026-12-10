@@ -19,6 +19,8 @@ struct BarcodePayload {
 };
 
 BarcodePayload parse_barcode_payload(std::string_view utf8);
+const wchar_t* barcode_copy_label(const BarcodePayload& payload, bool chinese);
+const wchar_t* barcode_open_label(const BarcodePayload& payload, bool chinese);
 
 enum class BarcodeCommand { None, Copy, Open, Dismiss };
 

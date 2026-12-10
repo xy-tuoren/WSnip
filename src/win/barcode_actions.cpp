@@ -113,6 +113,19 @@ BarcodePayload parse_barcode_payload(std::string_view utf8) {
     return result;
 }
 
+const wchar_t* barcode_copy_label(const BarcodePayload& payload, bool chinese) {
+    if (payload.kind == BarcodeContent::Wifi && payload.primary_copy != payload.raw)
+        return chinese ? L"复制密码" : L"Copy password";
+    if (payload.kind == BarcodeContent::Web) return chinese ? L"复制链接" : L"Copy link";
+    return chinese ? L"复制" : L"Copy";
+}
+
+const wchar_t* barcode_open_label(const BarcodePayload& payload, bool chinese) {
+    if (payload.kind == BarcodeContent::Email) return chinese ? L"写邮件" : L"Compose email";
+    if (payload.kind == BarcodeContent::Phone) return chinese ? L"拨打电话" : L"Dial number";
+    return chinese ? L"打开链接" : L"Open link";
+}
+
 namespace {
 enum MenuAction : UINT { CopyPrimary = 1, CopyRaw, OpenTarget, HideCode, CommandsPerCode };
 
@@ -128,18 +141,10 @@ std::wstring menu_caption(const BarcodeHit& hit, const BarcodePayload& data) {
 }
 
 void add_actions(HMENU menu, UINT base, const BarcodePayload& payload, bool chinese, bool allow_dismiss) {
-    const bool distinct = payload.primary_copy != payload.raw;
-    const wchar_t* copy_label = chinese ? L"复制" : L"Copy";
-    if (distinct && payload.kind == BarcodeContent::Wifi) copy_label = chinese ? L"复制密码" : L"Copy password";
-    if (payload.kind == BarcodeContent::Web) copy_label = chinese ? L"复制链接" : L"Copy link";
-    AppendMenuW(menu, MF_STRING, base + CopyPrimary, copy_label);
-    if (distinct) AppendMenuW(menu, MF_STRING, base + CopyRaw, chinese ? L"复制完整内容" : L"Copy full content");
-    if (!payload.link.empty()) {
-        const wchar_t* open_label = chinese ? L"打开链接" : L"Open link";
-        if (payload.kind == BarcodeContent::Email) open_label = chinese ? L"写邮件" : L"Compose email";
-        if (payload.kind == BarcodeContent::Phone) open_label = chinese ? L"拨打电话" : L"Dial number";
-        AppendMenuW(menu, MF_STRING, base + OpenTarget, open_label);
-    }
+    AppendMenuW(menu, MF_STRING, base + CopyPrimary, barcode_copy_label(payload, chinese));
+    if (payload.primary_copy != payload.raw)
+        AppendMenuW(menu, MF_STRING, base + CopyRaw, chinese ? L"复制完整内容" : L"Copy full content");
+    if (!payload.link.empty()) AppendMenuW(menu, MF_STRING, base + OpenTarget, barcode_open_label(payload, chinese));
     if (allow_dismiss) AppendMenuW(menu, MF_STRING, base + HideCode, chinese ? L"隐藏提示" : L"Hide code");
 }
 } // namespace

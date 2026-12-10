@@ -282,13 +282,14 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_RBUTTONUP:
         selection_click_ = {};
         if (tools_.in_place) { translation_menu(screen_cursor()); return 0; }
-        if (!radius_dialog_ && !editor_ && !measuring_ && !eyedropper_ && drag_ == Drag::None && !selection_.empty() &&
-            layout_.hit(client_cursor(hwnd_)) == Item::Watermark) {
-            edit_watermark();
-        } else {
-            step_back();
-            refresh_inspection();
+        if (!radius_dialog_ && !editor_ && !measuring_ && !eyedropper_ && drag_ == Drag::None && !selection_.empty()) {
+            if (const auto item = layout_.hit(client_cursor(hwnd_))) {
+                if (is_barcode_item(*item)) { show_barcode_menu(*item); return 0; }
+                if (*item == Item::Watermark) { edit_watermark(); return 0; }
+            }
         }
+        step_back();
+        refresh_inspection();
         return 0;
     case WM_HSCROLL: case WM_VSCROLL:
         if (scrollable() && msg == (vertical_viewport() ? WM_VSCROLL : WM_HSCROLL)) {
@@ -346,7 +347,9 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         color_shift_tap_ = false;
         if (wp == VK_MENU) refresh_inspection();
         const auto action = canvas_action(canvas_keys(), static_cast<UINT>(wp));
-        if (wp == VK_RETURN || accepts_alt_canvas_shortcut(action)) {
+        const bool barcode_context = wp == VK_F10 && down(VK_SHIFT) && !down(VK_MENU) &&
+            tools_.focus && is_barcode_item(*tools_.focus);
+        if (wp == VK_RETURN || barcode_context || accepts_alt_canvas_shortcut(action)) {
             key(static_cast<UINT>(wp), (lp & (1LL << 30)) != 0);
             refresh_inspection();
             return 0;
@@ -559,8 +562,8 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
     } else if (!invalid_region_ && (tools_.hover || tools_.focus)) {
         const auto target = tools_.hover ? *tools_.hover : *tools_.focus;
         area = layout_.frame(target);
-        if (is_barcode_item(target)) return;
-        caption = item_label(target, prefs_.chinese(), tools_.redacting, screenshot_canvas() ? &prefs_.canvas_keys : nullptr);
+        caption = is_barcode_item(target) ? barcode_label(target) :
+            item_label(target, prefs_.chinese(), tools_.redacting, screenshot_canvas() ? &prefs_.canvas_keys : nullptr);
         if (!embedded_ && editing_pin_ && (target == Item::Pin || target == Item::Copy))
             caption = prefs_.label(L"应用修改 · Enter", L"Apply edits · Enter");
     } else if (invalid_region_ || selection_.empty()) {
@@ -822,16 +825,8 @@ void Overlay::move(Point mouse) {
     if (drag_ == Drag::None) {
         const auto hover = layout_.hit(mouse);
         if (hover != tools_.hover) {
-            const auto previous = tools_.hover;
             tools_.hover = hover;
-            const auto affects_tip = [](std::optional<Item> item) { return item && !is_barcode_item(*item); };
-            if (affects_tip(previous) || affects_tip(hover)) InvalidateRect(hwnd_, nullptr, FALSE);
-            else {
-                const auto badge_bounds = [this](std::optional<Item> item) {
-                    return item ? unite(layout_.frame(*item), barcodes_[barcode_index(*item)].bounds) : Rect{};
-                };
-                invalidate(unite(badge_bounds(previous), badge_bounds(hover)));
-            }
+            InvalidateRect(hwnd_, nullptr, FALSE);
         }
         if (selection_.empty()) update_snap(p);
         return;
@@ -986,7 +981,7 @@ void Overlay::adjust_thickness(int delta) {
 
 void Overlay::act(Item item) {
     if (tools_.in_place && !in_place_tool_enabled(item, tools_.translation_ready)) return;
-    if (is_barcode_item(item)) { show_barcode_menu(item); return; }
+    if (is_barcode_item(item)) { activate_barcode(item); return; }
     if (const auto tool = tool_for(item)) {
         crop_before_.reset();
         switch_tool(tools_.active == *tool ? Tool::Select : *tool);
@@ -1102,6 +1097,10 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
         tools_.focus = layout_.buttons[(position + (shift ? count - 1 : 1)) % count].item;
         announce_focus();
         InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (tools_.focus && is_barcode_item(*tools_.focus) && (key_code == VK_APPS || (shift && key_code == VK_F10))) {
+        if (!repeated) show_barcode_menu(*tools_.focus);
         return;
     }
     if ((key_code == VK_SPACE || key_code == VK_RETURN) && tools_.focus) { act(*tools_.focus); return; }

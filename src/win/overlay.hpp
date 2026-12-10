@@ -1,9 +1,9 @@
 #pragma once
 
-#include "core/barcode.hpp"
 #include "core/pixel_caliper.hpp"
 #include "core/visual_snap.hpp"
 #include "win/annotation_viewport.hpp"
+#include "win/barcode_actions.hpp"
 #include "win/control_probe.hpp"
 #include "win/preferences.hpp"
 #include "win/ocr_engine.hpp"
@@ -88,6 +88,11 @@ private:
     static constexpr UINT_PTR window_status_timer = 5;
 
     struct BarcodeJob;
+    struct BarcodeBadge {
+        BarcodeHit hit;
+        BarcodePayload payload;
+        bool dismissed{};
+    };
     struct SnapProbeResult { Point point; Rect match; };
 
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
@@ -170,7 +175,9 @@ private:
     void advance_barcode_scan();
     void layout_barcodes();
     void paint_barcodes(Painter& pen) const;
+    void activate_barcode(Item item);
     void show_barcode_menu(Item item);
+    void apply_barcode_choice(const BarcodeChoice& choice);
     std::wstring barcode_label(Item item) const;
     void toggle_translation();
     void start_translation(size_t language);
@@ -289,8 +296,7 @@ private:
     std::jthread redaction_worker_;
     ULONGLONG barcode_scan_after_{};
     std::shared_ptr<BarcodeJob> barcode_job_;
-    std::vector<BarcodeHit> barcodes_;
-    std::array<bool, max_barcode_hits> dismissed_barcodes_{};
+    std::vector<BarcodeBadge> barcodes_;
     WPARAM translation_generation_{};
     size_t target_language_{};
     bool translation_pending_{}, comparing_original_{};
