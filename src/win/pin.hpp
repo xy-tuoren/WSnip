@@ -5,6 +5,7 @@
 #include "win/screen.hpp"
 
 #include <functional>
+#include <optional>
 
 namespace wsnip::win {
 
@@ -15,7 +16,8 @@ public:
     using GlowChanged = std::function<void(int)>;
     Pin(HWND host, Image image, const Preferences& preferences, Saved saved = {}, CopyImage copy_image = {}, GlowChanged glow_changed = {});
     ~Pin();
-    bool open(Rect captured, int source_dpi = 0);
+    struct CenterOnMonitor { Point anchor; int offset; };
+    bool open(Rect captured, int source_dpi = 0, std::optional<CenterOnMonitor> centered = {});
     HWND window() const { return hwnd_; }
     const Image& image() const { return *image_; }
     std::shared_ptr<const Image> image_snapshot() const { return image_; }

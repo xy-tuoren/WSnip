@@ -1,13 +1,14 @@
+#include "core/color_text.hpp"
 #include "win/overlay.hpp"
 #include "win/shelf_items.hpp"
 
 #include <cmath>
-#include <cwchar>
 
 namespace wsnip::win {
 namespace {
 constexpr uint32_t ruler_color = 0xffed4768;
 constexpr int loupe_columns = 15, loupe_rows = 9;
+constexpr std::array color_formats{ColorFormat::Hex, ColorFormat::Rgb, ColorFormat::Hsl, ColorFormat::Hsv};
 
 bool alt_down() { return GetKeyState(VK_MENU) < 0; }
 
@@ -29,35 +30,6 @@ Rect near_cursor(Rect available, Point cursor, Point size, int gap, const Toolba
         }
     }
     return {};
-}
-
-std::wstring format_color(uint32_t pixel, unsigned format) {
-    const auto red = (pixel >> 16) & 255, green = (pixel >> 8) & 255, blue = pixel & 255;
-    wchar_t text[48]{};
-    if (format == 0) swprintf_s(text, L"#%06X", pixel & 0xffffff);
-    else if (format == 1) swprintf_s(text, L"rgb(%u, %u, %u)", red, green, blue);
-    else {
-        const double r = red / 255.0, g = green / 255.0, b = blue / 255.0;
-        const double high = std::max({r, g, b}), low = std::min({r, g, b});
-        const double chroma = high - low;
-        double hue = 0;
-        if (chroma > 0) {
-            if (high == r) hue = (g - b) / chroma;
-            else if (high == g) hue = (b - r) / chroma + 2;
-            else hue = (r - g) / chroma + 4;
-            if (hue < 0) hue += 6;
-        }
-        const auto angle = static_cast<int>(std::lround(hue * 60)) % 360;
-        if (format == 2) {
-            const auto lightness = (high + low) / 2;
-            const auto saturation = chroma == 0 ? 0.0 : chroma / (1 - std::abs(2 * lightness - 1));
-            swprintf_s(text, L"hsl(%d, %ld%%, %ld%%)", angle, std::lround(saturation * 100), std::lround(lightness * 100));
-        } else {
-            const auto saturation = high == 0 ? 0.0 : chroma / high;
-            swprintf_s(text, L"hsv(%d, %ld%%, %ld%%)", angle, std::lround(saturation * 100), std::lround(high * 100));
-        }
-    }
-    return text;
 }
 
 std::array<Rect, 2> ruler_badges(const PixelMeasure& measure, Rect display, Rect loupe, int dpi) {
@@ -183,7 +155,7 @@ void Overlay::paint_inspection(Painter& pen, Rect clip) {
     const Rect swatch{left, first_y + units(2), left + units(13), first_y + units(15)};
     pen.fill(swatch, color(pixel | 0xff000000u));
     pen.border(swatch, palette_.edge);
-    pen.text({left + units(20), first_y}, format_color(pixel, color_format_), size, palette_.ink, true);
+    pen.text({left + units(20), first_y}, format_color(pixel, color_formats[color_format_]), size, palette_.ink, true);
     const auto coordinate = inspected_coordinates();
     const auto prefix = relative_position_ ? prefs_.label(L"相对 ", L"Relative ") : prefs_.label(L"绝对 ", L"Screen ");
     const auto position = std::wstring(prefix) + L"(" + std::to_wstring(coordinate.x) + L", " + std::to_wstring(coordinate.y) + L")";
@@ -278,12 +250,12 @@ void Overlay::copy_inspection(bool coordinate) {
     if (coordinate) {
         const auto p = inspected_coordinates();
         copy_text(hwnd_, std::to_wstring(p.x) + L", " + std::to_wstring(p.y));
-    } else copy_text(hwnd_, format_color(frozen_->row(cursor_.y)[cursor_.x], color_format_));
+    } else copy_text(hwnd_, format_color(frozen_->row(cursor_.y)[cursor_.x], color_formats[color_format_]));
 }
 
 void Overlay::cycle_inspected_color() {
     if (!regular_capture()) return;
-    color_format_ = (color_format_ + 1) % 4;
+    color_format_ = (color_format_ + 1) % static_cast<unsigned>(color_formats.size());
     refresh_inspection(true);
 }
 

@@ -34,6 +34,7 @@ add_library(wsnip_core STATIC
     src/core/clip_crop.cpp
     src/core/clip_timeline.cpp
     src/core/collage.cpp
+    src/core/color_text.cpp
     src/core/document.cpp
     src/core/formula.cpp
     src/core/image.cpp
@@ -63,6 +64,7 @@ add_library(wsnip_win STATIC
     src/win/capture_watermark.cpp
     src/win/collage_decoration.cpp
     src/win/collage_sources.cpp
+    src/win/color_card.cpp
     src/win/control_probe.cpp
     src/win/graphics.cpp
     src/win/graphics_capture.cpp

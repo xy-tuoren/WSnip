@@ -1,8 +1,10 @@
+#include "core/color_text.hpp"
 #include "core/pixel_caliper.hpp"
 #include "win/annotation_view.hpp"
 #include "win/capture_history.hpp"
 #include "win/collage_sources.hpp"
 #include "win/collage_decoration.hpp"
+#include "win/color_card.hpp"
 #include "win/control_probe.hpp"
 #include "win/file_clipboard.hpp"
 #include "win/image_clipboard.hpp"
@@ -588,6 +590,44 @@ void native_collage_sources() {
           "An export rejects a source replaced with different dimensions");
 }
 
+void clipboard_colors() {
+    constexpr uint32_t blue = 0xff3388ffu;
+    for (const auto text : {L"#38f", L" 38f\r\n", L"#3388FF", L"3388fF", L" RgB(51, 136, 255) \r\n"})
+        check(parse_clipboard_color(text) == blue, "Short HEX, full HEX and RGB describe the same opaque color");
+    check(parse_clipboard_color(L"rgb(0,255,0)") == 0xff00ff00u &&
+          parse_clipboard_color(L"#000") == 0xff000000u, "Zero and maximum color channels are accepted");
+    for (const auto text : {L"", L"#12", L"#1234", L"#12345678", L"#zzzzzz", L"0x3388ff", L"rgb(256, 0, 0)",
+                            L"rgb(-1, 0, 0)", L"rgb(0, 1)", L"rgb(0,,1,2)", L"rgb(0,1,2,)", L"rgb(0,1,2,3)",
+                            L"rgb(0, 1%, 2)", L"rgb(,1,2)", L"rgb(0,1,2) note", L"this is a note"})
+        check(!parse_clipboard_color(text), "Non-colors stay available for ordinary text notes");
+    check(format_color(blue, ColorFormat::Hex) == L"#3388FF" &&
+          format_color(blue, ColorFormat::Rgb) == L"rgb(51, 136, 255)" &&
+          format_color(blue, ColorFormat::Hsl) == L"hsl(215, 100%, 60%)" &&
+          format_color(blue, ColorFormat::Hsv) == L"hsv(215, 80%, 100%)" &&
+          format_color(blue, ColorFormat::RgbLabel) == L"RGB: 51, 136, 255" &&
+          format_color(blue, ColorFormat::HslLabel) == L"HSL: 215\u00b0, 100%, 60%",
+          "The picker and card share RGB and hue conversions");
+}
+
+void native_color_cards() {
+    // Near-white magenta exercises three-digit channels and the widest HSL values.
+    constexpr uint32_t swatch = 0xfffffeffu;
+    for (const auto dpi : {96, 144}) {
+        const auto scale = [dpi](int value) { return MulDiv(value, dpi, 96); };
+        const auto card = render_color_card(swatch, dpi);
+        check(card.bounds() == Rect{0, 0, scale(224), scale(92)}, "A color pin is rasterized at its display DPI");
+        check(card.row(0)[0] == 0 && card.row(card.height() - 1)[card.width() - 1] == 0 &&
+              (card.row(scale(8))[scale(110)] >> 24) == 245, "The matte and round corners preserve alpha");
+        check(card.row(scale(46))[scale(46)] == swatch, "The center of the swatch preserves the sampled color exactly");
+        const auto has_text = [&](Rect area) {
+            const auto pixels = card.crop({scale(area.left), scale(area.top), scale(area.right), scale(area.bottom)});
+            return std::ranges::any_of(pixels.pixels(), [](uint32_t pixel) { return (pixel & 255) > 142; });
+        };
+        check(has_text({92, 14, 212, 38}) && has_text({92, 41, 212, 59}) && has_text({92, 61, 212, 79}) &&
+              !has_text({212, 14, 224, 79}), "All three labels fit with room before the right edge");
+    }
+}
+
 void native_text_notes() {
     check(render_text_note(L" \t\r\n", false).empty(), "Blank text does not produce a pin");
     constexpr auto note = L"const auto message = \"中文\";\nPrint(message);";
@@ -1114,6 +1154,8 @@ int main(int argc, char** argv) {
         capture_history();
         shelf_attachments();
         native_collage_sources();
+        clipboard_colors();
+        native_color_cards();
         native_text_notes();
         native_collage_text();
         layout();

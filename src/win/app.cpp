@@ -1,6 +1,8 @@
+#include "core/color_text.hpp"
 #include "win/messages.hpp"
 #include "win/brief_notice.hpp"
 #include "win/collage_studio.hpp"
+#include "win/color_card.hpp"
 #include "win/file_clipboard.hpp"
 #include "win/image_clipboard.hpp"
 #include "win/history_menu.hpp"
@@ -172,7 +174,7 @@ private:
     void finish_image_output(Image image, Rect region, int dpi, uint64_t clipboard_ticket,
                              std::filesystem::path saved, bool display);
     void act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item);
-    bool add_pin(Image image, Rect region = {}, int source_dpi = 0);
+    bool add_pin(Image image, Rect region = {}, int source_dpi = 0, std::optional<Pin::CenterOnMonitor> centered = {});
     void open_image();
     void edit_pin(HWND window, bool crop);
     void report(const wchar_t* zh, const wchar_t* en);
@@ -642,10 +644,24 @@ void App::act(Command command) {
         if (recording_active() || countdown_ || reporting_) break;
         [[fallthrough]];
     case Command::PastePin: {
+        const auto anchor = screen_cursor();
+        const int dpi = monitor_dpi(anchor);
         auto image = paste_image(host_);
-        if (image.empty()) image = render_text_note(clipboard_text(host_), prefs_.chinese());
-        if (!image.empty()) add_pin(std::move(image));
-        else report(L"剪贴板中没有可贴出的图片或文字。", L"The clipboard doesn't contain an image or text to pin.");
+        int source_dpi = 96;
+        if (image.empty()) {
+            const auto text = clipboard_text(host_);
+            if (const auto pixel = parse_clipboard_color(text)) {
+                image = render_color_card(*pixel, dpi);
+                if (!image.empty()) source_dpi = dpi;
+            }
+            if (image.empty()) image = render_text_note(text, prefs_.chinese());
+        }
+        if (!image.empty()) {
+            const int offset = dip(22 * static_cast<int>(pins_.size() % 6), dpi);
+            add_pin(std::move(image), {}, source_dpi, Pin::CenterOnMonitor{anchor, offset});
+        } else {
+            report(L"剪贴板中没有可贴出的图片、色值或文字。", L"The clipboard doesn't contain an image, color or text to pin.");
+        }
         break;
     }
     case Command::OpenImage: open_image(); break;
@@ -1101,7 +1117,7 @@ OcrWindow& App::review_silent_ocr(OcrWindow& compact) {
     return *ocr_;
 }
 
-bool App::add_pin(Image image, Rect region, int source_dpi) {
+bool App::add_pin(Image image, Rect region, int source_dpi, std::optional<Pin::CenterOnMonitor> centered) {
     auto pixels = image.pixels().size_bytes();
     for (const auto& pin : pins_) pixels += pin->image().pixels().size_bytes();
     if (pins_.size() >= max_pins || pixels > pin_byte_budget) {
@@ -1126,7 +1142,7 @@ bool App::add_pin(Image image, Rect region, int source_dpi) {
         const auto previous = std::exchange(prefs_.pin_glow_percent, percent);
         if (!prefs_.save()) prefs_.pin_glow_percent = previous;
     });
-    if (!pin->open(region, source_dpi)) { report(L"无法创建贴图。", L"Couldn't create a pin."); return false; }
+    if (!pin->open(region, source_dpi, centered)) { report(L"无法创建贴图。", L"Couldn't create a pin."); return false; }
     if (hidden_) for (const auto& other : pins_) other->show(true);
     hidden_ = false;
     pins_.push_back(std::move(pin));

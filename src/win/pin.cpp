@@ -124,7 +124,7 @@ Pin::~Pin() {
     if (hwnd_) DestroyWindow(hwnd_);
 }
 
-bool Pin::open(Rect captured, int source_dpi) {
+bool Pin::open(Rect captured, int source_dpi, std::optional<CenterOnMonitor> centered) {
     if (image_->empty() || !graphics_.open()) return false;
     source_dpi_ = source_dpi > 0 ? source_dpi : capture_dpi(captured);
     WNDCLASSEXW cls{};
@@ -134,15 +134,19 @@ bool Pin::open(Rect captured, int source_dpi) {
     cls.lpszClassName = class_name;
     cls.hCursor = LoadCursorW(nullptr, IDC_SIZEALL);
     RegisterClassExW(&cls);
-    const auto mouse = screen_cursor();
-    auto area = work_area(captured.empty() ? mouse : handle_point(captured, Handle::None));
+    const auto anchor = centered ? centered->anchor : (captured.empty() ? screen_cursor() : handle_point(captured, Handle::None));
+    auto area = work_area(anchor);
     if (area.empty()) area = desktop_bounds();
     const double scale = std::min({1.0, static_cast<double>(std::max(1, area.width() - 24)) / image_->width(),
                                   static_cast<double>(std::max(1, area.height() - 24)) / image_->height()});
     const int w = std::max(1, static_cast<int>(std::lround(image_->width() * scale)));
     const int h = std::max(1, static_cast<int>(std::lround(image_->height() * scale)));
-    const int x = captured.empty() ? mouse.x + 10 : captured.left;
-    const int y = captured.empty() ? mouse.y + 10 : captured.top;
+    int x = captured.empty() ? anchor.x + 10 : captured.left;
+    int y = captured.empty() ? anchor.y + 10 : captured.top;
+    if (centered) {
+        x = area.left + (area.width() - w) / 2 + centered->offset;
+        y = area.top + (area.height() - h) / 2 + centered->offset;
+    }
     const auto placed = move_inside({x, y, x + w, y + h}, {}, area);
     alpha_ = has_alpha(image());
     corner_ratio_ = alpha_ ? pin_corner_ratio(image()) : 0.0;
