@@ -16,7 +16,7 @@ Start-Process 'wsnip://capture'
 Start-Process 'wsnip://silent-ocr'
 ```
 
-链接动作包括 `capture`、`fullscreen`、`delay`、`pin`、`ocr`、`silent-ocr`、`translate`（截图翻译）、`text-translate`、`translate-replace`、`long`、`record`、`latex`、`shelf`、`settings` 和 `tray`。`fullscreen` 链接打开选区，由你确认截图范围。`translate-replace` 链接打开文本翻译窗口，译文生成后可以手动回填。`record` 链接打开录屏选区，已有录屏时聚焦控制栏。`silent-ocr` 在确认选区后直接复制文字，选区时按住 `Alt` 可切换到双栏核对。
+链接动作包括 `capture`、`fullscreen`、`delay`、`pin`、`ocr`、`silent-ocr`、`translate`（截图翻译）、`text-translate`、`translate-replace`、`long`、`record`、`latex`、`shelf`、`settings` 和 `tray`。`fullscreen` 链接打开选区，由你确认截图范围。`pin` 链接和 `WSnip.exe --pin` 打开框选贴图。`translate-replace` 链接打开文本翻译窗口，译文生成后可以手动回填。`record` 链接打开录屏选区，已有录屏时聚焦控制栏。`silent-ocr` 在确认选区后直接复制文字，选区时按住 `Alt` 可切换到双栏核对。
 
 链接注册只作用于当前 Windows 用户。移动便携程序后可从新位置再次注册，卸载前执行 `Start-Process .\WSnip.exe -ArgumentList '--unregister-protocol' -Wait` 移除链接关联。
 
@@ -25,7 +25,7 @@ Start-Process 'wsnip://silent-ocr'
 | 默认快捷键 | 操作 |
 | --- | --- |
 | `Ctrl+Alt+A` | 区域截图 |
-| `Ctrl+Alt+T` | 框选后贴到桌面 |
+| `Ctrl+Alt+T` | 桌面贴图 |
 | `Ctrl+Alt+S` | 截取当前显示器（默认复制） |
 | `Ctrl+Alt+W` | 延时截图 |
 | `Ctrl+Alt+F` | 重截上次选区 |
@@ -33,6 +33,8 @@ Start-Process 'wsnip://silent-ocr'
 | `Ctrl+Alt+R` | 区域录屏 / 结束录屏 |
 | `Ctrl+Alt+Q` | 显示 / 收起顶部暂存架 |
 | `Ctrl+Alt+X` | 划词与文本翻译 |
+
+`Ctrl+Alt+T` 在截图中贴出选区或高亮的吸附框，在滚动截图中结束并贴出当前长图，空闲时贴出剪贴板图片或文字。要直接框选贴图，可以从托盘选「框选并贴图」。
 
 `Ctrl+Alt+F` 或 `WSnip.exe --repeat` 会重新抓取上次选区的实时画面并复制到剪贴板。首次使用或显示配置变化后，先打开普通截图让你框选。
 

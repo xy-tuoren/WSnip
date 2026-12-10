@@ -69,6 +69,7 @@ public:
     std::optional<SelectionResult> take_result() { return std::move(result_); }
     std::optional<AnnotationEdit> take_edit() { return std::move(edit_); }
     HWND window() const { return hwnd_; }
+    void pin_current_selection();
     bool consume_registered_shortcut(Hotkey shortcut);
     bool route(MSG& message);
 

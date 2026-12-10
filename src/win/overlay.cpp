@@ -1405,6 +1405,12 @@ void Overlay::end_text(bool accept) {
     annotation_changed();
 }
 
+void Overlay::pin_current_selection() {
+    if (!screenshot_canvas() || ended_ || drag_ != Drag::None || window_worker_.joinable()) return;
+    if (selection_.empty()) selection_ = tentative_;
+    finish(Output::Pin);
+}
+
 void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate) {
     if (ended_ || (action && (selection_.empty() || viewport_worker_.joinable()))) return;
     redaction_worker_.request_stop();

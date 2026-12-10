@@ -13,6 +13,7 @@ public:
     bool open();
     bool route(MSG& msg);
     void focus_controls();
+    void pin_current() { act(Action::Pin); }
     HWND window() const { return controls_.hwnd; }
     std::optional<SelectionResult> take_result() { return std::move(result_); }
     bool capture_failed() const { return capture_failed_; }

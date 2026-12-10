@@ -303,17 +303,19 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (history_menu_) history_menu_->open(reinterpret_cast<HMENU>(wp));
         return 0;
     case WM_HOTKEY: {
-        constexpr std::array commands{Command::Region, Command::NewPin, Command::Fullscreen,
+        constexpr std::array commands{Command::Region, Command::DesktopPin, Command::Fullscreen,
             Command::Delay, Command::Repeat, Command::TogglePins, Command::Record, Command::OpenShelf,
             Command::Translation, Command::TranslateReplace, Command::Ocr, Command::ScreenshotTranslation,
             Command::Scroll, Command::Formula};
         static_assert(commands.size() == default_hotkeys.size());
         if (wp >= shortcut_base && wp - shortcut_base < commands.size()) {
             const auto index = wp - shortcut_base;
+            const auto command = commands[index];
             const Hotkey key{LOWORD(lp) & hotkey_modifiers, HIWORD(lp)};
+            // The desktop pin hotkey also works inside a capture (including the Alt+T preset).
             if (registered_[index] && key == prefs_.hotkeys[index] &&
                 (!settings_ || !settings_->capture_registered_shortcut(key)) &&
-                (!popup_ || !popup_->consume_registered_shortcut(key))) act(commands[index]);
+                (command == Command::DesktopPin || !popup_ || !popup_->consume_registered_shortcut(key))) act(command);
         }
         return 0;
     }
@@ -515,7 +517,7 @@ void App::menu(Point location) {
     entry(Command::Delay, L"延时截图", L"Delayed capture");
     entry(Command::Repeat, L"重截上次选区", L"Repeat last region");
     AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
-    entry(Command::PastePin, L"贴出剪贴板图片或文字", L"Pin clipboard image or text");
+    entry(Command::DesktopPin, L"桌面贴图", L"Pin to desktop");
     entry(Command::OpenImage, L"打开图片为贴图…", L"Open image as a pin…");
     if (!pins_.empty()) {
         if (hidden_) entry(Command::TogglePins, L"显示贴图", L"Show pins");
@@ -634,6 +636,11 @@ void App::act(Command command) {
         break;
     case Command::ScreenshotTranslation: start_capture(false, Output::Translate); break;
     case Command::FocusQuickPreview: quick_preview_.focus(); break;
+    case Command::DesktopPin:
+        if (long_shot_) { long_shot_->pin_current(); break; }
+        if (popup_) { popup_->pin_current_selection(); break; }
+        if (recording_active() || countdown_ || reporting_) break;
+        [[fallthrough]];
     case Command::PastePin: {
         auto image = paste_image(host_);
         if (image.empty()) image = render_text_note(clipboard_text(host_), prefs_.chinese());

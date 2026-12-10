@@ -9,7 +9,7 @@ namespace wsnip::win {
 enum class Command : UINT { None, Region, NewPin, PastePin, OpenImage, Fullscreen, Delay, Repeat, TogglePins,
                            ReleasePins, ClosePins, Settings, Scroll, Quit, Record, OpenShelf, Ocr, Formula, Translation,
                            ScreenshotTranslation, SelectPinText, FocusQuickPreview, TranslateReplace, Updates,
-                           SilentOcr, RecordControls, Tray };
+                           SilentOcr, RecordControls, Tray, DesktopPin };
 
 bool has_launch_scheme(std::wstring_view argument);
 std::optional<Command> launch_uri(std::wstring_view uri);

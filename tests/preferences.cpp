@@ -406,10 +406,13 @@ void launch_commands() {
           "Recognize malformed WSnip URLs without treating them as file paths");
     check(launch_flag(L"--translate") == Command::Translation && launch_flag(L"--translate-image") == Command::ScreenshotTranslation &&
           launch_flag(L"--enter=translate") == Command::ScreenshotTranslation && launch_flag(L"--fullscreen") == Command::Fullscreen &&
-          launch_flag(L"--repeat") == Command::Repeat && launch_flag(L"--pin-clipboard") == Command::PastePin &&
+          launch_flag(L"--repeat") == Command::Repeat && launch_flag(L"--pin") == Command::NewPin &&
+          launch_flag(L"--pin-clipboard") == Command::PastePin &&
           launch_flag(L"--record") == Command::Record && launch_flag(L"--tray") == Command::Tray,
           "Keep the existing CLI actions while accepting MSnip-style aliases");
-    check(!can_forward_launch_command(static_cast<WPARAM>(Command::Quit)) && !can_forward_launch_command(static_cast<WPARAM>(-1)),
+    check(!can_forward_launch_command(static_cast<WPARAM>(Command::Quit)) &&
+          !can_forward_launch_command(static_cast<WPARAM>(Command::DesktopPin)) &&
+          !can_forward_launch_command(static_cast<WPARAM>(-1)),
           "Reject internal and out-of-range actions from the launch channel");
 }
 
