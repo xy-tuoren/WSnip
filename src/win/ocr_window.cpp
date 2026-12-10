@@ -17,14 +17,9 @@ namespace wsnip::win {
 namespace {
 constexpr auto window_class = L"WSnip.Ocr";
 constexpr UINT_PTR fade_timer = 1;
-enum Button { Copy = 1, Review, Close, CopyTable, Codes, FormulaFormat, Engine, Recognize, PinWindow };
 
 COLORREF rgb(D2D1_COLOR_F value) {
     return RGB(static_cast<BYTE>(value.r * 255), static_cast<BYTE>(value.g * 255), static_cast<BYTE>(value.b * 255));
-}
-
-void place(HWND window, Rect area) {
-    SetWindowPos(window, nullptr, area.left, area.top, std::max(1, area.width()), std::max(1, area.height()), SWP_NOACTIVATE | SWP_NOZORDER);
 }
 
 Rect compact_frame(Point anchor, int dpi) {
@@ -43,14 +38,25 @@ OcrWindow::OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, O
 
 OcrWindow::~OcrWindow() {
     if (reviewing_ && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
+    translation_worker_.request_stop();
     if (worker_.joinable()) {
         worker_.request_stop();
         worker_.join();
     }
+    if (translation_worker_.joinable()) translation_worker_.join();
     if (window_) DestroyWindow(window_);
     if (font_) DeleteObject(font_);
     if (background_) DeleteObject(background_);
     if (field_) DeleteObject(field_);
+}
+
+void OcrWindow::place(HWND window, Rect area) {
+    SetWindowPos(window, nullptr, area.left, area.top, std::max(1, area.width()), std::max(1, area.height()), SWP_NOACTIVATE | SWP_NOZORDER);
+}
+
+HWND OcrWindow::create_child(const wchar_t* kind, const wchar_t* label, DWORD style, int id, DWORD extended) {
+    return CreateWindowExW(extended, kind, label, WS_CHILD | style, 0, 0, 1, 1, window_,
+                          reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
 }
 
 bool OcrWindow::wants_review(const Preferences& prefs, const Image& image, Point anchor, bool alternate, OcrMode mode) {
@@ -88,44 +94,44 @@ bool OcrWindow::create(Point anchor) {
         host_, nullptr, instance, this);
     if (!window_) return false;
     set_excluded_from_capture(window_);
-    const auto child = [&](const wchar_t* kind, const wchar_t* label, DWORD style, int id = 0, DWORD extended = 0) {
-        return CreateWindowExW(extended, kind, label, WS_CHILD | style, 0, 0, 1, 1, window_,
-                              reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
-    };
-    engine_label_ = child(L"STATIC", prefs_.label(L"引擎", L"Engine"), SS_CENTERIMAGE);
-    engine_ = child(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS, Button::Engine);
-    recognize_ = child(L"BUTTON", prefs_.label(L"重识", L"Recognize again"), WS_TABSTOP, Button::Recognize);
+    engine_label_ = create_child(L"STATIC", prefs_.label(L"引擎", L"Engine"), SS_CENTERIMAGE);
+    engine_ = create_child(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS, Button::Engine);
+    recognize_ = create_child(L"BUTTON", prefs_.label(L"重识", L"Recognize again"), WS_TABSTOP, Button::Recognize);
     if (!pin_.create(window_, Button::PinWindow, formula ? ResultWindowKind::Formula : ResultWindowKind::Ocr, prefs_)) return false;
-    source_label_ = child(L"STATIC", prefs_.label(L"原图", L"Source image"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
-    preview_ = child(L"STATIC", prefs_.label(L"原图预览", L"Source preview"), SS_NOTIFY);
+    source_label_ = create_child(L"STATIC", prefs_.label(L"原图", L"Source image"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
+    preview_ = create_child(L"STATIC", prefs_.label(L"原图预览", L"Source preview"), SS_NOTIFY);
     if (formula) {
-        formula_label_ = child(L"STATIC", prefs_.label(L"公式预览", L"Formula preview"), SS_CENTERIMAGE);
-        formula_preview_ = child(L"STATIC", prefs_.label(L"公式预览 · 方向键滚动", L"Formula preview · arrow keys scroll"),
+        formula_label_ = create_child(L"STATIC", prefs_.label(L"公式预览", L"Formula preview"), SS_CENTERIMAGE);
+        formula_preview_ = create_child(L"STATIC", prefs_.label(L"公式预览 · 方向键滚动", L"Formula preview · arrow keys scroll"),
             SS_NOTIFY | WS_TABSTOP | WS_HSCROLL | WS_VSCROLL, 0, WS_EX_CLIENTEDGE);
+    } else {
+        translation_toggle_ = create_child(L"BUTTON", prefs_.label(L"翻译对照", L"Translation pane"),
+                                           WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE, Button::TranslationPane);
     }
-    text_label_ = child(L"STATIC", formula ? prefs_.label(L"LaTeX 源码", L"LaTeX source")
-                                         : prefs_.label(L"识字结果", L"Recognized text"), SS_CENTERIMAGE);
-    text_ = child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 0, WS_EX_CLIENTEDGE);
+    text_label_ = create_child(L"STATIC", formula ? prefs_.label(L"LaTeX 源码", L"LaTeX source")
+                                         : prefs_.label(L"识字结果", L"Source text"), SS_CENTERIMAGE);
+    text_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
+                         (formula ? 0 : ES_WANTRETURN), 0, WS_EX_CLIENTEDGE);
     if (formula) {
         SendMessageW(text_, EM_SETLIMITTEXT, formula_character_limit, 0);
-        formula_format_label_ = child(L"STATIC", prefs_.label(L"复制格式", L"Copy format"), SS_CENTERIMAGE);
-        formula_format_ = child(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+        formula_format_label_ = create_child(L"STATIC", prefs_.label(L"复制格式", L"Copy format"), SS_CENTERIMAGE);
+        formula_format_ = create_child(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
             Button::FormulaFormat);
         const wchar_t* formats[] = { prefs_.label(L"纯 LaTeX", L"Raw LaTeX"), prefs_.label(L"$ 行内 $", L"$ Inline $"),
             prefs_.label(L"$$ 行间 $$", L"$$ Display $$"), prefs_.label(L"\\[ 块级 \\]", L"\\[ Display \\]") };
         for (const auto format : formats) SendMessageW(formula_format_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(format));
         SendMessageW(formula_format_, CB_SETCURSEL, 0, 0);
-    }
-    status_ = child(L"STATIC", L"", WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS);
-    copy_ = child(L"BUTTON", formula ? prefs_.label(L"复制 LaTeX", L"Copy LaTeX")
+    } else SendMessageW(text_, EM_SETLIMITTEXT, 2 * 1024 * 1024, 0);
+    status_ = create_child(L"STATIC", L"", WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS);
+    copy_ = create_child(L"BUTTON", formula ? prefs_.label(L"复制 LaTeX", L"Copy LaTeX")
                                     : prefs_.label(L"复制全文", L"Copy all"), WS_TABSTOP, Button::Copy);
-    copy_table_ = child(L"BUTTON", prefs_.label(L"复制表格", L"Copy table"), WS_TABSTOP, Button::CopyTable);
-    codes_button_ = child(L"BUTTON", prefs_.label(L"码结果…", L"Codes…"), WS_TABSTOP, Button::Codes);
-    review_ = child(L"BUTTON", prefs_.label(L"改看双栏", L"Open review"), WS_VISIBLE | WS_TABSTOP, Button::Review);
-    close_ = child(L"BUTTON", prefs_.label(L"关闭", L"Close"), WS_VISIBLE | WS_TABSTOP, Button::Close);
+    copy_table_ = create_child(L"BUTTON", prefs_.label(L"复制表格", L"Copy table"), WS_TABSTOP, Button::CopyTable);
+    codes_button_ = create_child(L"BUTTON", prefs_.label(L"码结果…", L"Codes…"), WS_TABSTOP, Button::Codes);
+    review_ = create_child(L"BUTTON", prefs_.label(L"改看双栏", L"Open review"), WS_VISIBLE | WS_TABSTOP, Button::Review);
+    close_ = create_child(L"BUTTON", prefs_.label(L"关闭", L"Close"), WS_VISIBLE | WS_TABSTOP, Button::Close);
     if (!engine_label_ || !engine_ || !recognize_ || !source_label_ || !preview_ || !text_label_ || !text_ ||
         !status_ || !copy_ || !copy_table_ || !codes_button_ || !review_ || !close_ ||
-        (formula && (!formula_label_ || !formula_format_label_ || !formula_format_ || !math_.attach(formula_preview_, graphics_))) ||
+        (formula ? (!formula_label_ || !formula_format_label_ || !formula_format_ || !math_.attach(formula_preview_, graphics_)) : !translation_toggle_) ||
         !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this)) ||
         !SetWindowSubclass(text_, text_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
     appearance();
@@ -175,11 +181,13 @@ void OcrWindow::clear_result() {
     result_ = {};
     line_offsets_.clear();
     active_line_.reset();
+    draft_matches_recognition_ = false;
     codes_.clear();
     codes_scanned_ = codes_ready_ = table_ready_ = false;
     SendMessageW(engine_, CB_SETCURSEL, 0, 0);
     SetWindowTextW(text_, L"");
     SendMessageW(text_, EM_EMPTYUNDOBUFFER, 0, 0);
+    invalidate_translation();
     if (mode_ == OcrMode::Formula) math_.set_source({});
     EnableWindow(copy_, FALSE);
     ShowWindow(copy_table_, SW_HIDE);
@@ -215,8 +223,10 @@ void OcrWindow::appearance() {
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {engine_label_, engine_, recognize_, source_label_, preview_, text_label_, text_, status_,
-                         copy_, copy_table_, codes_button_, review_, close_, pin_.control()})
-        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+                         copy_, copy_table_, codes_button_, review_, close_, pin_.control(), translation_toggle_,
+                         from_label_, from_, to_label_, to_, service_label_, services_, translate_, translation_label_,
+                         translation_edit_, copy_translation_})
+        if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     if (mode_ == OcrMode::Formula) {
         for (auto control : {formula_label_, formula_format_label_, formula_format_})
             SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -278,8 +288,10 @@ void OcrWindow::layout() {
         place(formula_preview_, {middle + gap, top, right, preview_bottom});
         code_top = preview_bottom + gap;
     }
-    place(text_label_, {middle + gap, code_top, right, code_top + dip(24, dpi_)});
-    place(text_, {middle + gap, code_top + dip(24, dpi_), right, bottom});
+    if (formula) {
+        place(text_label_, {middle + gap, code_top, right, code_top + dip(24, dpi_)});
+        place(text_, {middle + gap, code_top + dip(24, dpi_), right, bottom});
+    } else layout_translation({middle + gap, code_top, right, bottom});
     layout_preview();
 }
 
@@ -308,6 +320,9 @@ void OcrWindow::show_review() {
         ShowWindow(control, SW_SHOWNA);
     if (mode_ == OcrMode::Formula) {
         for (auto control : {formula_label_, formula_preview_, formula_format_label_, formula_format_}) ShowWindow(control, SW_SHOWNA);
+    } else {
+        SendMessageW(text_, EM_SETREADONLY, worker_.joinable(), 0);
+        ShowWindow(translation_toggle_, SW_SHOWNA);
     }
     if (table_ready_) {
         ShowWindow(copy_table_, SW_SHOWNA);
@@ -384,6 +399,7 @@ void OcrWindow::select_line(Point cursor) {
             if (codes_[index].bounds.inflated(3).contains(source)) { show_codes(index); return; }
         }
     }
+    if (!draft_matches_recognition_) return;
     for (size_t index = 0; index < line_offsets_.size(); ++index) {
         const auto& line = result_.lines[index];
         if (!line.bounds.contains(source)) continue;
@@ -398,7 +414,7 @@ void OcrWindow::select_line(Point cursor) {
 }
 
 void OcrWindow::select_text_line() {
-    if (line_offsets_.empty()) return;
+    if (!draft_matches_recognition_) return;
     DWORD start{};
     SendMessageW(text_, EM_GETSEL, reinterpret_cast<WPARAM>(&start), 0);
     const auto next = std::upper_bound(line_offsets_.begin(), line_offsets_.end(), static_cast<size_t>(start));
@@ -411,6 +427,22 @@ void OcrWindow::select_text_line() {
         preview_center_ = center;
         layout_preview();
     } else InvalidateRect(preview_, nullptr, FALSE);
+}
+
+void OcrWindow::text_changed() {
+    if (mode_ == OcrMode::Formula) { update_formula_preview(); return; }
+    if (!reviewing_) return;
+    const auto length = static_cast<size_t>(GetWindowTextLengthW(text_));
+    EnableWindow(copy_, length != 0);
+    const bool matches = !line_offsets_.empty() && length == recognized_.size() && read_text(text_) == recognized_;
+    if (std::exchange(draft_matches_recognition_, matches) && !matches) {
+        active_line_.reset();
+        InvalidateRect(preview_, nullptr, FALSE);
+    }
+    const bool had_translation = translation_ready_ ||
+        (translation_worker_.joinable() && !translation_worker_.get_stop_token().stop_requested());
+    invalidate_translation();
+    if (had_translation) status(L"原文已修改，可重新翻译。", L"Source changed. Translate again when ready.");
 }
 
 void OcrWindow::pan_preview(int steps) {
@@ -427,20 +459,32 @@ void OcrWindow::status(const wchar_t* zh, const wchar_t* en) {
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status_, OBJID_CLIENT, CHILDID_SELF);
 }
 
-void OcrWindow::copy_result(bool selection) {
-    if (recognized_.empty()) return;
+std::wstring OcrWindow::read_text(HWND edit) {
+    const int length = GetWindowTextLengthW(edit);
+    if (length == 0) return {};
+    std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+    text.resize(static_cast<size_t>(GetWindowTextW(edit, text.data(), length + 1)));
+    return text;
+}
+
+std::wstring_view OcrWindow::selected_text(HWND edit, std::wstring_view text) {
     DWORD start{}, end{};
-    if (selection) SendMessageW(text_, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
-    const auto value = std::wstring_view(recognized_);
-    bool copied;
-    if (start < end && end <= value.size()) copied = copy_text(window_, value.substr(start, end - start));
-    else if (mode_ == OcrMode::Formula) {
+    SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    return start < end && end <= text.size() ? text.substr(start, end - start) : std::wstring_view{};
+}
+
+void OcrWindow::copy_result(bool selection) {
+    const auto draft = reviewing_ ? read_text(text_) : std::wstring{};
+    const auto original = std::wstring_view(reviewing_ ? draft : recognized_);
+    const auto selected = selection ? selected_text(text_, original) : std::wstring_view{};
+    std::wstring wrapped;
+    if (mode_ == OcrMode::Formula && selected.empty()) {
         const auto choice = std::clamp<LRESULT>(SendMessageW(formula_format_, CB_GETCURSEL, 0, 0), 0, 3);
-        const auto wrapped = wrap_formula(value, static_cast<FormulaWrap>(choice));
-        if (wrapped.empty()) return;
-        copied = copy_text(window_, wrapped);
-    } else copied = copy_text(window_, value);
-    if (copied) {
+        wrapped = wrap_formula(original, static_cast<FormulaWrap>(choice));
+    }
+    const auto value = !selected.empty() ? selected : mode_ == OcrMode::Formula ? std::wstring_view(wrapped) : original;
+    if (value.empty()) return;
+    if (copy_text(window_, value)) {
         if (mode_ == OcrMode::Formula) finish_copy(L"LaTeX 已复制", L"LaTeX copied");
         else if (codes_ready_ && !reviewing_) status(L"文字已复制 · 可查看码结果", L"Text copied · codes are available");
         else finish_copy(L"文字已复制", L"Text copied");
@@ -529,14 +573,27 @@ void OcrWindow::close() {
     if (reviewing_) pin_.activation_changed(false);
     pin_.await_activation();
     ShowWindow(window_, SW_HIDE);
-    if (worker_.joinable()) worker_.request_stop();
-    else PostMessageW(host_, ocr_window_closed, 0, reinterpret_cast<LPARAM>(window_));
+    worker_.request_stop();
+    translation_worker_.request_stop();
+    notify_closed();
+}
+
+void OcrWindow::notify_closed() {
+    if (ready_to_release()) PostMessageW(host_, ocr_window_closed, 0, reinterpret_cast<LPARAM>(window_));
 }
 
 bool OcrWindow::route(MSG& message) {
     if (closing_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && GetKeyState(VK_CONTROL) >= 0 &&
+        (message.hwnd == text_ || message.hwnd == translation_edit_)) {
+        // Multiline edits normally consume Tab. Use it for native dialog navigation here.
+        if (const auto next = GetNextDlgTabItem(window_, message.hwnd, GetKeyState(VK_SHIFT) < 0)) {
+            SetFocus(next);
+            return true;
+        }
+    }
     if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
-        for (const auto combo : {engine_, formula_format_}) {
+        for (const auto combo : {engine_, formula_format_, from_, to_, services_}) {
             if (combo && SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0)) {
                 SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
                 return true;
@@ -545,18 +602,26 @@ bool OcrWindow::route(MSG& message) {
         close();
         return true;
     }
-    if (message.message == WM_KEYDOWN && message.wParam == 'C' && GetKeyState(VK_CONTROL) < 0) {
-        copy_result(message.hwnd == text_);
-        return true;
+    if (message.message == WM_KEYDOWN && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
+        if (message.wParam == 'C') {
+            if (message.hwnd == translation_edit_) copy_translation(true);
+            else copy_result(message.hwnd == text_);
+            return true;
+        }
+        if (message.wParam == VK_RETURN) {
+            if (translation_visible_ && translation_ready_) copy_translation(true);
+            else copy_result(false);
+            return true;
+        }
     }
-    if (mode_ == OcrMode::Formula && message.message == WM_KEYDOWN && message.wParam == VK_RETURN &&
-        GetKeyState(VK_CONTROL) < 0) { copy_result(false); return true; }
     return IsDialogMessageW(window_, &message) != FALSE;
 }
 
 LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
     case recognition_ready: ready(); return 0;
+    case translation_chunk: drain_translation(); return 0;
+    case translation_done: finish_translation(); return 0;
     case WM_CLOSE: close(); return 0;
     case WM_ACTIVATE:
         if (reviewing_ && !closing_) pin_.activation_changed(LOWORD(wp) != WA_INACTIVE && !HIWORD(wp));
@@ -577,8 +642,9 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         RECT bounds{};
         GetWindowRect(window_, &bounds);
         const auto work = work_area(handle_point(rect(bounds), Handle::None));
+        const int height = translation_visible_ ? translation_minimum_height : reviewing_ ? 300 : 123;
         reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {std::min(dip(455, dpi_), work.width()),
-            std::min(dip(reviewing_ ? 300 : 123, dpi_), work.height())};
+            std::min(dip(height, dpi_), work.height())};
         return 0;
     }
     case WM_DPICHANGED:
@@ -597,7 +663,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: {
         auto dc = reinterpret_cast<HDC>(wp);
         const auto control = reinterpret_cast<HWND>(lp);
-        auto brush = control == text_ ? field_ : background_;
+        auto brush = control == text_ || control == translation_edit_ ? field_ : background_;
         if (!brush) break;
         LOGBRUSH details{};
         GetObjectW(brush, sizeof(details), &details);
@@ -610,7 +676,13 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             if (HIWORD(wp) == CBN_DROPDOWN) refresh_engines();
             if (HIWORD(wp) == CBN_SELCHANGE || HIWORD(wp) == CBN_SELENDCANCEL) engine_changed();
         }
-        if (reinterpret_cast<HWND>(lp) == text_ && HIWORD(wp) == EN_CHANGE) update_formula_preview();
+        if (reinterpret_cast<HWND>(lp) == text_ && HIWORD(wp) == EN_CHANGE) text_changed();
+        if (lp && HIWORD(wp) == CBN_SELCHANGE &&
+            (reinterpret_cast<HWND>(lp) == from_ || reinterpret_cast<HWND>(lp) == to_ || reinterpret_cast<HWND>(lp) == services_)) {
+            invalidate_translation();
+            status(L"翻译选项已更改。", L"Translation options changed.");
+            return 0;
+        }
         if (HIWORD(wp) == BN_CLICKED && lp) {
             switch (LOWORD(wp)) {
             case Button::Copy: copy_result(false); return 0;
@@ -618,6 +690,9 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             case Button::Codes: show_codes(); return 0;
             case Button::Review: request_review(); return 0;
             case Button::Recognize: recognize_again(); return 0;
+            case Button::TranslationPane: toggle_translation(); return 0;
+            case Button::Translate: start_translation(); return 0;
+            case Button::CopyTranslation: copy_translation(false); return 0;
             case Button::PinWindow:
                 if (!pin_.toggle()) status(L"无法保存窗口置顶状态。", L"Couldn't save the window pin setting.");
                 else if (pin_.pinned()) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_, true);
@@ -681,10 +756,12 @@ LRESULT CALLBACK OcrWindow::preview_proc(HWND window, UINT message, WPARAM wp, L
 }
 
 LRESULT CALLBACK OcrWindow::text_proc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR custom) {
+    auto& self = *reinterpret_cast<OcrWindow*>(custom);
     if (message == WM_NCDESTROY) RemoveWindowSubclass(window, text_proc, id);
+    if (window == self.translation_edit_ && !self.translation_ready_ &&
+        (message == WM_COPY || (message == WM_KEYDOWN && wp == VK_INSERT && GetKeyState(VK_CONTROL) < 0))) return 0;
     const auto result = DefSubclassProc(window, message, wp, lp);
-    if (message == WM_KEYUP || message == WM_LBUTTONUP)
-        reinterpret_cast<OcrWindow*>(custom)->select_text_line();
+    if (window == self.text_ && (message == WM_KEYUP || message == WM_LBUTTONUP)) self.select_text_line();
     return result;
 }
 

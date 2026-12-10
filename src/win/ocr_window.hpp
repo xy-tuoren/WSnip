@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <variant>
@@ -28,12 +29,18 @@ public:
     void review_from(OcrWindow& compact);
     bool route(MSG& message);
     HWND window() const { return window_; }
-    bool ready_to_release() const { return closing_ && !worker_.joinable(); }
+    bool ready_to_release() const { return closing_ && !worker_.joinable() && !translation_worker_.joinable(); }
     void reload_pin();
+    void reload_translation_services();
 
 private:
     static constexpr UINT recognition_ready = WM_APP + 47;
+    static constexpr UINT translation_chunk = WM_APP + 73;
+    static constexpr UINT translation_done = WM_APP + 74;
     static constexpr UINT_PTR progress_timer = 2;
+    static constexpr int translation_minimum_height = 470;
+    enum Button { Copy = 1, Review, Close, CopyTable, Codes, FormulaFormat, Engine, Recognize, PinWindow,
+                  TranslationPane, Translate, CopyTranslation, TranslationFrom, TranslationTo, TranslationService };
     using RemoteEngine = std::variant<TranslationProfile, FormulaService, OcrServiceSelection>;
     struct RecognitionResult {
         OcrResult offline;
@@ -45,8 +52,12 @@ private:
     static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp);
     static LRESULT CALLBACK preview_proc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR custom);
     static LRESULT CALLBACK text_proc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR custom);
+    static std::wstring read_text(HWND edit);
+    static std::wstring_view selected_text(HWND edit, std::wstring_view text);
+    static void place(HWND window, Rect area);
     LRESULT message(UINT message, WPARAM wp, LPARAM lp);
     bool create(Point anchor);
+    HWND create_child(const wchar_t* kind, const wchar_t* label, DWORD style, int id = 0, DWORD extended = 0);
     void present(std::shared_ptr<const Image> image, Point anchor, bool review, bool review_long,
                  std::optional<RecognitionResult> seed = {});
     void clear_result();
@@ -57,6 +68,7 @@ private:
     void paint_preview();
     void select_line(Point cursor);
     void select_text_line();
+    void text_changed();
     void pan_preview(int steps);
     void refresh_engines();
     const RemoteEngine* selected_engine() const;
@@ -78,7 +90,17 @@ private:
     void show_codes(std::optional<size_t> index = std::nullopt);
     void cancel_fade();
     void close();
+    void notify_closed();
     void status(const wchar_t* zh, const wchar_t* en);
+    bool create_translation();
+    void toggle_translation();
+    void layout_translation(Rect area);
+    void update_translation_controls();
+    void invalidate_translation();
+    void start_translation();
+    void drain_translation();
+    void finish_translation();
+    void copy_translation(bool selection);
 
     HWND host_;
     const Preferences& prefs_;
@@ -104,6 +126,8 @@ private:
     HWND codes_button_{};
     HWND review_{};
     HWND close_{};
+    HWND translation_toggle_{}, from_label_{}, from_{}, to_label_{}, to_{};
+    HWND service_label_{}, services_{}, translate_{}, translation_label_{}, translation_edit_{}, copy_translation_{};
     HFONT font_{};
     HBRUSH background_{};
     HBRUSH field_{};
@@ -128,11 +152,20 @@ private:
     std::optional<RecognitionResult> seed_;
     std::optional<size_t> active_line_;
     std::jthread worker_;
+    std::jthread translation_worker_;
+    std::mutex translation_mutex_;
+    std::vector<GUID> translation_services_;
+    std::wstring pending_translation_;
+    TranslateResult translation_result_;
     ULONGLONG started_{};
     ULONGLONG fade_deadline_{};
     int dpi_{96};
     int wheel_remainder_{};
     bool panoramic_{};
+    bool draft_matches_recognition_{};
+    bool translation_visible_{};
+    bool translation_notified_{};
+    bool translation_ready_{};
     bool table_ready_{};
     bool codes_ready_{};
     bool codes_scanned_{};

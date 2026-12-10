@@ -432,6 +432,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     case input_translation_done: input_translation_.finish(translation_history_); return 0;
     case translation_settings: open_settings(3); return 0;
     case translation_profiles_changed:
+        if (ocr_) ocr_->reload_translation_services();
         if (translate_) translate_->reload_services();
         if (screenshot_translate_) screenshot_translate_->reload_services();
         return 0;

@@ -159,6 +159,7 @@ add_executable(WSnip WIN32
     src/win/ocr_service_settings.cpp
     src/win/ocr_window.cpp
     src/win/ocr_window_recognition.cpp
+    src/win/ocr_window_translation.cpp
     src/win/result_window_pin.cpp
     src/win/scroll_sampler.cpp
     src/win/recording_worker.cpp
@@ -314,9 +315,17 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipClipboardTests COMMAND WSnipClipboardTests)
     set_tests_properties(WSnipClipboardTests PROPERTIES TIMEOUT 25 SKIP_RETURN_CODE 77 LABELS desktop)
+    add_executable(WSnipOcrReviewTests tests/ocr_review_desktop.cpp src/win/ocr_window.cpp
+        src/win/ocr_window_recognition.cpp src/win/ocr_window_translation.cpp src/win/brief_notice.cpp src/win/result_window_pin.cpp)
+    target_link_libraries(WSnipOcrReviewTests PRIVATE wsnip_win comctl32 oleacc ws2_32)
+    if(MINGW)
+        target_link_options(WSnipOcrReviewTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipOcrReviewTests COMMAND WSnipOcrReviewTests)
+    set_tests_properties(WSnipOcrReviewTests PROPERTIES TIMEOUT 55 SKIP_RETURN_CODE 77 LABELS desktop)
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

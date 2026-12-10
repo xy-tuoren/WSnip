@@ -71,6 +71,7 @@ void OcrWindow::update_engine_button() {
     const auto title = busy ? prefs_.label(L"停止识别", L"Stop recognition") : selected_engine() ?
         prefs_.label(L"发送图片", L"Send image") : prefs_.label(L"重识", L"Recognize again");
     SetWindowTextW(recognize_, title);
+    update_translation_controls();
 }
 
 void OcrWindow::recognize_again() {
@@ -128,7 +129,8 @@ void OcrWindow::start_recognition(std::optional<RemoteEngine> remote) {
     pending_ = {};
     using_remote_ = remote.has_value();
     started_ = GetTickCount64();
-    if (formula) SendMessageW(text_, EM_SETREADONLY, TRUE, 0);
+    SendMessageW(text_, EM_SETREADONLY, TRUE, 0);
+    invalidate_translation();
     if (using_remote_) status(L"正在发送图片并识别…", L"Sending image for recognition…");
     else if (formula) status(L"正在离线识别公式…", L"Recognizing formula offline…");
     else status(L"正在离线识字…", L"Recognizing text offline…");
@@ -175,10 +177,10 @@ void OcrWindow::ready() {
     const bool canceled = worker_.get_stop_token().stop_requested();
     worker_.join();
     auto completed = std::exchange(pending_, {});
-    if (closing_) { PostMessageW(host_, ocr_window_closed, 0, reinterpret_cast<LPARAM>(window_)); return; }
+    if (closing_) { notify_closed(); return; }
     if (std::exchange(restart_pending_, false)) { start_next_recognition(); return; }
     update_engine_button();
-    if (mode_ == OcrMode::Formula) SendMessageW(text_, EM_SETREADONLY, FALSE, 0);
+    if (reviewing_) SendMessageW(text_, EM_SETREADONLY, FALSE, 0);
     if (canceled) { status(L"已停止识别", L"Recognition stopped"); return; }
     finish_result(std::move(completed));
 }
@@ -211,7 +213,10 @@ void OcrWindow::set_text_result(std::wstring text, OcrResult result) {
         offset += line.text.size() + 2;
     }
     SetWindowTextW(text_, recognized_.c_str());
-    EnableWindow(copy_, TRUE);
+    SendMessageW(text_, EM_EMPTYUNDOBUFFER, 0, 0);
+    draft_matches_recognition_ = !line_offsets_.empty() && static_cast<size_t>(GetWindowTextLengthW(text_)) == recognized_.size();
+    EnableWindow(copy_, !recognized_.empty());
+    invalidate_translation();
     table_ready_ = result_.table.has_value();
     ShowWindow(copy_table_, reviewing_ && table_ready_ ? SW_SHOWNA : SW_HIDE);
     if (reviewing_) layout();
@@ -273,7 +278,9 @@ void OcrWindow::finish_remote(VisionResult result) {
     }
     case TranslateStatus::Canceled: status(L"已停止识别", L"Recognition stopped"); return;
     case TranslateStatus::Disabled:
-    case TranslateStatus::InvalidProfile: status(L"请在设置中核对服务配置。", L"Check the service configuration in Settings."); return;
+    case TranslateStatus::InvalidProfile:
+    case TranslateStatus::OfflineUnavailable:
+    case TranslateStatus::UnsupportedLanguage: status(L"请在设置中核对服务配置。", L"Check the service configuration in Settings."); return;
     case TranslateStatus::Limit: status(L"图片或结果超出上限。可缩小选区重试。", L"Image or result exceeds the limit. Try a smaller selection."); return;
     case TranslateStatus::InvalidResponse: status(L"服务没有返回有效的识别结果。", L"The service returned no valid recognition result."); return;
     case TranslateStatus::Network: status(L"无法完成识别请求。可重试。", L"Couldn't complete the recognition request. Try again."); return;

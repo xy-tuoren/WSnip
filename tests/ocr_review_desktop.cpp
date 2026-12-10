@@ -1,0 +1,296 @@
+#include "loopback_http.hpp"
+
+#include "win/annotation_view.hpp"
+#include "win/brief_notice.hpp"
+#include "win/ocr_window.hpp"
+#include "win/screen.hpp"
+#include "win/selection_view.hpp"
+#include "win/service_json.hpp"
+#include "win/shelf_items.hpp"
+
+#include <cstdio>
+#include <future>
+#include <oleacc.h>
+
+namespace {
+using namespace wsnip;
+using namespace wsnip::tests;
+using namespace wsnip::win;
+using namespace std::chrono_literals;
+
+struct TestRegistry {
+    std::wstring path = L"Software\\WSnip-OcrReviewTest-" + std::to_wstring(GetCurrentProcessId());
+    HKEY key{};
+    ~TestRegistry() {
+        RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
+        if (key) RegCloseKey(key);
+        RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str());
+    }
+    void isolate() {
+        check(RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr) == ERROR_SUCCESS &&
+              RegOverridePredefKey(HKEY_CURRENT_USER, key) == ERROR_SUCCESS, "Isolate result-window preferences");
+    }
+};
+
+bool wait_for(OcrWindow& panel, auto condition, unsigned ms = 4000) {
+    const auto until = GetTickCount64() + ms;
+    do {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (panel.route(message)) continue;
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if (condition()) return true;
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 16, QS_ALLINPUT);
+    } while (GetTickCount64() < until);
+    return false;
+}
+
+std::wstring caption(HWND control) {
+    const int length = GetWindowTextLengthW(control);
+    std::wstring value(static_cast<size_t>(length) + 1, L'\0');
+    value.resize(static_cast<size_t>(GetWindowTextW(control, value.data(), length + 1)));
+    return value;
+}
+
+HWND child(HWND window, const wchar_t* kind, const wchar_t* name = nullptr, HWND after = nullptr) {
+    const auto control = FindWindowExW(window, after, kind, name);
+    check(control != nullptr, "Find the expected review control");
+    return control;
+}
+
+void key(WORD code, WORD modifier = 0) {
+    INPUT input[4]{};
+    UINT size = 0;
+    const auto add = [&](WORD vk, DWORD flags) {
+        input[size].type = INPUT_KEYBOARD;
+        input[size].ki.wVk = vk;
+        input[size++].ki.dwFlags = flags;
+    };
+    if (modifier) add(modifier, 0);
+    add(code, 0);
+    add(code, KEYEVENTF_KEYUP);
+    if (modifier) add(modifier, KEYEVENTF_KEYUP);
+    check(SendInput(size, input, sizeof(INPUT)) == size, "Send keyboard input to the review fixture");
+}
+
+void name(HWND control, std::wstring_view expected) {
+    ComPtr<IAccessible> accessible;
+    check(SUCCEEDED(AccessibleObjectFromWindow(control, OBJID_CLIENT, IID_IAccessible,
+        reinterpret_cast<void**>(accessible.GetAddressOf()))), "Expose the control through MSAA");
+    VARIANT self{};
+    self.vt = VT_I4;
+    self.lVal = CHILDID_SELF;
+    BSTR label{};
+    const bool matches = SUCCEEDED(accessible->get_accName(self, &label)) && label && expected == label;
+    SysFreeString(label);
+    check(matches, "Expose a localized accessible name");
+}
+
+Image sample(std::wstring text) {
+    Image base(590, 250, 0xffffffffu);
+    Graphics graphics;
+    check(graphics.open(), "Create the OCR fixture image");
+    Document marks;
+    Mark mark;
+    mark.tool = Tool::Text;
+    mark.text = std::move(text);
+    mark.from = mark.to = {40, 28};
+    mark.size = 34;
+    mark.color = 0xff141414u;
+    marks.push(std::move(mark));
+    return render_export(graphics, base, base.bounds(), marks);
+}
+
+void set_text(HWND editor, std::wstring_view text) {
+    SendMessageW(editor, EM_SETSEL, 0, -1);
+    SendMessageW(editor, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(text.data()));
+}
+
+void verify_controls(OcrWindow& panel, bool chinese, int simulate_dpi = 0) {
+    const auto window = panel.window();
+    if (simulate_dpi) {
+        const auto work = work_area(screen_cursor());
+        const auto suggestion = native({work.left + 20, work.top + 20, work.left + 20 + dip(455, simulate_dpi),
+                                      work.top + 20 + dip(470, simulate_dpi)});
+        SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(simulate_dpi, simulate_dpi), reinterpret_cast<LPARAM>(&suggestion));
+    }
+    RECT bounds{};
+    GetClientRect(window, &bounds);
+    MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&bounds), 2);
+    for (auto control = GetWindow(window, GW_CHILD); control; control = GetWindow(control, GW_HWNDNEXT)) {
+        if (!IsWindowVisible(control)) continue;
+        RECT box{};
+        GetWindowRect(control, &box);
+        check(intersect(rect(bounds), rect(box)) == rect(box) && !rect(box).empty(), "Keep visible controls inside the client at each tested scale");
+    }
+    const auto source = child(window, L"Edit");
+    const auto result = child(window, L"Edit", nullptr, source);
+    const auto toggle = child(window, L"Button", chinese ? L"翻译对照" : L"Translation pane");
+    const auto providers = child(window, L"ComboBox", nullptr, child(window, L"ComboBox", nullptr,
+        child(window, L"ComboBox", nullptr, child(window, L"ComboBox"))));
+    name(source, chinese ? L"识字结果" : L"Source text");
+    name(result, chinese ? L"译文" : L"Translation");
+    name(toggle, chinese ? L"翻译对照" : L"Translation pane");
+    name(providers, chinese ? L"服务" : L"Service");
+    check(SendMessageW(toggle, BM_GETCHECK, 0, 0) == BST_CHECKED, "Expose an active translation pane toggle");
+}
+
+void review(HWND owner, Point anchor, bool chinese) {
+    const auto language = [chinese](const wchar_t* zh, const wchar_t* en) { return chinese ? zh : en; };
+    auto first = sample(L"WINDOWS SCREEN CAPTURE");
+    auto replacement = sample(L"DESKTOP TOOLS");
+    const auto fixture_ocr = [](const Image& image) {
+        return std::async(std::launch::async, [&] { return recognize_text(image); }).get();
+    };
+    const auto first_result = fixture_ocr(first);
+    const auto first_text = join_ocr_lines(first_result.lines), replacement_text = join_ocr_lines(fixture_ocr(replacement).lines);
+    check(!first_text.empty() && !replacement_text.empty() && first_text != replacement_text, "Require two distinct Windows OCR results");
+    std::atomic<int> release{};
+    const auto chunk = [](SOCKET socket, std::string_view content) {
+        return write_all(socket, "data: {\"choices\":[{\"delta\":{\"content\":" + quote_json_utf8(content) + "}}]}\n\n");
+    };
+    std::vector<LoopbackHttp::Exchange> exchanges;
+    for (int i = 1; i <= 3; ++i) exchanges.push_back({[&, i](SOCKET socket) {
+        if (!write_all(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n") ||
+            !chunk(socket, "First line")) return;
+        for (int wait = 0; wait < 400 && release < i; ++wait) std::this_thread::sleep_for(10ms);
+        chunk(socket, "\nSecond line");
+        write_all(socket, "data: [DONE]\n\n");
+    }, [](std::string_view request) { return request.find("Edited draft") != request.npos; }});
+    LoopbackHttp server(std::move(exchanges));
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    prefs.ocr_language = OcrLanguage::Profile;
+    prefs.ocr_presentation = OcrPresentation::Review;
+    auto& service = prefs.translation_profiles.entries.front();
+    service.name = L"Fixture";
+    service.connection.enabled = true;
+    service.connection.endpoint = server.origin() + L"/v1";
+    service.connection.model = L"fixture";
+    BriefNotice notice;
+    check(set_result_window_pinned(ResultWindowKind::Ocr, true), "Keep the test review open when copying");
+    OcrWindow panel(owner, prefs, notice);
+    check(panel.open(std::move(first), anchor, false), "Open normal OCR review");
+    const auto window = panel.window();
+    const auto editor = child(window, L"Edit");
+    const auto recognized = [&] { return caption(editor) == first_text && !(GetWindowLongPtrW(editor, GWL_STYLE) & ES_READONLY); };
+    SetForegroundWindow(window);
+    if (GetForegroundWindow() != window) {
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        RECT frame{};
+        GetWindowRect(window, &frame);
+        SetCursorPos(frame.left + 70, frame.top + 12);
+        INPUT click[2]{};
+        click[0].type = click[1].type = INPUT_MOUSE;
+        click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        SendInput(2, click, sizeof(INPUT));
+        check(wait_for(panel, [&] { return GetForegroundWindow() == window; }), "Activate the review on the test desktop");
+        SetCursorPos(cursor.x, cursor.y);
+    }
+    check(wait_for(panel, recognized), "Offline OCR produces an editable source");
+    check(!FindWindowExW(window, editor, L"Edit", nullptr), "Allocate the translation editor on demand");
+    const int dpi = monitor_dpi(anchor);
+    const auto preview = child(window, L"Static", language(L"原图预览", L"Source preview"));
+    RECT frame{};
+    GetClientRect(preview, &frame);
+    const auto image = aspect_fit_rect(rect(frame).inflated(-dip(5, dpi)), {590, 250});
+    const auto line = handle_point(first_result.lines.front().bounds, Handle::None);
+    const auto click_line = [&] {
+        SendMessageW(editor, EM_SETSEL, 0, 0);
+        SendMessageW(preview, WM_LBUTTONUP, 0, MAKELPARAM(image.left + line.x * image.width() / 590,
+                                                        image.top + line.y * image.height() / 250));
+        DWORD start{}, end{};
+        SendMessageW(editor, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+        return end - start;
+    };
+    check(click_line() == first_result.lines.front().text.size(), "Link the recognized line to the source preview");
+    auto edited_line = first_text;
+    edited_line.front() = edited_line.front() == L'X' ? L'Y' : L'X';
+    set_text(editor, edited_line);
+    check(click_line() == 0, "Avoid stale image offsets after a same-length edit");
+    key('Z', VK_CONTROL);
+    check(wait_for(panel, recognized) && click_line() == first_result.lines.front().text.size(), "Undo restores recognition alignment");
+    SetFocus(editor);
+    set_text(editor, L"Edited draft");
+    check(caption(editor) == L"Edited draft", "Use the live edited text");
+    SendMessageW(child(window, L"Button", language(L"复制全文", L"Copy all")), BM_CLICK, 0, 0);
+    check(clipboard_text(window) == L"Edited draft", "Copy the edited source");
+    SetFocus(editor);
+    key('Z', VK_CONTROL);
+    check(wait_for(panel, recognized), "Use native Ctrl+Z to undo OCR text edits");
+    set_text(editor, L"Edited draft");
+    SetWindowPos(window, nullptr, 0, 0, dip(455, dpi), dip(300, dpi), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    const auto toggle = child(window, L"Button", language(L"翻译对照", L"Translation pane"));
+    SetFocus(toggle);
+    key(VK_SPACE);
+    check(wait_for(panel, [&] { return SendMessageW(toggle, BM_GETCHECK, 0, 0) == BST_CHECKED; }), "Expand translation by keyboard");
+    verify_controls(panel, chinese);
+    verify_controls(panel, chinese, 144);
+    const auto result = child(window, L"Edit", nullptr, editor);
+    const auto submit = child(window, L"Button", language(L"翻译", L"Translate"));
+    const auto copy = child(window, L"Button", language(L"复制译文", L"Copy translation"));
+    check(caption(editor) == L"Edited draft" && server.request_count() == 0, "Expanding keeps the text and waits for explicit submission");
+    SetFocus(editor);
+    for (const auto expected : {language(L"源语种", L"From"), language(L"目标语种", L"To"), language(L"服务", L"Service"),
+                                language(L"翻译", L"Translate")}) {
+        const auto previous = GetFocus();
+        key(VK_TAB);
+        check(wait_for(panel, [&] { return GetFocus() != previous; }), "Navigate the new controls by Tab");
+        name(GetFocus(), expected);
+    }
+    key(VK_SPACE);
+    check(wait_for(panel, [&] { return caption(result) == L"First line"; }), "Display the first streamed piece before completion");
+    check(!IsWindowEnabled(copy), "Disable copy while a translation is partial");
+    SendMessageW(result, EM_SETSEL, 0, -1);
+    SendMessageW(result, WM_COPY, 0, 0);
+    check(clipboard_text(window) == L"Edited draft", "Keep a partial translation out of the clipboard");
+    release = 1;
+    check(wait_for(panel, [&] { return IsWindowEnabled(copy); }) && caption(result) == L"First line\r\nSecond line", "Finish streaming with native line breaks");
+    SendMessageW(copy, BM_CLICK, 0, 0);
+    check(clipboard_text(window) == L"First line\r\nSecond line", "Copy completed translation");
+    SendMessageW(submit, BM_CLICK, 0, 0);
+    check(wait_for(panel, [&] { return caption(result) == L"First line"; }), "Start a second streaming request");
+    set_text(editor, L"Changed during translation");
+    check(!IsWindowEnabled(copy) && caption(result).empty(), "An edit instantly invalidates an in-flight result");
+    release = 2;
+    check(wait_for(panel, [&] { return IsWindowEnabled(submit); }) && caption(result).empty(), "An edited source rejects the old completion");
+    set_text(editor, L"Edited draft");
+    SendMessageW(submit, BM_CLICK, 0, 0);
+    check(wait_for(panel, [&] { return caption(result) == L"First line"; }), "Start the request for the current capture");
+    check(panel.open(std::move(replacement), anchor, false), "Replace the screenshot during translation");
+    release = 3;
+    check(wait_for(panel, [&] { return IsWindowEnabled(submit) && caption(editor) == replacement_text; }) &&
+          panel.window() == window && caption(result).empty() && !IsWindowEnabled(copy) && server.request_count() == 3,
+          "Reuse the window and discard translation from a replaced screenshot");
+    SendMessageW(toggle, BM_CLICK, 0, 0);
+    check(!IsWindowVisible(result) && caption(editor) == replacement_text, "Collapse the translation pane without losing the source");
+}
+} // namespace
+
+int main() {
+    if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
+    if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) || FAILED(OleInitialize(nullptr))) return 1;
+    struct Ole { ~Ole() { OleUninitialize(); } } ole;
+    WSADATA data{};
+    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return 1;
+    struct Network { ~Network() { WSACleanup(); } } network;
+    try {
+        TestRegistry registry;
+        registry.isolate();
+        const auto owner = CreateWindowExW(0, L"STATIC", L"WSnip OCR review test", WS_OVERLAPPED, 0, 0, 1, 1,
+                                          nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        check(owner != nullptr, "Create the test owner window");
+        const auto anchor = handle_point(work_area(screen_cursor()), Handle::None);
+        review(owner, anchor, false);
+        review(owner, anchor, true);
+        DestroyWindow(owner);
+        std::puts("OCR edit, undo, keyboard and MSAA, streaming, cancellation and capture replacement passed in English and Chinese");
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}
