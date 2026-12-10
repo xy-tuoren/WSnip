@@ -49,6 +49,8 @@ Windows 10 x64（19045）交互桌面上的本地 x64 Release 产物，托盘复
 
 同一 ARM64 包在 Windows 11（26200）交互运行器上启动托盘、打开设置，并通过实际全局热键创建截图覆盖层。系统窗口持有前台且覆盖指针落点。向 WSnip 窗口派发输入消息后，1024×768、96 DPI 的选区正常生成贴图，关闭贴图和退出托盘通过。实际焦点、鼠标拖选、混合 DPI 和旁白待实机核对。[ARM64 桌面检查](https://github.com/xy-tuoren/WSnip/actions/runs/48449232416)
 
+提交 `f41ba62` 的 [Windows 便携构建](https://github.com/xy-tuoren/WSnip/actions/runs/48451865637) 在 x64 和 ARM64 各通过 14 项自动测试，6 项桌面测试按配置跳过。Windows 10 x64 桌面用该便携包验证 `Alt+Y`、命令行、托盘、长截图和贴图入口各自动翻译一次，原位译文交接复用已有结果。[Windows 11 ARM64 回归](https://github.com/xy-tuoren/WSnip/actions/runs/48452192261) 通过窗口消息核对自动提交、快速换图、关窗取消和已完成译文交接。x64 便携包在 Windows 10 x64 桌面待机 24 秒，CPU 累计计时无增量，私有工作集约 1.38 MiB。区域热键到覆盖层取得焦点首次为 123 ms，随后 20 次中位数 95 ms、P95 112 ms。
+
 在已登录的 Windows 桌面上运行静态截图、窗口捕获、实况划词、识字对照和剪贴板测试。测试会打开前台窗口，划词和识字对照测试使用已安装的 OCR 语言包。
 
 ```powershell
