@@ -228,6 +228,7 @@ void OcrWindow::update_translation_controls() {
 }
 
 void OcrWindow::invalidate_translation() {
+    automatic_translation_ = AutomaticTranslation::None;
     if (!translation_edit_) return;
     translation_worker_.request_stop();
     accept_translation_updates_ = false;
@@ -260,6 +261,22 @@ void OcrWindow::seed_translation(ScreenshotTranslationReview seed) {
     const auto caption = std::wstring(prefs_.label(L"已沿用原位译文 · ", L"Reused in-place translation · ")) +
         translation_responses_.front().service;
     status(caption.c_str(), caption.c_str());
+}
+
+void OcrWindow::start_automatic_translation() {
+    // The previous capture's canceled worker retains ownership of its updates until it joins.
+    if (automatic_translation_ != AutomaticTranslation::Ready || translation_worker_.joinable()) return;
+    automatic_translation_ = AutomaticTranslation::None;
+    const auto& profile = prefs_.translation_profiles.default_service().connection;
+    const auto service = std::ranges::find_if(translation_services_, [&](const GUID& id) {
+        return IsEqualGUID(id, profile.credential_scope);
+    });
+    if (!profile.enabled || !valid_translation_profile(profile) || service == translation_services_.end()) {
+        SendMessageW(services_, CB_SETCURSEL, 0, 0);
+        return;
+    }
+    SendMessageW(services_, CB_SETCURSEL, service - translation_services_.begin() + 1, 0);
+    start_translation();
 }
 
 void OcrWindow::start_translation() {
@@ -310,7 +327,7 @@ void OcrWindow::start_translation() {
                 [this](size_t index, std::wstring_view piece, std::optional<TranslateResult> result) {
                     receive_translation(index, piece, result);
                 });
-            PostMessageW(hwnd, translation_done, 0, 0);
+            PostMessageW(hwnd, ocr_translation_done, 0, 0);
         });
     } catch (...) {
         invalidate_translation();
@@ -376,6 +393,7 @@ void OcrWindow::finish_translation() {
         }
         refresh_translation_status();
     } else update_translation_controls();
+    start_automatic_translation();
 }
 
 void OcrWindow::rebuild_result_services() {

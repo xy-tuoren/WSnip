@@ -19,6 +19,7 @@
 namespace wsnip::win {
 
 inline constexpr UINT ocr_window_closed = WM_APP + 46;
+inline constexpr UINT ocr_translation_done = WM_APP + 74;
 
 class OcrWindow {
 public:
@@ -40,7 +41,6 @@ public:
 private:
     static constexpr UINT recognition_ready = WM_APP + 47;
     static constexpr UINT translation_chunk = WM_APP + 73;
-    static constexpr UINT translation_done = WM_APP + 74;
     static constexpr UINT translation_speech_event = WM_APP + 75;
     static constexpr UINT_PTR progress_timer = 2;
     static constexpr int translation_minimum_height = 470;
@@ -48,6 +48,7 @@ private:
                   TranslationPane, Translate, CopyTranslation, TranslationFrom, TranslationTo, TranslationService,
                   TranslationSettings, ReadSource, ReadTranslation, ResultService, ComparisonService };
     enum class SpeechPart { None, Source, Translation };
+    enum class AutomaticTranslation { None, AfterRecognition, Ready };
     using RemoteEngine = std::variant<TranslationProfile, FormulaService, OcrServiceSelection>;
     struct RecognitionResult {
         OcrResult offline;
@@ -76,7 +77,8 @@ private:
     bool create(Point anchor);
     HWND create_child(const wchar_t* kind, const wchar_t* label, DWORD style, int id = 0, DWORD extended = 0);
     void present(std::shared_ptr<const Image> image, Point anchor, bool review, bool review_long,
-                 std::optional<RecognitionResult> seed = {}, std::optional<ScreenshotTranslationReview> translation = {});
+                 std::optional<RecognitionResult> seed = {}, bool translation_entry = false,
+                 std::optional<ScreenshotTranslationReview> translation = {});
     void clear_result();
     OcrWindow& request_review();
     void layout();
@@ -97,7 +99,7 @@ private:
     void show_progress();
     void ready();
     void finish_result(RecognitionResult completed);
-    void set_text_result(std::wstring text, OcrResult result = {});
+    void set_text_result(std::wstring text, OcrResult result = {}, std::vector<size_t> line_offsets = {});
     void finish_offline(OcrResult result);
     void finish_remote(VisionResult result);
     void copy_result(bool selection);
@@ -114,6 +116,7 @@ private:
     void layout_translation(Rect area);
     void update_translation_controls();
     void invalidate_translation();
+    void start_automatic_translation();
     void start_translation();
     void seed_translation(ScreenshotTranslationReview seed);
     void receive_translation(size_t index, std::wstring_view piece, std::optional<TranslateResult> result);
@@ -189,6 +192,7 @@ private:
     size_t translation_selected_{}, comparison_selected_{1};
     SpeechPlayback speech_;
     SpeechPart speaking_{SpeechPart::None};
+    AutomaticTranslation automatic_translation_{AutomaticTranslation::None};
     ULONGLONG started_{};
     ULONGLONG fade_deadline_{};
     int dpi_{96};

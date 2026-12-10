@@ -77,6 +77,7 @@ void OcrWindow::update_engine_button() {
 void OcrWindow::recognize_again() {
     if (closing_ || !reviewing_) return;
     if (worker_.joinable()) {
+        automatic_translation_ = AutomaticTranslation::None;
         worker_.request_stop();
         update_engine_button();
         KillTimer(window_, progress_timer);
@@ -119,14 +120,19 @@ void OcrWindow::start_next_recognition() {
         using_remote_ = false;
         update_engine_button();
         SendMessageW(text_, EM_SETREADONLY, FALSE, 0);
-        auto original = join_ocr_lines(translation->source.lines);
-        set_text_result(std::move(original), std::move(translation->source));
+        std::vector<size_t> offsets;
+        auto original = join_ocr_lines(translation->source.lines, OcrTextFlow::Lines, &offsets);
+        set_text_result(std::move(original), std::move(translation->source), std::move(offsets));
         seed_translation(std::move(*translation));
     } else if (auto seed = std::exchange(seed_, std::nullopt)) {
         using_remote_ = false;
         update_engine_button();
         finish_result(std::move(*seed));
-    } else start_recognition();
+    } else {
+        const auto automatic = automatic_translation_;
+        start_recognition();
+        automatic_translation_ = automatic;
+    }
 }
 
 void OcrWindow::start_recognition(std::optional<RemoteEngine> remote) {
@@ -189,11 +195,16 @@ void OcrWindow::ready() {
     if (std::exchange(restart_pending_, false)) { start_next_recognition(); return; }
     update_engine_button();
     if (reviewing_) SendMessageW(text_, EM_SETREADONLY, FALSE, 0);
-    if (canceled) { status(L"已停止识别", L"Recognition stopped"); return; }
+    if (canceled) {
+        automatic_translation_ = AutomaticTranslation::None;
+        status(L"已停止识别", L"Recognition stopped");
+        return;
+    }
     finish_result(std::move(completed));
 }
 
 void OcrWindow::finish_result(RecognitionResult completed) {
+    const bool translate = std::exchange(automatic_translation_, AutomaticTranslation::None) == AutomaticTranslation::AfterRecognition;
     if (completed.scanned_codes) {
         codes_scanned_ = true;
         codes_ = std::move(completed.codes);
@@ -207,19 +218,17 @@ void OcrWindow::finish_result(RecognitionResult completed) {
     }
     if (using_remote_) finish_remote(std::move(completed.remote));
     else finish_offline(std::move(completed.offline));
+    if (translate && !recognized_.empty() && translation_visible_ && !closing_) {
+        automatic_translation_ = AutomaticTranslation::Ready;
+        start_automatic_translation();
+    }
 }
 
-void OcrWindow::set_text_result(std::wstring text, OcrResult result) {
+void OcrWindow::set_text_result(std::wstring text, OcrResult result, std::vector<size_t> line_offsets) {
     recognized_ = std::move(text);
     result_ = std::move(result);
     active_line_.reset();
-    line_offsets_.clear();
-    line_offsets_.reserve(result_.lines.size());
-    size_t offset = 0;
-    for (const auto& line : result_.lines) {
-        line_offsets_.push_back(offset);
-        offset += line.text.size() + 2;
-    }
+    line_offsets_ = std::move(line_offsets);
     SetWindowTextW(text_, recognized_.c_str());
     SendMessageW(text_, EM_EMPTYUNDOBUFFER, 0, 0);
     draft_matches_recognition_ = !line_offsets_.empty() && static_cast<size_t>(GetWindowTextLengthW(text_)) == recognized_.size();
@@ -231,7 +240,9 @@ void OcrWindow::set_text_result(std::wstring text, OcrResult result) {
 }
 
 void OcrWindow::finish_offline(OcrResult result) {
-    auto text = result.status == OcrStatus::Complete ? join_ocr_lines(result.lines) : std::wstring{};
+    const auto flow = screenshot_translation_entry_ && !result.table ? OcrTextFlow::Paragraphs : OcrTextFlow::Lines;
+    std::vector<size_t> offsets;
+    auto text = result.status == OcrStatus::Complete ? join_ocr_lines(result.lines, flow, &offsets) : std::wstring{};
     if (mode_ == OcrMode::Formula) {
         const auto latex = formula_latex(text);
         if (!latex.empty()) {
@@ -259,7 +270,7 @@ void OcrWindow::finish_offline(OcrResult result) {
         else status(L"识字未完成，请重试。", L"Couldn't finish recognition. Try again.");
         return;
     }
-    set_text_result(std::move(text), std::move(result));
+    set_text_result(std::move(text), std::move(result), std::move(offsets));
     if (reviewing_) {
         if (table_ready_) status(L"已识别表格 · 按住 Alt 复制 TSV", L"Table recognized · hold Alt to copy TSV");
         else status(L"离线识字已完成", L"Offline recognition complete");

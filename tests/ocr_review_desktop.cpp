@@ -32,11 +32,12 @@ struct TestRegistry {
     }
 };
 
-bool wait_for(OcrWindow& panel, auto condition, unsigned ms = 4000) {
+bool wait_for(OcrWindow& panel, auto condition, unsigned ms = 4000, UINT defer = 0) {
     const auto until = GetTickCount64() + ms;
     do {
         MSG message{};
-        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+        while (PeekMessageW(&message, nullptr, 0, defer ? defer - 1 : 0, PM_REMOVE) ||
+               (defer && PeekMessageW(&message, nullptr, defer + 1, 0xffff, PM_REMOVE))) {
             if (panel.route(message)) continue;
             TranslateMessage(&message);
             DispatchMessageW(&message);
@@ -274,28 +275,50 @@ void screenshot_translation_review(HWND owner, Point anchor) {
     Preferences prefs;
     prefs.language = Language::English;
     prefs.ocr_presentation = OcrPresentation::Copy;
+    auto image = sample(L"DESKTOP TOOLS");
+    auto replacement = sample(L"CAPTURE APP");
+    const auto recognized_text = [](const Image& sample) {
+        return join_ocr_lines(std::async(std::launch::async, [&] { return recognize_text(sample); }).get().lines);
+    };
+    const auto expected_ocr = recognized_text(image);
+    const auto replacement_text = recognized_text(replacement);
+    check(!expected_ocr.empty() && !replacement_text.empty() && expected_ocr != replacement_text,
+          "Require distinct recognition results in the fixture images");
     std::atomic<bool> release{};
     constexpr auto header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
     constexpr auto first = "data: {\"choices\":[{\"delta\":{\"content\":\"First result\"}}]}\n\n";
     constexpr auto partial = "data: {\"choices\":[{\"delta\":{\"content\":\"Partial result\"}}]}\n\n";
     constexpr auto late = "data: {\"choices\":[{\"delta\":{\"content\":\"Late result\"}}]}\n\n";
-    const auto expected_text = [](std::string_view request) { return request.find("Reviewed screenshot source") != request.npos; };
-    LoopbackHttp primary([&](SOCKET socket) {
-        if (write_all(socket, header) && write_all(socket, first)) write_all(socket, "data: [DONE]\n\n");
-    }, expected_text);
-    LoopbackHttp secondary([&](SOCKET socket) {
+    constexpr auto refreshed = "data: {\"choices\":[{\"delta\":{\"content\":\"Replacement result\"}}]}\n\n";
+    const auto expect = [](std::wstring_view text) {
+        return [source = quote_json_utf8(utf8_from_wide(text))](std::string_view request) { return request.find(source) != request.npos; };
+    };
+    const auto respond = [](const char* response) {
+        return [response](SOCKET socket) {
+            if (write_all(socket, header) && write_all(socket, response)) write_all(socket, "data: [DONE]\n\n");
+        };
+    };
+    LoopbackHttp primary(std::vector<LoopbackHttp::Exchange>{
+        {respond(first), expect(expected_ocr)},
+        {respond(first), expect(L"Reviewed screenshot source")},
+        {respond(refreshed), expect(replacement_text)},
+        {respond(late), {}},
+    });
+    const auto delayed = [&](SOCKET socket) {
         if (!write_all(socket, header) || !write_all(socket, partial)) return;
         for (int i = 0; i < 400 && !release; ++i) std::this_thread::sleep_for(10ms);
         if (write_all(socket, late)) write_all(socket, "data: [DONE]\n\n");
-    }, expected_text);
+    };
+    LoopbackHttp secondary(std::vector<LoopbackHttp::Exchange>{
+        {delayed, expect(L"Reviewed screenshot source")},
+        {delayed, expect(L"Reviewed screenshot source")},
+        {respond(late), {}},
+    });
     prefs.translation_profiles.entries = {
         {L"Primary fixture", {true, primary.origin() + L"/v1", L"fixture", TranslationProtocol::ChatCompletions, {1, 0, 0, {}}}},
         {L"Secondary fixture", {true, secondary.origin() + L"/v1", L"fixture", TranslationProtocol::ChatCompletions, {2, 0, 0, {}}}}};
     BriefNotice notice;
     OcrWindow panel(owner, prefs, notice);
-    auto image = sample(L"DESKTOP TOOLS");
-    const auto expected_ocr = join_ocr_lines(std::async(std::launch::async, [&] { return recognize_text(image); }).get().lines);
-    check(!expected_ocr.empty(), "Require recognizably rendered text in the screenshot fixture");
     check(panel.open_translation(image, anchor), "Open screenshot translation while ordinary OCR is set to silent");
     const auto window = panel.window();
     const auto source = child(window, L"Edit");
@@ -305,13 +328,23 @@ void screenshot_translation_review(HWND owner, Point anchor) {
     const auto copy = child(window, L"Button", L"Copy translation");
     const auto read_source = child(window, L"Button", L"Read source");
     const auto read_result = child(window, L"Button", L"Read result");
-    if (!wait_for(panel, [&] { return IsWindowEnabled(submit) && caption(source) == expected_ocr; })) {
+    if (!wait_for(panel, [&] { return IsWindowEnabled(submit) && caption(source) == expected_ocr &&
+                                    IsWindowEnabled(copy) && caption(result) == L"First result"; })) {
         std::fprintf(stderr, "Review title [%ls], source [%ls], expected [%ls], submit enabled %d\n", caption(window).c_str(),
                      caption(source).c_str(), expected_ocr.c_str(), IsWindowEnabled(submit));
-        check(false, "Screenshot translation opens editable offline recognition");
+        check(false, "Screenshot translation opens editable offline recognition and automatically translates it");
     }
-    check(IsWindowVisible(result) && IsWindowEnabled(read_source) && primary.request_count() == 0 && secondary.request_count() == 0,
-          "Use the OCR review with translation expanded and await explicit submission");
+    check(IsWindowVisible(result) && IsWindowEnabled(read_source) && primary.request_count() == 1 && secondary.request_count() == 0,
+          "Automatically send exactly one request to the valid default service");
+
+    prefs.ocr_presentation = OcrPresentation::Review;
+    check(panel.open(image, anchor, false) && panel.window() == window &&
+          wait_for(panel, [&] { return caption(source) == expected_ocr; }) && !IsWindowVisible(result),
+          "Ordinary OCR starts with the translation pane closed");
+    const auto toggle = child(window, L"Button", L"Translation pane");
+    SendMessageW(toggle, BM_CLICK, 0, 0);
+    check(IsWindowEnabled(submit) && caption(result).empty() && primary.request_count() == 1 && secondary.request_count() == 0,
+          "Ordinary OCR and opening its translation pane await a user submission");
     const auto dpi = monitor_dpi(anchor);
     const auto area = work_area(anchor);
     SetWindowPos(window, nullptr, area.left, area.top, std::min(dip(980, dpi), area.width()), std::min(dip(640, dpi), area.height()),
@@ -349,12 +382,47 @@ void screenshot_translation_review(HWND owner, Point anchor) {
           caption(source) == L"Original in-place text" && caption(result) == L"Completed in place\r\nSecond paragraph" &&
           SendMessageW(to, CB_GETCURSEL, 0, 0) == 3 && SendMessageW(service, CB_GETCURSEL, 0, 0) == 2,
           "Use the cached OCR and translation with the original language and service, rejecting the old completion");
-    check(primary.request_count() == 1 && secondary.request_count() == 1, "Reviewing a completed in-place translation sends no additional requests");
+    check(primary.request_count() == 2 && secondary.request_count() == 1, "Reviewing a completed in-place translation sends no additional requests");
     set_text(source, L"Edited cached source");
     check(caption(result).empty() && !IsWindowEnabled(copy), "Changing a seeded source invalidates its translation");
-    check(panel.open_translation(std::move(image), anchor) && panel.window() == window &&
-          wait_for(panel, [&] { return caption(source) == expected_ocr; }) && caption(result).empty(),
-          "Opening a new capture starts cleanly inside the same window");
+
+    release = false;
+    set_text(source, L"Reviewed screenshot source");
+    SendMessageW(submit, BM_CLICK, 0, 0);
+    check(wait_for(panel, [&] { return caption(result) == L"Partial result" && secondary.request_count() == 2; }),
+          "Keep a secondary-service worker active while replacing the screenshot");
+    check(panel.open_translation(sample(L"SUPERSEDED IMAGE"), anchor) &&
+          panel.open_translation(std::move(replacement), anchor) && panel.window() == window,
+          "Queue two captures before dispatching recognition completion");
+    // Deliver OCR first even if WinHTTP has already acknowledged cancellation.
+    const auto replacement_ready = wait_for(panel, [&] { return caption(source) == replacement_text; }, 4000, ocr_translation_done);
+    const bool waited_for_worker = primary.request_count() == 2 && caption(result).empty();
+    release = true;
+    check(replacement_ready && waited_for_worker &&
+          wait_for(panel, [&] { return IsWindowEnabled(submit) && IsWindowEnabled(copy) && caption(result) == L"Replacement result"; }) &&
+          primary.request_count() == 3 && secondary.request_count() == 2 &&
+          SendMessageW(service, CB_GETCURSEL, 0, 0) == 1 && SendMessageW(to, CB_GETCURSEL, 0, 0) == 1,
+          "Translate only the latest capture with the default service once the stale worker drains");
+
+    auto& profile = prefs.translation_profiles.entries[0].connection;
+    profile.enabled = false;
+    panel.reload_translation_services();
+    check(panel.open_translation(image, anchor) && wait_for(panel, [&] { return caption(source) == expected_ocr; }) &&
+          IsWindowEnabled(submit) && caption(result).empty() && SendMessageW(service, CB_GETCURSEL, 0, 0) == 0,
+          "Show OCR for a disabled default and leave the other service available for manual selection");
+    profile.enabled = true;
+    profile.endpoint = L"invalid";
+    panel.reload_translation_services();
+    check(panel.open_translation(image, anchor) && wait_for(panel, [&] { return caption(source) == expected_ocr; }) &&
+          IsWindowEnabled(submit) && caption(result).empty() && SendMessageW(service, CB_GETCURSEL, 0, 0) == 0,
+          "Show OCR for an invalid default without falling back to another service");
+    profile.endpoint = primary.origin() + L"/v1";
+    panel.reload_translation_services();
+    check(panel.open_translation(std::move(image), anchor), "Queue OCR before closing the review");
+    SendMessageW(window, WM_CLOSE, 0, 0);
+    check(wait_for(panel, [&] { return panel.ready_to_release(); }) && !IsWindowVisible(window) &&
+          primary.request_count() == 3 && secondary.request_count() == 2,
+          "Disabled, invalid, and closed reviews send no automatic requests");
 }
 } // namespace
 
@@ -376,7 +444,7 @@ int main() {
         review(owner, anchor, true);
         screenshot_translation_review(owner, anchor);
         DestroyWindow(owner);
-        std::puts("OCR review passed editing, keyboard, MSAA, streaming, cancellation, parallel results and completed translation handoff");
+        std::puts("OCR review passed editing, keyboard, MSAA, streaming, parallel results, automatic translation, cancellation and completed translation handoff");
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

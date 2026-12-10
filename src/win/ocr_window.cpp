@@ -69,7 +69,6 @@ bool OcrWindow::wants_review(const Preferences& prefs, const Image& image, Point
 
 bool OcrWindow::open(Image image, Point anchor, bool alternate) {
     if (image.empty() || (!window_ && !create(anchor))) return false;
-    screenshot_translation_entry_ = false;
     const bool review = wants_review(prefs_, image, anchor, alternate, mode_);
     const bool review_long = prefs_.ocr_presentation == OcrPresentation::Automatic && !alternate && !review;
     present(std::make_shared<const Image>(std::move(image)), anchor, review, review_long);
@@ -79,9 +78,7 @@ bool OcrWindow::open(Image image, Point anchor, bool alternate) {
 bool OcrWindow::open_translation(Image image, Point anchor, std::optional<ScreenshotTranslationReview> seed) {
     if (mode_ != OcrMode::Text || image.empty() || (!window_ && !create(anchor))) return false;
     if (!translation_edit_ && !create_translation()) return false;
-    screenshot_translation_entry_ = true;
-    present(std::make_shared<const Image>(std::move(image)), anchor, true, false, {}, std::move(seed));
-    if (!translation_visible_) toggle_translation();
+    present(std::make_shared<const Image>(std::move(image)), anchor, true, false, {}, true, std::move(seed));
     return true;
 }
 
@@ -151,8 +148,10 @@ bool OcrWindow::create(Point anchor) {
 }
 
 void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool review, bool review_long,
-                        std::optional<RecognitionResult> seed, std::optional<ScreenshotTranslationReview> translation) {
+                        std::optional<RecognitionResult> seed, bool translation_entry,
+                        std::optional<ScreenshotTranslationReview> translation) {
     closing_ = false;
+    const bool leaving_translation = std::exchange(screenshot_translation_entry_, translation_entry) && !translation_entry;
     anchor_ = anchor;
     review_long_ = review_long;
     cancel_fade();
@@ -168,6 +167,12 @@ void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool r
                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         moving_to_anchor_ = false;
         layout();
+    }
+    if ((translation_entry && !translation_visible_) || (leaving_translation && translation_visible_)) toggle_translation();
+    if (translation_entry && !translation_seed_) {
+        SendMessageW(from_, CB_SETCURSEL, 0, 0);
+        SendMessageW(to_, CB_SETCURSEL, prefs_.chinese() ? 0 : 1, 0);
+        automatic_translation_ = AutomaticTranslation::AfterRecognition;
     }
     if (worker_.joinable()) {
         // Replace only the queued request. The worker owns its image until it acknowledges cancellation.
@@ -220,7 +225,6 @@ void OcrWindow::review_from(OcrWindow& compact) {
     std::optional<RecognitionResult> seed;
     if (!compact.recognized_.empty() || compact.codes_ready_)
         seed = RecognitionResult{compact.result_, {}, compact.codes_, compact.codes_scanned_};
-    screenshot_translation_entry_ = false;
     present(compact.source_, compact.anchor_, true, false, std::move(seed));
     compact.close();
 }
@@ -585,6 +589,7 @@ void OcrWindow::close() {
     if (reviewing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
     closing_ = true;
     restart_pending_ = false;
+    automatic_translation_ = AutomaticTranslation::None;
     seed_.reset();
     translation_seed_.reset();
     stop_speech();
@@ -647,7 +652,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
     case recognition_ready: ready(); return 0;
     case translation_chunk: drain_translation(); return 0;
-    case translation_done: finish_translation(); return 0;
+    case ocr_translation_done: finish_translation(); return 0;
     case translation_speech_event: {
         const auto result = speech_.receive_events();
         if (result != SpeechEnd::Pending) set_speaking(SpeechPart::None);

@@ -337,8 +337,22 @@ void ocr_geometry() {
     check(plan_ocr_tiles({500, 0}, 2600).empty(), "OCR rejects an empty image");
     const auto wide = plan_ocr_tiles({3840, 2160}, 2600);
     check(wide.size() == 1 && wide.front().owned == Rect{0, 0, 3840, 2160}, "OCR keeps whole lines on a 4K desktop");
-    check(join_ocr_lines({{{}, L"第一行"}, {{}, L""}, {{}, L"Second line ☀"}}) == L"第一行\r\nSecond line ☀",
+    const OcrLine mixed_lines[] = {{{}, L"第一行"}, {{}, L""}, {{}, L"Second line ☀"}};
+    check(join_ocr_lines(mixed_lines) == L"第一行\r\nSecond line ☀",
         "OCR preserves Unicode and uses Windows clipboard line endings");
+    const OcrLine paragraph_lines[] = {
+        {{10, 10, 140, 30}, L"Wrapped"}, {{12, 35, 88, 55}, L"text."},
+        {{10, 90, 140, 110}, L"中文"}, {{10, 118, 110, 138}, L"换行"},
+        {{180, 118, 245, 138}, L"Next column"},
+    };
+    std::vector<size_t> offsets;
+    const auto paragraphs = join_ocr_lines(paragraph_lines, OcrTextFlow::Paragraphs, &offsets);
+    check(paragraphs == L"Wrapped text.\r\n\r\n中文换行\r\n\r\nNext column" && offsets.size() == std::size(paragraph_lines),
+          "OCR merges wrapped prose and keeps paragraph and column breaks");
+    for (size_t i = 0; i < offsets.size(); ++i) {
+        check(paragraphs.substr(offsets[i], paragraph_lines[i].text.size()) == paragraph_lines[i].text,
+              "Merged OCR keeps each original line selectable");
+    }
     const Point viewport{420, 400};
     check(ocr_preview_region({600, 8400}, viewport, {0, 0}) == Rect{0, 0, 600, 571}, "long preview starts at the top");
     const auto end = ocr_preview_region({600, 8400}, viewport, {300, 8399});

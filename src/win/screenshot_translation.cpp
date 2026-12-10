@@ -4,8 +4,6 @@
 
 namespace wsnip::win {
 namespace {
-bool looks_like_cjk(wchar_t ch) { return ch >= 0x2e80 && ch <= 0x9fff; }
-
 int channel(uint32_t pixel, int shift) { return static_cast<int>((pixel >> shift) & 0xff); }
 
 bool same_color(uint32_t left, uint32_t right, int tolerance) {
@@ -153,15 +151,10 @@ std::vector<ScreenshotTextBlock> screenshot_text_blocks(std::span<const OcrLine>
         if (bounds.empty() || line.text.find_first_not_of(L" \t\r\n") == line.text.npos) continue;
         if (!blocks.empty()) {
             auto& last = blocks.back();
-            const int height = std::max(previous.height(), bounds.height());
-            const int gap = bounds.top - previous.bottom;
-            const int overlap = std::min(previous.right, bounds.right) - std::max(previous.left, bounds.left);
-            if (gap >= -1 && gap <= height * 3 / 4 && std::abs(previous.left - bounds.left) <= std::max(5, height / 2) &&
-                std::min(previous.height(), bounds.height()) * 3 >= height * 2 &&
-                overlap >= std::min(previous.width(), bounds.width()) * 3 / 4) {
+            if (ocr_paragraph_continues(previous, bounds)) {
                 last.bounds = unite(last.bounds, bounds);
                 last.line_height = std::min(last.line_height, bounds.height());
-                if (!looks_like_cjk(last.text.back()) || !looks_like_cjk(line.text.front())) last.text += L' ';
+                last.text += ocr_soft_line_separator(last.text.back(), line.text.front());
                 last.text += line.text;
                 previous = bounds;
                 continue;

@@ -71,12 +71,38 @@ Rect ocr_word_bounds(const OcrTile& tile, float x, float y, float width, float h
             tile.sample.top + static_cast<int>(std::ceil(fy(static_cast<double>(y) + height)))};
 }
 
-std::wstring join_ocr_lines(const std::vector<OcrLine>& lines) {
+bool ocr_paragraph_continues(Rect previous, Rect next) {
+    if (previous.empty() || next.empty()) return false;
+    const int height = std::max(previous.height(), next.height());
+    const int gap = next.top - previous.bottom;
+    const int overlap = std::min(previous.right, next.right) - std::max(previous.left, next.left);
+    return gap >= -1 && gap <= height * 3 / 4 && std::abs(previous.left - next.left) <= std::max(5, height / 2) &&
+        std::min(previous.height(), next.height()) * 3 >= height * 2 &&
+        overlap >= std::min(previous.width(), next.width()) * 3 / 4;
+}
+
+std::wstring_view ocr_soft_line_separator(wchar_t previous, wchar_t next) {
+    const auto cjk = [](wchar_t ch) { return ch >= 0x2e80 && ch <= 0x9fff; };
+    return cjk(previous) && cjk(next) ? L"" : L" ";
+}
+
+std::wstring join_ocr_lines(std::span<const OcrLine> lines, OcrTextFlow flow, std::vector<size_t>* line_offsets) {
     std::wstring text;
+    Rect previous;
+    if (line_offsets) {
+        line_offsets->clear();
+        line_offsets->reserve(lines.size());
+    }
     for (const auto& line : lines) {
+        if (!line.text.empty() && !text.empty()) {
+            if (flow == OcrTextFlow::Lines) text += L"\r\n";
+            else if (ocr_paragraph_continues(previous, line.bounds)) text += ocr_soft_line_separator(text.back(), line.text.front());
+            else text += L"\r\n\r\n";
+        }
+        if (line_offsets) line_offsets->push_back(text.size());
         if (line.text.empty()) continue;
-        if (!text.empty()) text += L"\r\n";
         text += line.text;
+        previous = line.bounds;
     }
     return text;
 }
