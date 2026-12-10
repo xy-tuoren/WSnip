@@ -26,6 +26,7 @@ struct SelectionResult {
     Image image;
     Rect region;
     bool alternate{};
+    std::optional<ScreenshotTranslationReview> translation{};
 };
 
 struct AnnotationCanvas {
@@ -294,6 +295,8 @@ private:
     bool translation_pending_{}, comparing_original_{};
     std::wstring translation_status_;
     ScreenshotTranslation translation_result_;
+    GUID translation_service_{};
+    std::wstring translation_service_name_;
     std::mutex translation_progress_mutex_;
     ScreenshotTranslationProgress translation_progress_pending_;
     std::vector<TranslationPatch> translation_preview_;

@@ -202,7 +202,7 @@ ScreenshotTranslation translate_screenshot(const Image& image, const Translation
                                             std::wstring_view target, std::stop_token stop,
                                             const ScreenshotTranslationUpdate& update) {
     ScreenshotTranslation output;
-    const auto recognition = recognize_text(image, stop, ocr_language);
+    auto recognition = recognize_text(image, stop, ocr_language);
     output.ocr = recognition.status;
     if (recognition.status != OcrStatus::Complete) return output;
     const auto blocks = screenshot_text_blocks(recognition.lines, image.bounds());
@@ -244,6 +244,9 @@ ScreenshotTranslation translate_screenshot(const Image& image, const Translation
     renderer.reset();
     output.service = translations.result;
     if (translations.result.status != TranslateStatus::Complete || stop.stop_requested()) return output;
+    output.source = {OcrStatus::Complete, {}, std::move(recognition.table)};
+    output.source.lines.reserve(blocks.size());
+    for (const auto& block : blocks) output.source.lines.push_back({block.bounds, block.text});
     for (const auto& text : translations.blocks) {
         if (!output.text.empty()) output.text += L"\r\n\r\n";
         output.text += text;

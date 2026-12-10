@@ -5,7 +5,10 @@
 #include "win/formula_service.hpp"
 #include "win/ocr_service.hpp"
 #include "win/result_window_pin.hpp"
+#include "win/screenshot_translation.hpp"
+#include "win/speech_playback.hpp"
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -25,6 +28,7 @@ public:
     ~OcrWindow();
     static bool wants_review(const Preferences& prefs, const Image& image, Point anchor, bool alternate, OcrMode mode);
     bool open(Image image, Point anchor, bool alternate);
+    bool open_translation(Image image, Point anchor, std::optional<ScreenshotTranslationReview> seed = {});
     void show_review();
     void review_from(OcrWindow& compact);
     bool route(MSG& message);
@@ -37,16 +41,29 @@ private:
     static constexpr UINT recognition_ready = WM_APP + 47;
     static constexpr UINT translation_chunk = WM_APP + 73;
     static constexpr UINT translation_done = WM_APP + 74;
+    static constexpr UINT translation_speech_event = WM_APP + 75;
     static constexpr UINT_PTR progress_timer = 2;
     static constexpr int translation_minimum_height = 470;
     enum Button { Copy = 1, Review, Close, CopyTable, Codes, FormulaFormat, Engine, Recognize, PinWindow,
-                  TranslationPane, Translate, CopyTranslation, TranslationFrom, TranslationTo, TranslationService };
+                  TranslationPane, Translate, CopyTranslation, TranslationFrom, TranslationTo, TranslationService,
+                  TranslationSettings, ReadSource, ReadTranslation, ResultService, ComparisonService };
+    enum class SpeechPart { None, Source, Translation };
     using RemoteEngine = std::variant<TranslationProfile, FormulaService, OcrServiceSelection>;
     struct RecognitionResult {
         OcrResult offline;
         VisionResult remote;
         std::vector<BarcodeHit> codes;
         bool scanned_codes{};
+    };
+    struct TranslationUpdateBatch {
+        std::wstring text;
+        std::optional<TranslateResult> result;
+    };
+    struct TranslationResponse {
+        std::wstring service;
+        std::wstring text;
+        std::optional<TranslateResult> result;
+        bool ready() const { return result && result->status == TranslateStatus::Complete; }
     };
 
     static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp);
@@ -59,7 +76,7 @@ private:
     bool create(Point anchor);
     HWND create_child(const wchar_t* kind, const wchar_t* label, DWORD style, int id = 0, DWORD extended = 0);
     void present(std::shared_ptr<const Image> image, Point anchor, bool review, bool review_long,
-                 std::optional<RecognitionResult> seed = {});
+                 std::optional<RecognitionResult> seed = {}, std::optional<ScreenshotTranslationReview> translation = {});
     void clear_result();
     OcrWindow& request_review();
     void layout();
@@ -98,9 +115,18 @@ private:
     void update_translation_controls();
     void invalidate_translation();
     void start_translation();
+    void seed_translation(ScreenshotTranslationReview seed);
+    void receive_translation(size_t index, std::wstring_view piece, std::optional<TranslateResult> result);
     void drain_translation();
     void finish_translation();
-    void copy_translation(bool selection);
+    void rebuild_result_services();
+    void select_translation_result(bool comparison);
+    void refresh_translation_status();
+    bool translation_ready(bool comparison = false) const;
+    void copy_translation(bool selection, bool comparison = false);
+    void read_aloud(SpeechPart part);
+    void set_speaking(SpeechPart part);
+    void stop_speech();
 
     HWND host_;
     const Preferences& prefs_;
@@ -128,6 +154,8 @@ private:
     HWND close_{};
     HWND translation_toggle_{}, from_label_{}, from_{}, to_label_{}, to_{};
     HWND service_label_{}, services_{}, translate_{}, translation_label_{}, translation_edit_{}, copy_translation_{};
+    HWND translation_settings_{}, read_source_{}, read_translation_{};
+    HWND result_label_{}, result_services_{}, comparison_label_{}, comparison_services_{}, comparison_text_label_{}, comparison_edit_{};
     HFONT font_{};
     HBRUSH background_{};
     HBRUSH field_{};
@@ -150,13 +178,17 @@ private:
     std::vector<RemoteEngine> engines_;
     RecognitionResult pending_;
     std::optional<RecognitionResult> seed_;
+    std::optional<ScreenshotTranslationReview> translation_seed_;
     std::optional<size_t> active_line_;
     std::jthread worker_;
     std::jthread translation_worker_;
     std::mutex translation_mutex_;
     std::vector<GUID> translation_services_;
-    std::wstring pending_translation_;
-    TranslateResult translation_result_;
+    std::array<TranslationUpdateBatch, translation_service_limit> pending_translations_;
+    std::vector<TranslationResponse> translation_responses_;
+    size_t translation_selected_{}, comparison_selected_{1};
+    SpeechPlayback speech_;
+    SpeechPart speaking_{SpeechPart::None};
     ULONGLONG started_{};
     ULONGLONG fade_deadline_{};
     int dpi_{96};
@@ -164,8 +196,10 @@ private:
     bool panoramic_{};
     bool draft_matches_recognition_{};
     bool translation_visible_{};
+    bool screenshot_translation_entry_{};
     bool translation_notified_{};
-    bool translation_ready_{};
+    bool accept_translation_updates_{};
+    bool comparison_visible_{};
     bool table_ready_{};
     bool codes_ready_{};
     bool codes_scanned_{};

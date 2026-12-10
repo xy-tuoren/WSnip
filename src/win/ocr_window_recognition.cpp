@@ -115,7 +115,14 @@ void OcrWindow::recognize_again() {
 }
 
 void OcrWindow::start_next_recognition() {
-    if (auto seed = std::exchange(seed_, std::nullopt)) {
+    if (auto translation = std::exchange(translation_seed_, std::nullopt)) {
+        using_remote_ = false;
+        update_engine_button();
+        SendMessageW(text_, EM_SETREADONLY, FALSE, 0);
+        auto original = join_ocr_lines(translation->source.lines);
+        set_text_result(std::move(original), std::move(translation->source));
+        seed_translation(std::move(*translation));
+    } else if (auto seed = std::exchange(seed_, std::nullopt)) {
         using_remote_ = false;
         update_engine_button();
         finish_result(std::move(*seed));
@@ -130,6 +137,7 @@ void OcrWindow::start_recognition(std::optional<RemoteEngine> remote) {
     using_remote_ = remote.has_value();
     started_ = GetTickCount64();
     SendMessageW(text_, EM_SETREADONLY, TRUE, 0);
+    stop_speech();
     invalidate_translation();
     if (using_remote_) status(L"正在发送图片并识别…", L"Sending image for recognition…");
     else if (formula) status(L"正在离线识别公式…", L"Recognizing formula offline…");

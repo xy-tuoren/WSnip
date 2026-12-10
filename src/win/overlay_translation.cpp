@@ -30,6 +30,9 @@ void Overlay::start_translation(size_t language) {
         return;
     }
     target_language_ = language;
+    const auto& service = prefs_.translation_profiles.default_service();
+    translation_service_ = service.connection.credential_scope;
+    translation_service_name_ = service.display_name(prefs_.chinese());
     clear_barcode_scan();
     set_redaction_status({});
     tools_.in_place = true;
@@ -39,7 +42,7 @@ void Overlay::start_translation(size_t language) {
     announce_focus();
     const auto generation = ++translation_generation_;
     const auto ocr = prefs_.ocr_language == OcrLanguage::English ? L"en-US" : prefs_.ocr_language == OcrLanguage::Chinese ? L"zh-Hans" : L"";
-    translation_worker_ = std::jthread([this, window = hwnd_, generation, ocr, profile = prefs_.translation_profiles.default_service().connection,
+    translation_worker_ = std::jthread([this, window = hwnd_, generation, ocr, profile = service.connection,
                                       target = translation_languages[language].en, image = std::move(image)](std::stop_token stop) mutable {
         try {
             translation_result_ = translate_screenshot(image, profile, ocr, target, stop,

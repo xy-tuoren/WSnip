@@ -141,23 +141,10 @@ void TranslateWindow::start() {
                 });
             } catch (...) {}
         }
-        const auto translate = [&](size_t index) {
-            TranslateResult result;
-            try {
-                result = translate_text(services[index].connection, text, source_language, target_language, stop,
-                                        [this, index](std::wstring_view piece) { receive_response(index, piece); }, task);
-            } catch (...) {}
-            receive_response(index, {}, result);
-        };
-        if (services.size() == 1) translate(0);
-        else {
-            std::array<std::jthread, translation_service_limit> requests;
-            for (size_t i = 0; i < services.size(); ++i) {
-                try { requests[i] = std::jthread([&, i] { translate(i); }); }
-                catch (...) { receive_response(i, {}, TranslateResult{}); }
-            }
-            // Each request uses the coordinator's stop token, so Stop or Close reaches every service.
-        }
+        run_translation_requests(services, text, source_language, target_language, task, stop,
+            [this](size_t index, std::wstring_view piece, std::optional<TranslateResult> result) {
+                receive_response(index, piece, result);
+            });
         if (lookup.joinable()) lookup.join();
         PostMessageW(window, worker_done, 0, 0);
     });
@@ -167,9 +154,6 @@ void TranslateWindow::copy() {
     if (!translated_ready_) return;
     if (!copy_text(window_, responses_[shown_response_].text)) {
         status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
-    } else if (preview_ && !pin_.pinned()) {
-        close();
-        pin_.notify_copy(notice_, prefs_, L"已复制译文", L"Translation copied");
     } else if (task_ == TextTask::Translate) status(L"已复制译文", L"Translation copied");
     else status(L"已复制结果", L"Result copied");
 }
@@ -277,26 +261,6 @@ void TranslateWindow::finished() {
         remember_history();
     }
     if (closing_) { PostMessageW(host_, translate_window_closed, 0, reinterpret_cast<LPARAM>(window_)); return; }
-    if (job_ == Job::Ocr) {
-        const bool empty = selection_.empty();
-        const bool over_limit = selection_.size() > translation_text_limit;
-        const bool focus_source = GetFocus() == close_;
-        SetWindowTextW(source_, selection_.c_str());
-        std::wstring{}.swap(selection_);
-        job_ = Job::Idle;
-        set_busy(false);
-        if (focus_source) SetFocus(source_);
-        if (ocr_status_ == OcrStatus::Unavailable)
-            status(L"识字语言不可用，可输入原文。", L"OCR language unavailable. You can enter the source text.");
-        else if (ocr_status_ != OcrStatus::Complete)
-            status(L"未能识字，可输入原文。", L"Couldn't recognize text. You can enter the source text.");
-        else if (empty)
-            status(L"未找到文字，可输入原文。", L"No text found. You can enter the source text.");
-        else if (over_limit)
-            status(L"原文超过 12,000 字符，请分段翻译。", L"Source exceeds 12,000 characters. Translate a shorter passage.");
-        else status(L"已离线识字，核对原文后点击翻译。", L"OCR complete. Review the source text, then choose Translate.");
-        return;
-    }
     if (job_ == Job::Replacement) { finish_replacement(); return; }
     if (job_ == Job::Dictionary) { finish_dictionary_lookup(); return; }
     if (job_ == Job::Selection) {

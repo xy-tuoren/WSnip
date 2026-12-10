@@ -269,6 +269,93 @@ void review(HWND owner, Point anchor, bool chinese) {
     SendMessageW(toggle, BM_CLICK, 0, 0);
     check(!IsWindowVisible(result) && caption(editor) == replacement_text, "Collapse the translation pane without losing the source");
 }
+
+void screenshot_translation_review(HWND owner, Point anchor) {
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.ocr_presentation = OcrPresentation::Copy;
+    std::atomic<bool> release{};
+    constexpr auto header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+    constexpr auto first = "data: {\"choices\":[{\"delta\":{\"content\":\"First result\"}}]}\n\n";
+    constexpr auto partial = "data: {\"choices\":[{\"delta\":{\"content\":\"Partial result\"}}]}\n\n";
+    constexpr auto late = "data: {\"choices\":[{\"delta\":{\"content\":\"Late result\"}}]}\n\n";
+    const auto expected_text = [](std::string_view request) { return request.find("Reviewed screenshot source") != request.npos; };
+    LoopbackHttp primary([&](SOCKET socket) {
+        if (write_all(socket, header) && write_all(socket, first)) write_all(socket, "data: [DONE]\n\n");
+    }, expected_text);
+    LoopbackHttp secondary([&](SOCKET socket) {
+        if (!write_all(socket, header) || !write_all(socket, partial)) return;
+        for (int i = 0; i < 400 && !release; ++i) std::this_thread::sleep_for(10ms);
+        if (write_all(socket, late)) write_all(socket, "data: [DONE]\n\n");
+    }, expected_text);
+    prefs.translation_profiles.entries = {
+        {L"Primary fixture", {true, primary.origin() + L"/v1", L"fixture", TranslationProtocol::ChatCompletions, {1, 0, 0, {}}}},
+        {L"Secondary fixture", {true, secondary.origin() + L"/v1", L"fixture", TranslationProtocol::ChatCompletions, {2, 0, 0, {}}}}};
+    BriefNotice notice;
+    OcrWindow panel(owner, prefs, notice);
+    auto image = sample(L"DESKTOP TOOLS");
+    const auto expected_ocr = join_ocr_lines(std::async(std::launch::async, [&] { return recognize_text(image); }).get().lines);
+    check(!expected_ocr.empty(), "Require recognizably rendered text in the screenshot fixture");
+    check(panel.open_translation(image, anchor), "Open screenshot translation while ordinary OCR is set to silent");
+    const auto window = panel.window();
+    const auto source = child(window, L"Edit");
+    const auto result = child(window, L"Edit", nullptr, source);
+    const auto compare = child(window, L"Edit", nullptr, result);
+    const auto submit = child(window, L"Button", L"Translate");
+    const auto copy = child(window, L"Button", L"Copy translation");
+    const auto read_source = child(window, L"Button", L"Read source");
+    const auto read_result = child(window, L"Button", L"Read result");
+    if (!wait_for(panel, [&] { return IsWindowEnabled(submit) && caption(source) == expected_ocr; })) {
+        std::fprintf(stderr, "Review title [%ls], source [%ls], expected [%ls], submit enabled %d\n", caption(window).c_str(),
+                     caption(source).c_str(), expected_ocr.c_str(), IsWindowEnabled(submit));
+        check(false, "Screenshot translation opens editable offline recognition");
+    }
+    check(IsWindowVisible(result) && IsWindowEnabled(read_source) && primary.request_count() == 0 && secondary.request_count() == 0,
+          "Use the OCR review with translation expanded and await explicit submission");
+    const auto dpi = monitor_dpi(anchor);
+    const auto area = work_area(anchor);
+    SetWindowPos(window, nullptr, area.left, area.top, std::min(dip(980, dpi), area.width()), std::min(dip(640, dpi), area.height()),
+                 SWP_NOACTIVATE | SWP_NOZORDER);
+    const auto engine = child(window, L"ComboBox");
+    const auto from = child(window, L"ComboBox", nullptr, engine);
+    const auto to = child(window, L"ComboBox", nullptr, from);
+    const auto service = child(window, L"ComboBox", nullptr, to);
+    const auto result_service = child(window, L"ComboBox", nullptr, service);
+    const auto choose = [&](HWND control, WPARAM index) {
+        SendMessageW(control, CB_SETCURSEL, index, 0);
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(control), CBN_SELCHANGE), reinterpret_cast<LPARAM>(control));
+    };
+    check(SendMessageW(service, CB_GETCOUNT, 0, 0) == 4, "Offer each service and explicit parallel translation");
+    set_text(source, L"Reviewed screenshot source");
+    choose(service, 3);
+    SendMessageW(submit, BM_CLICK, 0, 0);
+    check(wait_for(panel, [&] { return caption(result) == L"First result" && IsWindowEnabled(copy) && secondary.request_received(); }),
+          "Make a complete service result available while another service is running");
+    check(IsWindowEnabled(read_result) && IsWindowVisible(result_service), "Expose reading and service selection for finished results");
+    if (IsWindowVisible(compare)) {
+        check(wait_for(panel, [&] { return caption(compare) == L"Partial result"; }), "Stream both providers in the wide review");
+        name(compare, L"Comparison text");
+    }
+    SendMessageW(copy, BM_CLICK, 0, 0);
+    choose(result_service, 1);
+    check(wait_for(panel, [&] { return caption(result) == L"Partial result"; }) && !IsWindowEnabled(copy) && !IsWindowEnabled(read_result),
+          "Keep a selected result partial until its own service finishes");
+
+    ScreenshotTranslationReview seed{{OcrStatus::Complete, {{{40, 28, 300, 72}, L"Original in-place text"}}},
+        L"Completed in place\nSecond paragraph", prefs.translation_profiles.entries[1].connection.credential_scope, L"Secondary fixture", 3};
+    check(panel.open_translation(image, anchor, std::move(seed)) && panel.window() == window, "Reuse the OCR window for the completed in-place translation");
+    release = true;
+    check(wait_for(panel, [&] { return IsWindowEnabled(submit) && IsWindowEnabled(copy); }) &&
+          caption(source) == L"Original in-place text" && caption(result) == L"Completed in place\r\nSecond paragraph" &&
+          SendMessageW(to, CB_GETCURSEL, 0, 0) == 3 && SendMessageW(service, CB_GETCURSEL, 0, 0) == 2,
+          "Use the cached OCR and translation with the original language and service, rejecting the old completion");
+    check(primary.request_count() == 1 && secondary.request_count() == 1, "Reviewing a completed in-place translation sends no additional requests");
+    set_text(source, L"Edited cached source");
+    check(caption(result).empty() && !IsWindowEnabled(copy), "Changing a seeded source invalidates its translation");
+    check(panel.open_translation(std::move(image), anchor) && panel.window() == window &&
+          wait_for(panel, [&] { return caption(source) == expected_ocr; }) && caption(result).empty(),
+          "Opening a new capture starts cleanly inside the same window");
+}
 } // namespace
 
 int main() {
@@ -287,8 +374,9 @@ int main() {
         const auto anchor = handle_point(work_area(screen_cursor()), Handle::None);
         review(owner, anchor, false);
         review(owner, anchor, true);
+        screenshot_translation_review(owner, anchor);
         DestroyWindow(owner);
-        std::puts("OCR edit, undo, keyboard and MSAA, streaming, cancellation and capture replacement passed in English and Chinese");
+        std::puts("OCR review passed editing, keyboard, MSAA, streaming, cancellation, parallel results and completed translation handoff");
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

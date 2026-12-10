@@ -1,7 +1,6 @@
 #pragma once
 
 #include "win/local_dictionary.hpp"
-#include "win/ocr_engine.hpp"
 #include "win/result_window_pin.hpp"
 #include "win/speech_playback.hpp"
 #include "win/translation_history.hpp"
@@ -17,9 +16,9 @@ inline constexpr UINT translate_window_closed = WM_APP + 55;
 
 class TranslateWindow {
 public:
-    TranslateWindow(HWND host, const Preferences& prefs, BriefNotice& notice, TranslationHistory* history = nullptr);
+    TranslateWindow(HWND host, const Preferences& prefs, TranslationHistory* history = nullptr);
     ~TranslateWindow();
-    bool open(HWND foreground, Point anchor, Image image = {}, std::wstring expected_selection = {});
+    bool open(HWND foreground, Point anchor, std::wstring expected_selection = {});
     bool route(MSG& message);
     HWND window() const { return window_; }
     void activate(std::optional<Point> anchor = {});
@@ -27,7 +26,7 @@ public:
     void reload_pin();
 
 private:
-    enum class Job { Idle, Selection, Ocr, Translation, Replacement, Dictionary };
+    enum class Job { Idle, Selection, Translation, Replacement, Dictionary };
     enum class SpeechPart { None, Source, Result, Headword };
     struct PendingResponse {
         std::wstring text;
@@ -46,10 +45,7 @@ private:
     static constexpr UINT dictionary_ready = WM_APP + 67;
     static constexpr int result_edit_limit = 100000;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
-    static LRESULT CALLBACK preview_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT message(UINT, WPARAM, LPARAM);
-    void paint_preview();
-    void pan_preview(int steps);
     void layout();
     void appearance();
     void select_task(TextTask task);
@@ -91,7 +87,6 @@ private:
 
     HWND host_{};
     const Preferences& prefs_;
-    BriefNotice& notice_;
     TranslationHistory* history_{};
     HWND window_{};
     ResultWindowPin pin_;
@@ -105,19 +100,11 @@ private:
     HWND result_service_label_{}, result_services_{};
     HWND comparison_service_label_{}, comparison_services_{}, comparison_label_{}, comparison_{};
     HWND read_source_{}, read_result_{}, replace_{};
-    HWND image_label_{}, preview_{};
     SpeechPlayback speech_;
     SpeechPart speaking_{SpeechPart::None};
-    Graphics graphics_;
-    WindowSurface preview_surface_;
-    Image image_, preview_proxy_;
-    Rect sampled_, visible_;
     Rect placement_frame_;
-    Point preview_center_;
-    bool panoramic_{}, service_row_{}, choose_all_services_{}, result_service_row_{}, comparison_visible_{};
+    bool service_row_{}, choose_all_services_{}, result_service_row_{}, comparison_visible_{};
     std::optional<GUID> chosen_service_;
-    int wheel_remainder_{};
-    OcrStatus ocr_status_{OcrStatus::Failed};
     HFONT font_{};
     HBRUSH panel_{}, field_{};
     COLORREF ink_{}, panel_color_{}, field_color_{};

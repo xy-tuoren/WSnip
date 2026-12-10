@@ -30,6 +30,15 @@ struct ScreenshotTranslation {
     size_t block_count{};
     std::wstring text;
     std::vector<TranslationPatch> patches;
+    OcrResult source;
+};
+
+struct ScreenshotTranslationReview {
+    OcrResult source;
+    std::wstring translated;
+    GUID service{};
+    std::wstring service_name;
+    size_t target{};
 };
 
 std::vector<ScreenshotTextBlock> screenshot_text_blocks(std::span<const OcrLine> lines, Rect image_bounds);

@@ -1,5 +1,6 @@
 #include "win/ocr_window.hpp"
 #include "win/barcode_actions.hpp"
+#include "win/messages.hpp"
 #include "core/collage.hpp"
 #include "core/formula.hpp"
 #include "win/result_window_frame.hpp"
@@ -38,6 +39,7 @@ OcrWindow::OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, O
 
 OcrWindow::~OcrWindow() {
     if (reviewing_ && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
+    stop_speech();
     translation_worker_.request_stop();
     if (worker_.joinable()) {
         worker_.request_stop();
@@ -67,9 +69,19 @@ bool OcrWindow::wants_review(const Preferences& prefs, const Image& image, Point
 
 bool OcrWindow::open(Image image, Point anchor, bool alternate) {
     if (image.empty() || (!window_ && !create(anchor))) return false;
+    screenshot_translation_entry_ = false;
     const bool review = wants_review(prefs_, image, anchor, alternate, mode_);
     const bool review_long = prefs_.ocr_presentation == OcrPresentation::Automatic && !alternate && !review;
     present(std::make_shared<const Image>(std::move(image)), anchor, review, review_long);
+    return true;
+}
+
+bool OcrWindow::open_translation(Image image, Point anchor, std::optional<ScreenshotTranslationReview> seed) {
+    if (mode_ != OcrMode::Text || image.empty() || (!window_ && !create(anchor))) return false;
+    if (!translation_edit_ && !create_translation()) return false;
+    screenshot_translation_entry_ = true;
+    present(std::make_shared<const Image>(std::move(image)), anchor, true, false, {}, std::move(seed));
+    if (!translation_visible_) toggle_translation();
     return true;
 }
 
@@ -139,13 +151,14 @@ bool OcrWindow::create(Point anchor) {
 }
 
 void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool review, bool review_long,
-                        std::optional<RecognitionResult> seed) {
+                        std::optional<RecognitionResult> seed, std::optional<ScreenshotTranslationReview> translation) {
     closing_ = false;
     anchor_ = anchor;
     review_long_ = review_long;
     cancel_fade();
     source_ = std::move(image);
     seed_ = std::move(seed);
+    translation_seed_ = std::move(translation);
     clear_result();
     if (review || reviewing_) show_review();
     else {
@@ -166,6 +179,7 @@ void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool r
 }
 
 void OcrWindow::clear_result() {
+    stop_speech();
     const int width = source_->width(), height = source_->height();
     panoramic_ = height >= 3LL * width || width >= 3LL * height;
     SetWindowTextW(source_label_, panoramic_ ? prefs_.label(L"原图 · 滚轮或方向键查看", L"Source image · scroll or use arrows")
@@ -206,6 +220,7 @@ void OcrWindow::review_from(OcrWindow& compact) {
     std::optional<RecognitionResult> seed;
     if (!compact.recognized_.empty() || compact.codes_ready_)
         seed = RecognitionResult{compact.result_, {}, compact.codes_, compact.codes_scanned_};
+    screenshot_translation_entry_ = false;
     present(compact.source_, compact.anchor_, true, false, std::move(seed));
     compact.close();
 }
@@ -225,7 +240,8 @@ void OcrWindow::appearance() {
     for (auto control : {engine_label_, engine_, recognize_, source_label_, preview_, text_label_, text_, status_,
                          copy_, copy_table_, codes_button_, review_, close_, pin_.control(), translation_toggle_,
                          from_label_, from_, to_label_, to_, service_label_, services_, translate_, translation_label_,
-                         translation_edit_, copy_translation_})
+                         translation_edit_, copy_translation_, read_source_, read_translation_, translation_settings_,
+                         result_label_, result_services_, comparison_label_, comparison_services_, comparison_text_label_, comparison_edit_})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     if (mode_ == OcrMode::Formula) {
         for (auto control : {formula_label_, formula_format_label_, formula_format_})
@@ -262,7 +278,8 @@ void OcrWindow::layout() {
     const int status_top = footer_row ? footer : reviewing_ ? footer - gap - height : edge;
     place(status_, {edge, status_top, footer_row ? next_right : right, status_top + height});
     if (!reviewing_) return;
-    const int middle = area.right / 2;
+    const int middle = translation_visible_ ? std::min<int>(area.right / 2, std::max(edge + gap + dip(110, dpi_), right - gap - dip(240, dpi_)))
+                                            : area.right / 2;
     const int engine_left = edge + dip(58, dpi_);
     const int button_limit = (right - edge) / 3;
     const int pin_left = right - std::min(dip(110, dpi_), button_limit);
@@ -439,8 +456,9 @@ void OcrWindow::text_changed() {
         active_line_.reset();
         InvalidateRect(preview_, nullptr, FALSE);
     }
-    const bool had_translation = translation_ready_ ||
+    const bool had_translation = translation_ready() ||
         (translation_worker_.joinable() && !translation_worker_.get_stop_token().stop_requested());
+    stop_speech();
     invalidate_translation();
     if (had_translation) status(L"原文已修改，可重新翻译。", L"Source changed. Translate again when ready.");
 }
@@ -568,6 +586,8 @@ void OcrWindow::close() {
     closing_ = true;
     restart_pending_ = false;
     seed_.reset();
+    translation_seed_.reset();
+    stop_speech();
     cancel_fade();
     KillTimer(window_, progress_timer);
     if (reviewing_) pin_.activation_changed(false);
@@ -584,8 +604,12 @@ void OcrWindow::notify_closed() {
 
 bool OcrWindow::route(MSG& message) {
     if (closing_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    if (panoramic_ && (message.message == WM_MOUSEWHEEL || message.message == WM_MOUSEHWHEEL) && WindowFromPoint(message.pt) == preview_) {
+        SendMessageW(preview_, message.message, message.wParam, message.lParam);
+        return true;
+    }
     if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && GetKeyState(VK_CONTROL) >= 0 &&
-        (message.hwnd == text_ || message.hwnd == translation_edit_)) {
+        (message.hwnd == text_ || message.hwnd == translation_edit_ || message.hwnd == comparison_edit_)) {
         // Multiline edits normally consume Tab. Use it for native dialog navigation here.
         if (const auto next = GetNextDlgTabItem(window_, message.hwnd, GetKeyState(VK_SHIFT) < 0)) {
             SetFocus(next);
@@ -593,7 +617,7 @@ bool OcrWindow::route(MSG& message) {
         }
     }
     if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
-        for (const auto combo : {engine_, formula_format_, from_, to_, services_}) {
+        for (const auto combo : {engine_, formula_format_, from_, to_, services_, result_services_, comparison_services_}) {
             if (combo && SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0)) {
                 SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
                 return true;
@@ -604,12 +628,14 @@ bool OcrWindow::route(MSG& message) {
     }
     if (message.message == WM_KEYDOWN && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
         if (message.wParam == 'C') {
-            if (message.hwnd == translation_edit_) copy_translation(true);
+            if (message.hwnd == translation_edit_ || message.hwnd == comparison_edit_)
+                copy_translation(true, message.hwnd == comparison_edit_);
             else copy_result(message.hwnd == text_);
             return true;
         }
         if (message.wParam == VK_RETURN) {
-            if (translation_visible_ && translation_ready_) copy_translation(true);
+            if (translation_visible_ && screenshot_translation_entry_) start_translation();
+            else if (translation_visible_ && translation_ready()) copy_translation(true);
             else copy_result(false);
             return true;
         }
@@ -622,6 +648,12 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case recognition_ready: ready(); return 0;
     case translation_chunk: drain_translation(); return 0;
     case translation_done: finish_translation(); return 0;
+    case translation_speech_event: {
+        const auto result = speech_.receive_events();
+        if (result != SpeechEnd::Pending) set_speaking(SpeechPart::None);
+        if (result == SpeechEnd::Failed) status(L"朗读失败。", L"Couldn't read the text aloud.");
+        return 0;
+    }
     case WM_CLOSE: close(); return 0;
     case WM_ACTIVATE:
         if (reviewing_ && !closing_) pin_.activation_changed(LOWORD(wp) != WA_INACTIVE && !HIWORD(wp));
@@ -663,7 +695,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: {
         auto dc = reinterpret_cast<HDC>(wp);
         const auto control = reinterpret_cast<HWND>(lp);
-        auto brush = control == text_ || control == translation_edit_ ? field_ : background_;
+        auto brush = control == text_ || control == translation_edit_ || control == comparison_edit_ ? field_ : background_;
         if (!brush) break;
         LOGBRUSH details{};
         GetObjectW(brush, sizeof(details), &details);
@@ -679,8 +711,13 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (reinterpret_cast<HWND>(lp) == text_ && HIWORD(wp) == EN_CHANGE) text_changed();
         if (lp && HIWORD(wp) == CBN_SELCHANGE &&
             (reinterpret_cast<HWND>(lp) == from_ || reinterpret_cast<HWND>(lp) == to_ || reinterpret_cast<HWND>(lp) == services_)) {
+            stop_speech();
             invalidate_translation();
             status(L"翻译选项已更改。", L"Translation options changed.");
+            return 0;
+        }
+        if (lp && HIWORD(wp) == CBN_SELCHANGE && (LOWORD(wp) == Button::ResultService || LOWORD(wp) == Button::ComparisonService)) {
+            select_translation_result(LOWORD(wp) == Button::ComparisonService);
             return 0;
         }
         if (HIWORD(wp) == BN_CLICKED && lp) {
@@ -693,6 +730,9 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             case Button::TranslationPane: toggle_translation(); return 0;
             case Button::Translate: start_translation(); return 0;
             case Button::CopyTranslation: copy_translation(false); return 0;
+            case Button::ReadSource: read_aloud(SpeechPart::Source); return 0;
+            case Button::ReadTranslation: read_aloud(SpeechPart::Translation); return 0;
+            case Button::TranslationSettings: PostMessageW(host_, translation_settings, 0, 0); return 0;
             case Button::PinWindow:
                 if (!pin_.toggle()) status(L"无法保存窗口置顶状态。", L"Couldn't save the window pin setting.");
                 else if (pin_.pinned()) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_, true);
@@ -745,8 +785,10 @@ LRESULT CALLBACK OcrWindow::preview_proc(HWND window, UINT message, WPARAM wp, L
         self.wheel_remainder_ %= WHEEL_DELTA;
         return 0;
     }
-    if (self.panoramic_ && message == WM_GETDLGCODE) return DLGC_WANTARROWS;
+    if (self.panoramic_ && message == WM_GETDLGCODE)
+        return wp == VK_NEXT || wp == VK_PRIOR ? DLGC_WANTMESSAGE : DLGC_WANTARROWS;
     if (message == WM_KEYDOWN) {
+        if (wp == VK_NEXT || wp == VK_PRIOR) { self.pan_preview(wp == VK_NEXT ? 3 : -3); return 0; }
         if (wp == VK_DOWN || wp == VK_RIGHT) { self.pan_preview(1); return 0; }
         if (wp == VK_UP || wp == VK_LEFT) { self.pan_preview(-1); return 0; }
     }
@@ -758,7 +800,7 @@ LRESULT CALLBACK OcrWindow::preview_proc(HWND window, UINT message, WPARAM wp, L
 LRESULT CALLBACK OcrWindow::text_proc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR custom) {
     auto& self = *reinterpret_cast<OcrWindow*>(custom);
     if (message == WM_NCDESTROY) RemoveWindowSubclass(window, text_proc, id);
-    if (window == self.translation_edit_ && !self.translation_ready_ &&
+    if ((window == self.translation_edit_ || window == self.comparison_edit_) && !self.translation_ready(window == self.comparison_edit_) &&
         (message == WM_COPY || (message == WM_KEYDOWN && wp == VK_INSERT && GetKeyState(VK_CONTROL) < 0))) return 0;
     const auto result = DefSubclassProc(window, message, wp, lp);
     if (window == self.text_ && (message == WM_KEYUP || message == WM_LBUTTONUP)) self.select_text_line();

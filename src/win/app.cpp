@@ -119,7 +119,6 @@ public:
         formula_.reset();
         silent_ocr_.reset();
         translate_.reset();
-        screenshot_translate_.reset();
         pins_.clear();
         if (countdown_) DestroyWindow(countdown_);
         if (host_) DestroyWindow(host_);
@@ -152,6 +151,7 @@ private:
     bool open_collage(std::vector<CollageSource> sources);
     void finish_overlay();
     bool open_ocr(Image image, Point where, bool alternate, OcrMode mode = OcrMode::Text);
+    bool open_screenshot_translation(Image image, Point where, std::optional<ScreenshotTranslationReview> seed);
     OcrWindow& review_silent_ocr(OcrWindow& compact);
     void start_long_shot(Rect region);
     void finish_long_shot();
@@ -197,7 +197,7 @@ private:
     TranslationHistory translation_history_;
     InputTranslation input_translation_;
     SelectionBubble selection_bubble_;
-    std::unique_ptr<TranslateWindow> translate_, screenshot_translate_;
+    std::unique_ptr<TranslateWindow> translate_;
     std::vector<std::unique_ptr<Pin>> pins_;
     HotkeyRegistrations registered_{};
     Rect last_;
@@ -252,7 +252,6 @@ int App::run(const Arguments& args) {
         if (formula_ && formula_->route(msg)) continue;
         if (silent_ocr_ && silent_ocr_->route(msg)) continue;
         if (translate_ && translate_->route(msg)) continue;
-        if (screenshot_translate_ && screenshot_translate_->route(msg)) continue;
         const auto dialog = settings_ ? settings_->window() : nullptr;
         const bool for_dialog = dialog && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd));
         if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
@@ -421,20 +420,17 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case translate_window_closed:
         if (translate_ && translate_->window() == reinterpret_cast<HWND>(lp)) translate_.reset();
-        if (screenshot_translate_ && screenshot_translate_->window() == reinterpret_cast<HWND>(lp)) screenshot_translate_.reset();
         return 0;
     case result_window_pin_changed:
         if (ocr_) ocr_->reload_pin();
         if (formula_) formula_->reload_pin();
         if (translate_) translate_->reload_pin();
-        if (screenshot_translate_) screenshot_translate_->reload_pin();
         return 0;
     case input_translation_done: input_translation_.finish(translation_history_); return 0;
     case translation_settings: open_settings(3); return 0;
     case translation_profiles_changed:
         if (ocr_) ocr_->reload_translation_services();
         if (translate_) translate_->reload_services();
-        if (screenshot_translate_) screenshot_translate_->reload_services();
         return 0;
     case instance_command:
         if (wp <= static_cast<WPARAM>(Command::FocusQuickPreview)) act(static_cast<Command>(wp));
@@ -776,9 +772,9 @@ void App::open_translation(std::optional<SelectionBubble::Source> selection) {
         translate_->activate(anchor);
         return;
     }
-    auto window = std::make_unique<TranslateWindow>(host_, prefs_, notice_, &translation_history_);
+    auto window = std::make_unique<TranslateWindow>(host_, prefs_, &translation_history_);
     const auto source = selection ? selection->window : GetForegroundWindow();
-    if (window->open(source, anchor, {}, selection ? std::move(selection->text) : std::wstring{})) translate_ = std::move(window);
+    if (window->open(source, anchor, selection ? std::move(selection->text) : std::wstring{})) translate_ = std::move(window);
     else report(L"无法打开翻译窗口。", L"Couldn't open text translation.");
 }
 
@@ -911,7 +907,7 @@ void App::track_recording_file(const std::filesystem::path& file, bool copied, b
 }
 
 void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
-    auto& [action, image, region, alternate] = result;
+    auto& [action, image, region, alternate, translation] = result;
     if (image.empty()) { report(L"无法生成图片。", L"Couldn't render the image."); return; }
     uint64_t ticket{};
     std::filesystem::path path;
@@ -923,12 +919,10 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
                       action == Output::Formula ? OcrMode::Formula : OcrMode::Text))
             report(L"无法打开识别窗口。", L"Couldn't open the recognition window.");
         return;
-    case Output::Translate: {
-        auto window = std::make_unique<TranslateWindow>(host_, prefs_, notice_);
-        if (window->open(nullptr, handle_point(region, Handle::None), std::move(image))) screenshot_translate_ = std::move(window);
-        else report(L"无法打开截图翻译。", L"Couldn't open screenshot translation.");
+    case Output::Translate:
+        if (!open_screenshot_translation(std::move(image), handle_point(region, Handle::None), std::move(translation)))
+            report(L"无法打开截图翻译。", L"Couldn't open screenshot translation.");
         return;
-    }
     case Output::Copy: case Output::CopyWithPath:
         if (!clipboard_.copy(host_, image, &ticket, action == Output::CopyWithPath ? CaptureClipboard::Copy::WithPath
                                                                                    : CaptureClipboard::Copy::Adaptive))
@@ -1044,6 +1038,15 @@ bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode) {
     auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, mode, std::move(review_action));
     if (!window->open(std::move(image), where, alternate)) return false;
     slot = std::move(window);
+    return true;
+}
+
+bool App::open_screenshot_translation(Image image, Point where, std::optional<ScreenshotTranslationReview> seed) {
+    if (image.empty() || popup_ || long_shot_ || recording_ || countdown_ || reporting_) return false;
+    if (ocr_) return ocr_->open_translation(std::move(image), where, std::move(seed));
+    auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_);
+    if (!window->open_translation(std::move(image), where, std::move(seed))) return false;
+    ocr_ = std::move(window);
     return true;
 }
 

@@ -1,6 +1,5 @@
 #include "win/translate_window.hpp"
 
-#include "core/collage.hpp"
 #include "win/messages.hpp"
 #include "win/result_window_frame.hpp"
 #include "win/screen.hpp"
@@ -32,8 +31,8 @@ COLORREF rgb(D2D1_COLOR_F color) {
 }
 } // namespace
 
-TranslateWindow::TranslateWindow(HWND host, const Preferences& prefs, BriefNotice& notice, TranslationHistory* history)
-    : host_(host), prefs_(prefs), notice_(notice), history_(history) {}
+TranslateWindow::TranslateWindow(HWND host, const Preferences& prefs, TranslationHistory* history)
+    : host_(host), prefs_(prefs), history_(history) {}
 
 TranslateWindow::~TranslateWindow() {
     if (pin_.control() && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
@@ -45,11 +44,7 @@ TranslateWindow::~TranslateWindow() {
     if (field_) DeleteObject(field_);
 }
 
-bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstring expected_selection) {
-    image_ = std::move(image);
-    const bool screenshot = !image_.empty();
-    panoramic_ = screenshot && (image_.height() >= 3LL * image_.width() || image_.width() >= 3LL * image_.height());
-    if (screenshot && !graphics_.open()) return false;
+bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_selection) {
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW registration{};
     registration.hInstance = instance;
@@ -58,13 +53,12 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstr
     registration.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     if (!RegisterClassW(&registration) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
     dpi_ = monitor_dpi(anchor);
-    const auto kind = screenshot ? ResultWindowKind::Ocr : ResultWindowKind::TextTranslation;
-    const auto invocation_point = !screenshot && !result_window_pinned(kind) ? std::optional{anchor} : std::nullopt;
-    const auto frame = resolve_result_window_frame(work_area(anchor), dpi_, {865, screenshot ? 560 : 480 + task_row_height},
-        {645, screenshot ? 340 : 300 + task_row_height}, load_result_window_frame(kind), invocation_point);
+    const auto kind = ResultWindowKind::TextTranslation;
+    const auto invocation_point = !result_window_pinned(kind) ? std::optional{anchor} : std::nullopt;
+    const auto frame = resolve_result_window_frame(work_area(anchor), dpi_, {865, 480 + task_row_height},
+        {645, 300 + task_row_height}, load_result_window_frame(kind), invocation_point);
     if (frame.empty()) return false;
-    const auto title = screenshot ? prefs_.label(L"WSnip 截图翻译", L"WSnip Screenshot Translation")
-                                  : prefs_.label(L"WSnip 划词与文本翻译", L"WSnip Text Translation");
+    const auto title = prefs_.label(L"WSnip 划词与文本翻译", L"WSnip Text Translation");
     window_ = CreateWindowExW(WS_EX_TOOLWINDOW, window_class, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         frame.left, frame.top, frame.width(), frame.height(), host_, nullptr, instance, this);
     if (!window_) return false;
@@ -77,20 +71,18 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstr
     };
     constexpr auto edit = WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN;
     constexpr auto combo = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS;
-    if (!screenshot) {
-        for (size_t i = 0; i < task_buttons_.size(); ++i) {
-            const auto [zh, en] = task_labels[i];
-            const DWORD style = BS_AUTORADIOBUTTON | BS_PUSHLIKE | (i == 0 ? WS_GROUP | WS_TABSTOP : 0);
-            task_buttons_[i] = child(L"BUTTON", prefs_.label(zh, en), style, FirstTask + static_cast<int>(i));
-            if (!task_buttons_[i]) return false;
-        }
-        SendMessageW(task_buttons_.front(), BM_SETCHECK, BST_CHECKED, 0);
-        dictionary_menu_ = child(L"BUTTON", prefs_.label(L"离线词典", L"Dictionary"), WS_GROUP | WS_TABSTOP, Dictionary);
-        if (!dictionary_menu_) return false;
-        if (history_) {
-            history_button_ = child(L"BUTTON", prefs_.label(L"翻译历史", L"Translation history"), WS_GROUP | WS_TABSTOP, History);
-            if (!history_button_) return false;
-        }
+    for (size_t i = 0; i < task_buttons_.size(); ++i) {
+        const auto [zh, en] = task_labels[i];
+        const DWORD style = BS_AUTORADIOBUTTON | BS_PUSHLIKE | (i == 0 ? WS_GROUP | WS_TABSTOP : 0);
+        task_buttons_[i] = child(L"BUTTON", prefs_.label(zh, en), style, FirstTask + static_cast<int>(i));
+        if (!task_buttons_[i]) return false;
+    }
+    SendMessageW(task_buttons_.front(), BM_SETCHECK, BST_CHECKED, 0);
+    dictionary_menu_ = child(L"BUTTON", prefs_.label(L"离线词典", L"Dictionary"), WS_GROUP | WS_TABSTOP, Dictionary);
+    if (!dictionary_menu_) return false;
+    if (history_) {
+        history_button_ = child(L"BUTTON", prefs_.label(L"翻译历史", L"Translation history"), WS_GROUP | WS_TABSTOP, History);
+        if (!history_button_) return false;
     }
     source_label_ = child(L"STATIC", prefs_.label(L"源语言", L"Source language"), SS_CENTERIMAGE | SS_ENDELLIPSIS | WS_GROUP);
     from_ = child(L"COMBOBOX", L"", combo, SourceLanguage);
@@ -98,24 +90,15 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstr
     to_ = child(L"COMBOBOX", L"", combo, TargetLanguage);
     service_label_ = child(L"STATIC", prefs_.label(L"翻译服务", L"Translation service"), SS_CENTERIMAGE);
     services_ = child(L"COMBOBOX", L"", combo, ServicePicker);
-    if (screenshot) {
-        const auto caption = panoramic_ ? prefs_.label(L"原图 · 滚轮或方向键查看", L"Source image · scroll or use arrows")
-                                        : prefs_.label(L"原图", L"Source image");
-        image_label_ = child(L"STATIC", caption, SS_CENTERIMAGE | SS_ENDELLIPSIS);
-        preview_ = child(L"STATIC", prefs_.label(L"原图预览", L"Source image preview"), SS_NOTIFY | (panoramic_ ? WS_TABSTOP : 0));
-        if (!image_label_ || !preview_ || !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
-    }
     original_label_ = child(L"STATIC", prefs_.label(L"原文", L"Source text"), SS_CENTERIMAGE);
     source_ = child(L"EDIT", L"", edit, 0, WS_EX_CLIENTEDGE);
     read_source_ = child(L"BUTTON", prefs_.label(L"朗读原文", L"Read source"), WS_TABSTOP | WS_DISABLED, ReadSource);
-    if (!screenshot) {
-        definition_label_ = child(L"STATIC", prefs_.label(L"词典释义", L"Definition"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
-        definition_ = child(L"EDIT", L"", edit | ES_READONLY, 0, WS_EX_CLIENTEDGE);
-        read_word_ = child(L"BUTTON", prefs_.label(L"朗读词条", L"Read word"), WS_TABSTOP, ReadWord);
-        hide_definition_ = child(L"BUTTON", prefs_.label(L"收起释义", L"Hide definition"), WS_TABSTOP, HideDefinition);
-        if (!definition_label_ || !definition_ || !read_word_ || !hide_definition_) return false;
-        for (auto control : {definition_label_, definition_, read_word_, hide_definition_}) ShowWindow(control, SW_HIDE);
-    }
+    definition_label_ = child(L"STATIC", prefs_.label(L"词典释义", L"Definition"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
+    definition_ = child(L"EDIT", L"", edit | ES_READONLY, 0, WS_EX_CLIENTEDGE);
+    read_word_ = child(L"BUTTON", prefs_.label(L"朗读词条", L"Read word"), WS_TABSTOP, ReadWord);
+    hide_definition_ = child(L"BUTTON", prefs_.label(L"收起释义", L"Hide definition"), WS_TABSTOP, HideDefinition);
+    if (!definition_label_ || !definition_ || !read_word_ || !hide_definition_) return false;
+    for (auto control : {definition_label_, definition_, read_word_, hide_definition_}) ShowWindow(control, SW_HIDE);
     result_service_label_ = child(L"STATIC", prefs_.label(L"译文服务", L"Result service"), SS_CENTERIMAGE);
     result_services_ = child(L"COMBOBOX", L"", combo, ResultPicker);
     ShowWindow(result_service_label_, SW_HIDE);
@@ -129,11 +112,9 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstr
     comparison_ = child(L"EDIT", L"", edit | ES_READONLY, 0, WS_EX_CLIENTEDGE);
     for (const auto comparison : {comparison_service_label_, comparison_services_, comparison_label_, comparison_}) ShowWindow(comparison, SW_HIDE);
     status_ = child(L"STATIC", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS);
-    if (!screenshot) {
-        replace_ = child(L"BUTTON", prefs_.label(L"回填选区", L"Replace selection"), WS_TABSTOP | WS_DISABLED, Replace);
-        if (!replace_) return false;
-        ShowWindow(replace_, SW_HIDE);
-    }
+    replace_ = child(L"BUTTON", prefs_.label(L"回填选区", L"Replace selection"), WS_TABSTOP | WS_DISABLED, Replace);
+    if (!replace_) return false;
+    ShowWindow(replace_, SW_HIDE);
     if (!pin_.create(window_, PinWindow, kind, prefs_)) return false;
     reload_pin();
     ShowWindow(pin_.control(), SW_SHOWNA);
@@ -159,21 +140,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, Image image, std::wstr
     appearance();
     reload_services();
     EnableWindow(copy_, FALSE);
-    if (screenshot) {
-        job_ = Job::Ocr;
-        set_busy(true);
-        status(L"正在离线识别原图…", L"Recognizing text on this device…");
-        activate();
-        worker_ = std::jthread([this, window = window_, language = prefs_.ocr_language](std::stop_token stop) {
-            try {
-                const std::wstring_view tag = language == OcrLanguage::Chinese ? L"zh-Hans" : language == OcrLanguage::English ? L"en-US" : L"";
-                auto result = recognize_text(image_, stop, tag);
-                selection_ = join_ocr_lines(result.lines);
-                ocr_status_ = result.status;
-            } catch (...) { ocr_status_ = OcrStatus::Failed; }
-            PostMessageW(window, worker_done, 0, 0);
-        });
-    } else if (!foreground) {
+    if (!foreground) {
         set_busy(false);
         task_hint();
         activate();
@@ -201,7 +168,7 @@ void TranslateWindow::activate(std::optional<Point> anchor) {
     if (job_ == Job::Selection) return;
     ShowWindow(window_, SW_SHOW);
     SetForegroundWindow(window_);
-    SetFocus(IsChild(window_, focus) ? focus : (job_ == Job::Ocr ? close_ : source_));
+    SetFocus(IsChild(window_, focus) ? focus : source_);
 }
 
 void TranslateWindow::reload_services() {
@@ -315,38 +282,27 @@ void TranslateWindow::layout() {
         const int comparison_edit_top = top + first_height + comparison_header;
         place(comparison_, second, comparison_edit_top, column, content_bottom - comparison_edit_top);
     };
-    if (preview_) {
-        const int split = input_top + std::max(1, (content_bottom - input_top) * 2 / 5);
-        place(image_label_, edge, panel_top, column, unit(26));
-        place(preview_, edge, input_top, column, content_bottom - input_top);
-        text_header(original_label_, read_source_, second, panel_top);
-        place(source_, second, input_top, column, split - input_top);
-        text_header(translated_label_, read_result_, second, split + unit(6));
-        const int result_top = split + unit(32);
-        result_edit(result_top);
-    } else {
-        text_header(original_label_, read_source_, edge, panel_top);
-        text_header(translated_label_, read_result_, second, panel_top);
-        const int content_height = content_bottom - input_top;
-        const bool has_definition = !dictionary_word_.empty();
-        const bool narrow = column < unit(276);
-        const int definition_header = unit(6) + (narrow ? unit(24) : 0) + unit(26);
-        const int source_height = has_definition ? std::clamp((content_height - definition_header) * 2 / 5, 1, unit(125)) : content_height;
-        place(source_, edge, input_top, column, source_height);
-        if (has_definition) {
-            const int top = input_top + source_height + unit(6);
-            const int spacing = unit(4);
-            const int read_width = narrow ? std::min(unit(98), (column - spacing) / 2) : unit(98);
-            const int hide_width = narrow ? std::min(unit(104), column - spacing - read_width) : unit(104);
-            place(definition_label_, edge, top, narrow ? column : column - read_width - hide_width - gap, unit(24));
-            const int buttons_top = top + (narrow ? unit(24) : 0);
-            place(read_word_, edge + column - read_width - hide_width - spacing, buttons_top, read_width, unit(24));
-            place(hide_definition_, edge + column - hide_width, buttons_top, hide_width, unit(24));
-            const int definition_top = buttons_top + unit(26);
-            place(definition_, edge, definition_top, column, content_bottom - definition_top);
-        }
-        result_edit(input_top);
+    text_header(original_label_, read_source_, edge, panel_top);
+    text_header(translated_label_, read_result_, second, panel_top);
+    const int content_height = content_bottom - input_top;
+    const bool has_definition = !dictionary_word_.empty();
+    const bool narrow = column < unit(276);
+    const int definition_header = unit(6) + (narrow ? unit(24) : 0) + unit(26);
+    const int source_height = has_definition ? std::clamp((content_height - definition_header) * 2 / 5, 1, unit(125)) : content_height;
+    place(source_, edge, input_top, column, source_height);
+    if (has_definition) {
+        const int top = input_top + source_height + unit(6);
+        const int spacing = unit(4);
+        const int read_width = narrow ? std::min(unit(98), (column - spacing) / 2) : unit(98);
+        const int hide_width = narrow ? std::min(unit(104), column - spacing - read_width) : unit(104);
+        place(definition_label_, edge, top, narrow ? column : column - read_width - hide_width - gap, unit(24));
+        const int buttons_top = top + (narrow ? unit(24) : 0);
+        place(read_word_, edge + column - read_width - hide_width - spacing, buttons_top, read_width, unit(24));
+        place(hide_definition_, edge + column - hide_width, buttons_top, hide_width, unit(24));
+        const int definition_top = buttons_top + unit(26);
+        place(definition_, edge, definition_top, column, content_bottom - definition_top);
     }
+    result_edit(input_top);
     const int pin_width = unit(112);
     place(pin_.control(), w - edge - pin_width, status_top, pin_width, height);
     int status_right = w - edge - pin_width - gap;
@@ -419,7 +375,7 @@ void TranslateWindow::appearance() {
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, to_, service_label_, services_, source_, translated_,
                          result_service_label_, result_services_, read_source_, read_result_, comparison_service_label_, comparison_services_,
-                         comparison_label_, comparison_, status_, paste_, settings_, translate_, copy_, close_, image_label_, history_button_,
+                         comparison_label_, comparison_, status_, paste_, settings_, translate_, copy_, close_, history_button_,
                          dictionary_menu_, definition_label_, definition_, read_word_, hide_definition_, pin_.control()})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     for (const auto control : task_buttons_)
@@ -427,7 +383,6 @@ void TranslateWindow::appearance() {
     if (font_) DeleteObject(font_);
     font_ = font;
     InvalidateRect(window_, nullptr, TRUE);
-    if (preview_) InvalidateRect(preview_, nullptr, FALSE);
 }
 
 void TranslateWindow::status(const wchar_t* zh, const wchar_t* en) {
@@ -459,12 +414,6 @@ bool TranslateWindow::route(MSG& message) {
             SetFocus(next);
             return true;
         }
-    }
-    if (preview_ && panoramic_ && message.message == WM_MOUSEWHEEL && WindowFromPoint(message.pt) == preview_) {
-        wheel_remainder_ += GET_WHEEL_DELTA_WPARAM(message.wParam);
-        pan_preview(-(wheel_remainder_ / WHEEL_DELTA));
-        wheel_remainder_ %= WHEEL_DELTA;
-        return true;
     }
     if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
         for (const auto combo : {from_, to_, services_, result_services_, comparison_services_}) if (SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0)) {
@@ -508,7 +457,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         RECT bounds{};
         GetWindowRect(window_, &bounds);
         const auto area = work_area(handle_point(rect(bounds), Handle::None));
-        const int minimum_height = (preview_ ? 340 : 300 + task_row_height) + (service_row_ ? 34 : 0) + (result_service_row_ ? 32 : 0);
+        const int minimum_height = 300 + task_row_height + (service_row_ ? 34 : 0) + (result_service_row_ ? 32 : 0);
         reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {std::min(area.width(), dip(645, dpi_)), std::min(area.height(), dip(minimum_height, dpi_))};
         return 0;
     }
@@ -626,69 +575,6 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_CLOSE: close(); return 0;
     }
     return DefWindowProcW(window_, message, wp, lp);
-}
-
-void TranslateWindow::paint_preview() {
-    if (!preview_surface_.open(graphics_, preview_, preview_proxy_, false)) return;
-    RECT client{};
-    GetClientRect(preview_, &client);
-    const auto viewport = rect(client).inflated(-dip(4, dpi_));
-    visible_ = ocr_preview_region({image_.width(), image_.height()}, {viewport.width(), viewport.height()}, preview_center_);
-    const auto drawn = aspect_fit_rect(viewport, {visible_.width(), visible_.height()});
-    if (drawn.empty()) return;
-    const auto proxy = aspect_fit_rect({0, 0, std::min({1440, drawn.width(), visible_.width()}),
-                                             std::min({1080, drawn.height(), visible_.height()})},
-                                       {visible_.width(), visible_.height()});
-    if (sampled_ != visible_ || proxy.width() != preview_proxy_.width() || proxy.height() != preview_proxy_.height()) {
-        preview_proxy_ = sample_collage_image(image_, visible_, {proxy.width(), proxy.height()});
-        sampled_ = visible_;
-        preview_surface_.bitmap.Reset();
-    }
-    const auto palette = Palette::load(prefs_.appearance);
-    auto& target = *preview_surface_.target.Get();
-    if (!preview_surface_.bitmap && !preview_proxy_.empty()) preview_surface_.bitmap = make_bitmap(target, preview_proxy_);
-    Painter pen(target, graphics_);
-    target.BeginDraw();
-    target.Clear(palette.panel);
-    if (preview_surface_.bitmap) target.DrawBitmap(preview_surface_.bitmap.Get(), box(drawn));
-    pen.border(rect(client).inflated(-1), GetFocus() == preview_ ? palette.blue : palette.edge, GetFocus() == preview_ ? 2 : 1);
-    if (FAILED(target.EndDraw())) preview_surface_.reset();
-}
-
-void TranslateWindow::pan_preview(int steps) {
-    if (visible_.empty() || steps == 0) return;
-    const bool vertical = image_.height() >= 3LL * image_.width();
-    const int length = vertical ? image_.height() : image_.width();
-    const int page = vertical ? visible_.height() : visible_.width();
-    auto center = handle_point(visible_, Handle::None);
-    auto& value = vertical ? center.y : center.x;
-    value = static_cast<int>(std::clamp<int64_t>(value + int64_t{steps} * std::max(1, page / 3), 0, length));
-    preview_center_ = center;
-    InvalidateRect(preview_, nullptr, FALSE);
-}
-
-LRESULT CALLBACK TranslateWindow::preview_proc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR custom) {
-    auto& self = *reinterpret_cast<TranslateWindow*>(custom);
-    switch (message) {
-    case WM_GETDLGCODE: if (self.panoramic_) return DLGC_WANTARROWS; break;
-    case WM_KEYDOWN:
-        if (!self.panoramic_) break;
-        if (wp == VK_LEFT || wp == VK_UP || wp == VK_PRIOR) { self.pan_preview(wp == VK_PRIOR ? -3 : -1); return 0; }
-        if (wp == VK_RIGHT || wp == VK_DOWN || wp == VK_NEXT) { self.pan_preview(wp == VK_NEXT ? 3 : 1); return 0; }
-        break;
-    case WM_LBUTTONDOWN: if (self.panoramic_) SetFocus(window); return 0;
-    case WM_SETFOCUS: case WM_KILLFOCUS: case WM_SIZE: InvalidateRect(window, nullptr, FALSE); break;
-    case WM_ERASEBKGND: return 1;
-    case WM_PAINT: {
-        PAINTSTRUCT paint{};
-        BeginPaint(window, &paint);
-        try { self.paint_preview(); } catch (...) { self.preview_surface_.reset(); }
-        EndPaint(window, &paint);
-        return 0;
-    }
-    case WM_NCDESTROY: RemoveWindowSubclass(window, preview_proc, id); break;
-    }
-    return DefSubclassProc(window, message, wp, lp);
 }
 
 LRESULT CALLBACK TranslateWindow::dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp) {

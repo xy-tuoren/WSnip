@@ -1,7 +1,9 @@
 #include "win/translation_profiles.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <thread>
 
 namespace wsnip::win {
 namespace {
@@ -127,6 +129,24 @@ bool save_translation_profiles(const TranslationProfiles& profiles) {
     const bool saved = RegSetValueExW(key, value_name, 0, REG_BINARY, data.data(), static_cast<DWORD>(data.size())) == ERROR_SUCCESS;
     RegCloseKey(key);
     return saved;
+}
+
+void run_translation_requests(std::span<const NamedTranslationProfile> services, std::wstring_view text,
+    std::wstring_view from, std::wstring_view to, TextTask task, std::stop_token stop, const TranslationRequestUpdate& update) {
+    const auto translate = [&](size_t index) {
+        TranslateResult result;
+        try {
+            result = translate_text(services[index].connection, text, from, to, stop,
+                [&](std::wstring_view piece) { update(index, piece, std::nullopt); }, task);
+        } catch (...) {}
+        update(index, {}, result);
+    };
+    if (services.size() == 1) { translate(0); return; }
+    std::array<std::jthread, translation_service_limit> requests;
+    for (size_t i = 0; i < std::min(services.size(), requests.size()); ++i) {
+        try { requests[i] = std::jthread([&, i] { translate(i); }); }
+        catch (...) { update(i, {}, TranslateResult{}); }
+    }
 }
 
 } // namespace wsnip::win
