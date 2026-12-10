@@ -478,6 +478,8 @@ void history_round(HWND host, const Image& input, const OcrResult& ocr, const Pr
 
 } // namespace
 
+void verify_pin_view_desktop();
+
 int wmain(int argc, wchar_t** argv) {
     if (argc == 3) return run_ocr_worker(std::wstring(argv[1]) + L" " + argv[2]).value_or(2);
     enable_ocr_worker();
@@ -486,13 +488,17 @@ int wmain(int argc, wchar_t** argv) {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         require(SUCCEEDED(OleInitialize(nullptr)), "Initialize OLE");
         struct Ole { ~Ole() { OleUninitialize(); } } ole;
+        const auto before = screen_cursor();
+        struct CursorRestore { Point p; ~CursorRestore() { SetCursorPos(p.x, p.y); } } cursor_restore{before};
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--pin-view") {
+            verify_pin_view_desktop();
+            return 0;
+        }
         struct ClipboardRestore {
             ComPtr<IDataObject> previous;
             ~ClipboardRestore() { if (previous) OleSetClipboard(previous.Get()); }
         } clipboard_restore;
         OleGetClipboard(&clipboard_restore.previous);
-        const auto before = screen_cursor();
-        struct CursorRestore { Point p; ~CursorRestore() { SetCursorPos(p.x, p.y); } } cursor_restore{before};
         Graphics graphics;
         require(graphics.open(), "Open fixture renderer");
         Image blank(440, 240, 0xffffffffu);

@@ -174,7 +174,7 @@ private:
     void finish_image_output(Image image, Rect region, int dpi, uint64_t clipboard_ticket,
                              std::filesystem::path saved, bool display);
     void act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item);
-    bool add_pin(Image image, Rect region = {}, int source_dpi = 0, std::optional<Pin::CenterOnMonitor> centered = {});
+    bool add_pin(Image image, Rect region = {}, std::optional<int> source_dpi = {}, std::optional<Pin::CenterOnMonitor> centered = {});
     void open_image();
     void edit_pin(HWND window, bool crop);
     void report(const wchar_t* zh, const wchar_t* en);
@@ -647,7 +647,7 @@ void App::act(Command command) {
         const auto anchor = screen_cursor();
         const int dpi = monitor_dpi(anchor);
         auto image = paste_image(host_);
-        int source_dpi = 96;
+        int source_dpi = 0;
         if (image.empty()) {
             const auto text = clipboard_text(host_);
             if (const auto pixel = parse_clipboard_color(text)) {
@@ -1057,7 +1057,7 @@ void App::act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item)
     if (image.empty()) image = clipboard_.snapshot(host_, item.clipboard_ticket);
     if (image.empty() && !item.file.empty()) {
         image = load_image(item.file);
-        item.dpi = 96;
+        item.dpi = 0;
     }
     if (image.empty()) { failed(); return; }
     switch (action) {
@@ -1117,7 +1117,7 @@ OcrWindow& App::review_silent_ocr(OcrWindow& compact) {
     return *ocr_;
 }
 
-bool App::add_pin(Image image, Rect region, int source_dpi, std::optional<Pin::CenterOnMonitor> centered) {
+bool App::add_pin(Image image, Rect region, std::optional<int> source_dpi, std::optional<Pin::CenterOnMonitor> centered) {
     auto pixels = image.pixels().size_bytes();
     for (const auto& pin : pins_) pixels += pin->image().pixels().size_bytes();
     if (pins_.size() >= max_pins || pixels > pin_byte_budget) {

@@ -19,7 +19,10 @@ MONITORINFO monitor_details(Point screen) {
 BOOL CALLBACK uniform_monitor_dpi(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
     auto& dpi = *reinterpret_cast<UINT*>(data);
     UINT x{}, y{};
-    if (FAILED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &x, &y)) || (dpi && dpi != x)) return FALSE;
+    if (FAILED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &x, &y)) || (dpi && dpi != x)) {
+        dpi = 0;
+        return FALSE;
+    }
     dpi = x;
     return TRUE;
 }
@@ -108,13 +111,13 @@ Rect centered_window_frame(Rect area, Point size, int target_dpi, int source_dpi
 }
 
 int capture_dpi(Rect region) {
-    if (region.empty()) return 96;
+    if (region.empty()) return 0;
     auto clipping = native(region);
     UINT dpi{};
     // A region crossing different monitor scales has no single ratio from
     // physical pixels to DIPs. Keep those captures at their stored dimensions.
-    if (!EnumDisplayMonitors(nullptr, &clipping, uniform_monitor_dpi, reinterpret_cast<LPARAM>(&dpi))) return 96;
-    return static_cast<int>(std::max(dpi, 96u));
+    if (!EnumDisplayMonitors(nullptr, &clipping, uniform_monitor_dpi, reinterpret_cast<LPARAM>(&dpi))) return 0;
+    return static_cast<int>(dpi);
 }
 
 ScreenGrabber::ScreenGrabber(Rect region) : region_(region) {

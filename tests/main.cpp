@@ -9,6 +9,7 @@
 #include "win/file_clipboard.hpp"
 #include "win/image_clipboard.hpp"
 #include "win/image_io.hpp"
+#include "win/pin_layout.hpp"
 #include "win/result_window_frame.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
@@ -728,6 +729,18 @@ void window_placement() {
           "Scale the badge and its offsets on a negative-coordinate 150% display");
     check(selection_bubble_frame({5, 9}, {4, 8, 17, 23}, 96) == Rect{4, 9, 17, 22},
           "Keep the badge circular inside a tiny work area");
+    check(pin_original_size({601, 401}, 144, 144) == Point{601, 401} &&
+          pin_original_size({600, 400}, 144, 96) == Point{400, 267}, "Restore pins at their source logical size on the target display");
+    check(capture_dpi({}) == 0 && pin_original_size({601, 401}, 0, 144) == Point{601, 401} &&
+          pin_original_size({600, 400}, 96, 144) == Point{900, 600},
+          "Keep unscaled bitmap pixels distinct from a capture with a known 100% source display");
+    check(fitted_pin_frame({2048, 1024}, {0, 0, 1024, 768}, 96) == Rect{36, 146, 988, 622},
+          "Fit a wide pin with tool margins and keep its original aspect ratio");
+    check(fitted_pin_frame({320, 200}, {-1800, -200, -600, 700}, 144) == Rect{-1360, 150, -1040, 350},
+          "Center a small pin without upscaling on a negative-coordinate monitor");
+    check(resize_pin_at({-100, 20, 100, 120}, {400, 200}, {-50, 45}) == Rect{-150, -5, 250, 195} &&
+          resize_pin_at({-100, 20, 100, 120}, {400, 200}, {100, 120}) == Rect{-200, -30, 200, 170},
+          "Keep the point under the mouse stationary, or resize around the center if the mouse is outside");
 }
 
 void native_control_geometry() {

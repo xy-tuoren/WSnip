@@ -17,7 +17,7 @@ public:
     Pin(HWND host, Image image, const Preferences& preferences, Saved saved = {}, CopyImage copy_image = {}, GlowChanged glow_changed = {});
     ~Pin();
     struct CenterOnMonitor { Point anchor; int offset; };
-    bool open(Rect captured, int source_dpi = 0, std::optional<CenterOnMonitor> centered = {});
+    bool open(Rect captured, std::optional<int> source_dpi = {}, std::optional<CenterOnMonitor> centered = {});
     HWND window() const { return hwnd_; }
     const Image& image() const { return *image_; }
     std::shared_ptr<const Image> image_snapshot() const { return image_; }
@@ -33,7 +33,7 @@ private:
     enum class Drag { None, Move, Png, Text };
     enum Action : UINT {
         Copy = 1, Save, SaveAs, Edit, Ocr, Formula, Crop, Rotate, Flip, Pass, GlowOff, Close, CopyText, SelectText,
-        Translate, FocusTools, MovePin, CopyPath, GlowLess, GlowMore, GlowDefault
+        Translate, FocusTools, MovePin, CopyPath, GlowLess, GlowMore, GlowDefault, FitScreen, ResetView, HalfOpacity
     };
     static constexpr UINT text_ready = WM_APP + 1;
     static constexpr UINT_PTR hide_tools_timer = 1;
@@ -56,6 +56,8 @@ private:
     static LRESULT CALLBACK dispatch_tool_button(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT tools_message(UINT msg, WPARAM wp, LPARAM lp);
     void zoom(int delta, Point location);
+    void size_view(bool fit);
+    void set_opacity(int value);
     void begin_move_or_resize();
     void drag_to(Point cursor);
     void note_blank_press(Point client, Point screen, WPARAM flags);
@@ -114,7 +116,7 @@ private:
     bool close_on_release_{};
     std::optional<Point> middle_press_;
     int opacity_{255};
-    int source_dpi_{96};
+    int source_dpi_{};
     ImageText text_;
     std::shared_ptr<ImageTextScan> text_job_;
     ImageTextAccessibility text_accessibility_;

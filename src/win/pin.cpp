@@ -1,4 +1,5 @@
 #include "win/pin.hpp"
+#include "win/pin_layout.hpp"
 #include "core/recording.hpp"
 #include "win/file_clipboard.hpp"
 #include "win/image_clipboard.hpp"
@@ -124,9 +125,9 @@ Pin::~Pin() {
     if (hwnd_) DestroyWindow(hwnd_);
 }
 
-bool Pin::open(Rect captured, int source_dpi, std::optional<CenterOnMonitor> centered) {
+bool Pin::open(Rect captured, std::optional<int> source_dpi, std::optional<CenterOnMonitor> centered) {
     if (image_->empty() || !graphics_.open()) return false;
-    source_dpi_ = source_dpi > 0 ? source_dpi : capture_dpi(captured);
+    source_dpi_ = source_dpi ? *source_dpi : capture_dpi(captured);
     WNDCLASSEXW cls{};
     cls.cbSize = sizeof(cls);
     cls.lpfnWndProc = dispatch;
@@ -137,15 +138,18 @@ bool Pin::open(Rect captured, int source_dpi, std::optional<CenterOnMonitor> cen
     const auto anchor = centered ? centered->anchor : (captured.empty() ? screen_cursor() : handle_point(captured, Handle::None));
     auto area = work_area(anchor);
     if (area.empty()) area = desktop_bounds();
-    const double scale = std::min({1.0, static_cast<double>(std::max(1, area.width() - 24)) / image_->width(),
-                                  static_cast<double>(std::max(1, area.height() - 24)) / image_->height()});
-    const int w = std::max(1, static_cast<int>(std::lround(image_->width() * scale)));
-    const int h = std::max(1, static_cast<int>(std::lround(image_->height() * scale)));
-    int x = captured.empty() ? anchor.x + 10 : captured.left;
-    int y = captured.empty() ? anchor.y + 10 : captured.top;
-    if (centered) {
-        x = area.left + (area.width() - w) / 2 + centered->offset;
-        y = area.top + (area.height() - h) / 2 + centered->offset;
+    if (area.empty()) return false;
+    const int dpi = monitor_dpi(anchor);
+    const auto original = pin_original_size({image_->width(), image_->height()}, source_dpi_, dpi);
+    const bool fit = captured.empty() || original.x > area.width() - dip(24, dpi) || original.y > area.height() - dip(48, dpi);
+    const auto fitted = fitted_pin_frame(original, area, dpi);
+    const int w = fit ? fitted.width() : original.x;
+    const int h = fit ? fitted.height() : original.y;
+    int x = captured.left;
+    int y = captured.top;
+    if (captured.empty() || centered || w < original.x || h < original.y) {
+        x = fitted.left + (centered ? centered->offset : 0);
+        y = fitted.top + (centered ? centered->offset : 0);
     }
     const auto placed = move_inside({x, y, x + w, y + h}, {}, area);
     alpha_ = has_alpha(image());
@@ -586,6 +590,9 @@ void Pin::menu(Point screen) {
     add(Crop, L"裁剪…\tC", L"Crop…\tC");
     add(Rotate, L"顺时针旋转\tR", L"Rotate right\tR");
     add(Flip, L"水平翻转\tH", L"Flip horizontally\tH");
+    add(FitScreen, L"自适应屏幕大小", L"Fit to screen");
+    add(ResetView, L"重置 100% 大小与不透明\tCtrl+0", L"Reset to 100% size and opacity\tCtrl+0");
+    add(HalfOpacity, L"切换半透明对照 (55%)", L"Toggle 55% opacity", opacity_ == 140 ? MF_CHECKED : MF_STRING);
     if (const auto glow = CreatePopupMenu()) {
         AppendMenuW(glow, glow_percent_ ? MF_STRING : MF_GRAYED, GlowLess, prefs_.label(L"减弱光晕", L"Decrease glow"));
         AppendMenuW(glow, glow_percent_ == 100 ? MF_GRAYED : MF_STRING, GlowMore, prefs_.label(L"增强光晕", L"Increase glow"));
@@ -614,6 +621,7 @@ bool Pin::handle_action_key(WPARAM key, LPARAM flags) {
     if (control) {
         if (key == 'S') action = shift ? SaveAs : Save;
         else if (key == 'O' && !shift) action = Ocr;
+        else if ((key == '0' || key == VK_NUMPAD0) && !shift) action = ResetView;
         else return false;
     } else if (!shift) {
         switch (key) {
@@ -667,17 +675,46 @@ void Pin::invoke(Action selected) {
     case GlowMore: set_glow_percent(glow_percent_ + 8); break;
     case GlowDefault: set_glow_percent(default_pin_glow); break;
     case Pass: set_passthrough(true); break;
+    case FitScreen: size_view(true); break;
+    case ResetView: size_view(false); break;
+    case HalfOpacity: set_opacity(opacity_ < 243 ? 255 : 140); break;
     case Close: close(); break;
     case FocusTools: show_tools(true); break;
     case MovePin: break;
     }
 }
 
+void Pin::set_opacity(int value) {
+    if (value == opacity_) return;
+    const bool change_layer = !alpha_ && !passthrough_ && ((value == 255) != (opacity_ == 255));
+    opacity_ = value;
+    update_window_style();
+    if (change_layer) refresh_bitmap();
+    else if (alpha_) InvalidateRect(hwnd_, nullptr, FALSE);
+    update_glow();
+}
+
+void Pin::size_view(bool fit) {
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    const int dpi = static_cast<int>(GetDpiForWindow(hwnd_));
+    const auto original = pin_original_size({image_->width(), image_->height()}, source_dpi_, dpi);
+    const auto frame = fit ? fitted_pin_frame(original, rect(monitor.rcWork), dpi) :
+                            resize_pin_at(capture_bounds(), original, screen_cursor());
+    if (frame.empty()) return;
+    if (static_cast<uint64_t>(frame.width()) * frame.height() > Image::max_pixels ||
+        !SetWindowPos(hwnd_, nullptr, frame.left, frame.top, frame.width(), frame.height(), SWP_NOACTIVATE | SWP_NOZORDER)) {
+        notify_failure(L"无法显示此大小的贴图。", L"Couldn't display the pin at this size.");
+        return;
+    }
+    if (!fit) set_opacity(255);
+}
+
 void Pin::zoom(int delta, Point location) {
     if (!delta) return;
     if (GetKeyState(VK_CONTROL) & 0x8000) {
-        opacity_ = std::clamp(opacity_ + (delta > 0 ? 18 : -18), 32, 255);
-        set_passthrough(passthrough_);
+        set_opacity(std::clamp(opacity_ + (delta > 0 ? 18 : -18), 32, 255));
         return;
     }
     if (GetKeyState(VK_MENU) & 0x8000) {

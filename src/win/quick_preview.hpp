@@ -10,7 +10,7 @@ namespace wsnip::win {
 struct QuickPreviewItem {
     Rect region;
     Point pixels;
-    int dpi{96};
+    int dpi{};
     std::optional<CaptureEntry> entry;
     std::weak_ptr<const Image> pin_image;
     std::filesystem::path file;
