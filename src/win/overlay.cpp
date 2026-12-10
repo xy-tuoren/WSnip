@@ -330,8 +330,8 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == VK_SHIFT) {
             if (!repeat) {
                 color_shift_pressed_.reset();
-                if (regular_capture() && !tools_.in_place && drag_ == Drag::None && !down(VK_CONTROL) && !down(VK_MENU) &&
-                    !down(VK_LWIN) && !down(VK_RWIN) && !(down(VK_LSHIFT) && down(VK_RSHIFT)))
+                std::array<BYTE, 256> state;
+                if (regular_capture() && !tools_.in_place && drag_ == Drag::None && GetKeyboardState(state.data()) && plain_canvas_shift(state))
                     color_shift_pressed_ = GetTickCount64();
             }
             return 0;

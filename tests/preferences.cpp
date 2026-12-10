@@ -275,6 +275,15 @@ void file_round_trip() {
 }
 
 void format_preferences() {
+    std::array<BYTE, 256> state{};
+    state[VK_CAPITAL] = 1; // A toggled key is not a held key.
+    state[VK_SHIFT] = state[VK_RSHIFT] = 0x80;
+    check(plain_canvas_shift(state), "A single Shift tap works with Caps Lock on");
+    for (const auto key : {VK_LSHIFT, VK_F24, VK_TAB, VK_MENU, VK_CONTROL, VK_LBUTTON}) {
+        state[key] = 0x80;
+        check(!plain_canvas_shift(state), "A previously held key suppresses the Shift color shortcut");
+        state[key] = 0;
+    }
     Preferences prefs;
     prefs.load();
     prefs.delay_seconds = 38;

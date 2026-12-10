@@ -31,6 +31,7 @@ constexpr bool accepts_canvas_key(UINT key) {
 }
 
 std::optional<CanvasAction> canvas_action(const CanvasKeys& keys, UINT key);
+bool plain_canvas_shift(const std::array<BYTE, 256>& key_state);
 bool valid_canvas_keys(const CanvasKeys& keys);
 // Assign the other action the previous key when the requested key is already in use.
 std::optional<CanvasAction> bind_canvas_key(CanvasKeys& keys, CanvasAction action, UINT key);

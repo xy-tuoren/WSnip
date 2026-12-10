@@ -4,6 +4,15 @@
 
 namespace wsnip::win {
 
+bool plain_canvas_shift(const std::array<BYTE, 256>& key_state) {
+    if (key_state[VK_LSHIFT] & key_state[VK_RSHIFT] & 0x80) return false;
+    for (size_t key = 0; key < key_state.size(); ++key) {
+        if (key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT) continue;
+        if (key_state[key] & 0x80) return false;
+    }
+    return true;
+}
+
 std::optional<CanvasAction> canvas_action(const CanvasKeys& keys, UINT key) {
     if (!accepts_canvas_key(key)) return {};
     const auto found = std::find(keys.begin(), keys.end(), key);
