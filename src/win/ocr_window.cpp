@@ -34,7 +34,7 @@ Rect compact_frame(Point anchor, int dpi) {
 }
 } // namespace
 
-OcrWindow::OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, OcrTextFlow& preferred_flow,
+OcrWindow::OcrWindow(HWND host, Preferences& prefs, BriefNotice& notice, OcrTextFlow& preferred_flow,
                      OcrMode mode, ReviewAction review_action)
     : host_(host), prefs_(prefs), notice_(notice), preferred_flow_(preferred_flow), mode_(mode),
       review_action_(std::move(review_action)) {}
@@ -133,10 +133,8 @@ bool OcrWindow::create(Point anchor) {
         formula_format_label_ = create_child(L"STATIC", prefs_.label(L"复制格式", L"Copy format"), SS_CENTERIMAGE);
         formula_format_ = create_child(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
             Button::FormulaFormat);
-        const wchar_t* formats[] = { prefs_.label(L"纯 LaTeX", L"Raw LaTeX"), prefs_.label(L"$ 行内 $", L"$ Inline $"),
-            prefs_.label(L"$$ 行间 $$", L"$$ Display $$"), prefs_.label(L"\\[ 块级 \\]", L"\\[ Display \\]") };
-        for (const auto format : formats) SendMessageW(formula_format_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(format));
-        SendMessageW(formula_format_, CB_SETCURSEL, 0, 0);
+        for (const auto format : formula_wrap_labels(prefs_))
+            SendMessageW(formula_format_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(format));
     } else SendMessageW(text_, EM_SETLIMITTEXT, 2 * 1024 * 1024, 0);
     status_ = create_child(L"STATIC", L"", WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS);
     copy_ = create_child(L"BUTTON", formula ? prefs_.label(L"复制 LaTeX", L"Copy LaTeX")
@@ -220,7 +218,10 @@ void OcrWindow::clear_result() {
     SendMessageW(text_, EM_EMPTYUNDOBUFFER, 0, 0);
     invalidate_translation();
     sync_text_flow_control();
-    if (mode_ == OcrMode::Formula) math_.set_source({});
+    if (mode_ == OcrMode::Formula) {
+        math_.set_source({});
+        SendMessageW(formula_format_, CB_SETCURSEL, static_cast<int>(prefs_.formula_wrap), 0);
+    }
     EnableWindow(copy_, FALSE);
     ShowWindow(copy_table_, SW_HIDE);
     ShowWindow(codes_button_, SW_HIDE);
@@ -531,14 +532,24 @@ bool OcrWindow::copy_result(bool selection, bool used_offline_fallback) {
     const auto original = std::wstring_view(reviewing_ ? draft : recognized_);
     const auto selected = selection ? selected_text(text_, original) : std::wstring_view{};
     std::wstring wrapped;
-    if (mode_ == OcrMode::Formula && selected.empty()) {
-        const auto choice = std::clamp<LRESULT>(SendMessageW(formula_format_, CB_GETCURSEL, 0, 0), 0, 3);
-        wrapped = wrap_formula(original, static_cast<FormulaWrap>(choice));
+    auto format = prefs_.formula_wrap;
+    const bool whole_formula = mode_ == OcrMode::Formula && selected.empty();
+    if (whole_formula) {
+        const auto choice = SendMessageW(formula_format_, CB_GETCURSEL, 0, 0);
+        if (choice >= 0 && choice <= static_cast<int>(FormulaWrap::DisplayBrackets)) format = static_cast<FormulaWrap>(choice);
+        wrapped = wrap_formula(original, format);
     }
     const auto value = !selected.empty() ? selected : mode_ == OcrMode::Formula ? std::wstring_view(wrapped) : original;
     if (value.empty()) return false;
     if (copy_text(window_, value)) {
-        if (mode_ == OcrMode::Formula) finish_copy(L"LaTeX 已复制", L"LaTeX copied");
+        if (whole_formula) {
+            const auto previous = std::exchange(prefs_.formula_wrap, format);
+            const bool saved = previous == format || prefs_.save();
+            if (!saved) prefs_.formula_wrap = previous;
+            close();
+            pin_.notify_copy(notice_, prefs_, saved ? L"LaTeX 已复制" : L"LaTeX 已复制 · 复制格式未保存",
+                             saved ? L"LaTeX copied" : L"LaTeX copied · couldn't save the copy format");
+        } else if (mode_ == OcrMode::Formula) status(L"已复制所选源码", L"Selected source copied");
         else if (used_offline_fallback) finish_copy(L"云识字失败 · 已离线识字并复制", L"Cloud OCR failed · copied offline result");
         else if (codes_ready_ && !reviewing_) status(L"文字已复制 · 可查看码结果", L"Text copied · codes are available");
         else finish_copy(L"文字已复制", L"Text copied");

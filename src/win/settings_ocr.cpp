@@ -36,39 +36,71 @@ int parse_threshold(const wchar_t* input, int maximum, int previous, const wchar
 }
 } // namespace
 
-void Settings::load_ocr_engines() {
-    const auto combo = GetDlgItem(hwnd_, DefaultOcrEngine);
+void Settings::build_formula_settings(int top) {
+    label(L"默认公式引擎", L"Default formula engine", {38, top, 270, top + 28});
+    child(WC_COMBOBOXW, L"", {287, top + 1, 535, top + 186}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, DefaultFormulaEngine);
+    load_recognition_engines(OcrMode::Formula);
+    button(SimpleTexSettings, L"SimpleTex…", L"SimpleTex…", {544, top, 624, top + 28});
+    button(MathpixSettings, L"Mathpix…", L"Mathpix…", {630, top, 708, top + 28});
+    label(L"默认复制格式", L"Default LaTeX copy format", {38, top + 36, 270, top + 64});
+    const auto formats = formula_wrap_labels(prefs_);
+    choice(FormulaWrapId, {287, top + 37, 535, top + 187}, {formats[0], formats[1], formats[2], formats[3]},
+           static_cast<int>(prefs_.formula_wrap));
+}
+
+void Settings::load_recognition_engines(OcrMode mode) {
+    const bool formula = mode == OcrMode::Formula;
+    const auto combo = GetDlgItem(hwnd_, formula ? DefaultFormulaEngine : DefaultOcrEngine);
     if (!combo) return;
+    auto& keys = formula ? formula_engine_keys_ : ocr_engine_keys_;
+    const auto& preferred = formula ? prefs_.default_formula_engine : prefs_.default_ocr_engine;
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    ocr_engine_keys_.clear();
+    keys.clear();
     const auto offline = prefs_.label(L"Windows 离线", L"Windows offline");
     if (SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(offline)) < 0) return;
-    ocr_engine_keys_.emplace_back();
+    keys.emplace_back();
     size_t selected = 0;
-    for (auto& option : ocr_engine_options(prefs_, OcrMode::Text)) {
-        const auto index = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(option.name.c_str()));
-        if (index < 0) continue;
-        if (option.key == prefs_.default_ocr_engine) selected = ocr_engine_keys_.size();
-        ocr_engine_keys_.push_back(std::move(option.key));
+    for (auto& option : ocr_engine_options(prefs_, mode)) {
+        if (SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(option.name.c_str())) < 0) continue;
+        if (option.key == preferred) selected = keys.size();
+        keys.push_back(std::move(option.key));
     }
-    if (!selected && !prefs_.default_ocr_engine.empty()) {
+    if (!selected && !preferred.empty()) {
         const auto unavailable = prefs_.label(L"引擎不可用 · 使用离线", L"Unavailable · using offline");
         if (SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(unavailable)) >= 0) {
-            selected = ocr_engine_keys_.size();
-            ocr_engine_keys_.push_back(prefs_.default_ocr_engine);
+            selected = keys.size();
+            keys.push_back(preferred);
         }
     }
     SendMessageW(combo, CB_SETCURSEL, selected, 0);
 }
 
-void Settings::choose_default_ocr_engine(HWND combo) {
-    const auto selection = SendMessageW(combo, CB_GETCURSEL, 0, 0);
-    if (selection < 0 || static_cast<size_t>(selection) >= ocr_engine_keys_.size()) return;
-    const auto previous = std::exchange(prefs_.default_ocr_engine, ocr_engine_keys_[static_cast<size_t>(selection)]);
-    if (previous == prefs_.default_ocr_engine || prefs_.save()) return;
-    prefs_.default_ocr_engine = previous;
-    load_ocr_engines();
-    MessageBoxW(hwnd_, prefs_.label(L"无法保存默认识字引擎。", L"Couldn't save the default OCR engine."), L"WSnip", MB_OK | MB_ICONWARNING);
+bool Settings::recognition_option_command(int id, int notice, HWND control) {
+    if (id != DefaultOcrEngine && id != DefaultFormulaEngine && id != FormulaWrapId) return false;
+    if (notice != CBN_SELENDOK && (notice != CBN_SELCHANGE || SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0))) return true;
+    const auto selection = SendMessageW(control, CB_GETCURSEL, 0, 0);
+    if (selection < 0) return true;
+    if (id == FormulaWrapId) {
+        if (selection > static_cast<int>(FormulaWrap::DisplayBrackets)) return true;
+        const auto previous = std::exchange(prefs_.formula_wrap, static_cast<FormulaWrap>(selection));
+        if (previous == prefs_.formula_wrap || prefs_.save()) return true;
+        prefs_.formula_wrap = previous;
+        SendMessageW(control, CB_SETCURSEL, static_cast<int>(previous), 0);
+        MessageBoxW(hwnd_, prefs_.label(L"无法保存默认复制格式。", L"Couldn't save the default copy format."),
+                    L"WSnip", MB_OK | MB_ICONWARNING);
+        return true;
+    }
+    const bool formula = id == DefaultFormulaEngine;
+    const auto& keys = formula ? formula_engine_keys_ : ocr_engine_keys_;
+    if (static_cast<size_t>(selection) >= keys.size()) return true;
+    auto& preferred = formula ? prefs_.default_formula_engine : prefs_.default_ocr_engine;
+    const auto previous = std::exchange(preferred, keys[static_cast<size_t>(selection)]);
+    if (previous == preferred || prefs_.save()) return true;
+    preferred = previous;
+    load_recognition_engines(formula ? OcrMode::Formula : OcrMode::Text);
+    MessageBoxW(hwnd_, prefs_.label(L"无法保存默认识别引擎。", L"Couldn't save the default recognition engine."),
+                L"WSnip", MB_OK | MB_ICONWARNING);
+    return true;
 }
 
 void Settings::build_ocr_rules(int top) {

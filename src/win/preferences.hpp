@@ -5,6 +5,7 @@
 #include "win/image_io.hpp"
 #include "win/capture_watermark.hpp"
 #include "win/translation_profiles.hpp"
+#include "core/formula.hpp"
 #include "core/ocr.hpp"
 
 namespace wsnip::win {
@@ -56,6 +57,8 @@ struct Preferences {
     OcrAutoReview ocr_auto_review;
     OcrLanguage ocr_language{OcrLanguage::Profile};
     std::wstring default_ocr_engine;
+    std::wstring default_formula_engine;
+    FormulaWrap formula_wrap{FormulaWrap::DisplayDollar};
     TranslationProfiles translation_profiles;
     int input_translation_target{};
     bool selection_bubble{};

@@ -346,6 +346,71 @@ void default_ocr_engine_settings(bool chinese, bool desktop) {
     check(reloaded.default_ocr_engine.empty(), "Switch back to offline OCR and clear cloud opt-in");
 }
 
+void default_formula_settings(bool chinese, bool desktop) {
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    auto& service = prefs.translation_profiles.entries.front();
+    service.name = L"Fixture";
+    service.connection = {true, L"http://127.0.0.1:9/v1/chat/completions", L"vision-model"};
+    check(SUCCEEDED(CoCreateGuid(&service.connection.credential_scope)), "Assign a unique formula model ID");
+    wchar_t expected_key[39]{};
+    check(StringFromGUID2(service.connection.credential_scope, expected_key, 39) == 39, "Format the formula model ID");
+    const HotkeyRegistrations registered{};
+    Settings settings(nullptr, prefs, registered, [](Preferences) { return PreferenceChange{}; }, [] {});
+    check(settings.open(2), "Open formula settings");
+    const auto window = settings.window();
+    if (chinese) {
+        RECT bounds{};
+        GetWindowRect(window, &bounds);
+        const auto dpi = static_cast<int>(GetDpiForWindow(window));
+        bounds.right = bounds.left + MulDiv(bounds.right - bounds.left, 144, dpi);
+        bounds.bottom = bounds.top + MulDiv(bounds.bottom - bounds.top, 144, dpi);
+        SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&bounds));
+    }
+    const auto engine = GetDlgItem(window, DefaultFormulaEngine);
+    const auto format = GetDlgItem(window, FormulaWrapId);
+    check(engine && format && accessible_name(engine) == (chinese ? L"默认公式引擎" : L"Default formula engine") &&
+          accessible_name(format) == (chinese ? L"默认复制格式" : L"Default LaTeX copy format"),
+          "Expose localized formula settings names");
+    check(SendMessageW(engine, CB_GETCURSEL, 0, 0) == 0 && prefs.default_formula_engine.empty() &&
+          SendMessageW(engine, CB_GETCOUNT, 0, 0) >= 2 &&
+          SendMessageW(format, CB_GETCOUNT, 0, 0) == 4 && SendMessageW(format, CB_GETCURSEL, 0, 0) == 2,
+          "Use offline by default and show all four LaTeX formats");
+    check(GetNextDlgTabItem(window, format, FALSE) == GetDlgItem(window, InputTranslationTarget), "Keep the formula settings in the native Tab order");
+    const auto pick = [&](HWND control, int selected) {
+        check(SendMessageW(control, CB_SETCURSEL, selected, 0) == selected, "Choose an item from the formula list");
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(control), CBN_SELENDOK), reinterpret_cast<LPARAM>(control));
+    };
+    if (desktop && !chinese) {
+        SetForegroundWindow(window);
+        SetFocus(engine);
+        check(GetFocus() == engine, "Focus the default formula engine dropdown");
+        const auto post_key = [&](WPARAM key) {
+            check(PostMessageW(engine, WM_KEYDOWN, key, 1) && PostMessageW(engine, WM_KEYUP, key, 0xc0000001),
+                  "Send a key to the focused formula engine combo");
+        };
+        post_key(VK_F4);
+        check(until([&] { return SendMessageW(engine, CB_GETDROPPEDSTATE, 0, 0) != 0; }, window, &settings),
+              "Open the formula engine dropdown with F4");
+        post_key(VK_DOWN);
+        post_key(VK_RETURN);
+        check(until([&] { return prefs.default_formula_engine == expected_key; }, window, &settings),
+              "Choose a formula model through the native keyboard message route");
+    } else pick(engine, 1);
+    pick(format, 3);
+    Preferences reloaded;
+    reloaded.load();
+    check(reloaded.default_formula_engine == expected_key && reloaded.default_ocr_engine.empty() &&
+          reloaded.formula_wrap == FormulaWrap::DisplayBrackets, "Persist formula choices independently of text OCR");
+    service.connection.enabled = false;
+    check(settings.open(0) && settings.open(2), "Reopen settings after disabling the default model");
+    const auto missing = GetDlgItem(window, DefaultFormulaEngine);
+    check(caption(missing) == (chinese ? L"引擎不可用 · 使用离线" : L"Unavailable · using offline"), "Show the fallback for a disabled model");
+    pick(missing, 0);
+    reloaded.load();
+    check(reloaded.default_formula_engine.empty(), "Switch back to local formula recognition");
+}
+
 } // namespace
 
 int main() {
@@ -368,7 +433,9 @@ int main() {
         ocr_rules(true, desktop);
         default_ocr_engine_settings(false, desktop);
         default_ocr_engine_settings(true, desktop);
-        std::puts("Bilingual translation service and OCR settings passed at 100% and simulated 150% DPI");
+        default_formula_settings(false, desktop);
+        default_formula_settings(true, desktop);
+        std::puts("Bilingual translation service, OCR and formula settings passed at 100% and simulated 150% DPI");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

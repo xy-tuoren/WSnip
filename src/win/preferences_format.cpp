@@ -160,12 +160,14 @@ bool read_hotkeys(json::IJsonObject& object, const wchar_t* field, std::span<Hot
 } // namespace
 
 std::string encode_preferences(const Preferences& settings, PreferencesScope scope) {
-    if (settings.capture_radius_percent < 0 || settings.capture_radius_percent > 100 ||
+    if (settings.formula_wrap < FormulaWrap::Raw || settings.formula_wrap > FormulaWrap::DisplayBrackets ||
+        settings.capture_radius_percent < 0 || settings.capture_radius_percent > 100 ||
         settings.pin_glow_percent < 0 || settings.pin_glow_percent > 100 ||
         !valid_canvas_keys(settings.canvas_keys) || !valid_string(settings.image_template, image_template_limit) ||
         !valid_string(settings.watermark, watermark_text_limit) ||
         (scope == PreferencesScope::Local && (!valid_string(settings.folder.native(), 32767) ||
-         !valid_default_ocr_engine_key(settings.default_ocr_engine)))) return {};
+         !valid_recognition_engine_key(settings.default_ocr_engine, OcrMode::Text) ||
+         !valid_recognition_engine_key(settings.default_formula_engine, OcrMode::Formula)))) return {};
     JsonWriter output;
     output.number("appearance", settings.appearance);
     output.number("language", settings.language);
@@ -183,6 +185,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.boolean("ocrAutoTable", settings.ocr_auto_review.open_on_table);
     output.boolean("ocrAutoLargeRegion", settings.ocr_auto_review.open_on_large_region);
     output.number("ocrLanguage", settings.ocr_language);
+    output.number("formulaWrap", settings.formula_wrap);
     output.number("inputTranslationTarget", settings.input_translation_target);
     output.boolean("selectionBubble", settings.selection_bubble);
     output.number("shelfTrigger", settings.shelf_trigger);
@@ -201,6 +204,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     if (scope == PreferencesScope::Local) {
         output.string("folder", settings.folder.native());
         output.string("defaultOcrEngine", settings.default_ocr_engine);
+        output.string("defaultFormulaEngine", settings.default_formula_engine);
     }
     const std::span keys(settings.hotkeys);
     // Keep the original array readable by earlier builds, including after an update rollback.
@@ -281,6 +285,9 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         !optional(L"ocrAutoCharacters", [&] { return input.number(L"ocrAutoCharacters", 0, OcrAutoReview::character_limit, draft.ocr_auto_review.max_silent_characters); }) ||
         !optional(L"ocrAutoTable", [&] { return input.boolean(L"ocrAutoTable", draft.ocr_auto_review.open_on_table); }) ||
         !optional(L"ocrAutoLargeRegion", [&] { return input.boolean(L"ocrAutoLargeRegion", draft.ocr_auto_review.open_on_large_region); }) ||
+        !optional(L"formulaWrap", [&] {
+            return input.number(L"formulaWrap", 0, static_cast<int>(FormulaWrap::DisplayBrackets), draft.formula_wrap);
+        }) ||
         !optional(L"captureHistoryLimit", [&] { return input.number(L"captureHistoryLimit", 0, CaptureHistory::maximum, draft.capture_history_limit); }) ||
         !optional(L"notificationTenths", [&] { return input.number(L"notificationTenths", 0, maximum_notification_tenths, draft.notification_tenths); }) ||
         !optional(L"captureRadiusPercent", [&] { return input.number(L"captureRadiusPercent", 0, 100, draft.capture_radius_percent); }) ||
@@ -296,7 +303,10 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         if (path.is_absolute()) draft.folder = path;
         if (!optional(L"defaultOcrEngine", [&] {
             return input.string(L"defaultOcrEngine", ocr_engine_key_limit, draft.default_ocr_engine) &&
-                   valid_default_ocr_engine_key(draft.default_ocr_engine);
+                   valid_recognition_engine_key(draft.default_ocr_engine, OcrMode::Text);
+        }) || !optional(L"defaultFormulaEngine", [&] {
+            return input.string(L"defaultFormulaEngine", ocr_engine_key_limit, draft.default_formula_engine) &&
+                   valid_recognition_engine_key(draft.default_formula_engine, OcrMode::Formula);
         })) return false;
     }
     if (draft.image_template.empty()) draft.image_template = default_image_template;

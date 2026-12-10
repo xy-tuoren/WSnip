@@ -2,6 +2,7 @@
 #include "win/filename_settings.hpp"
 #include "win/formula_settings.hpp"
 #include "win/messages.hpp"
+#include "win/ocr_engine.hpp"
 #include "win/ocr_service_settings.hpp"
 #include "win/preferences_file.hpp"
 #include "win/release_check.hpp"
@@ -366,16 +367,18 @@ void Settings::build(bool keep_draft) {
             static_cast<int>(prefs_.ocr_presentation));
         label(L"默认识字引擎", L"Default OCR engine", {38, 145, 270, 173});
         child(WC_COMBOBOXW, L"", {287, 146, 535, 331}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, DefaultOcrEngine);
-        load_ocr_engines();
+        load_recognition_engines(OcrMode::Text);
         button(CloudOcrSettings, L"云识字服务…", L"Cloud OCR services…", {544, 145, 708, 173});
         label(L"离线识字语言", L"Offline OCR language", {38, 181, 260, 209});
         choice(OcrLanguageId, {287, 182, 535, 309}, {prefs_.label(L"跟随 Windows", L"Follow Windows"),
             prefs_.label(L"简体中文", L"Chinese (Simplified)"), L"English"}, static_cast<int>(prefs_.ocr_language));
-        label(L"选择云引擎后，识字会上传当前图片。按住 Alt 可临时切换展示方式。",
-              L"Cloud engines receive the OCR image. Hold Alt to switch presentation modes.", {38, 214, 703, 239});
+        label(L"默认云引擎会自动上传当前图片。按住 Alt 可临时切换识字展示方式。",
+              L"Default cloud engines receive images automatically. Hold Alt to switch OCR presentation.", {38, 214, 703, 239});
         const bool automatic = prefs_.ocr_presentation == OcrPresentation::Automatic;
         if (automatic) build_ocr_rules(245);
-        const int y = automatic ? 351 : 254;
+        const int formula_top = automatic ? 351 : 245;
+        build_formula_settings(formula_top);
+        const int y = formula_top + 72;
         label(L"快捷回填目标语言", L"Replace target language", {38, y, 271, y + 28});
         const auto target = child(WC_COMBOBOXW, L"", {287, y + 1, 535, y + 191},
                                   CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, InputTranslationTarget);
@@ -383,13 +386,9 @@ void Settings::build(bool keep_draft) {
         for (const auto& language : translation_languages)
             SendMessageW(target, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(language.zh, language.en)));
         SendMessageW(target, CB_SETCURSEL, prefs_.input_translation_target, 0);
-        label(L"绑定「翻译并替换」热键后，再按一次可取消正在进行的回填。",
-              L"Press the Translate and replace shortcut again to cancel a pending replacement.", {38, y + 30, 703, y + 58});
+        label(L"再按一次回填热键可取消。", L"Press the replace shortcut again to cancel.", {38, y + 33, 367, y + 61});
         check(SelectionBubbleId, L"划词后显示悬浮译标", L"Show a translation button after selecting text",
-              {38, y + 61, 703, y + 89}, prefs_.selection_bubble);
-        label(L"公式识别服务", L"Formula services", {38, y + 97, 271, y + 125});
-        button(SimpleTexSettings, L"SimpleTex…", L"SimpleTex…", {287, y + 97, 420, y + 125});
-        button(MathpixSettings, L"Mathpix…", L"Mathpix…", {433, y + 97, 566, y + 125});
+              {374, y + 33, 709, y + 61}, prefs_.selection_bubble);
     } else {
         build_translation_form(service, key);
     }
@@ -476,6 +475,7 @@ void Settings::command(int id, int notice, HWND control) {
     if (selected_tab_ == 1 && shortcut_command(id, notice)) return;
     if (notice == BN_CLICKED && (id == SimpleTexSettings || id == MathpixSettings)) {
         edit_formula_credentials(hwnd_, prefs_, id == SimpleTexSettings ? FormulaService::SimpleTex : FormulaService::Mathpix);
+        load_recognition_engines(OcrMode::Formula);
         return;
     }
     if (notice == BN_CLICKED && (id == ImportSettings || id == ExportSettings)) {
@@ -506,15 +506,11 @@ void Settings::command(int id, int notice, HWND control) {
     }
     if (notice == BN_CLICKED && id == CloudOcrSettings) {
         choose_ocr_service_settings(hwnd_, control, prefs_);
-        load_ocr_engines();
+        load_recognition_engines(OcrMode::Text);
         return;
     }
-    if (id == DefaultOcrEngine) {
-        if (notice == CBN_SELENDOK || (notice == CBN_SELCHANGE && !SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0)))
-            choose_default_ocr_engine(control);
-        return;
-    }
-    if (ocr_rule_command(id, notice, control) || model_settings_command(id, notice)) return;
+    if (recognition_option_command(id, notice, control) || ocr_rule_command(id, notice, control) ||
+        model_settings_command(id, notice)) return;
     if (id == InputTranslationTarget && notice == CBN_SELCHANGE) {
         const auto selected = SendMessageW(control, CB_GETCURSEL, 0, 0);
         if (selected >= 0 && selected <= static_cast<LRESULT>(std::size(translation_languages))) {

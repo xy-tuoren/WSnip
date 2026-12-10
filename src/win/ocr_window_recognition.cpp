@@ -122,8 +122,9 @@ void OcrWindow::start_next_recognition() {
     } else {
         const auto automatic = automatic_translation_;
         std::optional<RemoteOcrEngine> remote;
-        if (mode_ == OcrMode::Text && !screenshot_translation_entry_ && !prefs_.default_ocr_engine.empty()) {
-            refresh_engines(prefs_.default_ocr_engine);
+        const auto& preferred = mode_ == OcrMode::Formula ? prefs_.default_formula_engine : prefs_.default_ocr_engine;
+        if (!screenshot_translation_entry_ && !preferred.empty()) {
+            refresh_engines(preferred);
             if (const auto* selected = selected_engine()) remote = *selected;
         }
         start_recognition(std::move(remote), true);
@@ -305,7 +306,8 @@ void OcrWindow::finish_offline(OcrResult result, bool used_offline_fallback) {
         if (!latex.empty()) {
             SetWindowTextW(text_, latex.c_str());
             update_formula_preview();
-            status(L"离线基础识别 · 请对照原图核对", L"Basic offline recognition · check against the source");
+            if (used_offline_fallback) status(L"云公式识别失败 · 已用离线引擎", L"Cloud formula recognition failed · used offline OCR");
+            else status(L"离线基础识别 · 请对照原图核对", L"Basic offline recognition · check against the source");
         } else if (result.status == OcrStatus::Unavailable)
             status(L"安装 Windows 离线识字语言包后可识别公式", L"Install a Windows OCR language pack to recognize formulas");
         else status(L"离线引擎未识别出公式", L"Offline OCR found no formula");

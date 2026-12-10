@@ -12,6 +12,8 @@
 
 namespace wsnip::win {
 
+enum class OcrMode;
+
 class Settings {
 public:
     using ApplySettings = std::function<PreferenceChange(Preferences)>;
@@ -90,8 +92,9 @@ private:
     void translation_status(const wchar_t* zh, const wchar_t* en);
     void close();
     void build_ocr_rules(int top);
-    void load_ocr_engines();
-    void choose_default_ocr_engine(HWND combo);
+    void build_formula_settings(int top);
+    void load_recognition_engines(OcrMode mode);
+    bool recognition_option_command(int id, int notice, HWND control);
     bool ocr_rule_command(int id, int notice, HWND control);
     void build_shortcuts();
     void refresh_shortcuts();
@@ -113,6 +116,7 @@ private:
     HWND folder_{};
     HWND watermark_{};
     std::vector<std::wstring> ocr_engine_keys_;
+    std::vector<std::wstring> formula_engine_keys_;
     Preferences& prefs_;
     const HotkeyRegistrations& shortcut_registrations_;
     ApplySettings apply_settings_;

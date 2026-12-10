@@ -11,6 +11,7 @@
 #include <stdexcept>
 
 using namespace wsnip::win;
+using wsnip::FormulaWrap;
 
 namespace {
 void check(bool success, const char* message) {
@@ -52,6 +53,8 @@ void file_round_trip() {
     source.ocr_language = OcrLanguage::English;
     source.ocr_presentation = wsnip::OcrPresentation::Review;
     source.default_ocr_engine = L"custom";
+    source.default_formula_engine = L"mathpix";
+    source.formula_wrap = FormulaWrap::InlineDollar;
     source.ocr_auto_review = {0, 640, false, false};
     source.delay_seconds = 42;
     source.auto_snap = false;
@@ -87,6 +90,7 @@ void file_round_trip() {
     Preferences target;
     target.folder = LR"(C:\current-screenshots)";
     target.default_ocr_engine = L"baidu";
+    target.default_formula_engine = L"simpletex";
     target.translation_profiles.entries.front().connection.endpoint = L"https://current.example/models";
     check(import_preferences_file(file, target), "Read exported preferences");
     check(encode_preferences(target, PreferencesScope::Portable) == encode_preferences(source, PreferencesScope::Portable) &&
@@ -94,19 +98,21 @@ void file_round_trip() {
         target.capture_radius_percent == 72 && target.pin_glow_percent == 63 && target.hotkeys == source.hotkeys &&
         !target.hotkeys_enabled && target.delay_seconds == 42 &&
         target.shelf_trigger == ShelfTrigger::Hover && target.canvas_keys == source.canvas_keys &&
-        target.capture_history_limit == 80 && target.notification_tenths == 15 && target.ocr_auto_review == source.ocr_auto_review,
+        target.capture_history_limit == 80 && target.notification_tenths == 15 && target.ocr_auto_review == source.ocr_auto_review &&
+        target.formula_wrap == FormulaWrap::InlineDollar,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
     check(target.folder == LR"(C:\current-screenshots)" && target.default_ocr_engine == L"baidu" &&
-          target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
+          target.default_formula_engine == L"simpletex" && target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
         "Backup preserves the destination's local folder and unrelated service configuration");
     const auto plain = encode_preferences(source, PreferencesScope::Portable);
-    check(plain.find("private-source") == plain.npos && plain.find("folder") == plain.npos && plain.find("defaultOcrEngine") == plain.npos,
+    check(plain.find("private-source") == plain.npos && plain.find("folder") == plain.npos &&
+          plain.find("defaultOcrEngine") == plain.npos && plain.find("defaultFormulaEngine") == plain.npos,
           "Portable data contains no machine paths or service opt-ins");
     constexpr std::string_view shelf_field = "  \"shelfTrigger\": 1,\n";
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
     for (const auto* field : {"watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent", "pinGlowPercent",
-                              "captureHistoryLimit", "notificationTenths", "ocrAutoLines", "ocrAutoCharacters", "ocrAutoTable", "ocrAutoLargeRegion"}) {
+                              "captureHistoryLimit", "notificationTenths", "ocrAutoLines", "ocrAutoCharacters", "ocrAutoTable", "ocrAutoLargeRegion", "formulaWrap"}) {
         const auto start = legacy.find(std::string("  \"") + field + "\": ");
         legacy.erase(start, legacy.find('\n', start) - start + 1);
     }
@@ -122,11 +128,12 @@ void file_round_trip() {
     check(decode_preferences(legacy, PreferencesScope::Portable, target) && target.shelf_trigger == ShelfTrigger::Manual &&
         target.watermark_preset == WatermarkPreset{} && target.watermark == source.watermark && target.capture_radius_percent == 0 &&
         target.pin_glow_percent == default_pin_glow && target.capture_history_limit == 80 && target.notification_tenths == 15 &&
-        target.ocr_auto_review == source.ocr_auto_review,
+        target.ocr_auto_review == source.ocr_auto_review && target.formula_wrap == FormulaWrap::InlineDollar,
         "Older backups preserve active capture and recognition settings");
     Preferences fresh;
     check(decode_preferences(legacy, PreferencesScope::Portable, fresh) && fresh.capture_history_limit == CaptureHistory::capacity &&
-        fresh.notification_tenths == default_notification_tenths && fresh.ocr_auto_review == wsnip::OcrAutoReview{},
+        fresh.notification_tenths == default_notification_tenths && fresh.ocr_auto_review == wsnip::OcrAutoReview{} &&
+        fresh.formula_wrap == FormulaWrap::DisplayDollar && fresh.default_formula_engine.empty(),
         "On a fresh install a legacy backup uses the defaults");
     check(target.hotkeys_enabled && target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] == Hotkey{MOD_ALT, 'E'} &&
           target.hotkeys[0] == source.hotkeys[0] && target.canvas_keys == current_canvas_keys,
@@ -237,6 +244,8 @@ void registry_round_trip() {
     prefs.notification_tenths = 0;
     prefs.ocr_auto_review = {7, 0, false, true};
     prefs.default_ocr_engine = L"{B38A2C17-1A63-4CBD-9554-104A6BE7D63A}";
+    prefs.default_formula_engine = L"mathpix";
+    prefs.formula_wrap = FormulaWrap::DisplayBrackets;
     prefs.watermark_preset = {WatermarkMode::Tiled, 69, 54, true};
     check(prefs.save(), "Persist a complete settings snapshot");
     Preferences reloaded;
@@ -244,8 +253,15 @@ void registry_round_trip() {
     check(reloaded.delay_seconds == 27 && reloaded.folder == prefs.folder && reloaded.hotkeys == prefs.hotkeys &&
         reloaded.shelf_trigger == ShelfTrigger::Always && reloaded.watermark_preset == prefs.watermark_preset &&
         reloaded.canvas_keys == prefs.canvas_keys && reloaded.capture_history_limit == 0 && reloaded.notification_tenths == 0 &&
-        reloaded.ocr_auto_review == prefs.ocr_auto_review && reloaded.default_ocr_engine == prefs.default_ocr_engine,
+        reloaded.ocr_auto_review == prefs.ocr_auto_review && reloaded.default_ocr_engine == prefs.default_ocr_engine &&
+        reloaded.default_formula_engine == prefs.default_formula_engine && reloaded.formula_wrap == prefs.formula_wrap,
         "Current settings are restored as a unit, with local directory preserved");
+    auto wrong_vendor = encode_preferences(prefs, PreferencesScope::Local);
+    const auto formula_engine = wrong_vendor.find("mathpix");
+    check(formula_engine != wrong_vendor.npos, "Include the selected formula service in local preferences");
+    wrong_vendor.replace(formula_engine, 7, "tencent");
+    check(!decode_preferences(wrong_vendor, PreferencesScope::Local, reloaded) && reloaded.default_formula_engine == L"mathpix",
+          "A text-only cloud service is rejected as a formula default");
     reloaded.language = Language::English;
     check(checks_for_updates_on_open() && set_checks_for_updates_on_open(false) && !checks_for_updates_on_open(),
         "Saving ordinary preferences preserves the independent network opt-in");

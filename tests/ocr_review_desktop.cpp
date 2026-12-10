@@ -777,6 +777,64 @@ void default_cloud_ocr(HWND owner, Point anchor, bool desktop) {
           "A removed default engine uses offline OCR");
 }
 
+void default_formula_recognition(HWND owner, Point anchor, bool desktop) {
+    const auto image = sample(L"12 + 34 = 46");
+    const auto offline = formula_latex(join_ocr_lines(std::async(std::launch::async, [&] { return recognize_formula(image); }).get().lines));
+    check(!offline.empty(), "Recognize a local equation for the formula fallback fixture");
+    const auto request = [](std::string_view raw) {
+        return raw.starts_with("POST /default-formula HTTP/") && raw.find("Transcribe the visible mathematical notation") != raw.npos &&
+               raw.find("data:image/png;base64,") != raw.npos;
+    };
+    LoopbackHttp server(std::vector<LoopbackHttp::Exchange>{
+        {[](SOCKET socket) {
+            write_all(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n");
+            write_all(socket, R"({"choices":[{"message":{"content":"$$ x^{2} + y^{2} = z^{2} $$"},"finish_reason":"stop"}]})");
+        }, request},
+        {[](SOCKET socket) {
+            write_all(socket, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }, request},
+    });
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.formula_wrap = FormulaWrap::InlineDollar;
+    auto& model = prefs.translation_profiles.entries.front().connection;
+    model = {true, server.origin() + L"/default-formula", L"formula-fixture"};
+    check(SUCCEEDED(CoCreateGuid(&model.credential_scope)), "Assign the loopback model its own credential scope");
+    wchar_t model_key[39]{};
+    check(StringFromGUID2(model.credential_scope, model_key, 39) == 39, "Format the loopback formula model ID");
+    BriefNotice notice;
+    auto flow = OcrTextFlow::Lines;
+    OcrWindow panel(owner, prefs, notice, flow, OcrMode::Formula);
+    check(panel.open(image, anchor, false), "Open formula review before opting into a remote default");
+    const auto window = panel.window();
+    const auto editor = child(window, L"Edit");
+    const auto engine = child(window, L"ComboBox");
+    const auto format = child(window, L"ComboBox", nullptr, engine);
+    check(wait_for(panel, [&] { return caption(editor) == offline; }) && server.request_count() == 0 &&
+          SendMessageW(format, CB_GETCURSEL, 0, 0) == 1, "Use local formula recognition and honor the preferred copy format");
+    prefs.default_formula_engine = model_key;
+    constexpr std::wstring_view cloud = L"x^{2} + y^{2} = z^{2}";
+    check(panel.open(image, anchor, false) && wait_for(panel, [&] { return caption(editor) == cloud; }) &&
+          server.request_count() == 1 && SendMessageW(engine, CB_GETCURSEL, 0, 0) == 1, "Automatically recognize with the opted-in formula model");
+    check(panel.open(image, anchor, false) && wait_for(panel, [&] { return caption(editor) == offline; }) &&
+          server.request_count() == 2 && SendMessageW(engine, CB_GETCURSEL, 0, 0) == 0, "Fall back after the default formula model fails");
+    server.join();
+    model.enabled = false;
+    check(panel.open(image, anchor, false) && wait_for(panel, [&] { return caption(editor) == offline; }) &&
+          server.request_count() == 2 && SendMessageW(engine, CB_GETCURSEL, 0, 0) == 0, "Stay offline if the preferred formula model is disabled");
+    if (!desktop) return;
+    set_text(editor, cloud);
+    SendMessageW(format, CB_SETCURSEL, 3, 0);
+    const auto copy = child(window, L"Button", L"Copy LaTeX");
+    const auto sequence = GetClipboardSequenceNumber();
+    SendMessageW(copy, BM_CLICK, 0, 0);
+    Preferences reloaded;
+    reloaded.load();
+    check(GetClipboardSequenceNumber() != sequence && clipboard_text(owner) == wrap_formula(cloud, FormulaWrap::DisplayBrackets) &&
+          panel.ready_to_release() && reloaded.formula_wrap == FormulaWrap::DisplayBrackets,
+          "Copy using LaTeX display brackets, close the formula panel and remember the format");
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -812,6 +870,7 @@ int main(int argc, char* argv[]) {
         reflow_translation(owner, anchor);
         backup_translation_review(owner, anchor);
         default_cloud_ocr(owner, anchor, !messages_only);
+        default_formula_recognition(owner, anchor, !messages_only);
         DestroyWindow(owner);
         std::puts(messages_only ? "OCR review passed layout, streaming, automatic translation, backup and cached handoff via window messages"
                                : "OCR review passed layout, editing, keyboard, MSAA, streaming, parallel results, automatic translation, backup, cancellation and cached handoff");

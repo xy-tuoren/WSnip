@@ -23,7 +23,7 @@ inline constexpr UINT ocr_translation_done = WM_APP + 74;
 class OcrWindow {
 public:
     using ReviewAction = std::function<OcrWindow&(OcrWindow&)>;
-    OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, OcrTextFlow& preferred_flow, OcrMode mode = OcrMode::Text,
+    OcrWindow(HWND host, Preferences& prefs, BriefNotice& notice, OcrTextFlow& preferred_flow, OcrMode mode = OcrMode::Text,
               ReviewAction review_action = {});
     ~OcrWindow();
     static OcrReviewDecision presentation(const Preferences& prefs, const Image& image, Point anchor, bool alternate,
@@ -133,7 +133,7 @@ private:
     void stop_speech();
 
     HWND host_;
-    const Preferences& prefs_;
+    Preferences& prefs_;
     BriefNotice& notice_;
     OcrTextFlow& preferred_flow_;
     OcrMode mode_;
