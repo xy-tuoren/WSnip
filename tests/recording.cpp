@@ -54,6 +54,27 @@ void clip_timeline() {
     check(!brief.trim(0, true, 5) && !brief.split(2) && brief.duration() == 5, "Very short captures remain valid");
 }
 
+void clip_steps() {
+    constexpr int64_t ms = media_second / 1000;
+    ClipTimeline clip(4000 * ms);
+    check(clip.step(0, true, false, ClipSpeed::Normal) == 100 * ms &&
+          clip.step(800 * ms, false, true, ClipSpeed::Half) == 300 * ms &&
+          clip.step(3000 * ms, true, true, ClipSpeed::Double) == 4000 * ms,
+          "Short and one-second MP4 steps use output speed and clamp to the retained timeline");
+    constexpr std::array<int64_t, 6> frames{0, 20 * ms, 200 * ms, 1000 * ms, 2400 * ms, 4000 * ms};
+    check(clip.step(0, true, false, ClipSpeed::Double, frames) == 50 * ms &&
+          clip.step(200 * ms, true, false, ClipSpeed::Double, frames) == 1000 * ms &&
+          clip.step(4000 * ms, false, false, ClipSpeed::Normal, frames) == 2400 * ms,
+          "GIF stepping uses the displayed frame delay in either direction with a 50ms minimum");
+    check(clip.split(1000 * ms) && clip.split(2400 * ms) && clip.erase(1) &&
+          clip.step(1000 * ms, true, false, ClipSpeed::Normal, frames) == 2600 * ms &&
+          clip.step(1000 * ms, false, true, ClipSpeed::Half, frames) == 500 * ms,
+          "Resolve a cut to the retained source frame before stepping across a removed span");
+    constexpr int64_t limit = std::numeric_limits<int64_t>::max();
+    check(ClipTimeline(limit).step(limit - 1, true, true, ClipSpeed::Double) == limit &&
+          ClipTimeline{}.step(0, false, true, ClipSpeed::Normal) == 0, "Stepping clamps empty and very long timelines safely");
+}
+
 void clip_speed() {
     check(clip_output_time(10 * media_second, ClipSpeed::Half) == 20 * media_second &&
           clip_output_time(10 * media_second, ClipSpeed::Double) == 5 * media_second &&
@@ -356,6 +377,7 @@ int main(int argc, char** argv) {
     try {
         recording_controls();
         clip_timeline();
+        clip_steps();
         clip_speed();
         clip_audio_tempo();
         clip_crop();

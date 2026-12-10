@@ -214,8 +214,9 @@ HRESULT GifClipReader::open(const std::filesystem::path& file, std::stop_token s
     if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return E_INVALIDARG;
     info_.size = {static_cast<int>(width), static_cast<int>(height)};
     info_.fps = 16;
-    times_.reserve(static_cast<size_t>(frames) + 1);
-    times_.push_back(0);
+    auto times = std::make_shared<std::vector<int64_t>>();
+    times->reserve(static_cast<size_t>(frames) + 1);
+    times->push_back(0);
     for (UINT i = 0; i < frames; ++i) {
         if (stop.stop_requested()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         ComPtr<IWICBitmapFrameDecode> tile;
@@ -225,16 +226,18 @@ HRESULT GifClipReader::open(const std::filesystem::path& file, std::stop_token s
         // assembling delta tiles onto the wrong background.
         if (metadata(*metadata_reader.Get(), L"/grctlext/Disposal", 0) > 1) return E_INVALIDARG;
         const auto delay = std::max<int64_t>(1, metadata(*metadata_reader.Get(), L"/grctlext/Delay", 10));
-        times_.push_back(times_.back() + delay * (media_second / 100));
+        times->push_back(times->back() + delay * (media_second / 100));
     }
-    info_.duration = times_.back();
+    info_.duration = times->back();
+    times_ = std::move(times);
     image_ = Image(info_.size.x, info_.size.y);
     return frame(0, stop) ? S_OK : E_FAIL;
 }
 
 size_t GifClipReader::frame_index(int64_t time) const {
+    if (!count()) return 0;
     time = std::clamp<int64_t>(time, 0, info_.duration - 1);
-    return static_cast<size_t>(std::upper_bound(times_.begin(), times_.end(), time) - times_.begin() - 1);
+    return static_cast<size_t>(std::upper_bound(times_->begin(), times_->end(), time) - times_->begin() - 1);
 }
 
 bool GifClipReader::frame(size_t index, std::stop_token stop) {

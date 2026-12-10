@@ -6,6 +6,7 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <filesystem>
+#include <memory>
 #include <stop_token>
 
 namespace wsnip::win {
@@ -67,8 +68,9 @@ public:
     bool frame_at(int64_t time, std::stop_token stop = {}) { return frame(frame_index(time), stop); }
     bool frame(size_t index, std::stop_token stop = {});
     size_t frame_index(int64_t time) const;
-    int64_t start(size_t index) const { return times_[index]; }
-    size_t count() const { return times_.empty() ? 0 : times_.size() - 1; }
+    int64_t start(size_t index) const { return (*times_)[index]; }
+    size_t count() const { return times_ ? times_->size() - 1 : 0; }
+    std::shared_ptr<const std::vector<int64_t>> frame_times() const { return times_; }
     const ClipInfo& info() const { return info_; }
     const Image& image() const { return image_; }
 
@@ -77,7 +79,7 @@ private:
     ComPtr<IWICBitmapDecoder> decoder_;
     ComPtr<IWICImagingFactory> wic_;
     ClipInfo info_;
-    std::vector<int64_t> times_;
+    std::shared_ptr<const std::vector<int64_t>> times_;
     std::vector<uint32_t> tile_pixels_;
     Image image_;
     int64_t current_{-1};

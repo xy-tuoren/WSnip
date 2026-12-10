@@ -115,6 +115,7 @@ HRESULT ClipPreviewWorker::run(HWND window, const std::filesystem::path& path, R
     {
         std::lock_guard lock(mutex_);
         result_.info = reader.info();
+        result_.gif_frame_times = reader.frame_times();
         result_.frame = std::move(first);
         notify(window);
     }

@@ -3,6 +3,7 @@
 #include "core/recording.hpp"
 
 #include <limits>
+#include <span>
 
 namespace wsnip {
 
@@ -65,6 +66,8 @@ public:
     const std::vector<ClipRange>& ranges() const { return clips_; }
     ClipRange edited_range(size_t index) const;
     ClipPosition position(int64_t edited_time) const;
+    int64_t step(int64_t edited_time, bool forward, bool one_second, ClipSpeed speed,
+                 std::span<const int64_t> gif_frame_times = {}) const;
     bool can_split(int64_t edited_time) const;
     bool split(int64_t edited_time);
     bool erase(size_t index);

@@ -30,7 +30,7 @@ private:
         Undo, Redo, Split, Delete, Crop, Snapshot, Play, Mute, Reset, Save, CopyClip,
         Seek, Start, End, Status, SeekLabel, StartLabel, EndLabel,
         FormatLabel, OutputFormat, QualityLabel, GifQuality, SpeedLabel, Speed,
-        CropFree, CropWide, CropStandard, CropSquare, CropReset, CropCancel, CropApply, Count
+        CropFree, CropWide, CropStandard, CropSquare, CropReset, CropCancel, CropApply, StepBack, StepForward, Count
     };
     enum class Drag { None, Start, End, Playhead };
     enum class FrameOutput { Copy, Pin };
@@ -80,6 +80,7 @@ private:
     void commit_gesture();
     void edit_segments(Control command);
     void seek(int64_t time, std::optional<size_t> segment = {});
+    void step_playhead(bool forward, bool one_second);
     void send_pending_seek();
     void playback_failed();
     void play_pause();

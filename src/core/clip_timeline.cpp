@@ -30,6 +30,21 @@ ClipPosition ClipTimeline::position(int64_t edited_time) const {
     return {};
 }
 
+int64_t ClipTimeline::step(int64_t edited_time, bool forward, bool one_second, ClipSpeed speed,
+                           std::span<const int64_t> gif_frame_times) const {
+    const auto length = duration();
+    const auto at = std::clamp(edited_time, int64_t{0}, length);
+    auto delta = clip_source_time(one_second ? media_second : media_second / 10, speed);
+    // The GIF index includes a final end timestamp. Like MSnip, use the
+    // displayed frame's delay in either direction, independent of playback speed.
+    if (!one_second && gif_frame_times.size() > 2) {
+        const auto next = std::upper_bound(gif_frame_times.begin(), gif_frame_times.end(), position(at).source);
+        if (next != gif_frame_times.begin() && next != gif_frame_times.end())
+            delta = std::max<int64_t>(media_second / 20, *next - *(next - 1));
+    }
+    return forward ? at + std::min(delta, length - at) : at - std::min(delta, at);
+}
+
 bool ClipTimeline::can_split(int64_t edited_time) const {
     if (clips_.empty() || clips_.size() >= max_segments) return false;
     const auto at = position(edited_time);

@@ -131,6 +131,7 @@ bool ClipEditor::controls() {
         !slider(End, EndLabel, prefs_.label(L"结束", L"End")) ||
         !slider(Seek, SeekLabel, prefs_.label(L"播放位置", L"Playhead"))) return false;
     for (auto [id, zh, en] : {std::tuple{Play, L"播放", L"Play"},
+            {StepBack, L"后退一步", L"Step back"}, {StepForward, L"前进一步", L"Step forward"},
             {Reset, L"还原", L"Reset"}, {Save, L"保存…", L"Save…"}, {CopyClip, L"复制剪辑版", L"Copy edited clip"}}) {
         if (!make_control(id, L"BUTTON", prefs_.label(zh, en), WS_TABSTOP | BS_PUSHBUTTON)) return false;
     }
@@ -183,10 +184,16 @@ void ClipEditor::layout() {
     place(controls_[SeekLabel], {edge, timeline_.bottom + s(26), edge + s(66), timeline_.bottom + s(46)});
     place(controls_[Seek], {edge + s(68), timeline_.bottom + s(24), width - edge, timeline_.bottom + s(49)});
     place(controls_[Status], {edge, footer - s(19), width - edge, footer});
-    place(controls_[Play], {edge, footer, edge + s(64), footer + s(29)});
-    place(controls_[Reset], {edge + s(70), footer, edge + s(127), footer + s(29)});
-    place(controls_[Save], {width - edge - s(201), footer, width - edge - s(125), footer + s(29)});
-    place(controls_[CopyClip], {width - edge - s(119), footer, width - edge, footer + s(29)});
+    int offset = 0;
+    for (auto [id, span] : {std::pair{Play, 54}, {StepBack, 67}, {StepForward, 84}, {Reset, 49}}) {
+        place(controls_[id], {edge + s(offset), footer, edge + s(offset + span), footer + s(29)});
+        offset += span + 4;
+    }
+    const bool compact = width < s(520);
+    const int copy_width = compact ? 100 : 119, save_width = compact ? 56 : 76;
+    const int copy_left = width - edge - s(copy_width);
+    place(controls_[Save], {copy_left - s(6 + save_width), footer, copy_left - s(6), footer + s(29)});
+    place(controls_[CopyClip], {copy_left, footer, width - edge, footer + s(29)});
     resize_preview();
     InvalidateRect(window_, nullptr, FALSE);
     InvalidateRect(viewport_, nullptr, FALSE);
@@ -281,7 +288,7 @@ void ClipEditor::update() {
     if (!controls_[Status]) return;
     EnableWindow(controls_[Play], can_play_ && ready_ && !busy_ && !cropping_);
     EnableWindow(controls_[Seek], ready_ && !busy_);
-    for (auto id : {Start, End, Reset}) EnableWindow(controls_[id], ready_ && !busy_ && !cropping_);
+    for (auto id : {Start, End, Reset, StepBack, StepForward}) EnableWindow(controls_[id], ready_ && !busy_ && !cropping_);
     EnableWindow(controls_[Save], (ready_ || preview_error_) && !busy_ && !cropping_);
     EnableWindow(controls_[CopyClip], (ready_ || preview_error_) && !busy_ && !cropping_);
     EnableWindow(controls_[Undo], !undo_.empty() && !busy_);
@@ -407,6 +414,14 @@ void ClipEditor::edit_segments(Control command) {
         seek(0);
     }
     remember(std::move(prior));
+}
+
+void ClipEditor::step_playhead(bool forward, bool one_second) {
+    if (!ready_ || busy_ || closing_ || cropping_ || drag_ != Drag::None) return;
+    pause();
+    std::span<const int64_t> frame_times;
+    if (previews_.gif_frame_times) frame_times = *previews_.gif_frame_times;
+    seek(edit_timeline_.step(playhead_, forward, one_second, export_options_.speed, frame_times));
 }
 
 void ClipEditor::seek(int64_t time, std::optional<size_t> segment) {
@@ -586,6 +601,12 @@ bool ClipEditor::route(MSG& message) {
         const bool control = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         const bool repeat = (message.lParam & (1L << 30)) != 0;
+        if (!control && GetKeyState(VK_MENU) >= 0 && (message.wParam == VK_LEFT || message.wParam == VK_RIGHT) &&
+            message.hwnd != controls_[Start] && message.hwnd != controls_[End] && message.hwnd != controls_[OutputFormat] &&
+            message.hwnd != controls_[GifQuality] && message.hwnd != controls_[Speed]) {
+            step_playhead(message.wParam == VK_RIGHT, shift);
+            return true;
+        }
         if (control && message.wParam == 'B') { if (!repeat) edit_segments(Split); return true; }
         if (control && message.wParam == 'Z') { edit_segments(shift ? Redo : Undo); return true; }
         if (control && message.wParam == 'Y') { edit_segments(Redo); return true; }
@@ -705,6 +726,7 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (HIWORD(wp) != BN_CLICKED) break;
         switch (LOWORD(wp) - button_base) {
         case Play: play_pause(); return 0;
+        case StepBack: case StepForward: step_playhead(LOWORD(wp) - button_base == StepForward, GetKeyState(VK_SHIFT) < 0); return 0;
         case Mute: change_output(Mute); return 0;
         case Undo: case Redo: case Split: case Delete: case Reset:
             edit_segments(static_cast<Control>(LOWORD(wp) - button_base));

@@ -12,6 +12,7 @@ inline constexpr size_t clip_thumbnail_count = 8;
 
 struct ClipPreviews {
     std::optional<ClipInfo> info;
+    std::shared_ptr<const std::vector<int64_t>> gif_frame_times;
     std::shared_ptr<const Image> frame;
     std::array<std::shared_ptr<const Image>, clip_thumbnail_count> thumbnails;
     HRESULT status{S_OK};
