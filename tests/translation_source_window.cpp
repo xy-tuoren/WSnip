@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <oleacc.h>
 
+void rich_edit_undo_tests();
+
 namespace {
 using namespace wsnip;
 using namespace wsnip::tests;
@@ -355,6 +357,7 @@ int main(int argc, char**) {
         check(set_result_window_pinned(ResultWindowKind::TextTranslation, true), "Keep the isolated test panel open");
         const auto owner = CreateWindowExW(0, L"STATIC", L"WSnip test", WS_OVERLAPPED, 0, 0, 10, 10, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         check(owner != nullptr, "Create the test owner");
+        if (!keyboard) rich_edit_undo_tests();
         direction_cases();
         exercise(owner, keyboard);
         swap_in_window(owner, keyboard);

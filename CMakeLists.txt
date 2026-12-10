@@ -350,7 +350,7 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipOcrReviewTests PROPERTIES TIMEOUT 55 SKIP_RETURN_CODE 77 LABELS desktop)
     add_test(NAME WSnipOcrReviewMessageTests COMMAND WSnipOcrReviewTests --messages-only)
     set_tests_properties(WSnipOcrReviewMessageTests PROPERTIES TIMEOUT 55)
-    add_executable(WSnipTextFormatTests tests/translation_source_window.cpp ${wsnip_translation_window_sources}
+    add_executable(WSnipTextFormatTests tests/translation_source_window.cpp tests/translation_richedit.cpp ${wsnip_translation_window_sources}
         src/win/result_window_pin.cpp src/win/brief_notice.cpp)
     target_link_libraries(WSnipTextFormatTests PRIVATE wsnip_win comctl32 comdlg32 oleacc ws2_32)
     if(MINGW)

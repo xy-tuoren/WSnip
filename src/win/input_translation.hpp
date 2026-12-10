@@ -17,19 +17,20 @@ public:
     void cancel();
 
 private:
-    enum class Outcome { Complete, Canceled, Unavailable, TooLong, Changed, Failed, InvalidText, OfflineUnavailable, UnsupportedLanguage };
+    enum class Outcome { Complete, Canceled, Unavailable, TooLong, Changed, Failed, InvalidText, PreserveUndo, OfflineUnavailable, UnsupportedLanguage };
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     void notice(const wchar_t* zh, const wchar_t* en, bool active);
     void dismiss();
     void run(HWND foreground, HWND focused_control, const NamedTranslationProfile& service, const NamedTranslationProfile* backup,
              int target, std::stop_token stop);
 
-    HWND host_{}, window_{}, caption_{}, cancel_{};
+    HWND host_{}, window_{}, caption_{}, action_{};
     HFONT font_{};
     Point anchor_{};
     bool chinese_{};
     Outcome outcome_{Outcome::Failed};
     std::optional<TranslationHistoryEntry> record_;
+    std::wstring copy_result_;
     std::jthread worker_;
 };
 

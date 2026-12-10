@@ -1,6 +1,7 @@
 #include "win/input_translation.hpp"
 
 #include "win/screen.hpp"
+#include "win/shelf_items.hpp"
 #include "win/selection_view.hpp"
 #include "win/translation_selection.hpp"
 
@@ -10,7 +11,7 @@ namespace wsnip::win {
 namespace {
 constexpr auto notice_class = L"WSnip.InputTranslation";
 constexpr UINT_PTR dismiss_timer = 1;
-constexpr int cancel_button = 1;
+constexpr int action_button = 1;
 
 int language_for(std::wstring_view text, int target) {
     if (target > 0 && target <= static_cast<int>(std::size(translation_languages))) return target - 1;
@@ -63,7 +64,7 @@ void InputTranslation::invoke(HWND host, HWND foreground, Point anchor, const Pr
 void InputTranslation::cancel() {
     if (!worker_.request_stop()) return;
     if (caption_) SetWindowTextW(caption_, chinese_ ? L"正在取消…" : L"Canceling…");
-    if (cancel_) EnableWindow(cancel_, FALSE);
+    if (action_) EnableWindow(action_, FALSE);
 }
 
 void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTranslationProfile& service,
@@ -86,9 +87,11 @@ void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTra
     if (result.status != TranslateStatus::Complete) { outcome_ = Outcome::Failed; return; }
     if (GetForegroundWindow() != foreground) { outcome_ = Outcome::Changed; return; }
     const auto& completed = used_backup ? *backup : service;
-    switch (replace_selection(*selection, nullptr, translated, stop)) {
+    const auto replaced = replace_selection(*selection, nullptr, translated, stop);
+    switch (replaced) {
     case ReplaceSelectionStatus::Complete:
-        outcome_ = Outcome::Complete;
+    case ReplaceSelectionStatus::PreserveUndo:
+        outcome_ = replaced == ReplaceSelectionStatus::Complete ? Outcome::Complete : Outcome::PreserveUndo;
         record_ = TranslationHistoryEntry{std::wstring(original), TextTask::Translate, 0, to,
                                           {{completed.connection.credential_scope, completed.display_name(chinese_), std::move(translated)}}};
         break;
@@ -103,11 +106,15 @@ void InputTranslation::finish(TranslationHistory& history) {
     if (!worker_.joinable()) return;
     worker_.join();
     if (record_) {
+        if (outcome_ == Outcome::PreserveUndo) copy_result_ = record_->results.front().text;
         history.record(std::move(*record_));
         record_.reset();
     }
     switch (outcome_) {
     case Outcome::Complete: notice(L"已替换原文。", L"Text replaced.", false); break;
+    case Outcome::PreserveUndo:
+        notice(L"已保留撤销记录。译文也在翻译历史中。",
+               L"Undo history preserved. Translation saved in history.", false); break;
     case Outcome::Canceled: dismiss(); break;
     case Outcome::Unavailable: notice(L"请在支持的可编辑输入框内使用。", L"Use this shortcut in a supported editable field.", false); break;
     case Outcome::TooLong: notice(L"文字太长，请选中一段再试。", L"Select a shorter passage and try again.", false); break;
@@ -141,37 +148,43 @@ void InputTranslation::notice(const wchar_t* zh, const wchar_t* en, bool active)
         if (!CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, notice_class, L"WSnip", WS_POPUP | WS_BORDER,
                              x, y, width, height, host_, nullptr, instance, this)) return;
         set_excluded_from_capture(window_);
-        const int edge = unit(12), cancel_width = unit(75), button_height = unit(30);
+        const int edge = unit(12), button_width = unit(75), button_height = unit(30);
         caption_ = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, edge, unit(10), width - edge * 2, height - unit(14),
                                  window_, nullptr, instance, nullptr);
-        cancel_ = CreateWindowW(L"BUTTON", chinese_ ? L"取消" : L"Cancel", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                width - edge - cancel_width, (height - button_height) / 2, cancel_width, button_height,
-                                window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(cancel_button)), instance, nullptr);
-        if (!caption_ || !cancel_) { dismiss(); return; }
+        action_ = CreateWindowW(L"BUTTON", chinese_ ? L"取消" : L"Cancel", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                width - edge - button_width, (height - button_height) / 2, button_width, button_height,
+                                window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(action_button)), instance, nullptr);
+        if (!caption_ || !action_) { dismiss(); return; }
         font_ = CreateFontW(-unit(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
         if (font_) {
             SendMessageW(caption_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
-            SendMessageW(cancel_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
+            SendMessageW(action_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
         }
     }
     RECT bounds{}, button{};
     GetClientRect(window_, &bounds);
-    GetWindowRect(cancel_, &button);
+    GetWindowRect(action_, &button);
     const int dpi = monitor_dpi(anchor_);
     const int margin = dip(12, dpi);
-    const int right = bounds.right - margin - (active ? button.right - button.left + margin : 0);
+    const bool button_visible = active || !copy_result_.empty();
+    const int right = bounds.right - margin - (button_visible ? button.right - button.left + margin : 0);
     SetWindowPos(caption_, nullptr, margin, dip(10, dpi), std::max(1, right - margin), bounds.bottom - margin,
                  SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowTextW(caption_, chinese_ ? zh : en);
-    ShowWindow(cancel_, active ? SW_SHOWNA : SW_HIDE);
+    if (!copy_result_.empty()) {
+        SetWindowTextW(action_, chinese_ ? L"复制译文" : L"Copy");
+        EnableWindow(action_, TRUE);
+    }
+    ShowWindow(action_, button_visible ? SW_SHOWNA : SW_HIDE);
     ShowWindow(window_, SW_SHOWNOACTIVATE);
-    if (!active && !SetTimer(window_, dismiss_timer, 3200, nullptr)) dismiss();
+    if (!active && !SetTimer(window_, dismiss_timer, copy_result_.empty() ? 3200 : 12000, nullptr)) dismiss();
 }
 
 void InputTranslation::dismiss() {
+    std::wstring{}.swap(copy_result_);
     if (window_) DestroyWindow(window_);
     if (font_) DeleteObject(font_);
-    caption_ = cancel_ = nullptr;
+    caption_ = action_ = nullptr;
     font_ = nullptr;
 }
 
@@ -186,8 +199,10 @@ LRESULT CALLBACK InputTranslation::dispatch(HWND window, UINT message, WPARAM wp
     switch (message) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_COMMAND:
-        if (LOWORD(wp) == cancel_button && HIWORD(wp) == BN_CLICKED && reinterpret_cast<HWND>(lp) == self->cancel_) {
-            self->cancel();
+        if (LOWORD(wp) == action_button && HIWORD(wp) == BN_CLICKED && reinterpret_cast<HWND>(lp) == self->action_) {
+            if (self->copy_result_.empty()) self->cancel();
+            else if (copy_text(window, self->copy_result_)) self->dismiss();
+            else SetWindowTextW(self->caption_, self->chinese_ ? L"剪贴板忙，请再点一次复制。" : L"Clipboard busy. Try Copy again.");
             return 0;
         }
         break;

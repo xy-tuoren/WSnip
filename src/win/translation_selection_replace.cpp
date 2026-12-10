@@ -2,6 +2,7 @@
 #include "win/graphics.hpp"
 
 #include <oleauto.h>
+#include <richedit.h>
 #include <uiautomationclient.h>
 
 #include <algorithm>
@@ -24,6 +25,42 @@ std::optional<DWORD_PTR> edit_message(HWND control, UINT message, WPARAM wp = 0,
     DWORD_PTR result{};
     if (!SendMessageTimeoutW(control, message, wp, lp, SMTO_ABORTIFHUNG | SMTO_BLOCK, message_timeout, &result)) return {};
     return result;
+}
+
+bool rich_edit_has_empty_history(HWND control) {
+    return edit_message(control, EM_CANUNDO) == 0 && edit_message(control, EM_CANREDO) == 0;
+}
+
+// RichEdit20W and RICHEDIT50W switch shaping engines for different text, including
+// invisible direction marks and decomposed accents. Try the replacement on a private
+// message-only control of the same system class. Check an older edit as well: some
+// inputs undo correctly once but silently discard everything before that point.
+bool preserves_simple_rich_undo(HWND control, const std::wstring& replacement) {
+    wchar_t name[32]{};
+    if (!GetClassNameW(control, name, static_cast<int>(std::size(name)))) return false;
+    const wchar_t* library = nullptr;
+    if (_wcsicmp(name, L"RichEdit20W") == 0) library = L"riched20.dll";
+    if (_wcsicmp(name, L"RICHEDIT50W") == 0) library = L"msftedit.dll";
+    if (!library) return false;
+    const std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)> module{
+        LoadLibraryExW(library, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), FreeLibrary};
+    if (!module) return false;
+    const std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)> probe{
+        CreateWindowExW(0, name, L"a", WS_CHILD | ES_MULTILINE, 0, 0, 0, 0, HWND_MESSAGE,
+                        nullptr, GetModuleHandleW(nullptr), nullptr), DestroyWindow};
+    if (!probe) return false;
+    const auto field = probe.get();
+    SendMessageW(field, EM_EXLIMITTEXT, 0, static_cast<LPARAM>(value_limit));
+    SendMessageW(field, EM_SETSEL, 1, 1);
+    SendMessageW(field, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"b"));
+    SendMessageW(field, EM_SETSEL, 0, -1);
+    SendMessageW(field, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(replacement.c_str()));
+    const auto undo_restores = [&](std::wstring_view expected) {
+        wchar_t restored[4]{};
+        return SendMessageW(field, EM_UNDO, 0, 0) && GetWindowTextW(field, restored, 4) == static_cast<int>(expected.size()) &&
+               expected == restored;
+    };
+    return undo_restores(L"ab") && undo_restores(L"a");
 }
 
 std::wstring line_breaks(std::wstring_view text, bool use_crlf) {
@@ -464,6 +501,14 @@ std::optional<EditableSelection> editable_selection(HWND foreground, std::wstrin
     return target;
 }
 
+RichEditUndoPlan rich_edit_undo_plan(HWND control, const std::wstring& replacement) {
+    if (std::ranges::all_of(replacement, [](wchar_t c) { return c < 128; })) return RichEditUndoPlan::Replace;
+    const auto style = edit_message(control, EM_GETEDITSTYLE);
+    if (!style) return RichEditUndoPlan::Copy;
+    if ((*style & SES_BIDI) || preserves_simple_rich_undo(control, replacement)) return RichEditUndoPlan::Replace;
+    return rich_edit_has_empty_history(control) ? RichEditUndoPlan::EnableBidi : RichEditUndoPlan::Copy;
+}
+
 ReplaceSelectionStatus replace_selection(const EditableSelection& selection, HWND translator,
                                          std::wstring_view replacement, std::stop_token stop) {
     using Status = ReplaceSelectionStatus;
@@ -488,16 +533,27 @@ ReplaceSelectionStatus replace_selection(const EditableSelection& selection, HWN
     std::wstring expected = selection.value;
     expected.replace(first, last - first, selection.rich ? line_breaks(text, false) : text);
     if (expected.size() > std::min<size_t>(*limit, value_limit)) return Status::InvalidText;
-    const auto before = read_value(selection.control, selection.rich);
-    const auto range = read_range(selection.control);
-    if (!before || *before != selection.value || !range || range->first != selection.first || range->second != selection.last ||
-        !focused(selection)) return Status::TargetChanged;
+    const auto plan = selection.rich ? rich_edit_undo_plan(selection.control, text) : RichEditUndoPlan::Replace;
+    const auto unchanged = [&] {
+        return focused(selection) && read_value(selection.control, selection.rich) == selection.value &&
+               read_range(selection.control) == std::pair{selection.first, selection.last} && focused(selection);
+    };
+    if (!unchanged()) return Status::TargetChanged;
     if (stop.stop_requested()) return Status::Canceled;
+    if (plan == RichEditUndoPlan::Copy) return Status::PreserveUndo;
+    if (plan == RichEditUndoPlan::EnableBidi) {
+        if (!rich_edit_has_empty_history(selection.control) || !edit_message(selection.control, EM_SETEDITSTYLE, SES_BIDI, SES_BIDI))
+            return Status::PreserveUndo;
+        const auto style = edit_message(selection.control, EM_GETEDITSTYLE);
+        if (!style || !(*style & SES_BIDI)) return Status::PreserveUndo;
+        if (!unchanged()) return Status::TargetChanged;
+        if (stop.stop_requested()) return Status::Canceled;
+    }
     if (selection.whole()) {
         if (!edit_message(selection.control, EM_SETSEL, first, last)) return Status::Failed;
         const auto active = read_range(selection.control);
         if (!active || active->first != first || active->second != last ||
-            read_value(selection.control, selection.rich) != before || !focused(selection)) return Status::TargetChanged;
+            read_value(selection.control, selection.rich) != selection.value || !focused(selection)) return Status::TargetChanged;
         if (stop.stop_requested()) {
             edit_message(selection.control, EM_SETSEL, selection.first, selection.last);
             return Status::Canceled;

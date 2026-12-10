@@ -25,7 +25,11 @@ struct EditableSelection {
     }
 };
 
-enum class ReplaceSelectionStatus { Complete, TargetChanged, InvalidText, Failed, Canceled };
+enum class ReplaceSelectionStatus { Complete, TargetChanged, InvalidText, Failed, Canceled, PreserveUndo };
+
+// A read-only decision. Enabling the shaping engine can erase native editing history.
+enum class RichEditUndoPlan { Replace, EnableBidi, Copy };
+RichEditUndoPlan rich_edit_undo_plan(HWND control, const std::wstring& replacement);
 
 std::wstring selected_text(HWND foreground, const RECT* required_area = nullptr);
 std::optional<EditableSelection> editable_input(HWND foreground, HWND expected_control = nullptr);

@@ -43,6 +43,9 @@ void TranslateWindow::finish_replacement() {
     case ReplaceSelectionStatus::TargetChanged:
         status(L"原选区有变化，可复制结果后手动粘贴。", L"The original selection changed. Copy the result to paste it yourself.");
         break;
+    case ReplaceSelectionStatus::PreserveUndo:
+        status(L"已保留原输入框的撤销记录，可复制译文后粘贴。", L"Undo history preserved. Copy the translation to paste it in the source app.");
+        break;
     case ReplaceSelectionStatus::InvalidText:
         status(L"结果超出输入框限制，可复制后手动粘贴。", L"The result exceeds the field's limits. Copy it to paste it yourself.");
         break;
