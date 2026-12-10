@@ -73,3 +73,5 @@ Remove-Item Env:WSNIP_DESKTOP_TESTS
 提交 `be8e918` 的 Windows x64 和 ARM64 各通过 16 项自动测试，6 项需要前台会话的桌面测试按配置跳过。离线翻译包的两种架构也通过构建。[Windows CI 运行记录](https://github.com/xy-tuoren/WSnip/actions/runs/48466048283)
 
 提交 `bd9f1e6` 的 Windows x64 和 ARM64 各通过 16 项自动测试，6 项前台桌面测试按配置跳过。两种架构也通过离线翻译包的构建和回归。[Windows CI 运行记录](https://github.com/xy-tuoren/WSnip/actions/runs/48467963524) · [离线翻译 CI 运行记录](https://github.com/xy-tuoren/WSnip/actions/runs/48467963550)
+
+提交 `10a12f2` 的 Windows x64 和 ARM64 构建各通过 16 项自动测试，6 项前台桌面测试按配置跳过。x64 CI 产物的 EXE 为 3.28 MiB。在 Windows 10 x64（19045）桌面，待机 24 秒的进程 CPU 累计计时无增量，私有工作集约 1.36 MiB。由截图热键到覆盖层获得焦点首次为 104 ms，随后 20 次中位数 95 ms、P95 112 ms。[Windows CI 运行记录](https://github.com/xy-tuoren/WSnip/actions/runs/48470241921)
