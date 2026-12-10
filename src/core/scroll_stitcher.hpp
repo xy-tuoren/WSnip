@@ -36,13 +36,13 @@ private:
     struct Span { int first; int last; };
     struct UndoStep { Span span; scroll_detail::ScrollPanels::Snapshot panels; };
 
-    ScrollStep commit(Frame frame, int offset, const scroll_detail::PanelGaps& gaps = {});
+    ScrollStep commit(Frame frame, int offset, const scroll_detail::PanelGaps& gaps = {}, int incoming_top = 0);
     void configure_margins(Margins fixed);
     const uint32_t* body_row(int y) const;
     const uint32_t* output_row(int y) const;
     std::array<scroll_detail::ScrollPanels::Row, 2> output_panels(int y) const;
     void crop_body(int first, int end);
-    void repair_overlap(const Frame& current, int offset);
+    void repair_overlap(const Frame& current, int offset, int visible_top);
     std::optional<int> find_nearby(const Frame& frame) const;
     Image known_frame(int offset) const;
     Rect viewport_in_output() const;

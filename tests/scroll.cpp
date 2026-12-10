@@ -382,6 +382,82 @@ void annotation_viewport() {
             "images that fit are centered without upscaling");
 }
 
+void frosted_header_scroll() {
+    constexpr int width = 480, height = 300, header_height = 60;
+    Page page{Image(width, 1260, 0xfff7f6f3), height, {}, {}};
+    for (int row = 0; row < 80; ++row) {
+        const int x = 16 + (row * 13) % 54;
+        const int y = row * 15;
+        line(page.pixels, {x, y + 3}, 22 + row % 13, 77 + row * 41, 0xff283950);
+        fill(page.pixels, {width - 95, y + 4, width - 22 - row % 33, y + 11},
+             0xff738b00u + (row * 13) % 196);
+    }
+    const auto frame = [&](int offset) {
+        auto image = page.frame(offset);
+        for (int y = 0; y < header_height; ++y) {
+            for (auto* pixel = image.row(y); pixel != image.row(y) + width; ++pixel) {
+                uint32_t mixed = 0xff000000;
+                for (int shift = 0; shift < 24; shift += 8)
+                    mixed |= ((((*pixel >> shift) & 255u) * 30 + 224 * 70) / 100) << shift;
+                *pixel = mixed;
+            }
+        }
+        line(image, {117, 20}, 21, 2026, 0xff213051);
+        fill(image, {0, header_height - 2, width, header_height}, 0xffa6acba);
+        return image;
+    };
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        ScrollStitcher stitch(axis);
+        const auto add = [&](int offset) {
+            auto image = frame(offset);
+            return stitch.ingest(axis == ScrollAxis::Vertical ? std::move(image) : transpose(image));
+        };
+        const std::vector offsets{250, 257, 440, 615, 803, 625, 452, 250, 64, 0, 186, 374};
+        require(add(offsets.front()) == ScrollStep::Started, "open a page with a frosted header");
+        const auto initial = frame(offsets.front());
+        for (size_t i = 1; i < offsets.size(); ++i) {
+            const auto outcome = add(offsets[i]);
+            require(outcome == ScrollStep::Extended || outcome == ScrollStep::Revisited,
+                    "align beneath a translucent header at " + std::to_string(offsets[i]));
+            require(stitch.position() == offsets[i] - offsets.front(), "track the exact offset through a direction reversal");
+        }
+        auto expected = page.expected(0, 803);
+        for (int y = 0; y < header_height; ++y) std::copy_n(initial.row(y), width, expected.row(y));
+        auto result = stitch.finish();
+        if (axis == ScrollAxis::Horizontal) result = transpose(result);
+        check_image(result, expected, "frosted header appears once above the original body pixels");
+        const auto preview = stitch.preview(120, 140);
+        require(preview.output_size == stitch.output_size() && !preview.viewport.empty(),
+                "preview locates the viewport in the stitched image");
+        auto unrelated = frame(offsets.back());
+        fill(unrelated, {0, header_height, width, height}, 0xff686f78);
+        if (axis == ScrollAxis::Horizontal) unrelated = transpose(unrelated);
+        require(stitch.ingest(std::move(unrelated)) == ScrollStep::LostOverlap,
+                "the same header alone cannot align an unrelated frame");
+    }
+
+    ScrollStitcher late;
+    require(late.ingest(page.frame(250)) == ScrollStep::Started, "start with no chrome");
+    require(late.ingest(page.frame(292)) == ScrollStep::Extended, "extend before chrome appears");
+    require(late.ingest(frame(329)) == ScrollStep::Extended && late.position() == 79,
+            "a newly visible divider and exact body overlap permit appending");
+    require(late.ingest(frame(501)) == ScrollStep::Extended && late.position() == 251,
+            "continue through a large step with late chrome");
+    require(late.ingest(page.frame(513)) == ScrollStep::Extended && late.position() == 263,
+            "keep the same alignment after chrome disappears");
+    check_image(late.finish(), page.expected(250, 513), "late chrome never enters the stitched image");
+
+    ScrollStitcher reverse;
+    require(reverse.ingest(page.frame(250)) == ScrollStep::Started, "start with a clean viewport");
+    require(reverse.ingest(page.frame(292)) == ScrollStep::Extended, "extend the clean viewport");
+    require(reverse.ingest(frame(239)) == ScrollStep::LostOverlap && reverse.position() == 42,
+            "reject a prepend with newly obscured leading rows");
+    check_image(reverse.finish(), page.expected(250, 292), "a blocked prepend preserves the previous image");
+    require(reverse.ingest(page.frame(239)) == ScrollStep::Extended && reverse.position() == -11,
+            "resume prepending when the new rows become visible");
+    check_image(reverse.finish(), page.expected(239, 292), "only unobscured pixels enter the prepended rows");
+}
+
 void session_state() {
     Page page{Image(160, 600, 0xfffafafa), 180, {}, {}};
     for (int i = 0; i < 600 / 15; ++i) line(page.pixels, {12 + (i * 7) % 20, 15 * i}, 12, i, 0xff222222);
@@ -414,7 +490,7 @@ int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, side_panels, panels_at_document_end,
                             revisit_with_side_panels,
-                            long_shot_layout, annotation_viewport, session_state}) {
+                            long_shot_layout, annotation_viewport, session_state, frosted_header_scroll}) {
         try { test(); }
         catch (const std::exception& error) { ++failures; std::cerr << error.what() << '\n'; }
     }

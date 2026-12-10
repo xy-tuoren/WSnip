@@ -106,8 +106,83 @@ struct Candidate {
     double score{std::numeric_limits<double>::infinity()};
 };
 
+bool header_divider(const Frame& frame, unsigned active, int boundary) {
+    if (boundary < 9 || boundary > frame.image.height() * 30 / 100) return false;
+    const auto& divider = frame.rows[boundary - 1];
+    return !detail(divider, active) && horizontal_edge(divider, frame.rows[boundary], active);
+}
+
+// Short movements can align repeated rows in the translucent background before
+// we reach the divider. Look for a shared edge that actually breaks alignment.
+int stationary_divider(const Frame& a, const Frame& b, const std::vector<RowEntry>& earlier,
+                       const std::vector<RowEntry>& incoming, unsigned active, int top, int bottom, int dy) {
+    if (!dy) return top;
+    const auto& upper = dy > 0 ? earlier : incoming;
+    const auto& lower = dy > 0 ? incoming : earlier;
+    const int step = std::abs(dy);
+    const int end = std::min(bottom - step, a.image.height() * 30 / 100);
+    int mismatches = 0;
+    for (int y = top; y < end; ++y) {
+        if (lower[y].key == upper[y + step].key) continue;
+        if (++mismatches < 6 || !row_matches(a.rows[y], b.rows[y], active)) continue;
+        if (header_divider(a, active, y + 1) && header_divider(b, active, y + 1)) return y + 1;
+    }
+    return top;
+}
+
+// Search for a disagreement confined to the leading edge under this displacement.
+// Untextured rows can delimit the mismatch but cannot confirm the alignment.
+int leading_occlusion(const std::vector<RowEntry>& a, const std::vector<RowEntry>& b,
+                      int top, int bottom, int dy) {
+    const auto& upper = dy > 0 ? a : b;
+    const auto& lower = dy > 0 ? b : a;
+    const int step = std::abs(dy);
+    const int limit = static_cast<int>(a.size()) * 30 / 100;
+    const int end = std::min(bottom - step, limit + min_displacement_overlap);
+    int boundary = top, mismatches = 0, matching_detail = 0;
+    for (int y = top; y < end; ++y) {
+        if (lower[y].key != upper[y + step].key) {
+            if (y >= limit) return top;
+            boundary = y + 1;
+            ++mismatches;
+            matching_detail = 0;
+        } else if (lower[y].textured && upper[y + step].textured) {
+            if (++matching_detail >= 4) break;
+        }
+    }
+    return matching_detail >= 4 && mismatches >= 6 && mismatches * 2 >= boundary - top ? boundary : top;
+}
+
+// Require some chrome that stays in screen coordinates, even though its background
+// changes. A shared divider or repeated foreground edges both provide this evidence.
+bool stationary_header(const Frame& a, const Frame& b, unsigned active, int boundary) {
+    if (row_matches(a.rows[boundary - 1], b.rows[boundary - 1], active) &&
+        horizontal_edge(a.rows[boundary - 1], a.rows[boundary], active) &&
+        horizontal_edge(b.rows[boundary - 1], b.rows[boundary], active)) return true;
+    const int width = scrollbar_start(a.image.width());
+    const int probe_step = std::max(1, width / 256);
+    int stationary_rows = 0;
+    for (int y = 1; y < boundary; y += 2) {
+        const auto* old = a.image.row(y);
+        const auto* now = b.image.row(y);
+        int edges = 0;
+        for (int lane = 0; lane < bands; ++lane) {
+            if (!(active & (1u << lane)) || a.rows[y][lane].hash == b.rows[y][lane].hash) continue;
+            const int left = std::max(1, lane * width / bands);
+            const int right = (lane + 1) * width / bands;
+            for (int x = left; x < right; x += probe_step) {
+                if (rgb_distance(old[x], old[x - 1]) < 72 || rgb_distance(now[x], now[x - 1]) < 72) continue;
+                if (rgb_distance(old[x], now[x]) <= 12 && rgb_distance(old[x - 1], now[x - 1]) <= 25) ++edges;
+            }
+        }
+        if (edges >= 3 && ++stationary_rows >= 3) return true;
+    }
+    return false;
+}
+
 Candidate verify(const std::vector<RowEntry>& a, const std::vector<RowEntry>& b, int top, int bottom,
-                 int dy, int min_overlap, int predicted, const Frame& frame_a, const Frame& frame_b, unsigned active) {
+                 int dy, int min_overlap, int predicted, const Frame& frame_a, const Frame& frame_b, unsigned active,
+                 bool require_exact_body = false) {
     const int start = std::max(top, top - dy);
     const int end = std::min(bottom, bottom - dy);
     if (end - start < min_overlap) return {};
@@ -122,6 +197,7 @@ Candidate verify(const std::vector<RowEntry>& a, const std::vector<RowEntry>& b,
             if (first.textured || second.textured) ++differing_detail;
         }
     }
+    if (require_exact_body && (differing_rows || matching_detail < 12)) return {};
     if (matching_detail < 3 || differing_rows > std::max(2, (end - start) / 7) ||
         differing_detail > std::max(2, matching_detail / 3)) return {};
 
@@ -226,8 +302,58 @@ std::optional<Match> match_bands(const Frame& a, const Frame& b, Margins locked,
         const auto checked = verify(past, now, top, bottom, finalists[i], min_overlap, predicted, a, b, active);
         if (checked.score < best.score) best = checked;
     }
-    if (!std::isfinite(best.score)) return {};
-    return Match{best.dy, best.dy == 0 ? locked : fixed, {}};
+    struct ClippedMatch {
+        Candidate candidate;
+        int overlap_top;
+        int incoming_top;
+        bool stationary;
+    };
+    const auto without_header = [&](int dy) -> std::optional<ClippedMatch> {
+        int clipped = stationary_divider(a, b, past, now, active, top, bottom, dy);
+        bool stationary = clipped > top;
+        int incoming_top = clipped;
+        if (!stationary) {
+            clipped = leading_occlusion(past, now, top, bottom, dy);
+            if (clipped == top) return {};
+            stationary = dy != 0 && stationary_header(a, b, active, clipped);
+            incoming_top = clipped;
+            if (!stationary) {
+                // A divider that appears in one frame can explain the change at
+                // the leading edge. Only an exact body match can confirm it.
+                const bool incoming_is_lower = dy >= 0;
+                const int current_boundary = clipped + (incoming_is_lower ? 0 : -dy);
+                const int previous_boundary = clipped + (incoming_is_lower ? dy : 0);
+                const bool current_covered = header_divider(b, active, current_boundary);
+                const bool previous_covered = header_divider(a, active, previous_boundary);
+                if (current_covered == previous_covered) return {};
+                incoming_top = current_covered ? current_boundary : top;
+            }
+        }
+        const int overlap = std::max(min_displacement_overlap, (bottom - clipped) * 12 / 100);
+        const auto checked = verify(past, now, clipped, bottom, dy, overlap, predicted, a, b, active, !stationary);
+        if (!std::isfinite(checked.score)) return {};
+        return ClippedMatch{checked, clipped, incoming_top, stationary};
+    };
+    const auto accepted = [&](const ClippedMatch& trimmed) {
+        const int dy = trimmed.candidate.dy;
+        const Margins margins = detect_fixed && trimmed.stationary ? Margins{trimmed.overlap_top, fixed.bottom} : fixed;
+        return Match{dy, dy == 0 ? locked : margins, {}, trimmed.overlap_top, trimmed.incoming_top};
+    };
+    if (std::isfinite(best.score)) {
+        // A small step may pass the ordinary match even when some leading rows are covered.
+        if (const auto trimmed = without_header(best.dy)) return accepted(*trimmed);
+        return Match{best.dy, best.dy == 0 ? locked : fixed, {}};
+    }
+
+    std::optional<ClippedMatch> clipped_best;
+    for (size_t i = 0; i < consider_count; ++i) {
+        const auto trimmed = without_header(finalists[i]);
+        if (!trimmed) continue;
+        if (clipped_best && std::abs(clipped_best->candidate.dy - trimmed->candidate.dy) > 1) return {};
+        if (!clipped_best || trimmed->candidate.score < clipped_best->candidate.score) clipped_best = trimmed;
+    }
+    if (!clipped_best) return {};
+    return accepted(*clipped_best);
 }
 } // namespace
 
@@ -236,15 +362,15 @@ std::optional<Match> match(const Frame& a, const Frame& b, Margins locked, int p
     const auto active = active_bands(a, b);
     if (!active) return Match{0, locked, {}};
     if (auto result = match_bands(a, b, locked, predicted, detect_fixed, active)) {
-        result->panels = detect_panels(a, b, result->fixed, result->displacement);
+        result->panels = detect_panels(a, b, result->clean_margins(), result->displacement);
         return result;
     }
     if (a.image.width() < 160) return {};
     if (insets.left || insets.right) {
         if (const auto document = document_bands(a.image.width(), insets) & active; document && document != active) {
             auto result = match_bands(a, b, locked, predicted, detect_fixed, document);
-            if (result && body_matches(a, b, result->fixed, result->displacement, insets)) {
-                result->panels = detect_panels(a, b, result->fixed, result->displacement);
+            if (result && body_matches(a, b, result->clean_margins(), result->displacement, insets)) {
+                result->panels = detect_panels(a, b, result->clean_margins(), result->displacement);
                 return result;
             }
         } else if (!document && body_matches(a, b, locked, 0, insets)) {
@@ -260,7 +386,7 @@ std::optional<Match> match(const Frame& a, const Frame& b, Margins locked, int p
         attempted = interior;
         auto result = match_bands(a, b, locked, predicted, detect_fixed, interior);
         if (!result) continue;
-        result->panels = detect_panels(a, b, result->fixed, result->displacement);
+        result->panels = detect_panels(a, b, result->clean_margins(), result->displacement);
         if (result->panels[0] || result->panels[1]) return result;
     }
     return {};

@@ -74,7 +74,7 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
         if (initial_span && next->displacement && (next->fixed.top || next->fixed.bottom)) configure_margins(next->fixed);
         const auto offset = position_ + next->displacement;
         lost_.reset();
-        return commit(std::move(current), offset, next->panels);
+        return commit(std::move(current), offset, next->panels, next->incoming_top);
     }
     if (const auto known = find_nearby(current)) {
         lost_.reset();
@@ -83,14 +83,14 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
     }
     if (lost_) {
         const auto stable = scroll_detail::match(*lost_, current, fixed_, motion_, false);
-        if (stable && std::abs(stable->displacement) >= 6) {
+        if (stable && stable->overlap_top <= fixed_.top && std::abs(stable->displacement) >= 6) {
             const int prediction = signed_estimate(motion_, stable->displacement);
             if (const auto blank = scroll_detail::infer_blank_displacement(*previous_, *lost_, fixed_, prediction)) {
                 auto gap = std::move(*lost_);
                 lost_.reset();
                 const auto first = commit(std::move(gap), position_ + *blank);
                 if (first == ScrollStep::Limit || first == ScrollStep::LostOverlap) return first;
-                const auto second = commit(std::move(current), position_ + stable->displacement, stable->panels);
+                const auto second = commit(std::move(current), position_ + stable->displacement, stable->panels, stable->incoming_top);
                 return second == ScrollStep::Revisited && first == ScrollStep::Extended ? first : second;
             }
         }
@@ -99,13 +99,20 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
     return ScrollStep::LostOverlap;
 }
 
-ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::PanelGaps& gaps) {
+ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::PanelGaps& gaps, int incoming_top) {
     const int first = std::min(span_.first, offset), last = std::max(span_.last, offset);
     const auto candidate = static_cast<uint64_t>(last - first) + height_;
     if (candidate > static_cast<uint64_t>(max_length_) || candidate * width_ > max_pixels_) return ScrollStep::Limit;
     const int body_start = fixed_.top, body_end = height_ - fixed_.bottom;
-    if (offset + body_end <= span_.first + body_start || offset + body_start >= span_.last + body_end)
+    const int visible_top = std::max(body_start, incoming_top);
+    if (offset + body_end <= span_.first + body_start || offset + visible_top >= span_.last + body_end)
         return ScrollStep::LostOverlap;
+    // A bar that only appeared later can hide new rows during a prepend.
+    // Keep the existing span until an unobscured frame can supply those pixels.
+    if (first < span_.first && visible_top > body_start) {
+        lost_.emplace(std::move(frame));
+        return ScrollStep::LostOverlap;
+    }
     const bool extends = first != span_.first || last != span_.last;
     if (extends) {
         undo_.push_back({span_, panels_.snapshot()});
@@ -120,15 +127,15 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     panels_.observe(*previous_, frame, fixed_, gaps, position_, offset,
                     {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end});
     span_ = {first, last};
-    repair_overlap(frame, offset);
+    repair_overlap(frame, offset, visible_top);
     if (offset != position_) motion_ = offset - position_;
     position_ = offset;
     previous_.emplace(std::move(frame));
     return extends ? ScrollStep::Extended : ScrollStep::Revisited;
 }
 
-void ScrollStitcher::repair_overlap(const Frame& frame, int offset) {
-    const int top = offset + fixed_.top;
+void ScrollStitcher::repair_overlap(const Frame& frame, int offset, int visible_top) {
+    const int top = offset + visible_top;
     const int bottom = offset + height_ - fixed_.bottom;
     const auto start = strips_.upper_bound(top);
     for (auto it = start == strips_.begin() ? start : std::prev(start); it != strips_.end() && it->first < bottom; ++it) {

@@ -38,6 +38,10 @@ struct Match {
     int displacement{};
     Margins fixed;
     PanelGaps panels;
+    int overlap_top{};  // First verified row in the frame farther down the page.
+    int incoming_top{}; // First visible body row in the incoming frame.
+
+    Margins clean_margins() const { return {std::max(fixed.top, overlap_top), fixed.bottom}; }
 };
 
 int scrollbar_start(int width);
