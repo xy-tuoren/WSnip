@@ -1,5 +1,6 @@
 #include "win/recording_session.hpp"
 #include "win/messages.hpp"
+#include "win/recording_channel.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 
@@ -41,17 +42,12 @@ int refresh_rate(Point where) {
     return 60;
 }
 
-std::filesystem::path reserve_recording_file(RecordingFormat format) {
-    wchar_t root[MAX_PATH + 1]{};
-    const auto length = GetTempPathW(static_cast<DWORD>(std::size(root)), root);
-    if (!length || length > MAX_PATH - 14) return {};
-    wchar_t file[MAX_PATH + 1]{};
-    if (!GetTempFileNameW(root, L"wsv", 0, file)) return {};
-    auto name = std::filesystem::path(file);
-    name.replace_extension(format == RecordingFormat::Gif ? L".gif" : L".mp4");
-    if (MoveFileW(file, name.c_str())) return name;
-    DeleteFileW(file);
-    return {};
+std::filesystem::path reserve_recording_file(const std::filesystem::path& staging, RecordingFormat format) {
+    auto file = recording_channel::media_path(staging, false, format == RecordingFormat::Gif);
+    const auto handle = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return {};
+    CloseHandle(handle);
+    return file;
 }
 } // namespace
 
@@ -59,8 +55,8 @@ Rect recording_controls_bounds(Rect region, Rect work, int dpi) {
     return recording_panel_bounds(region, work, {dip(panel_width, dpi), dip(panel_height, dpi)}, dip(9, dpi));
 }
 
-RecordingSession::RecordingSession(HWND host, Rect region, const Preferences& prefs)
-    : host_(host), region_(region), palette_(Palette::load(prefs.appearance)), prefs_(prefs) {}
+RecordingSession::RecordingSession(HWND host, Rect region, const Preferences& prefs, std::filesystem::path staging)
+    : host_(host), region_(region), palette_(Palette::load(prefs.appearance)), prefs_(prefs), staging_(std::move(staging)) {}
 
 RecordingSession::~RecordingSession() {
     stop_visuals();
@@ -425,7 +421,7 @@ void RecordingSession::start() {
     KillTimer(panel_, update_timer);
     stage_ = Stage::Starting;
     refresh();
-    temporary_ = reserve_recording_file(options_.format);
+    temporary_ = reserve_recording_file(staging_, options_.format);
     if (temporary_.empty()) { close(HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE)); return; }
     worker_started_ = worker_.start(panel_, region_, options_, display_rate_, dpi_, temporary_);
     if (!worker_started_) close(E_FAIL);

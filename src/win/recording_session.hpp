@@ -11,7 +11,7 @@ Rect recording_controls_bounds(Rect region, Rect work, int dpi);
 class RecordingSession {
 public:
     enum class Output { Save, Edit, Copy };
-    RecordingSession(HWND host, Rect region, const Preferences& prefs);
+    RecordingSession(HWND host, Rect region, const Preferences& prefs, std::filesystem::path staging);
     ~RecordingSession();
     bool open();
     bool route(MSG& msg);
@@ -92,6 +92,7 @@ private:
     bool editing_text_{};
     bool visual_timer_armed_{};
     bool drawing_failed_{};
+    std::filesystem::path staging_;
     std::filesystem::path temporary_;
     std::wstring displayed_status_;
     HRESULT status_{S_FALSE};

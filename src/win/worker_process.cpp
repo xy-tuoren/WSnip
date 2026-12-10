@@ -31,13 +31,13 @@ uintptr_t read_inherited_handle(std::wstring_view text) {
 
 WorkerProcess::~WorkerProcess() { stop(); }
 
-void WorkerProcess::stop() {
+void WorkerProcess::stop(DWORD wait_ms) {
     if (job_) {
         CloseHandle(job_);
         job_ = nullptr;
     }
     if (process_) {
-        WaitForSingleObject(process_, 200);
+        WaitForSingleObject(process_, wait_ms);
         CloseHandle(process_);
         process_ = nullptr;
     }

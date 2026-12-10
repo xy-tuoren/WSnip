@@ -1,4 +1,5 @@
 #include "win/clip_editor.hpp"
+#include "win/recording_channel.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 
@@ -31,23 +32,12 @@ std::wstring time_label(int64_t time) {
     return text;
 }
 
-std::filesystem::path clipboard_destination(bool gif, HRESULT& status) {
-    GUID id{};
-    status = CoCreateGuid(&id);
-    if (FAILED(status)) return {};
-    wchar_t key[39]{};
-    if (!StringFromGUID2(id, key, static_cast<int>(std::size(key)))) { status = E_FAIL; return {}; }
-    std::error_code error;
-    const auto root = std::filesystem::temp_directory_path(error);
-    if (error || root.empty()) { status = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND); return {}; }
-    return root / (std::wstring(L"WSnip-edit-") + key + (gif ? L".gif" : L".mp4"));
-}
-
 } // namespace
 
 ClipEditor::ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs,
-                       PinFrame pin_frame, Saved saved, Copied copied)
-    : host_(host), source_(std::move(source)), format_(format), prefs_(prefs), palette_(Palette::load(prefs.appearance)),
+                       std::filesystem::path staging, PinFrame pin_frame, Saved saved, Copied copied)
+    : host_(host), source_(std::move(source)), staging_(std::move(staging)), format_(format), prefs_(prefs),
+      palette_(Palette::load(prefs.appearance)),
       pin_frame_(std::move(pin_frame)), saved_(std::move(saved)), copied_(std::move(copied)) {}
 
 ClipEditor::~ClipEditor() {
@@ -522,7 +512,7 @@ void ClipEditor::save(bool clipboard) {
     pause();
     HRESULT result{};
     const bool gif = output_gif();
-    auto destination = clipboard ? clipboard_destination(gif, result)
+    auto destination = clipboard ? recording_channel::media_path(staging_, true, gif)
         : choose_recording_destination(window_, prefs_.folder, gif, prefs_.chinese(), result);
     if (destination.empty()) {
         if (result != HRESULT_FROM_WIN32(ERROR_CANCELLED)) show_save_error(FAILED(result) ? result : E_FAIL);
@@ -556,7 +546,7 @@ void ClipEditor::export_complete(HRESULT result) {
     busy_ = false;
     sync_output_controls();
     if (!clipboard_output_.empty()) {
-        if (SUCCEEDED(result) && !close_after_work_) result = copied_ ? copied_(clipboard_output_, output_gif()) : E_UNEXPECTED;
+        if (SUCCEEDED(result) && !close_after_work_) result = copied_ ? copied_(clipboard_output_) : E_UNEXPECTED;
         if (FAILED(result) || close_after_work_) DeleteFileW(clipboard_output_.c_str());
         clipboard_output_.clear();
     }

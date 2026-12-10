@@ -1,6 +1,5 @@
 #include "win/messages.hpp"
 #include "win/brief_notice.hpp"
-#include "win/clip_editor.hpp"
 #include "win/collage_studio.hpp"
 #include "win/file_clipboard.hpp"
 #include "win/image_clipboard.hpp"
@@ -13,7 +12,8 @@
 #include "win/overlay.hpp"
 #include "win/pin.hpp"
 #include "win/quick_preview.hpp"
-#include "win/recording_session.hpp"
+#include "win/recording_process.hpp"
+#include "win/recording_thumbnail.hpp"
 #include "win/selection_bubble.hpp"
 #include "win/settings.hpp"
 #include "win/shelf.hpp"
@@ -38,6 +38,7 @@ constexpr auto host_class = L"WSnip.TrayHost";
 constexpr auto instance_mutex = L"Local\\WSnip.Application";
 constexpr auto countdown_class = L"WSnip.Countdown";
 constexpr UINT_PTR delay_timer = 1;
+constexpr UINT_PTR recording_close_timer = 5;
 constexpr int shortcut_base = 100;
 constexpr size_t max_pins = 32;
 constexpr size_t pin_byte_budget = 256ull * 1024 * 1024;
@@ -111,7 +112,6 @@ public:
         quick_preview_.close();
         popup_.reset();
         long_shot_.reset();
-        clip_editor_.reset();
         recording_.reset();
         settings_.reset();
         shelf_.reset();
@@ -158,6 +158,7 @@ private:
     void finish_long_shot();
     void start_recording(Rect region);
     void finish_recording();
+    bool recording_active() const { return recording_ && !recording_->editing(); }
     void track_recording_file(const std::filesystem::path& file, bool copied = false, bool gif = false);
     HRESULT copy_recording_file(const std::filesystem::path& file, bool gif);
     void output_selection(SelectionResult result, Pin* pin = nullptr, bool cropped = false);
@@ -184,8 +185,7 @@ private:
     std::unique_ptr<HistoryPreview> history_preview_;
     std::unique_ptr<Overlay> popup_;
     std::unique_ptr<LongShot> long_shot_;
-    std::unique_ptr<RecordingSession> recording_;
-    std::unique_ptr<ClipEditor> clip_editor_;
+    std::unique_ptr<RecordingProcess> recording_;
     std::unique_ptr<win::Settings> settings_;
     UpdateChecker updates_;
     std::unique_ptr<Shelf> shelf_;
@@ -206,6 +206,7 @@ private:
     bool crop_pin_{};
     bool hidden_{};
     bool reporting_{};
+    bool closing_{};
     UINT taskbar_created_{};
     HICON icon_{};
     ULONGLONG deadline_{};
@@ -245,8 +246,6 @@ int App::run(const Arguments& args) {
         if (popup_ && popup_->route(msg)) continue;
         if (quick_preview_.route(msg)) continue;
         if (long_shot_ && long_shot_->route(msg)) continue;
-        if (recording_ && recording_->route(msg)) continue;
-        if (clip_editor_ && clip_editor_->route(msg)) continue;
         if (shelf_ && shelf_->route(msg)) continue;
         if (collage_ && collage_->route(msg)) continue;
         if (history_preview_ && history_preview_->route(msg)) continue;
@@ -344,6 +343,10 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_TIMER:
+        if (wp == recording_close_timer) {
+            DestroyWindow(host_);
+            return 0;
+        }
         if (wp == shelf_edge_timer) on_shelf_edge_timer();
         if (wp == selection_bubble_probe_timer) selection_bubble_.probe(suppress_selection_bubble());
         if (wp == delay_timer && countdown_) {
@@ -369,18 +372,22 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     case long_shot_done:
         if (long_shot_ && long_shot_->window() == reinterpret_cast<HWND>(lp)) finish_long_shot();
         return 0;
-    case clip_editor_done:
-        if (clip_editor_ && clip_editor_->window() == reinterpret_cast<HWND>(lp)) clip_editor_.reset();
+    case recording_process_request:
+        if (recording_ && recording_->matches(wp)) {
+            recording_->receive([this](Image frame) { return add_pin(std::move(frame)); },
+                [this](const std::filesystem::path& path) { track_recording_file(path); },
+                [this](const std::filesystem::path& path, bool gif) { return copy_recording_file(path, gif); });
+        }
         return 0;
-    case recording_done:
-        if (recording_ && recording_->window() == reinterpret_cast<HWND>(lp)) finish_recording();
+    case recording_process_done:
+        if (recording_ && recording_->matches(wp)) finish_recording();
         return 0;
     case pin_closed:
         std::erase_if(pins_, [&](const auto& pin) { return pin->window() == reinterpret_cast<HWND>(lp); });
         return 0;
     case pin_edit: edit_pin(reinterpret_cast<HWND>(lp), wp != 0); return 0;
     case pin_ocr: case pin_formula: {
-        if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return 0;
+        if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return 0;
         const auto window = reinterpret_cast<HWND>(lp);
         RECT bounds{};
         const auto mode = msg == pin_formula ? OcrMode::Formula : OcrMode::Text;
@@ -390,7 +397,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case pin_translate: {
-        if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return 0;
+        if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return 0;
         const auto window = reinterpret_cast<HWND>(lp);
         RECT bounds{};
         if (const auto* pin = find_pin(window); pin && GetWindowRect(window, &bounds))
@@ -441,7 +448,14 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         add_pin(std::move(image));
         return TRUE;
     }
-    case WM_CLOSE: DestroyWindow(host_); return 0;
+    case WM_CLOSE:
+        if (!recording_) DestroyWindow(host_);
+        else if (!closing_) {
+            closing_ = true;
+            recording_->close();
+            if (!SetTimer(host_, recording_close_timer, 4000, nullptr)) DestroyWindow(host_);
+        }
+        return 0;
     case WM_DESTROY:
         shelf_edge_.enable(nullptr, false);
         selection_bubble_.enable(nullptr, false);
@@ -484,8 +498,8 @@ void App::menu(Point location) {
     entry(Command::Region, L"区域截图", L"Region capture");
     entry(Command::NewPin, L"框选并贴图", L"Select and pin");
     entry(Command::Scroll, L"滚动长截图", L"Scrolling capture");
-    if (recording_) entry(Command::Record, L"录屏控制", L"Recording controls");
-    else if (clip_editor_) entry(Command::Record, L"裁剪录屏", L"Trim recording");
+    if (recording_active()) entry(Command::Record, L"录屏控制", L"Recording controls");
+    else if (recording_) entry(Command::Record, L"裁剪录屏", L"Trim recording");
     else entry(Command::Record, L"区域录屏", L"Region recording");
     entry(Command::Fullscreen, L"截取当前显示器", L"Capture current display");
     entry(Command::Delay, L"延时截图", L"Delayed capture");
@@ -527,7 +541,7 @@ void App::menu(Point location) {
     owner.reset();
     PostMessageW(host_, WM_NULL, 0, 0);
     if (act_history(static_cast<UINT>(selected), history_menu, pin, preview)) return;
-    if (selected == static_cast<UINT>(Command::Record) && recording_) recording_->focus_controls();
+    if (selected == static_cast<UINT>(Command::Record) && recording_) recording_->activate(true);
     else if (selected) act(static_cast<Command>(selected));
 }
 
@@ -580,8 +594,7 @@ void App::act(Command command) {
         else start_capture(false, false, Output::Scroll);
         break;
     case Command::Record:
-        if (recording_) recording_->invoke();
-        else if (clip_editor_) clip_editor_->focus();
+        if (recording_) recording_->activate(false);
         else start_capture(false, false, Output::Record);
         break;
     case Command::NewPin: start_capture(true, false); break;
@@ -589,12 +602,12 @@ void App::act(Command command) {
     case Command::Delay: delayed_capture(); break;
     case Command::Repeat: start_capture(false, true); break;
     case Command::Settings:
-        if (!popup_ && !long_shot_ && !recording_) open_settings();
+        if (!popup_ && !long_shot_ && !recording_active()) open_settings();
         break;
     case Command::Updates:
-        if (!popup_ && !long_shot_ && !recording_ &&
+        if (!popup_ && !long_shot_ && !recording_active() &&
             updates_.show(host_, settings_ && settings_->window() ? settings_->window() : host_, prefs_, [this] {
-                return !popup_ && !long_shot_ && !recording_ && !countdown_ && !collage_ && !clip_editor_;
+                return !popup_ && !long_shot_ && !recording_ && !countdown_ && !collage_;
             })) PostMessageW(host_, WM_CLOSE, 0, 0);
         break;
     case Command::OpenShelf: toggle_shelf(); break;
@@ -602,7 +615,7 @@ void App::act(Command command) {
     case Command::Formula: start_capture(false, false, Output::Formula); break;
     case Command::Translation: open_translation(); break;
     case Command::TranslateReplace:
-        if (!popup_ && !long_shot_ && !recording_ && !countdown_ && !reporting_)
+        if (!popup_ && !long_shot_ && !recording_active() && !countdown_ && !reporting_)
             input_translation_.invoke(host_, GetForegroundWindow(), screen_cursor(), prefs_);
         break;
     case Command::ScreenshotTranslation: start_capture(false, false, Output::Translate); break;
@@ -639,7 +652,7 @@ void App::act(Command command) {
 }
 
 void App::start_capture(bool pin, bool use_last, std::optional<Output> start_action) {
-    if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
+    if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return;
     if (shelf_ && shelf_trigger_ != ShelfTrigger::Always) shelf_->close();
     dismiss_capture_feedback();
     const auto screen = desktop_bounds();
@@ -654,7 +667,7 @@ void App::start_capture(bool pin, bool use_last, std::optional<Output> start_act
 }
 
 void App::full_screen() {
-    if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
+    if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return;
     dismiss_capture_feedback();
     const auto region = monitor_bounds(screen_cursor());
     auto image = capture_screen(region);
@@ -679,7 +692,7 @@ void App::full_screen() {
 }
 
 bool App::can_open_shelf() const {
-    return !popup_ && !countdown_ && !long_shot_ && !recording_ && !reporting_ && !history_menu_;
+    return !popup_ && !countdown_ && !long_shot_ && !recording_active() && !reporting_ && !history_menu_;
 }
 
 void App::toggle_shelf() {
@@ -746,7 +759,7 @@ bool App::open_collage(std::vector<CollageSource> sources) {
 }
 
 bool App::suppress_selection_bubble() const {
-    return popup_ || long_shot_ || recording_ || countdown_ || reporting_ || history_menu_ || translate_;
+    return popup_ || long_shot_ || recording_active() || countdown_ || reporting_ || history_menu_ || translate_;
 }
 
 void App::sync_selection_bubble() {
@@ -760,7 +773,7 @@ void App::sync_selection_bubble() {
 }
 
 void App::open_translation(std::optional<SelectionBubble::Source> selection) {
-    if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
+    if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return;
     const auto anchor = selection ? selection->anchor : screen_cursor();
     if (translate_) {
         translate_->activate(anchor);
@@ -820,62 +833,41 @@ void App::finish_long_shot() {
 }
 
 void App::start_recording(Rect region) {
-    if (clip_editor_) { clip_editor_->focus(); return; }
+    if (recording_) { recording_->activate(true); return; }
     const auto center = handle_point(region, Handle::None);
-    if (const auto target = GetAncestor(WindowFromPoint({center.x, center.y}), GA_ROOT); target && target != host_)
-        SetForegroundWindow(target);
-    recording_ = std::make_unique<RecordingSession>(host_, region, prefs_);
-    if (!recording_->open()) {
-        recording_.reset();
+    const auto target = GetAncestor(WindowFromPoint({center.x, center.y}), GA_ROOT);
+    auto recording = std::make_unique<RecordingProcess>();
+    if (!recording->start(host_, region, prefs_)) {
         report(L"无法打开录屏操作栏。", L"Couldn't open the recording controls.");
+        return;
     }
+    recording_ = std::move(recording);
+    if (target && target != host_) SetForegroundWindow(target);
 }
 
 void App::finish_recording() {
-    auto session = std::move(recording_);
-    const auto status = session->status();
-    if (FAILED(status)) {
-        wchar_t code[24]{};
-        swprintf_s(code, L" (0x%08lX)", static_cast<unsigned long>(status));
-        const auto zh = std::wstring(L"录屏失败。") + code;
-        const auto en = std::wstring(L"Screen recording failed.") + code;
-        report(zh.c_str(), en.c_str());
+    const auto status = recording_->result();
+    recording_.reset();
+    if (closing_) {
+        KillTimer(host_, recording_close_timer);
+        DestroyWindow(host_);
         return;
     }
-    if (status == S_OK && session->output() == RecordingSession::Output::Edit) {
-        auto editor = std::make_unique<ClipEditor>(host_, session->temporary(), session->format(), prefs_,
-            [this](Image frame) { add_pin(std::move(frame)); },
-            [this](const std::filesystem::path& file) { track_recording_file(file); },
-            [this](const std::filesystem::path& file, bool gif) { return copy_recording_file(file, gif); });
-        if (editor->open()) {
-            session->release_file();
-            editor->adopt_source();
-            clip_editor_ = std::move(editor);
-            return;
-        }
-    }
-    if (status == S_OK && session->output() == RecordingSession::Output::Copy) {
-        if (SUCCEEDED(copy_recording_file(session->temporary(), session->format() == RecordingFormat::Gif))) {
-            session->release_file();
-            return;
-        }
-        report(L"写入剪贴板失败。请选择保存位置。", L"Couldn't copy the recording. Choose a location to save it.");
-    }
-    recording_ = std::move(session);
-    std::filesystem::path saved;
-    while (!recording_->save(host_, saved) && host_) {
-        const auto answer = MessageBoxW(host_, prefs_.label(L"无法保存录屏。可以重试并选择其他位置。",
-            L"Couldn't save the recording. Retry to choose another location."), L"WSnip", MB_RETRYCANCEL | MB_ICONWARNING);
-        if (answer != IDRETRY) break;
-    }
-    recording_.reset();
-    if (!saved.empty()) track_recording_file(saved);
+    if (SUCCEEDED(status)) return;
+    wchar_t code[24]{};
+    swprintf_s(code, L" (0x%08lX)", static_cast<unsigned long>(status));
+    const auto zh = std::wstring(L"录屏失败。") + code;
+    const auto en = std::wstring(L"Screen recording failed.") + code;
+    report(zh.c_str(), en.c_str());
 }
 
 HRESULT App::copy_recording_file(const std::filesystem::path& file, bool gif) {
     ComPtr<IDataObject> object;
     const auto status = put_recording_on_clipboard(file, gif, object);
-    if (SUCCEEDED(status)) track_recording_file(file, true, gif);
+    if (SUCCEEDED(status)) {
+        try { track_recording_file(file, true, gif); }
+        catch (...) { /* The clipboard owns the file once OleSetClipboard succeeds. */ }
+    }
     return status;
 }
 
@@ -1023,7 +1015,7 @@ void App::act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item)
 }
 
 bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode, int source_dpi, bool scrolling_capture) {
-    if (image.empty() || popup_ || long_shot_ || recording_ || countdown_ || reporting_) return false;
+    if (image.empty() || popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return false;
     const bool review = OcrWindow::presentation(prefs_, image, where, alternate, mode, source_dpi, scrolling_capture).opens_review;
     auto& slot = mode == OcrMode::Formula ? formula_ : review ? ocr_ : silent_ocr_;
     if (slot) return slot->open(std::move(image), where, alternate, source_dpi, scrolling_capture);
@@ -1036,7 +1028,7 @@ bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode, int s
 }
 
 bool App::open_screenshot_translation(Image image, Point where, std::optional<ScreenshotTranslationReview> seed) {
-    if (image.empty() || popup_ || long_shot_ || recording_ || countdown_ || reporting_) return false;
+    if (image.empty() || popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return false;
     if (ocr_) return ocr_->open_translation(std::move(image), where, std::move(seed));
     auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, ocr_text_flow_);
     if (!window->open_translation(std::move(image), where, std::move(seed))) return false;
@@ -1091,7 +1083,7 @@ Pin* App::find_pin(HWND window) const {
 }
 
 void App::edit_pin(HWND window, bool crop) {
-    if (popup_ || long_shot_ || recording_ || countdown_ || reporting_) return;
+    if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return;
     auto pin = find_pin(window);
     if (!pin) return;
     const auto screen = desktop_bounds();
@@ -1144,7 +1136,7 @@ void App::edit_pin(HWND window, bool crop) {
 }
 
 void App::open_image() {
-    if (popup_ || long_shot_ || recording_ || reporting_) return;
+    if (popup_ || long_shot_ || recording_active() || reporting_) return;
     ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return;
     const COMDLG_FILTERSPEC format[]{{prefs_.label(L"图片", L"Images"), L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tiff;*.tif;*.webp;*.heic"},
@@ -1181,7 +1173,7 @@ void App::dismiss_capture_feedback() {
 }
 
 void App::delayed_capture() {
-    if (popup_ || long_shot_ || recording_ || reporting_) return;
+    if (popup_ || long_shot_ || recording_active() || reporting_) return;
     if (countdown_) { end_countdown(false); return; }
     const auto cursor = screen_cursor();
     const auto area = work_area(cursor);
@@ -1284,6 +1276,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command_line, int) {
     if (const auto ocr = wsnip::win::run_ocr_worker(command_line)) return *ocr;
     if (const auto capture = wsnip::win::run_capture_worker(command_line)) return *capture;
     if (const auto recording = wsnip::win::run_hdr_recording_worker(command_line)) return *recording;
+    if (const auto recording = wsnip::win::run_recording_process(command_line)) return *recording;
+    if (const auto thumb = wsnip::win::run_recording_thumbnail_process(command_line)) return *thumb;
     try {
         if (const auto restart = wsnip::win::finish_release_restart(command_line); restart && !*restart) return 2;
         wsnip::win::enable_ocr_worker();

@@ -15,9 +15,9 @@ class ClipEditor {
 public:
     using PinFrame = std::function<void(Image)>;
     using Saved = std::function<void(const std::filesystem::path&)>;
-    using Copied = std::function<HRESULT(const std::filesystem::path&, bool gif)>;
+    using Copied = std::function<HRESULT(const std::filesystem::path&)>;
     ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs,
-               PinFrame pin_frame, Saved saved, Copied copied);
+               std::filesystem::path staging, PinFrame pin_frame, Saved saved, Copied copied);
     ~ClipEditor();
     bool open();
     void adopt_source() { owns_source_ = true; }
@@ -107,6 +107,7 @@ private:
     HBRUSH background_{};
     int dpi_{96};
     std::filesystem::path source_;
+    std::filesystem::path staging_;
     std::filesystem::path clipboard_output_;
     std::filesystem::path file_output_;
     RecordingFormat format_;

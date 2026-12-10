@@ -177,6 +177,9 @@ add_executable(WSnip WIN32
     src/win/result_window_pin.cpp
     src/win/scroll_sampler.cpp
     src/win/recording_worker.cpp
+    src/win/recording_process.cpp
+    src/win/recording_host.cpp
+    src/win/recording_thumbnail.cpp
     src/win/recording_session.cpp
     src/win/recording_drawing_controls.cpp
     src/win/recording_ink.cpp

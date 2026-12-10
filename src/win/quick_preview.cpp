@@ -1,6 +1,6 @@
 #include "win/quick_preview.hpp"
 #include "core/recording.hpp"
-#include "win/clip_reader.hpp"
+#include "win/recording_thumbnail.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 
@@ -39,33 +39,23 @@ struct QuickPreview::MediaWork {
     static void CALLBACK read(PTP_CALLBACK_INSTANCE, void* data) {
         const std::unique_ptr<std::shared_ptr<MediaWork>> keep(static_cast<std::shared_ptr<MediaWork>*>(data));
         auto& work = **keep;
-        const auto apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        if (FAILED(apartment)) return;
         try {
             const auto cancelled = work.stop.get_token();
-            Image thumb;
-            const auto extension = work.path.extension().native();
-            if (CompareStringOrdinal(extension.c_str(), -1, L".gif", -1, TRUE) == CSTR_EQUAL) {
-                if (!cancelled.stop_requested()) thumb = load_image(work.path, {480, 480});
-            } else {
-                Image frame;
-                if (!cancelled.stop_requested() && SUCCEEDED(read_clip_frame(work.path, RecordingFormat::Mp4, 0, frame, cancelled)))
-                    thumb = quick_preview_thumbnail(frame);
-            }
+            auto thumb = read_recording_thumbnail(work.path, cancelled);
             if (!thumb.empty() && !cancelled.stop_requested()) {
                 std::lock_guard lock(work.mutex);
                 work.thumbnail = std::move(thumb);
                 PostMessageW(work.window, media_ready, work.ticket, 0);
             }
         } catch (...) { /* The file actions remain available. */ }
-        CoUninitialize();
     }
 };
 
 Image quick_preview_thumbnail(const Image& image) noexcept try {
     if (image.empty()) return {};
-    if (image.width() <= 480 && image.height() <= 480) return image;
-    const auto fit = aspect_fit_rect({0, 0, 480, 480}, {image.width(), image.height()});
+    constexpr int edge = recording_thumbnail_edge;
+    if (image.width() <= edge && image.height() <= edge) return image;
+    const auto fit = aspect_fit_rect({0, 0, edge, edge}, {image.width(), image.height()});
     return scale_recording_frame(image, {fit.width(), fit.height()});
 } catch (...) {
     return {};

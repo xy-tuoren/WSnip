@@ -24,7 +24,7 @@ public:
 
     bool start(const std::wstring& executable, std::wstring_view mode, std::span<HANDLE> handles);
     HANDLE handle() const { return process_; }
-    void stop();
+    void stop(DWORD wait_ms = 200);
 
 private:
     HANDLE job_{};
