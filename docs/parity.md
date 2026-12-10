@@ -58,3 +58,5 @@ $env:WSNIP_DESKTOP_TESTS = '1'
 ctest --test-dir build -C Release -L desktop --output-on-failure -V
 Remove-Item Env:WSNIP_DESKTOP_TESTS
 ```
+
+提交 `cc0dabf` 的 x64 和 ARM64 便携包均通过 15 项自动测试，6 项桌面测试按配置跳过。两种架构的 `WSnipOcrReviewMessageTests` 均验证了缓存排版、重译期间连续切换与原位译文交接。Windows 10 x64 交互桌面另验证了中英文按钮、图文双向定位、模拟 150% DPI、云识字缓存和五个应用入口。x64 CI 便携包在同一桌面待机约 24 秒，进程 CPU 累计时间无增量，私有工作集约 1.43 MiB。从区域热键到覆盖层获得焦点首次为 120 ms，随后 20 次中位数 94 ms、P95 111 ms。[Windows CI 运行记录](https://github.com/xy-tuoren/WSnip/actions/runs/48456129097)
