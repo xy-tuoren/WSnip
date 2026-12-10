@@ -98,3 +98,5 @@ Remove-Item Env:WSNIP_DESKTOP_TESTS
 提交 `de8faf8` 的 x64 和 ARM64 便携包各通过 16 项自动测试，6 项前台桌面测试按配置跳过。验证了两种包的 PE 架构、许可证和压缩包摘要。Windows 10 x64 桌面确认在无默认输入设备时，选择麦克风或混音均显示设备提示，关闭录屏子进程并清理临时文件。本地构建复测系统声音回环的暂停和续录，音画在 0.793 与 0.800 秒处恢复。CI 的 x64 包又通过整屏 GIF 和 MP4、剪辑取帧、剪贴板和原生保存检查。关闭 MP4 裁剪 15 秒后，托盘私有提交为 3.96 MiB，总工作集为 18.89 MiB，期间 CPU 计时无增量。[双架构构建](https://github.com/xy-tuoren/WSnip/actions/runs/48503402531)
 
 同一 ARM64 包在 Windows 11（26200）运行器上用窗口消息选择区域并启动 GIF 和 MP4。录制中退出托盘，两种格式的子进程均正常退出并清理临时文件。运行器为单屏 96 DPI。真实鼠标输入和混合 DPI 待在实机验收。[ARM64 录屏检查](https://github.com/xy-tuoren/WSnip/actions/runs/48505487208)
+
+提交 `b5399eb` 的 [Windows 便携构建](https://github.com/xy-tuoren/WSnip/actions/runs/48510705749) 在 x64 和 ARM64 各通过 16 项自动测试，6 项桌面测试按配置跳过。两个便携 ZIP 已核对 EXE 架构、许可证和 SHA-256。取该任务的 x64 EXE 在 Windows 10 x64（19045）交互桌面采样，24 秒托盘待机的 CPU 累计时间增量为 0，私有工作集约 1.43 MiB。从按键到区域截图覆盖层取得焦点，首轮用时 123 ms，后续 20 次中位数 95 ms、P95 112 ms。Edge 两个回填入口及 Edit、RichEdit 的回归使用相同提交的 x64 本地构建。
