@@ -101,6 +101,8 @@ bool LongShot::open() {
         return false;
     }
     if (!SetLayeredWindowAttributes(frame_.hwnd, 0, 255, LWA_ALPHA)) return false;
+    // Windows can clear display affinity when the layered ring is configured.
+    set_excluded_from_capture(frame_.hwnd);
 
     font_ = CreateFontW(-dip(12, dpi_), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");

@@ -19,6 +19,52 @@ bool same_frame(const Image& a, const Image& b) {
     return !a.empty() && a.bounds() == b.bounds() &&
         std::memcmp(a.pixels().data(), b.pixels().data(), a.pixels().size_bytes()) == 0;
 }
+
+struct VisibleBand {
+    HWND root;
+    Rect selection, bounds;
+    bool reached{};
+};
+
+BOOL CALLBACK limit_to_visible_window(HWND window, LPARAM parameter) {
+    auto& band = *reinterpret_cast<VisibleBand*>(parameter);
+    if (window == band.root) { band.reached = true; return FALSE; }
+    if (!IsWindowVisible(window) || IsIconic(window)) return TRUE;
+    RECT area{};
+    if (!GetWindowRect(window, &area)) return TRUE;
+    const auto cover = intersect(band.bounds, rect(area));
+    if (cover.empty()) return TRUE;
+    DWORD process{}, affinity{}, cloaked{};
+    GetWindowThreadProcessId(window, &process);
+    if ((process == GetCurrentProcessId() && GetWindowDisplayAffinity(window, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE) ||
+        (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)) return TRUE;
+    if (cover.bottom <= band.selection.top) band.bounds.top = cover.bottom;
+    else if (cover.top >= band.selection.bottom) band.bounds.bottom = cover.top;
+    else { band.bounds = band.selection; return FALSE; }
+    return TRUE;
+}
+
+HWND context_client(Rect region, int dpi) {
+    if (dpi <= 0 || region.height() * 96ll >= 400ll * dpi) return nullptr;
+    const auto center = handle_point(region, Handle::None);
+    const HWND window = WindowFromPoint({center.x, center.y});
+    if (!window || window == GetDesktopWindow() || window == GetShellWindow()) return nullptr;
+    return window;
+}
+
+Rect visible_context(HWND client, Rect region, int dpi) {
+    if (!client || !IsWindowVisible(client)) return region;
+    RECT area{};
+    if (!GetClientRect(client, &area)) return region;
+    SetLastError(ERROR_SUCCESS);
+    if (!MapWindowPoints(client, HWND_DESKTOP, reinterpret_cast<POINT*>(&area), 2) && GetLastError()) return region;
+    const auto monitor = monitor_bounds(handle_point(region, Handle::None));
+    const Rect bounds = intersect(monitor, rect(area));
+    VisibleBand band{GetAncestor(client, GA_ROOT), region, scroll_context_capture(region, bounds, dpi)};
+    if (band.bounds == region || !band.root) return region;
+    EnumWindows(limit_to_visible_window, reinterpret_cast<LPARAM>(&band));
+    return band.reached ? band.bounds : region;
+}
 } // namespace
 
 ScrollSampler::~ScrollSampler() { stop(); }
@@ -76,7 +122,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     // The selection window has been destroyed on the UI thread. Wait for the
     // composition presenting that change before taking the first live frame.
     DwmFlush();
-    RegionCaptureSource source(region, RegionCaptureSource::Mode::WithoutCursor);
+    const int dpi = capture_dpi(region);
+    const auto client = context_client(region, dpi);
+    Rect capture;
+    std::optional<RegionCaptureSource> source;
     ScrollStitcher stitch(spec.axis);
     Image undo_frame;
     bool wait_for_scroll = false;
@@ -108,11 +157,18 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             awaiting_confirmation = true;
             next_preview = Clock::now();
         }
+        const auto desired = spec.axis == ScrollAxis::Vertical ? visible_context(client, region, dpi) : region;
+        const bool resized = desired != capture;
+        if (resized) {
+            capture = desired;
+            source.emplace(capture, RegionCaptureSource::Mode::WithoutCursor);
+        }
+        const auto selected = region.offset(-capture.left, -capture.top);
         if (export_now) {
             ScrollUpdate result;
             result.finished = true;
             Image frame;
-            if (!has_frame && source.sample(frame, true) == FrameState::Changed) stitch.ingest(std::move(frame));
+            if (!has_frame && source->sample(frame, true) == FrameState::Changed) stitch.ingest_capture(std::move(frame), selected);
             result.export_image = stitch.finish();
             publish(recipient, std::move(result));
             return;
@@ -125,17 +181,18 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             next_preview = Clock::now();
         }
         Image frame;
-        const auto sample = source.sample(frame, !has_frame || (wait_for_scroll && undo_frame.empty()));
+        const auto sample = source->sample(frame, resized || !has_frame || (wait_for_scroll && undo_frame.empty()));
         if (sample == FrameState::Changed) {
             if (wait_for_scroll) {
-                if (undo_frame.empty()) undo_frame = std::move(frame);
-                else if (!same_frame(frame, undo_frame)) {
+                auto view = frame.crop(selected);
+                if (undo_frame.empty()) undo_frame = std::move(view);
+                else if (!same_frame(view, undo_frame)) {
                     wait_for_scroll = false;
                     undo_frame = {};
                 }
             }
             if (!wait_for_scroll) {
-                const auto sampled = stitch.ingest(std::move(frame));
+                const auto sampled = stitch.ingest_capture(std::move(frame), selected);
                 if (sampled != ScrollStep::Unchanged) {
                     if (sampled == ScrollStep::Started) has_frame = true;
                     if (sampled != step || sampled == ScrollStep::Extended || sampled == ScrollStep::Revisited || awaiting_confirmation) {

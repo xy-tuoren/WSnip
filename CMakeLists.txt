@@ -46,6 +46,7 @@ add_library(wsnip_core STATIC
     src/core/pixel_caliper.cpp
     src/core/recording.cpp
     src/core/recording_overlay.cpp
+    src/core/scroll_context.cpp
     src/core/scroll_match.cpp
     src/core/scroll_overlays.cpp
     src/core/scroll_panels.cpp
@@ -248,6 +249,13 @@ if(BUILD_TESTING)
         target_link_options(WSnipScrollTests PRIVATE -static)
     endif()
     add_test(NAME WSnipScrollTests COMMAND WSnipScrollTests)
+    add_executable(WSnipScrollDesktopTests tests/scroll_desktop.cpp src/win/long_shot.cpp src/win/scroll_sampler.cpp)
+    target_link_libraries(WSnipScrollDesktopTests PRIVATE wsnip_win)
+    if(MINGW)
+        target_link_options(WSnipScrollDesktopTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipScrollDesktopTests COMMAND WSnipScrollDesktopTests)
+    set_tests_properties(WSnipScrollDesktopTests PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77 LABELS desktop)
     add_executable(WSnipRecordingTests tests/recording.cpp)
     target_link_libraries(WSnipRecordingTests PRIVATE wsnip_core)
     if(MINGW)

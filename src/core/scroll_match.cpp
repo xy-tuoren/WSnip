@@ -397,6 +397,53 @@ bool verify_local_changes(const Frame& a, const Frame& b, Margins known, int dy,
     return different > 0 && different * 6 <= compared && moving_rows >= 12 && last - first >= (end - start) / 3;
 }
 
+// Test the text around a single changing rectangle. Ordinary full-row votes either lose
+// all rows through a playing demo, or take its internal motion as the document's offset.
+bool matches_around_patch(const Frame& a, const Frame& b, Margins known, int dy, unsigned document) {
+    const int top = std::max(known.top, known.top - dy);
+    const int end = a.image.height() - known.bottom - std::max(0, dy);
+    if (end - top < min_displacement_overlap) return false;
+    unsigned changed = 0;
+    int first = end, last = top;
+    const int lanes = std::popcount(document);
+    for (int y = top; y < end; ++y) {
+        unsigned row = 0;
+        for (int lane = 0; lane < bands; ++lane)
+            if (a.rows[y + dy][lane].hash != b.rows[y][lane].hash) row |= 1u << lane;
+        row &= document;
+        if (!row) continue;
+        changed |= row;
+        if (std::popcount(changed) * 5 > lanes * 3) return false;
+        first = std::min(first, y);
+        last = y;
+    }
+    if (!changed) return false;
+    const unsigned left = document & ((1u << std::countr_zero(changed)) - 1);
+    const unsigned right = document & (full_mask << std::bit_width(changed));
+    const unsigned middle = document & ~(left | right);
+    if (std::popcount(middle) * 5 > lanes * 3) return false;
+
+    // A repeated vertical rule or a panel of solid color cannot vouch for motion.
+    const auto supports = [&](unsigned mask, int from, int to, int needed) {
+        for (int y = std::max(top + 1, from); y < to; ++y) {
+            for (int lane = 0; lane < bands; ++lane) {
+                const auto& current = b.rows[y][lane];
+                if ((mask & (1u << lane)) && current.range >= 20 && current.hash != b.rows[y - 1][lane].hash &&
+                    (!dy || current.hash != a.rows[y][lane].hash)) {
+                    if (--needed == 0) return true;
+                    break;
+                }
+            }
+        }
+        return false;
+    };
+    if (dy && supports(left, top, end, 4) && supports(right, top, end, 4)) return true;
+    // Fixed sidebars beside a scrolling pane also agree at zero. Look for texture in
+    // the same columns above and below the object before interpreting this as playback.
+    return (last - first + 1) * 4 <= (end - top) * 3 && supports(middle, top, first, 2) &&
+        supports(middle, last + 1, end, 2) && supports(left | right, first, last + 1, 3);
+}
+
 std::optional<Match> match_local_changes(const Frame& a, const Frame& b, Margins known, int predicted,
                                          unsigned document, unsigned active, std::span<const Rect> overlays) {
     std::optional<int> best;
@@ -412,7 +459,8 @@ std::optional<Match> match_local_changes(const Frame& a, const Frame& b, Margins
         const auto end = checked.begin() + static_cast<ptrdiff_t>(count);
         if (std::find(checked.begin(), end, dy) != end) continue;
         checked[count++] = dy;
-        if (!verify_local_changes(a, b, known, dy, document, overlays)) continue;
+        if (!verify_local_changes(a, b, known, dy, document, overlays) &&
+            !(dy && matches_around_patch(a, b, known, dy, document))) continue;
         if (best && *best != dy) return {};
         best = dy;
     }
@@ -425,6 +473,9 @@ std::optional<Match> match(const Frame& a, const Frame& b, Margins locked, int p
                            PanelInsets insets, std::span<const Rect> overlays) {
     const auto active = active_bands(a, b);
     if (!active) return Match{0, locked, {}};
+    const auto document_mask = document_bands(a.image.width(), insets);
+    if (a.image.width() >= 160 && std::popcount(active & document_mask) * 5 <= std::popcount(document_mask) * 3 &&
+        matches_around_patch(a, b, locked, 0, document_mask)) return Match{0, locked, {}, 0, 0, true};
     if (auto result = match_bands(a, b, locked, predicted, detect_fixed, active)) {
         result->panels = detect_panels(a, b, result->clean_margins(), result->displacement);
         return result;
@@ -458,7 +509,7 @@ std::optional<Match> match(const Frame& a, const Frame& b, Margins locked, int p
         known.top = std::max(known.top, fixed_edge(a, b, active, false));
         known.bottom = std::max(known.bottom, fixed_edge(a, b, active, true));
     }
-    return match_local_changes(a, b, known, predicted, document_bands(a.image.width(), insets), active, overlays);
+    return match_local_changes(a, b, known, predicted, document_mask, active, overlays);
 }
 
 std::optional<int> infer_blank_displacement(const Frame& a, const Frame& b, Margins locked, int predicted) {

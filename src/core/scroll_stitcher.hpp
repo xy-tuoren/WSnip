@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/scroll_context.hpp"
 #include "core/scroll_panels.hpp"
 
 #include <deque>
@@ -23,6 +24,7 @@ public:
     explicit ScrollStitcher(ScrollAxis axis = ScrollAxis::Vertical, int max_length = 24'000,
                             uint64_t max_pixels = 64ull * 1024 * 1024);
     ScrollStep ingest(Image frame);
+    ScrollStep ingest_capture(Image frame, Rect selection_in_capture);
     bool undo();
     bool can_undo() const { return !undo_.empty(); }
     int position() const { return position_; }
@@ -43,7 +45,8 @@ private:
         std::span<const Rect> overlays;
     };
 
-    ScrollStep commit(Frame frame, int offset, const scroll_detail::Match* alignment = nullptr);
+    ScrollStep commit(Frame frame, int offset, const scroll_detail::Match* alignment = nullptr, const Image* gap = nullptr);
+    ScrollStep ingest_selection(Image pixels);
     void configure_margins(Margins fixed);
     const uint32_t* body_row(int y) const;
     const uint32_t* output_row(int y) const;
@@ -79,6 +82,7 @@ private:
     bool previous_is_reconstructed_{};
     std::optional<Frame> previous_;
     std::optional<Frame> lost_;
+    std::optional<scroll_detail::ContextSample> context_, undo_context_;
 };
 
 Image transpose(const Image& pixels);

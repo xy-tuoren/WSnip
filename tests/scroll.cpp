@@ -207,6 +207,117 @@ void terminal_repeats() {
     run_track(page, both, "terminal fast reversal across initial frame");
 }
 
+Image article(int width, int height, unsigned seed) {
+    Image page(width, height, 0xfff7f4e8);
+    for (int y = 0; y < height; ++y) {
+        if (y % 17 < 3 || y % 17 >= 12) continue;
+        for (int x = 7; x < width - 12; ++x) {
+            const unsigned bits = (seed + y / 17 * 257 + x / 8 * 919) * 2654435761u;
+            if ((bits >> (x % 8 + 3)) & 1u) page.row(y)[x] = 0xff373a40 + (bits >> 27);
+        }
+    }
+    return page;
+}
+
+void embedded_animation() {
+    constexpr int width = 320, height = 220, origin = 180;
+    const auto page = article(width, 650, 1337), demo = article(width, 480, 7653);
+    for (Rect area : {Rect{94, 72, 217, 164}, Rect{89, 48, 200, 180}}) {
+        const auto frame = [&](int offset, int phase) {
+            auto image = page.crop({0, origin + offset, width, origin + offset + height});
+            for (int y = area.top; y < area.bottom; ++y)
+                std::copy_n(demo.row(y + phase) + 6, area.width(), image.row(y) + area.left);
+            return image;
+        };
+        for (int dy : {-65, 65}) {
+            ScrollStitcher stitch;
+            stitch.ingest(frame(0, 0));
+            for (int phase : {5, 11, 18, 27, 35}) {
+                require(stitch.ingest(frame(0, phase)) == ScrollStep::Unchanged,
+                        "motion inside a stationary article must not move or lose the viewport");
+            }
+            require(!stitch.can_undo() && stitch.position() == 0, "playback did not append any strips");
+            check_image(stitch.finish(), frame(0, 0), "a stationary article keeps its first frame");
+            require(stitch.ingest(frame(dy, 41)) == ScrollStep::Extended && stitch.position() == dy,
+                    "follow the surrounding article when it scrolls during playback");
+            const int first = origin + std::min(0, dy);
+            const auto result = stitch.finish();
+            require(result.height() == height + std::abs(dy), "only actual page travel changes the export length");
+            for (auto strip : {Rect{0, 0, area.left, result.height()}, Rect{area.right, 0, width, result.height()}})
+                check_image(result.crop(strip), page.crop(strip.offset(0, first)), "text beside animation keeps its pixels");
+        }
+    }
+}
+
+void short_selection_context() {
+    const Rect client{-800, -200, -160, 400}, region{-700, 58, -380, 142};
+    const auto capture = scroll_context_capture(region, client, 96);
+    const auto selected = region.offset(-capture.left, -capture.top);
+    require(capture == Rect{-700, -161, -380, 361} && selected.height() == 84,
+            "a short strip expands within its client on a negative-coordinate monitor");
+    const Rect tall{-700, -150, -380, 270};
+    require(scroll_context_capture(tall, client, 96) == tall && scroll_context_capture(tall, client, 144) != tall,
+            "context height threshold uses monitor DIP");
+    require(scroll_context_capture(region, {-660, -200, -160, 400}, 96) == region &&
+            scroll_context_capture(region, client, 0) == region, "mixed windows or unknown DPI use just the selection");
+    const auto page = article(selected.width(), 1950, 978);
+    const auto frame = [&](int offset) { return page.crop({0, offset, selected.width(), offset + capture.height()}); };
+    const auto expected = [&](int lo, int hi) { return page.crop({0, lo + selected.top, selected.width(), hi + selected.bottom}); };
+    for (int sign : {1, -1}) {
+        constexpr int origin = 700;
+        ScrollStitcher stitch;
+        int lo = origin, hi = origin;
+        for (int distance : {0, 205, 278, 388, 278, 112, -52, -190}) {
+            const int offset = origin + sign * distance;
+            const auto step = stitch.ingest_capture(frame(offset), selected);
+            require(step != ScrollStep::LostOverlap && step != ScrollStep::Limit && stitch.position() == offset - origin,
+                    "short viewport finds verified scroll at " + std::to_string(sign * distance));
+            lo = std::min(lo, offset); hi = std::max(hi, offset);
+            check_image(stitch.finish(), expected(lo, hi), "export contains only selected rows and verified intervening pixels");
+            const auto preview = stitch.preview(selected.width(), 1400);
+            require(preview.viewport == Rect{0, offset - lo, selected.width(), offset - lo + 84},
+                    "preview locates the selected 84 rows inside the export");
+        }
+        require(stitch.undo() && stitch.position() == -52 * sign, "one undo removes one fast movement");
+        const int tip = origin - 52 * sign;
+        check_image(stitch.finish(), expected(std::min(tip, origin + sign * 388), std::max(tip, origin + sign * 388)),
+                    "undo restores the verified selection span");
+        require(stitch.ingest_capture(frame(tip - 173 * sign), selected) == ScrollStep::Extended,
+                "a fast movement after undo uses the restored reference");
+        const int final = tip - 173 * sign;
+        check_image(stitch.finish(), expected(std::min(final, origin + sign * 388), std::max(final, origin + sign * 388)),
+                    "gap introduced after undo has exact pixels");
+    }
+    ScrollStitcher blocked;
+    const auto original = frame(400);
+    blocked.ingest_capture(original, selected);
+    auto other = frame(605);
+    for (int y = selected.top; y < selected.bottom; ++y) std::copy_n(original.row(y), selected.width(), other.row(y));
+    require(blocked.ingest_capture(std::move(other), selected) == ScrollStep::Unchanged && !blocked.can_undo(),
+            "motion confined to neighboring panes does not append");
+    ScrollStitcher altered;
+    altered.ingest_capture(original, selected);
+    other = frame(605);
+    other.row(selected.bottom + 30 - 205)[111] ^= 0xff;
+    require(altered.ingest_capture(std::move(other), selected) == ScrollStep::LostOverlap && !altered.can_undo(),
+            "a changed pixel inside a gap cannot enter the export");
+    check_image(altered.finish(), expected(400, 400), "a rejected gap preserves the selection");
+    require(altered.ingest_capture(frame(605), selected) == ScrollStep::Extended, "recover from a rejected gap");
+    auto periodic = frame(400);
+    constexpr int period = 123;
+    for (int y = period; y < periodic.height(); ++y)
+        std::copy_n(periodic.row(y % period), selected.width(), periodic.row(y));
+    auto repeated = periodic;
+    for (int y = 0; y < repeated.height(); ++y)
+        std::copy_n(periodic.row((y + 99) % period), selected.width(), repeated.row(y));
+    require(!scroll_detail::context_travel({periodic, selected, 0}, repeated),
+            "two matching occurrences of an entire list cannot supply a unique long displacement");
+    ScrollStitcher limited(ScrollAxis::Vertical, 220);
+    limited.ingest_capture(original, selected);
+    require(limited.ingest_capture(frame(605), selected) == ScrollStep::Limit && !limited.can_undo(),
+            "the output budget also applies to verified fast movements");
+}
+
 struct PanelPage {
     Page page;
     int left;
@@ -545,7 +656,7 @@ void session_state() {
 
 int main() {
     int failures = 0;
-    for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, side_panels, panels_at_document_end,
+    for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation, short_selection_context, side_panels, panels_at_document_end,
                             revisit_with_side_panels,
                             long_shot_layout, annotation_viewport, session_state, frosted_header_scroll, floating_overlay_scroll}) {
         try { test(); }

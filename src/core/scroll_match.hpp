@@ -40,6 +40,7 @@ struct Match {
     PanelGaps panels;
     int overlap_top{};  // First verified row in the frame farther down the page.
     int incoming_top{}; // First visible body row in the incoming frame.
+    bool stationary_page{}; // The surrounding article holds still while an embedded object changes.
 
     Margins clean_margins() const { return {std::max(fixed.top, overlap_top), fixed.bottom}; }
 };
