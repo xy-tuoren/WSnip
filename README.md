@@ -6,7 +6,7 @@
 
 测试版在仓库的 **Actions › Windows**，文件为 `WSnip-windows-x64` 或 `WSnip-windows-ARM64`。正式版发布后可从 GitHub Releases 下载。选对系统架构，解压后运行 `WSnip.exe`。运行后可从任务栏通知区域打开设置或发起截图。需要 Windows 11。
 
-按 `Ctrl+Alt+A` 框选，`Enter` 复制，`Esc` 返回。`Ctrl+Alt+T` 把选区贴在桌面。在 Windows 10 x64（19045）测试机上，`09116a5` 便携版托盘待机 24 秒后的私有工作集为 1.36 MiB，总工作集为 9.59 MiB。区域截图热键首次用时 84 毫秒，随后 20 次中位数为 95 毫秒，P95 为 126 毫秒。[测量方法和完整记录](docs/parity.md#便携版实测)。
+按 `Ctrl+Alt+A` 框选，`Enter` 复制，`Esc` 返回。`Ctrl+Alt+T` 把选区贴在桌面。在 Windows 10 x64（19045）测试机上，`2062107` 便携版托盘待机 24 秒后的私有工作集为 1.39 MiB，总工作集为 9.60 MiB。区域截图热键首次用时 106 毫秒，随后 20 次中位数为 95 毫秒，P95 为 96 毫秒。[测量方法和完整记录](docs/parity.md#便携版实测)。
 
 ### 命令行与 URL 唤起
 
