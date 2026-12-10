@@ -5,8 +5,10 @@
 #include "win/image_io.hpp"
 #include "win/capture_watermark.hpp"
 #include "win/translation_profiles.hpp"
+#include "core/color_text.hpp"
 #include "core/formula.hpp"
 #include "core/ocr.hpp"
+#include "core/recording.hpp"
 
 namespace wsnip::win {
 
@@ -52,6 +54,8 @@ struct Preferences {
     int notification_tenths{default_notification_tenths};
     bool adaptive_image_clipboard{true};
     bool recording_cursor{true};
+    ColorFormat inspection_color_format{ColorFormat::Hex};
+    RecordingFormat recording_format{RecordingFormat::Gif};
     bool save_at_100_percent{};
     OcrPresentation ocr_presentation{OcrPresentation::Automatic};
     OcrAutoReview ocr_auto_review;
@@ -83,6 +87,8 @@ struct Preferences {
 
     void load();
     bool save() const;
+    bool remember_inspection_color_format(ColorFormat value);
+    bool remember_recording_format(RecordingFormat value);
     int translation_target_choice() const;
     bool remember_translation_target(int picker_choice, std::wstring style = {});
     bool chinese() const;

@@ -24,6 +24,7 @@ public:
         prefs_.appearance = shared.appearance;
         prefs_.language = shared.language;
         prefs_.recording_cursor = shared.cursor;
+        prefs_.recording_format = shared.format;
         prefs_.folder = read_path(shared.folder);
     }
 
@@ -46,7 +47,10 @@ public:
         window_ = CreateWindowExW(WS_EX_TOOLWINDOW, cls.lpszClassName, L"WSnip", WS_POPUP,
                                   0, 0, 0, 0, nullptr, nullptr, cls.hInstance, this);
         if (!window_) return E_FAIL;
-        session_ = std::make_unique<RecordingSession>(window_, shared_.region, prefs_, staging_);
+        session_ = std::make_unique<RecordingSession>(window_, shared_.region, prefs_, staging_, [this](RecordingFormat value) {
+            shared_.format = value;
+            return SUCCEEDED(send(Request::FormatChanged));
+        });
         if (!session_->open()) {
             report(L"无法打开录屏操作栏。", L"Couldn't open the recording controls.");
             return 0;

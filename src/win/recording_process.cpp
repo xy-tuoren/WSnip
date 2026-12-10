@@ -106,6 +106,7 @@ bool RecordingProcess::start(HWND tray, Rect region, const Preferences& prefs) t
     shared.appearance = prefs.appearance;
     shared.language = prefs.language;
     shared.cursor = prefs.recording_cursor;
+    shared.format = prefs.recording_format;
     run->exit_wait = CreateThreadpoolWait(Running::exited, run.get(), nullptr);
     if (!run->exit_wait) return false;
     HANDLE handles[]{mapping.get(), shared.requested, shared.replied};
@@ -142,7 +143,7 @@ void RecordingProcess::close() {
     if (running_->owns(running_->window)) PostMessageW(running_->window, WM_CLOSE, 0, 0);
 }
 
-void RecordingProcess::receive(const std::function<bool(Image)>& pin,
+void RecordingProcess::receive(Preferences& prefs, const std::function<bool(Image)>& pin,
                                const std::function<void(const std::filesystem::path&)>& saved,
                                const std::function<HRESULT(const std::filesystem::path&, bool)>& copy) {
     // COM and dialogs can dispatch messages while handling clipboard output.
@@ -161,6 +162,9 @@ void RecordingProcess::receive(const std::function<bool(Image)>& pin,
     } reply{shared, run.replied.get()};
     try {
         switch (shared.request) {
+        case Request::FormatChanged:
+            if (prefs.remember_recording_format(shared.format)) reply.status = S_OK;
+            break;
         case Request::Ready:
         case Request::Editing:
             if (run.owns(shared.window)) {

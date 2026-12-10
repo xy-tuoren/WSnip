@@ -259,8 +259,8 @@ private:
     Rect ruler_dirty_;
     std::array<Rect, 2> ruler_badges_;
     int inspection_dpi_{96};
-    unsigned color_format_{};
-    bool measuring_{}, eyedropper_{}, relative_position_{}, pointer_on_canvas_{}, tracking_pointer_{}, color_shift_tap_{};
+    std::optional<ULONGLONG> color_shift_pressed_;
+    bool measuring_{}, eyedropper_{}, relative_position_{}, pointer_on_canvas_{}, tracking_pointer_{};
     SnapLayer snap_layer_{SnapLayer::Control};
     VisualSnapTrail snap_trail_;
     std::optional<SnapProbeResult> snap_probe_;

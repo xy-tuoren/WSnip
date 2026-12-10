@@ -13,7 +13,7 @@ inline constexpr UINT activate = WM_APP + 1;
 inline constexpr size_t path_capacity = 32768;
 using Path = std::array<wchar_t, path_capacity>;
 
-enum class Request : uint32_t { Ready, Editing, Saved, Copy, Pin };
+enum class Request : uint32_t { Ready, Editing, Saved, Copy, Pin, FormatChanged };
 
 // The mapping and the two events are inherited only by the recording process.
 // The child writes one request at a time and waits for its reply before reusing it.
@@ -26,6 +26,7 @@ struct Shared {
     Appearance appearance{};
     Language language{};
     bool cursor{};
+    RecordingFormat format{};
     Request request{};
     HRESULT status{};
     HWND window{};

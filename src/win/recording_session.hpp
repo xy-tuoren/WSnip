@@ -4,6 +4,8 @@
 #include "win/recording_ink.hpp"
 #include "win/recording_worker.hpp"
 
+#include <functional>
+
 namespace wsnip::win {
 
 Rect recording_controls_bounds(Rect region, Rect work, int dpi);
@@ -11,7 +13,8 @@ Rect recording_controls_bounds(Rect region, Rect work, int dpi);
 class RecordingSession {
 public:
     enum class Output { Save, Edit, Copy };
-    RecordingSession(HWND host, Rect region, const Preferences& prefs, std::filesystem::path staging);
+    RecordingSession(HWND host, Rect region, const Preferences& prefs, std::filesystem::path staging,
+                     std::function<bool(RecordingFormat)> remember_format);
     ~RecordingSession();
     bool open();
     bool route(MSG& msg);
@@ -51,6 +54,7 @@ private:
     void tick_visuals();
     void stop_visuals();
     void read_options();
+    void format_changed(WORD notice);
     void refresh();
     void primary_action();
     void start();
@@ -78,6 +82,9 @@ private:
     int display_rate_{60};
     Palette palette_;
     const Preferences& prefs_;
+    std::function<bool(RecordingFormat)> remember_format_;
+    RecordingFormat committed_format_;
+    bool format_list_open_{}, format_save_failed_{};
     Stage stage_{Stage::Configure};
     RecordingOptions options_;
     RecordingWorker worker_;

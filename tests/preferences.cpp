@@ -14,7 +14,9 @@
 #include <stdexcept>
 
 using namespace wsnip::win;
+using wsnip::ColorFormat;
 using wsnip::FormulaWrap;
+using wsnip::RecordingFormat;
 
 namespace {
 void check(bool success, const char* message) {
@@ -272,7 +274,68 @@ void file_round_trip() {
         "The export leaves no temporary files");
 }
 
+void format_preferences() {
+    Preferences prefs;
+    prefs.load();
+    prefs.delay_seconds = 38;
+    check(prefs.remember_inspection_color_format(ColorFormat::Hsl) && prefs.remember_recording_format(RecordingFormat::Gif),
+          "Save picker choices with the current tray settings");
+    Preferences loaded;
+    loaded.load();
+    check(loaded.inspection_color_format == ColorFormat::Hsl && loaded.recording_format == RecordingFormat::Gif && loaded.delay_seconds == 38,
+          "Reopen both format choices after loading the registry");
+    for (const auto scope : {PreferencesScope::Local, PreferencesScope::Portable}) {
+        for (const auto color : {ColorFormat::Hex, ColorFormat::Rgb, ColorFormat::Hsl, ColorFormat::Hsv}) {
+            for (const auto recording : {RecordingFormat::Gif, RecordingFormat::Mp4}) {
+                prefs.inspection_color_format = color;
+                prefs.recording_format = recording;
+                check(decode_preferences(encode_preferences(prefs, scope), scope, loaded) && loaded.inspection_color_format == color &&
+                      loaded.recording_format == recording, "Round-trip each color and recording format");
+            }
+        }
+        const auto encoded = encode_preferences(prefs, scope);
+        auto older = encoded;
+        for (const auto field : {std::string_view{"inspectionColorFormat"}, std::string_view{"recordingFormat"}}) {
+            const auto key = std::string("  \"") + std::string(field) + "\": ";
+            const auto start = older.find(key);
+            check(start != older.npos, "Include the format in the settings file");
+            older.erase(start, older.find('\n', start) + 1 - start);
+            const auto value = encoded.find(key) + key.size();
+            for (const auto invalid : {"-1", "4", "0.5", "false", "null", "\"1\""}) {
+                auto broken = encoded;
+                broken.replace(value, 1, invalid);
+                const auto previous = encode_preferences(loaded, scope);
+                check(!decode_preferences(broken, scope, loaded) && encode_preferences(loaded, scope) == previous,
+                      "Invalid or mistyped format rejects the entire import");
+            }
+            if (field == "recordingFormat") {
+                auto broken = encoded;
+                broken.replace(value, 1, "2");
+                check(!decode_preferences(broken, scope, loaded), "Recording has exactly two formats");
+            }
+        }
+        loaded.inspection_color_format = ColorFormat::Rgb;
+        loaded.recording_format = RecordingFormat::Gif;
+        check(decode_preferences(older, scope, loaded), "Read settings from before picker memory");
+        check(loaded.inspection_color_format == (scope == PreferencesScope::Local ? ColorFormat::Hex : ColorFormat::Rgb) &&
+              loaded.recording_format == (scope == PreferencesScope::Local ? RecordingFormat::Mp4 : RecordingFormat::Gif),
+              "Migrate old installations and preserve destination choices on portable import");
+    }
+    prefs.load();
+    prefs.watermark.assign(watermark_text_limit + 1, L'x'); // Force a rejected snapshot.
+    check(!prefs.remember_inspection_color_format(ColorFormat::Rgb) && !prefs.remember_recording_format(RecordingFormat::Mp4) &&
+          prefs.inspection_color_format == ColorFormat::Hsl && prefs.recording_format == RecordingFormat::Gif,
+          "Roll back both picker choices when saving fails");
+    loaded.load();
+    check(loaded.inspection_color_format == ColorFormat::Hsl && loaded.recording_format == RecordingFormat::Gif && loaded.delay_seconds == 38,
+          "A failed picker write preserves the prior registry record and unrelated settings");
+}
+
 void registry_round_trip() {
+    Preferences first_install;
+    first_install.load();
+    check(first_install.recording_format == RecordingFormat::Gif && first_install.inspection_color_format == ColorFormat::Hex,
+          "A fresh profile opens on GIF and HEX");
     HKEY legacy{};
     check(RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\WSnip", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &legacy, nullptr) == ERROR_SUCCESS,
         "Create the prior registry shape");
@@ -286,7 +349,8 @@ void registry_round_trip() {
     check(set_checks_for_updates_on_open(true) && checks_for_updates_on_open(), "Store the update opt-in locally");
     Preferences prefs;
     prefs.load();
-    check(prefs.delay_seconds == 16 && prefs.folder == folder && prefs.canvas_keys == default_canvas_keys, "An existing installation reads the legacy registry on upgrade");
+    check(prefs.delay_seconds == 16 && prefs.folder == folder && prefs.canvas_keys == default_canvas_keys &&
+          prefs.recording_format == RecordingFormat::Mp4, "An existing installation keeps its legacy recording default on upgrade");
     prefs.delay_seconds = 27;
     prefs.folder = LR"(C:\new-folder)";
     prefs.hotkeys[4] = {MOD_SHIFT | MOD_CONTROL, VK_F24};
@@ -499,6 +563,7 @@ int main() {
         Registry registry;
         registry.redirect();
         registry_round_trip();
+        format_preferences();
         result_window_pins();
         result_window_frames();
         shelf_geometry();

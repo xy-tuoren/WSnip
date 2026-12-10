@@ -20,7 +20,7 @@ public:
     void activate(bool focus_only) const;
     void close();
     HRESULT result() const;
-    void receive(const std::function<bool(Image)>& pin,
+    void receive(Preferences& prefs, const std::function<bool(Image)>& pin,
                  const std::function<void(const std::filesystem::path&)>& saved,
                  const std::function<HRESULT(const std::filesystem::path&, bool)>& copy);
 

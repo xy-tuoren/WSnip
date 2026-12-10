@@ -55,8 +55,10 @@ Rect recording_controls_bounds(Rect region, Rect work, int dpi) {
     return recording_panel_bounds(region, work, {dip(panel_width, dpi), dip(panel_height, dpi)}, dip(9, dpi));
 }
 
-RecordingSession::RecordingSession(HWND host, Rect region, const Preferences& prefs, std::filesystem::path staging)
-    : host_(host), region_(region), palette_(Palette::load(prefs.appearance)), prefs_(prefs), staging_(std::move(staging)) {}
+RecordingSession::RecordingSession(HWND host, Rect region, const Preferences& prefs, std::filesystem::path staging,
+                                   std::function<bool(RecordingFormat)> remember_format)
+    : host_(host), region_(region), palette_(Palette::load(prefs.appearance)), prefs_(prefs),
+      remember_format_(std::move(remember_format)), committed_format_(prefs.recording_format), staging_(std::move(staging)) {}
 
 RecordingSession::~RecordingSession() {
     stop_visuals();
@@ -159,7 +161,7 @@ bool RecordingSession::build_controls() {
     add(combos_[3], prefs_.label(L"系统声音", L"System audio"));
     add(combos_[3], prefs_.label(L"麦克风", L"Microphone"));
     add(combos_[3], prefs_.label(L"系统声音与麦克风", L"System audio + mic"));
-    SendMessageW(combos_[0], CB_SETCURSEL, 0, 0);
+    SendMessageW(combos_[0], CB_SETCURSEL, static_cast<WPARAM>(committed_format_), 0);
     SendMessageW(combos_[1], CB_SETCURSEL, 1, 0);
     SendMessageW(combos_[2], CB_SETCURSEL, 0, 0);
     SendMessageW(combos_[3], CB_SETCURSEL, 0, 0);
@@ -180,6 +182,32 @@ void RecordingSession::read_options() {
     options_.frames_per_second = std::array{30, 60, 0}[selection(2, 2)];
     options_.show_cursor = prefs_.recording_cursor;
     options_.audio = options_.format == RecordingFormat::Mp4 ? static_cast<RecordingAudio>(selection(3, 3)) : RecordingAudio::None;
+}
+
+void RecordingSession::format_changed(WORD notice) {
+    const auto combo = combos_[0];
+    switch (notice) {
+    case CBN_DROPDOWN: format_list_open_ = true; return;
+    case CBN_CLOSEUP: format_list_open_ = false; return;
+    case CBN_SELCHANGE:
+        // Arrow keys also change a closed combo. An open list is only a preview until accepted.
+        if (format_list_open_) return;
+        [[fallthrough]];
+    case CBN_SELENDOK: {
+        const auto index = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+        if (index == CB_ERR) return;
+        const auto format = static_cast<RecordingFormat>(index);
+        if (format != committed_format_) {
+            format_save_failed_ = !remember_format_(format);
+            if (!format_save_failed_) committed_format_ = format;
+        }
+        break;
+    }
+    case CBN_SELENDCANCEL: break;
+    default: return;
+    }
+    SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(committed_format_), 0);
+    refresh();
 }
 
 void RecordingSession::refresh() {
@@ -323,7 +351,8 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_COMMAND:
         if (lp && drawing_command(wp)) return 0;
-        if (stage_ == Stage::Configure && HIWORD(wp) == CBN_SELCHANGE && lp) refresh();
+        if (stage_ == Stage::Configure && lp && reinterpret_cast<HWND>(lp) == combos_[0]) format_changed(HIWORD(wp));
+        else if (stage_ == Stage::Configure && HIWORD(wp) == CBN_SELCHANGE && lp) refresh();
         else if (HIWORD(wp) == BN_CLICKED && lp) {
             switch (LOWORD(wp) - button_base) {
             case StartPause: primary_action(); break;
@@ -465,6 +494,7 @@ void RecordingSession::tick() {
         const auto size = recording_size({region_.width(), region_.height()}, options_);
         status = std::to_wstring(size.x) + L" × " + std::to_wstring(size.y) + L" px  ·  " +
                  std::to_wstring(recording_rate(options_, display_rate_)) + L" FPS";
+        if (format_save_failed_) status = prefs_.label(L"录屏格式未能保存。", L"Couldn't save the recording format.");
     } else if (stage_ == Stage::Countdown) {
         const auto now = GetTickCount64();
         if (now >= deadline_) { start(); return; }

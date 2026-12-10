@@ -268,7 +268,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         refresh_inspection();
         return 0;
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
-        color_shift_tap_ = false;
+        color_shift_pressed_.reset();
         press(client_cursor(hwnd_), msg == WM_LBUTTONDBLCLK);
         refresh_inspection();
         return 0;
@@ -280,6 +280,9 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         } else release(client_cursor(hwnd_));
         refresh_inspection();
         return 0;
+    case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
+        color_shift_pressed_.reset();
+        break;
     case WM_RBUTTONUP:
         selection_click_ = {};
         if (drag_ == Drag::MoveToolbar) { cancel_drag(); return 0; }
@@ -300,12 +303,14 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_MOUSEHWHEEL:
+        color_shift_pressed_.reset();
         if (scrollable() && !vertical_viewport()) {
             scroll_viewport(viewport_.position + MulDiv(GET_WHEEL_DELTA_WPARAM(wp), dip(120, dpi()), WHEEL_DELTA));
             return 0;
         }
         break;
     case WM_MOUSEWHEEL:
+        color_shift_pressed_.reset();
         if (tools_.in_place) return 0;
         if (selection_.empty() && auto_snap_) {
             cycle_snap_layer(GET_WHEEL_DELTA_WPARAM(wp) > 0, client_cursor(hwnd_));
@@ -323,21 +328,31 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN: {
         const bool repeat = (lp & (1LL << 30)) != 0;
         if (wp == VK_SHIFT) {
-            if (!repeat && regular_capture() && !tools_.in_place && !down(VK_CONTROL)) color_shift_tap_ = true;
+            if (!repeat) {
+                color_shift_pressed_.reset();
+                if (regular_capture() && !tools_.in_place && drag_ == Drag::None && !down(VK_CONTROL) && !down(VK_MENU) &&
+                    !down(VK_LWIN) && !down(VK_RWIN) && !(down(VK_LSHIFT) && down(VK_RSHIFT)))
+                    color_shift_pressed_ = GetTickCount64();
+            }
             return 0;
         }
-        color_shift_tap_ = false;
+        color_shift_pressed_.reset();
         key(static_cast<UINT>(wp), repeat);
         refresh_inspection();
         return 0;
     }
     case WM_KEYUP:
-        if (wp == VK_SHIFT && std::exchange(color_shift_tap_, false)) { cycle_inspected_color(); return 0; }
+        if (wp == VK_SHIFT) {
+            const auto pressed = std::exchange(color_shift_pressed_, std::nullopt);
+            if (pressed && GetTickCount64() - *pressed <= GetDoubleClickTime()) cycle_inspected_color();
+            return 0;
+        }
         if (tools_.in_place && wp == VK_SPACE) { compare_original(false); return 0; }
         break;
     case WM_KILLFOCUS:
         selection_click_ = {};
-        color_shift_tap_ = pointer_on_canvas_ = false;
+        color_shift_pressed_.reset();
+        pointer_on_canvas_ = false;
         refresh_inspection();
         compare_original(false);
         break;
@@ -346,7 +361,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         refresh_inspection();
         break;
     case WM_SYSKEYDOWN: {
-        color_shift_tap_ = false;
+        color_shift_pressed_.reset();
         if (wp == VK_MENU) refresh_inspection();
         const auto action = canvas_action(canvas_keys(), static_cast<UINT>(wp));
         // Windows delivers Shift+F10 here even when Alt is up.
@@ -494,10 +509,15 @@ void Overlay::announce_description() const {
     if (!accessibility_) return;
     std::wstring description(status_caption());
     if (description.empty()) {
-        description = screenshot_canvas()
-            ? prefs_.label(L"按 Tab 浏览工具，空格激活。按下方向键展开分组。Ctrl+Z 撤销，Esc 逐层返回。",
-                           L"Tab browses tools and Space activates them. Down Arrow opens a tool group. Ctrl+Z undoes a change. Escape goes back one step.")
-            : prefs_.label(L"按 Tab 浏览工具，空格激活。按下方向键展开分组。Ctrl+Z 撤销，Esc 取消。",
+        if (regular_capture() && selection_.empty() && layout_.buttons.empty()) {
+            constexpr std::array names{L"HEX", L"RGB", L"HSL", L"HSV"};
+            description = prefs_.label(L"按 Tab 或轻按 Shift 切换取色格式。拖动框选，Esc 退出。当前格式为 ",
+                                       L"Press Tab or tap Shift to switch color format. Drag to select, or Escape to exit. Current format is ");
+            description += names[static_cast<size_t>(prefs_.inspection_color_format)];
+        } else if (screenshot_canvas())
+            description = prefs_.label(L"按 Tab 浏览工具，空格激活。按下方向键展开分组。Ctrl+Z 撤销，Esc 逐层返回。",
+                           L"Tab browses tools and Space activates them. Down Arrow opens a tool group. Ctrl+Z undoes a change. Escape goes back one step.");
+        else description = prefs_.label(L"按 Tab 浏览工具，空格激活。按下方向键展开分组。Ctrl+Z 撤销，Esc 取消。",
                            L"Tab browses tools and Space activates them. Down Arrow opens a tool group. Ctrl+Z undoes a change. Escape cancels.");
         if (measuring_)
             description += prefs_.label(L" 像素卡尺已开启。未框选时按回车可选中测量区域。",
@@ -1041,7 +1061,7 @@ void Overlay::cancel_drag() {
 }
 
 void Overlay::step_back() {
-    color_shift_tap_ = false;
+    color_shift_pressed_.reset();
     if (editor_) { end_text(false); return; }
     if (radius_dialog_) { close_radius_dialog(); return; }
     if (tools_.in_place) { stop_translation(); return; }
@@ -1171,6 +1191,7 @@ bool Overlay::accepts_alt_canvas_shortcut(std::optional<CanvasAction> action) co
 }
 
 bool Overlay::consume_registered_shortcut(Hotkey shortcut) {
+    color_shift_pressed_.reset();
     // A registered Alt chord is delivered through WM_HOTKEY instead of WM_SYSKEYDOWN.
     const auto foreground = GetForegroundWindow();
     if (!hwnd_ || (foreground != hwnd_ && foreground != radius_dialog_) || editor_ || !screenshot_canvas() ||
@@ -1222,6 +1243,10 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
         ((shift && key_code == VK_RETURN) || (alt && action == CanvasAction::MatchWindow))) {
         const auto probe = selection_.empty() ? image_point(client_cursor(hwnd_)) : handle_point(selection_, Handle::None);
         start_isolated_window(probe, alt && key_code == VK_RETURN);
+        return;
+    }
+    if (key_code == VK_TAB && layout_.buttons.empty() && selection_.empty() && regular_capture() && drag_ == Drag::None) {
+        if (!repeated && !shift && !control && !alt && !down(VK_LWIN) && !down(VK_RWIN)) cycle_inspected_color();
         return;
     }
     if (key_code == VK_TAB && !layout_.buttons.empty()) {

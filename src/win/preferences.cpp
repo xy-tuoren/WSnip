@@ -3,6 +3,8 @@
 #include "win/preferences_format.hpp"
 #include "win/translation_direction.hpp"
 
+#include <utility>
+
 namespace wsnip::win {
 namespace {
 constexpr auto product_key = L"Software\\WSnip";
@@ -47,10 +49,27 @@ bool read_current(Preferences& prefs) {
     data.resize(bytes);
     return decode_preferences(data, PreferencesScope::Local, prefs);
 }
+
+template<class Format>
+bool remember_format(const Preferences& prefs, Format& current, Format value) {
+    if (current == value) return true;
+    const auto previous = std::exchange(current, value);
+    if (prefs.save()) return true;
+    current = previous;
+    return false;
+}
 } // namespace
 
 void Preferences::load() {
     if (!read_current(*this)) {
+        // Before PreferencesV1, options were individual values under the product key.
+        HKEY legacy{};
+        recording_format = RecordingFormat::Gif;
+        inspection_color_format = ColorFormat::Hex;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, product_key, 0, KEY_QUERY_VALUE, &legacy) == ERROR_SUCCESS) {
+            recording_format = RecordingFormat::Mp4;
+            RegCloseKey(legacy);
+        }
         appearance = static_cast<Appearance>(std::min<DWORD>(2, read_number(L"Appearance", 0)));
         language = static_cast<Language>(std::min<DWORD>(2, read_number(L"Language", 0)));
         auto_snap = read_number(L"AutoSnap", 1) != 0;
@@ -127,6 +146,14 @@ bool Preferences::save() const {
                                       static_cast<DWORD>(data.size()));
     RegCloseKey(key);
     return result == ERROR_SUCCESS;
+}
+
+bool Preferences::remember_inspection_color_format(ColorFormat value) {
+    return remember_format(*this, inspection_color_format, value);
+}
+
+bool Preferences::remember_recording_format(RecordingFormat value) {
+    return remember_format(*this, recording_format, value);
 }
 
 bool Preferences::chinese() const {

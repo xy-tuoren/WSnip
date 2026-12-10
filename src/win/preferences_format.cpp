@@ -162,6 +162,8 @@ bool read_hotkeys(json::IJsonObject& object, const wchar_t* field, std::span<Hot
 
 std::string encode_preferences(const Preferences& settings, PreferencesScope scope) {
     if (settings.formula_wrap < FormulaWrap::Raw || settings.formula_wrap > FormulaWrap::DisplayBrackets ||
+        settings.inspection_color_format < ColorFormat::Hex || settings.inspection_color_format > ColorFormat::Hsv ||
+        (settings.recording_format != RecordingFormat::Gif && settings.recording_format != RecordingFormat::Mp4) ||
         (!settings.translation_style.empty() && (settings.translation_target <= 0 || settings.translation_target > automatic_translation_target || !valid_translation_style(settings.translation_style))) ||
         (!settings.input_translation_style.empty() && (settings.input_translation_target <= 0 || settings.input_translation_target > automatic_translation_target || !valid_translation_style(settings.input_translation_style))) ||
         settings.capture_radius_percent < 0 || settings.capture_radius_percent > 100 ||
@@ -181,6 +183,8 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("notificationTenths", settings.notification_tenths);
     output.boolean("adaptiveImageClipboard", settings.adaptive_image_clipboard);
     output.boolean("recordingCursor", settings.recording_cursor);
+    output.number("inspectionColorFormat", settings.inspection_color_format);
+    output.number("recordingFormat", settings.recording_format);
     output.boolean("saveAt100Percent", settings.save_at_100_percent);
     output.number("ocrPresentation", settings.ocr_presentation);
     output.number("ocrAutoLines", settings.ocr_auto_review.max_silent_lines);
@@ -273,6 +277,12 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
     draft.shelf_trigger = ShelfTrigger::Manual;
     draft.capture_radius_percent = 0;
     draft.pin_glow_percent = default_pin_glow;
+    // Installed V1 snapshots predate the format picker memory and always opened on MP4.
+    // Portable backups with missing fields leave the destination's choices intact.
+    if (scope == PreferencesScope::Local) {
+        draft.inspection_color_format = ColorFormat::Hex;
+        draft.recording_format = RecordingFormat::Mp4;
+    }
     auto& mark = draft.watermark_preset;
     mark = {};
     const std::span canvas(draft.canvas_keys);
@@ -289,6 +299,8 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         !optional(L"extraHotkeys", [&] {
             return read_hotkeys(*object.Get(), L"extraHotkeys", std::span(draft.hotkeys).subspan<legacy_hotkey_count>());
         }) ||
+        !optional(L"inspectionColorFormat", [&] { return input.number(L"inspectionColorFormat", static_cast<int>(ColorFormat::Hex), static_cast<int>(ColorFormat::Hsv), draft.inspection_color_format); }) ||
+        !optional(L"recordingFormat", [&] { return input.number(L"recordingFormat", static_cast<int>(RecordingFormat::Mp4), static_cast<int>(RecordingFormat::Gif), draft.recording_format); }) ||
         !optional(L"shelfTrigger", [&] { return input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger); }) ||
         !optional(L"screenshotTranslationReview", [&] { return input.boolean(L"screenshotTranslationReview", draft.screenshot_translation_review); }) ||
         !optional(L"translationTarget", [&] {

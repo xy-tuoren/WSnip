@@ -388,7 +388,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case recording_process_request:
         if (recording_ && recording_->matches(wp)) {
-            recording_->receive([this](Image frame) { return add_pin(std::move(frame)); },
+            recording_->receive(prefs_, [this](Image frame) { return add_pin(std::move(frame)); },
                 [this](const std::filesystem::path& path) { track_recording_file(path); },
                 [this](const std::filesystem::path& path, bool gif) { return copy_recording_file(path, gif); });
         }

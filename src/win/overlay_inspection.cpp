@@ -8,7 +8,6 @@ namespace wsnip::win {
 namespace {
 constexpr uint32_t ruler_color = 0xffed4768;
 constexpr int loupe_columns = 15, loupe_rows = 9;
-constexpr std::array color_formats{ColorFormat::Hex, ColorFormat::Rgb, ColorFormat::Hsl, ColorFormat::Hsv};
 
 bool alt_down() { return GetKeyState(VK_MENU) < 0; }
 
@@ -155,7 +154,7 @@ void Overlay::paint_inspection(Painter& pen, Rect clip) {
     const Rect swatch{left, first_y + units(2), left + units(13), first_y + units(15)};
     pen.fill(swatch, color(pixel | 0xff000000u));
     pen.border(swatch, palette_.edge);
-    pen.text({left + units(20), first_y}, format_color(pixel, color_formats[color_format_]), size, palette_.ink, true);
+    pen.text({left + units(20), first_y}, format_color(pixel, prefs_.inspection_color_format), size, palette_.ink, true);
     const auto coordinate = inspected_coordinates();
     const auto prefix = relative_position_ ? prefs_.label(L"相对 ", L"Relative ") : prefs_.label(L"绝对 ", L"Screen ");
     const auto position = std::wstring(prefix) + L"(" + std::to_wstring(coordinate.x) + L", " + std::to_wstring(coordinate.y) + L")";
@@ -250,12 +249,16 @@ void Overlay::copy_inspection(bool coordinate) {
     if (coordinate) {
         const auto p = inspected_coordinates();
         copy_text(hwnd_, std::to_wstring(p.x) + L", " + std::to_wstring(p.y));
-    } else copy_text(hwnd_, format_color(frozen_->row(cursor_.y)[cursor_.x], color_formats[color_format_]));
+    } else copy_text(hwnd_, format_color(frozen_->row(cursor_.y)[cursor_.x], prefs_.inspection_color_format));
 }
 
 void Overlay::cycle_inspected_color() {
     if (!regular_capture()) return;
-    color_format_ = (color_format_ + 1) % static_cast<unsigned>(color_formats.size());
+    const auto current = prefs_.inspection_color_format;
+    const auto next = current == ColorFormat::Hsv ? ColorFormat::Hex : static_cast<ColorFormat>(static_cast<int>(current) + 1);
+    if (!prefs_.remember_inspection_color_format(next))
+        set_window_status(prefs_.label(L"取色格式未能保存。", L"Couldn't save the color format."));
+    else announce_description();
     refresh_inspection(true);
 }
 
