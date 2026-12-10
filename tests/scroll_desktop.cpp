@@ -1,5 +1,6 @@
 #include "win/long_shot.hpp"
 #include "win/messages.hpp"
+#include "scroll_directory_fixture.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -42,10 +43,11 @@ struct Article {
     Image demo = printed_page(height + 64, 7653);
     Rect playback;
     int position{500}, phase{};
-    bool finished{};
+    bool finished{}, directories{};
 
     Image view() const {
         auto image = pixels.crop({0, position, width, position + height});
+        if (directories) scroll_fixture::directories(image, true, true, 0, height, 0);
         for (int y = playback.top; y < playback.bottom; ++y)
             std::copy_n(demo.row(y - playback.top + phase) + 6, playback.width(), image.row(y) + playback.left);
         return image;
@@ -119,12 +121,13 @@ void run(HWND window, Article& article, Rect selected) {
     require(!IsWindowEnabled(undo), "one undo restores the entire starting selection");
     for (int travel : {0, 205, 278, 388, 278, 112, -52, -190}) move(travel);
     const auto result = pin(shot, article, selected);
-    const auto expected = article.pixels.crop({0, origin + selection_top - 190, width, origin + selection_top + 84 + 388});
+    auto expected = article.pixels.crop({0, origin + selection_top - 190, width, origin + selection_top + 84 + 388});
+    if (article.directories) scroll_fixture::directories(expected, true, true, 190, 84, selection_top);
     require(result.bounds() == expected.bounds(), "export covers the selected span in both directions");
     require(std::equal(expected.pixels().begin(), expected.pixels().end(), result.pixels().begin()),
             "every exported pixel matches the article");
-    std::printf("84 px viewport, +205/+278/+388 and reverse to -190, undo and pin: %d x %d, zero differing pixels\n",
-                expected.width(), expected.height());
+    std::printf("84 px viewport%s, +205/+278/+388 and reverse to -190, undo and pin: %d x %d, zero differing pixels\n",
+                article.directories ? " with two fixed directories" : "", expected.width(), expected.height());
 }
 void run_playback(HWND window, Article& article, Point corner, Rect area, int travel) {
     constexpr int selection_height = 220, top = (height - selection_height) / 2;
@@ -181,6 +184,11 @@ int main() {
         pump(120);
         const int top = y + (height - 84) / 2;
         run(window, article, {x, top, x + width, top + 84});
+        article.position = 500;
+        article.directories = true;
+        repaint(window);
+        run(window, article, {x, top, x + width, top + 84});
+        article.directories = false;
         run_playback(window, article, {x, y}, {86, 8, 236, 211}, 65);
         run_playback(window, article, {x, y}, {100, 0, 189, 220}, -65);
     } catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); code = 1; }

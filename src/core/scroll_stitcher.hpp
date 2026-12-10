@@ -45,7 +45,7 @@ private:
         std::span<const Rect> overlays;
     };
 
-    ScrollStep commit(Frame frame, int offset, const scroll_detail::Match* alignment = nullptr, const Image* gap = nullptr);
+    ScrollStep commit(Frame frame, int offset, const scroll_detail::Match* alignment = nullptr, const scroll_detail::ContextTravel* travel = nullptr);
     ScrollStep ingest_selection(Image pixels);
     void configure_margins(Margins fixed);
     const uint32_t* body_row(int y) const;

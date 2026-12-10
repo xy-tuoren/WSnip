@@ -89,12 +89,13 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
     auto pixels = capture.crop(selected);
     const bool same_geometry = context_ && context_->position == position_ && context_->selection == selected &&
         context_->image.bounds() == capture.bounds();
-    const auto insets = panels_.insets(width_, position_, position_ + height_);
-    const bool can_bridge = same_geometry && !fixed_.top && !fixed_.bottom && !insets.left && !insets.right &&
-        floating_overlays_.empty() && !equal_rows(context_->image.row(selected.top), pixels.row(0),
-                                                  selected.width() * selected.height());
-    const auto travel = can_bridge ? scroll_detail::context_travel(*context_, capture) : std::nullopt;
-    const auto step = travel ? commit(Frame(std::move(pixels)), position_ + travel->dy, nullptr, &travel->gap)
+    std::optional<scroll_detail::ContextTravel> travel;
+    if (same_geometry && !fixed_.top && !fixed_.bottom && floating_overlays_.empty() &&
+        !equal_rows(context_->image.row(selected.top), pixels.row(0), selected.width() * selected.height())) {
+        if (const auto insets = panels_.context_insets(context_->image, selected, position_))
+            travel = scroll_detail::context_travel(*context_, capture, *insets, span_.first == span_.last);
+    }
+    const auto step = travel ? commit(Frame(std::move(pixels)), position_ + travel->dy, nullptr, &*travel)
                              : ingest_selection(std::move(pixels));
     if (step != ScrollStep::LostOverlap && step != ScrollStep::Limit) {
         if (travel) lost_.reset();
@@ -164,7 +165,9 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels) {
     return ScrollStep::LostOverlap;
 }
 
-ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::Match* alignment, const Image* gap) {
+ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::Match* alignment,
+                                  const scroll_detail::ContextTravel* travel) {
+    const Image* gap = travel ? &travel->gap : nullptr;
     const int first = std::min(span_.first, offset), last = std::max(span_.last, offset);
     const auto candidate = static_cast<uint64_t>(last - first) + height_;
     if (candidate > static_cast<uint64_t>(max_length_) || candidate * width_ > max_pixels_) return ScrollStep::Limit;
@@ -203,8 +206,12 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         strips_.emplace(old_end, new_rows(old_end, last + body_end));
         remember_strip(offset, old_end, last + body_end);
     }
-    panels_.observe(*previous_, frame, fixed_, alignment ? alignment->panels : scroll_detail::PanelGaps{}, position_, offset,
-                    {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end});
+    if (travel && (travel->panels.left || travel->panels.right)) {
+        panels_.observe_context(*previous_, position_, offset, travel->panels);
+    } else {
+        panels_.observe(*previous_, frame, fixed_, alignment ? alignment->panels : scroll_detail::PanelGaps{}, position_, offset,
+                        {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end});
+    }
     span_ = {first, last};
     if (alignment) repair_floating_overlays(frame, offset, visible_top);
     else floating_overlays_.clear();
@@ -255,6 +262,17 @@ void ScrollStitcher::repair_floating_overlays(const Frame& frame, int offset, in
         include_overlay(previous, intersect(area, before));
         const auto now = intersect(area, after);
         if (now.empty()) continue;
+        if ((insets.left && now.left == body.left) || (insets.right && now.right == body.right)) {
+            // Learning a directory can clip an earlier overlay to its vertical
+            // divider. A stripe that is identical on every body row hides no rows.
+            const auto reference = frame.image.row(after.top) + now.left;
+            const auto is_stripe = [&](const Image& image, Rect visible) {
+                for (int y = visible.top; y < visible.bottom; ++y)
+                    if (!equal_rows(image.row(y) + now.left, reference, now.width())) return false;
+                return true;
+            };
+            if (is_stripe(frame.image, after) && is_stripe(previous_->image, before)) continue;
+        }
         const bool has_stationary_detail = std::any_of(detected.begin(), detected.end(),
             [&](Rect found) { return !intersect(now, found).empty(); });
         if (has_stationary_detail || scroll_detail::overlay_still_in_place(previous_->image, frame.image, now, dy != 0))

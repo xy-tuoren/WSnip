@@ -1,4 +1,5 @@
 #include "core/scroll_stitcher.hpp"
+#include "scroll_directory_fixture.hpp"
 #include "win/annotation_viewport.hpp"
 #include "win/long_shot_layout.hpp"
 
@@ -315,10 +316,103 @@ void short_selection_context() {
         std::copy_n(periodic.row((y + 99) % period), selected.width(), repeated.row(y));
     require(!scroll_detail::context_travel({periodic, selected, 0}, repeated),
             "two matching occurrences of an entire list cannot supply a unique long displacement");
+    auto ruled = page;
+    for (int y = 0; y < ruled.height(); ++y) {
+        if (y % 4 == 1) std::fill_n(ruled.row(y), ruled.width(), 0xfffaf9f7u);
+        ruled.row(y)[0] = 0xff9295a0u;
+    }
+    ScrollStitcher table;
+    for (int pos : {400, 605}) table.ingest_capture(ruled.crop({0, pos, ruled.width(), pos + capture.height()}), selected);
+    check_image(table.finish(), ruled.crop({0, 400 + selected.top, ruled.width(), 605 + selected.bottom}),
+                "repeating rules allow a fast move when the intervening printed rows match uniquely");
     ScrollStitcher limited(ScrollAxis::Vertical, 220);
     limited.ingest_capture(original, selected);
     require(limited.ingest_capture(frame(605), selected) == ScrollStep::Limit && !limited.can_undo(),
             "the output budget also applies to verified fast movements");
+}
+
+void fast_scroll_beside_directories() {
+    constexpr int width = 320, capture_height = 540, origin = 470;
+    const Rect selected{0, 228, width, 312};
+    const auto paper = article(width, 1700, 931);
+    for (const auto& [left, right] : {std::pair{true, false}, {false, true}, {true, true}}) {
+        const auto frame = [&](int travel) {
+            auto view = paper.crop({0, origin + travel, width, origin + travel + capture_height});
+            scroll_fixture::directories(view, left, right, 0, capture_height, 0);
+            return view;
+        };
+        const auto expected = [&](int lo, int hi) {
+            auto result = paper.crop({0, origin + lo + selected.top, width, origin + hi + selected.bottom});
+            scroll_fixture::directories(result, left, right, -lo, selected.height(), selected.top);
+            return result;
+        };
+        for (int sign : {-1, 1}) {
+            ScrollStitcher stitch;
+            int lo = 0, hi = 0;
+            for (int travel : {0, 205, 223, 242, 409, 225, 57, -115, -190}) {
+                const int pos = travel * sign;
+                const auto step = stitch.ingest_capture(frame(pos), selected);
+                require(step != ScrollStep::LostOverlap && step != ScrollStep::Limit && stitch.position() == pos,
+                        "fast scroll beside a fixed directory at " + std::to_string(pos));
+                lo = std::min(lo, pos); hi = std::max(hi, pos);
+                check_image(stitch.finish(), expected(lo, hi), "directory labels appear only in the initial selection");
+            }
+            check_image(stitch.preview(width, 1000).image, expected(lo, hi), "fixed directory in the live preview");
+            require(stitch.undo() && stitch.position() == -115 * sign, "undo a fling beside a directory");
+            require(stitch.ingest_capture(frame(-210 * sign), selected) == ScrollStep::Extended, "resume after undo");
+            check_image(stitch.finish(), expected(std::min(-210 * sign, 409 * sign), std::max(-210 * sign, 409 * sign)),
+                        "undo and recapture keep the same directory anchor");
+        }
+        // These edge labels are printed on every article section. On a jump of one
+        // exact period they look pinned, but the full-width overlap proves otherwise.
+        constexpr int period = 203; // 7 label rows, with the same widths and strokes on every page.
+        auto periodic = paper;
+        const auto period_view = frame(0);
+        for (int y = 0; y < periodic.height(); ++y) {
+            const auto row = period_view.row(y % period);
+            if (left) std::copy_n(row, 63, periodic.row(y));
+            if (right) std::copy_n(row + width - 56, 56, periodic.row(y) + width - 56);
+        }
+        ScrollStitcher printed;
+        for (int pos : {origin, origin + period})
+            printed.ingest_capture(periodic.crop({0, pos, width, pos + capture_height}), selected);
+        check_image(printed.finish(), periodic.crop({0, origin + selected.top, width, origin + period + selected.bottom}),
+                    "repeated printed labels that align with the entire article are retained");
+        ScrollStitcher warmed;
+        for (int travel : {0, 15, 30, 235}) {
+            warmed.ingest_capture(frame(travel), selected);
+            require(warmed.position() == travel, "learn a directory (left " + std::to_string(left) + ", right " + std::to_string(right) +
+                    ") at " + std::to_string(travel) + ", got " + std::to_string(warmed.position()));
+        }
+        check_image(warmed.finish(), expected(0, 235), "directory learned with short steps before a fling");
+        if (left && right) {
+            const auto animation = [&](int travel) {
+                auto result = frame(travel);
+                for (int y = 0; y < capture_height; ++y) {
+                    std::fill(result.row(y) + 63, result.row(y) + 118, 0xfffafafau);
+                    std::fill(result.row(y) + 202, result.row(y) + width - 56, 0xfffafafau);
+                }
+                return result;
+            };
+            ScrollStitcher playing;
+            playing.ingest_capture(animation(0), selected);
+            playing.ingest_capture(animation(205), selected);
+            require(!playing.can_undo() && playing.position() == 0,
+                    "an independently playing narrow strip between fixed directories cannot advance the article");
+        }
+        ScrollStitcher interrupted;
+        interrupted.ingest_capture(frame(0), selected);
+        auto changed = frame(205);
+        changed.row(selected.bottom + 30 - 205)[width / 2] ^= 0xff;
+        require(interrupted.ingest_capture(std::move(changed), selected) == ScrollStep::LostOverlap && !interrupted.can_undo(),
+                "one changed body pixel prevents a directory-assisted bridge");
+        require(interrupted.ingest_capture(frame(205), selected) == ScrollStep::Extended, "restore a verified fast move");
+        auto divider = frame(390);
+        std::fill_n(divider.row(selected.top - 40), width, 0xff252850u);
+        require(interrupted.ingest_capture(std::move(divider), selected) == ScrollStep::LostOverlap && interrupted.position() == 205,
+                "keep a new full-width rule that crosses a known directory out of an unverified gap");
+        check_image(interrupted.finish(), expected(0, 205), "ambiguous movement preserves the accepted output");
+    }
 }
 
 struct PanelPage {
@@ -695,7 +789,7 @@ void session_state() {
 int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
-                            short_selection_context, small_scroll_between_fixed_panels, independent_side_labels,
+                            short_selection_context, fast_scroll_beside_directories, small_scroll_between_fixed_panels, independent_side_labels,
                             side_panels, panels_at_document_end, revisit_with_side_panels, long_shot_layout,
                             annotation_viewport, session_state, frosted_header_scroll, floating_overlay_scroll}) {
         try { test(); }

@@ -67,19 +67,6 @@ bool follows_document(const Frame& previous, const Frame& current, Rect probe, i
     return motion.moving >= 12 && motion.moving * 5 >= motion.total() * 4;
 }
 
-std::vector<uint32_t> background_row(const Image& panel) {
-    std::vector<uint32_t> colors(panel.width());
-    std::vector<int> votes(panel.width());
-    for (int y = 0; y < panel.height(); ++y) {
-        const auto row = panel.row(y);
-        for (int x = 0; x < panel.width(); ++x) {
-            if (votes[x] == 0) { colors[x] = row[x]; votes[x] = 1; }
-            else votes[x] += row[x] == colors[x] ? 1 : -1;
-        }
-    }
-    return colors;
-}
-
 int color_distance(uint32_t a, uint32_t b) {
     int distance = 0;
     for (int shift = 0; shift < 24; shift += 8)
@@ -87,26 +74,8 @@ int color_distance(uint32_t a, uint32_t b) {
     return distance;
 }
 
-int panel_boundary(const Image& anchor, int first, int last, int top, int bottom) {
-    int best = first + (last - first) / 2;
-    int best_contrast = 12;
-    const int stride = std::max(1, (bottom - top + 63) / 64);
-    // A separator or a persistent change in background gives a more precise edge than the middle of a blank gap.
-    for (int x = first; x <= last; ++x) {
-        int votes = 0, contrast = 0, sampled = 0;
-        for (int y = top; y < bottom; y += stride) {
-            const auto row = anchor.row(y);
-            const int difference = color_distance(row[x - 1], row[x]);
-            votes += difference > 12;
-            contrast += difference;
-            ++sampled;
-        }
-        if (sampled && votes * 4 >= sampled * 3 && contrast / sampled > best_contrast) {
-            best_contrast = contrast / sampled;
-            best = x;
-        }
-    }
-    return best;
+int panel_boundary(const Image& image, int first, int last, int top, int bottom) {
+    return panel_separator(image, first, last, top, bottom).value_or(first + (last - first) / 2);
 }
 
 std::optional<int> panel_seam(const Image& image, int previous_edge, int edge, int panel_start, int panel_width) {
@@ -132,6 +101,59 @@ std::optional<int> panel_seam(const Image& image, int previous_edge, int edge, i
     return {};
 }
 } // namespace
+
+std::vector<uint32_t> panel_background(const Image& image, Rect area) {
+    std::vector<uint32_t> colors(area.width());
+    std::vector<int> votes(area.width());
+    for (int y = area.top; y < area.bottom; ++y) {
+        const auto row = image.row(y) + area.left;
+        for (int x = 0; x < area.width(); ++x) {
+            if (votes[x] == 0) { colors[x] = row[x]; votes[x] = 1; }
+            else votes[x] += row[x] == colors[x] ? 1 : -1;
+        }
+    }
+    return colors;
+}
+
+bool visible_panel_background(const Image& image, Rect area, std::span<const uint32_t> fill) {
+    // Staggered or wrapped labels can ink most scanlines, even though each
+    // column has a clear background. Also require whole matching rows across
+    // the selection so a synthetic combination of colors cannot pass.
+    std::vector<int> different(area.width());
+    int first = area.bottom, last = area.top, clear = 0;
+    for (int y = area.top; y < area.bottom; ++y) {
+        const auto row = image.row(y) + area.left;
+        if (std::equal(fill.begin(), fill.end(), row)) {
+            first = std::min(y, first); last = y; ++clear;
+        } else {
+            for (int x = 0; x < area.width(); ++x) different[x] += row[x] != fill[x];
+        }
+    }
+    return clear * 4 >= area.height() && (last - first) * 2 >= area.height() &&
+        std::none_of(different.begin(), different.end(), [&](int count) { return count * 2 >= area.height(); });
+}
+
+std::optional<int> panel_separator(const Image& anchor, int first, int last, int top, int bottom) {
+    std::optional<int> best;
+    int best_contrast = 12;
+    const int stride = std::max(1, (bottom - top + 63) / 64);
+    // A separator or a persistent change in background gives a more precise edge than the middle of a blank gap.
+    for (int x = first; x <= last; ++x) {
+        int votes = 0, contrast = 0, sampled = 0;
+        for (int y = top; y < bottom; y += stride) {
+            const auto row = anchor.row(y);
+            const int difference = color_distance(row[x - 1], row[x]);
+            votes += difference > 12;
+            contrast += difference;
+            ++sampled;
+        }
+        if (sampled && votes * 4 >= sampled * 3 && contrast / sampled > best_contrast) {
+            best_contrast = contrast / sampled;
+            best = x;
+        }
+    }
+    return best;
+}
 
 bool body_matches(const Frame& previous, const Frame& current, Margins fixed, int dy, PanelInsets insets) {
     const auto area = comparison_area(current, fixed, dy);
@@ -230,12 +252,43 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
         const int columns = side == 0 ? border : width - border;
         auto image = candidate->pixels.crop({offset_x, 0, offset_x + columns, candidate->pixels.height()});
         if (!image.empty()) {
-            auto fill = background_row(image);
+            auto fill = panel_background(image, image.bounds());
             panel = {std::make_shared<const Anchor>(Anchor{start_x, candidate->anchor_top, std::move(image), std::move(fill)}),
                      std::max(body.top, std::min(range.top, candidate->region.top)),
                      std::min(body.bottom, std::max(range.bottom, candidate->region.bottom))};
         }
         candidate.reset();
+    }
+}
+
+std::optional<PanelInsets> ScrollPanels::context_insets(const Image& capture, Rect selection, int first) const {
+    const int end = first + selection.height();
+    for (const auto& panel : panels_) {
+        if (!panel.anchor || panel.first >= end || panel.end <= first) continue;
+        if (panel.first > first || panel.end < end) return {}; // The viewport crosses the end of the directory.
+        const auto& anchor = *panel.anchor;
+        const Rect area{anchor.x, selection.top, anchor.x + anchor.pixels.width(), selection.bottom};
+        if (!visible_panel_background(capture, area, anchor.fill)) return {};
+    }
+    return insets(capture.width(), first, end);
+}
+
+void ScrollPanels::observe_context(const Frame& previous, int previous_position, int position, PanelInsets verified) {
+    clear_candidates();
+    const int width = previous.image.width(), height = previous.image.height();
+    for (size_t side = 0; side < panels_.size(); ++side) {
+        const int columns = side == 0 ? verified.left : verified.right;
+        if (!columns) continue;
+        auto& panel = panels_[side];
+        if (!panel.anchor) {
+            const int x = side == 0 ? 0 : width - columns;
+            auto pixels = previous.image.crop({x, 0, x + columns, height});
+            auto fill = panel_background(pixels, pixels.bounds());
+            panel = {std::make_shared<const Anchor>(Anchor{x, previous_position, std::move(pixels), std::move(fill)}),
+                     previous_position, previous_position + height};
+        }
+        panel.first = std::min(panel.first, position);
+        panel.end = std::max(panel.end, position + height);
     }
 }
 

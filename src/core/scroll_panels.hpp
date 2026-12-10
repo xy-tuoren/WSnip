@@ -6,6 +6,9 @@
 
 namespace wsnip::scroll_detail {
 
+std::vector<uint32_t> panel_background(const Image& image, Rect area);
+bool visible_panel_background(const Image& image, Rect area, std::span<const uint32_t> fill);
+std::optional<int> panel_separator(const Image& image, int first, int last, int top, int bottom);
 PanelGaps detect_panels(const Frame& previous, const Frame& current, Margins fixed, int displacement);
 bool body_matches(const Frame& previous, const Frame& current, Margins fixed, int displacement, PanelInsets insets);
 
@@ -41,6 +44,8 @@ public:
     void clear_candidates() { pending_ = {}; }
     void observe(const Frame& previous, const Frame& current, Margins fixed, const PanelGaps& gaps,
                  int previous_position, int position, Rect old_body, Rect body);
+    std::optional<PanelInsets> context_insets(const Image& capture, Rect selection, int first) const;
+    void observe_context(const Frame& previous, int previous_position, int position, PanelInsets verified);
     PanelInsets insets(int width, int first, int end) const;
     std::array<Row, 2> rows(int y) const;
 

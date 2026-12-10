@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/image.hpp"
+#include "core/scroll_match.hpp"
 
 #include <optional>
 
@@ -18,9 +18,11 @@ struct ContextSample {
 
 struct ContextTravel {
     int dy;
+    PanelInsets panels;
     Image gap; // Rows strictly between two disjoint selections in document order.
 };
 
-std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming);
+std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming,
+                                            PanelInsets known = {}, bool learn_panels = false);
 } // namespace scroll_detail
 } // namespace wsnip
