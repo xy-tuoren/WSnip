@@ -1,4 +1,5 @@
 #include "win/translate_window.hpp"
+#include "win/language_picker.hpp"
 
 #include "win/shelf_items.hpp"
 #include "win/translation_direction.hpp"
@@ -118,8 +119,8 @@ void TranslateWindow::start() {
     std::optional<NamedTranslationProfile> backup;
     if (!choose_all_services_)
         if (const auto* alternate = profiles.backup_for(services.front(), task_)) backup = *alternate;
-    const auto from = static_cast<int>(SendMessageW(from_, CB_GETCURSEL, 0, 0));
-    const auto to = static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0));
+    const auto from = language_choice(from_);
+    const auto to = language_choice(to_);
     const auto direction = resolve_text_direction(from, to, text);
     if (!direction) return;
     const auto source_language = from == 0 ? L"" : translation_languages[direction->source].en;
@@ -194,9 +195,9 @@ void TranslateWindow::read_aloud(SpeechPart part) {
     stop_speech();
     // Corrected text stays in the source language. The optional summary can use a different language.
     const bool use_source_language = headword || source || task_ == TextTask::Correct;
-    auto index = SendMessageW(use_source_language ? from_ : to_, CB_GETCURSEL, 0, 0) - (use_source_language ? 1 : 0);
+    auto index = language_choice(use_source_language ? from_ : to_) - (use_source_language ? 1 : 0);
     if (!use_source_language && index == automatic_translation_target) {
-        const auto from = static_cast<int>(SendMessageW(from_, CB_GETCURSEL, 0, 0));
+        const auto from = language_choice(from_);
         if (const auto direction = resolve_text_direction(from, automatic_translation_target, read_edit(source_))) index = direction->target;
     }
     const auto* language = index >= 0 && index < static_cast<LRESULT>(std::size(translation_languages))
@@ -322,8 +323,8 @@ void TranslateWindow::remember_history() {
     if (entry.results.empty()) return;
     entry.source = read_edit(source_);
     entry.task = task_;
-    entry.from = static_cast<int>(SendMessageW(from_, CB_GETCURSEL, 0, 0));
-    entry.to = static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0));
+    entry.from = language_choice(from_);
+    entry.to = language_choice(to_);
     history_->record(std::move(entry));
 }
 

@@ -124,6 +124,7 @@ add_library(wsnip_win STATIC
     src/win/translation_model_cache.cpp
     src/win/translation_models.cpp
     src/win/translation_profiles.cpp
+    src/win/language_picker.cpp
     src/win/translation_direction.cpp
     src/win/translation_history.cpp
     src/win/translation_selection.cpp
@@ -134,7 +135,8 @@ add_library(wsnip_win STATIC
     src/win/window_capture.cpp
     src/win/worker_process.cpp
 )
-target_link_libraries(wsnip_win PUBLIC wsnip_core d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt crypt32 oleaut32 wintrust version)
+target_link_libraries(wsnip_win PUBLIC wsnip_core comctl32 d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt crypt32 oleaut32 wintrust version)
+target_include_directories(wsnip_win PRIVATE resources)
 target_compile_definitions(wsnip_win PRIVATE WSNIP_VERSION=L"${PROJECT_VERSION}")
 target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 
@@ -340,7 +342,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipClipboardTests COMMAND WSnipClipboardTests)
     set_tests_properties(WSnipClipboardTests PROPERTIES TIMEOUT 25 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipOcrReviewTests tests/ocr_review_desktop.cpp src/win/ocr_window.cpp
+    add_executable(WSnipOcrReviewTests tests/ocr_review_desktop.cpp resources/test_search_picker.rc src/win/ocr_window.cpp
         src/win/ocr_window_recognition.cpp src/win/ocr_window_translation.cpp src/win/brief_notice.cpp src/win/result_window_pin.cpp)
     target_link_libraries(WSnipOcrReviewTests PRIVATE wsnip_win comctl32 oleacc ws2_32)
     if(MINGW)
@@ -350,7 +352,7 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipOcrReviewTests PROPERTIES TIMEOUT 55 SKIP_RETURN_CODE 77 LABELS desktop)
     add_test(NAME WSnipOcrReviewMessageTests COMMAND WSnipOcrReviewTests --messages-only)
     set_tests_properties(WSnipOcrReviewMessageTests PROPERTIES TIMEOUT 55)
-    add_executable(WSnipTextFormatTests tests/translation_source_window.cpp tests/translation_richedit.cpp ${wsnip_translation_window_sources}
+    add_executable(WSnipTextFormatTests tests/translation_source_window.cpp tests/translation_richedit.cpp resources/test_search_picker.rc ${wsnip_translation_window_sources}
         src/win/result_window_pin.cpp src/win/brief_notice.cpp)
     target_link_libraries(WSnipTextFormatTests PRIVATE wsnip_win comctl32 comdlg32 oleacc ws2_32)
     if(MINGW)
@@ -360,14 +362,19 @@ if(BUILD_TESTING)
     add_test(NAME WSnipTextFormatDesktopTests COMMAND WSnipTextFormatTests --keyboard)
     set_tests_properties(WSnipTextFormatTests PROPERTIES TIMEOUT 45)
     set_tests_properties(WSnipTextFormatDesktopTests PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipSettingsTests tests/settings.cpp ${wsnip_settings_sources})
-    target_include_directories(WSnipSettingsTests PRIVATE resources)
+    add_executable(WSnipSettingsTests tests/settings.cpp resources/test_search_picker.rc ${wsnip_settings_sources})
     target_link_libraries(WSnipSettingsTests PRIVATE wsnip_win comctl32 comdlg32 imm32 oleacc ws2_32)
     if(MINGW)
         target_link_options(WSnipSettingsTests PRIVATE -municode -static)
     endif()
     add_test(NAME WSnipSettingsTests COMMAND WSnipSettingsTests)
     set_tests_properties(WSnipSettingsTests PROPERTIES TIMEOUT 35)
+    foreach(target WSnipTextFormatTests WSnipOcrReviewTests WSnipSettingsTests)
+        target_include_directories(${target} PRIVATE resources)
+        if(MSVC)
+            target_link_options(${target} PRIVATE /MANIFEST:NO)
+        endif()
+    endforeach()
 endif()
 
 foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests)

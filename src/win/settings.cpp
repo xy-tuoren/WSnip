@@ -1,4 +1,5 @@
 #include "win/settings.hpp"
+#include "win/language_picker.hpp"
 #include "win/filename_settings.hpp"
 #include "win/formula_settings.hpp"
 #include "win/messages.hpp"
@@ -394,10 +395,7 @@ void Settings::build(bool keep_draft) {
         label(L"快捷回填目标语言", L"Replace target language", {38, y + 25, 271, y + 49});
         const auto target = child(WC_COMBOBOXW, L"", {287, y + 26, 535, y + 216},
                                   CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, InputTranslationTarget);
-        SendMessageW(target, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动（中英互译）", L"Auto (Chinese and English)")));
-        for (const auto& language : translation_languages)
-            SendMessageW(target, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(language.zh, language.en)));
-        SendMessageW(target, CB_SETCURSEL, prefs_.input_translation_target, 0);
+        initialize_language_combo(target, prefs_.chinese(), LanguageMenu::InputTarget, prefs_.input_translation_target);
         label(L"再按一次回填热键可取消。", L"Press the replace shortcut again to cancel.", {38, y + 50, 367, y + 74});
         check(SelectionBubbleId, L"划词后显示悬浮译标", L"Show a translation button after selecting text",
               {374, y + 50, 709, y + 74}, prefs_.selection_bubble);
@@ -532,8 +530,9 @@ void Settings::command(int id, int notice, HWND control) {
     }
     if (recognition_option_command(id, notice, control) || ocr_rule_command(id, notice, control) ||
         model_settings_command(id, notice)) return;
-    if (id == InputTranslationTarget && notice == CBN_SELCHANGE) {
-        const auto selected = SendMessageW(control, CB_GETCURSEL, 0, 0);
+    if (id == InputTranslationTarget && (notice == CBN_SELCHANGE || notice == CBN_SELENDOK)) {
+        if (!accept_language_notification(control, notice)) return;
+        const auto selected = language_choice(control);
         if (selected >= 0 && selected <= static_cast<LRESULT>(std::size(translation_languages))) {
             prefs_.input_translation_target = static_cast<int>(selected);
             prefs_.save();

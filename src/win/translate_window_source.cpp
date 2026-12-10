@@ -1,4 +1,5 @@
 #include "win/translate_window.hpp"
+#include "win/language_picker.hpp"
 
 #include "core/translation_text.hpp"
 #include "win/translation_direction.hpp"
@@ -90,8 +91,8 @@ void TranslateWindow::split_identifiers() {
 void TranslateWindow::swap_languages() {
     if (closing_ || (job_ != Job::Idle && job_ != Job::Translation)) return;
     const auto sample = read_edit(source_);
-    const auto from = static_cast<int>(SendMessageW(from_, CB_GETCURSEL, 0, 0));
-    const auto to = static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0));
+    const auto from = language_choice(from_);
+    const auto to = language_choice(to_);
     const auto direction = resolve_text_direction(from, to, sample);
     if (!direction) return;
     std::optional<std::wstring> promoted;
@@ -107,8 +108,8 @@ void TranslateWindow::swap_languages() {
         }
     }
     const auto reverse = direction->swapped();
-    SendMessageW(from_, CB_SETCURSEL, reverse.source + 1, 0);
-    SendMessageW(to_, CB_SETCURSEL, reverse.target, 0);
+    set_language_choice(from_, reverse.source + 1);
+    set_language_choice(to_, reverse.target);
     if (promoted) {
         source_before_merge_.reset();
         write_source(*promoted);

@@ -1,6 +1,7 @@
-#include "loopback_http.hpp"
+#include "language_picker_fixture.hpp"
 
 #include "win/screen.hpp"
+#include "win/language_picker.hpp"
 #include "win/service_json.hpp"
 #include "win/translate_window.hpp"
 #include "win/translation_direction.hpp"
@@ -273,10 +274,10 @@ void swap_in_window(HWND owner, bool keyboard) {
           SendMessageW(to, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"Classical Chinese")) == 11 &&
           SendMessageW(to, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"Arabic")) == 15,
           "Keep source and target indices aligned with the additional languages in the text window");
-    check(selected(from) == 0 && selected(to) == automatic_translation_target, "Start with detection and bilingual translation");
+    check(selected(from) == 0 && language_choice(to) == automatic_translation_target, "Start with detection and bilingual translation");
     click(swap);
     check(selected(from) == 1 && selected(to) == 1 && server.request_count() == 0 && text(run) == L"Translate", "Swap empty input without a request");
-    choose(from, 0); choose(to, automatic_translation_target);
+    choose(from, 0); choose(to, common_translation_language_count);
     edit(source, L"Map\r\nwindow"); click(merge); expect(1, L"Map window");
     check(history.entries().size() == 1 && history.entries()[0].to == automatic_translation_target, "Keep the automatic target in history");
     if (keyboard) {
@@ -308,6 +309,39 @@ void swap_in_window(HWND owner, bool keyboard) {
     const auto second_from = FindWindowExW(second.window(), nullptr, L"COMBOBOX", nullptr);
     check(selected(second_from) == 0 && selected(FindWindowExW(second.window(), second_from, L"COMBOBOX", nullptr)) == 5,
           "Reopen with automatic source and the last explicitly selected target");
+}
+
+void search_in_window(HWND owner) {
+    LoopbackHttp server(std::vector{directed(L"Map window", "", "Hebrew", L"מפה"),
+                                    directed(L"מפה", "Hebrew", "English", L"Map")});
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.translation_profiles.entries.front().connection = {true, server.origin() + L"/v1/chat/completions", L"fixture"};
+    TranslationHistory history;
+    TranslateWindow panel(owner, prefs, &history);
+    check(panel.open(nullptr, {120, 120}), "Open the translation language search fixture");
+    const auto window = panel.window(), source = FindWindowExW(window, nullptr, L"EDIT", nullptr);
+    const auto from = FindWindowExW(window, nullptr, L"COMBOBOX", nullptr), to = FindWindowExW(window, from, L"COMBOBOX", nullptr);
+    const auto copy = named_button(window, L"Copy translation");
+    edit(source, L"Map window");
+    const auto open = [&](const wchar_t* query, bool confirm) { search_from_combo(to, query, L"he", confirm, L"Search all languages…"); };
+    open(L"  he  ", false);
+    check(text(to) == L"Auto translate" && prefs.translation_target == 0 && history.entries().empty() && !IsWindowEnabled(copy),
+          "Cancel preserves the automatic target and pending source");
+    open(L"עברית", true);
+    check(until(panel, [&] { return server.request_count() == 1 && IsWindowEnabled(copy); }), "Submit the selected Hebrew target");
+    const int hebrew = language_choice(to);
+    check(hebrew >= common_translation_language_count && text(to) == L"Hebrew" && history.entries().front().to == hebrew,
+          "Show the extended target and store its logical value in history");
+    open(L"HE", false);
+    check(text(to) == L"Hebrew" && IsWindowEnabled(copy) && history.entries().size() == 1,
+          "Cancel also preserves a completed translation and its selected extended language");
+    SendMessageW(named_button(window, L"Swap languages"), BM_CLICK, 0, 0);
+    check(until(panel, [&] { return server.request_count() == 2 && IsWindowEnabled(copy); }) && text(from) == L"Hebrew" &&
+          text(source) == L"מפה" && text(to) == L"English", "Use the extended language as the source when reversing a translation");
+    Preferences loaded;
+    loaded.load();
+    check(loaded.translation_target_choice() == hebrew, "Reload the saved extended target independently of the temporary swap");
 }
 
 void swap_compared_result(HWND owner) {
@@ -362,6 +396,7 @@ int main(int argc, char**) {
         exercise(owner, keyboard);
         swap_in_window(owner, keyboard);
         swap_compared_result(owner);
+        search_in_window(owner);
         DestroyWindow(owner);
         std::puts("Text formatting, language swap, automatic direction, streaming restart, accessibility and window isolation passed");
     } catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); return 1; }

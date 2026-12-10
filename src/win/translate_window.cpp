@@ -1,4 +1,5 @@
 #include "win/translate_window.hpp"
+#include "win/language_picker.hpp"
 
 #include "win/messages.hpp"
 #include "win/translation_direction.hpp"
@@ -138,15 +139,8 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     SendMessageW(source_, EM_SETLIMITTEXT, translation_text_limit, 0);
     SendMessageW(translated_, EM_SETLIMITTEXT, result_edit_limit, 0);
     SendMessageW(comparison_, EM_SETLIMITTEXT, result_edit_limit, 0);
-    SendMessageW(from_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动检测", L"Detect automatically")));
-    for (const auto& language : translation_languages) {
-        const auto name = reinterpret_cast<LPARAM>(prefs_.label(language.zh, language.en));
-        SendMessageW(from_, CB_ADDSTRING, 0, name);
-        SendMessageW(to_, CB_ADDSTRING, 0, name);
-    }
-    SendMessageW(from_, CB_SETCURSEL, 0, 0);
-    SendMessageW(to_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动互译", L"Auto translate")));
-    SendMessageW(to_, CB_SETCURSEL, prefs_.translation_target_choice(), 0);
+    if (!initialize_language_combo(from_, prefs_.chinese(), LanguageMenu::Source, 0) ||
+        !initialize_language_combo(to_, prefs_.chinese(), LanguageMenu::Target, prefs_.translation_target_choice())) return false;
     appearance();
     reload_services();
     EnableWindow(copy_, FALSE);
@@ -527,9 +521,10 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             clear_edit_target();
             source_changed();
         }
-        if (event == CBN_SELCHANGE && (id == SourceLanguage || id == TargetLanguage) &&
+        if ((event == CBN_SELCHANGE || event == CBN_SELENDOK) && (id == SourceLanguage || id == TargetLanguage) &&
             (job_ == Job::Idle || job_ == Job::Translation)) {
-            const bool saved = id != TargetLanguage || prefs_.remember_translation_target(static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0)));
+            if (!accept_language_notification(reinterpret_cast<HWND>(lp), event)) return 0;
+            const bool saved = id != TargetLanguage || prefs_.remember_translation_target(language_choice(to_));
             source_changed();
             rerun_current_source();
             if (!saved) status(L"已在本窗切换语种，无法保存到设置。", L"Language changed for this window. Couldn't save the preference.");

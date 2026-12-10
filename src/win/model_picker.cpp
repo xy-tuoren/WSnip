@@ -16,8 +16,8 @@ struct Picker {
 
 void filter_models(HWND dialog, const Picker& state) {
     wchar_t query[translation_model_limit + 1]{};
-    const auto length = GetDlgItemTextW(dialog, IDC_MODEL_SEARCH, query, static_cast<int>(std::size(query)));
-    const auto list = GetDlgItem(dialog, IDC_MODEL_LIST);
+    const auto length = GetDlgItemTextW(dialog, IDC_PICKER_SEARCH, query, static_cast<int>(std::size(query)));
+    const auto list = GetDlgItem(dialog, IDC_PICKER_LIST);
     SendMessageW(list, WM_SETREDRAW, FALSE, 0);
     SendMessageW(list, LB_RESETCONTENT, 0, 0);
     const auto dc = GetDC(list);
@@ -43,7 +43,7 @@ void filter_models(HWND dialog, const Picker& state) {
     if (count > 0) SendMessageW(list, LB_SETCURSEL, static_cast<WPARAM>(selected), 0);
     const auto caption = count > 0 ? state.prefs.label(L"可用模型", L"Available models")
         : state.prefs.label(L"无匹配的模型", L"No matching models");
-    SetDlgItemTextW(dialog, IDC_MODEL_LIST_LABEL, caption);
+    SetDlgItemTextW(dialog, IDC_PICKER_LIST_LABEL, caption);
     EnableWindow(GetDlgItem(dialog, IDOK), count > 0);
     SendMessageW(list, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(list, nullptr, TRUE);
@@ -57,12 +57,12 @@ INT_PTR CALLBACK picker_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
         if (msg == WM_INITDIALOG) {
             const auto& prefs = state->prefs;
             SetWindowTextW(dialog, prefs.label(L"选择模型", L"Choose a model"));
-            SetDlgItemTextW(dialog, IDC_MODEL_SEARCH_LABEL, prefs.label(L"搜索模型名称", L"Search model names"));
+            SetDlgItemTextW(dialog, IDC_PICKER_SEARCH_LABEL, prefs.label(L"搜索模型名称", L"Search model names"));
             SetDlgItemTextW(dialog, IDOK, prefs.label(L"选择", L"Select"));
             SetDlgItemTextW(dialog, IDCANCEL, prefs.label(L"取消", L"Cancel"));
-            SendDlgItemMessageW(dialog, IDC_MODEL_SEARCH, EM_SETLIMITTEXT, translation_model_limit, 0);
+            SendDlgItemMessageW(dialog, IDC_PICKER_SEARCH, EM_SETLIMITTEXT, translation_model_limit, 0);
             filter_models(dialog, *state);
-            SetFocus(GetDlgItem(dialog, IDC_MODEL_SEARCH));
+            SetFocus(GetDlgItem(dialog, IDC_PICKER_SEARCH));
             return FALSE;
         }
         if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
@@ -70,12 +70,12 @@ INT_PTR CALLBACK picker_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
             return TRUE;
         }
         if (msg != WM_COMMAND) return FALSE;
-        if (LOWORD(wp) == IDC_MODEL_SEARCH && HIWORD(wp) == EN_CHANGE) {
+        if (LOWORD(wp) == IDC_PICKER_SEARCH && HIWORD(wp) == EN_CHANGE) {
             filter_models(dialog, *state);
             return TRUE;
         }
-        if (LOWORD(wp) == IDOK || (LOWORD(wp) == IDC_MODEL_LIST && HIWORD(wp) == LBN_DBLCLK)) {
-            const auto list = GetDlgItem(dialog, IDC_MODEL_LIST);
+        if (LOWORD(wp) == IDOK || (LOWORD(wp) == IDC_PICKER_LIST && HIWORD(wp) == LBN_DBLCLK)) {
+            const auto list = GetDlgItem(dialog, IDC_PICKER_LIST);
             const auto row = SendMessageW(list, LB_GETCURSEL, 0, 0);
             if (row != LB_ERR) {
                 const auto index = SendMessageW(list, LB_GETITEMDATA, static_cast<WPARAM>(row), 0);
@@ -97,7 +97,7 @@ INT_PTR CALLBACK picker_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
 std::wstring choose_translation_model(HWND owner, const Preferences& prefs, std::span<const std::wstring> models,
                                       std::wstring_view current) {
     Picker state{prefs, models, current, {}};
-    return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_MODEL_PICKER), owner, picker_proc,
+    return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_SEARCH_PICKER), owner, picker_proc,
                            reinterpret_cast<LPARAM>(&state)) == IDOK ? std::move(state.chosen) : std::wstring{};
 }
 

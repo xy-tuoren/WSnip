@@ -1,0 +1,4 @@
+#include "search_picker.rc"
+
+// The interactive tests use the same Common Controls version and DPI settings as WSnip.
+1 RT_MANIFEST "wsnip.manifest"

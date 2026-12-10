@@ -1,4 +1,5 @@
 #include "win/ocr_window.hpp"
+#include "win/language_picker.hpp"
 
 #include "win/screen.hpp"
 #include "win/translation_direction.hpp"
@@ -69,15 +70,8 @@ bool OcrWindow::create_translation() {
         SendMessageW(*control, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
         after = *control;
     }
-    SendMessageW(from_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动检测", L"Detect automatically")));
-    for (const auto& language : translation_languages) {
-        const auto name = reinterpret_cast<LPARAM>(prefs_.label(language.zh, language.en));
-        SendMessageW(from_, CB_ADDSTRING, 0, name);
-        SendMessageW(to_, CB_ADDSTRING, 0, name);
-    }
-    SendMessageW(from_, CB_SETCURSEL, 0, 0);
-    SendMessageW(to_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动互译", L"Auto translate")));
-    SendMessageW(to_, CB_SETCURSEL, prefs_.translation_target_choice(), 0);
+    if (!initialize_language_combo(from_, prefs_.chinese(), LanguageMenu::Source, 0) ||
+        !initialize_language_combo(to_, prefs_.chinese(), LanguageMenu::Target, prefs_.translation_target_choice())) return false;
     SendMessageW(translation_edit_, EM_SETLIMITTEXT, result_limit, 0);
     SendMessageW(comparison_edit_, EM_SETLIMITTEXT, result_limit, 0);
     reload_translation_services();
@@ -259,8 +253,8 @@ void OcrWindow::seed_translation(ScreenshotTranslationReview seed) {
     const auto service = std::ranges::find_if(translation_services_, [&](const GUID& id) { return IsEqualGUID(id, seed.service); });
     const auto selected = service == translation_services_.end() ? 0 : 1 + (service - translation_services_.begin());
     SendMessageW(services_, CB_SETCURSEL, selected, 0);
-    SendMessageW(from_, CB_SETCURSEL, 0, 0);
-    SendMessageW(to_, CB_SETCURSEL, seed.target, 0);
+    set_language_choice(from_, 0);
+    set_language_choice(to_, seed.target);
     auto translated = native_line_breaks(seed.translated);
     if (translated.find_first_not_of(whitespace) == translated.npos) return;
     if (translated.size() > result_limit) {
@@ -303,13 +297,13 @@ bool OcrWindow::translation_source_fits() {
 
 void OcrWindow::swap_translation_languages() {
     if (closing_ || !translation_visible_ || worker_.joinable() || !translation_source_fits()) return;
-    const auto from = static_cast<int>(SendMessageW(from_, CB_GETCURSEL, 0, 0));
-    const auto to = static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0));
+    const auto from = language_choice(from_);
+    const auto to = language_choice(to_);
     const auto direction = resolve_text_direction(from, to, read_text(text_));
     if (!direction) return;
     const auto reverse = direction->swapped();
-    SendMessageW(from_, CB_SETCURSEL, reverse.source + 1, 0);
-    SendMessageW(to_, CB_SETCURSEL, reverse.target, 0);
+    set_language_choice(from_, reverse.source + 1);
+    set_language_choice(to_, reverse.target);
     stop_speech();
     invalidate_translation();
     // Keep the editable OCR text, its selection and its native undo buffer.
@@ -348,8 +342,8 @@ void OcrWindow::start_translation() {
     std::optional<NamedTranslationProfile> backup;
     if (!all)
         if (const auto* alternate = prefs_.translation_profiles.backup_for(services.front())) backup = *alternate;
-    const auto from = static_cast<int>(SendMessageW(from_, CB_GETCURSEL, 0, 0));
-    const auto to = static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0));
+    const auto from = language_choice(from_);
+    const auto to = language_choice(to_);
     const auto direction = resolve_text_direction(from, to, text);
     if (!direction) return;
     const auto* source = from == 0 ? L"" : translation_languages[direction->source].en;
@@ -540,9 +534,9 @@ void OcrWindow::read_aloud(SpeechPart part) {
     if (!IsWindowEnabled(source ? read_source_ : read_translation_)) return;
     if (speaking_ == part) { stop_speech(); return; }
     stop_speech();
-    auto index = SendMessageW(source ? from_ : to_, CB_GETCURSEL, 0, 0) - (source ? 1 : 0);
+    auto index = language_choice(source ? from_ : to_) - (source ? 1 : 0);
     if (!source && index == automatic_translation_target) {
-        const auto from = static_cast<int>(SendMessageW(from_, CB_GETCURSEL, 0, 0));
+        const auto from = language_choice(from_);
         if (const auto direction = resolve_text_direction(from, automatic_translation_target, read_text(text_))) index = direction->target;
     }
     const auto* language = index >= 0 && index < static_cast<LRESULT>(std::size(translation_languages)) ? translation_languages[index].tag : nullptr;

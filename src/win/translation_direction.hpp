@@ -8,8 +8,7 @@
 
 namespace wsnip::win {
 
-// The source picker starts with Detect. The target picker appends Auto after
-// the explicit languages so saved history keeps its original selection indices.
+// Logical value for the automatic text/OCR target. Menu row numbers are separate.
 inline constexpr int automatic_translation_target = static_cast<int>(std::size(translation_languages));
 
 struct TextTranslationDirection {

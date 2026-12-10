@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win/service_http.hpp"
+#include "win/translation_languages.hpp"
 
 #include <windows.h>
 
@@ -63,43 +64,6 @@ struct TranslationProfile {
     std::wstring region{};
     std::wstring app_id{};
     std::wstring webhook_body{}, webhook_path{};
-};
-
-// Settings files store 1-based indices into this catalog (0 means Auto). Append new languages.
-// A provider inherits the standard code unless it has a different spelling or an empty, unsupported code.
-struct TranslationCodes {
-    const char* standard;
-    const char* deepl;
-    const char* deepl_target{deepl};
-    const char* baidu{standard};
-    const char* youdao{standard};
-    const char* tencent{standard};
-    const char* caiyun{standard};
-    const char* niutrans{standard};
-    const char* google{standard};
-    const char* webhook{standard};
-};
-struct TranslationLanguage { const wchar_t* zh; const wchar_t* en; const wchar_t* tag; TranslationCodes codes; };
-inline constexpr TranslationLanguage translation_languages[] = {
-    {L"简体中文", L"Simplified Chinese", L"zh-CN", {.standard = "zh-Hans", .deepl = "ZH", .deepl_target = "ZH-HANS",
-        .baidu = "zh", .youdao = "zh-CHS", .tencent = "zh", .caiyun = "zh", .niutrans = "zh", .google = "zh-CN", .webhook = "zh"}},
-    {L"英语", L"English", L"en-US", {.standard = "en", .deepl = "EN", .deepl_target = "EN-US"}},
-    {L"繁體中文", L"Traditional Chinese", L"zh-TW", {.standard = "zh-Hant", .deepl = "ZH", .deepl_target = "ZH-HANT",
-        .baidu = "cht", .youdao = "zh-CHT", .tencent = "zh-TW", .niutrans = "cht", .google = "zh-TW", .webhook = "zh-TW"}},
-    {L"日语", L"Japanese", L"ja-JP", {.standard = "ja", .deepl = "JA", .baidu = "jp"}},
-    {L"韩语", L"Korean", L"ko-KR", {.standard = "ko", .deepl = "KO", .baidu = "kor"}},
-    {L"法语", L"French", L"fr-FR", {.standard = "fr", .deepl = "FR", .baidu = "fra"}},
-    {L"德语", L"German", L"de-DE", {.standard = "de", .deepl = "DE"}},
-    {L"西班牙语", L"Spanish", L"es-ES", {.standard = "es", .deepl = "ES", .baidu = "spa"}},
-    {L"俄语", L"Russian", L"ru-RU", {.standard = "ru", .deepl = "RU"}},
-    {L"葡萄牙语", L"Portuguese", L"pt-BR", {.standard = "pt", .deepl = "PT", .deepl_target = "PT-BR"}},
-    {L"粤语（广东话）", L"Cantonese", L"yue-HK", {.standard = "yue", .deepl = "YUE", .tencent = "", .caiyun = ""}},
-    {L"文言文", L"Classical Chinese", L"lzh", {.standard = "lzh", .deepl = "", .baidu = "wyw", .youdao = "",
-        .tencent = "", .caiyun = "", .niutrans = "", .google = ""}},
-    {L"意大利语", L"Italian", L"it-IT", {.standard = "it", .deepl = "IT"}},
-    {L"越南语", L"Vietnamese", L"vi-VN", {.standard = "vi", .deepl = "VI", .baidu = "vie"}},
-    {L"泰语", L"Thai", L"th-TH", {.standard = "th", .deepl = "TH", .caiyun = ""}},
-    {L"阿拉伯语", L"Arabic", L"ar-SA", {.standard = "ar", .deepl = "AR", .baidu = "ara", .caiyun = ""}},
 };
 
 std::string_view translation_language_code(std::wstring_view name, TranslationProtocol protocol, bool source);

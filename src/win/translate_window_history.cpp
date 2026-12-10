@@ -1,4 +1,5 @@
 #include "win/translate_window.hpp"
+#include "win/language_picker.hpp"
 
 #include <algorithm>
 
@@ -62,8 +63,8 @@ void TranslateWindow::restore_history(const TranslationHistoryEntry& entry) {
     stop_speech();
     clear_edit_target();
     select_task(entry.task);
-    SendMessageW(from_, CB_SETCURSEL, entry.from, 0);
-    SendMessageW(to_, CB_SETCURSEL, entry.to, 0);
+    set_language_choice(from_, entry.from);
+    set_language_choice(to_, entry.to);
     source_before_merge_.reset();
     write_source(entry.source);
 

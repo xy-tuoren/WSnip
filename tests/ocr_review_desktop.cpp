@@ -5,6 +5,7 @@
 #include "win/brief_notice.hpp"
 #include "win/ocr_window.hpp"
 #include "win/screen.hpp"
+#include "win/language_picker.hpp"
 #include "win/selection_view.hpp"
 #include "win/service_json.hpp"
 #include "win/shelf_items.hpp"
@@ -481,7 +482,7 @@ void screenshot_translation_review(HWND owner, Point anchor) {
     release = true;
     check(wait_for(panel, [&] { return IsWindowEnabled(submit) && IsWindowEnabled(copy); }) &&
           caption(source) == L"Original in-place text" && caption(result) == L"Completed in place\r\nSecond paragraph" &&
-          SendMessageW(to, CB_GETCURSEL, 0, 0) == automatic_translation_target && prefs.translation_target_choice() == 5 && SendMessageW(service, CB_GETCURSEL, 0, 0) == 2,
+          language_choice(to) == automatic_translation_target && prefs.translation_target_choice() == 5 && SendMessageW(service, CB_GETCURSEL, 0, 0) == 2,
           "Use the cached OCR and translation with the original language and service, rejecting the old completion");
     check(primary.request_count() == 2 && secondary.request_count() == 1, "Reviewing a completed in-place translation sends no additional requests");
     set_text(source, L"Edited cached source");
@@ -912,8 +913,8 @@ int wmain(int argc, wchar_t** argv) {
     enable_ocr_worker();
     const bool messages_only = argc == 2 && std::wstring_view(argv[1]) == L"--messages-only";
     if (!messages_only && !GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
-    if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) && !messages_only) {
-        std::fprintf(stderr, "Couldn't enable per-monitor DPI awareness (%lu)\n", GetLastError());
+    if (!messages_only && !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+        std::fputs("The test manifest must enable per-monitor DPI awareness V2\n", stderr);
         return 1;
     }
     const auto initialized = OleInitialize(nullptr);

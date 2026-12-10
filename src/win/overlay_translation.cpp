@@ -1,4 +1,5 @@
 #include "win/overlay.hpp"
+#include "win/language_picker.hpp"
 #include "win/shelf_items.hpp"
 #include "win/translation_direction.hpp"
 
@@ -193,16 +194,29 @@ void Overlay::translation_menu(Point location) {
     constexpr UINT auto_command = automatic_translation_target + 1;
     AppendMenuW(menu, MF_STRING | (target_language_ == automatic_translation_target ? MF_CHECKED : 0), auto_command,
                 prefs_.label(L"自动互译", L"Auto translate"));
-    for (int i = 0; i < automatic_translation_target; ++i) {
+    for (int i = 0; i < common_translation_language_count; ++i) {
         const auto& language = translation_languages[i];
         AppendMenuW(menu, MF_STRING | (i == target_language_ ? MF_CHECKED : 0), i + 1, prefs_.label(language.zh, language.en));
     }
-    constexpr UINT review = auto_command + 1, leave = auto_command + 2;
+    if (target_language_ >= common_translation_language_count && target_language_ < automatic_translation_target) {
+        const auto& language = translation_languages[target_language_];
+        AppendMenuW(menu, MF_STRING | MF_CHECKED, target_language_ + 1, prefs_.label(language.zh, language.en));
+    }
+    constexpr UINT review = auto_command + 1, leave = auto_command + 2, search = auto_command + 3;
+    AppendMenuW(menu, MF_STRING, search, prefs_.label(L"搜索所有语种…", L"Search all languages…"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, review, prefs_.label(L"打开双栏核对…", L"Open translation review…"));
     AppendMenuW(menu, MF_STRING, leave, prefs_.label(L"退出原位翻译", L"Exit in-place translation"));
-    const auto command = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, location.x, location.y, 0, hwnd_, nullptr));
+    const auto owner = hwnd_;
+    const auto frame = selection_;
+    auto command = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, location.x, location.y, 0, hwnd_, nullptr));
     DestroyMenu(menu);
+    if (GetWindowLongPtrW(owner, GWLP_USERDATA) != reinterpret_cast<LONG_PTR>(this) || ended_ || selection_ != frame) return;
+    if (command == search) {
+        const auto choice = search_translation_languages(owner, prefs_.chinese(), target_language_);
+        if (!choice || GetWindowLongPtrW(owner, GWLP_USERDATA) != reinterpret_cast<LONG_PTR>(this) || ended_ || selection_ != frame) return;
+        command = static_cast<UINT>(*choice + 1);
+    }
     if (command == review) finish(Output::Translate);
     else if (command == leave) stop_translation();
     else if (command >= 1 && command <= auto_command) {

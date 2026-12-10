@@ -51,7 +51,7 @@ std::string_view translation_language_code(std::wstring_view name, TranslationPr
         if (name != language.en) continue;
         const auto& codes = language.codes;
         switch (protocol) {
-        case TranslationProtocol::Microsoft: return codes.standard;
+        case TranslationProtocol::Microsoft: return codes.microsoft;
         case TranslationProtocol::DeepL: return source ? codes.deepl : codes.deepl_target;
         case TranslationProtocol::DeepLX: return codes.deepl;
         case TranslationProtocol::Baidu: return codes.baidu;

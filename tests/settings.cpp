@@ -1,4 +1,4 @@
-#include "loopback_http.hpp"
+#include "language_picker_fixture.hpp"
 
 #include "win/ocr_worker.hpp"
 #include "win/ocr_service.hpp"
@@ -395,6 +395,12 @@ void default_formula_settings(bool chinese, bool desktop) {
     input_settings.load();
     check(input_settings.input_translation_target == 16 && input_settings.translation_target == 0,
           "Persist the replacement language independently of the text and screenshot target");
+    search_from_combo(input_target, chinese ? L"希伯来语" : L"he", L"he", true, chinese ? L"搜索所有语种…" : L"Search all languages…");
+    input_settings.load();
+    const int chosen = input_settings.input_translation_target - 1;
+    check(chosen >= common_translation_language_count && chosen < automatic_translation_target &&
+          std::wstring_view(translation_languages[chosen].tag) == L"he" && input_settings.translation_target == 0,
+          "Save an extended replacement target without changing the screenshot or text target");
     const auto post_combo_key = [](HWND combo, WPARAM key) {
         check(PostMessageW(combo, WM_KEYDOWN, key, 1) && PostMessageW(combo, WM_KEYUP, key, 0xc0000001),
               "Send a key to the focused combo");

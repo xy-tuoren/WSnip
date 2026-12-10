@@ -1,4 +1,5 @@
 #include "win/ocr_window.hpp"
+#include "win/language_picker.hpp"
 #include "win/barcode_actions.hpp"
 #include "win/messages.hpp"
 #include "core/collage.hpp"
@@ -179,8 +180,8 @@ void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool r
     }
     if ((translation_entry && !translation_visible_) || (leaving_translation && translation_visible_)) toggle_translation();
     if (translation_entry && !translation_seed_) {
-        SendMessageW(from_, CB_SETCURSEL, 0, 0);
-        SendMessageW(to_, CB_SETCURSEL, prefs_.translation_target_choice(), 0);
+        set_language_choice(from_, 0);
+        set_language_choice(to_, prefs_.translation_target_choice());
         automatic_translation_ = AutomaticTranslation::AfterRecognition;
     }
     if (worker_.joinable()) {
@@ -758,11 +759,13 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             if (HIWORD(wp) == CBN_SELCHANGE || HIWORD(wp) == CBN_SELENDCANCEL) engine_changed();
         }
         if (reinterpret_cast<HWND>(lp) == text_ && HIWORD(wp) == EN_CHANGE) text_changed();
-        if (lp && HIWORD(wp) == CBN_SELCHANGE &&
+        if (lp && (HIWORD(wp) == CBN_SELCHANGE || HIWORD(wp) == CBN_SELENDOK) &&
             (reinterpret_cast<HWND>(lp) == from_ || reinterpret_cast<HWND>(lp) == to_ || reinterpret_cast<HWND>(lp) == services_)) {
+            const auto combo = reinterpret_cast<HWND>(lp);
+            if (combo == services_ ? HIWORD(wp) != CBN_SELCHANGE : !accept_language_notification(combo, HIWORD(wp))) return 0;
             stop_speech();
             invalidate_translation();
-            if (reinterpret_cast<HWND>(lp) == to_ && !prefs_.remember_translation_target(static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0))))
+            if (reinterpret_cast<HWND>(lp) == to_ && !prefs_.remember_translation_target(language_choice(to_)))
                 status(L"已在本窗切换语种，无法保存到设置。", L"Language changed for this window. Couldn't save the preference.");
             else status(L"翻译选项已更改。", L"Translation options changed.");
             return 0;
