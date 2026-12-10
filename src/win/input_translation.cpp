@@ -107,7 +107,7 @@ void InputTranslation::finish(TranslationHistory& history) {
         record_.reset();
     }
     switch (outcome_) {
-    case Outcome::Complete: notice(L"已替换，可在原应用撤销。", L"Text replaced. You can undo it in the source app.", false); break;
+    case Outcome::Complete: notice(L"已替换原文。", L"Text replaced.", false); break;
     case Outcome::Canceled: dismiss(); break;
     case Outcome::Unavailable: notice(L"请在支持的可编辑输入框内使用。", L"Use this shortcut in a supported editable field.", false); break;
     case Outcome::TooLong: notice(L"文字太长，请选中一段再试。", L"Select a shorter passage and try again.", false); break;

@@ -52,13 +52,15 @@ std::optional<std::pair<size_t, size_t>> read_range(HWND control) {
 }
 
 bool focused(const EditableSelection& selection) {
+    if (GetForegroundWindow() != selection.window) return false;
     GUITHREADINFO info{};
     info.cbSize = sizeof(info);
+    if (!GetGUIThreadInfo(selection.thread, &info) || !info.hwndFocus) return false;
+    // A UI Automation edit is identified by its runtime ID. The native focus window can change on activation.
+    if (selection.automation_runtime_id.empty() && info.hwndFocus != selection.control) return false;
     DWORD process{};
-    return GetForegroundWindow() == selection.window &&
-           GetWindowThreadProcessId(selection.control, &process) == selection.thread && process == selection.process &&
-           GetAncestor(selection.control, GA_ROOT) == selection.window &&
-           GetGUIThreadInfo(selection.thread, &info) && info.hwndFocus == selection.control;
+    return GetWindowThreadProcessId(info.hwndFocus, &process) == selection.thread && process == selection.process &&
+           GetAncestor(info.hwndFocus, GA_ROOT) == selection.window;
 }
 
 bool writable(HWND control, bool rich) {
@@ -210,8 +212,18 @@ ReplaceSelectionStatus replace_automation(const EditableSelection& target, std::
     if (stop.stop_requested()) return Status::Canceled;
     if (!focused(target)) return Status::TargetChanged;
     if (FAILED(edit->writer->SetValue(value.get()))) return Status::Failed;
-    const auto result = pattern_value(*edit->writer.Get());
-    return result && text_view(result->get()) == expected ? Status::Complete : Status::Failed;
+
+    // Providers can acknowledge SetValue before exposing the update on this element.
+    const auto deadline = GetTickCount64() + 300;
+    for (;;) {
+        if (stop.stop_requested()) return Status::Canceled;
+        const auto result = pattern_value(*edit->writer.Get());
+        if (!result) return Status::Failed;
+        const auto actual = text_view(result->get());
+        if (actual == expected) return Status::Complete;
+        if (actual != target.value || GetTickCount64() >= deadline) return Status::Failed;
+        Sleep(15);
+    }
 }
 
 std::wstring replacement_text(const EditableSelection& selection, std::wstring_view replacement) {
