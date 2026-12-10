@@ -10,6 +10,8 @@
 #include <string_view>
 #include <utility>
 
+void verify_scroll_gutters();
+
 namespace {
 using namespace wsnip;
 
@@ -789,7 +791,7 @@ void session_state() {
 int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
-                            short_selection_context, fast_scroll_beside_directories, small_scroll_between_fixed_panels, independent_side_labels,
+                            short_selection_context, fast_scroll_beside_directories, verify_scroll_gutters, small_scroll_between_fixed_panels, independent_side_labels,
                             side_panels, panels_at_document_end, revisit_with_side_panels, long_shot_layout,
                             annotation_viewport, session_state, frosted_header_scroll, floating_overlay_scroll}) {
         try { test(); }

@@ -1,5 +1,6 @@
 #include "core/scroll_stitcher.hpp"
 
+#include "core/scroll_gutters.hpp"
 #include "core/scroll_overlays.hpp"
 
 #include <cmath>
@@ -92,15 +93,28 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
     std::optional<scroll_detail::ContextTravel> travel;
     if (same_geometry && !fixed_.top && !fixed_.bottom && floating_overlays_.empty() &&
         !equal_rows(context_->image.row(selected.top), pixels.row(0), selected.width() * selected.height())) {
-        if (const auto insets = panels_.context_insets(context_->image, selected, position_))
-            travel = scroll_detail::context_travel(*context_, capture, *insets, span_.first == span_.last);
+        if (const auto insets = panels_.context_insets(context_->image, selected, position_)) {
+            bool unresolved = false;
+            if (!insets->left && !insets->right)
+                travel = scroll_detail::tiled_gutter_travel(*context_, capture, unresolved);
+            if (unresolved) return ScrollStep::LostOverlap;
+            if (!travel) travel = scroll_detail::context_travel(*context_, capture, *insets, span_.first == span_.last);
+        }
     }
     const auto step = travel ? commit(Frame(std::move(pixels)), position_ + travel->dy, nullptr, &*travel)
                              : ingest_selection(std::move(pixels));
     if (step != ScrollStep::LostOverlap && step != ScrollStep::Limit) {
         if (travel) lost_.reset();
+        const auto gutters = travel ? travel->gutters : same_geometry && step == ScrollStep::Unchanged
+            ? context_->gutters : scroll_detail::PanelInsets{};
+        std::shared_ptr<const scroll_detail::GutterSeed> seed;
+        if (same_geometry && (gutters.left || gutters.right)) {
+            seed = context_->seed;
+            if (!seed && !context_->position) seed = scroll_detail::remember_gutter_seed(*context_, gutters);
+        }
         if (step == ScrollStep::Extended) undo_context_ = std::move(context_);
-        context_ = scroll_detail::ContextSample{std::move(capture), selected, position_};
+        context_ = scroll_detail::ContextSample{std::move(capture), selected, position_, gutters, std::move(seed)};
+        if (travel && travel->original_phase) scroll_detail::refresh_gutter_seed(*context_);
     }
     return step;
 }
@@ -166,7 +180,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels) {
 }
 
 ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::Match* alignment,
-                                  const scroll_detail::ContextTravel* travel) {
+                                  scroll_detail::ContextTravel* travel) {
     const Image* gap = travel ? &travel->gap : nullptr;
     const int first = std::min(span_.first, offset), last = std::max(span_.last, offset);
     const auto candidate = static_cast<uint64_t>(last - first) + height_;
@@ -186,7 +200,13 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         undo_.push_back({span_, panels_.snapshot()});
         if (undo_.size() > 100) undo_.pop_front();
     }
+    const bool tiled = travel && !travel->extension.empty();
     const auto new_rows = [&](int from, int end) {
+        if (tiled) {
+            const int start = offset < position_ ? offset : position_ + height_;
+            if (from == start && end - from == travel->extension.height()) return std::move(travel->extension);
+            return travel->extension.crop({0, from - start, width_, end - start});
+        }
         if (!gap || (from >= offset && end <= offset + height_))
             return frame.image.crop({0, from - offset, width_, end - offset});
         Image strip(width_, end - from);
@@ -215,7 +235,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     span_ = {first, last};
     if (alignment) repair_floating_overlays(frame, offset, visible_top);
     else floating_overlays_.clear();
-    repair_overlap(frame, offset, visible_top);
+    if (!tiled) repair_overlap(frame, offset, visible_top);
     if (offset != position_) motion_ = offset - position_;
     position_ = offset;
     previous_visible_top_ = visible_top;

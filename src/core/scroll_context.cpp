@@ -58,9 +58,11 @@ std::optional<int> fixed_directory(const Image& anchor, const Image& incoming, R
     return still;
 }
 
+} // namespace
+
 // Index textured row transitions. Repeated fills, vertical rules and repeated scanlines
 // within a glyph cannot vote for every occurrence of the same row in a long frame.
-std::vector<uint64_t> landmarks(const Image& image, Rect body) {
+std::vector<uint64_t> context_landmarks(const Image& image, Rect body) {
     const int stride = std::max(1, (body.width() + 95) / 96);
     std::vector<uint64_t> keys(image.height());
     uint64_t previous = 0;
@@ -79,6 +81,7 @@ std::vector<uint64_t> landmarks(const Image& image, Rect body) {
     return keys;
 }
 
+namespace {
 bool confirms(const Image& earlier, const Image& later, Rect selection, int distance, int top, int end,
               std::span<const uint64_t> later_keys) {
     const size_t bytes = static_cast<size_t>(selection.width()) * sizeof(uint32_t);
@@ -107,7 +110,7 @@ bool confirms(const Image& earlier, const Image& later, Rect selection, int dist
 
 std::optional<int> context_displacement(const Image& anchor, const Image& incoming, Rect body) {
     const int h = anchor.height();
-    const auto a = landmarks(anchor, body), b = landmarks(incoming, body);
+    const auto a = context_landmarks(anchor, body), b = context_landmarks(incoming, body);
     std::vector<int> votes(2 * h - 1);
     // At least one feature of the selected strip must identify the displacement.
     // Search in both directions so a selection near a window edge gets both views.
@@ -178,7 +181,7 @@ std::optional<ContextTravel> context_travel(const ContextSample& previous, const
         if (!dy) return {};
     }
     const auto& earlier = *dy > 0 ? anchor : incoming;
-    return ContextTravel{*dy, panels, earlier.crop({0, selected.bottom, selected.right, selected.top + std::abs(*dy)})};
+    return ContextTravel{*dy, panels, earlier.crop({0, selected.bottom, selected.right, selected.top + std::abs(*dy)}), {}};
 }
 } // namespace scroll_detail
 } // namespace wsnip

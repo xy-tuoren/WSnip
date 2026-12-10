@@ -2,6 +2,7 @@
 
 #include "core/scroll_match.hpp"
 
+#include <memory>
 #include <optional>
 
 namespace wsnip {
@@ -10,18 +11,25 @@ namespace wsnip {
 Rect scroll_context_capture(Rect selection, Rect client_on_monitor, int dpi);
 
 namespace scroll_detail {
+struct GutterSeed;
 struct ContextSample {
     Image image;
     Rect selection;
     int position{};
+    PanelInsets gutters{};
+    std::shared_ptr<const GutterSeed> seed{};
 };
 
 struct ContextTravel {
     int dy;
     PanelInsets panels;
     Image gap; // Rows strictly between two disjoint selections in document order.
+    Image extension; // Complete added rows when a screen-fixed texture needs a continuous phase.
+    PanelInsets gutters{};
+    bool original_phase{};
 };
 
+std::vector<uint64_t> context_landmarks(const Image& image, Rect body);
 std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming,
                                             PanelInsets known = {}, bool learn_panels = false);
 } // namespace scroll_detail

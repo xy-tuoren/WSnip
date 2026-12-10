@@ -47,6 +47,7 @@ add_library(wsnip_core STATIC
     src/core/recording.cpp
     src/core/recording_overlay.cpp
     src/core/scroll_context.cpp
+    src/core/scroll_gutters.cpp
     src/core/scroll_match.cpp
     src/core/scroll_overlays.cpp
     src/core/scroll_panels.cpp
@@ -243,7 +244,7 @@ if(BUILD_TESTING)
     add_test(NAME WSnipTests COMMAND WSnipTests)
     add_test(NAME WSnipControlProbeDesktopTests COMMAND WSnipTests --control-probe-desktop)
     set_tests_properties(WSnipControlProbeDesktopTests PROPERTIES TIMEOUT 12 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipScrollTests tests/scroll.cpp src/win/long_shot_layout.cpp)
+    add_executable(WSnipScrollTests tests/scroll.cpp tests/scroll_gutters.cpp src/win/long_shot_layout.cpp)
     target_link_libraries(WSnipScrollTests PRIVATE wsnip_core)
     if(MINGW)
         target_link_options(WSnipScrollTests PRIVATE -static)
