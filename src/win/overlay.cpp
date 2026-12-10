@@ -347,9 +347,10 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         color_shift_tap_ = false;
         if (wp == VK_MENU) refresh_inspection();
         const auto action = canvas_action(canvas_keys(), static_cast<UINT>(wp));
-        const bool barcode_context = wp == VK_F10 && down(VK_SHIFT) && !down(VK_MENU) &&
-            tools_.focus && is_barcode_item(*tools_.focus);
-        if (wp == VK_RETURN || barcode_context || accepts_alt_canvas_shortcut(action)) {
+        // Windows delivers Shift+F10 here even when Alt is up.
+        const bool context_menu = wp == VK_F10 && down(VK_SHIFT) && !down(VK_MENU) &&
+            (tools_.in_place || (tools_.focus && is_barcode_item(*tools_.focus)));
+        if (wp == VK_RETURN || context_menu || accepts_alt_canvas_shortcut(action)) {
             key(static_cast<UINT>(wp), (lp & (1LL << 30)) != 0);
             refresh_inspection();
             return 0;
