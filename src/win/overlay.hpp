@@ -100,7 +100,11 @@ private:
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     void paint();
     void paint_tip(Painter& pen, Point cursor);
+    std::wstring toolbar_label(Item item) const;
     void announce_focus() const;
+    void set_toolbar_focus(std::optional<Item> item);
+    void refresh_toolbar_focus();
+    bool toolbar_direction(UINT key, bool repeated);
     Point image_point(Point window_point) const;
     Point window_point(Point image_point) const;
     Rect window_rect(Rect image_rect) const;
@@ -108,6 +112,7 @@ private:
     void invalidate(Rect area);
     Rect ui_bounds() const;
     void refresh_layout();
+    void annotation_changed();
     bool scrollable() const { return !viewport_frame_.empty(); }
     bool scaled_canvas() const { return embedded_ || scrollable(); }
     bool vertical_viewport() const { return frozen_->height() >= frozen_->width(); }
@@ -150,7 +155,7 @@ private:
     const CanvasKeys& canvas_keys() const { return screenshot_canvas() ? prefs_.canvas_keys : default_canvas_keys; }
     bool accepts_alt_canvas_shortcut(std::optional<CanvasAction> action) const;
     void key(UINT key, bool repeated, std::optional<UINT> registered_modifiers = {});
-    void act(Item item);
+    void act(Item item, bool from_toolbar = false);
     void switch_tool(Tool tool);
     void adjust_thickness(int delta);
     void begin_text(Point local, std::optional<size_t> existing = {});

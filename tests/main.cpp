@@ -906,7 +906,54 @@ void layout() {
               !collage_bar.frame(Item::Save).empty() && !collage_bar.frame(Item::Pin).empty() &&
               !collage_bar.frame(Item::Clipboard).empty() && collage_bar.frame(Item::LongShot).empty(),
               "Composition toolbar includes separate apply and export actions at both DPI values");
+
+        // Left-edge anchoring and room for history are independent on narrow displays.
+        const Rect narrow{-dip(320, dpi), 0, 0, dip(380, dpi)};
+        const Rect left_selection{narrow.left, dip(20, dpi), narrow.left + dip(140, dpi), dip(180, dpi)};
+        for (const auto use : {ToolbarUse::Capture, ToolbarUse::Pin, ToolbarUse::PinViewport,
+                               ToolbarUse::CollageSource, ToolbarUse::CollageResult}) {
+            for (const auto active : {Tool::Select, Tool::Ellipse, Tool::Highlight, Tool::Mosaic, Tool::Text}) {
+                const bool pin = use == ToolbarUse::Capture;
+                const auto clean = layout_toolbar(left_selection, narrow, dpi, active, pin, use);
+                const auto edited = layout_toolbar(left_selection, narrow, dpi, active, pin, use, true);
+                const auto undo = edited.frame(Item::Undo);
+                const auto redo = edited.frame(Item::Redo);
+                check(clean.frame(Item::Undo).empty() && clean.frame(Item::Redo).empty() &&
+                      edited.main.left < clean.main.left && !undo.empty() && undo.right == redo.left &&
+                      redo.right < edited.frame(Item::Pointer).left &&
+                      intersect(edited.main, narrow) == edited.main,
+                      "History is absent from a fresh document and extends from the left when available");
+                check(clean.style == edited.style && clean.side == edited.side && clean.main.right == edited.main.right,
+                      "Adding history leaves the style bar and side bar anchored");
+                for (const auto& [item, box] : clean.buttons) {
+                    check(edited.frame(item) == box && edited.hit(handle_point(box, Handle::None)) == item &&
+                          intersect(box, narrow) == box, "Common tools and hit targets remain in place when history appears");
+                }
+                for (const auto item : {Item::ShapeGroup, Item::BrushGroup, Item::MaskGroup}) {
+                    check(!clean.frame(item).empty(), "Compact toolbar includes all three group entry points");
+                    for (const auto variant : group_variants(item)) {
+                        const auto box = clean.frame(variant);
+                        if (tool_group(active) == item) {
+                            check(!box.empty() && intersect(box, clean.style) == box,
+                                  "Only the active group's variants are reachable in the style bar");
+                        } else check(box.empty(), "Inactive groups do not put variant controls on the canvas");
+                    }
+                }
+                check(clean.frame(Item::Capsule).empty() == (active != Tool::Text),
+                      "The text capsule control appears with the text tool");
+            }
+        }
     }
+    ToolbarState state;
+    check(!state.enabled(Item::Undo) && !state.enabled(Item::Redo), "Unusable history controls are disabled");
+    state.undo = true;
+    check(state.enabled(Item::Undo) && !state.enabled(Item::Redo), "Only available history can take keyboard focus");
+    state.select_tool(Tool::Spotlight);
+    state.select_tool(Tool::Line);
+    state.select_tool(Tool::Blur);
+    state.select_tool(Tool::Select);
+    check(state.displayed_tool(Item::ShapeGroup) == Item::Spotlight && state.displayed_tool(Item::BrushGroup) == Item::Line &&
+          state.displayed_tool(Item::MaskGroup) == Item::Blur, "Every group retains its most recently selected variant");
 }
 
 void native_render() {

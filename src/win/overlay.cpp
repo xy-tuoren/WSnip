@@ -394,16 +394,86 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd_, msg, wp, lp);
 }
 
+std::wstring Overlay::toolbar_label(Item item) const {
+    if (is_barcode_item(item)) return barcode_label(item);
+    if (!embedded_ && editing_pin_ && (item == Item::Pin || item == Item::Copy))
+        return prefs_.label(L"应用修改 · Enter", L"Apply edits · Enter");
+    const auto label = [&](Item button) {
+        return item_label(button, prefs_.chinese(), tools_.redacting, screenshot_canvas() ? &prefs_.canvas_keys : nullptr);
+    };
+    const auto variant = tools_.displayed_tool(item);
+    return variant == item ? label(item) : label(item) + L" · " + label(variant);
+}
+
 void Overlay::announce_focus() const {
     if (!accessibility_) return;
-    const auto code = tools_.focus && is_barcode_item(*tools_.focus) ? barcode_label(*tools_.focus) : std::wstring{};
-    const auto label = !code.empty() ? code : tools_.focus ?
-        item_label(*tools_.focus, prefs_.chinese(), tools_.redacting, screenshot_canvas() ? &prefs_.canvas_keys : nullptr)
+    const auto label = tools_.focus ? toolbar_label(*tools_.focus)
         : scrollable() ? prefs_.label(L"贴图标注画布", L"Pin annotation canvas")
         : embedded_ ? prefs_.label(L"拼图标注画布", L"Collage annotation canvas")
                     : prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection");
     accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_name, label.c_str());
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd_, OBJID_CLIENT, CHILDID_SELF);
+}
+
+void Overlay::set_toolbar_focus(std::optional<Item> item) {
+    if (tools_.focus == item) return;
+    tools_.focus = item;
+    announce_focus();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void Overlay::refresh_toolbar_focus() {
+    if (tools_.hover) {
+        const auto target = layout_.hit(client_cursor(hwnd_));
+        if (target != tools_.hover) {
+            tools_.hover = target;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+    }
+    if (!tools_.focus) return;
+    const auto reachable = [&](Item item) { return tools_.enabled(item) && !layout_.frame(item).empty(); };
+    const auto current = *tools_.focus;
+    if (reachable(current)) return;
+    if (current == Item::Undo || current == Item::Redo) {
+        const auto other = current == Item::Undo ? Item::Redo : Item::Undo;
+        if (reachable(other)) { set_toolbar_focus(other); return; }
+        if (reachable(Item::Pointer)) { set_toolbar_focus(Item::Pointer); return; }
+    }
+    if (const auto tool = tool_for(current)) {
+        if (const auto group = tool_group(*tool); group && reachable(*group)) {
+            set_toolbar_focus(group);
+            return;
+        }
+    }
+    set_toolbar_focus({});
+}
+
+bool Overlay::toolbar_direction(UINT key, bool repeated) {
+    if (!tools_.focus || drag_ != Drag::None) return false;
+    const auto focus = *tools_.focus;
+    if (key == VK_DOWN && !group_variants(focus).empty()) {
+        if (repeated) return true;
+        const auto selected = tools_.displayed_tool(focus);
+        if (layout_.frame(selected).empty()) act(focus, true);
+        if (!layout_.frame(selected).empty()) set_toolbar_focus(selected);
+        return true;
+    }
+    const auto tool = tool_for(focus);
+    const auto group = tool ? tool_group(*tool) : std::nullopt;
+    if (!group || layout_.frame(focus).empty()) return false;
+    if (key == VK_UP) {
+        set_toolbar_focus(group);
+        return true;
+    }
+    if (key == VK_LEFT || key == VK_RIGHT) {
+        const auto variants = group_variants(*group);
+        const auto count = static_cast<int>(variants.size());
+        const auto at = static_cast<int>(std::ranges::find(variants, focus) - variants.begin());
+        const auto next = variants[(at + (key == VK_LEFT ? count - 1 : 1)) % count];
+        if (!layout_.frame(next).empty()) set_toolbar_focus(next);
+        return true;
+    }
+    return key == VK_DOWN && repeated;
 }
 
 void Overlay::set_redaction_status(std::wstring text) {
@@ -419,10 +489,10 @@ void Overlay::announce_description() const {
     std::wstring description(status_caption());
     if (description.empty()) {
         description = screenshot_canvas()
-            ? prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 逐层返回。",
-                           L"Tab browses tools and Space activates them. Ctrl+Z undoes a change. Escape goes back one step.")
-            : prefs_.label(L"按 Tab 浏览工具，空格激活。Ctrl+Z 撤销，Esc 取消。",
-                           L"Tab browses tools and Space activates them. Ctrl+Z undoes a change. Escape cancels.");
+            ? prefs_.label(L"按 Tab 浏览工具，空格激活。按下方向键展开分组。Ctrl+Z 撤销，Esc 逐层返回。",
+                           L"Tab browses tools and Space activates them. Down Arrow opens a tool group. Ctrl+Z undoes a change. Escape goes back one step.")
+            : prefs_.label(L"按 Tab 浏览工具，空格激活。按下方向键展开分组。Ctrl+Z 撤销，Esc 取消。",
+                           L"Tab browses tools and Space activates them. Down Arrow opens a tool group. Ctrl+Z undoes a change. Escape cancels.");
         if (measuring_)
             description += prefs_.label(L" 像素卡尺已开启。未框选时按回车可选中测量区域。",
                 L" Pixel caliper on. Press Enter before selecting a region to select the measured area.");
@@ -492,32 +562,43 @@ bool Overlay::selecting_region() const {
 }
 
 void Overlay::refresh_layout() {
+    tools_.undo = document_.can_undo();
+    tools_.redo = document_.can_redo();
+    const bool has_history = tools_.undo || tools_.redo;
     if (scaled_canvas()) {
         RECT client{};
         GetClientRect(hwnd_, &client);
         available_ = rect(client);
         if (scrollable()) {
             layout_viewport();
-            return;
+        } else {
+            const auto scale = static_cast<int>(GetDpiForWindow(hwnd_));
+            const int margin = dip(20, scale);
+            const Rect stage{margin, margin, available_.right - dip(47, scale), available_.bottom - dip(103, scale)};
+            image_frame_ = aspect_fit_rect(stage, {frozen_->width(), frozen_->height()});
+            const auto target = selection_.empty() ? image_frame_ : window_rect(selection_);
+            const auto use = embedded_.source ? ToolbarUse::CollageSource : ToolbarUse::CollageResult;
+            layout_ = layout_toolbar(target, available_, scale, tools_.active, false, use, has_history);
         }
-        const auto scale = static_cast<int>(GetDpiForWindow(hwnd_));
-        const int margin = dip(20, scale);
-        const Rect stage{margin, margin, available_.right - dip(47, scale), available_.bottom - dip(103, scale)};
-        image_frame_ = aspect_fit_rect(stage, {frozen_->width(), frozen_->height()});
-        const auto target = selection_.empty() ? image_frame_ : window_rect(selection_);
-        layout_ = layout_toolbar(target, available_, scale, tools_.active, false,
-                                 embedded_.source ? ToolbarUse::CollageSource : ToolbarUse::CollageResult);
-        return;
+    } else {
+        const auto center = selection_.empty() ? cursor_ : handle_point(selection_, Handle::None);
+        const auto on_screen = global(center);
+        available_ = intersect(frozen_->bounds(), local(work_area(on_screen)));
+        if (available_.empty()) available_ = frozen_->bounds();
+        const int scale = monitor_dpi(on_screen);
+        const bool showing_toolbar = !selection_.empty() && !selecting_region();
+        const auto use = editing_pin_ ? ToolbarUse::Pin : ToolbarUse::Capture;
+        layout_ = layout_toolbar(showing_toolbar ? selection_ : Rect{}, available_, scale,
+                                 tools_.active, tools_.pin_on_enter, use, has_history);
+        layout_barcodes();
     }
-    const auto center = selection_.empty() ? cursor_ : handle_point(selection_, Handle::None);
-    const auto on_screen = global(center);
-    available_ = intersect(frozen_->bounds(), local(work_area(on_screen)));
-    if (available_.empty()) available_ = frozen_->bounds();
-    const int scale = monitor_dpi(on_screen);
-    const bool showing_toolbar = !selection_.empty() && !selecting_region();
-    layout_ = layout_toolbar(showing_toolbar ? selection_ : Rect{}, available_, scale,
-                             tools_.active, tools_.pin_on_enter, editing_pin_ ? ToolbarUse::Pin : ToolbarUse::Capture);
-    layout_barcodes();
+    refresh_toolbar_focus();
+}
+
+void Overlay::annotation_changed() {
+    const auto previous = ui_bounds();
+    if (tools_.undo != document_.can_undo() || tools_.redo != document_.can_redo()) refresh_layout();
+    invalidate(unite(selection_, unite(previous, ui_bounds())));
 }
 
 void Overlay::update_selection(Rect value) {
@@ -562,10 +643,7 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
     } else if (!invalid_region_ && (tools_.hover || tools_.focus)) {
         const auto target = tools_.hover ? *tools_.hover : *tools_.focus;
         area = layout_.frame(target);
-        caption = is_barcode_item(target) ? barcode_label(target) :
-            item_label(target, prefs_.chinese(), tools_.redacting, screenshot_canvas() ? &prefs_.canvas_keys : nullptr);
-        if (!embedded_ && editing_pin_ && (target == Item::Pin || target == Item::Copy))
-            caption = prefs_.label(L"应用修改 · Enter", L"Apply edits · Enter");
+        caption = toolbar_label(target);
     } else if (invalid_region_ || selection_.empty()) {
         if (invalid_region_) caption = *invalid_region_ == Output::Scroll
             ? prefs_.label(L"请在单屏内框选至少 48 × 64 DIP，并留出操作栏空间。", L"Select at least 48 × 64 on one display and leave room for the controls.")
@@ -681,8 +759,6 @@ void Overlay::paint() {
             selection_.empty() || drag_ == Drag::MakeSelection, prefs_.chinese(), {active.width(), active.height()});
     } else paint_selection(pen, active, available_, dpi(), palette_, selection_.empty() || drag_ == Drag::MakeSelection,
                           prefs_.chinese(), {}, selection_.empty() ? snap_layer_label() : L"", rounding);
-    tools_.undo = document_.can_undo();
-    tools_.redo = document_.can_redo();
     tools_.rounded = effective_radius() != 0 || radius_dialog_;
     tools_.cropping = crop_before_.has_value();
     paint_toolbar(pen, layout_, tools_, palette_, prefs_.chinese(), editing_pin_);
@@ -713,14 +789,12 @@ void Overlay::press(Point mouse, bool double_click) {
         close_radius_dialog();
     }
     if (ended_) return;
+    const auto button = layout_.hit(mouse);
     end_text(true);
     SetFocus(hwnd_);
-    if (tools_.focus) {
-        tools_.focus.reset();
-        announce_focus();
-    }
-    if (const auto button = layout_.hit(mouse)) {
-        if (!double_click) act(*button);
+    set_toolbar_focus({});
+    if (button) {
+        if (!double_click) act(*button, true);
         return;
     }
     if (tools_.in_place) {
@@ -791,7 +865,7 @@ void Overlay::press(Point mouse, bool double_click) {
                 mark.size *= 4.5f;
                 mark.number = document_.next_number();
                 document_.push(std::move(mark));
-                invalidate(unite(selection_, ui_bounds()));
+                annotation_changed();
                 return;
             }
             if (freehand(mark.tool)) mark.path.push_back(mark.from);
@@ -961,14 +1035,13 @@ void Overlay::step_back() {
 }
 
 void Overlay::switch_tool(Tool tool) {
+    const auto focus = tools_.focus;
+    const auto old_icon = focus ? tools_.displayed_tool(*focus) : Item::Pointer;
     if (tools_.redacting && tools_.active != tool) cancel_redaction();
-    tools_.active = tool;
+    tools_.select_tool(tool);
     if (tool != Tool::Select) selected_.reset();
     refresh_layout();
-    if (tools_.focus && layout_.frame(*tools_.focus).empty()) {
-        tools_.focus.reset();
-        announce_focus();
-    }
+    if (focus && tools_.focus == focus && tools_.displayed_tool(*focus) != old_icon) announce_focus();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -979,20 +1052,22 @@ void Overlay::adjust_thickness(int delta) {
     invalidate(unite(selection_, ui_bounds()));
 }
 
-void Overlay::act(Item item) {
-    if (tools_.in_place && !in_place_tool_enabled(item, tools_.translation_ready)) return;
+void Overlay::act(Item item, bool from_toolbar) {
+    if (!tools_.enabled(item)) return;
     if (is_barcode_item(item)) { activate_barcode(item); return; }
-    if (const auto tool = tool_for(item)) {
+    const auto icon = tools_.displayed_tool(item);
+    if (const auto tool = tool_for(icon)) {
         crop_before_.reset();
-        switch_tool(tools_.active == *tool ? Tool::Select : *tool);
+        const bool variant = from_toolbar && icon == item && tool_group(*tool).has_value();
+        switch_tool(!variant && tools_.active == *tool ? Tool::Select : *tool);
         return;
     }
     if (item >= Item::Color0 && item <= Item::Color6) {
         tools_.selected_color = annotation_colors[static_cast<size_t>(item) - static_cast<size_t>(Item::Color0)];
     } else {
         switch (item) {
-        case Item::Undo: document_.undo(); selected_.reset(); break;
-        case Item::Redo: document_.redo(); selected_.reset(); break;
+        case Item::Undo: document_.undo(); selected_.reset(); annotation_changed(); return;
+        case Item::Redo: document_.redo(); selected_.reset(); annotation_changed(); return;
         case Item::Pin: finish(editing_pin_ && !embedded_ ? Output::Apply : Output::Pin); return;
         case Item::Copy: finish(editing_pin_ ? Output::Apply : Output::Copy); return;
         case Item::Apply: finish(Output::Apply); return;
@@ -1083,6 +1158,7 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
         if (!repeated) toggle_radius_dialog(alt);
         return;
     }
+    if (!control && !alt && !shift && toolbar_direction(key_code, repeated)) return;
     if (scrollable() && !control && !alt && viewport_key(key_code)) return;
     if (!control && screenshot_canvas() && !start_action_ &&
         ((shift && key_code == VK_RETURN) || (alt && action == CanvasAction::MatchWindow))) {
@@ -1094,16 +1170,21 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
         const auto focus = std::find_if(layout_.buttons.begin(), layout_.buttons.end(), [&](const ToolButton& b) { return b.item == tools_.focus; });
         const auto count = static_cast<int>(layout_.buttons.size());
         const auto position = focus == layout_.buttons.end() ? (shift ? 0 : -1) : static_cast<int>(focus - layout_.buttons.begin());
-        tools_.focus = layout_.buttons[(position + (shift ? count - 1 : 1)) % count].item;
-        announce_focus();
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        const int direction = shift ? -1 : 1;
+        for (int i = 1; i <= count; ++i) {
+            const auto item = layout_.buttons[(position + direction * i + count) % count].item;
+            if (tools_.enabled(item)) { set_toolbar_focus(item); break; }
+        }
         return;
     }
     if (tools_.focus && is_barcode_item(*tools_.focus) && (key_code == VK_APPS || (shift && key_code == VK_F10))) {
         if (!repeated) show_barcode_menu(*tools_.focus);
         return;
     }
-    if ((key_code == VK_SPACE || key_code == VK_RETURN) && tools_.focus) { act(*tools_.focus); return; }
+    if ((key_code == VK_SPACE || key_code == VK_RETURN) && tools_.focus) {
+        if (!repeated) act(*tools_.focus, true);
+        return;
+    }
     if (!control && !alt && screenshot_canvas()) {
         if (action == CanvasAction::Cancel) { finish({}); return; }
         if (action == CanvasAction::ToggleHints) {
@@ -1172,7 +1253,7 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
             if (!repeated && !document_.marks().empty()) {
                 document_.clear();
                 selected_.reset();
-                invalidate(unite(selection_, ui_bounds()));
+                annotation_changed();
             }
         } else if (key_code == 'S' && !embedded_.source) finish(shift ? Output::SaveAs : Output::Save);
         else if (key_code == 'C' && shift && !alt && !embedded_.source) finish(Output::CopyWithPath);
@@ -1183,7 +1264,7 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
             if (mark.tool == Tool::Number) mark.number = document_.next_number();
             document_.push(mark.moved({image_units(8), image_units(8)}));
             selected_ = document_.marks().size() - 1;
-            invalidate(unite(selection_, ui_bounds()));
+            annotation_changed();
         }
         return;
     }
@@ -1208,7 +1289,7 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
             if (selected_) {
                 document_.remove(*selected_);
                 selected_.reset();
-                invalidate(unite(selection_, ui_bounds()));
+                annotation_changed();
             }
             return;
         }
@@ -1321,7 +1402,7 @@ void Overlay::end_text(bool accept) {
     }
     text_index_.reset();
     SetFocus(hwnd_);
-    invalidate(unite(selection_, ui_bounds()));
+    annotation_changed();
 }
 
 void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate) {

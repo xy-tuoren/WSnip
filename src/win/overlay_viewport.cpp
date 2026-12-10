@@ -53,7 +53,7 @@ void Overlay::layout_viewport() {
     SetScrollInfo(hwnd_, vertical ? SB_VERT : SB_HORZ, &info, TRUE);
 
     // Anchor the editing tools to the available canvas, so they stay put when the page scrolls.
-    layout_ = layout_toolbar(stage, available_, scale, tools_.active, false, ToolbarUse::PinViewport);
+    layout_ = layout_toolbar(stage, available_, scale, tools_.active, false, ToolbarUse::PinViewport, tools_.undo || tools_.redo);
 }
 
 void Overlay::scroll_viewport(int position) {

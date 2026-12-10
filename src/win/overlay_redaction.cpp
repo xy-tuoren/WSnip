@@ -87,6 +87,7 @@ void Overlay::complete_redaction() {
         masks.push_back(std::move(mark));
     }
     document_.push_batch(std::move(masks));
+    annotation_changed();
     set_redaction_status(std::to_wstring(result.boxes.size()) + prefs_.label(L" 处已遮盖，请核对 · Ctrl+Z 撤销",
                                                                            L" masked. Review the result · Ctrl+Z to undo"));
 }

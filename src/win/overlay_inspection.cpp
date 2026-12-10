@@ -263,7 +263,7 @@ bool Overlay::pick_annotation_color() {
         mark.color = pixel;
         document_.replace(*selected_, std::move(mark));
     }
-    invalidate(unite(selection_, ui_bounds()));
+    annotation_changed();
     return true;
 }
 

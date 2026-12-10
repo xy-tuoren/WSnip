@@ -7,10 +7,16 @@ constexpr int button = 25;
 constexpr int gap = 8;
 constexpr int bar_height = 34;
 constexpr int label_height = 22;
-constexpr std::array tools{Item::Pointer, Item::Rectangle, Item::Ellipse, Item::Arrow, Item::Line, Item::Pen,
-                            Item::Highlight, Item::Text, Item::Number, Item::Mosaic, Item::Blur, Item::Spotlight,
-                            Item::Eraser};
-constexpr std::array actions{Item::Undo, Item::Redo, Item::LongShot, Item::Record, Item::Pin, Item::Save, Item::Cancel, Item::Copy};
+constexpr std::array tools{Item::Pointer, Item::ShapeGroup, Item::BrushGroup, Item::Arrow, Item::Text,
+                           Item::Number, Item::MaskGroup, Item::Eraser};
+constexpr std::array actions{Item::LongShot, Item::Record, Item::Pin, Item::Save, Item::Cancel, Item::Copy};
+constexpr std::array shapes{Item::Rectangle, Item::Ellipse, Item::Spotlight};
+constexpr std::array brushes{Item::Pen, Item::Highlight, Item::Line};
+constexpr std::array masks{Item::Mosaic, Item::Blur};
+
+bool is_group(Item item) { return item >= Item::ShapeGroup && item <= Item::MaskGroup; }
+
+size_t group_index(Item group) { return static_cast<size_t>(group) - static_cast<size_t>(Item::ShapeGroup); }
 
 bool wide(Item item, bool pin) {
     return item == Item::Apply || (item == Item::Copy && !pin) || (item == Item::Pin && pin);
@@ -132,6 +138,39 @@ std::optional<Tool> tool_for(Item item) {
     return std::nullopt;
 }
 
+std::optional<Item> tool_group(Tool tool) {
+    switch (tool) {
+    case Tool::Rectangle: case Tool::Ellipse: case Tool::Spotlight: return Item::ShapeGroup;
+    case Tool::Pen: case Tool::Highlight: case Tool::Line: return Item::BrushGroup;
+    case Tool::Mosaic: case Tool::Blur: return Item::MaskGroup;
+    default: return std::nullopt;
+    }
+}
+
+std::span<const Item> group_variants(Item item) {
+    switch (item) {
+    case Item::ShapeGroup: return shapes;
+    case Item::BrushGroup: return brushes;
+    case Item::MaskGroup: return masks;
+    default: return {};
+    }
+}
+
+void ToolbarState::select_tool(Tool tool) {
+    active = tool;
+    if (const auto group = tool_group(tool)) recent_tools_[group_index(*group)] = static_cast<Item>(tool);
+}
+
+Item ToolbarState::displayed_tool(Item item) const {
+    return is_group(item) ? recent_tools_[group_index(item)] : item;
+}
+
+bool ToolbarState::enabled(Item item) const {
+    if (item == Item::Undo && !undo) return false;
+    if (item == Item::Redo && !redo) return false;
+    return !in_place || in_place_tool_enabled(item, translation_ready);
+}
+
 std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKeys* keys) {
     const auto key = [&](CanvasAction action) {
         return canvas_key_name((keys ? *keys : default_canvas_keys)[canvas_index(action)]);
@@ -141,6 +180,9 @@ std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKey
     };
     switch (item) {
     case Item::Pointer: return chinese ? L"选择" : L"Select";
+    case Item::ShapeGroup: return chinese ? L"形状" : L"Shapes";
+    case Item::BrushGroup: return chinese ? L"笔刷" : L"Brushes";
+    case Item::MaskGroup: return chinese ? L"打码" : L"Masking";
     case Item::Rectangle: return caption(chinese ? L"矩形" : L"Rectangle", keys ? key(CanvasAction::Rectangle) + L" / 1" : L"1");
     case Item::Ellipse: return caption(chinese ? L"椭圆" : L"Ellipse", keys ? L"Shift+" + key(CanvasAction::Rectangle) + L" / 2" : L"2");
     case Item::Arrow: return caption(chinese ? L"箭头" : L"Arrow", key(CanvasAction::Arrow));
@@ -211,7 +253,7 @@ Rect ToolbarLayout::frame(Item item) const {
 }
 
 ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool active, bool pin_on_enter,
-                             ToolbarUse use) {
+                             ToolbarUse use, bool has_history) {
     ToolbarLayout layout;
     layout.dpi = dpi;
     if (available.empty() || selection.empty()) return layout;
@@ -222,36 +264,48 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         if (item == Item::Save) return use != ToolbarUse::CollageSource;
         return true;
     };
-    const auto slots = static_cast<int>(tools.size() + std::ranges::count_if(actions, include)) +
+    const auto slots = 2 + static_cast<int>(tools.size() + std::ranges::count_if(actions, include)) +
         (use == ToolbarUse::CollageResult ? 1 : 0);
-    const int unit = std::max(1, std::min(dip(button, dpi), (available.width() - dip(65, dpi)) / slots));
     const int pad = dip(padding, dpi);
     const int height = dip(bar_height, dpi);
     const int spacing = dip(gap, dpi);
-    const int wide_button = unit + dip(40, dpi);
-    const int width = unit * (slots - 1) + wide_button + 3 * pad;
+    const int flexible = available.width() - 4 * pad - slots;
+    if (flexible < 0 || available.height() < height) return layout;
+    constexpr int groups = 3;
+    const int chevron_width = std::min(dip(10, dpi), flexible / (groups * 2));
+    const int primary_extra = std::min(dip(40, dpi), flexible - groups * chevron_width);
+    const int gap_width = 4 * pad + groups * chevron_width + primary_extra;
+    const int unit = std::min(dip(button, dpi), (available.width() - gap_width) / slots);
+    const int width = unit * slots + gap_width;
+    const int history_width = 2 * unit + pad;
     const bool redact = active == Tool::Mosaic || active == Tool::Blur;
-    const int style_height = active == Tool::Select ? 0 : height + spacing;
+    const int style_height = active != Tool::Select && available.height() >= 2 * height + spacing ? height + spacing : 0;
     const int below = selection.bottom + spacing;
     const int above = selection.top - spacing - height - style_height - dip(label_height + 4, dpi);
-    const int right = std::clamp(selection.right, available.left + std::min(width, available.width()), available.right);
+    const int right = std::clamp(selection.right, available.left + width, available.right);
     int top = below;
     if (below + height + style_height > available.bottom) {
         top = above;
         if (top < available.top) top = std::max(available.top, available.bottom - height - style_height - spacing);
     }
-    layout.main = {right - width, top, right, top + height};
+    // Reserve the history prefix when placing the toolbar, even when it is hidden.
+    const int main_tools_left = right - width + history_width;
+    layout.main = {has_history ? right - width : main_tools_left, top, right, top + height};
     int x = layout.main.left + pad;
-    for (const auto item : tools) {
-        layout.buttons.push_back({item, {x, top + pad, x + unit, top + height - pad}});
-        x += unit;
-    }
-    x += pad;
     const auto add = [&](Item item) {
-        const int size = wide(item, pin_on_enter && !embedded) ? wide_button : unit;
+        int size = unit;
+        if (wide(item, pin_on_enter && !embedded && use != ToolbarUse::PinViewport)) size += primary_extra;
+        if (is_group(item)) size += chevron_width;
         layout.buttons.push_back({item, {x, top + pad, x + size, top + height - pad}});
         x += size;
     };
+    if (has_history) {
+        add(Item::Undo);
+        add(Item::Redo);
+        x += pad;
+    }
+    for (const auto item : tools) add(item);
+    x += pad;
     for (const auto item : actions) {
         if (!include(item)) continue;
         if (embedded && item == Item::Copy) {
@@ -260,13 +314,20 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         } else add(use == ToolbarUse::PinViewport && item == Item::Copy ? Item::Apply : item);
     }
     if (style_height) {
-        const int thickness_readout = dip(22, dpi);
-        const int redact_gap = dip(6, dpi);
-        const int redact_button = dip(96, dpi);
-        const int style_width = redact ? 2 * (unit + pad) + thickness_readout + redact_gap + redact_button
-                                       : 9 * unit + dip(44, dpi);
+        const auto group = tool_group(active);
+        const auto variants = group ? group_variants(*group) : std::span<const Item>{};
+        const bool text = active == Tool::Text;
+        const int variant_gap = variants.empty() && !text ? 0 : pad;
+        const int thickness_readout = std::min(dip(22, dpi), available.width() / 6);
+        const int redact_gap = redact ? dip(6, dpi) : 0;
+        const int redact_button = redact ? std::min(dip(96, dpi), available.width() / 2) : 0;
+        const int style_fixed = 2 * pad + thickness_readout + variant_gap + redact_gap + redact_button;
+        const int style_slots = static_cast<int>(variants.size()) + 2 + (text ? 1 : 0) +
+            (redact ? 0 : static_cast<int>(annotation_colors.size()));
+        const int style_unit = std::max(1, std::min(unit, (available.width() - style_fixed) / style_slots));
+        const int style_width = style_slots * style_unit + style_fixed;
         const int style_top = top + height + spacing;
-        const int left = std::clamp(layout.main.left, available.left, std::max(available.left, available.right - style_width));
+        const int left = std::clamp(main_tools_left, available.left, std::max(available.left, available.right - style_width));
         layout.style = {left, style_top, std::min(left + style_width, available.right), style_top + height};
         x = left + pad;
         const auto add_style = [&](Item item, int width) {
@@ -274,18 +335,19 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
             if (end > x) layout.buttons.push_back({item, {x, style_top + pad, end, style_top + height - pad}});
             x += width;
         };
-        if (!redact) {
-            for (size_t i = 0; i < annotation_colors.size(); ++i) {
-                add_style(static_cast<Item>(static_cast<int>(Item::Color0) + i), unit);
-            }
-        }
-        add_style(Item::Thinner, unit);
+        for (const auto item : variants) add_style(item, style_unit);
+        if (text) add_style(Item::Capsule, style_unit);
+        x += variant_gap;
+        add_style(Item::Thinner, style_unit);
         x += thickness_readout;
-        add_style(Item::Thicker, unit);
+        add_style(Item::Thicker, style_unit);
         if (redact) {
             x += redact_gap;
             add_style(Item::Redact, redact_button);
-        } else add_style(Item::Capsule, dip(18, dpi));
+        } else {
+            for (size_t i = 0; i < annotation_colors.size(); ++i)
+                add_style(static_cast<Item>(static_cast<int>(Item::Color0) + i), style_unit);
+        }
     }
     const int side_width = dip(30, dpi);
     const int side_slots = embedded ? 5 : use == ToolbarUse::Capture ? 6 : use == ToolbarUse::PinViewport ? 2 : 3;
@@ -328,15 +390,18 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
         pen.round_border(panel, 8 * scale, palette.edge);
     }
     if (layout.main.empty()) return;
-    const auto left_of_undo = layout.frame(Item::Undo).left - dip(2, layout.dpi);
-    pen.line({left_of_undo, layout.main.top + dip(7, layout.dpi)},
-             {left_of_undo, layout.main.bottom - dip(7, layout.dpi)}, palette.edge);
+    for (const auto item : {Item::Redo, Item::Eraser}) {
+        const auto before_divider = layout.frame(item);
+        if (before_divider.empty()) continue;
+        const auto x = before_divider.right + dip(2, layout.dpi);
+        pen.line({x, layout.main.top + dip(7, layout.dpi)}, {x, layout.main.bottom - dip(7, layout.dpi)}, palette.edge);
+    }
     for (const auto& [item, r] : layout.buttons) {
         if (is_barcode_item(item)) continue;
         const bool primary = wide(item, state.pin_on_enter);
-        const bool disabled = (item == Item::Undo && !state.undo) || (item == Item::Redo && !state.redo) ||
-            (state.in_place && !in_place_tool_enabled(item, state.translation_ready));
-        const auto tool = tool_for(item);
+        const bool disabled = !state.enabled(item);
+        const auto icon = state.displayed_tool(item);
+        const auto tool = tool_for(icon);
         const bool active = (tool && *tool == state.active && *tool != Tool::Select) ||
             (item == Item::Radius && state.rounded) || (item == Item::Watermark && state.watermark) || (item == Item::Crop && state.cropping) ||
             (item == Item::Capsule && state.capsule) || (item == Item::Translate && state.in_place);
@@ -361,8 +426,14 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
             draw_tool_icon(pen, item, {r.left + dip(13, layout.dpi), center.y}, layout.dpi, ink);
             pen.centered({r.left + dip(22, layout.dpi), r.top, r.right - dip(3, layout.dpi), r.bottom},
                          caption, 11.5f * scale, ink, true);
+        } else if (is_group(item) && r.width() >= dip(22, layout.dpi)) {
+            const auto px = [&](int value) { return dip(value, layout.dpi); };
+            draw_tool_icon(pen, icon, {center.x - px(4), center.y}, layout.dpi, ink);
+            const int arrow = r.right - px(6);
+            pen.line({arrow - px(3), center.y - px(1)}, {arrow, center.y + px(2)}, ink, 1.2f * scale);
+            pen.line({arrow, center.y + px(2)}, {arrow + px(3), center.y - px(1)}, ink, 1.2f * scale);
         } else {
-            draw_tool_icon(pen, item, center, layout.dpi, ink);
+            draw_tool_icon(pen, icon, center, layout.dpi, ink);
         }
     }
     if (!layout.style.empty()) {

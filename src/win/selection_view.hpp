@@ -3,13 +3,16 @@
 #include "win/annotation_view.hpp"
 #include "win/canvas_shortcuts.hpp"
 
+#include <span>
+
 namespace wsnip::win {
 
 enum class Item {
     Pointer, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser,
     Undo, Redo, Pin, Save, Cancel, Copy, Radius, Watermark, MatchWindow,
     Color0, Color1, Color2, Color3, Color4, Color5, Color6, Thinner, Thicker, Capsule, LongShot, Record,
-    Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, Formula, Translate, BarcodeFirst,
+    Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, Formula, Translate,
+    ShapeGroup, BrushGroup, MaskGroup, BarcodeFirst,
 };
 
 constexpr bool in_place_tool_enabled(Item item, bool ready) {
@@ -62,13 +65,22 @@ struct ToolbarState {
     std::optional<Item> hover;
     std::optional<Item> focus;
     int thickness{3};
+
+    void select_tool(Tool tool);
+    Item displayed_tool(Item item) const;
+    bool enabled(Item item) const;
+
+private:
+    std::array<Item, 3> recent_tools_{Item::Rectangle, Item::Pen, Item::Mosaic};
 };
 
 int dip(int value, int dpi);
 std::optional<Tool> tool_for(Item item);
+std::optional<Item> tool_group(Tool tool);
+std::span<const Item> group_variants(Item item);
 std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKeys* keys);
 ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool active, bool pin_on_enter,
-                             ToolbarUse use = ToolbarUse::Capture);
+                             ToolbarUse use = ToolbarUse::Capture, bool has_history = false);
 void draw_tool_icon(Painter& pen, Item item, Point center, int dpi, D2D1_COLOR_F ink);
 void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState& state,
                    const Palette& palette, bool chinese, bool editing_pin = false);
