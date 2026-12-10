@@ -19,15 +19,26 @@ std::wstring describe_test(bool chinese, OcrMode mode, std::wstring_view message
     return std::wstring(prefix).append(message);
 }
 
-Image draw_test_sample(const Graphics& graphics, OcrMode mode) {
-    const Image paper(320, 88, 0xffffffffu);
-    Document document;
+Image draw_test_sample(const Graphics& graphics, OcrMode mode, bool offline) {
     Mark text;
     text.tool = Tool::Text;
-    text.text = mode == OcrMode::Formula ? L"x^2 + y^2 = 1" : L"WSnip OCR 123";
+    text.color = 0xff171b24u;
+    Point canvas_size{320, 88};
+    text.text = L"WSnip OCR 123";
     text.from = text.to = {24, 18};
     text.size = 34;
-    text.color = 0xff171b24u;
+    if (mode == OcrMode::Formula) {
+        if (offline) {
+            // Windows OCR can skip variable names and carets. Use the same basic equation as its core regression.
+            canvas_size = {450, 115};
+            text.text = L"12 + 34 = 46";
+            text.from = text.to = {24, 24};
+            text.size = 48;
+            text.color = 0xff141414u;
+        } else text.text = L"x^2 + y^2 = 1";
+    }
+    const Image paper(canvas_size.x, canvas_size.y, 0xffffffffu);
+    Document document;
     document.push(std::move(text));
     return render_export(graphics, paper, paper.bounds(), document);
 }
@@ -120,7 +131,7 @@ void Settings::start_recognition_test(OcrMode mode) {
             }
             remote = std::move(selected->engine);
         }
-        auto sample = draw_test_sample(graphics_, mode);
+        auto sample = draw_test_sample(graphics_, mode, !remote);
         if (sample.empty()) {
             set_recognition_test_status(describe_test(chinese, mode,
                 prefs_.label(L"无法生成样图。", L"Couldn't render the sample image.")));
