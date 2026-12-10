@@ -36,7 +36,8 @@ void InputTranslation::invoke(HWND host, HWND foreground, Point anchor, const Pr
     anchor_ = anchor;
     chinese_ = prefs.chinese();
     dismiss();
-    const auto& service = prefs.translation_profiles.default_service();
+    const auto& profiles = prefs.translation_profiles;
+    const auto& service = profiles.default_service();
     if (!service.connection.enabled || !valid_translation_profile(service.connection)) {
         notice(L"请先在服务设置中启用默认翻译服务。", L"Enable the default translation service in Settings.", false);
         return;
@@ -49,9 +50,12 @@ void InputTranslation::invoke(HWND host, HWND foreground, Point anchor, const Pr
         return;
     }
     notice(L"正在翻译并替换…", L"Translating and replacing…", true);
-    worker_ = std::jthread([this, host, foreground, control = focus.hwndFocus, service, target = prefs.input_translation_target](std::stop_token stop) {
+    std::optional<NamedTranslationProfile> backup;
+    if (const auto* alternate = profiles.backup_for(service)) backup = *alternate;
+    worker_ = std::jthread([this, host, foreground, control = focus.hwndFocus, service, backup = std::move(backup),
+                           target = prefs.input_translation_target](std::stop_token stop) {
         outcome_ = Outcome::Failed;
-        try { run(foreground, control, service, target, stop); } catch (...) {}
+        try { run(foreground, control, service, backup ? &*backup : nullptr, target, stop); } catch (...) {}
         PostMessageW(host, input_translation_done, 0, 0);
     });
 }
@@ -62,7 +66,8 @@ void InputTranslation::cancel() {
     if (cancel_) EnableWindow(cancel_, FALSE);
 }
 
-void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTranslationProfile& service, int target, std::stop_token stop) {
+void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTranslationProfile& service,
+                           const NamedTranslationProfile* backup, int target, std::stop_token stop) {
     if (stop.stop_requested()) { outcome_ = Outcome::Canceled; return; }
     const auto selection = editable_input(foreground, focused_control);
     if (!selection) { outcome_ = Outcome::Unavailable; return; }
@@ -71,18 +76,21 @@ void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTra
     if (original.size() > translation_text_limit) { outcome_ = Outcome::TooLong; return; }
     const int to = language_for(original, target);
     std::wstring translated;
-    const auto result = translate_text(service.connection, original, {}, translation_languages[to].en, stop,
-        [&](std::wstring_view piece) { translated.append(piece); });
+    const auto [result, used_backup] = translate_with_backup(service, backup, stop, [&](const auto& profile) {
+        return translate_text(profile, original, {}, translation_languages[to].en, stop,
+            [&](std::wstring_view piece) { translated.append(piece); });
+    }, [&] { translated.clear(); });
     if (stop.stop_requested() || result.status == TranslateStatus::Canceled) { outcome_ = Outcome::Canceled; return; }
     if (result.status == TranslateStatus::OfflineUnavailable) { outcome_ = Outcome::OfflineUnavailable; return; }
     if (result.status == TranslateStatus::UnsupportedLanguage) { outcome_ = Outcome::UnsupportedLanguage; return; }
     if (result.status != TranslateStatus::Complete) { outcome_ = Outcome::Failed; return; }
     if (GetForegroundWindow() != foreground) { outcome_ = Outcome::Changed; return; }
+    const auto& completed = used_backup ? *backup : service;
     switch (replace_selection(*selection, nullptr, translated, stop)) {
     case ReplaceSelectionStatus::Complete:
         outcome_ = Outcome::Complete;
         record_ = TranslationHistoryEntry{std::wstring(original), TextTask::Translate, 0, to,
-                                          {{service.connection.credential_scope, service.display_name(chinese_), std::move(translated)}}};
+                                          {{completed.connection.credential_scope, completed.display_name(chinese_), std::move(translated)}}};
         break;
     case ReplaceSelectionStatus::Canceled: outcome_ = Outcome::Canceled; break;
     case ReplaceSelectionStatus::TargetChanged: outcome_ = Outcome::Changed; break;

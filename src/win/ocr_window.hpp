@@ -56,14 +56,11 @@ private:
         std::vector<BarcodeHit> codes;
         bool scanned_codes{};
     };
-    struct TranslationUpdateBatch {
-        std::wstring text;
-        std::optional<TranslateResult> result;
-    };
     struct TranslationResponse {
         std::wstring service;
         std::wstring text;
         std::optional<TranslateResult> result;
+        bool used_backup{};
         bool ready() const { return result && result->status == TranslateStatus::Complete; }
     };
 
@@ -123,7 +120,7 @@ private:
     void start_automatic_translation();
     void start_translation();
     void seed_translation(ScreenshotTranslationReview seed);
-    void receive_translation(size_t index, std::wstring_view piece, std::optional<TranslateResult> result);
+    void receive_translation(size_t index, TranslationRequestEvent event, bool chinese);
     void drain_translation();
     void finish_translation();
     void rebuild_result_services();

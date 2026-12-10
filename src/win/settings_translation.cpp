@@ -81,6 +81,26 @@ void clear_key_edit(HWND settings) {
     SendDlgItemMessageW(settings, TranslationKey, EM_EMPTYUNDOBUFFER, 0, 0);
 }
 
+void populate_backup_choice(HWND combo, const Preferences& prefs) {
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    const auto none = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs.label(L"不使用", L"None")));
+    if (none < 0) return;
+    SendMessageW(combo, CB_SETITEMDATA, none, 0);
+    auto selected = none;
+    const auto& profiles = prefs.translation_profiles;
+    for (size_t i = 0; i < profiles.entries.size(); ++i) {
+        if (i == profiles.primary) continue;
+        const auto& service = profiles.entries[i];
+        std::wstring title = service.display_name(prefs.chinese());
+        if (!service.connection.enabled) title += prefs.label(L"（已停用）", L" (disabled)");
+        const auto row = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str()));
+        if (row < 0) continue;
+        SendMessageW(combo, CB_SETITEMDATA, row, i + 1);
+        if (profiles.backup && IsEqualGUID(*profiles.backup, service.connection.credential_scope)) selected = row;
+    }
+    SendMessageW(combo, CB_SETCURSEL, selected, 0);
+}
+
 } // namespace
 
 TranslationProtocol Settings::chosen_translation_protocol(HWND settings) {
@@ -196,6 +216,11 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     set_protocol_fields(hwnd_, prefs_, profile.protocol);
     child(L"STATIC", L"", {38, 393, 523, 421}, SS_CENTERIMAGE | SS_ENDELLIPSIS, TranslationStatus);
     button(SaveTranslation, L"保存服务", L"Save service", {532, 393, 703, 421});
+    label(L"备用翻译服务", L"Backup translation service", {38, 451, 212, 479});
+    const auto backup = child(WC_COMBOBOXW, L"", {215, 452, 476, 641}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                              TranslationBackupId);
+    populate_backup_choice(backup, prefs_);
+    label(L"首选服务失败时接收原文", L"Receives source on failure", {487, 451, 703, 479});
     if (saved_service) {
         const auto& saved = profiles.entries[selected_service_].connection;
         if (!saved_models_.matches(saved)) saved_models_ = {saved, read_cached_translation_models(saved)};
@@ -220,6 +245,20 @@ void Settings::translation_command(int id) {
     auto profiles = prefs_.translation_profiles;
     const auto count = profiles.entries.size();
     const bool existing = selected_service_ < count;
+    if (id == TranslationBackupId) {
+        const auto combo = GetDlgItem(hwnd_, TranslationBackupId);
+        const auto selected = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+        if (selected < 0) return;
+        const auto item = SendMessageW(combo, CB_GETITEMDATA, selected, 0);
+        if (item < 0 || static_cast<size_t>(item) > count) return;
+        if (!item) profiles.backup.reset();
+        else profiles.backup = profiles.entries[item - 1].connection.credential_scope;
+        if (!persist_translation_profiles(std::move(profiles))) {
+            populate_backup_choice(combo, prefs_);
+            translation_status(L"无法保存备用翻译服务。", L"Couldn't save the backup translation service.");
+        } else translation_status(L"备用翻译服务设置已保存。", L"Backup translation setting saved.");
+        return;
+    }
     if (id == AddTranslationService) {
         if (!existing || count >= translation_service_limit) return;
         if (FAILED(CoCreateGuid(&translation_draft_scope_))) {
@@ -245,6 +284,8 @@ void Settings::translation_command(int id) {
             if (profiles.primary == selected_service_) profiles.primary = 0;
             else if (profiles.primary > selected_service_) --profiles.primary;
         }
+        if (profiles.backup && (IsEqualGUID(*profiles.backup, profiles.default_service().connection.credential_scope) ||
+            (removed && IsEqualGUID(*profiles.backup, *removed)))) profiles.backup.reset();
         const auto next = profiles.primary;
         if (existing && !persist_translation_profiles(std::move(profiles))) {
             translation_status(L"无法保存翻译服务配置。", L"Couldn't save the translation services.");
@@ -507,6 +548,7 @@ bool Settings::model_settings_command(int id, int notice) {
         edit_translation_model_connection();
         return true;
     }
+    if (id == TranslationBackupId && notice == CBN_SELCHANGE) { translation_command(id); return true; }
     if (notice != BN_CLICKED) return false;
     switch (id) {
     case FetchTranslationModels: start_translation_model_fetch(); return true;

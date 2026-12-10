@@ -15,6 +15,7 @@
 #include <charconv>
 #include <chrono>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 
@@ -156,6 +157,82 @@ void ordinary_response() {
     std::wstring result;
     const auto status = translate_text(server.profile(), input, {}, L"English", {}, [&](std::wstring_view text) { result.append(text); });
     check(status.status == TranslateStatus::Complete && result == L"localized", "A non-streaming compatible service must still yield text");
+}
+
+void backup_translation() {
+    const auto complete = [](SOCKET client) {
+        write_all(client, sse_headers);
+        write_all(client, "data: {\"choices\":[{\"delta\":{\"content\":\"completed\"}}]}\n\ndata: [DONE]\n\n");
+    };
+    const auto partial = [](SOCKET client) {
+        write_all(client, sse_headers);
+        write_all(client, "data: {\"choices\":[{\"delta\":{\"content\":\"discard me\"}}]}\n\n");
+    };
+    const auto failure = [](SOCKET client) {
+        write_all(client, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    };
+    const auto translate = [](std::span<const NamedTranslationProfile> services, const NamedTranslationProfile& backup,
+                              std::stop_source* cancel = nullptr) {
+        std::array<TranslationUpdateBatch, 2> updates;
+        std::mutex mutex;
+        run_translation_requests(services, input, L"English", L"French", TextTask::Translate,
+            cancel ? cancel->get_token() : std::stop_token{}, [&](size_t index, TranslationRequestEvent event) {
+                std::scoped_lock lock(mutex);
+                updates[index].receive(event, false);
+                if (cancel && !event.text.empty()) cancel->request_stop();
+            }, &backup);
+        return updates;
+    };
+    {
+        Server first(complete), second(complete);
+        const NamedTranslationProfile primary{L"Primary", first.profile()}, backup{L"Backup", second.profile()};
+        const auto result = translate(std::span{&primary, 1}, backup).front();
+        check(result.result && result.result->status == TranslateStatus::Complete && result.text == L"completed" &&
+              result.backup_name.empty() && !result.reset && !second.request_received(), "Only contact the primary on success");
+    }
+    {
+        Server first(partial), second(complete);
+        const NamedTranslationProfile primary{L"Primary", first.profile()};
+        NamedTranslationProfile backup{L"Backup", second.profile()};
+        backup.connection.credential_scope.Data1 = 7;
+        const auto result = translate(std::span{&primary, 1}, backup).front();
+        check(first.request_received() && second.request_received() && result.result && result.result->status == TranslateStatus::Complete &&
+              result.reset && result.text == L"completed" && result.backup_name == L"Backup" && result.backup_id.Data1 == 7,
+              "Discard a truncated primary stream and attribute the complete result to the backup");
+    }
+    {
+        Server first(failure), second(partial);
+        const NamedTranslationProfile primary{L"Primary", first.profile()}, backup{L"Backup", second.profile()};
+        const auto result = translate(std::span{&primary, 1}, backup).front();
+        check(second.request_received() && result.result && result.result->status == TranslateStatus::HttpError &&
+              result.result->http_status == 503 && result.text.empty() && result.backup_name.empty(),
+              "Keep the primary error and clear partial backup output if both services fail");
+    }
+    {
+        Server first(partial), second(complete);
+        const NamedTranslationProfile primary{L"Primary", first.profile()}, backup{L"Backup", second.profile()};
+        std::stop_source cancel;
+        const auto result = translate(std::span{&primary, 1}, backup, &cancel).front();
+        check(result.result && result.result->status == TranslateStatus::Canceled && !second.request_received(),
+              "Canceling a primary stream stops routing");
+    }
+    {
+        Server first(failure), second(partial);
+        const NamedTranslationProfile primary{L"Primary", first.profile()}, backup{L"Backup", second.profile()};
+        std::stop_source cancel;
+        const auto result = translate(std::span{&primary, 1}, backup, &cancel).front();
+        check(second.request_received() && result.result && result.result->status == TranslateStatus::Canceled &&
+              result.text.empty() && result.backup_name.empty(), "Canceling the backup discards its partial output");
+    }
+    {
+        Server first(failure), second(complete), unused(complete);
+        const std::array services{NamedTranslationProfile{L"Primary", first.profile()}, NamedTranslationProfile{L"Second", second.profile()}};
+        const NamedTranslationProfile backup{L"Backup", unused.profile()};
+        const auto results = translate(services, backup);
+        check(results[0].result && results[0].result->http_status == 503 && results[1].result &&
+              results[1].result->status == TranslateStatus::Complete && !unused.request_received(),
+              "Compare services independently even when a backup is configured");
+    }
 }
 
 void other_protocol_streams() {
@@ -840,10 +917,19 @@ void stored_profiles() {
     TranslationProfile webhook{true, L"https://example.invalid/translate", {}, TranslationProtocol::Webhook, test_id};
     webhook.webhook_body = LR"({"terms":{{texts}}})";
     webhook.webhook_path = L"translation.*.text";
-    const TranslationProfiles webhook_profiles{{{L"Custom HTTP", webhook}}, 0};
-    check(save_translation_profiles(webhook_profiles), "Save Webhook templates and paths in version 4 settings");
+    old.clear();
+    constexpr DWORD webhook_header[] = {4, 1, 0, 1, static_cast<DWORD>(TranslationProtocol::Webhook)};
+    old_bytes(webhook_header, sizeof(webhook_header));
+    old_bytes(&test_id, sizeof(test_id));
+    for (std::wstring_view text : {L"Custom HTTP", webhook.endpoint.c_str(), L"", L"", L"",
+                                   webhook.webhook_body.c_str(), webhook.webhook_path.c_str()}) old_text(text);
+    check(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\WSnip", 0, KEY_SET_VALUE, &settings) == ERROR_SUCCESS,
+          "Open the version 4 profile fixture");
+    const auto webhook_saved = RegSetValueExW(settings, L"TranslationProfiles", 0, REG_BINARY, old.data(), static_cast<DWORD>(old.size()));
+    RegCloseKey(settings);
+    check(webhook_saved == ERROR_SUCCESS, "Write the version 4 profile fixture");
     const auto reloaded = load_translation_profiles();
-    check(reloaded && reloaded->default_service().connection.protocol == TranslationProtocol::Webhook &&
+    check(reloaded && !reloaded->backup && reloaded->default_service().connection.protocol == TranslationProtocol::Webhook &&
           reloaded->default_service().connection.webhook_body == webhook.webhook_body &&
           reloaded->default_service().connection.webhook_path == webhook.webhook_path &&
           IsEqualGUID(reloaded->default_service().connection.credential_scope, webhook.credential_scope), "Reload Webhook options and keep the credential scope");
@@ -872,8 +958,20 @@ void stored_profiles() {
     check(SUCCEEDED(CoCreateGuid(&niutrans_id)), "Create a NiuTrans fixture identity");
     profiles.entries.push_back({L"小牛翻译", {true, {}, {}, TranslationProtocol::NiuTrans, niutrans_id}});
     profiles.primary = 1;
+    profiles.backup = deepl_id;
     check(save_translation_profiles(profiles), "Couldn't save the translation profile fixture");
     const auto loaded = load_translation_profiles();
+    check(loaded && loaded->backup && IsEqualGUID(*loaded->backup, deepl_id) &&
+          loaded->backup_for(loaded->default_service()) == &loaded->entries[3] &&
+          !loaded->backup_for(loaded->entries[3]) && !loaded->backup_for(loaded->default_service(), TextTask::Polish),
+          "Persist the backup by identity and restrict it to compatible, distinct services");
+    auto reordered = *loaded;
+    std::swap(reordered.entries[2], reordered.entries[3]);
+    check(reordered.backup_for(reordered.default_service()) == &reordered.entries[2], "Keep the backup across profile reordering");
+    reordered.entries[2].connection.enabled = false;
+    check(!reordered.backup_for(reordered.default_service()), "Skip a disabled backup");
+    reordered.entries.erase(reordered.entries.begin() + 2);
+    check(!reordered.backup_for(reordered.default_service()), "Skip a removed backup");
     check(loaded && loaded->entries.size() == 8 && loaded->primary == 1 && loaded->entries[0].connection.enabled &&
           !loaded->default_service().connection.enabled && loaded->default_service().name == L"第二个账户" &&
           loaded->default_service().connection.model == L"second" &&
@@ -1006,6 +1104,7 @@ int main() {
         streamed_response();
         truncated_response();
         ordinary_response();
+        backup_translation();
         other_protocol_streams();
         other_protocol_json();
         image_recognition();

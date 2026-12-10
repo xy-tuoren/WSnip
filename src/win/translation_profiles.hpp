@@ -22,13 +22,42 @@ struct NamedTranslationProfile {
 struct TranslationProfiles {
     std::vector<NamedTranslationProfile> entries{{}};
     size_t primary{};
+    std::optional<GUID> backup{};
     const NamedTranslationProfile& default_service() const { return entries[primary]; }
+    const NamedTranslationProfile* backup_for(const NamedTranslationProfile& service, TextTask task = TextTask::Translate) const;
 };
 
-using TranslationRequestUpdate = std::function<void(size_t, std::wstring_view, std::optional<TranslateResult>)>;
-// A single request runs on the caller's worker. Multiple requests share its cancellation token.
+struct RoutedTranslation {
+    TranslateResult result;
+    bool used_backup{};
+};
+
+// Discard partial output when changing services or when the backup cannot complete.
+RoutedTranslation translate_with_backup(const NamedTranslationProfile& primary, const NamedTranslationProfile* backup,
+    std::stop_token stop, const std::function<TranslateResult(const TranslationProfile&)>& attempt,
+    const std::function<void()>& reset);
+
+struct TranslationRequestEvent {
+    std::wstring_view text{};
+    std::optional<TranslateResult> result{};
+    const NamedTranslationProfile* completed_backup{};
+    bool reset{};
+};
+
+struct TranslationUpdateBatch {
+    std::wstring text;
+    std::optional<TranslateResult> result;
+    std::wstring backup_name;
+    GUID backup_id{};
+    bool reset{};
+    void receive(TranslationRequestEvent event, bool chinese);
+};
+
+using TranslationRequestUpdate = std::function<void(size_t, TranslationRequestEvent)>;
+// Only an explicitly selected single service can use the configured backup.
 void run_translation_requests(std::span<const NamedTranslationProfile> services, std::wstring_view text,
-    std::wstring_view from, std::wstring_view to, TextTask task, std::stop_token stop, const TranslationRequestUpdate& update);
+    std::wstring_view from, std::wstring_view to, TextTask task, std::stop_token stop, const TranslationRequestUpdate& update,
+    const NamedTranslationProfile* backup = nullptr);
 
 // A missing value is the only case that should fall back to the old single-service settings.
 std::optional<TranslationProfiles> load_translation_profiles();

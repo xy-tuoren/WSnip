@@ -318,6 +318,9 @@ void OcrWindow::start_translation() {
         status(L"请选择服务，也可在设置中启用翻译服务。", L"Choose a service or enable one in Settings.");
         return;
     }
+    std::optional<NamedTranslationProfile> backup;
+    if (!all)
+        if (const auto* alternate = prefs_.translation_profiles.backup_for(services.front())) backup = *alternate;
     const auto from = SendMessageW(from_, CB_GETCURSEL, 0, 0);
     const auto to = SendMessageW(to_, CB_GETCURSEL, 0, 0);
     const auto count = static_cast<LRESULT>(std::size(translation_languages));
@@ -331,11 +334,10 @@ void OcrWindow::start_translation() {
     refresh_translation_status();
     try {
         translation_worker_ = std::jthread([this, hwnd = window_, services = std::move(services), text = std::move(text),
-                                            source, target](std::stop_token stop) {
+                                            source, target, backup = std::move(backup), chinese = prefs_.chinese()](std::stop_token stop) {
             run_translation_requests(services, text, source, target, TextTask::Translate, stop,
-                [this](size_t index, std::wstring_view piece, std::optional<TranslateResult> result) {
-                    receive_translation(index, piece, result);
-                });
+                [this, chinese](size_t index, TranslationRequestEvent event) { receive_translation(index, event, chinese); },
+                backup ? &*backup : nullptr);
             PostMessageW(hwnd, ocr_translation_done, 0, 0);
         });
     } catch (...) {
@@ -345,11 +347,9 @@ void OcrWindow::start_translation() {
     update_translation_controls();
 }
 
-void OcrWindow::receive_translation(size_t index, std::wstring_view piece, std::optional<TranslateResult> result) {
+void OcrWindow::receive_translation(size_t index, TranslationRequestEvent event, bool chinese) {
     std::scoped_lock lock(translation_mutex_);
-    auto& pending = pending_translations_[index];
-    if (result) pending.result = result;
-    else pending.text += piece;
+    pending_translations_[index].receive(event, chinese);
     if (!translation_notified_) translation_notified_ = PostMessageW(window_, translation_chunk, 0, 0) != FALSE;
 }
 
@@ -364,9 +364,14 @@ void OcrWindow::drain_translation() {
     for (size_t i = 0; i < translation_responses_.size(); ++i) {
         auto& update = batch[i];
         auto& response = translation_responses_[i];
-        if (response.result || (update.text.empty() && !update.result)) continue;
         const HWND field = i == translation_selected_ ? translation_edit_ :
             comparison_visible_ && i == comparison_selected_ ? comparison_edit_ : nullptr;
+        if (update.reset) {
+            response.text.clear();
+            response.result.reset();
+            if (field) SetWindowTextW(field, L"");
+        }
+        if (response.result || (update.text.empty() && !update.result)) continue;
         const bool previous_cr = !response.text.empty() && response.text.back() == L'\r';
         const auto normalized = native_line_breaks(update.text, previous_cr);
         if (normalized.size() > result_limit - response.text.size()) response.result = TranslateResult{TranslateStatus::Limit};
@@ -381,6 +386,10 @@ void OcrWindow::drain_translation() {
             response.result = update.result;
             if (response.ready() && response.text.find_first_not_of(whitespace) == response.text.npos)
                 response.result = TranslateResult{TranslateStatus::InvalidResponse};
+            if (response.ready() && !update.backup_name.empty()) {
+                response.service = std::move(update.backup_name);
+                response.used_backup = true;
+            }
         }
         if (response.result && !response.ready()) {
             response.text.clear();
@@ -445,10 +454,14 @@ void OcrWindow::select_translation_result(bool comparison) {
 void OcrWindow::refresh_translation_status() {
     update_translation_controls();
     if (translation_selected_ >= translation_responses_.size()) return;
-    const auto& result = translation_responses_[translation_selected_].result;
+    const auto& response = translation_responses_[translation_selected_];
+    const auto& result = response.result;
     if (!result) { status(L"正在翻译…", L"Translating…"); return; }
     switch (result->status) {
-    case TranslateStatus::Complete: status(L"翻译完成", L"Translation complete"); return;
+    case TranslateStatus::Complete:
+        if (response.used_backup) status(L"已由备用服务完成", L"Completed by the backup service");
+        else status(L"翻译完成", L"Translation complete");
+        return;
     case TranslateStatus::Canceled: status(L"翻译已停止", L"Translation stopped"); return;
     case TranslateStatus::InvalidProfile: case TranslateStatus::Disabled:
         status(L"请检查翻译服务设置。", L"Check the translation service settings."); return;

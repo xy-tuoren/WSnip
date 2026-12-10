@@ -402,6 +402,7 @@ void screenshot_translation_review(HWND owner, Point anchor) {
     prefs.translation_profiles.entries = {
         {L"Primary fixture", {true, primary.origin() + L"/v1", L"fixture", TranslationProtocol::ChatCompletions, {1, 0, 0, {}}}},
         {L"Secondary fixture", {true, secondary.origin() + L"/v1", L"fixture", TranslationProtocol::ChatCompletions, {2, 0, 0, {}}}}};
+    prefs.translation_profiles.backup = prefs.translation_profiles.entries[1].connection.credential_scope;
     BriefNotice notice;
     OcrTextFlow preferred_flow = OcrTextFlow::Lines;
     OcrWindow panel(owner, prefs, notice, preferred_flow);
@@ -599,6 +600,69 @@ void reflow_translation(HWND owner, Point anchor) {
     check(wait_for(ordinary, [&] { return caption(result) == L"Preserved result"; }) && caption(source) == original &&
           server.request_count() == 4, "Retranslate the preserved line layout only after an explicit switch in the seeded review");
 }
+
+void backup_translation_review(HWND owner, Point anchor) {
+    const auto image = sample(L"BACKUP ROUTE");
+    constexpr auto header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+    const auto delta = [](SOCKET socket, std::string_view text) {
+        return write_all(socket, "data: {\"choices\":[{\"delta\":{\"content\":" + quote_json_utf8(text) + "}}]}\n\n");
+    };
+    const auto expect = [](std::string_view request) { return request.find("BACKUP ROUTE") != request.npos; };
+    std::atomic<bool> primary_visible{};
+    LoopbackHttp primary(std::vector<LoopbackHttp::Exchange>{
+        {[&](SOCKET socket) {
+            if (write_all(socket, header) && delta(socket, "Incomplete primary")) {
+                for (int i = 0; i < 400 && !primary_visible; ++i) std::this_thread::sleep_for(10ms);
+            }
+        }, expect},
+        {[&](SOCKET socket) { if (write_all(socket, header)) delta(socket, R"({"0":"Old"})"); }, expect},
+    });
+    LoopbackHttp backup(std::vector<LoopbackHttp::Exchange>{
+        {[&](SOCKET socket) {
+            if (write_all(socket, header) && delta(socket, "Backup result")) write_all(socket, "data: [DONE]\n\n");
+        }, expect},
+        {[&](SOCKET socket) {
+            if (write_all(socket, header) && delta(socket, R"({"0":"New"})")) write_all(socket, "data: [DONE]\n\n");
+        }, expect},
+    });
+    Preferences prefs;
+    prefs.language = Language::English;
+    auto& profiles = prefs.translation_profiles;
+    profiles.entries = {
+        {L"Primary fixture", {true, primary.origin() + L"/v1", L"fixture", TranslationProtocol::ChatCompletions, {1, 0, 0, {}}}},
+        {L"Backup fixture", {true, backup.origin() + L"/v1", L"fixture", TranslationProtocol::ChatCompletions, {2, 0, 0, {}}}}};
+    profiles.backup = profiles.entries[1].connection.credential_scope;
+    BriefNotice notice;
+    OcrTextFlow flow = OcrTextFlow::Lines;
+    OcrWindow panel(owner, prefs, notice, flow);
+    check(panel.open_translation(image, anchor), "Open the screenshot translation backup fixture");
+    const auto window = panel.window();
+    const auto source = child(window, L"Edit");
+    const auto result = child(window, L"Edit", nullptr, source);
+    const auto copy = child(window, L"Button", L"Copy translation");
+    check(wait_for(panel, [&] { return caption(result) == L"Incomplete primary"; }) && !IsWindowEnabled(copy),
+          "Show the attempted primary stream while its result remains unavailable to copy");
+    primary_visible = true;
+    check(wait_for(panel, [&] { return caption(result) == L"Backup result" && IsWindowEnabled(copy); }) &&
+          primary.request_count() == 1 && backup.request_count() == 1, "Replace visible partial output after switching services");
+
+    std::vector<std::pair<size_t, bool>> progress;
+    const auto translated = std::async(std::launch::async, [&] {
+        return translate_screenshot(image, profiles.default_service(), profiles.backup_for(profiles.default_service()), {},
+            L"English", {}, [&](ScreenshotTranslationProgress update) { progress.emplace_back(update.completed, update.reset); });
+    }).get();
+    if (primary.request_count() != 2 || backup.request_count() != 2)
+        std::fprintf(stderr, "In-place OCR %d, translation %d, blocks %zu, requests %zu / %zu\n", static_cast<int>(translated.ocr),
+                     static_cast<int>(translated.service.status), translated.block_count, primary.request_count(), backup.request_count());
+    check(primary.request_count() == 2 && backup.request_count() == 2, "Send the OCR blocks to both in-place attempts");
+    check(translated.used_backup && translated.service.status == TranslateStatus::Complete && translated.text == L"New" &&
+          !translated.source.lines.empty(), "Keep the OCR and completed result of the in-place backup");
+    check(translated.patches.size() == 1, "Render the final in-place patch");
+    if (progress != std::vector<std::pair<size_t, bool>>{{1, false}, {0, true}, {1, false}}) {
+        for (const auto& [completed, reset] : progress) std::fprintf(stderr, "In-place progress %zu, reset %d\n", completed, reset);
+        check(false, "Reset primary in-place patches before adding backup patches");
+    }
+}
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -631,9 +695,10 @@ int main(int argc, char* argv[]) {
             screenshot_translation_review(owner, anchor);
         }
         reflow_translation(owner, anchor);
+        backup_translation_review(owner, anchor);
         DestroyWindow(owner);
-        std::puts(messages_only ? "OCR review passed paragraph layout, streaming, automatic translation and cached handoff via window messages"
-                               : "OCR review passed paragraph layout, editing, keyboard, MSAA, streaming, parallel results, automatic translation, cancellation and cached handoff");
+        std::puts(messages_only ? "OCR review passed layout, streaming, automatic translation, backup and cached handoff via window messages"
+                               : "OCR review passed layout, editing, keyboard, MSAA, streaming, parallel results, automatic translation, backup, cancellation and cached handoff");
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

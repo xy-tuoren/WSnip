@@ -113,6 +113,9 @@ void TranslateWindow::start() {
         status(L"请在服务设置中启用翻译并保存接口。", L"Enable and configure translation in Service settings.");
         return;
     }
+    std::optional<NamedTranslationProfile> backup;
+    if (!choose_all_services_)
+        if (const auto* alternate = profiles.backup_for(services.front(), task_)) backup = *alternate;
     const auto current = [](HWND control) { return SendMessageW(control, CB_GETCURSEL, 0, 0); };
     const auto from = current(from_), to = current(to_);
     const auto count = static_cast<LRESULT>(std::size(translation_languages));
@@ -129,7 +132,8 @@ void TranslateWindow::start() {
     set_busy(true);
     refresh_result_status();
     worker_ = std::jthread([this, window = window_, services = std::move(services), text = std::move(text), source_language,
-                           target_language, task = task_, dictionary = std::move(dictionary), query = std::move(query)](std::stop_token stop) {
+                           target_language, task = task_, dictionary = std::move(dictionary), query = std::move(query),
+                           backup = std::move(backup), chinese = prefs_.chinese()](std::stop_token stop) {
         std::jthread lookup;
         if (!dictionary.empty()) {
             try {
@@ -142,9 +146,8 @@ void TranslateWindow::start() {
             } catch (...) {}
         }
         run_translation_requests(services, text, source_language, target_language, task, stop,
-            [this](size_t index, std::wstring_view piece, std::optional<TranslateResult> result) {
-                receive_response(index, piece, result);
-            });
+            [this, chinese](size_t index, TranslationRequestEvent event) { receive_response(index, event, chinese); },
+            backup ? &*backup : nullptr);
         if (lookup.joinable()) lookup.join();
         PostMessageW(window, worker_done, 0, 0);
     });
@@ -203,17 +206,15 @@ void TranslateWindow::read_aloud(SpeechPart part) {
     }
 }
 
-void TranslateWindow::receive_response(size_t index, std::wstring_view text, std::optional<TranslateResult> result) {
+void TranslateWindow::receive_response(size_t index, TranslationRequestEvent event, bool chinese) {
     std::scoped_lock lock(chunks_mutex_);
-    auto& pending = pending_[index];
-    if (result) pending.result = result;
-    else pending.text.append(text);
+    pending_[index].receive(event, chinese);
     if (!pending_notified_) pending_notified_ = PostMessageW(window_, new_text, 0, 0) != FALSE;
 }
 
 void TranslateWindow::drain() {
     if (job_ != Job::Translation) return;
-    std::array<PendingResponse, translation_service_limit> batch;
+    std::array<TranslationUpdateBatch, translation_service_limit> batch;
     {
         std::scoped_lock lock(chunks_mutex_);
         pending_.swap(batch);
@@ -223,6 +224,16 @@ void TranslateWindow::drain() {
         auto& response = responses_[i];
         auto& update = batch[i];
         const bool visible = i == shown_response_;
+        HWND edit = nullptr;
+        if (!closing_) {
+            if (visible) edit = translated_;
+            else if (comparison_visible_ && i == shown_comparison_) edit = comparison_;
+        }
+        if (update.reset) {
+            response.text.clear();
+            response.previous_cr = false;
+            if (edit) SetWindowTextW(edit, L"");
+        }
         if (!update.text.empty()) {
             std::wstring normalized;
             normalized.reserve(update.text.size());
@@ -230,11 +241,6 @@ void TranslateWindow::drain() {
                 if (ch == L'\n' && !response.previous_cr) normalized += L'\r';
                 normalized += ch;
                 response.previous_cr = ch == L'\r';
-            }
-            HWND edit = nullptr;
-            if (!closing_) {
-                if (visible) edit = translated_;
-                else if (comparison_visible_ && i == shown_comparison_) edit = comparison_;
             }
             if (edit) {
                 SendMessageW(edit, EM_SETSEL, response.text.size(), response.text.size());
@@ -245,6 +251,11 @@ void TranslateWindow::drain() {
             response.text += normalized;
         }
         if (update.result) {
+            if (!update.backup_name.empty()) {
+                response.profile = update.backup_id;
+                response.name = std::move(update.backup_name);
+                response.used_backup = true;
+            }
             response.result = update.result;
             if (visible && !closing_) refresh_result_status();
         }
@@ -316,7 +327,8 @@ void TranslateWindow::refresh_result_status() {
     EnableWindow(read_result_, translated_ready_);
     const bool translation = task_ == TextTask::Translate;
     if (translated_ready_) {
-        if (translation) status(L"翻译完成", L"Translation complete");
+        if (response.used_backup) status(L"已由备用服务完成", L"Completed by the backup service");
+        else if (translation) status(L"翻译完成", L"Translation complete");
         else status(L"处理完成", L"Task complete");
         return;
     }

@@ -9,7 +9,7 @@ namespace wsnip::win {
 namespace {
 constexpr auto path = L"Software\\WSnip";
 constexpr auto value_name = L"TranslationProfiles";
-constexpr DWORD version = 4;
+constexpr DWORD version = 5;
 constexpr DWORD max_bytes = 128 * 1024;
 
 class Reader {
@@ -79,6 +79,11 @@ std::optional<TranslationProfiles> load_translation_profiles() {
     profiles.entries.clear();
     profiles.entries.reserve(count);
     profiles.primary = primary;
+    if (format >= 5) {
+        DWORD has_backup{};
+        if (!input.read(has_backup) || has_backup > 1) return TranslationProfiles{};
+        if (has_backup && !input.read(profiles.backup.emplace())) return TranslationProfiles{};
+    }
     for (DWORD i = 0; i < count; ++i) {
         NamedTranslationProfile entry;
         auto& profile = entry.connection;
@@ -99,6 +104,10 @@ std::optional<TranslationProfiles> load_translation_profiles() {
         profiles.entries.push_back(std::move(entry));
     }
     if (!input.empty()) return TranslationProfiles{};
+    if (profiles.backup && (IsEqualGUID(profiles.default_service().connection.credential_scope, *profiles.backup) ||
+        std::ranges::none_of(profiles.entries, [&](const auto& entry) {
+            return IsEqualGUID(entry.connection.credential_scope, *profiles.backup);
+        }))) profiles.backup.reset();
     return profiles;
 }
 
@@ -109,6 +118,8 @@ bool save_translation_profiles(const TranslationProfiles& profiles) {
     append(data, version);
     append(data, static_cast<DWORD>(profiles.entries.size()));
     append(data, static_cast<DWORD>(profiles.primary));
+    append(data, profiles.backup ? DWORD{1} : DWORD{0});
+    if (profiles.backup) append(data, &*profiles.backup, sizeof(GUID));
     for (const auto& entry : profiles.entries) {
         if (!valid_entry(entry)) return false;
         const auto& profile = entry.connection;
@@ -131,21 +142,66 @@ bool save_translation_profiles(const TranslationProfiles& profiles) {
     return saved;
 }
 
-void run_translation_requests(std::span<const NamedTranslationProfile> services, std::wstring_view text,
-    std::wstring_view from, std::wstring_view to, TextTask task, std::stop_token stop, const TranslationRequestUpdate& update) {
-    const auto translate = [&](size_t index) {
+const NamedTranslationProfile* TranslationProfiles::backup_for(const NamedTranslationProfile& service, TextTask task) const {
+    if (!backup || IsEqualGUID(service.connection.credential_scope, *backup)) return nullptr;
+    const auto match = std::ranges::find_if(entries, [&](const auto& entry) {
+        return IsEqualGUID(entry.connection.credential_scope, *backup);
+    });
+    if (match == entries.end() || !match->connection.enabled || !supports_text_task(match->connection.protocol, task) ||
+        !valid_translation_profile(match->connection)) return nullptr;
+    return &*match;
+}
+
+RoutedTranslation translate_with_backup(const NamedTranslationProfile& primary, const NamedTranslationProfile* backup,
+    std::stop_token stop, const std::function<TranslateResult(const TranslationProfile&)>& attempt,
+    const std::function<void()>& reset) {
+    const auto run = [&](const TranslationProfile& profile) {
+        if (stop.stop_requested()) return TranslateResult{TranslateStatus::Canceled};
         TranslateResult result;
         try {
-            result = translate_text(services[index].connection, text, from, to, stop,
-                [&](std::wstring_view piece) { update(index, piece, std::nullopt); }, task);
+            result = attempt(profile);
         } catch (...) {}
-        update(index, {}, result);
+        return stop.stop_requested() ? TranslateResult{TranslateStatus::Canceled} : result;
     };
-    if (services.size() == 1) { translate(0); return; }
+    const auto first = run(primary.connection);
+    if (!backup || first.status == TranslateStatus::Complete || first.status == TranslateStatus::Canceled ||
+        first.status == TranslateStatus::Disabled ||
+        (first.status == TranslateStatus::InvalidProfile && !valid_translation_profile(primary.connection))) return {first};
+    reset();
+    const auto second = run(backup->connection);
+    if (second.status == TranslateStatus::Complete) return {second, true};
+    reset();
+    return {second.status == TranslateStatus::Canceled ? second : first};
+}
+
+void TranslationUpdateBatch::receive(TranslationRequestEvent event, bool chinese) {
+    if (event.reset) {
+        text.clear();
+        reset = true;
+    }
+    if (event.result) result = event.result;
+    if (event.completed_backup) {
+        backup_name = event.completed_backup->display_name(chinese);
+        backup_id = event.completed_backup->connection.credential_scope;
+    }
+    if (!event.text.empty()) text.append(event.text);
+}
+
+void run_translation_requests(std::span<const NamedTranslationProfile> services, std::wstring_view text,
+    std::wstring_view from, std::wstring_view to, TextTask task, std::stop_token stop, const TranslationRequestUpdate& update,
+    const NamedTranslationProfile* backup) {
+    const auto translate = [&](size_t index, const NamedTranslationProfile* alternate) {
+        const auto routed = translate_with_backup(services[index], alternate, stop, [&](const auto& profile) {
+            return translate_text(profile, text, from, to, stop,
+                [&](std::wstring_view piece) { update(index, {.text = piece}); }, task);
+        }, [&] { update(index, {.reset = true}); });
+        update(index, {.result = routed.result, .completed_backup = routed.used_backup ? alternate : nullptr});
+    };
+    if (services.size() == 1) { translate(0, backup); return; }
     std::array<std::jthread, translation_service_limit> requests;
     for (size_t i = 0; i < std::min(services.size(), requests.size()); ++i) {
-        try { requests[i] = std::jthread([&, i] { translate(i); }); }
-        catch (...) { update(i, {}, TranslateResult{}); }
+        try { requests[i] = std::jthread([&, i] { translate(i, nullptr); }); }
+        catch (...) { update(i, {.result = TranslateResult{}}); }
     }
 }
 

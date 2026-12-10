@@ -28,16 +28,13 @@ public:
 private:
     enum class Job { Idle, Selection, Translation, Replacement, Dictionary };
     enum class SpeechPart { None, Source, Result, Headword };
-    struct PendingResponse {
-        std::wstring text;
-        std::optional<TranslateResult> result;
-    };
     struct Response {
         std::wstring name;
         std::wstring text;
         std::optional<TranslateResult> result;
         bool previous_cr{};
         GUID profile{};
+        bool used_backup{};
     };
     static constexpr UINT worker_done = WM_APP + 53;
     static constexpr UINT new_text = WM_APP + 54;
@@ -79,7 +76,7 @@ private:
     void clear_edit_target();
     void start_replacement();
     void finish_replacement();
-    void receive_response(size_t index, std::wstring_view text, std::optional<TranslateResult> result = {});
+    void receive_response(size_t index, TranslationRequestEvent event, bool chinese);
     void drain();
     void finished();
     void status(const wchar_t* zh, const wchar_t* en);
@@ -113,7 +110,7 @@ private:
     bool dictionary_dialog_open_{};
     Job job_{Job::Idle};
     std::mutex chunks_mutex_;
-    std::array<PendingResponse, translation_service_limit> pending_;
+    std::array<TranslationUpdateBatch, translation_service_limit> pending_;
     std::optional<DictionaryEntry> pending_dictionary_;
     bool pending_notified_{};
     std::vector<Response> responses_;

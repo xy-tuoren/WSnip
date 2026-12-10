@@ -191,9 +191,9 @@ void apply_translation_patches(Image& image, std::span<const TranslationPatch> p
     }
 }
 
-ScreenshotTranslation translate_screenshot(const Image& image, const TranslationProfile& profile, std::wstring_view ocr_language,
-                                            std::wstring_view target, std::stop_token stop,
-                                            const ScreenshotTranslationUpdate& update) {
+ScreenshotTranslation translate_screenshot(const Image& image, const NamedTranslationProfile& service,
+    const NamedTranslationProfile* backup, std::wstring_view ocr_language, std::wstring_view target, std::stop_token stop,
+    const ScreenshotTranslationUpdate& update) {
     ScreenshotTranslation output;
     auto recognition = recognize_text(image, stop, ocr_language);
     output.ocr = recognition.status;
@@ -209,34 +209,38 @@ ScreenshotTranslation translate_screenshot(const Image& image, const Translation
         HRESULT result;
         ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
     } apartment{initialized};
-    std::optional<PatchRenderer> renderer;
-    std::vector<std::wstring> pending;
-    size_t next{};
-    BlockTranslationUpdate on_block;
-    if (update && SUCCEEDED(initialized) && translation_uses_model(profile.protocol)) {
-        pending.resize(blocks.size());
-        on_block = [&](size_t index, std::wstring_view text) {
-            pending[index] = text;
-            if (next == pending.size() || pending[next].empty() || stop.stop_requested()) return;
-            if (!renderer) {
-                renderer.emplace();
-                renderer->open();
-            }
-            if (!renderer->wic) return;
-            ScreenshotTranslationProgress progress{0, blocks.size(), {}};
-            while (next < blocks.size() && !pending[next].empty() && !stop.stop_requested()) {
-                auto patch = renderer->render(image, blocks, next, pending[next], stop);
-                if (!patch.pixels.empty()) progress.patches.push_back(std::move(patch));
-                ++next;
-            }
-            progress.completed = next;
-            if (!stop.stop_requested()) update(std::move(progress));
-        };
-    }
-    auto translations = translate_blocks(profile, sources, target, stop, on_block);
-    renderer.reset();
-    output.service = translations.result;
-    if (translations.result.status != TranslateStatus::Complete || stop.stop_requested()) return output;
+    BlockTranslation translations;
+    const auto routed = translate_with_backup(service, backup, stop, [&](const auto& profile) {
+        std::optional<PatchRenderer> renderer;
+        std::vector<std::wstring> pending;
+        size_t next{};
+        BlockTranslationUpdate on_block;
+        if (update && SUCCEEDED(initialized) && translation_uses_model(profile.protocol)) {
+            pending.resize(blocks.size());
+            on_block = [&](size_t index, std::wstring_view text) {
+                pending[index] = text;
+                if (next == pending.size() || pending[next].empty() || stop.stop_requested()) return;
+                if (!renderer) {
+                    renderer.emplace();
+                    renderer->open();
+                }
+                if (!renderer->wic) return;
+                ScreenshotTranslationProgress progress{0, blocks.size(), {}};
+                while (next < blocks.size() && !pending[next].empty() && !stop.stop_requested()) {
+                    auto patch = renderer->render(image, blocks, next, pending[next], stop);
+                    if (!patch.pixels.empty()) progress.patches.push_back(std::move(patch));
+                    ++next;
+                }
+                progress.completed = next;
+                if (!stop.stop_requested()) update(std::move(progress));
+            };
+        }
+        translations = translate_blocks(profile, sources, target, stop, on_block);
+        return translations.result;
+    }, [&] { if (update) update({0, blocks.size(), {}, true}); });
+    output.service = routed.result;
+    if (routed.result.status != TranslateStatus::Complete || stop.stop_requested()) return output;
+    output.used_backup = routed.used_backup;
     // Review reuses the original line geometry even when several lines share one translation patch.
     for (auto& line : recognition.lines) line.words = std::vector<OcrWord>{};
     output.source = std::move(recognition);

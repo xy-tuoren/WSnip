@@ -30,9 +30,10 @@ void Overlay::start_translation(size_t language) {
         return;
     }
     target_language_ = language;
-    const auto& service = prefs_.translation_profiles.default_service();
-    translation_service_ = service.connection.credential_scope;
-    translation_service_name_ = service.display_name(prefs_.chinese());
+    const auto& profiles = prefs_.translation_profiles;
+    const auto& service = profiles.default_service();
+    std::optional<NamedTranslationProfile> backup;
+    if (const auto* alternate = profiles.backup_for(service)) backup = *alternate;
     clear_barcode_scan();
     set_redaction_status({});
     tools_.in_place = true;
@@ -42,16 +43,21 @@ void Overlay::start_translation(size_t language) {
     announce_focus();
     const auto generation = ++translation_generation_;
     const auto ocr = prefs_.ocr_language == OcrLanguage::English ? L"en-US" : prefs_.ocr_language == OcrLanguage::Chinese ? L"zh-Hans" : L"";
-    translation_worker_ = std::jthread([this, window = hwnd_, generation, ocr, profile = service.connection,
-                                      target = translation_languages[language].en, image = std::move(image)](std::stop_token stop) mutable {
+    translation_worker_ = std::jthread([this, window = hwnd_, generation, ocr, service, backup = std::move(backup),
+                                      chinese = prefs_.chinese(), target = translation_languages[language].en,
+                                      image = std::move(image)](std::stop_token stop) mutable {
         try {
-            translation_result_ = translate_screenshot(image, profile, ocr, target, stop,
+            translation_result_ = translate_screenshot(image, service, backup ? &*backup : nullptr, ocr, target, stop,
                 [this, window, generation](ScreenshotTranslationProgress progress) {
                     bool notify;
                     {
                         std::scoped_lock lock(translation_progress_mutex_);
                         auto& pending = translation_progress_pending_;
-                        notify = pending.completed == 0;
+                        notify = !pending.completed && !pending.reset;
+                        if (progress.reset) {
+                            pending.patches.clear();
+                            pending.reset = true;
+                        }
                         pending.patches.insert(pending.patches.end(), std::make_move_iterator(progress.patches.begin()),
                                                std::make_move_iterator(progress.patches.end()));
                         pending.completed = progress.completed;
@@ -59,6 +65,9 @@ void Overlay::start_translation(size_t language) {
                     }
                     if (notify) PostMessageW(window, translation_progress, generation, 0);
                 });
+            const auto& completed = translation_result_.used_backup ? *backup : service;
+            translation_service_ = completed.connection.credential_scope;
+            translation_service_name_ = completed.display_name(chinese);
         } catch (...) { translation_result_ = {}; }
         image = {};
         PostMessageW(window, translation_done, generation, 0);
@@ -108,6 +117,8 @@ void Overlay::complete_translation(WPARAM generation) {
         suggest_review(L"未收到完整译文", L"Translation incomplete");
     else if (translation_result_.patches.size() < translation_result_.block_count)
         set_translation_status(L"部分译文放不下 · Shift+Enter 复制全文", L"Some text did not fit · Shift+Enter copies all text");
+    else if (translation_result_.used_backup)
+        set_translation_status(L"已由备用服务完成 · 按住对比", L"Completed by the backup service · Hold to compare");
     else set_translation_status(L"按住对比 · 右键切语言 · Shift+Enter 复制译文", L"Hold to compare · Right-click for languages · Shift+Enter copies text");
 }
 
@@ -118,7 +129,14 @@ void Overlay::receive_translation_progress(WPARAM generation) {
         std::scoped_lock lock(translation_progress_mutex_);
         progress = std::exchange(translation_progress_pending_, {});
     }
-    if (!progress.completed) return;
+    if (progress.reset) {
+        translation_preview_.clear();
+        translation_bitmaps_.clear();
+    }
+    if (!progress.completed) {
+        if (progress.reset) set_translation_status(L"正在翻译 · Esc 取消", L"Translating · Esc cancels");
+        return;
+    }
     translation_preview_.insert(translation_preview_.end(), std::make_move_iterator(progress.patches.begin()),
                                 std::make_move_iterator(progress.patches.end()));
     auto caption = std::wstring(prefs_.label(L"正在翻译 ", L"Translating ")) + std::to_wstring(progress.completed) +
