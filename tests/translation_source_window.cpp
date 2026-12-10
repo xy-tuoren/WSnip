@@ -344,6 +344,39 @@ void search_in_window(HWND owner) {
     check(loaded.translation_target_choice() == hebrew, "Reload the saved extended target independently of the temporary swap");
 }
 
+void custom_style_in_window(HWND owner) {
+    constexpr auto style = L"地道学术英文";
+    LoopbackHttp server(std::vector{directed(L"short note", "", utf8_from_wide(style), L"Result in style"),
+                                    directed(L"short note", "", "English", L"Standard result")});
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.translation_profiles.entries.front().connection = {true, server.origin() + L"/v1/chat/completions", L"fixture"};
+    TranslationHistory history;
+    TranslateWindow panel(owner, prefs, &history);
+    check(panel.open(nullptr, {120, 120}), "Open the custom target fixture");
+    const auto window = panel.window(), source = FindWindowExW(window, nullptr, L"EDIT", nullptr);
+    const auto from = FindWindowExW(window, nullptr, L"COMBOBOX", nullptr), to = FindWindowExW(window, from, L"COMBOBOX", nullptr);
+    const auto copy = named_button(window, L"Copy translation");
+    edit(source, L"short note");
+    search_from_combo(to, style, nullptr, true, L"Search all languages…");
+    check(until(panel, [&] { return server.request_count() == 1 && IsWindowEnabled(copy); }) && language_style(to) == style,
+          "Send the full custom style in the model prompt");
+    Preferences loaded;
+    loaded.load();
+    check(loaded.translation_target == 2 && loaded.translation_style == style && history.entries().size() == 1 && history.entries()[0].style == style,
+          "Save the style and fallback language and keep them in translation history");
+    SendMessageW(named_button(window, L"Swap languages"), BM_CLICK, 0, 0);
+    check(text(source) == L"short note" && IsWindowEnabled(copy) && language_style(to) == style,
+          "Explain a custom style cannot be used as a source while retaining the completed result");
+    search_from_combo(to, L"he", L"he", false, L"Search all languages…");
+    check(language_style(to) == style && IsWindowEnabled(copy), "Cancel a new search and retain the style");
+    search_from_combo(to, L"en", L"en-US", true, L"Search all languages…");
+    check(until(panel, [&] { return server.request_count() == 2 && IsWindowEnabled(copy); }) && language_style(to).empty() &&
+          history.entries().size() == 2 && history.entries()[0].style.empty(), "Keep standard and styled results as distinct history entries");
+    loaded.load();
+    check(loaded.translation_style.empty() && loaded.translation_target == 2, "Selecting the base language clears the saved style");
+}
+
 void swap_compared_result(HWND owner) {
     LoopbackHttp first(std::vector{directed(L"Compare", "", "Simplified Chinese", L"甲"), directed(L"乙", "Simplified Chinese", "English", L"First reverse")});
     LoopbackHttp second(std::vector{directed(L"Compare", "", "Simplified Chinese", L"乙"), directed(L"乙", "Simplified Chinese", "English", L"Second reverse")});
@@ -397,6 +430,7 @@ int main(int argc, char**) {
         swap_in_window(owner, keyboard);
         swap_compared_result(owner);
         search_in_window(owner);
+        custom_style_in_window(owner);
         DestroyWindow(owner);
         std::puts("Text formatting, language swap, automatic direction, streaming restart, accessibility and window isolation passed");
     } catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); return 1; }

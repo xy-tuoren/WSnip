@@ -135,7 +135,7 @@ void TranslateWindow::start() {
     set_busy(true);
     refresh_result_status();
     worker_ = std::jthread([this, window = window_, services = std::move(services), text = std::move(text), source_language,
-                           target_language, task = task_, dictionary = std::move(dictionary), query = std::move(query),
+                           target_language, style = std::wstring(language_style(to_)), task = task_, dictionary = std::move(dictionary), query = std::move(query),
                            backup = std::move(backup), chinese = prefs_.chinese()](std::stop_token stop) {
         std::jthread lookup;
         if (!dictionary.empty()) {
@@ -150,7 +150,7 @@ void TranslateWindow::start() {
         }
         run_translation_requests(services, text, source_language, target_language, task, stop,
             [this, chinese](size_t index, TranslationRequestEvent event) { receive_response(index, event, chinese); },
-            backup ? &*backup : nullptr);
+            backup ? &*backup : nullptr, style);
         if (lookup.joinable()) lookup.join();
         PostMessageW(window, worker_done, 0, 0);
     });
@@ -325,6 +325,7 @@ void TranslateWindow::remember_history() {
     entry.task = task_;
     entry.from = language_choice(from_);
     entry.to = language_choice(to_);
+    entry.style = language_style(to_);
     history_->record(std::move(entry));
 }
 

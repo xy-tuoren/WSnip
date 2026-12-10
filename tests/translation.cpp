@@ -159,6 +159,26 @@ void ordinary_response() {
     check(status.status == TranslateStatus::Complete && result == L"localized", "A non-streaming compatible service must still yield text");
 }
 
+void custom_target_fallback() {
+    LoopbackHttp model([](SOCKET socket) {
+        write_all(socket, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }, [](std::string_view request) { return request.find("into Academic English.") != request.npos; });
+    LoopbackHttp webhook([](SOCKET socket) {
+        write_all(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nok");
+    }, [](std::string_view request) {
+        return request.ends_with(R"({"text":"note","source_lang":"auto","target_lang":"en"})") && request.find("Academic") == request.npos;
+    });
+    const NamedTranslationProfile primary{L"Model", {true, model.origin() + L"/v1/chat/completions", L"fixture"}};
+    const NamedTranslationProfile backup{L"Webhook", {true, webhook.origin(), {}, TranslationProtocol::Webhook}};
+    TranslationUpdateBatch result;
+    run_translation_requests(std::span{&primary, 1}, L"note", {}, L"English", TextTask::Translate, {},
+        [&](size_t, TranslationRequestEvent event) { result.receive(event, false); }, &backup, L"Academic English");
+    check(model.request_received(), "The primary model receives the complete style");
+    check(webhook.request_received(), "The fallback webhook only receives the inferred language code");
+    check(result.result && result.result->status == TranslateStatus::Complete && result.text == L"ok" && result.backup_name == L"Webhook",
+          "Show the code-based fallback result after a styled model request fails");
+}
+
 void backup_translation() {
     const auto complete = [](SOCKET client) {
         write_all(client, sse_headers);
@@ -1113,6 +1133,7 @@ int main() {
         truncated_response();
         ordinary_response();
         backup_translation();
+        custom_target_fallback();
         other_protocol_streams();
         other_protocol_json();
         image_recognition();

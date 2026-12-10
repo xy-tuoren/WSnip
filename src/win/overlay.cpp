@@ -1462,7 +1462,7 @@ void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate
                 if (*action == Output::Translate && tools_.in_place && !translation_pending_ &&
                     translation_result_.service.status == TranslateStatus::Complete && !translation_result_.text.empty()) {
                     result_->translation = ScreenshotTranslationReview{std::move(translation_result_.source),
-                        std::move(translation_result_.text), translation_service_, std::move(translation_service_name_), target_language_};
+                        std::move(translation_result_.text), translation_service_, std::move(translation_service_name_), target_language_, target_style_};
                 }
             }
         } catch (...) {

@@ -8,24 +8,37 @@
 
 namespace wsnip::win {
 namespace {
-constexpr int search_action = -2;
+constexpr int search_action = -2, custom_item = -3;
 constexpr UINT open_search = WM_APP + 144;
 constexpr UINT_PTR subclass_id = 1;
-constexpr int query_limit = 128;
+constexpr int query_limit = translation_style_limit;
 
-struct Search { bool chinese; int current; std::optional<int> choice; };
+struct Search {
+    bool chinese;
+    int current;
+    bool allow_style;
+    std::wstring initial, query;
+    std::optional<LanguagePick> choice;
+    int exact{-1};
+};
 
 bool contains(std::wstring_view name, std::wstring_view query) {
     return !name.empty() && FindStringOrdinal(FIND_FROMSTART, name.data(), static_cast<int>(name.size()),
         query.data(), static_cast<int>(query.size()), TRUE) >= 0;
 }
 
-void filter(HWND dialog, const Search& state) {
+void filter(HWND dialog, Search& state) {
     wchar_t buffer[query_limit + 1]{};
     const auto length = GetDlgItemTextW(dialog, IDC_PICKER_SEARCH, buffer, static_cast<int>(std::size(buffer)));
     std::wstring_view query(buffer, length);
     const auto first = query.find_first_not_of(L" \t\r\n");
     query = first == query.npos ? std::wstring_view{} : query.substr(first, query.find_last_not_of(L" \t\r\n") - first + 1);
+    state.query.assign(query);
+    state.exact = -1;
+    const auto equals = [&](std::wstring_view name) {
+        return !query.empty() && name.size() == query.size() && CompareStringOrdinal(query.data(), static_cast<int>(query.size()),
+            name.data(), static_cast<int>(name.size()), TRUE) == CSTR_EQUAL;
+    };
     const auto list = GetDlgItem(dialog, IDC_PICKER_LIST);
     SendMessageW(list, WM_SETREDRAW, FALSE, 0);
     SendMessageW(list, LB_RESETCONTENT, 0, 0);
@@ -35,10 +48,14 @@ void filter(HWND dialog, const Search& state) {
         const std::string_view code = language.codes.standard;
         const std::wstring tag(code.begin(), code.end());
         std::wstring_view native(language.native);
-        const bool exact = !query.empty() && CompareStringOrdinal(query.data(), static_cast<int>(query.size()), tag.c_str(), -1, TRUE) == CSTR_EQUAL;
+        std::wstring_view alias;
+        if (code == "lzh") alias = L"wyw";
+        else if (code == "fil") alias = L"tl";
+        else if (code == "jv") alias = L"jw";
+        const bool exact = equals(tag) || equals(language.tag) || equals(alias) || equals(language.zh) || equals(language.en) || equals(native);
         if (!exact && !query.empty() && !contains(tag, query) && !contains(language.zh, query) && !contains(language.en, query) &&
-            !contains(native, query) && !contains(language.tag, query) && !(code == "lzh" && contains(L"wyw", query)) &&
-            !(code == "fil" && contains(L"tl", query)) && !(code == "jv" && contains(L"jw", query))) continue;
+            !contains(native, query) && !contains(language.tag, query) && !contains(alias, query)) continue;
+        if (exact) state.exact = i;
         std::wstring label = state.chinese ? language.zh : language.en;
         if (!native.empty() && native != label) label += L"  ·  " + std::wstring(native);
         label += L"  (" + tag + L")";
@@ -49,8 +66,18 @@ void filter(HWND dialog, const Search& state) {
     }
     const bool any = SendMessageW(list, LB_GETCOUNT, 0, 0) > 0;
     if (any) SendMessageW(list, LB_SETCURSEL, selected, 0);
-    SetDlgItemTextW(dialog, IDC_PICKER_LIST_LABEL, any ? (state.chinese ? L"语种" : L"Languages") : (state.chinese ? L"没有匹配的语种" : L"No matching languages"));
+    std::wstring description = any ? (state.chinese ? L"语种" : L"Languages") : (state.chinese ? L"没有匹配的语种" : L"No matching languages");
+    if (!any && state.allow_style && valid_translation_style(query)) {
+        const auto& base = translation_languages[language_for_style(query)];
+        description = state.chinese ? std::wstring(L"普通翻译服务将使用") + base.zh : std::wstring(L"Standard translation services will use ") + base.en;
+    }
+    SetDlgItemTextW(dialog, IDC_PICKER_LIST_LABEL, description.c_str());
     EnableWindow(GetDlgItem(dialog, IDOK), any);
+    if (state.allow_style) {
+        const bool custom = valid_translation_style(query);
+        EnableWindow(GetDlgItem(dialog, IDC_PICKER_CUSTOM), custom);
+        SendMessageW(dialog, DM_SETDEFID, !any && custom ? IDC_PICKER_CUSTOM : IDOK, 0);
+    }
     SendMessageW(list, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(list, nullptr, TRUE);
 }
@@ -65,7 +92,16 @@ INT_PTR CALLBACK search_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
             SetDlgItemTextW(dialog, IDC_PICKER_SEARCH_LABEL, state->chinese ? L"搜索名称或语言代码" : L"Search by name or language code");
             SetDlgItemTextW(dialog, IDOK, state->chinese ? L"选择" : L"Select");
             SetDlgItemTextW(dialog, IDCANCEL, state->chinese ? L"取消" : L"Cancel");
+            if (state->allow_style) {
+                SetDlgItemTextW(dialog, IDC_PICKER_SEARCH_LABEL, state->chinese ? L"搜索语种或输入翻译风格" : L"Search languages or enter a translation style");
+                SetDlgItemTextW(dialog, IDC_PICKER_CUSTOM, state->chinese ? L"使用自定义目标" : L"Use as custom target");
+                ShowWindow(GetDlgItem(dialog, IDC_PICKER_CUSTOM), SW_SHOW);
+            }
             SendDlgItemMessageW(dialog, IDC_PICKER_SEARCH, EM_SETLIMITTEXT, query_limit, 0);
+            if (!state->initial.empty()) {
+                SetDlgItemTextW(dialog, IDC_PICKER_SEARCH, state->initial.c_str());
+                SendDlgItemMessageW(dialog, IDC_PICKER_SEARCH, EM_SETSEL, 0, -1);
+            }
             filter(dialog, *state);
             SetFocus(GetDlgItem(dialog, IDC_PICKER_SEARCH));
             return FALSE;
@@ -79,12 +115,18 @@ INT_PTR CALLBACK search_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
             filter(dialog, *state);
             return TRUE;
         }
+        if (LOWORD(wp) == IDC_PICKER_CUSTOM && state->allow_style && valid_translation_style(state->query)) {
+            if (state->exact >= 0) state->choice = LanguagePick{state->exact};
+            else state->choice = LanguagePick{language_for_style(state->query), state->query};
+            EndDialog(dialog, IDOK);
+            return TRUE;
+        }
         if (LOWORD(wp) == IDOK || (LOWORD(wp) == IDC_PICKER_LIST && HIWORD(wp) == LBN_DBLCLK)) {
             const auto row = SendDlgItemMessageW(dialog, IDC_PICKER_LIST, LB_GETCURSEL, 0, 0);
             if (row != LB_ERR) {
                 const auto index = SendDlgItemMessageW(dialog, IDC_PICKER_LIST, LB_GETITEMDATA, row, 0);
                 if (index >= 0 && index < automatic_translation_target) {
-                    state->choice = static_cast<int>(index);
+                    state->choice = LanguagePick{static_cast<int>(index)};
                     EndDialog(dialog, IDOK);
                 }
             }
@@ -94,7 +136,14 @@ INT_PTR CALLBACK search_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
     return FALSE;
 }
 
-struct Combo { bool chinese; LanguageMenu menu; int choice; bool pending{}, notify_on_reselect{}; };
+struct Combo {
+    bool chinese;
+    LanguageMenu menu;
+    int choice;
+    bool pending{}, notify_on_reselect{}, custom_selected{};
+    int custom_choice{};
+    std::wstring custom_text{};
+};
 LRESULT CALLBACK combo_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 Combo* state_of(HWND combo) {
     DWORD_PTR data{};
@@ -111,7 +160,7 @@ void rebuild(HWND combo, const Combo& state, int choice) {
         const auto row = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title));
         if (row < 0) return;
         SendMessageW(combo, CB_SETITEMDATA, row, id);
-        if (id == choice) SendMessageW(combo, CB_SETCURSEL, row, 0);
+        if (id == (state.custom_selected ? custom_item : choice)) SendMessageW(combo, CB_SETCURSEL, row, 0);
     };
     const bool target = state.menu == LanguageMenu::Target;
     if (state.menu == LanguageMenu::Source) add(state.chinese ? L"自动检测" : L"Detect automatically", 0);
@@ -123,7 +172,11 @@ void rebuild(HWND combo, const Combo& state, int choice) {
     for (int i = 0; i < common_translation_language_count; ++i) add_language(i);
     if (target) add(state.chinese ? L"自动互译" : L"Auto translate", automatic_translation_target);
     const int index = target ? choice : choice - 1;
-    if (index >= common_translation_language_count && index < automatic_translation_target) add_language(index);
+    if (!state.custom_selected && index >= common_translation_language_count && index < automatic_translation_target) add_language(index);
+    if (!state.custom_text.empty()) {
+        const auto title = (state.chinese ? L"自定义 · " : L"Custom · ") + state.custom_text;
+        add(title.c_str(), custom_item);
+    }
     add(state.chinese ? L"搜索所有语种…" : L"Search all languages…", search_action);
 }
 
@@ -135,16 +188,18 @@ LRESULT CALLBACK combo_proc(HWND combo, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR
     } else if (msg == open_search) {
         if (!state->pending) return 0;
         const int old = state->choice;
+        const std::wstring old_style(language_style(combo));
         const bool target = state->menu == LanguageMenu::Target;
         SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
         rebuild(combo, *state, old);
-        const auto choice = search_translation_languages(GetAncestor(combo, GA_ROOT), state->chinese, target ? old : old - 1);
+        const auto choice = search_translation_languages(GetAncestor(combo, GA_ROOT), state->chinese, target ? old : old - 1,
+                                                         state->menu != LanguageMenu::Source, old_style);
         if (state_of(combo) != state) return 0;
         state->pending = false;
-        if (choice && state->choice == old) {
-            const int value = target ? *choice : *choice + 1;
-            if (value != old || state->notify_on_reselect) {
-                rebuild(combo, *state, value);
+        if (choice && state->choice == old && language_style(combo) == old_style) {
+            const int value = target ? choice->language : choice->language + 1;
+            if (value != old || choice->style != old_style || state->notify_on_reselect) {
+                set_language_choice(combo, value, choice->style);
                 SendMessageW(GetParent(combo), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(combo), CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
             }
         }
@@ -157,21 +212,32 @@ LRESULT CALLBACK combo_proc(HWND combo, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR
 }
 } // namespace
 
-std::optional<int> search_translation_languages(HWND owner, bool chinese, int current) {
-    Search state{chinese, current, {}};
+std::optional<LanguagePick> search_translation_languages(HWND owner, bool chinese, int current, bool allow_style, std::wstring_view style) {
+    Search state{chinese, current, allow_style, std::wstring(style), {}, {}};
     return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_SEARCH_PICKER), owner, search_proc,
                            reinterpret_cast<LPARAM>(&state)) == IDOK ? state.choice : std::nullopt;
 }
 
-bool initialize_language_combo(HWND combo, bool chinese, LanguageMenu menu, int choice) {
+bool initialize_language_combo(HWND combo, bool chinese, LanguageMenu menu, int choice, std::wstring style) {
     auto state = std::make_unique<Combo>(Combo{chinese, menu, choice});
+    state->custom_text = std::move(style);
+    state->custom_selected = !state->custom_text.empty();
+    state->custom_choice = choice;
     if (!SetWindowSubclass(combo, combo_proc, subclass_id, reinterpret_cast<DWORD_PTR>(state.get()))) return false;
     rebuild(combo, *state.release(), choice);
     return true;
 }
 
-void set_language_choice(HWND combo, int choice) {
+std::wstring_view language_style(HWND combo) {
+    const auto* state = state_of(combo);
+    return state && state->custom_selected ? std::wstring_view(state->custom_text) : std::wstring_view{};
+}
+
+void set_language_choice(HWND combo, int choice, std::wstring style) {
     if (auto* state = state_of(combo); state && choice >= 0 && choice <= automatic_translation_target) {
+        state->custom_text = std::move(style);
+        state->custom_selected = !state->custom_text.empty();
+        state->custom_choice = choice;
         rebuild(combo, *state, choice);
         state->choice = choice;
         state->notify_on_reselect = true; // A swap or history entry can differ from the saved preference.
@@ -194,9 +260,12 @@ bool accept_language_notification(HWND combo, WORD notification) {
         state->pending = PostMessageW(combo, open_search, 0, 0) != 0;
         return false;
     }
-    if (value < 0 || (value == state->choice && !state->notify_on_reselect)) return false;
+    const bool custom = value == custom_item && !state->custom_text.empty();
+    const int choice = custom ? state->custom_choice : value;
+    if (choice < 0 || (choice == state->choice && custom == state->custom_selected && !state->notify_on_reselect)) return false;
     state->notify_on_reselect = false;
-    state->choice = value;
+    state->custom_selected = custom;
+    state->choice = choice;
     return true;
 }
 } // namespace wsnip::win

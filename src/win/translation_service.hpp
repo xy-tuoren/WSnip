@@ -38,6 +38,10 @@ constexpr bool translation_uses_model(TranslationProtocol protocol) {
     return protocol >= TranslationProtocol::ChatCompletions && protocol <= TranslationProtocol::Gemini;
 }
 
+inline std::wstring_view translation_request_target(TranslationProtocol protocol, std::wstring_view language, std::wstring_view style) {
+    return !style.empty() && translation_uses_model(protocol) ? style : language;
+}
+
 constexpr bool translation_uses_app_id(TranslationProtocol protocol) {
     return protocol == TranslationProtocol::Baidu || protocol == TranslationProtocol::Youdao || protocol == TranslationProtocol::Tencent;
 }

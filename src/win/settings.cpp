@@ -395,7 +395,7 @@ void Settings::build(bool keep_draft) {
         label(L"快捷回填目标语言", L"Replace target language", {38, y + 25, 271, y + 49});
         const auto target = child(WC_COMBOBOXW, L"", {287, y + 26, 535, y + 216},
                                   CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, InputTranslationTarget);
-        initialize_language_combo(target, prefs_.chinese(), LanguageMenu::InputTarget, prefs_.input_translation_target);
+        initialize_language_combo(target, prefs_.chinese(), LanguageMenu::InputTarget, prefs_.input_translation_target, prefs_.input_translation_style);
         label(L"再按一次回填热键可取消。", L"Press the replace shortcut again to cancel.", {38, y + 50, 367, y + 74});
         check(SelectionBubbleId, L"划词后显示悬浮译标", L"Show a translation button after selecting text",
               {374, y + 50, 709, y + 74}, prefs_.selection_bubble);
@@ -535,6 +535,7 @@ void Settings::command(int id, int notice, HWND control) {
         const auto selected = language_choice(control);
         if (selected >= 0 && selected <= static_cast<LRESULT>(std::size(translation_languages))) {
             prefs_.input_translation_target = static_cast<int>(selected);
+            prefs_.input_translation_style = language_style(control);
             prefs_.save();
         }
         return;

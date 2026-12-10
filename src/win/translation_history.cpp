@@ -12,7 +12,7 @@ size_t text_size(const HistoryTranslation& result) {
 }
 
 size_t text_size(const TranslationHistoryEntry& entry) {
-    size_t used = entry.source.size();
+    size_t used = entry.source.size() + entry.style.size();
     for (const auto& result : entry.results) used += text_size(result);
     return used;
 }
@@ -20,14 +20,15 @@ size_t text_size(const TranslationHistoryEntry& entry) {
 
 void TranslationHistory::record(TranslationHistoryEntry entry) {
     if (entry.source.size() > translation_text_limit || entry.source.find_first_not_of(L" \r\n\t") == entry.source.npos ||
-        entry.from < 0 || entry.from > automatic_translation_target || entry.to < 0 || entry.to > automatic_translation_target) return;
+        entry.from < 0 || entry.from > automatic_translation_target || entry.to < 0 || entry.to > automatic_translation_target ||
+        (!entry.style.empty() && (entry.to == automatic_translation_target || !valid_translation_style(entry.style)))) return;
     std::erase_if(entry.results, [](const auto& result) { return result.text.find_first_not_of(L" \r\n\t") == result.text.npos; });
     if (entry.results.empty() || entry.results.size() > translation_service_limit) return;
     size_t used = text_size(entry);
     if (used > text_limit) return;
 
     const auto existing = std::ranges::find_if(entries_, [&](const auto& stored) {
-        return stored.task == entry.task && stored.from == entry.from && stored.to == entry.to && stored.source == entry.source;
+        return stored.task == entry.task && stored.from == entry.from && stored.to == entry.to && stored.style == entry.style && stored.source == entry.source;
     });
     if (existing != entries_.end()) {
         for (auto& old : existing->results) {

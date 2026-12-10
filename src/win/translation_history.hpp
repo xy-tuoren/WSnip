@@ -14,6 +14,7 @@ struct TranslationHistoryEntry {
     TextTask task{TextTask::Translate};
     int from{}, to{};
     std::vector<HistoryTranslation> results;
+    std::wstring style{};
 };
 
 class TranslationHistory {

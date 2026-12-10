@@ -71,7 +71,7 @@ bool OcrWindow::create_translation() {
         after = *control;
     }
     if (!initialize_language_combo(from_, prefs_.chinese(), LanguageMenu::Source, 0) ||
-        !initialize_language_combo(to_, prefs_.chinese(), LanguageMenu::Target, prefs_.translation_target_choice())) return false;
+        !initialize_language_combo(to_, prefs_.chinese(), LanguageMenu::Target, prefs_.translation_target_choice(), prefs_.translation_style)) return false;
     SendMessageW(translation_edit_, EM_SETLIMITTEXT, result_limit, 0);
     SendMessageW(comparison_edit_, EM_SETLIMITTEXT, result_limit, 0);
     reload_translation_services();
@@ -254,7 +254,7 @@ void OcrWindow::seed_translation(ScreenshotTranslationReview seed) {
     const auto selected = service == translation_services_.end() ? 0 : 1 + (service - translation_services_.begin());
     SendMessageW(services_, CB_SETCURSEL, selected, 0);
     set_language_choice(from_, 0);
-    set_language_choice(to_, seed.target);
+    set_language_choice(to_, seed.target, std::move(seed.style));
     auto translated = native_line_breaks(seed.translated);
     if (translated.find_first_not_of(whitespace) == translated.npos) return;
     if (translated.size() > result_limit) {
@@ -296,6 +296,10 @@ bool OcrWindow::translation_source_fits() {
 }
 
 void OcrWindow::swap_translation_languages() {
+    if (!language_style(to_).empty()) {
+        status(L"自定义目标风格不支持直接互换，请先选标准语种。", L"Choose a standard language before swapping a custom target.");
+        return;
+    }
     if (closing_ || !translation_visible_ || worker_.joinable() || !translation_source_fits()) return;
     const auto from = language_choice(from_);
     const auto to = language_choice(to_);
@@ -355,10 +359,10 @@ void OcrWindow::start_translation() {
     refresh_translation_status();
     try {
         translation_worker_ = std::jthread([this, hwnd = window_, services = std::move(services), text = std::move(text),
-                                            source, target, backup = std::move(backup), chinese = prefs_.chinese()](std::stop_token stop) {
+                                            source, target, style = std::wstring(language_style(to_)), backup = std::move(backup), chinese = prefs_.chinese()](std::stop_token stop) {
             run_translation_requests(services, text, source, target, TextTask::Translate, stop,
                 [this, chinese](size_t index, TranslationRequestEvent event) { receive_translation(index, event, chinese); },
-                backup ? &*backup : nullptr);
+                backup ? &*backup : nullptr, style);
             PostMessageW(hwnd, ocr_translation_done, 0, 0);
         });
     } catch (...) {

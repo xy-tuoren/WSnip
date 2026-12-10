@@ -103,14 +103,17 @@ int Preferences::translation_target_choice() const {
     return translation_target > 0 && translation_target <= automatic_translation_target ? translation_target - 1 : automatic_translation_target;
 }
 
-bool Preferences::remember_translation_target(int picker_choice) {
+bool Preferences::remember_translation_target(int picker_choice, std::wstring style) {
     if (picker_choice < 0 || picker_choice > automatic_translation_target) return false;
     const int value = picker_choice == automatic_translation_target ? 0 : picker_choice + 1;
-    if (translation_target == value) return true;
+    if (!style.empty() && (!value || !valid_translation_style(style))) return false;
+    if (translation_target == value && translation_style == style) return true;
+    translation_style.swap(style);
     const int previous = translation_target;
     translation_target = value;
     if (save()) return true;
     translation_target = previous;
+    translation_style.swap(style);
     return false;
 }
 

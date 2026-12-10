@@ -1,4 +1,5 @@
 #include "win/preferences_format.hpp"
+#include "win/translation_direction.hpp"
 
 #include "win/ocr_engine_options.hpp"
 #include "win/service_json.hpp"
@@ -161,6 +162,8 @@ bool read_hotkeys(json::IJsonObject& object, const wchar_t* field, std::span<Hot
 
 std::string encode_preferences(const Preferences& settings, PreferencesScope scope) {
     if (settings.formula_wrap < FormulaWrap::Raw || settings.formula_wrap > FormulaWrap::DisplayBrackets ||
+        (!settings.translation_style.empty() && (settings.translation_target <= 0 || settings.translation_target > automatic_translation_target || !valid_translation_style(settings.translation_style))) ||
+        (!settings.input_translation_style.empty() && (settings.input_translation_target <= 0 || settings.input_translation_target > automatic_translation_target || !valid_translation_style(settings.input_translation_style))) ||
         settings.capture_radius_percent < 0 || settings.capture_radius_percent > 100 ||
         settings.pin_glow_percent < 0 || settings.pin_glow_percent > 100 ||
         !valid_canvas_keys(settings.canvas_keys) || !valid_string(settings.image_template, image_template_limit) ||
@@ -190,6 +193,8 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.boolean("mergeTranslationLineBreaks", settings.merge_translation_line_breaks);
     output.number("translationTarget", settings.translation_target);
     output.number("inputTranslationTarget", settings.input_translation_target);
+    if (!settings.translation_style.empty()) output.string("translationStyle", settings.translation_style);
+    if (!settings.input_translation_style.empty()) output.string("inputTranslationStyle", settings.input_translation_style);
     output.boolean("selectionBubble", settings.selection_bubble);
     output.number("shelfTrigger", settings.shelf_trigger);
     output.number("delaySeconds", settings.delay_seconds);
@@ -264,6 +269,7 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         ::boolean present{};
         return SUCCEEDED(fields->HasKey(key.value, &present)) && (!present || read());
     };
+    draft.input_translation_style.clear(); // Every supported schema stores the replacement target.
     draft.shelf_trigger = ShelfTrigger::Manual;
     draft.capture_radius_percent = 0;
     draft.pin_glow_percent = default_pin_glow;
@@ -285,7 +291,18 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         }) ||
         !optional(L"shelfTrigger", [&] { return input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger); }) ||
         !optional(L"screenshotTranslationReview", [&] { return input.boolean(L"screenshotTranslationReview", draft.screenshot_translation_review); }) ||
-        !optional(L"translationTarget", [&] { return input.number(L"translationTarget", 0, static_cast<int>(std::size(translation_languages)), draft.translation_target); }) ||
+        !optional(L"translationTarget", [&] {
+            draft.translation_style.clear();
+            return input.number(L"translationTarget", 0, automatic_translation_target, draft.translation_target);
+        }) ||
+        !optional(L"translationStyle", [&] {
+            return input.string(L"translationStyle", translation_style_limit, draft.translation_style) &&
+                draft.translation_target > 0 && valid_translation_style(draft.translation_style);
+        }) ||
+        !optional(L"inputTranslationStyle", [&] {
+            return input.string(L"inputTranslationStyle", translation_style_limit, draft.input_translation_style) &&
+                draft.input_translation_target > 0 && valid_translation_style(draft.input_translation_style);
+        }) ||
         !optional(L"mergeTranslationLineBreaks", [&] { return input.boolean(L"mergeTranslationLineBreaks", draft.merge_translation_line_breaks); }) ||
         !optional(L"ocrAutoLines", [&] { return input.number(L"ocrAutoLines", 0, OcrAutoReview::line_limit, draft.ocr_auto_review.max_silent_lines); }) ||
         !optional(L"ocrAutoCharacters", [&] { return input.number(L"ocrAutoCharacters", 0, OcrAutoReview::character_limit, draft.ocr_auto_review.max_silent_characters); }) ||

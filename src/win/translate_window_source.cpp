@@ -89,6 +89,10 @@ void TranslateWindow::split_identifiers() {
 }
 
 void TranslateWindow::swap_languages() {
+    if (!language_style(to_).empty()) {
+        status(L"自定义目标风格不支持直接互换，请先选标准语种。", L"Choose a standard language before swapping a custom target.");
+        return;
+    }
     if (closing_ || (job_ != Job::Idle && job_ != Job::Translation)) return;
     const auto sample = read_edit(source_);
     const auto from = language_choice(from_);

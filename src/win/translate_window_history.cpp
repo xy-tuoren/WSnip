@@ -64,7 +64,7 @@ void TranslateWindow::restore_history(const TranslationHistoryEntry& entry) {
     clear_edit_target();
     select_task(entry.task);
     set_language_choice(from_, entry.from);
-    set_language_choice(to_, entry.to);
+    set_language_choice(to_, entry.to, entry.style);
     source_before_merge_.reset();
     write_source(entry.source);
 

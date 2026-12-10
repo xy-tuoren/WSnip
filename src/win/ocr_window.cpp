@@ -181,7 +181,7 @@ void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool r
     if ((translation_entry && !translation_visible_) || (leaving_translation && translation_visible_)) toggle_translation();
     if (translation_entry && !translation_seed_) {
         set_language_choice(from_, 0);
-        set_language_choice(to_, prefs_.translation_target_choice());
+        set_language_choice(to_, prefs_.translation_target_choice(), prefs_.translation_style);
         automatic_translation_ = AutomaticTranslation::AfterRecognition;
     }
     if (worker_.joinable()) {
@@ -765,7 +765,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             if (combo == services_ ? HIWORD(wp) != CBN_SELCHANGE : !accept_language_notification(combo, HIWORD(wp))) return 0;
             stop_speech();
             invalidate_translation();
-            if (reinterpret_cast<HWND>(lp) == to_ && !prefs_.remember_translation_target(language_choice(to_)))
+            if (reinterpret_cast<HWND>(lp) == to_ && !prefs_.remember_translation_target(language_choice(to_), std::wstring(language_style(to_))))
                 status(L"已在本窗切换语种，无法保存到设置。", L"Language changed for this window. Couldn't save the preference.");
             else status(L"翻译选项已更改。", L"Translation options changed.");
             return 0;

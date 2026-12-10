@@ -54,9 +54,9 @@ void InputTranslation::invoke(HWND host, HWND foreground, Point anchor, const Pr
     std::optional<NamedTranslationProfile> backup;
     if (const auto* alternate = profiles.backup_for(service)) backup = *alternate;
     worker_ = std::jthread([this, host, foreground, control = focus.hwndFocus, service, backup = std::move(backup),
-                           target = prefs.input_translation_target](std::stop_token stop) {
+                           target = prefs.input_translation_target, style = prefs.input_translation_style](std::stop_token stop) {
         outcome_ = Outcome::Failed;
-        try { run(foreground, control, service, backup ? &*backup : nullptr, target, stop); } catch (...) {}
+        try { run(foreground, control, service, backup ? &*backup : nullptr, target, style, stop); } catch (...) {}
         PostMessageW(host, input_translation_done, 0, 0);
     });
 }
@@ -68,7 +68,7 @@ void InputTranslation::cancel() {
 }
 
 void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTranslationProfile& service,
-                           const NamedTranslationProfile* backup, int target, std::stop_token stop) {
+                           const NamedTranslationProfile* backup, int target, std::wstring_view style, std::stop_token stop) {
     if (stop.stop_requested()) { outcome_ = Outcome::Canceled; return; }
     const auto selection = editable_input(foreground, focused_control);
     if (!selection) { outcome_ = Outcome::Unavailable; return; }
@@ -78,7 +78,7 @@ void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTra
     const int to = language_for(original, target);
     std::wstring translated;
     const auto [result, used_backup] = translate_with_backup(service, backup, stop, [&](const auto& profile) {
-        return translate_text(profile, original, {}, translation_languages[to].en, stop,
+        return translate_text(profile, original, {}, translation_request_target(profile.protocol, translation_languages[to].en, style), stop,
             [&](std::wstring_view piece) { translated.append(piece); });
     }, [&] { translated.clear(); });
     if (stop.stop_requested() || result.status == TranslateStatus::Canceled) { outcome_ = Outcome::Canceled; return; }
@@ -93,7 +93,7 @@ void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTra
     case ReplaceSelectionStatus::PreserveUndo:
         outcome_ = replaced == ReplaceSelectionStatus::Complete ? Outcome::Complete : Outcome::PreserveUndo;
         record_ = TranslationHistoryEntry{std::wstring(original), TextTask::Translate, 0, to,
-                                          {{completed.connection.credential_scope, completed.display_name(chinese_), std::move(translated)}}};
+                                          {{completed.connection.credential_scope, completed.display_name(chinese_), std::move(translated)}}, std::wstring(style)};
         break;
     case ReplaceSelectionStatus::Canceled: outcome_ = Outcome::Canceled; break;
     case ReplaceSelectionStatus::TargetChanged: outcome_ = Outcome::Changed; break;

@@ -25,10 +25,10 @@ void Overlay::toggle_translation(bool alternate) {
         return;
     }
     if (start_action_ == Output::Translate) start_action_.reset();
-    start_translation(prefs_.translation_target_choice());
+    start_translation(prefs_.translation_target_choice(), prefs_.translation_style);
 }
 
-void Overlay::start_translation(int language) {
+void Overlay::start_translation(int language, std::wstring style) {
     if (selection_.empty() || language < 0 || language > automatic_translation_target || tools_.redacting || ended_) return;
     stop_translation(false);
     cancel_drag();
@@ -39,6 +39,7 @@ void Overlay::start_translation(int language) {
         return;
     }
     target_language_ = language;
+    target_style_ = style;
     const auto& profiles = prefs_.translation_profiles;
     const auto& service = profiles.default_service();
     std::optional<NamedTranslationProfile> backup;
@@ -53,7 +54,7 @@ void Overlay::start_translation(int language) {
     const auto generation = ++translation_generation_;
     const auto ocr = prefs_.ocr_language == OcrLanguage::English ? L"en-US" : prefs_.ocr_language == OcrLanguage::Chinese ? L"zh-Hans" : L"";
     translation_worker_ = std::jthread([this, window = hwnd_, generation, ocr, service, backup = std::move(backup),
-                                      chinese = prefs_.chinese(), language,
+                                      chinese = prefs_.chinese(), language, style = std::move(style),
                                       image = std::move(image)](std::stop_token stop) mutable {
         try {
             translation_result_ = translate_screenshot(image, service, backup ? &*backup : nullptr, ocr, language, stop,
@@ -73,7 +74,7 @@ void Overlay::start_translation(int language) {
                         pending.total = progress.total;
                     }
                     if (notify) PostMessageW(window, translation_progress, generation, 0);
-                });
+                }, style);
             const auto& completed = translation_result_.used_backup ? *backup : service;
             translation_service_ = completed.connection.credential_scope;
             translation_service_name_ = completed.display_name(chinese);
@@ -196,13 +197,22 @@ void Overlay::translation_menu(Point location) {
                 prefs_.label(L"自动互译", L"Auto translate"));
     for (int i = 0; i < common_translation_language_count; ++i) {
         const auto& language = translation_languages[i];
-        AppendMenuW(menu, MF_STRING | (i == target_language_ ? MF_CHECKED : 0), i + 1, prefs_.label(language.zh, language.en));
+        AppendMenuW(menu, MF_STRING | (i == target_language_ && target_style_.empty() ? MF_CHECKED : 0), i + 1, prefs_.label(language.zh, language.en));
     }
-    if (target_language_ >= common_translation_language_count && target_language_ < automatic_translation_target) {
+    if (target_style_.empty() && target_language_ >= common_translation_language_count && target_language_ < automatic_translation_target) {
         const auto& language = translation_languages[target_language_];
         AppendMenuW(menu, MF_STRING | MF_CHECKED, target_language_ + 1, prefs_.label(language.zh, language.en));
     }
     constexpr UINT review = auto_command + 1, leave = auto_command + 2, search = auto_command + 3;
+    constexpr UINT current_custom = auto_command + 4;
+    if (!target_style_.empty()) {
+        std::wstring title = prefs_.label(L"自定义 · ", L"Custom · ");
+        for (auto ch : target_style_) {
+            if (ch == L'&') title += L'&'; // Menu mnemonics are reserved for commands.
+            title += ch;
+        }
+        AppendMenuW(menu, MF_STRING | MF_CHECKED, current_custom, title.c_str());
+    }
     AppendMenuW(menu, MF_STRING, search, prefs_.label(L"搜索所有语种…", L"Search all languages…"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, review, prefs_.label(L"打开双栏核对…", L"Open translation review…"));
@@ -212,17 +222,20 @@ void Overlay::translation_menu(Point location) {
     auto command = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, location.x, location.y, 0, hwnd_, nullptr));
     DestroyMenu(menu);
     if (GetWindowLongPtrW(owner, GWLP_USERDATA) != reinterpret_cast<LONG_PTR>(this) || ended_ || selection_ != frame) return;
+    std::wstring style;
+    if (command == current_custom) return;
     if (command == search) {
-        const auto choice = search_translation_languages(owner, prefs_.chinese(), target_language_);
+        const auto choice = search_translation_languages(owner, prefs_.chinese(), target_language_, true, target_style_);
         if (!choice || GetWindowLongPtrW(owner, GWLP_USERDATA) != reinterpret_cast<LONG_PTR>(this) || ended_ || selection_ != frame) return;
-        command = static_cast<UINT>(*choice + 1);
+        command = static_cast<UINT>(choice->language + 1);
+        style = choice->style;
     }
     if (command == review) finish(Output::Translate);
     else if (command == leave) stop_translation();
     else if (command >= 1 && command <= auto_command) {
         const int choice = static_cast<int>(command - 1);
-        const bool saved = prefs_.remember_translation_target(choice);
-        start_translation(choice);
+        const bool saved = prefs_.remember_translation_target(choice, style);
+        start_translation(choice, std::move(style));
         if (!saved) set_translation_status(L"已在本次截图切换语种，无法保存到设置。", L"Language changed for this capture. Couldn't save the preference.");
     }
 }

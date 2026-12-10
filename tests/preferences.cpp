@@ -1,4 +1,5 @@
 #include "win/diagnostic_report.hpp"
+#include "win/translation_direction.hpp"
 #include "win/hotkey_settings.hpp"
 #include "win/launch_command.hpp"
 #include "win/preferences_file.hpp"
@@ -171,6 +172,24 @@ void file_round_trip() {
         check(!decode_preferences(broken, PreferencesScope::Portable, target) && target.translation_target == 4,
               "Reject an invalid translation target without replacing the previous settings");
     }
+    Preferences styled = source;
+    styled.translation_style = L"丁寧な日本語";
+    styled.input_translation_target = 2;
+    styled.input_translation_style = L"Academic English";
+    const auto styled_backup = encode_preferences(styled, PreferencesScope::Portable);
+    Preferences decoded;
+    check(decode_preferences(styled_backup, PreferencesScope::Portable, decoded) && decoded.translation_style == styled.translation_style &&
+          decoded.input_translation_style == styled.input_translation_style, "Back up and restore custom translation styles");
+    check(decode_preferences(plain, PreferencesScope::Portable, decoded) && decoded.translation_style.empty() && decoded.input_translation_style.empty(),
+          "Import a backup specifying ordinary languages over previously customized targets");
+    styled.translation_style = std::wstring(translation_style_limit + 1, L'a');
+    check(encode_preferences(styled, PreferencesScope::Portable).empty(), "Reject an oversized custom target");
+    check(language_for_style(L"地道学术英文") == 1 && language_for_style(L"粤语口语") == 10 && language_for_style(L"古文") == 11 &&
+          std::wstring_view(translation_languages[language_for_style(L"Conversational Hebrew")].en) == L"Hebrew" &&
+          language_for_style(L"自然口语") == 0, "Infer a concrete dialect or language from a custom target");
+    check(translation_request_target(TranslationProtocol::DeepL, L"English", L"Academic English") == L"English" &&
+          translation_request_target(TranslationProtocol::ChatCompletions, L"English", L"Academic English") == L"Academic English",
+          "Use language codes with conventional translation and complete style requests with language models");
     for (const std::string_view field : {"\"captureRadiusPercent\": ", "\"pinGlowPercent\": "}) {
         const auto number_start = plain.find(field) + field.size();
         for (const std::string_view invalid : {"-1", "101", "70.5"}) {

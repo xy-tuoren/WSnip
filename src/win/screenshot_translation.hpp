@@ -41,6 +41,7 @@ struct ScreenshotTranslationReview {
     GUID service{};
     std::wstring service_name;
     int target{};
+    std::wstring style{};
 };
 
 std::vector<ScreenshotTextBlock> screenshot_text_blocks(std::span<const OcrLine> lines, Rect image_bounds);
@@ -49,6 +50,6 @@ std::vector<TranslationPatch> render_translation_patches(const Image& image, std
 void apply_translation_patches(Image& image, std::span<const TranslationPatch> patches);
 ScreenshotTranslation translate_screenshot(const Image& image, const NamedTranslationProfile& service,
     const NamedTranslationProfile* backup, std::wstring_view ocr_language, int target_choice, std::stop_token stop,
-    const ScreenshotTranslationUpdate& update = {});
+    const ScreenshotTranslationUpdate& update = {}, std::wstring_view style = {});
 
 } // namespace wsnip::win

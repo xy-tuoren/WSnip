@@ -64,6 +64,7 @@ struct Preferences {
     bool merge_translation_line_breaks{};
     int translation_target{}; // 0 = Auto, 1-based explicit language, stable in exported settings
     int input_translation_target{};
+    std::wstring translation_style, input_translation_style;
     bool selection_bubble{};
     ShelfTrigger shelf_trigger{ShelfTrigger::Manual};
     int delay_seconds{3};
@@ -83,7 +84,7 @@ struct Preferences {
     void load();
     bool save() const;
     int translation_target_choice() const;
-    bool remember_translation_target(int picker_choice);
+    bool remember_translation_target(int picker_choice, std::wstring style = {});
     bool chinese() const;
     const wchar_t* label(const wchar_t* zh, const wchar_t* en) const { return chinese() ? zh : en; }
 };

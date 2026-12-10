@@ -189,10 +189,10 @@ void TranslationUpdateBatch::receive(TranslationRequestEvent event, bool chinese
 
 void run_translation_requests(std::span<const NamedTranslationProfile> services, std::wstring_view text,
     std::wstring_view from, std::wstring_view to, TextTask task, std::stop_token stop, const TranslationRequestUpdate& update,
-    const NamedTranslationProfile* backup) {
+    const NamedTranslationProfile* backup, std::wstring_view style) {
     const auto translate = [&](size_t index, const NamedTranslationProfile* alternate) {
         const auto routed = translate_with_backup(services[index], alternate, stop, [&](const auto& profile) {
-            return translate_text(profile, text, from, to, stop,
+            return translate_text(profile, text, from, translation_request_target(profile.protocol, to, style), stop,
                 [&](std::wstring_view piece) { update(index, {.text = piece}); }, task);
         }, [&] { update(index, {.reset = true}); });
         update(index, {.result = routed.result, .completed_backup = routed.used_backup ? alternate : nullptr});

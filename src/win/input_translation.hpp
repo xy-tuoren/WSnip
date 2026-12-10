@@ -22,7 +22,7 @@ private:
     void notice(const wchar_t* zh, const wchar_t* en, bool active);
     void dismiss();
     void run(HWND foreground, HWND focused_control, const NamedTranslationProfile& service, const NamedTranslationProfile* backup,
-             int target, std::stop_token stop);
+             int target, std::wstring_view style, std::stop_token stop);
 
     HWND host_{}, window_{}, caption_{}, action_{};
     HFONT font_{};

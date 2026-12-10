@@ -194,7 +194,7 @@ void apply_translation_patches(Image& image, std::span<const TranslationPatch> p
 
 ScreenshotTranslation translate_screenshot(const Image& image, const NamedTranslationProfile& service,
     const NamedTranslationProfile* backup, std::wstring_view ocr_language, int target_choice, std::stop_token stop,
-    const ScreenshotTranslationUpdate& update) {
+    const ScreenshotTranslationUpdate& update, std::wstring_view style) {
     ScreenshotTranslation output;
     if (target_choice < 0 || target_choice > automatic_translation_target) return output;
     auto recognition = recognize_text(image, stop, ocr_language);
@@ -239,7 +239,7 @@ ScreenshotTranslation translate_screenshot(const Image& image, const NamedTransl
                 if (!stop.stop_requested()) update(std::move(progress));
             };
         }
-        translations = translate_blocks(profile, sources, target, stop, on_block);
+        translations = translate_blocks(profile, sources, translation_request_target(profile.protocol, target, style), stop, on_block);
         return translations.result;
     }, [&] { if (update) update({0, blocks.size(), {}, true}); });
     output.service = routed.result;

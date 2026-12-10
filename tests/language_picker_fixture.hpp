@@ -27,19 +27,26 @@ struct PickerProbe {
         KillTimer(nullptr, timer);
         try {
             const auto edit = GetDlgItem(dialog, IDC_PICKER_SEARCH), list = GetDlgItem(dialog, IDC_PICKER_LIST);
+            SetWindowTextW(edit, L""); // A previously chosen custom target opens ready to edit.
             check(GetFocus() == edit && SendMessageW(list, LB_GETCOUNT, 0, 0) == win::automatic_translation_target,
                   "Open the whole catalog with keyboard focus in the search field");
             SetWindowTextW(edit, L"no-such-language-12345");
             check(!IsWindowEnabled(GetDlgItem(dialog, IDOK)) && SendMessageW(list, LB_GETCOUNT, 0, 0) == 0,
                   "An empty search result disables selection");
             SetWindowTextW(edit, probe->query);
-            const auto row = SendMessageW(list, LB_GETCURSEL, 0, 0);
-            const auto index = SendMessageW(list, LB_GETITEMDATA, row, 0);
-            check(IsWindowEnabled(GetDlgItem(dialog, IDOK)) && row >= 0 && index >= 0 && index < win::automatic_translation_target &&
-                  std::wstring_view(win::translation_languages[index].tag) == probe->expected_code,
-                  "Select the intended language by native name or exact code");
+            if (probe->expected_code) {
+                const auto row = SendMessageW(list, LB_GETCURSEL, 0, 0);
+                const auto index = SendMessageW(list, LB_GETITEMDATA, row, 0);
+                check(IsWindowEnabled(GetDlgItem(dialog, IDOK)) && row >= 0 && index >= 0 && index < win::automatic_translation_target &&
+                      std::wstring_view(win::translation_languages[index].tag) == probe->expected_code,
+                      "Select the intended language by native name or exact code");
+            } else {
+                check(IsWindowVisible(GetDlgItem(dialog, IDC_PICKER_CUSTOM)) && IsWindowEnabled(GetDlgItem(dialog, IDC_PICKER_CUSTOM)),
+                      "A typed style enables the named custom-target action");
+            }
         } catch (...) { probe->error = std::current_exception(); }
-        SendDlgItemMessageW(dialog, probe->confirm && !probe->error ? IDOK : IDCANCEL, BM_CLICK, 0, 0);
+        const int action = probe->expected_code ? IDOK : IDC_PICKER_CUSTOM;
+        SendDlgItemMessageW(dialog, probe->confirm && !probe->error ? action : IDCANCEL, BM_CLICK, 0, 0);
     }
 };
 

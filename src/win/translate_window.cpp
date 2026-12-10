@@ -140,7 +140,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     SendMessageW(translated_, EM_SETLIMITTEXT, result_edit_limit, 0);
     SendMessageW(comparison_, EM_SETLIMITTEXT, result_edit_limit, 0);
     if (!initialize_language_combo(from_, prefs_.chinese(), LanguageMenu::Source, 0) ||
-        !initialize_language_combo(to_, prefs_.chinese(), LanguageMenu::Target, prefs_.translation_target_choice())) return false;
+        !initialize_language_combo(to_, prefs_.chinese(), LanguageMenu::Target, prefs_.translation_target_choice(), prefs_.translation_style)) return false;
     appearance();
     reload_services();
     EnableWindow(copy_, FALSE);
@@ -524,7 +524,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if ((event == CBN_SELCHANGE || event == CBN_SELENDOK) && (id == SourceLanguage || id == TargetLanguage) &&
             (job_ == Job::Idle || job_ == Job::Translation)) {
             if (!accept_language_notification(reinterpret_cast<HWND>(lp), event)) return 0;
-            const bool saved = id != TargetLanguage || prefs_.remember_translation_target(language_choice(to_));
+            const bool saved = id != TargetLanguage || prefs_.remember_translation_target(language_choice(to_), std::wstring(language_style(to_)));
             source_changed();
             rerun_current_source();
             if (!saved) status(L"已在本窗切换语种，无法保存到设置。", L"Language changed for this window. Couldn't save the preference.");

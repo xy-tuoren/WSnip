@@ -11,6 +11,10 @@ namespace wsnip::win {
 // Logical value for the automatic text/OCR target. Menu row numbers are separate.
 inline constexpr int automatic_translation_target = static_cast<int>(std::size(translation_languages));
 
+inline constexpr int translation_style_limit = 128;
+bool valid_translation_style(std::wstring_view style);
+int language_for_style(std::wstring_view style);
+
 struct TextTranslationDirection {
     int source, target; // concrete, zero-based translation_languages indices
     TextTranslationDirection swapped() const;

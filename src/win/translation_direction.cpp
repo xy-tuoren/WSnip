@@ -46,6 +46,36 @@ int ScriptCounts::source_language() const {
 }
 } // namespace
 
+bool valid_translation_style(std::wstring_view style) {
+    if (style.empty() || style.size() > translation_style_limit || style.front() == L' ' || style.back() == L' ') return false;
+    for (const wchar_t ch : style) if (ch < L' ' || ch == 0x7f) return false;
+    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, style.data(), static_cast<int>(style.size()), nullptr, 0, nullptr, nullptr) > 0;
+}
+
+int language_for_style(std::wstring_view style) {
+    const auto contains = [&](std::wstring_view word) {
+        return !word.empty() && FindStringOrdinal(FIND_FROMSTART, style.data(), static_cast<int>(style.size()),
+            word.data(), static_cast<int>(word.size()), TRUE) >= 0;
+    };
+    // A free-form model target also needs a concrete language for code-based services and speech.
+    // Check dialects first, then catalog names (including native names), then common Chinese abbreviations.
+    if (contains(L"粤") || contains(L"粵") || contains(L"广东话") || contains(L"廣東話")) return catalog_index(L"yue-HK");
+    if (contains(L"文言") || contains(L"古文")) return catalog_index(L"lzh");
+    if (contains(L"繁体") || contains(L"繁體") || contains(L"台灣") || contains(L"台湾")) return catalog_index(L"zh-TW");
+    for (int i = 0; i < automatic_translation_target; ++i) {
+        const auto& language = translation_languages[i];
+        if (contains(language.zh) || contains(language.en) || contains(language.native)) return i;
+    }
+    if (contains(L"英文") || contains(L"英式") || contains(L"美式")) return english;
+    if (contains(L"日文")) return japanese;
+    if (contains(L"韩文") || contains(L"韓文")) return korean;
+    if (contains(L"法文")) return catalog_index(L"fr-FR");
+    if (contains(L"德文")) return catalog_index(L"de-DE");
+    if (contains(L"西语") || contains(L"西文")) return catalog_index(L"es-ES");
+    if (contains(L"俄文")) return catalog_index(L"ru-RU");
+    return chinese;
+}
+
 std::string_view translation_language_code(std::wstring_view name, TranslationProtocol protocol, bool source) {
     for (const auto& language : translation_languages) {
         if (name != language.en) continue;
