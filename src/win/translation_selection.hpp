@@ -31,8 +31,10 @@ enum class ReplaceSelectionStatus { Complete, TargetChanged, InvalidText, Failed
 enum class RichEditUndoPlan { Replace, EnableBidi, Copy };
 RichEditUndoPlan rich_edit_undo_plan(HWND control, const std::wstring& replacement);
 
+bool private_translation_image(std::wstring_view image_path);
+bool allows_external_text(DWORD process);
 std::wstring selected_text(HWND foreground, const RECT* required_area = nullptr);
-std::optional<EditableSelection> editable_input(HWND foreground, HWND expected_control = nullptr);
+std::optional<EditableSelection> editable_input(HWND foreground, HWND expected_control = nullptr, bool* privacy_blocked = nullptr);
 std::optional<EditableSelection> editable_selection(HWND foreground, std::wstring_view selected);
 ReplaceSelectionStatus replace_selection(const EditableSelection& selection, HWND translator,
                                          std::wstring_view replacement, std::stop_token stop);

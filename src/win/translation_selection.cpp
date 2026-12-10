@@ -32,11 +32,37 @@ bool range_near(IUIAutomationTextRange& range, const RECT& area) {
 
 } // namespace
 
+bool private_translation_image(std::wstring_view image_path) {
+    const auto name = image_path.substr(image_path.find_last_of(L"\\/") + 1);
+    constexpr std::wstring_view private_names[]{
+        L"1Password.exe", L"AgileBits.OnePassword.Desktop.exe", L"Bitwarden.exe", L"Dashlane.exe",
+        L"Enpass.exe", L"KeePass.exe", L"KeePassXC.exe", L"LastPass.exe", L"CredentialUIBroker.exe"
+    };
+    for (const auto candidate : private_names) {
+        if (name.size() == candidate.size() && CompareStringOrdinal(name.data(), static_cast<int>(name.size()),
+            candidate.data(), static_cast<int>(candidate.size()), TRUE) == CSTR_EQUAL) return true;
+    }
+    return false;
+}
+
+bool allows_external_text(DWORD process) {
+    if (!process || process == GetCurrentProcessId()) return false;
+    const auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
+    if (!handle) return false;
+    // A vault's visible notes and usernames are often reported as ordinary text controls.
+    // Identify its owning executable before asking UI Automation or a native Edit for text.
+    wchar_t path[32768];
+    DWORD length = static_cast<DWORD>(std::size(path));
+    const bool found = QueryFullProcessImageNameW(handle, 0, path, &length) != FALSE;
+    CloseHandle(handle);
+    return found && length && !private_translation_image({path, length});
+}
+
 std::wstring selected_text(HWND foreground, const RECT* required_area) {
     if (!foreground || foreground != GetForegroundWindow()) return {};
     DWORD process{};
     GetWindowThreadProcessId(foreground, &process);
-    if (!process || process == GetCurrentProcessId() || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return {};
+    if (!allows_external_text(process) || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return {};
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
     constexpr GUID automation_class{0xe22ad333, 0xb25f, 0x460c, {0x83, 0xd0, 0x05, 0x81, 0x10, 0x73, 0x95, 0xc9}};
     ComPtr<IUIAutomation2> automation;

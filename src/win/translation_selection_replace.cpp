@@ -468,12 +468,17 @@ std::wstring replacement_text(const EditableSelection& selection, std::wstring_v
 }
 } // namespace
 
-std::optional<EditableSelection> editable_input(HWND foreground, HWND expected_control) {
+std::optional<EditableSelection> editable_input(HWND foreground, HWND expected_control, bool* privacy_blocked) {
+    if (privacy_blocked) *privacy_blocked = false;
     if (!foreground || GetForegroundWindow() != foreground) return {};
     EditableSelection target;
     target.window = foreground;
     target.thread = GetWindowThreadProcessId(foreground, &target.process);
-    if (!target.thread || !target.process || target.process == GetCurrentProcessId()) return {};
+    if (!target.thread || target.process == GetCurrentProcessId()) return {};
+    if (!allows_external_text(target.process)) {
+        if (privacy_blocked) *privacy_blocked = true;
+        return {};
+    }
     GUITHREADINFO info{};
     info.cbSize = sizeof(info);
     if (!GetGUIThreadInfo(target.thread, &info) || !info.hwndFocus ||
@@ -522,7 +527,7 @@ ReplaceSelectionStatus replace_selection(const EditableSelection& selection, HWN
         Sleep(10);
     }
     if (stop.stop_requested()) return Status::Canceled;
-    if (!focused(selection)) return Status::TargetChanged;
+    if (!focused(selection) || !allows_external_text(selection.process)) return Status::TargetChanged;
     if (!selection.automation_runtime_id.empty()) return replace_automation(selection, text, stop);
     if (!writable(selection.control, selection.rich)) return Status::TargetChanged;
     const auto limit = edit_message(selection.control, EM_GETLIMITTEXT);

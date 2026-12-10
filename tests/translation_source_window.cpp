@@ -5,6 +5,7 @@
 #include "win/service_json.hpp"
 #include "win/translate_window.hpp"
 #include "win/translation_direction.hpp"
+#include "win/translation_selection.hpp"
 
 #include <cstdio>
 #include <oleacc.h>
@@ -16,6 +17,15 @@ using namespace wsnip;
 using namespace wsnip::tests;
 using namespace wsnip::win;
 using namespace std::chrono_literals;
+
+void source_privacy_cases() {
+    for (const auto path : {LR"(C:\Tools\BITWARDEN.Exe)", L"1Password.exe", L"AgileBits.OnePassword.Desktop.exe",
+             L"Dashlane.exe", L"Enpass.exe", L"KeePass.exe", L"KeePassXC.exe", L"LastPass.exe", L"CredentialUIBroker.exe"})
+        check(private_translation_image(path), "Apply vault privacy to normal edit fields as well as password fields");
+    for (const auto path : {LR"(C:\KeePassXC.exe\editor.exe)", L"NotKeePassXC.exe", L"msedge.exe", L"notepad.exe"})
+        check(!private_translation_image(path), "Match only the full executable filename, independent of its folder");
+    check(!allows_external_text(0) && !allows_external_text(MAXDWORD), "Skip a text source if its owner cannot be identified");
+}
 
 struct Registry {
     HKEY key{};
@@ -424,7 +434,10 @@ int main(int argc, char**) {
         check(set_result_window_pinned(ResultWindowKind::TextTranslation, true), "Keep the isolated test panel open");
         const auto owner = CreateWindowExW(0, L"STATIC", L"WSnip test", WS_OVERLAPPED, 0, 0, 10, 10, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         check(owner != nullptr, "Create the test owner");
-        if (!keyboard) rich_edit_undo_tests();
+        if (!keyboard) {
+            source_privacy_cases();
+            rich_edit_undo_tests();
+        }
         direction_cases();
         exercise(owner, keyboard);
         swap_in_window(owner, keyboard);

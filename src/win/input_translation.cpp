@@ -70,8 +70,9 @@ void InputTranslation::cancel() {
 void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTranslationProfile& service,
                            const NamedTranslationProfile* backup, int target, std::wstring_view style, std::stop_token stop) {
     if (stop.stop_requested()) { outcome_ = Outcome::Canceled; return; }
-    const auto selection = editable_input(foreground, focused_control);
-    if (!selection) { outcome_ = Outcome::Unavailable; return; }
+    bool privacy_blocked{};
+    const auto selection = editable_input(foreground, focused_control, &privacy_blocked);
+    if (!selection) { outcome_ = privacy_blocked ? Outcome::PrivateWindow : Outcome::Unavailable; return; }
     const auto original = selection->source();
     if (original.find_first_not_of(L" \t\r\n") == original.npos) { outcome_ = Outcome::Unavailable; return; }
     if (original.size() > translation_text_limit) { outcome_ = Outcome::TooLong; return; }
@@ -116,6 +117,7 @@ void InputTranslation::finish(TranslationHistory& history) {
         notice(L"已保留撤销记录。译文也在翻译历史中。",
                L"Undo history preserved. Translation saved in history.", false); break;
     case Outcome::Canceled: dismiss(); break;
+    case Outcome::PrivateWindow: notice(L"隐私保护已跳过此窗口。", L"Text access skipped for privacy.", false); break;
     case Outcome::Unavailable: notice(L"请在支持的可编辑输入框内使用。", L"Use this shortcut in a supported editable field.", false); break;
     case Outcome::TooLong: notice(L"文字太长，请选中一段再试。", L"Select a shorter passage and try again.", false); break;
     case Outcome::Changed: notice(L"输入框或选区有变化。", L"The source field or selection changed.", false); break;
