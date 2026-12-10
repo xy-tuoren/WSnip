@@ -86,3 +86,7 @@ Remove-Item Env:WSNIP_DESKTOP_TESTS
 提交 `cf13b56` 的 x64 和 ARM64 各通过 16 项自动测试，6 项前台桌面测试按配置跳过。x64 便携包在 Windows 10 x64（19045）桌面待机 24 秒，进程 CPU 累计计时无增量，私有工作集约 1.43 MiB，总工作集约 9.61 MiB。区域热键到覆盖层获得焦点首次 114 ms，随后 20 次中位数 95 ms、P95 96 ms。[Windows CI 运行记录](https://github.com/xy-tuoren/WSnip/actions/runs/48485927701)
 
 提交 `4cf326f` 的 x64 和 ARM64 各通过 16 项自动测试，6 项前台桌面测试按配置跳过。两种便携包均已下载并核对架构，EXE 分别约 3.31 MiB 和 3.17 MiB。x64 包在 Windows 10 x64（19045）桌面待机 24 秒，进程 CPU 累计计时无增量，私有工作集约 1.37 MiB，总工作集约 9.55 MiB。区域热键到覆盖层获得焦点首次 98 ms，随后 20 次中位数 95 ms、P95 96 ms。[Windows CI 运行记录](https://github.com/xy-tuoren/WSnip/actions/runs/48489658209)
+
+提交 `a1ead6e` 的 x64 和 ARM64 各通过 16 项自动测试，6 项前台桌面测试按配置跳过。两种便携包均已校验架构和压缩包完整性，EXE 分别约 3.32 MiB 和 3.17 MiB。[Windows CI 运行记录](https://github.com/xy-tuoren/WSnip/actions/runs/48493944284)
+
+在 Windows 10 x64（19045）桌面使用 `a1ead6e` 的 x64 CI 便携包，对同一托盘进程执行三次 MP4 和两次 GIF 区域录屏。其中一次 MP4 打开裁剪窗口后关闭，其余四次取消。每次退出后测试目录均为空。最后一次退出约半秒时，私有提交内存为 40.23 MiB。回到托盘 15 秒后降至 13.67 MiB，高于刚启动时的 1.96 MiB。同期总工作集从 79.38 MiB 降至 52.88 MiB，启动时为 9.60 MiB。15 秒内 CPU 计时无增量，GDI 和 USER 句柄数保持在 25 和 17。录屏与裁剪退出后的主进程内存驻留仍需压低。
