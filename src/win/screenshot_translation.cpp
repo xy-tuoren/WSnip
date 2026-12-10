@@ -237,9 +237,9 @@ ScreenshotTranslation translate_screenshot(const Image& image, const Translation
     renderer.reset();
     output.service = translations.result;
     if (translations.result.status != TranslateStatus::Complete || stop.stop_requested()) return output;
-    output.source = {OcrStatus::Complete, {}, std::move(recognition.table)};
-    output.source.lines.reserve(blocks.size());
-    for (const auto& block : blocks) output.source.lines.push_back({block.bounds, block.text});
+    // Review reuses the original line geometry even when several lines share one translation patch.
+    for (auto& line : recognition.lines) line.words = std::vector<OcrWord>{};
+    output.source = std::move(recognition);
     for (const auto& text : translations.blocks) {
         if (!output.text.empty()) output.text += L"\r\n\r\n";
         output.text += text;

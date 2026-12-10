@@ -155,8 +155,13 @@ void OcrWindow::toggle_translation() {
 void OcrWindow::layout_translation(Rect area) {
     const int gap = dip(6, dpi_), row = dip(27, dpi_);
     const int toggle_width = std::min(dip(126, dpi_), area.width() * 3 / 5);
+    const int merge_width = std::min(dip(139, dpi_), area.width() * 3 / 5);
+    const bool stack_header = area.width() < dip(84, dpi_) + merge_width + toggle_width + gap * 2;
+    const int merge_right = stack_header ? area.right : area.right - toggle_width - gap;
+    place(text_label_, {area.left, area.top, merge_right - merge_width - gap, area.top + row});
+    place(merge_paragraphs_, {merge_right - merge_width, area.top, merge_right, area.top + row});
+    if (stack_header) area.top += row + gap;
     place(translation_toggle_, {area.right - toggle_width, area.top, area.right, area.top + row});
-    place(text_label_, {area.left, area.top, area.right - toggle_width - gap, area.top + row});
     area.top += row + gap;
     if (!translation_visible_) { place(text_, area); return; }
 
@@ -265,8 +270,12 @@ void OcrWindow::seed_translation(ScreenshotTranslationReview seed) {
 
 void OcrWindow::start_automatic_translation() {
     // The previous capture's canceled worker retains ownership of its updates until it joins.
-    if (automatic_translation_ != AutomaticTranslation::Ready || translation_worker_.joinable()) return;
-    automatic_translation_ = AutomaticTranslation::None;
+    if (translation_worker_.joinable() || (automatic_translation_ != AutomaticTranslation::ReadyDefault &&
+        automatic_translation_ != AutomaticTranslation::ReadySelected)) return;
+    if (std::exchange(automatic_translation_, AutomaticTranslation::None) == AutomaticTranslation::ReadySelected) {
+        start_translation();
+        return;
+    }
     const auto& profile = prefs_.translation_profiles.default_service().connection;
     const auto service = std::ranges::find_if(translation_services_, [&](const GUID& id) {
         return IsEqualGUID(id, profile.credential_scope);

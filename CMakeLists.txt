@@ -323,6 +323,8 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipOcrReviewTests COMMAND WSnipOcrReviewTests)
     set_tests_properties(WSnipOcrReviewTests PROPERTIES TIMEOUT 55 SKIP_RETURN_CODE 77 LABELS desktop)
+    add_test(NAME WSnipOcrReviewMessageTests COMMAND WSnipOcrReviewTests --messages-only)
+    set_tests_properties(WSnipOcrReviewMessageTests PROPERTIES TIMEOUT 55)
 endif()
 
 foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests)

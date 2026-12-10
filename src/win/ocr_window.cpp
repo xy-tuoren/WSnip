@@ -34,8 +34,10 @@ Rect compact_frame(Point anchor, int dpi) {
 }
 } // namespace
 
-OcrWindow::OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, OcrMode mode, ReviewAction review_action)
-    : host_(host), prefs_(prefs), notice_(notice), mode_(mode), review_action_(std::move(review_action)) {}
+OcrWindow::OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, OcrTextFlow& preferred_flow,
+                     OcrMode mode, ReviewAction review_action)
+    : host_(host), prefs_(prefs), notice_(notice), preferred_flow_(preferred_flow), mode_(mode),
+      review_action_(std::move(review_action)) {}
 
 OcrWindow::~OcrWindow() {
     if (reviewing_ && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
@@ -114,6 +116,8 @@ bool OcrWindow::create(Point anchor) {
         formula_preview_ = create_child(L"STATIC", prefs_.label(L"公式预览 · 方向键滚动", L"Formula preview · arrow keys scroll"),
             SS_NOTIFY | WS_TABSTOP | WS_HSCROLL | WS_VSCROLL, 0, WS_EX_CLIENTEDGE);
     } else {
+        merge_paragraphs_ = create_child(L"BUTTON", prefs_.label(L"合并段落", L"Merge paragraphs"),
+                                        WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE, Button::MergeParagraphs);
         translation_toggle_ = create_child(L"BUTTON", prefs_.label(L"翻译对照", L"Translation pane"),
                                            WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE, Button::TranslationPane);
     }
@@ -140,7 +144,8 @@ bool OcrWindow::create(Point anchor) {
     close_ = create_child(L"BUTTON", prefs_.label(L"关闭", L"Close"), WS_VISIBLE | WS_TABSTOP, Button::Close);
     if (!engine_label_ || !engine_ || !recognize_ || !source_label_ || !preview_ || !text_label_ || !text_ ||
         !status_ || !copy_ || !copy_table_ || !codes_button_ || !review_ || !close_ ||
-        (formula ? (!formula_label_ || !formula_format_label_ || !formula_format_ || !math_.attach(formula_preview_, graphics_)) : !translation_toggle_) ||
+        (formula ? (!formula_label_ || !formula_format_label_ || !formula_format_ || !math_.attach(formula_preview_, graphics_))
+                 : (!merge_paragraphs_ || !translation_toggle_)) ||
         !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this)) ||
         !SetWindowSubclass(text_, text_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
     appearance();
@@ -152,6 +157,7 @@ void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool r
                         std::optional<ScreenshotTranslationReview> translation) {
     closing_ = false;
     const bool leaving_translation = std::exchange(screenshot_translation_entry_, translation_entry) && !translation_entry;
+    text_flow_ = translation_entry ? OcrTextFlow::Paragraphs : preferred_flow_;
     anchor_ = anchor;
     review_long_ = review_long;
     cancel_fade();
@@ -197,6 +203,7 @@ void OcrWindow::clear_result() {
     proxy_region_ = {};
     surface_.bitmap.Reset();
     recognized_ = {};
+    remote_transcript_ = {};
     result_ = {};
     line_offsets_.clear();
     active_line_.reset();
@@ -207,6 +214,7 @@ void OcrWindow::clear_result() {
     SetWindowTextW(text_, L"");
     SendMessageW(text_, EM_EMPTYUNDOBUFFER, 0, 0);
     invalidate_translation();
+    sync_text_flow_control();
     if (mode_ == OcrMode::Formula) math_.set_source({});
     EnableWindow(copy_, FALSE);
     ShowWindow(copy_table_, SW_HIDE);
@@ -241,7 +249,7 @@ void OcrWindow::appearance() {
     DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    for (auto control : {engine_label_, engine_, recognize_, source_label_, preview_, text_label_, text_, status_,
+    for (auto control : {engine_label_, engine_, recognize_, source_label_, preview_, text_label_, merge_paragraphs_, text_, status_,
                          copy_, copy_table_, codes_button_, review_, close_, pin_.control(), translation_toggle_,
                          from_label_, from_, to_label_, to_, service_label_, services_, translate_, translation_label_,
                          translation_edit_, copy_translation_, read_source_, read_translation_, translation_settings_,
@@ -317,6 +325,7 @@ void OcrWindow::layout() {
 }
 
 void OcrWindow::show_review() {
+    const bool was_reviewing = reviewing_;
     const bool visible_review = reviewing_ && IsWindowVisible(window_);
     reviewing_ = true;
     reload_pin();
@@ -343,6 +352,12 @@ void OcrWindow::show_review() {
         for (auto control : {formula_label_, formula_preview_, formula_format_label_, formula_format_}) ShowWindow(control, SW_SHOWNA);
     } else {
         SendMessageW(text_, EM_SETREADONLY, worker_.joinable(), 0);
+        if (!was_reviewing && !screenshot_translation_entry_) {
+            text_flow_ = preferred_flow_;
+            if (!recognized_.empty() && !worker_.joinable()) reflow_text_result();
+        }
+        sync_text_flow_control();
+        ShowWindow(merge_paragraphs_, SW_SHOWNA);
         ShowWindow(translation_toggle_, SW_SHOWNA);
     }
     if (table_ready_) {
@@ -452,14 +467,15 @@ void OcrWindow::select_text_line() {
 
 void OcrWindow::text_changed() {
     if (mode_ == OcrMode::Formula) { update_formula_preview(); return; }
-    if (!reviewing_) return;
+    if (!reviewing_ || setting_recognized_text_) return;
     const auto length = static_cast<size_t>(GetWindowTextLengthW(text_));
     EnableWindow(copy_, length != 0);
-    const bool matches = !line_offsets_.empty() && length == recognized_.size() && read_text(text_) == recognized_;
+    const bool matches = !recognized_.empty() && length == recognized_.size() && read_text(text_) == recognized_;
     if (std::exchange(draft_matches_recognition_, matches) && !matches) {
         active_line_.reset();
         InvalidateRect(preview_, nullptr, FALSE);
     }
+    sync_text_flow_control();
     const bool had_translation = translation_ready() ||
         (translation_worker_.joinable() && !translation_worker_.get_stop_token().stop_requested());
     stop_speech();
@@ -732,6 +748,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             case Button::Codes: show_codes(); return 0;
             case Button::Review: request_review(); return 0;
             case Button::Recognize: recognize_again(); return 0;
+            case Button::MergeParagraphs: toggle_text_flow(); return 0;
             case Button::TranslationPane: toggle_translation(); return 0;
             case Button::Translate: start_translation(); return 0;
             case Button::CopyTranslation: copy_translation(false); return 0;

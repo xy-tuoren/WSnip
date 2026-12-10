@@ -353,6 +353,11 @@ void ocr_geometry() {
         check(paragraphs.substr(offsets[i], paragraph_lines[i].text.size()) == paragraph_lines[i].text,
               "Merged OCR keeps each original line selectable");
     }
+    check(merge_ocr_transcript(L"A long wrapped para-\r\ngraph follows.\n\n中文\r换行\r\n1. Numbered item") ==
+          L"A long wrapped paragraph follows.\r\n\r\n中文换行\r\n\r\n1. Numbered item",
+          "Cloud OCR merges prose and keeps blank lines, list breaks and native newlines");
+    const std::wstring literal = L"Name\tCount\r\nSample\t12\r\n```cpp\r\n    int x;\r\n\r\n    int y;\r\n```";
+    check(merge_ocr_transcript(literal) == literal, "Cloud OCR keeps TSV and fenced code lines intact");
     const Point viewport{420, 400};
     check(ocr_preview_region({600, 8400}, viewport, {0, 0}) == Rect{0, 0, 600, 571}, "long preview starts at the top");
     const auto end = ocr_preview_region({600, 8400}, viewport, {300, 8399});

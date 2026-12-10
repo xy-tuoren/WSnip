@@ -37,6 +37,7 @@ bool ocr_paragraph_continues(Rect previous, Rect next);
 std::wstring_view ocr_soft_line_separator(wchar_t previous, wchar_t next);
 std::wstring join_ocr_lines(std::span<const OcrLine> lines, OcrTextFlow flow = OcrTextFlow::Lines,
                             std::vector<size_t>* line_offsets = nullptr);
+std::wstring merge_ocr_transcript(std::wstring_view transcript);
 bool review_ocr(OcrPresentation presentation, Point image, Point monitor, bool alternate);
 
 } // namespace wsnip

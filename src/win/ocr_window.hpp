@@ -24,7 +24,7 @@ inline constexpr UINT ocr_translation_done = WM_APP + 74;
 class OcrWindow {
 public:
     using ReviewAction = std::function<OcrWindow&(OcrWindow&)>;
-    OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, OcrMode mode = OcrMode::Text,
+    OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, OcrTextFlow& preferred_flow, OcrMode mode = OcrMode::Text,
               ReviewAction review_action = {});
     ~OcrWindow();
     static bool wants_review(const Preferences& prefs, const Image& image, Point anchor, bool alternate, OcrMode mode);
@@ -46,9 +46,9 @@ private:
     static constexpr int translation_minimum_height = 470;
     enum Button { Copy = 1, Review, Close, CopyTable, Codes, FormulaFormat, Engine, Recognize, PinWindow,
                   TranslationPane, Translate, CopyTranslation, TranslationFrom, TranslationTo, TranslationService,
-                  TranslationSettings, ReadSource, ReadTranslation, ResultService, ComparisonService };
+                  TranslationSettings, ReadSource, ReadTranslation, ResultService, ComparisonService, MergeParagraphs };
     enum class SpeechPart { None, Source, Translation };
-    enum class AutomaticTranslation { None, AfterRecognition, Ready };
+    enum class AutomaticTranslation { None, AfterRecognition, ReadyDefault, ReadySelected };
     using RemoteEngine = std::variant<TranslationProfile, FormulaService, OcrServiceSelection>;
     struct RecognitionResult {
         OcrResult offline;
@@ -99,7 +99,11 @@ private:
     void show_progress();
     void ready();
     void finish_result(RecognitionResult completed);
-    void set_text_result(std::wstring text, OcrResult result = {}, std::vector<size_t> line_offsets = {});
+    OcrTextFlow displayed_flow(bool table) const;
+    void sync_text_flow_control();
+    void toggle_text_flow();
+    bool reflow_text_result();
+    void set_text_result(std::wstring text, std::vector<size_t> line_offsets = {});
     void finish_offline(OcrResult result);
     void finish_remote(VisionResult result);
     void copy_result(bool selection);
@@ -134,6 +138,7 @@ private:
     HWND host_;
     const Preferences& prefs_;
     BriefNotice& notice_;
+    OcrTextFlow& preferred_flow_;
     OcrMode mode_;
     ReviewAction review_action_;
     ResultWindowPin pin_;
@@ -144,6 +149,7 @@ private:
     HWND source_label_{};
     HWND preview_{};
     HWND text_label_{};
+    HWND merge_paragraphs_{};
     HWND formula_label_{};
     HWND formula_preview_{};
     HWND formula_format_label_{};
@@ -176,6 +182,7 @@ private:
     Point preview_center_;
     std::vector<size_t> line_offsets_;
     std::wstring recognized_;
+    std::wstring remote_transcript_;
     OcrResult result_;
     std::vector<BarcodeHit> codes_;
     std::vector<RemoteEngine> engines_;
@@ -193,12 +200,14 @@ private:
     SpeechPlayback speech_;
     SpeechPart speaking_{SpeechPart::None};
     AutomaticTranslation automatic_translation_{AutomaticTranslation::None};
+    OcrTextFlow text_flow_{OcrTextFlow::Lines};
     ULONGLONG started_{};
     ULONGLONG fade_deadline_{};
     int dpi_{96};
     int wheel_remainder_{};
     bool panoramic_{};
     bool draft_matches_recognition_{};
+    bool setting_recognized_text_{};
     bool translation_visible_{};
     bool screenshot_translation_entry_{};
     bool translation_notified_{};

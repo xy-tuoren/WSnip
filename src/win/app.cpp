@@ -191,6 +191,7 @@ private:
     ShelfEdge shelf_edge_;
     ShelfTrigger shelf_trigger_{ShelfTrigger::Manual};
     std::unique_ptr<CollageStudio> collage_;
+    OcrTextFlow ocr_text_flow_{OcrTextFlow::Lines};
     std::unique_ptr<OcrWindow> ocr_;
     std::unique_ptr<OcrWindow> formula_;
     std::unique_ptr<OcrWindow> silent_ocr_;
@@ -1035,7 +1036,7 @@ bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode) {
     if (slot) return slot->open(std::move(image), where, alternate);
     OcrWindow::ReviewAction review_action;
     if (!review) review_action = [this](OcrWindow& compact) -> OcrWindow& { return review_silent_ocr(compact); };
-    auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, mode, std::move(review_action));
+    auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, ocr_text_flow_, mode, std::move(review_action));
     if (!window->open(std::move(image), where, alternate)) return false;
     slot = std::move(window);
     return true;
@@ -1044,7 +1045,7 @@ bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode) {
 bool App::open_screenshot_translation(Image image, Point where, std::optional<ScreenshotTranslationReview> seed) {
     if (image.empty() || popup_ || long_shot_ || recording_ || countdown_ || reporting_) return false;
     if (ocr_) return ocr_->open_translation(std::move(image), where, std::move(seed));
-    auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_);
+    auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, ocr_text_flow_);
     if (!window->open_translation(std::move(image), where, std::move(seed))) return false;
     ocr_ = std::move(window);
     return true;

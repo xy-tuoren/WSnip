@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <future>
 #include <oleacc.h>
+#include <utility>
 
 namespace {
 using namespace wsnip;
@@ -89,7 +90,22 @@ void name(HWND control, std::wstring_view expected) {
     check(matches, "Expose a localized accessible name");
 }
 
-Image sample(std::wstring text) {
+void merge_state(HWND control, bool checked) {
+    check(SendMessageW(control, BM_GETCHECK, 0, 0) == (checked ? BST_CHECKED : BST_UNCHECKED),
+          "Reflect the selected paragraph layout on the native button");
+    ComPtr<IAccessible> accessible;
+    check(SUCCEEDED(AccessibleObjectFromWindow(control, OBJID_CLIENT, IID_IAccessible,
+        reinterpret_cast<void**>(accessible.GetAddressOf()))), "Expose the merge layout button through MSAA");
+    VARIANT self{}, state{};
+    self.vt = VT_I4;
+    self.lVal = CHILDID_SELF;
+    const bool matches = SUCCEEDED(accessible->get_accState(self, &state)) && state.vt == VT_I4 &&
+        ((state.lVal & (STATE_SYSTEM_CHECKED | STATE_SYSTEM_PRESSED)) != 0) == checked;
+    VariantClear(&state);
+    check(matches, "Expose the paragraph layout state through MSAA");
+}
+
+Image sample(std::wstring text, std::wstring_view second = {}) {
     Image base(590, 250, 0xffffffffu);
     Graphics graphics;
     check(graphics.open(), "Create the OCR fixture image");
@@ -101,7 +117,20 @@ Image sample(std::wstring text) {
     mark.size = 34;
     mark.color = 0xff141414u;
     marks.push(std::move(mark));
+    if (!second.empty()) {
+        Mark continuation;
+        continuation.tool = Tool::Text;
+        continuation.text = second;
+        continuation.from = continuation.to = {40, 68};
+        continuation.size = 34;
+        continuation.color = 0xff141414u;
+        marks.push(std::move(continuation));
+    }
     return render_export(graphics, base, base.bounds(), marks);
+}
+
+Image wrapped_sample() {
+    return sample(L"Windows keeps selected text", L"available during review.");
 }
 
 void set_text(HWND editor, std::wstring_view text) {
@@ -129,25 +158,35 @@ void verify_controls(OcrWindow& panel, bool chinese, int simulate_dpi = 0) {
     const auto source = child(window, L"Edit");
     const auto result = child(window, L"Edit", nullptr, source);
     const auto toggle = child(window, L"Button", chinese ? L"翻译对照" : L"Translation pane");
+    const auto merge = child(window, L"Button", chinese ? L"合并段落" : L"Merge paragraphs");
     const auto providers = child(window, L"ComboBox", nullptr, child(window, L"ComboBox", nullptr,
         child(window, L"ComboBox", nullptr, child(window, L"ComboBox"))));
     name(source, chinese ? L"识字结果" : L"Source text");
     name(result, chinese ? L"译文" : L"Translation");
     name(toggle, chinese ? L"翻译对照" : L"Translation pane");
+    name(merge, chinese ? L"合并段落" : L"Merge paragraphs");
     name(providers, chinese ? L"服务" : L"Service");
     check(SendMessageW(toggle, BM_GETCHECK, 0, 0) == BST_CHECKED, "Expose an active translation pane toggle");
+    const auto bounds_of = [](HWND control) { RECT box{}; GetWindowRect(control, &box); return rect(box); };
+    const auto merge_box = bounds_of(merge);
+    check(intersect(merge_box, bounds_of(toggle)).empty() && intersect(merge_box, bounds_of(source)).empty() &&
+          intersect(merge_box, bounds_of(child(window, L"Static", chinese ? L"识字结果" : L"Source text"))).empty(),
+          "Fit both localized header buttons and the source label without overlap");
 }
 
 void review(HWND owner, Point anchor, bool chinese) {
     const auto language = [chinese](const wchar_t* zh, const wchar_t* en) { return chinese ? zh : en; };
-    auto first = sample(L"WINDOWS SCREEN CAPTURE");
+    auto first = wrapped_sample();
     auto replacement = sample(L"DESKTOP TOOLS");
     const auto fixture_ocr = [](const Image& image) {
         return std::async(std::launch::async, [&] { return recognize_text(image); }).get();
     };
     const auto first_result = fixture_ocr(first);
     const auto first_text = join_ocr_lines(first_result.lines), replacement_text = join_ocr_lines(fixture_ocr(replacement).lines);
-    check(!first_text.empty() && !replacement_text.empty() && first_text != replacement_text, "Require two distinct Windows OCR results");
+    std::vector<size_t> merged_offsets;
+    const auto merged_text = join_ocr_lines(first_result.lines, OcrTextFlow::Paragraphs, &merged_offsets);
+    check(first_result.lines.size() == 2 && !first_result.table && first_text != merged_text &&
+          merged_text.find(L'\n') == merged_text.npos && !replacement_text.empty(), "Recognize two adjacent lines as wrapped prose");
     std::atomic<int> release{};
     const auto chunk = [](SOCKET socket, std::string_view content) {
         return write_all(socket, "data: {\"choices\":[{\"delta\":{\"content\":" + quote_json_utf8(content) + "}}]}\n\n");
@@ -160,6 +199,10 @@ void review(HWND owner, Point anchor, bool chinese) {
         chunk(socket, "\nSecond line");
         write_all(socket, "data: [DONE]\n\n");
     }, [](std::string_view request) { return request.find("Edited draft") != request.npos; }});
+    if (!chinese) exchanges.push_back({[&](SOCKET socket) {
+        if (write_all(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n") &&
+            chunk(socket, "Cloud recognition wraps\nthis source line.")) write_all(socket, "data: [DONE]\n\n");
+    }, [](std::string_view request) { return request.find("data:image/png;base64,") != request.npos; }});
     LoopbackHttp server(std::move(exchanges));
     Preferences prefs;
     prefs.language = chinese ? Language::Chinese : Language::English;
@@ -171,11 +214,13 @@ void review(HWND owner, Point anchor, bool chinese) {
     service.connection.endpoint = server.origin() + L"/v1";
     service.connection.model = L"fixture";
     BriefNotice notice;
-    check(set_result_window_pinned(ResultWindowKind::Ocr, true), "Keep the test review open when copying");
-    OcrWindow panel(owner, prefs, notice);
+    OcrTextFlow preferred_flow = OcrTextFlow::Lines;
+    OcrWindow panel(owner, prefs, notice, preferred_flow);
     check(panel.open(std::move(first), anchor, false), "Open normal OCR review");
     const auto window = panel.window();
     const auto editor = child(window, L"Edit");
+    const auto merge = child(window, L"Button", language(L"合并段落", L"Merge paragraphs"));
+    const auto toggle = child(window, L"Button", language(L"翻译对照", L"Translation pane"));
     const auto recognized = [&] { return caption(editor) == first_text && !(GetWindowLongPtrW(editor, GWL_STYLE) & ES_READONLY); };
     SetForegroundWindow(window);
     if (GetForegroundWindow() != window) {
@@ -199,22 +244,51 @@ void review(HWND owner, Point anchor, bool chinese) {
     RECT frame{};
     GetClientRect(preview, &frame);
     const auto image = aspect_fit_rect(rect(frame).inflated(-dip(5, dpi)), {590, 250});
-    const auto line = handle_point(first_result.lines.front().bounds, Handle::None);
-    const auto click_line = [&] {
+    const auto select_line = [&](size_t index) {
+        const auto line = handle_point(first_result.lines[index].bounds, Handle::None);
         SendMessageW(editor, EM_SETSEL, 0, 0);
         SendMessageW(preview, WM_LBUTTONUP, 0, MAKELPARAM(image.left + line.x * image.width() / 590,
                                                         image.top + line.y * image.height() / 250));
         DWORD start{}, end{};
         SendMessageW(editor, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
-        return end - start;
+        return std::pair{start, end};
     };
+    const auto click_line = [&] { const auto [start, end] = select_line(0); return end - start; };
     check(click_line() == first_result.lines.front().text.size(), "Link the recognized line to the source preview");
+    merge_state(merge, false);
+    SetFocus(toggle);
+    key(VK_TAB, VK_SHIFT);
+    check(wait_for(panel, [&] { return GetFocus() == merge; }), "Reach the paragraph button from the native Tab order");
+    key(VK_SPACE);
+    check(wait_for(panel, [&] { return caption(editor) == merged_text; }) && preferred_flow == OcrTextFlow::Paragraphs,
+          "Merge a wrapped OCR result by keyboard and remember the selected layout");
+    merge_state(merge, true);
+    const auto preview_follows = [&](size_t second_offset) {
+        select_line(0);
+        ValidateRect(preview, nullptr);
+        SendMessageW(editor, EM_SETSEL, second_offset, second_offset);
+        SendMessageW(editor, WM_KEYUP, VK_RIGHT, 0);
+        return GetUpdateRect(preview, nullptr, FALSE) != FALSE;
+    };
+    check(preview_follows(merged_offsets[1]), "Moving the caret to the merged second line refreshes the original-image outline");
+    const auto [merged_start, merged_end] = select_line(1);
+    check(merged_start == merged_offsets[1] && merged_end - merged_start == first_result.lines[1].text.size(),
+          "Select exactly the clicked source line inside the merged paragraph");
+    SendMessageW(merge, BM_CLICK, 0, 0);
+    const auto [restored_start, restored_end] = select_line(1);
+    check(recognized() && restored_start == first_result.lines[0].text.size() + 2 &&
+          restored_end - restored_start == first_result.lines[1].text.size() && preferred_flow == OcrTextFlow::Lines,
+          "Restore the original line breaks and matching offsets from the cache");
+    check(preview_follows(restored_start), "Restore text-to-image highlighting in the original line layout");
+    merge_state(merge, false);
     auto edited_line = first_text;
     edited_line.front() = edited_line.front() == L'X' ? L'Y' : L'X';
     set_text(editor, edited_line);
-    check(click_line() == 0, "Avoid stale image offsets after a same-length edit");
+    check(click_line() == 0 && !IsWindowEnabled(merge) && caption(editor) == edited_line,
+          "Keep the edited source and suspend image offsets and reflow");
     key('Z', VK_CONTROL);
-    check(wait_for(panel, recognized) && click_line() == first_result.lines.front().text.size(), "Undo restores recognition alignment");
+    check(wait_for(panel, recognized) && IsWindowEnabled(merge) && click_line() == first_result.lines.front().text.size(),
+          "Undo restores recognition alignment and the paragraph control");
     SetFocus(editor);
     set_text(editor, L"Edited draft");
     check(caption(editor) == L"Edited draft", "Use the live edited text");
@@ -225,7 +299,6 @@ void review(HWND owner, Point anchor, bool chinese) {
     check(wait_for(panel, recognized), "Use native Ctrl+Z to undo OCR text edits");
     set_text(editor, L"Edited draft");
     SetWindowPos(window, nullptr, 0, 0, dip(455, dpi), dip(300, dpi), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    const auto toggle = child(window, L"Button", language(L"翻译对照", L"Translation pane"));
     SetFocus(toggle);
     key(VK_SPACE);
     check(wait_for(panel, [&] { return SendMessageW(toggle, BM_GETCHECK, 0, 0) == BST_CHECKED; }), "Expand translation by keyboard");
@@ -269,6 +342,18 @@ void review(HWND owner, Point anchor, bool chinese) {
           "Reuse the window and discard translation from a replaced screenshot");
     SendMessageW(toggle, BM_CLICK, 0, 0);
     check(!IsWindowVisible(result) && caption(editor) == replacement_text, "Collapse the translation pane without losing the source");
+    if (!chinese) {
+        const auto engine = child(window, L"ComboBox");
+        check(SendMessageW(engine, CB_SETCURSEL, 1, 0) == 1, "Select the loopback image recognition model");
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(engine), CBN_SELCHANGE), reinterpret_cast<LPARAM>(engine));
+        SendMessageW(child(window, L"Button", L"Send image"), BM_CLICK, 0, 0);
+        constexpr auto transcript = L"Cloud recognition wraps\r\nthis source line.";
+        check(wait_for(panel, [&] { return caption(editor) == transcript; }), "Display the cloud OCR transcript as original lines");
+        SendMessageW(merge, BM_CLICK, 0, 0);
+        check(caption(editor) == L"Cloud recognition wraps this source line.", "Merge cached cloud OCR without line geometry");
+        SendMessageW(merge, BM_CLICK, 0, 0);
+        check(caption(editor) == transcript && server.request_count() == 4, "Restore the cached cloud OCR without uploading again");
+    }
 }
 
 void screenshot_translation_review(HWND owner, Point anchor) {
@@ -318,7 +403,8 @@ void screenshot_translation_review(HWND owner, Point anchor) {
         {L"Primary fixture", {true, primary.origin() + L"/v1", L"fixture", TranslationProtocol::ChatCompletions, {1, 0, 0, {}}}},
         {L"Secondary fixture", {true, secondary.origin() + L"/v1", L"fixture", TranslationProtocol::ChatCompletions, {2, 0, 0, {}}}}};
     BriefNotice notice;
-    OcrWindow panel(owner, prefs, notice);
+    OcrTextFlow preferred_flow = OcrTextFlow::Lines;
+    OcrWindow panel(owner, prefs, notice, preferred_flow);
     check(panel.open_translation(image, anchor), "Open screenshot translation while ordinary OCR is set to silent");
     const auto window = panel.window();
     const auto source = child(window, L"Edit");
@@ -424,11 +510,109 @@ void screenshot_translation_review(HWND owner, Point anchor) {
           primary.request_count() == 3 && secondary.request_count() == 2,
           "Disabled, invalid, and closed reviews send no automatic requests");
 }
+
+void reflow_translation(HWND owner, Point anchor) {
+    const auto image = wrapped_sample();
+    const auto ocr = std::async(std::launch::async, [&] { return recognize_text(image); }).get();
+    const auto original = join_ocr_lines(ocr.lines);
+    const auto merged = join_ocr_lines(ocr.lines, OcrTextFlow::Paragraphs);
+    check(!original.empty() && merged != original, "Provide two distinct source layouts for translation");
+
+    std::atomic<bool> release{};
+    const auto answer = [](SOCKET socket, std::string_view text) {
+        return write_all(socket, "data: {\"choices\":[{\"delta\":{\"content\":" + quote_json_utf8(text) + "}}]}\n\n");
+    };
+    const auto response = [&](std::wstring_view source, const char* result, bool pause = false) {
+        return LoopbackHttp::Exchange{[&, result, pause](SOCKET socket) {
+            if (!write_all(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n") ||
+                !answer(socket, result)) return;
+            if (pause) {
+                for (int i = 0; i < 400 && !release; ++i) std::this_thread::sleep_for(10ms);
+                answer(socket, "Stale completion");
+            }
+            write_all(socket, "data: [DONE]\n\n");
+        }, [content = quote_json_utf8(utf8_from_wide(source))](std::string_view request) {
+            return request.find(content) != request.npos;
+        }};
+    };
+    LoopbackHttp server(std::vector<LoopbackHttp::Exchange>{
+        response(merged, "Merged result"), response(original, "Old layout", true),
+        response(merged, "Current layout"), response(original, "Preserved result"),
+    });
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.ocr_presentation = OcrPresentation::Review;
+    prefs.ocr_language = OcrLanguage::Profile;
+    auto& profile = prefs.translation_profiles.entries.front().connection;
+    profile.enabled = true;
+    profile.endpoint = server.origin() + L"/v1";
+    profile.model = L"fixture";
+    BriefNotice notice;
+    OcrTextFlow preferred_flow = OcrTextFlow::Lines;
+
+    {
+        OcrWindow panel(owner, prefs, notice, preferred_flow);
+        check(panel.open_translation(image, anchor), "Open dedicated translation with a multi-line source");
+        const auto window = panel.window();
+        const auto source = child(window, L"Edit");
+        const auto result = child(window, L"Edit", nullptr, source);
+        const auto copy = child(window, L"Button", L"Copy translation");
+        const auto flow = child(window, L"Button", L"Merge paragraphs");
+        const auto complete = [&](std::wstring_view text) { return IsWindowEnabled(copy) && caption(result) == text; };
+        if (!wait_for(panel, [&] { return complete(L"Merged result"); }) || caption(source) != merged ||
+            preferred_flow != OcrTextFlow::Lines) {
+            std::fprintf(stderr, "Paragraph review source [%ls], expected [%ls], result [%ls], requests %zu\n",
+                         caption(source).c_str(), merged.c_str(), caption(result).c_str(), server.request_count());
+            check(false, "Dedicate a merged layout to screenshot translation without altering the OCR preference");
+        }
+        merge_state(flow, true);
+        SendMessageW(flow, BM_CLICK, 0, 0);
+        check(wait_for(panel, [&] { return caption(result) == L"Old layout"; }) && caption(source) == original &&
+              !IsWindowEnabled(copy), "Submit the original line layout to the existing service");
+        // Hold completion so three quick changes can only submit once, using the latest layout.
+        for (int i = 0; i < 3; ++i) SendMessageW(flow, BM_CLICK, 0, 0);
+        const bool waited = caption(source) == merged && caption(result).empty() && server.request_count() == 2;
+        release = true;
+        check(waited && wait_for(panel, [&] { return complete(L"Current layout"); }) && server.request_count() == 3,
+              "Ignore the canceled result and submit only the latest layout after the previous worker joins");
+    }
+
+    OcrWindow ordinary(owner, prefs, notice, preferred_flow);
+    check(ordinary.open(image, anchor, false), "Reopen ordinary OCR");
+    const auto window = ordinary.window();
+    const auto source = child(window, L"Edit");
+    const auto flow = child(window, L"Button", L"Merge paragraphs");
+    check(wait_for(ordinary, [&] { return caption(source) == merged; }) && preferred_flow == OcrTextFlow::Paragraphs,
+          "Remember the layout across OCR windows");
+    SendMessageW(child(window, L"Button", L"Translation pane"), BM_CLICK, 0, 0);
+    SendMessageW(flow, BM_CLICK, 0, 0);
+    const auto result = child(window, L"Edit", nullptr, source);
+    check(caption(source) == original && caption(result).empty() &&
+          !wait_for(ordinary, [&] { return server.request_count() > 3; }, 200),
+          "Keep ordinary OCR manual when the layout changes before the first translation");
+
+    ScreenshotTranslationReview seed{ocr, L"Cached in-place translation", profile.credential_scope, L"Fixture", 1};
+    check(ordinary.open_translation(image, anchor, std::move(seed)) && caption(source) == merged &&
+          caption(result) == L"Cached in-place translation" && server.request_count() == 3,
+          "Use cached OCR lines and the completed in-place translation on entry");
+    SendMessageW(flow, BM_CLICK, 0, 0);
+    check(wait_for(ordinary, [&] { return caption(result) == L"Preserved result"; }) && caption(source) == original &&
+          server.request_count() == 4, "Retranslate the preserved line layout only after an explicit switch in the seeded review");
+}
 } // namespace
 
-int main() {
-    if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
-    if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) || FAILED(OleInitialize(nullptr))) return 1;
+int main(int argc, char* argv[]) {
+    const bool messages_only = argc == 2 && std::string_view(argv[1]) == "--messages-only";
+    if (!messages_only && !GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
+    if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) && !messages_only) {
+        std::fprintf(stderr, "Couldn't enable per-monitor DPI awareness (%lu)\n", GetLastError());
+        return 1;
+    }
+    const auto initialized = OleInitialize(nullptr);
+    if (FAILED(initialized)) {
+        std::fprintf(stderr, "Couldn't initialize OLE (0x%08lX)\n", static_cast<unsigned long>(initialized));
+        return 1;
+    }
     struct Ole { ~Ole() { OleUninitialize(); } } ole;
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return 1;
@@ -440,11 +624,16 @@ int main() {
                                           nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         check(owner != nullptr, "Create the test owner window");
         const auto anchor = handle_point(work_area(screen_cursor()), Handle::None);
-        review(owner, anchor, false);
-        review(owner, anchor, true);
-        screenshot_translation_review(owner, anchor);
+        check(set_result_window_pinned(ResultWindowKind::Ocr, true), "Keep the test review open when copying");
+        if (!messages_only) {
+            review(owner, anchor, false);
+            review(owner, anchor, true);
+            screenshot_translation_review(owner, anchor);
+        }
+        reflow_translation(owner, anchor);
         DestroyWindow(owner);
-        std::puts("OCR review passed editing, keyboard, MSAA, streaming, parallel results, automatic translation, cancellation and completed translation handoff");
+        std::puts(messages_only ? "OCR review passed paragraph layout, streaming, automatic translation and cached handoff via window messages"
+                               : "OCR review passed paragraph layout, editing, keyboard, MSAA, streaming, parallel results, automatic translation, cancellation and cached handoff");
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

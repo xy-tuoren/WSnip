@@ -107,6 +107,61 @@ std::wstring join_ocr_lines(std::span<const OcrLine> lines, OcrTextFlow flow, st
     return text;
 }
 
+std::wstring merge_ocr_transcript(std::wstring_view transcript) {
+    const auto trim = [](std::wstring_view line) {
+        const auto start = line.find_first_not_of(L" \t");
+        return start == line.npos ? std::wstring_view{} : line.substr(start, line.find_last_not_of(L" \t") - start + 1);
+    };
+    const auto starts_section = [](std::wstring_view line) {
+        const auto digits = line.find_first_not_of(L"0123456789");
+        const bool numbered = digits != line.npos && digits > 0 && digits + 1 < line.size() &&
+            (line[digits] == L'.' || line[digits] == L')') && line[digits + 1] == L' ';
+        return numbered || line.starts_with(L"- ") || line.starts_with(L"* ") || line.starts_with(L"+ ") ||
+            line.starts_with(L"• ") || line.starts_with(L"· ") || line.starts_with(L"#");
+    };
+    std::wstring merged;
+    std::vector<std::wstring_view> lines;
+    size_t widest = 12;
+    while (!transcript.empty()) {
+        const auto end = transcript.find_first_of(L"\r\n");
+        const auto line = transcript.substr(0, end);
+        lines.push_back(line);
+        widest = std::max(widest, trim(line).size());
+        if (end == transcript.npos) break;
+        transcript.remove_prefix(end + (transcript.substr(end).starts_with(L"\r\n") ? 2 : 1));
+    }
+    std::wstring_view fence;
+    size_t previous_width = 0;
+    bool blank = false, previous_verbatim = false;
+    for (const auto raw : lines) {
+        const auto line = trim(raw);
+        const bool fence_marker = line.starts_with(L"```") || line.starts_with(L"~~~");
+        const bool verbatim = !fence.empty() || fence_marker || raw.starts_with(L"    ") ||
+            raw.find(L'\t') != raw.npos || line.starts_with(L"|");
+        if (fence_marker) {
+            const auto marker = line.substr(0, 3);
+            if (fence.empty()) fence = marker;
+            else if (fence == marker) fence = {};
+        }
+        if (line.empty() && fence.empty()) { blank = true; continue; }
+        if (!merged.empty()) {
+            const bool short_sentence = previous_width * 5 < widest * 4 &&
+                std::wstring_view(L"。！？；：.!?;:").find(merged.back()) != std::wstring_view::npos;
+            if (blank) merged += L"\r\n\r\n";
+            else if (verbatim || previous_verbatim) merged += L"\r\n";
+            else if (starts_section(line) || short_sentence) merged += L"\r\n\r\n";
+            else if (merged.ends_with(L"-") && !merged.ends_with(L"--") && line.front() >= L'a' && line.front() <= L'z')
+                merged.pop_back();
+            else merged += ocr_soft_line_separator(merged.back(), line.front());
+        }
+        merged += verbatim ? raw : line;
+        previous_width = line.size();
+        blank = false;
+        previous_verbatim = verbatim;
+    }
+    return merged;
+}
+
 bool review_ocr(OcrPresentation presentation, Point image, Point monitor, bool alternate) {
     bool review = presentation == OcrPresentation::Review;
     if (presentation == OcrPresentation::Automatic) {
