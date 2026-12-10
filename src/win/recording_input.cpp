@@ -30,6 +30,8 @@ void RecordingSession::raw_input(HRAWINPUT input) {
         if (!(event.data.mouse.usButtonFlags & down)) return;
         const auto position = screen_cursor();
         if (!region_.contains(position)) return;
+        const auto hit = WindowFromPoint({position.x, position.y});
+        if (hit && GetAncestor(hit, GA_ROOTOWNER) == panel_) return;
         const auto time = worker_.elapsed();
         std::erase_if(clicks_, [time](const auto& click) { return time - click.time >= ripple_duration; });
         if (clicks_.size() == 12) clicks_.erase(clicks_.begin());

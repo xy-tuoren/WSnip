@@ -4,6 +4,25 @@
 
 namespace wsnip {
 
+Rect recording_panel_bounds(Rect region, Rect work, Point panel_size, int gap) {
+    const auto [width, height] = panel_size;
+    if (width <= 0 || height <= 0) return {};
+    if (region.empty() || work.empty() || width > work.width() || height > work.height()) return {};
+    const auto frame = region.inflated(gap);
+    const int x = std::clamp(region.right - width, work.left, work.right - width);
+    const int y = std::clamp(region.top, work.top, work.bottom - height);
+    const std::array anchors{Point{x, frame.bottom}, Point{x, frame.top - height},
+                            Point{frame.right, y}, Point{frame.left - width, y}};
+    for (const auto p : anchors) {
+        const Rect bounds{p.x, p.y, p.x + width, p.y + height};
+        if (intersect(bounds, work) == bounds && intersect(bounds, frame).empty()) return bounds;
+    }
+    // Full-screen and nearly full-screen regions need their controls inside the capture.
+    const int inner_x = std::clamp(std::min(region.right, work.right) - width - gap, work.left, work.right - width);
+    const int inner_y = std::clamp(std::max(region.top, work.top) + gap, work.top, work.bottom - height);
+    return {inner_x, inner_y, inner_x + width, inner_y + height};
+}
+
 Point recording_size(Point source, RecordingOptions options) {
     if (source.x < 2 || source.y < 2) return {};
     const bool gif = options.format == RecordingFormat::Gif;

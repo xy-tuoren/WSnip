@@ -4,6 +4,8 @@
 
 namespace wsnip {
 
+Rect recording_panel_bounds(Rect region, Rect work, Point panel_size, int gap);
+
 enum class RecordingFormat { Mp4, Gif };
 enum class RecordingQuality { Standard, High, Original };
 enum class RecordingAudio { None, System, Microphone, Both };

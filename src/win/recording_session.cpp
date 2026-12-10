@@ -56,18 +56,7 @@ std::filesystem::path reserve_recording_file(RecordingFormat format) {
 } // namespace
 
 Rect recording_controls_bounds(Rect region, Rect work, int dpi) {
-    const int width = dip(panel_width, dpi), height = dip(panel_height, dpi);
-    if (region.empty() || work.empty() || width > work.width() || height > work.height()) return {};
-    const auto frame = region.inflated(dip(9, dpi));
-    const int x = std::clamp(region.right - width, work.left, work.right - width);
-    const int y = std::clamp(region.top, work.top, work.bottom - height);
-    const std::array anchors{Point{x, frame.bottom}, Point{x, frame.top - height},
-                            Point{frame.right, y}, Point{frame.left - width, y}};
-    for (const auto p : anchors) {
-        const Rect bounds{p.x, p.y, p.x + width, p.y + height};
-        if (intersect(bounds, work) == bounds && intersect(bounds, frame).empty()) return bounds;
-    }
-    return {};
+    return recording_panel_bounds(region, work, {dip(panel_width, dpi), dip(panel_height, dpi)}, dip(9, dpi));
 }
 
 RecordingSession::RecordingSession(HWND host, Rect region, const Preferences& prefs)
@@ -124,13 +113,21 @@ bool RecordingSession::open() {
         prefs_.label(L"区域录屏", L"Region recording"), WS_POPUP | WS_CLIPCHILDREN,
         bounds.left, bounds.top, bounds.width(), bounds.height(), nullptr, nullptr, cls.hInstance, this);
     if (!panel_) return false;
-    set_excluded_from_capture(panel_);
+    const bool covers_capture = !intersect(bounds, region_).empty();
+    if (!SetWindowDisplayAffinity(panel_, WDA_EXCLUDEFROMCAPTURE) && covers_capture) return false;
     const auto rounded = CreateRoundRectRgn(0, 0, bounds.width() + 1, bounds.height() + 1, dip(15, dpi_), dip(15, dpi_));
     if (rounded && !SetWindowRgn(panel_, rounded, FALSE)) DeleteObject(rounded);
     background_ = CreateSolidBrush(rgb(palette_.panel));
     font_ = CreateFontW(-dip(12, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     if (!background_ || !build_controls() || !build_drawing_controls()) return false;
+    // The live drawing combos use separate top-level windows for their lists.
+    for (const auto combo : {styles_[0], styles_[1]}) {
+        COMBOBOXINFO info{};
+        info.cbSize = sizeof(info);
+        const bool excluded = GetComboBoxInfo(combo, &info) && SetWindowDisplayAffinity(info.hwndList, WDA_EXCLUDEFROMCAPTURE);
+        if (!excluded && covers_capture) return false;
+    }
     refresh();
     return show_topmost(frame_) && show_topmost(panel_);
 }

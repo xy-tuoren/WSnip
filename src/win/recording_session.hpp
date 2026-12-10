@@ -6,8 +6,6 @@
 
 namespace wsnip::win {
 
-// The toolbar stays outside the capture rectangle, even when the driver uses
-// GDI or the compositor declines capture exclusion.
 Rect recording_controls_bounds(Rect region, Rect work, int dpi);
 
 class RecordingSession {

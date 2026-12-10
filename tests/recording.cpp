@@ -3,6 +3,7 @@
 #include "core/clip_audio_tempo.hpp"
 #include "core/clip_crop.hpp"
 #include "core/clip_timeline.hpp"
+#include "core/recording.hpp"
 #include "core/recording_overlay.hpp"
 
 #include <filesystem>
@@ -17,6 +18,22 @@ using namespace wsnip;
 namespace {
 void check(bool condition, const char* reason) {
     if (!condition) throw std::runtime_error(reason);
+}
+
+void recording_controls() {
+    constexpr Rect work{0, 0, 1920, 1040};
+    constexpr Point panel{432, 98};
+    check(recording_panel_bounds({200, 100, 800, 500}, work, panel, 9) == Rect{368, 509, 800, 607},
+          "An ordinary recording keeps the controls below the region");
+    check(recording_panel_bounds({200, 300, 1700, 1020}, work, panel, 9) == Rect{1268, 193, 1700, 291},
+          "A recording with too little room below places the controls above");
+    check(recording_panel_bounds({0, 0, 1920, 1080}, work, panel, 9) == Rect{1479, 9, 1911, 107},
+          "A full monitor capture can place its controls just inside the work area");
+    constexpr Rect scaled_work{-1600, -940, 0, 0};
+    check(recording_panel_bounds({-1600, -1000, 0, 0}, scaled_work, {648, 147}, 14) == Rect{-662, -926, -14, -779},
+          "A full monitor fallback uses scaled pixels and respects a top taskbar on a negative-coordinate display");
+    check(recording_panel_bounds({0, 0, 380, 400}, {0, 0, 380, 400}, panel, 9).empty(),
+          "A work area narrower than the toolbar cannot fit unscaled controls");
 }
 
 void clip_timeline() {
@@ -337,6 +354,7 @@ void gif(const std::filesystem::path& fixture_dir) {
 
 int main(int argc, char** argv) {
     try {
+        recording_controls();
         clip_timeline();
         clip_speed();
         clip_audio_tempo();

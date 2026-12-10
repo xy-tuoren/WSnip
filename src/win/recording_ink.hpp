@@ -11,7 +11,7 @@ inline constexpr std::array recording_tools{Tool::Pen, Tool::Highlight, Tool::Ar
 
 class RecordingInkCanvas {
 public:
-    RecordingInkCanvas(Rect region, int dpi) : region_(region), dpi_(dpi) {}
+    RecordingInkCanvas(Rect region, int dpi, HWND controls) : region_(region), dpi_(dpi), controls_(controls) {}
     ~RecordingInkCanvas();
     bool set_drawing(bool active);
     void shutdown();
@@ -55,6 +55,7 @@ private:
 
     Rect region_;
     int dpi_;
+    HWND controls_;
     HWND window_{};
     std::optional<RecordingCompositor> preview_;
     RecordingInkHistory history_;

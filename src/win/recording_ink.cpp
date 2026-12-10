@@ -35,10 +35,15 @@ bool RecordingInkCanvas::open() {
     cls.lpfnWndProc = dispatch;
     cls.lpszClassName = class_name;
     if (!RegisterClassExW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-    constexpr DWORD style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED;
+    constexpr DWORD style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
     window_ = CreateWindowExW(style, class_name, L"", WS_POPUP, region_.left, region_.top,
         region_.width(), region_.height(), nullptr, nullptr, cls.hInstance, this);
-    if (window_ && SetWindowDisplayAffinity(window_, WDA_EXCLUDEFROMCAPTURE)) return true;
+    // Set affinity on the hidden window before enabling per-pixel layering.
+    // Some DWM versions reject an affinity change once the window is layered.
+    DWORD affinity{};
+    if (window_ && SetWindowDisplayAffinity(window_, WDA_EXCLUDEFROMCAPTURE) &&
+        SetWindowLongPtrW(window_, GWL_EXSTYLE, style | WS_EX_LAYERED) &&
+        GetWindowDisplayAffinity(window_, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE) return true;
     shutdown();
     return false;
 }
@@ -78,7 +83,10 @@ bool RecordingInkCanvas::repaint(int64_t time) {
         if (!preview_) preview_.emplace();
         const Point size{region_.width(), region_.height()};
         if (!preview_->render(overlay, size, size, dpi_, time, drawing_) || !preview_->present(window_, region_)) return false;
-        if (!IsWindowVisible(window_)) ShowWindow(window_, SW_SHOWNOACTIVATE);
+        if (!IsWindowVisible(window_)) {
+            constexpr auto flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            if (!SetWindowPos(window_, controls_, 0, 0, 0, 0, flags)) return false;
+        }
     }
     preview_time_ = time;
     dirty_ = false;

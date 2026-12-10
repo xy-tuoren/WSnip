@@ -569,7 +569,7 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
     } else if (invalid_region_ || selection_.empty()) {
         if (invalid_region_) caption = *invalid_region_ == Output::Scroll
             ? prefs_.label(L"请在单屏内框选至少 48 × 64 DIP，并留出操作栏空间。", L"Select at least 48 × 64 on one display and leave room for the controls.")
-            : prefs_.label(L"请在单屏内框选录屏范围，并留出操作栏空间。", L"Select a recording region on one display and leave room for the controls.");
+            : prefs_.label(L"请在单屏内框选至少 48 × 48 DIP 的录屏范围。", L"Select a recording region of at least 48 × 48 on one display.");
         else if (start_action_ == Output::Scroll) caption = prefs_.label(L"框选要滚动的区域 · Esc 取消", L"Select a scrolling region · Esc to cancel");
         else if (start_action_ == Output::Formula) caption = prefs_.label(L"框选公式 · Esc 取消", L"Select a formula · Esc to cancel");
         else if (start_action_ == Output::Ocr) caption = prefs_.label(L"框选要识字的区域 · Esc 取消", L"Select the text region · Esc to cancel");

@@ -124,7 +124,7 @@ void RecordingSession::ink_changed() {
 void RecordingSession::toggle_drawing() {
     if (stage_ != Stage::Active) return;
     if (!ink_) {
-        ink_.emplace(region_, dpi_);
+        ink_.emplace(region_, dpi_, panel_);
         ink_->elapsed = [this] { return worker_.elapsed(); };
         ink_->on_change = [this] { ink_changed(); };
         ink_->on_drag = [this] { arm_visual_timer(); };
