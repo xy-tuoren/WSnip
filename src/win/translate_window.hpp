@@ -66,7 +66,8 @@ private:
     void source_changed();
     void toggle_merge_lines();
     void split_identifiers();
-    void translate_formatted_source(const std::wstring& text);
+    void swap_languages();
+    void rerun_current_source();
     void set_busy(bool running);
     void invalidate_result();
     void rebuild_result_picker();
@@ -103,9 +104,9 @@ private:
     HWND result_service_label_{}, result_services_{};
     HWND comparison_service_label_{}, comparison_services_{}, comparison_label_{}, comparison_{};
     HWND read_source_{}, read_result_{}, replace_{};
-    HWND merge_lines_{}, split_names_{};
+    HWND merge_lines_{}, split_names_{}, swap_languages_{};
     std::optional<std::wstring> source_before_merge_;
-    bool writing_source_{}, retranslate_after_format_{};
+    bool writing_source_{}, rerun_pending_{};
     SpeechPlayback speech_;
     SpeechPart speaking_{SpeechPart::None};
     Rect placement_frame_;

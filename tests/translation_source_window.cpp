@@ -3,6 +3,7 @@
 #include "win/screen.hpp"
 #include "win/service_json.hpp"
 #include "win/translate_window.hpp"
+#include "win/translation_direction.hpp"
 
 #include <cstdio>
 #include <oleacc.h>
@@ -77,16 +78,24 @@ HWND named_button(HWND panel, const wchar_t* label) {
     return control;
 }
 
-void check_layout(HWND panel, HWND merge, HWND split, HWND source, int dpi) {
+void check_layout(HWND panel, HWND merge, HWND split, HWND source, int dpi, int width = 645) {
     RECT frame{};
     GetWindowRect(panel, &frame);
-    const RECT scaled{frame.left, frame.top, frame.left + MulDiv(645, dpi, 96), frame.top + MulDiv(410, dpi, 96)};
+    const RECT scaled{frame.left, frame.top, frame.left + MulDiv(width, dpi, 96), frame.top + MulDiv(410, dpi, 96)};
     SendMessageW(panel, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&scaled));
     RECT a{}, b{}, field{}, overlap{};
     GetWindowRect(merge, &a); GetWindowRect(split, &b); GetWindowRect(source, &field);
     check(!IntersectRect(&overlap, &a, &b) && !IntersectRect(&overlap, &b, &field) && b.right <= field.right &&
           field.bottom - field.top >= MulDiv(30, dpi, 96), "Fit source tools at the minimum width and keep the source usable");
-    for (const auto control : {merge, split}) {
+    const auto from = FindWindowExW(panel, nullptr, L"COMBOBOX", nullptr);
+    const auto swap = GetNextDlgTabItem(panel, from, FALSE);
+    const auto to = FindWindowExW(panel, from, L"COMBOBOX", nullptr);
+    RECT first{}, middle{}, last{}, bounds{};
+    GetWindowRect(from, &first); GetWindowRect(swap, &middle); GetWindowRect(to, &last); GetWindowRect(panel, &bounds);
+    check(GetNextDlgTabItem(panel, swap, FALSE) == to && first.right <= middle.left && middle.right <= last.left &&
+          first.left > bounds.left && last.right < bounds.right && first.top == last.top && middle.top == first.top,
+          "Keep both language pickers and the swap button in reading and tab order");
+    for (const auto control : {merge, split, swap}) {
         auto dc = GetDC(control);
         const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0)));
         const auto label = text(control);
@@ -97,9 +106,11 @@ void check_layout(HWND panel, HWND merge, HWND split, HWND source, int dpi) {
     }
 }
 
-LoopbackHttp::Exchange translation(std::wstring_view source, std::atomic<bool>* finish_stream = nullptr) {
+LoopbackHttp::Exchange translation(std::wstring_view source, std::atomic<bool>* finish_stream = nullptr,
+                                   std::wstring_view answer = L"Updated translation") {
     const auto expected = "{\"role\":\"user\",\"content\":" + quote_json_utf8(utf8_from_wide(source)) + '}';
-    return {[finish_stream](SOCKET client) {
+    const auto body = "{\"choices\":[{\"message\":{\"content\":" + quote_json_utf8(utf8_from_wide(answer)) + "}}]}";
+    return {[finish_stream, body](SOCKET client) {
         if (finish_stream) {
             write_all(client, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
             write_all(client, "data: {\"choices\":[{\"delta\":{\"content\":\"Old partial\"}}]}\n\n");
@@ -107,7 +118,7 @@ LoopbackHttp::Exchange translation(std::wstring_view source, std::atomic<bool>* 
             write_all(client, "data: [DONE]\n\n");
         } else {
             write_all(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n");
-            write_all(client, R"({"choices":[{"message":{"content":"Updated translation"}}]})");
+            write_all(client, body);
         }
     }, [expected](std::string_view request) { return request.find(expected) != request.npos; }};
 }
@@ -185,7 +196,134 @@ void exercise(HWND owner, bool keyboard) {
     check(panel.open(nullptr, {120, 120}), "Reopen with persisted preferences");
     const auto merge = named_button(panel.window(), L"合并断行"), split = named_button(panel.window(), L"拆分标识符");
     check(SendMessageW(merge, BM_GETCHECK, 0, 0) == BST_CHECKED, "Reload only the formatting preference in a new window");
+    named_button(panel.window(), L"互换语种");
     check_layout(panel.window(), merge, split, FindWindowExW(panel.window(), nullptr, L"EDIT", nullptr), 144);
+    check_layout(panel.window(), merge, split, FindWindowExW(panel.window(), nullptr, L"EDIT", nullptr), 96, 865);
+}
+void direction_cases() {
+    const auto pair = [](int source, int target, std::wstring_view sample, std::wstring_view expected_from, std::wstring_view expected_to) {
+        const auto direction = resolve_text_direction(source, target, sample);
+        check(direction && translation_languages[direction->source].tag == expected_from && translation_languages[direction->target].tag == expected_to,
+              "Resolve the selected source and target from the original sample");
+    };
+    pair(0, automatic_translation_target, L"hello world", L"en-US", L"zh-CN");
+    pair(0, automatic_translation_target, L"中文 abc!!!", L"zh-CN", L"en-US");
+    pair(0, automatic_translation_target, L"漢字を読む", L"ja-JP", L"zh-CN");
+    pair(0, automatic_translation_target, L"한글 문장", L"ko-KR", L"zh-CN");
+    pair(3, automatic_translation_target, L"an explicit Traditional Chinese source", L"zh-TW", L"en-US");
+    pair(0, 1, L"English", L"zh-CN", L"en-US");
+    pair(0, 0, L"中文", L"en-US", L"zh-CN");
+    const auto same = resolve_text_direction(3, 2, L"")->swapped();
+    check(same.source == 2 && same.target == 1, "Reverse equal explicit Chinese choices into English");
+    check(!resolve_text_direction(-1, 0, L"") && !resolve_text_direction(0, automatic_translation_target + 1, L""),
+          "Reject unselected or out-of-range pickers");
+}
+
+LoopbackHttp::Exchange directed(std::wstring_view source, std::string from, std::string to, std::wstring_view answer,
+                                std::atomic<bool>* finish_stream = nullptr) {
+    auto exchange = translation(source, finish_stream, answer);
+    exchange.verify = [check_source = std::move(exchange.verify), from = std::move(from), to = std::move(to)](std::string_view request) {
+        return check_source(request) && request.find("Translate the user's text into " + to + ".") != request.npos &&
+               (from.empty() ? request.find("The source language is ") == request.npos : request.find("The source language is " + from + ".") != request.npos);
+    };
+    return exchange;
+}
+
+void swap_in_window(HWND owner, bool keyboard) {
+    constexpr auto english = "English", chinese = "Simplified Chinese", japanese = "Japanese";
+    std::atomic<bool> finish_stream{};
+    const std::wstring too_long(translation_text_limit + 1, L'a');
+    LoopbackHttp server(std::vector{directed(L"Map window", "", chinese, L" \n窗口映射\n "),
+        directed(L"窗口映射", chinese, english, L"Window mapping"), directed(L"窗口映射", chinese, english, L"Window mapping"),
+        directed(L"短い文", japanese, english, L"", &finish_stream), directed(L"短い文", english, japanese, L"Reversed"),
+        directed(L"短い文", english, "French", too_long)});
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.translation_profiles.entries.front().connection = {true, server.origin() + L"/v1/chat/completions", L"fixture"};
+    TranslationHistory history;
+    TranslateWindow panel(owner, prefs, &history);
+    check(panel.open(nullptr, {120, 120}), "Open language swap test window");
+    const auto window = panel.window();
+    const auto source = FindWindowExW(window, nullptr, L"EDIT", nullptr);
+    const auto result = GetNextDlgTabItem(window, named_button(window, L"Read source"), FALSE);
+    const auto from = FindWindowExW(window, nullptr, L"COMBOBOX", nullptr), to = FindWindowExW(window, from, L"COMBOBOX", nullptr);
+    const auto swap = named_button(window, L"Swap languages"), merge = named_button(window, L"Merge lines");
+    const auto copy = named_button(window, L"Copy translation");
+    const auto run = FindWindowExW(window, FindWindowExW(window, nullptr, L"BUTTON", L"Translate"), L"BUTTON", L"Translate");
+    const auto selected = [](HWND control) { return SendMessageW(control, CB_GETCURSEL, 0, 0); };
+    const auto choose = [&](HWND control, int index) {
+        check(SendMessageW(control, CB_SETCURSEL, index, 0) == index, "Select language");
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(control), CBN_SELCHANGE), reinterpret_cast<LPARAM>(control));
+    };
+    const auto click = [](HWND button) { SendMessageW(button, BM_CLICK, 0, 0); };
+    const auto expect = [&](size_t count, std::wstring_view expected) {
+        check(until(panel, [&] { return server.request_count() == count && text(run) == L"Translate" && IsWindowEnabled(copy) && text(source) == expected; }),
+              "Send the exact source and language pair and finish translation");
+    };
+    check(selected(from) == 0 && selected(to) == automatic_translation_target, "Start with detection and bilingual translation");
+    click(swap);
+    check(selected(from) == 1 && selected(to) == 1 && server.request_count() == 0 && text(run) == L"Translate", "Swap empty input without a request");
+    choose(from, 0); choose(to, automatic_translation_target);
+    edit(source, L"Map\r\nwindow"); click(merge); expect(1, L"Map window");
+    check(history.entries().size() == 1 && history.entries()[0].to == automatic_translation_target, "Keep the automatic target in history");
+    if (keyboard) {
+        SetFocus(from); key(VK_TAB);
+        check(until(panel, [&] { return GetFocus() == swap; }), "Tab from the source picker to Swap languages");
+        key(VK_SPACE);
+    } else click(swap);
+    expect(2, L"窗口映射");
+    check(selected(from) == 1 && selected(to) == 1 && text(result) == L"Window mapping", "Promote the completed translation and reverse its direction");
+    click(merge); expect(3, L"窗口映射"); // A swap discarded the pre-merge PDF snapshot.
+    edit(source, L""); choose(from, 4); choose(to, 1);
+    history.clear(); edit(source, L"短い文"); click(run);
+    check(until(panel, [&] { return text(result) == L"Old partial" && IsWindowEnabled(swap); }), "Allow swapping while streaming");
+    click(swap); click(swap); click(swap);
+    finish_stream = true;
+    check(text(source) == L"短い文" && text(result).empty() && !IsWindowEnabled(copy), "Keep the original when the selected result is partial");
+    expect(5, L"短い文");
+    check(selected(from) == 2 && selected(to) == 3 && history.entries().size() == 1 && history.entries()[0].results[0].text == L"Reversed",
+          "Coalesce the swaps and record only the final direction");
+    choose(to, 5); expect(6, L"短い文");
+    click(swap);
+    check(selected(from) == 2 && selected(to) == 5 && text(source) == L"短い文" && text(result) == too_long && IsWindowEnabled(copy),
+          "Preserve the source, selectors and complete result when promotion would exceed the input limit");
+    TranslateWindow second(owner, prefs);
+    check(second.open(nullptr, {120, 120}), "Open a second translation window using the same preferences");
+    const auto second_from = FindWindowExW(second.window(), nullptr, L"COMBOBOX", nullptr);
+    check(selected(second_from) == 0 && selected(FindWindowExW(second.window(), second_from, L"COMBOBOX", nullptr)) == automatic_translation_target,
+          "Keep source and target changes scoped to the original window");
+}
+
+void swap_compared_result(HWND owner) {
+    LoopbackHttp first(std::vector{directed(L"Compare", "", "Simplified Chinese", L"甲"), directed(L"乙", "Simplified Chinese", "English", L"First reverse")});
+    LoopbackHttp second(std::vector{directed(L"Compare", "", "Simplified Chinese", L"乙"), directed(L"乙", "Simplified Chinese", "English", L"Second reverse")});
+    Preferences prefs;
+    prefs.language = Language::English;
+    const auto service = [](const wchar_t* name, const LoopbackHttp& server) {
+        NamedTranslationProfile entry{name, {true, server.origin() + L"/v1/chat/completions", L"fixture"}};
+        check(SUCCEEDED(CoCreateGuid(&entry.connection.credential_scope)), "Create a test service identity");
+        return entry;
+    };
+    prefs.translation_profiles.entries = {service(L"First", first), service(L"Second", second)};
+    TranslateWindow panel(owner, prefs);
+    check(panel.open(nullptr, {120, 120}), "Open the parallel translation window");
+    const auto window = panel.window();
+    const auto from = FindWindowExW(window, nullptr, L"COMBOBOX", nullptr);
+    const auto to = FindWindowExW(window, from, L"COMBOBOX", nullptr);
+    const auto services = FindWindowExW(window, to, L"COMBOBOX", nullptr);
+    const auto results = FindWindowExW(window, services, L"COMBOBOX", nullptr);
+    const auto source = FindWindowExW(window, nullptr, L"EDIT", nullptr);
+    const auto run = FindWindowExW(window, FindWindowExW(window, nullptr, L"BUTTON", L"Translate"), L"BUTTON", L"Translate");
+    const auto choose = [&](HWND control, int index) {
+        check(SendMessageW(control, CB_SETCURSEL, index, 0) == index, "Select a parallel service or result");
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(control), CBN_SELCHANGE), reinterpret_cast<LPARAM>(control));
+    };
+    choose(services, 2); edit(source, L"Compare"); SendMessageW(run, BM_CLICK, 0, 0);
+    check(until(panel, [&] { return first.request_count() == 1 && second.request_count() == 1 && text(run) == L"Translate"; }), "Finish both initial translations");
+    choose(results, 1);
+    SendMessageW(named_button(window, L"Swap languages"), BM_CLICK, 0, 0);
+    check(until(panel, [&] { return first.request_count() == 2 && second.request_count() == 2 && text(run) == L"Translate" && text(source) == L"乙"; }),
+          "Send the selected comparison result to both services for the reverse translation");
 }
 } // namespace
 
@@ -203,8 +341,11 @@ int main(int argc, char**) {
         check(set_result_window_pinned(ResultWindowKind::TextTranslation, true), "Keep the isolated test panel open");
         const auto owner = CreateWindowExW(0, L"STATIC", L"WSnip test", WS_OVERLAPPED, 0, 0, 10, 10, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         check(owner != nullptr, "Create the test owner");
+        direction_cases();
         exercise(owner, keyboard);
+        swap_in_window(owner, keyboard);
+        swap_compared_result(owner);
         DestroyWindow(owner);
-        std::puts("Translation source formatting, restore, streaming restart, accessibility, bounded input and persistence passed");
+        std::puts("Text formatting, language swap, automatic direction, streaming restart, accessibility and window isolation passed");
     } catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); return 1; }
 }

@@ -124,6 +124,7 @@ add_library(wsnip_win STATIC
     src/win/translation_model_cache.cpp
     src/win/translation_models.cpp
     src/win/translation_profiles.cpp
+    src/win/translation_direction.cpp
     src/win/translation_history.cpp
     src/win/translation_selection.cpp
     src/win/translation_selection_replace.cpp

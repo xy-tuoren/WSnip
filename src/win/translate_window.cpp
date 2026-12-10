@@ -1,6 +1,7 @@
 #include "win/translate_window.hpp"
 
 #include "win/messages.hpp"
+#include "win/translation_direction.hpp"
 #include "win/result_window_frame.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
@@ -16,9 +17,10 @@ constexpr auto window_class = L"WSnip.Translate";
 enum Control {
     Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker,
     ResultPicker, ComparisonPicker, History, Replace, FirstTask, Dictionary = FirstTask + 4, ReadWord, HideDefinition, PinWindow,
-    MergeLines, SplitNames
+    MergeLines, SplitNames, SwapLanguages
 };
 constexpr int task_row_height = 34;
+constexpr int stacked_language_title = 20;
 constexpr std::pair<const wchar_t*, const wchar_t*> task_labels[] = {
     {L"翻译", L"Translate"}, {L"润色", L"Polish"}, {L"纠错", L"Correct"}, {L"解释", L"Explain"}
 };
@@ -57,7 +59,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     const auto kind = ResultWindowKind::TextTranslation;
     const auto invocation_point = !result_window_pinned(kind) ? std::optional{anchor} : std::nullopt;
     const auto frame = resolve_result_window_frame(work_area(anchor), dpi_, {865, 480 + task_row_height},
-        {645, 300 + task_row_height}, load_result_window_frame(kind), invocation_point);
+        {645, 300 + task_row_height + stacked_language_title}, load_result_window_frame(kind), invocation_point);
     if (frame.empty()) return false;
     const auto title = prefs_.label(L"WSnip 划词与文本翻译", L"WSnip Text Translation");
     window_ = CreateWindowExW(WS_EX_TOOLWINDOW, window_class, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
@@ -87,6 +89,8 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     }
     source_label_ = child(L"STATIC", prefs_.label(L"源语言", L"Source language"), SS_CENTERIMAGE | SS_ENDELLIPSIS | WS_GROUP);
     from_ = child(L"COMBOBOX", L"", combo, SourceLanguage);
+    swap_languages_ = child(L"BUTTON", prefs_.label(L"互换语种", L"Swap languages"), WS_TABSTOP, SwapLanguages);
+    if (!swap_languages_) return false;
     target_label_ = child(L"STATIC", prefs_.label(L"译文语言", L"Target language"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
     to_ = child(L"COMBOBOX", L"", combo, TargetLanguage);
     service_label_ = child(L"STATIC", prefs_.label(L"翻译服务", L"Translation service"), SS_CENTERIMAGE);
@@ -141,7 +145,8 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
         SendMessageW(to_, CB_ADDSTRING, 0, name);
     }
     SendMessageW(from_, CB_SETCURSEL, 0, 0);
-    SendMessageW(to_, CB_SETCURSEL, prefs_.chinese() ? 0 : 1, 0);
+    SendMessageW(to_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动互译", L"Auto translate")));
+    SendMessageW(to_, CB_SETCURSEL, automatic_translation_target, 0);
     appearance();
     reload_services();
     EnableWindow(copy_, FALSE);
@@ -222,7 +227,6 @@ void TranslateWindow::layout() {
     const int edge = unit(14), gap = unit(12), height = unit(29);
     const int column = std::max(1, (w - edge * 2 - gap) / 2);
     const int second = edge + column + gap;
-    const int language_label = unit(116);
     int language_row = edge;
     if (task_buttons_.front()) {
         const int count = static_cast<int>(task_buttons_.size());
@@ -238,11 +242,19 @@ void TranslateWindow::layout() {
         if (history_button_) place(history_button_, std::max(edge, w - edge - history_width), edge, history_width, height);
         language_row += unit(task_row_height);
     }
-    place(source_label_, edge, language_row, language_label - unit(4), height);
-    place(from_, edge + language_label, language_row, column - language_label, unit(252));
-    place(target_label_, second, language_row, language_label - unit(4), height);
-    place(to_, second + language_label, language_row, column - language_label, unit(252));
-    const int next_row = language_row + height + gap;
+    const bool stacked = w < unit(740);
+    const int swap_width = unit(114), group_width = (w - 2 * edge - 2 * gap - swap_width) / 2;
+    const int control_top = language_row + (stacked ? unit(stacked_language_title) : 0);
+    const int label_width = stacked ? group_width : unit(116) - unit(4);
+    const int indent = stacked ? 0 : unit(116);
+    const auto language_group = [&](HWND label, HWND picker, int left) {
+        place(label, left, language_row, label_width, stacked ? unit(stacked_language_title) : height);
+        place(picker, left + indent, control_top, group_width - indent, unit(252));
+    };
+    language_group(source_label_, from_, edge);
+    place(swap_languages_, edge + group_width + gap, control_top, swap_width, height);
+    language_group(target_label_, to_, w - edge - group_width);
+    const int next_row = control_top + height + gap;
     if (service_row_) {
         const int service_label_width = unit(136);
         place(service_label_, edge, next_row, service_label_width - unit(4), height);
@@ -393,7 +405,7 @@ void TranslateWindow::appearance() {
     DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, to_, service_label_, services_, source_, translated_,
+    for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, swap_languages_, to_, service_label_, services_, source_, translated_,
                          result_service_label_, result_services_, merge_lines_, split_names_, read_source_, read_result_, comparison_service_label_, comparison_services_,
                          comparison_label_, comparison_, status_, paste_, settings_, translate_, copy_, close_, history_button_,
                          dictionary_menu_, definition_label_, definition_, read_word_, hide_definition_, pin_.control()})
@@ -477,7 +489,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         RECT bounds{};
         GetWindowRect(window_, &bounds);
         const auto area = work_area(handle_point(rect(bounds), Handle::None));
-        const int minimum_height = 300 + task_row_height + (service_row_ ? 34 : 0) + (result_service_row_ ? 32 : 0);
+        const int minimum_height = 300 + task_row_height + stacked_language_title + (service_row_ ? 34 : 0) + (result_service_row_ ? 32 : 0);
         reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {std::min(area.width(), dip(645, dpi_)), std::min(area.height(), dip(minimum_height, dpi_))};
         return 0;
     }
@@ -515,9 +527,11 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             clear_edit_target();
             source_changed();
         }
-        if (event == CBN_SELCHANGE && (id == SourceLanguage || id == TargetLanguage) && job_ == Job::Idle) {
-            if (id == SourceLanguage && (speaking_ == SpeechPart::Source || speaking_ == SpeechPart::Headword)) stop_speech();
-            invalidate_result();
+        if (event == CBN_SELCHANGE && (id == SourceLanguage || id == TargetLanguage) &&
+            (job_ == Job::Idle || job_ == Job::Translation)) {
+            source_changed();
+            rerun_current_source();
+            return 0;
         }
         if (event == CBN_SELCHANGE && id == ServicePicker && job_ == Job::Idle) {
             const auto chosen = SendMessageW(services_, CB_GETCURSEL, 0, 0);
@@ -562,6 +576,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         case Service: PostMessageW(host_, translation_settings, 0, 0); return 0;
         case Translate: start(); return 0;
         case MergeLines: toggle_merge_lines(); return 0;
+        case SwapLanguages: swap_languages(); return 0;
         case SplitNames: split_identifiers(); return 0;
         case Copy: copy(); return 0;
         case ReadSource: read_aloud(SpeechPart::Source); return 0;

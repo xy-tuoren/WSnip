@@ -1,6 +1,7 @@
 #include "win/translate_window.hpp"
 
 #include "win/shelf_items.hpp"
+#include "win/translation_direction.hpp"
 
 #include <algorithm>
 #include <oleacc.h>
@@ -14,8 +15,8 @@ std::wstring TranslateWindow::read_edit(HWND window, int limit) const {
 }
 
 void TranslateWindow::set_busy(bool running) {
-    for (auto control : {from_, to_, services_, paste_, settings_}) EnableWindow(control, !running);
-    for (auto control : {merge_lines_, split_names_}) EnableWindow(control, !running || job_ == Job::Translation);
+    for (auto control : {services_, paste_, settings_}) EnableWindow(control, !running);
+    for (auto control : {from_, to_, swap_languages_, merge_lines_, split_names_}) EnableWindow(control, !running || job_ == Job::Translation);
     for (const auto control : task_buttons_) if (control) EnableWindow(control, !running);
     if (history_button_) EnableWindow(history_button_, !running);
     if (dictionary_menu_) EnableWindow(dictionary_menu_, !running);
@@ -82,7 +83,7 @@ void TranslateWindow::show_comparison(size_t index) {
 
 void TranslateWindow::start() {
     if (closing_ || dictionary_dialog_open_) return;
-    if (job_ == Job::Translation) { retranslate_after_format_ = false; worker_.request_stop(); return; }
+    if (job_ == Job::Translation) { rerun_pending_ = false; worker_.request_stop(); return; }
     if (job_ != Job::Idle) return;
     if (GetWindowTextLengthW(source_) > translation_text_limit) {
         status(L"原文超过 12,000 字符，请分段处理。", L"Source exceeds 12,000 characters. Try a shorter passage.");
@@ -117,12 +118,12 @@ void TranslateWindow::start() {
     std::optional<NamedTranslationProfile> backup;
     if (!choose_all_services_)
         if (const auto* alternate = profiles.backup_for(services.front(), task_)) backup = *alternate;
-    const auto current = [](HWND control) { return SendMessageW(control, CB_GETCURSEL, 0, 0); };
-    const auto from = current(from_), to = current(to_);
-    const auto count = static_cast<LRESULT>(std::size(translation_languages));
-    if (from < 0 || from > count || to < 0 || to >= count) return;
-    const auto source_language = from == 0 ? L"" : translation_languages[from - 1].en;
-    const auto target_language = translation_languages[to].en;
+    const auto from = static_cast<int>(SendMessageW(from_, CB_GETCURSEL, 0, 0));
+    const auto to = static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0));
+    const auto direction = resolve_text_direction(from, to, text);
+    if (!direction) return;
+    const auto source_language = from == 0 ? L"" : translation_languages[direction->source].en;
+    const auto target_language = translation_languages[direction->target].en;
     hide_definition();
     invalidate_result();
     responses_.reserve(services.size());
@@ -193,7 +194,11 @@ void TranslateWindow::read_aloud(SpeechPart part) {
     stop_speech();
     // Corrected text stays in the source language. The optional summary can use a different language.
     const bool use_source_language = headword || source || task_ == TextTask::Correct;
-    const auto index = SendMessageW(use_source_language ? from_ : to_, CB_GETCURSEL, 0, 0) - (use_source_language ? 1 : 0);
+    auto index = SendMessageW(use_source_language ? from_ : to_, CB_GETCURSEL, 0, 0) - (use_source_language ? 1 : 0);
+    if (!use_source_language && index == automatic_translation_target) {
+        const auto from = static_cast<int>(SendMessageW(from_, CB_GETCURSEL, 0, 0));
+        if (const auto direction = resolve_text_direction(from, automatic_translation_target, read_edit(source_))) index = direction->target;
+    }
     const auto* language = index >= 0 && index < static_cast<LRESULT>(std::size(translation_languages))
         ? translation_languages[index].tag : nullptr;
     const auto text = headword ? dictionary_word_ : source ? read_edit(source_) : read_edit(translated_, result_edit_limit);
@@ -296,10 +301,9 @@ void TranslateWindow::finished() {
     }
     job_ = Job::Idle;
     set_busy(false);
-    if (retranslate_after_format_) {
-        retranslate_after_format_ = false;
-        if (GetWindowTextLengthW(source_) != 0) start();
-        else task_hint();
+    if (rerun_pending_) {
+        rerun_pending_ = false;
+        rerun_current_source();
         return;
     }
     if (stopped && responses_.empty()) { status(L"处理已停止", L"Processing stopped"); return; }

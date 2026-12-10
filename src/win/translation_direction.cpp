@@ -1,0 +1,53 @@
+#include "win/translation_direction.hpp"
+
+namespace wsnip::win {
+namespace {
+consteval int catalog_index(std::wstring_view tag) {
+    for (int i = 0; i < automatic_translation_target; ++i)
+        if (translation_languages[i].tag == tag) return i;
+    throw "Missing translation language";
+}
+constexpr int chinese = catalog_index(L"zh-CN"), english = catalog_index(L"en-US");
+constexpr int japanese = catalog_index(L"ja-JP"), korean = catalog_index(L"ko-KR");
+
+int bilingual_target(int source) {
+    return std::wstring_view(translation_languages[source].tag).starts_with(L"zh-") ? english : chinese;
+}
+
+int guess_source(std::wstring_view text) {
+    size_t han{}, kana{}, hangul{}, other_letters{};
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto ch = text[i];
+        if (ch >= 0x3040 && ch <= 0x30ff) ++kana;
+        else if (ch >= 0xac00 && ch <= 0xd7af) ++hangul;
+        else if ((ch >= 0x3400 && ch <= 0x4dbf) || (ch >= 0x4e00 && ch <= 0x9fff)) ++han;
+        else if (ch < 128) other_letters += (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z');
+        else {
+            const bool pair = ch >= 0xd800 && ch <= 0xdbff && i + 1 < text.size() && text[i + 1] >= 0xdc00 && text[i + 1] <= 0xdfff;
+            WORD types[2]{};
+            if (GetStringTypeW(CT_CTYPE1, &text[i], pair ? 2 : 1, types) && ((types[0] | types[1]) & C1_ALPHA)) ++other_letters;
+            if (pair) ++i;
+        }
+    }
+    const auto letters = han + kana + hangul + other_letters;
+    if (kana && kana * 8 >= letters) return japanese;
+    if (hangul && hangul * 6 >= letters) return korean;
+    if (han && han * 100 >= letters * 22) return chinese;
+    return english;
+}
+} // namespace
+
+std::optional<TextTranslationDirection> resolve_text_direction(int source_choice, int target_choice, std::wstring_view sample) {
+    if (source_choice < 0 || source_choice > automatic_translation_target || target_choice < 0 || target_choice > automatic_translation_target) return {};
+    const bool detect = source_choice == 0;
+    int source = detect ? guess_source(sample) : source_choice - 1;
+    if (target_choice == automatic_translation_target) return TextTranslationDirection{source, bilingual_target(source)};
+    if (detect && source == target_choice) source = target_choice == english ? chinese : english;
+    return TextTranslationDirection{source, target_choice};
+}
+
+TextTranslationDirection TextTranslationDirection::swapped() const {
+    return {target, source == target ? bilingual_target(target) : source};
+}
+
+} // namespace wsnip::win

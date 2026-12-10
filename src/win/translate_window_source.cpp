@@ -1,8 +1,23 @@
 #include "win/translate_window.hpp"
 
 #include "core/translation_text.hpp"
+#include "win/translation_direction.hpp"
 
 namespace wsnip::win {
+namespace {
+std::wstring edit_line_endings(std::wstring_view text) {
+    // Classic multiline EDIT controls display line breaks as CRLF.
+    std::wstring raw;
+    raw.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == L'\r' || text[i] == L'\n') {
+            if (text[i] == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') ++i;
+            raw += L"\r\n";
+        } else raw += text[i];
+    }
+    return raw;
+}
+} // namespace
 
 void TranslateWindow::source_changed() {
     stop_speech();
@@ -20,16 +35,7 @@ void TranslateWindow::write_source(const std::wstring& text) {
 }
 
 bool TranslateWindow::load_source(std::wstring text) {
-    // UI Automation and clipboard providers can use CR, LF or CRLF. A classic
-    // multiline EDIT needs CRLF both for display and for restoring its snapshot.
-    std::wstring raw;
-    raw.reserve(text.size());
-    for (size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == L'\r' || text[i] == L'\n') {
-            if (text[i] == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') ++i;
-            raw += L"\r\n";
-        } else raw += text[i];
-    }
+    auto raw = edit_line_endings(text);
     auto merged = SendMessageW(merge_lines_, BM_GETCHECK, 0, 0) == BST_CHECKED ? merge_translation_lines(raw) : raw;
     if (std::max(raw.size(), merged.size()) > translation_text_limit) {
         status(L"原文超过 12,000 字符，请分段处理。", L"Source exceeds 12,000 characters. Try a shorter passage.");
@@ -63,7 +69,8 @@ void TranslateWindow::toggle_merge_lines() {
     if (!restore && current.find_first_not_of(L" \r\n\t") == current.npos) return;
     if (merging && next != current) source_before_merge_ = std::move(current);
     else source_before_merge_.reset();
-    translate_formatted_source(next);
+    write_source(next);
+    rerun_current_source();
 }
 
 void TranslateWindow::split_identifiers() {
@@ -76,18 +83,47 @@ void TranslateWindow::split_identifiers() {
     }
     if (split == current) return;
     source_before_merge_.reset();
-    translate_formatted_source(split);
+    write_source(split);
+    rerun_current_source();
 }
 
-void TranslateWindow::translate_formatted_source(const std::wstring& text) {
-    if (job_ == Job::Translation) {
-        retranslate_after_format_ = true;
-        worker_.request_stop();
-        status(L"正在按新原文重新处理…", L"Restarting with the updated source…");
+void TranslateWindow::swap_languages() {
+    if (closing_ || (job_ != Job::Idle && job_ != Job::Translation)) return;
+    const auto sample = read_edit(source_);
+    const auto from = static_cast<int>(SendMessageW(from_, CB_GETCURSEL, 0, 0));
+    const auto to = static_cast<int>(SendMessageW(to_, CB_GETCURSEL, 0, 0));
+    const auto direction = resolve_text_direction(from, to, sample);
+    if (!direction) return;
+    std::optional<std::wstring> promoted;
+    if (translated_ready_) {
+        const std::wstring_view result = responses_[shown_response_].text;
+        const auto first = result.find_first_not_of(L" \t\r\n");
+        if (first != result.npos) {
+            promoted = edit_line_endings(result.substr(first, result.find_last_not_of(L" \t\r\n") - first + 1));
+            if (promoted->size() > translation_text_limit) {
+                status(L"译文超过 12,000 字符，请分段互译。", L"The result exceeds 12,000 characters. Swap a shorter passage.");
+                return;
+            }
+        }
     }
-    write_source(text);
-    if (job_ == Job::Idle) {
-        if (text.empty()) task_hint();
+    const auto reverse = direction->swapped();
+    SendMessageW(from_, CB_SETCURSEL, reverse.source + 1, 0);
+    SendMessageW(to_, CB_SETCURSEL, reverse.target, 0);
+    if (promoted) {
+        source_before_merge_.reset();
+        write_source(*promoted);
+    } else source_changed();
+    rerun_current_source();
+}
+
+void TranslateWindow::rerun_current_source() {
+    if (closing_) return;
+    if (job_ == Job::Translation) {
+        rerun_pending_ = true;
+        worker_.request_stop();
+        status(L"正在按当前选项重新处理…", L"Restarting with the current options…");
+    } else if (job_ == Job::Idle) {
+        if (read_edit(source_).find_first_not_of(L" \r\n\t") == std::wstring::npos) task_hint();
         else start();
     }
 }

@@ -1,6 +1,7 @@
 #include "win/translation_history.hpp"
 
 #include "win/translation_profiles.hpp"
+#include "win/translation_direction.hpp"
 
 #include <algorithm>
 
@@ -18,9 +19,8 @@ size_t text_size(const TranslationHistoryEntry& entry) {
 } // namespace
 
 void TranslationHistory::record(TranslationHistoryEntry entry) {
-    constexpr int languages = static_cast<int>(std::size(translation_languages));
     if (entry.source.size() > translation_text_limit || entry.source.find_first_not_of(L" \r\n\t") == entry.source.npos ||
-        entry.from < 0 || entry.from > languages || entry.to < 0 || entry.to >= languages) return;
+        entry.from < 0 || entry.from > automatic_translation_target || entry.to < 0 || entry.to > automatic_translation_target) return;
     std::erase_if(entry.results, [](const auto& result) { return result.text.find_first_not_of(L" \r\n\t") == result.text.npos; });
     if (entry.results.empty() || entry.results.size() > translation_service_limit) return;
     size_t used = text_size(entry);
