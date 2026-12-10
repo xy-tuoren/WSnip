@@ -458,6 +458,63 @@ void frosted_header_scroll() {
     check_image(reverse.finish(), page.expected(239, 292), "only unobscured pixels enter the prepended rows");
 }
 
+
+void floating_overlay_scroll() {
+    constexpr int width = 480, height = 300;
+    Page page{Image(width, 1350, 0xfff5f3ee), height, {}, {}};
+    for (int row = 0; row < 89; ++row) {
+        const auto y = row * 15 + 2;
+        line(page.pixels, {16 + (row * 13) % 40, y}, 37 + row % 7, 819 + row * 73, 0xff38465b);
+        fill(page.pixels, {392 + row % 9, y + 2, 459 - (row * 17) % 28, y + 10}, 0xff5d6e84);
+    }
+    const auto add_button = [](Image& image, int center) {
+        constexpr int radius = 25;
+        constexpr int middle = 182;
+        for (int dy = -radius; dy <= radius; ++dy) {
+            for (int dx = -radius; dx <= radius; ++dx) {
+                if (dx * dx + dy * dy <= radius * radius) image.row(middle + dy)[center + dx] = 0xff236ae3;
+            }
+        }
+        fill(image, {center - 3, 174, center + 4, 192}, 0xfffbfbff);
+        fill(image, {center - 9, 174, center + 10, 178}, 0xfffbfbff);
+    };
+    struct Visit { int offset; bool covered; };
+    constexpr Visit visits[]{
+        {240, false}, {287, false}, {335, true}, {340, true}, {394, true}, {573, true},
+        {629, true}, {666, true}, {792, true}, {902, true}, {902, false}, {745, false},
+        {620, true}, {514, true}, {435, true}, {255, true}, {146, true}, {37, true}, {0, false},
+    };
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        const auto orient = [axis](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+        for (const int center : {390, width - 34}) {
+            const bool scrollbar = center == width - 34;
+            ScrollStitcher stitch(axis);
+            for (const auto [offset, covered] : visits) {
+                auto image = page.frame(offset, scrollbar && offset >= 335 && offset <= 792);
+                if (covered) add_button(image, center);
+                const auto step = stitch.ingest(orient(std::move(image)));
+                require(step != ScrollStep::LostOverlap && step != ScrollStep::Limit && stitch.position() == offset - 240,
+                        "scroll displacements remain exact under a floating button at " + std::to_string(offset));
+                if (offset != 573) continue;
+                auto unrelated = Image(width, height, 0xffeeeaf7);
+                for (int row = 0; row < 19; ++row) line(unrelated, {7 + row, 15 * row}, 38, row * 29, 0xff3a183d);
+                add_button(unrelated, center);
+                const auto before = stitch.output_size();
+                require(stitch.ingest(orient(std::move(unrelated))) == ScrollStep::LostOverlap &&
+                        stitch.position() == offset - 240 && stitch.output_size() == before,
+                        "the same floating button does not align unrelated content");
+            }
+            const auto expected = page.expected(0, 902);
+            check_image(orient(stitch.finish()), expected, scrollbar ? "edge button and scrollbar" : "floating button");
+            require(stitch.undo(), "undo the last prepend after overlay repair");
+            check_image(orient(stitch.finish()), page.expected(37, 902), "undo preserves existing repairs");
+            require(stitch.ingest(orient(page.frame(0))) == ScrollStep::Extended && stitch.position() == -240,
+                    "scrolling after undo can recapture the removed strip");
+            check_image(orient(stitch.finish()), expected, "recaptured output after undo");
+        }
+    }
+}
+
 void session_state() {
     Page page{Image(160, 600, 0xfffafafa), 180, {}, {}};
     for (int i = 0; i < 600 / 15; ++i) line(page.pixels, {12 + (i * 7) % 20, 15 * i}, 12, i, 0xff222222);
@@ -490,7 +547,7 @@ int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, side_panels, panels_at_document_end,
                             revisit_with_side_panels,
-                            long_shot_layout, annotation_viewport, session_state, frosted_header_scroll}) {
+                            long_shot_layout, annotation_viewport, session_state, frosted_header_scroll, floating_overlay_scroll}) {
         try { test(); }
         catch (const std::exception& error) { ++failures; std::cerr << error.what() << '\n'; }
     }

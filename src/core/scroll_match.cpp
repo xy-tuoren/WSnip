@@ -1,5 +1,6 @@
 #include "core/scroll_panels.hpp"
 
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <unordered_map>
@@ -355,10 +356,73 @@ std::optional<Match> match_bands(const Frame& a, const Frame& b, Margins locked,
     if (!clipped_best) return {};
     return accepted(*clipped_best);
 }
+// The full-row vote can fail when a small object changes many consecutive rows.
+// Confirm a projected shift against all document bands and bound the changed area.
+bool verify_local_changes(const Frame& a, const Frame& b, Margins known, int dy, unsigned document,
+                          std::span<const Rect> overlays) {
+    const int start = std::max(known.top, known.top - dy);
+    const int bottom = a.image.height() - known.bottom;
+    const int end = std::min(bottom, bottom - dy);
+    const int lanes = std::popcount(document);
+    if (lanes < 6 || end - start < std::max(min_displacement_overlap, (bottom - known.top) * 12 / 100)) return false;
+    if (!dy && overlays.empty()) return false;
+    const int max_changed = std::min(6, lanes / 2);
+    const int comparison_width = scrollbar_start(a.image.width());
+    const int max_band_changes = (bottom - known.top) * 3 / 5;
+    std::array<int, bands> lane_changes{};
+    int compared = 0, different = 0, moving_rows = 0, first = end, last = start;
+    unsigned changed_bands = 0;
+    for (int y = start; y < end; ++y) {
+        const auto& shifted = a.rows[y + dy];
+        const auto& current = b.rows[y];
+        bool moving_detail = false;
+        for (int lane = 0; lane < bands; ++lane) {
+            if (!(document & (1u << lane))) continue;
+            ++compared;
+            if (shifted[lane].hash != current[lane].hash) {
+                changed_bands |= 1u << lane;
+                if (std::popcount(changed_bands) > max_changed || ++lane_changes[lane] > max_band_changes) return false;
+                if (!dy) {
+                    const Rect band{lane * comparison_width / bands, y, (lane + 1) * comparison_width / bands, y + 1};
+                    if (std::none_of(overlays.begin(), overlays.end(),
+                            [&](Rect overlay) { return !intersect(band, overlay).empty(); })) return false;
+                }
+                ++different;
+                continue;
+            }
+            if (current[lane].range >= 20 && (!dy || current[lane].hash != a.rows[y][lane].hash)) moving_detail = true;
+        }
+        if (moving_detail) { ++moving_rows; first = std::min(first, y); last = y; }
+    }
+    return different > 0 && different * 6 <= compared && moving_rows >= 12 && last - first >= (end - start) / 3;
+}
+
+std::optional<Match> match_local_changes(const Frame& a, const Frame& b, Margins known, int predicted,
+                                         unsigned document, unsigned active, std::span<const Rect> overlays) {
+    std::optional<int> best;
+    if (verify_local_changes(a, b, known, 0, document, overlays)) best = 0;
+    std::array<int, 7> checked{};
+    size_t count = 1;
+    for (const auto group : {0x00ffu, 0xff00u, 0x000fu, 0x00f0u, 0x0f00u, 0xf000u}) {
+        const auto mask = group & document & active;
+        if (std::popcount(mask) < 2) continue;
+        const auto candidate = match_bands(a, b, known, predicted, false, mask);
+        if (!candidate) continue;
+        const int dy = candidate->displacement;
+        const auto end = checked.begin() + static_cast<ptrdiff_t>(count);
+        if (std::find(checked.begin(), end, dy) != end) continue;
+        checked[count++] = dy;
+        if (!verify_local_changes(a, b, known, dy, document, overlays)) continue;
+        if (best && *best != dy) return {};
+        best = dy;
+    }
+    if (best) return Match{*best, known, {}};
+    return {};
+}
 } // namespace
 
 std::optional<Match> match(const Frame& a, const Frame& b, Margins locked, int predicted, bool detect_fixed,
-                           PanelInsets insets) {
+                           PanelInsets insets, std::span<const Rect> overlays) {
     const auto active = active_bands(a, b);
     if (!active) return Match{0, locked, {}};
     if (auto result = match_bands(a, b, locked, predicted, detect_fixed, active)) {
@@ -389,7 +453,12 @@ std::optional<Match> match(const Frame& a, const Frame& b, Margins locked, int p
         result->panels = detect_panels(a, b, result->clean_margins(), result->displacement);
         if (result->panels[0] || result->panels[1]) return result;
     }
-    return {};
+    Margins known = locked;
+    if (detect_fixed) {
+        known.top = std::max(known.top, fixed_edge(a, b, active, false));
+        known.bottom = std::max(known.bottom, fixed_edge(a, b, active, true));
+    }
+    return match_local_changes(a, b, known, predicted, document_bands(a.image.width(), insets), active, overlays);
 }
 
 std::optional<int> infer_blank_displacement(const Frame& a, const Frame& b, Margins locked, int predicted) {
@@ -430,6 +499,8 @@ void clean_scrollbar(uint32_t* stored, const uint32_t* incoming, int width, int&
         edges_b += rgb_distance(incoming[x], incoming[x - 1]);
     }
     if (start_diff < start || end_diff <= start_diff || end_diff - start_diff >= std::min(16, width - start - 1)) return;
+    // A narrow tail can belong to an overlay that also covers the document.
+    if (start_diff == start && rgb_distance(stored[start - 1], incoming[start - 1]) > 12) return;
     for (int x = start_diff; x <= end_diff; ++x) {
         const auto a = luma(stored[x]), b = luma(incoming[x]);
         low_a = std::min(low_a, a); high_a = std::max(high_a, a);

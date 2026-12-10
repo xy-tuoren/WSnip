@@ -35,14 +35,24 @@ private:
     using Margins = scroll_detail::Margins;
     struct Span { int first; int last; };
     struct UndoStep { Span span; scroll_detail::ScrollPanels::Snapshot panels; };
+    struct CapturedStrip { int offset; Rect added; };
+    struct RepairFrame {
+        const Frame& frame;
+        int offset;
+        Rect viewport;
+        std::span<const Rect> overlays;
+    };
 
-    ScrollStep commit(Frame frame, int offset, const scroll_detail::PanelGaps& gaps = {}, int incoming_top = 0);
+    ScrollStep commit(Frame frame, int offset, const scroll_detail::Match* alignment = nullptr);
     void configure_margins(Margins fixed);
     const uint32_t* body_row(int y) const;
     const uint32_t* output_row(int y) const;
     std::array<scroll_detail::ScrollPanels::Row, 2> output_panels(int y) const;
     void crop_body(int first, int end);
     void repair_overlap(const Frame& current, int offset, int visible_top);
+    void remember_strip(int offset, int top, int bottom);
+    void repair_floating_overlays(const Frame& current, int offset, int visible_top);
+    void fill_obscured(const RepairFrame& source, const RepairFrame& other);
     std::optional<int> find_nearby(const Frame& frame) const;
     Image known_frame(int offset) const;
     Rect viewport_in_output() const;
@@ -62,6 +72,11 @@ private:
     Image footer_;
     scroll_detail::ScrollPanels panels_;
     std::deque<UndoStep> undo_;
+    std::deque<CapturedStrip> recent_strips_;
+    std::vector<Rect> floating_overlays_;
+    std::vector<Rect> obscured_;
+    int previous_visible_top_{};
+    bool previous_is_reconstructed_{};
     std::optional<Frame> previous_;
     std::optional<Frame> lost_;
 };

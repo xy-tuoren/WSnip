@@ -1,5 +1,7 @@
 #include "core/scroll_stitcher.hpp"
 
+#include "core/scroll_overlays.hpp"
+
 #include <cmath>
 #include <cstring>
 
@@ -15,6 +17,33 @@ int signed_estimate(int previous, int next) {
 
 bool equal_rows(const uint32_t* a, const uint32_t* b, int count) {
     return std::memcmp(a, b, static_cast<size_t>(count) * sizeof(uint32_t)) == 0;
+}
+
+void include_overlay(std::vector<Rect>& overlays, Rect area) {
+    if (area.empty()) return;
+    for (auto it = overlays.begin(); it != overlays.end();) {
+        if (intersect(*it, area).empty()) { ++it; continue; }
+        area = unite(*it, area);
+        it = overlays.erase(it);
+    }
+    if (overlays.size() < 8) overlays.push_back(area);
+}
+
+// Where both frames expose the row, check the exact source before modifying it.
+bool visible_pixels_agree(const uint32_t* a, const uint32_t* b, int left, int right,
+                          int y, std::span<const Rect> hidden) {
+    while (left < right) {
+        int next = right, blocked_until = left;
+        for (const auto area : hidden) {
+            if (y < area.top || y >= area.bottom || area.right <= left) continue;
+            if (area.left <= left) blocked_until = std::max(blocked_until, area.right);
+            else next = std::min(next, area.left);
+        }
+        if (blocked_until > left) { left = blocked_until; continue; }
+        if (!equal_rows(a + left, b + left, next - left)) return false;
+        left = next;
+    }
+    return true;
 }
 } // namespace
 
@@ -56,10 +85,12 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
         height_ = pixels.height();
         previous_.emplace(std::move(pixels));
         strips_.emplace(0, previous_->image);
+        remember_strip(0, 0, height_);
         return ScrollStep::Started;
     }
     if (pixels.width() != width_ || pixels.height() != height_) return ScrollStep::LostOverlap;
     if (equal_rows(pixels.pixels().data(), previous_->image.pixels().data(), width_ * height_)) {
+        previous_is_reconstructed_ = false;
         if (lost_) { lost_.reset(); return ScrollStep::Revisited; }
         return ScrollStep::Unchanged;
     }
@@ -69,12 +100,12 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
     Frame current(std::move(pixels));
     const bool initial_span = span_.first == span_.last;
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
-    const auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets);
+    const auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
     if (next) {
         if (initial_span && next->displacement && (next->fixed.top || next->fixed.bottom)) configure_margins(next->fixed);
         const auto offset = position_ + next->displacement;
         lost_.reset();
-        return commit(std::move(current), offset, next->panels, next->incoming_top);
+        return commit(std::move(current), offset, &*next);
     }
     if (const auto known = find_nearby(current)) {
         lost_.reset();
@@ -90,7 +121,7 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
                 lost_.reset();
                 const auto first = commit(std::move(gap), position_ + *blank);
                 if (first == ScrollStep::Limit || first == ScrollStep::LostOverlap) return first;
-                const auto second = commit(std::move(current), position_ + stable->displacement, stable->panels, stable->incoming_top);
+                const auto second = commit(std::move(current), position_ + stable->displacement, &*stable);
                 return second == ScrollStep::Revisited && first == ScrollStep::Extended ? first : second;
             }
         }
@@ -99,12 +130,12 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
     return ScrollStep::LostOverlap;
 }
 
-ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::PanelGaps& gaps, int incoming_top) {
+ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::Match* alignment) {
     const int first = std::min(span_.first, offset), last = std::max(span_.last, offset);
     const auto candidate = static_cast<uint64_t>(last - first) + height_;
     if (candidate > static_cast<uint64_t>(max_length_) || candidate * width_ > max_pixels_) return ScrollStep::Limit;
     const int body_start = fixed_.top, body_end = height_ - fixed_.bottom;
-    const int visible_top = std::max(body_start, incoming_top);
+    const int visible_top = alignment ? std::max(body_start, alignment->incoming_top) : body_start;
     if (offset + body_end <= span_.first + body_start || offset + visible_top >= span_.last + body_end)
         return ScrollStep::LostOverlap;
     // A bar that only appeared later can hide new rows during a prepend.
@@ -118,18 +149,25 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         undo_.push_back({span_, panels_.snapshot()});
         if (undo_.size() > 100) undo_.pop_front();
     }
-    if (first < span_.first)
+    if (first < span_.first) {
         strips_.emplace(first + body_start, frame.image.crop({0, body_start, width_, span_.first + body_start - offset}));
+        remember_strip(offset, first + body_start, span_.first + body_start);
+    }
     if (last > span_.last) {
         const int old_end = span_.last + body_end;
         strips_.emplace(old_end, frame.image.crop({0, old_end - offset, width_, body_end}));
+        remember_strip(offset, old_end, last + body_end);
     }
-    panels_.observe(*previous_, frame, fixed_, gaps, position_, offset,
+    panels_.observe(*previous_, frame, fixed_, alignment ? alignment->panels : scroll_detail::PanelGaps{}, position_, offset,
                     {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end});
     span_ = {first, last};
+    if (alignment) repair_floating_overlays(frame, offset, visible_top);
+    else floating_overlays_.clear();
     repair_overlap(frame, offset, visible_top);
     if (offset != position_) motion_ = offset - position_;
     position_ = offset;
+    previous_visible_top_ = visible_top;
+    previous_is_reconstructed_ = false;
     previous_.emplace(std::move(frame));
     return extends ? ScrollStep::Extended : ScrollStep::Revisited;
 }
@@ -144,6 +182,119 @@ void ScrollStitcher::repair_overlap(const Frame& frame, int offset, int visible_
         for (int y = section_top; y < section_end; ++y)
             scroll_detail::clean_scrollbar(it->second.row(y - it->first), frame.image.row(y - offset), width_, polarity_);
     }
+}
+
+void ScrollStitcher::remember_strip(int offset, int top, int bottom) {
+    if (recent_strips_.size() == 8) recent_strips_.pop_front();
+    recent_strips_.push_back({offset, {0, top, width_, bottom}});
+}
+
+void ScrollStitcher::repair_floating_overlays(const Frame& frame, int offset, int visible_top) {
+    if (previous_is_reconstructed_) return;
+    const int bottom = height_ - fixed_.bottom;
+    const auto insets = panels_.insets(width_, std::min(position_, offset) + fixed_.top,
+                                      std::max(position_, offset) + bottom);
+    const Rect body{insets.left, fixed_.top, width_ - insets.right, bottom};
+    const Rect before = intersect(body, {0, previous_visible_top_, width_, bottom});
+    const Rect after = intersect(body, {0, visible_top, width_, bottom});
+    const int dy = offset - position_;
+    auto detected = scroll_detail::stationary_overlays(*previous_, frame, dy, intersect(before, after));
+    auto incoming = detected;
+    auto previous = detected;
+    bool expanded = false;
+    for (const auto area : detected) {
+        if (std::none_of(floating_overlays_.begin(), floating_overlays_.end(),
+                         [&](Rect old) { return intersect(old, area) == area; })) expanded = true;
+    }
+    for (const auto area : floating_overlays_) {
+        include_overlay(previous, intersect(area, before));
+        const auto now = intersect(area, after);
+        if (now.empty()) continue;
+        const bool has_stationary_detail = std::any_of(detected.begin(), detected.end(),
+            [&](Rect found) { return !intersect(now, found).empty(); });
+        if (has_stationary_detail || scroll_detail::overlay_still_in_place(previous_->image, frame.image, now, dy != 0))
+            include_overlay(incoming, now);
+    }
+
+    const Rect canvas{body.left, span_.first + fixed_.top, body.right, span_.last + bottom};
+    const auto note = [&](const CapturedStrip& strip, std::span<const Rect> overlays) {
+        for (const auto area : overlays) {
+            const auto hole = intersect(intersect(area.offset(0, strip.offset), strip.added), canvas);
+            if (hole.empty() || std::any_of(obscured_.begin(), obscured_.end(),
+                    [&](Rect existing) { return intersect(existing, hole) == hole; })) continue;
+            obscured_.push_back(hole);
+        }
+    };
+    if (!incoming.empty() || !previous.empty()) {
+        for (const auto& strip : recent_strips_) {
+            if (strip.offset == offset) note(strip, incoming);
+            if (strip.offset == position_) note(strip, previous);
+            // The first few small moves can reveal only part of an outline.
+            if (expanded && strip.offset != offset && strip.offset != position_) note(strip, detected);
+        }
+    }
+    const RepairFrame from_previous{*previous_, position_, before, previous};
+    const RepairFrame from_current{frame, offset, after, incoming};
+    fill_obscured(from_previous, from_current);
+    fill_obscured(from_current, from_previous);
+    floating_overlays_ = std::move(incoming);
+}
+
+void ScrollStitcher::fill_obscured(const RepairFrame& source, const RepairFrame& other) {
+    const auto [frame, offset, viewport, overlays] = source;
+    if (obscured_.empty() || viewport.empty()) return;
+    const int right = std::min(viewport.right, scroll_detail::scrollbar_start(width_));
+    std::vector<Rect> unresolved, visible, scratch, remaining;
+    for (const auto hole : obscured_) {
+        const auto projected = intersect(hole, viewport.offset(0, offset));
+        if (projected.empty()) { unresolved.push_back(hole); continue; }
+        remaining.assign(1, hole);
+        visible.assign(1, projected);
+        for (const auto covered : overlays) {
+            scratch.clear();
+            for (const auto area : visible) scroll_detail::subtract_rect(scratch, area, covered.offset(0, offset));
+            visible.swap(scratch);
+        }
+        const auto erase_repaired = [&](Rect repaired) {
+            scratch.clear();
+            for (const auto area : remaining) scroll_detail::subtract_rect(scratch, area, repaired);
+            remaining.swap(scratch);
+        };
+        for (const auto area : visible) {
+            auto strip = strips_.upper_bound(area.top);
+            if (strip != strips_.begin()) --strip;
+            for (; strip != strips_.end() && strip->first < area.bottom; ++strip) {
+                const int start = std::max(area.top, strip->first);
+                const int end = std::min(area.bottom, strip->first + strip->second.height());
+                int run = start;
+                for (int y = start; y < end; ++y) {
+                    auto* stored = strip->second.row(y - strip->first);
+                    const int source_y = y - offset;
+                    const auto* pixels = frame.image.row(source_y);
+                    const int other_y = y - other.offset;
+                    const bool other_visible = other_y >= other.viewport.top && other_y < other.viewport.bottom;
+                    const bool consistent = !other_visible || visible_pixels_agree(pixels, other.frame.image.row(other_y),
+                        area.left, std::min(area.right, right), other_y, other.overlays);
+                    // A late translucent header can obscure otherwise usable leading rows.
+                    const bool safe_leading = source_y >= height_ / 5 ||
+                        (equal_rows(stored + viewport.left, pixels + viewport.left, std::max(0, hole.left - viewport.left)) &&
+                         equal_rows(stored + std::min(hole.right, right), pixels + std::min(hole.right, right),
+                                    std::max(0, right - hole.right)));
+                    if (!consistent || !safe_leading) {
+                        if (y > run) erase_repaired({area.left, run, area.right, y});
+                        run = y + 1;
+                        continue;
+                    }
+                    std::copy_n(pixels + area.left, area.width(), stored + area.left);
+                }
+                if (end > run) erase_repaired({area.left, run, area.right, end});
+            }
+        }
+        unresolved.insert(unresolved.end(), remaining.begin(), remaining.end());
+    }
+    constexpr size_t max_pending = 256;
+    if (unresolved.size() > max_pending) unresolved.erase(unresolved.begin(), unresolved.end() - max_pending);
+    obscured_ = std::move(unresolved);
 }
 
 const uint32_t* ScrollStitcher::body_row(int y) const {
@@ -240,8 +391,16 @@ bool ScrollStitcher::undo() {
     span_ = undo_.back().span;
     panels_.restore(std::move(undo_.back().panels));
     undo_.pop_back();
-    crop_body(span_.first + fixed_.top, span_.last + height_ - fixed_.bottom);
+    const Rect retained{0, span_.first + fixed_.top, width_, span_.last + height_ - fixed_.bottom};
+    crop_body(retained.top, retained.bottom);
+    for (auto& hole : obscured_) hole = intersect(hole, retained);
+    std::erase_if(obscured_, [](Rect hole) { return hole.empty(); });
+    for (auto& strip : recent_strips_) strip.added = intersect(strip.added, retained);
+    std::erase_if(recent_strips_, [](const CapturedStrip& strip) { return strip.added.empty(); });
+    floating_overlays_.clear();
     position_ = std::clamp(position_, span_.first, span_.last);
+    previous_visible_top_ = fixed_.top;
+    previous_is_reconstructed_ = true;
     previous_.emplace(known_frame(position_));
     lost_.reset();
     motion_ = 0;
