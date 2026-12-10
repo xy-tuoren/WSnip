@@ -1,5 +1,6 @@
 #include "loopback_http.hpp"
 
+#include "win/ocr_worker.hpp"
 #include "win/ocr_service.hpp"
 #include "win/settings.hpp"
 #include "win/settings_control_ids.hpp"
@@ -570,7 +571,9 @@ void cancel_recognition_samples() {
 
 } // namespace
 
-int main() {
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 3) return run_ocr_worker(std::wstring(argv[1]) + L" " + argv[2]).value_or(2);
+    enable_ocr_worker();
     const bool desktop = GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0) != 0;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (FAILED(OleInitialize(nullptr))) return 2;

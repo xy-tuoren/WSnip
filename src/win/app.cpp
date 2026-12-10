@@ -9,6 +9,7 @@
 #include "win/input_translation.hpp"
 #include "win/long_shot.hpp"
 #include "win/ocr_window.hpp"
+#include "win/ocr_worker.hpp"
 #include "win/overlay.hpp"
 #include "win/pin.hpp"
 #include "win/quick_preview.hpp"
@@ -1280,10 +1281,12 @@ int run_application() {
 } // namespace wsnip::win
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command_line, int) {
+    if (const auto ocr = wsnip::win::run_ocr_worker(command_line)) return *ocr;
     if (const auto capture = wsnip::win::run_capture_worker(command_line)) return *capture;
     if (const auto recording = wsnip::win::run_hdr_recording_worker(command_line)) return *recording;
     try {
         if (const auto restart = wsnip::win::finish_release_restart(command_line); restart && !*restart) return 2;
+        wsnip::win::enable_ocr_worker();
         return wsnip::win::run_application();
     } catch (...) {
         MessageBoxW(nullptr, L"WSnip couldn't start.", L"WSnip", MB_OK | MB_ICONERROR);

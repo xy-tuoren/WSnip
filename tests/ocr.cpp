@@ -1,13 +1,110 @@
 #include "core/formula.hpp"
 #include "win/annotation_view.hpp"
 #include "win/ocr_engine.hpp"
+#include "win/ocr_worker.hpp"
+#include "win/ocr_worker_detail.hpp"
 
+#include <array>
+#include <cstring>
+#include <future>
 #include <iostream>
+#include <memory>
+#include <tlhelp32.h>
 
 using namespace wsnip;
 using namespace wsnip::win;
 
-int main() {
+namespace {
+using namespace ocr_worker_detail;
+using OwnedHandle = std::unique_ptr<void, decltype([](HANDLE handle) { CloseHandle(handle); })>;
+constexpr auto hold_worker = L"WSNIP_TEST_HOLD_OCR_WORKER";
+
+bool response_round_trip() {
+    Response source{{OcrStatus::Complete}, {}};
+    source.text.lines = {{{2, 4, 36, 21}, L"截图 \U0001f4f7", {{{3, 5, 20, 19}, L"截图"}, {{21, 5, 35, 19}, L"\U0001f4f7"}}}};
+    source.text.table.emplace().rows = {{L"中文", L"English"}, {L"···", L""}};
+    std::array<std::byte, 512> data{};
+    const auto bytes = write_response(data, Operation::Text, source);
+    if (!bytes) return false;
+    const auto output = std::span<const std::byte>(data).first(*bytes);
+    constexpr Rect image{0, 0, 64, 40};
+    const auto decoded = read_response(output, Operation::Text, OcrStatus::Complete, image);
+    if (!decoded || decoded->text.lines.size() != 1 || !decoded->text.table || decoded->text.table->rows != source.text.table->rows)
+        return false;
+    const auto& line = decoded->text.lines.front();
+    if (line.bounds != source.text.lines.front().bounds || line.text != source.text.lines.front().text || line.words.size() != 2 ||
+        line.words[1].text != source.text.lines.front().words[1].text || line.words[1].bounds != source.text.lines.front().words[1].bounds)
+        return false;
+    for (size_t size = 0; size < output.size(); ++size)
+        if (read_response(output.first(size), Operation::Text, OcrStatus::Complete, image)) return false;
+    if (read_response(output, Operation::Words, OcrStatus::Complete, image) ||
+        read_response(output, Operation::Text, OcrStatus::Failed, image) ||
+        read_response(output, Operation::Text, OcrStatus::Complete, {0, 0, 12, 12})) return false;
+    data[0] = std::byte{0xff};
+    if (read_response(output, Operation::Text, OcrStatus::Complete, image) || write_response(std::span(data).first(10), Operation::Text, source))
+        return false;
+    source.masks = {{5, 9, 30, 16}, {32, 9, 52, 16}};
+    const auto mask_bytes = write_response(data, Operation::Sensitive, source);
+    if (!mask_bytes || *mask_bytes != sizeof(uint32_t) + source.masks.size() * sizeof(Rect)) return false;
+    const auto masks = read_response(std::span(data).first(*mask_bytes), Operation::Sensitive, OcrStatus::Complete, image);
+    return masks && masks->masks == source.masks && masks->text.lines.empty();
+}
+
+OwnedHandle running_child() {
+    const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return {};
+    const OwnedHandle snapshot_owner(snapshot);
+    PROCESSENTRY32W process{};
+    process.dwSize = sizeof(process);
+    for (BOOL more = Process32FirstW(snapshot, &process); more; more = Process32NextW(snapshot, &process)) {
+        if (process.th32ParentProcessID == GetCurrentProcessId())
+            return OwnedHandle(OpenProcess(SYNCHRONIZE, FALSE, process.th32ProcessID));
+    }
+    return {};
+}
+
+bool cancel_active_worker() {
+    const auto name = L"Local\\WSnip-OcrTest-" + std::to_wstring(GetCurrentProcessId());
+    const OwnedHandle ready(CreateEventW(nullptr, TRUE, FALSE, name.c_str()));
+    if (!ready || !SetEnvironmentVariableW(hold_worker, name.c_str())) return false;
+    std::stop_source canceled;
+    const Image image(160, 96, 0xffffffffu);
+    auto pending = std::async(std::launch::async, [&] {
+        return recognize_isolated(image, image.bounds(), Operation::Text, {}, canceled.get_token());
+    });
+    const bool started = WaitForSingleObject(ready.get(), 5000) == WAIT_OBJECT_0;
+    const auto child = started ? running_child() : OwnedHandle{};
+    const auto start = GetTickCount64();
+    canceled.request_stop();
+    const auto result = pending.get();
+    SetEnvironmentVariableW(hold_worker, nullptr);
+    return child && WaitForSingleObject(child.get(), 1000) == WAIT_OBJECT_0 && GetTickCount64() - start < 3000 &&
+        result && result->text.status == OcrStatus::Canceled;
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 3) {
+        wchar_t name[96]{};
+        const auto length = GetEnvironmentVariableW(hold_worker, name, static_cast<DWORD>(std::size(name)));
+        if (length && length < std::size(name)) {
+            const OwnedHandle ready(OpenEventW(EVENT_MODIFY_STATE, FALSE, name));
+            if (ready) SetEvent(ready.get());
+            Sleep(7000);
+            return 1;
+        }
+        return run_ocr_worker(std::wstring(argv[1]) + L" " + argv[2]).value_or(2);
+    }
+    if (argc != 1 || !response_round_trip()) {
+        std::cerr << "OCR worker response encoding and bounds checks failed\n";
+        return 10;
+    }
+    enable_ocr_worker();
+    if (!cancel_active_worker()) {
+        std::cerr << "Canceling the OCR request did not release its running process\n";
+        return 11;
+    }
+    std::cout << "OCR worker preserved its bounded payload and terminated on cancel\n";
     std::stop_source stopped;
     stopped.request_stop();
     if (recognize_text({}, stopped.get_token()).status != OcrStatus::Canceled ||
@@ -33,12 +130,23 @@ int main() {
     }
     const auto image = render_export(graphics, blank, blank.bounds(), labels);
     if (image.empty()) return 2;
-    if (recognize_text(image, {}, L"zxx").status != OcrStatus::Unavailable) {
-        std::cerr << "An absent explicit OCR language must report Unavailable\n";
+    const auto missing_language = recognize_isolated(image, image.bounds(), Operation::Text, L"zxx", {});
+    if (!missing_language || missing_language->text.status != OcrStatus::Unavailable) {
+        std::cerr << "The OCR worker must report Unavailable for an absent explicit language\n";
         return 3;
     }
-    auto result = recognize_text(image, {}, L"en-US");
-    if (result.status == OcrStatus::Unavailable) result = recognize_text(image);
+    const auto recognize_with_worker = [](const Image& input, Rect area, Operation operation) {
+        auto output = recognize_isolated(input, area, operation, L"en-US", {});
+        if (output && output->text.status == OcrStatus::Unavailable)
+            return recognize_isolated(input, area, operation, {}, {});
+        return output;
+    };
+    const auto long_result = recognize_with_worker(image, image.bounds(), Operation::Text);
+    if (!long_result) {
+        std::cerr << "The OCR worker did not return the long image result\n";
+        return 12;
+    }
+    const auto& result = long_result->text;
     if (result.status == OcrStatus::Unavailable) {
         std::cout << "The Windows OCR engine has no installed language pack\n";
         return 77;
@@ -77,8 +185,12 @@ int main() {
         grid.push(std::move(cell));
     }
     const auto sheet = render_export(graphics, blank, {0, 0, 640, 210}, grid);
-    auto table = recognize_text(sheet, {}, L"en-US");
-    if (table.status == OcrStatus::Unavailable) table = recognize_text(sheet);
+    const auto table_result = recognize_with_worker(sheet, sheet.bounds(), Operation::Text);
+    if (!table_result) {
+        std::cerr << "The OCR worker did not return the table result\n";
+        return 7;
+    }
+    const auto& table = table_result->text;
     if (!table.table || format_ocr_table(*table.table, OcrTableFormat::Tsv) !=
         L"NAME\tCOUNT\tSTATUS\r\nALPHA\t\tREADY\r\nBRAVO\t27\tOPEN") {
         std::cerr << "Windows OCR could not reconstruct a three-column table\n";
@@ -104,11 +216,11 @@ int main() {
     }
     const auto screenshot = render_export(graphics, blank, {0, 0, 640, 240}, receipts);
     const Rect selected{98, 141, 585, 225};
-    auto filtered = scan_sensitive_text(screenshot, selected, {}, L"en-US");
-    if (filtered.status == OcrStatus::Unavailable) filtered = scan_sensitive_text(screenshot, selected);
-    if (filtered.status != OcrStatus::Complete || filtered.boxes.size() != 1 ||
-        intersect(filtered.boxes.front(), selected) != filtered.boxes.front() ||
-        filtered.boxes.front().left < 116 || filtered.boxes.front().left > 130 || filtered.boxes.front().right < 376) {
+    const auto filtered = recognize_with_worker(screenshot, selected, Operation::Sensitive);
+    const auto expected_mask = [](Rect box) { return box.left >= 116 && box.left <= 130 && box.right >= 376; };
+    if (!filtered || filtered->text.status != OcrStatus::Complete || !filtered->text.lines.empty() ||
+        filtered->masks.size() != 1 || intersect(filtered->masks.front(), selected) != filtered->masks.front() ||
+        !expected_mask(filtered->masks.front())) {
         std::cerr << "Offline redaction did not cover the email at its original position inside the selection\n";
         return 8;
     }
@@ -123,12 +235,20 @@ int main() {
     expression.color = 0xff141414u;
     equation.push(std::move(expression));
     const auto formula_image = render_export(graphics, blank, {0, 0, 450, 115}, equation);
-    auto formula = recognize_formula(formula_image, {}, L"en-US");
-    if (formula.status == OcrStatus::Unavailable) formula = recognize_formula(formula_image);
+    const auto formula_result = recognize_with_worker(formula_image, formula_image.bounds(), Operation::Words);
+    if (!formula_result) {
+        std::cerr << "The OCR worker did not return the formula result\n";
+        return 9;
+    }
+    const auto& formula = formula_result->text;
     const auto latex = formula_latex(join_ocr_lines(formula.lines));
     if (formula.status != OcrStatus::Complete || formula.table || latex != L"12 + 34 = 46") {
         std::wcerr << L"Expected a local formula with no table pass, got '" << latex << L"'\n";
         return 9;
     }
     std::cout << "Offline formula OCR returned LaTeX source without table recovery\n";
+    if (running_child()) {
+        std::cerr << "An OCR worker remained alive after the recognition request finished\n";
+        return 13;
+    }
 }

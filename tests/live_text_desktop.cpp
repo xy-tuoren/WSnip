@@ -1,4 +1,5 @@
 #include "core/geometry.hpp"
+#include "win/ocr_worker.hpp"
 #include "win/annotation_view.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/history_preview.hpp"
@@ -477,7 +478,9 @@ void history_round(HWND host, const Image& input, const OcrResult& ocr, const Pr
 
 } // namespace
 
-int main() {
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 3) return run_ocr_worker(std::wstring(argv[1]) + L" " + argv[2]).value_or(2);
+    enable_ocr_worker();
     if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     try {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

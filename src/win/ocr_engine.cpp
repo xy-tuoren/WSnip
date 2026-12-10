@@ -2,6 +2,7 @@
 #include "core/sensitive_text.hpp"
 #include "win/graphics.hpp"
 #include "win/ocr_abi.hpp"
+#include "win/ocr_worker_detail.hpp"
 
 #include <atomic>
 #include <climits>
@@ -11,6 +12,7 @@
 namespace wsnip::win {
 namespace {
 using namespace ocr_abi;
+using namespace ocr_worker_detail;
 
 template<class T, size_t N>
 bool activation(const wchar_t (&name)[N], REFIID iid, ComPtr<T>& result) {
@@ -77,7 +79,7 @@ int gray(uint32_t pixel) {
     return static_cast<int>(std::min(255u, 255u - (pixel >> 24) + ((77 * r + 150 * g + 29 * b + 128) >> 8)));
 }
 
-bool fill_bitmap(imaging::ISoftwareBitmap& bitmap, const Image& input, const OcrTile& tile, std::stop_token stop,
+bool fill_bitmap(imaging::ISoftwareBitmap& bitmap, Pixels input, const OcrTile& tile, std::stop_token stop,
                  bool sharpen) {
     ComPtr<imaging::IBitmapBuffer> buffer;
     ComPtr<foundation::IMemoryBuffer> memory;
@@ -186,7 +188,7 @@ bool append_lines(Result& result, const OcrTile& tile, std::vector<OcrLine>& out
     return true;
 }
 
-ComPtr<imaging::ISoftwareBitmap> tile_bitmap(imaging::ISoftwareBitmapFactory& factory, const Image& image,
+ComPtr<imaging::ISoftwareBitmap> tile_bitmap(imaging::ISoftwareBitmapFactory& factory, Pixels image,
                                             const OcrTile& tile, std::stop_token stop, bool sharpen = false) {
     ComPtr<imaging::ISoftwareBitmap> bitmap;
     if (FAILED(factory.Create(imaging::BitmapPixelFormat_Gray8, tile.raster.x + 2 * tile.border,
@@ -195,7 +197,7 @@ ComPtr<imaging::ISoftwareBitmap> tile_bitmap(imaging::ISoftwareBitmapFactory& fa
     return bitmap;
 }
 
-Rect ink_bounds(const Image& image, Rect box) {
+Rect ink_bounds(Pixels image, Rect box) {
     const auto luma = [&](int x, int y) {
         const auto pixel = image.row(y)[x];
         return static_cast<int>((77 * ((pixel >> 16) & 255u) + 150 * ((pixel >> 8) & 255u) + 29 * (pixel & 255u)) >> 8);
@@ -221,7 +223,7 @@ Rect ink_bounds(const Image& image, Rect box) {
 }
 
 void recover_table_cells(OcrTable& table, Engine& engine, imaging::ISoftwareBitmapFactory& factory,
-                         const Image& image, int engine_limit, std::stop_token stop) {
+                         Pixels image, int engine_limit, std::stop_token stop) {
     const auto deadline = GetTickCount64() + 2000;
     for (const auto& gap : table.gaps) {
         const auto now = GetTickCount64();
@@ -250,11 +252,11 @@ void recover_table_cells(OcrTable& table, Engine& engine, imaging::ISoftwareBitm
     }
     table.gaps.clear();
 }
-OcrResult recognize_region(const Image& image, Rect region, std::stop_token stop, std::wstring_view language_tag,
+OcrResult recognize_region(Pixels image, Rect region, std::stop_token stop, std::wstring_view language_tag,
                            bool sensitive, bool table = true) {
     if (stop.stop_requested()) return {OcrStatus::Canceled};
     region = intersect(region, image.bounds());
-    if (image.empty() || region.empty()) return {OcrStatus::Complete};
+    if (!image.data || region.empty()) return {OcrStatus::Complete};
     if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return {OcrStatus::Failed};
     struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
     ComPtr<EngineStatics> statics;
@@ -297,12 +299,32 @@ OcrResult recognize_region(const Image& image, Rect region, std::stop_token stop
 }
 } // namespace
 
+Response ocr_worker_detail::recognize_in_process(Pixels image, Rect area, Operation operation, std::wstring_view language,
+                                                  std::stop_token stop) {
+    const bool sensitive = operation == Operation::Sensitive;
+    auto result = recognize_region(image, area, stop, language, sensitive, operation == Operation::Text);
+    if (!sensitive) return {std::move(result), {}};
+    if (result.status != OcrStatus::Complete) return {{result.status}, {}};
+    auto boxes = sensitive_text_boxes(result.lines, intersect(area, image.bounds()), stop);
+    if (stop.stop_requested()) return {{OcrStatus::Canceled}, {}};
+    return {{OcrStatus::Complete}, std::move(boxes)};
+}
+
+namespace {
+Response recognize_offline(const Image& image, Rect area, Operation operation, std::stop_token stop,
+                           std::wstring_view language) {
+    if (auto result = recognize_isolated(image, area, operation, language, stop)) return std::move(*result);
+    const Pixels pixels{image.width(), image.height(), image.empty() ? nullptr : image.pixels().data()};
+    return recognize_in_process(pixels, area, operation, language, stop);
+}
+} // namespace
+
 OcrResult recognize_text(const Image& image, std::stop_token stop, std::wstring_view language_tag) {
-    return recognize_region(image, image.bounds(), stop, language_tag, false);
+    return recognize_offline(image, image.bounds(), Operation::Text, stop, language_tag).text;
 }
 
 OcrResult recognize_image_words(const Image& image, std::stop_token stop, std::wstring_view language_tag) {
-    return recognize_region(image, image.bounds(), stop, language_tag, false, false);
+    return recognize_offline(image, image.bounds(), Operation::Words, stop, language_tag).text;
 }
 
 OcrResult recognize_formula(const Image& image, std::stop_token stop, std::wstring_view language_tag) {
@@ -311,11 +333,8 @@ OcrResult recognize_formula(const Image& image, std::stop_token stop, std::wstri
 
 SensitiveScanResult scan_sensitive_text(const Image& image, Rect selection, std::stop_token stop,
                                         std::wstring_view language_tag) {
-    auto recognition = recognize_region(image, selection, stop, language_tag, true);
-    if (recognition.status != OcrStatus::Complete) return {recognition.status, {}};
-    auto boxes = sensitive_text_boxes(recognition.lines, intersect(selection, image.bounds()), stop);
-    if (stop.stop_requested()) return {OcrStatus::Canceled, {}};
-    return {OcrStatus::Complete, std::move(boxes)};
+    auto result = recognize_offline(image, selection, Operation::Sensitive, stop, language_tag);
+    return {result.text.status, std::move(result.masks)};
 }
 
 } // namespace wsnip::win

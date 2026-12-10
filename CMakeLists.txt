@@ -85,6 +85,8 @@ add_library(wsnip_win STATIC
     src/win/long_shot_layout.cpp
     src/win/ocr_engine.cpp
     src/win/ocr_engine_options.cpp
+    src/win/ocr_worker.cpp
+    src/win/ocr_worker_wire.cpp
     src/win/offline_translation.cpp
     src/win/signed_translation.cpp
     src/win/webhook_translation.cpp
@@ -243,7 +245,7 @@ if(BUILD_TESTING)
     add_executable(WSnipOcrTests tests/ocr.cpp)
     target_link_libraries(WSnipOcrTests PRIVATE wsnip_win)
     if(MINGW)
-        target_link_options(WSnipOcrTests PRIVATE -static)
+        target_link_options(WSnipOcrTests PRIVATE -municode -static)
     endif()
     add_test(NAME WSnipOcrTests COMMAND WSnipOcrTests)
     set_tests_properties(WSnipOcrTests PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
@@ -311,7 +313,7 @@ if(BUILD_TESTING)
     add_executable(WSnipLiveTextTests tests/live_text_desktop.cpp src/win/pin.cpp src/win/pin_hover.cpp src/win/pin_text.cpp src/win/history_preview.cpp)
     target_link_libraries(WSnipLiveTextTests PRIVATE wsnip_win comctl32 oleacc imm32)
     if(MINGW)
-        target_link_options(WSnipLiveTextTests PRIVATE -static)
+        target_link_options(WSnipLiveTextTests PRIVATE -municode -static)
     endif()
     add_test(NAME WSnipLiveTextTests COMMAND WSnipLiveTextTests)
     set_tests_properties(WSnipLiveTextTests PROPERTIES TIMEOUT 50 SKIP_RETURN_CODE 77 LABELS desktop)
@@ -326,7 +328,7 @@ if(BUILD_TESTING)
         src/win/ocr_window_recognition.cpp src/win/ocr_window_translation.cpp src/win/brief_notice.cpp src/win/result_window_pin.cpp)
     target_link_libraries(WSnipOcrReviewTests PRIVATE wsnip_win comctl32 oleacc ws2_32)
     if(MINGW)
-        target_link_options(WSnipOcrReviewTests PRIVATE -static)
+        target_link_options(WSnipOcrReviewTests PRIVATE -municode -static)
     endif()
     add_test(NAME WSnipOcrReviewTests COMMAND WSnipOcrReviewTests)
     set_tests_properties(WSnipOcrReviewTests PROPERTIES TIMEOUT 55 SKIP_RETURN_CODE 77 LABELS desktop)
@@ -336,7 +338,7 @@ if(BUILD_TESTING)
     target_include_directories(WSnipSettingsTests PRIVATE resources)
     target_link_libraries(WSnipSettingsTests PRIVATE wsnip_win comctl32 comdlg32 imm32 oleacc ws2_32)
     if(MINGW)
-        target_link_options(WSnipSettingsTests PRIVATE -static)
+        target_link_options(WSnipSettingsTests PRIVATE -municode -static)
     endif()
     add_test(NAME WSnipSettingsTests COMMAND WSnipSettingsTests)
     set_tests_properties(WSnipSettingsTests PROPERTIES TIMEOUT 35)

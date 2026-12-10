@@ -1,5 +1,6 @@
 #include "loopback_http.hpp"
 
+#include "win/ocr_worker.hpp"
 #include "win/annotation_view.hpp"
 #include "win/brief_notice.hpp"
 #include "win/ocr_window.hpp"
@@ -837,8 +838,10 @@ void default_formula_recognition(HWND owner, Point anchor, bool desktop) {
 
 } // namespace
 
-int main(int argc, char* argv[]) {
-    const bool messages_only = argc == 2 && std::string_view(argv[1]) == "--messages-only";
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 3) return run_ocr_worker(std::wstring(argv[1]) + L" " + argv[2]).value_or(2);
+    enable_ocr_worker();
+    const bool messages_only = argc == 2 && std::wstring_view(argv[1]) == L"--messages-only";
     if (!messages_only && !GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) && !messages_only) {
         std::fprintf(stderr, "Couldn't enable per-monitor DPI awareness (%lu)\n", GetLastError());
