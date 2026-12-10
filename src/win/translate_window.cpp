@@ -49,6 +49,7 @@ TranslateWindow::~TranslateWindow() {
 }
 
 bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_selection) {
+    const auto original_focus = foreground_text_focus(foreground);
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW registration{};
     registration.hInstance = instance;
@@ -151,9 +152,10 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     } else {
         job_ = Job::Selection;
         translate_selection_on_open_ = !expected_selection.empty();
-        worker_ = std::jthread([this, foreground, window = window_, expected = std::move(expected_selection)](std::stop_token stop) {
+        worker_ = std::jthread([this, foreground, original_focus, window = window_, expected = std::move(expected_selection)](std::stop_token stop) {
             try {
-                if (!stop.stop_requested()) selection_ = selected_text(foreground);
+                if (!stop.stop_requested() && (!original_focus || foreground_text_focus(foreground) == original_focus))
+                    selection_ = expected.empty() ? explicit_selected_text(foreground, original_focus, stop) : selected_text(foreground);
                 if (!expected.empty() && selection_ != expected) selection_.clear();
                 if (!stop.stop_requested()) pending_edit_ = editable_selection(foreground, selection_);
             } catch (...) {}

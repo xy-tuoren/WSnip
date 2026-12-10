@@ -1,4 +1,5 @@
 #include "win/translation_selection.hpp"
+#include "win/translation_selection_copy.hpp"
 
 #include "win/graphics.hpp"
 #include "win/translation_service.hpp"
@@ -58,8 +59,58 @@ bool allows_external_text(DWORD process) {
     return found && length && !private_translation_image({path, length});
 }
 
-std::wstring selected_text(HWND foreground, const RECT* required_area) {
-    if (!foreground || foreground != GetForegroundWindow()) return {};
+HWND foreground_text_focus(HWND foreground) {
+    if (!foreground || GetForegroundWindow() != foreground) return nullptr;
+    GUITHREADINFO info{};
+    info.cbSize = sizeof(info);
+    DWORD process{}, focused_process{};
+    const auto thread = GetWindowThreadProcessId(foreground, &process);
+    if (!thread || !GetGUIThreadInfo(thread, &info) || !info.hwndFocus || GetAncestor(info.hwndFocus, GA_ROOT) != foreground ||
+        !GetWindowThreadProcessId(info.hwndFocus, &focused_process) || focused_process != process) return nullptr;
+    return info.hwndFocus;
+}
+
+namespace {
+bool public_element(IUIAutomationElement& element, DWORD process) {
+    BOOL secret = TRUE;
+    int owner{};
+    return SUCCEEDED(element.get_CurrentProcessId(&owner)) && static_cast<DWORD>(owner) == process &&
+           SUCCEEDED(element.get_CurrentIsPassword(&secret)) && !secret;
+}
+
+// A value (including empty) means the provider answered. Missing means selection support was unavailable.
+std::optional<std::wstring> automation_selection(IUIAutomationElement& element, const RECT* required_area) {
+    ComPtr<IUIAutomationTextPattern> pattern;
+    if (FAILED(element.GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&pattern))) || !pattern) return {};
+    ComPtr<IUIAutomationTextRangeArray> ranges;
+    int count{};
+    if (FAILED(pattern->GetSelection(&ranges)) || !ranges || FAILED(ranges->get_Length(&count)) || count <= 0) return {};
+    if (count > 16) return std::wstring{};
+    std::wstring result;
+    bool selection_near = !required_area;
+    for (int i = 0; i < count; ++i) {
+        ComPtr<IUIAutomationTextRange> range;
+        if (FAILED(ranges->GetElement(i, &range)) || !range) return {};
+        BSTR text{};
+        if (FAILED(range->GetText(translation_text_limit + 1 - static_cast<int>(result.size()), &text))) {
+            SysFreeString(text);
+            return {};
+        }
+        if (text && SysStringLen(text)) {
+            if (!selection_near && required_area) selection_near = range_near(*range.Get(), *required_area);
+            if (!result.empty()) result += L"\r\n";
+            result.append(text, SysStringLen(text));
+        }
+        SysFreeString(text);
+        if (result.size() > translation_text_limit) return std::wstring{};
+    }
+    if (!selection_near || result.find_first_not_of(L" \t\r\n") == result.npos || result.find(L'\0') != result.npos) return std::wstring{};
+    return result;
+}
+
+std::wstring read_selection(HWND foreground, HWND focus, const RECT* required_area, bool allow_copy, std::stop_token stop) {
+    if (stop.stop_requested() || !foreground || GetForegroundWindow() != foreground ||
+        (focus && focus != foreground_text_focus(foreground))) return {};
     DWORD process{};
     GetWindowThreadProcessId(foreground, &process);
     if (!allows_external_text(process) || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return {};
@@ -70,32 +121,32 @@ std::wstring selected_text(HWND foreground, const RECT* required_area) {
     automation->put_ConnectionTimeout(160);
     automation->put_TransactionTimeout(260);
     ComPtr<IUIAutomationElement> element;
-    if (FAILED(automation->GetFocusedElement(&element)) || !element) return {};
-    BOOL secret = TRUE;
-    int focused_process{};
-    if (FAILED(element->get_CurrentIsPassword(&secret)) || secret ||
-        FAILED(element->get_CurrentProcessId(&focused_process)) || static_cast<DWORD>(focused_process) != process) return {};
-    ComPtr<IUIAutomationTextPattern> pattern;
-    if (FAILED(element->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&pattern))) || !pattern) return {};
-    ComPtr<IUIAutomationTextRangeArray> ranges;
-    int count{};
-    if (FAILED(pattern->GetSelection(&ranges)) || !ranges || FAILED(ranges->get_Length(&count)) || count <= 0) return {};
-    std::wstring result;
-    bool selection_near = !required_area;
-    for (int i = 0; i < std::min(count, 16); ++i) {
-        ComPtr<IUIAutomationTextRange> range;
-        if (FAILED(ranges->GetElement(i, &range)) || !range) continue;
-        BSTR text{};
-        if (SUCCEEDED(range->GetText(translation_text_limit + 1 - static_cast<int>(result.size()), &text)) && text && SysStringLen(text)) {
-            if (!selection_near && required_area) selection_near = range_near(*range.Get(), *required_area);
-            if (!result.empty()) result += L"\r\n";
-            result.append(text, SysStringLen(text));
-        }
-        SysFreeString(text);
-        if (result.size() > translation_text_limit) return {};
+    if (FAILED(automation->GetFocusedElement(&element)) || !element || !public_element(*element.Get(), process)) return {};
+    auto result = automation_selection(*element.Get(), required_area);
+    if (allow_copy && focus && (!result || result->empty()) && !stop.stop_requested() && foreground_text_focus(foreground) == focus &&
+        same_text_element(*automation.Get(), *element.Get(), process)) {
+        if (auto text = scintilla_selection(foreground, focus, stop)) result = std::move(text);
     }
-    if (!selection_near || foreground != GetForegroundWindow() || result.find_first_not_of(L" \t\r\n") == result.npos) return {};
-    return result;
+    if (!result && allow_copy && focus) result = copy_focused_selection(foreground, focus, process, *automation.Get(), *element.Get(), stop);
+    if (!result || result->empty() || stop.stop_requested() || !same_text_element(*automation.Get(), *element.Get(), process) ||
+        GetForegroundWindow() != foreground || (focus && foreground_text_focus(foreground) != focus)) return {};
+    return std::move(*result);
+}
+} // namespace
+
+bool same_text_element(IUIAutomation& automation, IUIAutomationElement& initial, DWORD process) {
+    ComPtr<IUIAutomationElement> current;
+    BOOL same = FALSE;
+    return SUCCEEDED(automation.GetFocusedElement(&current)) && current && public_element(*current.Get(), process) &&
+           SUCCEEDED(automation.CompareElements(&initial, current.Get(), &same)) && same;
+}
+
+std::wstring selected_text(HWND foreground, const RECT* required_area) {
+    return read_selection(foreground, foreground_text_focus(foreground), required_area, false, {});
+}
+
+std::wstring explicit_selected_text(HWND foreground, HWND focus, std::stop_token stop) {
+    return read_selection(foreground, focus, nullptr, true, stop);
 }
 
 } // namespace wsnip::win

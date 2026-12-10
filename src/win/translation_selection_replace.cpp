@@ -1,4 +1,5 @@
 #include "win/translation_selection.hpp"
+#include "win/translation_clipboard.hpp"
 #include "win/graphics.hpp"
 
 #include <oleauto.h>
@@ -6,8 +7,6 @@
 #include <uiautomationclient.h>
 
 #include <algorithm>
-#include <array>
-#include <cstring>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -236,29 +235,6 @@ std::optional<EditableSelection> automation_input(EditableSelection target) {
     return target;
 }
 
-using ClipboardMemory = std::unique_ptr<std::remove_pointer_t<HGLOBAL>, decltype(&GlobalFree)>;
-
-ClipboardMemory clipboard_memory(const void* bytes, size_t size) {
-    ClipboardMemory memory(GlobalAlloc(GMEM_MOVEABLE, size), GlobalFree);
-    auto* buffer = GlobalLock(memory.get());
-    if (!buffer) return {nullptr, GlobalFree};
-    std::memcpy(buffer, bytes, size);
-    GlobalUnlock(memory.get());
-    return memory;
-}
-
-bool publish_clipboard_format(UINT format, ClipboardMemory& memory) {
-    if (!SetClipboardData(format, memory.get())) return false;
-    memory.release();
-    return true;
-}
-
-struct OpenedClipboard {
-    explicit OpenedClipboard(HWND window) : open(OpenClipboard(window) != FALSE) {}
-    ~OpenedClipboard() { if (open) CloseClipboard(); }
-    const bool open;
-};
-
 // Only borrow formats whose complete data we can duplicate before replacing the clipboard.
 class PasteClipboard {
 public:
@@ -274,9 +250,7 @@ public:
             if (!owns_contents()) break;
             OpenedClipboard lock(owner_);
             if (lock.open) {
-                if (owns_contents() && EmptyClipboard()) {
-                    for (auto& item : original_) publish_clipboard_format(item.first, item.second);
-                }
+                if (owns_contents()) original_.restore();
                 break;
             }
             if (GetTickCount64() >= deadline) break;
@@ -299,7 +273,7 @@ public:
         bool published;
         {
             OpenedClipboard lock(owner_);
-            if (!lock.open || GetClipboardOwner() != previous_owner || !snapshot(exclusion) || !EmptyClipboard()) return false;
+            if (!lock.open || GetClipboardOwner() != previous_owner || !original_.capture(1024 * 1024) || !EmptyClipboard()) return false;
             published = publish_clipboard_format(exclusion, policy) && publish_clipboard_format(CF_UNICODETEXT, replacement);
             borrowed_ = true;
         }
@@ -319,44 +293,10 @@ public:
     }
 
 private:
-    bool snapshot(UINT exclusion) {
-        constexpr size_t limit = 1024 * 1024;
-        const std::array formats{UINT{CF_UNICODETEXT}, UINT{CF_TEXT}, UINT{CF_OEMTEXT}, UINT{CF_LOCALE}, exclusion,
-                                RegisterClipboardFormatW(L"CanIncludeInClipboardHistory"),
-                                RegisterClipboardFormatW(L"CanUploadToCloudClipboard"),
-                                RegisterClipboardFormatW(L"HTML Format"), RegisterClipboardFormatW(L"Rich Text Format")};
-        std::vector<UINT> present;
-        for (UINT previous = 0;;) {
-            SetLastError(ERROR_SUCCESS);
-            const auto format = EnumClipboardFormats(previous);
-            if (!format) {
-                if (GetLastError() != ERROR_SUCCESS) return false;
-                break;
-            }
-            if (std::ranges::find(formats, format) == formats.end()) return false;
-            present.push_back(format);
-            previous = format;
-        }
-        size_t remaining = limit;
-        for (const auto format : present) {
-            const auto source = GetClipboardData(format);
-            const auto size = GlobalSize(source);
-            if (!size || size > remaining) return false;
-            const auto* bytes = GlobalLock(source);
-            if (!bytes) return false;
-            auto copy = clipboard_memory(bytes, size);
-            GlobalUnlock(source);
-            if (!copy) return false;
-            original_.emplace_back(format, std::move(copy));
-            remaining -= size;
-        }
-        return true;
-    }
-
     HWND owner_{};
     DWORD sequence_{};
     bool borrowed_{};
-    std::vector<std::pair<UINT, ClipboardMemory>> original_;
+    TextClipboardSnapshot original_;
 };
 
 bool is_edge_window(const EditableSelection& target) {
@@ -385,8 +325,7 @@ bool matches_edit(const std::optional<AutomationEdit>& edit, const EditableSelec
 std::optional<ReplaceSelectionStatus> paste_edge_selection(const EditableSelection& target, const std::wstring& text,
                                                             const std::wstring& expected, std::stop_token stop) {
     using Status = ReplaceSelectionStatus;
-    static std::mutex paste_mutex;
-    const std::unique_lock serial(paste_mutex, std::try_to_lock);
+    const std::unique_lock serial(translation_clipboard_mutex(), std::try_to_lock);
     if (!serial.owns_lock()) return Status::Failed;
     if (stop.stop_requested()) return Status::Canceled;
     PasteClipboard clipboard;

@@ -33,6 +33,8 @@ RichEditUndoPlan rich_edit_undo_plan(HWND control, const std::wstring& replaceme
 
 bool private_translation_image(std::wstring_view image_path);
 bool allows_external_text(DWORD process);
+HWND foreground_text_focus(HWND foreground);
+std::wstring explicit_selected_text(HWND foreground, HWND focus, std::stop_token stop);
 std::wstring selected_text(HWND foreground, const RECT* required_area = nullptr);
 std::optional<EditableSelection> editable_input(HWND foreground, HWND expected_control = nullptr, bool* privacy_blocked = nullptr);
 std::optional<EditableSelection> editable_selection(HWND foreground, std::wstring_view selected);
