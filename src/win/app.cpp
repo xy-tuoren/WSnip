@@ -13,6 +13,7 @@
 #include "win/pin.hpp"
 #include "win/quick_preview.hpp"
 #include "win/recording_process.hpp"
+#include "win/recording_status.hpp"
 #include "win/recording_thumbnail.hpp"
 #include "win/selection_bubble.hpp"
 #include "win/settings.hpp"
@@ -854,6 +855,20 @@ void App::finish_recording() {
         return;
     }
     if (SUCCEEDED(status)) return;
+    switch (status) {
+    case recording_no_default_output:
+        report(L"未找到默认声音输出设备。请在 Windows 声音设置中选择输出设备，或重新录制并关闭系统声音。",
+               L"No default audio output device. Choose an output device in Windows Sound settings, or record again with system audio off.");
+        return;
+    case recording_no_default_microphone:
+        report(L"未找到默认麦克风。请在 Windows 声音设置中选择输入设备，或重新录制并关闭麦克风。",
+               L"No default microphone. Choose an input device in Windows Sound settings, or record again with the microphone off.");
+        return;
+    case recording_microphone_access_denied:
+        report(L"无法访问麦克风。请在 Windows 麦克风隐私设置中允许桌面应用访问麦克风。",
+               L"Microphone access denied. Allow desktop apps to access the microphone in Windows microphone privacy settings.");
+        return;
+    }
     wchar_t code[24]{};
     swprintf_s(code, L" (0x%08lX)", static_cast<unsigned long>(status));
     const auto zh = std::wstring(L"录屏失败。") + code;

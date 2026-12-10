@@ -285,10 +285,10 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
     const int rate = recording_rate(options, display_rate);
     const auto interval = std::chrono::nanoseconds(1'000'000'000 / rate);
     Encoder encoder;
-    auto status = encoder.open(file, size, rate, options);
-    if (FAILED(status)) return status;
     SoundTrack audio;
-    if (FAILED(status = audio.open(options))) return status;
+    auto status = audio.open(options);
+    if (FAILED(status)) return status;
+    if (FAILED(status = encoder.open(file, size, rate, options))) return status;
     DwmFlush();
     std::optional<HdrRecordingCapture> hdr;
     std::optional<RegionCaptureSource> sdr;

@@ -1,4 +1,5 @@
 #include "win/audio_capture.hpp"
+#include "win/recording_status.hpp"
 
 #include <mmreg.h>
 #include <cstdlib>
@@ -26,7 +27,9 @@ HRESULT RecordingAudioCapture::open(RecordingAudio mode) {
     }
     if (mode == RecordingAudio::Microphone || mode == RecordingAudio::Both) {
         mic_.emplace();
-        if (FAILED(status = mic_->open(*devices.Get(), eCapture))) return status;
+        status = mic_->open(*devices.Get(), eCapture);
+        if (status == E_ACCESSDENIED) return recording_microphone_access_denied;
+        if (FAILED(status)) return status;
     }
     return S_OK;
 }
@@ -58,6 +61,9 @@ RecordingAudioCapture::Endpoint::~Endpoint() { stop(); }
 HRESULT RecordingAudioCapture::Endpoint::open(IMMDeviceEnumerator& devices, EDataFlow flow) {
     ComPtr<IMMDevice> endpoint;
     HRESULT status = devices.GetDefaultAudioEndpoint(flow, eMultimedia, &endpoint);
+    if (status == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+        return flow == eCapture ? recording_no_default_microphone : recording_no_default_output;
+    }
     if (FAILED(status)) return status;
     status = endpoint->Activate(__uuidof(IAudioClient), CLSCTX_INPROC_SERVER, nullptr, reinterpret_cast<void**>(client_.GetAddressOf()));
     if (FAILED(status)) return status;
