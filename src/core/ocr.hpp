@@ -56,5 +56,6 @@ std::wstring merge_ocr_transcript(std::wstring_view transcript);
 OcrReviewDecision review_ocr(OcrPresentation presentation, Point image, int image_dpi, Point monitor, int monitor_dpi,
                              bool scrolling_capture, bool alternate, const OcrAutoReview& policy);
 bool ocr_result_needs_review(std::span<const OcrLine> lines, bool has_table, const OcrAutoReview& policy);
+bool ocr_transcript_needs_review(std::wstring_view text, const OcrAutoReview& policy);
 
 } // namespace wsnip

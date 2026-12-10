@@ -19,6 +19,7 @@ public:
              ApplySettings apply_settings, std::function<void()> retry_shortcuts);
     ~Settings();
     bool open(int tab = -1);
+    bool route(MSG& message);
     void refresh_selection_bubble();
     void refresh_shelf_trigger();
     bool capture_registered_shortcut(Hotkey shortcut);
@@ -88,7 +89,9 @@ private:
     void pick_translation_model();
     void translation_status(const wchar_t* zh, const wchar_t* en);
     void close();
-    void build_ocr_rules();
+    void build_ocr_rules(int top);
+    void load_ocr_engines();
+    void choose_default_ocr_engine(HWND combo);
     bool ocr_rule_command(int id, int notice, HWND control);
     void build_shortcuts();
     void refresh_shortcuts();
@@ -109,6 +112,7 @@ private:
     HWND tab_{};
     HWND folder_{};
     HWND watermark_{};
+    std::vector<std::wstring> ocr_engine_keys_;
     Preferences& prefs_;
     const HotkeyRegistrations& shortcut_registrations_;
     ApplySettings apply_settings_;

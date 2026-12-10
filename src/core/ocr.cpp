@@ -186,26 +186,46 @@ bool ocr_whitespace(wchar_t ch) {
     return (ch >= L'\t' && ch <= L'\r') || ch == L' ' || ch == 0x85 || ch == 0xa0 || ch == 0x1680 ||
         (ch >= 0x2000 && ch <= 0x200a) || ch == 0x2028 || ch == 0x2029 || ch == 0x202f || ch == 0x205f || ch == 0x3000;
 }
+
+struct OcrReviewCount {
+    const OcrAutoReview& policy;
+    int lines{};
+    int characters{};
+
+    bool exceeds_limit(std::wstring_view text) {
+        bool nonempty = false;
+        for (size_t i = 0; i < text.size(); ++i) {
+            const auto ch = text[i];
+            if (ocr_whitespace(ch)) continue;
+            if (!nonempty) {
+                nonempty = true;
+                if (policy.max_silent_lines > 0 && ++lines > policy.max_silent_lines) return true;
+                if (policy.max_silent_characters <= 0) break;
+            }
+            if (ch >= 0xd800 && ch <= 0xdbff && i + 1 < text.size() && text[i + 1] >= 0xdc00 && text[i + 1] <= 0xdfff) ++i;
+            if (++characters > policy.max_silent_characters) return true;
+        }
+        return false;
+    }
+};
 } // namespace
 
 bool ocr_result_needs_review(std::span<const OcrLine> lines, bool has_table, const OcrAutoReview& policy) {
     if (has_table && policy.open_on_table) return true;
     if (policy.max_silent_lines <= 0 && policy.max_silent_characters <= 0) return false;
-    int nonempty_lines = 0, characters = 0;
-    for (const auto& line : lines) {
-        bool nonempty = false;
-        for (size_t i = 0; i < line.text.size(); ++i) {
-            const auto ch = line.text[i];
-            if (ocr_whitespace(ch)) continue;
-            if (!nonempty) {
-                nonempty = true;
-                if (policy.max_silent_lines > 0 && ++nonempty_lines > policy.max_silent_lines) return true;
-                if (policy.max_silent_characters <= 0) break;
-            }
-            if (ch >= 0xd800 && ch <= 0xdbff && i + 1 < line.text.size() &&
-                line.text[i + 1] >= 0xdc00 && line.text[i + 1] <= 0xdfff) ++i;
-            if (++characters > policy.max_silent_characters) return true;
-        }
+    OcrReviewCount count{policy};
+    for (const auto& line : lines) if (count.exceeds_limit(line.text)) return true;
+    return false;
+}
+
+bool ocr_transcript_needs_review(std::wstring_view text, const OcrAutoReview& policy) {
+    if (policy.max_silent_lines <= 0 && policy.max_silent_characters <= 0) return false;
+    OcrReviewCount count{policy};
+    while (!text.empty()) {
+        const auto end = text.find_first_of(L"\r\n\v\f\u0085\u2028\u2029");
+        if (count.exceeds_limit(text.substr(0, end))) return true;
+        if (end == text.npos) break;
+        text.remove_prefix(end + 1);
     }
     return false;
 }

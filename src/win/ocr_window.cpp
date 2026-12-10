@@ -163,6 +163,8 @@ void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool r
     text_flow_ = translation_entry ? OcrTextFlow::Paragraphs : preferred_flow_;
     anchor_ = anchor;
     review_result_ = review_result;
+    review_when_ready_ = false;
+    EnableWindow(review_, TRUE);
     cancel_fade();
     source_ = std::move(image);
     seed_ = std::move(seed);
@@ -233,9 +235,19 @@ OcrWindow& OcrWindow::request_review() {
 }
 
 void OcrWindow::review_from(OcrWindow& compact) {
-    std::optional<RecognitionResult> seed;
-    if (!compact.recognized_.empty() || compact.codes_ready_)
+    if (compact.worker_.joinable() && compact.using_remote_) {
+        // Let the cloud request finish before moving its result into an existing review window.
+        compact.review_when_ready_ = true;
+        EnableWindow(compact.review_, FALSE);
+        compact.status(L"识字完成后打开双栏…", L"Opening review when OCR finishes…");
+        return;
+    }
+    auto seed = std::exchange(compact.seed_, std::nullopt);
+    if (!seed && (!compact.recognized_.empty() || compact.codes_ready_)) {
         seed = RecognitionResult{compact.result_, {}, compact.codes_, compact.codes_scanned_};
+        if (!compact.remote_transcript_.empty())
+            seed->remote = VisionResult{{TranslateStatus::Complete}, compact.remote_transcript_};
+    }
     present(compact.source_, compact.anchor_, true, false, std::move(seed));
     compact.close();
 }
@@ -514,7 +526,7 @@ std::wstring_view OcrWindow::selected_text(HWND edit, std::wstring_view text) {
     return start < end && end <= text.size() ? text.substr(start, end - start) : std::wstring_view{};
 }
 
-void OcrWindow::copy_result(bool selection) {
+bool OcrWindow::copy_result(bool selection, bool used_offline_fallback) {
     const auto draft = reviewing_ ? read_text(text_) : std::wstring{};
     const auto original = std::wstring_view(reviewing_ ? draft : recognized_);
     const auto selected = selection ? selected_text(text_, original) : std::wstring_view{};
@@ -524,9 +536,10 @@ void OcrWindow::copy_result(bool selection) {
         wrapped = wrap_formula(original, static_cast<FormulaWrap>(choice));
     }
     const auto value = !selected.empty() ? selected : mode_ == OcrMode::Formula ? std::wstring_view(wrapped) : original;
-    if (value.empty()) return;
+    if (value.empty()) return false;
     if (copy_text(window_, value)) {
         if (mode_ == OcrMode::Formula) finish_copy(L"LaTeX 已复制", L"LaTeX copied");
+        else if (used_offline_fallback) finish_copy(L"云识字失败 · 已离线识字并复制", L"Cloud OCR failed · copied offline result");
         else if (codes_ready_ && !reviewing_) status(L"文字已复制 · 可查看码结果", L"Text copied · codes are available");
         else finish_copy(L"文字已复制", L"Text copied");
         if (!reviewing_) {
@@ -534,9 +547,10 @@ void OcrWindow::copy_result(bool selection) {
             fade_deadline_ = GetTickCount64() + duration;
             SetTimer(window_, fade_timer, duration, nullptr);
         }
-    } else {
-        request_review().status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
+        return true;
     }
+    request_review().status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
+    return false;
 }
 
 void OcrWindow::copy_table() {

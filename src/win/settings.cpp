@@ -293,7 +293,7 @@ void Settings::build(bool keep_draft) {
     SetWindowTextW(hwnd_, prefs_.label(L"WSnip 设置", L"WSnip settings"));
     const BOOL dark = prefs_.appearance == Appearance::Dark || (prefs_.appearance == Appearance::System && system_dark());
     DwmSetWindowAttribute(hwnd_, use_dark_caption, &dark, sizeof(dark));
-    tab_ = child(WC_TABCONTROLW, L"", {18, 62, 728, 455}, TCS_FIXEDWIDTH | WS_TABSTOP, Tabs);
+    tab_ = child(WC_TABCONTROLW, L"", {18, 62, 728, selected_tab_ == 2 ? 485 : 455}, TCS_FIXEDWIDTH | WS_TABSTOP, Tabs);
     TabCtrl_SetItemSize(tab_, units(173), units(29));
     SetWindowPos(tab_, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     const auto& names = prefs_.chinese() ? tabs_zh : tabs_en;
@@ -364,15 +364,18 @@ void Settings::build(bool keep_draft) {
         choice(OcrPresentationId, {287, 110, 535, 235}, {prefs_.label(L"自动", L"Automatic"),
             prefs_.label(L"静默直拷", L"Copy text directly"), prefs_.label(L"双栏对照", L"Side-by-side review")},
             static_cast<int>(prefs_.ocr_presentation));
-        label(L"识字语言", L"OCR language", {38, 145, 260, 173});
-        choice(OcrLanguageId, {287, 146, 535, 273}, {prefs_.label(L"跟随 Windows", L"Follow Windows"),
-            prefs_.label(L"简体中文", L"Chinese (Simplified)"), L"English"}, static_cast<int>(prefs_.ocr_language));
+        label(L"默认识字引擎", L"Default OCR engine", {38, 145, 270, 173});
+        child(WC_COMBOBOXW, L"", {287, 146, 535, 331}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, DefaultOcrEngine);
+        load_ocr_engines();
         button(CloudOcrSettings, L"云识字服务…", L"Cloud OCR services…", {544, 145, 708, 173});
-        label(L"按住 Alt 临时切换展示方式。离线识字使用 Windows 语言包。",
-              L"Hold Alt to switch modes. Offline OCR uses Windows language packs.", {38, 178, 703, 203});
+        label(L"离线识字语言", L"Offline OCR language", {38, 181, 260, 209});
+        choice(OcrLanguageId, {287, 182, 535, 309}, {prefs_.label(L"跟随 Windows", L"Follow Windows"),
+            prefs_.label(L"简体中文", L"Chinese (Simplified)"), L"English"}, static_cast<int>(prefs_.ocr_language));
+        label(L"选择云引擎后，识字会上传当前图片。按住 Alt 可临时切换展示方式。",
+              L"Cloud engines receive the OCR image. Hold Alt to switch presentation modes.", {38, 214, 703, 239});
         const bool automatic = prefs_.ocr_presentation == OcrPresentation::Automatic;
-        if (automatic) build_ocr_rules();
-        const int y = automatic ? 315 : 218;
+        if (automatic) build_ocr_rules(245);
+        const int y = automatic ? 351 : 254;
         label(L"快捷回填目标语言", L"Replace target language", {38, y, 271, y + 28});
         const auto target = child(WC_COMBOBOXW, L"", {287, y + 1, 535, y + 191},
                                   CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, InputTranslationTarget);
@@ -503,6 +506,12 @@ void Settings::command(int id, int notice, HWND control) {
     }
     if (notice == BN_CLICKED && id == CloudOcrSettings) {
         choose_ocr_service_settings(hwnd_, control, prefs_);
+        load_ocr_engines();
+        return;
+    }
+    if (id == DefaultOcrEngine) {
+        if (notice == CBN_SELENDOK || (notice == CBN_SELCHANGE && !SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0)))
+            choose_default_ocr_engine(control);
         return;
     }
     if (ocr_rule_command(id, notice, control) || model_settings_command(id, notice)) return;
@@ -587,6 +596,25 @@ void Settings::command(int id, int notice, HWND control) {
         SetWindowTextW(control, prefs_.watermark.c_str());
     } else return;
     prefs_.save();
+}
+
+bool Settings::route(MSG& message) {
+    if (!hwnd_ || (message.hwnd != hwnd_ && !IsChild(hwnd_, message.hwnd))) return false;
+    if (message.message == WM_KEYDOWN && (message.wParam == VK_ESCAPE || message.wParam == VK_RETURN)) {
+        for (auto control = message.hwnd; control && control != hwnd_; control = GetParent(control)) {
+            wchar_t type[16]{};
+            GetClassNameW(control, type, static_cast<int>(std::size(type)));
+            if (_wcsicmp(type, WC_COMBOBOXW) != 0) continue;
+            if (SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0)) return false; // Let the combo accept or cancel the selection.
+            break;
+        }
+        if (message.wParam == VK_ESCAPE) {
+            SendMessageW(hwnd_, WM_CLOSE, 0, 0);
+            return true;
+        }
+        if (message.wParam == VK_RETURN && (commit_capture_number(message.hwnd) || commit_ocr_limit(message.hwnd))) return true;
+    }
+    return IsDialogMessageW(hwnd_, &message) != FALSE;
 }
 
 void Settings::close() {

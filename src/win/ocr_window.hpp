@@ -3,7 +3,7 @@
 #include "core/barcode.hpp"
 #include "win/formula_preview.hpp"
 #include "win/formula_service.hpp"
-#include "win/ocr_service.hpp"
+#include "win/ocr_engine_options.hpp"
 #include "win/result_window_pin.hpp"
 #include "win/screenshot_translation.hpp"
 #include "win/speech_playback.hpp"
@@ -14,7 +14,6 @@
 #include <mutex>
 #include <optional>
 #include <thread>
-#include <variant>
 
 namespace wsnip::win {
 
@@ -50,12 +49,12 @@ private:
                   TranslationSettings, ReadSource, ReadTranslation, ResultService, ComparisonService, MergeParagraphs };
     enum class SpeechPart { None, Source, Translation };
     enum class AutomaticTranslation { None, AfterRecognition, ReadyDefault, ReadySelected };
-    using RemoteEngine = std::variant<TranslationProfile, FormulaService, OcrServiceSelection>;
     struct RecognitionResult {
         OcrResult offline;
-        VisionResult remote;
+        std::optional<VisionResult> remote;
         std::vector<BarcodeHit> codes;
         bool scanned_codes{};
+        bool used_offline_fallback{};
     };
     struct TranslationResponse {
         std::wstring service;
@@ -87,13 +86,13 @@ private:
     void select_text_line();
     void text_changed();
     void pan_preview(int steps);
-    void refresh_engines();
-    const RemoteEngine* selected_engine() const;
+    void refresh_engines(std::optional<std::wstring_view> preferred_key = std::nullopt);
+    const RemoteOcrEngine* selected_engine() const;
     void engine_changed();
     void update_engine_button();
     void recognize_again();
     void start_next_recognition();
-    void start_recognition(std::optional<RemoteEngine> remote = std::nullopt);
+    void start_recognition(std::optional<RemoteOcrEngine> remote = std::nullopt, bool fallback_offline = false);
     void show_progress();
     void ready();
     void finish_result(RecognitionResult completed);
@@ -102,9 +101,9 @@ private:
     void toggle_text_flow();
     bool reflow_text_result();
     void set_text_result(std::wstring text, std::vector<size_t> line_offsets = {});
-    void finish_offline(OcrResult result);
+    void finish_offline(OcrResult result, bool used_offline_fallback);
     void finish_remote(VisionResult result);
-    void copy_result(bool selection);
+    bool copy_result(bool selection, bool used_offline_fallback = false);
     void copy_table();
     void finish_copy(const wchar_t* zh, const wchar_t* en);
     void update_formula_preview();
@@ -183,7 +182,7 @@ private:
     std::wstring remote_transcript_;
     OcrResult result_;
     std::vector<BarcodeHit> codes_;
-    std::vector<RemoteEngine> engines_;
+    std::vector<OcrEngineOption> engines_;
     RecognitionResult pending_;
     std::optional<RecognitionResult> seed_;
     std::optional<ScreenshotTranslationReview> translation_seed_;
@@ -218,6 +217,7 @@ private:
     bool restart_pending_{};
     bool moving_to_anchor_{};
     bool review_result_{};
+    bool review_when_ready_{};
     bool reviewing_{};
     bool closing_{};
 };

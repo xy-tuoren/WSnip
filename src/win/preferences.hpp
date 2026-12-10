@@ -55,6 +55,7 @@ struct Preferences {
     OcrPresentation ocr_presentation{OcrPresentation::Automatic};
     OcrAutoReview ocr_auto_review;
     OcrLanguage ocr_language{OcrLanguage::Profile};
+    std::wstring default_ocr_engine;
     TranslationProfiles translation_profiles;
     int input_translation_target{};
     bool selection_bubble{};

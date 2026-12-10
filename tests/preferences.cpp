@@ -51,6 +51,7 @@ void file_round_trip() {
     source.language = Language::Chinese;
     source.ocr_language = OcrLanguage::English;
     source.ocr_presentation = wsnip::OcrPresentation::Review;
+    source.default_ocr_engine = L"custom";
     source.ocr_auto_review = {0, 640, false, false};
     source.delay_seconds = 42;
     source.auto_snap = false;
@@ -85,6 +86,7 @@ void file_round_trip() {
     check(export_preferences_file(file, source), "Export portable preferences in UTF-8");
     Preferences target;
     target.folder = LR"(C:\current-screenshots)";
+    target.default_ocr_engine = L"baidu";
     target.translation_profiles.entries.front().connection.endpoint = L"https://current.example/models";
     check(import_preferences_file(file, target), "Read exported preferences");
     check(encode_preferences(target, PreferencesScope::Portable) == encode_preferences(source, PreferencesScope::Portable) &&
@@ -94,10 +96,12 @@ void file_round_trip() {
         target.shelf_trigger == ShelfTrigger::Hover && target.canvas_keys == source.canvas_keys &&
         target.capture_history_limit == 80 && target.notification_tenths == 15 && target.ocr_auto_review == source.ocr_auto_review,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
-    check(target.folder == LR"(C:\current-screenshots)" && target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
+    check(target.folder == LR"(C:\current-screenshots)" && target.default_ocr_engine == L"baidu" &&
+          target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
         "Backup preserves the destination's local folder and unrelated service configuration");
     const auto plain = encode_preferences(source, PreferencesScope::Portable);
-    check(plain.find("private-source") == plain.npos && plain.find("folder") == plain.npos, "Portable data contains no machine paths or service settings");
+    check(plain.find("private-source") == plain.npos && plain.find("folder") == plain.npos && plain.find("defaultOcrEngine") == plain.npos,
+          "Portable data contains no machine paths or service opt-ins");
     constexpr std::string_view shelf_field = "  \"shelfTrigger\": 1,\n";
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
@@ -232,6 +236,7 @@ void registry_round_trip() {
     prefs.capture_history_limit = 0;
     prefs.notification_tenths = 0;
     prefs.ocr_auto_review = {7, 0, false, true};
+    prefs.default_ocr_engine = L"{B38A2C17-1A63-4CBD-9554-104A6BE7D63A}";
     prefs.watermark_preset = {WatermarkMode::Tiled, 69, 54, true};
     check(prefs.save(), "Persist a complete settings snapshot");
     Preferences reloaded;
@@ -239,7 +244,7 @@ void registry_round_trip() {
     check(reloaded.delay_seconds == 27 && reloaded.folder == prefs.folder && reloaded.hotkeys == prefs.hotkeys &&
         reloaded.shelf_trigger == ShelfTrigger::Always && reloaded.watermark_preset == prefs.watermark_preset &&
         reloaded.canvas_keys == prefs.canvas_keys && reloaded.capture_history_limit == 0 && reloaded.notification_tenths == 0 &&
-        reloaded.ocr_auto_review == prefs.ocr_auto_review,
+        reloaded.ocr_auto_review == prefs.ocr_auto_review && reloaded.default_ocr_engine == prefs.default_ocr_engine,
         "Current settings are restored as a unit, with local directory preserved");
     reloaded.language = Language::English;
     check(checks_for_updates_on_open() && set_checks_for_updates_on_open(false) && !checks_for_updates_on_open(),

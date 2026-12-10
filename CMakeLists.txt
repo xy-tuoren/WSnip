@@ -84,6 +84,7 @@ add_library(wsnip_win STATIC
     src/win/local_dictionary.cpp
     src/win/long_shot_layout.cpp
     src/win/ocr_engine.cpp
+    src/win/ocr_engine_options.cpp
     src/win/offline_translation.cpp
     src/win/signed_translation.cpp
     src/win/webhook_translation.cpp

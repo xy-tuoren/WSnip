@@ -1,4 +1,5 @@
 #include "win/settings.hpp"
+#include "win/ocr_engine_options.hpp"
 #include "win/settings_control_ids.hpp"
 
 #include <commctrl.h>
@@ -35,7 +36,42 @@ int parse_threshold(const wchar_t* input, int maximum, int previous, const wchar
 }
 } // namespace
 
-void Settings::build_ocr_rules() {
+void Settings::load_ocr_engines() {
+    const auto combo = GetDlgItem(hwnd_, DefaultOcrEngine);
+    if (!combo) return;
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    ocr_engine_keys_.clear();
+    const auto offline = prefs_.label(L"Windows 离线", L"Windows offline");
+    if (SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(offline)) < 0) return;
+    ocr_engine_keys_.emplace_back();
+    size_t selected = 0;
+    for (auto& option : ocr_engine_options(prefs_, OcrMode::Text)) {
+        const auto index = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(option.name.c_str()));
+        if (index < 0) continue;
+        if (option.key == prefs_.default_ocr_engine) selected = ocr_engine_keys_.size();
+        ocr_engine_keys_.push_back(std::move(option.key));
+    }
+    if (!selected && !prefs_.default_ocr_engine.empty()) {
+        const auto unavailable = prefs_.label(L"引擎不可用 · 使用离线", L"Unavailable · using offline");
+        if (SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(unavailable)) >= 0) {
+            selected = ocr_engine_keys_.size();
+            ocr_engine_keys_.push_back(prefs_.default_ocr_engine);
+        }
+    }
+    SendMessageW(combo, CB_SETCURSEL, selected, 0);
+}
+
+void Settings::choose_default_ocr_engine(HWND combo) {
+    const auto selection = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    if (selection < 0 || static_cast<size_t>(selection) >= ocr_engine_keys_.size()) return;
+    const auto previous = std::exchange(prefs_.default_ocr_engine, ocr_engine_keys_[static_cast<size_t>(selection)]);
+    if (previous == prefs_.default_ocr_engine || prefs_.save()) return;
+    prefs_.default_ocr_engine = previous;
+    load_ocr_engines();
+    MessageBoxW(hwnd_, prefs_.label(L"无法保存默认识字引擎。", L"Couldn't save the default OCR engine."), L"WSnip", MB_OK | MB_ICONWARNING);
+}
+
+void Settings::build_ocr_rules(int top) {
     const auto& policy = prefs_.ocr_auto_review;
     const auto unlimited = prefs_.label(L"不限", L"Unlimited");
     const auto threshold = [&](int id, const wchar_t* zh, const wchar_t* en, int y, int value, const auto& presets) {
@@ -48,12 +84,12 @@ void Settings::build_ocr_rules() {
         }
         show_threshold(combo, value, unlimited);
     };
-    threshold(OcrAutoLineLimit, L"超过此行数打开双栏", L"Review above (lines)", 209, policy.max_silent_lines, line_presets);
-    threshold(OcrAutoCharacterLimit, L"超过此字数打开双栏", L"Review above (characters)", 245,
+    threshold(OcrAutoLineLimit, L"超过此行数打开双栏", L"Review above (lines)", top, policy.max_silent_lines, line_presets);
+    threshold(OcrAutoCharacterLimit, L"超过此字数打开双栏", L"Review above (characters)", top + 36,
               policy.max_silent_characters, character_presets);
-    check(OcrAutoTable, L"识别到表格时打开双栏", L"Open review for tables", {38, 281, 337, 309}, policy.open_on_table);
+    check(OcrAutoTable, L"识别到表格时打开双栏", L"Open review for tables", {38, top + 72, 337, top + 100}, policy.open_on_table);
     check(OcrAutoLargeRegion, L"大区域或长截图直接打开双栏", L"Open review for large or scrolling captures",
-          {348, 281, 703, 309}, policy.open_on_large_region);
+          {348, top + 72, 703, top + 100}, policy.open_on_large_region);
 }
 
 bool Settings::commit_ocr_limit(HWND control, bool choosing_preset) {

@@ -14,47 +14,35 @@ bool same_model(const TranslationProfile& a, const TranslationProfile& b) {
 }
 } // namespace
 
-void OcrWindow::refresh_engines() {
-    std::optional<RemoteEngine> selected;
-    if (const auto* prior = selected_engine()) selected = *prior;
+void OcrWindow::refresh_engines(std::optional<std::wstring_view> preferred_key) {
+    if (!engine_) return;
+    const auto* prior = selected_engine();
+    const std::optional<RemoteOcrEngine> selected = prior && !preferred_key ? std::optional(*prior) : std::nullopt;
     SendMessageW(engine_, CB_RESETCONTENT, 0, 0);
     SendMessageW(engine_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"Windows 离线", L"Windows offline")));
     engines_.clear();
     size_t index = 0;
-    const auto add = [&](const wchar_t* name, RemoteEngine engine) {
-        if (SendMessageW(engine_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name)) < 0) return;
-        if (selected && selected->index() == engine.index()) {
-            const bool match = std::visit([&](const auto& option) {
-                const auto& prior = std::get<std::decay_t<decltype(option)>>(*selected);
-                if constexpr (std::is_same_v<std::decay_t<decltype(option)>, TranslationProfile>) return same_model(option, prior);
-                else return option == prior;
-            }, engine);
+    for (auto& option : ocr_engine_options(prefs_, mode_)) {
+        if (SendMessageW(engine_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(option.name.c_str())) < 0) continue;
+        if (preferred_key && *preferred_key == option.key) index = engines_.size() + 1;
+        if (selected && selected->index() == option.engine.index()) {
+            const bool match = std::visit([&](const auto& candidate) {
+                const auto& previous = std::get<std::decay_t<decltype(candidate)>>(*selected);
+                if constexpr (std::is_same_v<std::decay_t<decltype(candidate)>, TranslationProfile>) return same_model(candidate, previous);
+                else return candidate == previous;
+            }, option.engine);
             if (match) index = engines_.size() + 1;
         }
-        engines_.push_back(std::move(engine));
-    };
-    for (const auto& entry : prefs_.translation_profiles.entries) {
-        if (!entry.connection.enabled || !translation_uses_model(entry.connection.protocol) || !valid_translation_profile(entry.connection)) continue;
-        const auto name = std::wstring(prefs_.label(L"模型 · ", L"Model · ")) + entry.display_name(prefs_.chinese());
-        add(name.c_str(), entry.connection);
-    }
-    if (mode_ == OcrMode::Formula) {
-        for (const auto service : {FormulaService::SimpleTex, FormulaService::Mathpix}) {
-            if (formula_service_configured(service)) add(formula_service_name(service), service);
-        }
-    } else {
-        for (const auto service : {OcrService::Baidu, OcrService::Tencent, OcrService::Youdao, OcrService::Custom}) {
-            if (const auto configured = configured_ocr_service(service)) add(ocr_service_name(service, prefs_.chinese()), *configured);
-        }
+        engines_.push_back(std::move(option));
     }
     SendMessageW(engine_, CB_SETCURSEL, index, 0);
     update_engine_button();
 }
 
-const OcrWindow::RemoteEngine* OcrWindow::selected_engine() const {
+const RemoteOcrEngine* OcrWindow::selected_engine() const {
     const auto index = SendMessageW(engine_, CB_GETCURSEL, 0, 0);
     if (index <= 0 || static_cast<size_t>(index) > engines_.size()) return nullptr;
-    return &engines_[index - 1];
+    return &engines_[index - 1].engine;
 }
 
 void OcrWindow::engine_changed() {
@@ -128,19 +116,25 @@ void OcrWindow::start_next_recognition() {
         seed_translation(std::move(*translation));
     } else if (auto seed = std::exchange(seed_, std::nullopt)) {
         using_remote_ = false;
+        if (seed->remote && !prefs_.default_ocr_engine.empty()) refresh_engines(prefs_.default_ocr_engine);
         update_engine_button();
         finish_result(std::move(*seed));
     } else {
         const auto automatic = automatic_translation_;
-        start_recognition();
+        std::optional<RemoteOcrEngine> remote;
+        if (mode_ == OcrMode::Text && !screenshot_translation_entry_ && !prefs_.default_ocr_engine.empty()) {
+            refresh_engines(prefs_.default_ocr_engine);
+            if (const auto* selected = selected_engine()) remote = *selected;
+        }
+        start_recognition(std::move(remote), true);
         automatic_translation_ = automatic;
     }
 }
 
-void OcrWindow::start_recognition(std::optional<RemoteEngine> remote) {
+void OcrWindow::start_recognition(std::optional<RemoteOcrEngine> remote, bool fallback_offline) {
     const auto language = prefs_.ocr_language;
     const bool formula = mode_ == OcrMode::Formula;
-    const bool scan_codes = !remote && !formula && !codes_scanned_;
+    const bool scan_codes = !formula && !codes_scanned_;
     pending_ = {};
     using_remote_ = remote.has_value();
     started_ = GetTickCount64();
@@ -151,7 +145,7 @@ void OcrWindow::start_recognition(std::optional<RemoteEngine> remote) {
     else if (formula) status(L"正在离线识别公式…", L"Recognizing formula offline…");
     else status(L"正在离线识字…", L"Recognizing text offline…");
     worker_ = std::jthread([this, hwnd = window_, image = source_, language, formula, scan_codes,
-                            remote = std::move(remote)](std::stop_token stop) {
+                            remote = std::move(remote), fallback_offline](std::stop_token stop) {
         if (remote) {
             try {
                 if (const auto* model = std::get_if<TranslationProfile>(&*remote))
@@ -159,13 +153,18 @@ void OcrWindow::start_recognition(std::optional<RemoteEngine> remote) {
                 else if (const auto* service = std::get_if<FormulaService>(&*remote))
                     pending_.remote = recognize_with_formula_service(*service, *image, stop);
                 else pending_.remote = recognize_with_ocr_service(std::get<OcrServiceSelection>(*remote), *image, stop);
-            } catch (...) { pending_.remote = {}; }
-        } else {
+            } catch (...) { pending_.remote.emplace(); }
+            if (fallback_offline && pending_.remote->request.status != TranslateStatus::Complete && !stop.stop_requested()) {
+                pending_.remote.reset();
+                pending_.used_offline_fallback = true;
+            }
+        }
+        if (!pending_.remote && !stop.stop_requested()) {
             const auto tag = language == OcrLanguage::Chinese ? L"zh-Hans" : language == OcrLanguage::English ? L"en-US" : L"";
             try { pending_.offline = formula ? recognize_formula(*image, stop, tag) : recognize_text(*image, stop, tag); }
             catch (...) { pending_.offline = {}; }
         }
-        if (scan_codes && !stop.stop_requested()) {
+        if (scan_codes && !pending_.remote && !stop.stop_requested()) {
             try { pending_.codes = read_barcodes(*image, image->bounds(), stop); } catch (...) { pending_.codes.clear(); }
             pending_.scanned_codes = !stop.stop_requested();
         }
@@ -176,7 +175,7 @@ void OcrWindow::start_recognition(std::optional<RemoteEngine> remote) {
 }
 
 void OcrWindow::show_progress() {
-    if (!worker_.joinable() || worker_.get_stop_token().stop_requested()) return;
+    if (!worker_.joinable() || worker_.get_stop_token().stop_requested() || review_when_ready_) return;
     const auto seconds = (GetTickCount64() - started_) / 1000;
     if (seconds < 2) return;
     wchar_t label[96]{};
@@ -202,6 +201,12 @@ void OcrWindow::ready() {
         status(L"已停止识别", L"Recognition stopped");
         return;
     }
+    if (std::exchange(review_when_ready_, false)) {
+        seed_ = std::move(completed);
+        if (&request_review() != this) return;
+        completed = std::move(*seed_);
+        seed_.reset();
+    }
     finish_result(std::move(completed));
 }
 
@@ -218,8 +223,14 @@ void OcrWindow::finish_result(RecognitionResult completed) {
             layout();
         }
     }
-    if (using_remote_) finish_remote(std::move(completed.remote));
-    else finish_offline(std::move(completed.offline));
+    if (completed.remote) finish_remote(std::move(*completed.remote));
+    else {
+        if (completed.used_offline_fallback) {
+            SendMessageW(engine_, CB_SETCURSEL, 0, 0);
+            update_engine_button();
+        }
+        finish_offline(std::move(completed.offline), completed.used_offline_fallback);
+    }
     if (translate && !recognized_.empty() && translation_visible_ && !closing_) {
         automatic_translation_ = AutomaticTranslation::ReadyDefault;
         start_automatic_translation();
@@ -285,7 +296,7 @@ void OcrWindow::set_text_result(std::wstring text, std::vector<size_t> line_offs
     if (reviewing_) layout();
 }
 
-void OcrWindow::finish_offline(OcrResult result) {
+void OcrWindow::finish_offline(OcrResult result, bool used_offline_fallback) {
     const auto flow = displayed_flow(result.table.has_value());
     std::vector<size_t> offsets;
     auto text = result.status == OcrStatus::Complete ? join_ocr_lines(result.lines, flow, &offsets) : std::wstring{};
@@ -321,11 +332,10 @@ void OcrWindow::finish_offline(OcrResult result) {
     set_text_result(std::move(text), std::move(offsets));
     if (reviewing_) {
         if (table_ready_) status(L"已识别表格 · 按住 Alt 复制 TSV", L"Table recognized · hold Alt to copy TSV");
+        else if (used_offline_fallback) status(L"云识字失败 · 已离线识字", L"Cloud OCR failed · used offline OCR");
         else status(L"离线识字已完成", L"Offline recognition complete");
-    } else {
-        copy_result(false);
-        if (review_result_ && ocr_result_needs_review(result_.lines, table_ready_, prefs_.ocr_auto_review)) request_review();
-    }
+    } else if (copy_result(false, used_offline_fallback) && review_result_ &&
+               ocr_result_needs_review(result_.lines, table_ready_, prefs_.ocr_auto_review)) request_review();
 }
 
 void OcrWindow::finish_remote(VisionResult result) {
@@ -341,7 +351,8 @@ void OcrWindow::finish_remote(VisionResult result) {
                                                                          : remote_transcript_;
             set_text_result(std::move(text));
         }
-        status(L"识别已完成 · 请对照原图核对", L"Recognition complete · check against the source");
+        if (reviewing_) status(L"识别已完成 · 请对照原图核对", L"Recognition complete · check against the source");
+        else if (copy_result(false) && review_result_ && ocr_transcript_needs_review(remote_transcript_, prefs_.ocr_auto_review)) request_review();
         return;
     case TranslateStatus::HttpError: {
         wchar_t message[96]{};

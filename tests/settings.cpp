@@ -1,5 +1,6 @@
 #include "loopback_http.hpp"
 
+#include "win/ocr_service.hpp"
 #include "win/settings.hpp"
 #include "win/settings_control_ids.hpp"
 
@@ -47,12 +48,12 @@ std::wstring accessible_name(HWND hwnd) {
     return name;
 }
 
-bool until(auto condition, HWND dialog = nullptr) {
+bool until(auto condition, HWND dialog = nullptr, Settings* settings = nullptr) {
     const auto deadline = GetTickCount64() + 4500;
     do {
         MSG message{};
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-            if (dialog && IsDialogMessageW(dialog, &message)) continue;
+            if (settings ? settings->route(message) : (dialog && IsDialogMessageW(dialog, &message))) continue;
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -299,6 +300,52 @@ void ocr_rules(bool chinese, bool desktop) {
     check(until([&] { return caption(GetDlgItem(window, OcrAutoLineLimit)) == L"10"; }), "Restore the saved controls in Automatic mode");
 }
 
+void default_ocr_engine_settings(bool chinese, bool desktop) {
+    OcrServiceConfig custom;
+    custom.endpoint = L"http://127.0.0.1:9/ocr";
+    check(save_ocr_service_config(OcrService::Custom, custom), "Configure an isolated custom OCR engine");
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    const HotkeyRegistrations registered{};
+    Settings settings(nullptr, prefs, registered, [](Preferences) { return PreferenceChange{}; }, [] {});
+    check(settings.open(2), "Open default OCR engine settings");
+    const auto window = settings.window();
+    const auto combo = GetDlgItem(window, DefaultOcrEngine);
+    check(combo && accessible_name(combo) == (chinese ? L"默认识字引擎" : L"Default OCR engine"), "Expose the default OCR engine name");
+    check(SendMessageW(combo, CB_GETCOUNT, 0, 0) == 2 && prefs.default_ocr_engine.empty() &&
+          SendMessageW(combo, CB_GETCURSEL, 0, 0) == 0, "Start offline and list only the configured remote engine");
+    if (desktop && !chinese) {
+        SetForegroundWindow(window);
+        SetFocus(combo);
+        check(GetForegroundWindow() == window && GetFocus() == combo, "Focus the default engine combo on the desktop");
+        press(VK_F4);
+        check(until([&] { return SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) != 0; }, window, &settings), "Open the OCR engine list with the keyboard");
+        press(VK_DOWN);
+        press(VK_ESCAPE);
+        check(until([&] { return SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) == 0; }, window, &settings) &&
+              prefs.default_ocr_engine.empty(), "Cancel a cloud choice without opting in");
+        press(VK_F4);
+        check(until([&] { return SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) != 0; }, window, &settings), "Reopen the engine list");
+        press(VK_END);
+        press(VK_RETURN);
+        check(until([&] { return prefs.default_ocr_engine == L"custom"; }, window, &settings), "Select the remote default with the keyboard");
+    } else {
+        SendMessageW(combo, CB_SETCURSEL, 1, 0);
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(DefaultOcrEngine, CBN_SELENDOK), reinterpret_cast<LPARAM>(combo));
+    }
+    Preferences reloaded;
+    reloaded.load();
+    check(reloaded.default_ocr_engine == L"custom", "Persist the selected OCR engine on this device");
+    check(clear_ocr_service_config(OcrService::Custom), "Remove the isolated configuration");
+    check(settings.open(0) && settings.open(2), "Reopen default OCR settings after removing the engine");
+    const auto missing = GetDlgItem(window, DefaultOcrEngine);
+    check(caption(missing) == (chinese ? L"引擎不可用 · 使用离线" : L"Unavailable · using offline"), "Explain the offline fallback for a missing engine");
+    SendMessageW(missing, CB_SETCURSEL, 0, 0);
+    SendMessageW(window, WM_COMMAND, MAKEWPARAM(DefaultOcrEngine, CBN_SELENDOK), reinterpret_cast<LPARAM>(missing));
+    reloaded.load();
+    check(reloaded.default_ocr_engine.empty(), "Switch back to offline OCR and clear cloud opt-in");
+}
+
 } // namespace
 
 int main() {
@@ -319,6 +366,8 @@ int main() {
         cancel_connection_test();
         ocr_rules(false, desktop);
         ocr_rules(true, desktop);
+        default_ocr_engine_settings(false, desktop);
+        default_ocr_engine_settings(true, desktop);
         std::puts("Bilingual translation service and OCR settings passed at 100% and simulated 150% DPI");
         return 0;
     } catch (const std::exception& error) {

@@ -395,8 +395,10 @@ void ocr_geometry() {
     policy.max_silent_characters = 3;
     policy.open_on_table = false;
     check(!ocr_result_needs_review(recognized, true, policy), "Whitespace is ignored, surrogate pairs count once, and matching the limit copies");
+    check(!ocr_transcript_needs_review(L"A \U00020000\r\n\u3000\n字", policy), "A cloud transcript at either limit stays silent");
     policy.max_silent_lines = 1;
     check(ocr_result_needs_review(recognized, false, policy), "Only nonempty OCR lines count toward an enabled limit");
+    check(ocr_transcript_needs_review(L" First\r\n \u2028Next", {1, 0, false, false}), "Count nonempty lines in cloud OCR");
     policy.max_silent_lines = 0;
     policy.max_silent_characters = 2;
     check(ocr_result_needs_review(recognized, false, policy), "A character overflow opens review even with no line limit");

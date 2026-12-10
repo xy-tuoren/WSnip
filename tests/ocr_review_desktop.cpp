@@ -694,6 +694,89 @@ void automatic_review_rules(HWND owner, Point anchor) {
     }
 }
 
+void default_cloud_ocr(HWND owner, Point anchor, bool desktop) {
+    const auto image = sample(L"DESKTOP TOOLS");
+    const auto offline = join_ocr_lines(std::async(std::launch::async, [&] { return recognize_text(image); }).get().lines);
+    check(!offline.empty(), "Find an installed offline OCR language for fallback");
+    const auto request = [](std::string_view raw) {
+        return raw.starts_with("POST /default-ocr HTTP/") && raw.find(R"({"base64":"iVBORw0KGgo)") != raw.npos;
+    };
+    const auto reply = [](SOCKET socket) {
+        write_all(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nCloud alpha\nCloud beta");
+    };
+    std::atomic<bool> release{};
+    std::vector<LoopbackHttp::Exchange> exchanges{{reply, request}};
+    if (desktop) exchanges.push_back({reply, request});
+    exchanges.push_back({[](SOCKET socket) {
+        write_all(socket, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }, request});
+    if (desktop) exchanges.push_back({[&](SOCKET socket) {
+        const auto end = GetTickCount64() + 4000;
+        while (!release && GetTickCount64() < end) Sleep(5);
+        reply(socket);
+    }, request});
+    LoopbackHttp server(std::move(exchanges));
+    OcrServiceConfig config;
+    config.endpoint = server.origin() + L"/default-ocr";
+    check(save_ocr_service_config(OcrService::Custom, config), "Store the isolated default cloud OCR service");
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.ocr_presentation = OcrPresentation::Review;
+    prefs.default_ocr_engine = L"custom";
+    BriefNotice notice;
+    auto layout = OcrTextFlow::Lines;
+    OcrWindow panel(owner, prefs, notice, layout);
+    check(panel.open(image, anchor, false), "Open direct review with the default OCR engine");
+    const auto editor = child(panel.window(), L"Edit");
+    constexpr std::wstring_view cloud = L"Cloud alpha\r\nCloud beta";
+    check(wait_for(panel, [&] { return caption(editor) == cloud; }) && server.request_count() == 1,
+          "Recognize the image once using the cloud default");
+    check(panel.open_translation(image, anchor) && wait_for(panel, [&] { return caption(editor) == offline; }) && server.request_count() == 1,
+          "Screenshot translation keeps image recognition local with a cloud OCR default");
+
+    if (desktop) {
+        prefs.ocr_presentation = OcrPresentation::Automatic;
+        prefs.ocr_auto_review = {1, 0, false, false};
+        bool review = false;
+        const auto sequence = GetClipboardSequenceNumber();
+        OcrWindow compact(owner, prefs, notice, layout, OcrMode::Text, [&](OcrWindow& source) -> OcrWindow& {
+            check(GetClipboardSequenceNumber() != sequence && clipboard_text(owner) == cloud, "Copy cloud text before promoting to review");
+            panel.review_from(source);
+            review = true;
+            return panel;
+        });
+        check(compact.open(image, anchor, false) && wait_for(compact, [&] { return review && caption(editor) == cloud; }) &&
+              server.request_count() == 2, "Open the existing review with cached cloud text and no second request");
+    }
+
+    prefs.ocr_presentation = OcrPresentation::Review;
+    size_t completed_requests = desktop ? 3 : 2;
+    check(panel.open(image, anchor, false) && wait_for(panel, [&] { return caption(editor) == offline; }) &&
+          server.request_count() == completed_requests, "Fall back to offline OCR after the default cloud engine fails");
+
+    if (desktop) {
+        prefs.ocr_presentation = OcrPresentation::Copy;
+        const auto sequence = GetClipboardSequenceNumber();
+        OcrWindow compact(owner, prefs, notice, layout, OcrMode::Text, [&](OcrWindow& source) -> OcrWindow& {
+            panel.review_from(source);
+            return panel;
+        });
+        check(compact.open(image, anchor, false) && wait_for(compact, [&] { return server.request_count() == completed_requests + 1; }),
+              "Start a cloud request before asking to open review");
+        const auto review = child(compact.window(), L"Button", L"Open review");
+        SendMessageW(review, BM_CLICK, 0, 0);
+        check(!IsWindowEnabled(review), "Queue review without sending the image again");
+        release = true;
+        check(wait_for(compact, [&] { return caption(editor) == cloud; }) && server.request_count() == ++completed_requests &&
+              GetClipboardSequenceNumber() == sequence, "Move in-flight OCR into review without copying or repeating the request");
+    }
+    server.join();
+    prefs.ocr_presentation = OcrPresentation::Review;
+    check(clear_ocr_service_config(OcrService::Custom) && panel.open(image, anchor, false) &&
+          wait_for(panel, [&] { return caption(editor) == offline; }) && server.request_count() == completed_requests,
+          "A removed default engine uses offline OCR");
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -728,6 +811,7 @@ int main(int argc, char* argv[]) {
         }
         reflow_translation(owner, anchor);
         backup_translation_review(owner, anchor);
+        default_cloud_ocr(owner, anchor, !messages_only);
         DestroyWindow(owner);
         std::puts(messages_only ? "OCR review passed layout, streaming, automatic translation, backup and cached handoff via window messages"
                                : "OCR review passed layout, editing, keyboard, MSAA, streaming, parallel results, automatic translation, backup, cancellation and cached handoff");

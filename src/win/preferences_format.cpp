@@ -1,5 +1,6 @@
 #include "win/preferences_format.hpp"
 
+#include "win/ocr_engine_options.hpp"
 #include "win/service_json.hpp"
 
 #include <algorithm>
@@ -163,7 +164,8 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
         settings.pin_glow_percent < 0 || settings.pin_glow_percent > 100 ||
         !valid_canvas_keys(settings.canvas_keys) || !valid_string(settings.image_template, image_template_limit) ||
         !valid_string(settings.watermark, watermark_text_limit) ||
-        (scope == PreferencesScope::Local && !valid_string(settings.folder.native(), 32767))) return {};
+        (scope == PreferencesScope::Local && (!valid_string(settings.folder.native(), 32767) ||
+         !valid_default_ocr_engine_key(settings.default_ocr_engine)))) return {};
     JsonWriter output;
     output.number("appearance", settings.appearance);
     output.number("language", settings.language);
@@ -196,7 +198,10 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.boolean("watermarkDate", settings.watermark_preset.include_date);
     output.number("captureRadiusPercent", settings.capture_radius_percent);
     output.number("pinGlowPercent", settings.pin_glow_percent);
-    if (scope == PreferencesScope::Local) output.string("folder", settings.folder.native());
+    if (scope == PreferencesScope::Local) {
+        output.string("folder", settings.folder.native());
+        output.string("defaultOcrEngine", settings.default_ocr_engine);
+    }
     const std::span keys(settings.hotkeys);
     // Keep the original array readable by earlier builds, including after an update rollback.
     write_hotkeys(output, "hotkeys", keys.first<legacy_hotkey_count>());
@@ -289,6 +294,10 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         if (!input.string(L"folder", 32767, folder)) return false;
         const std::filesystem::path path(folder);
         if (path.is_absolute()) draft.folder = path;
+        if (!optional(L"defaultOcrEngine", [&] {
+            return input.string(L"defaultOcrEngine", ocr_engine_key_limit, draft.default_ocr_engine) &&
+                   valid_default_ocr_engine_key(draft.default_ocr_engine);
+        })) return false;
     }
     if (draft.image_template.empty()) draft.image_template = default_image_template;
     if (draft.watermark.empty()) draft.watermark = L"WSnip";

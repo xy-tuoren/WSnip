@@ -253,18 +253,9 @@ int App::run(const Arguments& args) {
         if (formula_ && formula_->route(msg)) continue;
         if (silent_ocr_ && silent_ocr_->route(msg)) continue;
         if (translate_ && translate_->route(msg)) continue;
-        const auto dialog = settings_ ? settings_->window() : nullptr;
-        const bool for_dialog = dialog && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd));
-        if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
-            SendMessageW(dialog, WM_CLOSE, 0, 0);
-            continue;
-        }
-        if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN &&
-            (settings_->commit_capture_number(msg.hwnd) || settings_->commit_ocr_limit(msg.hwnd))) continue;
-        if (!for_dialog || !IsDialogMessageW(dialog, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        if (settings_ && settings_->route(msg)) continue;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
     }
     return static_cast<int>(msg.wParam);
 }
