@@ -316,7 +316,7 @@ void LongShot::sample_update() {
     capture_failed_ = update->capture_failed;
     if (update->finished) {
         if (exporting_ && !update->export_image.empty())
-            result_ = SelectionResult{*exporting_, std::move(update->export_image), region_, ocr_alternate_};
+            result_ = SelectionResult{*exporting_, std::move(update->export_image), region_, ocr_alternate_, {}, true};
         if (exporting_ && !result_) capture_failed_ = true;
         close();
         return;

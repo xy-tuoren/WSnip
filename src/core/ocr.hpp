@@ -12,6 +12,21 @@ namespace wsnip {
 enum class OcrPresentation { Automatic, Copy, Review };
 enum class OcrTextFlow { Lines, Paragraphs };
 
+struct OcrAutoReview {
+    static constexpr int line_limit = 200;
+    static constexpr int character_limit = 10'000;
+    int max_silent_lines{15};
+    int max_silent_characters{300};
+    bool open_on_table{true};
+    bool open_on_large_region{true};
+    bool operator==(const OcrAutoReview&) const = default;
+};
+
+struct OcrReviewDecision {
+    bool opens_review{};
+    bool review_result{};
+};
+
 struct OcrTile {
     Rect sample;
     Rect owned;
@@ -38,6 +53,8 @@ std::wstring_view ocr_soft_line_separator(wchar_t previous, wchar_t next);
 std::wstring join_ocr_lines(std::span<const OcrLine> lines, OcrTextFlow flow = OcrTextFlow::Lines,
                             std::vector<size_t>* line_offsets = nullptr);
 std::wstring merge_ocr_transcript(std::wstring_view transcript);
-bool review_ocr(OcrPresentation presentation, Point image, Point monitor, bool alternate);
+OcrReviewDecision review_ocr(OcrPresentation presentation, Point image, int image_dpi, Point monitor, int monitor_dpi,
+                             bool scrolling_capture, bool alternate, const OcrAutoReview& policy);
+bool ocr_result_needs_review(std::span<const OcrLine> lines, bool has_table, const OcrAutoReview& policy);
 
 } // namespace wsnip

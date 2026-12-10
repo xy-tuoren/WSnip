@@ -238,6 +238,67 @@ void cancel_connection_test() {
     }
     server.join();
 }
+void ocr_rules(bool chinese, bool desktop) {
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    const HotkeyRegistrations registered{};
+    Settings settings(nullptr, prefs, registered, [](Preferences) { return PreferenceChange{}; }, [] {});
+    check(settings.open(2), "Open OCR & translation settings");
+    const auto window = settings.window();
+    if (chinese) {
+        RECT bounds{};
+        GetWindowRect(window, &bounds);
+        const auto dpi = static_cast<int>(GetDpiForWindow(window));
+        bounds.right = bounds.left + MulDiv(bounds.right - bounds.left, 144, dpi);
+        bounds.bottom = bounds.top + MulDiv(bounds.bottom - bounds.top, 144, dpi);
+        SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&bounds));
+    }
+    const auto lines_combo = GetDlgItem(window, OcrAutoLineLimit);
+    const auto chars_combo = GetDlgItem(window, OcrAutoCharacterLimit);
+    check(lines_combo && chars_combo && accessible_name(lines_combo) == (chinese ? L"超过此行数打开双栏" : L"Review above (lines)") &&
+          accessible_name(chars_combo) == (chinese ? L"超过此字数打开双栏" : L"Review above (characters)"),
+          "Expose localized names for the editable OCR thresholds");
+    check(caption(lines_combo) == L"15" && caption(chars_combo) == L"300", "Show the default OCR limits");
+    const auto choose = [&](int id, int index, int notice) {
+        const auto combo = GetDlgItem(window, id);
+        check(SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(index), 0) == index, "Choose a native combo item");
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(id, notice), reinterpret_cast<LPARAM>(combo));
+    };
+    choose(OcrAutoLineLimit, 2, CBN_SELENDOK);
+    check(prefs.ocr_auto_review.max_silent_lines == 10, "Save a preset as soon as it is selected");
+    COMBOBOXINFO info{};
+    info.cbSize = sizeof(info);
+    check(GetComboBoxInfo(chars_combo, &info) && SetWindowTextW(info.hwndItem, L"480"), "Edit an OCR limit in its native field");
+    check(settings.commit_ocr_limit(info.hwndItem) && prefs.ocr_auto_review.max_silent_characters == 480,
+          "Commit a custom limit from the keyboard route");
+    if (desktop) {
+        SetForegroundWindow(window);
+        SetFocus(info.hwndItem);
+        check(GetForegroundWindow() == window && GetFocus() == info.hwndItem, "Focus the editable limit on the desktop");
+    }
+    check(SetWindowTextW(info.hwndItem, L""), "Clear an OCR limit");
+    if (desktop) {
+        press(VK_TAB);
+        check(until([&] { return !prefs.ocr_auto_review.max_silent_characters && GetFocus() != info.hwndItem; }, window),
+              "Save the edited limit when Tab moves focus");
+    } else {
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(OcrAutoCharacterLimit, CBN_KILLFOCUS), reinterpret_cast<LPARAM>(chars_combo));
+    }
+    check(!prefs.ocr_auto_review.max_silent_characters && caption(chars_combo) == (chinese ? L"不限" : L"Unlimited"),
+          "An empty limit disables its rule and displays Unlimited");
+    for (const int id : {OcrAutoTable, OcrAutoLargeRegion}) {
+        SendDlgItemMessageW(window, id, BM_SETCHECK, BST_UNCHECKED, 0);
+        click(window, id);
+    }
+    Preferences reloaded;
+    reloaded.load();
+    check(reloaded.ocr_auto_review == OcrAutoReview{10, 0, false, false}, "Store all four OCR auto review rules");
+    choose(OcrPresentationId, 1, CBN_SELCHANGE);
+    check(until([&] { return GetDlgItem(window, OcrAutoLineLimit) == nullptr; }), "Hide auto controls in explicit Copy mode");
+    choose(OcrPresentationId, 0, CBN_SELCHANGE);
+    check(until([&] { return caption(GetDlgItem(window, OcrAutoLineLimit)) == L"10"; }), "Restore the saved controls in Automatic mode");
+}
+
 } // namespace
 
 int main() {
@@ -256,7 +317,9 @@ int main() {
         connection_status(false, desktop);
         connection_status(true, desktop);
         cancel_connection_test();
-        std::puts("Bilingual translation settings test passed at 100% and simulated 150% DPI");
+        ocr_rules(false, desktop);
+        ocr_rules(true, desktop);
+        std::puts("Bilingual translation service and OCR settings passed at 100% and simulated 150% DPI");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

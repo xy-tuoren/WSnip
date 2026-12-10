@@ -663,6 +663,37 @@ void backup_translation_review(HWND owner, Point anchor) {
         check(false, "Reset primary in-place patches before adding backup patches");
     }
 }
+void automatic_review_rules(HWND owner, Point anchor) {
+    const auto image = sample(L"DESKTOP TOOLS");
+    const auto recognized = std::async(std::launch::async, [&] { return recognize_text(image); }).get();
+    const auto expected = join_ocr_lines(recognized.lines);
+    check(recognized.status == OcrStatus::Complete && !expected.empty(), "Recognize the automatic OCR sample with an installed language");
+    struct Case { int char_limit; bool scrolling, alternate, promote; };
+    const std::array cases{Case{1, false, false, true}, Case{0, false, false, false}, Case{1, true, true, false}};
+    for (const auto [char_limit, scrolling, alternate, promote] : cases) {
+        Preferences prefs;
+        prefs.language = Language::English;
+        prefs.ocr_auto_review = {0, char_limit, false, true};
+        BriefNotice notice;
+        auto layout = OcrTextFlow::Lines;
+        bool opened_review = false;
+        const auto clipboard = GetClipboardSequenceNumber();
+        const auto copied = [&] { return GetClipboardSequenceNumber() != clipboard && clipboard_text(owner) == expected; };
+        OcrWindow panel(owner, prefs, notice, layout, OcrMode::Text, [&](OcrWindow& compact) -> OcrWindow& {
+            check(copied(), "Copy the recognized text before opening review");
+            opened_review = true;
+            compact.show_review();
+            return compact;
+        });
+        check(panel.open(image, anchor, alternate, monitor_dpi(anchor), scrolling), "Start the automatic OCR workflow");
+        const auto window = panel.window();
+        check((GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME) == 0, "Start as a compact OCR notice");
+        check(wait_for(panel, copied, 8000), "Copy successful OCR results in automatic and forced silent modes");
+        check(opened_review == promote && ((GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME) != 0) == promote,
+              "Promote only when an enabled threshold is exceeded in automatic mode");
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -693,6 +724,7 @@ int main(int argc, char* argv[]) {
             review(owner, anchor, false);
             review(owner, anchor, true);
             screenshot_translation_review(owner, anchor);
+            automatic_review_rules(owner, anchor);
         }
         reflow_translation(owner, anchor);
         backup_translation_review(owner, anchor);

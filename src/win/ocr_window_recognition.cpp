@@ -324,7 +324,7 @@ void OcrWindow::finish_offline(OcrResult result) {
         else status(L"离线识字已完成", L"Offline recognition complete");
     } else {
         copy_result(false);
-        if (review_long_ && (result_.lines.size() > 15 || table_ready_)) request_review();
+        if (review_result_ && ocr_result_needs_review(result_.lines, table_ready_, prefs_.ocr_auto_review)) request_review();
     }
 }
 

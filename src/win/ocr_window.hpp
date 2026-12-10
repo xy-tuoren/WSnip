@@ -27,8 +27,9 @@ public:
     OcrWindow(HWND host, const Preferences& prefs, BriefNotice& notice, OcrTextFlow& preferred_flow, OcrMode mode = OcrMode::Text,
               ReviewAction review_action = {});
     ~OcrWindow();
-    static bool wants_review(const Preferences& prefs, const Image& image, Point anchor, bool alternate, OcrMode mode);
-    bool open(Image image, Point anchor, bool alternate);
+    static OcrReviewDecision presentation(const Preferences& prefs, const Image& image, Point anchor, bool alternate,
+                                          OcrMode mode, int source_dpi = 0, bool scrolling_capture = false);
+    bool open(Image image, Point anchor, bool alternate, int source_dpi = 0, bool scrolling_capture = false);
     bool open_translation(Image image, Point anchor, std::optional<ScreenshotTranslationReview> seed = {});
     void show_review();
     void review_from(OcrWindow& compact);
@@ -73,7 +74,7 @@ private:
     LRESULT message(UINT message, WPARAM wp, LPARAM lp);
     bool create(Point anchor);
     HWND create_child(const wchar_t* kind, const wchar_t* label, DWORD style, int id = 0, DWORD extended = 0);
-    void present(std::shared_ptr<const Image> image, Point anchor, bool review, bool review_long,
+    void present(std::shared_ptr<const Image> image, Point anchor, bool review, bool review_result,
                  std::optional<RecognitionResult> seed = {}, bool translation_entry = false,
                  std::optional<ScreenshotTranslationReview> translation = {});
     void clear_result();
@@ -216,7 +217,7 @@ private:
     bool using_remote_{};
     bool restart_pending_{};
     bool moving_to_anchor_{};
-    bool review_long_{};
+    bool review_result_{};
     bool reviewing_{};
     bool closing_{};
 };

@@ -27,6 +27,7 @@ struct SelectionResult {
     Rect region;
     bool alternate{};
     std::optional<ScreenshotTranslationReview> translation{};
+    bool scrolling_capture{};
 };
 
 struct AnnotationCanvas {

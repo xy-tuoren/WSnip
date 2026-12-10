@@ -366,11 +366,46 @@ void ocr_geometry() {
     check(panorama.height() == 600 && panorama.width() == 630 && panorama.contains({5600, 300}), "wide preview follows OCR text on the horizontal axis");
     check(ocr_preview_region({640, 480}, viewport, {}) == Rect{0, 0, 640, 480}, "ordinary OCR images fit in the full preview");
     const Point screen{1920, 1080};
-    check(!review_ocr(OcrPresentation::Automatic, {300, 150}, screen, false), "small OCR selections copy directly");
-    check(review_ocr(OcrPresentation::Automatic, {300, 150}, screen, true), "Alt switches a small selection to review");
-    check(review_ocr(OcrPresentation::Automatic, {300, 1800}, screen, false), "long OCR selections open review");
-    check(!review_ocr(OcrPresentation::Review, {300, 1800}, screen, true), "Alt switches from explicit review to direct copy");
-    check(!review_ocr(OcrPresentation::Copy, {1920, 1080}, screen, false), "explicit direct copy overrides automatic review");
+    OcrAutoReview policy;
+    const auto decide = [&](Point image, int dpi = 96, bool alternate = false, bool scrolling = false,
+                            OcrPresentation mode = OcrPresentation::Automatic) {
+        return review_ocr(mode, image, dpi, screen, dpi, scrolling, alternate, policy);
+    };
+    check(!decide({300, 150}).opens_review && decide({300, 150}).review_result, "Small OCR selections copy and check the result");
+    check(!decide({300, 400}).opens_review && decide({300, 401}).opens_review, "Only heights above 400 DIP open review");
+    check(!decide({300, 600}, 144).opens_review && decide({300, 601}, 144).opens_review, "Height respects the source display DPI");
+    check(!decide({1728, 400}).opens_review && decide({1729, 400}).opens_review, "Areas strictly above one third open review");
+    const auto mixed_dpi = [&](Point image, int source_dpi, int target_dpi) {
+        return review_ocr(OcrPresentation::Automatic, image, source_dpi, screen, target_dpi, false, false, policy).opens_review;
+    };
+    check(!mixed_dpi({768, 400}, 96, 144) && mixed_dpi({769, 400}, 96, 144) &&
+          !mixed_dpi({1800, 400}, 144, 96), "Compare an image and its destination display in DIP area at mixed DPI");
+    check(decide({300, 150}, 96, false, true).opens_review, "A short result from scrolling capture is still a long screenshot");
+    check(decide({300, 150}, 96, true).opens_review && !decide({300, 1800}, 96, true).review_result &&
+          !decide({300, 1800}, 96, true).opens_review, "Alt inverts the initial decision and never auto-promotes forced copy");
+    check(!decide({300, 1800}, 96, true, false, OcrPresentation::Review).opens_review &&
+          !decide({1920, 1080}, 96, false, true, OcrPresentation::Copy).opens_review,
+          "Explicit modes override the automatic image checks");
+    policy.open_on_large_region = false;
+    check(!decide({1920, 1080}, 96, false, true).opens_review && decide({1920, 1080}, 96, false, true).review_result,
+          "Disabling large capture review leaves the result checks in use");
+
+    const std::array recognized{OcrLine{{}, L"A \U00020000"}, OcrLine{{}, L"\t\u00a0\u3000"}, OcrLine{{}, L"字"}};
+    policy.max_silent_lines = 2;
+    policy.max_silent_characters = 3;
+    policy.open_on_table = false;
+    check(!ocr_result_needs_review(recognized, true, policy), "Whitespace is ignored, surrogate pairs count once, and matching the limit copies");
+    policy.max_silent_lines = 1;
+    check(ocr_result_needs_review(recognized, false, policy), "Only nonempty OCR lines count toward an enabled limit");
+    policy.max_silent_lines = 0;
+    policy.max_silent_characters = 2;
+    check(ocr_result_needs_review(recognized, false, policy), "A character overflow opens review even with no line limit");
+    policy.max_silent_characters = 0;
+    check(!ocr_result_needs_review(recognized, true, policy) && !decide({300, 150}).review_result,
+          "Disabling every result check keeps the result silent");
+    policy.open_on_table = true;
+    check(ocr_result_needs_review(recognized, true, policy) && decide({300, 150}).review_result,
+          "Table review can remain enabled on its own");
 }
 
 void ocr_table_layout() {

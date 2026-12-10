@@ -53,6 +53,7 @@ struct Preferences {
     bool recording_cursor{true};
     bool save_at_100_percent{};
     OcrPresentation ocr_presentation{OcrPresentation::Automatic};
+    OcrAutoReview ocr_auto_review;
     OcrLanguage ocr_language{OcrLanguage::Profile};
     TranslationProfiles translation_profiles;
     int input_translation_target{};

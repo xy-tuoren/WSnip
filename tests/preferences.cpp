@@ -51,6 +51,7 @@ void file_round_trip() {
     source.language = Language::Chinese;
     source.ocr_language = OcrLanguage::English;
     source.ocr_presentation = wsnip::OcrPresentation::Review;
+    source.ocr_auto_review = {0, 640, false, false};
     source.delay_seconds = 42;
     source.auto_snap = false;
     source.recording_cursor = false;
@@ -91,7 +92,7 @@ void file_round_trip() {
         target.capture_radius_percent == 72 && target.pin_glow_percent == 63 && target.hotkeys == source.hotkeys &&
         !target.hotkeys_enabled && target.delay_seconds == 42 &&
         target.shelf_trigger == ShelfTrigger::Hover && target.canvas_keys == source.canvas_keys &&
-        target.capture_history_limit == 80 && target.notification_tenths == 15,
+        target.capture_history_limit == 80 && target.notification_tenths == 15 && target.ocr_auto_review == source.ocr_auto_review,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
     check(target.folder == LR"(C:\current-screenshots)" && target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
         "Backup preserves the destination's local folder and unrelated service configuration");
@@ -101,7 +102,7 @@ void file_round_trip() {
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
     for (const auto* field : {"watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent", "pinGlowPercent",
-                              "captureHistoryLimit", "notificationTenths"}) {
+                              "captureHistoryLimit", "notificationTenths", "ocrAutoLines", "ocrAutoCharacters", "ocrAutoTable", "ocrAutoLargeRegion"}) {
         const auto start = legacy.find(std::string("  \"") + field + "\": ");
         legacy.erase(start, legacy.find('\n', start) - start + 1);
     }
@@ -116,11 +117,13 @@ void file_round_trip() {
     target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] = {MOD_ALT, 'E'};
     check(decode_preferences(legacy, PreferencesScope::Portable, target) && target.shelf_trigger == ShelfTrigger::Manual &&
         target.watermark_preset == WatermarkPreset{} && target.watermark == source.watermark && target.capture_radius_percent == 0 &&
-        target.pin_glow_percent == default_pin_glow && target.capture_history_limit == 80 && target.notification_tenths == 15,
-        "Older backups preserve active history retention and notification settings");
+        target.pin_glow_percent == default_pin_glow && target.capture_history_limit == 80 && target.notification_tenths == 15 &&
+        target.ocr_auto_review == source.ocr_auto_review,
+        "Older backups preserve active capture and recognition settings");
     Preferences fresh;
     check(decode_preferences(legacy, PreferencesScope::Portable, fresh) && fresh.capture_history_limit == CaptureHistory::capacity &&
-        fresh.notification_tenths == default_notification_tenths, "On a fresh install a legacy backup uses the defaults");
+        fresh.notification_tenths == default_notification_tenths && fresh.ocr_auto_review == wsnip::OcrAutoReview{},
+        "On a fresh install a legacy backup uses the defaults");
     check(target.hotkeys_enabled && target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] == Hotkey{MOD_ALT, 'E'} &&
           target.hotkeys[0] == source.hotkeys[0] && target.canvas_keys == current_canvas_keys,
         "Backups from earlier versions leave newly introduced shortcuts alone");
@@ -140,6 +143,16 @@ void file_round_trip() {
         check(!decode_preferences(broken, PreferencesScope::Portable, target) &&
             target.capture_history_limit == 80 && target.notification_tenths == 15,
             "Invalid capture behavior settings leave the active preferences intact");
+    }
+    for (const auto field : {"ocrAutoLines", "ocrAutoCharacters", "ocrAutoTable", "ocrAutoLargeRegion"}) {
+        auto broken = plain;
+        const auto prefix = std::string("  \"") + field + "\": ";
+        const auto field_start = broken.find(prefix);
+        check(field_start != broken.npos, "Export the OCR auto review property");
+        const auto first = field_start + prefix.size();
+        broken.replace(first, broken.find(',', first) - first, "10001");
+        check(!decode_preferences(broken, PreferencesScope::Portable, target) && target.ocr_auto_review == source.ocr_auto_review,
+              "Reject invalid OCR auto review values as an atomic import");
     }
     constexpr std::string_view canvas_field = "\"canvasKeys\": ";
     const auto canvas_start = plain.find(canvas_field) + canvas_field.size();
@@ -218,13 +231,15 @@ void registry_round_trip() {
     prefs.shelf_trigger = ShelfTrigger::Always;
     prefs.capture_history_limit = 0;
     prefs.notification_tenths = 0;
+    prefs.ocr_auto_review = {7, 0, false, true};
     prefs.watermark_preset = {WatermarkMode::Tiled, 69, 54, true};
     check(prefs.save(), "Persist a complete settings snapshot");
     Preferences reloaded;
     reloaded.load();
     check(reloaded.delay_seconds == 27 && reloaded.folder == prefs.folder && reloaded.hotkeys == prefs.hotkeys &&
         reloaded.shelf_trigger == ShelfTrigger::Always && reloaded.watermark_preset == prefs.watermark_preset &&
-        reloaded.canvas_keys == prefs.canvas_keys && reloaded.capture_history_limit == 0 && reloaded.notification_tenths == 0,
+        reloaded.canvas_keys == prefs.canvas_keys && reloaded.capture_history_limit == 0 && reloaded.notification_tenths == 0 &&
+        reloaded.ocr_auto_review == prefs.ocr_auto_review,
         "Current settings are restored as a unit, with local directory preserved");
     reloaded.language = Language::English;
     check(checks_for_updates_on_open() && set_checks_for_updates_on_open(false) && !checks_for_updates_on_open(),

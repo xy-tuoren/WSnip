@@ -63,17 +63,20 @@ HWND OcrWindow::create_child(const wchar_t* kind, const wchar_t* label, DWORD st
                           reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
 }
 
-bool OcrWindow::wants_review(const Preferences& prefs, const Image& image, Point anchor, bool alternate, OcrMode mode) {
-    if (mode == OcrMode::Formula) return true;
+OcrReviewDecision OcrWindow::presentation(const Preferences& prefs, const Image& image, Point anchor, bool alternate,
+                                          OcrMode mode, int source_dpi, bool scrolling_capture) {
+    if (mode == OcrMode::Formula) return {true, false};
     const auto monitor = monitor_bounds(anchor);
-    return review_ocr(prefs.ocr_presentation, {image.width(), image.height()}, {monitor.width(), monitor.height()}, alternate);
+    const int target_dpi = monitor_dpi(anchor);
+    const int image_dpi = source_dpi > 0 ? source_dpi : target_dpi;
+    return review_ocr(prefs.ocr_presentation, {image.width(), image.height()}, image_dpi,
+                      {monitor.width(), monitor.height()}, target_dpi, scrolling_capture, alternate, prefs.ocr_auto_review);
 }
 
-bool OcrWindow::open(Image image, Point anchor, bool alternate) {
+bool OcrWindow::open(Image image, Point anchor, bool alternate, int source_dpi, bool scrolling_capture) {
     if (image.empty() || (!window_ && !create(anchor))) return false;
-    const bool review = wants_review(prefs_, image, anchor, alternate, mode_);
-    const bool review_long = prefs_.ocr_presentation == OcrPresentation::Automatic && !alternate && !review;
-    present(std::make_shared<const Image>(std::move(image)), anchor, review, review_long);
+    const auto decision = presentation(prefs_, image, anchor, alternate, mode_, source_dpi, scrolling_capture);
+    present(std::make_shared<const Image>(std::move(image)), anchor, decision.opens_review, decision.review_result);
     return true;
 }
 
@@ -152,14 +155,14 @@ bool OcrWindow::create(Point anchor) {
     return true;
 }
 
-void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool review, bool review_long,
+void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool review, bool review_result,
                         std::optional<RecognitionResult> seed, bool translation_entry,
                         std::optional<ScreenshotTranslationReview> translation) {
     closing_ = false;
     const bool leaving_translation = std::exchange(screenshot_translation_entry_, translation_entry) && !translation_entry;
     text_flow_ = translation_entry ? OcrTextFlow::Paragraphs : preferred_flow_;
     anchor_ = anchor;
-    review_long_ = review_long;
+    review_result_ = review_result;
     cancel_fade();
     source_ = std::move(image);
     seed_ = std::move(seed);

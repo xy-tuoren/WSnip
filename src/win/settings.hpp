@@ -23,6 +23,7 @@ public:
     void refresh_shelf_trigger();
     bool capture_registered_shortcut(Hotkey shortcut);
     bool commit_capture_number(HWND field, int step = 0);
+    bool commit_ocr_limit(HWND control, bool choosing_preset = false);
     HWND window() const { return hwnd_; }
 
 private:
@@ -87,6 +88,8 @@ private:
     void pick_translation_model();
     void translation_status(const wchar_t* zh, const wchar_t* en);
     void close();
+    void build_ocr_rules();
+    bool ocr_rule_command(int id, int notice, HWND control);
     void build_shortcuts();
     void refresh_shortcuts();
     bool shortcut_command(int id, int notice);

@@ -162,14 +162,52 @@ std::wstring merge_ocr_transcript(std::wstring_view transcript) {
     return merged;
 }
 
-bool review_ocr(OcrPresentation presentation, Point image, Point monitor, bool alternate) {
+OcrReviewDecision review_ocr(OcrPresentation presentation, Point image, int image_dpi, Point monitor, int monitor_dpi,
+                             bool scrolling_capture, bool alternate, const OcrAutoReview& policy) {
+    const bool automatic = presentation == OcrPresentation::Automatic;
     bool review = presentation == OcrPresentation::Review;
-    if (presentation == OcrPresentation::Automatic) {
-        const auto area = static_cast<int64_t>(image.x) * image.y;
-        const auto screen = static_cast<int64_t>(monitor.x) * monitor.y;
-        review = image.y >= 3LL * image.x || image.x > monitor.x || image.y > monitor.y || area >= (screen + 5) / 6;
+    if (automatic && policy.open_on_large_region) {
+        const auto source_dpi = std::max(1, image_dpi);
+        const auto target_dpi = std::max(1, monitor_dpi);
+        const auto area = static_cast<double>(image.x) * image.y;
+        const auto monitor_area = static_cast<double>(monitor.x) * monitor.y;
+        const bool tall = static_cast<int64_t>(image.y) * 96 > 400LL * source_dpi;
+        // Compare DIP areas. The image can come from a differently scaled display.
+        const bool large_area = monitor_area > 0 && 3 * area * target_dpi * target_dpi > monitor_area * source_dpi * source_dpi;
+        review = scrolling_capture || tall || large_area;
     }
-    return review != alternate;
+    review = review != alternate;
+    const bool result_checks = policy.max_silent_lines > 0 || policy.max_silent_characters > 0 || policy.open_on_table;
+    return {review, automatic && !alternate && !review && result_checks};
+}
+
+namespace {
+bool ocr_whitespace(wchar_t ch) {
+    return (ch >= L'\t' && ch <= L'\r') || ch == L' ' || ch == 0x85 || ch == 0xa0 || ch == 0x1680 ||
+        (ch >= 0x2000 && ch <= 0x200a) || ch == 0x2028 || ch == 0x2029 || ch == 0x202f || ch == 0x205f || ch == 0x3000;
+}
+} // namespace
+
+bool ocr_result_needs_review(std::span<const OcrLine> lines, bool has_table, const OcrAutoReview& policy) {
+    if (has_table && policy.open_on_table) return true;
+    if (policy.max_silent_lines <= 0 && policy.max_silent_characters <= 0) return false;
+    int nonempty_lines = 0, characters = 0;
+    for (const auto& line : lines) {
+        bool nonempty = false;
+        for (size_t i = 0; i < line.text.size(); ++i) {
+            const auto ch = line.text[i];
+            if (ocr_whitespace(ch)) continue;
+            if (!nonempty) {
+                nonempty = true;
+                if (policy.max_silent_lines > 0 && ++nonempty_lines > policy.max_silent_lines) return true;
+                if (policy.max_silent_characters <= 0) break;
+            }
+            if (ch >= 0xd800 && ch <= 0xdbff && i + 1 < line.text.size() &&
+                line.text[i + 1] >= 0xdc00 && line.text[i + 1] <= 0xdfff) ++i;
+            if (++characters > policy.max_silent_characters) return true;
+        }
+    }
+    return false;
 }
 
 } // namespace wsnip

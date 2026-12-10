@@ -364,29 +364,29 @@ void Settings::build(bool keep_draft) {
         choice(OcrPresentationId, {287, 110, 535, 235}, {prefs_.label(L"自动", L"Automatic"),
             prefs_.label(L"静默直拷", L"Copy text directly"), prefs_.label(L"双栏对照", L"Side-by-side review")},
             static_cast<int>(prefs_.ocr_presentation));
-        label(L"识字语言", L"OCR language", {38, 153, 260, 181});
-        choice(OcrLanguageId, {287, 154, 535, 279}, {prefs_.label(L"跟随 Windows", L"Follow Windows"),
+        label(L"识字语言", L"OCR language", {38, 145, 260, 173});
+        choice(OcrLanguageId, {287, 146, 535, 273}, {prefs_.label(L"跟随 Windows", L"Follow Windows"),
             prefs_.label(L"简体中文", L"Chinese (Simplified)"), L"English"}, static_cast<int>(prefs_.ocr_language));
-        label(L"按住 Alt 可临时切换展示方式。识字使用已安装的 Windows 语言包。",
-              L"Hold Alt to switch modes. Offline OCR uses Windows language packs.", {38, 204, 520, 238});
-        button(CloudOcrSettings, L"云识字服务…", L"Cloud OCR services…", {544, 204, 708, 232});
-        label(L"快捷回填目标语言", L"Replace target language", {38, 248, 271, 277});
-        const auto target = child(WC_COMBOBOXW, L"", {287, 249, 535, 440},
+        button(CloudOcrSettings, L"云识字服务…", L"Cloud OCR services…", {544, 145, 708, 173});
+        label(L"按住 Alt 临时切换展示方式。离线识字使用 Windows 语言包。",
+              L"Hold Alt to switch modes. Offline OCR uses Windows language packs.", {38, 178, 703, 203});
+        const bool automatic = prefs_.ocr_presentation == OcrPresentation::Automatic;
+        if (automatic) build_ocr_rules();
+        const int y = automatic ? 315 : 218;
+        label(L"快捷回填目标语言", L"Replace target language", {38, y, 271, y + 28});
+        const auto target = child(WC_COMBOBOXW, L"", {287, y + 1, 535, y + 191},
                                   CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, InputTranslationTarget);
         SendMessageW(target, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动（中英互译）", L"Auto (Chinese and English)")));
         for (const auto& language : translation_languages)
             SendMessageW(target, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(language.zh, language.en)));
         SendMessageW(target, CB_SETCURSEL, prefs_.input_translation_target, 0);
-        label(L"绑定「翻译并替换」快捷键后，默认服务会收到选中文字或整个输入框的文字。",
-              L"Set a shortcut in Shortcuts. The default service receives the selection or the whole field.", {38, 285, 703, 318});
-        label(L"再按一次快捷键可取消。", L"Press the shortcut again to cancel.", {38, 318, 703, 350});
+        label(L"绑定「翻译并替换」热键后，再按一次可取消正在进行的回填。",
+              L"Press the Translate and replace shortcut again to cancel a pending replacement.", {38, y + 30, 703, y + 58});
         check(SelectionBubbleId, L"划词后显示悬浮译标", L"Show a translation button after selecting text",
-              {38, 358, 703, 386}, prefs_.selection_bubble);
-        label(L"拖选或双击选词后，点击译标才会发起翻译。",
-              L"After dragging or double-clicking to select text, click the button to translate.", {38, 391, 703, 424});
-        label(L"公式识别服务", L"Formula services", {38, 428, 271, 456});
-        button(SimpleTexSettings, L"SimpleTex…", L"SimpleTex…", {287, 428, 420, 456});
-        button(MathpixSettings, L"Mathpix…", L"Mathpix…", {433, 428, 566, 456});
+              {38, y + 61, 703, y + 89}, prefs_.selection_bubble);
+        label(L"公式识别服务", L"Formula services", {38, y + 97, 271, y + 125});
+        button(SimpleTexSettings, L"SimpleTex…", L"SimpleTex…", {287, y + 97, 420, y + 125});
+        button(MathpixSettings, L"Mathpix…", L"Mathpix…", {433, y + 97, 566, y + 125});
     } else {
         build_translation_form(service, key);
     }
@@ -505,7 +505,7 @@ void Settings::command(int id, int notice, HWND control) {
         choose_ocr_service_settings(hwnd_, control, prefs_);
         return;
     }
-    if (model_settings_command(id, notice)) return;
+    if (ocr_rule_command(id, notice, control) || model_settings_command(id, notice)) return;
     if (id == InputTranslationTarget && notice == CBN_SELCHANGE) {
         const auto selected = SendMessageW(control, CB_GETCURSEL, 0, 0);
         if (selected >= 0 && selected <= static_cast<LRESULT>(std::size(translation_languages))) {
@@ -539,7 +539,10 @@ void Settings::command(int id, int notice, HWND control) {
             prefs_.shelf_trigger = static_cast<ShelfTrigger>(selection);
             PostMessageW(host_, shelf_trigger_changed, 0, 0);
         }
-        else if (id == OcrPresentationId) prefs_.ocr_presentation = static_cast<OcrPresentation>(selection);
+        else if (id == OcrPresentationId) {
+            prefs_.ocr_presentation = static_cast<OcrPresentation>(selection);
+            PostMessageW(hwnd_, WM_APP + 41, 0, 0);
+        }
         else if (id == OcrLanguageId) prefs_.ocr_language = static_cast<OcrLanguage>(selection);
         else return;
     } else if (notice == BN_CLICKED) {

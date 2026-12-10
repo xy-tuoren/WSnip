@@ -176,6 +176,10 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.boolean("recordingCursor", settings.recording_cursor);
     output.boolean("saveAt100Percent", settings.save_at_100_percent);
     output.number("ocrPresentation", settings.ocr_presentation);
+    output.number("ocrAutoLines", settings.ocr_auto_review.max_silent_lines);
+    output.number("ocrAutoCharacters", settings.ocr_auto_review.max_silent_characters);
+    output.boolean("ocrAutoTable", settings.ocr_auto_review.open_on_table);
+    output.boolean("ocrAutoLargeRegion", settings.ocr_auto_review.open_on_large_region);
     output.number("ocrLanguage", settings.ocr_language);
     output.number("inputTranslationTarget", settings.input_translation_target);
     output.boolean("selectionBubble", settings.selection_bubble);
@@ -268,6 +272,10 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
             return read_hotkeys(*object.Get(), L"extraHotkeys", std::span(draft.hotkeys).subspan<legacy_hotkey_count>());
         }) ||
         !optional(L"shelfTrigger", [&] { return input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger); }) ||
+        !optional(L"ocrAutoLines", [&] { return input.number(L"ocrAutoLines", 0, OcrAutoReview::line_limit, draft.ocr_auto_review.max_silent_lines); }) ||
+        !optional(L"ocrAutoCharacters", [&] { return input.number(L"ocrAutoCharacters", 0, OcrAutoReview::character_limit, draft.ocr_auto_review.max_silent_characters); }) ||
+        !optional(L"ocrAutoTable", [&] { return input.boolean(L"ocrAutoTable", draft.ocr_auto_review.open_on_table); }) ||
+        !optional(L"ocrAutoLargeRegion", [&] { return input.boolean(L"ocrAutoLargeRegion", draft.ocr_auto_review.open_on_large_region); }) ||
         !optional(L"captureHistoryLimit", [&] { return input.number(L"captureHistoryLimit", 0, CaptureHistory::maximum, draft.capture_history_limit); }) ||
         !optional(L"notificationTenths", [&] { return input.number(L"notificationTenths", 0, maximum_notification_tenths, draft.notification_tenths); }) ||
         !optional(L"captureRadiusPercent", [&] { return input.number(L"captureRadiusPercent", 0, 100, draft.capture_radius_percent); }) ||

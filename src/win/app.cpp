@@ -150,7 +150,7 @@ private:
     void on_shelf_edge_timer();
     bool open_collage(std::vector<CollageSource> sources);
     void finish_overlay();
-    bool open_ocr(Image image, Point where, bool alternate, OcrMode mode = OcrMode::Text);
+    bool open_ocr(Image image, Point where, bool alternate, OcrMode mode = OcrMode::Text, int source_dpi = 0, bool scrolling_capture = false);
     bool open_screenshot_translation(Image image, Point where, std::optional<ScreenshotTranslationReview> seed);
     OcrWindow& review_silent_ocr(OcrWindow& compact);
     void start_long_shot(Rect region);
@@ -259,7 +259,8 @@ int App::run(const Arguments& args) {
             SendMessageW(dialog, WM_CLOSE, 0, 0);
             continue;
         }
-        if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && settings_->commit_capture_number(msg.hwnd)) continue;
+        if (for_dialog && msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN &&
+            (settings_->commit_capture_number(msg.hwnd) || settings_->commit_ocr_limit(msg.hwnd))) continue;
         if (!for_dialog || !IsDialogMessageW(dialog, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -392,7 +393,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         RECT bounds{};
         const auto mode = msg == pin_formula ? OcrMode::Formula : OcrMode::Text;
         if (const auto* pin = find_pin(window); pin && GetWindowRect(window, &bounds) &&
-            !open_ocr(pin->image(), handle_point(rect(bounds), Handle::None), wp != 0, mode))
+            !open_ocr(pin->image(), handle_point(rect(bounds), Handle::None), wp != 0, mode, pin->source_dpi()))
             report(L"无法打开识别窗口。", L"Couldn't open the recognition window.");
         return 0;
     }
@@ -908,7 +909,7 @@ void App::track_recording_file(const std::filesystem::path& file, bool copied, b
 }
 
 void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
-    auto& [action, image, region, alternate, translation] = result;
+    auto& [action, image, region, alternate, translation, scrolling_capture] = result;
     if (image.empty()) { report(L"无法生成图片。", L"Couldn't render the image."); return; }
     uint64_t ticket{};
     std::filesystem::path path;
@@ -917,7 +918,7 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
     case Output::Apply: if (pin) pin->apply(std::move(image), cropped); return;
     case Output::Ocr: case Output::Formula:
         if (!open_ocr(std::move(image), handle_point(region, Handle::None), alternate,
-                      action == Output::Formula ? OcrMode::Formula : OcrMode::Text))
+                      action == Output::Formula ? OcrMode::Formula : OcrMode::Text, dpi, scrolling_capture))
             report(L"无法打开识别窗口。", L"Couldn't open the recognition window.");
         return;
     case Output::Translate:
@@ -1012,7 +1013,7 @@ void App::act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item)
             edit_pin(pins_.back()->window(), false);
         break;
     case Action::Ocr:
-        if (!open_ocr(std::move(image), handle_point(item.region, Handle::None), GetKeyState(VK_MENU) < 0)) failed();
+        if (!open_ocr(std::move(image), handle_point(item.region, Handle::None), GetKeyState(VK_MENU) < 0, OcrMode::Text, item.dpi)) failed();
         break;
     case Action::SaveOrReveal: {
         const int dpi = prefs_.save_at_100_percent ? item.dpi : 96;
@@ -1029,15 +1030,15 @@ void App::act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item)
     }
 }
 
-bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode) {
+bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode, int source_dpi, bool scrolling_capture) {
     if (image.empty() || popup_ || long_shot_ || recording_ || countdown_ || reporting_) return false;
-    const bool review = OcrWindow::wants_review(prefs_, image, where, alternate, mode);
+    const bool review = OcrWindow::presentation(prefs_, image, where, alternate, mode, source_dpi, scrolling_capture).opens_review;
     auto& slot = mode == OcrMode::Formula ? formula_ : review ? ocr_ : silent_ocr_;
-    if (slot) return slot->open(std::move(image), where, alternate);
+    if (slot) return slot->open(std::move(image), where, alternate, source_dpi, scrolling_capture);
     OcrWindow::ReviewAction review_action;
     if (!review) review_action = [this](OcrWindow& compact) -> OcrWindow& { return review_silent_ocr(compact); };
     auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, ocr_text_flow_, mode, std::move(review_action));
-    if (!window->open(std::move(image), where, alternate)) return false;
+    if (!window->open(std::move(image), where, alternate, source_dpi, scrolling_capture)) return false;
     slot = std::move(window);
     return true;
 }
