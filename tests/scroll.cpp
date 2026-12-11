@@ -1,4 +1,5 @@
 #include "core/scroll_stitcher.hpp"
+#include "scroll_article_fixture.hpp"
 #include "scroll_directory_fixture.hpp"
 #include "win/annotation_viewport.hpp"
 #include "win/long_shot_layout.hpp"
@@ -11,9 +12,13 @@
 #include <utility>
 
 void verify_scroll_gutters();
+void verify_distant_revisit();
+void verify_ambiguous_revisit();
+void verify_sparse_fling();
 
 namespace {
 using namespace wsnip;
+using scroll_fixture::article;
 
 void require(bool condition, std::string_view message) {
     if (!condition) throw std::runtime_error(std::string(message));
@@ -209,18 +214,6 @@ void terminal_repeats() {
     glide(both, 200, {97, 131, 88}, 0.86);
     glide(both, page.end(), {115, 71, 91}, 0.88);
     run_track(page, both, "terminal fast reversal across initial frame");
-}
-
-Image article(int width, int height, unsigned seed) {
-    Image page(width, height, 0xfff7f4e8);
-    for (int y = 0; y < height; ++y) {
-        if (y % 17 < 3 || y % 17 >= 12) continue;
-        for (int x = 7; x < width - 12; ++x) {
-            const unsigned bits = (seed + y / 17 * 257 + x / 8 * 919) * 2654435761u;
-            if ((bits >> (x % 8 + 3)) & 1u) page.row(y)[x] = 0xff373a40 + (bits >> 27);
-        }
-    }
-    return page;
 }
 
 void embedded_animation() {
@@ -849,7 +842,8 @@ int main() {
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
                             short_selection_context, fast_scroll_beside_directories, borderless_navigation, verify_scroll_gutters,
                             small_scroll_between_fixed_panels, independent_side_labels,
-                            side_panels, panels_at_document_end, revisit_with_side_panels, long_shot_layout,
+                            side_panels, panels_at_document_end, revisit_with_side_panels, verify_distant_revisit, verify_ambiguous_revisit,
+                            verify_sparse_fling, long_shot_layout,
                             annotation_viewport, session_state, frosted_header_scroll, floating_overlay_scroll}) {
         try { test(); }
         catch (const std::exception& error) { ++failures; std::cerr << error.what() << '\n'; }

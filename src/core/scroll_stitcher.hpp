@@ -36,6 +36,8 @@ private:
     using Frame = scroll_detail::Frame;
     using Margins = scroll_detail::Margins;
     struct Span { int first; int last; };
+    struct HistoryMatch { std::optional<int> offset; bool unresolved{}; };
+    struct UnplacedFrame { Frame frame; bool ambiguous{}; };
     struct UndoStep { Span span; scroll_detail::ScrollPanels::Snapshot panels; };
     struct CapturedStrip { int offset; Rect added; };
     struct RepairFrame {
@@ -48,6 +50,7 @@ private:
     ScrollStep commit(Frame frame, int offset, const scroll_detail::Match* alignment = nullptr, scroll_detail::ContextTravel* travel = nullptr);
     ScrollStep ingest_selection(Image pixels);
     void configure_margins(Margins fixed);
+    bool exceeds_limit(int offset) const;
     const uint32_t* body_row(int y) const;
     const uint32_t* output_row(int y) const;
     std::array<scroll_detail::ScrollPanels::Row, 2> output_panels(int y) const;
@@ -56,7 +59,7 @@ private:
     void remember_strip(int offset, int top, int bottom);
     void repair_floating_overlays(const Frame& current, int offset, int visible_top);
     void fill_obscured(const RepairFrame& source, const RepairFrame& other);
-    std::optional<int> find_nearby(const Frame& frame) const;
+    HistoryMatch find_revisit(const Frame& frame) const;
     Image known_frame(int offset) const;
     Rect viewport_in_output() const;
 
@@ -81,7 +84,7 @@ private:
     int previous_visible_top_{};
     bool previous_is_reconstructed_{};
     std::optional<Frame> previous_;
-    std::optional<Frame> lost_;
+    std::optional<UnplacedFrame> lost_;
     std::optional<scroll_detail::ContextSample> context_, undo_context_;
 };
 

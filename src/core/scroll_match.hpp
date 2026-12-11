@@ -49,7 +49,8 @@ int scrollbar_start(int width);
 unsigned document_bands(int width, PanelInsets insets);
 std::optional<Match> match(const Frame& anchor, const Frame& incoming, Margins locked, int predicted,
                            bool detect_fixed, PanelInsets insets = {}, std::span<const Rect> overlays = {});
-std::optional<int> infer_blank_displacement(const Frame& anchor, const Frame& incoming, Margins locked, int predicted);
+std::optional<int> infer_blank_displacement(const Frame& anchor, const Frame& incoming, Margins locked, int predicted,
+                                            PanelInsets insets, bool continuing);
 void clean_scrollbar(uint32_t* stored, const uint32_t* incoming, int width, int& polarity);
 
 } // namespace wsnip::scroll_detail

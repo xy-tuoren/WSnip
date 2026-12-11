@@ -546,26 +546,33 @@ std::optional<Match> match(const Frame& a, const Frame& b, Margins locked, int p
     return match_local_changes(a, b, known, predicted, document_mask, active, overlays);
 }
 
-std::optional<int> infer_blank_displacement(const Frame& a, const Frame& b, Margins locked, int predicted) {
-    const auto active = active_bands(a, b);
-    if (!active || predicted == 0) return {};
-    const int top = locked.top, bottom = a.image.height() - locked.bottom;
-    const int travel = bottom - top - std::max(min_displacement_overlap, (bottom - top) * 12 / 100);
-    if (std::abs(predicted) > travel) return {};
-    const int sign = predicted > 0 ? 1 : -1;
-    const int tolerance = std::max(9, std::abs(predicted) / 4);
-    for (int distance = 0; distance <= tolerance; ++distance) {
-        for (const int dy : {predicted - distance, predicted + distance}) {
-            if (dy * sign <= 0 || std::abs(dy) > travel) continue;
-            bool blank = true;
-            for (int y = std::max(top, top - dy); y < std::min(bottom, bottom - dy); ++y) {
-                if (detail(a.rows[y + dy], active) || detail(b.rows[y], active) ||
-                    !row_matches(a.rows[y + dy], b.rows[y], active)) { blank = false; break; }
-            }
-            if (blank) return dy;
-        }
-    }
-    return {};
+std::optional<int> infer_blank_displacement(const Frame& a, const Frame& b, Margins locked, int predicted,
+                                            PanelInsets insets, bool continuing) {
+    if (!predicted) return {};
+    const auto& upper = predicted > 0 ? a.image : b.image;
+    const auto& lower = predicted > 0 ? b.image : a.image;
+    const int top = locked.top, bottom = upper.height() - locked.bottom;
+    const int body = bottom - top;
+    const int left = insets.left, right = upper.width() - insets.right;
+    const int minimum = std::max(min_displacement_overlap, body * 12 / 100);
+    const int speed = std::abs(predicted);
+    if (right - left < upper.width() * 3 / 10 || speed > body - minimum) return {};
+    const uint32_t background = upper.row(bottom - 1)[left];
+    const auto uniform = [&](const uint32_t* row) {
+        return std::all_of(row + left, row + right, [background](uint32_t pixel) { return pixel == background; });
+    };
+    // Only the trailing and leading runs of the same solid fill can overlap without
+    // cutting into print. Inspect original pixels, including narrow glyphs and rules.
+    int tail = 0, head = 0;
+    while (tail < body && uniform(upper.row(bottom - 1 - tail))) ++tail;
+    while (head < body && uniform(lower.row(top + head))) ++head;
+    const int overlap = std::min(tail, head);
+    if (overlap < minimum || head == body || tail == body) return {};
+    const int distance = std::max(speed, body - overlap);
+    // A wider speed correction needs confirmed motion on both sides of the gap
+    // in the same direction at the edge of the assembled document.
+    if (!continuing && std::abs(distance - speed) > std::max(9, speed / 4)) return {};
+    return predicted > 0 ? distance : -distance;
 }
 
 void clean_scrollbar(uint32_t* stored, const uint32_t* incoming, int width, int& polarity) {

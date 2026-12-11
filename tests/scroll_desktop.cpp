@@ -1,5 +1,6 @@
 #include "win/long_shot.hpp"
 #include "win/messages.hpp"
+#include "scroll_article_fixture.hpp"
 #include "scroll_directory_fixture.hpp"
 #include "scroll_gutter_fixture.hpp"
 
@@ -27,21 +28,9 @@ void pump(int milliseconds) {
     } while (GetTickCount64() < end);
 }
 
-Image printed_page(int rows, unsigned seed) {
-    Image pixels(width, rows, 0xfff7f4e8);
-    for (int y = 0; y < rows; ++y) {
-        if (y % 17 < 3 || y % 17 >= 12) continue;
-        for (int x = 7; x < width - 12; ++x) {
-            const unsigned bits = (seed + y / 17 * 257 + x / 8 * 919) * 2654435761u;
-            if ((bits >> (x % 8 + 3)) & 1u) pixels.row(y)[x] = 0xff373a40 + (bits >> 27);
-        }
-    }
-    return pixels;
-}
-
 struct Article {
-    Image pixels = printed_page(1700, 1337);
-    Image demo = printed_page(height + 64, 7653);
+    Image pixels = scroll_fixture::article(width, 1700, 1337);
+    Image demo = scroll_fixture::article(width, height + 64, 7653);
     Rect playback;
     int position{500}, phase{};
     bool finished{}, directories{}, borderless{}, tiled{};
@@ -134,6 +123,40 @@ void run(HWND window, Article& article, Rect selected) {
                 article.tiled ? " with striped margins" : "",
                 expected.width(), expected.height());
 }
+void run_history(HWND window, Article& article, Point corner) {
+    constexpr int viewport = 84, origin = 500, first = 47, copy = 460, last = 588;
+    article.playback = {};
+    article.position = origin;
+    for (int y = 0; y < viewport; ++y)
+        std::copy_n(article.pixels.row(origin + first + y), width, article.pixels.row(origin + copy + y));
+    // The viewport fills the client so pixels outside the selection cannot identify the repeated paragraph.
+    require(SetWindowPos(window, nullptr, 0, 0, width, viewport, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE),
+            "size the article window to the selected viewport");
+    repaint(window);
+    const Rect selected{corner.x, corner.y, corner.x + width, corner.y + viewport};
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, selected, prefs);
+    const auto [automatic, undo] = open_capture(shot);
+    const auto move = [&](int offset) {
+        article.position = origin + offset;
+        repaint(window);
+    };
+    for (int offset = 42; offset <= last; offset += 42) move(offset);
+    require(IsWindowEnabled(undo), "build seven viewports of history");
+    move(first);
+    require(!IsWindowEnabled(automatic), "pause on two identical historical paragraphs");
+    move(first + 22);
+    require(IsWindowEnabled(automatic), "the following unique text locates the distant viewport");
+    for (int offset : {23, -22, -50}) move(offset);
+    const auto result = pin(shot, article, selected);
+    const auto expected = article.pixels.crop({0, origin - 50, width, origin + last + viewport});
+    require(result.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), result.pixels().begin()),
+            "the pinned history contains every row once, including rows above the origin");
+    std::printf("Seven viewports, repeated paragraph, unique return and reversal, pin: %d x %d, zero differing pixels\n",
+                result.width(), result.height());
+}
+
 void run_playback(HWND window, Article& article, Point corner, Rect area, int travel) {
     constexpr int selection_height = 220, top = (height - selection_height) / 2;
     const Rect local{0, top, width, top + selection_height};
@@ -206,6 +229,7 @@ int main() {
         article.tiled = false;
         run_playback(window, article, {x, y}, {86, 8, 236, 211}, 65);
         run_playback(window, article, {x, y}, {100, 0, 189, 220}, -65);
+        run_history(window, article, {x, y});
     } catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); code = 1; }
     DestroyWindow(window);
     return code;
