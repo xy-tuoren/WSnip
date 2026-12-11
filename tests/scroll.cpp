@@ -372,6 +372,49 @@ void edge_selection_first_fling() {
     }
 }
 
+void edge_selection_later_fling() {
+    constexpr int w = 220, h = 360, rows = 96, first = 28, jump = 116, repeated = 32;
+    for (int top : {0, h - rows}) {
+        Image page(w, 660);
+        for (int y = 0; y < page.height(); ++y) for (int x = 0; x < w; ++x) {
+            const uint32_t shade = ((x / 3 + y * 19) ^ (y * y >> 4)) & 255;
+            page.row(y)[x] = 0xff000000u | shade * 0x010101u;
+        }
+        for (int y = 0; y < repeated; ++y)
+            std::copy_n(page.row(first + top + rows - repeated + y), w, page.row(first + jump + top + y));
+        const Rect selection{0, top, w, top + rows};
+        const auto frame = [&](int offset) { return page.crop({0, offset, w, offset + h}); };
+        for (bool down : {false, true}) for (bool undo_first : {false, true}) {
+            const int start = down ? 0 : first * 2 + jump;
+            const int aligned = down ? first : first + jump;
+            const int end = down ? first + jump : first;
+            ScrollStitcher stitch;
+            require(stitch.ingest_capture(frame(start), selection) == ScrollStep::Started &&
+                    stitch.ingest_capture(frame(aligned), selection) == ScrollStep::Extended,
+                    "start with a verified short move at the window edge");
+            if (undo_first) {
+                require(stitch.undo() && stitch.ingest_capture(frame(aligned), selection) == ScrollStep::Extended,
+                        "rebuild context from the actual frames after undo");
+            }
+            auto obstructed = frame(end);
+            obstructed.row(down ? 118 : 234)[17] ^= 1;
+            const auto before = page.crop({0, top + std::min(start, aligned), w, top + rows + std::max(start, aligned)});
+            const auto obscured = stitch.ingest_capture(std::move(obstructed), selection);
+            require(obscured == ScrollStep::LostOverlap && stitch.position() == aligned - start,
+                    "reject the repeated in-selection rows when the surrounding body disagrees at " + std::to_string(top) +
+                    (down ? " moving down" : " moving up") + (undo_first ? " after undo" : "") +
+                    ", position " + std::to_string(stitch.position()));
+            check_image(stitch.finish(), before, "an unverified edge fling preserves already captured pixels");
+            require(stitch.ingest_capture(frame(end), selection) == ScrollStep::Extended && stitch.position() == end - start,
+                    "use the verified motion and bridge the full gap when the context is visible");
+            check_image(stitch.finish(), page.crop({0, top + std::min(start, end), w, top + rows + std::max(start, end)}),
+                        "complete later edge fling");
+            require(stitch.undo(), "the later edge fling is a single undo step");
+            check_image(stitch.finish(), before, "undo the later edge fling");
+        }
+    }
+}
+
 void animation_during_page_end_probe() {
     constexpr int width = 320, height = 260, header = 30;
     const Rect selected{0, 30, width, 90};
@@ -1162,7 +1205,7 @@ void session_state() {
 int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
-                            short_selection_context, edge_selection_first_fling, fast_scroll_with_fixed_bar_in_selection,
+                            short_selection_context, edge_selection_first_fling, edge_selection_later_fling, fast_scroll_with_fixed_bar_in_selection,
                             repeated_rows_beside_fixed_bar, short_selection_page_ends,
                             animation_during_page_end_probe, touchpad_rebound_at_page_ends, verify_scroll_capture_activity,
                             verify_sticky_directory, verify_foldback_directory, verify_bounded_directory,

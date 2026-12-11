@@ -1,6 +1,7 @@
 #include "core/scroll_auto_pilot.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 
@@ -40,6 +41,35 @@ void replay(Page page) {
         expect(largest_step < viewport, "Adaptive scrolling should retain an overlapping frame");
         if (page == Page::Detents) expect(detents > 1, "Controls that discard partial deltas need whole detents");
     }
+}
+
+void probe_panes(int scrollable_pane) {
+    constexpr int viewport = 320, end = 240;
+    ScrollAutoPilot pilot(viewport, 96, 0, false, 3);
+    int position = 0;
+    std::array<int, 3> fractional{}, detents{};
+    for (uint64_t time = 0; time < 12'000; time += 32) {
+        const int delta = pilot.next(time);
+        const int probe = pilot.probe_index();
+        expect(delta >= 0 && probe <= scrollable_pane, "Never try another pane after the document moves");
+        if (delta) {
+            ++(delta == 120 ? detents : fractional)[probe];
+            // The third pane scrolls only with a full detent. The middle pane in
+            // the other replay takes fractional input, even after the first pane was still.
+            if (probe == scrollable_pane && (scrollable_pane != 2 || delta == 120) && position < end) {
+                position = std::min(end, position + delta);
+                pilot.observe(time, position, false, ScrollEdge::End);
+            }
+        }
+        if (pilot.end() == AutoScrollEnd::None) continue;
+        expect(pilot.end() == AutoScrollEnd::Bottom && position == end, "Find the pane and stop at its end");
+        for (int skipped = 0; skipped < scrollable_pane; ++skipped) {
+            expect(fractional[skipped] == 1 && detents[skipped] == 1, "Try both styles of wheel input at each still pane");
+        }
+        expect(fractional[scrollable_pane] > 0, "Reset wheel granularity at the next pane");
+        return;
+    }
+    throw std::runtime_error("Auto-scroll did not find the scrollable pane");
 }
 
 void recover(bool realign, bool resume_while_settling) {
@@ -117,6 +147,8 @@ void wheel_direction() {
 
 void verify_scroll_auto_pilot() {
     for (auto page : {Page::Smooth, Page::Detents, Page::Delayed, Page::Still}) replay(page);
+    probe_panes(1);
+    probe_panes(2);
     wheel_direction();
     recover(true, false);
     recover(false, false);

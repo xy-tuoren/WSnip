@@ -14,8 +14,13 @@ struct LongShotLayout {
     Rect thumb;
 };
 
-// Screen coordinates in physical pixels. Keep hover away from the text and the scrollbar.
-Point auto_scroll_landing(Rect selection, int dpi);
+struct AutoScrollTargets {
+    std::array<Point, 3> points{};
+    int count{};
+};
+
+// Physical screen pixels. Prefer the article, then try either side of a split view.
+AutoScrollTargets auto_scroll_targets(Rect selection, Rect client, int dpi);
 
 // Physical pixels relative to the selection. A square badge contains only the arrow.
 Rect scroll_hint_badge(Point selection, int dpi, int text_width);

@@ -10,8 +10,9 @@ constexpr uint64_t settle_ms = 250, quiet_ms = 180, max_settle_ms = 1200;
 constexpr uint64_t loss_settle_ms = 800, recovery_ms = 1500, idle_ms = 1500;
 }
 
-ScrollAutoPilot::ScrollAutoPilot(int viewport, int dpi, int position, bool reversed)
-    : viewport_(std::max(1, viewport)), pixels_per_unit_(0.4 * std::max(96, dpi) / 96.0),
+ScrollAutoPilot::ScrollAutoPilot(int viewport, int dpi, int position, bool reversed, int probe_count)
+    : viewport_(std::max(1, viewport)), probe_count_(std::max(1, probe_count)),
+      pixels_per_unit_(0.4 * std::max(96, dpi) / 96.0),
       position_(position), step_start_(position), reversed_(reversed) {
     begin_forward(units(0.25));
 }
@@ -107,7 +108,14 @@ int ScrollAutoPilot::next(uint64_t now) {
             begin_forward(units(0.40));
         } else {
             ++idle_steps_;
-            if (idle_steps_ >= 2 && now - last_motion_ >= idle_ms) {
+            if (!ever_moved_ && whole_detents_ && probe_index_ + 1 < probe_count_) {
+                // Give each pane a fractional trial and a whole detent before leaving it.
+                // Once the document has moved, a stationary viewport can be its real end.
+                ++probe_index_;
+                whole_detents_ = false;
+                idle_steps_ = 0;
+                begin_forward(units(0.25));
+            } else if (idle_steps_ >= 2 && now - last_motion_ >= idle_ms) {
                 end_ = ever_moved_ ? AutoScrollEnd::Bottom : AutoScrollEnd::NoMovement;
             } else if (!ever_moved_) {
                 // Some Win32 controls discard each fractional WM_MOUSEWHEEL independently.

@@ -176,9 +176,9 @@ std::optional<int> context_displacement(const Image& anchor, const Image& incomi
         const bool earlier_offscreen = top >= body.bottom;
         const bool later_offscreen = end <= body.top + distance;
         if (earlier_offscreen || later_offscreen) {
-            // Near a window edge, a first fling can move one selection entirely out of
-            // view. Check a continuous band from the other selection to the shared
-            // part of the gap, independent of a header or footer across the window.
+            // Near a window edge, a fling can move one selection entirely out of view.
+            // Check a continuous band from the other selection to the shared part of
+            // the gap, independent of a header or footer across the window.
             if (!allow_edge_fling || (earlier_offscreen && later_offscreen)) continue;
             const int room = earlier_offscreen ? visible.bottom - (body.bottom + distance)
                                                 : body.top - (visible.top + distance);
@@ -239,7 +239,7 @@ Image context_gap(const Image& anchor, const Image& incoming, Rect body, int dy,
 
 enum class ContextAgreement { Unclear, Agrees, Conflicts };
 
-ContextAgreement check_next_to_bar(const Image& earlier, const Image& later, Rect body, Rect visible, int distance) {
+ContextAgreement check_context_overlap(const Image& earlier, const Image& later, Rect body, Rect visible, int distance) {
     // Check the longer exposed side for motion, including beyond any repeated rows
     // immediately adjacent to the selection.
     const int shared_start = visible.top + distance;
@@ -274,6 +274,25 @@ ContextAgreement check_next_to_bar(const Image& earlier, const Image& later, Rec
 }
 } // namespace
 
+bool context_rejects_long_step(const ContextSample& previous, const Image& incoming, int proposed,
+                               const ContextSample* prior) {
+    const auto selected = previous.selection;
+    const int distance = std::abs(proposed);
+    if (distance * 2 <= selected.height()) return false;
+    // A region that never moved with the selection may be another pane. Only
+    // use the surrounding body already witnessed moving with the selected rows.
+    auto visible = intersect(previous.moving_rows, previous.edge_body);
+    // Undo clears page-end evidence. Recheck the two retained, aligned captures
+    // on demand if the next accepted short move has not redrawn that evidence.
+    if (visible.empty() && prior && prior->selection == selected && prior->image.bounds() == incoming.bounds())
+        visible = moving_context_rows(*prior, previous.image, previous.position - prior->position, {});
+    if (visible.left != selected.left || visible.right != selected.right || intersect(visible, selected) != selected)
+        return false;
+    const auto& anchor = previous.image;
+    return check_context_overlap(proposed > 0 ? anchor : incoming, proposed > 0 ? incoming : anchor,
+                                 selected, visible, distance) == ContextAgreement::Conflicts;
+}
+
 std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming,
                                             PanelInsets known, bool first_move) {
     const Rect selected = previous.selection;
@@ -285,7 +304,7 @@ std::optional<ContextTravel> context_travel(const ContextSample& previous, const
     if (!known.left && !known.right) {
         // A printed row number or symbol can repeat at exactly the fling distance.
         // When every column follows the document, preserve those repeats.
-        dy = context_displacement(anchor, incoming, selected, first_move);
+        dy = context_displacement(anchor, incoming, selected, true);
         if (!dy && !first_move) return {};
     }
     if (!dy) {
@@ -352,8 +371,8 @@ std::optional<ContextBarTravel> context_bar_travel(const ContextSample& previous
     if (visible.height() - body.height() < 24) return {};
     if (proposed) {
         const int distance = std::abs(*proposed);
-        const auto agreement = check_next_to_bar(*proposed > 0 ? anchor : incoming, *proposed > 0 ? incoming : anchor,
-                                                body, visible, distance);
+        const auto agreement = check_context_overlap(*proposed > 0 ? anchor : incoming, *proposed > 0 ? incoming : anchor,
+                                                     body, visible, distance);
         if (agreement == ContextAgreement::Agrees) return {};
         // A short surviving overlap is vulnerable to repetition. For longer overlaps,
         // changes outside the selection only take precedence if another shift is verified.
