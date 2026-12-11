@@ -167,6 +167,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     bool has_frame = false;
     bool awaiting_confirmation = false;
     bool was_active = false;
+    bool finishing = false;
     auto step = ScrollStep::Unchanged;
     auto next_sample = Clock::now();
     auto next_preview = next_sample;
@@ -187,14 +188,14 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         }
     };
     for (;;) {
-        bool undo = false, export_now = false;
+        bool undo = false;
         std::optional<Spec> change;
         std::optional<WheelBurst> wheel;
         {
             std::unique_lock lock(mutex_);
-            changed_.wait_until(lock, next_sample, [&] { return stop_ || finish_ || undo_ || new_spec_; });
+            changed_.wait_until(lock, next_sample, [&] { return stop_ || undo_ || new_spec_ || (finish_ && !finishing); });
             if (stop_) return;
-            export_now = finish_;
+            finishing = finish_;
             undo = std::exchange(undo_, false);
             change = std::exchange(new_spec_, std::nullopt);
             wheel = std::exchange(wheel_, std::nullopt);
@@ -233,7 +234,11 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         const auto push_ready = [&] {
             return push && push->units >= edge_wheel_units && GetTickCount64() - push->since >= edge_settle_ms;
         };
-        const bool verify_export_edge = export_now && (push_ready() || auto_request);
+        const bool edge_ready = push_ready() || auto_request;
+        // Finish keeps sampling during the short settle window of a qualifying edge gesture.
+        // LongShot has stopped the wheel hook, so this pending gesture cannot extend the wait.
+        const bool export_now = finishing && (edge_ready || !push || push->units < edge_wheel_units);
+        const bool verify_export_edge = export_now && edge_ready;
         Image frame;
         const bool active_at_start = activity_.active();
         // DXGI may already have delivered the restored pixels while idle. Recheck once on the next gesture.

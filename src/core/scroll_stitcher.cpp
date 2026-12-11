@@ -550,7 +550,10 @@ Image ScrollStitcher::known_frame(int offset) const {
 
 bool ScrollStitcher::undo() {
     if (undo_.empty()) return false;
-    span_ = undo_.back().span;
+    const auto retained_span = undo_.back().span;
+    if (retained_span.first != span_.first) reached_start_ = {};
+    if (retained_span.last != span_.last) reached_end_ = {};
+    span_ = retained_span;
     last_extension_ = undo_.back().edge;
     panels_.restore(std::move(undo_.back().panels));
     undo_panel_bytes_ -= undo_.back().retained_panel_bytes;
@@ -569,8 +572,6 @@ bool ScrollStitcher::undo() {
     context_.reset();
     if (undo_context_ && undo_context_->position == position_) context_ = std::move(undo_context_);
     undo_context_.reset();
-    reached_start_ = {};
-    reached_end_ = {};
     ++edge_revision_;
     edge_aligned_ = false;
     lost_.reset();

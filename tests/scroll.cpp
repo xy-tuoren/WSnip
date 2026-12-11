@@ -393,8 +393,20 @@ void short_selection_page_ends() {
             preview.viewport.height() == selected.height(), "preview uses the same end rows and original selection");
     check_image(preview.image, page.pixels, "full page preview");
     check_image(stitch.finish(), page.pixels, "full page export");
-    require(stitch.undo() && !stitch.reached_edge() && stitch.output_size().y == old_end + selected.height(),
-            "undo clears both confirmed ends");
+    require(stitch.undo() && !stitch.reached_edge(), "undo clears the confirmation for the removed bottom strip");
+    check_image(stitch.finish(), page.pixels.crop({0, 0, width, old_end + selected.bottom - top}),
+                "undoing a bottom strip preserves the confirmed top rows");
+
+    ScrollStitcher reverse;
+    reverse.ingest_capture(page.frame(160), selected);
+    move(reverse, 160, page.end());
+    require(confirm(reverse, ScrollEdge::End), "confirm the bottom before scrolling back to the top");
+    move(reverse, page.end(), 40);
+    move(reverse, 40, 0);
+    require(confirm(reverse, ScrollEdge::Start) && reverse.undo() && !reverse.reached_edge(),
+            "undo clears the confirmation for the removed top strip");
+    check_image(reverse.finish(), page.pixels.crop({0, 40 + selected.top - top, width, document}),
+                "undoing a top strip preserves the confirmed bottom rows");
 
     ScrollStitcher bounded(ScrollAxis::Vertical, 24000, static_cast<uint64_t>(width) * 180);
     bounded.ingest_capture(page.frame(0), selected);
