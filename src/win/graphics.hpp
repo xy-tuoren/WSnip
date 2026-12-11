@@ -84,6 +84,7 @@ struct Palette {
     D2D1_COLOR_F blue;
     D2D1_COLOR_F blue_fill;
     D2D1_COLOR_F on_blue;
+    bool contrast{};
     static Palette load(Appearance appearance);
 };
 

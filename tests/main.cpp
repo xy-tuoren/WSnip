@@ -1085,6 +1085,52 @@ void layout() {
           state.displayed_tool(Item::MaskGroup) == Item::Blur, "Every group retains its most recently selected variant");
 }
 
+void contrast_toolbar() {
+    Graphics graphics;
+    check(graphics.open(), "Open graphics for the high contrast toolbar");
+    BgraDib pixels;
+    check(pixels.resize({150, 52}), "Allocate the toolbar's offscreen surface");
+    ComPtr<ID2D1DCRenderTarget> target;
+    const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+    check(SUCCEEDED(graphics.d2d->CreateDCRenderTarget(&properties, &target)), "Create the toolbar paint target");
+    const RECT bounds{0, 0, 150, 52};
+    check(SUCCEEDED(target->BindDC(pixels.dc(), &bounds)), "Bind the toolbar paint target");
+    target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+    const auto panel = color(0xff171d28), ink = color(0xfff3e9c2), highlight = color(0xff8ef2fc);
+    const Palette contrast{panel, ink, ink, ink, panel, panel, highlight, highlight, panel, true};
+    ToolbarLayout toolbar;
+    toolbar.main = {4, 4, 146, 48};
+    toolbar.buttons = {{Item::Rectangle, {12, 10, 48, 42}}, {Item::Arrow, {52, 10, 88, 42}},
+                       {Item::Copy, {92, 10, 138, 42}}};
+    ToolbarState state;
+    state.select_tool(Tool::Rectangle);
+    const auto render = [&] {
+        target->BeginDraw();
+        target->Clear(color(0xff000000));
+        Painter pen(*target.Get(), graphics);
+        paint_toolbar(pen, toolbar, state, contrast, false);
+        check(SUCCEEDED(target->EndDraw()), "Paint the high contrast toolbar");
+    };
+    render();
+    check(GetPixel(pixels.dc(), 20, 16) == RGB(142, 242, 252) &&
+          GetPixel(pixels.dc(), 60, 16) == RGB(23, 29, 40) &&
+          GetPixel(pixels.dc(), 116, 16) == RGB(142, 242, 252),
+          "Fill the selected tool and primary action with the system highlight color");
+    state.hover = Item::Arrow;
+    state.focus = Item::Copy;
+    render();
+    const auto line_has_ink = [&](int x) {
+        for (int y = 8; y <= 14; ++y)
+            if (GetPixel(pixels.dc(), x, y) == RGB(243, 233, 194)) return true;
+        return false;
+    };
+    check(line_has_ink(70), "Draw a visible hover outline on the high contrast panel");
+    check(line_has_ink(116), "Draw a distinct keyboard focus ring around the highlighted primary action");
+}
+
 void native_render() {
     Graphics graphics;
     check(graphics.open(), "Direct2D and DirectWrite factories");
@@ -1249,6 +1295,7 @@ int main(int argc, char** argv) {
         native_text_notes();
         native_collage_text();
         layout();
+        contrast_toolbar();
         native_render();
         tiled_annotation_export();
         capture_watermark();

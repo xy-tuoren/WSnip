@@ -14,8 +14,7 @@ Overlay::Overlay(HWND host, Rect screen, AnnotationCanvas canvas, Preferences& p
 }
 
 void Overlay::style_viewport_title() const {
-    const BOOL dark = !high_contrast() && (prefs_.appearance == Appearance::Dark ||
-        (prefs_.appearance == Appearance::System && system_dark()));
+    const BOOL dark = !palette_.contrast && dark_appearance(prefs_.appearance);
     DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 }
 

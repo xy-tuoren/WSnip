@@ -193,6 +193,17 @@ LRESULT LongShot::message(Panel& panel, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_ERASEBKGND: return TRUE;
     case WM_PAINT: paint(panel); return 0;
+    case appearance_changed: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED: case WM_SETTINGCHANGE:
+        if (panel.kind == Part::Controls) {
+            palette_ = Palette::load(prefs_.appearance);
+            if (const auto brush = CreateSolidBrush(rgb(palette_.panel))) {
+                if (panel_brush_) DeleteObject(panel_brush_);
+                panel_brush_ = brush;
+            }
+            for (const auto window : {frame_.hwnd, controls_.hwnd, preview_panel_.hwnd})
+                if (window) RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
+        break;
     case WM_CTLCOLORSTATIC: {
         const auto dc = reinterpret_cast<HDC>(wp);
         SetBkMode(dc, OPAQUE);
@@ -271,7 +282,7 @@ void LongShot::paint_button(const DRAWITEMSTRUCT& item) {
     const bool disabled = (item.itemState & ODS_DISABLED) != 0;
     const bool pressed = (item.itemState & ODS_SELECTED) != 0;
     const bool primary = button == Action::Copy && !disabled;
-    const bool system_selected = pressed && high_contrast();
+    const bool system_selected = pressed && palette_.contrast;
     const auto bg = disabled ? palette_.panel : primary && !pressed ? palette_.blue_fill :
         system_selected ? palette_.blue : pressed ? palette_.selected : palette_.hover;
     const auto foreground = (primary && !pressed) || system_selected ? palette_.on_blue :

@@ -391,7 +391,7 @@ void TranslateWindow::task_hint() {
 void TranslateWindow::appearance() {
     if (!close_) return;
     const auto palette = Palette::load(prefs_.appearance);
-    const bool contrast = high_contrast();
+    const bool contrast = palette.contrast;
     const BOOL dark = !contrast && dark_appearance(prefs_.appearance);
     ink_ = rgb(palette.ink);
     panel_color_ = rgb(palette.panel);
@@ -402,7 +402,9 @@ void TranslateWindow::appearance() {
     field_ = CreateSolidBrush(field_color_);
     DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     SendMessageW(dark_appearance_, BM_SETCHECK, dark ? BST_CHECKED : BST_UNCHECKED, 0);
+    const bool losing_focus = contrast && GetFocus() == dark_appearance_;
     EnableWindow(dark_appearance_, !contrast);
+    if (losing_focus) SetFocus(GetNextDlgTabItem(window_, dark_appearance_, FALSE));
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, swap_languages_, to_, service_label_, services_,

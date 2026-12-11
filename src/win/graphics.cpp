@@ -153,7 +153,7 @@ Palette Palette::load(Appearance appearance) {
         const auto bg = system_color(COLOR_WINDOW);
         const auto fg = system_color(COLOR_WINDOWTEXT);
         const auto highlight = system_color(COLOR_HIGHLIGHT);
-        return {bg, fg, fg, fg, bg, bg, highlight, highlight, system_color(COLOR_HIGHLIGHTTEXT)};
+        return {bg, fg, fg, fg, bg, bg, highlight, highlight, system_color(COLOR_HIGHLIGHTTEXT), true};
     }
     if (dark_appearance(appearance)) {
         return {color(0xff262b35), color(0xff454e5e), color(0xfff5f7fb), color(0xffa6b2c5),

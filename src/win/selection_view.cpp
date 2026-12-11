@@ -449,17 +449,26 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
         const bool active = (tool && *tool == state.active && *tool != Tool::Select) ||
             (item == Item::Radius && state.rounded) || (item == Item::Watermark && state.watermark) || (item == Item::Crop && state.cropping) ||
             (item == Item::Capsule && state.capsule) || (item == Item::Translate && state.in_place);
-        if (!disabled && (primary || active || state.hover == item))
-            pen.round(r, 5 * scale, primary ? palette.blue_fill : active ? palette.selected : palette.hover);
-        if (state.focus == item) pen.round_border(r.inflated(1), 5 * scale, palette.blue, 1.5f * scale);
-        auto ink = disabled ? palette.muted : primary ? palette.on_blue : active ? palette.blue : palette.ink;
+        const bool swatch = item >= Item::Color0 && item <= Item::Color6;
+        const auto swatch_color = swatch ? annotation_colors[static_cast<size_t>(item) - static_cast<size_t>(Item::Color0)] : 0u;
+        const bool selected_swatch = swatch && swatch_color == state.selected_color;
+        const bool filled = !disabled && (primary || (palette.contrast && (active || selected_swatch)));
+        if (filled) pen.round(r, 5 * scale, palette.blue_fill);
+        else if (!disabled && active) pen.round(r, 5 * scale, palette.selected);
+        else if (!disabled && !palette.contrast && state.hover == item) pen.round(r, 5 * scale, palette.hover);
+        auto ink = disabled ? palette.muted : filled ? palette.on_blue : active ? palette.blue : palette.ink;
         if (disabled) ink.a = 0.45f;
+        if (palette.contrast && !disabled && state.hover == item)
+            pen.round_border(r.inflated(-dip(2, layout.dpi)), 4 * scale, ink, 1.25f * scale);
+        if (state.focus == item) {
+            if (palette.contrast) pen.round_border(r.inflated(1), 5 * scale, palette.panel, 3 * scale);
+            pen.round_border(r.inflated(1), 5 * scale, palette.contrast ? palette.ink : palette.blue, 1.5f * scale);
+        }
         const Point center{r.left + r.width() / 2, r.top + r.height() / 2};
-        if (item >= Item::Color0 && item <= Item::Color6) {
-            const auto swatch = annotation_colors[static_cast<size_t>(item) - static_cast<size_t>(Item::Color0)];
-            pen.circle(center, 6 * scale, color(swatch));
-            pen.ring(center, 6 * scale, palette.edge);
-            if (swatch == state.selected_color) pen.ring(center, 8 * scale, palette.blue, 1.4f * scale);
+        if (swatch) {
+            pen.circle(center, 6 * scale, color(swatch_color));
+            pen.ring(center, 6 * scale, filled ? palette.on_blue : palette.edge);
+            if (selected_swatch) pen.ring(center, 8 * scale, filled ? palette.on_blue : palette.blue, 1.4f * scale);
         } else if (item == Item::Redact) {
             const auto caption = state.redacting ? (chinese ? L"取消扫描" : L"Cancel scan")
                                                  : (chinese ? L"一键隐码" : L"Auto-redact");
@@ -501,18 +510,21 @@ void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, cons
                      bool tentative, bool chinese, Point native_size, const wchar_t* snap_layer, int radius) {
     if (selection.empty()) return;
     const auto scale = dpi / 96.0f;
+    const auto outline = palette.contrast ? palette.panel : color(0xaa14274e);
+    const auto accent = palette.contrast ? palette.ink : palette.blue;
+    const float outline_width = (palette.contrast ? 4.0f : 3.0f) * scale;
     if (radius > 0) {
-        pen.round_border(selection, static_cast<float>(radius), color(0xaa14274e), 3 * scale);
-        pen.round_border(selection, static_cast<float>(radius), palette.blue, 1.6f * scale);
+        pen.round_border(selection, static_cast<float>(radius), outline, outline_width);
+        pen.round_border(selection, static_cast<float>(radius), accent, 1.6f * scale);
     } else {
-        pen.border(selection, color(0xaa14274e), 3 * scale);
-        pen.border(selection, palette.blue, 1.6f * scale);
+        pen.border(selection, outline, outline_width);
+        pen.border(selection, accent, 1.6f * scale);
     }
     if (!tentative) {
         for (const auto handle : handles) {
             const auto center = handle_point(selection, handle, radius);
-            pen.circle(center, 4.3f * scale, color(0xffffffff));
-            pen.circle(center, 2.7f * scale, palette.blue);
+            pen.circle(center, 4.3f * scale, palette.contrast ? palette.panel : color(0xffffffff));
+            pen.circle(center, 2.7f * scale, accent);
         }
     }
     if (native_size == Point{}) native_size = {selection.width(), selection.height()};

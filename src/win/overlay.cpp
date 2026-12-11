@@ -226,6 +226,11 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(); return 0;
+    case appearance_changed: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED: case WM_SETTINGCHANGE:
+        palette_ = Palette::load(prefs_.appearance);
+        if (scrollable()) style_viewport_title();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
     case WM_DPICHANGED:
         if (scrollable() && lp) {
             const auto bounds = rect(*reinterpret_cast<const RECT*>(lp));

@@ -633,6 +633,7 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
     }
     case appearance_changed: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED: case WM_SETTINGCHANGE:
         if (status_) appearance();
+        if (annotator_ && annotator_->window()) SendMessageW(annotator_->window(), appearance_changed, 0, 0);
         break;
     case WM_ERASEBKGND: {
         RECT area{};

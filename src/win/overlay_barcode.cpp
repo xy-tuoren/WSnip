@@ -166,7 +166,9 @@ void Overlay::paint_barcodes(Painter& pen) const {
         auto box = code.hit.bounds.inflated(static_cast<int>(2 * scale));
         // Linear codes can report a nearly flat quadrilateral. Keep the target visible.
         if (box.height() < 6 * scale) box = box.inflated(static_cast<int>(3 * scale));
-        pen.round_border(box, 4 * scale, palette_.blue, active(tools_.hover) || active(tools_.focus) ? 2 * scale : thickness);
+        if (palette_.contrast) pen.round_border(box, 4 * scale, palette_.panel, 4 * scale);
+        pen.round_border(box, 4 * scale, palette_.contrast ? palette_.ink : palette_.blue,
+                         active(tools_.hover) || active(tools_.focus) ? 2 * scale : thickness);
         pen.round(group.offset(0, static_cast<int>(2 * scale)), 6 * scale, color(0x4c000000));
         pen.round(group, 6 * scale, palette_.panel);
         pen.round_border(group, 6 * scale, palette_.edge, thickness);
@@ -174,8 +176,13 @@ void Overlay::paint_barcodes(Painter& pen) const {
             const auto slot = layout_.frame(item);
             if (slot.empty()) continue;
             const auto inset = slot.inflated(-static_cast<int>(2 * scale));
-            if (tools_.hover == item) pen.round(inset, 5 * scale, palette_.hover);
-            if (tools_.focus == item) pen.round_border(inset, 5 * scale, palette_.blue, 1.5f * scale);
+            if (tools_.hover == item) {
+                if (palette_.contrast) pen.round_border(inset, 5 * scale, palette_.ink, scale);
+                else pen.round(inset, 5 * scale, palette_.hover);
+            }
+            if (tools_.focus == item)
+                pen.round_border(palette_.contrast ? slot.inflated(-1) : inset, 5 * scale,
+                                 palette_.contrast ? palette_.ink : palette_.blue, 1.5f * scale);
             if (item == primary) continue;
             const auto center = handle_point(slot, Handle::None);
             const int glyph = std::max(1, static_cast<int>(4 * scale));

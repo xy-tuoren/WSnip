@@ -460,6 +460,8 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
             if (panel && panel->window()) SendMessageW(panel->window(), appearance_changed, 0, 0);
         };
         refresh(settings_);
+        refresh(popup_);
+        refresh(long_shot_);
         refresh(ocr_);
         refresh(formula_);
         refresh(silent_ocr_);

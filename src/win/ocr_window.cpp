@@ -283,13 +283,15 @@ void OcrWindow::appearance() {
     if (background_) DeleteObject(background_);
     if (field_) DeleteObject(field_);
     background_ = CreateSolidBrush(rgb(palette_.panel));
-    const bool contrast = high_contrast();
+    const bool contrast = palette_.contrast;
     const BOOL dark = !contrast && dark_appearance(prefs_.appearance);
     const auto field = contrast ? GetSysColor(COLOR_WINDOW) : dark ? RGB(27, 32, 42) : RGB(255, 255, 255);
     field_ = CreateSolidBrush(field);
     DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     SendMessageW(dark_appearance_, BM_SETCHECK, dark ? BST_CHECKED : BST_UNCHECKED, 0);
+    const bool losing_focus = contrast && GetFocus() == dark_appearance_;
     EnableWindow(dark_appearance_, !contrast);
+    if (losing_focus) SetFocus(GetNextDlgTabItem(window_, dark_appearance_, FALSE));
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {engine_label_, engine_, recognize_, review_settings_, dark_appearance_, source_label_, preview_, pin_image_, recognize_formula_,
