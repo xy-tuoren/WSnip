@@ -27,6 +27,7 @@ using namespace wsnip::win;
 constexpr int width = 320, height = 560;
 constexpr int edge_header = 70, edge_footer = 68;
 constexpr UINT_PTR rebound_timer = 1;
+constexpr ULONG_PTR manual_trace_tag = 0x57534d54;
 constexpr std::array rebound_offsets{8, 20, 32, 26, 14, 4, 0};
 
 void require(bool value, const char* message) {
@@ -60,7 +61,7 @@ struct Article {
     int custom_scroll_end{};
     int position{500}, phase{};
     bool finished{}, directories{}, borderless{}, tiled{}, dismiss_on_click{}, page_ends{};
-    int page_keys{};
+    int page_keys{}, tagged_wheels{};
     bool rebound_enabled{};
     size_t rebound_frame{};
 
@@ -69,6 +70,7 @@ struct Article {
     int scroll_end{}, before_jump{}, partial{}, full{}, reverse{}, wrong_axis{}, lowest{};
 
     void wheel_input(HWND window, UINT message, int delta) {
+        if (GetMessageExtraInfo() == manual_trace_tag) ++tagged_wheels;
         if (horizontal != (message == WM_MOUSEHWHEEL)) { ++wrong_axis; return; }
         const int requested = horizontal ? delta : -delta;
         if (requested < 0) ++reverse;
@@ -199,11 +201,31 @@ void repaint(HWND window) {
     pump(240);
 }
 
-void user_wheel(bool horizontal, int forward) {
-    INPUT input{}; // Deliberately untagged, like an external wheel or accessibility tool.
+unsigned traced_wheels;
+LRESULT CALLBACK trace_wheel(int code, WPARAM message, LPARAM data) {
+    if (code == HC_ACTION && (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) &&
+        reinterpret_cast<const MSLLHOOKSTRUCT*>(data)->dwExtraInfo == manual_trace_tag) ++traced_wheels;
+    return CallNextHookEx(nullptr, code, message, data);
+}
+
+struct WheelTrace {
+    HHOOK handle{SetWindowsHookExW(WH_MOUSE_LL, trace_wheel, GetModuleHandleW(nullptr), 0)};
+    ~WheelTrace() { if (handle) UnhookWindowsHookEx(handle); }
+};
+
+void user_wheel(bool horizontal, int forward, bool trace = false) {
+    INPUT input{};
     input.type = INPUT_MOUSE;
     input.mi.dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
     input.mi.mouseData = static_cast<DWORD>(horizontal ? forward : -forward);
+    if (trace) {
+        input.mi.dwExtraInfo = manual_trace_tag;
+        wchar_t mode[16]{};
+        if (GetEnvironmentVariableW(L"WSNIP_WHEEL_TRACE_SENDER", mode, std::size(mode)) && std::wstring_view(mode) == L"inline") {
+            require(SendInput(1, &input, sizeof(input)) == 1, "send marked input from the foreground thread");
+            return;
+        }
+    }
     // The fixture and the low-level hook share a window thread. Keep that
     // thread pumping its queue while a separate sender simulates the wheel.
     const auto desktop = GetThreadDesktop(GetCurrentThreadId());
@@ -668,18 +690,28 @@ void run_foldback_directory(HWND window, Article& article, Point corner, const P
 void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
     require(await([&] { return article.position == article.scroll_end; }, 5000), "reach a stable viewport before takeover");
     pump(220); // Let the sampler publish the last strip while Auto is still active.
-    user_wheel(!article.horizontal, -WHEEL_DELTA);
-    require(await([&] { return article.wrong_axis == 1; }, 750), "the original window receives the cross-axis wheel");
+    const WheelTrace trace;
+    require(trace.handle, "install the independent manual input trace");
+    const auto send = [&](bool horizontal, int delta, auto ready, const char* description) {
+        const auto before_hook = traced_wheels;
+        const auto before_source = article.tagged_wheels;
+        user_wheel(horizontal, delta, true);
+        const auto arrived = await(ready, 1000);
+        std::printf("manual trace %s delta=%d hook=%u source=%d phase=%s pos=%d\n", horizontal ? "horizontal" : "vertical", delta,
+                    traced_wheels - before_hook, article.tagged_wheels - before_source,
+                    FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") ? "auto" : "manual", article.position);
+        require(arrived, description);
+    };
+    send(!article.horizontal, -WHEEL_DELTA, [&] { return article.wrong_axis == 1; }, "the original window receives the cross-axis wheel");
     const int full = article.full;
-    user_wheel(article.horizontal, WHEEL_DELTA);
-    require(await([&] { return article.full > full; }, 750), "the source receives a forward manual wheel");
+    send(article.horizontal, WHEEL_DELTA, [&] { return article.full > full; }, "the source receives a forward manual wheel");
     pump(80);
     require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "cross-axis and forward wheels leave Auto running");
     const int reverse = article.reverse;
-    user_wheel(article.horizontal, -60);
-    require(await([&] { return FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll") == automatic &&
-                               article.reverse == reverse + 1 && article.position == article.scroll_end - 60; }, 1000),
-            "the back gesture reaches the original window and returns Auto to manual");
+    send(article.horizontal, -60, [&] {
+        return FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll") == automatic &&
+               article.reverse == reverse + 1 && article.position == article.scroll_end - 60;
+    }, "the back gesture reaches the original window and returns Auto to manual");
     const int at_stop = article.partial + article.full;
     pump(1650);
     require(article.partial + article.full == at_stop, "no automatic input after takeover");
@@ -870,7 +902,8 @@ int main(int argc, char** argv) {
     Article article;
     const int x = work.left + (work.width() - width) / 2, y = work.top + (work.height() - height) / 2;
     const bool direction = argc == 2 && std::string_view(argv[1]) == "--wheel-direction";
-    const bool automatic = direction || (argc == 2 && std::string_view(argv[1]) == "--auto-scroll");
+    const bool takeover = argc == 2 && std::string_view(argv[1]) == "--wheel-takeover";
+    const bool automatic = takeover || direction || (argc == 2 && std::string_view(argv[1]) == "--auto-scroll");
     const bool guidance = argc == 2 && std::string_view(argv[1]) == "--pause-guidance";
     const bool idle = argc == 2 && std::string_view(argv[1]) == "--idle-refresh";
     const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
@@ -908,6 +941,8 @@ int main(int argc, char** argv) {
         } else if (guidance) {
             for (bool horizontal : {false, true}) for (bool prepend : {false, true})
                 run_guidance(window, article, {x, y}, horizontal, prepend);
+        } else if (takeover) {
+            for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Takeover, horizontal);
         } else if (direction) {
             for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Takeover, horizontal);
             for (bool remembered : {false, true}) for (bool horizontal : {false, true})

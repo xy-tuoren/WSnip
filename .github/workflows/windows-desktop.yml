@@ -32,27 +32,28 @@ jobs:
       - name: Build WSnip, tests, and the foreground launcher
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel --target WSnipScrollDesktopTests
+          cmake --build build --config Release --parallel --target WSnipScrollDesktopTests --target WSnipScrollDesktopTests
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
-      - name: Check inverted wheel export on eight fresh input desktops
+      - name: Compare two input injection contexts on clean desktops
         shell: pwsh
         run: |
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
-          $ctest = (Get-Command ctest.exe).Source
+          $fixture = (Resolve-Path 'build/Release/WSnipScrollDesktopTests.exe').Path
           $env:WSNIP_DESKTOP_TESTS = '1'
           $results = [ordered]@{}
-          for ($i=1; $i -le 8; ++$i) {
-            if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
-            Write-Host "::group::Inverted wheel run $i"
-            & $launcher $ctest --test-dir build -C Release -R '^WSnipWheelDirectionDesktopTests$' --verbose
-            $results["round $i"] = $LASTEXITCODE
-            if (Test-Path -LiteralPath foreground-tests.log) {
-              Get-Content -LiteralPath foreground-tests.log
-              if (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped') { $results["round $i"] = 77 }
-            } else { $results["round $i"] = -1 }
-            Write-Host '::endgroup::'
+          foreach ($mode in @('threaded','inline')) {
+            $env:WSNIP_WHEEL_TRACE_SENDER = $mode
+            for ($i=1; $i -le 8; ++$i) {
+              if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
+              Write-Host "::group::$mode run $i"
+              & $launcher $fixture --wheel-takeover
+              $results["$mode $i"] = $LASTEXITCODE
+              if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
+              else { $results["$mode $i"] = -1 }
+              Write-Host '::endgroup::'
+            }
           }
           $results | ConvertTo-Json
-          if ($results.Values -ne 0) { throw 'Inverted wheel check failed.' }
+          if ($results.Values -ne 0) { throw 'Manual wheel probe reported a failure.' }
