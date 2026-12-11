@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 isolated desktop probe
+name: Windows 11 ARM64 contrast theme probe
 on:
   workflow_dispatch:
     inputs:
@@ -43,9 +43,9 @@ jobs:
           $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
           & $cmake -S tests/probe-scroll-save -B probe-build -G 'Visual Studio 18 2026' -A ARM64
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure the test executable.' }
-          & $cmake --build probe-build --config Release --parallel
+          & $cmake --build probe-build --config Release --parallel --target WSnipCleanDesktop WSnipContrastProbe
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the test executable.' }
-      - name: Save a folded-back capture from the downloaded portable
+      - name: Switch the Windows contrast theme while WSnip is open
         shell: pwsh
         run: |
           $os = Get-CimInstance Win32_OperatingSystem
@@ -54,11 +54,11 @@ jobs:
             throw 'This verification requires native Windows 11 ARM64.'
           }
           $runner = (Resolve-Path 'probe-build/Release/WSnipCleanDesktop.exe').Path
-          $probe = (Resolve-Path 'probe-build/Release/WSnipScrollSaveProbe.exe').Path
+          $probe = (Resolve-Path 'probe-build/Release/WSnipContrastProbe.exe').Path
           Push-Location portable
           try {
             & $runner $probe
             $probeExit = $LASTEXITCODE
             if (Test-Path portable-check.log) { Get-Content -LiteralPath portable-check.log }
-            if ($probeExit -ne 0) { throw "Portable scroll save probe returned $probeExit" }
+            if ($probeExit -ne 0) { throw "Portable contrast probe returned $probeExit" }
           } finally { Pop-Location }
