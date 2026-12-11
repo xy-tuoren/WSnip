@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 full foreground regression
+name: Windows 11 ARM64 full foreground regression with corrected DXGI startup
 on:
   workflow_dispatch:
 permissions:
@@ -50,12 +50,19 @@ jobs:
             $name = $test.name
             if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
             Write-Host "::group::$name"
-            & $launcher $ctest @common -R "^$name$" --verbose
-            $report[$name] = $LASTEXITCODE
-            if (Test-Path -LiteralPath foreground-tests.log) {
-              Get-Content -LiteralPath foreground-tests.log
-              if (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped') { $report[$name] = 77 }
-            } else { $report[$name] = -1 }
+            if ($name -eq 'WSnipWindowCaptureTests') {
+              $output = & $ctest @common -R "^$name$" --verbose
+              $report[$name] = $LASTEXITCODE
+              $output
+              if ($output -match '[*][*][*]Skipped') { $report[$name] = 77 }
+            } else {
+              & $launcher $ctest @common -R "^$name$" --verbose
+              $report[$name] = $LASTEXITCODE
+              if (Test-Path -LiteralPath foreground-tests.log) {
+                Get-Content -LiteralPath foreground-tests.log
+                if (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped') { $report[$name] = 77 }
+              } else { $report[$name] = -1 }
+            }
             Write-Host "::endgroup::"
           }
           $report | ConvertTo-Json
