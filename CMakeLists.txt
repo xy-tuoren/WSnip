@@ -217,6 +217,7 @@ add_executable(WSnip WIN32
     src/win/recording_host.cpp
     src/win/recording_thumbnail.cpp
     src/win/pin.cpp
+    src/win/pin_geometry.cpp
     src/win/pin_hover.cpp
     src/win/pin_text.cpp
     src/win/quick_preview.cpp
@@ -370,7 +371,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipWindowCaptureTests COMMAND WSnipWindowCaptureTests)
     set_tests_properties(WSnipWindowCaptureTests PROPERTIES TIMEOUT 75 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipLiveTextTests tests/live_text_desktop.cpp tests/pin_view_desktop.cpp tests/pin_annotation_desktop.cpp resources/test_search_picker.rc src/win/pin.cpp src/win/pin_hover.cpp src/win/pin_text.cpp src/win/history_preview.cpp)
+    add_executable(WSnipLiveTextTests tests/live_text_desktop.cpp tests/pin_view_desktop.cpp tests/pin_annotation_desktop.cpp resources/test_search_picker.rc src/win/pin.cpp src/win/pin_geometry.cpp src/win/pin_hover.cpp src/win/pin_text.cpp src/win/history_preview.cpp)
     target_link_libraries(WSnipLiveTextTests PRIVATE wsnip_win comctl32 comdlg32 oleacc imm32)
     if(MINGW)
         target_link_options(WSnipLiveTextTests PRIVATE -municode -static)

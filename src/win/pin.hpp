@@ -62,6 +62,10 @@ private:
     LRESULT tools_message(UINT msg, WPARAM wp, LPARAM lp);
     void zoom(int delta, Point location);
     void size_view(bool fit);
+    bool set_view_frame(Rect frame);
+    void remember_view_size(bool explicit_size = false);
+    Point view_size_at_dpi(int dpi) const;
+    void change_display_dpi(int dpi, Rect suggested);
     void set_opacity(int value);
     void begin_move_or_resize();
     void drag_to(Point cursor);
@@ -124,6 +128,10 @@ private:
     std::optional<Point> middle_press_;
     int opacity_{255};
     int source_dpi_{};
+    int display_dpi_{96};
+    Point view_reference_size_{};
+    int view_reference_dpi_{96};
+    bool setting_view_frame_{};
     ImageText text_;
     std::shared_ptr<ImageTextScan> text_job_;
     ImageTextAccessibility text_accessibility_;

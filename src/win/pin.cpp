@@ -58,59 +58,6 @@ bool prepare_preview(WindowSurface& surface, const Graphics& graphics, HWND wind
     return surface.bitmap != nullptr;
 }
 
-Rect size_from_anchor(Rect original, int w, int h, Point anchor, Handle grip) {
-    int left = anchor.x - w / 2;
-    int top = anchor.y - h / 2;
-    if (grip == Handle::NW || grip == Handle::W || grip == Handle::SW) left = original.right - w;
-    else if (grip == Handle::NE || grip == Handle::E || grip == Handle::SE) left = original.left;
-    if (grip == Handle::NW || grip == Handle::N || grip == Handle::NE) top = original.bottom - h;
-    else if (grip == Handle::SW || grip == Handle::S || grip == Handle::SE) top = original.top;
-    return {left, top, left + w, top + h};
-}
-
-struct Snap {
-    HWND active;
-    Rect proposal;
-    int threshold;
-    Point offset{};
-
-    void against(Rect other, bool inside) {
-        const auto consider = [&](int delta, int& best) {
-            if (std::abs(delta) <= threshold && std::abs(delta) < std::abs(best)) best = delta;
-        };
-        const bool overlaps_y = proposal.top < other.bottom && proposal.bottom > other.top;
-        const bool overlaps_x = proposal.left < other.right && proposal.right > other.left;
-        if (overlaps_y || inside) {
-            consider(other.left - proposal.left, offset.x);
-            consider(other.right - proposal.right, offset.x);
-            if (!inside) {
-                consider(other.right - proposal.left, offset.x);
-                consider(other.left - proposal.right, offset.x);
-            }
-        }
-        if (overlaps_x || inside) {
-            consider(other.top - proposal.top, offset.y);
-            consider(other.bottom - proposal.bottom, offset.y);
-            if (!inside) {
-                consider(other.bottom - proposal.top, offset.y);
-                consider(other.top - proposal.bottom, offset.y);
-            }
-        }
-    }
-};
-
-BOOL CALLBACK snap_pins(HWND hwnd, LPARAM value) {
-    auto& snap = *reinterpret_cast<Snap*>(value);
-    if (snap.active == hwnd || !IsWindowVisible(hwnd)) return TRUE;
-    wchar_t name[32]{};
-    if (!GetClassNameW(hwnd, name, static_cast<int>(std::size(name))) || wcscmp(name, class_name)) return TRUE;
-    DWORD pid{};
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (pid != GetCurrentProcessId()) return TRUE;
-    RECT frame{};
-    if (GetWindowRect(hwnd, &frame)) snap.against(rect(frame), false);
-    return TRUE;
-}
 } // namespace
 
 Pin::Pin(HWND host, Image image, const Preferences& preferences, Saved saved, CopyImage copy_image, GlowChanged glow_changed)
@@ -158,7 +105,10 @@ bool Pin::open(Rect captured, std::optional<int> source_dpi, std::optional<Cente
     hwnd_ = CreateWindowExW(style, class_name,
                             prefs_.label(L"WSnip 桌面贴图", L"WSnip desktop pin"), WS_POPUP,
                             placed.left, placed.top, placed.width(), placed.height(), nullptr, nullptr, cls.hInstance, this);
-    if (!hwnd_ || !(alpha_ ? present_alpha() : prepare_preview(surface_, graphics_, hwnd_, image()))) return false;
+    if (!hwnd_) return false;
+    display_dpi_ = std::max(1, static_cast<int>(GetDpiForWindow(hwnd_)));
+    remember_view_size(true);
+    if (!(alpha_ ? present_alpha() : prepare_preview(surface_, graphics_, hwnd_, image()))) return false;
     // The pin uses letter shortcuts and has no text input. Annotation opens its own editor.
     ImmAssociateContextEx(hwnd_, nullptr, 0);
     show(true);
@@ -257,10 +207,7 @@ void Pin::replace_image(std::shared_ptr<const Image> next, std::optional<Rect> s
         alpha_ = alpha;
         update_window_style(true);
     }
-    if (screen_frame && !screen_frame->empty()) {
-        SetWindowPos(hwnd_, nullptr, screen_frame->left, screen_frame->top, screen_frame->width(), screen_frame->height(),
-                     SWP_NOACTIVATE | SWP_NOZORDER);
-    }
+    if (screen_frame) set_view_frame(*screen_frame);
     refresh_bitmap();
     update_glow();
 }
@@ -345,15 +292,28 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(); return 0;
     case WM_SIZE: if (alpha_ || surface_.target) InvalidateRect(hwnd_, nullptr, FALSE); return 0;
+    case WM_GETDPISCALEDSIZE: {
+        if (!lp) break;
+        // Cropping and resizing already specify the intended dimensions in screen pixels.
+        if (setting_view_frame_) return TRUE;
+        const auto size = view_size_at_dpi(static_cast<int>(wp));
+        if (size.x < 1 || size.y < 1) break;
+        *reinterpret_cast<SIZE*>(lp) = {size.x, size.y};
+        return TRUE;
+    }
+    case WM_DPICHANGED:
+        if (lp) change_display_dpi(LOWORD(wp), rect(*reinterpret_cast<const RECT*>(lp)));
+        return 0;
     case WM_WINDOWPOSCHANGED: {
         const auto* position = reinterpret_cast<const WINDOWPOS*>(lp);
+        if (!(position->flags & SWP_NOSIZE) && !setting_view_frame_) remember_view_size();
         if (toolbar_) place_tools();
         const bool moved_or_resized = (position->flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE);
         if (moved_or_resized) last_blank_click_ = {};
         if (moved_or_resized || (position->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))) update_glow();
         break;
     }
-    case WM_ACTIVATE: case WM_DPICHANGED: case WM_SYSCOLORCHANGE: case WM_SETTINGCHANGE:
+    case WM_ACTIVATE: case WM_SYSCOLORCHANGE: case WM_SETTINGCHANGE:
         update_glow();
         break;
     case WM_TIMER:
@@ -406,7 +366,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_MBUTTONUP:
         if (const auto start = std::exchange(middle_press_, {}); start && !passthrough_ &&
-            pointer_distance(*start, screen_cursor()) < dip(6, static_cast<int>(GetDpiForWindow(hwnd_)))) close();
+            pointer_distance(*start, screen_cursor()) < dip(6, display_dpi_)) close();
         return 0;
     case WM_MOUSEHOVER:
         text_hover_tracking_ = false;
@@ -427,7 +387,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
                 text_changed(false);
         } else if (drag_ == Drag::Move) {
             const auto cursor = screen_cursor();
-            if (blank_press_ && pointer_distance(anchor_, cursor) >= dip(4, static_cast<int>(GetDpiForWindow(hwnd_)))) {
+            if (blank_press_ && pointer_distance(anchor_, cursor) >= dip(4, display_dpi_)) {
                 blank_press_ = false;
                 close_on_release_ = false;
             }
@@ -435,7 +395,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         else if (drag_ == Drag::Png) {
             const auto cursor = screen_cursor();
-            const auto dpi = GetDpiForWindow(hwnd_);
+            const auto dpi = static_cast<UINT>(display_dpi_);
             if (std::abs(cursor.x - anchor_.x) >= GetSystemMetricsForDpi(SM_CXDRAG, dpi) ||
                 std::abs(cursor.y - anchor_.y) >= GetSystemMetricsForDpi(SM_CYDRAG, dpi)) begin_png_drag();
         } else {
@@ -446,7 +406,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP:
         if (drag_ == Drag::Move) {
             const auto cursor = screen_cursor();
-            if (blank_press_ && pointer_distance(anchor_, cursor) < dip(4, static_cast<int>(GetDpiForWindow(hwnd_)))) {
+            if (blank_press_ && pointer_distance(anchor_, cursor) < dip(4, display_dpi_)) {
                 if (close_on_release_) { close(); return 0; }
                 last_blank_click_ = {anchor_, GetTickCount64()};
             } else drag_to(cursor);
@@ -492,7 +452,7 @@ void Pin::note_blank_press(Point client, Point screen, WPARAM flags) {
     blank_press_ = false;
     close_on_release_ = false;
     if (grip_ != Handle::None || (flags & MK_SHIFT)) return;
-    const auto dpi = static_cast<int>(GetDpiForWindow(hwnd_));
+    const int dpi = display_dpi_;
     if (GetKeyState(VK_MENU) >= 0) {
         if (!text_scan_attempted_ || text_language_ != prefs_.ocr_language) {
             start_text_scan(false);
@@ -506,8 +466,7 @@ void Pin::note_blank_press(Point client, Point screen, WPARAM flags) {
 }
 
 Handle Pin::resize_grip(Rect frame, Point pointer) const {
-    const int dpi = static_cast<int>(GetDpiForWindow(hwnd_));
-    return pin_resize_grip(frame, pointer, dpi > 0 ? dpi : 96, corner_ratio_);
+    return pin_resize_grip(frame, pointer, display_dpi_, corner_ratio_);
 }
 
 void Pin::paint() {
@@ -558,8 +517,7 @@ void Pin::update_glow() {
     if (closed_ || !hwnd_ || !IsWindowVisible(hwnd_)) { glow_.reset(); return; }
     const bool active = tracking_tools_ || hovered_resize_band_ || toolbar_ || drag_ != Drag::None || GetForegroundWindow() == hwnd_;
     const auto mode = passthrough_ ? PinGlow::Mode::Passthrough : active ? PinGlow::Mode::Active : PinGlow::Mode::Idle;
-    const int dpi = static_cast<int>(GetDpiForWindow(hwnd_));
-    glow_.update(hwnd_, capture_bounds(), dpi > 0 ? dpi : 96, corner_ratio_, mode, glow_percent_, static_cast<BYTE>(opacity_));
+    glow_.update(hwnd_, capture_bounds(), display_dpi_, corner_ratio_, mode, glow_percent_, static_cast<BYTE>(opacity_));
 }
 
 void Pin::reload_glow_preference() {
@@ -693,7 +651,7 @@ void Pin::invoke(Action selected) {
     case Rotate: {
         const auto before = capture_bounds();
         const auto center = handle_point(before, Handle::None);
-        const int dpi = monitor_dpi(center);
+        const int dpi = display_dpi_;
         const auto original = pin_original_size({image_->height(), image_->width()}, source_dpi_, dpi);
         apply(image_->rotated_right(), rotated_pin_frame(before, original, work_area(center), dpi));
         break;
@@ -726,90 +684,6 @@ void Pin::set_opacity(int value) {
     if (change_layer) refresh_bitmap();
     else if (alpha_) InvalidateRect(hwnd_, nullptr, FALSE);
     update_glow();
-}
-
-void Pin::size_view(bool fit) {
-    MONITORINFO monitor{};
-    monitor.cbSize = sizeof(monitor);
-    if (!GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor)) return;
-    const int dpi = static_cast<int>(GetDpiForWindow(hwnd_));
-    const auto original = pin_original_size({image_->width(), image_->height()}, source_dpi_, dpi);
-    const auto frame = fit ? fitted_pin_frame(original, rect(monitor.rcWork), dpi) :
-                            resize_pin_at(capture_bounds(), original, screen_cursor());
-    if (frame.empty()) return;
-    if (static_cast<uint64_t>(frame.width()) * frame.height() > Image::max_pixels ||
-        !SetWindowPos(hwnd_, nullptr, frame.left, frame.top, frame.width(), frame.height(), SWP_NOACTIVATE | SWP_NOZORDER)) {
-        notify_failure(L"无法显示此大小的贴图。", L"Couldn't display the pin at this size.");
-        return;
-    }
-    if (!fit) set_opacity(255);
-}
-
-void Pin::zoom(int delta, Point location) {
-    if (!delta) return;
-    if (GetKeyState(VK_CONTROL) & 0x8000) {
-        set_opacity(std::clamp(opacity_ + (delta > 0 ? 18 : -18), 32, 255));
-        return;
-    }
-    if (GetKeyState(VK_MENU) & 0x8000) {
-        const int step = std::max(1, MulDiv(std::abs(delta), 8, WHEEL_DELTA));
-        set_glow_percent(glow_percent_ + (delta > 0 ? step : -step));
-        return;
-    }
-    const auto frame = capture_bounds();
-    const double old_width = frame.width();
-    const double old_height = frame.height();
-    if (old_width <= 0 || old_height <= 0) return;
-    const auto factor = std::pow(1.15, delta / static_cast<double>(WHEEL_DELTA));
-    const auto limit = desktop_bounds();
-    const auto width = std::clamp(old_width * factor, 18.0,
-                                  static_cast<double>(std::max(18, limit.width() * 2)));
-    const auto height = std::clamp(width * image_->height() / image_->width(), 1.0,
-                                  static_cast<double>(std::max(1, limit.height() * 2)));
-    const int h = static_cast<int>(std::lround(height));
-    const int w = static_cast<int>(std::lround(height * image_->width() / image_->height()));
-    const int x = location.x - MulDiv(location.x - frame.left, w, frame.width());
-    const int y = location.y - MulDiv(location.y - frame.top, h, frame.height());
-    SetWindowPos(hwnd_, nullptr, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
-}
-
-void Pin::begin_move_or_resize() {
-    clear_text_selection();
-    drag_ = Drag::Move;
-    SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetCapture(hwnd_);
-    if (GetCapture() != hwnd_) drag_ = Drag::None;
-}
-
-void Pin::drag_to(Point cursor) {
-    const Point delta{cursor.x - anchor_.x, cursor.y - anchor_.y};
-    if (grip_ == Handle::None) {
-        auto frame = start_.offset(delta.x, delta.y);
-        if (!(GetKeyState(VK_MENU) & 0x8000)) {
-            const int threshold = dip(8, monitor_dpi(cursor));
-            Snap snap{hwnd_, frame, threshold, {threshold + 1, threshold + 1}};
-            snap.against(work_area(cursor), true);
-            EnumWindows(snap_pins, reinterpret_cast<LPARAM>(&snap));
-            frame = frame.offset(std::abs(snap.offset.x) <= threshold ? snap.offset.x : 0,
-                                 std::abs(snap.offset.y) <= threshold ? snap.offset.y : 0);
-        }
-        SetWindowPos(hwnd_, nullptr, frame.left, frame.top, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
-        return;
-    }
-    const auto edge = handle_point(start_, grip_);
-    const auto end = resize(start_, grip_, {edge.x + delta.x, edge.y + delta.y}, desktop_bounds().inflated(2048));
-    const auto width_scale = static_cast<double>(std::max(1, end.width())) /
-                             std::max(1, start_.width());
-    const auto height_scale = static_cast<double>(std::max(1, end.height())) /
-                              std::max(1, start_.height());
-    const auto factor = grip_ == Handle::N || grip_ == Handle::S ? height_scale :
-        grip_ == Handle::E || grip_ == Handle::W ? width_scale :
-        std::abs(width_scale - 1) > std::abs(height_scale - 1) ? width_scale : height_scale;
-    const auto scale = std::max(18.0 / image_->width(), factor * (start_.width()) / image_->width());
-    const int w = std::max(1, static_cast<int>(std::lround(image_->width() * scale)));
-    const int h = std::max(1, static_cast<int>(std::lround(image_->height() * scale)));
-    const auto frame = size_from_anchor(start_, w, h, handle_point(start_, Handle::None), grip_);
-    SetWindowPos(hwnd_, nullptr, frame.left, frame.top, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
 }
 
 void Pin::notify_failure(const wchar_t* zh, const wchar_t* en) { MessageBoxW(hwnd_, prefs_.label(zh, en), L"WSnip", MB_OK | MB_ICONWARNING); }

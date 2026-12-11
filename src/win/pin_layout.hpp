@@ -62,4 +62,12 @@ inline Rect resize_pin_at(Rect current, Point size, Point pointer) {
     return {left, top, left + size.x, top + size.y};
 }
 
+inline Rect move_pin_at(Rect start, Point grabbed, Point pointer, Point size) {
+    if (start.empty() || size.x < 1 || size.y < 1) return {};
+    // The handle on the floating toolbar is outside the image and still anchors the move.
+    const int left = pointer.x - MulDiv(grabbed.x - start.left, size.x, start.width());
+    const int top = pointer.y - MulDiv(grabbed.y - start.top, size.y, start.height());
+    return {left, top, left + size.x, top + size.y};
+}
+
 } // namespace wsnip::win

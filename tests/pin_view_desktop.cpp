@@ -3,6 +3,7 @@
 #include "win/shelf.hpp"
 
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <future>
 #include <iostream>
 #include <stdexcept>
@@ -152,6 +153,108 @@ void exercise(HWND owner, bool chinese) {
     choose(window, prefs.label(L"复制图片", L"Copy image"));
     expect(copied, "Copy the unchanged original pixels after fit, reset and opacity changes");
 }
+
+Point frame_size(Rect frame) { return {frame.width(), frame.height()}; }
+
+void change_display_dpi(HWND window, int dpi, Point size) {
+    const auto frame = bounds(window);
+    SIZE pending{frame.width(), frame.height()};
+    expect(SendMessageW(window, WM_GETDPISCALEDSIZE, dpi, reinterpret_cast<LPARAM>(&pending)) &&
+           pending.cx == size.x && pending.cy == size.y, "Report the intended size before a per-monitor DPI change");
+    auto suggested = native(Rect{frame.left, frame.top, frame.left + size.x, frame.top + size.y});
+    SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&suggested));
+    expect(frame_size(bounds(window)) == size, "Apply the physical dimensions from the DPI change");
+}
+
+void dpi_transitions(HWND owner, bool capture) {
+    const auto area = work_area(screen_cursor());
+    const auto center = handle_point(area, Handle::None);
+    const int dpi = monitor_dpi(center), scaled = MulDiv(dpi, 3, 2);
+    const Point dimensions{157, 109};
+    Image source(dimensions.x, dimensions.y);
+    for (int y = 0; y < source.height(); ++y) for (int x = 0; x < source.width(); ++x)
+        source.row(y)[x] = 0xff000040u | (static_cast<uint32_t>(y) << 8) | (static_cast<uint32_t>(x) << 16);
+    if (capture) source.row(0)[0] = 0;
+    Preferences prefs;
+    prefs.language = Language::English;
+    Image copied;
+    Pin pin(owner, source, prefs, {}, [&](const Image& result, bool) { copied = result; return true; });
+    expect(pin.open({}, capture ? dpi : 0, Pin::CenterOnMonitor{center, 0}), "Open a pin for a display scale change");
+    const auto window = pin.window();
+    const auto scale = [&](Point size, int from, int to) {
+        return capture ? Point{MulDiv(size.x, to, from), MulDiv(size.y, to, from)} : size;
+    };
+    const auto before = bounds(window);
+    const Point pressed{before.left + 45, before.top + 38};
+    const Point moved{pressed.x + 14, pressed.y + 9};
+    const auto input = [](HWND target, UINT msg, WPARAM buttons, Point point) {
+        expect(SetCursorPos(point.x, point.y), "Position the fixture pointer");
+        POINT local{point.x, point.y};
+        expect(ScreenToClient(target, &local), "Resolve the native client coordinate");
+        SendMessageW(target, msg, buttons, MAKELPARAM(local.x, local.y));
+    };
+    input(window, WM_LBUTTONDOWN, MK_LBUTTON, pressed);
+    expect(GetCapture() == window, "Keep mouse capture during a pin drag");
+    input(window, WM_MOUSEMOVE, MK_LBUTTON, moved);
+    const auto expected = scale(dimensions, dpi, scaled);
+    change_display_dpi(window, scaled, expected);
+    const Point fixed{moved.x - MulDiv(45, expected.x, dimensions.x), moved.y - MulDiv(38, expected.y, dimensions.y)};
+    const auto after = bounds(window);
+    expect(after.left == fixed.x && after.top == fixed.y && GetCapture() == window,
+           "Preserve the point under the cursor through the DPI change");
+    if (capture) {
+        UpdateWindow(window);
+        DwmFlush();
+        const POINT expanded{after.right - 20, after.bottom - 20};
+        expect(WindowFromPoint(expanded) == window, "Present the expanded per-pixel alpha surface on the desktop");
+    }
+    const Point continued{moved.x + 16, moved.y + 11};
+    input(window, WM_MOUSEMOVE, MK_LBUTTON, continued);
+    expect(bounds(window) == after.offset(16, 11), "Continuing the drag does not jump back to the old pixel offset");
+    input(window, WM_LBUTTONUP, 0, continued);
+
+    SendMessageW(window, WM_MOUSEMOVE, 0, 0);
+    const auto toolbar = FindWindowW(L"WSnip.PinTools", nullptr);
+    expect(toolbar && GetWindow(toolbar, GW_OWNER) == window && bounds(toolbar).height() == MulDiv(30, scaled, 96),
+           "Size the floating tools in DIPs on the destination display");
+    const auto move_button = FindWindowExW(toolbar, nullptr, L"BUTTON", L"Move pin · Drag or use arrow keys");
+    expect(move_button != nullptr, "Find the floating toolbar's move handle");
+    const auto start = bounds(window);
+    const auto grab = handle_point(bounds(move_button), Handle::None);
+    const Point drag{grab.x + 13, grab.y + 7};
+    input(move_button, WM_LBUTTONDOWN, MK_LBUTTON, grab);
+    expect(GetCapture() == move_button, "Keep mouse capture on the floating move handle");
+    input(move_button, WM_MOUSEMOVE, MK_LBUTTON, drag);
+    change_display_dpi(window, dpi, dimensions);
+    const Point scaled_grab{MulDiv(grab.x - start.left, dimensions.x, start.width()),
+                            MulDiv(grab.y - start.top, dimensions.y, start.height())};
+    const auto returned = bounds(window);
+    expect(returned.left == drag.x - scaled_grab.x && returned.top == drag.y - scaled_grab.y &&
+           GetCapture() == move_button && bounds(toolbar).height() == MulDiv(30, dpi, 96),
+           "Keep dragging the same pin from the floating toolbar as both windows scale");
+    input(move_button, WM_LBUTTONUP, 0, drag);
+    SendMessageW(toolbar, WM_CLOSE, 0, 0);
+    change_display_dpi(window, scaled, expected);
+    SendMessageW(window, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+    const auto zoomed = frame_size(bounds(window));
+    expect(zoomed.x > expected.x && zoomed.y > expected.y, "Record a new zoom size at the destination DPI");
+    for (int i = 0; i < 3; ++i) {
+        change_display_dpi(window, dpi, scale(zoomed, scaled, dpi));
+        change_display_dpi(window, scaled, zoomed);
+    }
+
+    const Rect crop{21, 17, 93, 74};
+    const auto original_crop = source.crop(crop);
+    const auto pre_crop = bounds(window);
+    const auto x = [&](int edge) { return pre_crop.left + MulDiv(edge, pre_crop.width(), source.width()); };
+    const auto y = [&](int edge) { return pre_crop.top + MulDiv(edge, pre_crop.height(), source.height()); };
+    const Rect crop_frame{x(crop.left), y(crop.top), x(crop.right), y(crop.bottom)};
+    pin.apply_crop(original_crop, crop);
+    expect(bounds(window) == crop_frame, "Keep all four edges of the cropped image on their screen pixels");
+    choose(window, L"Copy image");
+    expect(copied.bounds() == original_crop.bounds() && std::ranges::equal(copied.pixels(), original_crop.pixels()),
+           "Copy every original pixel in the crop after moving between scales");
+}
 } // namespace
 
 void verify_pin_annotation_desktop(HWND owner);
@@ -176,6 +279,8 @@ void verify_pin_view_desktop() {
     shelf_note(owner);
     exercise(owner, false);
     exercise(owner, true);
+    dpi_transitions(owner, true);
+    dpi_transitions(owner, false);
     verify_pin_annotation_desktop(owner);
-    std::cout << "Shelf note raster and DPI, native pin menus, fit, original size, comparison opacity, keyboard reset, original pixel copy, annotation re-entry and crop passed\n";
+    std::cout << "Shelf note raster, per-monitor pin sizing and drag anchors, fit, opacity, original pixel copy, annotation re-entry and crop passed\n";
 }

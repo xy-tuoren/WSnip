@@ -100,7 +100,7 @@ void Pin::place_tools() {
     const auto pin = capture_bounds();
     const auto center = handle_point(pin, Handle::None);
     const auto area = work_area(center);
-    const auto dpi = monitor_dpi(center);
+    const int dpi = display_dpi_;
     if (area.empty() || !toolbar_) return;
     const int pad = dip(4, dpi);
     const int cell = std::clamp((area.width() - 2 * pad) / slots, 1, dip(26, dpi));
@@ -219,7 +219,7 @@ LRESULT CALLBACK Pin::dispatch_tool_button(HWND window, UINT msg, WPARAM wp, LPA
         }
         if (move && wp >= VK_LEFT && wp <= VK_DOWN) {
             const auto frame = pin.capture_bounds();
-            const auto step = dip(10, static_cast<int>(GetDpiForWindow(window)));
+            const auto step = dip(10, pin.display_dpi_);
             const Point delta{wp == VK_LEFT ? -step : wp == VK_RIGHT ? step : 0,
                               wp == VK_UP ? -step : wp == VK_DOWN ? step : 0};
             SetWindowPos(pin.hwnd_, nullptr, frame.left + delta.x, frame.top + delta.y, 0, 0,
@@ -241,7 +241,7 @@ void Pin::draw_tool(const DRAWITEMSTRUCT& button) {
     if (FAILED(tool_renderer_->BindDC(button.hDC, &button.rcItem))) return;
     const auto palette = Palette::load(prefs_.appearance);
     const Rect space{0, 0, button.rcItem.right - button.rcItem.left, button.rcItem.bottom - button.rcItem.top};
-    const auto dpi = static_cast<int>(GetDpiForWindow(toolbar_));
+    const int dpi = display_dpi_;
     auto& target = *tool_renderer_.Get();
     target.BeginDraw();
     target.Clear(palette.panel);
