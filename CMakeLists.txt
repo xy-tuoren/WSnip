@@ -68,6 +68,9 @@ add_library(wsnip_win STATIC
     src/win/capture_watermark.cpp
     src/win/collage_decoration.cpp
     src/win/collage_sources.cpp
+    src/win/collage_jobs.cpp
+    src/win/collage_studio.cpp
+    src/win/collage_viewer.cpp
     src/win/color_card.cpp
     src/win/control_probe.cpp
     src/win/graphics.cpp
@@ -123,8 +126,19 @@ add_library(wsnip_win STATIC
     src/win/screenshot_translation.cpp
     src/win/scintilla_selection.cpp
     src/win/selection_view.cpp
+    src/win/overlay.cpp
+    src/win/overlay_barcode.cpp
+    src/win/overlay_inspection.cpp
+    src/win/overlay_radius.cpp
+    src/win/overlay_redaction.cpp
+    src/win/overlay_snap.cpp
+    src/win/overlay_translation.cpp
+    src/win/overlay_viewport.cpp
+    src/win/overlay_watermark.cpp
+    src/win/overlay_window.cpp
     src/win/service_http.cpp
     src/win/service_json.cpp
+    src/win/shelf.cpp
     src/win/shelf_items.cpp
     src/win/shelf_edge.cpp
     src/win/speech_playback.cpp
@@ -178,8 +192,6 @@ add_executable(WSnip WIN32
     ${wsnip_settings_sources}
     src/win/app.cpp
     src/win/brief_notice.cpp
-    src/win/collage_jobs.cpp
-    src/win/collage_studio.cpp
     src/win/clip_crop_view.cpp
     src/win/clip_editor.cpp
     src/win/clip_output_controls.cpp
@@ -189,16 +201,6 @@ add_executable(WSnip WIN32
     src/win/history_menu.cpp
     src/win/history_preview.cpp
     src/win/input_translation.cpp
-    src/win/overlay.cpp
-    src/win/overlay_barcode.cpp
-    src/win/overlay_inspection.cpp
-    src/win/overlay_radius.cpp
-    src/win/overlay_redaction.cpp
-    src/win/overlay_snap.cpp
-    src/win/overlay_translation.cpp
-    src/win/overlay_viewport.cpp
-    src/win/overlay_watermark.cpp
-    src/win/overlay_window.cpp
     src/win/long_shot.cpp
     src/win/ocr_window.cpp
     src/win/ocr_window_recognition.cpp
@@ -213,7 +215,6 @@ add_executable(WSnip WIN32
     src/win/pin_text.cpp
     src/win/quick_preview.cpp
     src/win/selection_bubble.cpp
-    src/win/shelf.cpp
     ${wsnip_translation_window_sources}
     src/win/update_checker.cpp
     resources/wsnip.rc
@@ -237,6 +238,13 @@ if(BUILD_TESTING)
         target_link_options(WSnipCollageTests PRIVATE -static)
     endif()
     add_test(NAME WSnipCollageTests COMMAND WSnipCollageTests)
+    add_executable(WSnipCollageViewerDesktopTests tests/collage_viewer_desktop.cpp resources/test_search_picker.rc)
+    target_link_libraries(WSnipCollageViewerDesktopTests PRIVATE wsnip_win comdlg32 imm32 oleacc)
+    if(MINGW)
+        target_link_options(WSnipCollageViewerDesktopTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipCollageViewerDesktopTests COMMAND WSnipCollageViewerDesktopTests)
+    set_tests_properties(WSnipCollageViewerDesktopTests PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77 LABELS desktop)
     add_executable(WSnipTests tests/main.cpp)
     target_link_libraries(WSnipTests PRIVATE wsnip_win)
     if(MINGW)
@@ -346,7 +354,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipWindowCaptureTests COMMAND WSnipWindowCaptureTests)
     set_tests_properties(WSnipWindowCaptureTests PROPERTIES TIMEOUT 75 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipLiveTextTests tests/live_text_desktop.cpp tests/pin_view_desktop.cpp src/win/pin.cpp src/win/pin_hover.cpp src/win/pin_text.cpp src/win/history_preview.cpp src/win/shelf.cpp)
+    add_executable(WSnipLiveTextTests tests/live_text_desktop.cpp tests/pin_view_desktop.cpp src/win/pin.cpp src/win/pin_hover.cpp src/win/pin_text.cpp src/win/history_preview.cpp)
     target_link_libraries(WSnipLiveTextTests PRIVATE wsnip_win comctl32 oleacc imm32)
     if(MINGW)
         target_link_options(WSnipLiveTextTests PRIVATE -municode -static)
@@ -396,7 +404,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipSettingsTests COMMAND WSnipSettingsTests)
     set_tests_properties(WSnipSettingsTests PROPERTIES TIMEOUT 35)
-    foreach(target WSnipTextFormatTests WSnipOcrReviewTests WSnipSettingsTests)
+    foreach(target WSnipTextFormatTests WSnipOcrReviewTests WSnipSettingsTests WSnipCollageViewerDesktopTests)
         target_include_directories(${target} PRIVATE resources)
         if(MSVC)
             target_link_options(${target} PRIVATE /MANIFEST:NO)
@@ -404,7 +412,7 @@ if(BUILD_TESTING)
     endforeach()
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

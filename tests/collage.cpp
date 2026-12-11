@@ -1,4 +1,5 @@
 #include "core/collage.hpp"
+#include "core/inspection_viewport.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -72,6 +73,30 @@ void geometry() {
     check(plan_collage(std::array{Point{}}, options, 1).tiles.empty(), "Empty sources are not renderable");
 }
 
+void full_size_viewport() {
+    InspectionViewport view;
+    view.resize({10, 10, 810, 610});
+    view.load({2400, 1200});
+    check(view.frame() == Rect{10, 110, 810, 510} && view.visible_source() == Rect{0, 0, 2400, 1200},
+          "Fit shows every edge of the original");
+    view.zoom(1, {210, 310});
+    check(view.frame() == Rect{-390, -290, 2010, 910} && view.visible_source() == Rect{400, 300, 1200, 900} &&
+          view.screen_rect(view.visible_source()) == view.stage(), "Actual size preserves the clicked pixel and half-open viewport");
+    view.pan({9000, -9000});
+    check(view.visible_source() == Rect{0, 600, 800, 1200}, "Panning reaches the first and last physical pixels");
+    view.pan({-1, 1});
+    check(view.visible_source() == Rect{1, 599, 801, 1199}, "Reversing a drag at a clamped edge moves immediately");
+    view.resize({0, 0, 1200, 900});
+    check(view.scale() == 1 && view.screen_rect(view.visible_source()) == view.stage(), "Resizing at 1:1 keeps physical pixels");
+    view.load({27, 40000});
+    view.zoom(1, view.center());
+    check(view.visible_source().width() == 27 && view.visible_source().height() == 900, "Tall captures only need a visible slice");
+    view.fit();
+    check(view.visible_source() == Rect{0, 0, 27, 40000}, "Fit includes both ends beyond a GPU texture edge");
+    view.load({4, 4});
+    check(view.frame() == Rect{598, 448, 602, 452} && view.scale() == 1, "Small sources open without artificial enlargement");
+}
+
 void edited_output_geometry() {
     const auto rotated = plan_edited_collage({240, 540}, 0.5, 1);
     check(rotated.size == Point{480, 1080} && rotated.scale == 1 &&
@@ -132,5 +157,6 @@ void pixels() {
 int main() {
     geometry();
     edited_output_geometry();
+    full_size_viewport();
     pixels();
 }

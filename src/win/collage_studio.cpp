@@ -39,6 +39,7 @@ CollageStudio::~CollageStudio() {
         worker_.request_stop();
         worker_.join();
     }
+    viewer_.close(false);
     annotator_.reset();
     if (window_) DestroyWindow(window_);
     if (thumbnails_) ImageList_Destroy(thumbnails_);
@@ -82,6 +83,7 @@ bool CollageStudio::open() {
 
 void CollageStudio::focus() {
     if (closing_) return;
+    if (viewer_.window()) { SetForegroundWindow(viewer_.window()); return; }
     ShowWindow(window_, IsIconic(window_) ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow(window_);
 }
@@ -93,7 +95,8 @@ bool CollageStudio::controls() {
         return CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, group,
             id ? reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)) : nullptr, instance, nullptr);
     };
-    canvas_ = build(L"STATIC", preferences_.label(L"拼图预览", L"Collage preview"), SS_LEFT);
+    canvas_ = build(L"BUTTON", preferences_.label(L"查看全尺寸拼图", L"View full-size collage"), WS_TABSTOP | BS_OWNERDRAW, Inspect);
+    controls_[Inspect - Sources] = canvas_;
     if (!canvas_ || !SetWindowSubclass(canvas_, canvas_dispatch, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
     controls_[Sources - Sources] = build(WC_LISTVIEWW, preferences_.label(L"拼图素材（按拼接顺序）", L"Collage sources in order"),
         WS_TABSTOP | LVS_ICON | LVS_AUTOARRANGE | LVS_ALIGNLEFT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | LVS_SHAREIMAGELISTS, Sources);
@@ -341,6 +344,8 @@ void CollageStudio::paint_canvas() {
             : preferences_.label(L"没有可预览的拼图", L"No collage preview");
         painter.centered(inset, text, static_cast<float>(units(14)), palette_.muted);
     }
+    if (GetFocus() == canvas_ && !(SendMessageW(canvas_, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS))
+        painter.border(area.inflated(-units(3)), palette_.ink, static_cast<float>(units(2)));
     if (FAILED(target.EndDraw())) surface_.reset();
 }
 
@@ -400,6 +405,7 @@ void CollageStudio::update_controls() {
     EnableWindow(control(Scale), !editing);
     const bool ready = !editing && !output_plan_.tiles.empty() && sources_.empty() && !dialog_open_ && (work_ == Work::Idle || work_ == Work::Preview);
     for (auto id : {Copy, PinResult, Save, Annotate}) EnableWindow(control(id), ready);
+    EnableWindow(canvas_, ready || work_ == Work::Inspect);
     EnableWindow(control(EditSource), ready && editable && selected >= 0);
     EnableWindow(control(ResetEdits), ready && (annotated_ || discarded_annotation_));
     ShowWindow(control(EditSource), !annotator_ ? SW_SHOWNA : SW_HIDE);
@@ -586,6 +592,7 @@ void CollageStudio::update_plan() {
 }
 
 bool CollageStudio::route(MSG& message) {
+    if (viewer_.window()) return viewer_.route(message);
     if (!window_ || closing_ || annotator_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
     if (message.message == WM_KEYDOWN) {
         if (message.wParam == VK_ESCAPE && SendMessageW(GetFocus(), CB_GETDROPPEDSTATE, 0, 0) <= 0) { close(); return true; }
@@ -593,6 +600,8 @@ bool CollageStudio::route(MSG& message) {
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'E') { request_export(Work::Annotate); return true; }
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'V' && message.hwnd != control(Gap) &&
             message.hwnd != control(Margin) && message.hwnd != control(Radius) && message.hwnd != control(WatermarkText)) { paste_sources(); return true; }
+        if ((message.wParam == VK_SPACE || message.wParam == VK_RETURN) && message.hwnd == canvas_) { inspect(false); return true; }
+        if (message.wParam == VK_SPACE && message.hwnd == control(Sources)) { inspect(true); return true; }
         if (message.wParam == VK_DELETE && message.hwnd == control(Sources)) { remove_source(); return true; }
     }
     if (message.message == WM_MOUSEWHEEL && inspector_) {
@@ -626,6 +635,13 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case work_ready: if (wp == work_id_) settle_work(); return 0;
+    case collage_view_requested: queue_inspection(); return 0;
+    case collage_view_closed:
+        inspect_pending_ = false;
+        if (work_ == Work::Inspect) worker_.request_stop();
+        show_dimensions();
+        dispatch_pending();
+        return 0;
     case overlay_done:
         if (annotator_ && annotator_->window() == reinterpret_cast<HWND>(lp)) settle_annotation();
         return 0;
@@ -705,6 +721,7 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
             case PinResult: request_export(Work::Pin); break;
             case Save: request_export(Work::Save); break;
             case Annotate: request_export(Work::Annotate); break;
+            case Inspect: inspect(false); break;
             case EditSource: edit_source(); break;
             case ResetEdits: reset_annotation(); break;
             default: break;
@@ -786,7 +803,8 @@ LRESULT CALLBACK CollageStudio::canvas_dispatch(HWND window, UINT message, WPARA
         return 0;
     }
     if (message == WM_ERASEBKGND) return 1;
-    if (message == WM_SIZE) InvalidateRect(window, nullptr, FALSE);
+    if (message == WM_SIZE || message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_UPDATEUISTATE)
+        InvalidateRect(window, nullptr, FALSE);
     if (message == WM_NCDESTROY) RemoveWindowSubclass(window, canvas_dispatch, id);
     return DefSubclassProc(window, message, wp, lp);
 }

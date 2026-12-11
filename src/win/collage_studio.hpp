@@ -2,6 +2,7 @@
 
 #include "win/collage_decoration.hpp"
 #include "win/collage_sources.hpp"
+#include "win/collage_viewer.hpp"
 #include "win/overlay.hpp"
 #include "win/preferences.hpp"
 
@@ -29,8 +30,8 @@ private:
     static constexpr UINT work_ready = WM_APP + 43;
     static constexpr UINT_PTR edit_backup_timer = 1;
     enum Control : UINT { Sources = 300, Add, Paste, Remove, Earlier, Later, Layout, Columns, Alignment, Aspect, Background, CustomColor,
-                          Gap, Margin, Radius, Shadow, Badge, Watermark, WatermarkText, Scale, Copy, PinResult, Save, Annotate, EditSource, ResetEdits, Last = ResetEdits };
-    enum class Work { Idle, Prepare, Preview, Copy, Pin, Save, Annotate, AnnotateSource, ApplyEdits };
+                          Gap, Margin, Radius, Shadow, Badge, Watermark, WatermarkText, Scale, Copy, PinResult, Save, Annotate, EditSource, ResetEdits, Inspect, Last = Inspect };
+    enum class Work { Idle, Prepare, Preview, Copy, Pin, Save, Inspect, Annotate, AnnotateSource, ApplyEdits };
 
     static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp);
     static LRESULT CALLBACK inspector_dispatch(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -65,6 +66,8 @@ private:
     bool enter_annotation(AnnotationCanvas canvas);
     bool applying_or_opening_editor() const;
     void edit_source();
+    void inspect(bool source);
+    void queue_inspection();
     bool apply_annotation_image();
     void settle_annotation();
     void reset_annotation();
@@ -98,6 +101,8 @@ private:
     Palette palette_{};
     Graphics graphics_;
     WindowSurface surface_;
+    CollageViewer viewer_;
+    bool inspect_pending_{};
 
     std::vector<CollageSource> sources_;
     using Prepared = std::shared_ptr<const PreparedCollageSource>;
@@ -132,7 +137,7 @@ private:
     std::jthread worker_;
     Image rendered_;
     std::shared_ptr<const EditedCollage> pending_annotation_;
-    std::shared_ptr<const Image> applied_pixels_;
+    std::shared_ptr<const Image> shared_result_;
     bool saved_{};
     bool worker_failed_{};
     size_t unreadable_{};
