@@ -8,7 +8,7 @@
 
 按 `Ctrl+Alt+A` 框选，`Enter` 复制，`Esc` 返回。`Ctrl+Alt+T` 把选区贴在桌面。
 
-`d26be24` 便携版托盘待机 24 秒后，Windows 11 ARM64 上的私有工作集为 1.14 MiB，总工作集为 14.64 MiB。Windows 10 x64 上分别为 1.43 MiB 和 9.65 MiB。两次采样均未观察到 CPU 时间增加。[双架构构建与实测](docs/parity.md#矮选区与固定栏重叠)
+`d0a6d65` 便携版托盘待机 24 秒后，Windows 11 ARM64 上的私有工作集为 1.25 MiB，总工作集为 12.43 MiB。Windows 10 x64 上分别为 1.43 MiB 和 9.66 MiB。两次采样均未观察到 CPU 时间增加。[双架构构建与实测](docs/parity.md#d0a6d65-的便携包和托盘占用)
 
 此前 `1ba74ca` 在 Windows 10 x64 上的区域截图热键首次响应为 101 毫秒，随后 20 次中位数为 95 毫秒，P95 为 96 毫秒。[热键响应实测](docs/parity.md#便携包滚轮交互与待机复测)
 
