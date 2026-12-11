@@ -36,6 +36,27 @@ void recording_controls() {
           "A work area narrower than the toolbar cannot fit unscaled controls");
 }
 
+void recording_region_edits() {
+    constexpr Rect display{-1600, -900, 0, 0}, initial{-1400, -700, -1100, -500};
+    constexpr Point delta{17, -13};
+    constexpr std::array<Rect, 8> expected{{{-1383,-713,-1100,-500}, {-1400,-713,-1100,-500},
+        {-1400,-713,-1083,-500}, {-1400,-700,-1083,-500}, {-1400,-700,-1083,-513},
+        {-1400,-700,-1100,-513}, {-1383,-700,-1100,-513}, {-1383,-700,-1100,-500}}};
+    for (size_t i = 0; i < handles.size(); ++i)
+        check(adjust_recording_region(initial, handles[i], delta, display, 72) == expected[i],
+              "All eight recording grips keep their opposite edges fixed");
+    check(adjust_recording_region(initial, Handle::None, {-3000,4000}, display, 72) == Rect{-1600,-200,-1300,0} &&
+          adjust_recording_region(initial, Handle::NE, {3000,-4000}, display, 72) == Rect{-1400,-900,0,-500},
+          "Recording edits stop at the source monitor edges in physical pixels");
+    check(adjust_recording_region(initial, Handle::NW, {900,900}, display, 72) == Rect{-1172,-572,-1100,-500} &&
+          adjust_recording_region(initial, Handle::SE, {-900,-900}, display, 72) == Rect{-1400,-700,-1328,-628},
+          "Crossing the opposite corner preserves the minimum without moving that corner");
+    constexpr Rect small{-75,-52,-7,-4};
+    check(adjust_recording_region(small, Handle::NW, {9,9}, display, 72) == small &&
+          adjust_recording_region(small, Handle::None, {1,0}, display, 72) == small.offset(1,0),
+          "An already accepted small recording can move without jumping to a larger size");
+}
+
 void clip_timeline() {
     const auto second = media_second;
     ClipTimeline clip(5 * second);
@@ -376,6 +397,7 @@ void gif(const std::filesystem::path& fixture_dir) {
 int main(int argc, char** argv) {
     try {
         recording_controls();
+        recording_region_edits();
         clip_timeline();
         clip_steps();
         clip_speed();

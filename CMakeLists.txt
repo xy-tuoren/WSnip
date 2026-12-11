@@ -109,6 +109,13 @@ add_library(wsnip_win STATIC
     src/win/preferences_file.cpp
     src/win/preferences_format.cpp
     src/win/recording_compositor.cpp
+    src/win/audio_capture.cpp
+    src/win/recording_worker.cpp
+    src/win/recording_session.cpp
+    src/win/recording_region.cpp
+    src/win/recording_drawing_controls.cpp
+    src/win/recording_ink.cpp
+    src/win/recording_input.cpp
     src/win/result_window_frame.cpp
     src/win/release_check.cpp
     src/win/release_install.cpp
@@ -198,15 +205,9 @@ add_executable(WSnip WIN32
     src/win/ocr_window_translation.cpp
     src/win/result_window_pin.cpp
     src/win/scroll_sampler.cpp
-    src/win/recording_worker.cpp
     src/win/recording_process.cpp
     src/win/recording_host.cpp
     src/win/recording_thumbnail.cpp
-    src/win/recording_session.cpp
-    src/win/recording_drawing_controls.cpp
-    src/win/recording_ink.cpp
-    src/win/recording_input.cpp
-    src/win/audio_capture.cpp
     src/win/pin.cpp
     src/win/pin_hover.cpp
     src/win/pin_text.cpp
@@ -257,6 +258,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipScrollDesktopTests COMMAND WSnipScrollDesktopTests)
     set_tests_properties(WSnipScrollDesktopTests PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77 LABELS desktop)
+    add_executable(WSnipRecordingAreaDesktopTests tests/recording_area_desktop.cpp)
+    target_link_libraries(WSnipRecordingAreaDesktopTests PRIVATE wsnip_win comdlg32 oleacc imm32)
+    if(MINGW)
+        target_link_options(WSnipRecordingAreaDesktopTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipRecordingAreaDesktopTests COMMAND WSnipRecordingAreaDesktopTests)
+    set_tests_properties(WSnipRecordingAreaDesktopTests PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77 LABELS desktop)
     add_executable(WSnipRecordingTests tests/recording.cpp)
     target_link_libraries(WSnipRecordingTests PRIVATE wsnip_core)
     if(MINGW)

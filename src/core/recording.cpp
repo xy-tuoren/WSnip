@@ -4,6 +4,21 @@
 
 namespace wsnip {
 
+Rect adjust_recording_region(Rect start, Handle grip, Point delta, Rect monitor, int minimum) {
+    if (start.empty() || intersect(start, monitor) != start) return start;
+    if (grip == Handle::None) return move_inside(start, delta, monitor);
+    // Use displacement from the original grab point, even when the user grabs the edge of a grip.
+    const auto anchor = handle_point(start, grip);
+    auto next = resize(start, grip, {anchor.x + delta.x, anchor.y + delta.y}, monitor);
+    const int width = std::clamp(minimum, 1, start.width());
+    const int height = std::clamp(minimum, 1, start.height());
+    if (next.left != start.left) next.left = std::min(next.left, start.right - width);
+    if (next.right != start.right) next.right = std::max(next.right, start.left + width);
+    if (next.top != start.top) next.top = std::min(next.top, start.bottom - height);
+    if (next.bottom != start.bottom) next.bottom = std::max(next.bottom, start.top + height);
+    return next;
+}
+
 Rect recording_panel_bounds(Rect region, Rect work, Point panel_size, int gap) {
     const auto [width, height] = panel_size;
     if (width <= 0 || height <= 0) return {};

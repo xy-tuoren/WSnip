@@ -29,11 +29,11 @@ public:
     bool save(HWND owner, std::filesystem::path& saved) const;
 
 private:
-    enum class Stage { Configure, Countdown, Starting, Active, Paused, Encoding, Closing, Closed };
-    enum Button { Draw, StartPause, Trim, Copy, Finish, Cancel, ButtonCount };
+    enum class Stage { Configure, Adjust, Countdown, Starting, Active, Paused, Encoding, Closing, Closed };
+    enum Button { Draw, StartPause, Trim, Copy, Finish, Cancel, AdjustArea, ButtonCount };
     enum DrawingId { ToolFirst = 520, StyleColor = 528, StyleWidth, Laser, UndoInk, RedoInk, ClearInk,
                      InkText, ApplyText, DiscardText, ClickHud, KeyHud };
-    static constexpr UINT_PTR visual_timer = 2;
+    static constexpr UINT_PTR update_timer = 1, visual_timer = 2;
 
     static LRESULT CALLBACK dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -55,6 +55,14 @@ private:
     void stop_visuals();
     void read_options();
     void format_changed(WORD notice);
+    bool configuring() const { return stage_ == Stage::Configure || stage_ == Stage::Adjust; }
+    bool protect_controls();
+    void toggle_adjustment();
+    void remove_adjust_window();
+    bool layout_region(Rect next, bool reshape);
+    bool adjust_keys(MSG& msg);
+    LRESULT adjust_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    void paint_frame(HDC dc, const RECT& dirty) const;
     void refresh();
     void primary_action();
     void start();
@@ -68,6 +76,10 @@ private:
     Rect region_;
     HWND panel_{};
     HWND frame_{};
+    HWND adjust_window_{}, adjust_hint_{};
+    Rect source_monitor_{}, source_work_{}, drag_region_{};
+    Point drag_origin_{};
+    Handle drag_grip_{Handle::None};
     HWND status_label_{};
     std::array<HWND, 4> labels_{};
     std::array<HWND, 4> combos_{};
@@ -84,7 +96,7 @@ private:
     const Preferences& prefs_;
     std::function<bool(RecordingFormat)> remember_format_;
     RecordingFormat committed_format_;
-    bool format_list_open_{}, format_save_failed_{};
+    bool format_list_open_{}, format_save_failed_{}, controls_need_space_{};
     Stage stage_{Stage::Configure};
     RecordingOptions options_;
     RecordingWorker worker_;

@@ -12,7 +12,6 @@ namespace wsnip::win {
 namespace {
 constexpr auto window_class = L"WSnip.Recording";
 constexpr int button_base = 480;
-constexpr UINT_PTR update_timer = 1;
 constexpr int panel_width = 432;
 constexpr int panel_height = 98;
 
@@ -61,6 +60,7 @@ RecordingSession::RecordingSession(HWND host, Rect region, const Preferences& pr
       remember_format_(std::move(remember_format)), committed_format_(prefs.recording_format), staging_(std::move(staging)) {}
 
 RecordingSession::~RecordingSession() {
+    remove_adjust_window();
     stop_visuals();
     worker_.cancel();
     // On normal completion the worker has already closed both codec and file.
@@ -80,8 +80,10 @@ bool RecordingSession::open() {
     const auto center = handle_point(region_, Handle::None);
     dpi_ = monitor_dpi(center);
     display_rate_ = refresh_rate(center);
-    const auto bounds = recording_controls_bounds(region_, work_area(center), dpi_);
-    if (bounds.empty()) return false;
+    source_monitor_ = monitor_bounds(center);
+    source_work_ = work_area(center);
+    const auto bounds = recording_controls_bounds(region_, source_work_, dpi_);
+    if (bounds.empty() || intersect(region_, source_monitor_) != region_) return false;
     WNDCLASSEXW cls{};
     cls.cbSize = sizeof(cls);
     cls.hInstance = GetModuleHandleW(nullptr);
@@ -91,20 +93,9 @@ bool RecordingSession::open() {
     if (!RegisterClassExW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
 
     constexpr auto panel_style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-    const int rim = std::max(1, dip(2, dpi_));
-    const auto outer = region_.inflated(rim);
     frame_ = CreateWindowExW(panel_style | WS_EX_TRANSPARENT | WS_EX_LAYERED, window_class, L"",
-        WS_POPUP, outer.left, outer.top, outer.width(), outer.height(), nullptr, nullptr, cls.hInstance, this);
-    if (!frame_) return false;
-    const auto edge = CreateRectRgn(0, 0, outer.width(), outer.height());
-    const auto hole = CreateRectRgn(rim, rim, rim + region_.width(), rim + region_.height());
-    const bool has_ring = edge && hole && CombineRgn(edge, edge, hole, RGN_DIFF) != ERROR;
-    if (hole) DeleteObject(hole);
-    if (!has_ring || !SetWindowRgn(frame_, edge, FALSE)) {
-        if (edge) DeleteObject(edge);
-        return false;
-    }
-    if (!SetLayeredWindowAttributes(frame_, 0, 255, LWA_ALPHA)) return false;
+        WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, cls.hInstance, this);
+    if (!frame_ || !SetLayeredWindowAttributes(frame_, 0, 255, LWA_ALPHA)) return false;
     set_excluded_from_capture(frame_);
 
     panel_ = CreateWindowExW(panel_style | WS_EX_CONTROLPARENT, window_class,
@@ -112,20 +103,14 @@ bool RecordingSession::open() {
         bounds.left, bounds.top, bounds.width(), bounds.height(), nullptr, nullptr, cls.hInstance, this);
     if (!panel_) return false;
     const bool covers_capture = !intersect(bounds, region_).empty();
-    if (!SetWindowDisplayAffinity(panel_, WDA_EXCLUDEFROMCAPTURE) && covers_capture) return false;
     const auto rounded = CreateRoundRectRgn(0, 0, bounds.width() + 1, bounds.height() + 1, dip(15, dpi_), dip(15, dpi_));
     if (rounded && !SetWindowRgn(panel_, rounded, FALSE)) DeleteObject(rounded);
     background_ = CreateSolidBrush(rgb(palette_.panel));
     font_ = CreateFontW(-dip(12, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     if (!background_ || !build_controls() || !build_drawing_controls()) return false;
-    // The live drawing combos use separate top-level windows for their lists.
-    for (const auto combo : {styles_[0], styles_[1]}) {
-        COMBOBOXINFO info{};
-        info.cbSize = sizeof(info);
-        const bool excluded = GetComboBoxInfo(combo, &info) && SetWindowDisplayAffinity(info.hwndList, WDA_EXCLUDEFROMCAPTURE);
-        if (!excluded && covers_capture) return false;
-    }
+    if (!protect_controls() && covers_capture) return false;
+    if (!layout_region(region_, true)) return false;
     refresh();
     return show_topmost(frame_) && show_topmost(panel_);
 }
@@ -166,11 +151,13 @@ bool RecordingSession::build_controls() {
     SendMessageW(combos_[2], CB_SETCURSEL, 0, 0);
     SendMessageW(combos_[3], CB_SETCURSEL, 0, 0);
     status_label_ = child(L"STATIC", L"", SS_NOPREFIX | SS_CENTERIMAGE | SS_ENDELLIPSIS, {});
-    for (int i = 0; i < ButtonCount; ++i) {
+    adjust_hint_ = child(L"STATIC", prefs_.label(L"拖动框内移动，拖动手柄缩放。方向键移动，Shift+方向键缩放，回车录制。",
+        L"Drag to move or resize. Arrows move, Shift+arrows resize, Enter records."), SS_NOPREFIX, {12, 93, 422, 116});
+    for (auto i : {Draw, AdjustArea, StartPause, Trim, Copy, Finish, Cancel}) {
         buttons_[i] = child(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, {0, 0, 1, 1}, button_base + i);
         if (!buttons_[i]) return false;
     }
-    return status_label_ && SetWindowSubclass(buttons_[StartPause], pause_button_proc, 1, 0);
+    return status_label_ && adjust_hint_ && SetWindowSubclass(buttons_[StartPause], pause_button_proc, 1, 0);
 }
 
 void RecordingSession::read_options() {
@@ -212,7 +199,8 @@ void RecordingSession::format_changed(WORD notice) {
 
 void RecordingSession::refresh() {
     const auto scale = [this](int value) { return dip(value, dpi_); };
-    const bool configuring = stage_ == Stage::Configure;
+    const bool setup = configuring();
+    const bool adjusting = stage_ == Stage::Adjust;
     const bool countdown = stage_ == Stage::Countdown;
     const bool active = stage_ == Stage::Active;
     const bool paused = stage_ == Stage::Paused;
@@ -220,10 +208,10 @@ void RecordingSession::refresh() {
     const bool encoding = stage_ == Stage::Encoding;
     const bool closing = stage_ == Stage::Closing;
     for (size_t i = 0; i < combos_.size(); ++i) {
-        ShowWindow(labels_[i], configuring ? SW_SHOWNA : SW_HIDE);
-        ShowWindow(combos_[i], configuring ? SW_SHOWNA : SW_HIDE);
+        ShowWindow(labels_[i], setup ? SW_SHOWNA : SW_HIDE);
+        ShowWindow(combos_[i], setup ? SW_SHOWNA : SW_HIDE);
     }
-    if (configuring) {
+    if (setup) {
         read_options();
         const bool video = options_.format == RecordingFormat::Mp4;
         EnableWindow(combos_[2], video);
@@ -243,18 +231,21 @@ void RecordingSession::refresh() {
     const bool running = active || paused;
     const bool drawing = running && ink_ && ink_->drawing();
     const int row = drawing ? 64 : 55;
-    place(StartPause, running ? 106 : configuring ? 259 : 180, running ? row : configuring ? 58 : 34,
-          running ? 62 : configuring ? 78 : 94, start, configuring || countdown || running);
+    const int setup_row = setup ? 58 : 34;
+    place(AdjustArea, 167, setup_row, 90, adjusting ? prefs_.label(L"完成微调", L"Done adjusting") :
+          prefs_.label(L"微调范围", L"Adjust area"), setup || countdown);
+    place(StartPause, running ? 106 : 263, running ? row : setup_row, running ? 62 : 78, start, setup || countdown || running);
     place(Trim, 174, row, 60, prefs_.label(L"裁剪…", L"Trim…"), running);
     place(Copy, 240, row, 54, prefs_.label(L"复制", L"Copy"), running);
     place(Finish, 300, row, 58, prefs_.label(L"保存…", L"Save…"), running);
-    place(Cancel, running ? 364 : 352, running ? row : configuring ? 58 : 34,
+    place(Cancel, running ? 364 : 352, running ? row : setup_row,
           running ? 58 : 69, prefs_.label(L"取消", L"Cancel"), !encoding && !closing);
     place(Draw, 10, row, 90, drawing ? prefs_.label(L"退出标注", L"Exit drawing") : prefs_.label(L"实时标注", L"Draw"), running);
     EnableWindow(buttons_[Draw], active);
     ShowWindow(status_label_, drawing ? SW_HIDE : SW_SHOWNA);
-    SetWindowPos(status_label_, nullptr, scale(12), scale(running ? 12 : configuring ? 58 : 33),
-                 scale(running ? 181 : configuring ? 242 : 164), scale(29), SWP_NOZORDER | SWP_NOACTIVATE);
+    ShowWindow(adjust_hint_, adjusting ? SW_SHOWNA : SW_HIDE);
+    SetWindowPos(status_label_, nullptr, scale(12), scale(running ? 12 : setup_row),
+                 scale(running ? 181 : 150), scale(29), SWP_NOZORDER | SWP_NOACTIVATE);
     refresh_drawing_controls();
     tick();
     if (frame_) InvalidateRect(frame_, nullptr, FALSE);
@@ -269,6 +260,7 @@ bool RecordingSession::route(MSG& msg) {
         (ink_ && ink_->drawing() && (SendMessageW(styles_[0], CB_GETDROPPEDSTATE, 0, 0) ||
                                      SendMessageW(styles_[1], CB_GETDROPPEDSTATE, 0, 0))));
     if (drop_open) return false;
+    if (adjust_keys(msg)) return true;
     if (route_drawing(msg)) return true;
     if (text_editing && msg.message == WM_KEYDOWN && (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE)) return false;
     if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
@@ -289,7 +281,7 @@ bool RecordingSession::route(MSG& msg) {
 
 void RecordingSession::invoke() {
     if (stage_ == Stage::Active || stage_ == Stage::Paused) { finish(); return; }
-    if (stage_ == Stage::Configure || stage_ == Stage::Countdown) focus_controls();
+    if (configuring() || stage_ == Stage::Countdown) focus_controls();
 }
 
 void RecordingSession::focus_controls() {
@@ -321,18 +313,24 @@ LRESULT CALLBACK RecordingSession::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPAR
 }
 
 LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (hwnd == adjust_window_) return adjust_message(hwnd, msg, wp, lp);
     switch (msg) {
     case WM_NCHITTEST: if (hwnd == frame_) return HTTRANSPARENT; break;
     case WM_MOUSEACTIVATE:
-        return hwnd == panel_ && (stage_ == Stage::Configure || (ink_ && ink_->drawing())) ? MA_ACTIVATE : MA_NOACTIVATE;
+        if (hwnd == panel_ && (configuring() || stage_ == Stage::Countdown || (ink_ && ink_->drawing()))) {
+            const auto foreground = GetForegroundWindow();
+            if (foreground && foreground != panel_ && foreground != host_) previous_focus_ = foreground;
+            return MA_ACTIVATE;
+        }
+        return MA_NOACTIVATE;
     case WM_ERASEBKGND: return TRUE;
     case WM_PAINT: {
         PAINTSTRUCT paint{};
         const auto dc = BeginPaint(hwnd, &paint);
         if (hwnd == frame_) {
             const bool recording = stage_ == Stage::Active;
-            const auto brush = CreateSolidBrush(rgb(recording && !high_contrast() ? color(0xffe83b53) : palette_.blue));
-            if (brush) { FillRect(dc, &paint.rcPaint, brush); DeleteObject(brush); }
+            SetDCBrushColor(dc, rgb(recording && !high_contrast() ? color(0xffe83b53) : palette_.blue));
+            paint_frame(dc, paint.rcPaint);
         } else if (background_) FillRect(dc, &paint.rcPaint, background_);
         EndPaint(hwnd, &paint);
         return 0;
@@ -351,10 +349,11 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_COMMAND:
         if (lp && drawing_command(wp)) return 0;
-        if (stage_ == Stage::Configure && lp && reinterpret_cast<HWND>(lp) == combos_[0]) format_changed(HIWORD(wp));
-        else if (stage_ == Stage::Configure && HIWORD(wp) == CBN_SELCHANGE && lp) refresh();
+        if (configuring() && lp && reinterpret_cast<HWND>(lp) == combos_[0]) format_changed(HIWORD(wp));
+        else if (configuring() && HIWORD(wp) == CBN_SELCHANGE && lp) refresh();
         else if (HIWORD(wp) == BN_CLICKED && lp) {
             switch (LOWORD(wp) - button_base) {
+            case AdjustArea: toggle_adjustment(); break;
             case StartPause: primary_action(); break;
             case Finish: finish(); break;
             case Trim: finish(Output::Edit); break;
@@ -389,7 +388,7 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void RecordingSession::paint_button(const DRAWITEMSTRUCT& item) const {
     auto area = item.rcItem;
-    const auto primary = item.CtlID == button_base + StartPause && (stage_ == Stage::Configure || stage_ == Stage::Countdown);
+    const auto primary = item.CtlID == button_base + StartPause && (configuring() || stage_ == Stage::Countdown);
     const auto active = item.CtlID == button_base + Draw && ink_ && ink_->drawing();
     const auto fill = primary || active ? palette_.blue : (item.itemState & ODS_SELECTED) ? palette_.selected : palette_.hover;
     SetDCBrushColor(item.hDC, rgb(fill));
@@ -416,11 +415,16 @@ void RecordingSession::paint_button(const DRAWITEMSTRUCT& item) const {
 
 void RecordingSession::primary_action() {
     switch (stage_) {
-    case Stage::Configure:
+    case Stage::Configure: case Stage::Adjust:
         read_options();
+        if (adjust_window_) {
+            remove_adjust_window();
+            if (!layout_region(region_, true)) { close(E_FAIL); return; }
+        }
         stage_ = Stage::Countdown;
         deadline_ = GetTickCount64() + 3000;
         refresh();
+        if (GetForegroundWindow() == panel_) SetFocus(buttons_[StartPause]);
         if (!SetTimer(panel_, update_timer, 100, nullptr)) start();
         break;
     case Stage::Countdown: start(); break;
@@ -448,8 +452,18 @@ void RecordingSession::primary_action() {
 
 void RecordingSession::start() {
     KillTimer(panel_, update_timer);
+    RECT panel_bounds{};
+    if (!GetWindowRect(panel_, &panel_bounds)) { close(E_FAIL); return; }
+    if (!intersect(region_, rect(panel_bounds)).empty() && !protect_controls()) {
+        controls_need_space_ = true;
+        stage_ = Stage::Configure;
+        refresh();
+        if (GetForegroundWindow() == panel_) SetFocus(buttons_[AdjustArea]);
+        return;
+    }
     stage_ = Stage::Starting;
     refresh();
+    if (GetForegroundWindow() == panel_ && previous_focus_ && IsWindow(previous_focus_)) SetForegroundWindow(previous_focus_);
     temporary_ = reserve_recording_file(staging_, options_.format);
     if (temporary_.empty()) { close(HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE)); return; }
     worker_started_ = worker_.start(panel_, region_, options_, display_rate_, dpi_, temporary_);
@@ -481,6 +495,7 @@ void RecordingSession::close(HRESULT result) {
     if (stage_ == Stage::Closed) return;
     status_ = result;
     stage_ = Stage::Closed;
+    remove_adjust_window();
     stop_visuals();
     KillTimer(panel_, update_timer);
     ShowWindow(panel_, SW_HIDE);
@@ -490,10 +505,12 @@ void RecordingSession::close(HRESULT result) {
 
 void RecordingSession::tick() {
     std::wstring status;
-    if (stage_ == Stage::Configure) {
-        const auto size = recording_size({region_.width(), region_.height()}, options_);
-        status = std::to_wstring(size.x) + L" × " + std::to_wstring(size.y) + L" px  ·  " +
-                 std::to_wstring(recording_rate(options_, display_rate_)) + L" FPS";
+    if (configuring()) {
+        const auto source = Point{region_.width(), region_.height()};
+        const auto size = stage_ == Stage::Adjust ? source : recording_size(source, options_);
+        status = std::to_wstring(size.x) + L" × " + std::to_wstring(size.y) + L" px";
+        if (stage_ == Stage::Configure) status += L"  ·  " + std::to_wstring(recording_rate(options_, display_rate_)) + L" FPS";
+        if (controls_need_space_) status = prefs_.label(L"请为操作栏留出框外空间", L"Leave room for controls");
         if (format_save_failed_) status = prefs_.label(L"录屏格式未能保存。", L"Couldn't save the recording format.");
     } else if (stage_ == Stage::Countdown) {
         const auto now = GetTickCount64();
