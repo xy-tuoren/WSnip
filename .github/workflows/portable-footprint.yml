@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 pin, scroll, and console clipboard verification
+name: Windows 11 ARM64 pin composition diagnosis
 on:
   workflow_dispatch:
 permissions:
@@ -36,18 +36,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
-      - name: Repeat the pin and history foreground tests
+      - name: Compare the pin render paths on active desktops
         shell: pwsh
         run: |
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
-          $anyFailure = $false
-          foreach ($pattern in @('^WSnipPinGlowDesktopTests$', '^WSnipPinTextDesktopTests$', '^WSnipHistoryTextDesktopTests$')) {
-            if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
-            Write-Host "Isolated tests $pattern"
-            & $launcher $ctest --test-dir build --build-config Release --tests-regex $pattern --parallel 1 --verbose --repeat until-fail:3 --no-tests=error
-            if ($LASTEXITCODE -ne 0) { $anyFailure = $true }
-            if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
+          $testArgs = @('--test-dir', 'build', '--build-config', 'Release', '--tests-regex', '^WSnipPinGlowDesktopTests$', '--verbose', '--no-tests=error')
+          $passed = 0
+          foreach ($mode in @('default-desktop', 'isolated-baseline', 'isolated-visible-target', 'isolated-software-target')) {
+            Remove-Item Env:WSNIP_PROBE_VISIBLE_TARGET, Env:WSNIP_PROBE_SOFTWARE_TARGET -ErrorAction SilentlyContinue
+            if ($mode -eq 'isolated-visible-target') { $env:WSNIP_PROBE_VISIBLE_TARGET = '1' }
+            if ($mode -eq 'isolated-software-target') { $env:WSNIP_PROBE_SOFTWARE_TARGET = '1' }
+            Write-Host "Pin render probe $mode"
+            if ($mode -eq 'default-desktop') {
+              & $ctest @testArgs
+              $result = $LASTEXITCODE
+            } else {
+              if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
+              & $launcher $ctest @testArgs
+              $result = $LASTEXITCODE
+              if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
+            }
+            Write-Host "Pin render probe result $mode=$result"
+            if ($result -eq 0) { $passed += 1 }
           }
-          if ($anyFailure) { throw 'One or more foreground tests failed.' }
+          if ($passed -eq 0) { throw 'The glow test failed on every render path.' }

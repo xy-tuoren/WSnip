@@ -76,7 +76,9 @@ bool WindowSurface::open(const Graphics& graphics, HWND window, const Image& ima
     if (target && target->GetPixelSize().width == size.width && target->GetPixelSize().height == size.height) return true;
     if (target && SUCCEEDED(target->Resize(size))) return true;
     reset();
-    for (const auto kind : {D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_TYPE_SOFTWARE}) {
+    const auto first = GetEnvironmentVariableW(L"WSNIP_PROBE_SOFTWARE_TARGET", nullptr, 0)
+        ? D2D1_RENDER_TARGET_TYPE_SOFTWARE : D2D1_RENDER_TARGET_TYPE_DEFAULT;
+    for (const auto kind : {first, D2D1_RENDER_TARGET_TYPE_SOFTWARE}) {
         const auto properties = D2D1::RenderTargetProperties(kind, D2D1::PixelFormat(), 96, 96);
         const auto window_properties = D2D1::HwndRenderTargetProperties(window, size, D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS);
         if (FAILED(graphics.d2d->CreateHwndRenderTarget(properties, window_properties, &target))) continue;

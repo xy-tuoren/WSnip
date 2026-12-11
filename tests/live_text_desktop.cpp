@@ -289,8 +289,14 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
             }
             pump(20);
         } while (GetTickCount64() < deadline);
-        std::printf("Stacking sample: GDI=%08lx DXGI=%08lx front_hit=%d rear_grip_hit=%d\n",
-                    gdi, dxgi, window_at(near_left) == above.window(), hit_band(near_left));
+        RECT front{};
+        GetWindowRect(above.window(), &front);
+        DWORD cloaked = 0;
+        DwmGetWindowAttribute(above.window(), DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+        const auto solo = composited_pixel({near_left.x - 18, near_left.y});
+        std::printf("Stacking sample: GDI=%08lx DXGI=%08lx solo=%08lx front_hit=%d rear_grip_hit=%d cloaked=%lu bounds=%ld,%ld,%ld,%ld\n",
+                    gdi, dxgi, solo, window_at(near_left) == above.window(), hit_band(near_left),
+                    cloaked, front.left, front.top, front.right, front.bottom);
         throw std::runtime_error(failure);
     };
     UpdateWindow(above.window());

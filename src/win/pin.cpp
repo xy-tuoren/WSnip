@@ -9,6 +9,7 @@
 #include <imm.h>
 #include <windowsx.h>
 #include <cmath>
+#include <cstdio>
 #include <utility>
 
 namespace wsnip::win {
@@ -112,10 +113,13 @@ bool Pin::open(Rect captured, std::optional<int> source_dpi, std::optional<Cente
     if (!hwnd_) return false;
     display_dpi_ = std::max(1, static_cast<int>(GetDpiForWindow(hwnd_)));
     remember_view_size(true);
-    if (!(alpha_ ? present_alpha() : prepare_preview(surface_, graphics_, hwnd_, image()))) return false;
+    const bool defer_target = !alpha_ && image().width() == 88 &&
+        GetEnvironmentVariableW(L"WSNIP_PROBE_VISIBLE_TARGET", nullptr, 0);
+    if (!(alpha_ ? present_alpha() : (defer_target || prepare_preview(surface_, graphics_, hwnd_, image())))) return false;
     // The pin uses letter shortcuts and has no text input. Annotation opens its own editor.
     ImmAssociateContextEx(hwnd_, nullptr, 0);
     show(true);
+    if (defer_target && !prepare_preview(surface_, graphics_, hwnd_, image())) return false;
     return true;
 }
 
@@ -486,7 +490,14 @@ void Pin::paint() {
         const auto dest = box(content);
         target.DrawBitmap(surface_.bitmap.Get(), &dest, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         paint_text(target, content);
-        if (FAILED(target.EndDraw())) {
+        const auto result = target.EndDraw();
+        if (image().width() == 88 && image().height() == 96) {
+            const auto bitmap = surface_.bitmap->GetPixelSize();
+            std::printf("Front pin paint: result=%08lx window_state=%x client=%dx%d bitmap=%ux%u color=%08x\n",
+                        static_cast<unsigned long>(result), static_cast<unsigned>(target.CheckWindowState()),
+                        content.width(), content.height(), bitmap.width, bitmap.height, image().row(0)[0]);
+        }
+        if (FAILED(result)) {
             surface_.reset();
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
