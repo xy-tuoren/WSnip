@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.24)
+project(WSnipHostedDesktopTests LANGUAGES CXX)
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+add_executable(WSnipCleanDesktop clean_desktop.cpp)
+target_compile_features(WSnipCleanDesktop PRIVATE cxx_std_20)
+target_compile_definitions(WSnipCleanDesktop PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_link_libraries(WSnipCleanDesktop PRIVATE user32)

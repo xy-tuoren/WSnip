@@ -1,39 +1,48 @@
-name: Windows 11 portable footprint
+name: Windows 11 ARM64 pin text range and clipboard verification
 on:
   workflow_dispatch:
-    inputs:
-      windows_run:
-        description: Run ID of a successful Windows build from main
-        required: true
-        type: string
 permissions:
   contents: read
-  actions: read
 jobs:
-  measure:
+  foreground:
     runs-on: windows-11-vs2026-arm
-    timeout-minutes: 5
+    timeout-minutes: 32
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Get the portable from the selected build
+      - name: Configure native ARM64 builds
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WINDOWS_RUN: ${{ inputs.windows_run }}
         run: |
-          if ($env:WINDOWS_RUN -notmatch '^\d+$') { throw 'Expected a numeric run ID.' }
-          $repo = $env:GITHUB_REPOSITORY
-          $run = gh api "repos/$repo/actions/runs/$env:WINDOWS_RUN" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $run.path -ne '.github/workflows/windows.yml' -or
-              $run.conclusion -ne 'success' -or $run.head_repository.full_name -ne $repo -or
-              $run.head_branch -ne 'main' -or $run.event -notin 'push', 'workflow_dispatch') {
-            throw 'Choose a successful Windows build of main in this repository.'
+          $os = Get-CimInstance Win32_OperatingSystem
+          $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          Write-Host "Windows $($os.Caption) build=$($os.BuildNumber) arch=$arch session=$((Get-Process -Id $PID).SessionId)"
+          if ([int]$os.BuildNumber -lt 22000 -or $arch -ne 'Arm64') {
+            throw 'This verification requires native Windows 11 ARM64.'
           }
-          gh run download $env:WINDOWS_RUN --repo $repo --name WSnip-windows-ARM64 --dir portable
-          if ($LASTEXITCODE -ne 0) { throw 'Could not download the ARM64 portable.' }
-          Write-Host "WSnip build=$($run.html_url) commit=$($run.head_sha)"
-      - name: Measure the tray and open five scrolling selections
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[18,19)' -property installationPath
+          if (-not $vs) { throw 'Visual Studio 2026 was not found' }
+          $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+          Split-Path $cmake >> $env:GITHUB_PATH
+          & $cmake -S . -B build -G 'Visual Studio 18 2026' -A ARM64 -DCMAKE_CXX_FLAGS=/MP
+          if ($LASTEXITCODE -ne 0) { throw 'Could not configure WSnip.' }
+          & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64 -DCMAKE_CXX_FLAGS=/MP
+          if ($LASTEXITCODE -ne 0) { throw 'Could not configure the foreground test launcher.' }
+      - name: Build native pin tests and the foreground launcher
         shell: pwsh
-        run: ./scripts/Measure-PortableIdle.ps1 -Executable portable/WSnip.exe
+        run: |
+          cmake --build build --config Release --parallel --target WSnipLiveTextTests
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the pin test cases.' }
+          cmake --build desktop-build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
+      - name: Repeat the native pin text and viewport tests on an isolated desktop
+        shell: pwsh
+        run: |
+          $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
+          $ctest = (Get-Command ctest.exe).Source
+          $env:WSNIP_DESKTOP_TESTS = '1'
+          & $launcher $ctest --test-dir build --build-config Release --tests-regex '^WSnip(LiveText|PinViewDesktop)Tests$' --parallel 1 --verbose --repeat until-fail:6 --no-tests=error
+          $testExit = $LASTEXITCODE
+          if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
+          if ($testExit -ne 0) { throw "Foreground tests returned $testExit" }
