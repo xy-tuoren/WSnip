@@ -168,6 +168,9 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     const int dpi = capture_dpi(region);
     const auto client = context_client(region, dpi);
     std::fprintf(stderr, "Scroll context selected=%dx%d dpi=%d client=%d\n", region.width(), region.height(), dpi, client != nullptr);
+    const bool gdi_only = GetEnvironmentVariableW(L"WSNIP_TEST_SCROLL_GDI", nullptr, 0) != 0;
+    std::optional<ScreenGrabber> reference;
+    int traced_frames = 0;
     Rect capture;
     std::optional<RegionCaptureSource> source;
     ScrollStitcher stitch(spec.axis);
@@ -226,7 +229,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             std::fprintf(stderr, "Sampling band=%dx%d above=%d below=%d\n", desired.width(), desired.height(),
                          region.top - desired.top, desired.bottom - region.bottom);
             capture = desired;
-            source.emplace(capture, RegionCaptureSource::Mode::WithoutCursor);
+            source.emplace(capture, gdi_only ? RegionCaptureSource::Mode::Gdi : RegionCaptureSource::Mode::WithoutCursor);
+            if (!gdi_only) reference.emplace(capture);
             stitch.reset_context();
             preview_dirty |= has_frame;
         }
@@ -262,6 +266,23 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         }
         const auto previously_reached = stitch.reached_edge();
         if (sample == FrameState::Changed) {
+            // Report only aggregate differences against the synthetic test page.
+            if (reference && !source->last_from_gdi() && traced_frames < 14 && reference->sample()) {
+                ++traced_frames;
+                int differing = 0, first_row = frame.height(), last_row = -1, first_col = frame.width(), last_col = -1;
+                for (int y = 0; y < frame.height(); ++y) {
+                    for (int x = 0; x < frame.width(); ++x) {
+                        if (frame.row(y)[x] == reference->image().row(y)[x]) continue;
+                        ++differing;
+                        first_row = std::min(first_row, y);
+                        last_row = y;
+                        first_col = std::min(first_col, x);
+                        last_col = std::max(last_col, x);
+                    }
+                }
+                std::fprintf(stderr, "Scroll DXGI vs GDI: active=%d differing=%d x=%d..%d y=%d..%d\n",
+                             active_at_start, differing, first_col, last_col, first_row, last_row);
+            }
             // Input can arrive while the desktop texture is being read back.
             const bool active = active_at_start || activity_.active() || verify_export_edge;
             if (wait_for_scroll && (active || undo_frame.empty())) {
