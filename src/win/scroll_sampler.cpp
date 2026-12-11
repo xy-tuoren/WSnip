@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <dwmapi.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -269,10 +270,11 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             // Report only aggregate differences against the synthetic test page.
             if (reference && !source->last_from_gdi() && traced_frames < 14 && reference->sample()) {
                 ++traced_frames;
+                const auto gdi_frame = reference->image();
                 int differing = 0, first_row = frame.height(), last_row = -1, first_col = frame.width(), last_col = -1;
                 for (int y = 0; y < frame.height(); ++y) {
                     for (int x = 0; x < frame.width(); ++x) {
-                        if (frame.row(y)[x] == reference->image().row(y)[x]) continue;
+                        if (frame.row(y)[x] == gdi_frame.row(y)[x]) continue;
                         ++differing;
                         first_row = std::min(first_row, y);
                         last_row = y;
