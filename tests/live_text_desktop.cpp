@@ -3,6 +3,7 @@
 #include "win/annotation_view.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/history_preview.hpp"
+#include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/pin.hpp"
 #include <dwmapi.h>
@@ -65,7 +66,11 @@ Point center(Rect box) { return handle_point(box, Handle::None); }
 
 std::wstring clipboard() {
     std::wstring text;
-    if (!OpenClipboard(nullptr)) return text;
+    const auto deadline = GetTickCount64() + 750;
+    while (!OpenClipboard(nullptr)) {
+        if (GetLastError() != ERROR_ACCESS_DENIED || GetTickCount64() >= deadline) return text;
+        pump(15);
+    }
     const auto data = GetClipboardData(CF_UNICODETEXT);
     if (const auto bytes = data ? static_cast<const wchar_t*>(GlobalLock(data)) : nullptr) {
         text = bytes;
@@ -97,6 +102,36 @@ void copy() {
     key(VK_CONTROL, false);
 }
 
+bool cursor_at(HWND window, Point at, HCURSOR expected) {
+    POINT pointer{};
+    if (!GetCursorPos(&pointer) || point(pointer) != at || WindowFromPoint(pointer) != window) return false;
+    CURSORINFO cursor{};
+    cursor.cbSize = sizeof(cursor);
+    if (GetCursorInfo(&cursor) && cursor.hCursor == expected) return true;
+    // Hosted desktops can preserve the last global cursor from the previous desktop.
+    return SendMessageW(window, WM_SETCURSOR, reinterpret_cast<WPARAM>(window),
+                        MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE && GetCursor() == expected;
+}
+
+COLORREF composited_pixel(Point at) {
+    DwmFlush();
+    ScreenGrabber grabber({at.x, at.y, at.x + 1, at.y + 1});
+    require(grabber.sample(), "Sample the composited pin");
+    const uint32_t pixel = grabber.image().row(0)[0];
+    return RGB(pixel >> 16, pixel >> 8, pixel);
+}
+
+template<class Predicate>
+COLORREF await_composited_pixel(Point at, Predicate matches, const char* failure) {
+    const auto deadline = GetTickCount64() + 1200;
+    do {
+        const auto pixel = composited_pixel(at);
+        if (matches(pixel)) return pixel;
+        pump(20);
+    } while (GetTickCount64() < deadline);
+    throw std::runtime_error(failure);
+}
+
 void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     const Rect place{188, 174, 428, 338};
     Image image(place.width(), place.height(), 0xff914630u);
@@ -123,14 +158,7 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
         return hit && GetWindow(hit, GW_OWNER) == pin.window() && GetClassNameW(hit, name, 32) &&
             wcscmp(name, L"WSnip.PinResizeBand") == 0;
     };
-    const auto pixel = [](Point p) {
-        DwmFlush();
-        const auto dc = GetDC(nullptr);
-        const auto result = dc ? GetPixel(dc, p.x, p.y) : CLR_INVALID;
-        if (dc) ReleaseDC(nullptr, dc);
-        require(result != CLR_INVALID, "Sample composited pin glow");
-        return result;
-    };
+    const auto pixel = composited_pixel;
     const auto backdrop = pixel(near_left);
     const auto near_target = window_at(near_left);
     const auto far_target = window_at(far_left);
@@ -141,12 +169,13 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     RECT frame{};
     GetWindowRect(pin.window(), &frame);
     require(rect(frame) == place, "Glow leaves the pin's original pixel rectangle unchanged");
-    const auto idle = pixel(near_left);
-    require(idle != backdrop, "Idle glow is visible just outside the image");
+    const auto idle = await_composited_pixel(near_left, [=](COLORREF value) { return value != backdrop; },
+                                             "Idle glow is visible just outside the image");
     require(hit_band(near_left), "The outer four DIP take resize input");
     require(window_at(far_left) == far_target, "The glow beyond the resize band stays click-through");
     require(window_at({place.left, place.top}) == corner_target, "A transparent corner outside the round grip stays click-through");
-    require(pixel(center(place)) == RGB(145, 70, 48), "Glow leaves interior image pixels untouched");
+    await_composited_pixel(center(place), [](COLORREF value) { return value == RGB(145, 70, 48); },
+                           "Glow leaves interior image pixels untouched");
 
     for (const int dpi : {96, 144}) {
         const auto bounds = place.offset(-500, -500);
@@ -162,9 +191,9 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     }
 
     move(near_left);
-    CURSORINFO cursor{};
-    cursor.cbSize = sizeof(cursor);
-    require(GetCursorInfo(&cursor) && cursor.hCursor == LoadCursorW(nullptr, IDC_SIZEWE), "Exterior edge shows a resize cursor");
+    const auto grip = window_at(near_left);
+    require(hit_band(near_left) && cursor_at(grip, near_left, LoadCursorW(nullptr, IDC_SIZEWE)),
+            "Exterior edge shows a resize cursor");
     mouse(MOUSEEVENTF_LEFTDOWN);
     mouse(MOUSEEVENTF_LEFTUP);
     GetWindowRect(pin.window(), &frame);
@@ -226,11 +255,10 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     require(hit_band(near_left), "Zero idle glow keeps the exterior resize band available");
     Pin above(host, Image(88, 96, 0xff186048u), prefs);
     require(above.open({153, 210, 241, 306}), "Open a second pin overlapping the first pin's edge");
-    pump(50);
-    const auto front_pixel = pixel(near_left);
-    require(front_pixel == RGB(24, 96, 72), "The newer pin is above the first one's edge");
+    const auto green = [](COLORREF value) { return value == RGB(24, 96, 72); };
+    await_composited_pixel(near_left, green, "The newer pin is above the first one's edge");
     move(center(place));
-    require(pixel(near_left) == front_pixel, "The first pin's hover glow stays below the pin in front");
+    await_composited_pixel(near_left, green, "The first pin's hover glow stays below the pin in front");
     require(window_at(near_left) == above.window(), "A rear pin's resize band leaves the pin in front reachable");
     require(pixel({place.right, center(place).y}) != pixel({place.right + 16, center(place).y}),
             "Hover retains a visible outline at zero idle strength");
@@ -273,12 +301,8 @@ void pin_round(HWND host, const Image& input, const OcrResult& ocr, const Prefer
     const auto target = at(ocr.lines[1].words[0].bounds);
     move(hover);
     const auto limit = GetTickCount64() + 10000;
-    while (GetTickCount64() < limit) {
-        pump(30);
-        CURSORINFO ci{};
-        ci.cbSize = sizeof(ci);
-        if (GetCursorInfo(&ci) && ci.hCursor == LoadCursorW(nullptr, IDC_IBEAM)) break;
-    }
+    const auto text_cursor = LoadCursorW(nullptr, IDC_IBEAM);
+    while (GetTickCount64() < limit && !cursor_at(pin.window(), hover, text_cursor)) pump(30);
     require(GetTickCount64() < limit && GetForegroundWindow() == host, "On-demand OCR hover reaches the text cursor without moving focus");
     const auto below_word = frame.top + ocr.lines[0].words[1].bounds.bottom + 2;
     move({hover.x, below_word});
@@ -286,15 +310,13 @@ void pin_round(HWND host, const Image& input, const OcrResult& ocr, const Prefer
     click();
     require(IsWindowVisible(pin.window()), "An ordinary double-click in the protected word margin keeps the pin open");
     move(hover);
-    const auto dc = GetDC(nullptr);
-    const auto before = GetPixel(dc, hover.x, hover.y);
+    const auto before = composited_pixel(hover);
     mouse(MOUSEEVENTF_LEFTDOWN);
     move(target);
     mouse(MOUSEEVENTF_LEFTUP);
     require(GetForegroundWindow() == pin.window() && GetFocus() == pin.window(), "An explicit word click activates keyboard selection");
-    const auto after = GetPixel(dc, hover.x, hover.y);
-    ReleaseDC(nullptr, dc);
-    require(before != after, "Selection highlight must cover the displayed word");
+    await_composited_pixel(hover, [=](COLORREF value) { return value != before; },
+                           "Selection highlight must cover the displayed word");
     copy();
     require(clipboard() == L"WORD\r\nSECOND", "Mouse selects just the requested range across lines");
     require(acc_value(pin.window(), true) == L"Text on pin", "Accessible text canvas name");
@@ -356,10 +378,8 @@ void pin_close_round(HWND host, const Image& input, const OcrResult& ocr, const 
         require(IsWindowVisible(pin.window()), "A double-click during the first OCR scan keeps the pin open");
         move(word);
         const auto until = GetTickCount64() + 7000;
-        for (;;) {
-            CURSORINFO cursor{};
-            cursor.cbSize = sizeof(cursor);
-            if (GetCursorInfo(&cursor) && cursor.hCursor == LoadCursorW(nullptr, IDC_IBEAM)) break;
+        const auto text_cursor = LoadCursorW(nullptr, IDC_IBEAM);
+        while (!cursor_at(pin.window(), word, text_cursor)) {
             require(GetTickCount64() < until, "Wait for OCR to settle before the close gesture");
             pump(25);
         }
@@ -438,14 +458,11 @@ void history_round(HWND host, const Image& input, const OcrResult& ocr, const Pr
         ClientToScreen(dialog.window(), &screen);
         return point(screen);
     };
-    move(at(ocr.lines[0].words[1].bounds));
+    const auto word = at(ocr.lines[0].words[1].bounds);
+    move(word);
     const auto limit = GetTickCount64() + 10000;
-    while (GetTickCount64() < limit) {
-        pump(30);
-        CURSORINFO ci{};
-        ci.cbSize = sizeof(ci);
-        if (GetCursorInfo(&ci) && ci.hCursor == LoadCursorW(nullptr, IDC_IBEAM)) break;
-    }
+    const auto text_cursor = LoadCursorW(nullptr, IDC_IBEAM);
+    while (GetTickCount64() < limit && !cursor_at(dialog.window(), word, text_cursor)) pump(30);
     require(GetTickCount64() < limit, "Fitted preview word uses an I-beam");
     mouse(MOUSEEVENTF_LEFTDOWN);
     move(at(ocr.lines[1].words[0].bounds));

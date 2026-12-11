@@ -112,10 +112,16 @@ bool Pin::open(Rect captured, std::optional<int> source_dpi, std::optional<Cente
     if (!hwnd_) return false;
     display_dpi_ = std::max(1, static_cast<int>(GetDpiForWindow(hwnd_)));
     remember_view_size(true);
-    if (!(alpha_ ? present_alpha() : prepare_preview(surface_, graphics_, hwnd_, image()))) return false;
+    if (alpha_ && !present_alpha()) return false;
     // The pin uses letter shortcuts and has no text input. Annotation opens its own editor.
     ImmAssociateContextEx(hwnd_, nullptr, 0);
     show(true);
+    // A Direct2D target created for a hidden HWND can report a successful draw
+    // while the desktop still shows a blank surface. Create it after showing the pin.
+    if (!alpha_ && !prepare_preview(surface_, graphics_, hwnd_, image())) {
+        show(false);
+        return false;
+    }
     return true;
 }
 
