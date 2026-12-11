@@ -14,6 +14,9 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using FrameState = DesktopDuplication::State;
 constexpr ULONGLONG edge_settle_ms = 350;
+constexpr ULONGLONG edge_recheck_ms = 150;
+constexpr ULONGLONG edge_rebound_timeout_ms = 1'500;
+constexpr ULONGLONG edge_export_wait_ms = 600;
 constexpr int edge_wheel_units = 3 * WHEEL_DELTA / 5; // 24 points in the Mac behavior, with 40 points per detent.
 
 // Remember the on-screen viewport when undo is pressed. Do not re-append the
@@ -173,15 +176,22 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     auto next_preview = next_sample;
     auto changed_at = next_sample;
     int failures = 0;
-    struct EdgePush { ScrollStitcher::EdgeMark mark; ULONGLONG since, last; int units; };
+    struct EdgePush { ScrollEdge edge; ULONGLONG next_check, last; int units; };
     std::optional<EdgePush> push;
+    std::optional<ULONGLONG> export_deadline;
     std::optional<AutoEdge> auto_request;
+    const auto cancel_push = [&] {
+        push.reset();
+        stitch.cancel_edge_push();
+    };
+    const auto qualifying_push = [&] { return push && push->units >= edge_wheel_units; };
     const auto note_wheel = [&](std::optional<WheelBurst> wheel) {
         if (!wheel) return;
-        const auto mark = stitch.edge_mark(wheel->edge);
-        if (!mark || wait_for_scroll || failures) { push.reset(); return; }
-        if (!push || push->mark != *mark || wheel->restarted || wheel->first - push->last >= edge_settle_ms) {
-            push = EdgePush{*mark, wheel->first, wheel->last, wheel->units};
+        if (wait_for_scroll || failures) { cancel_push(); return; }
+        if (!push || push->edge != wheel->edge || wheel->restarted || wheel->first - push->last >= edge_settle_ms) {
+            if (stitch.begin_edge_push(wheel->edge)) {
+                push = EdgePush{wheel->edge, wheel->first + edge_settle_ms, wheel->last, wheel->units};
+            } else push.reset();
         } else {
             push->units = std::min(WHEEL_DELTA, push->units + wheel->units);
             push->last = wheel->last;
@@ -228,17 +238,17 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             next_preview = Clock::now();
         }
         if (change || resized || undo) {
-            push.reset();
+            cancel_push();
             auto_request.reset();
         } else note_wheel(wheel);
-        const auto push_ready = [&] {
-            return push && push->units >= edge_wheel_units && GetTickCount64() - push->since >= edge_settle_ms;
-        };
-        const bool edge_ready = push_ready() || auto_request;
-        // Finish keeps sampling during the short settle window of a qualifying edge gesture.
-        // LongShot has stopped the wheel hook, so this pending gesture cannot extend the wait.
-        const bool export_now = finishing && (edge_ready || !push || push->units < edge_wheel_units);
-        const bool verify_export_edge = export_now && edge_ready;
+        const auto before_capture = GetTickCount64();
+        if (finishing && !export_deadline) export_deadline = before_capture + edge_export_wait_ms;
+        if (push && (before_capture - push->last >= (qualifying_push() ? edge_rebound_timeout_ms : edge_export_wait_ms) ||
+                     (export_deadline && before_capture >= *export_deadline))) cancel_push();
+        const auto push_ready = [&] { return qualifying_push() && before_capture >= push->next_check; };
+        // Finishing gives an outward gesture a bounded window to settle.
+        const bool export_now = finishing && !qualifying_push();
+        const bool verify_export_edge = finishing && (auto_request || push_ready());
         Image frame;
         const bool active_at_start = activity_.active();
         // DXGI may already have delivered the restored pixels while idle. Recheck once on the next gesture.
@@ -256,7 +266,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         const auto previously_reached = stitch.reached_edge();
         if (sample == FrameState::Changed) {
             // Input can arrive while the desktop texture is being read back.
-            const bool active = active_at_start || activity_.active() || verify_export_edge;
+            const bool active = active_at_start || activity_.active() || push.has_value() || verify_export_edge;
             if (wait_for_scroll && (active || undo_frame.empty())) {
                 auto view = frame.crop(selected);
                 if (undo_frame.empty()) undo_frame = std::move(view);
@@ -285,19 +295,20 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         } else if (sample == FrameState::Unavailable) {
             if (failures < 3 && ++failures == 3) preview_dirty = true;
         }
-        if (push && stitch.edge_mark(push->mark.edge) != push->mark) push.reset();
+        if (push && !stitch.edge_push_pending()) push.reset();
         if (!failures && (spec.axis == ScrollAxis::Vertical) && (!export_now || verify_export_edge)) {
             if (auto_request && stitch.position() == auto_request->position) {
                 if (const auto mark = stitch.edge_mark(auto_request->edge)) stitch.confirm_edge(*mark);
             }
             if (push_ready()) {
-                stitch.confirm_edge(push->mark);
-                push.reset();
+                if (stitch.check_edge_push() == ScrollStitcher::EdgeCheck::Waiting)
+                    push->next_check = GetTickCount64() + edge_recheck_ms;
+                else push.reset();
             }
             auto_request.reset();
         }
         preview_dirty |= stitch.reached_edge() != previously_reached;
-        if (export_now) {
+        if (finishing && !qualifying_push()) {
             ScrollUpdate result;
             result.finished = true;
             result.export_image = stitch.finish();

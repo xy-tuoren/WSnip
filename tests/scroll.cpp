@@ -394,6 +394,91 @@ void animation_during_page_end_probe() {
     }
 }
 
+void touchpad_rebound_at_page_ends() {
+    constexpr int width = 320, height = 260, top = 30, document = 700;
+    const auto toolbar = banner(width, top, 0xff29292c, 0xffcccccc, 71);
+    Image page(width, document);
+    for (int y = 0; y < document; ++y)
+        for (int x = 0; x < width; ++x)
+            page.row(y)[x] = 0xff000000u | ((0xbb7c32u + y * 2677u + x * 5531u) & 0xffffffu);
+    constexpr int end = document - (height - top);
+    constexpr int detail_y = end + 26, detail_x = width - 16;
+    constexpr uint32_t margin = 0xff202020;
+    std::fill_n(page.row(detail_y) + detail_x - 2, width - detail_x + 2, margin);
+    std::fill_n(page.row(detail_y) + detail_x, 3, 0xffe0e0e0);
+    for (const auto edge : {ScrollEdge::End, ScrollEdge::Start}) {
+        const bool reverse = edge == ScrollEdge::Start;
+        const Rect selected = reverse ? Rect{0, height - 90, width, height - top} : Rect{0, top, width, 90};
+        const auto reflect = [reverse](int y, int count) { return reverse ? count - 1 - y : y; };
+        const auto frame = [&](int offset) {
+            Image pixels(width, height, 0xffdce0e7);
+            for (int y = 0; y < top; ++y) std::copy_n(toolbar.row(y), width, pixels.row(reflect(y, height)));
+            for (int y = top; y < height && offset + y - top < document; ++y)
+                std::copy_n(page.row(offset + y - top), width, pixels.row(reflect(y, height)));
+            return pixels;
+        };
+        const auto warm = [&](ScrollStitcher& stitch, int offset) {
+            for (int y = 0; y < offset; y += 40) stitch.ingest_capture(frame(y), selected);
+            stitch.ingest_capture(frame(offset), selected);
+        };
+        Image expected(width, document);
+        for (int y = 0; y < document; ++y) std::copy_n(page.row(y), width, expected.row(reflect(y, document)));
+        using Check = ScrollStitcher::EdgeCheck;
+        for (const int initial_retreat : {0, 30}) {
+            ScrollStitcher stitch;
+            warm(stitch, end);
+            if (initial_retreat) {
+                stitch.ingest_capture(frame(end - initial_retreat), selected);
+                require(!stitch.edge_mark(edge), "automatic confirmation still requires the exact edge");
+            }
+            require(stitch.begin_edge_push(edge), "begin an aligned outward push at or near the edge");
+            if (initial_retreat) stitch.ingest_capture(frame(end), selected);
+            for (const int stretch : {8, 20, 32}) {
+                auto overshoot = frame(end + stretch);
+                // A partly updated frame can briefly erase a real detail at the right edge.
+                if (stretch == 8) std::fill_n(overshoot.row(reflect(top + detail_y - end - stretch, height)) + detail_x, 3, margin);
+                stitch.ingest_capture(std::move(overshoot), selected);
+            }
+            require(stitch.check_edge_push() == Check::Waiting, "an extended viewport must return before confirming the edge");
+            for (const int stretch : {26, 14, 4, 0}) stitch.ingest_capture(frame(end + stretch), selected);
+            // One frame can contain a transient artifact immediately outside the selection.
+            // Verify the clean return against the same viewport seen before the rebound.
+            auto transient = frame(end);
+            const int obstructed_row = reverse ? selected.top - 1 : selected.bottom;
+            std::fill_n(transient.row(obstructed_row), width, 0xff000000u);
+            stitch.ingest_capture(std::move(transient), selected);
+            stitch.ingest_capture(frame(end), selected);
+            require(stitch.check_edge_push() == Check::Waiting && stitch.check_edge_push() == Check::Reached,
+                    "confirm the edge after two checks at the settled position");
+            require(stitch.reached_edge() == edge, "the settled viewport is now the retained edge");
+            check_image(stitch.finish(), expected, "touchpad rebound ends exactly at the page boundary");
+            check_image(stitch.preview(width, document).image, expected, "rebound preview uses the trimmed page");
+            stitch.ingest_capture(frame(end - 40), selected);
+            stitch.ingest_capture(frame(end), selected);
+            check_image(stitch.finish(), expected, "revisiting the settled edge keeps each row once");
+            require(stitch.undo() && stitch.content_length() < end + selected.height(),
+                    "undo skips the discarded overshoot strips");
+        }
+        ScrollStitcher ordinary;
+        warm(ordinary, end - 30);
+        require(ordinary.begin_edge_push(edge), "begin short forward scroll");
+        ordinary.ingest_capture(frame(end), selected);
+        require(ordinary.check_edge_push() == Check::Waiting && ordinary.check_edge_push() == Check::Waiting &&
+                ordinary.output_size().y == end + selected.height(), "a short forward scroll and pause keep the original crop");
+        ScrollStitcher rereading;
+        warm(rereading, end);
+        const auto original = rereading.finish();
+        rereading.ingest_capture(frame(end - 120), selected);
+        require(!rereading.begin_edge_push(edge), "reject a push from far inside the capture");
+        rereading.ingest_capture(frame(end - 45), selected);
+        require(rereading.begin_edge_push(edge), "probe a nearby outward push");
+        rereading.ingest_capture(frame(end - 15), selected);
+        require(rereading.check_edge_push() == Check::Waiting && rereading.check_edge_push() == Check::Waiting,
+                "scrolling within known content does not confirm a new edge");
+        check_image(rereading.finish(), original, "a pause while rereading preserves the verified edge");
+    }
+}
+
 void short_selection_page_ends() {
     constexpr int width = 192, height = 300, top = 28, bottom = 36, document = 840;
     const Rect selected{0, 92, width, 176};
@@ -1002,7 +1087,7 @@ int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
                             short_selection_context, edge_selection_first_fling, short_selection_page_ends,
-                            animation_during_page_end_probe, verify_scroll_capture_activity,
+                            animation_during_page_end_probe, touchpad_rebound_at_page_ends, verify_scroll_capture_activity,
                             verify_sticky_directory, verify_foldback_directory, verify_bounded_directory,
                             fast_scroll_beside_directories, borderless_navigation, verify_scroll_gutters,
                             small_scroll_between_fixed_panels, independent_side_labels,

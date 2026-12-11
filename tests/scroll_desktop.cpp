@@ -9,12 +9,15 @@
 #include "scroll_reflow_fixture.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
 
+#include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <dwmapi.h>
 #include <functional>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -22,6 +25,8 @@ using namespace wsnip;
 using namespace wsnip::win;
 constexpr int width = 320, height = 560;
 constexpr int edge_header = 70, edge_footer = 68;
+constexpr UINT_PTR rebound_timer = 1;
+constexpr std::array rebound_offsets{8, 20, 32, 26, 14, 4, 0};
 
 void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
@@ -54,6 +59,8 @@ struct Article {
     int position{500}, phase{};
     bool finished{}, directories{}, borderless{}, tiled{}, dismiss_on_click{}, page_ends{};
     int page_keys{};
+    bool rebound_enabled{};
+    size_t rebound_frame{};
 
     WheelPage wheel{WheelPage::Off};
     bool horizontal{}, jumped{}, awaiting_reverse{};
@@ -67,6 +74,13 @@ struct Article {
         if (std::abs(delta) < WHEEL_DELTA) ++partial;
         else ++full;
         if (wheel == WheelPage::Detents && std::abs(delta) < WHEEL_DELTA) return;
+        if (rebound_enabled && forward > 0 && position >= scroll_end) {
+            if (!rebound_frame && SetTimer(window, rebound_timer, 55, nullptr)) {
+                position = scroll_end + rebound_offsets[rebound_frame++];
+                RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+            }
+            return;
+        }
         if (wheel == WheelPage::PageJump && !jumped && position >= 28 && forward > 0) {
             // A single scroll snaps to a distant section. A reverse wheel returns to the old viewport.
             before_jump = position;
@@ -88,7 +102,7 @@ struct Article {
         if (custom_frame) return custom_frame(position);
         if (page_ends) {
             Image frame(width, height, 0xff526070);
-            for (int y = edge_header; y < height - edge_footer; ++y)
+            for (int y = edge_header; y < height - edge_footer && position + y - edge_header < pixels.height(); ++y)
                 std::copy_n(pixels.row(position + y - edge_header), width, frame.row(y));
             for (int y = 8; y < edge_header - 8; ++y)
                 std::copy_n(demo.row(y), width - 48, frame.row(y) + 24);
@@ -112,6 +126,14 @@ struct Article {
         }
         auto* article = reinterpret_cast<Article*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (article && msg == long_shot_done) { article->finished = true; return 0; }
+        if (article && msg == WM_TIMER && wp == rebound_timer) {
+            if (article->rebound_frame >= rebound_offsets.size()) return 0;
+            const auto offset = rebound_offsets[article->rebound_frame++];
+            article->position = article->scroll_end + offset;
+            if (!offset) KillTimer(hwnd, rebound_timer);
+            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+            return 0;
+        }
         if (article && msg == WM_LBUTTONDOWN && article->dismiss_on_click) {
             article->dismiss_on_click = false;
             article->playback = {};
@@ -179,7 +201,15 @@ void user_wheel(bool horizontal, int forward) {
     input.type = INPUT_MOUSE;
     input.mi.dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
     input.mi.mouseData = static_cast<DWORD>(horizontal ? forward : -forward);
-    require(SendInput(1, &input, sizeof(input)) == 1, "deliver an external wheel to the source");
+    // The fixture and the low-level hook share a window thread. Keep that
+    // thread pumping its queue while a separate sender simulates the wheel.
+    const auto desktop = GetThreadDesktop(GetCurrentThreadId());
+    std::atomic<int> sent{-1};
+    std::jthread injection([&] {
+        sent.store(SetThreadDesktop(desktop) ? static_cast<int>(SendInput(1, &input, sizeof(input))) : 0);
+    });
+    require(await([&] { return sent.load() >= 0; }, 1800) && sent.load() == 1,
+            "deliver an external wheel while the foreground thread pumps messages");
 }
 
 void point_at_article(HWND window) {
@@ -350,11 +380,14 @@ bool status_starts_with(HWND controls, std::wstring_view prefix) {
     return std::wstring_view(text).starts_with(prefix);
 }
 
-enum class PageEnd { Top, Bottom, EarlyExport, Automatic, Inverted };
+enum class PageEnd { Top, Bottom, EarlyExport, Automatic, Inverted, Rebound, EarlyRebound };
 
 void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     const bool top = mode == PageEnd::Top;
     const bool automatic = mode == PageEnd::Automatic || mode == PageEnd::Inverted;
+    const bool rebound = mode == PageEnd::Rebound || mode == PageEnd::EarlyRebound;
+    article.rebound_enabled = false;
+    article.rebound_frame = 0;
     article.page_ends = true;
     article.scroll_end = article.pixels.height() - (height - edge_header - edge_footer);
     article.wheel = mode == PageEnd::Inverted ? WheelPage::Inverted : WheelPage::Smooth;
@@ -389,9 +422,14 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
         user_wheel(false, sign * 18);
         pump(440);
         require(!reached(), "small inertial inputs at an edge are below the confirmation threshold");
-        user_wheel(false, sign * (mode == PageEnd::EarlyExport ? WHEEL_DELTA : 44));
+        article.rebound_enabled = rebound;
+        user_wheel(false, sign * (mode == PageEnd::EarlyExport || rebound ? WHEEL_DELTA : 44));
         if (mode == PageEnd::EarlyExport) pump(90);
-        else {
+        else if (rebound) {
+            require(await([&] { return article.position > edge; }, 600), "the viewport stretches past its natural end");
+            if (mode == PageEnd::EarlyRebound) pump(145);
+            else require(await(reached, 1800), "the outward wheel confirms the edge after the rebound");
+        } else {
             pump(80);
             user_wheel(false, sign * 44);
             require(await(reached, 1800), "outward wheel input confirms the edge after the view settles");
@@ -403,6 +441,8 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     const int end = top ? start + crop_end : article.pixels.height();
     const auto expected = article.pixels.crop({0, first, width, end});
     const auto result = pin(shot, article, selected);
+    require(!rebound || (article.position == article.scroll_end && article.rebound_frame == rebound_offsets.size()),
+            "export after the complete touchpad animation");
     if (result.bounds() != expected.bounds())
         std::printf("page edge %d: got %d x %d, wanted %d x %d\n", static_cast<int>(mode), result.width(), result.height(), width, expected.height());
     require(result.bounds() == expected.bounds() && std::equal(result.pixels().begin(), result.pixels().end(), expected.pixels().begin()),
@@ -798,7 +838,8 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--edge-fling") {
             for (bool near_bottom : {true, false}) run_edge_fling(window, article, {x, y}, near_bottom);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
-            for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted})
+            for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted,
+                                    PageEnd::Rebound, PageEnd::EarlyRebound})
                 run_page_end(window, article, {x, y}, mode);
         } else if (idle) {
             for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})

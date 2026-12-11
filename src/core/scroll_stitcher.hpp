@@ -40,6 +40,11 @@ public:
     int content_length() const { return height_ + span_.last - span_.first; }
     std::optional<EdgeMark> edge_mark(ScrollEdge edge) const;
     bool confirm_edge(EdgeMark mark);
+    enum class EdgeCheck { Waiting, Reached, Stale };
+    bool begin_edge_push(ScrollEdge edge);
+    EdgeCheck check_edge_push();
+    bool edge_push_pending() const { return edge_push_.has_value(); }
+    void cancel_edge_push() { edge_push_.reset(); }
     std::optional<ScrollEdge> reached_edge() const;
     void reset_context();
     Point output_size() const;
@@ -73,6 +78,11 @@ private:
     bool fits_output(int length) const;
     int output_length() const { return content_length() + reached_start_.extra.height() + reached_end_.extra.height(); }
     void note_edge_alignment(ScrollStep step);
+    std::optional<EdgeMark> edge_mark(ScrollEdge edge, int slack) const;
+    bool confirm_current_edge(ScrollEdge edge, int retreat, const scroll_detail::ContextSample* prior = nullptr);
+    void trim_rebound(ScrollEdge edge);
+    void restore_rebound_margin(const scroll_detail::ContextSample& settled, const scroll_detail::ContextSample& shifted);
+    void retain_body_span();
     const uint32_t* body_row(int y) const;
     const uint32_t* output_row(int y) const;
     std::array<scroll_detail::ScrollPanels::Row, 2> output_panels(int y) const;
@@ -114,6 +124,13 @@ private:
     std::optional<UnplacedFrame> lost_;
     std::optional<scroll_detail::ContextSample> context_, undo_context_;
     struct Reached { bool confirmed{}; Image extra; } reached_start_, reached_end_;
+    struct EdgePush {
+        EdgeMark start;
+        int extent, opposite_extent;
+        std::optional<uint64_t> settled_revision{};
+        std::optional<scroll_detail::ContextSample> return_context{};
+    };
+    std::optional<EdgePush> edge_push_;
     uint64_t edge_revision_{};
     bool edge_aligned_{};
 };
