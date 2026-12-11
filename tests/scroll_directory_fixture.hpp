@@ -5,12 +5,13 @@
 namespace scroll_fixture {
 // Draw fixed navigation at screen coordinates. The expected export uses the same
 // printed article and only the labels that lay inside the original selection.
-inline void directories(wsnip::Image& frame, bool left, bool right, int label_top, int label_height, int screen_top) {
+inline void directories(wsnip::Image& frame, bool left, bool right, int label_top, int label_height, int screen_top,
+                        bool borderless = false) {
     const auto paint = [&](int start, int columns, bool on_right) {
         for (int y = 0; y < frame.height(); ++y) {
             auto row = frame.row(y) + start;
-            std::fill_n(row, columns, 0xffe5e9edu);
-            row[on_right ? 0 : columns - 1] = 0xff697583u;
+            std::fill_n(row, columns, borderless ? 0xfff7f4e8u : 0xffe5e9edu);
+            if (!borderless) row[on_right ? 0 : columns - 1] = 0xff697583u;
             const int screen_y = screen_top + y - label_top;
             if (y < label_top || y >= label_top + label_height || screen_y % 29 >= 18) continue;
             const int length = 16 + screen_y / 29 % 5;

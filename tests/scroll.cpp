@@ -417,6 +417,62 @@ void fast_scroll_beside_directories() {
     }
 }
 
+void borderless_navigation() {
+    constexpr int width = 320, height = 540, origin = 470, fling = 203;
+    const Rect selected{0, 228, width, 312};
+    const auto paper = article(width, 1700, 531);
+    const auto view = [&](int pos) {
+        auto result = paper.crop({0, origin + pos, width, origin + pos + height});
+        scroll_fixture::directories(result, true, true, 0, height, 0, true);
+        // The table of contents highlights a new section below both copies of
+        // the bridge. Its highlight reaches the very outside of the capture.
+        fill(result, {width - 46, 510, width, 520}, pos ? 0xff6688aau : 0xff99aa66u);
+        return result;
+    };
+    const auto expected = [&](int first, int last) {
+        auto result = paper.crop({0, origin + first + selected.top, width, origin + last + selected.bottom});
+        scroll_fixture::directories(result, true, true, -first, selected.height(), selected.top, true);
+        return result;
+    };
+    for (const int sign : {-1, 1}) {
+        ScrollStitcher stitch;
+        int first = 0, last = 0;
+        for (const int delta : {0, 56, 240, 437, 240, 56, -131}) {
+            const int pos = delta * sign;
+            stitch.ingest_capture(view(pos), selected);
+            require(stitch.position() == pos, "fast motion beside a borderless directory");
+            first = std::min(first, pos); last = std::max(last, pos);
+            check_image(stitch.finish(), expected(first, last), "borderless directory appears once across turns");
+        }
+        require(stitch.undo() && stitch.position() == 0, "undo returns to the nearest remaining edge");
+        check_image(stitch.finish(), expected(std::min(0, 437 * sign), std::max(0, 437 * sign)), "undo restores directory pixels");
+    }
+    ScrollStitcher uncertain;
+    uncertain.ingest_capture(view(0), selected);
+    auto damaged = view(fling);
+    damaged.row(selected.top + fling - 5)[width - 7] ^= 0xffu;
+    require(uncertain.ingest_capture(std::move(damaged), selected) == ScrollStep::LostOverlap && !uncertain.can_undo(),
+            "a mark inside the bridge cannot be erased as navigation");
+    check_image(uncertain.finish(), expected(0, 0), "unverified bridge preserves the starting selection");
+    require(uncertain.ingest_capture(view(fling), selected) == ScrollStep::Extended, "retry verified directory bridge");
+
+    // Left labels stay on the screen. Right labels are printed on the article,
+    // repeating exactly at this jump, even though both appear stationary.
+    auto printed = paper;
+    auto labels = view(0);
+    for (int y = 0; y < printed.height(); ++y)
+        std::copy_n(labels.row(y % fling) + width - 56, 56, printed.row(y) + width - 56);
+    ScrollStitcher mixed;
+    for (const int pos : {0, fling}) {
+        auto frame = printed.crop({0, origin + pos, width, origin + pos + height});
+        scroll_fixture::directories(frame, true, false, 0, height, 0, true);
+        mixed.ingest_capture(std::move(frame), selected);
+    }
+    auto result = printed.crop({0, origin + selected.top, width, origin + selected.bottom + fling});
+    scroll_fixture::directories(result, true, false, 0, selected.height(), selected.top, true);
+    check_image(mixed.finish(), result, "keep periodic printed labels beside a fixed table of contents");
+}
+
 struct PanelPage {
     Page page;
     int left;
@@ -791,7 +847,8 @@ void session_state() {
 int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
-                            short_selection_context, fast_scroll_beside_directories, verify_scroll_gutters, small_scroll_between_fixed_panels, independent_side_labels,
+                            short_selection_context, fast_scroll_beside_directories, borderless_navigation, verify_scroll_gutters,
+                            small_scroll_between_fixed_panels, independent_side_labels,
                             side_panels, panels_at_document_end, revisit_with_side_panels, long_shot_layout,
                             annotation_viewport, session_state, frosted_header_scroll, floating_overlay_scroll}) {
         try { test(); }

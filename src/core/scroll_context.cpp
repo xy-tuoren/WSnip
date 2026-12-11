@@ -19,27 +19,37 @@ Rect scroll_context_capture(Rect selection, Rect bounds, int dpi) {
 
 namespace scroll_detail {
 namespace {
-// A fast first move can prove a fixed directory even if the two selections are
-// disjoint. Require stationary pixels over the whole capture, visible edge text,
-// a vertical separator and a background row actually present in the selection.
-std::optional<int> fixed_directory(const Image& anchor, const Image& incoming, Rect selected, int known, bool right) {
+// Contiguous screen-fixed columns from one edge. Never sample the opposite edge
+// or include the scrolling article past the first changed pixel.
+int stationary_width(const Image& anchor, const Image& incoming, int top, int end, int limit, bool right) {
     const int w = anchor.width();
-    if (known < 0 || known > w * 2 / 5) return {};
-    int still = known ? known : w * 2 / 5;
-    const auto x_at = [w, right](int column) { return right ? w - 1 - column : column; };
-    for (int y = 0; y < anchor.height() && still; ++y) {
+    for (int y = top; y < end && limit; ++y) {
         const auto a = anchor.row(y), b = incoming.row(y);
         int common = 0;
-        while (common < still && a[x_at(common)] == b[x_at(common)]) ++common;
-        still = common;
+        while (common < limit) {
+            const int x = right ? w - 1 - common : common;
+            if (a[x] != b[x]) break;
+            ++common;
+        }
+        limit = common;
     }
+    return limit;
+}
+
+// Navigation can share the article's background and have no vertical rule.
+// Prefer the rule when visible. Otherwise keep only the proven stationary band.
+std::optional<int> fixed_directory(const Image& anchor, const Image& incoming, Rect selected,
+                                   int top, int end, int known, bool right) {
+    const int w = anchor.width();
+    if (known < 0 || known > w * 2 / 5) return {};
+    int still = stationary_width(anchor, incoming, top, end, known ? known : w * 2 / 5, right);
     if (known) return still == known ? std::optional<int>{known} : std::nullopt;
     if (still < 4) return 0;
     int last_mark = -1, marked = 0;
     for (int c = 0; c < still; ++c) {
-        const int x = x_at(c);
-        const auto color = anchor.row(0)[x];
-        for (int y = 1; y < anchor.height(); ++y) {
+        const int x = right ? w - 1 - c : c;
+        const auto color = anchor.row(top)[x];
+        for (int y = top + 1; y < end; ++y) {
             if (anchor.row(y)[x] == color) continue;
             last_mark = c;
             ++marked;
@@ -49,9 +59,7 @@ std::optional<int> fixed_directory(const Image& anchor, const Image& incoming, R
     if (marked < 4) return 0;
     const int first = right ? w - still : last_mark + 1;
     const int last = right ? w - last_mark - 1 : still;
-    const auto border = panel_separator(anchor, first, last, 0, anchor.height());
-    if (!border) return 0;
-    still = right ? w - *border : *border;
+    if (const auto border = panel_separator(anchor, first, last, top, end)) still = right ? w - *border : *border;
     const int x = right ? w - still : 0;
     const Rect area{x, selected.top, x + still, selected.bottom};
     if (!visible_panel_background(anchor, area, panel_background(anchor, area))) return {};
@@ -89,6 +97,7 @@ bool confirms(const Image& earlier, const Image& later, Rect selection, int dist
     const int quarter = std::max(1, selection.width() / 4);
     const size_t edge_bytes = static_cast<size_t>(quarter) * sizeof(uint32_t);
     std::array<int, 2> before{}, after{};
+    int first_ink = 0, last_ink = 0;
     for (int y = top; y < end; ++y) {
         const int local = y - distance;
         const auto row = later.row(local) + selection.left;
@@ -98,14 +107,18 @@ bool confirms(const Image& earlier, const Image& later, Rect selection, int dist
         if (!std::memcmp(unshifted, row, bytes)) continue;
         // With stationary edges masked, a narrow video playing in the middle
         // could explain all the remaining motion. Check both sides of the body
-        // at each end of the gap before accepting a displacement.
+        // as well as the ink in each of the two selections.
         const int right = selection.width() - quarter;
         const bool left_moves = !has_directory || std::memcmp(unshifted, row, edge_bytes) != 0;
         const bool right_moves = !has_directory || std::memcmp(unshifted + right, row + right, edge_bytes) != 0;
-        if (y < selection.bottom) { before[0] += left_moves; before[1] += right_moves; }
-        if (local >= selection.top) { after[0] += left_moves; after[1] += right_moves; }
+        if (y < selection.bottom) { ++first_ink; before[0] += left_moves; before[1] += right_moves; }
+        if (local >= selection.top) { ++last_ink; after[0] += left_moves; after[1] += right_moves; }
     }
-    return std::min({before[0], before[1], after[0], after[1]}) >= 2;
+    // One selected strip may only contain a short centred heading. Both
+    // strips must still show motion, and at least one must show it across
+    // the article, outside the footprint of a narrow animation.
+    return std::min(first_ink, last_ink) >= 2 &&
+           std::max(std::min(before[0], before[1]), std::min(after[0], after[1])) >= 2;
 }
 
 std::optional<int> context_displacement(const Image& anchor, const Image& incoming, Rect body) {
@@ -121,7 +134,10 @@ std::optional<int> context_displacement(const Image& anchor, const Image& incomi
             if (a[y] && b[other] == a[y]) ++votes[h - 1 + y - other];
         }
     }
-    const int min_jump = body.height() - std::max(20, body.height() * 12 / 100);
+    // A first move of half a selection can establish the directory before the
+    // next fling. Full-width short moves still use the regular stitcher.
+    const int min_jump = body.width() == anchor.width() ? body.height() - std::max(20, body.height() * 12 / 100)
+                                                        : body.height() / 2;
     std::optional<int> match;
     int candidates = 0;
     for (int dy = 1 - h; dy < h; ++dy) {
@@ -153,6 +169,18 @@ std::optional<int> context_displacement(const Image& anchor, const Image& incomi
     }
     return match;
 }
+// Printed labels can repeat at the exact scroll distance on the opposite
+// margin of a real fixed directory. Keep those labels on every printed page.
+bool edge_scrolls(const Image& upper, const Image& lower, Rect selected, int distance, int x, int width) {
+    if (!width) return false;
+    const int top = std::max(selected.top, distance);
+    const int end = std::min(upper.height(), selected.bottom + distance);
+    for (int y = top; y < end; ++y) {
+        if (std::memcmp(upper.row(y) + x, lower.row(y - distance) + x, static_cast<size_t>(width) * sizeof(uint32_t)))
+            return false;
+    }
+    return true;
+}
 } // namespace
 
 std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming,
@@ -170,14 +198,40 @@ std::optional<ContextTravel> context_travel(const ContextSample& previous, const
         if (!dy && !learn_panels) return {};
     }
     if (!dy) {
-        const auto left = (known.left || learn_panels) ? fixed_directory(anchor, incoming, selected, known.left, false) : std::optional<int>{0};
-        const auto right = (known.right || learn_panels) ? fixed_directory(anchor, incoming, selected, known.right, true) : std::optional<int>{0};
-        if (!left || !right) return {};
-        panels = {*left, *right};
-        if (!panels.left && !panels.right) return {};
-        const Rect body{panels.left, selected.top, selected.right - panels.right, selected.bottom};
-        if (body.width() * 2 <= selected.width()) return {};
-        dy = context_displacement(anchor, incoming, body);
+        // Prefer whole-window evidence. A table of contents may change its
+        // active link far away from the strip and the rows that fill the gap.
+        // In that case locate it near the selection, then check every screen
+        // row from which an exported pixel could be taken, in either direction.
+        const int pad = selected.height() / 2;
+        const Rect nearby{0, std::max(0, selected.top - pad), selected.right,
+                          std::min(anchor.height(), selected.bottom + pad)};
+        PanelInsets tried{};
+        for (const Rect probe : {anchor.bounds(), nearby}) {
+            const auto directory = [&](int width, bool right) -> std::optional<int> {
+                if (!width && !learn_panels) return 0;
+                return fixed_directory(anchor, incoming, selected, probe.top, probe.bottom, width, right);
+            };
+            const auto left = directory(known.left, false), right = directory(known.right, true);
+            if (!left || !right || (tried.left == *left && tried.right == *right)) continue;
+            tried = {*left, *right};
+            const Rect body{*left, selected.top, selected.right - *right, selected.bottom};
+            if (body.width() * 2 <= selected.width()) continue;
+            const auto shift = context_displacement(anchor, incoming, body);
+            if (!shift) continue;
+            const int distance = std::abs(*shift);
+            const int top = std::min(selected.top, selected.bottom - distance);
+            const int end = std::max(selected.bottom, selected.top + distance);
+            if ((top < probe.top || end > probe.bottom) &&
+                (stationary_width(anchor, incoming, top, end, *left, false) != *left ||
+                 stationary_width(anchor, incoming, top, end, *right, true) != *right)) continue;
+            const Image& upper = *shift > 0 ? anchor : incoming;
+            const Image& lower = *shift > 0 ? incoming : anchor;
+            panels.left = !known.left && edge_scrolls(upper, lower, selected, distance, 0, *left) ? 0 : *left;
+            panels.right = !known.right && edge_scrolls(upper, lower, selected, distance, body.right, *right) ? 0 : *right;
+            if (!panels.left && !panels.right) continue;
+            dy = shift;
+            break;
+        }
         if (!dy) return {};
     }
     const auto& earlier = *dy > 0 ? anchor : incoming;
