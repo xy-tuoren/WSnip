@@ -31,7 +31,8 @@ private:
     static constexpr UINT_PTR edit_backup_timer = 1;
     enum Control : UINT { Sources = 300, Add, Paste, Remove, Earlier, Later, Layout, Columns, Alignment, Aspect, Background, CustomColor,
                           Gap, Margin, Radius, Shadow, Badge, Watermark, WatermarkText, Scale, Copy, PinResult, Save, Annotate, EditSource, ResetEdits, Inspect, Last = Inspect };
-    enum class Work { Idle, Prepare, Preview, Copy, Pin, Save, Inspect, Annotate, AnnotateSource, ApplyEdits };
+    enum class Work { Idle, Prepare, Preview, Copy, Pin, Save, Inspect, Annotate, AnnotateSource, ApplyEdits, RotateSource, FlipSource };
+    static bool source_transform(Work work) { return work == Work::RotateSource || work == Work::FlipSource; }
 
     static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp);
     static LRESULT CALLBACK inspector_dispatch(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -52,7 +53,14 @@ private:
     void populate_sources(int selected);
     void update_controls();
     void read_options(Control changed);
-    void move_source(int delta);
+    bool setup_strip();
+    static LRESULT CALLBACK strip_dispatch(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    static LRESULT CALLBACK strip_button_dispatch(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    LRESULT strip_message(HWND list, UINT message, WPARAM wp, LPARAM lp);
+    void show_source_actions(int index);
+    void drag_source_to(POINT point);
+    void cancel_source_gesture();
+    void move_source(int from, int to);
     void remove_source();
     void source_menu(POINT where);
     void revert_source();
@@ -65,7 +73,7 @@ private:
     bool enter_annotation(Image image, bool transformed = false);
     bool enter_annotation(AnnotationCanvas canvas);
     bool applying_or_opening_editor() const;
-    void edit_source();
+    void edit_source(Work work = Work::AnnotateSource);
     void inspect(bool source);
     void queue_inspection();
     bool apply_annotation_image();
@@ -88,6 +96,13 @@ private:
     HWND canvas_{};
     HWND inspector_{};
     HWND status_{};
+    HWND card_edit_{}, card_remove_{};
+    int card_index_{-1};
+    struct SourceGesture {
+        int source{-1}, target{-1}, scroll_direction{};
+        POINT down{}, last{};
+        bool dragging{};
+    } gesture_;
     std::array<HWND, Last - Sources + 1> controls_{};
     std::array<HWND, Last - Sources + 1> labels_{};
     std::array<HWND, 4> headings_{};
@@ -108,6 +123,7 @@ private:
     using Prepared = std::shared_ptr<const PreparedCollageSource>;
     std::vector<Prepared> prepared_;
     std::vector<Prepared> loaded_;
+    Prepared pending_source_;
     CollageOptions options_;
     CollageText decoration_;
     std::array<COLORREF, 16> custom_colors_{};
@@ -123,6 +139,7 @@ private:
     std::shared_ptr<const EditedCollage> annotated_;
     std::shared_ptr<const EditedCollage> discarded_annotation_;
     std::optional<size_t> editing_source_;
+    HWND source_edit_trigger_{};
     double editing_scale_{1};
     Output after_apply_{Output::Apply};
     uint64_t revision_{};

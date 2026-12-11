@@ -3,6 +3,7 @@
 #include "core/geometry.hpp"
 
 #include <span>
+#include <stop_token>
 #include <vector>
 
 namespace wsnip {
@@ -23,8 +24,9 @@ public:
     const uint32_t* row(int y) const { return pixels_.data() + static_cast<size_t>(y) * width_; }
 
     Image crop(Rect region) const;
-    Image rotated_right() const;
-    void flip_horizontal();
+    Image rotated_right(std::stop_token stop = {}) const;
+    // A cancelled in-place flip leaves a partial result. Only pass a token on a disposable copy.
+    void flip_horizontal(std::stop_token stop = {});
     void make_opaque();
 
     static constexpr uint64_t max_pixels = 128ull * 1024 * 1024;

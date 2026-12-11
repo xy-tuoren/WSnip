@@ -70,6 +70,7 @@ add_library(wsnip_win STATIC
     src/win/collage_sources.cpp
     src/win/collage_jobs.cpp
     src/win/collage_studio.cpp
+    src/win/collage_strip.cpp
     src/win/collage_viewer.cpp
     src/win/color_card.cpp
     src/win/control_probe.cpp

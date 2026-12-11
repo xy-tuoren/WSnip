@@ -21,16 +21,19 @@ Image Image::crop(Rect region) const {
     return result;
 }
 
-Image Image::rotated_right() const {
+Image Image::rotated_right(std::stop_token stop) const {
+    if (stop.stop_requested()) return {};
     Image result(height_, width_);
-    for (int y = 0; y < height_; ++y)
+    for (int y = 0; y < height_; ++y) {
+        if (stop.stop_requested()) return {};
         for (int x = 0; x < width_; ++x)
             result.row(x)[height_ - 1 - y] = row(y)[x];
+    }
     return result;
 }
 
-void Image::flip_horizontal() {
-    for (int y = 0; y < height_; ++y)
+void Image::flip_horizontal(std::stop_token stop) {
+    for (int y = 0; y < height_ && !stop.stop_requested(); ++y)
         std::reverse(row(y), row(y) + width_);
 }
 

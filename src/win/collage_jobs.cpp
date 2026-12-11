@@ -18,6 +18,46 @@ size_t backing_bytes(const PreparedCollageSource& item) {
     return backing_bytes(item.source) + (item.original ? backing_bytes(item.original->source) : 0);
 }
 
+using SourcePtr = std::shared_ptr<const PreparedCollageSource>;
+
+bool replacement_fits(std::span<const SourcePtr> inputs, size_t index, uint64_t bytes) {
+    const auto& current = inputs[index];
+    const auto& original = current->original ? current->original : current;
+    bytes += backing_bytes(original->source);
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        if (i != index) bytes += backing_bytes(*inputs[i]);
+    }
+    return bytes <= source_bytes_limit;
+}
+
+SourcePtr edited_source(IWICImagingFactory& wic, const SourcePtr& current, std::shared_ptr<const Image> pixels,
+                        std::stop_token stop) {
+    CollageSource source{current->source.name, {}, std::move(pixels)};
+    auto next = prepare_collage_source(wic, std::move(source), stop);
+    if (next.preview.empty() || stop.stop_requested()) return {};
+    // Keep just the original and current versions, even after a series of edits.
+    next.original = current->original ? current->original : current;
+    return std::make_shared<const PreparedCollageSource>(std::move(next));
+}
+
+SourcePtr transform_source(IWICImagingFactory& wic, const SourcePtr& current, bool rotate, std::stop_token stop) {
+    Image image;
+    const Image* source = current->source.pixels.get();
+    if (!source) {
+        const auto size = current->size;
+        image = collage_source_pixels(wic, *current, {0, 0, size.x, size.y}, size, stop);
+        source = &image;
+    }
+    if (source->empty() || stop.stop_requested()) return {};
+    if (rotate) image = source->rotated_right(stop);
+    else {
+        if (source != &image) image = *source;
+        image.flip_horizontal(stop);
+    }
+    if (image.empty() || stop.stop_requested()) return {};
+    return edited_source(wic, current, std::make_shared<const Image>(std::move(image)), stop);
+}
+
 std::shared_ptr<const Image> bake_annotation(const AnnotationCanvas& canvas, std::stop_token stop) {
     if (!canvas.needs_render()) return canvas.base;
     Graphics graphics;
@@ -32,9 +72,9 @@ bool geometry_action(Output action) {
     return action == Output::Rotate || action == Output::Flip;
 }
 
-Image flip_collage(const Image& source) {
+Image flip_collage(const Image& source, std::stop_token stop) {
     Image result = source;
-    result.flip_horizontal();
+    result.flip_horizontal(stop);
     return result;
 }
 } // namespace
@@ -127,7 +167,8 @@ void CollageStudio::request_export(Work work, std::shared_ptr<const Image> baked
         }
     }
     if (work == Work::Inspect) { start_work(work, output_plan_); return; }
-    if (work == Work::AnnotateSource) status(L"正在读取素材…", L"Loading source image…");
+    if (source_transform(work)) status(L"正在变换素材…", L"Transforming source…");
+    else if (work == Work::AnnotateSource) status(L"正在读取素材…", L"Loading source image…");
     else status(L"正在生成高清拼图…", L"Rendering full-resolution collage…");
     start_work(work, output_plan_, std::move(path), format, {}, std::move(baked));
 }
@@ -142,6 +183,7 @@ void CollageStudio::start_work(Work work, CollagePlan plan, std::filesystem::pat
     worker_unreadable_ = 0;
     rendered_ = {};
     pending_annotation_.reset();
+    pending_source_.reset();
     shared_result_.reset();
     loaded_.clear();
     update_controls();
@@ -170,6 +212,11 @@ void CollageStudio::start_work(Work work, CollagePlan plan, std::filesystem::pat
                         if (input.preview.empty()) ++worker_unreadable_;
                         else loaded_.push_back(std::make_shared<const PreparedCollageSource>(std::move(input)));
                     }
+                } else if (source_transform(work) && target && *target < inputs.size()) {
+                    const auto& current = inputs[*target];
+                    const auto pixels = static_cast<uint64_t>(current->size.x) * current->size.y;
+                    if (pixels <= max_collage_pixels && replacement_fits(inputs, *target, pixels * sizeof(uint32_t)))
+                        pending_source_ = transform_source(*wic.Get(), current, work == Work::RotateSource, stop);
                 } else if ((work == Work::AnnotateSource || work == Work::Inspect) && target && *target < inputs.size()) {
                     const auto& input = *inputs[*target];
                     if (work == Work::Inspect && input.source.pixels) shared_result_ = input.source.pixels;
@@ -178,9 +225,10 @@ void CollageStudio::start_work(Work work, CollagePlan plan, std::filesystem::pat
                     auto pixels = bake_annotation(edit->canvas, stop);
                     if (pixels && !stop.stop_requested()) {
                         if (geometry_action(edit->action)) {
-                            rendered_ = edit->action == Output::Rotate ? pixels->rotated_right() : flip_collage(*pixels);
+                            rendered_ = edit->action == Output::Rotate ? pixels->rotated_right(stop) : flip_collage(*pixels, stop);
                         } else if (target) {
-                            shared_result_ = std::move(pixels);
+                            if (*target < inputs.size() && replacement_fits(inputs, *target, pixels->pixels().size_bytes()))
+                                pending_source_ = edited_source(*wic.Get(), inputs[*target], std::move(pixels), stop);
                         } else {
                             // Keep one full-size base. Only the fitted preview stays rasterized between exports.
                             const Point size{pixels->width(), pixels->height()};
@@ -237,6 +285,7 @@ void CollageStudio::start_work(Work work, CollagePlan plan, std::filesystem::pat
         work_ = Work::Idle;
         update_controls();
         if (work == Work::Inspect) viewer_.display({});
+        if (work == Work::AnnotateSource || work == Work::ApplyEdits || source_transform(work)) editing_source_.reset();
         status(L"无法启动拼图处理", L"Couldn't start the collage job");
     }
 }
@@ -251,10 +300,16 @@ void CollageStudio::settle_work() {
         return;
     }
     Work export_work = Work::Idle;
-    auto focus = editing_source_ ? EditSource : Annotate;
+    const auto focus = editing_source_ ? source_edit_trigger_ : control(Annotate);
     if (complete == Work::Inspect) {
         if (viewer_.window() && !cancelled && !inspect_pending_ && work_revision_ == revision_)
             viewer_.display(worker_failed_ ? nullptr : std::move(shared_result_));
+    } else if (source_transform(complete)) {
+        if (!cancelled && work_revision_ == revision_) {
+            if (!worker_failed_ && apply_annotation_image()) update_plan();
+            else status(L"无法变换素材，请检查图片文件和大小", L"Couldn't transform the source. Check the file and its size.");
+        }
+        editing_source_.reset();
     } else if (worker_failed_) {
         if (complete == Work::Annotate || complete == Work::AnnotateSource || complete == Work::ApplyEdits) editing_source_.reset();
         status(L"拼图处理失败", L"Couldn't process the collage");
@@ -313,24 +368,27 @@ void CollageStudio::settle_work() {
     loaded_.clear();
     rendered_ = {};
     pending_annotation_.reset();
+    pending_source_.reset();
     auto baked = std::exchange(shared_result_, nullptr);
     InvalidateRect(canvas_, nullptr, FALSE);
     update_controls();
-    if (complete == Work::ApplyEdits && !annotator_) SetFocus(control(focus));
+    if (complete == Work::ApplyEdits && !annotator_) SetFocus(focus);
+    if (source_transform(complete) && GetForegroundWindow() == window_) SetFocus(control(Sources));
     if (export_work != Work::Idle) request_export(export_work, std::move(baked));
     else dispatch_pending();
 }
 
 bool CollageStudio::applying_or_opening_editor() const {
-    return work_ == Work::Annotate || work_ == Work::AnnotateSource || work_ == Work::ApplyEdits;
+    return work_ == Work::Annotate || work_ == Work::AnnotateSource || work_ == Work::ApplyEdits || source_transform(work_);
 }
 
-void CollageStudio::edit_source() {
+void CollageStudio::edit_source(Work work) {
     if (!IsWindowEnabled(control(EditSource))) return;
     const auto index = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
     if (index < 0 || static_cast<size_t>(index) >= prepared_.size()) return;
     editing_source_ = static_cast<size_t>(index);
-    request_export(Work::AnnotateSource);
+    source_edit_trigger_ = GetFocus() == control(EditSource) ? control(EditSource) : control(Sources);
+    request_export(work);
 }
 
 void CollageStudio::inspect(bool source) {
@@ -357,41 +415,8 @@ void CollageStudio::queue_inspection() {
     dispatch_pending();
 }
 
-void CollageStudio::source_menu(POINT where) {
-    if (annotator_ || dialog_open_ || applying_or_opening_editor() || closing_) return;
-    const auto list = control(Sources);
-    if (where.x != -1 || where.y != -1) {
-        LVHITTESTINFO hit{where, 0, -1, 0, 0};
-        ScreenToClient(list, &hit.pt);
-        const int index = ListView_HitTest(list, &hit);
-        if (index < 0) return;
-        ListView_SetItemState(list, index, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-    } else {
-        RECT anchor{};
-        const int index = ListView_GetNextItem(list, -1, LVNI_SELECTED);
-        if (index < 0 || !ListView_GetItemRect(list, index, &anchor, LVIR_ICON)) return;
-        where = {anchor.left, anchor.bottom};
-        ClientToScreen(list, &where);
-    }
-    const int selected = ListView_GetNextItem(list, -1, LVNI_SELECTED);
-    if (selected < 0 || static_cast<size_t>(selected) >= prepared_.size()) return;
-    const auto menu = CreatePopupMenu();
-    if (!menu) return;
-    AppendMenuW(menu, MF_STRING | (IsWindowEnabled(control(EditSource)) ? 0 : MF_GRAYED), 1,
-                preferences_.label(L"标注素材…", L"Edit source…"));
-    AppendMenuW(menu, MF_STRING | (prepared_[selected]->original ? 0 : MF_GRAYED), 2,
-                preferences_.label(L"还原原图", L"Restore source"));
-    AppendMenuW(menu, MF_STRING | (IsWindowEnabled(canvas_) ? 0 : MF_GRAYED), 3,
-                preferences_.label(L"全尺寸预览\t空格", L"View full size\tSpace"));
-    const auto action = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, where.x, where.y, 0, window_, nullptr);
-    DestroyMenu(menu);
-    if (action == 1) edit_source();
-    else if (action == 2) revert_source();
-    else if (action == 3) inspect(true);
-}
-
 void CollageStudio::revert_source() {
-    if (closing_ || annotator_ || applying_or_opening_editor()) return;
+    if (closing_ || dialog_open_ || viewer_.window() || annotator_ || applying_or_opening_editor()) return;
     const int selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
     if (selected < 0 || static_cast<size_t>(selected) >= prepared_.size()) return;
     auto original = prepared_[selected]->original;
@@ -437,7 +462,7 @@ void CollageStudio::settle_annotation() {
         status(L"正在处理修改…", L"Processing edits…");
         start_work(Work::ApplyEdits, {}, {}, ImageFormat::PNG, std::move(edit));
     } else {
-        const auto focus = editing_source_ ? EditSource : Annotate;
+        const auto focus = editing_source_ ? source_edit_trigger_ : control(Annotate);
         if (edit && !editing_source_ && annotated_) {
             annotated_.reset();
             clear_annotation_backup();
@@ -446,7 +471,7 @@ void CollageStudio::settle_annotation() {
         editing_source_.reset();
         show_dimensions();
         update_controls();
-        SetFocus(control(focus));
+        SetFocus(focus);
         if (edit && edit->action == Output::Copy) request_export(Work::Copy);
         else if (edit && edit->action == Output::Pin) request_export(Work::Pin);
         else if (edit && (edit->action == Output::Save || edit->action == Output::SaveAs)) request_export(Work::Save);
@@ -462,20 +487,8 @@ bool CollageStudio::apply_annotation_image() {
         return true;
     }
     const auto index = *editing_source_;
-    if (index >= prepared_.size() || !shared_result_) return false;
-    const auto original = prepared_[index]->original ? prepared_[index]->original : prepared_[index];
-    auto bytes = shared_result_->pixels().size_bytes() + backing_bytes(original->source);
-    for (size_t i = 0; i < prepared_.size(); ++i) {
-        if (i != index) bytes += backing_bytes(*prepared_[i]);
-    }
-    if (bytes > source_bytes_limit) return false;
-    const auto wic = imaging_factory();
-    if (!wic) return false;
-    auto source = CollageSource{prepared_[index]->source.name, {}, std::move(shared_result_)};
-    auto input = prepare_collage_source(*wic.Get(), std::move(source));
-    if (input.preview.empty()) return false;
-    input.original = original;
-    prepared_[index] = std::make_shared<const PreparedCollageSource>(std::move(input));
+    if (index >= prepared_.size() || !pending_source_) return false;
+    prepared_[index] = std::move(pending_source_);
     stash_annotation();
     populate_sources(static_cast<int>(index));
     return true;
@@ -508,6 +521,7 @@ void CollageStudio::clear_annotation_backup() {
 void CollageStudio::close() {
     if (closing_) return;
     closing_ = true;
+    cancel_source_gesture();
     viewer_.close(false);
     ShowWindow(window_, SW_HIDE);
     if (worker_.joinable()) worker_.request_stop();

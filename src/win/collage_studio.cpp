@@ -99,8 +99,8 @@ bool CollageStudio::controls() {
     controls_[Inspect - Sources] = canvas_;
     if (!canvas_ || !SetWindowSubclass(canvas_, canvas_dispatch, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
     controls_[Sources - Sources] = build(WC_LISTVIEWW, preferences_.label(L"拼图素材（按拼接顺序）", L"Collage sources in order"),
-        WS_TABSTOP | LVS_ICON | LVS_AUTOARRANGE | LVS_ALIGNLEFT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | LVS_SHAREIMAGELISTS, Sources);
-    if (!control(Sources)) return false;
+        WS_TABSTOP | WS_CLIPCHILDREN | LVS_ICON | LVS_AUTOARRANGE | LVS_ALIGNLEFT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | LVS_SHAREIMAGELISTS, Sources);
+    if (!control(Sources) || !setup_strip()) return false;
     ListView_SetExtendedListViewStyle(control(Sources), LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
     DragAcceptFiles(window_, TRUE);
     for (const auto target : {canvas_, control(Sources)}) {
@@ -185,7 +185,8 @@ void CollageStudio::layout() {
     const int sidebar_width = std::min(units(270), std::max(units(190), width / 2));
     const int side_x = width - sidebar_width - edge;
     const int left_width = side_x - gap - edge;
-    const int strip_top = std::max(edge + units(100), height - units(166));
+    const int strip_height = units(86) + GetSystemMetricsForDpi(SM_CYHSCROLL, dpi_);
+    const int strip_top = std::max(edge + units(100), height - units(75) - strip_height);
     place(canvas_, edge, edge, left_width, strip_top - gap - edge);
     const int button_gap = units(4);
     const int single_button = std::max(1, (left_width - 4 * button_gap) / 5);
@@ -196,7 +197,7 @@ void CollageStudio::layout() {
         const int x = edge + add_button + button_gap + (id - Paste) * (other_button + button_gap);
         place(control(id), x, strip_top, other_button, units(26));
     }
-    place(control(Sources), edge, strip_top + units(30), left_width, units(91));
+    place(control(Sources), edge, strip_top + units(30), left_width, strip_height);
     ListView_SetIconSpacing(control(Sources), units(112), units(80));
     const int edit_width = units(89);
     const int after_annotate = edge + left_width - edit_width - gap;
@@ -290,6 +291,8 @@ void CollageStudio::fonts() {
         for (const auto hwnd : controls_) set(hwnd, normal);
         for (const auto hwnd : labels_) set(hwnd, normal);
         set(status_, normal);
+        set(card_edit_, normal);
+        set(card_remove_, normal);
         if (font_) DeleteObject(font_);
         font_ = normal;
     }
@@ -349,43 +352,6 @@ void CollageStudio::paint_canvas() {
     if (FAILED(target.EndDraw())) surface_.reset();
 }
 
-void CollageStudio::populate_sources(int selected) {
-    const auto list = control(Sources);
-    synchronizing_ = true;
-    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
-    ListView_DeleteAllItems(list);
-    ListView_SetImageList(list, nullptr, LVSIL_NORMAL);
-    if (thumbnails_) ImageList_Destroy(thumbnails_);
-    const Point size{units(104), units(55)};
-    thumbnails_ = ImageList_Create(size.x, size.y, ILC_COLOR32, static_cast<int>(prepared_.size()), 1);
-    for (int i = 0; i < static_cast<int>(prepared_.size()); ++i) {
-        const auto& input = *prepared_[static_cast<size_t>(i)];
-        const auto name = std::to_wstring(i + 1) + L". " + input.source.name;
-        LVITEMW row{};
-        row.mask = LVIF_TEXT | LVIF_IMAGE;
-        row.iItem = i;
-        row.iImage = I_IMAGENONE;
-        row.pszText = const_cast<wchar_t*>(name.c_str());
-        if (thumbnails_) {
-            if (const auto thumbnail = fit_thumbnail_bitmap(input.preview, size)) {
-                row.iImage = ImageList_Add(thumbnails_, thumbnail, nullptr);
-                DeleteObject(thumbnail);
-            }
-        }
-        ListView_InsertItem(list, &row);
-    }
-    if (thumbnails_) ListView_SetImageList(list, thumbnails_, LVSIL_NORMAL);
-    ListView_Arrange(list, LVA_DEFAULT);
-    if (selected >= 0 && selected < static_cast<int>(prepared_.size())) {
-        ListView_SetItemState(list, selected, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-        ListView_EnsureVisible(list, selected, FALSE);
-    }
-    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
-    synchronizing_ = false;
-    InvalidateRect(list, nullptr, TRUE);
-    update_controls();
-}
-
 void CollageStudio::update_controls() {
     if (!status_ || synchronizing_) return;
     const auto selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
@@ -407,34 +373,12 @@ void CollageStudio::update_controls() {
     for (auto id : {Copy, PinResult, Save, Annotate}) EnableWindow(control(id), ready);
     EnableWindow(canvas_, ready || work_ == Work::Inspect);
     EnableWindow(control(EditSource), ready && editable && selected >= 0);
+    EnableWindow(card_edit_, ready && card_index_ >= 0);
     EnableWindow(control(ResetEdits), ready && (annotated_ || discarded_annotation_));
     ShowWindow(control(EditSource), !annotator_ ? SW_SHOWNA : SW_HIDE);
     SetWindowTextW(control(ResetEdits), annotated_ ? preferences_.label(L"清除标注", L"Clear edits") :
                                                   preferences_.label(L"恢复标注", L"Restore edits"));
     ShowWindow(control(ResetEdits), !annotator_ && (annotated_ || discarded_annotation_) ? SW_SHOWNA : SW_HIDE);
-}
-
-void CollageStudio::move_source(int delta) {
-    if (applying_or_opening_editor()) return;
-    const auto selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
-    const auto target = selected + delta;
-    if (selected < 0 || target < 0 || target >= static_cast<int>(prepared_.size())) return;
-    stash_annotation();
-    std::swap(prepared_[static_cast<size_t>(selected)], prepared_[static_cast<size_t>(target)]);
-    populate_sources(target);
-    update_plan();
-    dispatch_pending();
-}
-
-void CollageStudio::remove_source() {
-    if (applying_or_opening_editor()) return;
-    const auto selected = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
-    if (selected < 0 || selected >= static_cast<int>(prepared_.size())) return;
-    stash_annotation();
-    prepared_.erase(prepared_.begin() + selected);
-    populate_sources(std::min(selected, static_cast<int>(prepared_.size()) - 1));
-    update_plan();
-    dispatch_pending();
 }
 
 void CollageStudio::add_files(std::span<const std::filesystem::path> paths) {
@@ -594,13 +538,28 @@ void CollageStudio::update_plan() {
 bool CollageStudio::route(MSG& message) {
     if (viewer_.window()) return viewer_.route(message);
     if (!window_ || closing_ || annotator_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    if (message.hwnd == control(Sources) && gesture_.source < 0) {
+        if (message.wParam == VK_APPS && (message.message == WM_KEYDOWN || message.message == WM_KEYUP)) {
+            if (message.message == WM_KEYUP) source_menu({-1, -1});
+            return true;
+        }
+        if (message.wParam == VK_F10 && (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) && GetKeyState(VK_SHIFT) < 0) {
+            if (!(message.lParam & (1LL << 30))) source_menu({-1, -1});
+            return true;
+        }
+    }
     if (message.message == WM_KEYDOWN) {
+        if (gesture_.source >= 0) {
+            if (message.wParam == VK_ESCAPE) cancel_source_gesture();
+            return true;
+        }
         if (message.wParam == VK_ESCAPE && SendMessageW(GetFocus(), CB_GETDROPPEDSTATE, 0, 0) <= 0) { close(); return true; }
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'S') { request_export(Work::Save); return true; }
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'E') { request_export(Work::Annotate); return true; }
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'V' && message.hwnd != control(Gap) &&
             message.hwnd != control(Margin) && message.hwnd != control(Radius) && message.hwnd != control(WatermarkText)) { paste_sources(); return true; }
         if ((message.wParam == VK_SPACE || message.wParam == VK_RETURN) && message.hwnd == canvas_) { inspect(false); return true; }
+        if (message.wParam == VK_RETURN && message.hwnd == control(Sources)) { edit_source(); return true; }
         if (message.wParam == VK_SPACE && message.hwnd == control(Sources)) { inspect(true); return true; }
         if (message.wParam == VK_DELETE && message.hwnd == control(Sources)) { remove_source(); return true; }
     }
@@ -691,7 +650,6 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
         const auto* notification = reinterpret_cast<const NMHDR*>(lp);
         if (notification && notification->hwndFrom == control(Sources)) {
             if (notification->code == LVN_ITEMCHANGED) update_controls();
-            else if (notification->code == NM_DBLCLK) edit_source();
         }
         return 0;
     }
@@ -713,8 +671,11 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
             case Add: choose_files(); break;
             case Paste: paste_sources(); break;
             case Remove: remove_source(); break;
-            case Earlier: move_source(-1); break;
-            case Later: move_source(1); break;
+            case Earlier: case Later: {
+                const int from = ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED);
+                move_source(from, from + (id == Earlier ? -1 : 1));
+                break;
+            }
             case Shadow: read_options(id); break;
             case CustomColor: choose_custom_color(); break;
             case Copy: request_export(Work::Copy); break;
