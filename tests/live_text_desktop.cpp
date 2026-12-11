@@ -114,6 +114,18 @@ COLORREF composited_pixel(Point p) {
     return RGB(value >> 16, value >> 8, value);
 }
 
+template<class Predicate>
+COLORREF await_composited_pixel(Point point, Predicate matches, const char* failure) {
+    // A hosted desktop can take several presentation frames to expose a new layered window.
+    const auto deadline = GetTickCount64() + 1200;
+    do {
+        const auto pixel = composited_pixel(point);
+        if (matches(pixel)) return pixel;
+        pump(20);
+    } while (GetTickCount64() < deadline);
+    throw std::runtime_error(failure);
+}
+
 void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     const Rect place{188, 174, 428, 338};
     Image image(place.width(), place.height(), 0xff914630u);
@@ -150,26 +162,15 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     RECT frame{};
     GetWindowRect(pin.window(), &frame);
     require(rect(frame) == place, "Glow leaves the pin's original pixel rectangle unchanged");
-    const auto idle = composited_pixel(near_left);
-    require(idle != backdrop, "Idle glow is visible just outside the image");
+    const auto idle = await_composited_pixel(near_left, [&](COLORREF pixel) { return pixel != backdrop; },
+                                             "Idle glow is visible just outside the image");
     require(hit_band(near_left), "The outer four DIP take resize input");
     require(window_at(far_left) == far_target, "The glow beyond the resize band stays click-through");
     require(window_at({place.left, place.top}) == corner_target, "A transparent corner outside the round grip stays click-through");
     const auto interior = center(place);
-    const auto direct_dc = GetDC(nullptr);
-    const auto direct = direct_dc ? GetPixel(direct_dc, interior.x, interior.y) : CLR_INVALID;
-    if (direct_dc) ReleaseDC(nullptr, direct_dc);
     constexpr auto burgundy = RGB(145, 70, 48);
-    const auto settle_interior = GetTickCount64() + 700;
-    UpdateWindow(pin.window());
-    auto composed = composited_pixel(interior);
-    while (composed != burgundy && GetTickCount64() < settle_interior) {
-        pump(20);
-        composed = composited_pixel(interior);
-    }
-    std::printf("Pin interior pixels: GDI=%06lx CAPTUREBLT=%06lx expected=%06lx hit_pin=%d\n",
-                direct, composed, burgundy, window_at(interior) == pin.window());
-    require(composed == RGB(145, 70, 48), "Glow leaves interior image pixels untouched");
+    await_composited_pixel(interior, [=](COLORREF pixel) { return pixel == burgundy; },
+                           "Glow leaves interior image pixels untouched");
 
     for (const int dpi : {96, 144}) {
         const auto bounds = place.offset(-500, -500);
@@ -214,8 +215,9 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     SetWindowPos(pin.window(), nullptr, place.left, place.top, place.width(), place.height(), SWP_NOACTIVATE | SWP_NOZORDER);
 
     move(center(place));
-    const auto active = composited_pixel(near_left);
-    require(active != idle && (high_contrast() || GetBValue(active) > GetRValue(active)), "Hover changes the idle edge to blue");
+    const auto active = await_composited_pixel(near_left, [&](COLORREF pixel) {
+        return pixel != idle && (high_contrast() || GetBValue(pixel) > GetRValue(pixel));
+    }, "Hover changes the idle edge to blue");
     require(GetForegroundWindow() == host, "Glow and hover tools preserve foreground focus");
     BYTE previous[256]{};
     require(GetKeyboardState(previous) != FALSE, "Read fixture's thread keyboard state");
@@ -231,8 +233,9 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
 
     pin.set_passthrough(true);
     pump(60);
-    const auto ghost = composited_pixel(near_left);
-    require(high_contrast() ? ghost != backdrop : (ghost != active && GetBValue(ghost) > GetRValue(ghost)), "Click-through mode keeps a softer blue outline");
+    await_composited_pixel(near_left, [&](COLORREF pixel) {
+        return high_contrast() ? pixel != backdrop : pixel != active && GetBValue(pixel) > GetRValue(pixel);
+    }, "Click-through mode keeps a softer blue outline");
     require(window_at(center(place)) == center_target && window_at(near_left) == near_target,
             "Click-through releases the image and resize band to the window below");
     pin.show(false);

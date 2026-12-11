@@ -34,8 +34,13 @@ struct ContextTravel {
 std::vector<uint64_t> context_landmarks(const Image& image, Rect body);
 std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming,
                                             PanelInsets known = {}, bool first_move = false);
-std::optional<Match> context_bar_alignment(const ContextSample& previous, const Image& incoming, Margins fixed,
-                                            bool detect_fixed);
+struct ContextBarTravel {
+    Margins fixed;
+    ContextTravel travel;
+};
+
+std::optional<ContextBarTravel> context_bar_travel(const ContextSample& previous, const Image& incoming, Margins fixed,
+                                                   bool detect_fixed, std::optional<int> proposed, bool& conflicting);
 Rect moving_context_rows(const ContextSample& previous, const Image& incoming, int dy, PanelInsets excluded);
 bool context_body_changed(const Image& previous, const Image& incoming, Rect body);
 } // namespace scroll_detail
