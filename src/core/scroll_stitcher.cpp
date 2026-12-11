@@ -127,8 +127,11 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
         if (same_geometry) {
             if (position_ == prior_position && !context_->moving_rows.empty()) {
                 edge_body = context_->edge_body;
-                if ((position_ == span_.first || position_ == span_.last) &&
-                    scroll_detail::context_body_changed(context_->image, capture, edge_body)) ++edge_revision_;
+                if ((edge_push_ || position_ == span_.first || position_ == span_.last) &&
+                    scroll_detail::context_body_changed(context_->image, capture, edge_body)) {
+                    ++edge_revision_;
+                    cancel_edge_push();
+                }
                 // The strip can stay put while a menu or a loading indicator changes
                 // the pixels outside it. Keep only the extension still visible.
                 moving_rows = selected;
@@ -231,10 +234,12 @@ bool ScrollStitcher::fits_output(int length) const {
 void ScrollStitcher::note_edge_alignment(ScrollStep step) {
     const bool aligned = step != ScrollStep::LostOverlap && step != ScrollStep::Limit;
     if (aligned != edge_aligned_) ++edge_revision_;
+    if (!aligned) cancel_edge_push();
     edge_aligned_ = aligned;
 }
 
 void ScrollStitcher::reset_context() {
+    cancel_edge_push();
     if (!context_ && !undo_context_) return;
     context_.reset();
     undo_context_.reset();
@@ -253,15 +258,57 @@ std::optional<ScrollStitcher::EdgeMark> ScrollStitcher::edge_mark(ScrollEdge edg
 }
 
 bool ScrollStitcher::confirm_edge(EdgeMark mark) {
-    if (edge_mark(mark.edge) != mark) return false;
+    return edge_mark(mark.edge) == mark && confirm_current_edge(mark.edge, 0);
+}
+
+bool ScrollStitcher::begin_edge_push(ScrollEdge edge) {
+    cancel_edge_push();
+    const auto mark = edge_mark(edge);
+    if (!mark) return false;
+    edge_push_ = EdgePush{*mark, edge == ScrollEdge::Start ? span_.last : span_.first, {}};
+    return true;
+}
+
+ScrollStitcher::EdgeCheck ScrollStitcher::check_edge_push() {
+    if (!edge_push_) return EdgeCheck::Stale;
+    auto& push = *edge_push_;
+    const auto edge = push.start.edge;
+    const bool start = edge == ScrollEdge::Start;
+    const int extent = start ? span_.first : span_.last;
+    const int growth = start ? push.start.position - extent : extent - push.start.position;
+    const int retreat = start ? position_ - extent : extent - position_;
+    const int opposite = start ? span_.last : span_.first;
+    const int allowance = context_ ? context_->image.height() / 3 : 0;
+    if (!allowance || opposite != push.opposite_extent || growth > allowance || retreat > allowance ||
+        (start ? reached_start_ : reached_end_).confirmed || (!growth && edge_revision_ != push.start.revision)) {
+        cancel_edge_push();
+        return EdgeCheck::Stale;
+    }
+    // Forward movement followed by a pause is ordinary scrolling. A rebound
+    // must retreat from the furthest verified position and then settle.
+    if (growth && !retreat) {
+        push.settled_revision.reset();
+        return EdgeCheck::Waiting;
+    }
+    if (push.settled_revision != edge_revision_) {
+        push.settled_revision = edge_revision_;
+        return EdgeCheck::Waiting;
+    }
+    cancel_edge_push();
+    return confirm_current_edge(edge, retreat) ? EdgeCheck::Reached : EdgeCheck::Stale;
+}
+
+bool ScrollStitcher::confirm_current_edge(ScrollEdge edge, int retreat) {
+    if (!context_ || context_->position != position_ || context_->moving_rows.empty()) return false;
     const auto& context = *context_;
-    const auto area = mark.edge == ScrollEdge::Start
+    const auto area = edge == ScrollEdge::Start
         ? Rect{0, context.moving_rows.top, width_, context.selection.top}
         : Rect{0, context.selection.bottom, width_, context.moving_rows.bottom};
-    if (!area.empty() && !fits_output(output_length() + area.height())) return false;
-    auto& reached = mark.edge == ScrollEdge::Start ? reached_start_ : reached_end_;
+    if (!fits_output(output_length() - retreat + area.height())) return false;
+    if (retreat) trim_rebound(edge);
+    auto& reached = edge == ScrollEdge::Start ? reached_start_ : reached_end_;
     reached.extra = context.image.crop(area);
-    if (mark.edge == ScrollEdge::End && !reached.extra.empty()) {
+    if (edge == ScrollEdge::End && !reached.extra.empty()) {
         // A fixed directory is rendered once in the body. The extra tail
         // continues its background instead of repeating its last links.
         for (const auto& fill : panels_.tail_fill(span_.last + height_)) {
@@ -274,6 +321,22 @@ bool ScrollStitcher::confirm_edge(EdgeMark mark) {
     }
     reached.confirmed = true;
     return true;
+}
+
+void ScrollStitcher::trim_rebound(ScrollEdge edge) {
+    const bool start = edge == ScrollEdge::Start;
+    if (start) span_.first = position_;
+    else span_.last = position_;
+    // A whole overshoot strip is never an undo stop. If an append crosses
+    // the settled edge, its valid prefix still belongs to that undo step.
+    while (!undo_.empty()) {
+        const auto& saved = undo_.back();
+        if (start ? saved.span.first > position_ : saved.span.last < position_) break;
+        undo_panel_bytes_ -= saved.retained_panel_bytes;
+        undo_.pop_back();
+    }
+    undo_context_.reset();
+    retain_body_span();
 }
 
 std::optional<ScrollEdge> ScrollStitcher::reached_edge() const {
@@ -554,8 +617,18 @@ Image ScrollStitcher::known_frame(int offset) const {
     return output;
 }
 
+void ScrollStitcher::retain_body_span() {
+    const Rect retained{0, span_.first + fixed_.top, width_, span_.last + height_ - fixed_.bottom};
+    crop_body(retained.top, retained.bottom);
+    for (auto& hole : obscured_) hole = intersect(hole, retained);
+    std::erase_if(obscured_, [](Rect hole) { return hole.empty(); });
+    for (auto& strip : recent_strips_) strip.added = intersect(strip.added, retained);
+    std::erase_if(recent_strips_, [](const CapturedStrip& strip) { return strip.added.empty(); });
+}
+
 bool ScrollStitcher::undo() {
     if (undo_.empty()) return false;
+    cancel_edge_push();
     const auto retained_span = undo_.back().span;
     if (retained_span.first != span_.first) reached_start_ = {};
     if (retained_span.last != span_.last) reached_end_ = {};
@@ -564,12 +637,7 @@ bool ScrollStitcher::undo() {
     panels_.restore(std::move(undo_.back().panels));
     undo_panel_bytes_ -= undo_.back().retained_panel_bytes;
     undo_.pop_back();
-    const Rect retained{0, span_.first + fixed_.top, width_, span_.last + height_ - fixed_.bottom};
-    crop_body(retained.top, retained.bottom);
-    for (auto& hole : obscured_) hole = intersect(hole, retained);
-    std::erase_if(obscured_, [](Rect hole) { return hole.empty(); });
-    for (auto& strip : recent_strips_) strip.added = intersect(strip.added, retained);
-    std::erase_if(recent_strips_, [](const CapturedStrip& strip) { return strip.added.empty(); });
+    retain_body_span();
     floating_overlays_.clear();
     position_ = std::clamp(position_, span_.first, span_.last);
     previous_visible_top_ = fixed_.top;
