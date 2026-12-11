@@ -228,7 +228,8 @@ int run_fixture(bool pointer_only) {
 
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    if (argc == 2 && std::wstring_view(argv[1]) == L"--without-pointer") return run_fixture(true);
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--without-pointer")
+        return GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0) ? run_fixture(true) : 77;
     if (argc > 1) {
         std::wstring command(argv[1]);
         for (int i = 2; i < argc; ++i) {

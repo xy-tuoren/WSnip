@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 window and region capture diagnostics
+name: Windows 11 ARM64 full foreground regression
 on:
   workflow_dispatch:
 permissions:
@@ -29,38 +29,34 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure WSnip.' }
           & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64 -DCMAKE_CXX_FLAGS=/MP
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure the foreground test launcher.' }
-      - name: Build native capture tests and the foreground launcher
+      - name: Build WSnip, tests, and the foreground launcher
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel --target WSnipWindowCaptureTests WSnipHdrTests
+          cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
-      - name: Compare capture on both input desktops
+      - name: Execute the desktop tests with a clean input desktop
         shell: pwsh
         run: |
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
-          $window = (Resolve-Path 'build/Release/WSnipWindowCaptureTests.exe').Path
-          $hdr = (Resolve-Path 'build/Release/WSnipHdrTests.exe').Path
+          $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
-          $results = [ordered]@{}
-          foreach ($desktop in @('default', 'isolated')) {
-            foreach ($test in @('window', 'pointer', 'fp16-monitor')) {
-              $command = if ($test -eq 'fp16-monitor') { $hdr } else { $window }
-              $arguments = if ($test -eq 'pointer') { @('--without-pointer') } elseif ($test -eq 'fp16-monitor') { @('--desktop') } else { @() }
-              $case = "$desktop/$test"
-              Write-Host "Testing $case"
-              if ($desktop -eq 'default') {
-                & $command @arguments
-                $results[$case] = $LASTEXITCODE
-              } else {
-                if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
-                & $launcher $command @arguments
-                $results[$case] = $LASTEXITCODE
-                if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
-              }
-              Write-Host "$case exit=$($results[$case])"
-            }
+          $common = @('--test-dir', 'build', '--build-config', 'Release', '--parallel', '1', '--no-tests=error')
+          $catalog = & $ctest @common -L desktop --show-only=json-v1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $catalog.tests.Count -eq 0) { throw 'No desktop tests registered.' }
+          $report = [ordered]@{}
+          foreach ($test in $catalog.tests) {
+            $name = $test.name
+            if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
+            Write-Host "::group::$name"
+            & $launcher $ctest @common -R "^$name$" --verbose
+            $report[$name] = $LASTEXITCODE
+            if (Test-Path -LiteralPath foreground-tests.log) {
+              Get-Content -LiteralPath foreground-tests.log
+              if (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped') { $report[$name] = 77 }
+            } else { $report[$name] = -1 }
+            Write-Host "::endgroup::"
           }
-          $results | ConvertTo-Json
-          if ($results.Values -ne 0) { throw 'One or more capture checks failed.' }
+          $report | ConvertTo-Json
+          if ($report.Values -ne 0) { throw 'The full foreground matrix contains failed or skipped tests.' }
