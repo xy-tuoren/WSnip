@@ -21,6 +21,7 @@ class ScrollPanels {
         Image pixels;
         std::vector<uint32_t> fill;
         int card_top{};
+        std::optional<int> paint_height{};
     };
     struct Panel {
         std::shared_ptr<const Anchor> anchor;
@@ -30,16 +31,22 @@ class ScrollPanels {
         int head_top{};
         std::optional<int> document_top{};
         bool keep_card_at_end{};
+        std::optional<int> head_paint_height{};
     };
     struct Candidate {
         PanelGap gap;
         Rect region;
         int anchor_top;
         Image pixels;
+        std::vector<uint32_t> below;
     };
 
 public:
     using Snapshot = std::array<Panel, 2>;
+    // Screen rows immediately below the selection, when available.
+    struct BoundaryRows {
+        std::span<const uint32_t> previous, current;
+    };
     struct Row {
         int x{};
         std::span<const uint32_t> pixels;
@@ -49,10 +56,11 @@ public:
     void restore(Snapshot snapshot);
     void clear_candidates() { pending_ = {}; }
     void observe(const Frame& previous, const Frame& current, Margins fixed, const PanelGaps& gaps,
-                 int previous_position, int position, Rect old_body, Rect body, const std::map<int, Image>& strips);
+                 int previous_position, int position, Rect old_body, Rect body, const std::map<int, Image>& strips,
+                 BoundaryRows boundary);
     std::optional<PanelInsets> context_insets(const Image& capture, Rect selection, int first) const;
     void observe_context(const Frame& previous, const Frame& current, int previous_position, int position,
-                         std::optional<int> new_head, PanelInsets verified);
+                         std::optional<int> new_head, PanelInsets verified, BoundaryRows boundary);
     PanelInsets insets(int width, int first, int end) const;
     PanelInsets repair_insets(int width, int first, int end) const;
     std::array<Row, 2> rows(int y, int body_top) const;
@@ -60,7 +68,8 @@ public:
     size_t replaced_head_bytes(const Snapshot& old) const;
 
 private:
-    static void remember_head(Panel& panel, const Image& previous, const Image& current, Rect area, int top);
+    static void remember_head(Panel& panel, const Image& previous, const Image& current, Rect area, int top,
+                              std::span<const uint32_t> below);
 
     Snapshot panels_;
     std::array<std::optional<Candidate>, 2> pending_;

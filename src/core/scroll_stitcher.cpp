@@ -97,9 +97,11 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
     const bool same_geometry = context_ && context_->position == position_;
     const auto prior_position = position_;
     const bool prior_aligned = edge_aligned_;
+    const bool can_verify_context = same_geometry && !fixed_.top && !fixed_.bottom && floating_overlays_.empty();
+    const bool same_selection = can_verify_context &&
+        equal_rows(context_->image.row(selected.top), pixels.row(0), selected.width() * selected.height());
     std::optional<scroll_detail::ContextTravel> travel;
-    if (same_geometry && !fixed_.top && !fixed_.bottom && floating_overlays_.empty() &&
-        !equal_rows(context_->image.row(selected.top), pixels.row(0), selected.width() * selected.height())) {
+    if (can_verify_context && !same_selection) {
         if (const auto insets = panels_.context_insets(context_->image, selected, position_)) {
             bool unresolved = false;
             if (!insets->left && !insets->right)
@@ -111,9 +113,12 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
             if (!travel) travel = scroll_detail::context_travel(*context_, capture, *insets, span_.first == span_.last);
         }
     }
-    const auto step = travel ? commit(Frame(std::move(pixels)), position_ + travel->dy, nullptr, &*travel)
+    const auto step = travel ? commit(Frame(std::move(pixels)), position_ + travel->dy, nullptr, &*travel, &capture)
                              : ingest_selection(std::move(pixels), same_geometry ? &capture : nullptr);
     note_edge_alignment(step);
+    // On the first wheel, rows outside the selection may repaint first. Keep
+    // the starting context until the selected rows confirm an actual move.
+    if (same_selection && !has_scrolled_ && (step == ScrollStep::Unchanged || step == ScrollStep::Revisited)) return step;
     if (step != ScrollStep::LostOverlap && step != ScrollStep::Limit) {
         if (travel) lost_.reset();
         const auto gutters = travel ? travel->gutters : same_geometry && step == ScrollStep::Unchanged
@@ -179,6 +184,19 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
         if (lost_) { lost_.reset(); return ScrollStep::Revisited; }
         return ScrollStep::Unchanged;
     }
+    // A caret in a verified fixed bar can be the only changed column. The
+    // document still identifies this viewport even if that column is blank.
+    if (edge_aligned_ && !previous_is_reconstructed_ && (fixed_.top || fixed_.bottom)) {
+        const int end = height_ - fixed_.bottom;
+        if (equal_rows(pixels.row(fixed_.top), previous_->image.row(fixed_.top), width_ * (end - fixed_.top))) {
+            int textured_rows = 0;
+            for (int y = fixed_.top; y < end; ++y) {
+                const auto& row = previous_->rows[y];
+                const bool textured = std::any_of(row.begin(), row.end(), [](const auto& band) { return band.range >= 20; });
+                if (textured && ++textured_rows == 4) return ScrollStep::Unchanged;
+            }
+        }
+    }
     // The selection can be unchanged while the pixels needed to verify it reappear outside it.
     if (!capture && lost_ && equal_rows(pixels.pixels().data(), lost_->frame.image.pixels().data(), width_ * height_))
         return ScrollStep::LostOverlap;
@@ -213,7 +231,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
         if (initial_span && next->displacement && (next->fixed.top || next->fixed.bottom)) configure_margins(next->fixed);
         const auto offset = position_ + next->displacement;
         lost_.reset();
-        return commit(std::move(current), offset, &*next);
+        return commit(std::move(current), offset, &*next, nullptr, capture);
     }
     const auto known = find_revisit(current);
     if (known.offset) {
@@ -428,7 +446,7 @@ std::optional<ScrollEdge> ScrollStitcher::reached_edge() const {
 }
 
 ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::Match* alignment,
-                                  scroll_detail::ContextTravel* travel) {
+                                  scroll_detail::ContextTravel* travel, const Image* capture) {
     const Image* gap = travel && !travel->gap.empty() ? &travel->gap : nullptr;
     const int first = std::min(span_.first, offset), last = std::max(span_.last, offset);
     if (exceeds_limit(offset)) return ScrollStep::Limit;
@@ -475,12 +493,21 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         strips_.emplace(old_end, new_rows(old_end, last + body_end));
         remember_strip(offset, old_end, last + body_end);
     }
+    scroll_detail::ScrollPanels::BoundaryRows boundary{};
+    if (capture && context_ && !fixed_.bottom && !previous_is_reconstructed_) {
+        const int row = context_->selection.bottom;
+        if (row < capture->height()) {
+            const auto width = static_cast<size_t>(width_);
+            boundary = {{context_->image.row(row), width}, {capture->row(row), width}};
+        }
+    }
     if (travel && (travel->panels.left || travel->panels.right)) {
         panels_.observe_context(*previous_, frame, position_, offset, first < span_.first ? std::optional(first) : std::nullopt,
-                                travel->panels);
+                                travel->panels, boundary);
     } else {
         panels_.observe(*previous_, frame, fixed_, alignment ? alignment->panels : scroll_detail::PanelGaps{}, position_, offset,
-                        {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end}, strips_);
+                        {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end},
+                        strips_, boundary);
     }
     if (extends) {
         // Old directory copies share their pixels until the sidebar in the first viewport changes.

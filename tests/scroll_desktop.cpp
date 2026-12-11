@@ -335,14 +335,25 @@ void run(HWND window, Article& article, Rect selected) {
         move_to(window, article, origin + travel);
     };
     move(205);
-    require(await([&] { return IsWindowEnabled(undo); }, 1800), "first fling greater than the selected height was stitched");
+    if (!await([&] { return IsWindowEnabled(undo); }, 1800)) {
+        const char* layout = article.borderless ? "borderless directories" : article.directories ? "fixed directories" :
+                             article.tiled ? "striped margins" : "plain article";
+        wchar_t status[256]{};
+        GetWindowTextW(FindWindowExW(shot.window(), nullptr, L"STATIC", nullptr), status, static_cast<int>(std::size(status)));
+        std::fprintf(stderr, "First fling in %s reached article position %d, controls show %ls\n", layout, article.position, status);
+        throw std::runtime_error("first fling greater than the selected height was not stitched");
+    }
     SendMessageW(undo, BM_CLICK, 0, 0);
     pump(200);
     require(!IsWindowEnabled(undo), "one undo restores the entire starting selection");
     for (int travel : {0, 205, 278, 388, 278, 112, -52, -190}) move(travel);
     const auto result = pin(shot, article, selected);
     auto expected = article.pixels.crop({0, origin + selection_top - 190, width, origin + selection_top + 84 + 388});
-    if (article.directories) scroll_fixture::directories(expected, true, true, 0, 84, selection_top, article.borderless);
+    if (article.directories) {
+        // The lower edge is three rows into the next 18-row synthetic label.
+        constexpr int complete_labels = 81;
+        scroll_fixture::directories(expected, true, true, 0, complete_labels, selection_top, article.borderless);
+    }
     if (article.tiled) scroll_fixture::gutters(expected, origin + selection_top - 190, selection_top - 190);
     require(result.bounds() == expected.bounds(), "export covers the selected span in both directions");
     require(std::equal(expected.pixels().begin(), expected.pixels().end(), result.pixels().begin()),
