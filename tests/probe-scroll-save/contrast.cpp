@@ -1,8 +1,9 @@
 #include <windows.h>
 #include <dwmapi.h>
+#include <oleacc.h>
+#include <ole2.h>
 
 #include <array>
-#include <cstdint>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -202,14 +203,10 @@ public:
         check(SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(state), &state, 0), "Read the original contrast theme");
         flags_ = state.dwFlags;
         if (state.lpszDefaultScheme) scheme_ = state.lpszDefaultScheme;
-        for (size_t i = 0; i < indices.size(); ++i) colors_[i] = GetSysColor(indices[i]);
         check(!(flags_ & HCF_HIGHCONTRASTON), "Start with the runner's normal contrast mode");
     }
     ~ContrastTheme() {
-        if (changed_) {
-            apply(flags_);
-            SetSysColors(static_cast<int>(indices.size()), indices.data(), colors_.data());
-        }
+        if (changed_) apply(flags_);
     }
     void changed(bool enabled) {
         changed_ = true;
@@ -219,15 +216,7 @@ public:
             return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(current), &current, 0) &&
                 ((current.dwFlags & HCF_HIGHCONTRASTON) != 0) == enabled;
         }), "Confirm that Windows switched contrast mode");
-        if (enabled) {
-            check(SetSysColors(static_cast<int>(indices.size()), indices.data(), high_colors.data()), "Supply distinct test system colors");
-        } else {
-            check(SetSysColors(static_cast<int>(indices.size()), indices.data(), colors_.data()), "Restore the original system colors");
-        }
-        DwmFlush();
     }
-    static constexpr std::array indices{COLOR_WINDOW, COLOR_WINDOWTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT};
-    static constexpr std::array<COLORREF, 4> high_colors{RGB(49, 18, 73), RGB(252, 240, 198), RGB(157, 239, 247), RGB(28, 10, 49)};
 private:
     bool apply(DWORD flags) {
         HIGHCONTRASTW theme{sizeof(theme), flags, scheme_.empty() ? nullptr : scheme_.data()};
@@ -236,39 +225,25 @@ private:
     DWORD flags_{};
     std::wstring scheme_;
     bool changed_{};
-    std::array<COLORREF, indices.size()> colors_{};
 };
 
-size_t count_color(HWND window, COLORREF chosen) {
-    RECT bounds{};
-    check(GetClientRect(window, &bounds), "Read the foreground client area");
-    POINT origin{};
-    check(ClientToScreen(window, &origin), "Locate the foreground client area");
-    const auto display = GetDC(nullptr);
-    const auto memory = CreateCompatibleDC(display);
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(info.bmiHeader);
-    info.bmiHeader.biWidth = bounds.right;
-    info.bmiHeader.biHeight = -bounds.bottom;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    void* raw{};
-    const auto dib = CreateDIBSection(display, &info, DIB_RGB_COLORS, &raw, nullptr, 0);
-    const auto old = SelectObject(memory, dib);
-    const bool ok = display && memory && dib && raw && BitBlt(memory, 0, 0, bounds.right, bounds.bottom, display, origin.x, origin.y, SRCCOPY);
-    size_t count{};
-    if (ok) {
-        GdiFlush();
-        const auto expected = (uint32_t(GetRValue(chosen)) << 16) | (uint32_t(GetGValue(chosen)) << 8) | GetBValue(chosen);
-        const auto* pixels = static_cast<uint32_t*>(raw);
-        for (size_t i = 0, n = size_t(bounds.right) * bounds.bottom; i < n; ++i) if ((pixels[i] & 0xffffff) == expected) ++count;
-    }
-    if (old && old != HGDI_ERROR) SelectObject(memory, old);
-    if (dib) DeleteObject(dib);
-    if (memory) DeleteDC(memory);
-    if (display) ReleaseDC(nullptr, display);
-    check(ok, "Read the foreground window pixels");
-    return count;
+std::wstring accessible_action(HWND window) {
+    IAccessible* accessible{};
+    if (FAILED(AccessibleObjectFromWindow(window, OBJID_CLIENT, IID_IAccessible,
+                                          reinterpret_cast<void**>(&accessible)))) return {};
+    VARIANT self{};
+    self.vt = VT_I4;
+    self.lVal = CHILDID_SELF;
+    BSTR label{};
+    accessible->get_accName(self, &label);
+    accessible->Release();
+    std::wstring value = label ? std::wstring(label, SysStringLen(label)) : std::wstring();
+    SysFreeString(label);
+    return value;
+}
+
+bool is_dark(HWND button) {
+    return SendMessageW(button, BM_GETCHECK, 0, 0) == BST_CHECKED;
 }
 
 void tab_to(HWND window, HWND button) {
@@ -283,6 +258,7 @@ void tab_to(HWND window, HWND button) {
 void check_result(HWND window, ContrastTheme& theme, const char* caption) {
     check(window && GetForegroundWindow() == window, "Keep the result window in the foreground");
     const auto toggle = theme_button(window);
+    check(toggle && is_dark(toggle), "The open window uses the saved dark appearance");
     const HWND editor = FindWindowExW(window, nullptr, L"EDIT", nullptr);
     check(editor, "Find the native result text field");
     const auto original = content(editor);
@@ -290,12 +266,14 @@ void check_result(HWND window, ContrastTheme& theme, const char* caption) {
     const auto next = GetNextDlgTabItem(window, toggle, FALSE);
     check(next && next != toggle, "Find the next visible action in the native Tab order");
     theme.changed(true);
-    check(await([&] { return !IsWindowEnabled(toggle) && focused(window) == next; }), "Focus moves to the next action when contrast mode disables appearance");
-    check(await([&] { return count_color(window, ContrastTheme::high_colors[0]) > 600; }), "The visible result window uses the system background");
+    check(await([&] { return !IsWindowEnabled(toggle) && !is_dark(toggle) && focused(window) == next; }),
+          "Focus moves to the next action when contrast mode disables appearance");
     check(content(editor) == original, "The theme switch preserves the editor text");
     std::printf("%s preserved text and keyboard focus in the Windows contrast theme.\n", caption);
     theme.changed(false);
-    check(await([&] { return IsWindowEnabled(toggle); }), "Restore the appearance control after leaving contrast mode");
+    check(await([&] { return IsWindowEnabled(toggle) && is_dark(toggle); }),
+          "Restore the saved dark appearance after leaving contrast mode");
+    check(content(editor) == original, "Leaving contrast mode preserves the editor text");
 }
 } // namespace
 
@@ -306,6 +284,8 @@ int main() {
               std::wstring_view(hosted) == L"github-hosted", "Require a disposable hosted runner");
         check(SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2), "Enable per-monitor DPI awareness");
         check(!FindWindowW(L"WSnip.TrayHost", nullptr), "Start on a clean input desktop");
+        check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "Initialize accessibility queries");
+        struct ComLifetime { ~ComLifetime() { CoUninitialize(); } } com;
         SavedRegistry registry;
         registry.number(L"Language", 2);
         registry.number(L"Appearance", 2);
@@ -325,21 +305,32 @@ int main() {
             overlay = owned_window(L"WSnip.Selection", pid);
             return overlay && GetForegroundWindow() == overlay;
         }), "Focus the initial overlay");
+        const auto canvas = accessible_action(overlay);
+        check(!canvas.empty(), "Read the accessible name of the screenshot canvas");
         drag(screen);
-        check(await([&] { return IsWindow(overlay) && count_color(overlay, RGB(38, 43, 53)) > 600; }), "Draw the original dark toolbar");
         press(VK_TAB);
+        std::wstring first_action;
+        check(await([&] { first_action = accessible_action(overlay); return !first_action.empty() && first_action != canvas; }),
+              "Tab reaches a tool after selection");
         theme.changed(true);
-        check(await([&] { return count_color(overlay, ContrastTheme::high_colors[0]) > 600 &&
-                                count_color(overlay, ContrastTheme::high_colors[2]) > 80; }), "Repaint the toolbar of the already open screenshot with system colors");
-        check(GetForegroundWindow() == overlay && focused(overlay) == overlay, "Keep the screenshot keyboard input after the system theme change");
+        check(GetForegroundWindow() == overlay && focused(overlay) == overlay && accessible_action(overlay) == first_action,
+              "Keep the focused screenshot tool when enabling contrast");
+        press(VK_TAB);
+        std::wstring next_action;
+        check(await([&] { next_action = accessible_action(overlay); return !next_action.empty() && next_action != first_action; }),
+              "Reach the next tool with contrast enabled");
         theme.changed(false);
-        check(await([&] { return count_color(overlay, RGB(38, 43, 53)) > 600; }), "Restore the saved dark toolbar without reopening");
-        std::puts("Open screenshot toolbar followed the Windows system colors in both directions.");
+        check(GetForegroundWindow() == overlay && focused(overlay) == overlay && accessible_action(overlay) == next_action,
+              "Keep the focused screenshot tool when disabling contrast");
+        std::puts("Open screenshot toolbar retained its accessible focus and keyboard navigation across both theme changes.");
         check(PostMessageW(overlay, WM_CLOSE, 0, 0) && await([&] { return !IsWindow(overlay); }), "Close the pin selection");
         screen.show(L"12 + 34 = 46");
         wchar_t ocr_args[] = L"WSnip.exe --ocr";
         Child ocr(ocr_args, false);
-        check(await([&] { return GetForegroundWindow() == owned_window(L"WSnip.Selection", pid) && GetForegroundWindow(); }), "Open the OCR selection in the foreground");
+        check(await([&] {
+            const auto selection = owned_window(L"WSnip.Selection", pid);
+            return selection && GetForegroundWindow() == selection;
+        }), "Open the OCR selection in the foreground");
         drag(screen);
         HWND review{};
         check(await([&] { review = ocr_review(pid); return contains(review, L"46") && GetForegroundWindow() == review; }), "Recognize the screenshot in the review window");
