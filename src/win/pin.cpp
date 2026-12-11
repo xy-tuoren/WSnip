@@ -217,19 +217,44 @@ void Pin::update_window_style(bool reset_layer) {
         SetLayeredWindowAttributes(hwnd_, 0, static_cast<BYTE>(opacity_), LWA_ALPHA);
 }
 
+AnnotationCanvas Pin::annotation_canvas() const {
+    if (annotations_) return *annotations_;
+    return {image_, image_->bounds(), {}, 0, {}};
+}
+
+size_t Pin::retained_pixel_bytes() const {
+    const auto base_bytes = annotations_ && annotations_->base != image_ ? annotations_->base->pixels().size_bytes() : 0;
+    return image_->pixels().size_bytes() + base_bytes;
+}
+
+void Pin::apply_annotations(AnnotationCanvas canvas, Image rendered) {
+    // A clean canvas can share its base with the displayed image and still carry undo/redo history.
+    auto next = rendered.empty() ? canvas.base : std::make_shared<const Image>(std::move(rendered));
+    if (next != canvas.base || canvas.document.can_undo() || canvas.document.can_redo()) annotations_ = std::move(canvas);
+    else annotations_.reset();
+    replace_image(std::move(next), false);
+}
+
 void Pin::apply(Image image, bool cropped) {
     if (image.empty() || !hwnd_) return;
+    auto next = std::make_shared<const Image>(std::move(image));
+    annotations_.reset();
+    replace_image(std::move(next), cropped);
+}
+
+void Pin::replace_image(std::shared_ptr<const Image> next, bool resize) {
+    if (image_ == next) return;
     const auto before = capture_bounds();
     const double scale = static_cast<double>(std::max(1, before.width())) / image_->width();
     reset_text();
-    image_ = std::make_shared<const Image>(std::move(image));
+    image_ = std::move(next);
     const auto alpha = has_alpha(this->image());
     corner_ratio_ = alpha ? pin_corner_ratio(this->image()) : 0.0;
     if (alpha != alpha_) {
         alpha_ = alpha;
         update_window_style(true);
     }
-    if (cropped) {
+    if (resize) {
         const int w = std::max(1, static_cast<int>(std::lround(image_->width() * scale)));
         const int h = std::max(1, static_cast<int>(std::lround(image_->height() * scale)));
         SetWindowPos(hwnd_, nullptr, before.left, before.top, w, h, SWP_NOACTIVATE | SWP_NOZORDER);

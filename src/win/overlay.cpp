@@ -54,10 +54,9 @@ void shade_outside(Painter& pen, Rect full, Rect selection, D2D1_COLOR_F shade) 
 } // namespace
 
 Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
-                 Preferences& preferences, bool pin_on_enter, bool editing_pin, bool cropping_pin, std::optional<Output> start_action)
+                 Preferences& preferences, bool pin_on_enter, std::optional<Output> start_action)
     : host_(host), screen_(screen), frozen_(std::make_shared<const Image>(std::move(frozen))),
-      prefs_(preferences), editing_pin_(editing_pin),
-      cropping_pin_(cropping_pin), start_action_(start_action), windows_(std::move(windows)),
+      prefs_(preferences), start_action_(start_action), windows_(std::move(windows)),
       palette_(Palette::load(preferences.appearance)), auto_snap_(preferences.auto_snap) {
     tools_.pin_on_enter = pin_on_enter;
     if (regular_capture()) radius_percent_ = preferences.capture_radius_percent;
@@ -119,7 +118,8 @@ bool Overlay::open(Rect initial, InlineEditor inline_editor) {
     RECT client{};
     if (parent) GetClientRect(parent, &client);
     const Rect frame = parent ? rect(client) : scrollable() ? viewport_frame_ : screen_;
-    const auto title = scrollable() ? prefs_.label(L"WSnip 贴图标注", L"WSnip pin annotation")
+    const auto title = cropping_pin_ ? prefs_.label(L"WSnip 贴图裁剪", L"WSnip pin crop")
+        : scrollable() ? prefs_.label(L"WSnip 贴图标注", L"WSnip pin annotation")
         : parent ? prefs_.label(L"拼图标注", L"Collage annotation")
                  : prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection");
     const DWORD style = scrollable() ? WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME |
@@ -400,7 +400,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             else if (!inspecting && tools_.active == Tool::Select) {
                 const auto grip = !embedded_ || crop_before_ ? hit_handle(selection_, p, image_units(7), radius_for(selection_)) : Handle::None;
                 if (grip != Handle::None) value = resize_cursor(grip);
-                else if (selection_.contains(p)) value = LoadCursorW(nullptr, IDC_SIZEALL);
+                else if (selection_.contains(p) && (!cropping_pin_ || selection_ != frozen_->bounds())) value = LoadCursorW(nullptr, IDC_SIZEALL);
             } else if (!inspecting && tools_.active == Tool::Text && selection_.contains(p)) value = LoadCursorW(nullptr, IDC_IBEAM);
             SetCursor(value);
             return TRUE;
@@ -429,6 +429,7 @@ std::wstring Overlay::toolbar_label(Item item) const {
 void Overlay::announce_focus() const {
     if (!accessibility_) return;
     const auto label = tools_.focus ? toolbar_label(*tools_.focus)
+        : cropping_pin_ ? prefs_.label(L"贴图裁剪选区", L"Pin crop selection")
         : scrollable() ? prefs_.label(L"贴图标注画布", L"Pin annotation canvas")
         : embedded_ ? prefs_.label(L"拼图标注画布", L"Collage annotation canvas")
                     : prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection");
@@ -524,7 +525,10 @@ void Overlay::announce_description() const {
                 L" Pixel caliper on. Press Enter before selecting a region to select the measured area.");
         else if (eyedropper_)
             description += prefs_.label(L" 吸管已开启。点击画面取色。", L" Eyedropper on. Click an image pixel to sample its color.");
-        if (scrollable())
+        if (cropping_pin_ && scrollable())
+            description += prefs_.label(L" 拖动时可滚动鼠标滚轮延长选区。翻页键浏览，方向键移动选区，Ctrl 加方向键调整大小。",
+                L" Scroll while dragging to extend the crop. Page Up and Page Down browse, arrow keys move the crop, and Ctrl+arrows resize it.");
+        else if (scrollable())
             description += prefs_.label(L"用方向键或翻页键浏览长图。", L" Use the arrow or Page Up and Page Down keys to browse the image.");
         if (!embedded_ && !editing_pin_ && selection_.empty() && auto_snap_) {
             description += prefs_.label(L" 吸附层级为", L" Snap layer is ");
@@ -798,8 +802,10 @@ void Overlay::paint() {
     if (scaled_canvas()) {
         target.SetTransform(D2D1::Matrix3x2F::Identity());
         target.PopAxisAlignedClip();
-        if (crop_before_) paint_selection(pen, window_rect(active), available_, dpi(), palette_,
-            selection_.empty() || drag_ == Drag::MakeSelection, prefs_.chinese(), {active.width(), active.height()});
+        if (cropping_pin_ || crop_before_) {
+            paint_selection(pen, window_rect(active), available_, dpi(), palette_, selection_.empty() || drag_ == Drag::MakeSelection,
+                            prefs_.chinese(), {active.width(), active.height()}, cropping_pin_ ? L"" : nullptr);
+        }
     } else paint_selection(pen, active, available_, dpi(), palette_, selection_.empty() || drag_ == Drag::MakeSelection,
                           prefs_.chinese(), {}, selection_.empty() ? snap_layer_label() : L"", rounding);
     tools_.rounded = effective_radius() != 0 || radius_dialog_;
@@ -871,7 +877,7 @@ void Overlay::press(Point mouse, bool double_click) {
     }
     anchor_ = p;
     before_ = selection_;
-    if (embedded_ && crop_before_) {
+    if ((embedded_ && crop_before_) || (cropping_pin_ && tools_.active == Tool::Select)) {
         handle_ = hit_handle(selection_, p, image_units(7));
         if (handle_ != Handle::None) drag_ = Drag::ResizeSelection;
         else if (selection_.contains(p) && selection_ != frozen_->bounds() && !down(VK_SHIFT)) drag_ = Drag::MoveSelection;
@@ -1512,11 +1518,11 @@ void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate
     } else if (action) {
         try {
             end_text(true);
-            auto watermark = active_watermark_;
-            if (scrollable()) {
-                start_viewport_render(*action, std::move(watermark));
+            if (scrollable() || (*action == Output::Apply && editing_pin_ && !embedded_)) {
+                finish_pin_output(*action);
                 return;
             }
+            auto watermark = active_watermark_;
             if (embedded_) {
                 edit_ = AnnotationEdit{*action, {frozen_, selection_, std::move(document_), radius_,
                                                  std::move(watermark), embedded_.transformed}};

@@ -177,6 +177,7 @@ private:
     bool add_pin(Image image, Rect region = {}, std::optional<int> source_dpi = {}, std::optional<Pin::CenterOnMonitor> centered = {});
     void open_image();
     void edit_pin(HWND window, bool crop);
+    bool pin_pixels_fit(size_t bytes, const Pin* replacing = nullptr) const;
     void report(const wchar_t* zh, const wchar_t* en);
     void notice(const wchar_t* zh, const wchar_t* en, Point anchor);
     void dismiss_capture_feedback();
@@ -694,7 +695,7 @@ void App::start_capture(bool pin, std::optional<Output> start_action) {
     auto candidates = capture_candidates(screen);
     auto image = capture_screen(screen);
     if (image.empty()) { report(L"无法截取桌面。", L"Couldn't capture the desktop."); return; }
-    popup_ = std::make_unique<Overlay>(host_, screen, std::move(image), std::move(candidates), prefs_, pin, false, false, start_action);
+    popup_ = std::make_unique<Overlay>(host_, screen, std::move(image), std::move(candidates), prefs_, pin, start_action);
     if (!popup_->open()) {
         popup_.reset();
         report(L"无法打开截图选区。", L"Couldn't open the screenshot overlay.");
@@ -963,7 +964,18 @@ void App::track_recording_file(const std::filesystem::path& file, bool copied, b
 }
 
 void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
-    auto& [action, image, region, alternate, translation, scrolling_capture] = result;
+    auto& [action, image, region, alternate, translation, scrolling_capture, pin_canvas] = result;
+    if (action == Output::Apply && pin_canvas) {
+        if (pin) {
+            const auto bytes = pin_canvas->base->pixels().size_bytes() + image.pixels().size_bytes();
+            if (!pin_pixels_fit(bytes, pin)) {
+                report(L"贴图已达到内存上限。关闭一些贴图后再试。", L"The pin memory limit was reached. Close some pins and try again.");
+                return;
+            }
+            pin->apply_annotations(std::move(*pin_canvas), std::move(image));
+        }
+        return;
+    }
     if (image.empty()) { report(L"无法生成图片。", L"Couldn't render the image."); return; }
     uint64_t ticket{};
     std::filesystem::path path;
@@ -1115,10 +1127,15 @@ OcrWindow& App::review_silent_ocr(OcrWindow& compact) {
     return *ocr_;
 }
 
+bool App::pin_pixels_fit(size_t bytes, const Pin* replacing) const {
+    for (const auto& pin : pins_) {
+        if (pin.get() != replacing) bytes += pin->retained_pixel_bytes();
+    }
+    return bytes <= pin_byte_budget;
+}
+
 bool App::add_pin(Image image, Rect region, std::optional<int> source_dpi, std::optional<Pin::CenterOnMonitor> centered) {
-    auto pixels = image.pixels().size_bytes();
-    for (const auto& pin : pins_) pixels += pin->image().pixels().size_bytes();
-    if (pins_.size() >= max_pins || pixels > pin_byte_budget) {
+    if (pins_.size() >= max_pins || !pin_pixels_fit(image.pixels().size_bytes())) {
         report(L"贴图已达到数量或内存上限。关闭一些贴图后再试。", L"The pin count or memory limit was reached. Close some pins and try again.");
         return false;
     }
@@ -1156,7 +1173,6 @@ void App::edit_pin(HWND window, bool crop) {
     if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return;
     auto pin = find_pin(window);
     if (!pin) return;
-    const auto screen = desktop_bounds();
     const auto pixels = pin->image().bounds();
     const auto full_width = pixels.width();
     const auto full_height = pixels.height();
@@ -1165,41 +1181,30 @@ void App::edit_pin(HWND window, bool crop) {
     const auto center = located ? handle_point(rect(pin_frame), Handle::None) : screen_cursor();
     const auto area = work_area(center);
     // Show pins that fit at 1:1. Larger pins use a scrollable canvas on the same monitor.
-    if (!crop && (full_width > area.width() || full_height > area.height())) {
+    Rect viewport;
+    Rect region;
+    if (full_width > area.width() || full_height > area.height()) {
         const auto dpi = monitor_dpi(center);
         const int width = std::min(area.width() * 9 / 10, dip(1040, dpi));
         const int height = std::min(area.height() * 9 / 10, dip(840, dpi));
         const int left = area.left + (area.width() - width) / 2;
         const int top = area.top + (area.height() - height) / 2;
-        const Rect viewport{left, top, left + width, top + height};
-        const auto source = pixels.offset(pin_frame.left, pin_frame.top);
-        auto editor = std::make_unique<Overlay>(host_, source, pin->image_snapshot(), prefs_, viewport);
-        pin->show(false);
-        if (editor->open(source)) {
-            edit_owner_ = window;
-            popup_ = std::move(editor);
-        } else {
-            editor.reset();
-            pin->show(!hidden_);
-            report(L"无法打开贴图编辑器。", L"Couldn't open the pin editor.");
-        }
-        return;
+        viewport = {left, top, left + width, top + height};
+        region = pixels.offset(pin_frame.left, pin_frame.top);
+    } else {
+        const int x = area.left + (area.width() - full_width) / 2;
+        const int y = area.top + (area.height() - full_height) / 2;
+        region = pixels.offset(x, y);
     }
-    if (full_width > screen.width() || full_height > screen.height()) {
-        report(L"图片超出当前桌面编辑范围。", L"The image is larger than the desktop editing area.");
-        return;
-    }
-    const int x = std::clamp(area.left + (area.width() - full_width) / 2, screen.left, screen.right - full_width);
-    const int y = std::clamp(area.top + (area.height() - full_height) / 2, screen.top, screen.bottom - full_height);
-    const auto region = pixels.offset(x, y);
+    auto canvas = crop ? AnnotationCanvas{pin->image_snapshot(), pixels, {}, 0, {}} : pin->annotation_canvas();
+    auto editor = std::make_unique<Overlay>(host_, region, std::move(canvas), prefs_, viewport, crop);
     pin->show(false);
-    edit_owner_ = window;
-    crop_pin_ = crop;
-    popup_ = std::make_unique<Overlay>(host_, region, pin->image(), std::vector<WindowCandidate>{}, prefs_, true, true, crop);
-    if (!popup_->open(region)) {
-        popup_.reset();
-        edit_owner_ = nullptr;
-        crop_pin_ = false;
+    if (editor->open(region)) {
+        edit_owner_ = window;
+        crop_pin_ = crop;
+        popup_ = std::move(editor);
+    } else {
+        editor.reset();
         pin->show(!hidden_);
         report(L"无法打开贴图编辑器。", L"Couldn't open the pin editor.");
     }

@@ -5,9 +5,13 @@
 
 namespace wsnip::win {
 
-Overlay::Overlay(HWND host, Rect screen, std::shared_ptr<const Image> pinned, Preferences& preferences, Rect viewport)
-    : host_(host), screen_(screen), frozen_(std::move(pinned)), viewport_frame_(viewport), prefs_(preferences),
-      editing_pin_(true), palette_(Palette::load(preferences.appearance)) {}
+Overlay::Overlay(HWND host, Rect screen, AnnotationCanvas canvas, Preferences& preferences, Rect viewport, bool crop)
+    : Overlay(host, preferences, std::move(canvas)) {
+    screen_ = screen;
+    viewport_frame_ = viewport;
+    cropping_pin_ = crop;
+    tools_.pin_on_enter = viewport.empty();
+}
 
 void Overlay::style_viewport_title() const {
     const BOOL dark = !high_contrast() && (prefs_.appearance == Appearance::Dark ||
@@ -58,12 +62,14 @@ void Overlay::layout_viewport() {
 }
 
 void Overlay::scroll_viewport(int position) {
-    if (ended_ || viewport_worker_.joinable() || drag_ != Drag::None) return;
+    const bool extending_crop = cropping_pin_ && (drag_ == Drag::MakeSelection || drag_ == Drag::ResizeSelection);
+    if (ended_ || viewport_worker_.joinable() || (drag_ != Drag::None && !extending_crop)) return;
     const auto next = std::clamp(position, 0, std::max(0, viewport_.length - viewport_.page));
     if (next == viewport_.position) return;
     end_text(true);
     viewport_.position = next;
     layout_viewport();
+    if (extending_crop) move(client_cursor(hwnd_));
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -95,34 +101,54 @@ bool Overlay::viewport_key(UINT key) {
     case VK_NEXT: viewport_scroll_command(SB_PAGEDOWN); return true;
     case VK_HOME: viewport_scroll_command(SB_TOP); return true;
     case VK_END: viewport_scroll_command(SB_BOTTOM); return true;
-    case VK_UP: case VK_LEFT: viewport_scroll_command(SB_LINEUP); return true;
-    case VK_DOWN: case VK_RIGHT: viewport_scroll_command(SB_LINEDOWN); return true;
+    case VK_UP: case VK_LEFT: case VK_DOWN: case VK_RIGHT:
+        if (cropping_pin_) return false; // Arrow keys adjust the pixel selection.
+        viewport_scroll_command(key == VK_UP || key == VK_LEFT ? SB_LINEUP : SB_LINEDOWN);
+        return true;
     default: return false;
     }
 }
 
-void Overlay::start_viewport_render(Output action, CaptureWatermark watermark) {
-    if (action == Output::Apply && document_.marks().empty() && !radius_ && watermark.empty()) {
+void Overlay::finish_pin_output(Output action) {
+    const auto region = selection_.offset(screen_.left, screen_.top);
+    AnnotationCanvas canvas{frozen_, selection_, document_, radius_, active_watermark_};
+    if (action == Output::Apply && !canvas.needs_render()) {
+        // Undoing the last mark restores the original pixels, including their alpha and redo history.
+        if (!cropping_pin_) {
+            result_ = SelectionResult{action, {}, region};
+            result_->pin_canvas = std::move(canvas);
+        }
+        dismiss();
+        return;
+    }
+    const bool retain_canvas = action == Output::Apply && !cropping_pin_;
+    auto render = [action, region, retain_canvas, canvas = std::move(canvas)](const Graphics& graphics, std::stop_token stop) mutable {
+        auto image = render_export(graphics, *canvas.base, canvas.region, canvas.document,
+                                   {canvas.radius, canvas.watermark}, stop);
+        SelectionResult result{action, std::move(image), region};
+        if (retain_canvas && !result.image.empty()) result.pin_canvas = std::move(canvas);
+        return result;
+    };
+    if (!scrollable()) {
+        result_ = render(graphics_, {});
         dismiss();
         return;
     }
     try {
-        viewport_worker_ = std::jthread([this, window = hwnd_, action, source = frozen_, region = selection_,
-                                         document = document_, style = FinishStyle{radius_, std::move(watermark)}](std::stop_token stop) {
-            Image output;
+        viewport_worker_ = std::jthread([this, window = hwnd_, render = std::move(render)](std::stop_token stop) mutable {
             if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
                 try {
                     Graphics graphics;
-                    if (graphics.open()) output = render_export(graphics, *source, region, document, style, stop);
+                    if (graphics.open()) viewport_result_ = render(graphics, stop);
                 } catch (...) {}
                 CoUninitialize();
             }
-            viewport_result_ = SelectionResult{action, std::move(output), region.offset(screen_.left, screen_.top)};
             PostMessageW(window, viewport_render_done, 0, 0);
         });
-        set_window_status(prefs_.label(L"正在应用标注 · Esc 取消", L"Rendering annotations · Esc to cancel"));
+        set_window_status(cropping_pin_ ? prefs_.label(L"正在裁剪图片 · Esc 取消", L"Cropping image · Esc to cancel")
+                                        : prefs_.label(L"正在应用标注 · Esc 取消", L"Rendering annotations · Esc to cancel"));
     } catch (...) {
-        set_window_status(prefs_.label(L"无法生成标注图片，请重试。", L"Couldn't render the annotated image. Try again."));
+        set_window_status(prefs_.label(L"无法生成图片，请重试。", L"Couldn't render the image. Try again."));
     }
 }
 
@@ -131,7 +157,7 @@ void Overlay::complete_viewport_render() {
     viewport_worker_.join();
     if (ended_) return;
     if (!viewport_result_ || viewport_result_->image.empty()) {
-        set_window_status(prefs_.label(L"无法生成标注图片，请重试。", L"Couldn't render the annotated image. Try again."));
+        set_window_status(prefs_.label(L"无法生成图片，请重试。", L"Couldn't render the image. Try again."));
         return;
     }
     result_ = std::move(viewport_result_);

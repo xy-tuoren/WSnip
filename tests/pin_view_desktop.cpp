@@ -154,6 +154,8 @@ void exercise(HWND owner, bool chinese) {
 }
 } // namespace
 
+void verify_pin_annotation_desktop(HWND owner);
+
 void verify_pin_view_desktop() {
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};
     InitCommonControlsEx(&controls);
@@ -174,5 +176,6 @@ void verify_pin_view_desktop() {
     shelf_note(owner);
     exercise(owner, false);
     exercise(owner, true);
-    std::cout << "Shelf note raster and DPI, native pin menus, fit, original size, comparison opacity, keyboard reset and original pixel copy passed\n";
+    verify_pin_annotation_desktop(owner);
+    std::cout << "Shelf note raster and DPI, native pin menus, fit, original size, comparison opacity, keyboard reset, original pixel copy, annotation re-entry and crop passed\n";
 }

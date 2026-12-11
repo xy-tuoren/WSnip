@@ -2,6 +2,7 @@
 
 #include "core/pixel_caliper.hpp"
 #include "core/visual_snap.hpp"
+#include "win/annotation_canvas.hpp"
 #include "win/annotation_viewport.hpp"
 #include "win/barcode_actions.hpp"
 #include "win/control_probe.hpp"
@@ -29,20 +30,7 @@ struct SelectionResult {
     bool alternate{};
     std::optional<ScreenshotTranslationReview> translation{};
     bool scrolling_capture{};
-};
-
-struct AnnotationCanvas {
-    std::shared_ptr<const Image> base;
-    Rect region;
-    Document document;
-    int radius{};
-    CaptureWatermark watermark;
-    bool transformed{};
-
-    bool needs_render() const {
-        return region != base->bounds() || !document.marks().empty() || radius || !watermark.empty();
-    }
-    bool has_changes() const { return transformed || needs_render(); }
+    std::optional<AnnotationCanvas> pin_canvas{};
 };
 
 struct AnnotationEdit {
@@ -60,9 +48,8 @@ struct InlineEditor {
 class Overlay {
 public:
     Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
-            Preferences& preferences, bool pin_on_enter, bool editing_pin = false,
-            bool cropping_pin = false, std::optional<Output> start_action = {});
-    Overlay(HWND host, Rect screen, std::shared_ptr<const Image> pinned, Preferences& preferences, Rect viewport);
+            Preferences& preferences, bool pin_on_enter, std::optional<Output> start_action = {});
+    Overlay(HWND host, Rect screen, AnnotationCanvas canvas, Preferences& preferences, Rect viewport, bool crop);
     Overlay(HWND host, Preferences& preferences, AnnotationCanvas canvas);
     ~Overlay();
     bool open(Rect initial = {}, InlineEditor inline_editor = {});
@@ -125,7 +112,7 @@ private:
     void scroll_viewport(int position);
     void viewport_scroll_command(unsigned command);
     bool viewport_key(UINT key);
-    void start_viewport_render(Output action, CaptureWatermark watermark);
+    void finish_pin_output(Output action);
     void complete_viewport_render();
     void update_selection(Rect value);
     void update_snap(Point local, bool verify = false);

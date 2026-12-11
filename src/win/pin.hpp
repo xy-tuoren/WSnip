@@ -1,5 +1,6 @@
 #pragma once
 
+#include "win/annotation_canvas.hpp"
 #include "win/image_text_scan.hpp"
 #include "win/pin_glow.hpp"
 #include "win/screen.hpp"
@@ -26,6 +27,9 @@ public:
     void set_passthrough(bool enabled);
     void reload_glow_preference();
     void show(bool visible);
+    AnnotationCanvas annotation_canvas() const;
+    size_t retained_pixel_bytes() const;
+    void apply_annotations(AnnotationCanvas canvas, Image rendered);
     void apply(Image image, bool cropped);
     void select_text() { start_text_scan(true); }
 
@@ -62,6 +66,7 @@ private:
     void drag_to(Point cursor);
     void note_blank_press(Point client, Point screen, WPARAM flags);
     void begin_png_drag();
+    void replace_image(std::shared_ptr<const Image> next, bool resize);
     void refresh_bitmap();
     Rect capture_bounds() const;
     void update_glow();
@@ -94,6 +99,7 @@ private:
     bool tracking_tools_{};
     bool dragging_from_tools_{};
     std::shared_ptr<const Image> image_;
+    std::optional<AnnotationCanvas> annotations_;
     const Preferences& prefs_;
     Saved saved_;
     CopyImage copy_image_;
