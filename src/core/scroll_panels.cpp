@@ -78,6 +78,42 @@ int panel_boundary(const Image& image, int first, int last, int top, int bottom)
     return panel_separator(image, first, last, top, bottom).value_or(first + (last - first) / 2);
 }
 
+// A directory can move with the article for part of a wheel step and then stick. The early
+// capture has the top at its original document position, but may be missing the last few rows.
+void complete_sticking_panel(Image& early, const Image& settled, const Image& next, Point origin, int travel) {
+    const int height = early.height(), width = early.width();
+    const int limit = std::min(travel, height - std::max(48, height / 2));
+    const Rect area{origin.x, origin.y, origin.x + width, origin.y + height};
+    if (limit <= 0 || intersect(settled.bounds(), area) != area || intersect(next.bounds(), area) != area) return;
+    const auto stable = [&](int y) { return settled.row(origin.y + y) + origin.x; };
+    const size_t bytes = static_cast<size_t>(width) * sizeof(uint32_t);
+    int witness = -1, changed = 0;
+    for (int y = 1; y < height - limit; ++y) {
+        if (std::memcmp(stable(y), stable(y - 1), bytes) && std::memcmp(stable(y), early.row(y), bytes) && ++changed >= 3) {
+            witness = y;
+            break;
+        }
+    }
+    if (witness < 0) return;
+    for (int y = 0; y < height; ++y)
+        if (std::memcmp(stable(y), next.row(origin.y + y) + origin.x, bytes)) return;
+
+    int offset = 0;
+    for (int dy = 1; dy <= limit; ++dy) {
+        if (std::memcmp(stable(witness), early.row(witness + dy), bytes)) continue;
+        int y = 0;
+        while (y < height - dy && !std::memcmp(stable(y), early.row(y + dy), bytes)) ++y;
+        if (y != height - dy) continue;
+        if (offset) return; // Repeated rows support more than one location.
+        offset = dy;
+    }
+    if (!offset) return;
+    Image completed(width, height + offset);
+    std::copy(early.pixels().begin(), early.pixels().end(), completed.row(0));
+    for (int y = 0; y < offset; ++y) std::copy_n(stable(height - offset + y), width, completed.row(height + y));
+    early = std::move(completed);
+}
+
 std::optional<int> panel_seam(const Image& image, int previous_edge, int edge, int panel_start, int panel_width) {
     const int direction = edge > previous_edge ? 1 : -1;
     const int right = scrollbar_start(image.width());
@@ -193,7 +229,14 @@ PanelGaps detect_panels(const Frame& previous, const Frame& current, Margins fix
                                              previous.image.height() - fixed.bottom) : 0;
     const int right = gaps[1] ? panel_boundary(previous.image, gaps[1]->first, gaps[1]->last, fixed.top,
                                               previous.image.height() - fixed.bottom) : width;
-    return body_matches(previous, current, fixed, dy, {left, width - right}) ? gaps : PanelGaps{};
+    if (body_matches(previous, current, fixed, dy, {left, width - right})) return gaps;
+    // On the step that a directory sticks, a boundary column may still follow the menu. Verify the
+    // displacement on the known article columns. Subsequent observations narrow the boundary for painting.
+    const int inner_left = gaps[0] ? gaps[0]->last : left;
+    const int inner_right = gaps[1] ? gaps[1]->first : right;
+    if ((inner_left != left || inner_right != right) &&
+        body_matches(previous, current, fixed, dy, {inner_left, width - inner_right})) return gaps;
+    return {};
 }
 
 void ScrollPanels::restore(Snapshot snapshot) {
@@ -253,6 +296,8 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
         auto image = candidate->pixels.crop({offset_x, 0, offset_x + columns, candidate->pixels.height()});
         if (!image.empty()) {
             auto fill = panel_background(image, image.bounds());
+            if (dy > 0) complete_sticking_panel(image, previous.image, current.image, {start_x, fixed.top},
+                                                previous_position + fixed.top - candidate->anchor_top);
             panel = {std::make_shared<const Anchor>(Anchor{start_x, candidate->anchor_top, std::move(image), std::move(fill)}),
                      std::max(body.top, std::min(range.top, candidate->region.top)),
                      std::min(body.bottom, std::max(range.bottom, candidate->region.bottom))};

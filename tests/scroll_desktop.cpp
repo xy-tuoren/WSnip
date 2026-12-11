@@ -4,6 +4,7 @@
 #include "scroll_directory_fixture.hpp"
 #include "scroll_gutter_fixture.hpp"
 #include "scroll_reflow_fixture.hpp"
+#include "scroll_sticky_directory_fixture.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -42,6 +43,7 @@ struct Article {
     Image pixels = scroll_fixture::article(width, 1700, 1337);
     Image demo = scroll_fixture::article(width, height + 64, 7653);
     Rect playback;
+    const scroll_fixture::StickyDirectoryPage* sticky{};
     int position{500}, phase{};
     bool finished{}, directories{}, borderless{}, tiled{}, dismiss_on_click{};
     int page_keys{};
@@ -75,6 +77,7 @@ struct Article {
     }
 
     Image view() const {
+        if (sticky) return sticky->frame(position);
         const Rect surface{0, 0, width, height};
         auto image = pixels.crop(horizontal ? surface.offset(position, 0) : surface.offset(0, position));
         if (directories) scroll_fixture::directories(image, true, true, 0, height, 0, borderless);
@@ -109,7 +112,8 @@ struct Article {
         if (article && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)) {
             if (article->wheel == WheelPage::Off) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wp);
-                const int end = article->horizontal ? article->pixels.width() - width : article->pixels.height() - height;
+                const int end = article->sticky ? article->sticky->length - article->sticky->height :
+                                article->horizontal ? article->pixels.width() - width : article->pixels.height() - height;
                 article->position = std::clamp(article->position + (article->horizontal ? delta : -delta), 0, end);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -123,11 +127,11 @@ struct Article {
             BITMAPINFO info{};
             info.bmiHeader.biSize = sizeof(info.bmiHeader);
             info.bmiHeader.biWidth = width;
-            info.bmiHeader.biHeight = -height;
+            const auto frame = article->view();
+            info.bmiHeader.biHeight = -frame.height();
             info.bmiHeader.biPlanes = 1;
             info.bmiHeader.biBitCount = 32;
-            const auto frame = article->view();
-            SetDIBitsToDevice(dc, 0, 0, width, height, 0, 0, 0, height, frame.row(0), &info, DIB_RGB_COLORS);
+            SetDIBitsToDevice(dc, 0, 0, width, frame.height(), 0, 0, 0, frame.height(), frame.row(0), &info, DIB_RGB_COLORS);
             EndPaint(hwnd, &paint);
             return 0;
         }
@@ -435,6 +439,30 @@ void run_idle_recovery(HWND window, Article& article, Point corner) {
     std::puts("Page Down, lost overlap, idle return, hover and Home with no repaint: zero differing pixels");
 }
 
+void run_sticky_directory(HWND window, Article& article, Point corner) {
+    const scroll_fixture::StickyDirectoryPage page;
+    article = {};
+    article.sticky = &page;
+    struct Reset { Article& article; ~Reset() { article.sticky = nullptr; } } reset{article};
+    article.position = 0;
+    require(SetWindowPos(window, nullptr, corner.x, corner.y, page.width, page.height, SWP_NOZORDER | SWP_NOACTIVATE),
+            "size the fixture to the document viewport");
+    repaint(window);
+    const Rect selected{corner.x, corner.y, corner.x + page.width, corner.y + page.height};
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, selected, prefs);
+    open_capture(shot);
+    const int end = page.length - page.height;
+    for (int offset = 41; offset < end; offset += 41) move_to(window, article, offset);
+    move_to(window, article, end);
+    const auto actual = pin(shot, article, selected);
+    const auto expected = page.expected();
+    require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
+            "the late-sticking directory retains its final lines in the actual pin");
+    std::printf("Two sidebars, right directory sticks after %d px: %d x %d pin, zero differing pixels\n", page.header, page.width, page.length);
+}
+
 void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
     require(await([&] { return article.position == article.scroll_end; }, 5000), "reach a stable viewport before takeover");
     pump(220); // Let the sampler publish the last strip while Auto is still active.
@@ -617,7 +645,9 @@ int main(int argc, char** argv) {
     POINT cursor{};
     const bool restore_cursor = GetCursorPos(&cursor) != FALSE;
     try {
-        if (idle) {
+        if (argc == 2 && std::string_view(argv[1]) == "--late-directory") {
+            run_sticky_directory(window, article, {x, y + 160});
+        } else if (idle) {
             for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})
                 run_idle(window, article, {x, y}, short_band, change);
             run_idle_recovery(window, article, {x, y});
