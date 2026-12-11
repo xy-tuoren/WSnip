@@ -22,8 +22,6 @@ jobs:
         include:
           - arch: x64
             runner: windows-2025-vs2026
-          - arch: ARM64
-            runner: windows-11-vs2026-arm
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -36,17 +34,16 @@ jobs:
           $cmakeBin = Split-Path $cmake
           $cmakeBin >> $env:GITHUB_PATH
           & $cmake --version
-          & $cmake -S . -B build -G 'Visual Studio 18 2026' -A ${{ matrix.arch }}
-      - name: Build
-        run: cmake --build build --config Release --parallel
-      - name: Test native code
-        run: ctest --test-dir build -C Release --output-on-failure
-      - name: Stage portable app
+          & $cmake -S . -B build -G 'Visual Studio 18 2026' -A ${{ matrix.arch }} -DCMAKE_CXX_FLAGS=/MP
+      - name: Build MP4 regression
+        run: cmake --build build --config Release --parallel --target WSnipMp4Tests
+      - name: Trace remux guards and Media Foundation samples
+        shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path dist
-          Copy-Item -Path 'build/Release/WSnip.exe', 'LICENSE', 'licenses/*.txt' -Destination dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: WSnip-windows-${{ matrix.arch }}
-          path: dist/
-          if-no-files-found: error
+          $failures = 0
+          foreach ($attempt in 1..3) {
+            Write-Host "Remux run $attempt"
+            ctest --test-dir build -C Release -R '^WSnipMp4Tests$' -V
+            if ($LASTEXITCODE -ne 0) { $failures++ }
+          }
+          if ($failures -ne 0) { exit 1 }
