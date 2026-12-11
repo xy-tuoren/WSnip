@@ -158,6 +158,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     DwmFlush();
     const int dpi = capture_dpi(region);
     const auto client = context_client(region, dpi);
+    const bool composited_only = GetEnvironmentVariableW(L"WSNIP_TEST_SCROLL_GDI", nullptr, 0) != 0;
     Rect capture;
     std::optional<RegionCaptureSource> source;
     ScrollStitcher stitch(spec.axis);
@@ -214,9 +215,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         const bool resized = desired != capture;
         if (resized) {
             capture = desired;
-            // Fast scrolling can leave a partially updated DXGI frame. Read the expanded
-            // band through GDI so the off-selection rows use the composited viewport.
-            const auto mode = capture == region ? RegionCaptureSource::Mode::WithoutCursor : RegionCaptureSource::Mode::Gdi;
+            const auto mode = composited_only ? RegionCaptureSource::Mode::Gdi : RegionCaptureSource::Mode::WithoutCursor;
             source.emplace(capture, mode);
             stitch.reset_context();
             preview_dirty |= has_frame;
