@@ -20,6 +20,16 @@ uint32_t pixel(int x, int y) {
     return 0xff000000u | (x % 31 < 12 ? 0x990000 : 0x220000) | (y % 17 < 5 ? 0xcc00 : 0x4400) | 0x33u;
 }
 
+bool matches_pattern(const Image& image, Rect region, Point origin) {
+    if (image.width() != region.width() || image.height() != region.height()) return false;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            if (image.row(y)[x] != pixel(region.left - origin.x + x, region.top - origin.y + y)) return false;
+        }
+    }
+    return true;
+}
+
 LRESULT CALLBACK pattern(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg != WM_PAINT) return DefWindowProcW(window, msg, wp, lp);
     PAINTSTRUCT paint{};
@@ -110,6 +120,10 @@ void drag(RecordingSession& session, Point start, Point end, HWND editor) {
 
 void run(HWND host, Point origin, bool record, const std::filesystem::path& staging) {
     const Rect initial{origin.x + 60, origin.y + 85, origin.x + 320, origin.y + 252};
+    if (record) {
+        DwmFlush();
+        check(matches_pattern(capture_screen(initial), initial, origin), "Synthetic backdrop must be visible before recording");
+    }
     Preferences prefs;
     prefs.language = record ? Language::English : Language::Chinese;
     prefs.recording_format = RecordingFormat::Mp4;
@@ -174,8 +188,7 @@ void run(HWND host, Point origin, bool record, const std::filesystem::path& stag
     Image frame;
     check(SUCCEEDED(read_clip_frame(session.temporary(), RecordingFormat::Gif, 0, frame)) &&
           frame.width() == expected.width() && frame.height() == expected.height(), "Decode a GIF with the adjusted dimensions");
-    for (int y = 0; y < frame.height(); ++y) for (int x = 0; x < frame.width(); ++x)
-        check(frame.row(y)[x] == pixel(expected.left - origin.x + x, expected.top - origin.y + y), "Every exported pixel matches its final screen coordinates");
+    check(matches_pattern(frame, expected, origin), "Every exported pixel matches its final screen coordinates");
     std::printf("Decoded %d x %d GIF, %d pixels match their adjusted screen coordinates\n", frame.width(), frame.height(), frame.width()*frame.height());
 }
 } // namespace
@@ -188,16 +201,19 @@ int main() {
         INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};
         InitCommonControlsEx(&controls);
         const auto work = work_area(screen_cursor());
-        const Point origin{work.left + 20, work.top + 25};
         WNDCLASSW cls{};
         cls.hInstance = GetModuleHandleW(nullptr);
         cls.lpfnWndProc = pattern;
         cls.lpszClassName = L"WSnip.Test.RecordingPattern";
         check(RegisterClassW(&cls) != 0, "Register synthetic backdrop");
-        const auto host = CreateWindowExW(0, cls.lpszClassName, L"WSnip recording test", WS_POPUP | WS_VISIBLE,
-            origin.x, origin.y, 480, 330, nullptr, nullptr, cls.hInstance, nullptr);
+        // Keep other applications below the pattern while the recording controls have focus.
+        const auto host = CreateWindowExW(WS_EX_TOPMOST, cls.lpszClassName, L"WSnip recording test", WS_POPUP | WS_VISIBLE,
+            work.left + 20, work.top + 25, 480, 330, nullptr, nullptr, cls.hInstance, nullptr);
         check(host != nullptr, "Open the synthetic backdrop");
         SetForegroundWindow(host); UpdateWindow(host); DwmFlush();
+        POINT client{};
+        check(ClientToScreen(host, &client) != FALSE, "Locate the pattern in physical screen pixels");
+        const Point origin{client.x, client.y};
         const auto staging = std::filesystem::temp_directory_path() / (L"WSnip-area-test-" + std::to_wstring(GetCurrentProcessId()));
         run(host, origin, false, staging);
         run(host, origin, true, staging);
