@@ -26,7 +26,7 @@ void replay(Page page) {
         if (++samples % 3 == 0 && confirmed != position) {
             largest_step = std::max(largest_step, position - confirmed);
             confirmed = position;
-            pilot.observe(time, position, false);
+            pilot.observe(time, position, false, ScrollEdge::End);
         }
         if ((ended = pilot.end()) != AutoScrollEnd::None) {
             expect(time >= 1500 && pilot.next(time + 5000) == 0, "End detection left too early or sent more input");
@@ -44,7 +44,7 @@ void replay(Page page) {
 
 void recover(bool realign, bool resume_while_settling) {
     ScrollAutoPilot pilot(480, 144, 600);
-    expect(pilot.next(0) > 0 && pilot.next(32) > 0, "Start the first step");
+    expect(pilot.next(0) > 0, "Start the first step");
     pilot.observe(64, 600, true);
     uint64_t first_back = 0, last_back = 0;
     int bursts = 0;
@@ -79,7 +79,9 @@ void wheel_direction() {
     ScrollAutoPilot pilot(320, 96, 0);
     pilot.observe(0, -15, false, ScrollEdge::Start); // A manual frame already in flight before Auto started.
     expect(!pilot.forward_edge() && !pilot.direction_confirmed() && pilot.next(32) > 0, "Wait for an actual forward wheel trial");
-    pilot.observe(64, -20, false); // Revisiting old rows cannot decide the direction.
+    expect(pilot.next(64) == 0 && pilot.next(80) == 0,
+           "One unverified wheel is enough until the sampler can capture the turning point");
+    pilot.observe(88, -20, false); // Revisiting old rows cannot decide the direction.
     expect(!pilot.direction_confirmed(), "Only a new strip identifies the growing edge");
     pilot.observe(96, -30, false, ScrollEdge::Start);
     expect(pilot.forward_edge() == ScrollEdge::Start && pilot.direction_confirmed() && pilot.reversed(),

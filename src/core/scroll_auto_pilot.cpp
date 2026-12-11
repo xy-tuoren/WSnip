@@ -80,7 +80,9 @@ int ScrollAutoPilot::next(uint64_t now) {
         const int delta = std::min(remaining_, chunk());
         remaining_ -= delta;
         sent_ += delta;
-        if (!remaining_) settle(now);
+        // Wait for a captured strip after a single probe. Several wheel messages
+        // can move an inverted control farther back than the sampler has seen.
+        if (!remaining_ || !direction_confirmed_) settle(now);
         return reversed_ ? -delta : delta;
     }
     case Phase::Settle: {
