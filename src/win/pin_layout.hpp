@@ -29,6 +29,28 @@ inline Rect fitted_pin_frame(Point original, Rect work, int dpi) {
     return {left, top, left + width, top + height};
 }
 
+inline Rect cropped_pin_frame(Rect frame, Point source, Rect crop) {
+    crop = intersect(crop, {0, 0, source.x, source.y});
+    if (frame.empty() || crop.empty()) return {};
+    const auto x = [&](int edge) { return frame.left + MulDiv(edge, frame.width(), source.x); };
+    const auto y = [&](int edge) { return frame.top + MulDiv(edge, frame.height(), source.y); };
+    const int left = std::min(frame.right - 1, x(crop.left));
+    const int top = std::min(frame.bottom - 1, y(crop.top));
+    return {left, top, std::max(left + 1, x(crop.right)), std::max(top + 1, y(crop.bottom))};
+}
+
+inline Rect rotated_pin_frame(Rect frame, Point rotated_original, Rect work, int dpi) {
+    if (frame.empty()) return {};
+    Point size{frame.height(), frame.width()};
+    if (!work.empty() && (size.x > work.width() - MulDiv(24, dpi, 96) || size.y > work.height() - MulDiv(48, dpi, 96))) {
+        const auto fit = fitted_pin_frame(rotated_original, work, dpi);
+        if (!fit.empty()) size = {fit.width(), fit.height()};
+    }
+    const int left = frame.left + (frame.width() - size.x) / 2;
+    const int top = frame.top + (frame.height() - size.y) / 2;
+    return {left, top, left + size.x, top + size.y};
+}
+
 inline Rect resize_pin_at(Rect current, Point size, Point pointer) {
     if (current.empty() || size.x < 1 || size.y < 1) return {};
     int left = current.left + (current.width() - size.x) / 2;

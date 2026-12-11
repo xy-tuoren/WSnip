@@ -11,6 +11,12 @@ using namespace wsnip::win;
 
 void check(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
 
+Rect screen_frame(HWND window) {
+    RECT frame{};
+    check(GetWindowRect(window, &frame), "Read the pin frame on the desktop");
+    return rect(frame);
+}
+
 void control_key(HWND window, UINT key) {
     std::array<BYTE, 256> saved{};
     check(GetKeyboardState(saved.data()), "Read the fixture thread's key state");
@@ -72,12 +78,27 @@ void exercise(HWND owner, bool tall) {
     const auto expected = drawn->crop(crop);
     AnnotationCanvas flattened{pin.image_snapshot(), original->bounds(), {}, 0, {}};
     auto result = session(std::move(flattened), true, crop, 0);
-    check(result && result->action == Output::Apply && !result->pin_canvas && result->image.bounds() == expected.bounds() &&
-          std::ranges::equal(result->image.pixels(), expected.pixels()), "Crop exports the marked pixels at full resolution");
-    pin.apply(std::move(result->image), true);
+    check(result && result->action == Output::Apply && result->pin_crop == crop && !result->pin_canvas &&
+          result->image.bounds() == expected.bounds() && std::ranges::equal(result->image.pixels(), expected.pixels()),
+          "Crop exports the marked pixels at full resolution");
+    const auto before = screen_frame(pin.window());
+    pin.apply_crop(std::move(result->image), result->pin_crop);
+    const auto cropped = screen_frame(pin.window());
+    check(cropped.left == before.left + MulDiv(crop.left, before.width(), width) &&
+          cropped.top == before.top + MulDiv(crop.top, before.height(), height) &&
+          cropped.right == before.left + MulDiv(crop.right, before.width(), width) &&
+          cropped.bottom == before.top + MulDiv(crop.bottom, before.height(), height),
+          "All four crop edges stay over the same desktop pixels");
     const auto after = pin.annotation_canvas();
     check(after.base == pin.image_snapshot() && !after.document.can_undo() && !after.document.can_redo() &&
           pin.retained_pixel_bytes() == expected.pixels().size_bytes(), "The crop becomes a fresh, single-allocation base");
+
+    SendMessageW(pin.window(), WM_KEYDOWN, 'R', 1);
+    const auto rotated = screen_frame(pin.window());
+    check(rotated.width() == cropped.height() && rotated.height() == cropped.width() &&
+          std::abs((rotated.left + rotated.right) - (cropped.left + cropped.right)) <= 1 &&
+          std::abs((rotated.top + rotated.bottom) - (cropped.top + cropped.bottom)) <= 1,
+          "R rotates the cropped pin about its center to the nearest physical pixel");
 }
 } // namespace
 

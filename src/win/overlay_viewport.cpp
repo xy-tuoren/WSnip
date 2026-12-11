@@ -121,12 +121,14 @@ void Overlay::finish_pin_output(Output action) {
         dismiss();
         return;
     }
-    const bool retain_canvas = action == Output::Apply && !cropping_pin_;
-    auto render = [action, region, retain_canvas, canvas = std::move(canvas)](const Graphics& graphics, std::stop_token stop) mutable {
+    auto render = [action, region, crop = cropping_pin_, canvas = std::move(canvas)](const Graphics& graphics, std::stop_token stop) mutable {
         auto image = render_export(graphics, *canvas.base, canvas.region, canvas.document,
                                    {canvas.radius, canvas.watermark}, stop);
         SelectionResult result{action, std::move(image), region};
-        if (retain_canvas && !result.image.empty()) result.pin_canvas = std::move(canvas);
+        if (action == Output::Apply && !result.image.empty()) {
+            if (crop) result.pin_crop = canvas.region;
+            else result.pin_canvas = std::move(canvas);
+        }
         return result;
     };
     if (!scrollable()) {

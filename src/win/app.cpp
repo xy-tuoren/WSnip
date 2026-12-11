@@ -170,7 +170,7 @@ private:
     bool recording_active() const { return recording_ && !recording_->editing(); }
     void track_recording_file(const std::filesystem::path& file, bool copied = false, bool gif = false);
     HRESULT copy_recording_file(const std::filesystem::path& file, bool gif);
-    void output_selection(SelectionResult result, Pin* pin = nullptr, bool cropped = false);
+    void output_selection(SelectionResult result, Pin* pin = nullptr);
     void finish_image_output(Image image, Rect region, int dpi, uint64_t clipboard_ticket,
                              std::filesystem::path saved, bool display);
     void act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item);
@@ -213,7 +213,6 @@ private:
     std::vector<std::unique_ptr<Pin>> pins_;
     HotkeyRegistrations registered_{};
     Rect last_region_;
-    bool crop_pin_{};
     bool hidden_{};
     bool reporting_{};
     bool closing_{};
@@ -856,16 +855,14 @@ void App::finish_overlay() {
     auto result = popup_->take_result();
     popup_.reset();
     const auto edited = edit_owner_;
-    const bool cropped = crop_pin_;
     edit_owner_ = nullptr;
-    crop_pin_ = false;
     auto pin = edited ? find_pin(edited) : nullptr;
     if (pin) pin->show(!hidden_);
     if (!result) return;
     if (result->action == Output::Scroll) { start_long_shot(result->region); return; }
     if (result->action == Output::Record) { start_recording(result->region); return; }
     if (!edited && !result->image.empty()) last_region_ = result->region;
-    output_selection(std::move(*result), pin, cropped);
+    output_selection(std::move(*result), pin);
 }
 
 void App::start_long_shot(Rect region) {
@@ -963,8 +960,8 @@ void App::track_recording_file(const std::filesystem::path& file, bool copied, b
     }
 }
 
-void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
-    auto& [action, image, region, alternate, translation, scrolling_capture, pin_canvas] = result;
+void App::output_selection(SelectionResult result, Pin* pin) {
+    auto& [action, image, region, alternate, translation, scrolling_capture, pin_canvas, pin_crop] = result;
     if (action == Output::Apply && pin_canvas) {
         if (pin) {
             const auto bytes = pin_canvas->base->pixels().size_bytes() + image.pixels().size_bytes();
@@ -981,7 +978,7 @@ void App::output_selection(SelectionResult result, Pin* pin, bool cropped) {
     std::filesystem::path path;
     const int dpi = pin ? pin->source_dpi() : capture_dpi(region);
     switch (action) {
-    case Output::Apply: if (pin) pin->apply(std::move(image), cropped); return;
+    case Output::Apply: if (pin && !pin_crop.empty()) pin->apply_crop(std::move(image), pin_crop); return;
     case Output::Ocr: case Output::SilentOcr: case Output::Formula:
         if (!open_ocr(std::move(image), handle_point(region, Handle::None), alternate,
                       action == Output::Formula ? OcrMode::Formula : OcrMode::Text, dpi, scrolling_capture, action == Output::SilentOcr))
@@ -1201,7 +1198,6 @@ void App::edit_pin(HWND window, bool crop) {
     pin->show(false);
     if (editor->open(region)) {
         edit_owner_ = window;
-        crop_pin_ = crop;
         popup_ = std::move(editor);
     } else {
         editor.reset();

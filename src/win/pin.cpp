@@ -232,20 +232,23 @@ void Pin::apply_annotations(AnnotationCanvas canvas, Image rendered) {
     auto next = rendered.empty() ? canvas.base : std::make_shared<const Image>(std::move(rendered));
     if (next != canvas.base || canvas.document.can_undo() || canvas.document.can_redo()) annotations_ = std::move(canvas);
     else annotations_.reset();
-    replace_image(std::move(next), false);
+    replace_image(std::move(next));
 }
 
-void Pin::apply(Image image, bool cropped) {
+void Pin::apply_crop(Image image, Rect source_region) {
+    const auto frame = cropped_pin_frame(capture_bounds(), {image_->width(), image_->height()}, source_region);
+    apply(std::move(image), frame);
+}
+
+void Pin::apply(Image image, std::optional<Rect> screen_frame) {
     if (image.empty() || !hwnd_) return;
     auto next = std::make_shared<const Image>(std::move(image));
     annotations_.reset();
-    replace_image(std::move(next), cropped);
+    replace_image(std::move(next), screen_frame);
 }
 
-void Pin::replace_image(std::shared_ptr<const Image> next, bool resize) {
+void Pin::replace_image(std::shared_ptr<const Image> next, std::optional<Rect> screen_frame) {
     if (image_ == next) return;
-    const auto before = capture_bounds();
-    const double scale = static_cast<double>(std::max(1, before.width())) / image_->width();
     reset_text();
     image_ = std::move(next);
     const auto alpha = has_alpha(this->image());
@@ -254,10 +257,9 @@ void Pin::replace_image(std::shared_ptr<const Image> next, bool resize) {
         alpha_ = alpha;
         update_window_style(true);
     }
-    if (resize) {
-        const int w = std::max(1, static_cast<int>(std::lround(image_->width() * scale)));
-        const int h = std::max(1, static_cast<int>(std::lround(image_->height() * scale)));
-        SetWindowPos(hwnd_, nullptr, before.left, before.top, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+    if (screen_frame && !screen_frame->empty()) {
+        SetWindowPos(hwnd_, nullptr, screen_frame->left, screen_frame->top, screen_frame->width(), screen_frame->height(),
+                     SWP_NOACTIVATE | SWP_NOZORDER);
     }
     refresh_bitmap();
     update_glow();
@@ -688,11 +690,18 @@ void Pin::invoke(Action selected) {
     case Ocr: PostMessageW(host_, pin_ocr, GetKeyState(VK_MENU) < 0, reinterpret_cast<LPARAM>(hwnd_)); break;
     case Formula: PostMessageW(host_, pin_formula, 0, reinterpret_cast<LPARAM>(hwnd_)); break;
     case Translate: PostMessageW(host_, pin_translate, 0, reinterpret_cast<LPARAM>(hwnd_)); break;
-    case Rotate: apply(image_->rotated_right(), true); break;
+    case Rotate: {
+        const auto before = capture_bounds();
+        const auto center = handle_point(before, Handle::None);
+        const int dpi = monitor_dpi(center);
+        const auto original = pin_original_size({image_->height(), image_->width()}, source_dpi_, dpi);
+        apply(image_->rotated_right(), rotated_pin_frame(before, original, work_area(center), dpi));
+        break;
+    }
     case Flip: {
         auto flipped = image();
         flipped.flip_horizontal();
-        apply(std::move(flipped), false);
+        apply(std::move(flipped));
         break;
     }
     case GlowOff: set_glow_percent(0); break;

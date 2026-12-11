@@ -31,6 +31,7 @@ struct SelectionResult {
     std::optional<ScreenshotTranslationReview> translation{};
     bool scrolling_capture{};
     std::optional<AnnotationCanvas> pin_canvas{};
+    Rect pin_crop{}; // Source pixels, independent of the editor window and scroll position.
 };
 
 struct AnnotationEdit {

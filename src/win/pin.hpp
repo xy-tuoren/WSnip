@@ -30,7 +30,8 @@ public:
     AnnotationCanvas annotation_canvas() const;
     size_t retained_pixel_bytes() const;
     void apply_annotations(AnnotationCanvas canvas, Image rendered);
-    void apply(Image image, bool cropped);
+    void apply_crop(Image image, Rect source_region);
+    void apply(Image image, std::optional<Rect> screen_frame = {});
     void select_text() { start_text_scan(true); }
 
 private:
@@ -66,7 +67,7 @@ private:
     void drag_to(Point cursor);
     void note_blank_press(Point client, Point screen, WPARAM flags);
     void begin_png_drag();
-    void replace_image(std::shared_ptr<const Image> next, bool resize);
+    void replace_image(std::shared_ptr<const Image> next, std::optional<Rect> screen_frame = {});
     void refresh_bitmap();
     Rect capture_bounds() const;
     void update_glow();

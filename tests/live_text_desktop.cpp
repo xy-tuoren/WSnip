@@ -325,7 +325,7 @@ void pin_round(HWND host, const Image& input, const OcrResult& ocr, const Prefer
     require(moved.left - frame.left == 48 && moved.top - frame.top == 31, "Alt+drag over a word moves the pin");
     auto new_image = Image(input.width(), input.height(), 0xffffffffu);
     new_image.row(8)[12] = 0xff812673u;
-    pin.apply(new_image, false);
+    pin.apply(new_image);
     pump(250);
     copy();
     require(IsClipboardFormatAvailable(CF_DIBV5) && !IsClipboardFormatAvailable(CF_UNICODETEXT),

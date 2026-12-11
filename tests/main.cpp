@@ -768,6 +768,16 @@ void window_placement() {
           "Fit a wide pin with tool margins and keep its original aspect ratio");
     check(fitted_pin_frame({320, 200}, {-1800, -200, -600, 700}, 144) == Rect{-1360, 150, -1040, 350},
           "Center a small pin without upscaling on a negative-coordinate monitor");
+    check(cropped_pin_frame({-770, 80, -450, 260}, {960, 540}, {120, 45, 780, 480}) == Rect{-730, 95, -510, 240} &&
+          cropped_pin_frame({-8, 2, 0, 7}, {3000, 110}, {2999, 109, 3000, 110}) == Rect{-1, 6, 0, 7},
+          "Preserve the cropped pixels' desktop position on a scaled pin, including the last subpixel");
+    check(rotated_pin_frame({-600, 70, -360, 170}, {100, 240}, {-1100, 0, -100, 800}, 144) == Rect{-530, 0, -430, 240},
+          "Rotate around the pin center on a negative-coordinate monitor");
+    check(rotated_pin_frame({-500, 200, 1100, 300}, {40, 640}, {-600, 0, 1200, 860}, 96) == Rect{280, -70, 320, 570},
+          "An oversized zoomed rotation fits the source's logical size without upscaling it");
+    const auto fitted_rotation = rotated_pin_frame({-500, 200, 1100, 300}, {100, 1600}, {-600, 0, 1200, 860}, 96);
+    check(fitted_rotation.height() == 756 && std::abs(fitted_rotation.left + fitted_rotation.right - 600) <= 1 &&
+          std::abs(fitted_rotation.top + fitted_rotation.bottom - 500) <= 1, "Fit a long rotated image while preserving its center");
     check(resize_pin_at({-100, 20, 100, 120}, {400, 200}, {-50, 45}) == Rect{-150, -5, 250, 195} &&
           resize_pin_at({-100, 20, 100, 120}, {400, 200}, {100, 120}) == Rect{-200, -30, 200, 170},
           "Keep the point under the mouse stationary, or resize around the center if the mouse is outside");
