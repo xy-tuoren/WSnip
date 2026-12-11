@@ -1,6 +1,7 @@
 #include "win/long_shot.hpp"
 #include "win/messages.hpp"
 
+#include <cstdio>
 #include <dwmapi.h>
 
 namespace wsnip::win {
@@ -14,6 +15,16 @@ constexpr ULONG_PTR automatic_wheel_tag = 0x57536e70; // WSnip, on both 32- and 
 // Scrolling can be inverted by a particular control or by a mouse utility. Recheck on each run.
 struct WheelDirection { HWND window{}; DWORD process{}; bool reversed{}; };
 std::array<WheelDirection, 2> remembered_wheel{};
+
+struct WheelTrace {
+    ULONGLONG observed;
+    DWORD input_time;
+    ULONG_PTR tag;
+    int delta;
+    bool axis_matches, over_source, over_frame, over_preview, over_controls, foreground_source, normal;
+};
+thread_local std::array<WheelTrace, 2048> wheel_trace;
+thread_local size_t wheel_trace_count{};
 
 COLORREF rgb(D2D1_COLOR_F value) {
     return RGB(static_cast<int>(value.r * 255 + 0.5f), static_cast<int>(value.g * 255 + 0.5f),
@@ -507,6 +518,14 @@ bool LongShot::start_wheel_watch() {
 void LongShot::stop_wheel_watch() {
     if (wheel_owner_ == this) wheel_owner_ = nullptr;
     if (wheel_hook_) { UnhookWindowsHookEx(wheel_hook_); wheel_hook_ = nullptr; }
+    for (size_t i = 0; i < wheel_trace_count; ++i) {
+        const auto& e = wheel_trace[i];
+        if (e.tag == automatic_wheel_tag) continue;
+        std::fprintf(stderr, "hook t=%llu input=%lu serial=%llu delta=%d axis=%d hit=%d frame=%d preview=%d controls=%d fg=%d normal=%d\n",
+            e.observed, e.input_time, e.tag, e.delta, e.axis_matches, e.over_source, e.over_frame,
+            e.over_preview, e.over_controls, e.foreground_source, e.normal);
+    }
+    wheel_trace_count = 0;
 }
 
 LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
@@ -517,18 +536,25 @@ LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
     if (code == HC_ACTION && owner && (event == WM_MOUSEWHEEL || event == WM_MOUSEHWHEEL)) {
         const auto& mouse = *reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
         const bool horizontal = event == WM_MOUSEHWHEEL;
-        if (mouse.dwExtraInfo != automatic_wheel_tag && horizontal == (owner->axis_ == ScrollAxis::Horizontal) &&
-            owner->source_window_) {
+        const bool axis_matches = horizontal == (owner->axis_ == ScrollAxis::Horizontal);
+        if (mouse.dwExtraInfo != automatic_wheel_tag && owner->source_window_) {
+            const auto observed = GetTickCount64();
             const auto delta = GET_WHEEL_DELTA_WPARAM(mouse.mouseData);
-            if (owner->auto_pilot_ && (horizontal ? delta < 0 : delta > 0) &&
-                owner->region_.contains(point(mouse.pt)) && GetAncestor(GetForegroundWindow(), GA_ROOT) == owner->source_window_)
-                owner->manual_takeover_ = true; // Stop before the timer sends its next wheel.
+            const bool foreground_source = GetAncestor(GetForegroundWindow(), GA_ROOT) == owner->source_window_;
+            if (axis_matches && owner->auto_pilot_ && (horizontal ? delta < 0 : delta > 0) &&
+                owner->region_.contains(point(mouse.pt)) && foreground_source)
+                owner->manual_takeover_ = true;
             const auto target = WindowFromPoint(mouse.pt);
-            if (GetAncestor(target, GA_ROOT) == owner->source_window_ || GetAncestor(target, GA_ROOTOWNER) == owner->source_window_) {
-                const bool normal_vertical = !horizontal && GetAsyncKeyState(VK_CONTROL) >= 0 && GetAsyncKeyState(VK_SHIFT) >= 0 &&
-                                             GetAsyncKeyState(VK_MENU) >= 0;
-                owner->sampler_.observe_wheel(delta, normal_vertical);
+            const auto hit_root = GetAncestor(target, GA_ROOT);
+            const bool over_source = hit_root == owner->source_window_ || GetAncestor(target, GA_ROOTOWNER) == owner->source_window_;
+            const bool normal_vertical = !horizontal && GetAsyncKeyState(VK_CONTROL) >= 0 && GetAsyncKeyState(VK_SHIFT) >= 0 &&
+                                         GetAsyncKeyState(VK_MENU) >= 0;
+            if (wheel_trace_count != wheel_trace.size()) {
+                wheel_trace[wheel_trace_count++] = {observed, mouse.time, mouse.dwExtraInfo, delta, axis_matches, over_source,
+                    hit_root == owner->frame_.hwnd, hit_root == owner->preview_panel_.hwnd, hit_root == owner->controls_.hwnd,
+                    foreground_source, normal_vertical};
             }
+            if (axis_matches && over_source) owner->sampler_.observe_wheel(delta, normal_vertical);
         }
     }
     return CallNextHookEx(nullptr, code, event, data);
