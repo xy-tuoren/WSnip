@@ -2,6 +2,7 @@
 #include "win/messages.hpp"
 #include "scroll_article_fixture.hpp"
 #include "scroll_directory_fixture.hpp"
+#include "scroll_foldback_directory_fixture.hpp"
 #include "scroll_gutter_fixture.hpp"
 #include "scroll_reflow_fixture.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
@@ -44,6 +45,7 @@ struct Article {
     Image demo = scroll_fixture::article(width, height + 64, 7653);
     Rect playback;
     const scroll_fixture::StickyDirectoryPage* sticky{};
+    const scroll_fixture::FoldbackDirectoryPage* foldback{};
     int position{500}, phase{};
     bool finished{}, directories{}, borderless{}, tiled{}, dismiss_on_click{};
     int page_keys{};
@@ -78,6 +80,7 @@ struct Article {
 
     Image view() const {
         if (sticky) return sticky->frame(position);
+        if (foldback) return foldback->frame(position);
         const Rect surface{0, 0, width, height};
         auto image = pixels.crop(horizontal ? surface.offset(position, 0) : surface.offset(0, position));
         if (directories) scroll_fixture::directories(image, true, true, 0, height, 0, borderless);
@@ -112,8 +115,9 @@ struct Article {
         if (article && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)) {
             if (article->wheel == WheelPage::Off) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wp);
-                const int end = article->sticky ? article->sticky->length - article->sticky->height :
-                                article->horizontal ? article->pixels.width() - width : article->pixels.height() - height;
+                int end = article->horizontal ? article->pixels.width() - width : article->pixels.height() - height;
+                if (article->sticky) end = article->sticky->length - article->sticky->height;
+                if (article->foldback) end = article->foldback->end;
                 article->position = std::clamp(article->position + (article->horizontal ? delta : -delta), 0, end);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -227,7 +231,7 @@ void run(HWND window, Article& article, Rect selected) {
     for (int travel : {0, 205, 278, 388, 278, 112, -52, -190}) move(travel);
     const auto result = pin(shot, article, selected);
     auto expected = article.pixels.crop({0, origin + selection_top - 190, width, origin + selection_top + 84 + 388});
-    if (article.directories) scroll_fixture::directories(expected, true, true, 190, 84, selection_top, article.borderless);
+    if (article.directories) scroll_fixture::directories(expected, true, true, 0, 84, selection_top, article.borderless);
     if (article.tiled) scroll_fixture::gutters(expected, origin + selection_top - 190, selection_top - 190);
     require(result.bounds() == expected.bounds(), "export covers the selected span in both directions");
     require(std::equal(expected.pixels().begin(), expected.pixels().end(), result.pixels().begin()),
@@ -464,6 +468,30 @@ void run_sticky_directory(HWND window, Article& article, Point corner, bool butt
                 button ? " and a floating button" : "", page.header, page.width, page.length);
 }
 
+void run_foldback_directory(HWND window, Article& article, Point corner, bool mirrored) {
+    const scroll_fixture::FoldbackDirectoryPage page(mirrored);
+    article = {};
+    article.foldback = &page;
+    struct Reset { Article& article; ~Reset() { article.foldback = nullptr; } } reset{article};
+    article.position = page.start;
+    require(SetWindowPos(window, nullptr, corner.x, corner.y, page.width, page.height, SWP_NOZORDER | SWP_NOACTIVATE),
+            "size the fixture with its fixed header and footer");
+    repaint(window);
+    const Rect selected{corner.x, corner.y, corner.x + page.width, corner.y + page.height};
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, selected, prefs);
+    open_capture(shot);
+    for (int offset : page.offsets) if (offset != article.position) move_to(window, article, offset);
+    const auto actual = pin(shot, article, selected);
+    const auto expected = page.expected(0, page.end);
+    require(actual.bounds() == expected.bounds(), "the pinned result spans the entire document after folding back");
+    require(std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
+            "the pinned result uses the directory from the top instead of the starting viewport");
+    std::printf("Foldback with %s directory: %d x %d pin, zero differing pixels\n",
+                mirrored ? "right" : "left", actual.width(), actual.height());
+}
+
 void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
     require(await([&] { return article.position == article.scroll_end; }, 5000), "reach a stable viewport before takeover");
     pump(220); // Let the sampler publish the last strip while Auto is still active.
@@ -649,6 +677,8 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--late-directory") {
             run_sticky_directory(window, article, {x, y + 160}, false);
             run_sticky_directory(window, article, {x, y + 160}, true);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--foldback-directory") {
+            for (const bool mirrored : {false, true}) run_foldback_directory(window, article, {x, y + 160}, mirrored);
         } else if (idle) {
             for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})
                 run_idle(window, article, {x, y}, short_band, change);

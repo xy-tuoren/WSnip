@@ -25,6 +25,8 @@ class ScrollPanels {
         std::shared_ptr<const Anchor> anchor;
         int first{};
         int end{};
+        std::shared_ptr<const Image> head_pixels;
+        int head_top{};
     };
     struct Candidate {
         PanelGap gap;
@@ -46,12 +48,16 @@ public:
     void observe(const Frame& previous, const Frame& current, Margins fixed, const PanelGaps& gaps,
                  int previous_position, int position, Rect old_body, Rect body, const std::map<int, Image>& strips);
     std::optional<PanelInsets> context_insets(const Image& capture, Rect selection, int first) const;
-    void observe_context(const Frame& previous, int previous_position, int position, PanelInsets verified);
+    void observe_context(const Frame& previous, const Frame& current, int previous_position, int position,
+                         std::optional<int> new_head, PanelInsets verified);
     PanelInsets insets(int width, int first, int end) const;
     PanelInsets repair_insets(int width, int first, int end) const;
-    std::array<Row, 2> rows(int y) const;
+    std::array<Row, 2> rows(int y, int body_top) const;
+    size_t replaced_head_bytes(const Snapshot& old) const;
 
 private:
+    static void remember_head(Panel& panel, const Image& previous, const Image& current, Rect area, int top);
+
     Snapshot panels_;
     std::array<std::optional<Candidate>, 2> pending_;
 };

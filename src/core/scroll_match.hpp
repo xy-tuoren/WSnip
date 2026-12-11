@@ -7,6 +7,7 @@
 namespace wsnip::scroll_detail {
 
 constexpr int bands = 16;
+constexpr int min_displacement_overlap = 20;
 struct Band {
     uint32_t hash{};
     uint16_t mean{};

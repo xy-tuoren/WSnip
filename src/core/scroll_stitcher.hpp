@@ -40,7 +40,12 @@ private:
     struct Span { int first; int last; };
     struct HistoryMatch { std::optional<int> offset; bool unresolved{}; };
     struct UnplacedFrame { Frame frame; bool ambiguous{}; };
-    struct UndoStep { Span span; scroll_detail::ScrollPanels::Snapshot panels; ScrollEdge edge; };
+    struct UndoStep {
+        Span span;
+        scroll_detail::ScrollPanels::Snapshot panels;
+        ScrollEdge edge;
+        size_t retained_panel_bytes{};
+    };
     struct CapturedStrip { int offset; Rect added; };
     struct RepairFrame {
         const Frame& frame;
@@ -84,6 +89,7 @@ private:
     Image footer_;
     scroll_detail::ScrollPanels panels_;
     std::deque<UndoStep> undo_;
+    size_t undo_panel_bytes_{};
     std::deque<CapturedStrip> recent_strips_;
     std::vector<Rect> floating_overlays_;
     std::vector<Rect> obscured_;

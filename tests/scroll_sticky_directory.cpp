@@ -1,5 +1,6 @@
 #include "core/scroll_stitcher.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
+#include "scroll_foldback_directory_fixture.hpp"
 
 #include <stdexcept>
 
@@ -42,4 +43,41 @@ void verify_sticky_directory() {
     for (const int step : {15, 21, 28, 31, 33, 37, 39, 41, 44, 47, 53, 59, 63, 73, 84})
         verify_directory(true, step);
     verify_directory(true, 37, true);
+}
+
+void verify_foldback_directory() {
+    using namespace wsnip;
+    for (bool mirrored : {false, true}) {
+        const scroll_fixture::FoldbackDirectoryPage page(mirrored);
+        ScrollStitcher stitch;
+        const auto capture = [&](int offset) {
+            const auto step = stitch.ingest(page.frame(offset));
+            if (step == ScrollStep::LostOverlap || step == ScrollStep::Limit || stitch.position() != offset - page.start)
+                throw std::runtime_error("Track both directions through short overlaps around the directory");
+        };
+        const auto check = [&](int first, int last, int position, const char* message) {
+            const auto expected = page.expected(first, last);
+            const auto matches = [&](const Image& image) {
+                return image.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), image.pixels().begin());
+            };
+            const auto preview = stitch.preview(expected.width(), expected.height());
+            if (!matches(stitch.finish()) || !matches(preview.image) ||
+                preview.viewport != Rect{0, position - first, page.width, position - first + page.height})
+                throw std::runtime_error(message);
+        };
+        for (int offset : page.offsets) {
+            if (offset == 0 && stitch.position() == 69 - page.start) {
+                capture(offset);
+                check(0, page.start, 0, "Use the leading viewport's directory in the preview before the foldback");
+                if (!stitch.undo()) throw std::runtime_error("Undo the prepend to the top of the page");
+                check(69, page.start, 69, "Undo restores the preceding directory and its highlight");
+            }
+            capture(offset);
+        }
+        check(0, page.end, page.end, "Retain the leading viewport's directory after reaching the far end of the page");
+        if (!stitch.undo()) throw std::runtime_error("Undo the final append at the bottom of the page");
+        check(0, 1186, 1186, "Undo at the far end preserves the leading viewport's directory");
+        capture(page.end);
+        check(0, page.end, page.end, "Recapture the last strip with every body and directory pixel intact");
+    }
 }

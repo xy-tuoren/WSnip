@@ -8,7 +8,6 @@
 namespace wsnip::scroll_detail {
 namespace {
 constexpr unsigned full_mask = (1u << bands) - 1;
-constexpr int min_displacement_overlap = 20;
 
 int luma(uint32_t pixel) {
     return static_cast<int>(((pixel >> 16) & 255) + 2 * ((pixel >> 8) & 255) + (pixel & 255));

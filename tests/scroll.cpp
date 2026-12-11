@@ -14,6 +14,7 @@
 void verify_scroll_gutters();
 void verify_scroll_capture_activity();
 void verify_sticky_directory();
+void verify_foldback_directory();
 void verify_scroll_auto_pilot();
 void verify_scroll_guidance();
 void verify_distant_revisit();
@@ -342,7 +343,7 @@ void fast_scroll_beside_directories() {
         };
         const auto expected = [&](int lo, int hi) {
             auto result = paper.crop({0, origin + lo + selected.top, width, origin + hi + selected.bottom});
-            scroll_fixture::directories(result, left, right, -lo, selected.height(), selected.top);
+            scroll_fixture::directories(result, left, right, 0, selected.height(), selected.top);
             return result;
         };
         for (int sign : {-1, 1}) {
@@ -354,13 +355,13 @@ void fast_scroll_beside_directories() {
                 require(step != ScrollStep::LostOverlap && step != ScrollStep::Limit && stitch.position() == pos,
                         "fast scroll beside a fixed directory at " + std::to_string(pos));
                 lo = std::min(lo, pos); hi = std::max(hi, pos);
-                check_image(stitch.finish(), expected(lo, hi), "directory labels appear only in the initial selection");
+                check_image(stitch.finish(), expected(lo, hi), "directory labels appear once, in the topmost selection");
             }
             check_image(stitch.preview(width, 1000).image, expected(lo, hi), "fixed directory in the live preview");
             require(stitch.undo() && stitch.position() == -115 * sign, "undo a fling beside a directory");
             require(stitch.ingest_capture(frame(-210 * sign), selected) == ScrollStep::Extended, "resume after undo");
             check_image(stitch.finish(), expected(std::min(-210 * sign, 409 * sign), std::max(-210 * sign, 409 * sign)),
-                        "undo and recapture keep the same directory anchor");
+                        "undo and recapture keep one directory at the top");
         }
         // These edge labels are printed on every article section. On a jump of one
         // exact period they look pinned, but the full-width overlap proves otherwise.
@@ -428,7 +429,7 @@ void borderless_navigation() {
     };
     const auto expected = [&](int first, int last) {
         auto result = paper.crop({0, origin + first + selected.top, width, origin + last + selected.bottom});
-        scroll_fixture::directories(result, true, true, -first, selected.height(), selected.top, true);
+        scroll_fixture::directories(result, true, true, 0, selected.height(), selected.top, true);
         return result;
     };
     for (const int sign : {-1, 1}) {
@@ -546,7 +547,7 @@ void small_scroll_between_fixed_panels() {
             require(stitch.ingest(viewport.frame(origin + dy)) == ScrollStep::Extended && stitch.position() == dy,
                     "a small movement of the document between fixed directories must be captured at " + std::to_string(dy));
         }
-        check_image(stitch.finish(), viewport.expected(0, 15, origin), "small scroll with fixed directories and toolbars");
+        check_image(stitch.finish(), viewport.expected(0, 15, 0), "small scroll with fixed directories and toolbars");
     }
 }
 
@@ -588,7 +589,7 @@ void side_panels() {
             require(stitch.position() == offset - anchor,
                     std::string("track document with sticky panels at ") + std::to_string(offset));
         }
-        const auto expected = viewport.expected(0, viewport.page.end(), anchor);
+        const auto expected = viewport.expected(0, viewport.page.end(), 0);
         const auto image = stitch.finish();
         check_image(sideways ? transpose(image) : image, expected, "keep each sticky directory once");
         const auto preview = stitch.preview(expected.width(), expected.height());
@@ -597,7 +598,7 @@ void side_panels() {
         const int previous_end = stitch.output_size().x == expected.width() && !sideways
             ? stitch.output_size().y - viewport.page.height : stitch.output_size().x - viewport.page.height;
         const auto after = stitch.finish();
-        check_image(sideways ? transpose(after) : after, viewport.expected(0, previous_end, anchor), "undo keeps the directory anchored");
+        check_image(sideways ? transpose(after) : after, viewport.expected(0, previous_end, 0), "undo keeps the topmost directory");
     }
 }
 
@@ -844,7 +845,8 @@ void session_state() {
 int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
-                            short_selection_context, verify_scroll_capture_activity, verify_sticky_directory, fast_scroll_beside_directories, borderless_navigation, verify_scroll_gutters,
+                            short_selection_context, verify_scroll_capture_activity, verify_sticky_directory, verify_foldback_directory,
+                            fast_scroll_beside_directories, borderless_navigation, verify_scroll_gutters,
                             small_scroll_between_fixed_panels, independent_side_labels,
                             side_panels, panels_at_document_end, revisit_with_side_panels, verify_distant_revisit, verify_ambiguous_revisit,
                             verify_sparse_fling, verify_scroll_auto_pilot, verify_scroll_guidance, long_shot_layout,

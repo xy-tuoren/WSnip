@@ -213,7 +213,6 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         has_scrolled_ = true;
         undo_.push_back({span_, panels_.snapshot(), last_extension_});
         last_extension_ = first < span_.first ? ScrollEdge::Start : ScrollEdge::End;
-        if (undo_.size() > 100) undo_.pop_front();
     }
     const bool tiled = travel && !travel->extension.empty();
     const auto new_rows = [&](int from, int end) {
@@ -242,10 +241,22 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         remember_strip(offset, old_end, last + body_end);
     }
     if (travel && (travel->panels.left || travel->panels.right)) {
-        panels_.observe_context(*previous_, position_, offset, travel->panels);
+        panels_.observe_context(*previous_, frame, position_, offset, first < span_.first ? std::optional(first) : std::nullopt,
+                                travel->panels);
     } else {
         panels_.observe(*previous_, frame, fixed_, alignment ? alignment->panels : scroll_detail::PanelGaps{}, position_, offset,
                         {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end}, strips_);
+    }
+    if (extends) {
+        // Old directory copies share their pixels until the sidebar in the first viewport changes.
+        constexpr size_t panel_undo_budget = 16 * 1024 * 1024;
+        auto& saved = undo_.back();
+        saved.retained_panel_bytes = panels_.replaced_head_bytes(saved.panels);
+        undo_panel_bytes_ += saved.retained_panel_bytes;
+        while (undo_.size() > 100 || (undo_.size() > 1 && undo_panel_bytes_ > panel_undo_budget)) {
+            undo_panel_bytes_ -= undo_.front().retained_panel_bytes;
+            undo_.pop_front();
+        }
     }
     span_ = {first, last};
     if (alignment) repair_floating_overlays(frame, offset, visible_top);
@@ -411,7 +422,7 @@ const uint32_t* ScrollStitcher::output_row(int y) const {
 
 std::array<scroll_detail::ScrollPanels::Row, 2> ScrollStitcher::output_panels(int y) const {
     const int body_end = span_.last - span_.first + height_ - fixed_.bottom;
-    return y >= fixed_.top && y < body_end ? panels_.rows(y + span_.first)
+    return y >= fixed_.top && y < body_end ? panels_.rows(y + span_.first, fixed_.top + span_.first)
                                            : std::array<scroll_detail::ScrollPanels::Row, 2>{};
 }
 
@@ -445,6 +456,7 @@ bool ScrollStitcher::undo() {
     span_ = undo_.back().span;
     last_extension_ = undo_.back().edge;
     panels_.restore(std::move(undo_.back().panels));
+    undo_panel_bytes_ -= undo_.back().retained_panel_bytes;
     undo_.pop_back();
     const Rect retained{0, span_.first + fixed_.top, width_, span_.last + height_ - fixed_.bottom};
     crop_body(retained.top, retained.bottom);
