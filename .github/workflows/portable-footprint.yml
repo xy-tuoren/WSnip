@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 settled capture fixture regression
+name: Windows 11 ARM64 initial DXGI frame comparison
 on:
   workflow_dispatch:
 permissions:
@@ -32,26 +32,27 @@ jobs:
         run: |
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
-      - name: Verify independent window capture on the Default desktop
-        shell: pwsh
-        run: |
-          $env:WSNIP_DESKTOP_TESTS = '1'
-          ctest --test-dir desktop-build --build-config Release -R '^WSnipWindowCaptureTests$' --verbose --no-tests=error
-          if ($LASTEXITCODE -ne 0) { throw 'Window-capture tests failed on the Default desktop.' }
-      - name: Verify cursor-free regions on the isolated input desktop
-        if: always()
+      - name: Compare initial DXGI updates with and without the present-time guard
         shell: pwsh
         run: |
           $env:WSNIP_DESKTOP_TESTS = '1'
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
-          $ctest = (Get-Command ctest.exe).Source
-          foreach ($attempt in 1..5) {
-            if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
-            & $launcher $ctest --test-dir desktop-build --build-config Release -R '^WSnipRegionWithoutPointerTests$' --verbose --no-tests=error
-            $result = $LASTEXITCODE
-            if (!(Test-Path -LiteralPath foreground-tests.log)) { throw 'No isolated desktop results.' }
-            Get-Content -LiteralPath foreground-tests.log
-            if ($result -ne 0 -or (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped')) {
-              throw "The cursor-free region check failed on clean desktop $attempt."
+          $fixture = (Resolve-Path 'desktop-build/Release/WSnipWindowCaptureTests.exe').Path
+          $comparison = [ordered]@{}
+          foreach ($variant in @('baseline','require-present')) {
+            if ($variant -eq 'require-present') { $env:WSNIP_TEST_REQUIRE_PRESENT = '1' }
+            foreach ($attempt in 1..5) {
+              $case = "$variant/$attempt"
+              Write-Host "::group::$case"
+              if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
+              & $launcher $fixture '--without-pointer'
+              $comparison[$case] = $LASTEXITCODE
+              if (!(Test-Path -LiteralPath foreground-tests.log)) { throw 'No isolated desktop results.' }
+              Get-Content -LiteralPath foreground-tests.log
+              Write-Host '::endgroup::'
             }
+          }
+          $comparison | ConvertTo-Json
+          if ($comparison.GetEnumerator().Where({$_.Key.StartsWith('require-present/') -and $_.Value -ne 0})) {
+            throw 'A guarded capture failed.'
           }

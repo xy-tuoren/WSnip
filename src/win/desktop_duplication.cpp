@@ -1,6 +1,7 @@
 #include "win/desktop_duplication.hpp"
 
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <utility>
 
@@ -130,6 +131,15 @@ DesktopDuplication::State DesktopDuplication::read(Image& image, bool force, Dup
     } lease{*duplication_.Get()};
     if (pointer) update_pointer(*pointer, info);
     if (info.LastMouseUpdateTime.QuadPart) separate_cursor_ = info.PointerPosition.Visible != FALSE;
+    if (!has_image_) {
+        std::printf("First DXGI frame: time=%lld mouse=%lld frames=%u bytes=%u pointer=%d\n",
+                    info.LastPresentTime.QuadPart, info.LastMouseUpdateTime.QuadPart, info.AccumulatedFrames,
+                    info.TotalMetadataBufferSize, info.PointerPosition.Visible);
+        if (!info.LastPresentTime.QuadPart && GetEnvironmentVariableW(L"WSNIP_TEST_REQUIRE_PRESENT", nullptr, 0)) {
+            std::puts("Use the fallback for the initial pointer-only update");
+            return State::Unavailable;
+        }
+    }
     if (has_image_ && !force && (!info.LastPresentTime.QuadPart || !intersects_update(info.TotalMetadataBufferSize)))
         return State::Unchanged;
     // Some display drivers compose the pointer into the desktop texture. Switch to GDI before using that frame.
