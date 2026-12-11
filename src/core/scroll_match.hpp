@@ -51,6 +51,7 @@ struct Match {
 
 int scrollbar_start(int width);
 unsigned document_bands(int width, PanelInsets insets);
+Margins stationary_margins(const Frame& a, const Frame& b);
 bool verify_local_changes(const Frame& a, const Frame& b, Margins fixed, int dy, unsigned document,
                           std::span<const Rect> overlays);
 std::optional<Match> match(const Frame& anchor, const Frame& incoming, Margins locked, int predicted,

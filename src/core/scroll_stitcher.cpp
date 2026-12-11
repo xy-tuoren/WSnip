@@ -112,7 +112,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
         }
     }
     const auto step = travel ? commit(Frame(std::move(pixels)), position_ + travel->dy, nullptr, &*travel)
-                             : ingest_selection(std::move(pixels));
+                             : ingest_selection(std::move(pixels), same_geometry ? &capture : nullptr);
     note_edge_alignment(step);
     if (step != ScrollStep::LostOverlap && step != ScrollStep::Limit) {
         if (travel) lost_.reset();
@@ -160,7 +160,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
     return step;
 }
 
-ScrollStep ScrollStitcher::ingest_selection(Image pixels) {
+ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) {
     if (pixels.empty()) return ScrollStep::LostOverlap;
     if (axis_ == ScrollAxis::Horizontal) pixels = transpose(pixels);
     if (pixels.width() < 32 || pixels.height() < 48 || pixels.height() > max_length_ || pixels.pixels().size() > max_pixels_)
@@ -196,6 +196,16 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels) {
         const auto offset = position_ + next->displacement;
         lost_.reset();
         return commit(std::move(current), offset, &*next);
+    }
+    if (capture && floating_overlays_.empty()) {
+        const auto fixed = initial_span ? scroll_detail::stationary_margins(*previous_, current) : fixed_;
+        if (const auto match = scroll_detail::context_bar_alignment(*context_, *capture, fixed, initial_span)) {
+            const int offset = position_ + match->displacement;
+            if (exceeds_limit(offset)) return ScrollStep::Limit;
+            if (initial_span) configure_margins(match->fixed);
+            lost_.reset();
+            return commit(std::move(current), offset);
+        }
     }
     const auto known = find_revisit(current);
     if (known.offset) {

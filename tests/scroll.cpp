@@ -479,6 +479,48 @@ void touchpad_rebound_at_page_ends() {
     }
 }
 
+void fast_scroll_with_fixed_bar_in_selection() {
+    constexpr int width = 320, height = 480, bar = 50, step = 72;
+    const auto header = article(width, bar, 671);
+    const auto footer = article(width, bar, 749);
+    for (const bool at_top : {true, false}) {
+        const Page page{article(width, 1600, 61), height, at_top ? header : Image{}, at_top ? Image{} : footer};
+        const Rect selection = at_top ? Rect{0, 10, width, 150} : Rect{0, height - 150, width, height - 10};
+        const int first = at_top ? 0 : step * 6;
+        const int last = at_top ? step * 6 : 0;
+        const int direction = at_top ? 1 : -1;
+        ScrollStitcher stitch;
+        require(stitch.ingest_capture(page.frame(first), selection) == ScrollStep::Started,
+                "start the selection with part of a fixed bar visible");
+        for (int index = 1; index <= 6; ++index) {
+            const int displacement = index * direction * step;
+            const auto result = stitch.ingest_capture(page.frame(first + displacement), selection);
+            require(result == ScrollStep::Extended && stitch.position() == displacement,
+                    std::string(at_top ? "Fixed header" : "Fixed footer") + " position " + std::to_string(stitch.position()) +
+                    ", expected " + std::to_string(displacement));
+        }
+        const auto full = page.expected(0, step * 6);
+        const auto expected = full.crop({0, selection.top, width, selection.bottom + step * 6});
+        check_image(stitch.finish(), expected, "export fixed bar once and retain all selected body rows");
+        require(stitch.undo(), "allow undo after contextual scrolling past a fixed bar");
+        const int undo_first = at_top ? 0 : step;
+        const int undo_last = at_top ? last - step : first;
+        const auto shorter = page.expected(undo_first, undo_last);
+        check_image(stitch.finish(), shorter.crop({0, selection.top, width, selection.bottom + step * 5}),
+                    "undo removes only the last added body rows");
+        if (at_top) {
+            // The conflicting pixel is invisible to the original selection.
+            auto contradicted = page.frame(0);
+            contradicted.row(selection.bottom + 12)[width / 2] ^= 0xff;
+            ScrollStitcher uncertain;
+            uncertain.ingest_capture(std::move(contradicted), selection);
+            require(uncertain.ingest_capture(page.frame(step), selection) == ScrollStep::LostOverlap &&
+                    !uncertain.can_undo() && uncertain.position() == 0, "conflicting contextual pixels prevent appending a false match");
+            check_image(uncertain.finish(), page.frame(0).crop(selection), "declining inconsistent context preserves the original rows");
+        }
+    }
+}
+
 void short_selection_page_ends() {
     constexpr int width = 192, height = 300, top = 28, bottom = 36, document = 840;
     const Rect selected{0, 92, width, 176};
@@ -1086,7 +1128,8 @@ void session_state() {
 int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
-                            short_selection_context, edge_selection_first_fling, short_selection_page_ends,
+                            short_selection_context, edge_selection_first_fling, fast_scroll_with_fixed_bar_in_selection,
+                            short_selection_page_ends,
                             animation_during_page_end_probe, touchpad_rebound_at_page_ends, verify_scroll_capture_activity,
                             verify_sticky_directory, verify_foldback_directory, verify_bounded_directory,
                             fast_scroll_beside_directories, borderless_navigation, verify_scroll_gutters,

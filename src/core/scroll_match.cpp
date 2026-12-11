@@ -505,6 +505,11 @@ std::optional<Match> match_local_changes(const Frame& a, const Frame& b, Margins
 }
 } // namespace
 
+Margins stationary_margins(const Frame& a, const Frame& b) {
+    const auto active = active_bands(a, b);
+    return {fixed_edge(a, b, active, false), fixed_edge(a, b, active, true)};
+}
+
 std::optional<Match> match(const Frame& a, const Frame& b, Margins locked, int predicted, bool detect_fixed,
                            PanelInsets insets, std::span<const Rect> overlays) {
     const auto active = active_bands(a, b);

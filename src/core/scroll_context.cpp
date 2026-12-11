@@ -101,13 +101,13 @@ std::vector<uint64_t> context_landmarks(const Image& image, Rect body) {
 
 namespace {
 bool confirms(const Image& earlier, const Image& later, Rect selection, int distance, int top, int end,
-              std::span<const uint64_t> later_keys, bool earlier_offscreen, bool later_offscreen) {
+              std::span<const uint64_t> later_keys, bool earlier_offscreen, bool later_offscreen, int context_ink) {
     const size_t bytes = static_cast<size_t>(selection.width()) * sizeof(uint32_t);
     const bool has_directory = selection.width() != earlier.width();
     const int quarter = std::max(1, selection.width() / 4);
     const size_t edge_bytes = static_cast<size_t>(quarter) * sizeof(uint32_t);
     std::array<int, 2> before{}, after{};
-    int first_ink = 0, last_ink = 0;
+    int first_ink = 0, last_ink = 0, outside_ink = 0;
     for (int y = top; y < end; ++y) {
         const int local = y - distance;
         const auto row = later.row(local) + selection.left;
@@ -115,6 +115,7 @@ bool confirms(const Image& earlier, const Image& later, Rect selection, int dist
         if (!later_keys[local]) continue;
         const auto unshifted = earlier.row(local) + selection.left;
         if (!std::memcmp(unshifted, row, bytes)) continue;
+        if (y >= selection.bottom || local < selection.top) ++outside_ink;
         // With stationary edges masked, a narrow video playing in the middle
         // could explain all the remaining motion. Check both sides of the body
         // as well as the ink in each of the two selections.
@@ -133,12 +134,14 @@ bool confirms(const Image& earlier, const Image& later, Rect selection, int dist
         if (last_witness) { ++last_ink; after[0] += left_moves; after[1] += right_moves; }
     }
     // Require motion in each part and across the article, outside the footprint of a narrow animation.
-    return first_ink >= (earlier_offscreen ? 6 : 2) && last_ink >= (later_offscreen ? 6 : 2) &&
+    return outside_ink >= context_ink && first_ink >= (earlier_offscreen ? 6 : 2) && last_ink >= (later_offscreen ? 6 : 2) &&
            std::max(std::min(before[0], before[1]), std::min(after[0], after[1])) >= 2;
 }
 
-std::optional<int> context_displacement(const Image& anchor, const Image& incoming, Rect body, bool allow_edge_fling) {
+std::optional<int> context_displacement(const Image& anchor, const Image& incoming, Rect body, bool allow_edge_fling,
+                                        std::optional<Rect> visible_body = {}) {
     const int h = anchor.height();
+    const auto visible = visible_body.value_or(anchor.bounds());
     const auto a = context_landmarks(anchor, body), b = context_landmarks(incoming, body);
     std::vector<int> votes(2 * h - 1);
     // At least one feature of the selected strip must identify the displacement.
@@ -164,7 +167,13 @@ std::optional<int> context_displacement(const Image& anchor, const Image& incomi
             continue;
         }
         const int distance = std::abs(dy);
-        int top = std::max(body.top, distance), end = std::min(body.bottom + distance, h);
+        if (visible_body && distance >= body.height()) continue;
+        int top = std::max(body.top, visible.top + distance), end = std::min(body.bottom + distance, visible.bottom);
+        if (visible_body) {
+            const int outside_above = std::max(0, body.top + distance - top);
+            const int outside_below = std::max(0, end - body.bottom);
+            if (outside_above + outside_below < 24) continue;
+        }
         const bool earlier_offscreen = top >= body.bottom;
         const bool later_offscreen = end <= body.top + distance;
         if (earlier_offscreen || later_offscreen) {
@@ -190,8 +199,8 @@ std::optional<int> context_displacement(const Image& anchor, const Image& incomi
         if (!compatible) continue;
         if (++candidates > 64) return {};
         if (!confirms(dy > 0 ? anchor : incoming, dy > 0 ? incoming : anchor, body, distance, top, end, later,
-                      earlier_offscreen, later_offscreen)) continue;
-        if (distance < min_jump || match) return {};
+                      earlier_offscreen, later_offscreen, visible_body ? 3 : 0)) continue;
+        if ((!visible_body && distance < min_jump) || match) return {};
         match = dy;
     }
     return match;
@@ -275,6 +284,34 @@ std::optional<ContextTravel> context_travel(const ContextSample& previous, const
         std::copy_n(source, selected.width(), gap.row(y - selected.bottom));
     }
     return ContextTravel{*dy, panels, std::move(gap), {}};
+}
+
+std::optional<Match> context_bar_alignment(const ContextSample& previous, const Image& incoming, Margins fixed,
+                                            bool detect_fixed) {
+    if (!fixed.top && !fixed.bottom) return {};
+    const auto& anchor = previous.image;
+    const auto selected = previous.selection;
+    const auto same_rows = [&](int top, int rows) {
+        return !rows || !std::memcmp(anchor.row(top), incoming.row(top),
+            static_cast<size_t>(rows) * anchor.width() * sizeof(uint32_t));
+    };
+    // The bar detector can stop at the last text row within a toolbar. Its
+    // trailing padding can share the body background, so check those rows too.
+    if (detect_fixed) {
+        constexpr int padding = 8;
+        const int last_top = std::min(fixed.top + padding, selected.height() - fixed.bottom - 48);
+        const int last_bottom = std::min(fixed.bottom + padding, selected.height() - fixed.top - 48);
+        while (fixed.top && fixed.top < last_top && same_rows(selected.top + fixed.top, 1)) ++fixed.top;
+        while (fixed.bottom && fixed.bottom < last_bottom && same_rows(selected.bottom - fixed.bottom - 1, 1)) ++fixed.bottom;
+    }
+    const Rect body{selected.left, selected.top + fixed.top, selected.right, selected.bottom - fixed.bottom};
+    if (body.height() < 48 || !same_rows(selected.top, fixed.top) || !same_rows(body.bottom, fixed.bottom)) return {};
+    const Rect visible{body.left, fixed.top ? body.top : 0, body.right, fixed.bottom ? body.bottom : anchor.height()};
+    if (visible.height() - body.height() < 24) return {};
+    // The body must agree with the same displacement both in the selection
+    // and in the extra viewport, where the stationary toolbar cannot vote.
+    const auto dy = context_displacement(anchor, incoming, body, false, visible);
+    return dy ? std::optional{Match{*dy, fixed, {}}} : std::nullopt;
 }
 
 Rect moving_context_rows(const ContextSample& previous, const Image& incoming, int dy, PanelInsets excluded) {
