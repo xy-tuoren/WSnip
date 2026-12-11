@@ -521,6 +521,40 @@ void fast_scroll_with_fixed_bar_in_selection() {
     }
 }
 
+void repeated_rows_beside_fixed_bar() {
+    using scroll_fixture::FixedBarRepeatPage;
+    for (const int jump : {72, 100, 112}) {
+        for (const bool down : {true, false}) {
+            const FixedBarRepeatPage page(down, jump);
+            const auto selected = page.selection;
+            constexpr int first_step = FixedBarRepeatPage::first_step;
+            const int direction = down ? 1 : -1;
+            const auto detail = std::string(down ? "Header, down by " : "Footer, up by ") + std::to_string(jump);
+            ScrollStitcher stitch;
+            const auto grab = [&](int distance) { return stitch.ingest_capture(page.frame(page.offset(distance)), selected); };
+            require(grab(0) == ScrollStep::Started && grab(first_step) == ScrollStep::Extended &&
+                    stitch.position() == direction * first_step, detail + " locks the first placement");
+            const auto destination = first_step + jump;
+            if (jump == 112) {
+                auto obstructed = page.frame(page.offset(destination));
+                const int y = down ? selected.bottom + 12 : selected.top - 13;
+                obstructed.row(y)[FixedBarRepeatPage::width / 2] ^= 0xff;
+                require(stitch.ingest_capture(std::move(obstructed), selected) == ScrollStep::LostOverlap &&
+                        stitch.position() == direction * first_step, detail + " waits when the wider image contradicts the match");
+                check_image(stitch.finish(), page.expected(first_step), detail + " retains prior pixels while unaligned");
+            }
+            require(grab(destination) == ScrollStep::Extended && stitch.position() == direction * destination,
+                    detail + " chooses the verified displacement, got " + std::to_string(stitch.position()));
+            check_image(stitch.finish(), page.expected(destination), detail + " exports gap pixels and one copy of the fixed bar");
+            require(stitch.undo() && stitch.position() == first_step * direction, detail + " restores the previous placement");
+            check_image(stitch.finish(), page.expected(first_step), detail + " undo output");
+            require(grab(destination) == ScrollStep::Extended && grab(first_step) == ScrollStep::Revisited &&
+                    stitch.position() == first_step * direction, detail + " crosses the same rows in reverse");
+            check_image(stitch.finish(), page.expected(destination), detail + " keeps all rows after reversing");
+        }
+    }
+}
+
 void short_selection_page_ends() {
     constexpr int width = 192, height = 300, top = 28, bottom = 36, document = 840;
     const Rect selected{0, 92, width, 176};
@@ -1129,7 +1163,7 @@ int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
                             short_selection_context, edge_selection_first_fling, fast_scroll_with_fixed_bar_in_selection,
-                            short_selection_page_ends,
+                            repeated_rows_beside_fixed_bar, short_selection_page_ends,
                             animation_during_page_end_probe, touchpad_rebound_at_page_ends, verify_scroll_capture_activity,
                             verify_sticky_directory, verify_foldback_directory, verify_bounded_directory,
                             fast_scroll_beside_directories, borderless_navigation, verify_scroll_gutters,

@@ -179,14 +179,29 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
         if (lost_) { lost_.reset(); return ScrollStep::Revisited; }
         return ScrollStep::Unchanged;
     }
-    if (lost_ && equal_rows(pixels.pixels().data(), lost_->frame.image.pixels().data(), width_ * height_))
+    // The selection can be unchanged while the pixels needed to verify it reappear outside it.
+    if (!capture && lost_ && equal_rows(pixels.pixels().data(), lost_->frame.image.pixels().data(), width_ * height_))
         return ScrollStep::LostOverlap;
 
     Frame current(std::move(pixels));
     const bool initial_span = span_.first == span_.last;
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     const auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
-    if (next) {
+    bool conflicting = false;
+    if (capture && floating_overlays_.empty() && !insets.left && !insets.right &&
+        (!next || (next->displacement && !next->panels[0] && !next->panels[1]))) {
+        auto fixed = fixed_;
+        if (initial_span) fixed = next ? next->fixed : scroll_detail::stationary_margins(*previous_, current);
+        const auto proposed = next ? std::optional{next->displacement} : std::nullopt;
+        if (auto verified = scroll_detail::context_bar_travel(*context_, *capture, fixed, initial_span, proposed, conflicting)) {
+            const int offset = position_ + verified->travel.dy;
+            if (exceeds_limit(offset)) return ScrollStep::Limit;
+            if (initial_span) configure_margins(verified->fixed);
+            lost_.reset();
+            return commit(std::move(current), offset, nullptr, &verified->travel);
+        }
+    }
+    if (next && !conflicting) {
         if (next->stationary_page && floating_overlays_.empty()) {
             const bool recovered = lost_.has_value();
             lost_.reset();
@@ -197,16 +212,6 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
         lost_.reset();
         return commit(std::move(current), offset, &*next);
     }
-    if (capture && floating_overlays_.empty()) {
-        const auto fixed = initial_span ? scroll_detail::stationary_margins(*previous_, current) : fixed_;
-        if (const auto match = scroll_detail::context_bar_alignment(*context_, *capture, fixed, initial_span)) {
-            const int offset = position_ + match->displacement;
-            if (exceeds_limit(offset)) return ScrollStep::Limit;
-            if (initial_span) configure_margins(match->fixed);
-            lost_.reset();
-            return commit(std::move(current), offset);
-        }
-    }
     const auto known = find_revisit(current);
     if (known.offset) {
         lost_.reset();
@@ -216,7 +221,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
         motion_ = 0;
         return step;
     }
-    if (!known.unresolved && lost_ && !lost_->ambiguous) {
+    if (!conflicting && !known.unresolved && lost_ && !lost_->ambiguous) {
         const auto stable = scroll_detail::match(lost_->frame, current, fixed_, motion_, false);
         if (stable && stable->overlap_top <= fixed_.top && std::abs(stable->displacement) >= 6) {
             const int prediction = signed_estimate(motion_, stable->displacement);
@@ -235,7 +240,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
             }
         }
     }
-    lost_.emplace(UnplacedFrame{std::move(current), known.unresolved});
+    lost_.emplace(UnplacedFrame{std::move(current), known.unresolved || conflicting});
     return ScrollStep::LostOverlap;
 }
 
@@ -421,12 +426,12 @@ std::optional<ScrollEdge> ScrollStitcher::reached_edge() const {
 
 ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::Match* alignment,
                                   scroll_detail::ContextTravel* travel) {
-    const Image* gap = travel ? &travel->gap : nullptr;
+    const Image* gap = travel && !travel->gap.empty() ? &travel->gap : nullptr;
     const int first = std::min(span_.first, offset), last = std::max(span_.last, offset);
     if (exceeds_limit(offset)) return ScrollStep::Limit;
     const int body_start = fixed_.top, body_end = height_ - fixed_.bottom;
     const int visible_top = alignment ? std::max(body_start, alignment->incoming_top) : body_start;
-    if (!gap && (offset + body_end <= span_.first + body_start || offset + visible_top >= span_.last + body_end))
+    if (!travel && (offset + body_end <= span_.first + body_start || offset + visible_top >= span_.last + body_end))
         return ScrollStep::LostOverlap;
     // A bar that only appeared later can hide new rows during a prepend.
     // Keep the existing span until an unobscured frame can supply those pixels.
@@ -447,12 +452,13 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
             if (from == start && end - from == travel->extension.height()) return std::move(travel->extension);
             return travel->extension.crop({0, from - start, width_, end - start});
         }
-        if (!gap || (from >= offset && end <= offset + height_))
+        if (!gap || (from >= offset + body_start && end <= offset + body_end))
             return frame.image.crop({0, from - offset, width_, end - offset});
         Image strip(width_, end - from);
-        const int gap_start = std::min(offset, position_) + height_;
+        const int gap_start = std::min(offset, position_) + body_end;
         for (int row = from; row < end; ++row) {
-            const auto source = row >= offset && row < offset + height_ ? frame.image.row(row - offset) : gap->row(row - gap_start);
+            const auto source = row >= offset + body_start && row < offset + body_end
+                ? frame.image.row(row - offset) : gap->row(row - gap_start);
             std::copy_n(source, width_, strip.row(row - from));
         }
         return strip;

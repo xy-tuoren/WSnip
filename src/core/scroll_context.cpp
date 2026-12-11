@@ -167,7 +167,6 @@ std::optional<int> context_displacement(const Image& anchor, const Image& incomi
             continue;
         }
         const int distance = std::abs(dy);
-        if (visible_body && distance >= body.height()) continue;
         int top = std::max(body.top, visible.top + distance), end = std::min(body.bottom + distance, visible.bottom);
         if (visible_body) {
             const int outside_above = std::max(0, body.top + distance - top);
@@ -181,10 +180,13 @@ std::optional<int> context_displacement(const Image& anchor, const Image& incomi
             // view. Check a continuous band from the other selection to the shared
             // part of the gap, independent of a header or footer across the window.
             if (!allow_edge_fling || (earlier_offscreen && later_offscreen)) continue;
-            constexpr int context_rows = 48;
+            const int room = earlier_offscreen ? visible.bottom - (body.bottom + distance)
+                                                : body.top - (visible.top + distance);
+            // Sparse text can have too few transitions in the first 48 rows.
+            const int context_rows = visible_body ? std::clamp(room, 48, 128) : 48;
             if (earlier_offscreen) end = body.bottom + distance + context_rows;
             else top = body.top - context_rows;
-            if (top < distance || end > h) continue;
+            if (top < visible.top + distance || end > visible.bottom) continue;
         }
         const auto& earlier = dy > 0 ? a : b;
         const auto& later = dy > 0 ? b : a;
@@ -216,6 +218,59 @@ bool edge_scrolls(const Image& upper, const Image& lower, Rect selected, int dis
             return false;
     }
     return true;
+}
+Image context_gap(const Image& anchor, const Image& incoming, Rect body, int dy, int earlier_end) {
+    const int distance = std::abs(dy);
+    if (distance <= body.height()) return {};
+    const auto& earlier = dy > 0 ? anchor : incoming;
+    const auto& later = dy > 0 ? incoming : anchor;
+    const int gap_end = body.top + distance;
+    if (gap_end <= earlier_end) return earlier.crop({body.left, body.bottom, body.right, gap_end});
+    // The earlier view may end at a fixed footer. The later view exposes the missing rows above its selection.
+    if (earlier_end == body.bottom)
+        return later.crop({body.left, body.bottom - distance, body.right, gap_end - distance});
+    Image gap(body.width(), gap_end - body.bottom);
+    for (int y = body.bottom; y < gap_end; ++y) {
+        const auto* source = y < earlier_end ? earlier.row(y) : later.row(y - distance);
+        std::copy_n(source + body.left, gap.width(), gap.row(y - body.bottom));
+    }
+    return gap;
+}
+
+enum class ContextAgreement { Unclear, Agrees, Conflicts };
+
+ContextAgreement check_next_to_bar(const Image& earlier, const Image& later, Rect body, Rect visible, int distance) {
+    // Check the longer exposed side for motion, including beyond any repeated rows
+    // immediately adjacent to the selection.
+    const int shared_start = visible.top + distance;
+    const int shared_end = visible.bottom;
+    const int after = std::max(body.bottom, shared_start);
+    const int before = std::min(body.top + distance, shared_end);
+    const bool below = shared_end - after >= before - shared_start;
+    const int rows = std::min(64, below ? shared_end - after : before - shared_start);
+    if (rows < 24) return ContextAgreement::Unclear;
+    const int start = below ? after : before - rows;
+    const auto bytes = static_cast<size_t>(body.width()) * sizeof(uint32_t);
+    const auto textured = [width = body.width()](const uint32_t* row) {
+        return std::any_of(row + 1, row + width, [row](uint32_t pixel) { return pixel != row[0]; });
+    };
+    int agrees = 0, conflicts = 0;
+    bool exact = true;
+    for (int y = start; y < start + rows; ++y) {
+        const auto* a = earlier.row(y);
+        const auto* b = later.row(y - distance);
+        const bool same = std::memcmp(a, b, bytes) == 0;
+        exact &= same;
+        if (!std::memcmp(a, later.row(y), bytes)) continue;
+        if (y > start && !std::memcmp(a, earlier.row(y - 1), bytes) &&
+            !std::memcmp(b, later.row(y - distance - 1), bytes)) continue;
+        if (!textured(a) && (same || !textured(b))) continue;
+        if (same) ++agrees;
+        else ++conflicts;
+    }
+    if (exact && agrees >= 3) return ContextAgreement::Agrees;
+    if (conflicts >= 3 && conflicts > agrees) return ContextAgreement::Conflicts;
+    return ContextAgreement::Unclear;
 }
 } // namespace
 
@@ -270,24 +325,11 @@ std::optional<ContextTravel> context_travel(const ContextSample& previous, const
         }
         if (!dy) return {};
     }
-    const auto& earlier = *dy > 0 ? anchor : incoming;
-    const int distance = std::abs(*dy), gap_end = selected.top + distance;
-    if (gap_end <= earlier.height()) {
-        return ContextTravel{*dy, panels, earlier.crop({0, selected.bottom, selected.right, gap_end}), {}};
-    }
-    // The shared rows match through the end of the earlier frame. The later
-    // frame supplies the remaining rows before its selection.
-    const auto& later = *dy > 0 ? incoming : anchor;
-    Image gap(selected.width(), gap_end - selected.bottom);
-    for (int y = selected.bottom; y < gap_end; ++y) {
-        const auto* source = y < earlier.height() ? earlier.row(y) : later.row(y - distance);
-        std::copy_n(source, selected.width(), gap.row(y - selected.bottom));
-    }
-    return ContextTravel{*dy, panels, std::move(gap), {}};
+    return ContextTravel{*dy, panels, context_gap(anchor, incoming, selected, *dy, anchor.height()), {}};
 }
 
-std::optional<Match> context_bar_alignment(const ContextSample& previous, const Image& incoming, Margins fixed,
-                                            bool detect_fixed) {
+std::optional<ContextBarTravel> context_bar_travel(const ContextSample& previous, const Image& incoming, Margins fixed,
+                                                   bool detect_fixed, std::optional<int> proposed, bool& conflicting) {
     if (!fixed.top && !fixed.bottom) return {};
     const auto& anchor = previous.image;
     const auto selected = previous.selection;
@@ -308,10 +350,20 @@ std::optional<Match> context_bar_alignment(const ContextSample& previous, const 
     if (body.height() < 48 || !same_rows(selected.top, fixed.top) || !same_rows(body.bottom, fixed.bottom)) return {};
     const Rect visible{body.left, fixed.top ? body.top : 0, body.right, fixed.bottom ? body.bottom : anchor.height()};
     if (visible.height() - body.height() < 24) return {};
-    // The body must agree with the same displacement both in the selection
-    // and in the extra viewport, where the stationary toolbar cannot vote.
-    const auto dy = context_displacement(anchor, incoming, body, false, visible);
-    return dy ? std::optional{Match{*dy, fixed, {}}} : std::nullopt;
+    if (proposed) {
+        const int distance = std::abs(*proposed);
+        const auto agreement = check_next_to_bar(*proposed > 0 ? anchor : incoming, *proposed > 0 ? incoming : anchor,
+                                                body, visible, distance);
+        if (agreement == ContextAgreement::Agrees) return {};
+        // A short surviving overlap is vulnerable to repetition. For longer overlaps,
+        // changes outside the selection only take precedence if another shift is verified.
+        conflicting = agreement == ContextAgreement::Conflicts && distance * 2 >= body.height();
+    }
+    // A repeated row can supply a shorter false match inside the selection.
+    // Use the unique movement verified in the wider body before committing.
+    const auto dy = context_displacement(anchor, incoming, body, true, visible);
+    if (!dy) return {};
+    return ContextBarTravel{fixed, {*dy, {}, context_gap(anchor, incoming, body, *dy, visible.bottom), {}}};
 }
 
 Rect moving_context_rows(const ContextSample& previous, const Image& incoming, int dy, PanelInsets excluded) {

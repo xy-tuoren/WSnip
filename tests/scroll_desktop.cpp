@@ -283,6 +283,37 @@ void run_edge_fling(HWND window, Article& article, Point origin, bool near_botto
     article.custom_frame = {};
 }
 
+void run_fixed_bar_flings(HWND window, Article& article, Point origin) {
+    using scroll_fixture::FixedBarRepeatPage;
+    require(SetWindowPos(window, nullptr, origin.x, origin.y, FixedBarRepeatPage::width, FixedBarRepeatPage::height,
+                         SWP_NOZORDER | SWP_NOACTIVATE), "size the fixed toolbar fixture");
+    Preferences prefs;
+    prefs.language = Language::English;
+    for (const bool down : {true, false}) {
+        constexpr int jump = 112;
+        constexpr int total = FixedBarRepeatPage::first_step + jump;
+        const FixedBarRepeatPage page(down, jump);
+        article.custom_frame = [&page](int offset) { return page.frame(offset); };
+        struct Reset { Article& article; ~Reset() { article.custom_frame = {}; } } reset{article};
+        article.custom_scroll_end = page.end();
+        article.position = page.offset(0);
+        repaint(window);
+        const auto selected = page.selection.offset(origin.x, origin.y);
+        LongShot shot(window, selected, prefs);
+        const auto undo = open_capture(shot).second;
+        move_to(window, article, page.offset(FixedBarRepeatPage::first_step));
+        require(await([&] { return IsWindowEnabled(undo); }, 1800), "lock the first position with the fixed bar in view");
+        move_to(window, article, page.offset(total));
+        move_to(window, article, page.offset(FixedBarRepeatPage::first_step));
+        const auto result = pin(shot, article, selected);
+        const auto expected = page.expected(total);
+        require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
+                "the extra rows are copied from the article instead of the repeated rows or the fixed bar");
+        std::printf("Fixed %s, 72 px step, 112 px jump and return: %d x %d, zero differing pixels\n",
+                    down ? "header" : "footer", result.width(), result.height());
+    }
+}
+
 void run(HWND window, Article& article, Rect selected) {
     constexpr int origin = 500, selection_top = (height - 84) / 2;
     Preferences prefs;
@@ -837,6 +868,7 @@ int main(int argc, char** argv) {
             }
         } else if (argc == 2 && std::string_view(argv[1]) == "--edge-fling") {
             for (bool near_bottom : {true, false}) run_edge_fling(window, article, {x, y}, near_bottom);
+            run_fixed_bar_flings(window, article, {x, y});
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
             for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted,
                                     PageEnd::Rebound, PageEnd::EarlyRebound})
