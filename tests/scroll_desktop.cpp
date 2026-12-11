@@ -364,6 +364,19 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel)
     require(wheel != WheelPage::Detents || article.full > 1, "retry a control that only accepts whole detents");
     require(wheel == WheelPage::PageJump ? article.reverse > 0 && !article.awaiting_reverse : article.reverse == 0,
             "reverse wheel input only when the viewport genuinely lost overlap");
+    if (wheel == WheelPage::PageJump) {
+        // A popover covers the known last viewport after Auto has stopped. Dismissing it must
+        // acknowledge the recovered pixels even though neither position nor image size changed.
+        auto cover = scroll_fixture::article(width, height + article.scroll_end, 72493);
+        std::swap(article.pixels, cover);
+        repaint(window);
+        require(await([&] { return status_starts_with(shot.window(), L"Paused. Scroll up"); }, 1800),
+                "show manual guidance when the end viewport is obscured");
+        std::swap(article.pixels, cover);
+        repaint(window);
+        require(await([&] { return status_starts_with(shot.window(), L"Aligned again"); }, 1000),
+                "recovering the identical last viewport clears the old end-of-page message");
+    }
     auto span = local;
     if (article.horizontal) span.right += article.scroll_end;
     else span.bottom += article.scroll_end;

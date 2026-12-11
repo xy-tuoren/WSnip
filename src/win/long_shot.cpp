@@ -340,7 +340,8 @@ void LongShot::sample_update() {
         close();
         return;
     }
-    if (update->position != viewport_position_ || update->preview.output_size != preview_.output_size)
+    if (update->step == ScrollStep::LostOverlap || update->position != viewport_position_ ||
+        update->preview.output_size != preview_.output_size)
         auto_end_ = AutoScrollEnd::None;
     viewport_position_ = update->position;
     if (step_ == ScrollStep::LostOverlap && !capture_failed_ &&
