@@ -438,6 +438,7 @@ void LongShot::start_auto() {
         auto_pilot_.emplace(horizontal ? region_.width() : region_.height(), dpi_, viewport_position_, reversed);
         wheel_owner_ = this;
         auto_waiting_ = true;
+        park_auto_cursor();
     } else {
         stop_auto();
         auto_end_ = AutoScrollEnd::InputUnavailable;
@@ -445,8 +446,38 @@ void LongShot::start_auto() {
     SetWindowTextW(buttons_[static_cast<size_t>(Action::Auto)], caption(Action::Auto));
 }
 
+void LongShot::park_auto_cursor() {
+    POINT original{};
+    const auto button = buttons_[static_cast<size_t>(Action::Auto)];
+    if (!GetCursorPos(&original) || WindowFromPoint(original) != button ||
+        GetAncestor(GetForegroundWindow(), GA_ROOT) != source_window_) return;
+    auto target = auto_scroll_landing(region_, dpi_);
+    if (GetAncestor(WindowFromPoint({target.x, target.y}), GA_ROOT) != source_window_) {
+        target = handle_point(region_, Handle::None);
+        if (GetAncestor(WindowFromPoint({target.x, target.y}), GA_ROOT) != source_window_) return;
+    }
+    RECT clip{};
+    if (GetClipCursor(&clip) && !PtInRect(&clip, {target.x, target.y})) return;
+    if (SetCursorPos(target.x, target.y)) parked_cursor_ = ParkedCursor{point(original), target};
+}
+
+void LongShot::restore_auto_cursor() {
+    if (!parked_cursor_) return;
+    const auto [original, landing] = *parked_cursor_;
+    parked_cursor_.reset();
+    const auto foreground = GetAncestor(GetForegroundWindow(), GA_ROOT);
+    POINT current{};
+    if (!manual_takeover_ && (foreground == source_window_ || foreground == controls_.hwnd) &&
+        GetCursorPos(&current) && point(current) == landing &&
+        WindowFromPoint({original.x, original.y}) == buttons_[static_cast<size_t>(Action::Auto)])
+        SetCursorPos(original.x, original.y);
+}
+
 LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
     auto* owner = wheel_owner_;
+    if (code == HC_ACTION && owner && event == WM_MOUSEMOVE && owner->parked_cursor_ &&
+        point(reinterpret_cast<const MSLLHOOKSTRUCT*>(data)->pt) != owner->parked_cursor_->landing)
+        owner->parked_cursor_.reset();
     if (code == HC_ACTION && owner && (event == WM_MOUSEWHEEL || event == WM_MOUSEHWHEEL)) {
         const auto& mouse = *reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
         const bool horizontal = owner->axis_ == ScrollAxis::Horizontal;
@@ -463,6 +494,7 @@ LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
 void LongShot::stop_auto() {
     if (wheel_owner_ == this) wheel_owner_ = nullptr;
     if (wheel_hook_) { UnhookWindowsHookEx(wheel_hook_); wheel_hook_ = nullptr; }
+    restore_auto_cursor();
     manual_takeover_ = false;
     if (auto_pilot_) {
         if (auto_pilot_->direction_confirmed()) {
@@ -481,6 +513,8 @@ void LongShot::auto_scroll() {
     if (!auto_pilot_) return;
     if (!IsWindow(source_window_)) { stop_auto(); auto_end_ = AutoScrollEnd::InputUnavailable; update_labels(); return; }
     const auto cursor = screen_cursor();
+    // A program may reposition the pointer without producing a low-level mouse event.
+    if (parked_cursor_ && cursor != parked_cursor_->landing) parked_cursor_.reset();
     const auto over = GetAncestor(WindowFromPoint({cursor.x, cursor.y}), GA_ROOT);
     const bool ready = region_.contains(cursor) && over == source_window_ &&
                        GetAncestor(GetForegroundWindow(), GA_ROOT) == source_window_ &&

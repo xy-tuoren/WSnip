@@ -14,6 +14,14 @@ Rect place(const Placement& part, int width, int height) {
 }
 } // namespace
 
+Point auto_scroll_landing(Rect selection, int dpi) {
+    if (selection.empty()) return {selection.left, selection.top};
+    const auto scale = [dpi](int dip) { return (dip * dpi + 48) / 96; };
+    const int inset = std::clamp(selection.width() * 8 / 100, scale(18), scale(32));
+    const int x = selection.width() >= scale(120) ? selection.right - inset : selection.left + selection.width() / 2;
+    return {x, selection.top + selection.height() * 62 / 100};
+}
+
 Rect scroll_hint_badge(Point selection, int dpi, int text_width) {
     const auto scale = [dpi](int n) { return (n * dpi + 48) / 96; };
     if (std::min(selection.x, selection.y) < scale(46)) return {};

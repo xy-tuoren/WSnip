@@ -365,7 +365,25 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         SendMessageW(axis, BM_CLICK, 0, 0);
         require(await([&] { return IsWindowEnabled(automatic); }, 4000), "wait for the first horizontal frame");
     }
-    SendMessageW(automatic, BM_CLICK, 0, 0);
+    const bool click_toolbar = wheel == WheelPage::Smooth || wheel == WheelPage::Takeover || remembered;
+    Point original{};
+    const auto landing = auto_scroll_landing(region, GetDpiForWindow(window));
+    if (click_toolbar) {
+        RECT button{};
+        require(GetWindowRect(automatic, &button), "locate the Auto button for an actual click");
+        original = {(button.left + button.right) / 2, (button.top + button.bottom) / 2};
+        require(SetCursorPos(original.x, original.y) && WindowFromPoint({original.x, original.y}) == automatic,
+                "put the pointer over the native Auto button");
+        INPUT click[2]{};
+        click[0].type = click[1].type = INPUT_MOUSE;
+        click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        require(SendInput(2, click, sizeof(INPUT)) == 2 && await([&] { return screen_cursor() == landing; }, 1000),
+                "one toolbar click parks the pointer inside the original source");
+    } else {
+        SendMessageW(automatic, BM_CLICK, 0, 0);
+        require(screen_cursor() == inside, "preserve a pointer already inside the source");
+    }
     if (!await([&] { return article.position != start; }, 4000)) {
         const auto cursor = screen_cursor();
         const auto focus = GetAncestor(GetForegroundWindow(), GA_ROOT);
@@ -389,6 +407,7 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         require(at_pause == article.partial + article.full && GetForegroundWindow() == shot.window(),
                 "an unfocused source neither receives wheel events nor steals focus back");
         require(SetForegroundWindow(window), "explicitly reactivate the source after using the toolbar");
+        require(SetCursorPos(landing.x, landing.y), "manually return to the earlier parking spot");
     }
     if (wheel == WheelPage::PageJump) {
         require(await([&] { return status_starts_with(shot.window(), L"Finding the last aligned area"); }, 4000), "show automatic overlap recovery");
@@ -396,8 +415,11 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     }
     if (wheel == WheelPage::Takeover) {
         verify_takeover(shot, article, automatic);
+        require(screen_cursor() == landing, "leave the parked pointer with the source when the user takes over");
     } else {
         require(await([&] { return status_starts_with(shot.window(), L"End of page"); }, 16000), "stop at the end of the test page");
+        if (remembered) require(screen_cursor() == original, "return an untouched pointer to the Auto button at page end");
+        if (wheel == WheelPage::Smooth) require(screen_cursor() == landing, "leaving and returning to the landing point gives the pointer to the user");
         require(article.position == article.scroll_end && !article.wrong_axis && article.partial > 0, "reach the actual document end on the requested axis");
         if (wheel == WheelPage::Inverted) {
             require(article.reverse > 0 && (remembered || article.lowest < start), "verify inverted direction by following a prepend through to the end");

@@ -43,6 +43,8 @@ private:
     void finish(std::optional<Output> output);
     void close();
     void auto_scroll();
+    void park_auto_cursor();
+    void restore_auto_cursor();
     void stop_auto();
     void start_auto();
     void hide_panels();
@@ -72,6 +74,8 @@ private:
     ScrollAxis axis_{ScrollAxis::Vertical};
     ScrollStep step_{ScrollStep::Unchanged};
     HWND source_window_{};
+    struct ParkedCursor { Point original, landing; };
+    std::optional<ParkedCursor> parked_cursor_;
     HHOOK wheel_hook_{};
     bool manual_takeover_{};
     std::optional<ScrollAutoPilot> auto_pilot_;
