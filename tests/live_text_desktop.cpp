@@ -3,10 +3,12 @@
 #include "win/annotation_view.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/history_preview.hpp"
+#include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/pin.hpp"
 #include <dwmapi.h>
 #include <cmath>
+#include <cstdio>
 #include <future>
 #include <iostream>
 #include <stdexcept>
@@ -125,11 +127,10 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     };
     const auto pixel = [](Point p) {
         DwmFlush();
-        const auto dc = GetDC(nullptr);
-        const auto result = dc ? GetPixel(dc, p.x, p.y) : CLR_INVALID;
-        if (dc) ReleaseDC(nullptr, dc);
-        require(result != CLR_INVALID, "Sample composited pin glow");
-        return result;
+        ScreenGrabber grabber({p.x, p.y, p.x + 1, p.y + 1});
+        require(grabber.sample(), "Sample the layered pin and its glow");
+        const uint32_t value = grabber.image().row(0)[0];
+        return RGB(value >> 16, value >> 8, value);
     };
     const auto backdrop = pixel(near_left);
     const auto near_target = window_at(near_left);
@@ -146,7 +147,14 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     require(hit_band(near_left), "The outer four DIP take resize input");
     require(window_at(far_left) == far_target, "The glow beyond the resize band stays click-through");
     require(window_at({place.left, place.top}) == corner_target, "A transparent corner outside the round grip stays click-through");
-    require(pixel(center(place)) == RGB(145, 70, 48), "Glow leaves interior image pixels untouched");
+    const auto interior = center(place);
+    const auto direct_dc = GetDC(nullptr);
+    const auto direct = direct_dc ? GetPixel(direct_dc, interior.x, interior.y) : CLR_INVALID;
+    if (direct_dc) ReleaseDC(nullptr, direct_dc);
+    const auto composed = pixel(interior);
+    std::printf("Pin interior matches original: GetPixel=%d, CAPTUREBLT=%d, hit pin=%d\n",
+                direct == RGB(145, 70, 48), composed == RGB(145, 70, 48), window_at(interior) == pin.window());
+    require(composed == RGB(145, 70, 48), "Glow leaves interior image pixels untouched");
 
     for (const int dpi : {96, 144}) {
         const auto bounds = place.offset(-500, -500);

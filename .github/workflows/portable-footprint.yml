@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 narrow scroll frame comparison
+name: Windows 11 ARM64 layered pins and console diagnostics
 on:
   workflow_dispatch:
 permissions:
@@ -29,28 +29,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure WSnip.' }
           & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure the foreground test launcher.' }
-      - name: Build the scrolling tests and launcher
+      - name: Build pin and clipboard tests with their launcher
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel --target WSnipScrollDesktopTests
-          if ($LASTEXITCODE -ne 0) { throw 'Could not build the scrolling tests.' }
+          cmake --build build --config Release --parallel --target WSnipLiveTextTests WSnipClipboardTests
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
-      - name: Compare scrolling with DXGI and GDI on an isolated input desktop
+      - name: Inspect layered pixel reads and console discovery
         shell: pwsh
         run: |
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
-          $failed = @()
-          foreach ($backend in @('DXGI', 'GDI')) {
-            Write-Host "Testing $backend"
-            if ($backend -eq 'GDI') { $env:WSNIP_TEST_SCROLL_GDI = '1' }
-            & $launcher $ctest --test-dir build --build-config Release --tests-regex '^WSnipScrollDesktopTests$' --parallel 1 --verbose --no-tests=error
-            if ($LASTEXITCODE -ne 0) { $failed += $backend }
-            if (Test-Path -LiteralPath foreground-tests.log) {
-              Get-Content -LiteralPath foreground-tests.log
-              Move-Item -LiteralPath foreground-tests.log -Destination "$backend-foreground-tests.log"
-            }
-          }
-          if ($failed.Count) { throw "Backend test failed for $($failed -join ', ')" }
+          & $launcher $ctest --test-dir build --build-config Release --tests-regex '^WSnip(LiveText|Clipboard)Tests$' --parallel 1 --verbose --no-tests=error
+          $testExit = $LASTEXITCODE
+          if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
+          if ($testExit -ne 0) { throw "Foreground tests returned $testExit" }

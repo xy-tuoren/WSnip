@@ -86,8 +86,18 @@ public:
         CloseHandle(process.hProcess);
         require(owned, "Ensure the test console exits");
         HWND window{};
-        require(await([&] { return (window = FindWindowW(L"ConsoleWindowClass", title.c_str())) != nullptr; }, 5000),
-                "Find the visible test console");
+        if (!await([&] { return (window = FindWindowW(L"ConsoleWindowClass", title.c_str())) != nullptr; }, 5000)) {
+            int console_count{}, terminal_count{};
+            for (auto candidate = GetTopWindow(nullptr); candidate; candidate = GetWindow(candidate, GW_HWNDNEXT)) {
+                if (!IsWindowVisible(candidate)) continue;
+                wchar_t name[64]{};
+                if (!GetClassNameW(candidate, name, static_cast<int>(std::size(name)))) continue;
+                console_count += wcscmp(name, L"ConsoleWindowClass") == 0;
+                terminal_count += wcscmp(name, L"CASCADIA_HOSTING_WINDOW_CLASS") == 0;
+            }
+            std::printf("Visible console windows=%d, Windows Terminal windows=%d\n", console_count, terminal_count);
+            require(false, "Find the visible test console");
+        }
         return window;
     }
 
