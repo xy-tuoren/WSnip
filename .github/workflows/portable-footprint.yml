@@ -1,0 +1,39 @@
+name: Windows 11 portable footprint
+on:
+  workflow_dispatch:
+    inputs:
+      windows_run:
+        description: Run ID of a successful Windows build from main
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Get the portable from the selected build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOWS_RUN: ${{ inputs.windows_run }}
+        run: |
+          if ($env:WINDOWS_RUN -notmatch '^\d+$') { throw 'Expected a numeric run ID.' }
+          $repo = $env:GITHUB_REPOSITORY
+          $run = gh api "repos/$repo/actions/runs/$env:WINDOWS_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.path -ne '.github/workflows/windows.yml' -or
+              $run.conclusion -ne 'success' -or $run.head_repository.full_name -ne $repo -or
+              $run.head_branch -ne 'main' -or $run.event -notin 'push', 'workflow_dispatch') {
+            throw 'Choose a successful Windows build of main in this repository.'
+          }
+          gh run download $env:WINDOWS_RUN --repo $repo --name WSnip-windows-ARM64 --dir portable
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the ARM64 portable.' }
+          Write-Host "WSnip build=$($run.html_url) commit=$($run.head_sha)"
+      - name: Measure the tray and open five scrolling selections
+        shell: pwsh
+        run: ./scripts/Measure-PortableIdle.ps1 -Executable portable/WSnip.exe
