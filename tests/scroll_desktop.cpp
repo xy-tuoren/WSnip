@@ -3,6 +3,7 @@
 #include "scroll_article_fixture.hpp"
 #include "scroll_bounded_directory_fixture.hpp"
 #include "scroll_directory_fixture.hpp"
+#include "scroll_edge_fixture.hpp"
 #include "scroll_foldback_directory_fixture.hpp"
 #include "scroll_gutter_fixture.hpp"
 #include "scroll_reflow_fixture.hpp"
@@ -48,8 +49,8 @@ struct Article {
     Image demo = scroll_fixture::article(width, height + 64, 7653);
     Rect playback;
     const scroll_fixture::StickyDirectoryPage* sticky{};
-    std::function<Image(int)> foldback_frame;
-    int foldback_end{};
+    std::function<Image(int)> custom_frame;
+    int custom_scroll_end{};
     int position{500}, phase{};
     bool finished{}, directories{}, borderless{}, tiled{}, dismiss_on_click{}, page_ends{};
     int page_keys{};
@@ -84,7 +85,7 @@ struct Article {
 
     Image view() const {
         if (sticky) return sticky->frame(position);
-        if (foldback_frame) return foldback_frame(position);
+        if (custom_frame) return custom_frame(position);
         if (page_ends) {
             Image frame(width, height, 0xff526070);
             for (int y = edge_header; y < height - edge_footer; ++y)
@@ -131,7 +132,7 @@ struct Article {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wp);
                 int end = article->horizontal ? article->pixels.width() - width : article->pixels.height() - height;
                 if (article->sticky) end = article->sticky->length - article->sticky->height;
-                if (article->foldback_frame) end = article->foldback_end;
+                if (article->custom_frame) end = article->custom_scroll_end;
                 article->position = std::clamp(article->position + (article->horizontal ? delta : -delta), 0, end);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -226,6 +227,30 @@ Image pin(LongShot& shot, Article& article, Rect selected) {
     auto result = shot.take_result();
     require(article.finished && result && result->action == Output::Pin && result->region == selected, "finish through the Pin command");
     return std::move(result->image);
+}
+
+void run_edge_fling(HWND window, Article& article, Point origin, bool near_bottom) {
+    const scroll_fixture::EdgeFlingPage page(near_bottom);
+    article.custom_frame = [page](int offset) { return page.frame(offset); };
+    article.custom_scroll_end = page.jump;
+    const auto selection = page.selection.offset(origin.x, origin.y);
+    const auto expected = page.expected();
+    Preferences prefs;
+    prefs.language = Language::English;
+    for (const bool down : {true, false}) {
+        article.position = down ? 0 : page.jump;
+        repaint(window);
+        LongShot shot(window, selection, prefs);
+        const auto undo = open_capture(shot).second;
+        move_to(window, article, down ? page.jump : 0);
+        require(await([&] { return IsWindowEnabled(undo); }, 1800), "stitch the first wheel step beside the changing bar");
+        const auto result = pin(shot, article, selection);
+        require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
+                "export the document between the two edge selections pixel-for-pixel");
+        std::printf("%s-edge selection, first wheel %s: %d x %d, zero differing pixels\n",
+                    near_bottom ? "Lower" : "Upper", down ? "down" : "up", result.width(), result.height());
+    }
+    article.custom_frame = {};
 }
 
 void run(HWND window, Article& article, Rect selected) {
@@ -545,9 +570,9 @@ void run_sticky_directory(HWND window, Article& article, Point corner, bool butt
 template<class Page>
 void run_foldback_directory(HWND window, Article& article, Point corner, const Page& page, const char* label) {
     article = {};
-    article.foldback_frame = [&page](int offset) { return page.frame(offset); };
-    article.foldback_end = page.end;
-    struct Reset { Article& article; ~Reset() { article.foldback_frame = {}; } } reset{article};
+    article.custom_frame = [&page](int offset) { return page.frame(offset); };
+    article.custom_scroll_end = page.end;
+    struct Reset { Article& article; ~Reset() { article.custom_frame = {}; } } reset{article};
     article.position = page.start;
     require(SetWindowPos(window, nullptr, corner.x, corner.y, page.width, page.height, SWP_NOZORDER | SWP_NOACTIVATE),
             "size the fixture for the foldback through both ends");
@@ -770,6 +795,8 @@ int main(int argc, char** argv) {
                                              : (card ? "Left boundary and right card" : "Left boundary");
                 run_foldback_directory(window, article, {x, y + 160}, scroll_fixture::BoundedDirectoryPage(card, mirrored), label);
             }
+        } else if (argc == 2 && std::string_view(argv[1]) == "--edge-fling") {
+            for (bool near_bottom : {true, false}) run_edge_fling(window, article, {x, y}, near_bottom);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
             for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted})
                 run_page_end(window, article, {x, y}, mode);

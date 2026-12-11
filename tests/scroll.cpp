@@ -1,6 +1,7 @@
 #include "core/scroll_stitcher.hpp"
 #include "scroll_article_fixture.hpp"
 #include "scroll_directory_fixture.hpp"
+#include "scroll_edge_fixture.hpp"
 #include "win/annotation_viewport.hpp"
 #include "win/long_shot_layout.hpp"
 
@@ -342,6 +343,33 @@ void short_selection_context() {
     limited.ingest_capture(original, selected);
     require(limited.ingest_capture(frame(605), selected) == ScrollStep::Limit && !limited.can_undo(),
             "the output budget also applies to verified fast movements");
+}
+
+void edge_selection_first_fling() {
+    using scroll_fixture::EdgeFlingPage;
+    for (const bool near_bottom : {true, false}) {
+        const EdgeFlingPage page(near_bottom);
+        const Rect bounds{0, 0, page.width, page.height};
+        require(scroll_context_capture(page.selection, bounds, 96) == bounds,
+                "a selection against the window edge captures the opposite edge");
+        for (const int direction : {1, -1}) {
+            const int start = direction > 0 ? 0 : page.jump;
+            ScrollStitcher stitch;
+            require(stitch.ingest_capture(page.frame(start), page.selection) == ScrollStep::Started,
+                    "start an edge selection");
+            stitch.ingest_capture(page.frame(start + direction * page.jump), page.selection);
+            const std::string path = std::string(near_bottom ? "lower" : "upper") +
+                                     (direction > 0 ? " edge scrolling down" : " edge scrolling up");
+            check_image(stitch.finish(), page.expected(), path);
+            require(stitch.position() == direction * page.jump && stitch.undo(), "the first fling is one undoable move");
+            check_image(stitch.finish(), page.frame(start).crop(page.selection), "undo an edge selection fling");
+        }
+        auto occluded = page.frame(page.jump);
+        const int shared_gap_row = near_bottom ? page.selection.bottom - page.jump + 1 : 1;
+        occluded.row(shared_gap_row)[111] ^= 0xff;
+        require(!scroll_detail::context_travel({page.frame(0), page.selection, 0}, occluded, {}, true),
+                "a changed pixel in the shared part of the gap invalidates the bridge");
+    }
 }
 
 void short_selection_page_ends() {
@@ -951,7 +979,7 @@ void session_state() {
 int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
-                            short_selection_context, short_selection_page_ends, verify_scroll_capture_activity,
+                            short_selection_context, edge_selection_first_fling, short_selection_page_ends, verify_scroll_capture_activity,
                             verify_sticky_directory, verify_foldback_directory, verify_bounded_directory,
                             fast_scroll_beside_directories, borderless_navigation, verify_scroll_gutters,
                             small_scroll_between_fixed_panels, independent_side_labels,

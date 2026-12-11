@@ -32,7 +32,7 @@ struct ContextTravel {
 
 std::vector<uint64_t> context_landmarks(const Image& image, Rect body);
 std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming,
-                                            PanelInsets known = {}, bool learn_panels = false);
+                                            PanelInsets known = {}, bool first_move = false);
 Rect moving_context_rows(const ContextSample& previous, const Image& incoming, int dy, PanelInsets excluded);
 } // namespace scroll_detail
 } // namespace wsnip
