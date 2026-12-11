@@ -6,15 +6,25 @@
 
 namespace wsnip {
 Rect scroll_context_capture(Rect selection, Rect bounds, int dpi) {
-    if (dpi < 48 || dpi > 768 || selection.width() < 32 || selection.height() < 48 ||
-        selection.height() * 96ll >= 400ll * dpi || intersect(selection, bounds) != selection) return selection;
+    if (dpi < 48 || dpi > 768 || selection.width() < 32 || selection.height() < 48 || bounds.empty() ||
+        selection.height() * 96ll >= 400ll * dpi) return selection;
+    const int slack_x = std::min(16 * dpi / 96, selection.width() / 10);
+    const int slack_y = std::min(16 * dpi / 96, selection.height() / 10);
+    if (selection.left < bounds.left - slack_x || selection.right > bounds.right + slack_x ||
+        selection.top < bounds.top - slack_y || selection.bottom > bounds.bottom + slack_y) return selection;
+
+    const int above = std::max(0, selection.top - bounds.top);
+    const int below = std::max(0, bounds.bottom - selection.bottom);
+    const bool near_edge = std::min(above, below) < bounds.height() / 10;
     const int regular = std::max(400 * dpi / 96, static_cast<int>(bounds.height() * 4ll / 5));
-    const int target = std::min({1000 * dpi / 96, regular + selection.height() / 2,
-                                 8 * 1024 * 1024 / selection.width(), bounds.height()});
-    const int extra = target - selection.height();
+    // A near-edge selection needs the opposite end of the window. Keep the existing
+    // band around a centered selection, where extra toolbars can spoil the overlap.
+    const int desired = near_edge ? above + selection.height() + below : regular + selection.height() / 2;
+    const int target = std::min({1000 * dpi / 96, desired, 8 * 1024 * 1024 / selection.width()});
+    const int extra = std::min(above + below, target - selection.height());
     if (extra < std::max(1, 8 * dpi / 96)) return selection;
-    const int top = std::clamp(selection.top - extra / 2, bounds.top, bounds.bottom - target);
-    return {selection.left, top, selection.right, top + target};
+    const int before = std::min(above, std::max(extra / 2, extra - below));
+    return {selection.left, selection.top - before, selection.right, selection.bottom + extra - before};
 }
 
 namespace scroll_detail {

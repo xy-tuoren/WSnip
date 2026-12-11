@@ -264,6 +264,18 @@ void short_selection_context() {
             "context height threshold uses monitor DIP");
     require(scroll_context_capture(region, {-660, -200, -160, 400}, 96) == region &&
             scroll_context_capture(region, client, 0) == region, "mixed windows or unknown DPI use just the selection");
+    const Rect browser{7, 0, 1913, 900};
+    const Rect near_top{0, 18, 1913, 102}, near_bottom{0, 870, 1913, 954};
+    require(scroll_context_capture(near_top, browser, 96) == Rect{0, 0, 1913, 900},
+            "an almost aligned selection retains its columns and captures the opposite window edge");
+    require(scroll_context_capture({0, 820, 1913, 904}, browser, 96) == Rect{0, 0, 1913, 904},
+            "a slightly overflowing selection can still sample the top of the window");
+    require(scroll_context_capture(near_bottom, browser, 96) == near_bottom &&
+            scroll_context_capture({-18, 18, 1913, 102}, browser, 96) == Rect{-18, 18, 1913, 102},
+            "the context band does not grow for a selection crossing more than the allowed margin");
+    const Rect scaled_browser{-1176, -1200, 0, 0}, scaled_selection{-1200, -1188, 0, -1062};
+    require(scroll_context_capture(scaled_selection, scaled_browser, 144) == Rect{-1200, -1200, 0, 0},
+            "the tolerated overhang uses monitor DPI even on a negative-coordinate display");
     const auto page = article(selected.width(), 1950, 978);
     const auto frame = [&](int offset) { return page.crop({0, offset, selected.width(), offset + capture.height()}); };
     const auto expected = [&](int lo, int hi) { return page.crop({0, lo + selected.top, selected.width(), hi + selected.bottom}); };
