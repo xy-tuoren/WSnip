@@ -5,6 +5,9 @@
 #include "core/scroll_overlays.hpp"
 
 #include <cmath>
+#include <cstdlib>
+#include <cstdio>
+#include <windows.h>
 #include <cstring>
 
 namespace wsnip {
@@ -97,6 +100,8 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
     if (context_ && (context_->selection != selected || context_->image.bounds() != capture.bounds())) reset_context();
     const bool same_geometry = context_ && context_->position == position_;
     const auto prior_position = position_;
+    static const bool trace_context = std::getenv("WSNIP_TEST_TRACE_EDGE_CONTEXT") != nullptr;
+    const auto old_rows = context_ ? context_->moving_rows : Rect{};
     const bool prior_aligned = edge_aligned_;
     std::optional<scroll_detail::ContextTravel> travel;
     if (same_geometry && !fixed_.top && !fixed_.bottom && floating_overlays_.empty() &&
@@ -149,6 +154,10 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
                 }
             }
         }
+        if (trace_context && (edge_push_ || old_rows != moving_rows))
+            std::fprintf(stderr, "context t=%llu position=%d->%d step=%d prev=%d..%d new=%d..%d selection=%d..%d\n",
+                GetTickCount64(), prior_position, position_, int(step), old_rows.top, old_rows.bottom, moving_rows.top,
+                moving_rows.bottom, selected.top, selected.bottom);
         if (step == ScrollStep::Extended) undo_context_ = std::move(context_);
         context_ = scroll_detail::ContextSample{std::move(capture), selected, position_, gutters, std::move(seed), moving_rows, edge_body};
         if (travel && travel->original_phase) scroll_detail::refresh_gutter_seed(*context_);
@@ -311,6 +320,9 @@ bool ScrollStitcher::confirm_current_edge(ScrollEdge edge, int retreat) {
     const auto area = edge == ScrollEdge::Start
         ? Rect{0, context.moving_rows.top, width_, context.selection.top}
         : Rect{0, context.selection.bottom, width_, context.moving_rows.bottom};
+    if (std::getenv("WSNIP_TEST_TRACE_EDGE_CONTEXT"))
+        std::fprintf(stderr, "confirm t=%llu trim=%d extra=%d selection=%d..%d verified=%d..%d\n", GetTickCount64(),
+            retreat, area.height(), context.selection.top, context.selection.bottom, context.moving_rows.top, context.moving_rows.bottom);
     if (!fits_output(output_length() - retreat + area.height())) return false;
     if (retreat) trim_rebound(edge);
     auto& reached = edge == ScrollEdge::Start ? reached_start_ : reached_end_;

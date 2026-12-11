@@ -3,6 +3,9 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <windows.h>
 
 namespace wsnip {
 Rect scroll_context_capture(Rect selection, Rect bounds, int dpi) {
@@ -301,15 +304,28 @@ Rect moving_context_rows(const ContextSample& previous, const Image& incoming, i
         if (after >= 0 && after < height && same(old, incoming.row(after))) return textured(old) ? Row::Moving : Row::Blank;
         return Row::Stop;
     };
+    static const bool trace_context = std::getenv("WSNIP_TEST_TRACE_EDGE_CONTEXT") != nullptr;
+    const auto describe = [&](int y) {
+        const auto differences = [&](int position_a, int position_b) {
+            if (position_a < 0 || position_a >= height || position_b < 0 || position_b >= height) return -1;
+            const auto* a = earlier.row(position_a);
+            const auto* b = incoming.row(position_b);
+            int count = 0;
+            for (int x = left; x < right; ++x) count += a[x] != b[x];
+            return count;
+        };
+        std::fprintf(stderr, "context stop t=%llu row=%d dx=%d..%d dy=%d fixed=%d matching_previous=%d matching_current=%d\n",
+            GetTickCount64(), y, left, right, dy, differences(y, y), differences(y + dy, y), differences(y, y - dy));
+    };
     Rect rows = selected;
     for (int y = selected.top - 1; y >= 0; --y) {
         const auto evidence = classify(y);
-        if (evidence == Row::Stop) break;
+        if (evidence == Row::Stop) { if (trace_context) describe(y); break; }
         if (evidence == Row::Moving) rows.top = y;
     }
     for (int y = selected.bottom; y < height; ++y) {
         const auto evidence = classify(y);
-        if (evidence == Row::Stop) break;
+        if (evidence == Row::Stop) { if (trace_context) describe(y); break; }
         if (evidence == Row::Moving) rows.bottom = y + 1;
     }
     return rows;
