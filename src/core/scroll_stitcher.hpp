@@ -81,6 +81,7 @@ private:
     std::optional<EdgeMark> edge_mark(ScrollEdge edge, int slack) const;
     bool confirm_current_edge(ScrollEdge edge, int retreat, const scroll_detail::ContextSample* prior = nullptr);
     void trim_rebound(ScrollEdge edge);
+    void restore_rebound_margin(const scroll_detail::ContextSample& settled, const scroll_detail::ContextSample& shifted);
     void retain_body_span();
     const uint32_t* body_row(int y) const;
     const uint32_t* output_row(int y) const;

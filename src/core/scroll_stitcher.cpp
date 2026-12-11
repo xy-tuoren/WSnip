@@ -320,17 +320,17 @@ bool ScrollStitcher::confirm_current_edge(ScrollEdge edge, int retreat, const sc
     const auto& context = *context_;
     const auto selected = context.selection;
     auto rows = context.moving_rows;
-    if (prior && prior->position == position_ && prior->selection == selected && !prior->moving_rows.empty() &&
-        prior->image.bounds() == context.image.bounds()) {
+    const bool returned = prior && prior->position == position_ && prior->selection == selected &&
+        !prior->moving_rows.empty() && prior->image.bounds() == context.image.bounds() &&
+        equal_rows(prior->image.row(selected.top), context.image.row(selected.top), width_ * selected.height());
+    if (returned) {
         const auto agrees = [&](int y) { return equal_rows(prior->image.row(y), context.image.row(y), width_); };
-        if (equal_rows(prior->image.row(selected.top), context.image.row(selected.top), width_ * selected.height())) {
-            if (rows.empty()) rows = selected;
-            // Restore only the consecutive rows that agree pixel for pixel in the latest capture.
-            if (edge == ScrollEdge::Start) {
-                while (rows.top > prior->moving_rows.top && agrees(rows.top - 1)) --rows.top;
-            } else {
-                while (rows.bottom < prior->moving_rows.bottom && agrees(rows.bottom)) ++rows.bottom;
-            }
+        if (rows.empty()) rows = selected;
+        // Restore only the consecutive rows that agree pixel for pixel in the latest capture.
+        if (edge == ScrollEdge::Start) {
+            while (rows.top > prior->moving_rows.top && agrees(rows.top - 1)) --rows.top;
+        } else {
+            while (rows.bottom < prior->moving_rows.bottom && agrees(rows.bottom)) ++rows.bottom;
         }
     }
     if (rows.empty()) return false;
@@ -338,7 +338,10 @@ bool ScrollStitcher::confirm_current_edge(ScrollEdge edge, int retreat, const sc
         ? Rect{0, rows.top, width_, selected.top}
         : Rect{0, selected.bottom, width_, rows.bottom};
     if (!fits_output(output_length() - retreat + area.height())) return false;
-    if (retreat) trim_rebound(edge);
+    if (retreat) {
+        if (returned && undo_context_) restore_rebound_margin(context, *undo_context_);
+        trim_rebound(edge);
+    }
     auto& reached = edge == ScrollEdge::Start ? reached_start_ : reached_end_;
     reached.extra = context.image.crop(area);
     if (edge == ScrollEdge::End && !reached.extra.empty()) {
@@ -354,6 +357,33 @@ bool ScrollStitcher::confirm_current_edge(ScrollEdge edge, int retreat, const sc
     }
     reached.confirmed = true;
     return true;
+}
+
+void ScrollStitcher::restore_rebound_margin(const scroll_detail::ContextSample& settled,
+                                            const scroll_detail::ContextSample& shifted) {
+    const int shift = settled.position - shifted.position;
+    if (!shift || shifted.selection != settled.selection || shifted.image.bounds() != settled.image.bounds()) return;
+    const int first = fixed_.top, last = height_ - fixed_.bottom;
+    const int top = position_ + std::max(first, first - shift);
+    const int bottom = position_ + std::min(last, last - shift);
+    const int right_margin = scroll_detail::scrollbar_start(width_);
+    const auto upper = strips_.upper_bound(top);
+    for (auto it = upper == strips_.begin() ? upper : std::prev(upper); it != strips_.end() && it->first < bottom; ++it) {
+        const auto strip_top = it->first;
+        auto& strip = it->second;
+        for (int y = std::max(top, strip_top); y < std::min(bottom, strip_top + strip.height()); ++y) {
+            const int screen_row = y - position_ + settled.selection.top;
+            const auto* current = settled.image.row(screen_row);
+            const auto* same_document = shifted.image.row(screen_row + shift);
+            if (!equal_rows(current, same_document, width_)) continue;
+            const auto* same_screen = shifted.image.row(screen_row);
+            auto* stored = strip.row(y - strip_top);
+            // A verified detail that moved with the page may have been mistaken for a scrollbar
+            // during a partial update. A detail fixed in screen coordinates still stays excluded.
+            for (int x = right_margin; x < width_; ++x)
+                if (current[x] != same_screen[x]) stored[x] = current[x];
+        }
+    }
 }
 
 void ScrollStitcher::trim_rebound(ScrollEdge edge) {

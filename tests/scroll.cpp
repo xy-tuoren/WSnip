@@ -402,6 +402,10 @@ void touchpad_rebound_at_page_ends() {
         for (int x = 0; x < width; ++x)
             page.row(y)[x] = 0xff000000u | ((0xbb7c32u + y * 2677u + x * 5531u) & 0xffffffu);
     constexpr int end = document - (height - top);
+    constexpr int detail_y = end + 26, detail_x = width - 16;
+    constexpr uint32_t margin = 0xff202020;
+    std::fill_n(page.row(detail_y) + detail_x - 2, width - detail_x + 2, margin);
+    std::fill_n(page.row(detail_y) + detail_x, 3, 0xffe0e0e0);
     for (const auto edge : {ScrollEdge::End, ScrollEdge::Start}) {
         const bool reverse = edge == ScrollEdge::Start;
         const Rect selected = reverse ? Rect{0, height - 90, width, height - top} : Rect{0, top, width, 90};
@@ -429,7 +433,12 @@ void touchpad_rebound_at_page_ends() {
             }
             require(stitch.begin_edge_push(edge), "begin an aligned outward push at or near the edge");
             if (initial_retreat) stitch.ingest_capture(frame(end), selected);
-            for (const int stretch : {8, 20, 32}) stitch.ingest_capture(frame(end + stretch), selected);
+            for (const int stretch : {8, 20, 32}) {
+                auto overshoot = frame(end + stretch);
+                // A partly updated frame can briefly erase a real detail at the right edge.
+                if (stretch == 8) std::fill_n(overshoot.row(reflect(top + detail_y - end - stretch, height)) + detail_x, 3, margin);
+                stitch.ingest_capture(std::move(overshoot), selected);
+            }
             require(stitch.check_edge_push() == Check::Waiting, "an extended viewport must return before confirming the edge");
             for (const int stretch : {26, 14, 4, 0}) stitch.ingest_capture(frame(end + stretch), selected);
             // One frame can contain a transient artifact immediately outside the selection.
