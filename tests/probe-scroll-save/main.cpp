@@ -307,7 +307,11 @@ int main() {
         } else {
             std::printf("Filename field after keyboard input: length=%zu expected=%zu; trying UI Automation.\n",
                 actual.size(), destination.native().size());
-            require(SUCCEEDED(name->SetValue(destination.c_str())) && until(matches_destination, 1200),
+            const BSTR path_text = SysAllocString(destination.c_str());
+            require(path_text, "Allocate the Unicode filename for UI Automation");
+            const auto status = name->SetValue(path_text);
+            SysFreeString(path_text);
+            require(SUCCEEDED(status) && until(matches_destination, 1200),
                     "Set and confirm the Unicode filename with UI Automation");
         }
         require(GetForegroundWindow() == dialog, "Keep focus in the application Save As dialog");
