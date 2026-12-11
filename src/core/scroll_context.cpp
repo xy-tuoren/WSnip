@@ -5,6 +5,9 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 
 namespace wsnip {

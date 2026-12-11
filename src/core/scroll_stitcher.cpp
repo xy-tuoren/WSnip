@@ -7,6 +7,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <cstring>
 
