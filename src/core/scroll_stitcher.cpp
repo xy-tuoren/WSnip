@@ -1,4 +1,5 @@
 #include "core/scroll_stitcher.hpp"
+#include <cstdio>
 
 #include "core/scroll_gutters.hpp"
 #include "core/scroll_overlays.hpp"
@@ -129,6 +130,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
                 edge_body = context_->edge_body;
                 if ((edge_push_ || position_ == span_.first || position_ == span_.last) &&
                     scroll_detail::context_body_changed(context_->image, capture, edge_body)) {
+                    if (edge_push_) std::fprintf(stderr, "invalidate: stationary motion at position=%d body=%d..%d\n", position_, edge_body.top, edge_body.bottom);
                     ++edge_revision_;
                     cancel_edge_push();
                 }
@@ -264,7 +266,12 @@ bool ScrollStitcher::confirm_edge(EdgeMark mark) {
 bool ScrollStitcher::begin_edge_push(ScrollEdge edge) {
     cancel_edge_push();
     const auto mark = edge_mark(edge);
-    if (!mark) return false;
+    if (!mark) {
+        const auto rows = context_ ? context_->moving_rows : Rect{};
+        std::fprintf(stderr, "no mark: aligned=%d span=%d..%d position=%d capture=%d moving=%d..%d confirmed=%d\n", edge_aligned_, span_.first, span_.last, position_, bool(context_), rows.top, rows.bottom,
+            (edge == ScrollEdge::Start ? reached_start_ : reached_end_).confirmed);
+        return false;
+    }
     edge_push_ = EdgePush{*mark, edge == ScrollEdge::Start ? span_.last : span_.first, {}};
     return true;
 }

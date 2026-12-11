@@ -4,6 +4,7 @@
 #include <dwmapi.h>
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <utility>
@@ -161,6 +162,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     DwmFlush();
     const int dpi = capture_dpi(region);
     const auto client = context_client(region, dpi);
+    const bool gdi_only = std::getenv("WSNIP_TEST_SCROLL_GDI") != nullptr;
     Rect capture;
     std::optional<RegionCaptureSource> source;
     ScrollStitcher stitch(spec.axis);
@@ -189,7 +191,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         if (!wheel) return;
         if (wait_for_scroll || failures) { cancel_push(); return; }
         if (!push || push->edge != wheel->edge || wheel->restarted || wheel->first - push->last >= edge_settle_ms) {
-            if (stitch.begin_edge_push(wheel->edge)) {
+            const auto started = stitch.begin_edge_push(wheel->edge);
+            std::fprintf(stderr, "push begin t=%llu side=%d position=%d rows=%d units=%d started=%d fail=%d\n",
+                GetTickCount64(), int(wheel->edge), stitch.position(), stitch.content_length(), wheel->units, started, failures);
+            if (started) {
                 push = EdgePush{wheel->edge, wheel->first + edge_settle_ms, wheel->last, wheel->units};
             } else push.reset();
         } else {
@@ -225,7 +230,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         const bool resized = desired != capture;
         if (resized) {
             capture = desired;
-            source.emplace(capture, RegionCaptureSource::Mode::WithoutCursor);
+            std::fprintf(stderr, "capture t=%llu resize=%dx%d position=%d finishing=%d\n", GetTickCount64(), capture.width(), capture.height(), stitch.position(), finishing);
+            source.emplace(capture, gdi_only ? RegionCaptureSource::Mode::Gdi : RegionCaptureSource::Mode::WithoutCursor);
             stitch.reset_context();
             preview_dirty |= has_frame;
         }
@@ -242,7 +248,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             auto_request.reset();
         } else note_wheel(wheel);
         const auto before_capture = GetTickCount64();
-        if (finishing && !export_deadline) export_deadline = before_capture + edge_export_wait_ms;
+        if (finishing && !export_deadline) {
+            export_deadline = before_capture + edge_export_wait_ms;
+            std::fprintf(stderr, "finish t=%llu position=%d rows=%d push=%d\n", before_capture, stitch.position(), stitch.content_length(), push ? push->units : 0);
+        }
         if (push && (before_capture - push->last >= (qualifying_push() ? edge_rebound_timeout_ms : edge_export_wait_ms) ||
                      (export_deadline && before_capture >= *export_deadline))) cancel_push();
         const auto push_ready = [&] { return qualifying_push() && before_capture >= push->next_check; };
@@ -276,6 +285,11 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 }
             }
             const auto observed = wait_for_scroll ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active);
+            if (observed && (finishing || *observed != ScrollStep::Unchanged || (push && !stitch.edge_push_pending()))) {
+                std::fprintf(stderr, "frame t=%llu backend=%s step=%d position=%d rows=%d finishing=%d forced=%d push=%d valid=%d\n",
+                    GetTickCount64(), source->last_from_gdi() ? "gdi" : "dxgi", int(*observed), stitch.position(), stitch.content_length(),
+                    finishing, verify_export_edge, push ? push->units : 0, stitch.edge_push_pending());
+            }
             if (observed) {
                 auto sampled = *observed;
                 // Some context matches report a stationary, verified viewport after an ambiguous frame.
@@ -301,8 +315,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 if (const auto mark = stitch.edge_mark(auto_request->edge)) stitch.confirm_edge(*mark);
             }
             if (push_ready()) {
-                if (stitch.check_edge_push() == ScrollStitcher::EdgeCheck::Waiting)
-                    push->next_check = GetTickCount64() + edge_recheck_ms;
+                const auto check = stitch.check_edge_push();
+                std::fprintf(stderr, "check t=%llu finishing=%d sample=%d backend=%s position=%d rows=%d status=%d\n",
+                    GetTickCount64(), finishing, int(sample), source->last_from_gdi() ? "gdi" : "dxgi", stitch.position(), stitch.content_length(), int(check));
+                if (check == ScrollStitcher::EdgeCheck::Waiting) push->next_check = GetTickCount64() + edge_recheck_ms;
                 else push.reset();
             }
             auto_request.reset();
@@ -312,6 +328,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             ScrollUpdate result;
             result.finished = true;
             result.export_image = stitch.finish();
+            std::fprintf(stderr, "export t=%llu size=%dx%d position=%d\n", GetTickCount64(), result.export_image.width(), result.export_image.height(), stitch.position());
             publish(recipient, std::move(result));
             return;
         }

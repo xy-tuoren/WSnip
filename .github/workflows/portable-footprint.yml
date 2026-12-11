@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 touchpad rebound regression
+name: Windows 11 ARM64 touchpad and early export capture comparison
 on:
   workflow_dispatch:
 permissions:
@@ -44,7 +44,14 @@ jobs:
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
-          & $launcher $ctest --test-dir build --build-config Release --tests-regex '^WSnipPageEndsDesktopTests$' --parallel 1 --verbose --no-tests=error
-          $testExit = $LASTEXITCODE
-          if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
-          if ($testExit -ne 0) { throw "Foreground tests returned $testExit" }
+          $anyFailure = $false
+          foreach ($backend in 'DXGI default', 'GDI only') {
+            Write-Host "Fullscreen source: $backend"
+            if ($backend -eq 'GDI only') { $env:WSNIP_TEST_SCROLL_GDI = '1' }
+            if (Test-Path foreground-tests.log) { Remove-Item foreground-tests.log }
+            & $launcher $ctest --test-dir build --build-config Release --tests-regex '^WSnipPageEndsDesktopTests$' --parallel 1 --verbose --no-tests=error
+            $testExit = $LASTEXITCODE
+            if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
+            if ($testExit -ne 0) { $anyFailure = $true }
+          }
+          if ($anyFailure) { throw 'One or more page-end tests failed.' }

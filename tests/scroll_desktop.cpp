@@ -828,9 +828,15 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--edge-fling") {
             for (bool near_bottom : {true, false}) run_edge_fling(window, article, {x, y}, near_bottom);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
+            int failures = 0;
             for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted,
-                                    PageEnd::Rebound, PageEnd::EarlyRebound})
-                run_page_end(window, article, {x, y}, mode);
+                                    PageEnd::Rebound, PageEnd::EarlyRebound}) {
+                std::fprintf(stderr, "before case=%d t=%llu\n", int(mode), GetTickCount64());
+                try { run_page_end(window, article, {x, y}, mode); }
+                catch (const std::exception& error) { std::fprintf(stderr, "case %d: %s\n", int(mode), error.what()); ++failures; }
+                KillTimer(window, rebound_timer);
+            }
+            require(!failures, "one or more page-end cases failed");
         } else if (idle) {
             for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})
                 run_idle(window, article, {x, y}, short_band, change);
