@@ -11,6 +11,7 @@ namespace {
 constexpr auto product_key = L"Software\\WSnip";
 constexpr auto current_record = L"PreferencesV1";
 constexpr auto startup_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr std::array result_editor_sizes{L"OcrEditorFontSize", L"FormulaEditorFontSize", L"TextTranslationEditorFontSize"};
 constexpr std::array result_pins{L"OcrWindowPinned", L"FormulaWindowPinned", L"TextTranslationPinned"};
 constexpr std::array value_names{L"Region", L"Pin", L"Fullscreen", L"Delay", L"LastRegion", L"TogglePins", L"Recording", L"Shelf", L"Translation", L"TranslateReplace"};
 static_assert(value_names.size() == legacy_hotkey_count);
@@ -188,6 +189,17 @@ bool result_window_pinned(ResultWindowKind kind) {
 
 bool set_result_window_pinned(ResultWindowKind kind, bool pinned) {
     return write_number(result_pins[static_cast<size_t>(kind)], pinned ? 1 : 0);
+}
+
+int result_editor_font_size(ResultWindowKind kind) {
+    const auto size = read_number(result_editor_sizes[static_cast<size_t>(kind)], default_result_editor_size);
+    return size >= min_result_editor_size && size <= static_cast<DWORD>(max_result_editor_size(kind))
+        ? static_cast<int>(size) : default_result_editor_size;
+}
+
+bool set_result_editor_font_size(ResultWindowKind kind, int size) {
+    return size >= min_result_editor_size && size <= max_result_editor_size(kind) &&
+        write_number(result_editor_sizes[static_cast<size_t>(kind)], static_cast<DWORD>(size));
 }
 
 bool launches_at_sign_in() {

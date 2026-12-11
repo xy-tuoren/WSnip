@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win/local_dictionary.hpp"
+#include "win/result_editor_font.hpp"
 #include "win/result_window_pin.hpp"
 #include "win/speech_playback.hpp"
 #include "win/translation_history.hpp"
@@ -113,6 +114,7 @@ private:
     bool service_row_{}, choose_all_services_{}, result_service_row_{}, comparison_visible_{};
     std::optional<GUID> chosen_service_;
     HFONT font_{};
+    ResultEditorFont editor_font_;
     HBRUSH panel_{}, field_{};
     COLORREF ink_{}, panel_color_{}, field_color_{};
     int dpi_{96};

@@ -68,11 +68,26 @@ void edit(HWND control, const wchar_t* value) {
     SendMessageW(control, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(value));
 }
 
-void key(WORD code) {
-    INPUT events[2]{};
-    for (auto& event : events) { event.type = INPUT_KEYBOARD; event.ki.wVk = code; }
-    events[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    check(SendInput(2, events, sizeof(INPUT)) == 2, "Send keyboard input to the text window");
+int font_height(HWND control) {
+    LOGFONTW font{};
+    const auto handle = reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0));
+    check(GetObjectW(handle, sizeof(font), &font) != 0, "Read the editor font");
+    return -font.lfHeight;
+}
+
+void key(WORD code, WORD modifier = 0) {
+    INPUT events[4]{};
+    UINT count = 0;
+    const auto add = [&](WORD vk, DWORD flags) {
+        events[count].type = INPUT_KEYBOARD;
+        events[count].ki.wVk = vk;
+        events[count++].ki.dwFlags = flags;
+    };
+    if (modifier) add(modifier, 0);
+    add(code, 0);
+    add(code, KEYEVENTF_KEYUP);
+    if (modifier) add(modifier, KEYEVENTF_KEYUP);
+    check(SendInput(count, events, sizeof(INPUT)) == count, "Send keyboard input to the text window");
 }
 
 HWND named_button(HWND panel, const wchar_t* label) {
@@ -213,6 +228,18 @@ void exercise(HWND owner, bool keyboard) {
                   SendMessageW(dark, BM_GETCHECK, 0, 0) == (expected == Appearance::Dark ? BST_CHECKED : BST_UNCHECKED),
                   "Keep the source and active result while applying the saved appearance");
         }
+        if (keyboard) {
+            SetFocus(source);
+            SendMessageW(source, EM_SETSEL, 2, 7);
+            const auto original_height = font_height(source);
+            key(VK_ADD, VK_CONTROL);
+            check(until(panel, [&] { return font_height(source) > original_height; }) && font_height(result) == font_height(source),
+                  "Apply numpad zoom to the text source and translation together");
+            DWORD start{}, end{};
+            SendMessageW(source, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+            check(start == 2 && end == 7 && text(source) == pdf && text(result) == L"Old partial" &&
+                  GetFocus() == source && server.request_count() == 6, "Keep the editor and in-flight text while enlarging both panes");
+        }
         click(merge); click(merge); click(merge);
         finish_stream = true;
         check(!IsWindowEnabled(copy) && text(result).empty(), "Clear the stale translation while restarting");
@@ -231,6 +258,15 @@ void exercise(HWND owner, bool keyboard) {
     check(SendMessageW(merge, BM_GETCHECK, 0, 0) == BST_CHECKED, "Reload only the formatting preference in a new window");
     named_button(panel.window(), L"互换语种");
     named_button(panel.window(), L"深色外观");
+    if (keyboard) {
+        const auto source = FindWindowExW(panel.window(), nullptr, L"EDIT", nullptr);
+        check(font_height(source) == MulDiv(default_result_editor_size + 1, static_cast<int>(GetDpiForWindow(panel.window())), 96),
+              "Restore the text translation size after closing the window");
+        SetFocus(source);
+        key(VK_OEM_MINUS, VK_CONTROL);
+        check(until(panel, [&] { return result_editor_font_size(ResultWindowKind::TextTranslation) == default_result_editor_size; }),
+              "Decrease and store the text translation size using Ctrl+minus");
+    }
     check_layout(panel.window(), merge, split, FindWindowExW(panel.window(), nullptr, L"EDIT", nullptr), 144);
     check_layout(panel.window(), merge, split, FindWindowExW(panel.window(), nullptr, L"EDIT", nullptr), 96, 865);
 }

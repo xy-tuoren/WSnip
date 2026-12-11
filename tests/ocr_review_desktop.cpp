@@ -66,6 +66,13 @@ HWND child(HWND window, const wchar_t* kind, const wchar_t* name = nullptr, HWND
     return control;
 }
 
+int font_height(HWND control) {
+    LOGFONTW font{};
+    const auto handle = reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0));
+    check(GetObjectW(handle, sizeof(font), &font) != 0, "Read the editor font");
+    return -font.lfHeight;
+}
+
 void key(WORD code, WORD modifier = 0) {
     INPUT input[4]{};
     UINT size = 0;
@@ -312,6 +319,16 @@ void review(HWND owner, Point anchor, bool chinese) {
     set_text(editor, edited_line);
     check(click_line() == 0 && !IsWindowEnabled(merge) && caption(editor) == edited_line,
           "Keep the edited source and suspend image offsets and reflow");
+    const auto original_height = font_height(editor);
+    SendMessageW(editor, EM_SETSEL, 3, 9);
+    key(VK_OEM_PLUS, VK_CONTROL);
+    check(wait_for(panel, [&] { return font_height(editor) > original_height; }) &&
+          result_editor_font_size(ResultWindowKind::Ocr) == default_result_editor_size + 1,
+          "Enlarge recognition text and save the font size by keyboard");
+    DWORD zoom_start{}, zoom_end{};
+    SendMessageW(editor, EM_GETSEL, reinterpret_cast<WPARAM>(&zoom_start), reinterpret_cast<LPARAM>(&zoom_end));
+    check(zoom_start == 3 && zoom_end == 9 && caption(editor) == edited_line && GetFocus() == editor,
+          "Preserve the edited text, selection and focus when changing size");
     key('Z', VK_CONTROL);
     check(wait_for(panel, recognized) && IsWindowEnabled(merge) && click_line() == first_result.lines.front().text.size(),
           "Undo restores recognition alignment and the paragraph control");
@@ -331,6 +348,11 @@ void review(HWND owner, Point anchor, bool chinese) {
     verify_controls(panel, chinese);
     verify_controls(panel, chinese, 144);
     const auto result = child(window, L"Edit", nullptr, editor);
+    check(font_height(editor) == dip(default_result_editor_size + 1, 144) && font_height(result) == font_height(editor),
+          "Apply the saved size to a newly opened translation pane at 150 percent DPI");
+    key('0', VK_CONTROL);
+    check(wait_for(panel, [&] { return font_height(result) == dip(default_result_editor_size, 144); }) &&
+          font_height(editor) == font_height(result), "Reset both panes without changing the window layout");
     const auto submit = child(window, L"Button", language(L"翻译", L"Translate"));
     const auto copy = child(window, L"Button", language(L"复制译文", L"Copy translation"));
     check(caption(editor) == L"Edited draft" && server.request_count() == 0, "Expanding keeps the text and waits for explicit submission");
@@ -992,6 +1014,7 @@ void original_image_actions(HWND owner, Point anchor, bool desktop) {
     expect_action(review, latex, OcrImageAction::Formula);
 
     prefs.language = Language::Chinese;
+    check(set_result_editor_font_size(ResultWindowKind::Formula, 18), "Save a different size for the formula review");
     OcrWindow formula(owner, prefs, notice, flow, OcrMode::Formula);
     check(formula.open(original->pixels, original->anchor, false, original->dpi), "Open formula recognition from the original image");
     const auto formula_source = formula.original_image();
@@ -1010,6 +1033,8 @@ void original_image_actions(HWND owner, Point anchor, bool desktop) {
     expect_settings(review, L"Settings…", recognition_settings);
     expect_settings(formula, L"设置…", recognition_settings);
     name(child(formula.window(), L"Button", L"深色外观"), L"深色外观");
+    check(font_height(child(formula.window(), L"Edit")) == dip(18, monitor_dpi(original->anchor)),
+          "Restore the LaTeX source size separately from normal OCR");
     const auto formula_pin = child(formula.window(), L"Button", L"贴原图");
     name(formula_pin, L"贴原图");
     expect_action(formula, formula_pin, OcrImageAction::Pin);

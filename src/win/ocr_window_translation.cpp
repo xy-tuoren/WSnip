@@ -67,9 +67,11 @@ bool OcrWindow::create_translation() {
     HWND after = text_;
     for (const auto control : controls) {
         SetWindowPos(*control, after, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
-        SendMessageW(*control, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
+        if (*control != translation_edit_ && *control != comparison_edit_)
+            SendMessageW(*control, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
         after = *control;
     }
+    editor_font_.apply(dpi_, {translation_edit_, comparison_edit_});
     if (!initialize_language_combo(from_, prefs_.chinese(), LanguageMenu::Source, 0) ||
         !initialize_language_combo(to_, prefs_.chinese(), LanguageMenu::Target, prefs_.translation_target_choice(), prefs_.translation_style)) return false;
     SendMessageW(translation_edit_, EM_SETLIMITTEXT, result_limit, 0);

@@ -38,7 +38,8 @@ Rect compact_frame(Point anchor, int dpi) {
 OcrWindow::OcrWindow(HWND host, Preferences& prefs, BriefNotice& notice, OcrTextFlow& preferred_flow,
                      OcrMode mode, ReviewAction review_action)
     : host_(host), prefs_(prefs), notice_(notice), preferred_flow_(preferred_flow), mode_(mode),
-      review_action_(std::move(review_action)) {}
+      review_action_(std::move(review_action)),
+      editor_font_(mode == OcrMode::Formula ? ResultWindowKind::Formula : ResultWindowKind::Ocr) {}
 
 OcrWindow::~OcrWindow() {
     if (reviewing_ && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
@@ -292,12 +293,13 @@ void OcrWindow::appearance() {
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {engine_label_, engine_, recognize_, review_settings_, dark_appearance_, source_label_, preview_, pin_image_, recognize_formula_,
-                         text_label_, merge_paragraphs_, text_, status_,
+                         text_label_, merge_paragraphs_, status_,
                          copy_, copy_table_, codes_button_, review_, close_, pin_.control(), translation_toggle_,
                          from_label_, from_, swap_languages_, to_label_, to_, service_label_, services_, translate_, translation_label_,
-                         translation_edit_, copy_translation_, read_source_, read_translation_, translation_settings_,
-                         result_label_, result_services_, comparison_label_, comparison_services_, comparison_text_label_, comparison_edit_})
+                         copy_translation_, read_source_, read_translation_, translation_settings_,
+                         result_label_, result_services_, comparison_label_, comparison_services_, comparison_text_label_})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    editor_font_.apply(dpi_, {text_, translation_edit_, comparison_edit_});
     if (mode_ == OcrMode::Formula) {
         for (auto control : {formula_label_, formula_format_label_, formula_format_})
             SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -699,6 +701,11 @@ void OcrWindow::notify_closed() {
 
 bool OcrWindow::route(MSG& message) {
     if (closing_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    if (const auto zoom = result_font_zoom(message); reviewing_ && zoom) {
+        if (!editor_font_.adjust(*zoom, dpi_, {text_, translation_edit_, comparison_edit_}))
+            status(L"无法更改字号。", L"Couldn't change the text size.");
+        return true;
+    }
     if (panoramic_ && (message.message == WM_MOUSEWHEEL || message.message == WM_MOUSEHWHEEL) && WindowFromPoint(message.pt) == preview_) {
         SendMessageW(preview_, message.message, message.wParam, message.lParam);
         return true;

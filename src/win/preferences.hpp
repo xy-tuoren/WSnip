@@ -104,5 +104,10 @@ bool checks_for_updates_on_open();
 bool set_checks_for_updates_on_open(bool enabled);
 bool result_window_pinned(ResultWindowKind kind);
 bool set_result_window_pinned(ResultWindowKind kind, bool pinned);
+inline constexpr int default_result_editor_size = 14;
+inline constexpr int min_result_editor_size = 11;
+constexpr int max_result_editor_size(ResultWindowKind kind) { return kind == ResultWindowKind::TextTranslation ? 22 : 24; }
+int result_editor_font_size(ResultWindowKind kind);
+bool set_result_editor_font_size(ResultWindowKind kind, int size);
 
 } // namespace wsnip::win

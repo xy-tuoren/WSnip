@@ -415,6 +415,18 @@ void result_window_pins() {
           result_window_pinned(Kind::TextTranslation), "Preference saves preserve the latest window pin states");
 }
 
+void result_editor_font_sizes() {
+    using Kind = ResultWindowKind;
+    for (const auto kind : {Kind::Ocr, Kind::Formula, Kind::TextTranslation})
+        check(result_editor_font_size(kind) == default_result_editor_size, "Default to the existing editor font for old preferences");
+    check(set_result_editor_font_size(Kind::Ocr, 19) && set_result_editor_font_size(Kind::Formula, 24) &&
+          set_result_editor_font_size(Kind::TextTranslation, 22), "Save sizes independently for each kind of result");
+    check(!set_result_editor_font_size(Kind::Ocr, 10) && !set_result_editor_font_size(Kind::TextTranslation, 23),
+          "Reject sizes outside the editable range");
+    check(result_editor_font_size(Kind::Ocr) == 19 && result_editor_font_size(Kind::Formula) == 24 &&
+          result_editor_font_size(Kind::TextTranslation) == 22, "Keep each valid size and leave prior settings intact on failure");
+}
+
 void result_window_frames() {
     using Kind = ResultWindowKind;
     const ResultWindowFrame saved{{-835, 141, 4, 720}, 120};
@@ -575,6 +587,7 @@ int main() {
         format_preferences();
         result_window_pins();
         result_window_frames();
+        result_editor_font_sizes();
         shelf_geometry();
         shortcut_transaction();
         launch_commands();

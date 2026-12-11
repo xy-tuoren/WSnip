@@ -124,6 +124,7 @@ add_library(wsnip_win STATIC
     src/win/recording_drawing_controls.cpp
     src/win/recording_ink.cpp
     src/win/recording_input.cpp
+    src/win/result_editor_font.cpp
     src/win/result_window_frame.cpp
     src/win/release_check.cpp
     src/win/release_install.cpp

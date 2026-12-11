@@ -4,6 +4,7 @@
 #include "win/formula_preview.hpp"
 #include "win/formula_service.hpp"
 #include "win/ocr_engine_options.hpp"
+#include "win/result_editor_font.hpp"
 #include "win/result_window_pin.hpp"
 #include "win/screenshot_translation.hpp"
 #include "win/speech_playback.hpp"
@@ -179,6 +180,7 @@ private:
     HWND translation_settings_{}, read_source_{}, read_translation_{};
     HWND result_label_{}, result_services_{}, comparison_label_{}, comparison_services_{}, comparison_text_label_{}, comparison_edit_{};
     HFONT font_{};
+    ResultEditorFont editor_font_;
     HBRUSH background_{};
     HBRUSH field_{};
     Graphics graphics_;

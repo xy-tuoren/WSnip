@@ -36,7 +36,7 @@ COLORREF rgb(D2D1_COLOR_F color) {
 } // namespace
 
 TranslateWindow::TranslateWindow(HWND host, Preferences& prefs, TranslationHistory* history)
-    : host_(host), prefs_(prefs), history_(history) {}
+    : host_(host), prefs_(prefs), history_(history), editor_font_(ResultWindowKind::TextTranslation) {}
 
 TranslateWindow::~TranslateWindow() {
     if (pin_.control() && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
@@ -405,13 +405,14 @@ void TranslateWindow::appearance() {
     EnableWindow(dark_appearance_, !contrast);
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, swap_languages_, to_, service_label_, services_, source_, translated_,
+    for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, swap_languages_, to_, service_label_, services_,
                          result_service_label_, result_services_, merge_lines_, split_names_, read_source_, read_result_, comparison_service_label_, comparison_services_,
-                         comparison_label_, comparison_, status_, paste_, settings_, translate_, copy_, close_, history_button_,
-                         dictionary_menu_, definition_label_, definition_, read_word_, hide_definition_, dark_appearance_, pin_.control()})
+                         comparison_label_, status_, paste_, settings_, translate_, copy_, close_, history_button_,
+                         dictionary_menu_, definition_label_, read_word_, hide_definition_, dark_appearance_, pin_.control()})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     for (const auto control : task_buttons_)
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    editor_font_.apply(dpi_, {source_, translated_, comparison_, definition_});
     if (font_) DeleteObject(font_);
     font_ = font;
     InvalidateRect(window_, nullptr, TRUE);
@@ -439,6 +440,11 @@ void TranslateWindow::reload_pin() {
 
 bool TranslateWindow::route(MSG& message) {
     if (closing_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    if (const auto zoom = result_font_zoom(message)) {
+        if (!editor_font_.adjust(*zoom, dpi_, {source_, translated_, comparison_, definition_}))
+            status(L"无法更改字号。", L"Couldn't change the text size.");
+        return true;
+    }
     if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && GetKeyState(VK_CONTROL) >= 0 &&
         (message.hwnd == source_ || message.hwnd == translated_ || message.hwnd == comparison_ || message.hwnd == definition_)) {
         // Multiline edits request Tab themselves. Keep plain Tab for dialog navigation.
