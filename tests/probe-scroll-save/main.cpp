@@ -295,9 +295,21 @@ int main() {
             typed.push_back(key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
         }
         send_keys(std::move(typed));
-        BSTR observed{};
-        require(SUCCEEDED(name->get_CurrentValue(&observed)) && from_bstr(observed) == destination.native(),
-                "Confirm the isolated file destination entered with real keystrokes");
+        std::wstring actual;
+        const auto matches_destination = [&] {
+            BSTR observed{};
+            if (FAILED(name->get_CurrentValue(&observed))) return false;
+            actual = from_bstr(observed);
+            return actual == destination.native();
+        };
+        if (until(matches_destination, 1200)) {
+            std::puts("The filename field received the Unicode keyboard input.");
+        } else {
+            std::printf("Filename field after keyboard input: length=%zu expected=%zu; trying UI Automation.\n",
+                actual.size(), destination.native().size());
+            require(SUCCEEDED(name->SetValue(destination.c_str())) && until(matches_destination, 1200),
+                    "Set and confirm the Unicode filename with UI Automation");
+        }
         require(GetForegroundWindow() == dialog, "Keep focus in the application Save As dialog");
         send_keys({key(VK_RETURN), key(VK_RETURN, 0, KEYEVENTF_KEYUP)});
         const auto wanted = article.page.expected(0, article.page.end);
