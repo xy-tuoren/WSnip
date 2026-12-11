@@ -343,6 +343,87 @@ void short_selection_context() {
             "the output budget also applies to verified fast movements");
 }
 
+void short_selection_page_ends() {
+    constexpr int width = 192, height = 300, top = 28, bottom = 36, document = 840;
+    const Rect selected{0, 92, width, 176};
+    Page page{Image(width, document), height, banner(width, top, 0xff29292c, 0xffcccccc, 71),
+              banner(width, bottom, 0xff556677, 0xffeeeeee, 51)};
+    for (int y = 0; y < document; ++y) {
+        for (int x = 0; x < width; ++x)
+            page.pixels.row(y)[x] = 0xff000000u | ((0xbb7c32u + y * 2677u + x * 5531u) & 0xffffffu);
+    }
+    const auto move = [&](ScrollStitcher& stitch, int from, int to) {
+        const int sign = to < from ? -1 : 1;
+        for (int y = from; y != to;) {
+            y += sign * std::min(40, std::abs(to - y));
+            const auto step = stitch.ingest_capture(page.frame(y), selected);
+            require(step == ScrollStep::Extended || step == ScrollStep::Revisited, "page-end fixture remains aligned");
+        }
+    };
+    const auto confirm = [](ScrollStitcher& stitch, ScrollEdge edge) {
+        const auto mark = stitch.edge_mark(edge);
+        return mark && stitch.confirm_edge(*mark);
+    };
+    ScrollStitcher stitch;
+    stitch.ingest_capture(page.frame(160), selected);
+    require(!stitch.edge_mark(ScrollEdge::Start), "an unscrolled selection has no verified context");
+    move(stitch, 160, 0);
+    check_image(stitch.finish(), page.pixels.crop({0, selected.top - top, width, 160 + selected.bottom - top}),
+                "stopping at the top without a wheel confirmation keeps the crop");
+    require(!stitch.edge_mark(ScrollEdge::End) && confirm(stitch, ScrollEdge::Start), "confirm only the aligned top");
+    auto preview = stitch.preview(width, 1000);
+    require(preview.viewport == Rect{0, selected.top - top, width, selected.bottom - top}, "extra rows shift the preview locator");
+    check_image(preview.image, page.pixels.crop({0, 0, width, 160 + selected.bottom - top}), "top preview excludes toolbar");
+
+    const int old_end = page.end() - 40;
+    move(stitch, 0, old_end);
+    const auto stale = stitch.edge_mark(ScrollEdge::End);
+    require(stale.has_value(), "a loaded page end has a mark");
+    move(stitch, old_end, old_end - 40);
+    move(stitch, old_end - 40, old_end);
+    require(!stitch.confirm_edge(*stale) && confirm(stitch, ScrollEdge::End), "leaving an edge invalidates the pending wheel");
+    check_image(stitch.finish(), page.pixels.crop({0, 0, width, document - 40}), "the bottom fill excludes the chat composer");
+    move(stitch, old_end, page.end());
+    require(!stitch.reached_edge() && stitch.output_size().y == page.end() + selected.bottom - top,
+            "new page content clears the bottom fill while keeping the top");
+    require(confirm(stitch, ScrollEdge::End) && stitch.reached_edge() == ScrollEdge::End, "confirm the new end");
+    preview = stitch.preview(width, 1000);
+    require(preview.output_size == Point{width, document} && preview.viewport.top == page.end() + selected.top - top &&
+            preview.viewport.height() == selected.height(), "preview uses the same end rows and original selection");
+    check_image(preview.image, page.pixels, "full page preview");
+    check_image(stitch.finish(), page.pixels, "full page export");
+    require(stitch.undo() && !stitch.reached_edge() && stitch.output_size().y == old_end + selected.height(),
+            "undo clears both confirmed ends");
+
+    ScrollStitcher bounded(ScrollAxis::Vertical, 24000, static_cast<uint64_t>(width) * 180);
+    bounded.ingest_capture(page.frame(0), selected);
+    move(bounded, 0, 40);
+    require(bounded.edge_mark(ScrollEdge::End) && !confirm(bounded, ScrollEdge::End) && bounded.output_size().y == 124,
+            "edge rows stay within the pixel budget");
+    ScrollStitcher resized;
+    resized.ingest_capture(page.frame(0), selected);
+    move(resized, 0, 40);
+    const auto old_geometry = resized.edge_mark(ScrollEdge::End);
+    require(old_geometry && resized.confirm_edge(*old_geometry), "confirm with an expanded capture");
+    resized.ingest_capture(page.frame(40).crop({0, 12, width, height - 4}), selected.offset(0, -12));
+    require(!resized.confirm_edge(*old_geometry) && resized.output_size().y == 124, "capture geometry resets the confirmed extension");
+
+    ScrollStitcher changed;
+    changed.ingest_capture(page.frame(0), selected);
+    move(changed, 0, 40);
+    auto with_popup = page.frame(40);
+    fill(with_popup, {0, 200, width, 230}, 0xff222222);
+    require(changed.ingest_capture(std::move(with_popup), selected) == ScrollStep::Unchanged && confirm(changed, ScrollEdge::End),
+            "a change outside the crop does not reposition it");
+    check_image(changed.finish(), page.pixels.crop({0, selected.top - top, width, 40 + 200 - top}),
+                "stop the extension before new covering pixels outside the selection");
+
+    ScrollStitcher horizontal(ScrollAxis::Horizontal);
+    horizontal.ingest_capture(transpose(page.pixels.crop({0, 0, width, 240})), {40, 0, 124, width});
+    horizontal.ingest_capture(transpose(page.pixels.crop({0, 30, width, 270})), {40, 0, 124, width});
+    require(!horizontal.edge_mark(ScrollEdge::End) && horizontal.output_size() == Point{114, width}, "horizontal captures use just the selection");
+}
+
 void fast_scroll_beside_directories() {
     constexpr int width = 320, capture_height = 540, origin = 470;
     const Rect selected{0, 228, width, 312};
@@ -857,7 +938,7 @@ void session_state() {
 int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
-                            short_selection_context, verify_scroll_capture_activity, verify_sticky_directory, verify_foldback_directory,
+                            short_selection_context, short_selection_page_ends, verify_scroll_capture_activity, verify_sticky_directory, verify_foldback_directory,
                             fast_scroll_beside_directories, borderless_navigation, verify_scroll_gutters,
                             small_scroll_between_fixed_panels, independent_side_labels,
                             side_panels, panels_at_document_end, revisit_with_side_panels, verify_distant_revisit, verify_ambiguous_revisit,

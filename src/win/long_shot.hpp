@@ -29,6 +29,8 @@ private:
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(Panel& panel, UINT msg, WPARAM wp, LPARAM lp);
     bool create_panel(Panel& panel, Rect bounds, const wchar_t* title);
+    bool start_wheel_watch();
+    void stop_wheel_watch();
     void paint(Panel& panel);
     void paint_button(const DRAWITEMSTRUCT& item);
     bool shape_frame(Rect badge);
@@ -82,6 +84,8 @@ private:
     AutoScrollEnd auto_end_{};
     ULONGLONG auto_time_{}, last_tick_{};
     int viewport_position_{};
+    int content_length_{};
+    std::optional<ScrollEdge> reached_edge_;
     Rect hint_layout_, visible_hint_;
     bool manual_guide_{}, recently_aligned_{};
     bool auto_waiting_{};

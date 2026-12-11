@@ -53,6 +53,7 @@ public:
     PanelInsets insets(int width, int first, int end) const;
     PanelInsets repair_insets(int width, int first, int end) const;
     std::array<Row, 2> rows(int y, int body_top) const;
+    std::array<Row, 2> tail_fill(int last) const;
     size_t replaced_head_bytes(const Snapshot& old) const;
 
 private:

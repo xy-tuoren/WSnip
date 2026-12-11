@@ -247,5 +247,43 @@ std::optional<ContextTravel> context_travel(const ContextSample& previous, const
     const auto& earlier = *dy > 0 ? anchor : incoming;
     return ContextTravel{*dy, panels, earlier.crop({0, selected.bottom, selected.right, selected.top + std::abs(*dy)}), {}};
 }
+
+Rect moving_context_rows(const ContextSample& previous, const Image& incoming, int dy, PanelInsets excluded) {
+    const auto& earlier = previous.image;
+    const auto selected = previous.selection;
+    const int left = excluded.left, right = selected.right - excluded.right;
+    const int height = incoming.height();
+    if (!dy || right - left <= selected.width() / 2 || std::abs(dy) >= height) return {};
+    const auto bytes = static_cast<size_t>(right - left) * sizeof(uint32_t);
+    const auto same = [&](const uint32_t* a, const uint32_t* b) { return std::memcmp(a + left, b + left, bytes) == 0; };
+    const auto textured = [&](const uint32_t* row) {
+        return std::any_of(row + left + 1, row + right, [&](uint32_t pixel) { return pixel != row[left]; });
+    };
+    // Check both halves of the overlap. A row newly exposed in one frame
+    // can still be witnessed at the same screen position in the other.
+    enum class Row { Stop, Blank, Moving };
+    const auto classify = [&](int y) {
+        const auto* old = earlier.row(y);
+        const auto* now = incoming.row(y);
+        const bool ink = textured(now);
+        if (ink && same(old, now)) return Row::Stop;
+        const int before = y + dy, after = y - dy;
+        if (before >= 0 && before < height && same(now, earlier.row(before))) return ink ? Row::Moving : Row::Blank;
+        if (after >= 0 && after < height && same(old, incoming.row(after))) return textured(old) ? Row::Moving : Row::Blank;
+        return Row::Stop;
+    };
+    Rect rows = selected;
+    for (int y = selected.top - 1; y >= 0; --y) {
+        const auto evidence = classify(y);
+        if (evidence == Row::Stop) break;
+        if (evidence == Row::Moving) rows.top = y;
+    }
+    for (int y = selected.bottom; y < height; ++y) {
+        const auto evidence = classify(y);
+        if (evidence == Row::Stop) break;
+        if (evidence == Row::Moving) rows.bottom = y + 1;
+    }
+    return rows;
+}
 } // namespace scroll_detail
 } // namespace wsnip

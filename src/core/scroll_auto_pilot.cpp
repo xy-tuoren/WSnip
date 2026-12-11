@@ -44,6 +44,8 @@ void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::option
         return;
     }
     if (position != position_) {
+        if (sent_ && !lost_ && (phase_ == Phase::Forward || phase_ == Phase::Settle))
+            forward_edge_ = position > position_ ? ScrollEdge::End : ScrollEdge::Start;
         position_ = position;
         last_motion_ = now;
         moved_ = ever_moved_ = true;

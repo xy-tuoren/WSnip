@@ -21,6 +21,13 @@ struct ScrollPreview {
 // The caller serializes capture, ingest, and export. All dimensions use physical pixels.
 class ScrollStitcher {
 public:
+    struct EdgeMark {
+        ScrollEdge edge;
+        int position;
+        uint64_t revision;
+        bool operator==(const EdgeMark&) const = default;
+    };
+
     explicit ScrollStitcher(ScrollAxis axis = ScrollAxis::Vertical, int max_length = 24'000,
                             uint64_t max_pixels = 64ull * 1024 * 1024);
     ScrollStep ingest(Image frame);
@@ -30,6 +37,11 @@ public:
     bool undo();
     bool can_undo() const { return !undo_.empty(); }
     int position() const { return position_; }
+    int content_length() const { return height_ + span_.last - span_.first; }
+    std::optional<EdgeMark> edge_mark(ScrollEdge edge) const;
+    bool confirm_edge(EdgeMark mark);
+    std::optional<ScrollEdge> reached_edge() const;
+    void reset_context();
     Point output_size() const;
     ScrollPreview preview(int cross_pixels, int along_pixels) const;
     Image finish() const;
@@ -58,6 +70,9 @@ private:
     ScrollStep ingest_selection(Image pixels);
     void configure_margins(Margins fixed);
     bool exceeds_limit(int offset) const;
+    bool fits_output(int length) const;
+    int output_length() const { return content_length() + reached_start_.extra.height() + reached_end_.extra.height(); }
+    void note_edge_alignment(ScrollStep step);
     const uint32_t* body_row(int y) const;
     const uint32_t* output_row(int y) const;
     std::array<scroll_detail::ScrollPanels::Row, 2> output_panels(int y) const;
@@ -98,6 +113,9 @@ private:
     std::optional<Frame> previous_;
     std::optional<UnplacedFrame> lost_;
     std::optional<scroll_detail::ContextSample> context_, undo_context_;
+    struct Reached { bool confirmed{}; Image extra; } reached_start_, reached_end_;
+    uint64_t edge_revision_{};
+    bool edge_aligned_{};
 };
 
 Image transpose(const Image& pixels);

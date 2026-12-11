@@ -12,6 +12,7 @@ public:
     void stop();
     void observe(HRAWINPUT input);
     void reset() { last_.store(0); }
+    void note_wheel(ULONGLONG now) { last_.store(now); }
     void automatic(bool on) { automatic_.store(on); }
     bool active() const;
 

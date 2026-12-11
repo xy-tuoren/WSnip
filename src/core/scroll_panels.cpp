@@ -560,6 +560,16 @@ size_t ScrollPanels::replaced_head_bytes(const Snapshot& old) const {
     return bytes;
 }
 
+std::array<ScrollPanels::Row, 2> ScrollPanels::tail_fill(int last) const {
+    std::array<Row, 2> result{};
+    for (size_t side = 0; side < panels_.size(); ++side) {
+        const auto& panel = panels_[side];
+        if (panel.anchor && panel.first < last && panel.end >= last)
+            result[side] = {panel.anchor->x, panel.anchor->fill};
+    }
+    return result;
+}
+
 std::array<ScrollPanels::Row, 2> ScrollPanels::rows(int y, int body_top) const {
     std::array<Row, 2> result{};
     // If either directory starts below the leading viewport, keep the copies in place.

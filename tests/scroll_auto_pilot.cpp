@@ -78,14 +78,15 @@ void recover(bool realign, bool resume_while_settling) {
 void wheel_direction() {
     ScrollAutoPilot pilot(320, 96, 0);
     pilot.observe(0, -15, false, ScrollEdge::Start); // A manual frame already in flight before Auto started.
-    expect(!pilot.direction_confirmed() && pilot.next(32) > 0, "Wait for an actual forward wheel trial");
+    expect(!pilot.forward_edge() && !pilot.direction_confirmed() && pilot.next(32) > 0, "Wait for an actual forward wheel trial");
     pilot.observe(64, -20, false); // Revisiting old rows cannot decide the direction.
     expect(!pilot.direction_confirmed(), "Only a new strip identifies the growing edge");
     pilot.observe(96, -30, false, ScrollEdge::Start);
-    expect(pilot.direction_confirmed() && pilot.reversed(), "A first prepend must reverse subsequent wheel input");
+    expect(pilot.forward_edge() == ScrollEdge::Start && pilot.direction_confirmed() && pilot.reversed(),
+           "A first prepend records the real motion and reverses subsequent wheel input");
     pilot.observe(128, -36, false, ScrollEdge::Start);
     pilot.observe(160, 4, false, ScrollEdge::End);
-    expect(pilot.reversed(), "Delayed strips must not flip the wheel twice");
+    expect(pilot.forward_edge() == ScrollEdge::End && pilot.reversed(), "Delayed strips must not flip the wheel twice");
     int command = 0;
     for (uint64_t now = 192; now < 1000 && !command; now += 32) command = pilot.next(now);
     expect(command < 0, "Send forward using the corrected sign");
@@ -100,7 +101,7 @@ void wheel_direction() {
     recovery.next(864);
     expect(recovery.next(896) > 0, "Recovery really sent a backward step before rejoining");
     recovery.observe(928, 160, false, ScrollEdge::Start);
-    expect(!recovery.direction_confirmed() && recovery.reversed(), "An intentional reverse must not calibrate forward");
+    expect(!recovery.forward_edge() && !recovery.direction_confirmed() && recovery.reversed(), "An intentional reverse must not calibrate forward");
     expect(recovery.next(960) < 0, "Resume forward after recovery");
     recovery.observe(992, 208, false, ScrollEdge::End);
     expect(recovery.direction_confirmed() && recovery.reversed(), "Growing at the end confirms the remembered direction");

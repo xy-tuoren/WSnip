@@ -18,6 +18,7 @@ namespace {
 using namespace wsnip;
 using namespace wsnip::win;
 constexpr int width = 320, height = 560;
+constexpr int edge_header = 70, edge_footer = 68;
 
 void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
@@ -47,7 +48,7 @@ struct Article {
     const scroll_fixture::StickyDirectoryPage* sticky{};
     const scroll_fixture::FoldbackDirectoryPage* foldback{};
     int position{500}, phase{};
-    bool finished{}, directories{}, borderless{}, tiled{}, dismiss_on_click{};
+    bool finished{}, directories{}, borderless{}, tiled{}, dismiss_on_click{}, page_ends{};
     int page_keys{};
 
     WheelPage wheel{WheelPage::Off};
@@ -81,6 +82,16 @@ struct Article {
     Image view() const {
         if (sticky) return sticky->frame(position);
         if (foldback) return foldback->frame(position);
+        if (page_ends) {
+            Image frame(width, height, 0xff526070);
+            for (int y = edge_header; y < height - edge_footer; ++y)
+                std::copy_n(pixels.row(position + y - edge_header), width, frame.row(y));
+            for (int y = 8; y < edge_header - 8; ++y)
+                std::copy_n(demo.row(y), width - 48, frame.row(y) + 24);
+            for (int y = height - edge_footer + 8; y < height - 8; ++y)
+                std::copy_n(demo.row(y), width - 48, frame.row(y) + 24);
+            return frame;
+        }
         const Rect surface{0, 0, width, height};
         auto image = pixels.crop(horizontal ? surface.offset(position, 0) : surface.offset(0, position));
         if (directories) scroll_fixture::directories(image, true, true, 0, height, 0, borderless);
@@ -309,6 +320,65 @@ bool status_starts_with(HWND controls, std::wstring_view prefix) {
     wchar_t text[256]{};
     GetWindowTextW(FindWindowExW(controls, nullptr, L"STATIC", nullptr), text, static_cast<int>(std::size(text)));
     return std::wstring_view(text).starts_with(prefix);
+}
+
+enum class PageEnd { Top, Bottom, EarlyExport, Automatic, Inverted };
+
+void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
+    const bool top = mode == PageEnd::Top;
+    const bool automatic = mode == PageEnd::Automatic || mode == PageEnd::Inverted;
+    article.page_ends = true;
+    article.scroll_end = article.pixels.height() - (height - edge_header - edge_footer);
+    article.wheel = mode == PageEnd::Inverted ? WheelPage::Inverted : WheelPage::Smooth;
+    const int start = top ? 300 : article.scroll_end - 300;
+    article.position = article.lowest = start;
+    // Add a per-row marker, including in typographic whitespace, to check the
+    // exact splice coordinates from the toolbar through to the chat composer.
+    for (int y = 0; y < article.pixels.height(); ++y) article.pixels.row(y)[4] = 0xff000000u | (0x31c5u * (y + 1));
+    repaint(window);
+    point_at_article(window);
+    constexpr int strip_top = 214, strip_height = 84;
+    const Rect selected{origin.x, origin.y + strip_top, origin.x + width, origin.y + strip_top + strip_height};
+    Preferences prefs;
+    prefs.language = top ? Language::Chinese : Language::English;
+    LongShot shot(window, selected, prefs);
+    const auto [auto_button, undo] = open_capture(shot, top);
+    const auto prefix = top ? L"已滚动到顶部 · " : L"End of page · ";
+    const auto reached = [&] { return status_starts_with(shot.window(), prefix); };
+    if (automatic) {
+        SendMessageW(auto_button, BM_CLICK, 0, 0);
+        require(await(reached, 16000) && article.position == article.scroll_end,
+                "automatic scrolling confirms and pads the actual end of the page");
+    } else {
+        const int edge = top ? 0 : article.scroll_end;
+        const int sign = top ? -1 : 1;
+        for (int step : {100, 200, 300}) move_to(window, article, start + sign * step);
+        require(article.position == edge && IsWindowEnabled(undo), "the cropped capture reaches the requested page end");
+        pump(440);
+        require(!reached(), "the input that reached the page edge does not confirm a new edge");
+        user_wheel(false, sign * 18);
+        pump(80);
+        user_wheel(false, sign * 18);
+        pump(440);
+        require(!reached(), "small inertial inputs at an edge are below the confirmation threshold");
+        user_wheel(false, sign * (mode == PageEnd::EarlyExport ? WHEEL_DELTA : 44));
+        if (mode == PageEnd::EarlyExport) pump(90);
+        else {
+            pump(80);
+            user_wheel(false, sign * 44);
+            require(await(reached, 1800), "outward wheel input confirms the edge after the view settles");
+        }
+    }
+    constexpr int crop_first = strip_top - edge_header, crop_end = crop_first + strip_height;
+    const int first = top ? 0 : article.lowest + crop_first;
+    const int end = top ? start + crop_end : mode == PageEnd::EarlyExport ? article.scroll_end + crop_end : article.pixels.height();
+    const auto expected = article.pixels.crop({0, first, width, end});
+    const auto result = pin(shot, article, selected);
+    if (result.bounds() != expected.bounds())
+        std::printf("page edge %d: got %d x %d, wanted %d x %d\n", static_cast<int>(mode), result.width(), result.height(), width, expected.height());
+    require(result.bounds() == expected.bounds() && std::equal(result.pixels().begin(), result.pixels().end(), expected.pixels().begin()),
+            "the pin command exports exactly the eligible page rows, without the toolbar or composer");
+    std::printf("page edge %d: %d x %d, zero differing pixels\n", static_cast<int>(mode), width, result.height());
 }
 
 bool frame_contains_center(HWND frame, Point center) {
@@ -631,8 +701,17 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     auto span = local;
     if (article.horizontal) { span.left += article.lowest; span.right += article.scroll_end; }
     else { span.top += article.lowest; span.bottom += article.scroll_end; }
-    const auto expected = article.pixels.crop(span);
     const auto actual = pin(shot, article, region);
+    if (!article.horizontal && wheel != WheelPage::Takeover) {
+        // The tests for direction, recovery and focus also reach the page end.
+        // Verify the full crop and any eligible rows at its tail. --page-ends
+        // tests the exact extent with a fixed composer and a known last row.
+        const auto capture = scroll_context_capture(local, {0, 0, width, height}, GetDpiForWindow(window));
+        require(actual.height() >= span.height() && actual.height() <= span.height() + capture.bottom - local.bottom,
+                "automatic end padding is bounded by the visible context");
+        span.bottom = span.top + actual.height();
+    }
+    const auto expected = article.pixels.crop(span);
     require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
             "auto-scroll export matches every source pixel");
     const int at_export = article.partial + article.full;
@@ -679,6 +758,9 @@ int main(int argc, char** argv) {
             run_sticky_directory(window, article, {x, y + 160}, true);
         } else if (argc == 2 && std::string_view(argv[1]) == "--foldback-directory") {
             for (const bool mirrored : {false, true}) run_foldback_directory(window, article, {x, y + 160}, mirrored);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
+            for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted})
+                run_page_end(window, article, {x, y}, mode);
         } else if (idle) {
             for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})
                 run_idle(window, article, {x, y}, short_band, change);

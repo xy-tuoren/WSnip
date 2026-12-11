@@ -17,6 +17,8 @@ struct ScrollUpdate {
     ScrollStep step{ScrollStep::Unchanged};
     ScrollPreview preview;
     int position{}; // Last aligned source viewport, even when the preview thumbnail is hidden.
+    int content_length{}; // Appended length before adding any rows at the page ends.
+    std::optional<ScrollEdge> reached_edge;
     bool can_undo{};
     bool capture_failed{};
     bool finished{};
@@ -30,6 +32,8 @@ public:
     void start(HWND recipient, HWND source, Rect region, int preview_cross, int preview_length);
     void change_axis(ScrollAxis axis, int preview_cross, int preview_length);
     void observe_input(HRAWINPUT input) { activity_.observe(input); }
+    void observe_wheel(int delta, bool vertical);
+    void confirm_auto_edge(ScrollEdge edge, int position);
     void automatic(bool on) { activity_.automatic(on); }
     void undo();
     void finish();
@@ -38,6 +42,8 @@ public:
 
 private:
     struct Spec { ScrollAxis axis; int cross; int length; };
+    struct WheelBurst { ScrollEdge edge; ULONGLONG first, last; int units; bool restarted; };
+    struct AutoEdge { ScrollEdge edge; int position; };
     void run(HWND recipient, Rect region, Spec spec);
     void publish(HWND recipient, ScrollUpdate update);
 
@@ -47,6 +53,8 @@ private:
     std::thread thread_;
     std::optional<ScrollUpdate> pending_;
     std::optional<Spec> new_spec_;
+    std::optional<WheelBurst> wheel_;
+    std::optional<AutoEdge> auto_edge_;
     bool undo_{};
     bool finish_{};
     bool stop_{};

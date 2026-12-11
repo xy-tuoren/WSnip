@@ -20,6 +20,7 @@ public:
     int next(uint64_t now);
     bool finding_overlap() const { return lost_; }
     AutoScrollEnd end() const { return end_; }
+    std::optional<ScrollEdge> forward_edge() const { return forward_edge_; }
 
 private:
     enum class Phase { Forward, Settle, Back, Await };
@@ -34,6 +35,7 @@ private:
     AutoScrollEnd end_{AutoScrollEnd::None};
     int position_, step_start_, remaining_{}, sent_{}, back_budget_{}, attempts_{}, idle_steps_{};
     uint64_t since_{}, last_motion_{};
+    std::optional<ScrollEdge> forward_edge_;
     bool reversed_{}, direction_confirmed_{};
     bool moved_{}, ever_moved_{}, lost_{}, whole_detents_{};
 };

@@ -4,6 +4,7 @@
 #include <dwmapi.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -12,6 +13,8 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using FrameState = DesktopDuplication::State;
+constexpr ULONGLONG edge_settle_ms = 350;
+constexpr int edge_wheel_units = 3 * WHEEL_DELTA / 5; // 24 points in the Mac behavior, with 40 points per detent.
 
 // Remember the on-screen viewport when undo is pressed. Do not re-append the
 // same viewport while the user decides where to scroll next.
@@ -86,13 +89,41 @@ void ScrollSampler::change_axis(ScrollAxis axis, int preview_cross, int preview_
     {
         std::lock_guard lock(mutex_);
         pending_.reset();
+        wheel_.reset();
+        auto_edge_.reset();
         new_spec_ = Spec{axis, preview_cross, preview_length};
     }
     changed_.notify_one();
 }
 
+void ScrollSampler::observe_wheel(int delta, bool vertical) {
+    if (!delta) return;
+    const auto now = GetTickCount64();
+    activity_.note_wheel(now);
+    if (!vertical) return;
+    const auto edge = delta > 0 ? ScrollEdge::Start : ScrollEdge::End;
+    const int units = std::min(std::abs(delta), WHEEL_DELTA);
+    std::lock_guard lock(mutex_);
+    if (!wheel_ || wheel_->edge != edge || now - wheel_->last >= edge_settle_ms)
+        wheel_ = WheelBurst{edge, now, now, units, wheel_.has_value()};
+    else {
+        wheel_->units = std::min(WHEEL_DELTA, wheel_->units + units);
+        wheel_->last = now;
+    }
+}
+
+void ScrollSampler::confirm_auto_edge(ScrollEdge edge, int position) {
+    std::lock_guard lock(mutex_);
+    auto_edge_ = AutoEdge{edge, position};
+}
+
 void ScrollSampler::undo() {
-    { std::lock_guard lock(mutex_); undo_ = true; }
+    {
+        std::lock_guard lock(mutex_);
+        wheel_.reset();
+        auto_edge_.reset();
+        undo_ = true;
+    }
     changed_.notify_one();
 }
 
@@ -141,9 +172,24 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     auto next_preview = next_sample;
     auto changed_at = next_sample;
     int failures = 0;
+    struct EdgePush { ScrollStitcher::EdgeMark mark; ULONGLONG since, last; int units; };
+    std::optional<EdgePush> push;
+    std::optional<AutoEdge> auto_request;
+    const auto note_wheel = [&](std::optional<WheelBurst> wheel) {
+        if (!wheel) return;
+        const auto mark = stitch.edge_mark(wheel->edge);
+        if (!mark || wait_for_scroll || failures) { push.reset(); return; }
+        if (!push || push->mark != *mark || wheel->restarted || wheel->first - push->last >= edge_settle_ms) {
+            push = EdgePush{*mark, wheel->first, wheel->last, wheel->units};
+        } else {
+            push->units = std::min(WHEEL_DELTA, push->units + wheel->units);
+            push->last = wheel->last;
+        }
+    };
     for (;;) {
         bool undo = false, export_now = false;
         std::optional<Spec> change;
+        std::optional<WheelBurst> wheel;
         {
             std::unique_lock lock(mutex_);
             changed_.wait_until(lock, next_sample, [&] { return stop_ || finish_ || undo_ || new_spec_; });
@@ -151,6 +197,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             export_now = finish_;
             undo = std::exchange(undo_, false);
             change = std::exchange(new_spec_, std::nullopt);
+            wheel = std::exchange(wheel_, std::nullopt);
+            if (auto_edge_) auto_request = std::exchange(auto_edge_, std::nullopt);
         }
         if (change) {
             spec = *change;
@@ -160,23 +208,17 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             has_frame = false;
             awaiting_confirmation = true;
             next_preview = Clock::now();
+            step = ScrollStep::Unchanged;
         }
         const auto desired = spec.axis == ScrollAxis::Vertical ? visible_context(client, region, dpi) : region;
         const bool resized = desired != capture;
         if (resized) {
             capture = desired;
             source.emplace(capture, RegionCaptureSource::Mode::WithoutCursor);
+            stitch.reset_context();
+            preview_dirty |= has_frame;
         }
         const auto selected = region.offset(-capture.left, -capture.top);
-        if (export_now) {
-            ScrollUpdate result;
-            result.finished = true;
-            Image frame;
-            if (!has_frame && source->sample(frame, true) == FrameState::Changed) stitch.ingest_capture(std::move(frame), selected);
-            result.export_image = stitch.finish();
-            publish(recipient, std::move(result));
-            return;
-        }
         if (undo && stitch.undo()) {
             wait_for_scroll = true;
             undo_frame = {};
@@ -184,15 +226,32 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             step = ScrollStep::Revisited;
             next_preview = Clock::now();
         }
+        if (change || resized || undo) {
+            push.reset();
+            auto_request.reset();
+        } else note_wheel(wheel);
+        const auto push_ready = [&] {
+            return push && push->units >= edge_wheel_units && GetTickCount64() - push->since >= edge_settle_ms;
+        };
+        const bool verify_export_edge = export_now && (push_ready() || auto_request);
         Image frame;
         const bool active_at_start = activity_.active();
         // DXGI may already have delivered the restored pixels while idle. Recheck once on the next gesture.
         const bool recheck = active_at_start && !was_active && step == ScrollStep::LostOverlap;
         was_active = active_at_start;
-        const auto sample = source->sample(frame, recheck || resized || !has_frame || (wait_for_scroll && undo_frame.empty()));
+        const auto sample = !export_now || !has_frame || verify_export_edge
+            ? source->sample(frame, recheck || resized || !has_frame || verify_export_edge || (wait_for_scroll && undo_frame.empty()))
+            : FrameState::Unchanged;
+        // The wheel hook observes input before delivery. Drain again before using
+        // this sample so the mark belongs to the viewport before that input.
+        if (!export_now) {
+            std::lock_guard lock(mutex_);
+            if (!new_spec_ && !undo_) note_wheel(std::exchange(wheel_, std::nullopt));
+        }
+        const auto previously_reached = stitch.reached_edge();
         if (sample == FrameState::Changed) {
             // Input can arrive while the desktop texture is being read back.
-            const bool active = active_at_start || activity_.active();
+            const bool active = active_at_start || activity_.active() || verify_export_edge;
             if (wait_for_scroll && (active || undo_frame.empty())) {
                 auto view = frame.crop(selected);
                 if (undo_frame.empty()) undo_frame = std::move(view);
@@ -221,11 +280,32 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         } else if (sample == FrameState::Unavailable) {
             if (failures < 3 && ++failures == 3) preview_dirty = true;
         }
+        if (push && stitch.edge_mark(push->mark.edge) != push->mark) push.reset();
+        if (!failures && (spec.axis == ScrollAxis::Vertical) && (!export_now || verify_export_edge)) {
+            if (auto_request && stitch.position() == auto_request->position) {
+                if (const auto mark = stitch.edge_mark(auto_request->edge)) stitch.confirm_edge(*mark);
+            }
+            if (push_ready()) {
+                stitch.confirm_edge(push->mark);
+                push.reset();
+            }
+            auto_request.reset();
+        }
+        preview_dirty |= stitch.reached_edge() != previously_reached;
+        if (export_now) {
+            ScrollUpdate result;
+            result.finished = true;
+            result.export_image = stitch.finish();
+            publish(recipient, std::move(result));
+            return;
+        }
         const auto now = Clock::now();
         if (preview_dirty && now >= next_preview) {
             ScrollUpdate update;
             update.step = step;
             update.position = stitch.position();
+            update.content_length = stitch.content_length();
+            update.reached_edge = stitch.reached_edge();
             update.preview = stitch.preview(spec.cross, spec.length);
             update.can_undo = stitch.can_undo();
             update.capture_failed = failures >= 3;

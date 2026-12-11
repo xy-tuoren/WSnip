@@ -18,6 +18,7 @@ struct ContextSample {
     int position{};
     PanelInsets gutters{};
     std::shared_ptr<const GutterSeed> seed{};
+    Rect moving_rows{}; // Selection and the surrounding rows verified at this geometry.
 };
 
 struct ContextTravel {
@@ -32,5 +33,6 @@ struct ContextTravel {
 std::vector<uint64_t> context_landmarks(const Image& image, Rect body);
 std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming,
                                             PanelInsets known = {}, bool learn_panels = false);
+Rect moving_context_rows(const ContextSample& previous, const Image& incoming, int dy, PanelInsets excluded);
 } // namespace scroll_detail
 } // namespace wsnip
