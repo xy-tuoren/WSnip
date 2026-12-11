@@ -10,12 +10,14 @@
 #include "scroll_sticky_directory_fixture.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <dwmapi.h>
 #include <functional>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -210,7 +212,14 @@ void user_wheel(bool horizontal, int forward) {
         horizontal ? forward : -forward);
     input.mi.dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
     input.mi.mouseData = static_cast<DWORD>(horizontal ? forward : -forward);
-    require(SendInput(1, &input, sizeof(input)) == 1, "deliver an external wheel to the source");
+    // Keep pumping the hook's message queue while the external wheel is sent.
+    const auto desktop = GetThreadDesktop(GetCurrentThreadId());
+    std::atomic<int> sent{-1};
+    std::jthread injection([&] {
+        sent.store(SetThreadDesktop(desktop) ? static_cast<int>(SendInput(1, &input, sizeof(input))) : 0);
+    });
+    require(await([&] { return sent.load() >= 0; }, 1800) && sent.load() == 1,
+            "deliver an external wheel while the foreground thread pumps messages");
 }
 
 void point_at_article(HWND window) {
@@ -865,8 +874,10 @@ int main(int argc, char** argv) {
             for (bool near_bottom : {true, false}) run_edge_fling(window, article, {x, y}, near_bottom);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
             int failures = 0;
-            for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted,
-                                    PageEnd::Rebound, PageEnd::EarlyRebound}) {
+            for (int round = 1; round <= 3; ++round) for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport,
+                                    PageEnd::Automatic, PageEnd::Inverted, PageEnd::Rebound, PageEnd::EarlyRebound}) {
+                if (round > 1 && (mode == PageEnd::Automatic || mode == PageEnd::Inverted)) continue;
+                std::fprintf(stderr, "round=%d\n", round);
                 std::fprintf(stderr, "before case=%d t=%llu\n", int(mode), GetTickCount64());
                 try { run_page_end(window, article, {x, y}, mode); }
                 catch (const std::exception& error) { std::fprintf(stderr, "case %d: %s\n", int(mode), error.what()); ++failures; }
