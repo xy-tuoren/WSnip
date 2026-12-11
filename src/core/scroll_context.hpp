@@ -34,6 +34,7 @@ struct ContextTravel {
 std::vector<uint64_t> context_landmarks(const Image& image, Rect body);
 std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming,
                                             PanelInsets known = {}, bool first_move = false);
+bool context_rejects_long_step(const ContextSample& previous, const Image& incoming, int proposed, const ContextSample* prior);
 struct ContextBarTravel {
     Margins fixed;
     ContextTravel travel;
