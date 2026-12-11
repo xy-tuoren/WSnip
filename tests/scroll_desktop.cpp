@@ -618,8 +618,8 @@ int main(int argc, char** argv) {
     const bool restore_cursor = GetCursorPos(&cursor) != FALSE;
     try {
         if (idle) {
-            for (bool small : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})
-                run_idle(window, article, {x, y}, small, change);
+            for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})
+                run_idle(window, article, {x, y}, short_band, change);
             run_idle_recovery(window, article, {x, y});
         } else if (guidance) {
             for (bool horizontal : {false, true}) for (bool prepend : {false, true})
