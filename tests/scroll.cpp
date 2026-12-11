@@ -372,6 +372,28 @@ void edge_selection_first_fling() {
     }
 }
 
+void animation_during_page_end_probe() {
+    constexpr int width = 320, height = 260, header = 30;
+    const Rect selected{0, 30, width, 90};
+    const Page page{article(width, 700, 5200), height, banner(width, header, 0xff999999, 0xff222222, 61), {}};
+    ScrollStitcher stitch;
+    for (int offset = 0; offset < page.end(); offset += 40) stitch.ingest_capture(page.frame(offset), selected);
+    stitch.ingest_capture(page.frame(page.end()), selected);
+    const auto expected = page.pixels.crop({0, 0, width, page.end() + selected.height()});
+    for (int phase = 0; phase < 4; ++phase) {
+        const auto mark = stitch.edge_mark(ScrollEdge::End);
+        require(mark.has_value(), "the aligned viewport can begin a fresh page-end probe");
+        auto animated = page.frame(page.end());
+        for (int y = 100; y < 220; ++y)
+            for (int x = 20; x < width - 20; ++x)
+                animated.row(y)[x] = (x / 12 + y / 10 + phase) % 2 ? 0xff1e1e1e : 0xffdcdcdc;
+        require(stitch.ingest_capture(std::move(animated), selected) == ScrollStep::Unchanged,
+                "the fixed animation is not movement of the selected crop");
+        require(!stitch.confirm_edge(*mark), "a large in-place animation invalidates the page-end probe");
+        check_image(stitch.finish(), expected, "an animated stationary page keeps the selection crop");
+    }
+}
+
 void short_selection_page_ends() {
     constexpr int width = 192, height = 300, top = 28, bottom = 36, document = 840;
     const Rect selected{0, 92, width, 176};
@@ -979,7 +1001,8 @@ void session_state() {
 int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
-                            short_selection_context, edge_selection_first_fling, short_selection_page_ends, verify_scroll_capture_activity,
+                            short_selection_context, edge_selection_first_fling, short_selection_page_ends,
+                            animation_during_page_end_probe, verify_scroll_capture_activity,
                             verify_sticky_directory, verify_foldback_directory, verify_bounded_directory,
                             fast_scroll_beside_directories, borderless_navigation, verify_scroll_gutters,
                             small_scroll_between_fixed_panels, independent_side_labels,

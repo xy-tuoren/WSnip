@@ -314,5 +314,23 @@ Rect moving_context_rows(const ContextSample& previous, const Image& incoming, i
     }
     return rows;
 }
+bool context_body_changed(const Image& previous, const Image& incoming, Rect body) {
+    const int row_threshold = std::max(48, body.height() / 8);
+    if (body.empty() || body.height() < row_threshold) return false;
+    constexpr int samples = 16;
+    int changed_rows = 0;
+    for (int y = body.top; y < body.bottom; ++y) {
+        const auto a = previous.row(y), b = incoming.row(y);
+        int changes = 0;
+        for (int i = 0; i < samples; ++i) {
+            const int x = body.left + (2 * i + 1) * body.width() / (2 * samples);
+            changes += (a[x] & 0xffffffu) != (b[x] & 0xffffffu);
+        }
+        // A scroll-bar thumb or caret can change many rows but few columns.
+        if (changes >= samples / 4 && ++changed_rows >= row_threshold) return true;
+    }
+    return false;
+}
+
 } // namespace scroll_detail
 } // namespace wsnip

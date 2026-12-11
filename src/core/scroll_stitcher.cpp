@@ -123,9 +123,12 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
             seed = context_->seed;
             if (!seed && !context_->position) seed = scroll_detail::remember_gutter_seed(*context_, gutters);
         }
-        Rect moving_rows;
+        Rect moving_rows, edge_body;
         if (same_geometry) {
             if (position_ == prior_position && !context_->moving_rows.empty()) {
+                edge_body = context_->edge_body;
+                if ((position_ == span_.first || position_ == span_.last) &&
+                    scroll_detail::context_body_changed(context_->image, capture, edge_body)) ++edge_revision_;
                 // The strip can stay put while a menu or a loading indicator changes
                 // the pixels outside it. Keep only the extension still visible.
                 moving_rows = selected;
@@ -134,12 +137,15 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
                 while (moving_rows.bottom < context_->moving_rows.bottom && unchanged(moving_rows.bottom)) ++moving_rows.bottom;
             } else if (position_ != prior_position && (prior_aligned || travel) && floating_overlays_.empty()) {
                 const auto panels = panels_.repair_insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
-                moving_rows = scroll_detail::moving_context_rows(*context_, capture, position_ - prior_position,
-                    {std::max(panels.left, gutters.left), std::max(panels.right, gutters.right)});
+                const scroll_detail::PanelInsets excluded{std::max(panels.left, gutters.left), std::max(panels.right, gutters.right)};
+                moving_rows = scroll_detail::moving_context_rows(*context_, capture, position_ - prior_position, excluded);
+                if (!moving_rows.empty()) {
+                    edge_body = {excluded.left, moving_rows.top, width_ - excluded.right, moving_rows.bottom};
+                }
             }
         }
         if (step == ScrollStep::Extended) undo_context_ = std::move(context_);
-        context_ = scroll_detail::ContextSample{std::move(capture), selected, position_, gutters, std::move(seed), moving_rows};
+        context_ = scroll_detail::ContextSample{std::move(capture), selected, position_, gutters, std::move(seed), moving_rows, edge_body};
         if (travel && travel->original_phase) scroll_detail::refresh_gutter_seed(*context_);
     }
     return step;
