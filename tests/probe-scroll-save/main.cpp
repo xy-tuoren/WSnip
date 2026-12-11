@@ -253,17 +253,34 @@ int main() {
         auto save = GetDlgItem(bar,405);
         require(save && PostMessageW(bar, WM_COMMAND, MAKEWPARAM(405, BN_CLICKED), reinterpret_cast<LPARAM>(save)),
                 "Invoke the application Save as toolbar button");
-        HWND dialog{};
+        struct SaveDialog { DWORD pid; HWND window{}; } save_dialog{proc.dwProcessId};
         require(until([&] {
-            dialog = GetForegroundWindow();
-            DWORD owner = 0;
-            if (!dialog || !GetWindowThreadProcessId(dialog, &owner) || owner != proc.dwProcessId) return false;
-            wchar_t title[64]{};
-            GetWindowTextW(dialog, title, std::size(title));
-            return std::wstring_view(title) == L"Save screenshot" || std::wstring_view(title) == L"保存截图";
-        }, 4500), "The screenshot Save as dialog opens");
+            EnumWindows([](HWND window, LPARAM context) -> BOOL {
+                auto& match = *reinterpret_cast<SaveDialog*>(context);
+                DWORD owner{};
+                if (!IsWindowVisible(window) || !GetWindowThreadProcessId(window, &owner) || owner != match.pid) return TRUE;
+                wchar_t title[64]{};
+                GetWindowTextW(window, title, std::size(title));
+                const std::wstring_view caption(title);
+                if (caption != L"Save screenshot" && caption != L"保存截图") return TRUE;
+                match.window = window;
+                return FALSE;
+            }, reinterpret_cast<LPARAM>(&save_dialog));
+            return save_dialog.window != nullptr;
+        }, 6000), "The screenshot Save as dialog opens");
+        const auto dialog = save_dialog.window;
         ShowWindow(source, SW_HIDE);
-        pump(500);
+        pump(400);
+        if (GetForegroundWindow() != dialog) {
+            RECT bounds{};
+            require(GetWindowRect(dialog, &bounds), "Find the native Save as window bounds");
+            const POINT caption{(bounds.left + bounds.right) / 2, bounds.top + 12};
+            require(GetAncestor(WindowFromPoint(caption), GA_ROOT) == dialog && SetCursorPos(caption.x, caption.y),
+                    "Locate an exposed point on the Save as window");
+            mouse(MOUSEEVENTF_LEFTDOWN);
+            mouse(MOUSEEVENTF_LEFTUP);
+        }
+        require(until([&] { return GetForegroundWindow() == dialog; }, 1400), "Activate the native Save as window");
         constexpr GUID automation_class{0xe22ad333, 0xb25f, 0x460c, {0x83, 0xd0, 0x05, 0x81, 0x10, 0x73, 0x95, 0xc9}};
         ComPtr<IUIAutomation> automation;
         ComPtr<IUIAutomationElement> root;
@@ -313,6 +330,7 @@ int main() {
             SysFreeString(path_text);
             require(SUCCEEDED(status) && until(matches_destination, 1200),
                     "Set and confirm the Unicode filename with UI Automation");
+            std::puts("UI Automation set the Unicode filename.");
         }
         require(GetForegroundWindow() == dialog, "Keep focus in the application Save As dialog");
         send_keys({key(VK_RETURN), key(VK_RETURN, 0, KEYEVENTF_KEYUP)});
