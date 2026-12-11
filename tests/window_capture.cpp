@@ -140,45 +140,64 @@ bool capture_fp16_window(WindowCaptureTarget target) {
 
 bool capture_region_without_pointer(HWND target) {
     using namespace wsnip;
-    if (!SetWindowPos(target, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) return false;
+    const auto fail = [](const char* check) {
+        std::printf("Region fixture failed: %s (Win32 status %lu)\n", check, GetLastError());
+        return false;
+    };
+    if (!SetWindowPos(target, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) return fail("set topmost");
     struct RestoreOrder {
         HWND window;
         ~RestoreOrder() { SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
     } restore_order{target};
     POINT corner{64, 64};
-    if (!ClientToScreen(target, &corner)) return false;
+    if (!ClientToScreen(target, &corner)) return fail("map client coordinates");
     const Rect region{static_cast<int>(corner.x), static_cast<int>(corner.y),
                       static_cast<int>(corner.x + 128), static_cast<int>(corner.y + 96)};
-    if (WindowFromPoint({region.left + 26, region.top + 24}) != target) return false;
+    const auto hit = WindowFromPoint({region.left + 26, region.top + 24});
+    if (hit != target) {
+        wchar_t name[128]{};
+        GetClassNameW(hit, name, 128);
+        std::printf("Point hit window class %ls, expected the fixture\n", name);
+        return fail("window at the sample point");
+    }
     POINT original{};
-    if (!GetCursorPos(&original)) return false;
+    if (!GetCursorPos(&original)) return fail("query original cursor position");
     struct RestoreCursor { POINT position; ~RestoreCursor() { SetCursorPos(position.x, position.y); } } restore{original};
-    if (!SetCursorPos(region.left - 32, region.top + 24)) return false;
+    if (!SetCursorPos(region.left - 32, region.top + 24)) return fail("move cursor outside");
     DwmFlush();
     ScreenGrabber reference(region);
-    if (!reference.sample()) return false;
-    if (!SetCursorPos(region.left + 26, region.top + 24)) return false;
+    if (!reference.sample()) return fail("reference GDI sample");
+    if (!SetCursorPos(region.left + 26, region.top + 24)) return fail("move cursor inside");
     MSG message{};
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
     DwmFlush();
     CURSORINFO pointer{};
     pointer.cbSize = sizeof(pointer);
-    if (!GetCursorInfo(&pointer) || pointer.flags != CURSOR_SHOWING || !region.contains(point(pointer.ptScreenPos))) return false;
+    if (!GetCursorInfo(&pointer)) return fail("query cursor info");
+    std::printf("Cursor flags=%lu shape=%p x=%ld y=%ld, region at %d,%d\n", pointer.flags,
+                static_cast<void*>(pointer.hCursor), pointer.ptScreenPos.x, pointer.ptScreenPos.y, region.left, region.top);
+    if (pointer.flags != CURSOR_SHOWING || !region.contains(point(pointer.ptScreenPos))) return fail("visible cursor in region");
     RegionCaptureSource source(region, RegionCaptureSource::Mode::WithoutCursor);
     Image actual;
     const auto state = source.sample(actual, true);
-    if (state != DesktopDuplication::State::Changed || actual.bounds() != Rect{0, 0, 128, 96}) return false;
+    if (state != DesktopDuplication::State::Changed || actual.bounds() != Rect{0, 0, 128, 96}) return fail("capture pixel dimensions");
     const auto expected = reference.image();
-    const bool exact = std::ranges::equal(actual.pixels(), expected.pixels());
+    const auto mismatch = std::ranges::mismatch(actual.pixels(), expected.pixels());
+    const bool exact = mismatch.in1 == actual.pixels().end();
+    if (!exact) {
+        std::printf("First changed pixel at offset %td: %08x vs %08x\n", mismatch.in1 - actual.pixels().begin(),
+                    *mismatch.in1, *mismatch.in2);
+    }
     std::printf("Scrolling sample via %s with a visible pointer: %s\n", source.last_from_gdi() ? "GDI" : "DXGI",
                 exact ? "all pixels match" : "unexpected pixels");
     return exact;
 }
 
-int run_fixture() {
+int run_fixture(bool pointer_only) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CaptureWindow target;
     if (!target.open()) return 2;
+    if (pointer_only) return capture_region_without_pointer(target.window) ? 0 : 7;
     DWORD process{};
     const auto thread = GetWindowThreadProcessId(target.window, &process);
     const WindowCaptureTarget source{target.window, thread, process};
@@ -202,12 +221,14 @@ int run_fixture() {
                 before.handles, after.handles, before.gdi, after.gdi, before.user, after.user);
     if (before != after) return 5;
     if (!capture_fp16_window(source)) return 6;
-    return capture_region_without_pointer(target.window) ? 0 : 7;
+    return 0;
 }
 
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--without-pointer") return run_fixture(true);
     if (argc > 1) {
         std::wstring command(argv[1]);
         for (int i = 2; i < argc; ++i) {
@@ -217,5 +238,5 @@ int wmain(int argc, wchar_t** argv) {
         return run_capture_worker(command).value_or(2);
     }
     if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
-    return run_fixture();
+    return run_fixture(false);
 }
