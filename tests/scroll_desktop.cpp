@@ -342,7 +342,11 @@ void run(HWND window, Article& article, Rect selected) {
     for (int travel : {0, 205, 278, 388, 278, 112, -52, -190}) move(travel);
     const auto result = pin(shot, article, selected);
     auto expected = article.pixels.crop({0, origin + selection_top - 190, width, origin + selection_top + 84 + 388});
-    if (article.directories) scroll_fixture::directories(expected, true, true, 0, 84, selection_top, article.borderless);
+    if (article.directories) {
+        // The lower edge is three rows into the next 18-row synthetic label.
+        constexpr int complete_labels = 81;
+        scroll_fixture::directories(expected, true, true, 0, complete_labels, selection_top, article.borderless);
+    }
     if (article.tiled) scroll_fixture::gutters(expected, origin + selection_top - 190, selection_top - 190);
     require(result.bounds() == expected.bounds(), "export covers the selected span in both directions");
     require(std::equal(expected.pixels().begin(), expected.pixels().end(), result.pixels().begin()),

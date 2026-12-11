@@ -111,7 +111,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
             if (!travel) travel = scroll_detail::context_travel(*context_, capture, *insets, span_.first == span_.last);
         }
     }
-    const auto step = travel ? commit(Frame(std::move(pixels)), position_ + travel->dy, nullptr, &*travel)
+    const auto step = travel ? commit(Frame(std::move(pixels)), position_ + travel->dy, nullptr, &*travel, &capture)
                              : ingest_selection(std::move(pixels), same_geometry ? &capture : nullptr);
     note_edge_alignment(step);
     if (step != ScrollStep::LostOverlap && step != ScrollStep::Limit) {
@@ -213,7 +213,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
         if (initial_span && next->displacement && (next->fixed.top || next->fixed.bottom)) configure_margins(next->fixed);
         const auto offset = position_ + next->displacement;
         lost_.reset();
-        return commit(std::move(current), offset, &*next);
+        return commit(std::move(current), offset, &*next, nullptr, capture);
     }
     const auto known = find_revisit(current);
     if (known.offset) {
@@ -428,7 +428,7 @@ std::optional<ScrollEdge> ScrollStitcher::reached_edge() const {
 }
 
 ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::Match* alignment,
-                                  scroll_detail::ContextTravel* travel) {
+                                  scroll_detail::ContextTravel* travel, const Image* capture) {
     const Image* gap = travel && !travel->gap.empty() ? &travel->gap : nullptr;
     const int first = std::min(span_.first, offset), last = std::max(span_.last, offset);
     if (exceeds_limit(offset)) return ScrollStep::Limit;
@@ -475,12 +475,21 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         strips_.emplace(old_end, new_rows(old_end, last + body_end));
         remember_strip(offset, old_end, last + body_end);
     }
+    scroll_detail::ScrollPanels::BoundaryRows boundary{};
+    if (capture && context_ && !fixed_.bottom && !previous_is_reconstructed_) {
+        const int row = context_->selection.bottom;
+        if (row < capture->height()) {
+            const auto width = static_cast<size_t>(width_);
+            boundary = {{context_->image.row(row), width}, {capture->row(row), width}};
+        }
+    }
     if (travel && (travel->panels.left || travel->panels.right)) {
         panels_.observe_context(*previous_, frame, position_, offset, first < span_.first ? std::optional(first) : std::nullopt,
-                                travel->panels);
+                                travel->panels, boundary);
     } else {
         panels_.observe(*previous_, frame, fixed_, alignment ? alignment->panels : scroll_detail::PanelGaps{}, position_, offset,
-                        {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end}, strips_);
+                        {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end},
+                        strips_, boundary);
     }
     if (extends) {
         // Old directory copies share their pixels until the sidebar in the first viewport changes.

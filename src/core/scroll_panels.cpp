@@ -112,6 +112,38 @@ bool panel_stays_put(const Image& previous, const Image& current, Rect area) {
     return sampled > 0 && same * 5 >= sampled * 4;
 }
 
+// Keep the full copy for matching and undo. Only the painted copy drops an
+// incomplete label, with ink on the same columns on both sides of the cut.
+std::optional<int> directory_paint_height(const Image& copy, std::span<const uint32_t> fill,
+                                          int x, int capture_width, std::span<const uint32_t> below) {
+    const int height = copy.height();
+    const int columns = std::min(copy.width(), scrollbar_start(capture_width) - x);
+    if (height <= 8 || columns <= 0 || below.size() < static_cast<size_t>(columns)) return {};
+    const auto ink = [&](uint32_t pixel, int column) { return color_distance(pixel, fill[column]) > 12; };
+    const auto last = copy.row(height - 1);
+    bool cuts_label = false;
+    for (int column = 0; column < columns; ++column) {
+        if (ink(last[column], column) && ink(below[column], column)) {
+            cuts_label = true;
+            break;
+        }
+    }
+    if (!cuts_label) return {};
+
+    const int floor = std::max(4, height - std::min(48, height / 2));
+    for (int y = height - 2; y >= floor; --y) {
+        const auto row = copy.row(y);
+        int column = 0;
+        while (column < columns && !ink(row[column], column)) ++column;
+        if (column == columns) return y + 1;
+    }
+    return {};
+}
+
+std::span<const uint32_t> panel_row(std::span<const uint32_t> row, int x) {
+    return row.empty() ? row : row.subspan(x);
+}
+
 int panel_boundary(const Image& image, int first, int last, int top, int bottom) {
     return panel_separator(image, first, last, top, bottom).value_or(first + (last - first) / 2);
 }
@@ -465,7 +497,8 @@ void ScrollPanels::restore(Snapshot snapshot) {
 }
 
 void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins fixed, const PanelGaps& gaps,
-                           int previous_position, int position, Rect old_body, Rect body, const std::map<int, Image>& strips) {
+                           int previous_position, int position, Rect old_body, Rect body, const std::map<int, Image>& strips,
+                           BoundaryRows boundary) {
     const int dy = position - previous_position;
     if (std::abs(dy) < 2 && old_body == body) return;
     const int width = current.image.width(), bottom = current.image.height() - fixed.bottom;
@@ -479,7 +512,7 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
             if (!prepended || panel.document_top || panel.first > body.top || panel.anchor->top <= body.top) return;
             const auto& anchor = *panel.anchor;
             remember_head(panel, previous.image, current.image,
-                          {anchor.x, fixed.top, anchor.x + anchor.pixels.width(), bottom}, body.top);
+                          {anchor.x, fixed.top, anchor.x + anchor.pixels.width(), bottom}, body.top, boundary.current);
         };
         if (panel.anchor) {
             const bool before = prepended && panel.first <= old_body.top;
@@ -537,7 +570,10 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
         if (first > end || gap->tentative) {
             const Rect crop = side == 0 ? Rect{0, fixed.top, gap->last + 1, bottom}
                                         : Rect{gap->first - 1, fixed.top, width, bottom};
-            candidate = Candidate{*gap, range, previous_position + fixed.top, previous.image.crop(crop)};
+            const auto row = panel_row(boundary.previous, crop.left);
+            const auto below = row.first(std::min(row.size(), static_cast<size_t>(crop.width())));
+            candidate = Candidate{*gap, range, previous_position + fixed.top, previous.image.crop(crop),
+                                  {below.begin(), below.end()}};
             continue;
         }
         const int origin = side == 0 ? 0 : candidate->gap.first - 1;
@@ -558,8 +594,12 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
                 complete_sticking_panel(image, previous.image, current.image, {start_x, fixed.top}, travel,
                                         fill, candidate->anchor_top, appending ? &strips : nullptr);
             }
-            const int card_top = image.height() == captured_height ? card : 0;
-            panel = {std::make_shared<const Anchor>(Anchor{start_x, candidate->anchor_top, std::move(image), std::move(fill), card_top}),
+            const bool same_height = image.height() == captured_height;
+            const auto below = panel_row(candidate->below, offset_x);
+            const auto paint_height = same_height ? directory_paint_height(image, fill, start_x, width, below) : std::nullopt;
+            const int card_top = same_height ? card : 0;
+            auto anchor = Anchor{start_x, candidate->anchor_top, std::move(image), std::move(fill), card_top, paint_height};
+            panel = {std::make_shared<const Anchor>(std::move(anchor)),
                      std::max(body.top, std::min(range.top, candidate->region.top)),
                      std::min(body.bottom, std::max(range.bottom, candidate->region.bottom)), {}, 0};
             update_head();
@@ -581,7 +621,7 @@ std::optional<PanelInsets> ScrollPanels::context_insets(const Image& capture, Re
 }
 
 void ScrollPanels::observe_context(const Frame& previous, const Frame& current, int previous_position, int position,
-                                   std::optional<int> new_head, PanelInsets verified) {
+                                   std::optional<int> new_head, PanelInsets verified, BoundaryRows boundary) {
     clear_candidates();
     const int width = previous.image.width(), height = previous.image.height();
     for (size_t side = 0; side < panels_.size(); ++side) {
@@ -592,7 +632,8 @@ void ScrollPanels::observe_context(const Frame& previous, const Frame& current, 
             const int x = side == 0 ? 0 : width - columns;
             auto pixels = previous.image.crop({x, 0, x + columns, height});
             auto fill = panel_background(pixels, pixels.bounds());
-            panel = {std::make_shared<const Anchor>(Anchor{x, previous_position, std::move(pixels), std::move(fill)}),
+            const auto paint_height = directory_paint_height(pixels, fill, x, width, panel_row(boundary.previous, x));
+            panel = {std::make_shared<const Anchor>(Anchor{x, previous_position, std::move(pixels), std::move(fill), 0, paint_height}),
                      previous_position, previous_position + height, {}, 0};
         }
         panel.first = std::min(panel.first, position);
@@ -600,7 +641,7 @@ void ScrollPanels::observe_context(const Frame& previous, const Frame& current, 
         if (new_head && panel.anchor->top > *new_head) {
             const auto& anchor = *panel.anchor;
             remember_head(panel, previous.image, current.image,
-                          {anchor.x, 0, anchor.x + anchor.pixels.width(), height}, *new_head);
+                          {anchor.x, 0, anchor.x + anchor.pixels.width(), height}, *new_head, boundary.current);
         }
     }
 }
@@ -623,7 +664,8 @@ PanelInsets ScrollPanels::repair_insets(int width, int first, int end) const {
     return result;
 }
 
-void ScrollPanels::remember_head(Panel& panel, const Image& previous, const Image& current, Rect area, int top) {
+void ScrollPanels::remember_head(Panel& panel, const Image& previous, const Image& current, Rect area, int top,
+                                 std::span<const uint32_t> below) {
     // A page heading can push the directory down. Only replace its copy when it still
     // reaches the top of the work area in both views.
     const Rect leading_rows{area.left, area.top, area.right, std::min(area.bottom, area.top + current.height() / 8)};
@@ -635,9 +677,16 @@ void ScrollPanels::remember_head(Panel& panel, const Image& previous, const Imag
             if (std::memcmp(pixels.row(y), current.row(area.top + y) + area.left, bytes)) return false;
         return true;
     };
-    if (same_pixels(panel.anchor->pixels)) panel.head_pixels = {panel.anchor, &panel.anchor->pixels};
-    else if (!panel.head_pixels || !same_pixels(*panel.head_pixels))
+    if (same_pixels(panel.anchor->pixels)) {
+        panel.head_pixels = {panel.anchor, &panel.anchor->pixels};
+        panel.head_paint_height = panel.anchor->paint_height;
+    } else if (!panel.head_pixels || !same_pixels(*panel.head_pixels)) {
         panel.head_pixels = std::make_shared<const Image>(current.crop(area));
+        panel.head_paint_height.reset();
+    }
+    if (!below.empty())
+        panel.head_paint_height = directory_paint_height(*panel.head_pixels, panel.anchor->fill, area.left,
+                                                        current.width(), panel_row(below, area.left));
     panel.head_top = top;
 }
 
@@ -674,9 +723,13 @@ std::array<ScrollPanels::Row, 2> ScrollPanels::rows(int y, int body_top) const {
         const auto& anchor = *panel.anchor;
         const bool use_leading_copy = use_head && panel.head_pixels && panel.head_top == body_top;
         const auto& copy = use_leading_copy ? *panel.head_pixels : anchor.pixels;
-        const int relative = y - (use_leading_copy ? panel.head_top : panel.document_top.value_or(anchor.top));
+        const int copy_top = use_leading_copy ? panel.head_top : panel.document_top.value_or(anchor.top);
+        const auto paint_height = use_leading_copy ? panel.head_paint_height : anchor.paint_height;
+        // Trim only where the directory copy meets the synthesized fill below it.
+        const int copy_height = panel.end > copy_top + copy.height() ? paint_height.value_or(copy.height()) : copy.height();
+        const int relative = y - copy_top;
         const int tail = anchor.pixels.height() - (panel.end - y);
-        if (relative >= 0 && relative < copy.height())
+        if (relative >= 0 && relative < copy_height)
             result[side] = {anchor.x, std::span(copy.row(relative), static_cast<size_t>(copy.width()))};
         else if (panel.keep_card_at_end && tail >= anchor.card_top)
             result[side] = {anchor.x, std::span(anchor.pixels.row(tail), static_cast<size_t>(anchor.pixels.width()))};

@@ -775,6 +775,47 @@ void fast_scroll_beside_directories() {
     }
 }
 
+void cropped_directory_label() {
+    constexpr int width = 320, capture_height = 540, origin = 470;
+    constexpr int label_top = 290, label_bottom = 308;
+    const auto paper = article(width, 1700, 931);
+    const auto remove_scrollbar_area_text = [&](Image& image) {
+        fill(image, {width - 18, 0, width, image.height()}, 0xffe5e9edu);
+    };
+    const auto frame = [&](int travel) {
+        auto view = paper.crop({0, origin + travel, width, origin + travel + capture_height});
+        scroll_fixture::directories(view, true, true, 0, capture_height, 0);
+        remove_scrollbar_area_text(view);
+        return view;
+    };
+    for (const int bottom : {label_bottom - 3, label_bottom}) for (const int direction : {-1, 1}) {
+        for (const auto& steps : {std::vector{205}, std::vector{37, 74, 111}}) {
+            const Rect selected{0, bottom - 84, width, bottom};
+            ScrollStitcher stitch;
+            require(stitch.ingest_capture(frame(0), selected) == ScrollStep::Started, "start a narrow directory selection");
+            const auto original = frame(0).crop(selected);
+            check_image(stitch.finish(), original, "preserve the exact selection before extending the long image");
+            for (const int step : steps) {
+                const int travel = step * direction;
+                require(stitch.ingest_capture(frame(travel), selected) == ScrollStep::Extended && stitch.position() == travel,
+                        "track both directories during a scroll");
+            }
+            const int travel = steps.back() * direction;
+            auto expected = paper.crop({0, origin + std::min(0, travel) + selected.top, width,
+                                         origin + std::max(0, travel) + selected.bottom});
+            const int last_label_row = bottom < label_bottom ? label_top : bottom;
+            scroll_fixture::directories(expected, true, true, 0, last_label_row - selected.top, selected.top);
+            remove_scrollbar_area_text(expected);
+            const auto scenario = std::to_string(bottom) + " at " + std::to_string(travel);
+            check_image(stitch.finish(), expected, "omit only the directory label cut by the selection edge " + scenario);
+            check_image(stitch.preview(width, 400).image, expected, "preview and export use the same complete directory labels");
+            for (size_t step = 0; step < steps.size(); ++step)
+                require(stitch.undo(), "undo the narrow directory capture");
+            check_image(stitch.finish(), original, "undo restores the original selection including the partial label " + scenario);
+        }
+    }
+}
+
 void borderless_navigation() {
     constexpr int width = 320, height = 540, origin = 470, fling = 203;
     const Rect selected{0, 228, width, 312};
@@ -1209,7 +1250,7 @@ int main() {
                             repeated_rows_beside_fixed_bar, short_selection_page_ends,
                             animation_during_page_end_probe, touchpad_rebound_at_page_ends, verify_scroll_capture_activity,
                             verify_sticky_directory, verify_foldback_directory, verify_bounded_directory,
-                            fast_scroll_beside_directories, borderless_navigation, verify_scroll_gutters,
+                            fast_scroll_beside_directories, cropped_directory_label, borderless_navigation, verify_scroll_gutters,
                             small_scroll_between_fixed_panels, independent_side_labels,
                             side_panels, panels_at_document_end, revisit_with_side_panels, verify_distant_revisit, verify_ambiguous_revisit,
                             verify_sparse_fling, verify_scroll_auto_pilot, verify_scroll_guidance, long_shot_layout,
