@@ -14,6 +14,35 @@ Rect place(const Placement& part, int width, int height) {
 }
 } // namespace
 
+Rect scroll_hint_badge(Point selection, int dpi, int text_width) {
+    const auto scale = [dpi](int n) { return (n * dpi + 48) / 96; };
+    if (std::min(selection.x, selection.y) < scale(46)) return {};
+    const int height = scale(34), full = scale(50) + text_width;
+    const int width = text_width > 0 && selection.x >= full + scale(16) ? full : height;
+    const int left = (selection.x - width) / 2, top = (selection.y - height) / 2;
+    return {left, top, left + width, top + height};
+}
+
+ScrollEdgeMarker scroll_edge_marker(Rect image, bool horizontal, bool at_start, int dpi, Point text_size) {
+    if (image.empty()) return {};
+    const auto scale = [dpi](int n) { return (n * dpi + 48) / 96; };
+    const int inset = std::min(scale(3), (horizontal ? image.width() : image.height()) / 2);
+    ScrollEdgeMarker mark;
+    if (horizontal) {
+        const int x = at_start ? image.left + inset : image.right - 1 - inset;
+        mark.from = {x, image.top}; mark.to = {x, image.bottom - 1};
+    } else {
+        const int y = at_start ? image.top + inset : image.bottom - 1 - inset;
+        mark.from = {image.left, y}; mark.to = {image.right - 1, y};
+    }
+    const int w = text_size.x + scale(12), h = text_size.y + scale(4), gap = scale(3);
+    const int x = horizontal && !at_start ? mark.from.x - gap - w : mark.from.x + gap;
+    const int y = !horizontal && !at_start ? mark.from.y - gap - h : mark.from.y + gap;
+    const Rect label{x, y, x + w, y + h};
+    if (intersect(label, image) == label) mark.label = label;
+    return mark;
+}
+
 LongShotLayout layout_long_shot(Rect selection, Rect work, int dpi, bool horizontal) {
     LongShotLayout layout;
     if (selection.empty() || work.empty()) return layout;

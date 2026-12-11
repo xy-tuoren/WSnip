@@ -29,6 +29,12 @@ private:
     bool create_panel(Panel& panel, Rect bounds, const wchar_t* title);
     void paint(Panel& panel);
     void paint_button(const DRAWITEMSTRUCT& item);
+    bool shape_frame(Rect badge);
+    void prepare_hint();
+    void sync_hint();
+    void paint_hint(HDC dc);
+    void paint_pause_edge(Painter& pen, Rect image);
+    const wchar_t* pause_direction() const;
     void update_labels();
     void sample_update();
     void act(Action action);
@@ -68,6 +74,8 @@ private:
     AutoScrollEnd auto_end_{};
     ULONGLONG auto_time_{}, last_tick_{};
     int viewport_position_{};
+    Rect hint_layout_, visible_hint_;
+    bool manual_guide_{}, recently_aligned_{};
     bool auto_waiting_{};
     bool hotkey_registered_{};
     bool can_undo_{};

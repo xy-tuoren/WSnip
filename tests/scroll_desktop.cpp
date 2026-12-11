@@ -109,10 +109,10 @@ struct Article {
     }
 };
 
-std::pair<HWND, HWND> open_capture(LongShot& shot) {
+std::pair<HWND, HWND> open_capture(LongShot& shot, bool chinese = false) {
     require(shot.open(), "open scrolling capture controls");
-    const auto automatic = FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll");
-    const auto undo = FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Undo strip");
+    const auto automatic = FindWindowExW(shot.window(), nullptr, L"BUTTON", chinese ? L"自动滚动" : L"Auto scroll");
+    const auto undo = FindWindowExW(shot.window(), nullptr, L"BUTTON", chinese ? L"撤回一段" : L"Undo strip");
     const auto deadline = GetTickCount64() + 4000;
     while (!IsWindowEnabled(automatic) && GetTickCount64() < deadline) pump(20);
     require(automatic && IsWindowEnabled(automatic) && undo, "first selected frame reaches the controls");
@@ -235,6 +235,69 @@ bool status_starts_with(HWND controls, std::wstring_view prefix) {
     return std::wstring_view(text).starts_with(prefix);
 }
 
+bool frame_contains_center(HWND frame, Point center) {
+    const auto mask = CreateRectRgn(0, 0, 0, 0);
+    POINT point{center.x, center.y};
+    const bool valid = mask && GetWindowRgn(frame, mask) != ERROR && ScreenToClient(frame, &point);
+    const bool inside = valid && PtInRegion(mask, point.x, point.y);
+    if (mask) DeleteObject(mask);
+    require(valid, "read the frame's actual hit region");
+    return inside;
+}
+
+void run_guidance(HWND window, Article& article, Point corner, bool horizontal, bool prepend) {
+    article = {};
+    const bool chinese = prepend;
+    article.horizontal = horizontal;
+    article.position = 400;
+    article.pixels = horizontal ? transpose(scroll_fixture::article(height, width + 2100, 4167))
+                                : scroll_fixture::article(width, height + 2100, 4167);
+    const Rect local{14, 145, width - 14, 365};
+    const auto region = local.offset(corner.x, corner.y);
+    const auto center = handle_point(region, Handle::None);
+    repaint(window);
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    LongShot shot(window, region, prefs);
+    const auto [automatic, undo] = open_capture(shot, chinese);
+    if (horizontal) {
+        const auto axis = FindWindowExW(shot.window(), nullptr, L"BUTTON", chinese ? L"纵向" : L"Vertical");
+        require(axis != nullptr, "find the axis for horizontal pause guidance");
+        SendMessageW(axis, BM_CLICK, 0, 0);
+        require(await([&] { return IsWindowEnabled(automatic); }, 4000), "wait for the horizontal guide session");
+    }
+    const auto frame = FindWindowW(L"WSnip.LongShot", L"WSnip");
+    require(frame && !frame_contains_center(frame, center), "no badge obscures an aligned selection");
+    const auto move = [&](int position) { article.position = position; repaint(window); };
+    const int sign = prepend ? -1 : 1;
+    move(400 + sign * 65);
+    require(IsWindowEnabled(undo), "stitch a strip before losing overlap");
+    move(1730);
+    const auto direction = horizontal ? (prepend ? L"拼接暂停，请向右" : L"Paused. Scroll left") :
+                                        (prepend ? L"拼接暂停，请向下" : L"Paused. Scroll up");
+    require(await([&] { return !IsWindowEnabled(automatic) && status_starts_with(shot.window(), direction); }, 1600),
+            "the native toolbar gives the correct return direction");
+    DWORD affinity{};
+    const bool excluded = GetWindowDisplayAffinity(frame, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE;
+    require(frame_contains_center(frame, center) == excluded, "only an excluded frame may display a badge inside the selection");
+    require(GetAncestor(WindowFromPoint({center.x, center.y}), GA_ROOT) == window, "the center badge passes input through to the article");
+    const auto target = prepend ? 400 + sign * 65 : 400 + sign * 79;
+    move(target);
+    const auto aligned = chinese ? L"已接上" : L"Aligned again";
+    require(await([&] { return status_starts_with(shot.window(), aligned); }, 1000) && !frame_contains_center(frame, center),
+            "a verified revisit or new strip removes the badge and announces reconnection");
+    require(await([&] { return !status_starts_with(shot.window(), aligned); }, 2000), "resume ordinary capture guidance after the confirmation");
+    const auto actual = pin(shot, article, region);
+    const int first = std::min(400, target), last = std::max(400, target);
+    const auto expected = article.pixels.crop(horizontal ? Rect{local.left + first, local.top, local.right + last, local.bottom}
+                                                        : Rect{local.left, local.top + first, local.right, local.bottom + last});
+    require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
+            "no pause hint or unmatched frame appears in the pinned pixels");
+    std::printf("%s %s: %s guide, click-through, realignment, %d x %d, zero differing pixels\n",
+                horizontal ? "Horizontal" : "Vertical", prepend ? "prepend" : "append", excluded ? "in-frame" : "toolbar",
+                actual.width(), actual.height());
+}
+
 void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel) {
     article = {};
     article.wheel = wheel;
@@ -328,6 +391,7 @@ int main(int argc, char** argv) {
     Article article;
     const int x = work.left + (work.width() - width) / 2, y = work.top + (work.height() - height) / 2;
     const bool automatic = argc == 2 && std::string_view(argv[1]) == "--auto-scroll";
+    const bool guidance = argc == 2 && std::string_view(argv[1]) == "--pause-guidance";
     const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | (automatic ? 0u : WS_EX_NOACTIVATE);
     const auto window = CreateWindowExW(style, cls.lpszClassName, L"Scroll test",
         WS_POPUP | WS_VISIBLE, x, y, width, height, nullptr, nullptr, instance, &article);
@@ -336,7 +400,10 @@ int main(int argc, char** argv) {
     POINT cursor{};
     const bool restore_cursor = automatic && GetCursorPos(&cursor);
     try {
-        if (automatic) {
+        if (guidance) {
+            for (bool horizontal : {false, true}) for (bool prepend : {false, true})
+                run_guidance(window, article, {x, y}, horizontal, prepend);
+        } else if (automatic) {
             for (auto wheel : {WheelPage::Smooth, WheelPage::Detents, WheelPage::PageJump}) run_automatic(window, article, {x, y}, wheel);
         } else {
             pump(120);

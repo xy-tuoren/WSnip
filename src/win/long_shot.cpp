@@ -7,7 +7,7 @@ namespace wsnip::win {
 namespace {
 constexpr auto window_class = L"WSnip.LongShot";
 constexpr int button_base = 400;
-constexpr UINT_PTR wheel_timer = 1;
+constexpr UINT_PTR wheel_timer = 1, aligned_timer = 2;
 constexpr int focus_hotkey = 1;
 
 COLORREF rgb(D2D1_COLOR_F value) {
@@ -56,7 +56,7 @@ bool LongShot::create_panel(Panel& panel, Rect bounds, const wchar_t* title) {
     const bool controls = panel.kind == Part::Controls;
     DWORD style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
     if (controls) style |= WS_EX_CONTROLPARENT;
-    if (panel.kind == Part::Frame) style |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    if (panel.kind == Part::Frame) style |= WS_EX_TRANSPARENT;
     panel.hwnd = CreateWindowExW(style, window_class, title, WS_POPUP | (controls ? WS_CLIPCHILDREN : 0),
         bounds.left, bounds.top, bounds.width(), bounds.height(), nullptr, nullptr, GetModuleHandleW(nullptr), &panel);
     if (!panel.hwnd) return false;
@@ -93,21 +93,16 @@ bool LongShot::open() {
     if (!create_panel(preview_panel_, layout_.preview.empty() ? Rect{work_.left, work_.top, work_.left + 1, work_.top + 1} : layout_.preview,
                       prefs_.label(L"长图预览", L"Scrolling capture preview"))) return false;
 
-    const auto rim = CreateRectRgn(0, 0, outer.width(), outer.height());
-    const auto hole = CreateRectRgn(edge, edge, outer.width() - edge, outer.height() - edge);
-    const bool has_ring = rim && hole && CombineRgn(rim, rim, hole, RGN_DIFF) != ERROR;
-    if (hole) DeleteObject(hole);
-    if (!has_ring || !SetWindowRgn(frame_.hwnd, rim, FALSE)) {
-        if (rim) DeleteObject(rim);
-        return false;
-    }
-    if (!SetLayeredWindowAttributes(frame_.hwnd, 0, 255, LWA_ALPHA)) return false;
-    // Windows can clear display affinity when the layered ring is configured.
+    if (!shape_frame({})) return false;
+    const auto frame_style = GetWindowLongPtrW(frame_.hwnd, GWL_EXSTYLE);
+    if (!SetWindowLongPtrW(frame_.hwnd, GWL_EXSTYLE, frame_style | WS_EX_LAYERED) ||
+        !SetLayeredWindowAttributes(frame_.hwnd, 0, 255, LWA_ALPHA)) return false;
     set_excluded_from_capture(frame_.hwnd);
 
     font_ = CreateFontW(-dip(12, dpi_), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     const auto font = font_ ? reinterpret_cast<WPARAM>(font_) : reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT));
+    prepare_hint();
     const auto label = layout_.status;
     status_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
         label.left, label.top, label.width(), label.height(), controls_.hwnd, nullptr, cls.hInstance, nullptr);
@@ -207,7 +202,14 @@ LRESULT LongShot::message(Panel& panel, UINT msg, WPARAM wp, LPARAM lp) {
             act(static_cast<Action>(id));
         return 0;
     case scroll_sample_ready: sample_update(); return 0;
-    case WM_TIMER: if (wp == wheel_timer) auto_scroll(); return 0;
+    case WM_TIMER:
+        if (wp == wheel_timer) auto_scroll();
+        if (wp == aligned_timer) {
+            KillTimer(panel.hwnd, aligned_timer);
+            recently_aligned_ = false;
+            update_labels();
+        }
+        return 0;
     case WM_HOTKEY: if (wp == focus_hotkey) focus_controls(); return 0;
     case WM_CLOSE: case WM_DISPLAYCHANGE: finish({}); return 0;
     }
@@ -217,7 +219,8 @@ LRESULT LongShot::message(Panel& panel, UINT msg, WPARAM wp, LPARAM lp) {
 void LongShot::paint(Panel& panel) {
     PaintScope painting(panel.hwnd);
     if (panel.kind == Part::Frame) {
-        fill_color(painting.dc(), painting.dirty(), capture_failed_ || step_ == ScrollStep::LostOverlap ? palette_.muted : palette_.blue);
+        fill_color(painting.dc(), painting.dirty(), capture_failed_ ? palette_.muted : palette_.blue);
+        if (!visible_hint_.empty()) paint_hint(painting.dc());
         return;
     }
     if (panel.kind == Part::Controls || !preview_surface_.open(graphics_, panel.hwnd, {}, false)) {
@@ -241,6 +244,7 @@ void LongShot::paint(Panel& panel) {
         const auto draw = box(image);
         target.DrawBitmap(preview_surface_.bitmap.Get(), &draw, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         pen.border(preview_.viewport.offset(x, y), palette_.blue, std::max(1.0f, scale));
+        if (manual_guide_ && preview_.shows_extended_edge) paint_pause_edge(pen, image);
     }
     if (preview_.output_size.x > 0) {
         pen.centered({0, layout_.thumb.bottom, client.right, client.bottom - dip(3, dpi_)}, dimensions(preview_.output_size),
@@ -292,16 +296,20 @@ const wchar_t* LongShot::status() const {
     if (auto_waiting_) return prefs_.label(L"激活原窗口并将指针移入取景框，继续自动滚动。", L"Activate the original window and move the pointer inside the frame.");
     if (auto_pilot_ && auto_pilot_->finding_overlap())
         return prefs_.label(L"自动滚动正在找回重叠区域…", L"Finding the last aligned area…");
-    if (step_ == ScrollStep::LostOverlap) return prefs_.label(L"两帧未对齐，请往回慢滚。", L"Frames lost alignment. Scroll back slowly.");
+    if (step_ == ScrollStep::LostOverlap) return pause_direction();
     if (auto_end_ == AutoScrollEnd::Bottom) return prefs_.label(L"已到页面末端，可以完成截图。", L"End of page. Finish the capture.");
     if (auto_end_ == AutoScrollEnd::NoMovement) return prefs_.label(L"页面没有滚动，可手动滚动。", L"Page did not scroll. Try scrolling manually.");
     if (auto_end_ == AutoScrollEnd::InputUnavailable) return prefs_.label(L"自动滚动已停止，可手动滚动。", L"Auto-scroll stopped. Continue manually.");
+    if (recently_aligned_)
+        return auto_pilot_ ? prefs_.label(L"已接上，继续自动滚动。", L"Aligned again. Auto-scroll resumed.") :
+                             prefs_.label(L"已接上，可以继续滚动。", L"Aligned again. Continue scrolling.");
     if (auto_pilot_) return prefs_.label(L"正在自动滚动…", L"Auto-scrolling…");
     return axis_ == ScrollAxis::Vertical ? prefs_.label(L"在取景框内上下滚动。", L"Scroll up or down inside the frame.") :
                                           prefs_.label(L"在取景框内左右滚动。", L"Scroll left or right inside the frame.");
 }
 
 void LongShot::update_labels() {
+    sync_hint();
     const auto automatic = buttons_[static_cast<size_t>(Action::Auto)];
     const bool available = !exporting_ && !capture_failed_ && preview_.output_size.x > 0 &&
                            step_ != ScrollStep::Limit && (step_ != ScrollStep::LostOverlap || auto_pilot_);
@@ -335,6 +343,9 @@ void LongShot::sample_update() {
     if (update->position != viewport_position_ || update->preview.output_size != preview_.output_size)
         auto_end_ = AutoScrollEnd::None;
     viewport_position_ = update->position;
+    if (step_ == ScrollStep::LostOverlap && !capture_failed_ &&
+        (update->step == ScrollStep::Revisited || update->step == ScrollStep::Extended))
+        recently_aligned_ = SetTimer(controls_.hwnd, aligned_timer, 1500, nullptr) != 0;
     step_ = update->step;
     can_undo_ = update->can_undo;
     preview_ = std::move(update->preview);
@@ -362,6 +373,8 @@ void LongShot::act(Action action) {
         layout_ = layout_long_shot(region_, work_, dpi_, axis_ == ScrollAxis::Horizontal);
         preview_ = {};
         viewport_position_ = 0;
+        recently_aligned_ = false;
+        KillTimer(controls_.hwnd, aligned_timer);
         step_ = ScrollStep::Unchanged;
         can_undo_ = false;
         EnableWindow(buttons_[static_cast<size_t>(Action::Undo)], FALSE);

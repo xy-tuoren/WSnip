@@ -210,7 +210,8 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     }
     const bool extends = first != span_.first || last != span_.last;
     if (extends) {
-        undo_.push_back({span_, panels_.snapshot()});
+        undo_.push_back({span_, panels_.snapshot(), last_extension_});
+        last_extension_ = first < span_.first ? ScrollEdge::Start : ScrollEdge::End;
         if (undo_.size() > 100) undo_.pop_front();
     }
     const bool tiled = travel && !travel->extension.empty();
@@ -441,6 +442,7 @@ Image ScrollStitcher::known_frame(int offset) const {
 bool ScrollStitcher::undo() {
     if (undo_.empty()) return false;
     span_ = undo_.back().span;
+    last_extension_ = undo_.back().edge;
     panels_.restore(std::move(undo_.back().panels));
     undo_.pop_back();
     const Rect retained{0, span_.first + fixed_.top, width_, span_.last + height_ - fixed_.bottom};
@@ -475,6 +477,7 @@ Rect ScrollStitcher::viewport_in_output() const {
 ScrollPreview ScrollStitcher::preview(int cross_pixels, int along_pixels) const {
     ScrollPreview result;
     result.output_size = output_size();
+    result.last_extension = last_extension_;
     if (!previous_ || cross_pixels <= 0 || along_pixels <= 0) return result;
     const auto length = height_ + span_.last - span_.first;
     const int cross = std::min(width_, cross_pixels);
@@ -482,6 +485,7 @@ ScrollPreview ScrollStitcher::preview(int cross_pixels, int along_pixels) const 
     const int rows = std::min(length, std::max(1, static_cast<int>(along_pixels / scale)));
     const Rect view = viewport_in_output();
     const int start = std::clamp(view.top + height_ / 2 - rows / 2, 0, length - rows);
+    result.shows_extended_edge = last_extension_ == ScrollEdge::Start ? start == 0 : start + rows == length;
     const int along = std::max(1, std::min(along_pixels, static_cast<int>(std::lround(rows * scale))));
     Image sampled(cross, along);
     for (int y = 0; y < along; ++y) {

@@ -205,6 +205,7 @@ add_executable(WSnip WIN32
     src/win/history_preview.cpp
     src/win/input_translation.cpp
     src/win/long_shot.cpp
+    src/win/long_shot_guidance.cpp
     src/win/ocr_window.cpp
     src/win/ocr_window_recognition.cpp
     src/win/ocr_window_translation.cpp
@@ -256,13 +257,13 @@ if(BUILD_TESTING)
     add_test(NAME WSnipTests COMMAND WSnipTests)
     add_test(NAME WSnipControlProbeDesktopTests COMMAND WSnipTests --control-probe-desktop)
     set_tests_properties(WSnipControlProbeDesktopTests PROPERTIES TIMEOUT 12 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipScrollTests tests/scroll.cpp tests/scroll_auto_pilot.cpp tests/scroll_gutters.cpp tests/scroll_history.cpp src/win/long_shot_layout.cpp)
+    add_executable(WSnipScrollTests tests/scroll.cpp tests/scroll_auto_pilot.cpp tests/scroll_guidance.cpp tests/scroll_gutters.cpp tests/scroll_history.cpp src/win/long_shot_layout.cpp)
     target_link_libraries(WSnipScrollTests PRIVATE wsnip_core)
     if(MINGW)
         target_link_options(WSnipScrollTests PRIVATE -static)
     endif()
     add_test(NAME WSnipScrollTests COMMAND WSnipScrollTests)
-    add_executable(WSnipScrollDesktopTests tests/scroll_desktop.cpp src/win/long_shot.cpp src/win/scroll_sampler.cpp)
+    add_executable(WSnipScrollDesktopTests tests/scroll_desktop.cpp src/win/long_shot.cpp src/win/long_shot_guidance.cpp src/win/scroll_sampler.cpp)
     target_link_libraries(WSnipScrollDesktopTests PRIVATE wsnip_win)
     if(MINGW)
         target_link_options(WSnipScrollDesktopTests PRIVATE -static)
@@ -271,6 +272,8 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipScrollDesktopTests PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77 LABELS desktop)
     add_test(NAME WSnipAutoScrollDesktopTests COMMAND WSnipScrollDesktopTests --auto-scroll)
     set_tests_properties(WSnipAutoScrollDesktopTests PROPERTIES TIMEOUT 75 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
+    add_test(NAME WSnipScrollGuidanceDesktopTests COMMAND WSnipScrollDesktopTests --pause-guidance)
+    set_tests_properties(WSnipScrollGuidanceDesktopTests PROPERTIES TIMEOUT 50 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_executable(WSnipRecordingAreaDesktopTests tests/recording_area_desktop.cpp)
     target_link_libraries(WSnipRecordingAreaDesktopTests PRIVATE wsnip_win comdlg32 oleacc imm32)
     if(MINGW)

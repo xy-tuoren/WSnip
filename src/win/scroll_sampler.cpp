@@ -192,7 +192,9 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 }
             }
             if (!wait_for_scroll) {
-                const auto sampled = stitch.ingest_capture(std::move(frame), selected);
+                auto sampled = stitch.ingest_capture(std::move(frame), selected);
+                // Some context matches report a stationary, verified viewport after an ambiguous frame.
+                if (sampled == ScrollStep::Unchanged && step == ScrollStep::LostOverlap) sampled = ScrollStep::Revisited;
                 if (sampled != ScrollStep::Unchanged) {
                     if (sampled == ScrollStep::Started) has_frame = true;
                     if (sampled != step || sampled == ScrollStep::Extended || sampled == ScrollStep::Revisited || awaiting_confirmation) {

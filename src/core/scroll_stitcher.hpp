@@ -11,10 +11,14 @@ namespace wsnip {
 enum class ScrollAxis { Vertical, Horizontal };
 enum class ScrollStep { Unchanged, Started, Revisited, Extended, LostOverlap, Limit };
 
+enum class ScrollEdge { Start, End };
+
 struct ScrollPreview {
     Image image;
     Rect viewport;
     Point output_size;
+    ScrollEdge last_extension{ScrollEdge::End};
+    bool shows_extended_edge{};
 };
 
 // A viewport coordinate system anchored at the first frame. Rows can be added at either end.
@@ -38,7 +42,7 @@ private:
     struct Span { int first; int last; };
     struct HistoryMatch { std::optional<int> offset; bool unresolved{}; };
     struct UnplacedFrame { Frame frame; bool ambiguous{}; };
-    struct UndoStep { Span span; scroll_detail::ScrollPanels::Snapshot panels; };
+    struct UndoStep { Span span; scroll_detail::ScrollPanels::Snapshot panels; ScrollEdge edge; };
     struct CapturedStrip { int offset; Rect added; };
     struct RepairFrame {
         const Frame& frame;
@@ -73,6 +77,7 @@ private:
     int polarity_{};
     Margins fixed_;
     Span span_{};
+    ScrollEdge last_extension_{ScrollEdge::End};
     std::map<int, Image> strips_;
     Image header_;
     Image footer_;

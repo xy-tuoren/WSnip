@@ -14,6 +14,12 @@ struct LongShotLayout {
     Rect thumb;
 };
 
+// Physical pixels relative to the selection. A square badge contains only the arrow.
+Rect scroll_hint_badge(Point selection, int dpi, int text_width);
+
+struct ScrollEdgeMarker { Point from, to; Rect label; };
+ScrollEdgeMarker scroll_edge_marker(Rect image, bool horizontal, bool at_start, int dpi, Point text_size);
+
 LongShotLayout layout_long_shot(Rect selection, Rect work, int dpi, bool horizontal);
 
 } // namespace wsnip::win
