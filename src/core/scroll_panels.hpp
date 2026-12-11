@@ -20,6 +20,7 @@ class ScrollPanels {
         int top;
         Image pixels;
         std::vector<uint32_t> fill;
+        int card_top{};
     };
     struct Panel {
         std::shared_ptr<const Anchor> anchor;
@@ -27,6 +28,8 @@ class ScrollPanels {
         int end{};
         std::shared_ptr<const Image> head_pixels;
         int head_top{};
+        std::optional<int> document_top{};
+        bool keep_card_at_end{};
     };
     struct Candidate {
         PanelGap gap;

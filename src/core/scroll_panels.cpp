@@ -273,6 +273,70 @@ std::optional<int> panel_seam(const Image& image, int previous_edge, int edge, i
     }
     return {};
 }
+
+// A sticky directory moves when the viewport crosses its container boundary.
+// The background on either side of that boundary can be identical. Locate the
+// seam from the directory's clipped text, after proving it was fixed before.
+std::optional<int> displaced_panel(const Image& copy, const Image& previous, const Image& current,
+                                   Point origin, int height, int dy, std::span<const uint32_t> fill) {
+    if (copy.height() != height) return {};
+    const int limit = std::min(std::abs(dy), height - minimum_sampled_overlap);
+    if (limit < 1) return {};
+    const size_t bytes = static_cast<size_t>(copy.width()) * sizeof(uint32_t);
+    const auto matches = [&](const Image& image, int y, int shift) {
+        return std::memcmp(copy.row(y), image.row(origin.y + y + shift) + origin.x, bytes) == 0;
+    };
+    bool changed = false;
+    for (int y = 0; y < height; ++y) {
+        if (!matches(previous, y, 0)) return {};
+        changed = changed || !matches(current, y, 0);
+    }
+    if (!changed) return {};
+
+    // Look for an ink row that every possible overlap includes. Checking it first
+    // skips long runs of identical background when most offsets are wrong.
+    const int first = dy < 0 ? 0 : limit;
+    const int last = dy < 0 ? height - limit : height;
+    int ink = first;
+    while (ink < last && std::equal(fill.begin(), fill.end(), copy.row(ink))) ++ink;
+    std::optional<int> result;
+    for (int distance = 1; distance <= limit; ++distance) {
+        const int shift = dy < 0 ? distance : -distance;
+        if (ink < last && !matches(current, ink, shift)) continue;
+        const int top = std::max(0, -shift), bottom = std::min(height, height - shift);
+        int y = top, witnesses = 0;
+        for (; y < bottom && matches(current, y, shift); ++y) {
+            if (!std::equal(fill.begin(), fill.end(), copy.row(y)) && !matches(current, y, 0)) ++witnesses;
+        }
+        if (y != bottom || witnesses < 12) continue;
+        if (result) return {}; // Repeated text may fit more than one offset.
+        result = shift;
+    }
+    return result;
+}
+
+int panel_card_top(const Image& panel, std::span<const uint32_t> fill) {
+    const int height = panel.height(), width = panel.width();
+    int top = height;
+    // A block of different background reaching the lower edge may be a card.
+    // Only keep it at the end when an appended viewport confirms its pixels.
+    const int limit = height - height / 3;
+    while (top > limit) {
+        int changed = 0;
+        for (int x = 0; x < width; ++x) changed += color_distance(panel.row(top - 1)[x], fill[x]) > 24;
+        if (changed * 4 < width * 3) break;
+        --top;
+    }
+    return top > limit && height - top >= 8 ? top : 0;
+}
+
+bool matches_panel_card(const Image& old, const Image& frame, Point origin, int height, int first) {
+    if (!first || old.height() != height) return false;
+    const auto bytes = static_cast<size_t>(old.width()) * sizeof(uint32_t);
+    for (int y = first; y < height; ++y)
+        if (std::memcmp(old.row(y), frame.row(origin.y + y) + origin.x, bytes)) return false;
+    return true;
+}
 } // namespace
 
 std::vector<uint32_t> panel_background(const Image& image, Rect area) {
@@ -412,7 +476,7 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
         auto& panel = panels_[side];
         auto& candidate = pending_[side];
         const auto update_head = [&] {
-            if (!prepended || panel.first > body.top || panel.anchor->top <= body.top) return;
+            if (!prepended || panel.document_top || panel.first > body.top || panel.anchor->top <= body.top) return;
             const auto& anchor = *panel.anchor;
             remember_head(panel, previous.image, current.image,
                           {anchor.x, fixed.top, anchor.x + anchor.pixels.width(), bottom}, body.top);
@@ -423,10 +487,29 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
             if (!before && !after) continue;
             const int old_edge = before ? old_body.top : old_body.bottom;
             const int new_edge = before ? body.top : body.bottom;
+            const auto& anchor = *panel.anchor;
+            if (const auto shift = displaced_panel(anchor.pixels, previous.image, current.image,
+                    {anchor.x, fixed.top}, bottom - fixed.top, dy, anchor.fill)) {
+                const int seam = position + (before ? fixed.top : bottom) + *shift;
+                if (before && seam >= new_edge && seam <= old_edge) {
+                    panel.document_top = seam;
+                    panel.first = seam;
+                    panel.head_pixels.reset();
+                    continue;
+                }
+                if (after && seam >= old_edge && seam <= new_edge) {
+                    panel.end = seam;
+                    panel.keep_card_at_end = false;
+                    continue;
+                }
+            }
             if (const auto seam = panel_seam(current.image, old_edge - position, new_edge - position,
                                               panel.anchor->x, panel.anchor->pixels.width())) {
                 if (before) panel.first = *seam + position;
-                else panel.end = *seam + position;
+                else {
+                    panel.end = *seam + position;
+                    panel.keep_card_at_end = false;
+                }
                 continue;
             }
             auto probe = comparison_area(current, fixed, dy);
@@ -437,7 +520,11 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
                 panel.first = body.top;
                 update_head();
             }
-            if (after) panel.end = body.bottom;
+            if (after) {
+                panel.end = body.bottom;
+                panel.keep_card_at_end = matches_panel_card(anchor.pixels, current.image, {anchor.x, fixed.top},
+                                                            bottom - fixed.top, anchor.card_top);
+            }
             continue;
         }
         const auto& gap = gaps[side];
@@ -462,13 +549,17 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
         auto image = candidate->pixels.crop({offset_x, 0, offset_x + columns, candidate->pixels.height()});
         if (!image.empty()) {
             auto fill = panel_background(image, image.bounds());
+            const int card = panel_card_top(image, fill);
+            if (card) fill = panel_background(image, {0, 0, columns, card});
+            const int captured_height = image.height();
             if (dy > 0) {
                 const bool appending = old_body.top == fixed.top && old_body.bottom == previous_position + bottom;
                 const int travel = previous_position + fixed.top - candidate->anchor_top;
                 complete_sticking_panel(image, previous.image, current.image, {start_x, fixed.top}, travel,
                                         fill, candidate->anchor_top, appending ? &strips : nullptr);
             }
-            panel = {std::make_shared<const Anchor>(Anchor{start_x, candidate->anchor_top, std::move(image), std::move(fill)}),
+            const int card_top = image.height() == captured_height ? card : 0;
+            panel = {std::make_shared<const Anchor>(Anchor{start_x, candidate->anchor_top, std::move(image), std::move(fill), card_top}),
                      std::max(body.top, std::min(range.top, candidate->region.top)),
                      std::min(body.bottom, std::max(range.bottom, candidate->region.bottom)), {}, 0};
             update_head();
@@ -574,7 +665,8 @@ std::array<ScrollPanels::Row, 2> ScrollPanels::rows(int y, int body_top) const {
     std::array<Row, 2> result{};
     // If either directory starts below the leading viewport, keep the copies in place.
     const bool use_head = std::all_of(panels_.begin(), panels_.end(), [&](const Panel& panel) {
-        return !panel.anchor || (panel.head_pixels && panel.head_top == body_top) || panel.anchor->top == body_top;
+        return !panel.anchor || (panel.head_pixels && panel.head_top == body_top) ||
+               panel.document_top.value_or(panel.anchor->top) == body_top;
     });
     for (size_t side = 0; side < panels_.size(); ++side) {
         const auto& panel = panels_[side];
@@ -582,11 +674,13 @@ std::array<ScrollPanels::Row, 2> ScrollPanels::rows(int y, int body_top) const {
         const auto& anchor = *panel.anchor;
         const bool use_leading_copy = use_head && panel.head_pixels && panel.head_top == body_top;
         const auto& copy = use_leading_copy ? *panel.head_pixels : anchor.pixels;
-        const int relative = y - (use_leading_copy ? panel.head_top : anchor.top);
-        const auto pixels = relative >= 0 && relative < copy.height()
-            ? std::span(copy.row(relative), static_cast<size_t>(copy.width()))
-            : std::span<const uint32_t>(anchor.fill);
-        result[side] = {anchor.x, pixels};
+        const int relative = y - (use_leading_copy ? panel.head_top : panel.document_top.value_or(anchor.top));
+        const int tail = anchor.pixels.height() - (panel.end - y);
+        if (relative >= 0 && relative < copy.height())
+            result[side] = {anchor.x, std::span(copy.row(relative), static_cast<size_t>(copy.width()))};
+        else if (panel.keep_card_at_end && tail >= anchor.card_top)
+            result[side] = {anchor.x, std::span(anchor.pixels.row(tail), static_cast<size_t>(anchor.pixels.width()))};
+        else result[side] = {anchor.x, anchor.fill};
     }
     return result;
 }

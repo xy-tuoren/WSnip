@@ -1,4 +1,5 @@
 #include "core/scroll_stitcher.hpp"
+#include "scroll_bounded_directory_fixture.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
 #include "scroll_foldback_directory_fixture.hpp"
 
@@ -79,5 +80,42 @@ void verify_foldback_directory() {
         check(0, 1186, 1186, "Undo at the far end preserves the leading viewport's directory");
         capture(page.end);
         check(0, page.end, page.end, "Recapture the last strip with every body and directory pixel intact");
+    }
+}
+
+void verify_bounded_directory() {
+    using namespace wsnip;
+    for (bool card : {false, true}) for (bool mirrored : {false, true}) {
+        const scroll_fixture::BoundedDirectoryPage page(card, mirrored);
+        ScrollStitcher stitch;
+        const auto capture = [&](int offset) {
+            const auto step = stitch.ingest(page.frame(offset));
+            if (step == ScrollStep::LostOverlap || step == ScrollStep::Limit || stitch.position() != offset - page.start)
+                throw std::runtime_error("Track the article through both container boundaries");
+        };
+        const auto check = [&](int first, int last, const char* message) {
+            const auto expected = page.expected(first, last);
+            const auto matches = [&](const Image& image) {
+                return image.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), image.pixels().begin());
+            };
+            const int viewport_top = stitch.position() + page.start - first;
+            const auto preview = stitch.preview(expected.width(), expected.height());
+            if (!matches(stitch.finish()) || !matches(preview.image) ||
+                preview.viewport != Rect{0, viewport_top, page.width, viewport_top + page.height})
+                throw std::runtime_error(message);
+        };
+        for (int offset : page.offsets) {
+            capture(offset);
+            if (offset != 0) continue;
+            check(0, page.start, "Keep header text and both directories in their document positions");
+            if (!stitch.undo()) throw std::runtime_error("Undo the prepend to the top of the shared-background page");
+            check(21, page.start, "Undo at the top preserves the discovered start of the bounded directory");
+            capture(0);
+        }
+        check(0, page.end, "Keep footer text and any verified bottom card after folding back");
+        if (!stitch.undo()) throw std::runtime_error("Undo the append at the bottom of the shared-background page");
+        check(0, 1040, "Undo at the bottom restores the previous card and viewport");
+        capture(page.end);
+        check(0, page.end, "Recapture the footer with every preview and export pixel intact");
     }
 }

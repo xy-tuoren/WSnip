@@ -1,0 +1,61 @@
+#pragma once
+
+#include "scroll_article_fixture.hpp"
+#include <algorithm>
+#include <array>
+
+namespace scroll_fixture {
+// The main article and both directories share a background. One directory moves
+// with its container at both ends, while the other stays fixed at every offset.
+struct BoundedDirectoryPage {
+    static constexpr int width = 320, height = 220, length = 1290, start = 470, end = length - height;
+    static constexpr int header = 113, footer = 1157, left = 69, right = 244, card_top = 166;
+    static constexpr std::array offsets{start, 419, 363, 308, 264, 218, 170, 121, 69, 21, 0,
+                                        58, 119, 183, 249, 315, 378, 438, 500, 556,
+                                        601, 655, 712, 768, 821, 880, 936, 989, 1040, end};
+
+    wsnip::Image page = article(width, length, 653);
+    wsnip::Image menu = article(width, height, 3389);
+    bool card, mirrored;
+
+    BoundedDirectoryPage(bool show_card, bool mirror) : card(show_card), mirrored(mirror) {
+        constexpr uint32_t paper = 0xfff7f4e8u;
+        for (int y = 0; y < length; ++y) {
+            if (y >= header && y < footer) std::fill_n(page.row(y), left, paper);
+            std::fill_n(page.row(y) + right, width - right, paper);
+        }
+        for (int y = footer; y < footer + 2; ++y) std::fill_n(page.row(y) + 3, 222, 0xff333333u);
+        if (card) {
+            for (int y = card_top; y < height; ++y) std::fill_n(menu.row(y) + right, width - right, 0xffd6dadeu);
+            for (int y = card_top + 6; y < card_top + 9; ++y) std::fill_n(menu.row(y) + right + 6, 52, 0xff282a2cu);
+        }
+    }
+
+    wsnip::Image frame(int offset) const {
+        auto image = page.crop({0, offset, width, offset + height});
+        const int panel_top = std::clamp(offset, header, footer - height);
+        for (int y = 0; y < height; ++y) {
+            const int menu_y = offset + y - panel_top;
+            if (menu_y >= 0 && menu_y < height) std::copy_n(menu.row(menu_y), left, image.row(y));
+            std::copy_n(menu.row(y) + right, width - right, image.row(y) + right);
+        }
+        if (mirrored) image.flip_horizontal();
+        return image;
+    }
+
+    // These checkpoints are all after the camera has passed the upper container boundary.
+    wsnip::Image expected(int first, int last) const {
+        auto result = page.crop({0, first, width, last + height});
+        for (int y = 0; y < height; ++y) {
+            std::copy_n(menu.row(y), left, result.row(header - first + y));
+            std::copy_n(menu.row(y) + right, width - right, result.row(start - first + y) + right);
+        }
+        if (card && last > start) {
+            for (int y = card_top; y < height; ++y)
+                std::copy_n(menu.row(y) + right, width - right, result.row(last - first + y) + right);
+        }
+        if (mirrored) result.flip_horizontal();
+        return result;
+    }
+};
+} // namespace scroll_fixture

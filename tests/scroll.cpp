@@ -15,6 +15,7 @@ void verify_scroll_gutters();
 void verify_scroll_capture_activity();
 void verify_sticky_directory();
 void verify_foldback_directory();
+void verify_bounded_directory();
 void verify_scroll_auto_pilot();
 void verify_scroll_guidance();
 void verify_distant_revisit();
@@ -938,7 +939,8 @@ void session_state() {
 int main() {
     int failures = 0;
     for (const auto test : {settings_and_reversal, sparse_and_scrollbar, terminal_repeats, embedded_animation,
-                            short_selection_context, short_selection_page_ends, verify_scroll_capture_activity, verify_sticky_directory, verify_foldback_directory,
+                            short_selection_context, short_selection_page_ends, verify_scroll_capture_activity,
+                            verify_sticky_directory, verify_foldback_directory, verify_bounded_directory,
                             fast_scroll_beside_directories, borderless_navigation, verify_scroll_gutters,
                             small_scroll_between_fixed_panels, independent_side_labels,
                             side_panels, panels_at_document_end, revisit_with_side_panels, verify_distant_revisit, verify_ambiguous_revisit,
