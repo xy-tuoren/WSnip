@@ -161,7 +161,11 @@ private:
     void finish_overlay();
     bool open_ocr(Image image, Point where, bool alternate, OcrMode mode = OcrMode::Text, int source_dpi = 0,
                   bool scrolling_capture = false, bool force_copy = false);
-    bool open_screenshot_translation(Image image, Point where, std::optional<ScreenshotTranslationReview> seed);
+    bool open_ocr(std::shared_ptr<const Image> image, Point where, bool alternate, OcrMode mode, int source_dpi,
+                  bool scrolling_capture = false, bool force_copy = false);
+    bool open_screenshot_translation(std::shared_ptr<const Image> image, Point where,
+                                     std::optional<ScreenshotTranslationReview> seed, int source_dpi);
+    void act_ocr_image(HWND result, OcrImageAction action);
     OcrWindow& review_silent_ocr(OcrWindow& compact);
     void start_long_shot(Rect region);
     void finish_long_shot();
@@ -175,6 +179,8 @@ private:
                              std::filesystem::path saved, bool display);
     void act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item);
     bool add_pin(Image image, Rect region = {}, std::optional<int> source_dpi = {}, std::optional<Pin::CenterOnMonitor> centered = {});
+    bool add_pin(std::shared_ptr<const Image> image, Rect region, std::optional<int> source_dpi,
+                 std::optional<Pin::CenterOnMonitor> centered);
     void open_image();
     void edit_pin(HWND window, bool crop);
     bool pin_pixels_fit(size_t bytes, const Pin* replacing = nullptr) const;
@@ -383,6 +389,10 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
             if (*slot && (*slot)->window() == reinterpret_cast<HWND>(lp) && (*slot)->ready_to_release()) slot->reset();
         }
         return 0;
+    case ocr_original_image_action:
+        if (wp == static_cast<WPARAM>(OcrImageAction::Pin) || wp == static_cast<WPARAM>(OcrImageAction::Formula))
+            act_ocr_image(reinterpret_cast<HWND>(lp), static_cast<OcrImageAction>(wp));
+        return 0;
     case long_shot_done:
         if (long_shot_ && long_shot_->window() == reinterpret_cast<HWND>(lp)) finish_long_shot();
         return 0;
@@ -406,7 +416,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         RECT bounds{};
         const auto mode = msg == pin_formula ? OcrMode::Formula : OcrMode::Text;
         if (const auto* pin = find_pin(window); pin && GetWindowRect(window, &bounds) &&
-            !open_ocr(pin->image(), handle_point(rect(bounds), Handle::None), wp != 0, mode, pin->source_dpi()))
+            !open_ocr(pin->image_snapshot(), handle_point(rect(bounds), Handle::None), wp != 0, mode, pin->source_dpi()))
             report(L"无法打开识别窗口。", L"Couldn't open the recognition window.");
         return 0;
     }
@@ -414,8 +424,9 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return 0;
         const auto window = reinterpret_cast<HWND>(lp);
         RECT bounds{};
-        if (const auto* pin = find_pin(window); pin && GetWindowRect(window, &bounds))
-            output_selection({Output::Translate, pin->image(), rect(bounds)});
+        if (const auto* pin = find_pin(window); pin && GetWindowRect(window, &bounds) &&
+            !open_screenshot_translation(pin->image_snapshot(), handle_point(rect(bounds), Handle::None), {}, pin->source_dpi()))
+            report(L"无法打开截图翻译。", L"Couldn't open screenshot translation.");
         return 0;
     }
     case settings_closed:
@@ -985,7 +996,8 @@ void App::output_selection(SelectionResult result, Pin* pin) {
             report(L"无法打开识别窗口。", L"Couldn't open the recognition window.");
         return;
     case Output::Translate:
-        if (!open_screenshot_translation(std::move(image), handle_point(region, Handle::None), std::move(translation)))
+        if (!open_screenshot_translation(std::make_shared<const Image>(std::move(image)), handle_point(region, Handle::None),
+                                         std::move(translation), dpi))
             report(L"无法打开截图翻译。", L"Couldn't open screenshot translation.");
         return;
     case Output::Copy: case Output::CopyWithPath:
@@ -1094,8 +1106,14 @@ void App::act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item)
 }
 
 bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode, int source_dpi, bool scrolling_capture, bool force_copy) {
-    if (image.empty() || popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return false;
-    const bool review = OcrWindow::presentation(prefs_, image, where, alternate, mode, source_dpi, scrolling_capture, force_copy).opens_review;
+    if (image.empty()) return false;
+    return open_ocr(std::make_shared<const Image>(std::move(image)), where, alternate, mode, source_dpi, scrolling_capture, force_copy);
+}
+
+bool App::open_ocr(std::shared_ptr<const Image> image, Point where, bool alternate, OcrMode mode, int source_dpi,
+                   bool scrolling_capture, bool force_copy) {
+    if (!image || image->empty() || popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return false;
+    const bool review = OcrWindow::presentation(prefs_, *image, where, alternate, mode, source_dpi, scrolling_capture, force_copy).opens_review;
     auto& slot = mode == OcrMode::Formula ? formula_ : review ? ocr_ : silent_ocr_;
     if (slot) return slot->open(std::move(image), where, alternate, source_dpi, scrolling_capture, force_copy);
     OcrWindow::ReviewAction review_action;
@@ -1106,13 +1124,27 @@ bool App::open_ocr(Image image, Point where, bool alternate, OcrMode mode, int s
     return true;
 }
 
-bool App::open_screenshot_translation(Image image, Point where, std::optional<ScreenshotTranslationReview> seed) {
-    if (image.empty() || popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return false;
-    if (ocr_) return ocr_->open_translation(std::move(image), where, std::move(seed));
+bool App::open_screenshot_translation(std::shared_ptr<const Image> image, Point where,
+                                      std::optional<ScreenshotTranslationReview> seed, int source_dpi) {
+    if (!image || image->empty() || popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return false;
+    if (ocr_) return ocr_->open_translation(std::move(image), where, std::move(seed), source_dpi);
     auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, ocr_text_flow_);
-    if (!window->open_translation(std::move(image), where, std::move(seed))) return false;
+    if (!window->open_translation(std::move(image), where, std::move(seed), source_dpi)) return false;
     ocr_ = std::move(window);
     return true;
+}
+
+void App::act_ocr_image(HWND result, OcrImageAction action) {
+    if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return;
+    auto* panel = ocr_ && ocr_->window() == result ? ocr_.get() : nullptr;
+    if (!panel && action == OcrImageAction::Pin && formula_ && formula_->window() == result) panel = formula_.get();
+    auto source = panel ? panel->original_image() : std::nullopt;
+    if (!source) return;
+    if (action == OcrImageAction::Pin) {
+        add_pin(std::move(source->pixels), {}, source->dpi, Pin::CenterOnMonitor{source->anchor, 0});
+    } else if (!open_ocr(std::move(source->pixels), source->anchor, false, OcrMode::Formula, source->dpi)) {
+        report(L"无法打开公式识别。", L"Couldn't open formula recognition.");
+    }
 }
 
 OcrWindow& App::review_silent_ocr(OcrWindow& compact) {
@@ -1132,7 +1164,13 @@ bool App::pin_pixels_fit(size_t bytes, const Pin* replacing) const {
 }
 
 bool App::add_pin(Image image, Rect region, std::optional<int> source_dpi, std::optional<Pin::CenterOnMonitor> centered) {
-    if (pins_.size() >= max_pins || !pin_pixels_fit(image.pixels().size_bytes())) {
+    return add_pin(std::make_shared<const Image>(std::move(image)), region, source_dpi, centered);
+}
+
+bool App::add_pin(std::shared_ptr<const Image> image, Rect region, std::optional<int> source_dpi,
+                  std::optional<Pin::CenterOnMonitor> centered) {
+    if (!image || image->empty()) return false;
+    if (pins_.size() >= max_pins || !pin_pixels_fit(image->pixels().size_bytes())) {
         report(L"贴图已达到数量或内存上限。关闭一些贴图后再试。", L"The pin count or memory limit was reached. Close some pins and try again.");
         return false;
     }

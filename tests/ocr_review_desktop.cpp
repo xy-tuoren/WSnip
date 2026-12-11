@@ -162,6 +162,14 @@ void verify_controls(OcrWindow& panel, bool chinese, int simulate_dpi = 0) {
     const auto result = child(window, L"Edit", nullptr, source);
     const auto toggle = child(window, L"Button", chinese ? L"翻译对照" : L"Translation pane");
     const auto merge = child(window, L"Button", chinese ? L"合并段落" : L"Merge paragraphs");
+    const auto pin_image = child(window, L"Button", chinese ? L"贴原图" : L"Pin image");
+    const auto latex = child(window, L"Button", L"LaTeX…");
+    RECT pin_box{}, latex_box{}, preview_box{};
+    GetWindowRect(pin_image, &pin_box);
+    GetWindowRect(latex, &latex_box);
+    GetWindowRect(child(window, L"Static", chinese ? L"原图预览" : L"Source preview"), &preview_box);
+    check(preview_box.bottom < pin_box.top && (pin_box.right < latex_box.left || pin_box.bottom < latex_box.top),
+          "Fit the source actions under the preview as the window narrows or DPI changes");
     const auto from = child(window, L"ComboBox", nullptr, child(window, L"ComboBox"));
     const auto swap = child(window, L"Button", chinese ? L"互换语种" : L"Swap languages");
     const auto to = child(window, L"ComboBox", nullptr, from);
@@ -380,7 +388,7 @@ void screenshot_translation_review(HWND owner, Point anchor) {
     const auto replacement_text = recognized_text(replacement);
     check(!expected_ocr.empty() && !replacement_text.empty() && expected_ocr != replacement_text,
           "Require distinct recognition results in the fixture images");
-    std::atomic<bool> release{};
+    std::atomic<int> released_requests{};
     constexpr auto header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
     constexpr auto first = "data: {\"choices\":[{\"delta\":{\"content\":\"First result\"}}]}\n\n";
     constexpr auto partial = "data: {\"choices\":[{\"delta\":{\"content\":\"Partial result\"}}]}\n\n";
@@ -403,14 +411,16 @@ void screenshot_translation_review(HWND owner, Point anchor) {
         {respond(refreshed), expect(replacement_text, "French")},
         {respond(late), {}},
     });
-    const auto delayed = [&](SOCKET socket) {
-        if (!write_all(socket, header) || !write_all(socket, partial)) return;
-        for (int i = 0; i < 400 && !release; ++i) std::this_thread::sleep_for(10ms);
-        if (write_all(socket, late)) write_all(socket, "data: [DONE]\n\n");
+    const auto delayed = [&](int request) {
+        return [&, request](SOCKET socket) {
+            if (!write_all(socket, header) || !write_all(socket, partial)) return;
+            for (int i = 0; i < 400 && released_requests < request; ++i) std::this_thread::sleep_for(10ms);
+            if (write_all(socket, late)) write_all(socket, "data: [DONE]\n\n");
+        };
     };
     LoopbackHttp secondary(std::vector<LoopbackHttp::Exchange>{
-        {delayed, expect(L"Reviewed screenshot source", "French")},
-        {delayed, expect(L"Reviewed screenshot source", "French")},
+        {delayed(1), expect(L"Reviewed screenshot source", "French")},
+        {delayed(2), expect(L"Reviewed screenshot source", "French")},
         {respond(late), {}},
     });
     prefs.translation_profiles.entries = {
@@ -479,7 +489,7 @@ void screenshot_translation_review(HWND owner, Point anchor) {
     ScreenshotTranslationReview seed{{OcrStatus::Complete, {{{40, 28, 300, 72}, L"Original in-place text"}}},
         L"Completed in place\nSecond paragraph", prefs.translation_profiles.entries[1].connection.credential_scope, L"Secondary fixture", automatic_translation_target};
     check(panel.open_translation(image, anchor, std::move(seed)) && panel.window() == window, "Reuse the OCR window for the completed in-place translation");
-    release = true;
+    released_requests = 1;
     check(wait_for(panel, [&] { return IsWindowEnabled(submit) && IsWindowEnabled(copy); }) &&
           caption(source) == L"Original in-place text" && caption(result) == L"Completed in place\r\nSecond paragraph" &&
           language_choice(to) == automatic_translation_target && prefs.translation_target_choice() == 5 && SendMessageW(service, CB_GETCURSEL, 0, 0) == 2,
@@ -488,7 +498,6 @@ void screenshot_translation_review(HWND owner, Point anchor) {
     set_text(source, L"Edited cached source");
     check(caption(result).empty() && !IsWindowEnabled(copy), "Changing a seeded source invalidates its translation");
 
-    release = false;
     choose(to, 5);
     set_text(source, L"Reviewed screenshot source");
     SendMessageW(submit, BM_CLICK, 0, 0);
@@ -500,7 +509,7 @@ void screenshot_translation_review(HWND owner, Point anchor) {
     // Deliver OCR first even if WinHTTP has already acknowledged cancellation.
     const auto replacement_ready = wait_for(panel, [&] { return caption(source) == replacement_text; }, 4000, ocr_translation_done);
     const bool waited_for_worker = primary.request_count() == 2 && caption(result).empty();
-    release = true;
+    released_requests = 2;
     check(replacement_ready && waited_for_worker &&
           wait_for(panel, [&] { return IsWindowEnabled(submit) && IsWindowEnabled(copy) && caption(result) == L"Replacement result"; }) &&
           primary.request_count() == 3 && secondary.request_count() == 2 &&
@@ -906,6 +915,74 @@ void default_formula_recognition(HWND owner, Point anchor, bool desktop) {
           "Copy using LaTeX display brackets, close the formula panel and remember the format");
 }
 
+void original_image_actions(HWND owner, Point anchor, bool desktop) {
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.ocr_presentation = OcrPresentation::Copy;
+    BriefNotice notice;
+    auto flow = OcrTextFlow::Lines;
+    OcrWindow compact(owner, prefs, notice, flow);
+    OcrWindow review(owner, prefs, notice, flow);
+    check(review.open(sample(L"PREVIOUS CAPTURE"), anchor, true), "Open the existing review before a silent capture");
+    check(review.original_image() && review.original_image()->dpi == monitor_dpi(anchor),
+          "Use the source monitor DPI if an image has no capture DPI");
+    const auto image = std::make_shared<const Image>(sample(L"12 + 34 = 46"));
+    check(compact.open(image, anchor, false, 144), "Open isolated silent recognition with a 150% source");
+    check(!compact.original_image() && !IsWindowVisible(child(compact.window(), L"Button", L"Pin image")) &&
+          !IsWindowVisible(child(compact.window(), L"Button", L"LaTeX…")), "Keep source actions in the full review");
+    review.review_from(compact);
+    const auto original = review.original_image();
+    check(original && original->pixels == image && original->dpi == 144 && original->anchor == anchor,
+          "Retain the exact source image and capture DPI when moving from silent OCR to review");
+
+    const auto expect_action = [&](OcrWindow& window, HWND button, OcrImageAction action) {
+        check(IsWindowVisible(button) && IsWindowEnabled(button) && (GetWindowLongPtrW(button, GWL_STYLE) & WS_TABSTOP),
+              "Offer the source action as an enabled, keyboard-accessible button");
+        if (desktop) {
+            SetActiveWindow(window.window());
+            SetFocus(button);
+            check(GetFocus() == button, "Focus the source action in the review window");
+            key(VK_SPACE);
+        } else {
+            SendMessageW(window.window(), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(button), BN_CLICKED), reinterpret_cast<LPARAM>(button));
+        }
+        MSG dispatched{};
+        check(wait_for(window, [&] {
+            return PeekMessageW(&dispatched, owner, ocr_original_image_action, ocr_original_image_action, PM_REMOVE) != FALSE;
+        }, 2000, ocr_original_image_action) && dispatched.wParam == static_cast<WPARAM>(action) &&
+              dispatched.lParam == reinterpret_cast<LPARAM>(window.window()), "Route the chosen action to the correct review window");
+    };
+    const auto pin = child(review.window(), L"Button", L"Pin image");
+    const auto latex = child(review.window(), L"Button", L"LaTeX…");
+    name(pin, L"Pin image");
+    name(latex, L"LaTeX…");
+    check(GetNextDlgTabItem(review.window(), pin, FALSE) == latex, "Reach the consecutive source actions with Tab");
+    expect_action(review, pin, OcrImageAction::Pin);
+    expect_action(review, latex, OcrImageAction::Formula);
+
+    prefs.language = Language::Chinese;
+    OcrWindow formula(owner, prefs, notice, flow, OcrMode::Formula);
+    check(formula.open(original->pixels, original->anchor, false, original->dpi), "Open formula recognition from the original image");
+    const auto formula_source = formula.original_image();
+    check(formula_source && formula_source->pixels == image && formula_source->dpi == 144 &&
+          !FindWindowExW(formula.window(), nullptr, L"Button", L"LaTeX…"), "Share original pixels with the formula window");
+    const auto formula_pin = child(formula.window(), L"Button", L"贴原图");
+    name(formula_pin, L"贴原图");
+    expect_action(formula, formula_pin, OcrImageAction::Pin);
+
+    prefs.language = Language::English;
+    const auto translated = std::make_shared<const Image>(sample(L"TRANSLATE THIS CAPTURE"));
+    check(review.open_translation(translated, anchor, {}, 120), "Reuse the review for a screenshot translation");
+    const auto translation_source = review.original_image();
+    check(translation_source && translation_source->pixels == translated && translation_source->dpi == 120,
+          "Use the current screenshot for the translation review's original image actions");
+    expect_action(review, pin, OcrImageAction::Pin);
+    expect_action(review, latex, OcrImageAction::Formula);
+
+    SendMessageW(review.window(), WM_CLOSE, 0, 0);
+    check(!review.original_image() && formula.original_image()->pixels == image, "Closing OCR preserves the open formula source");
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -944,6 +1021,7 @@ int wmain(int argc, wchar_t** argv) {
         backup_translation_review(owner, anchor);
         default_cloud_ocr(owner, anchor, !messages_only);
         default_formula_recognition(owner, anchor, !messages_only);
+        original_image_actions(owner, anchor, !messages_only);
         DestroyWindow(owner);
         std::puts(messages_only ? "OCR review passed layout, streaming, automatic translation, backup and cached handoff via window messages"
                                : "OCR review passed layout, editing, keyboard, MSAA, streaming, parallel results, automatic translation, backup, cancellation and cached handoff");

@@ -75,17 +75,34 @@ OcrReviewDecision OcrWindow::presentation(const Preferences& prefs, const Image&
 }
 
 bool OcrWindow::open(Image image, Point anchor, bool alternate, int source_dpi, bool scrolling_capture, bool force_copy) {
-    if (image.empty() || (!window_ && !create(anchor))) return false;
-    const auto decision = presentation(prefs_, image, anchor, alternate, mode_, source_dpi, scrolling_capture, force_copy);
-    present(std::make_shared<const Image>(std::move(image)), anchor, decision.opens_review, decision.review_result);
+    if (image.empty()) return false;
+    return open(std::make_shared<const Image>(std::move(image)), anchor, alternate, source_dpi, scrolling_capture, force_copy);
+}
+
+bool OcrWindow::open(std::shared_ptr<const Image> image, Point anchor, bool alternate, int source_dpi,
+                     bool scrolling_capture, bool force_copy) {
+    if (!image || image->empty() || (!window_ && !create(anchor))) return false;
+    const auto decision = presentation(prefs_, *image, anchor, alternate, mode_, source_dpi, scrolling_capture, force_copy);
+    present(std::move(image), anchor, source_dpi, decision.opens_review, decision.review_result);
     return true;
 }
 
 bool OcrWindow::open_translation(Image image, Point anchor, std::optional<ScreenshotTranslationReview> seed) {
-    if (mode_ != OcrMode::Text || image.empty() || (!window_ && !create(anchor))) return false;
+    if (image.empty()) return false;
+    return open_translation(std::make_shared<const Image>(std::move(image)), anchor, std::move(seed), 0);
+}
+
+bool OcrWindow::open_translation(std::shared_ptr<const Image> image, Point anchor,
+                                 std::optional<ScreenshotTranslationReview> seed, int source_dpi) {
+    if (mode_ != OcrMode::Text || !image || image->empty() || (!window_ && !create(anchor))) return false;
     if (!translation_edit_ && !create_translation()) return false;
-    present(std::make_shared<const Image>(std::move(image)), anchor, true, false, {}, true, std::move(seed));
+    present(std::move(image), anchor, source_dpi, true, false, {}, true, std::move(seed));
     return true;
+}
+
+std::optional<OcrWindow::OriginalImage> OcrWindow::original_image() const {
+    if (!reviewing_ || closing_ || !source_) return {};
+    return OriginalImage{source_, anchor_, source_dpi_};
 }
 
 bool OcrWindow::create(Point anchor) {
@@ -115,11 +132,13 @@ bool OcrWindow::create(Point anchor) {
     if (!pin_.create(window_, Button::PinWindow, formula ? ResultWindowKind::Formula : ResultWindowKind::Ocr, prefs_)) return false;
     source_label_ = create_child(L"STATIC", prefs_.label(L"原图", L"Source image"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
     preview_ = create_child(L"STATIC", prefs_.label(L"原图预览", L"Source preview"), SS_NOTIFY);
+    pin_image_ = create_child(L"BUTTON", prefs_.label(L"贴原图", L"Pin image"), WS_TABSTOP, Button::PinImage);
     if (formula) {
         formula_label_ = create_child(L"STATIC", prefs_.label(L"公式预览", L"Formula preview"), SS_CENTERIMAGE);
         formula_preview_ = create_child(L"STATIC", prefs_.label(L"公式预览 · 方向键滚动", L"Formula preview · arrow keys scroll"),
             SS_NOTIFY | WS_TABSTOP | WS_HSCROLL | WS_VSCROLL, 0, WS_EX_CLIENTEDGE);
     } else {
+        recognize_formula_ = create_child(L"BUTTON", L"LaTeX…", WS_TABSTOP, Button::RecognizeFormula);
         merge_paragraphs_ = create_child(L"BUTTON", prefs_.label(L"合并段落", L"Merge paragraphs"),
                                         WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE, Button::MergeParagraphs);
         translation_toggle_ = create_child(L"BUTTON", prefs_.label(L"翻译对照", L"Translation pane"),
@@ -144,23 +163,24 @@ bool OcrWindow::create(Point anchor) {
     codes_button_ = create_child(L"BUTTON", prefs_.label(L"码结果…", L"Codes…"), WS_TABSTOP, Button::Codes);
     review_ = create_child(L"BUTTON", prefs_.label(L"改看双栏", L"Open review"), WS_VISIBLE | WS_TABSTOP, Button::Review);
     close_ = create_child(L"BUTTON", prefs_.label(L"关闭", L"Close"), WS_VISIBLE | WS_TABSTOP, Button::Close);
-    if (!engine_label_ || !engine_ || !recognize_ || !source_label_ || !preview_ || !text_label_ || !text_ ||
+    if (!engine_label_ || !engine_ || !recognize_ || !source_label_ || !preview_ || !pin_image_ || !text_label_ || !text_ ||
         !status_ || !copy_ || !copy_table_ || !codes_button_ || !review_ || !close_ ||
         (formula ? (!formula_label_ || !formula_format_label_ || !formula_format_ || !math_.attach(formula_preview_, graphics_))
-                 : (!merge_paragraphs_ || !translation_toggle_)) ||
+                 : (!recognize_formula_ || !merge_paragraphs_ || !translation_toggle_)) ||
         !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this)) ||
         !SetWindowSubclass(text_, text_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
     appearance();
     return true;
 }
 
-void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, bool review, bool review_result,
+void OcrWindow::present(std::shared_ptr<const Image> image, Point anchor, int source_dpi, bool review, bool review_result,
                         std::optional<RecognitionResult> seed, bool translation_entry,
                         std::optional<ScreenshotTranslationReview> translation) {
     closing_ = false;
     const bool leaving_translation = std::exchange(screenshot_translation_entry_, translation_entry) && !translation_entry;
     text_flow_ = translation_entry ? OcrTextFlow::Paragraphs : preferred_flow_;
     anchor_ = anchor;
+    source_dpi_ = source_dpi > 0 ? source_dpi : monitor_dpi(anchor);
     review_result_ = review_result;
     review_when_ready_ = false;
     EnableWindow(review_, TRUE);
@@ -250,7 +270,7 @@ void OcrWindow::review_from(OcrWindow& compact) {
         if (!compact.remote_transcript_.empty())
             seed->remote = VisionResult{{TranslateStatus::Complete}, compact.remote_transcript_};
     }
-    present(compact.source_, compact.anchor_, true, false, std::move(seed));
+    present(compact.source_, compact.anchor_, compact.source_dpi_, true, false, std::move(seed));
     compact.close();
 }
 
@@ -266,7 +286,8 @@ void OcrWindow::appearance() {
     DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    for (auto control : {engine_label_, engine_, recognize_, source_label_, preview_, text_label_, merge_paragraphs_, text_, status_,
+    for (auto control : {engine_label_, engine_, recognize_, source_label_, preview_, pin_image_, recognize_formula_,
+                         text_label_, merge_paragraphs_, text_, status_,
                          copy_, copy_table_, codes_button_, review_, close_, pin_.control(), translation_toggle_,
                          from_label_, from_, swap_languages_, to_label_, to_, service_label_, services_, translate_, translation_label_,
                          translation_edit_, copy_translation_, read_source_, read_translation_, translation_settings_,
@@ -321,8 +342,19 @@ void OcrWindow::layout() {
     const int labels = edge + height + gap;
     const int top = labels + dip(24, dpi_);
     const int bottom = (footer_row ? footer : status_top) - gap;
-    place(source_label_, {edge, labels, middle - gap, top});
-    place(preview_, {edge, top, middle - gap, bottom});
+    const int source_right = middle - gap;
+    const int pin_width = std::min(dip(92, dpi_), source_right - edge);
+    const int latex_width = std::min(dip(74, dpi_), source_right - edge);
+    const bool stack = !formula && pin_width + gap + latex_width > source_right - edge;
+    const int action_top = bottom - height - (stack ? height + gap : 0);
+    place(source_label_, {edge, labels, source_right, top});
+    place(preview_, {edge, top, source_right, action_top - gap});
+    place(pin_image_, {edge, action_top, edge + pin_width, action_top + height});
+    if (!formula) {
+        const int latex_left = stack ? edge : edge + pin_width + gap;
+        const int latex_top = stack ? bottom - height : action_top;
+        place(recognize_formula_, {latex_left, latex_top, latex_left + latex_width, latex_top + height});
+    }
     int code_top = labels;
     if (formula) {
         const int preview_bottom = top + std::max(dip(35, dpi_), (bottom - top) * 2 / 5);
@@ -363,7 +395,7 @@ void OcrWindow::show_review() {
     }
     ShowWindow(review_, SW_HIDE);
     refresh_engines();
-    for (auto control : {engine_label_, engine_, recognize_, pin_.control(), source_label_, preview_, text_label_, text_, copy_})
+    for (auto control : {engine_label_, engine_, recognize_, pin_.control(), source_label_, preview_, pin_image_, text_label_, text_, copy_})
         ShowWindow(control, SW_SHOWNA);
     if (mode_ == OcrMode::Formula) {
         for (auto control : {formula_label_, formula_preview_, formula_format_label_, formula_format_}) ShowWindow(control, SW_SHOWNA);
@@ -376,6 +408,7 @@ void OcrWindow::show_review() {
         sync_text_flow_control();
         ShowWindow(merge_paragraphs_, SW_SHOWNA);
         ShowWindow(translation_toggle_, SW_SHOWNA);
+        ShowWindow(recognize_formula_, SW_SHOWNA);
     }
     if (table_ready_) {
         ShowWindow(copy_table_, SW_SHOWNA);
@@ -779,6 +812,15 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             case Button::Copy: copy_result(false); return 0;
             case Button::CopyTable: copy_table(); return 0;
             case Button::Codes: show_codes(); return 0;
+            case Button::PinImage: case Button::RecognizeFormula: {
+                const auto control = reinterpret_cast<HWND>(lp);
+                const auto action = LOWORD(wp) == Button::PinImage ? OcrImageAction::Pin : OcrImageAction::Formula;
+                if (reviewing_ && !closing_ && control == (action == OcrImageAction::Pin ? pin_image_ : recognize_formula_)) {
+                    if (!PostMessageW(host_, ocr_original_image_action, static_cast<WPARAM>(action), reinterpret_cast<LPARAM>(window_)))
+                        status(L"无法打开原图。", L"Couldn't open the source image.");
+                }
+                return 0;
+            }
             case Button::Review: request_review(); return 0;
             case Button::Recognize: recognize_again(); return 0;
             case Button::MergeParagraphs: toggle_text_flow(); return 0;

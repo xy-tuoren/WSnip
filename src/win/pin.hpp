@@ -16,6 +16,8 @@ public:
     using CopyImage = std::function<bool(const Image&, bool with_path)>;
     using GlowChanged = std::function<void(int)>;
     Pin(HWND host, Image image, const Preferences& preferences, Saved saved = {}, CopyImage copy_image = {}, GlowChanged glow_changed = {});
+    Pin(HWND host, std::shared_ptr<const Image> image, const Preferences& preferences,
+        Saved saved = {}, CopyImage copy_image = {}, GlowChanged glow_changed = {});
     ~Pin();
     struct CenterOnMonitor { Point anchor; int offset; };
     bool open(Rect captured, std::optional<int> source_dpi = {}, std::optional<CenterOnMonitor> centered = {});

@@ -61,7 +61,11 @@ bool prepare_preview(WindowSurface& surface, const Graphics& graphics, HWND wind
 } // namespace
 
 Pin::Pin(HWND host, Image image, const Preferences& preferences, Saved saved, CopyImage copy_image, GlowChanged glow_changed)
-    : host_(host), image_(std::make_shared<const Image>(std::move(image))), prefs_(preferences), saved_(std::move(saved)),
+    : Pin(host, std::make_shared<const Image>(std::move(image)), preferences, std::move(saved), std::move(copy_image), std::move(glow_changed)) {}
+
+Pin::Pin(HWND host, std::shared_ptr<const Image> image, const Preferences& preferences, Saved saved, CopyImage copy_image,
+         GlowChanged glow_changed)
+    : host_(host), image_(std::move(image)), prefs_(preferences), saved_(std::move(saved)),
       copy_image_(std::move(copy_image)), glow_changed_(std::move(glow_changed)), glow_percent_(preferences.pin_glow_percent) {}
 
 Pin::~Pin() {
@@ -73,7 +77,7 @@ Pin::~Pin() {
 }
 
 bool Pin::open(Rect captured, std::optional<int> source_dpi, std::optional<CenterOnMonitor> centered) {
-    if (image_->empty() || !graphics_.open()) return false;
+    if (!image_ || image_->empty() || !graphics_.open()) return false;
     source_dpi_ = source_dpi ? *source_dpi : capture_dpi(captured);
     WNDCLASSEXW cls{};
     cls.cbSize = sizeof(cls);

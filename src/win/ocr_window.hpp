@@ -19,6 +19,8 @@ namespace wsnip::win {
 
 inline constexpr UINT ocr_window_closed = WM_APP + 46;
 inline constexpr UINT ocr_translation_done = WM_APP + 74;
+inline constexpr UINT ocr_original_image_action = WM_APP + 26;
+enum class OcrImageAction { Pin, Formula };
 
 class OcrWindow {
 public:
@@ -29,7 +31,13 @@ public:
     static OcrReviewDecision presentation(const Preferences& prefs, const Image& image, Point anchor, bool alternate,
                                           OcrMode mode, int source_dpi = 0, bool scrolling_capture = false, bool force_copy = false);
     bool open(Image image, Point anchor, bool alternate, int source_dpi = 0, bool scrolling_capture = false, bool force_copy = false);
+    bool open(std::shared_ptr<const Image> image, Point anchor, bool alternate, int source_dpi,
+              bool scrolling_capture = false, bool force_copy = false);
     bool open_translation(Image image, Point anchor, std::optional<ScreenshotTranslationReview> seed = {});
+    bool open_translation(std::shared_ptr<const Image> image, Point anchor, std::optional<ScreenshotTranslationReview> seed,
+                          int source_dpi);
+    struct OriginalImage { std::shared_ptr<const Image> pixels; Point anchor; int dpi; };
+    std::optional<OriginalImage> original_image() const;
     void show_review();
     void review_from(OcrWindow& compact);
     bool route(MSG& message);
@@ -46,7 +54,8 @@ private:
     static constexpr int translation_minimum_height = 470;
     enum Button { Copy = 1, Review, Close, CopyTable, Codes, FormulaFormat, Engine, Recognize, PinWindow,
                   TranslationPane, Translate, CopyTranslation, TranslationFrom, TranslationTo, TranslationService,
-                  TranslationSettings, ReadSource, ReadTranslation, ResultService, ComparisonService, MergeParagraphs, SwapLanguages };
+                  TranslationSettings, ReadSource, ReadTranslation, ResultService, ComparisonService, MergeParagraphs,
+                  SwapLanguages, PinImage, RecognizeFormula };
     enum class SpeechPart { None, Source, Translation };
     enum class AutomaticTranslation { None, AfterRecognition, ReadyDefault, ReadySelected };
     struct RecognitionResult {
@@ -73,7 +82,7 @@ private:
     LRESULT message(UINT message, WPARAM wp, LPARAM lp);
     bool create(Point anchor);
     HWND create_child(const wchar_t* kind, const wchar_t* label, DWORD style, int id = 0, DWORD extended = 0);
-    void present(std::shared_ptr<const Image> image, Point anchor, bool review, bool review_result,
+    void present(std::shared_ptr<const Image> image, Point anchor, int source_dpi, bool review, bool review_result,
                  std::optional<RecognitionResult> seed = {}, bool translation_entry = false,
                  std::optional<ScreenshotTranslationReview> translation = {});
     void clear_result();
@@ -147,6 +156,8 @@ private:
     HWND recognize_{};
     HWND source_label_{};
     HWND preview_{};
+    HWND pin_image_{};
+    HWND recognize_formula_{};
     HWND text_label_{};
     HWND merge_paragraphs_{};
     HWND formula_label_{};
@@ -178,6 +189,7 @@ private:
     Rect drawn_;
     Rect placement_frame_;
     Point anchor_;
+    int source_dpi_{};
     Point preview_center_;
     std::vector<size_t> line_offsets_;
     std::wstring recognized_;
