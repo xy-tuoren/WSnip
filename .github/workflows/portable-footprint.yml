@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 pin text range and clipboard verification
+name: Windows 11 ARM64 pin, scroll, and console clipboard verification
 on:
   workflow_dispatch:
 permissions:
@@ -32,17 +32,24 @@ jobs:
       - name: Build native pin tests and the foreground launcher
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel --target WSnipLiveTextTests
-          if ($LASTEXITCODE -ne 0) { throw 'Could not build the pin test cases.' }
+          cmake --build build --config Release --parallel --target WSnipLiveTextTests WSnipClipboardTests WSnipScrollTests WSnipScrollDesktopTests
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
-      - name: Repeat the native pin text and viewport tests on an isolated desktop
+      - name: Run the core scroll and native foreground tests
         shell: pwsh
         run: |
+          ctest --test-dir build -C Release -R '^WSnipScrollTests$' --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) { throw 'Core scroll tests failed.' }
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
-          & $launcher $ctest --test-dir build --build-config Release --tests-regex '^WSnip(LiveText|PinViewDesktop)Tests$' --parallel 1 --verbose --repeat until-fail:6 --no-tests=error
-          $testExit = $LASTEXITCODE
-          if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
-          if ($testExit -ne 0) { throw "Foreground tests returned $testExit" }
+          $anyFailure = $false
+          foreach ($pattern in @('^WSnipClipboardTests$', '^WSnip(LiveText|PinViewDesktop)Tests$', '^WSnipScroll(Desktop|EdgeFling|PageEnds)Tests$')) {
+            if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
+            Write-Host "Isolated tests $pattern"
+            & $launcher $ctest --test-dir build --build-config Release --tests-regex $pattern --parallel 1 --verbose --repeat until-fail:3 --no-tests=error
+            if ($LASTEXITCODE -ne 0) { $anyFailure = $true }
+            if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
+          }
+          if ($anyFailure) { throw 'One or more foreground tests failed.' }

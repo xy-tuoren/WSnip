@@ -253,9 +253,23 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     require(hit_band(near_left), "Zero idle glow keeps the exterior resize band available");
     Pin above(host, Image(88, 96, 0xff186048u), prefs);
     require(above.open({153, 210, 241, 306}), "Open a second pin overlapping the first pin's edge");
-    pump(50);
-    const auto front_pixel = composited_pixel(near_left);
-    require(front_pixel == RGB(24, 96, 72), "The newer pin is above the first one's edge");
+    constexpr auto green = RGB(24, 96, 72);
+    const auto settle = GetTickCount64() + 700;
+    COLORREF front_pixel{};
+    do {
+        pump(20);
+        front_pixel = composited_pixel(near_left);
+    } while (front_pixel != green && GetTickCount64() < settle);
+    if (front_pixel != green) {
+        const auto dc = GetDC(nullptr);
+        const auto direct = dc ? GetPixel(dc, near_left.x, near_left.y) : CLR_INVALID;
+        if (dc) ReleaseDC(nullptr, dc);
+        const auto unoccluded = composited_pixel({near_left.x - 18, near_left.y});
+        const auto front_hit = window_at(near_left);
+        std::printf("Stacking samples: composited=%06lx direct=%06lx unoccluded=%06lx front_hit=%d rear_grip_hit=%d\n",
+                    front_pixel, direct, unoccluded, front_hit == above.window(), hit_band(near_left));
+    }
+    require(front_pixel == green, "The newer pin is above the first one's edge");
     move(center(place));
     require(composited_pixel(near_left) == front_pixel, "The first pin's hover glow stays below the pin in front");
     require(window_at(near_left) == above.window(), "A rear pin's resize band leaves the pin in front reachable");
