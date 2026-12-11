@@ -20,16 +20,21 @@ try {
     Copy-Item -Path "$PSScriptRoot\*" -Destination $work -Force
     Set-Location $work
     $env:WSNIP_DESKTOP_TESTS = '1'
-    $env:RUNNER_ENVIRONMENT = 'github-hosted'
-    $cases = @(Get-Content cases.json -Raw | ConvertFrom-Json)
-    if ($cases.Count -eq 0) { throw 'No tests in payload' }
+    # Windows PowerShell 5.1 emits a JSON array as one pipeline object.
+    $cases = ConvertFrom-Json -InputObject (Get-Content -LiteralPath 'cases.json' -Raw)
+    if (!$cases) { throw 'No tests in payload' }
+    $launcher = (Resolve-Path -LiteralPath 'WSnipCleanDesktop.exe').Path
     $results = [ordered]@{}
     foreach ($test in $cases) {
+        if ($test.name -isnot [string] -or $test.exe -isnot [string] -or $results.Contains($test.name)) {
+            throw 'Invalid test entry in cases.json'
+        }
         Remove-Item foreground-tests.log, stdout.log, stderr.log -ErrorAction SilentlyContinue
         $direct = $test.name -eq 'WSnipWindowCaptureTests'
         $exe = (Resolve-Path -LiteralPath $test.exe).Path
-        $runner = if ($direct) { $exe } else { (Resolve-Path 'WSnipCleanDesktop.exe').Path }
-        $arguments = if ($direct) { @($test.args) } else { @($exe) + @($test.args) }
+        $runner = if ($direct) { $exe } else { $launcher }
+        $arguments = @($test.args | Where-Object { $_ -ne $null })
+        if (!$direct) { $arguments = @('--test-desktop', $exe) + $arguments }
         $options = @{ FilePath = $runner; PassThru = $true; RedirectStandardOutput = 'stdout.log'; RedirectStandardError = 'stderr.log'; WindowStyle = 'Hidden' }
         if ($arguments.Count -gt 0) { $options.ArgumentList = $arguments }
         Write-Report "Begin $($test.name)"
@@ -51,6 +56,7 @@ try {
     Write-Report 'WSNIP_CLIENT_RESULT=0'
 } catch {
     Write-Report $_.ToString()
+    Write-Report $_.ScriptStackTrace
     Write-Report 'WSNIP_CLIENT_RESULT=1'
 } finally {
     $serial.Dispose()
