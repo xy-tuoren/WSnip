@@ -130,6 +130,9 @@ DesktopDuplication::State DesktopDuplication::read(Image& image, bool force, Dup
     } lease{*duplication_.Get()};
     if (pointer) update_pointer(*pointer, info);
     if (info.LastMouseUpdateTime.QuadPart) separate_cursor_ = info.PointerPosition.Visible != FALSE;
+    // A pointer-only update can arrive before the driver has a desktop image.
+    // Fall back to a screen read instead of seeding the session with a black frame.
+    if (!has_image_ && !info.LastPresentTime.QuadPart) return State::Unavailable;
     if (has_image_ && !force && (!info.LastPresentTime.QuadPart || !intersects_update(info.TotalMetadataBufferSize)))
         return State::Unchanged;
     // Some display drivers compose the pointer into the desktop texture. Switch to GDI before using that frame.
