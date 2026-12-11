@@ -520,4 +520,12 @@ Windows 10 x64 用 1920 × 640 的合成视口测试普通短滚，每轮测 96 
 
 ### ARM64 贴图划词与历史预览
 
-在 Windows 11 Enterprise ARM64（26200）隔离前台桌面上，普通贴图和透明贴图的跨行选取、键盘扩选、复制、辅助功能值、拖移和关闭手势，以及历史预览的缩放对位、范围复制与换图后重新选词，均连续通过三轮。叠放检查中鼠标命中前方贴图，GDI 和 DXGI 采到的仍是背景色。贴图叠放像素仍待查验。[ARM64 复测](https://github.com/xy-tuoren/WSnip/actions/runs/48863200542)
+在 Windows 11 Enterprise ARM64（26200）隔离前台桌面上，普通贴图和透明贴图的跨行选取、键盘扩选、复制、辅助功能值、拖移和关闭手势，以及历史预览的缩放对位、范围复制与换图后重新选词，均连续通过三轮。这一轮叠放检查中鼠标命中前方贴图，GDI 和 DXGI 采到的仍是背景色。随后定位并修复了[普通贴图首次显示与叠放](#普通贴图首次显示与叠放)的问题。[ARM64 复测](https://github.com/xy-tuoren/WSnip/actions/runs/48863200542)
+
+### 普通贴图首次显示与叠放
+
+Windows 11 Enterprise ARM64（26200）上，有效的窗口命中与 `EndDraw` 成功返回仍会伴随首帧空白。对照测试把 Direct2D 目标移到窗口显示后创建，前方贴图随即合成出预期的颜色。修复在 `d402f7e`，前台用例核对两张贴图叠放、后方光晕、圆角外沿缩放和穿透。[ARM64 绘制对照](https://github.com/xy-tuoren/WSnip/actions/runs/48865229558)
+
+在 Windows 11 Enterprise ARM64（26200）和 Windows 10 x64（19045）的隔离前台桌面上，各连续通过三轮。用例同时核对普通和透明贴图划词、历史预览、便签贴图、按显示器缩放、适屏、透明度、原图复制与重开标注和裁剪。x64 默认桌面重复运行时有一轮测试宿主未获得前台，隔离桌面提供了可复现的输入环境。[ARM64 两组回归](https://github.com/xy-tuoren/WSnip/actions/runs/48866526712)
+
+`d402f7e` 的 Windows 常规 CI 在 x64 和 ARM64 各通过 17 项，前台组各有 21 项按默认配置跳过。两份便携 ZIP 已核对 SHA-256、PE 架构和许可证，x64 为 1.86 MiB，ARM64 为 1.73 MiB。[含修复的便携包](https://github.com/xy-tuoren/WSnip/actions/runs/48867697697)
