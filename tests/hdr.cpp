@@ -151,7 +151,12 @@ float fixture_sdr_white(HMONITOR monitor, Rect bounds, Point white_patch) {
     constexpr float reference = 10.0f;
     const Rect sample{white_patch.x, white_patch.y, white_patch.x + 1, white_patch.y + 1};
     Image measured(1, 1);
-    if (!capture_hdr_display({monitor, bounds, reference}, sample, measured, GetTickCount64() + 450)) return 0;
+    const DWORD budget = GetEnvironmentVariableW(L"WSNIP_HDR_PROBE_EXTENDED", nullptr, 0) ? 1500 : 450;
+    const auto start = GetTickCount64();
+    const bool received = capture_hdr_display({monitor, bounds, reference}, sample, measured, start + budget);
+    std::printf("Reference white: received=%d budget=%lu elapsed=%llu pixel=%08x\n",
+                received, budget, GetTickCount64() - start, measured.row(0)[0]);
+    if (!received) return 0;
     const auto pixel = measured.row(0)[0];
     const auto channel = pixel & 0xff;
     if (channel == 0 || channel == 255 || pixel != (0xff000000u | channel * 0x010101u)) return 0;
@@ -242,7 +247,7 @@ bool test_recording_stream(HdrDisplay display, Rect region, HWND fixture) {
         require(check_recording_output(first, second), "HDR-to-SDR GIF or MP4 did not preserve the two frames");
 }
 
-int test_desktop() {
+int test_desktop(bool white_only) {
     if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (!require(SUCCEEDED(OleInitialize(nullptr)), "Could not initialize the desktop test STA")) return 2;
@@ -284,6 +289,7 @@ int test_desktop() {
                                               : displays.front().sdr_white;
     if (!require(paper_white > 0, "FP16 reference white could not be measured")) return 2;
     std::printf("FP16 reference white %.1f nits\n", static_cast<double>(paper_white) * 80.0);
+    if (white_only) return 0;
     const HdrDisplay display{monitor, bounds, paper_white};
     // Force the FP16 path even on SDR hardware. Resolve its crop relative to the
     // display, and leave a negative-offset area unmodified next to it.
@@ -322,7 +328,8 @@ int test_desktop() {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc == 2 && std::wstring_view(argv[1]) == L"--desktop") return test_desktop();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--desktop") return test_desktop(false);
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--desktop-white-probe") return test_desktop(true);
     if (argc == 3) {
         const auto command = std::wstring(argv[1]) + L" " + argv[2];
         if (const auto capture = run_capture_worker(command)) return *capture;

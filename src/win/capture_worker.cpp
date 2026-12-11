@@ -5,6 +5,7 @@
 #include "win/window_capture_frame.hpp"
 #include "win/worker_process.hpp"
 
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -47,7 +48,12 @@ View isolate_capture(SharedCapture& transfer, std::stop_token stop) {
 
     std::memcpy(view.get(), &transfer, sizeof(transfer));
     // Windows Graphics Capture can retain a compositor handle in the process.
-    if (run_isolated_worker(current_executable(), worker_flag, mapping.get(), stop, transfer.deadline) != 0) return {};
+    const auto start = GetTickCount64();
+    const auto status = run_isolated_worker(current_executable(), worker_flag, mapping.get(), stop, transfer.deadline);
+    if (status != 0) {
+        std::fprintf(stderr, "Probe isolated worker: status=%lu elapsed=%llu\n", status, GetTickCount64() - start);
+        return {};
+    }
 
     std::memcpy(&transfer, view.get(), sizeof(transfer));
     const auto count = capture_pixel_count(transfer.bounds);
