@@ -182,7 +182,14 @@ bool contains(HWND window, std::wstring_view value) {
     return window && content(FindWindowExW(window, nullptr, L"Edit", nullptr)).find(value) != std::wstring::npos;
 }
 
-HWND theme_button(HWND window) { return FindWindowExW(window, nullptr, L"BUTTON", L"Dark mode"); }
+HWND theme_button(HWND window) {
+    // FindWindowEx only sees the window-manager caption across processes.
+    for (auto button = FindWindowExW(window, nullptr, L"Button", nullptr); button;
+         button = FindWindowExW(window, button, L"Button", nullptr)) {
+        if (content(button) == L"Dark mode") return button;
+    }
+    return nullptr;
+}
 
 void press(WORD vk) {
     INPUT events[2]{};
@@ -258,7 +265,10 @@ void tab_to(HWND window, HWND button) {
 void check_result(HWND window, ContrastTheme& theme, const char* caption) {
     check(window && GetForegroundWindow() == window, "Keep the result window in the foreground");
     const auto toggle = theme_button(window);
-    check(toggle && is_dark(toggle), "The open window uses the saved dark appearance");
+    std::printf("%s appearance control: present=%d enabled=%d checked=%d\n", caption, toggle != nullptr,
+                IsWindowEnabled(toggle) != FALSE, is_dark(toggle));
+    check(toggle, "Find the result window's Dark mode control");
+    check(is_dark(toggle), "The open window uses the saved dark appearance");
     const HWND editor = FindWindowExW(window, nullptr, L"EDIT", nullptr);
     check(editor, "Find the native result text field");
     const auto original = content(editor);
