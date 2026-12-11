@@ -1,4 +1,4 @@
-name: Windows 11 portable footprint
+name: Windows 11 ARM64 isolated desktop probe
 on:
   workflow_dispatch:
     inputs:
@@ -34,6 +34,31 @@ jobs:
           gh run download $env:WINDOWS_RUN --repo $repo --name WSnip-windows-ARM64 --dir portable
           if ($LASTEXITCODE -ne 0) { throw 'Could not download the ARM64 portable.' }
           Write-Host "WSnip build=$($run.html_url) commit=$($run.head_sha)"
-      - name: Measure the tray and open five scrolling selections
+      - name: Build the ARM64 desktop probe
         shell: pwsh
-        run: ./scripts/Measure-PortableIdle.ps1 -Executable portable/WSnip.exe
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[18,19)' -property installationPath
+          if (-not $vs) { throw 'Visual Studio 2026 was not found' }
+          $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+          & $cmake -S tests/probe-scroll-save -B probe-build -G 'Visual Studio 18 2026' -A ARM64
+          if ($LASTEXITCODE -ne 0) { throw 'Could not configure the test executable.' }
+          & $cmake --build probe-build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the test executable.' }
+      - name: Save a folded-back capture from the downloaded portable
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host "Windows $($os.Caption) build=$($os.BuildNumber) arch=$([Runtime.InteropServices.RuntimeInformation]::OSArchitecture) session=$((Get-Process -Id $PID).SessionId)"
+          if ([int]$os.BuildNumber -lt 22000 -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') {
+            throw 'This verification requires native Windows 11 ARM64.'
+          }
+          $runner = (Resolve-Path 'probe-build/Release/WSnipCleanDesktop.exe').Path
+          $probe = (Resolve-Path 'probe-build/Release/WSnipScrollSaveProbe.exe').Path
+          Push-Location portable
+          try {
+            & $runner $probe
+            $probeExit = $LASTEXITCODE
+            if (Test-Path portable-check.log) { Get-Content -LiteralPath portable-check.log }
+            if ($probeExit -ne 0) { throw "Portable scroll save probe returned $probeExit" }
+          } finally { Pop-Location }
