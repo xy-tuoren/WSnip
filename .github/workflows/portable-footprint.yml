@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 scroll capture comparison
+name: Windows 11 ARM64 page edge regression
 on:
   workflow_dispatch:
 permissions:
@@ -36,7 +36,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the scroll test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
-      - name: Compare both capture sources on the same runner
+      - name: Check pending export and confirmed edges
         shell: pwsh
         run: |
           ctest --test-dir build --build-config Release --tests-regex '^WSnipScrollTests$' --output-on-failure --no-tests=error
@@ -44,18 +44,7 @@ jobs:
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
-          $tests = '^WSnip(Scroll|IdleRefresh|StickyDirectory|FoldbackDirectory|BoundedDirectory|AutoScroll|WheelDirection|PageEnds|ScrollGuidance)DesktopTests$'
-          $results = @{}
-          foreach ($mode in @('DXGI', 'GDI')) {
-            if ($mode -eq 'GDI') { $env:WSNIP_TEST_SCROLL_GDI = '1' }
-            Write-Host "::group::$mode scrolling regression"
-            & $launcher $ctest --test-dir build --build-config Release --tests-regex $tests --parallel 1 --verbose --no-tests=error
-            $results[$mode] = $LASTEXITCODE
-            if (Test-Path -LiteralPath foreground-tests.log) {
-              Move-Item -LiteralPath foreground-tests.log -Destination "foreground-$mode.log"
-              Get-Content -LiteralPath "foreground-$mode.log"
-            }
-            Write-Host '::endgroup::'
-          }
-          Write-Host "DXGI exit code $($results['DXGI']). GDI exit code $($results['GDI'])."
-          if ($results['DXGI'] -ne 0 -or $results['GDI'] -ne 0) { throw 'At least one backend missed foreground checks.' }
+          & $launcher $ctest --test-dir build --build-config Release --tests-regex '^WSnipPageEndsDesktopTests$' --parallel 1 --verbose --no-tests=error
+          $testExit = $LASTEXITCODE
+          if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
+          if ($testExit -ne 0) { throw "Foreground tests returned $testExit" }

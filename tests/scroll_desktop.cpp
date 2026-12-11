@@ -374,7 +374,8 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     }
     constexpr int crop_first = strip_top - edge_header, crop_end = crop_first + strip_height;
     const int first = top ? 0 : article.lowest + crop_first;
-    const int end = top ? start + crop_end : mode == PageEnd::EarlyExport ? article.scroll_end + crop_end : article.pixels.height();
+    // An export requested during the final outward gesture keeps the confirmed end rows.
+    const int end = top ? start + crop_end : article.pixels.height();
     const auto expected = article.pixels.crop({0, first, width, end});
     const auto result = pin(shot, article, selected);
     if (result.bounds() != expected.bounds())
