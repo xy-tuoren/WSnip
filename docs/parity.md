@@ -550,6 +550,20 @@ FP16 定点复测使用 Windows 11 ARM64 隔离输入桌面。原先 450 毫秒�
 
 八轮反向滚轮定点复测通过三轮。三轮导出漏掉了折返点的像素，纵向少了开头的 24 行，横向少了开头的 30 列。另两轮停在模拟手动输入校验。把完整滚轮路径的画面交给核心拼接器时，折返点逐像素一致。省略折返点画面可重放相同的缺失范围。方向确认前改为单次滚轮探测，避免前一轮画面还未采到就继续向反方向滚动。核心长截图测试和 ASan／UBSan 检查通过。
 
+修复提交 `0663356` 在 Windows 10 x64（19045）通过全部 22 项交互桌面测试。Windows 11 ARM64 同等源码在八轮定点回归中通过七轮。通过的各轮均完成纵横向反转、方向记忆和手动接管，导出像素全部吻合。剩余一轮在横向模拟回拨接管阶段提前结束。[ARM64 定点回归](https://github.com/xy-tuoren/WSnip/actions/runs/48882028689)
+
+`0663356` 在 Windows 11 ARM64 的完整前台回归通过 21 项。首次纵向和横向反转、两轴手动接管以及纵向记忆方向均逐像素通过。最后一个横向记忆方向用例到达预期页末，导出像素校验失败。[ARM64 完整前台回归](https://github.com/xy-tuoren/WSnip/actions/runs/48882788165)
+
+回拨接管夹具在单独的输入桌面比较两种 `SendInput` 调用方式。独立线程发送通过 8/8 轮。改为从窗口线程直接发送时通过 6/8 轮，两次横向回拨都停在自动状态，测试用独立钩子未观察到标记的回拨事件。夹具继续使用独立线程。物理滚轮和触控板待实测。[输入送达诊断](https://github.com/xy-tuoren/WSnip/actions/runs/48883693157)
+
+在 10 个独立的 Windows 11 ARM64 输入桌面上单独复测横向长截图，首次反转与记忆方向各 10 次，两个场景的 20 次导出均逐像素吻合。[横向采样诊断](https://github.com/xy-tuoren/WSnip/actions/runs/48884751268)
+
+### `0663356` 的便携包和托盘占用
+
+两架构各通过 17 项常规测试。x64 ZIP 为 1.86 MiB，ARM64 ZIP 为 1.73 MiB，两包均已核对 SHA-256、PE 架构和许可证。[双架构便携包](https://github.com/xy-tuoren/WSnip/actions/runs/48882788065)
+
+托盘待机 24 秒后，Windows 11 ARM64（26200）的私有工作集为 1.22 MiB，总工作集为 12.66 MiB。Windows 10 x64（19045）分别为 1.41 MiB 和 9.65 MiB。两边采样窗口内的进程 CPU 时间均无增量。Windows 10 x64 的截图热键到覆盖层获得焦点测了 20 次，中位数 96 ms，P95 为 126 ms。[ARM64 待机记录](https://github.com/xy-tuoren/WSnip/actions/runs/48884608789)
+
 ### `8b5d63b` 的便携包和托盘占用
 
 x64 和 ARM64 各通过 17 项常规测试，默认构建流程各跳过 22 项前台用例。两架构的独立离线翻译任务也通过。x64 ZIP 为 1.86 MiB，ARM64 ZIP 为 1.73 MiB。两包均核对了 SHA-256、PE 架构和许可证。[Windows 便携包](https://github.com/xy-tuoren/WSnip/actions/runs/48874086669) · [离线翻译验证](https://github.com/xy-tuoren/WSnip/actions/runs/48874086608)
