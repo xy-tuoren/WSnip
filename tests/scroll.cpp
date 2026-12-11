@@ -313,6 +313,9 @@ void short_selection_context() {
     for (int y = selected.top; y < selected.bottom; ++y) std::copy_n(original.row(y), selected.width(), other.row(y));
     require(blocked.ingest_capture(std::move(other), selected) == ScrollStep::Unchanged && !blocked.can_undo(),
             "motion confined to neighboring panes does not append");
+    require(blocked.ingest_capture(frame(605), selected) == ScrollStep::Extended && blocked.position() == 205,
+            "verify the first long move after the selected rows finish repainting");
+    check_image(blocked.finish(), expected(400, 605), "bridge the first long move with the fully composed frames");
     ScrollStitcher altered;
     altered.ingest_capture(original, selected);
     other = frame(605);

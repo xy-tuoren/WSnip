@@ -97,9 +97,11 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
     const bool same_geometry = context_ && context_->position == position_;
     const auto prior_position = position_;
     const bool prior_aligned = edge_aligned_;
+    const bool can_verify_context = same_geometry && !fixed_.top && !fixed_.bottom && floating_overlays_.empty();
+    const bool same_selection = can_verify_context &&
+        equal_rows(context_->image.row(selected.top), pixels.row(0), selected.width() * selected.height());
     std::optional<scroll_detail::ContextTravel> travel;
-    if (same_geometry && !fixed_.top && !fixed_.bottom && floating_overlays_.empty() &&
-        !equal_rows(context_->image.row(selected.top), pixels.row(0), selected.width() * selected.height())) {
+    if (can_verify_context && !same_selection) {
         if (const auto insets = panels_.context_insets(context_->image, selected, position_)) {
             bool unresolved = false;
             if (!insets->left && !insets->right)
@@ -114,6 +116,9 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
     const auto step = travel ? commit(Frame(std::move(pixels)), position_ + travel->dy, nullptr, &*travel, &capture)
                              : ingest_selection(std::move(pixels), same_geometry ? &capture : nullptr);
     note_edge_alignment(step);
+    // On the first wheel, rows outside the selection may repaint first. Keep
+    // the starting context until the selected rows confirm an actual move.
+    if (same_selection && !has_scrolled_ && (step == ScrollStep::Unchanged || step == ScrollStep::Revisited)) return step;
     if (step != ScrollStep::LostOverlap && step != ScrollStep::Limit) {
         if (travel) lost_.reset();
         const auto gutters = travel ? travel->gutters : same_geometry && step == ScrollStep::Unchanged

@@ -601,3 +601,15 @@ x64 和 ARM64 各通过 17 项常规测试，默认构建流程各跳过 22 项�
 运行上述便携包，托盘待机 24 秒后，Windows 11 Enterprise ARM64（26200）的私有工作集为 1.28 MiB，总工作集为 13.23 MiB。Windows 10 x64（19045）分别为 1.43 MiB 和 9.66 MiB。两边的进程 CPU 累计时间均无增量。连续开关五次长截图选区并静置 30 秒后，私有工作集分别为 2.45 MiB 和 3.03 MiB。[ARM64 待机实测](https://github.com/xy-tuoren/WSnip/actions/runs/48876293140)
 
 `e90a5d0` 的常规 Windows 构建也在 x64 和 ARM64 上通过。两份便携 ZIP 各为 1.86 MiB 和 1.73 MiB，均已核对 SHA-256、PE 架构和许可证。[便携包](https://github.com/xy-tuoren/WSnip/actions/runs/48877986582)
+
+### 窄选区首次快滚
+
+固定顶栏或底栏的光标闪烁时，正文逐像素相同的帧保持原有对齐。侧栏补色按整张长图的连续区间判断，保留孤立的 1–3 行采集像素。Windows 10 x64（19045）的桌面回归导出 40 张长图，均逐像素一致。
+
+外围先刷新而选区内仍相同时，保留首次滚动前的对齐参照。新增回放覆盖外围先移动、选区后重绘的 205 px 快滚，检查最终拼接像素。核心测试通过 ASan、UBSan 和 Windows 10 x64。Windows 10 x64 前台的折返、动态遮挡、贴边快滚及页边四组回归共核对 27 次导出，像素全部吻合。
+
+### `f997653` 的试用包和托盘占用
+
+两架构各通过 17 项常规测试。x64 ZIP 为 1.86 MiB，ARM64 ZIP 为 1.73 MiB，均已核对 SHA-256、PE 架构和许可证。[双架构便携包](https://github.com/xy-tuoren/WSnip/actions/runs/48897415399)
+
+同一版本待机 24 秒后，Windows 10 x64（19045）的私有工作集为 1.43 MiB，总工作集为 9.66 MiB。Windows 11 ARM64（26200）的私有工作集为 1.78 MiB，总工作集为 14.82 MiB。两边采样期间的进程 CPU 时间均无增量。[ARM64 待机实测](https://github.com/xy-tuoren/WSnip/actions/runs/48900181030)
