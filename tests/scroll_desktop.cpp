@@ -35,7 +35,7 @@ template<class Predicate> bool await(Predicate ready, int timeout_ms) {
     return ready();
 }
 
-enum class WheelPage { Off, Smooth, Detents, PageJump };
+enum class WheelPage { Off, Smooth, Detents, PageJump, Inverted, Takeover };
 
 struct Article {
     Image pixels = scroll_fixture::article(width, 1700, 1337);
@@ -46,12 +46,13 @@ struct Article {
 
     WheelPage wheel{WheelPage::Off};
     bool horizontal{}, jumped{}, awaiting_reverse{};
-    int scroll_end{}, before_jump{}, partial{}, full{}, reverse{}, wrong_axis{};
+    int scroll_end{}, before_jump{}, partial{}, full{}, reverse{}, wrong_axis{}, lowest{};
 
     void wheel_input(HWND window, UINT message, int delta) {
         if (horizontal != (message == WM_MOUSEHWHEEL)) { ++wrong_axis; return; }
-        const int forward = horizontal ? delta : -delta;
-        if (forward < 0) ++reverse;
+        const int requested = horizontal ? delta : -delta;
+        if (requested < 0) ++reverse;
+        const int forward = wheel == WheelPage::Inverted ? -requested : requested;
         if (std::abs(delta) < WHEEL_DELTA) ++partial;
         else ++full;
         if (wheel == WheelPage::Detents && std::abs(delta) < WHEEL_DELTA) return;
@@ -67,6 +68,7 @@ struct Article {
         } else {
             position = std::clamp(position + (wheel == WheelPage::Detents ? forward / WHEEL_DELTA * 48 : forward), 0, scroll_end);
         }
+        lowest = std::min(lowest, position);
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
     }
 
@@ -298,12 +300,45 @@ void run_guidance(HWND window, Article& article, Point corner, bool horizontal, 
                 actual.width(), actual.height());
 }
 
-void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel) {
+void user_wheel(bool horizontal, int forward) {
+    INPUT input{}; // Deliberately untagged, like an external wheel or accessibility tool.
+    input.type = INPUT_MOUSE;
+    input.mi.dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
+    input.mi.mouseData = static_cast<DWORD>(horizontal ? forward : -forward);
+    require(SendInput(1, &input, sizeof(input)) == 1, "deliver an external wheel to the source");
+}
+
+void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
+    require(await([&] { return article.position == article.scroll_end; }, 5000), "reach a stable viewport before takeover");
+    pump(220); // Let the sampler publish the last strip while Auto is still active.
+    user_wheel(!article.horizontal, -WHEEL_DELTA);
+    require(await([&] { return article.wrong_axis == 1; }, 750), "the original window receives the cross-axis wheel");
+    const int full = article.full;
+    user_wheel(article.horizontal, WHEEL_DELTA);
+    require(await([&] { return article.full > full; }, 750), "the source receives a forward manual wheel");
+    pump(80);
+    require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "cross-axis and forward wheels leave Auto running");
+    const int reverse = article.reverse;
+    user_wheel(article.horizontal, -60);
+    require(await([&] { return FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll") == automatic &&
+                               article.reverse == reverse + 1 && article.position == article.scroll_end - 60; }, 1000),
+            "the back gesture reaches the original window and returns Auto to manual");
+    const int at_stop = article.partial + article.full;
+    pump(1650);
+    require(article.partial + article.full == at_stop, "no automatic input after takeover");
+    user_wheel(article.horizontal, 20);
+    require(await([&] { return article.position == article.scroll_end - 40; }, 750), "manual scrolling continues in the same capture");
+    SendMessageW(automatic, BM_CLICK, 0, 0);
+    require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "can restart Auto and export while it is running");
+}
+
+void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel, bool horizontal, bool remembered = false) {
     article = {};
     article.wheel = wheel;
-    article.horizontal = wheel == WheelPage::Detents;
-    article.scroll_end = wheel == WheelPage::PageJump ? 814 : 391;
-    article.position = 0;
+    article.horizontal = horizontal;
+    article.scroll_end = wheel == WheelPage::PageJump ? 814 : wheel == WheelPage::Takeover ? 160 : 391;
+    const int start = wheel == WheelPage::Inverted && !remembered ? 132 : 0;
+    article.lowest = article.position = start;
     article.pixels = article.horizontal ? transpose(scroll_fixture::article(height, width + article.scroll_end, 9876))
                                         : scroll_fixture::article(width, height + article.scroll_end, 9876);
     constexpr Rect local{16, 150, width - 16, 370};
@@ -331,7 +366,7 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel)
         require(await([&] { return IsWindowEnabled(automatic); }, 4000), "wait for the first horizontal frame");
     }
     SendMessageW(automatic, BM_CLICK, 0, 0);
-    if (!await([&] { return article.position > 0; }, 4000)) {
+    if (!await([&] { return article.position != start; }, 4000)) {
         const auto cursor = screen_cursor();
         const auto focus = GetAncestor(GetForegroundWindow(), GA_ROOT);
         std::printf("No motion: target foreground %d, controls foreground %d, pointer inside %d, hit target %d, "
@@ -359,11 +394,20 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel)
         require(await([&] { return status_starts_with(shot.window(), L"Finding the last aligned area"); }, 4000), "show automatic overlap recovery");
         require(IsWindowEnabled(automatic), "pause remains available during recovery");
     }
-    require(await([&] { return status_starts_with(shot.window(), L"End of page"); }, 16000), "stop at the end of the test page");
-    require(article.position == article.scroll_end && !article.wrong_axis && article.partial > 0, "reach the actual document end on the requested axis");
-    require(wheel != WheelPage::Detents || article.full > 1, "retry a control that only accepts whole detents");
-    require(wheel == WheelPage::PageJump ? article.reverse > 0 && !article.awaiting_reverse : article.reverse == 0,
-            "reverse wheel input only when the viewport genuinely lost overlap");
+    if (wheel == WheelPage::Takeover) {
+        verify_takeover(shot, article, automatic);
+    } else {
+        require(await([&] { return status_starts_with(shot.window(), L"End of page"); }, 16000), "stop at the end of the test page");
+        require(article.position == article.scroll_end && !article.wrong_axis && article.partial > 0, "reach the actual document end on the requested axis");
+        if (wheel == WheelPage::Inverted) {
+            require(article.reverse > 0 && (remembered || article.lowest < start), "verify inverted direction by following a prepend through to the end");
+            if (remembered) require(article.reverse == article.partial + article.full, "use the confirmed direction from the first wheel of the new capture");
+        } else {
+            require(wheel != WheelPage::Detents || article.full > 1, "retry a control that only accepts whole detents");
+            require(wheel == WheelPage::PageJump ? article.reverse > 0 && !article.awaiting_reverse : article.reverse == 0,
+                    "reverse wheel input only when the viewport genuinely lost overlap");
+        }
+    }
     if (wheel == WheelPage::PageJump) {
         // A popover covers the known last viewport after Auto has stopped. Dismissing it must
         // acknowledge the recovered pixels even though neither position nor image size changed.
@@ -378,15 +422,23 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel)
                 "recovering the identical last viewport clears the old end-of-page message");
     }
     auto span = local;
-    if (article.horizontal) span.right += article.scroll_end;
-    else span.bottom += article.scroll_end;
+    if (article.horizontal) { span.left += article.lowest; span.right += article.scroll_end; }
+    else { span.top += article.lowest; span.bottom += article.scroll_end; }
     const auto expected = article.pixels.crop(span);
     const auto actual = pin(shot, article, region);
     require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
             "auto-scroll export matches every source pixel");
-    std::printf("%s: %d partial, %d whole, %d reverse wheel messages, %d x %d, zero differing pixels\n",
-                wheel == WheelPage::PageJump ? "Recovered page jump" : article.horizontal ? "Horizontal whole-detent control" : "Vertical with pointer pause",
-                article.partial, article.full, article.reverse, actual.width(), actual.height());
+    const int at_export = article.partial + article.full;
+    pump(220);
+    require(article.partial + article.full == at_export, "no automatic input after export");
+    const char* scenario = "pointer pause";
+    if (wheel == WheelPage::PageJump) scenario = "recovered page jump";
+    if (wheel == WheelPage::Detents) scenario = "whole-detent control";
+    if (wheel == WheelPage::Takeover) scenario = "manual takeover";
+    if (wheel == WheelPage::Inverted) scenario = remembered ? "remembered direction" : "inverted control";
+    std::printf("%s %s: %d partial, %d whole, %d reverse wheel messages, %d x %d, zero differing pixels\n",
+                horizontal ? "Horizontal" : "Vertical", scenario, article.partial, article.full, article.reverse,
+                actual.width(), actual.height());
 }
 } // namespace
 
@@ -403,7 +455,8 @@ int main(int argc, char** argv) {
     if (!RegisterClassW(&cls)) return 1;
     Article article;
     const int x = work.left + (work.width() - width) / 2, y = work.top + (work.height() - height) / 2;
-    const bool automatic = argc == 2 && std::string_view(argv[1]) == "--auto-scroll";
+    const bool direction = argc == 2 && std::string_view(argv[1]) == "--wheel-direction";
+    const bool automatic = direction || (argc == 2 && std::string_view(argv[1]) == "--auto-scroll");
     const bool guidance = argc == 2 && std::string_view(argv[1]) == "--pause-guidance";
     const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | (automatic ? 0u : WS_EX_NOACTIVATE);
     const auto window = CreateWindowExW(style, cls.lpszClassName, L"Scroll test",
@@ -416,8 +469,13 @@ int main(int argc, char** argv) {
         if (guidance) {
             for (bool horizontal : {false, true}) for (bool prepend : {false, true})
                 run_guidance(window, article, {x, y}, horizontal, prepend);
+        } else if (direction) {
+            for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Takeover, horizontal);
+            for (bool remembered : {false, true}) for (bool horizontal : {false, true})
+                run_automatic(window, article, {x, y}, WheelPage::Inverted, horizontal, remembered);
         } else if (automatic) {
-            for (auto wheel : {WheelPage::Smooth, WheelPage::Detents, WheelPage::PageJump}) run_automatic(window, article, {x, y}, wheel);
+            for (auto wheel : {WheelPage::Smooth, WheelPage::Detents, WheelPage::PageJump})
+                run_automatic(window, article, {x, y}, wheel, wheel == WheelPage::Detents);
         } else {
             pump(120);
             const int top = y + (height - 84) / 2;

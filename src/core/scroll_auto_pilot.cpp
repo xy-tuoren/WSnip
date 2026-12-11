@@ -10,9 +10,9 @@ constexpr uint64_t settle_ms = 250, quiet_ms = 180, max_settle_ms = 1200;
 constexpr uint64_t loss_settle_ms = 800, recovery_ms = 1500, idle_ms = 1500;
 }
 
-ScrollAutoPilot::ScrollAutoPilot(int viewport, int dpi, int position)
+ScrollAutoPilot::ScrollAutoPilot(int viewport, int dpi, int position, bool reversed)
     : viewport_(std::max(1, viewport)), pixels_per_unit_(0.4 * std::max(96, dpi) / 96.0),
-      position_(position), step_start_(position) {
+      position_(position), step_start_(position), reversed_(reversed) {
     begin_forward(units(0.25));
 }
 
@@ -37,7 +37,7 @@ void ScrollAutoPilot::settle(uint64_t now) {
     since_ = now;
 }
 
-void ScrollAutoPilot::observe(uint64_t now, int position, bool lost) {
+void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::optional<ScrollEdge> growth) {
     if (end_ != AutoScrollEnd::None) return;
     if (lost) {
         if (!lost_) { lost_ = true; settle(now); }
@@ -47,6 +47,15 @@ void ScrollAutoPilot::observe(uint64_t now, int position, bool lost) {
         position_ = position;
         last_motion_ = now;
         moved_ = ever_moved_ = true;
+    }
+    // A revisit or a strip exposed by our recovery wheel is not evidence about a forward step.
+    if (growth && !direction_confirmed_ && sent_ && !lost_ &&
+        (phase_ == Phase::Forward || phase_ == Phase::Settle)) {
+        direction_confirmed_ = true;
+        if (*growth == ScrollEdge::Start) {
+            reversed_ = !reversed_;
+            settle(now); // Let any already delivered input settle before changing direction.
+        }
     }
     if (!lost_) return;
     lost_ = false;
@@ -70,7 +79,7 @@ int ScrollAutoPilot::next(uint64_t now) {
         remaining_ -= delta;
         sent_ += delta;
         if (!remaining_) settle(now);
-        return delta;
+        return reversed_ ? -delta : delta;
     }
     case Phase::Settle: {
         const auto elapsed = now - since_;
@@ -110,7 +119,7 @@ int ScrollAutoPilot::next(uint64_t now) {
         const int delta = std::min(remaining_, chunk());
         remaining_ -= delta;
         if (!remaining_) { phase_ = Phase::Await; since_ = now; }
-        return -delta;
+        return reversed_ ? delta : -delta;
     }
     case Phase::Await:
         if (now - since_ >= recovery_ms) {

@@ -2,16 +2,12 @@
 
 #include "core/scroll_context.hpp"
 #include "core/scroll_panels.hpp"
+#include "core/scroll_types.hpp"
 
 #include <deque>
 #include <map>
 
 namespace wsnip {
-
-enum class ScrollAxis { Vertical, Horizontal };
-enum class ScrollStep { Unchanged, Started, Revisited, Extended, LostOverlap, Limit };
-
-enum class ScrollEdge { Start, End };
 
 struct ScrollPreview {
     Image image;

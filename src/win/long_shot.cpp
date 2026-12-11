@@ -9,6 +9,11 @@ constexpr auto window_class = L"WSnip.LongShot";
 constexpr int button_base = 400;
 constexpr UINT_PTR wheel_timer = 1, aligned_timer = 2;
 constexpr int focus_hotkey = 1;
+constexpr ULONG_PTR automatic_wheel_tag = 0x57536e70; // WSnip, on both 32- and 64-bit input paths.
+
+// Scrolling can be inverted by a particular control or by a mouse utility. Recheck on each run.
+struct WheelDirection { HWND window{}; DWORD process{}; bool reversed{}; };
+std::array<WheelDirection, 2> remembered_wheel{};
 
 COLORREF rgb(D2D1_COLOR_F value) {
     return RGB(static_cast<int>(value.r * 255 + 0.5f), static_cast<int>(value.g * 255 + 0.5f),
@@ -38,6 +43,8 @@ std::wstring dimensions(Point size) {
     return std::to_wstring(size.x) + L" × " + std::to_wstring(size.y) + L" px";
 }
 } // namespace
+
+thread_local LongShot* LongShot::wheel_owner_ = nullptr;
 
 LongShot::LongShot(HWND host, Rect region, const Preferences& prefs)
     : host_(host), region_(region), prefs_(prefs) {}
@@ -343,6 +350,9 @@ void LongShot::sample_update() {
     if (update->step == ScrollStep::LostOverlap || update->position != viewport_position_ ||
         update->preview.output_size != preview_.output_size)
         auto_end_ = AutoScrollEnd::None;
+    const auto length = [this](Point size) { return axis_ == ScrollAxis::Vertical ? size.y : size.x; };
+    std::optional<ScrollEdge> growth;
+    if (length(update->preview.output_size) > length(preview_.output_size)) growth = update->preview.last_extension;
     viewport_position_ = update->position;
     if (step_ == ScrollStep::LostOverlap && !capture_failed_ &&
         (update->step == ScrollStep::Revisited || update->step == ScrollStep::Extended))
@@ -352,7 +362,7 @@ void LongShot::sample_update() {
     preview_ = std::move(update->preview);
     preview_surface_.bitmap.Reset();
     if (capture_failed_ || step_ == ScrollStep::Limit) stop_auto();
-    else if (auto_pilot_ && !auto_waiting_) auto_pilot_->observe(auto_time_, viewport_position_, step_ == ScrollStep::LostOverlap);
+    else if (auto_pilot_ && !auto_waiting_) auto_pilot_->observe(auto_time_, viewport_position_, step_ == ScrollStep::LostOverlap, growth);
     EnableWindow(buttons_[static_cast<size_t>(Action::Undo)], can_undo_ && !exporting_);
     update_labels();
     InvalidateRect(preview_panel_.hwnd, nullptr, FALSE);
@@ -418,16 +428,48 @@ void LongShot::start_auto() {
         if (GetAncestor(WindowFromPoint({center.x, center.y}), GA_ROOT) == source_window_)
             SetForegroundWindow(source_window_);
     }
-    if (SetTimer(controls_.hwnd, wheel_timer, 32, nullptr)) {
-        const int extent = axis_ == ScrollAxis::Vertical ? region_.height() : region_.width();
-        auto_pilot_.emplace(extent, dpi_, viewport_position_);
+    if (!wheel_owner_) wheel_hook_ = SetWindowsHookExW(WH_MOUSE_LL, watch_wheel, GetModuleHandleW(nullptr), 0);
+    if (wheel_hook_ && SetTimer(controls_.hwnd, wheel_timer, 32, nullptr)) {
+        const bool horizontal = axis_ == ScrollAxis::Horizontal;
+        const auto& hint = remembered_wheel[horizontal];
+        DWORD process{};
+        GetWindowThreadProcessId(source_window_, &process);
+        const bool reversed = hint.window == source_window_ && hint.process == process && hint.reversed;
+        auto_pilot_.emplace(horizontal ? region_.width() : region_.height(), dpi_, viewport_position_, reversed);
+        wheel_owner_ = this;
         auto_waiting_ = true;
-    } else auto_end_ = AutoScrollEnd::InputUnavailable;
+    } else {
+        stop_auto();
+        auto_end_ = AutoScrollEnd::InputUnavailable;
+    }
     SetWindowTextW(buttons_[static_cast<size_t>(Action::Auto)], caption(Action::Auto));
 }
 
+LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
+    auto* owner = wheel_owner_;
+    if (code == HC_ACTION && owner && (event == WM_MOUSEWHEEL || event == WM_MOUSEHWHEEL)) {
+        const auto& mouse = *reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
+        const bool horizontal = owner->axis_ == ScrollAxis::Horizontal;
+        const auto delta = GET_WHEEL_DELTA_WPARAM(mouse.mouseData);
+        if (mouse.dwExtraInfo != automatic_wheel_tag && horizontal == (event == WM_MOUSEHWHEEL) &&
+            (horizontal ? delta < 0 : delta > 0) && owner->region_.contains(point(mouse.pt)) &&
+            GetAncestor(GetForegroundWindow(), GA_ROOT) == owner->source_window_) {
+            owner->manual_takeover_ = true; // The UI timer retires the hook before sending its next wheel.
+        }
+    }
+    return CallNextHookEx(nullptr, code, event, data);
+}
+
 void LongShot::stop_auto() {
+    if (wheel_owner_ == this) wheel_owner_ = nullptr;
+    if (wheel_hook_) { UnhookWindowsHookEx(wheel_hook_); wheel_hook_ = nullptr; }
+    manual_takeover_ = false;
     if (auto_pilot_) {
+        if (auto_pilot_->direction_confirmed()) {
+            DWORD process{};
+            if (GetWindowThreadProcessId(source_window_, &process))
+                remembered_wheel[axis_ == ScrollAxis::Horizontal] = {source_window_, process, auto_pilot_->reversed()};
+        }
         KillTimer(controls_.hwnd, wheel_timer);
         auto_pilot_.reset();
         SetWindowTextW(buttons_[static_cast<size_t>(Action::Auto)], caption(Action::Auto));
@@ -445,6 +487,7 @@ void LongShot::auto_scroll() {
                        !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
                        !(GetAsyncKeyState(VK_MENU) & 0x8000) && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) &&
                        !(GetAsyncKeyState(VK_RBUTTON) & 0x8000);
+    if (manual_takeover_) { stop_auto(); update_labels(); return; }
     const auto now = GetTickCount64();
     const auto elapsed = now - last_tick_;
     last_tick_ = now;
@@ -469,6 +512,7 @@ void LongShot::auto_scroll() {
     input.type = INPUT_MOUSE;
     const bool vertical = axis_ == ScrollAxis::Vertical;
     input.mi.dwFlags = vertical ? MOUSEEVENTF_WHEEL : MOUSEEVENTF_HWHEEL;
+    input.mi.dwExtraInfo = automatic_wheel_tag;
     input.mi.mouseData = static_cast<DWORD>(vertical ? -delta : delta);
     if (SendInput(1, &input, sizeof(input)) != 1) {
         stop_auto();
@@ -498,6 +542,7 @@ void LongShot::finish(std::optional<Output> output) {
 void LongShot::close() {
     if (ended_) return;
     ended_ = true;
+    stop_auto();
     hide_panels();
     PostMessageW(host_, long_shot_done, 0, reinterpret_cast<LPARAM>(controls_.hwnd));
 }

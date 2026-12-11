@@ -24,6 +24,8 @@ private:
     enum class Part { Frame, Preview, Controls };
     struct Panel { LongShot* owner; Part kind; HWND hwnd{}; };
 
+    static LRESULT CALLBACK watch_wheel(int code, WPARAM event, LPARAM data);
+    static thread_local LongShot* wheel_owner_;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(Panel& panel, UINT msg, WPARAM wp, LPARAM lp);
     bool create_panel(Panel& panel, Rect bounds, const wchar_t* title);
@@ -70,6 +72,8 @@ private:
     ScrollAxis axis_{ScrollAxis::Vertical};
     ScrollStep step_{ScrollStep::Unchanged};
     HWND source_window_{};
+    HHOOK wheel_hook_{};
+    bool manual_takeover_{};
     std::optional<ScrollAutoPilot> auto_pilot_;
     AutoScrollEnd auto_end_{};
     ULONGLONG auto_time_{}, last_tick_{};

@@ -1,17 +1,22 @@
 #pragma once
 
+#include "core/scroll_types.hpp"
+
 #include <cstdint>
+#include <optional>
 
 namespace wsnip {
 
 enum class AutoScrollEnd { None, Bottom, NoMovement, Lost, InputUnavailable };
 
 // Positions and the viewport are physical pixels. Time is milliseconds spent over the active target.
-// Positive wheel deltas advance the capture. One Windows wheel detent is 120 units.
+// A positive output is a standard down/right wheel input. One detent is 120 units.
 class ScrollAutoPilot {
 public:
-    ScrollAutoPilot(int viewport, int dpi, int position);
-    void observe(uint64_t now, int position, bool lost);
+    ScrollAutoPilot(int viewport, int dpi, int position, bool reversed = false);
+    void observe(uint64_t now, int position, bool lost, std::optional<ScrollEdge> growth = {});
+    bool reversed() const { return reversed_; }
+    bool direction_confirmed() const { return direction_confirmed_; }
     int next(uint64_t now);
     bool finding_overlap() const { return lost_; }
     AutoScrollEnd end() const { return end_; }
@@ -29,6 +34,7 @@ private:
     AutoScrollEnd end_{AutoScrollEnd::None};
     int position_, step_start_, remaining_{}, sent_{}, back_budget_{}, attempts_{}, idle_steps_{};
     uint64_t since_{}, last_motion_{};
+    bool reversed_{}, direction_confirmed_{};
     bool moved_{}, ever_moved_{}, lost_{}, whole_detents_{};
 };
 
