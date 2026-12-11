@@ -439,8 +439,8 @@ void run_idle_recovery(HWND window, Article& article, Point corner) {
     std::puts("Page Down, lost overlap, idle return, hover and Home with no repaint: zero differing pixels");
 }
 
-void run_sticky_directory(HWND window, Article& article, Point corner) {
-    const scroll_fixture::StickyDirectoryPage page;
+void run_sticky_directory(HWND window, Article& article, Point corner, bool button) {
+    const scroll_fixture::StickyDirectoryPage page(button);
     article = {};
     article.sticky = &page;
     struct Reset { Article& article; ~Reset() { article.sticky = nullptr; } } reset{article};
@@ -460,7 +460,8 @@ void run_sticky_directory(HWND window, Article& article, Point corner) {
     const auto expected = page.expected();
     require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
             "the late-sticking directory retains its final lines in the actual pin");
-    std::printf("Two sidebars, right directory sticks after %d px: %d x %d pin, zero differing pixels\n", page.header, page.width, page.length);
+    std::printf("Two sidebars%s, right directory sticks after %d px: %d x %d pin, zero differing pixels\n",
+                button ? " and a floating button" : "", page.header, page.width, page.length);
 }
 
 void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
@@ -646,7 +647,8 @@ int main(int argc, char** argv) {
     const bool restore_cursor = GetCursorPos(&cursor) != FALSE;
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--late-directory") {
-            run_sticky_directory(window, article, {x, y + 160});
+            run_sticky_directory(window, article, {x, y + 160}, false);
+            run_sticky_directory(window, article, {x, y + 160}, true);
         } else if (idle) {
             for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})
                 run_idle(window, article, {x, y}, short_band, change);

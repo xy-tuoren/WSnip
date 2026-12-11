@@ -245,7 +245,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         panels_.observe_context(*previous_, position_, offset, travel->panels);
     } else {
         panels_.observe(*previous_, frame, fixed_, alignment ? alignment->panels : scroll_detail::PanelGaps{}, position_, offset,
-                        {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end});
+                        {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end}, strips_);
     }
     span_ = {first, last};
     if (alignment) repair_floating_overlays(frame, offset, visible_top);
@@ -279,7 +279,7 @@ void ScrollStitcher::remember_strip(int offset, int top, int bottom) {
 void ScrollStitcher::repair_floating_overlays(const Frame& frame, int offset, int visible_top) {
     if (previous_is_reconstructed_) return;
     const int bottom = height_ - fixed_.bottom;
-    const auto insets = panels_.insets(width_, std::min(position_, offset) + fixed_.top,
+    const auto insets = panels_.repair_insets(width_, std::min(position_, offset) + fixed_.top,
                                       std::max(position_, offset) + bottom);
     const Rect body{insets.left, fixed_.top, width_ - insets.right, bottom};
     const Rect before = intersect(body, {0, previous_visible_top_, width_, bottom});

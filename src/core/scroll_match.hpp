@@ -26,7 +26,10 @@ struct Margins {
 };
 
 // Inclusive range of possible pixel boundaries between a sidebar and the scrolling body.
-struct PanelGap { int first, last; };
+struct PanelGap {
+    int first, last;
+    bool tentative{}; // Only a subsequent, fully stationary observation can confirm the boundary.
+};
 using PanelGaps = std::array<std::optional<PanelGap>, 2>;
 
 struct PanelInsets {
@@ -47,6 +50,8 @@ struct Match {
 
 int scrollbar_start(int width);
 unsigned document_bands(int width, PanelInsets insets);
+bool verify_local_changes(const Frame& a, const Frame& b, Margins fixed, int dy, unsigned document,
+                          std::span<const Rect> overlays);
 std::optional<Match> match(const Frame& anchor, const Frame& incoming, Margins locked, int predicted,
                            bool detect_fixed, PanelInsets insets = {}, std::span<const Rect> overlays = {});
 std::optional<int> infer_blank_displacement(const Frame& anchor, const Frame& incoming, Margins locked, int predicted,

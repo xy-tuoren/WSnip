@@ -2,6 +2,7 @@
 
 #include "core/scroll_match.hpp"
 
+#include <map>
 #include <memory>
 
 namespace wsnip::scroll_detail {
@@ -43,10 +44,11 @@ public:
     void restore(Snapshot snapshot);
     void clear_candidates() { pending_ = {}; }
     void observe(const Frame& previous, const Frame& current, Margins fixed, const PanelGaps& gaps,
-                 int previous_position, int position, Rect old_body, Rect body);
+                 int previous_position, int position, Rect old_body, Rect body, const std::map<int, Image>& strips);
     std::optional<PanelInsets> context_insets(const Image& capture, Rect selection, int first) const;
     void observe_context(const Frame& previous, int previous_position, int position, PanelInsets verified);
     PanelInsets insets(int width, int first, int end) const;
+    PanelInsets repair_insets(int width, int first, int end) const;
     std::array<Row, 2> rows(int y) const;
 
 private:

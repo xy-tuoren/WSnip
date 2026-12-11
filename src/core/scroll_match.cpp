@@ -356,6 +356,8 @@ std::optional<Match> match_bands(const Frame& a, const Frame& b, Margins locked,
     if (!clipped_best) return {};
     return accepted(*clipped_best);
 }
+} // namespace
+
 // The full-row vote can fail when a small object changes many consecutive rows.
 // Confirm a projected shift against all document bands and bound the changed area.
 bool verify_local_changes(const Frame& a, const Frame& b, Margins known, int dy, unsigned document,
@@ -397,6 +399,7 @@ bool verify_local_changes(const Frame& a, const Frame& b, Margins known, int dy,
     return different > 0 && different * 6 <= compared && moving_rows >= 12 && last - first >= (end - start) / 3;
 }
 
+namespace {
 // When playback fills the height, use the article's typographic lines on either
 // side. Two directories may have occasional labels at the same height, so check
 // both the common line starts and how much of their ink actually shares a line.

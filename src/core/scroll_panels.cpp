@@ -53,6 +53,28 @@ std::optional<PanelGap> edge_gap(std::span<const Motion> columns, int width, boo
     return {};
 }
 
+// A menu that stops near the end of a wheel step can still move by almost the document's
+// displacement. Remember this frame only provisionally. The next step must prove a fixed panel.
+std::optional<PanelGap> unsettled_edge(std::span<const Motion> columns, int width, bool right) {
+    const int count = static_cast<int>(columns.size());
+    const int run_required = std::max(5, width / 80);
+    int run = 0, evidence = 0, border = -1;
+    for (int i = 0; i < std::min(count, width * 2 / 5); ++i) {
+        const int x = right ? count - 1 - i : i;
+        if (columns[x].follows_document()) {
+            if (++run < run_required) continue;
+            if (evidence < std::max(8, width / 32) || evidence * 3 < (i + 1 - run) * 2) return {};
+            // A few letters at the border can agree by chance during a partial step. The
+            // next, fully stationary observation determines the paint boundary.
+            return right ? PanelGap{std::max(width - width * 2 / 5, x + 1), std::min(count - 1, border + run), true}
+                         : PanelGap{std::max(1, border + 1 - run), std::min(width * 2 / 5, x + 1), true};
+        }
+        run = 0;
+        if (columns[x].total() >= 4) { ++evidence; border = x; }
+    }
+    return {};
+}
+
 bool follows_document(const Frame& previous, const Frame& current, Rect probe, int dy) {
     if (probe.height() < minimum_sampled_overlap || probe.empty()) return false;
     const int row_step = std::max(1, probe.height() / 144);
@@ -78,9 +100,56 @@ int panel_boundary(const Image& image, int first, int last, int top, int bottom)
     return panel_separator(image, first, last, top, bottom).value_or(first + (last - first) / 2);
 }
 
-// A directory can move with the article for part of a wheel step and then stick. The early
-// capture has the top at its original document position, but may be missing the last few rows.
-void complete_sticking_panel(Image& early, const Image& settled, const Image& next, Point origin, int travel) {
+// A screen-fixed button and a scrolling label can both leave a few identical letters. Only use
+// a connected patch of stationary, solid ink with a two-dimensional interior as a button witness.
+std::vector<Rect> panel_overlays(const Image& early, const Image& settled, Point origin, std::span<const uint32_t> fill) {
+    std::vector<Rect> result;
+    std::vector<uint8_t> visited;
+    std::vector<Point> pending;
+    const int width = early.width(), height = early.height();
+    const auto same_ink = [&](int x, int y, uint32_t color) {
+        return early.row(y)[x] == color && settled.row(origin.y + y)[origin.x + x] == color && fill[x] != color;
+    };
+    for (int y = 2; y < height - 2; y += 3) {
+        for (int x = 2; x < width - 2; x += 3) {
+            const auto color = early.row(y)[x];
+            if ((!visited.empty() && visited[y * width + x]) || !same_ink(x, y, color)) continue;
+            bool solid = true;
+            for (int j = y - 2; j <= y + 2 && solid; ++j)
+                for (int i = x - 2; i <= x + 2; ++i) if (!same_ink(i, j, color)) { solid = false; break; }
+            if (!solid) continue;
+            if (visited.empty()) visited.resize(static_cast<size_t>(width) * height);
+            const auto visit = [&](Point point) {
+                if (!early.bounds().contains(point)) return;
+                auto& marked = visited[point.y * width + point.x];
+                if (marked || !same_ink(point.x, point.y, color)) return;
+                marked = 1;
+                pending.push_back(point);
+            };
+            visit({x, y});
+            Rect box{};
+            int count = 0;
+            while (!pending.empty()) {
+                const auto point = pending.back();
+                pending.pop_back();
+                if (++count > 128 * 1024) return {}; // A broad background is not a small floating control.
+                box = unite(box, {point.x, point.y, point.x + 1, point.y + 1});
+                visit({point.x - 1, point.y}); visit({point.x + 1, point.y});
+                visit({point.x, point.y - 1}); visit({point.x, point.y + 1});
+            }
+            if (box.width() >= 12 && box.height() >= 8 && box.height() <= height / 3 && count * 2 >= box.width() * box.height()) {
+                if (result.size() == 8) return {}; // Inconclusive on a dense field of colored tiles.
+                result.push_back(box);
+            }
+        }
+    }
+    return result;
+}
+
+// A directory can travel part of a wheel step before it sticks. Keep the early pixels and
+// complete the missing lines from the settled panel only after proving a unique shift.
+void complete_sticking_panel(Image& early, const Image& settled, const Image& next, Point origin, int travel,
+                             std::span<const uint32_t> fill, int anchor_top, const std::map<int, Image>* history) {
     const int height = early.height(), width = early.width();
     const int limit = std::min(travel, height - std::max(48, height / 2));
     const Rect area{origin.x, origin.y, origin.x + width, origin.y + height};
@@ -98,19 +167,71 @@ void complete_sticking_panel(Image& early, const Image& settled, const Image& ne
     for (int y = 0; y < height; ++y)
         if (std::memcmp(stable(y), next.row(origin.y + y) + origin.x, bytes)) return;
 
+    auto overlays = panel_overlays(early, settled, origin, fill);
+    const auto covered = [&](int x, int y) {
+        return early.row(y)[x] == stable(y)[x] && std::any_of(overlays.begin(), overlays.end(),
+            [=](Rect box) { return box.contains({x, y}); });
+    };
+    const auto matches = [&](int y, int shifted) {
+        const auto* before = early.row(shifted);
+        const auto* after = stable(y);
+        if (!std::memcmp(before, after, bytes)) return true;
+        if (overlays.empty()) return false;
+        for (int x = 0; x < width; ++x)
+            if (before[x] != after[x] && !covered(x, shifted) && !covered(x, y)) return false;
+        return true;
+    };
     int offset = 0;
     for (int dy = 1; dy <= limit; ++dy) {
-        if (std::memcmp(stable(witness), early.row(witness + dy), bytes)) continue;
+        if (!matches(witness, witness + dy)) continue;
         int y = 0;
-        while (y < height - dy && !std::memcmp(stable(y), early.row(y + dy), bytes)) ++y;
+        while (y < height - dy && matches(y, y + dy)) ++y;
         if (y != height - dy) continue;
         if (offset) return; // Repeated rows support more than one location.
         offset = dy;
     }
     if (!offset) return;
+    // A solid badge can overlap itself on a short wheel step. Keep it if both captures agree
+    // at the document displacement. A true screen-fixed control disagrees at its outline.
+    std::erase_if(overlays, [&](Rect box) {
+        const size_t row_bytes = static_cast<size_t>(box.width()) * sizeof(uint32_t);
+        for (int y = box.top; y < box.bottom; ++y) {
+            if (y + offset < height && std::memcmp(early.row(y + offset) + box.left, stable(y) + box.left, row_bytes)) return false;
+            if (y >= offset && std::memcmp(early.row(y) + box.left, stable(y - offset) + box.left, row_bytes)) return false;
+        }
+        return true;
+    });
     Image completed(width, height + offset);
     std::copy(early.pixels().begin(), early.pixels().end(), completed.row(0));
-    for (int y = 0; y < offset; ++y) std::copy_n(stable(height - offset + y), width, completed.row(height + y));
+    for (int y = height - offset; y < height; ++y) std::copy_n(stable(y), width, completed.row(y + offset));
+    for (const Rect box : overlays) {
+        // Keep an earlier strip when its source viewport saw behind the button. For a forward
+        // extension, the end of the strip was the bottom of that viewport's scrolling body.
+        for (int dest = std::max(offset, box.top); dest < box.bottom + offset; ++dest) {
+            const int y = dest - offset;
+            const uint32_t* earlier = nullptr;
+            int screen_y = 0;
+            const int world = anchor_top + dest;
+            if (history) {
+                const auto next_strip = history->upper_bound(world);
+                if (next_strip != history->begin()) {
+                    const auto& [top, strip] = *std::prev(next_strip);
+                    const int end = top + strip.height();
+                    const int captured_at = end - height;
+                    if (world < end && strip.height() <= height && captured_at < anchor_top + offset) {
+                        screen_y = world - captured_at;
+                        earlier = strip.row(world - top) + origin.x;
+                    }
+                }
+            }
+            for (int x = box.left; x < box.right; ++x) {
+                if (dest < height && !covered(x, dest)) continue;
+                if (!covered(x, y)) completed.row(dest)[x] = stable(y)[x];
+                else if (earlier && !covered(x, screen_y)) completed.row(dest)[x] = earlier[x];
+                else completed.row(dest)[x] = fill[x];
+            }
+        }
+    }
     early = std::move(completed);
 }
 
@@ -225,6 +346,8 @@ PanelGaps detect_panels(const Frame& previous, const Frame& current, Margins fix
     }
     PanelGaps gaps{edge_gap(columns, width, false), edge_gap(columns, width, true)};
     if (!gaps[0] && !gaps[1]) return {};
+    if (!gaps[0]) gaps[0] = unsettled_edge(columns, width, false);
+    else if (!gaps[1]) gaps[1] = unsettled_edge(columns, width, true);
     const int left = gaps[0] ? panel_boundary(previous.image, gaps[0]->first, gaps[0]->last, fixed.top,
                                              previous.image.height() - fixed.bottom) : 0;
     const int right = gaps[1] ? panel_boundary(previous.image, gaps[1]->first, gaps[1]->last, fixed.top,
@@ -236,6 +359,10 @@ PanelGaps detect_panels(const Frame& previous, const Frame& current, Margins fix
     const int inner_right = gaps[1] ? gaps[1]->first : right;
     if ((inner_left != left || inner_right != right) &&
         body_matches(previous, current, fixed, dy, {inner_left, width - inner_right})) return gaps;
+    // A fixed button can obscure two short runs of rows in the scrolling area. Confirm the shift
+    // across the document bands before locking the other, already stationary sidebar.
+    const auto document = document_bands(width, {inner_left, width - inner_right});
+    if (verify_local_changes(previous, current, fixed, dy, document, {})) return gaps;
     return {};
 }
 
@@ -245,7 +372,7 @@ void ScrollPanels::restore(Snapshot snapshot) {
 }
 
 void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins fixed, const PanelGaps& gaps,
-                           int previous_position, int position, Rect old_body, Rect body) {
+                           int previous_position, int position, Rect old_body, Rect body, const std::map<int, Image>& strips) {
     const int dy = position - previous_position;
     if (std::abs(dy) < 2 && old_body == body) return;
     const int width = current.image.width(), bottom = current.image.height() - fixed.bottom;
@@ -281,7 +408,7 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
         }
         const int first = candidate ? std::max(candidate->gap.first, gap->first) : 1;
         const int end = candidate ? std::min(candidate->gap.last, gap->last) : 0;
-        if (first > end) {
+        if (first > end || gap->tentative) {
             const Rect crop = side == 0 ? Rect{0, fixed.top, gap->last + 1, bottom}
                                         : Rect{gap->first - 1, fixed.top, width, bottom};
             candidate = Candidate{*gap, range, previous_position + fixed.top, previous.image.crop(crop)};
@@ -296,8 +423,12 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
         auto image = candidate->pixels.crop({offset_x, 0, offset_x + columns, candidate->pixels.height()});
         if (!image.empty()) {
             auto fill = panel_background(image, image.bounds());
-            if (dy > 0) complete_sticking_panel(image, previous.image, current.image, {start_x, fixed.top},
-                                                previous_position + fixed.top - candidate->anchor_top);
+            if (dy > 0) {
+                const bool appending = old_body.top == fixed.top && old_body.bottom == previous_position + bottom;
+                const int travel = previous_position + fixed.top - candidate->anchor_top;
+                complete_sticking_panel(image, previous.image, current.image, {start_x, fixed.top}, travel,
+                                        fill, candidate->anchor_top, appending ? &strips : nullptr);
+            }
             panel = {std::make_shared<const Anchor>(Anchor{start_x, candidate->anchor_top, std::move(image), std::move(fill)}),
                      std::max(body.top, std::min(range.top, candidate->region.top)),
                      std::min(body.bottom, std::max(range.bottom, candidate->region.bottom))};
@@ -343,6 +474,15 @@ PanelInsets ScrollPanels::insets(int width, int first, int end) const {
         result.left = left.anchor->pixels.width();
     if (const auto& right = panels_[1]; right.anchor && right.first < end && right.end > first)
         result.right = width - right.anchor->x;
+    return result;
+}
+
+PanelInsets ScrollPanels::repair_insets(int width, int first, int end) const {
+    auto result = insets(width, first, end);
+    // Until a possible directory is confirmed, a stationary label is not evidence that the
+    // matching article row behind a button changed. Keep the existing strip in that area.
+    if (pending_[0] && !pending_[0]->gap.tentative) result.left = std::max(result.left, pending_[0]->gap.first);
+    if (pending_[1] && !pending_[1]->gap.tentative) result.right = std::max(result.right, width - pending_[1]->gap.last);
     return result;
 }
 
