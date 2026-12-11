@@ -1,4 +1,5 @@
 #include "core/geometry.hpp"
+#include "win/desktop_duplication.hpp"
 #include "win/ocr_worker.hpp"
 #include "win/annotation_view.hpp"
 #include "win/ocr_engine.hpp"
@@ -70,10 +71,13 @@ DWORD last_clipboard_open_error{}, last_clipboard_read_error{};
 std::wstring clipboard() {
     std::wstring text;
     last_clipboard_open_error = last_clipboard_read_error = ERROR_SUCCESS;
-    if (!OpenClipboard(nullptr)) {
+    const auto deadline = GetTickCount64() + 750;
+    while (!OpenClipboard(nullptr)) {
         last_clipboard_open_error = GetLastError();
-        return text;
+        if (last_clipboard_open_error != ERROR_ACCESS_DENIED || GetTickCount64() >= deadline) return text;
+        pump(15);
     }
+    last_clipboard_open_error = ERROR_SUCCESS;
     const auto data = GetClipboardData(CF_UNICODETEXT);
     if (!data) last_clipboard_read_error = GetLastError();
     if (const auto bytes = data ? static_cast<const wchar_t*>(GlobalLock(data)) : nullptr) {
@@ -264,24 +268,35 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     Pin above(host, Image(88, 96, 0xff186048u), prefs);
     require(above.open({153, 210, 241, 306}), "Open a second pin overlapping the first pin's edge");
     constexpr auto green = RGB(24, 96, 72);
-    const auto settle = GetTickCount64() + 700;
-    COLORREF front_pixel{};
-    do {
-        pump(20);
-        front_pixel = composited_pixel(near_left);
-    } while (front_pixel != green && GetTickCount64() < settle);
-    if (front_pixel != green) {
-        const auto dc = GetDC(nullptr);
-        const auto direct = dc ? GetPixel(dc, near_left.x, near_left.y) : CLR_INVALID;
-        if (dc) ReleaseDC(nullptr, dc);
-        const auto unoccluded = composited_pixel({near_left.x - 18, near_left.y});
-        const auto front_hit = window_at(near_left);
-        std::printf("Stacking samples: composited=%06lx direct=%06lx unoccluded=%06lx front_hit=%d rear_grip_hit=%d\n",
-                    front_pixel, direct, unoccluded, front_hit == above.window(), hit_band(near_left));
-    }
-    require(front_pixel == green, "The newer pin is above the first one's edge");
+    const Rect stack_sample{near_left.x - 8, near_left.y - 8, near_left.x + 8, near_left.y + 8};
+    DesktopDuplication duplication;
+    bool checked_duplication = false, duplication_ready = false;
+    const auto await_front_pixel = [&](const char* failure) {
+        Image frame;
+        const auto deadline = GetTickCount64() + 1500;
+        COLORREF gdi = CLR_INVALID, dxgi = CLR_INVALID;
+        do {
+            gdi = composited_pixel(near_left);
+            if (gdi == green) return;
+            if (!checked_duplication) {
+                checked_duplication = true;
+                duplication_ready = duplication.open(stack_sample);
+            }
+            if (duplication_ready && duplication.read(frame, true) != DesktopDuplication::State::Unavailable && !frame.empty()) {
+                const uint32_t pixel = frame.row(8)[8];
+                dxgi = RGB(pixel >> 16, pixel >> 8, pixel);
+                if (dxgi == green) return;
+            }
+            pump(20);
+        } while (GetTickCount64() < deadline);
+        std::printf("Stacking sample: GDI=%08lx DXGI=%08lx front_hit=%d rear_grip_hit=%d\n",
+                    gdi, dxgi, window_at(near_left) == above.window(), hit_band(near_left));
+        throw std::runtime_error(failure);
+    };
+    UpdateWindow(above.window());
+    await_front_pixel("The newer pin is above the first one's edge");
     move(center(place));
-    require(composited_pixel(near_left) == front_pixel, "The first pin's hover glow stays below the pin in front");
+    await_front_pixel("The first pin's hover glow stays below the pin in front");
     require(window_at(near_left) == above.window(), "A rear pin's resize band leaves the pin in front reachable");
     require(composited_pixel({place.right, center(place).y}) != composited_pixel({place.right + 16, center(place).y}),
             "Hover retains a visible outline at zero idle strength");

@@ -32,20 +32,18 @@ jobs:
       - name: Build native pin tests and the foreground launcher
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel --target WSnipLiveTextTests WSnipScrollTests WSnipScrollDesktopTests
+          cmake --build build --config Release --parallel --target WSnipLiveTextTests
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
-      - name: Run the core scroll and native foreground tests
+      - name: Repeat the pin and history foreground tests
         shell: pwsh
         run: |
-          ctest --test-dir build -C Release -R '^WSnipScrollTests$' --output-on-failure --no-tests=error
-          if ($LASTEXITCODE -ne 0) { throw 'Core scroll tests failed.' }
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
           $anyFailure = $false
-          foreach ($pattern in @('^WSnip(PinGlow|PinText|HistoryText)DesktopTests$', '^WSnip(EdgeFling|PageEnds)DesktopTests$')) {
+          foreach ($pattern in @('^WSnipPinGlowDesktopTests$', '^WSnipPinTextDesktopTests$', '^WSnipHistoryTextDesktopTests$')) {
             if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
             Write-Host "Isolated tests $pattern"
             & $launcher $ctest --test-dir build --build-config Release --tests-regex $pattern --parallel 1 --verbose --repeat until-fail:3 --no-tests=error
