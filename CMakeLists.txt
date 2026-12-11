@@ -436,7 +436,7 @@ if(BUILD_TESTING)
     endforeach()
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipRecordingTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipScrollDesktopTests WSnipRecordingTests WSnipRecordingAreaDesktopTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")
