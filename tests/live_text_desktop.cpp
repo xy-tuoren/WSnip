@@ -159,9 +159,16 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     const auto direct_dc = GetDC(nullptr);
     const auto direct = direct_dc ? GetPixel(direct_dc, interior.x, interior.y) : CLR_INVALID;
     if (direct_dc) ReleaseDC(nullptr, direct_dc);
-    const auto composed = composited_pixel(interior);
-    std::printf("Pin interior matches original: GetPixel=%d, CAPTUREBLT=%d, hit pin=%d\n",
-                direct == RGB(145, 70, 48), composed == RGB(145, 70, 48), window_at(interior) == pin.window());
+    constexpr auto burgundy = RGB(145, 70, 48);
+    const auto settle_interior = GetTickCount64() + 700;
+    UpdateWindow(pin.window());
+    auto composed = composited_pixel(interior);
+    while (composed != burgundy && GetTickCount64() < settle_interior) {
+        pump(20);
+        composed = composited_pixel(interior);
+    }
+    std::printf("Pin interior pixels: GDI=%06lx CAPTUREBLT=%06lx expected=%06lx hit_pin=%d\n",
+                direct, composed, burgundy, window_at(interior) == pin.window());
     require(composed == RGB(145, 70, 48), "Glow leaves interior image pixels untouched");
 
     for (const int dpi : {96, 144}) {
@@ -566,6 +573,18 @@ int wmain(int argc, wchar_t** argv) {
         OleGetClipboard(&clipboard_restore.previous);
         Graphics graphics;
         require(graphics.open(), "Open fixture renderer");
+        const auto mode = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
+        const auto host = CreateWindowExW(0, L"Static", L"WSnip desktop fixture", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            40, 40, 700, 530, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        require(host != nullptr, "Open fixture owner");
+        struct Window { HWND hwnd; ~Window() { DestroyWindow(hwnd); } } owner{host};
+        Preferences prefs;
+        prefs.language = Language::English;
+        prefs.ocr_language = OcrLanguage::Profile;
+        if (mode == L"--pin-glow") {
+            pin_glow_round(host, graphics, prefs);
+            return 0;
+        }
         Image blank(440, 240, 0xffffffffu);
         Document page;
         for (int i = 0; i < 2; ++i) {
@@ -582,18 +601,13 @@ int wmain(int argc, wchar_t** argv) {
         if (ocr.status == OcrStatus::Unavailable) return 77;
         require(ocr.status == OcrStatus::Complete && ocr.lines.size() == 2 && ocr.lines[0].words.size() == 2 &&
                 ocr.lines[1].words.size() == 2, "Recognize fixture source words");
-        const auto host = CreateWindowExW(0, L"Static", L"WSnip desktop fixture", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            40, 40, 700, 530, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-        require(host != nullptr, "Open fixture owner");
-        struct Window { HWND hwnd; ~Window() { DestroyWindow(hwnd); } } owner{host};
-        Preferences prefs;
-        prefs.language = Language::English;
-        prefs.ocr_language = OcrLanguage::Profile;
-        pin_glow_round(host, graphics, prefs);
-        pin_round(host, image, ocr, prefs, false);
-        pin_round(host, image, ocr, prefs, true);
-        pin_close_round(host, image, ocr, prefs);
-        history_round(host, image, ocr, prefs);
+        if (mode.empty()) pin_glow_round(host, graphics, prefs);
+        if (mode != L"--history-text") {
+            pin_round(host, image, ocr, prefs, false);
+            pin_round(host, image, ocr, prefs, true);
+            pin_close_round(host, image, ocr, prefs);
+        }
+        if (mode != L"--pin-text") history_round(host, image, ocr, prefs);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

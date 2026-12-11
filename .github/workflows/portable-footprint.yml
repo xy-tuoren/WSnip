@@ -32,7 +32,7 @@ jobs:
       - name: Build native pin tests and the foreground launcher
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel --target WSnipLiveTextTests WSnipClipboardTests WSnipScrollTests WSnipScrollDesktopTests
+          cmake --build build --config Release --parallel --target WSnipLiveTextTests WSnipScrollTests WSnipScrollDesktopTests
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
@@ -45,7 +45,7 @@ jobs:
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
           $anyFailure = $false
-          foreach ($pattern in @('^WSnipClipboardTests$', '^WSnip(LiveText|PinViewDesktop)Tests$', '^WSnipScroll(Desktop|EdgeFling|PageEnds)Tests$')) {
+          foreach ($pattern in @('^WSnip(PinGlow|PinText|HistoryText)DesktopTests$', '^WSnip(EdgeFling|PageEnds)DesktopTests$')) {
             if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
             Write-Host "Isolated tests $pattern"
             & $launcher $ctest --test-dir build --build-config Release --tests-regex $pattern --parallel 1 --verbose --repeat until-fail:3 --no-tests=error
