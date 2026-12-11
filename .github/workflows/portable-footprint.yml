@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 foreground tests
+name: Windows 11 ARM64 capture diagnostics
 on:
   workflow_dispatch:
 permissions:
@@ -29,9 +29,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure WSnip.' }
           & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure the foreground test launcher.' }
-      - name: Build WSnip and its test executables
-        run: cmake --build build --config Release --parallel
-      - name: Run desktop CTest cases on an isolated input desktop
+      - name: Build capture test executables
+        run: cmake --build build --config Release --parallel --target WSnipScrollDesktopTests WSnipWindowCaptureTests WSnipHdrTests
+      - name: Compare WGC on the default desktop
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $env:WSNIP_DESKTOP_TESTS = '1'
+          ctest --test-dir build --build-config Release --tests-regex '^WSnip(WindowCapture|HdrDesktop)Tests$' --verbose --no-tests=error
+      - name: Verify scrolling and WGC on an isolated input desktop
         shell: pwsh
         run: |
           cmake --build desktop-build --config Release --parallel
@@ -39,7 +45,7 @@ jobs:
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
-          & $launcher $ctest --test-dir build --build-config Release --label-regex '^desktop$' --parallel 1 --output-on-failure --no-tests=error
+          & $launcher $ctest --test-dir build --build-config Release --tests-regex '^WSnip(ScrollDesktop|StickyDirectoryDesktop|FoldbackDirectoryDesktop|PageEndsDesktop|ScrollGuidanceDesktop|WindowCapture|HdrDesktop)Tests$' --parallel 1 --output-on-failure --no-tests=error
           $testExit = $LASTEXITCODE
           if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
           if ($testExit -ne 0) { throw "Foreground tests returned $testExit" }

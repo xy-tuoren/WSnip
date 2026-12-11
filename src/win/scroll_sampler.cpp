@@ -1,6 +1,7 @@
 #include "win/scroll_sampler.hpp"
 #include "win/desktop_duplication.hpp"
 
+#include <cstdio>
 #include <dwmapi.h>
 
 #include <chrono>
@@ -39,7 +40,15 @@ BOOL CALLBACK limit_to_visible_window(HWND window, LPARAM parameter) {
     if (cover.empty()) return TRUE;
     DWORD process{}, affinity{}, cloaked{};
     GetWindowThreadProcessId(window, &process);
-    if ((process == GetCurrentProcessId() && GetWindowDisplayAffinity(window, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE) ||
+    const auto known_affinity = process == GetCurrentProcessId() && GetWindowDisplayAffinity(window, &affinity);
+    if (!known_affinity || affinity != WDA_EXCLUDEFROMCAPTURE) {
+        wchar_t kind[96]{};
+        GetClassNameW(window, kind, static_cast<int>(std::size(kind)));
+        static thread_local int reports = 0;
+        if (reports++ < 8) std::fprintf(stderr, "Scroll context clipped by class=%ls affinity_ok=%d affinity=%lu overlap_h=%d\n",
+                                        kind, known_affinity, affinity, cover.height());
+    }
+    if ((known_affinity && affinity == WDA_EXCLUDEFROMCAPTURE) ||
         (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)) return TRUE;
     if (cover.bottom <= band.selection.top) band.bounds.top = cover.bottom;
     else if (cover.top >= band.selection.bottom) band.bounds.bottom = cover.top;
@@ -158,6 +167,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     DwmFlush();
     const int dpi = capture_dpi(region);
     const auto client = context_client(region, dpi);
+    std::fprintf(stderr, "Scroll context selected=%dx%d dpi=%d client=%d\n", region.width(), region.height(), dpi, client != nullptr);
     Rect capture;
     std::optional<RegionCaptureSource> source;
     ScrollStitcher stitch(spec.axis);
@@ -213,6 +223,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         const auto desired = spec.axis == ScrollAxis::Vertical ? visible_context(client, region, dpi) : region;
         const bool resized = desired != capture;
         if (resized) {
+            std::fprintf(stderr, "Sampling band=%dx%d above=%d below=%d\n", desired.width(), desired.height(),
+                         region.top - desired.top, desired.bottom - region.bottom);
             capture = desired;
             source.emplace(capture, RegionCaptureSource::Mode::WithoutCursor);
             stitch.reset_context();
@@ -266,6 +278,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 // Some context matches report a stationary, verified viewport after an ambiguous frame.
                 if (sampled == ScrollStep::Unchanged && step == ScrollStep::LostOverlap) sampled = ScrollStep::Revisited;
                 if (sampled != ScrollStep::Unchanged) {
+                    std::fprintf(stderr, "Scroll step=%d active=%d source=%s position=%d length=%d\n", static_cast<int>(sampled),
+                                 active, source->last_from_gdi() ? "GDI" : "DXGI", stitch.position(), stitch.content_length());
                     if (sampled == ScrollStep::Started) has_frame = true;
                     if (sampled != step || sampled == ScrollStep::Extended || sampled == ScrollStep::Revisited || awaiting_confirmation) {
                         step = sampled;

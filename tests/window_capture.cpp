@@ -83,6 +83,12 @@ long long capture_latency(WindowCaptureTarget target) {
     const auto latency = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
     if (!result) {
         std::printf("No capture after %lld ms\n", latency);
+        std::vector<uint32_t> direct_pixels(window_capture_detail::frame_capacity(target));
+        const auto direct = wait_for_frame(std::async(std::launch::async, [&] {
+            return window_capture_detail::read_window_frame(target, std::as_writable_bytes(std::span(direct_pixels)),
+                                                           GetTickCount64() + 1500);
+        }));
+        std::printf("Direct WGC fixture capture without the worker=%d\n", direct.has_value());
         return -1;
     }
     const auto pixel = result->image.row(result->image.height() / 2)[result->image.width() / 2];

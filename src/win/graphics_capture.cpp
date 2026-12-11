@@ -1,5 +1,6 @@
 #include "win/graphics_capture.hpp"
 
+#include <cstdio>
 #include <atomic>
 #include <d3d11.h>
 #include <roapi.h>
@@ -150,7 +151,10 @@ struct GraphicsCapture::Session {
         if (!interop) return false;
         const auto created = window ? interop->CreateForWindow(window, IID_PPV_ARGS(&item))
                                     : interop->CreateForMonitor(monitor, IID_PPV_ARGS(&item));
-        if (FAILED(created) || !item || FAILED(item->get_Size(&size))) return false;
+        if (FAILED(created) || !item || FAILED(item->get_Size(&size))) {
+            std::fprintf(stderr, "WGC create capture item HRESULT=%08lx\n", static_cast<unsigned long>(created));
+            return false;
+        }
         const Rect bounds{0, 0, size.Width, size.Height};
         if (!capture_pixel_count(bounds)) return false;
         if (monitor && (bounds != Rect{0, 0, expected.x, expected.y} || region.empty() || intersect(bounds, region) != region))
@@ -161,8 +165,10 @@ struct GraphicsCapture::Session {
         ComPtr<IDXGIDevice> dxgi;
         ComPtr<IInspectable> inspectable;
         ComPtr<dx::Direct3D11::IDirect3DDevice> direct;
-        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)) || FAILED(device.As(&dxgi)) ||
+        const auto d3d_status = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                                 nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
+        if (FAILED(d3d_status)) std::fprintf(stderr, "WGC D3D11 device HRESULT=%08lx\n", static_cast<unsigned long>(d3d_status));
+        if (FAILED(d3d_status) || FAILED(device.As(&dxgi)) ||
             FAILED(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), &inspectable)) || FAILED(inspectable.As(&direct))) return false;
 
         const auto factory = activation_factory<capture::IDirect3D11CaptureFramePoolStatics2>(
@@ -178,7 +184,10 @@ struct GraphicsCapture::Session {
         frame_event = signal->event;
         if (!frame_event || FAILED(pool.value->add_FrameArrived(frame_handler.Get(), &token))) return false;
         subscribed = true;
-        return SUCCEEDED(capture_session.value->StartCapture());
+        const auto started = capture_session.value->StartCapture();
+        std::fprintf(stderr, "WGC start HRESULT=%08lx format=%d item=%dx%d\n", static_cast<unsigned long>(started),
+                     static_cast<int>(format), size.Width, size.Height);
+        return SUCCEEDED(started);
     }
 
     State read(const FrameReader& reader, DWORD wait_ms) {
@@ -192,7 +201,7 @@ struct GraphicsCapture::Session {
             if (!remaining) return State::Pending;
             switch (WaitForSingleObject(frame_event, remaining)) {
             case WAIT_OBJECT_0: break;
-            case WAIT_TIMEOUT: return State::Pending;
+            case WAIT_TIMEOUT: std::fputs("WGC has not produced a frame\n", stderr); return State::Pending;
             default: return State::Failed;
             }
         }
