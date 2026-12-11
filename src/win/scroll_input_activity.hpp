@@ -1,0 +1,24 @@
+#pragma once
+
+#include <windows.h>
+
+#include <atomic>
+
+namespace wsnip::win {
+// Only the capture worker reads active(). Registration, input dispatch and teardown belong to the UI thread.
+class ScrollInputActivity {
+public:
+    void start(HWND target, HWND source);
+    void stop();
+    void observe(HRAWINPUT input);
+    void reset() { last_.store(0); }
+    void automatic(bool on) { automatic_.store(on); }
+    bool active() const;
+
+private:
+    HWND source_{};
+    bool registered_{};
+    std::atomic<ULONGLONG> last_{};
+    std::atomic<bool> automatic_{};
+};
+} // namespace wsnip::win

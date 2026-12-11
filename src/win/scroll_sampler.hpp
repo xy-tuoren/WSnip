@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/scroll_stitcher.hpp"
+#include "win/scroll_input_activity.hpp"
 
 #include <windows.h>
 
@@ -26,8 +27,10 @@ class ScrollSampler {
 public:
     ScrollSampler() = default;
     ~ScrollSampler();
-    void start(HWND recipient, Rect region, int preview_cross, int preview_length);
+    void start(HWND recipient, HWND source, Rect region, int preview_cross, int preview_length);
     void change_axis(ScrollAxis axis, int preview_cross, int preview_length);
+    void observe_input(HRAWINPUT input) { activity_.observe(input); }
+    void automatic(bool on) { activity_.automatic(on); }
     void undo();
     void finish();
     void stop();
@@ -38,6 +41,7 @@ private:
     void run(HWND recipient, Rect region, Spec spec);
     void publish(HWND recipient, ScrollUpdate update);
 
+    ScrollInputActivity activity_;
     std::mutex mutex_;
     std::condition_variable changed_;
     std::thread thread_;

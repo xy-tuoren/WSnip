@@ -3,6 +3,7 @@
 #include "scroll_article_fixture.hpp"
 #include "scroll_directory_fixture.hpp"
 #include "scroll_gutter_fixture.hpp"
+#include "scroll_reflow_fixture.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -42,7 +43,8 @@ struct Article {
     Image demo = scroll_fixture::article(width, height + 64, 7653);
     Rect playback;
     int position{500}, phase{};
-    bool finished{}, directories{}, borderless{}, tiled{};
+    bool finished{}, directories{}, borderless{}, tiled{}, dismiss_on_click{};
+    int page_keys{};
 
     WheelPage wheel{WheelPage::Off};
     bool horizontal{}, jumped{}, awaiting_reverse{};
@@ -89,7 +91,29 @@ struct Article {
         }
         auto* article = reinterpret_cast<Article*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (article && msg == long_shot_done) { article->finished = true; return 0; }
-        if (article && article->wheel != WheelPage::Off && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)) {
+        if (article && msg == WM_LBUTTONDOWN && article->dismiss_on_click) {
+            article->dismiss_on_click = false;
+            article->playback = {};
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (article && article->wheel == WheelPage::Off && msg == WM_KEYDOWN && (wp == VK_NEXT || wp == VK_HOME)) {
+            ++article->page_keys;
+            const int next = wp == VK_HOME ? 0 : std::min(article->position + 40, article->pixels.height() - height);
+            if (next != article->position) {
+                article->position = next;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        if (article && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)) {
+            if (article->wheel == WheelPage::Off) {
+                const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+                const int end = article->horizontal ? article->pixels.width() - width : article->pixels.height() - height;
+                article->position = std::clamp(article->position + (article->horizontal ? delta : -delta), 0, end);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             article->wheel_input(hwnd, msg, GET_WHEEL_DELTA_WPARAM(wp));
             return 0;
         }
@@ -127,6 +151,51 @@ void repaint(HWND window) {
     pump(240);
 }
 
+void user_wheel(bool horizontal, int forward) {
+    INPUT input{}; // Deliberately untagged, like an external wheel or accessibility tool.
+    input.type = INPUT_MOUSE;
+    input.mi.dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
+    input.mi.mouseData = static_cast<DWORD>(horizontal ? forward : -forward);
+    require(SendInput(1, &input, sizeof(input)) == 1, "deliver an external wheel to the source");
+}
+
+void point_at_article(HWND window) {
+    RECT client{};
+    require(GetClientRect(window, &client), "locate the test article");
+    POINT p{client.right / 2, client.bottom / 2};
+    require(ClientToScreen(window, &p) && SetCursorPos(p.x, p.y) && WindowFromPoint(p) == window,
+            "aim the real input at the test article");
+    if (GetForegroundWindow() != window) SetForegroundWindow(window);
+}
+
+void click_article(HWND window) {
+    point_at_article(window);
+    INPUT clicks[2]{};
+    clicks[0].type = clicks[1].type = INPUT_MOUSE;
+    clicks[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+    clicks[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    require(SendInput(2, clicks, sizeof(INPUT)) == 2, "click the test article");
+}
+
+void page_key(HWND window, Article& article, WORD key) {
+    point_at_article(window);
+    require(GetForegroundWindow() == window, "send the navigation key to the test article");
+    const int count = article.page_keys;
+    INPUT input[2]{};
+    input[0].type = input[1].type = INPUT_KEYBOARD;
+    input[0].ki.wVk = input[1].ki.wVk = key;
+    input[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    require(SendInput(2, input, sizeof(INPUT)) == 2 && await([&] { return article.page_keys == count + 1; }, 1000),
+            "the source receives the navigation key");
+}
+
+void move_to(HWND window, Article& article, int target) {
+    point_at_article(window);
+    user_wheel(article.horizontal, target - article.position);
+    require(await([&] { return article.position == target; }, 1200), "the source responds to the manual wheel");
+    repaint(window);
+}
+
 Image pin(LongShot& shot, Article& article, Rect selected) {
     article.finished = false;
     shot.pin_current();
@@ -144,11 +213,10 @@ void run(HWND window, Article& article, Rect selected) {
     LongShot shot(window, selected, prefs);
     const auto undo = open_capture(shot).second;
     const auto move = [&](int travel) {
-        article.position = origin + travel;
-        repaint(window);
+        move_to(window, article, origin + travel);
     };
     move(205);
-    require(IsWindowEnabled(undo), "first fling greater than the selected height was stitched");
+    require(await([&] { return IsWindowEnabled(undo); }, 1800), "first fling greater than the selected height was stitched");
     SendMessageW(undo, BM_CLICK, 0, 0);
     pump(200);
     require(!IsWindowEnabled(undo), "one undo restores the entire starting selection");
@@ -181,8 +249,7 @@ void run_history(HWND window, Article& article, Point corner) {
     LongShot shot(window, selected, prefs);
     const auto [automatic, undo] = open_capture(shot);
     const auto move = [&](int offset) {
-        article.position = origin + offset;
-        repaint(window);
+        move_to(window, article, origin + offset);
     };
     for (int offset = 42; offset <= last; offset += 42) move(offset);
     require(IsWindowEnabled(undo), "build seven viewports of history");
@@ -217,9 +284,8 @@ void run_playback(HWND window, Article& article, Point corner, Rect area, int tr
         repaint(window);
         require(IsWindowEnabled(automatic) && !IsWindowEnabled(undo), "playback alone keeps the viewport aligned and stationary");
     }
-    article.position += travel;
     article.phase = 41;
-    repaint(window);
+    move_to(window, article, article.position + travel);
     require(IsWindowEnabled(undo), "capture the scroll beside the tall animation");
     const auto result = pin(shot, article, selected);
     Image expected(width, selection_height + std::abs(travel));
@@ -270,7 +336,7 @@ void run_guidance(HWND window, Article& article, Point corner, bool horizontal, 
     }
     const auto frame = FindWindowW(L"WSnip.LongShot", L"WSnip");
     require(frame && !frame_contains_center(frame, center), "no badge obscures an aligned selection");
-    const auto move = [&](int position) { article.position = position; repaint(window); };
+    const auto move = [&](int position) { move_to(window, article, position); };
     const int sign = prepend ? -1 : 1;
     move(400 + sign * 65);
     require(IsWindowEnabled(undo), "stitch a strip before losing overlap");
@@ -300,12 +366,73 @@ void run_guidance(HWND window, Article& article, Point corner, bool horizontal, 
                 actual.width(), actual.height());
 }
 
-void user_wheel(bool horizontal, int forward) {
-    INPUT input{}; // Deliberately untagged, like an external wheel or accessibility tool.
-    input.type = INPUT_MOUSE;
-    input.mi.dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
-    input.mi.mouseData = static_cast<DWORD>(horizontal ? forward : -forward);
-    require(SendInput(1, &input, sizeof(input)) == 1, "deliver an external wheel to the source");
+enum class IdleChange { TransientAd, PersistentAd, Modal };
+
+void run_idle(HWND window, Article& article, Point corner, bool short_band, IdleChange change) {
+    article = {};
+    article.position = 0;
+    const Rect local = short_band ? Rect{12, 238, width - 12, 322} : Rect{12, 30, width - 12, height - 30};
+    const auto region = local.offset(corner.x, corner.y);
+    point_at_article(window);
+    repaint(window);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, region, prefs);
+    const auto [automatic, undo] = open_capture(shot);
+    const auto original = article.pixels;
+    if (change == IdleChange::Modal) { article.playback = {65, 150, 250, 360}; article.dismiss_on_click = true; }
+    else article.pixels = scroll_fixture::insert_ad(original, 145, 36);
+    repaint(window);
+    require(IsWindowEnabled(automatic) && !IsWindowEnabled(undo), "the idle popup or advertisement leaves the first viewport aligned");
+    if (change == IdleChange::TransientAd) article.pixels = original; // Collapses in the same paint as the first wheel.
+    if (change == IdleChange::Modal) {
+        click_article(window);
+        require(await([&] { return !article.dismiss_on_click; }, 1000), "the source receives the dismissal click");
+        repaint(window);
+        require(!IsWindowEnabled(undo), "dismissing a popup is not displacement");
+    }
+    for (int offset : {40, 80, 120, 160, 200}) move_to(window, article, offset);
+    const auto actual = pin(shot, article, region);
+    const auto expected = article.pixels.crop({local.left, local.top, local.right, local.bottom + 200});
+    require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
+            "first manual scroll and export match the expected page after the idle change");
+    std::printf("%s, %s: %d x %d, zero differing pixels\n", short_band ? "Short selection" : "Whole viewport",
+                change == IdleChange::Modal ? "dismissed popup" : change == IdleChange::TransientAd ? "transient ad" : "persistent ad",
+                actual.width(), actual.height());
+}
+
+void run_idle_recovery(HWND window, Article& article, Point corner) {
+    article = {};
+    article.position = 0;
+    const Rect local{12, 238, width - 12, 322};
+    const auto region = local.offset(corner.x, corner.y);
+    point_at_article(window);
+    repaint(window);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, region, prefs);
+    const auto [automatic, undo] = open_capture(shot);
+    page_key(window, article, VK_NEXT);
+    require(await([&] { return IsWindowEnabled(undo) && article.position == 40; }, 1500), "Page Down extends the selection");
+    move_to(window, article, 950);
+    const auto paused = [&] { return !IsWindowEnabled(automatic) && status_starts_with(shot.window(), L"Paused. Scroll up"); };
+    require(await(paused, 1500), "a large jump loses overlap");
+    pump(1250);
+    INPUT hover{};
+    hover.type = INPUT_MOUSE;
+    hover.mi.dwFlags = MOUSEEVENTF_MOVE;
+    hover.mi.dx = 2;
+    require(SendInput(1, &hover, sizeof(INPUT)) == 1, "hover over the restored page");
+    article.position = 0; // The page returns by itself, after keyboard and wheel activity has expired.
+    repaint(window);
+    require(paused(), "idle redraw and plain mouse motion leave the lost-overlap guidance on screen");
+    page_key(window, article, VK_HOME); // Already at the beginning, so the control does not repaint.
+    require(await([&] { return status_starts_with(shot.window(), L"Aligned again"); }, 1500), "a navigation key confirms the restored pixels");
+    const auto actual = pin(shot, article, region);
+    const auto expected = article.pixels.crop({local.left, local.top, local.right, local.bottom + 40});
+    require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
+            "an idle return after genuine loss preserves every exported pixel");
+    std::puts("Page Down, lost overlap, idle return, hover and Home with no repaint: zero differing pixels");
 }
 
 void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
@@ -433,6 +560,7 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     if (wheel == WheelPage::PageJump) {
         // A popover covers the known last viewport after Auto has stopped. Dismissing it must
         // acknowledge the recovered pixels even though neither position nor image size changed.
+        click_article(window);
         auto cover = scroll_fixture::article(width, height + article.scroll_end, 72493);
         std::swap(article.pixels, cover);
         repaint(window);
@@ -480,15 +608,20 @@ int main(int argc, char** argv) {
     const bool direction = argc == 2 && std::string_view(argv[1]) == "--wheel-direction";
     const bool automatic = direction || (argc == 2 && std::string_view(argv[1]) == "--auto-scroll");
     const bool guidance = argc == 2 && std::string_view(argv[1]) == "--pause-guidance";
-    const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | (automatic ? 0u : WS_EX_NOACTIVATE);
+    const bool idle = argc == 2 && std::string_view(argv[1]) == "--idle-refresh";
+    const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
     const auto window = CreateWindowExW(style, cls.lpszClassName, L"Scroll test",
         WS_POPUP | WS_VISIBLE, x, y, width, height, nullptr, nullptr, instance, &article);
     if (!window) return 1;
     int code = 0;
     POINT cursor{};
-    const bool restore_cursor = automatic && GetCursorPos(&cursor);
+    const bool restore_cursor = GetCursorPos(&cursor) != FALSE;
     try {
-        if (guidance) {
+        if (idle) {
+            for (bool small : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})
+                run_idle(window, article, {x, y}, small, change);
+            run_idle_recovery(window, article, {x, y});
+        } else if (guidance) {
             for (bool horizontal : {false, true}) for (bool prepend : {false, true})
                 run_guidance(window, article, {x, y}, horizontal, prepend);
         } else if (direction) {

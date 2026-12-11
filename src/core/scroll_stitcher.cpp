@@ -210,6 +210,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     }
     const bool extends = first != span_.first || last != span_.last;
     if (extends) {
+        has_scrolled_ = true;
         undo_.push_back({span_, panels_.snapshot(), last_extension_});
         last_extension_ = first < span_.first ? ScrollEdge::Start : ScrollEdge::End;
         if (undo_.size() > 100) undo_.pop_front();

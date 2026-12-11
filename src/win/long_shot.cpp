@@ -134,7 +134,7 @@ bool LongShot::open() {
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
     const auto budget = preview_budget();
-    sampler_.start(controls_.hwnd, region_, budget.x, budget.y);
+    sampler_.start(controls_.hwnd, source_window_, region_, budget.x, budget.y);
     return true;
 }
 
@@ -208,6 +208,9 @@ LRESULT LongShot::message(Panel& panel, UINT msg, WPARAM wp, LPARAM lp) {
         if (const int id = LOWORD(wp) - button_base; HIWORD(wp) == BN_CLICKED && id >= 0 && id < scroll_button_count)
             act(static_cast<Action>(id));
         return 0;
+    case WM_INPUT:
+        sampler_.observe_input(reinterpret_cast<HRAWINPUT>(lp));
+        break; // DefWindowProc releases foreground raw input.
     case scroll_sample_ready: sample_update(); return 0;
     case WM_TIMER:
         if (wp == wheel_timer) auto_scroll();
@@ -492,6 +495,7 @@ LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
 }
 
 void LongShot::stop_auto() {
+    sampler_.automatic(false);
     if (wheel_owner_ == this) wheel_owner_ = nullptr;
     if (wheel_hook_) { UnhookWindowsHookEx(wheel_hook_); wheel_hook_ = nullptr; }
     restore_auto_cursor();
@@ -525,6 +529,7 @@ void LongShot::auto_scroll() {
     const auto now = GetTickCount64();
     const auto elapsed = now - last_tick_;
     last_tick_ = now;
+    sampler_.automatic(ready);
     if (!ready) {
         if (!auto_waiting_) { auto_waiting_ = true; update_labels(); }
         return;

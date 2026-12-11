@@ -69,7 +69,8 @@ Rect visible_context(HWND client, Rect region, int dpi) {
 
 ScrollSampler::~ScrollSampler() { stop(); }
 
-void ScrollSampler::start(HWND recipient, Rect region, int preview_cross, int preview_length) {
+void ScrollSampler::start(HWND recipient, HWND source, Rect region, int preview_cross, int preview_length) {
+    activity_.start(recipient, source);
     thread_ = std::thread([=, this] {
         try { run(recipient, region, {ScrollAxis::Vertical, preview_cross, preview_length}); }
         catch (...) {
@@ -81,6 +82,7 @@ void ScrollSampler::start(HWND recipient, Rect region, int preview_cross, int pr
 }
 
 void ScrollSampler::change_axis(ScrollAxis axis, int preview_cross, int preview_length) {
+    activity_.reset();
     {
         std::lock_guard lock(mutex_);
         pending_.reset();
@@ -103,6 +105,7 @@ void ScrollSampler::stop() {
     { std::lock_guard lock(mutex_); stop_ = true; }
     changed_.notify_one();
     if (thread_.joinable()) thread_.join();
+    activity_.stop();
 }
 
 std::optional<ScrollUpdate> ScrollSampler::take() {
@@ -132,6 +135,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     bool preview_dirty = false;
     bool has_frame = false;
     bool awaiting_confirmation = false;
+    bool was_active = false;
     auto step = ScrollStep::Unchanged;
     auto next_sample = Clock::now();
     auto next_preview = next_sample;
@@ -181,9 +185,15 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             next_preview = Clock::now();
         }
         Image frame;
-        const auto sample = source->sample(frame, resized || !has_frame || (wait_for_scroll && undo_frame.empty()));
+        const bool active_at_start = activity_.active();
+        // DXGI may already have delivered the restored pixels while idle. Recheck once on the next gesture.
+        const bool recheck = active_at_start && !was_active && step == ScrollStep::LostOverlap;
+        was_active = active_at_start;
+        const auto sample = source->sample(frame, recheck || resized || !has_frame || (wait_for_scroll && undo_frame.empty()));
         if (sample == FrameState::Changed) {
-            if (wait_for_scroll) {
+            // Input can arrive while the desktop texture is being read back.
+            const bool active = active_at_start || activity_.active();
+            if (wait_for_scroll && (active || undo_frame.empty())) {
                 auto view = frame.crop(selected);
                 if (undo_frame.empty()) undo_frame = std::move(view);
                 else if (!same_frame(view, undo_frame)) {
@@ -191,8 +201,9 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                     undo_frame = {};
                 }
             }
-            if (!wait_for_scroll) {
-                auto sampled = stitch.ingest_capture(std::move(frame), selected);
+            const auto observed = wait_for_scroll ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active);
+            if (observed) {
+                auto sampled = *observed;
                 // Some context matches report a stationary, verified viewport after an ambiguous frame.
                 if (sampled == ScrollStep::Unchanged && step == ScrollStep::LostOverlap) sampled = ScrollStep::Revisited;
                 if (sampled != ScrollStep::Unchanged) {
@@ -203,18 +214,12 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                         changed_at = Clock::now();
                     }
                 }
-                if (failures >= 3) {
-                    if (sampled == ScrollStep::Unchanged) step = ScrollStep::Revisited;
-                    preview_dirty = true;
-                }
                 awaiting_confirmation = false;
             }
+            if (failures >= 3) preview_dirty = true; // Screen readable again, even if alignment is still unknown.
             failures = 0;
         } else if (sample == FrameState::Unavailable) {
-            if (failures < 3 && ++failures == 3) {
-                step = ScrollStep::LostOverlap;
-                preview_dirty = true;
-            }
+            if (failures < 3 && ++failures == 3) preview_dirty = true;
         }
         const auto now = Clock::now();
         if (preview_dirty && now >= next_preview) {

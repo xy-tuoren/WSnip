@@ -47,6 +47,7 @@ add_library(wsnip_core STATIC
     src/core/recording.cpp
     src/core/recording_overlay.cpp
     src/core/scroll_auto_pilot.cpp
+    src/core/scroll_capture_activity.cpp
     src/core/scroll_context.cpp
     src/core/scroll_gutters.cpp
     src/core/scroll_match.cpp
@@ -97,6 +98,7 @@ add_library(wsnip_win STATIC
     src/win/launch_command.cpp
     src/win/local_dictionary.cpp
     src/win/long_shot_layout.cpp
+    src/win/scroll_input_activity.cpp
     src/win/ocr_engine.cpp
     src/win/ocr_engine_options.cpp
     src/win/ocr_worker.cpp
@@ -257,7 +259,7 @@ if(BUILD_TESTING)
     add_test(NAME WSnipTests COMMAND WSnipTests)
     add_test(NAME WSnipControlProbeDesktopTests COMMAND WSnipTests --control-probe-desktop)
     set_tests_properties(WSnipControlProbeDesktopTests PROPERTIES TIMEOUT 12 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipScrollTests tests/scroll.cpp tests/scroll_auto_pilot.cpp tests/scroll_guidance.cpp tests/scroll_gutters.cpp tests/scroll_history.cpp src/win/long_shot_layout.cpp)
+    add_executable(WSnipScrollTests tests/scroll.cpp tests/scroll_capture_activity.cpp tests/scroll_auto_pilot.cpp tests/scroll_guidance.cpp tests/scroll_gutters.cpp tests/scroll_history.cpp src/win/long_shot_layout.cpp)
     target_link_libraries(WSnipScrollTests PRIVATE wsnip_core)
     if(MINGW)
         target_link_options(WSnipScrollTests PRIVATE -static)
@@ -269,7 +271,9 @@ if(BUILD_TESTING)
         target_link_options(WSnipScrollDesktopTests PRIVATE -static)
     endif()
     add_test(NAME WSnipScrollDesktopTests COMMAND WSnipScrollDesktopTests)
-    set_tests_properties(WSnipScrollDesktopTests PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77 LABELS desktop)
+    set_tests_properties(WSnipScrollDesktopTests PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
+    add_test(NAME WSnipIdleRefreshDesktopTests COMMAND WSnipScrollDesktopTests --idle-refresh)
+    set_tests_properties(WSnipIdleRefreshDesktopTests PROPERTIES TIMEOUT 55 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipAutoScrollDesktopTests COMMAND WSnipScrollDesktopTests --auto-scroll)
     set_tests_properties(WSnipAutoScrollDesktopTests PROPERTIES TIMEOUT 75 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipWheelDirectionDesktopTests COMMAND WSnipScrollDesktopTests --wheel-direction)

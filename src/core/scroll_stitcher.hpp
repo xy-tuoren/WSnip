@@ -25,6 +25,8 @@ public:
                             uint64_t max_pixels = 64ull * 1024 * 1024);
     ScrollStep ingest(Image frame);
     ScrollStep ingest_capture(Image frame, Rect selection_in_capture);
+    // A skipped idle capture supplies no alignment evidence, including after a lost overlap.
+    std::optional<ScrollStep> observe_capture(Image frame, Rect selection_in_capture, bool user_scrolling);
     bool undo();
     bool can_undo() const { return !undo_.empty(); }
     int position() const { return position_; }
@@ -63,6 +65,9 @@ private:
     Image known_frame(int offset) const;
     Rect viewport_in_output() const;
 
+    struct IdleCapture { Image image; Rect selection; };
+    std::optional<IdleCapture> idle_capture_;
+    bool has_scrolled_{}; // Undoing to the start still preserves the original first viewport.
     ScrollAxis axis_;
     int max_length_;
     uint64_t max_pixels_;
