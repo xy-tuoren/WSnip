@@ -366,6 +366,8 @@ Windows 10 x64（19045）前台也从 CI 生成的 `WSnip.exe --scroll` 进入�
 
 同一 x64 包托盘静置 24 秒后，私有工作集为 1.42 MiB，总工作集为 9.66 MiB。20 次重复截图热键到覆盖层获得焦点的中位数为 95 毫秒，P95 为 96 毫秒。Windows 11 Enterprise ARM64（26200）运行器用 ARM64 包静置 24 秒，私有工作集为 1.18 MiB，总工作集为 12.69 MiB。两台机器静置期间的进程累计 CPU 时间均无增量。ARM64 运行器连续打开并关闭五次长截图选区，再静置 30 秒，私有工作集为 2.26 MiB。[ARM64 待机记录](https://github.com/xy-tuoren/WSnip/actions/runs/48786074430)
 
+Windows 11 Enterprise ARM64（26200）托管运行器编译了长截图另存为的前台探针。系统窗口 `Windows.UI.Core.CoreWindow` 覆盖了工作区的五个检测点，探针在启动 WSnip 前退出。相同探针在 Windows 10 x64 前台通过。Windows 11 ARM64 的鼠标框选、滚轮和另存为仍需在可交互桌面验收。[运行记录](https://github.com/xy-tuoren/WSnip/actions/runs/48790240177)
+
 ### 矮选区贴边取景
 
 对照麦截 `779ff30`。窄选区略超出窗口边缘时，只要误差不超过 16 DIP 且不到选区对应尺寸的一成，仍使用同一窗口的纵向上下文。选区贴近窗口上下沿时采到窗口另一端，沿用 1000 DIP 与像素数上限。居中选区沿用原有取景范围。Windows x64 核心回归覆盖窗口左缘错开 7 像素、选区略低于窗底、明显越界及 150% DPI 的负坐标。
