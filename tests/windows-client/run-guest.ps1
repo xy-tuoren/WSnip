@@ -2,6 +2,44 @@ $ErrorActionPreference = 'Stop'
 $serial = [System.IO.Ports.SerialPort]::new('COM1', 115200)
 $serial.Open()
 function Write-Report([string] $line) { $serial.WriteLine($line) }
+
+function Invoke-GuestProcess([string] $exe, [string[]] $arguments, [int] $timeoutMs = 120000) {
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $exe
+    $startInfo.WorkingDirectory = (Get-Location).Path
+    $startInfo.Arguments = (($arguments | ForEach-Object {
+        # Windows CRT parsing doubles backslashes before a quote and at the argument boundary.
+        '"' + (($_ -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+    }) -join ' ')
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    # Process.Start owns the original handle, including for children that exit immediately.
+    $process = [System.Diagnostics.Process]::Start($startInfo)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit($timeoutMs)) {
+            if (!$process.HasExited) { $process.Kill() }
+            $process.WaitForExit()
+            $exitCode = 124
+        } else {
+            $exitCode = $process.ExitCode
+        }
+        foreach ($stream in @($stdout, $stderr)) {
+            if ($stream.Wait(2000)) {
+                $stream.Result -split '\r?\n' | Where-Object { $_ } | ForEach-Object { Write-Report $_ }
+            } else {
+                Write-Report 'A child process kept the output pipe open after exit.'
+            }
+        }
+        return $exitCode
+    } finally {
+        $process.Dispose()
+    }
+}
+
 try {
     $os = Get-CimInstance Win32_OperatingSystem
     $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
@@ -29,25 +67,16 @@ try {
         if ($test.name -isnot [string] -or $test.exe -isnot [string] -or $results.Contains($test.name)) {
             throw 'Invalid test entry in cases.json'
         }
-        Remove-Item foreground-tests.log, stdout.log, stderr.log -ErrorAction SilentlyContinue
+        Remove-Item foreground-tests.log -ErrorAction SilentlyContinue
         $direct = $test.name -eq 'WSnipWindowCaptureTests'
         $exe = (Resolve-Path -LiteralPath $test.exe).Path
         $runner = if ($direct) { $exe } else { $launcher }
         $arguments = @($test.args | Where-Object { $_ -ne $null })
         if (!$direct) { $arguments = @('--test-desktop', $exe) + $arguments }
-        $options = @{ FilePath = $runner; PassThru = $true; RedirectStandardOutput = 'stdout.log'; RedirectStandardError = 'stderr.log'; WindowStyle = 'Hidden' }
-        if ($arguments.Count -gt 0) { $options.ArgumentList = $arguments }
         Write-Report "Begin $($test.name)"
-        $process = Start-Process @options
-        if (!$process.WaitForExit(120000)) {
-            $process.Kill()
-            $process.WaitForExit()
-            $results[$test.name] = 124
-        } else {
-            $results[$test.name] = $process.ExitCode
-        }
-        foreach ($log in @('stdout.log', 'stderr.log', 'foreground-tests.log')) {
-            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | ForEach-Object { Write-Report $_ } }
+        $results[$test.name] = Invoke-GuestProcess $runner $arguments
+        if (Test-Path -LiteralPath 'foreground-tests.log') {
+            Get-Content -LiteralPath 'foreground-tests.log' | ForEach-Object { Write-Report $_ }
         }
         Write-Report "Exit $($test.name) $($results[$test.name])"
     }
