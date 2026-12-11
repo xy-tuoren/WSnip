@@ -1,4 +1,3 @@
-#include <cstdio>
 #include "win/graphics_capture.hpp"
 
 #include <atomic>
@@ -151,14 +150,7 @@ struct GraphicsCapture::Session {
         if (!interop) return false;
         const auto created = window ? interop->CreateForWindow(window, IID_PPV_ARGS(&item))
                                     : interop->CreateForMonitor(monitor, IID_PPV_ARGS(&item));
-        if (FAILED(created) || !item) {
-            std::printf("WGC CreateForWindow/CreateForMonitor: 0x%08lx\n", static_cast<unsigned long>(created));
-            return false;
-        }
-        if (const auto sized = item->get_Size(&size); FAILED(sized)) {
-            std::printf("WGC item size: 0x%08lx\n", static_cast<unsigned long>(sized));
-            return false;
-        }
+        if (FAILED(created) || !item || FAILED(item->get_Size(&size))) return false;
         const Rect bounds{0, 0, size.Width, size.Height};
         if (!capture_pixel_count(bounds)) return false;
         if (monitor && (bounds != Rect{0, 0, expected.x, expected.y} || region.empty() || intersect(bounds, region) != region))
@@ -186,9 +178,7 @@ struct GraphicsCapture::Session {
         frame_event = signal->event;
         if (!frame_event || FAILED(pool.value->add_FrameArrived(frame_handler.Get(), &token))) return false;
         subscribed = true;
-        const auto started = capture_session.value->StartCapture();
-        if (FAILED(started)) std::printf("WGC StartCapture: 0x%08lx\n", static_cast<unsigned long>(started));
-        return SUCCEEDED(started);
+        return SUCCEEDED(capture_session.value->StartCapture());
     }
 
     State read(const FrameReader& reader, DWORD wait_ms) {
