@@ -15,6 +15,7 @@ inline constexpr UINT scroll_sample_ready = WM_APP + 21;
 struct ScrollUpdate {
     ScrollStep step{ScrollStep::Unchanged};
     ScrollPreview preview;
+    int position{}; // Last aligned source viewport, even when the preview thumbnail is hidden.
     bool can_undo{};
     bool capture_failed{};
     bool finished{};

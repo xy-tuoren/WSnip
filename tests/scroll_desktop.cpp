@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <dwmapi.h>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace {
@@ -28,6 +29,14 @@ void pump(int milliseconds) {
     } while (GetTickCount64() < end);
 }
 
+template<class Predicate> bool await(Predicate ready, int timeout_ms) {
+    const auto deadline = GetTickCount64() + timeout_ms;
+    while (!ready() && GetTickCount64() < deadline) pump(12);
+    return ready();
+}
+
+enum class WheelPage { Off, Smooth, Detents, PageJump };
+
 struct Article {
     Image pixels = scroll_fixture::article(width, 1700, 1337);
     Image demo = scroll_fixture::article(width, height + 64, 7653);
@@ -35,8 +44,35 @@ struct Article {
     int position{500}, phase{};
     bool finished{}, directories{}, borderless{}, tiled{};
 
+    WheelPage wheel{WheelPage::Off};
+    bool horizontal{}, jumped{}, awaiting_reverse{};
+    int scroll_end{}, before_jump{}, partial{}, full{}, reverse{}, wrong_axis{};
+
+    void wheel_input(HWND window, UINT message, int delta) {
+        if (horizontal != (message == WM_MOUSEHWHEEL)) { ++wrong_axis; return; }
+        const int forward = horizontal ? delta : -delta;
+        if (forward < 0) ++reverse;
+        if (std::abs(delta) < WHEEL_DELTA) ++partial;
+        else ++full;
+        if (wheel == WheelPage::Detents && std::abs(delta) < WHEEL_DELTA) return;
+        if (wheel == WheelPage::PageJump && !jumped && position >= 28 && forward > 0) {
+            // A single scroll snaps to a distant section. A reverse wheel returns to the old viewport.
+            before_jump = position;
+            position = scroll_end;
+            jumped = awaiting_reverse = true;
+        } else if (awaiting_reverse) {
+            if (forward >= 0) return;
+            position = before_jump;
+            awaiting_reverse = false;
+        } else {
+            position = std::clamp(position + (wheel == WheelPage::Detents ? forward / WHEEL_DELTA * 48 : forward), 0, scroll_end);
+        }
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+
     Image view() const {
-        auto image = pixels.crop({0, position, width, position + height});
+        const Rect surface{0, 0, width, height};
+        auto image = pixels.crop(horizontal ? surface.offset(position, 0) : surface.offset(0, position));
         if (directories) scroll_fixture::directories(image, true, true, 0, height, 0, borderless);
         if (tiled) scroll_fixture::gutters(image, position, 0);
         for (int y = playback.top; y < playback.bottom; ++y)
@@ -51,6 +87,10 @@ struct Article {
         }
         auto* article = reinterpret_cast<Article*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (article && msg == long_shot_done) { article->finished = true; return 0; }
+        if (article && article->wheel != WheelPage::Off && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)) {
+            article->wheel_input(hwnd, msg, GET_WHEEL_DELTA_WPARAM(wp));
+            return 0;
+        }
         if (article && msg == WM_PAINT) {
             PAINTSTRUCT paint{};
             const auto dc = BeginPaint(hwnd, &paint);
@@ -189,9 +229,92 @@ void run_playback(HWND window, Article& article, Point corner, Rect area, int tr
     std::printf("%d x %d playback, article scroll %+d, pin: %d x %d, zero differing pixels\n",
                 area.width(), area.height(), travel, result.width(), result.height());
 }
+bool status_starts_with(HWND controls, std::wstring_view prefix) {
+    wchar_t text[256]{};
+    GetWindowTextW(FindWindowExW(controls, nullptr, L"STATIC", nullptr), text, static_cast<int>(std::size(text)));
+    return std::wstring_view(text).starts_with(prefix);
+}
+
+void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel) {
+    article = {};
+    article.wheel = wheel;
+    article.horizontal = wheel == WheelPage::Detents;
+    article.scroll_end = wheel == WheelPage::PageJump ? 814 : 391;
+    article.position = 0;
+    article.pixels = article.horizontal ? transpose(scroll_fixture::article(height, width + article.scroll_end, 9876))
+                                        : scroll_fixture::article(width, height + article.scroll_end, 9876);
+    constexpr Rect local{16, 150, width - 16, 370};
+    const auto region = local.offset(corner.x, corner.y);
+    const auto inside = handle_point(region, Handle::None);
+    require(SetCursorPos(inside.x, inside.y) && WindowFromPoint({inside.x, inside.y}) == window, "target the wheel test window");
+    if (GetForegroundWindow() != window) SetForegroundWindow(window);
+    if (GetForegroundWindow() != window) {
+        INPUT click[2]{};
+        click[0].type = click[1].type = INPUT_MOUSE;
+        click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        require(SendInput(2, click, sizeof(INPUT)) == 2 && await([&] { return GetForegroundWindow() == window; }, 1000),
+                "activate the wheel test window");
+    }
+    repaint(window);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, region, prefs);
+    const auto automatic = open_capture(shot).first;
+    if (article.horizontal) {
+        const auto axis = FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Vertical");
+        require(axis != nullptr, "find the axis switch");
+        SendMessageW(axis, BM_CLICK, 0, 0);
+        require(await([&] { return IsWindowEnabled(automatic); }, 4000), "wait for the first horizontal frame");
+    }
+    SendMessageW(automatic, BM_CLICK, 0, 0);
+    if (!await([&] { return article.position > 0; }, 4000)) {
+        const auto cursor = screen_cursor();
+        const auto focus = GetAncestor(GetForegroundWindow(), GA_ROOT);
+        std::printf("No motion: target foreground %d, controls foreground %d, pointer inside %d, hit target %d, "
+                    "waiting %d, active %d, partial %d, whole %d, wrong axis %d\n", focus == window, focus == shot.window(),
+                    region.contains(cursor), GetAncestor(WindowFromPoint({cursor.x, cursor.y}), GA_ROOT) == window,
+                    status_starts_with(shot.window(), L"Activate the original window"), status_starts_with(shot.window(), L"Auto-scrolling"),
+                    article.partial, article.full, article.wrong_axis);
+        throw std::runtime_error("auto-scroll sends wheel input to the selected window");
+    }
+    if (wheel == WheelPage::Smooth) {
+        require(SetCursorPos(inside.x, region.top - 15), "move the pointer outside the selection");
+        require(await([&] { return status_starts_with(shot.window(), L"Activate the original window"); }, 1000), "show waiting while pointer is outside");
+        const int at_pause = article.partial + article.full;
+        pump(1650);
+        require(at_pause == article.partial + article.full, "no wheel input while the pointer is outside");
+        shot.focus_controls();
+        require(GetForegroundWindow() == shot.window(), "focus the capture toolbar while the source is paused");
+        require(SetCursorPos(inside.x, inside.y), "return the pointer to the selection");
+        pump(400);
+        require(at_pause == article.partial + article.full && GetForegroundWindow() == shot.window(),
+                "an unfocused source neither receives wheel events nor steals focus back");
+        require(SetForegroundWindow(window), "explicitly reactivate the source after using the toolbar");
+    }
+    if (wheel == WheelPage::PageJump) {
+        require(await([&] { return status_starts_with(shot.window(), L"Finding the last aligned area"); }, 4000), "show automatic overlap recovery");
+        require(IsWindowEnabled(automatic), "pause remains available during recovery");
+    }
+    require(await([&] { return status_starts_with(shot.window(), L"End of page"); }, 16000), "stop at the end of the test page");
+    require(article.position == article.scroll_end && !article.wrong_axis && article.partial > 0, "reach the actual document end on the requested axis");
+    require(wheel != WheelPage::Detents || article.full > 1, "retry a control that only accepts whole detents");
+    require(wheel == WheelPage::PageJump ? article.reverse > 0 && !article.awaiting_reverse : article.reverse == 0,
+            "reverse wheel input only when the viewport genuinely lost overlap");
+    auto span = local;
+    if (article.horizontal) span.right += article.scroll_end;
+    else span.bottom += article.scroll_end;
+    const auto expected = article.pixels.crop(span);
+    const auto actual = pin(shot, article, region);
+    require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
+            "auto-scroll export matches every source pixel");
+    std::printf("%s: %d partial, %d whole, %d reverse wheel messages, %d x %d, zero differing pixels\n",
+                wheel == WheelPage::PageJump ? "Recovered page jump" : article.horizontal ? "Horizontal whole-detent control" : "Vertical with pointer pause",
+                article.partial, article.full, article.reverse, actual.width(), actual.height());
+}
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto work = work_area({0, 0});
@@ -204,33 +327,42 @@ int main() {
     if (!RegisterClassW(&cls)) return 1;
     Article article;
     const int x = work.left + (work.width() - width) / 2, y = work.top + (work.height() - height) / 2;
-    const auto window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls.lpszClassName, L"Scroll test",
+    const bool automatic = argc == 2 && std::string_view(argv[1]) == "--auto-scroll";
+    const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | (automatic ? 0u : WS_EX_NOACTIVATE);
+    const auto window = CreateWindowExW(style, cls.lpszClassName, L"Scroll test",
         WS_POPUP | WS_VISIBLE, x, y, width, height, nullptr, nullptr, instance, &article);
     if (!window) return 1;
     int code = 0;
+    POINT cursor{};
+    const bool restore_cursor = automatic && GetCursorPos(&cursor);
     try {
-        pump(120);
-        const int top = y + (height - 84) / 2;
-        run(window, article, {x, top, x + width, top + 84});
-        article.position = 500;
-        article.directories = true;
-        repaint(window);
-        run(window, article, {x, top, x + width, top + 84});
-        article.position = 500;
-        article.borderless = true;
-        repaint(window);
-        run(window, article, {x, top, x + width, top + 84});
-        article.directories = false;
-        article.borderless = false;
-        article.position = 500;
-        article.tiled = true;
-        repaint(window);
-        run(window, article, {x, top, x + width, top + 84});
-        article.tiled = false;
-        run_playback(window, article, {x, y}, {86, 8, 236, 211}, 65);
-        run_playback(window, article, {x, y}, {100, 0, 189, 220}, -65);
-        run_history(window, article, {x, y});
+        if (automatic) {
+            for (auto wheel : {WheelPage::Smooth, WheelPage::Detents, WheelPage::PageJump}) run_automatic(window, article, {x, y}, wheel);
+        } else {
+            pump(120);
+            const int top = y + (height - 84) / 2;
+            run(window, article, {x, top, x + width, top + 84});
+            article.position = 500;
+            article.directories = true;
+            repaint(window);
+            run(window, article, {x, top, x + width, top + 84});
+            article.position = 500;
+            article.borderless = true;
+            repaint(window);
+            run(window, article, {x, top, x + width, top + 84});
+            article.directories = false;
+            article.borderless = false;
+            article.position = 500;
+            article.tiled = true;
+            repaint(window);
+            run(window, article, {x, top, x + width, top + 84});
+            article.tiled = false;
+            run_playback(window, article, {x, y}, {86, 8, 236, 211}, 65);
+            run_playback(window, article, {x, y}, {100, 0, 189, 220}, -65);
+            run_history(window, article, {x, y});
+        }
     } catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); code = 1; }
     DestroyWindow(window);
+    if (restore_cursor) SetCursorPos(cursor.x, cursor.y);
     return code;
 }

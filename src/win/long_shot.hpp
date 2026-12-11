@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/scroll_auto_pilot.hpp"
 #include "win/long_shot_layout.hpp"
 #include "win/overlay.hpp"
 #include "win/scroll_sampler.hpp"
@@ -62,12 +63,12 @@ private:
     ScrollSampler sampler_;
     ScrollAxis axis_{ScrollAxis::Vertical};
     ScrollStep step_{ScrollStep::Unchanged};
-    HWND auto_target_{};
-    ULONGLONG last_growth_{};
-    bool automatic_{};
+    HWND source_window_{};
+    std::optional<ScrollAutoPilot> auto_pilot_;
+    AutoScrollEnd auto_end_{};
+    ULONGLONG auto_time_{}, last_tick_{};
+    int viewport_position_{};
     bool auto_waiting_{};
-    bool auto_stalled_{};
-    bool sent_wheel_{};
     bool hotkey_registered_{};
     bool can_undo_{};
     bool capture_failed_{};

@@ -218,6 +218,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         if (preview_dirty && now >= next_preview) {
             ScrollUpdate update;
             update.step = step;
+            update.position = stitch.position();
             update.preview = stitch.preview(spec.cross, spec.length);
             update.can_undo = stitch.can_undo();
             update.capture_failed = failures >= 3;

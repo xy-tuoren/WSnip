@@ -1,0 +1,124 @@
+#include "core/scroll_auto_pilot.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace wsnip {
+namespace {
+constexpr int detent = 120;
+constexpr uint64_t settle_ms = 250, quiet_ms = 180, max_settle_ms = 1200;
+constexpr uint64_t loss_settle_ms = 800, recovery_ms = 1500, idle_ms = 1500;
+}
+
+ScrollAutoPilot::ScrollAutoPilot(int viewport, int dpi, int position)
+    : viewport_(std::max(1, viewport)), pixels_per_unit_(0.4 * std::max(96, dpi) / 96.0),
+      position_(position), step_start_(position) {
+    begin_forward(units(0.25));
+}
+
+int ScrollAutoPilot::units(double fraction) const {
+    const double budget = std::clamp(viewport_ * fraction / pixels_per_unit_, 1.0, 8.0 * detent);
+    if (whole_detents_) return std::max(1, static_cast<int>(std::lround(budget / detent))) * detent;
+    return static_cast<int>(std::lround(budget));
+}
+
+int ScrollAutoPilot::chunk() const { return whole_detents_ ? detent : std::min(30, units(0.05)); }
+
+void ScrollAutoPilot::begin_forward(int quota) {
+    phase_ = Phase::Forward;
+    step_start_ = position_;
+    remaining_ = quota;
+    sent_ = 0;
+    moved_ = false;
+}
+
+void ScrollAutoPilot::settle(uint64_t now) {
+    phase_ = Phase::Settle;
+    since_ = now;
+}
+
+void ScrollAutoPilot::observe(uint64_t now, int position, bool lost) {
+    if (end_ != AutoScrollEnd::None) return;
+    if (lost) {
+        if (!lost_) { lost_ = true; settle(now); }
+        return;
+    }
+    if (position != position_) {
+        position_ = position;
+        last_motion_ = now;
+        moved_ = ever_moved_ = true;
+    }
+    if (!lost_) return;
+    lost_ = false;
+    idle_steps_ = 0;
+    // After catching up, start with half the budget that actually lost overlap.
+    // The next successful step measures actual travel again, including travel inside the existing image.
+    if (phase_ == Phase::Back || phase_ == Phase::Await) {
+        const auto shorter = whole_detents_ ? detent : std::max(1, sent_ / 2);
+        attempts_ = 0;
+        begin_forward(shorter);
+    } else {
+        settle(now);
+    }
+}
+
+int ScrollAutoPilot::next(uint64_t now) {
+    if (end_ != AutoScrollEnd::None) return 0;
+    switch (phase_) {
+    case Phase::Forward: {
+        const int delta = std::min(remaining_, chunk());
+        remaining_ -= delta;
+        sent_ += delta;
+        if (!remaining_) settle(now);
+        return delta;
+    }
+    case Phase::Settle: {
+        const auto elapsed = now - since_;
+        if (lost_) {
+            if (elapsed < loss_settle_ms) return 0; // A lazy-loaded page may align once its animation settles.
+            back_budget_ = whole_detents_ ? std::max(detent, (sent_ * 7 / 10 + detent / 2) / detent * detent)
+                                         : std::max(chunk(), sent_ * 7 / 10);
+            remaining_ = back_budget_;
+            attempts_ = 0;
+            phase_ = Phase::Back;
+            return 0;
+        }
+        if (elapsed < settle_ms || (now - last_motion_ < quiet_ms && elapsed < max_settle_ms)) return 0;
+        if (moved_) {
+            idle_steps_ = 0;
+            const int distance = std::abs(position_ - step_start_);
+            if (distance && sent_) {
+                const double measured = static_cast<double>(distance) / sent_;
+                pixels_per_unit_ = std::clamp((pixels_per_unit_ + measured) / 2.0, 0.05, 64.0);
+            }
+            begin_forward(units(0.40));
+        } else {
+            ++idle_steps_;
+            if (idle_steps_ >= 2 && now - last_motion_ >= idle_ms) {
+                end_ = ever_moved_ ? AutoScrollEnd::Bottom : AutoScrollEnd::NoMovement;
+            } else if (!ever_moved_) {
+                // Some Win32 controls discard each fractional WM_MOUSEWHEEL independently.
+                whole_detents_ = true;
+                begin_forward(detent);
+            } else {
+                begin_forward(units(0.25));
+            }
+        }
+        return 0;
+    }
+    case Phase::Back: {
+        const int delta = std::min(remaining_, chunk());
+        remaining_ -= delta;
+        if (!remaining_) { phase_ = Phase::Await; since_ = now; }
+        return -delta;
+    }
+    case Phase::Await:
+        if (now - since_ >= recovery_ms) {
+            if (++attempts_ == 2) end_ = AutoScrollEnd::Lost;
+            else { phase_ = Phase::Back; remaining_ = back_budget_; }
+        }
+        return 0;
+    }
+    return 0;
+}
+} // namespace wsnip

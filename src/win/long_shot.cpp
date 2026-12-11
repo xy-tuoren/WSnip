@@ -70,6 +70,7 @@ bool LongShot::create_panel(Panel& panel, Rect bounds, const wchar_t* title) {
 
 bool LongShot::open() {
     const auto center = handle_point(region_, Handle::None);
+    source_window_ = GetAncestor(WindowFromPoint({center.x, center.y}), GA_ROOT);
     dpi_ = monitor_dpi(center);
     work_ = work_area(center);
     layout_ = layout_long_shot(region_, work_, dpi_, false);
@@ -270,7 +271,7 @@ void LongShot::paint_button(const DRAWITEMSTRUCT& item) {
 
 const wchar_t* LongShot::caption(Action action) const {
     switch (action) {
-    case Action::Auto: return automatic_ ? prefs_.label(L"暂停滚动", L"Pause") : prefs_.label(L"自动滚动", L"Auto scroll");
+    case Action::Auto: return auto_pilot_ ? prefs_.label(L"暂停滚动", L"Pause") : prefs_.label(L"自动滚动", L"Auto scroll");
     case Action::Axis: return axis_ == ScrollAxis::Vertical ? prefs_.label(L"纵向", L"Vertical") : prefs_.label(L"横向", L"Horizontal");
     case Action::Undo: return prefs_.label(L"撤回一段", L"Undo strip");
     case Action::Annotate: return prefs_.label(L"标注 · E", L"Annotate · E");
@@ -288,15 +289,23 @@ const wchar_t* LongShot::status() const {
     if (exporting_) return prefs_.label(L"正在生成长图…", L"Preparing image…");
     if (capture_failed_) return prefs_.label(L"暂时无法读取屏幕。", L"Couldn't read the screen.");
     if (step_ == ScrollStep::Limit) return prefs_.label(L"已达到长图上限，请完成截图。", L"Image limit reached. Finish the capture.");
+    if (auto_waiting_) return prefs_.label(L"激活原窗口并将指针移入取景框，继续自动滚动。", L"Activate the original window and move the pointer inside the frame.");
+    if (auto_pilot_ && auto_pilot_->finding_overlap())
+        return prefs_.label(L"自动滚动正在找回重叠区域…", L"Finding the last aligned area…");
     if (step_ == ScrollStep::LostOverlap) return prefs_.label(L"两帧未对齐，请往回慢滚。", L"Frames lost alignment. Scroll back slowly.");
-    if (auto_waiting_) return prefs_.label(L"将指针移入原窗口的取景框，继续自动滚动。", L"Move the pointer inside the original window to resume.");
-    if (auto_stalled_) return prefs_.label(L"没有继续滚动，可手动滚动或完成。", L"Scrolling stopped. Continue manually or finish.");
-    if (automatic_) return prefs_.label(L"正在自动滚动…", L"Auto-scrolling…");
+    if (auto_end_ == AutoScrollEnd::Bottom) return prefs_.label(L"已到页面末端，可以完成截图。", L"End of page. Finish the capture.");
+    if (auto_end_ == AutoScrollEnd::NoMovement) return prefs_.label(L"页面没有滚动，可手动滚动。", L"Page did not scroll. Try scrolling manually.");
+    if (auto_end_ == AutoScrollEnd::InputUnavailable) return prefs_.label(L"自动滚动已停止，可手动滚动。", L"Auto-scroll stopped. Continue manually.");
+    if (auto_pilot_) return prefs_.label(L"正在自动滚动…", L"Auto-scrolling…");
     return axis_ == ScrollAxis::Vertical ? prefs_.label(L"在取景框内上下滚动。", L"Scroll up or down inside the frame.") :
                                           prefs_.label(L"在取景框内左右滚动。", L"Scroll left or right inside the frame.");
 }
 
 void LongShot::update_labels() {
+    const auto automatic = buttons_[static_cast<size_t>(Action::Auto)];
+    const bool available = !exporting_ && !capture_failed_ && preview_.output_size.x > 0 &&
+                           step_ != ScrollStep::Limit && (step_ != ScrollStep::LostOverlap || auto_pilot_);
+    if (IsWindowEnabled(automatic) != static_cast<BOOL>(available)) EnableWindow(automatic, available);
     std::wstring text = status();
     if (preview_.output_size.x && layout_.preview.empty()) text += L"  " + dimensions(preview_.output_size);
     if (text != displayed_status_) {
@@ -323,17 +332,15 @@ void LongShot::sample_update() {
         close();
         return;
     }
-    if (update->preview.output_size != preview_.output_size) {
-        last_growth_ = GetTickCount64();
-        auto_stalled_ = false;
-    }
+    if (update->position != viewport_position_ || update->preview.output_size != preview_.output_size)
+        auto_end_ = AutoScrollEnd::None;
+    viewport_position_ = update->position;
     step_ = update->step;
     can_undo_ = update->can_undo;
     preview_ = std::move(update->preview);
     preview_surface_.bitmap.Reset();
-    if (step_ == ScrollStep::LostOverlap || step_ == ScrollStep::Limit) stop_auto();
-    EnableWindow(buttons_[static_cast<size_t>(Action::Auto)], !exporting_ && !capture_failed_ &&
-                 step_ != ScrollStep::Limit && step_ != ScrollStep::LostOverlap);
+    if (capture_failed_ || step_ == ScrollStep::Limit) stop_auto();
+    else if (auto_pilot_ && !auto_waiting_) auto_pilot_->observe(auto_time_, viewport_position_, step_ == ScrollStep::LostOverlap);
     EnableWindow(buttons_[static_cast<size_t>(Action::Undo)], can_undo_ && !exporting_);
     update_labels();
     InvalidateRect(preview_panel_.hwnd, nullptr, FALSE);
@@ -344,16 +351,17 @@ void LongShot::act(Action action) {
     if (ended_ || (exporting_ && action != Action::Cancel)) return;
     switch (action) {
     case Action::Auto:
-        if (automatic_) stop_auto();
+        if (auto_pilot_) stop_auto();
         else if (!capture_failed_ && step_ != ScrollStep::Limit && step_ != ScrollStep::LostOverlap) start_auto();
         update_labels();
         break;
     case Action::Axis: {
         stop_auto();
-        auto_stalled_ = false;
+        auto_end_ = AutoScrollEnd::None;
         axis_ = axis_ == ScrollAxis::Vertical ? ScrollAxis::Horizontal : ScrollAxis::Vertical;
         layout_ = layout_long_shot(region_, work_, dpi_, axis_ == ScrollAxis::Horizontal);
         preview_ = {};
+        viewport_position_ = 0;
         step_ = ScrollStep::Unchanged;
         can_undo_ = false;
         EnableWindow(buttons_[static_cast<size_t>(Action::Undo)], FALSE);
@@ -370,7 +378,7 @@ void LongShot::act(Action action) {
     case Action::Undo:
         if (can_undo_) {
             stop_auto();
-            auto_stalled_ = false;
+            auto_end_ = AutoScrollEnd::None;
             sampler_.undo();
         }
         break;
@@ -385,60 +393,74 @@ void LongShot::act(Action action) {
 }
 
 void LongShot::start_auto() {
-    auto_stalled_ = false;
-    last_growth_ = GetTickCount64();
-    sent_wheel_ = false;
-    auto_waiting_ = true;
-    auto_target_ = GetAncestor(GetForegroundWindow(), GA_ROOT);
-    if (!auto_target_ || auto_target_ == controls_.hwnd) {
-        const auto point = handle_point(region_, Handle::None);
-        auto_target_ = GetAncestor(WindowFromPoint({point.x, point.y}), GA_ROOT);
+    auto_end_ = AutoScrollEnd::None;
+    auto_time_ = 0;
+    last_tick_ = GetTickCount64();
+    if (!IsWindow(source_window_)) { auto_end_ = AutoScrollEnd::InputUnavailable; return; }
+    // A native button can activate its toolbar even when the toolbar uses WS_EX_NOACTIVATE.
+    // Return focus only on this user action, while that toolbar is still the foreground window.
+    if (GetForegroundWindow() == controls_.hwnd) {
+        const auto center = handle_point(region_, Handle::None);
+        if (GetAncestor(WindowFromPoint({center.x, center.y}), GA_ROOT) == source_window_)
+            SetForegroundWindow(source_window_);
     }
-    automatic_ = SetTimer(controls_.hwnd, wheel_timer, 240, nullptr) != 0;
-    if (!automatic_) auto_waiting_ = false;
+    if (SetTimer(controls_.hwnd, wheel_timer, 32, nullptr)) {
+        const int extent = axis_ == ScrollAxis::Vertical ? region_.height() : region_.width();
+        auto_pilot_.emplace(extent, dpi_, viewport_position_);
+        auto_waiting_ = true;
+    } else auto_end_ = AutoScrollEnd::InputUnavailable;
     SetWindowTextW(buttons_[static_cast<size_t>(Action::Auto)], caption(Action::Auto));
 }
 
 void LongShot::stop_auto() {
-    if (automatic_) {
+    if (auto_pilot_) {
         KillTimer(controls_.hwnd, wheel_timer);
-        automatic_ = false;
+        auto_pilot_.reset();
         SetWindowTextW(buttons_[static_cast<size_t>(Action::Auto)], caption(Action::Auto));
     }
     auto_waiting_ = false;
-    auto_target_ = nullptr;
 }
 
 void LongShot::auto_scroll() {
-    if (!automatic_) return;
-    if (!IsWindow(auto_target_)) { stop_auto(); auto_stalled_ = true; update_labels(); return; }
+    if (!auto_pilot_) return;
+    if (!IsWindow(source_window_)) { stop_auto(); auto_end_ = AutoScrollEnd::InputUnavailable; update_labels(); return; }
     const auto cursor = screen_cursor();
     const auto over = GetAncestor(WindowFromPoint({cursor.x, cursor.y}), GA_ROOT);
-    const bool ready = region_.contains(cursor) && auto_target_ && over == auto_target_ &&
-                       GetAncestor(GetForegroundWindow(), GA_ROOT) == auto_target_ &&
+    const bool ready = region_.contains(cursor) && over == source_window_ &&
+                       GetAncestor(GetForegroundWindow(), GA_ROOT) == source_window_ &&
                        !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
                        !(GetAsyncKeyState(VK_MENU) & 0x8000) && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) &&
                        !(GetAsyncKeyState(VK_RBUTTON) & 0x8000);
     const auto now = GetTickCount64();
+    const auto elapsed = now - last_tick_;
+    last_tick_ = now;
     if (!ready) {
         if (!auto_waiting_) { auto_waiting_ = true; update_labels(); }
-        last_growth_ = now;
         return;
     }
-    if (auto_waiting_) { auto_waiting_ = false; update_labels(); }
-    if (sent_wheel_ && now - last_growth_ >= 1600) {
+    if (auto_waiting_) {
+        auto_waiting_ = false;
+        auto_pilot_->observe(auto_time_, viewport_position_, step_ == ScrollStep::LostOverlap);
+        update_labels();
+    } else auto_time_ += elapsed;
+    const int delta = auto_pilot_->next(auto_time_);
+    if (auto_pilot_->end() != AutoScrollEnd::None) {
+        auto_end_ = auto_pilot_->end();
         stop_auto();
-        auto_stalled_ = true;
         update_labels();
         return;
     }
+    if (!delta) return;
     INPUT input{};
     input.type = INPUT_MOUSE;
     const bool vertical = axis_ == ScrollAxis::Vertical;
     input.mi.dwFlags = vertical ? MOUSEEVENTF_WHEEL : MOUSEEVENTF_HWHEEL;
-    input.mi.mouseData = static_cast<DWORD>(vertical ? -WHEEL_DELTA : WHEEL_DELTA);
-    sent_wheel_ = SendInput(1, &input, sizeof(input)) == 1;
-    if (!sent_wheel_) { stop_auto(); auto_stalled_ = true; update_labels(); }
+    input.mi.mouseData = static_cast<DWORD>(vertical ? -delta : delta);
+    if (SendInput(1, &input, sizeof(input)) != 1) {
+        stop_auto();
+        auto_end_ = AutoScrollEnd::InputUnavailable;
+        update_labels();
+    }
 }
 
 void LongShot::hide_panels() {
