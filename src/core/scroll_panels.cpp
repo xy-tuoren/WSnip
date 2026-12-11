@@ -725,15 +725,23 @@ std::array<ScrollPanels::Row, 2> ScrollPanels::rows(int y, int body_top) const {
         const auto& copy = use_leading_copy ? *panel.head_pixels : anchor.pixels;
         const int copy_top = use_leading_copy ? panel.head_top : panel.document_top.value_or(anchor.top);
         const auto paint_height = use_leading_copy ? panel.head_paint_height : anchor.paint_height;
+        const int copy_end = copy_top + copy.height();
         // Trim only where the directory copy meets the synthesized fill below it.
-        const int copy_height = panel.end > copy_top + copy.height() ? paint_height.value_or(copy.height()) : copy.height();
+        const int copy_height = panel.end > copy_end ? paint_height.value_or(copy.height()) : copy.height();
         const int relative = y - copy_top;
         const int tail = anchor.pixels.height() - (panel.end - y);
         if (relative >= 0 && relative < copy_height)
             result[side] = {anchor.x, std::span(copy.row(relative), static_cast<size_t>(copy.width()))};
         else if (panel.keep_card_at_end && tail >= anchor.card_top)
             result[side] = {anchor.x, std::span(anchor.pixels.row(tail), static_cast<size_t>(anchor.pixels.width()))};
-        else result[side] = {anchor.x, anchor.fill};
+        else {
+            // Use the full document interval so a narrow slice of a longer fill
+            // still renders. Keep the captured pixels in isolated 1–3 row bands.
+            constexpr int minimum_fill_rows = 4;
+            if (y < copy_top && std::min(copy_top, panel.end) - panel.first < minimum_fill_rows) continue;
+            if (y >= copy_end && panel.end - std::max(copy_end, panel.first) < minimum_fill_rows) continue;
+            result[side] = {anchor.x, anchor.fill};
+        }
     }
     return result;
 }

@@ -335,7 +335,14 @@ void run(HWND window, Article& article, Rect selected) {
         move_to(window, article, origin + travel);
     };
     move(205);
-    require(await([&] { return IsWindowEnabled(undo); }, 1800), "first fling greater than the selected height was stitched");
+    if (!await([&] { return IsWindowEnabled(undo); }, 1800)) {
+        const char* layout = article.borderless ? "borderless directories" : article.directories ? "fixed directories" :
+                             article.tiled ? "striped margins" : "plain article";
+        wchar_t status[256]{};
+        GetWindowTextW(FindWindowExW(shot.window(), nullptr, L"STATIC", nullptr), status, static_cast<int>(std::size(status)));
+        std::fprintf(stderr, "First fling in %s reached article position %d, controls show %ls\n", layout, article.position, status);
+        throw std::runtime_error("first fling greater than the selected height was not stitched");
+    }
     SendMessageW(undo, BM_CLICK, 0, 0);
     pump(200);
     require(!IsWindowEnabled(undo), "one undo restores the entire starting selection");

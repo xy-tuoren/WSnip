@@ -179,6 +179,19 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
         if (lost_) { lost_.reset(); return ScrollStep::Revisited; }
         return ScrollStep::Unchanged;
     }
+    // A caret in a verified fixed bar can be the only changed column. The
+    // document still identifies this viewport even if that column is blank.
+    if (edge_aligned_ && !previous_is_reconstructed_ && (fixed_.top || fixed_.bottom)) {
+        const int end = height_ - fixed_.bottom;
+        if (equal_rows(pixels.row(fixed_.top), previous_->image.row(fixed_.top), width_ * (end - fixed_.top))) {
+            int textured_rows = 0;
+            for (int y = fixed_.top; y < end; ++y) {
+                const auto& row = previous_->rows[y];
+                const bool textured = std::any_of(row.begin(), row.end(), [](const auto& band) { return band.range >= 20; });
+                if (textured && ++textured_rows == 4) return ScrollStep::Unchanged;
+            }
+        }
+    }
     // The selection can be unchanged while the pixels needed to verify it reappear outside it.
     if (!capture && lost_ && equal_rows(pixels.pixels().data(), lost_->frame.image.pixels().data(), width_ * height_))
         return ScrollStep::LostOverlap;

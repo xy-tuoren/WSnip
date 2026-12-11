@@ -952,6 +952,45 @@ void small_scroll_between_fixed_panels() {
     }
 }
 
+void isolated_directory_fill() {
+    using namespace scroll_detail;
+    const auto viewport = panel_page(true, true, false, true);
+    const Margins bars{viewport.page.header.height(), viewport.page.footer.height()};
+    const int width = viewport.page.pixels.width(), height = viewport.page.height;
+    const int bottom = height - bars.bottom;
+    const auto frame = [&](int offset) {
+        auto image = viewport.frame(offset);
+        fill(image, {0, bottom - 3, viewport.left, bottom}, 0xffdee3e8);
+        fill(image, {viewport.right, bottom - 3, width, bottom}, 0xffdee3e8);
+        return Frame(std::move(image));
+    };
+    const PanelGaps gaps{PanelGap{viewport.left, viewport.left}, PanelGap{viewport.right, viewport.right}};
+    for (int tail : {2, 3}) {
+        ScrollPanels panels;
+        const auto first = frame(0), next = frame(1), last = frame(tail);
+        const auto body = [&](int offset) { return Rect{0, bars.top, width, bottom + offset}; };
+        panels.observe(first, next, bars, gaps, 0, 1, body(0), body(1), {}, {});
+        panels.observe(next, last, bars, gaps, 1, tail, body(1), body(tail), {}, {});
+        const auto retained = panels.rows(bottom - 1, bars.top);
+        require(retained[0].pixels.size() == static_cast<size_t>(viewport.left) &&
+                retained[1].pixels.size() == static_cast<size_t>(width - viewport.right), "paint both confirmed directories");
+        require(retained[0].pixels.front() == 0xffdee3e8 && retained[1].pixels.front() == 0xffdee3e8,
+                "keep the original final rows of both directories");
+        for (int y = bottom; y < bottom + tail; ++y) {
+            const auto rows = panels.rows(y, bars.top);
+            require(rows[0].pixels.empty() && rows[1].pixels.empty(),
+                    "skip the isolated synthesized fill that would leave a short band");
+        }
+        const auto extended = frame(4);
+        panels.observe(last, extended, bars, gaps, tail, 4, body(tail), body(4), {}, {});
+        for (int y = bottom; y < bottom + 4; ++y) {
+            const auto rows = panels.rows(y, bars.top);
+            require(!rows[0].pixels.empty() && !rows[1].pixels.empty(),
+                    "paint connected fill across an older strip boundary");
+        }
+    }
+}
+
 // The directories use the same paper and line spacing, but the right one has
 // a label on only every other line. Occasional shared baselines are ambiguous.
 void independent_side_labels() {
@@ -1159,6 +1198,35 @@ void frosted_header_scroll() {
 }
 
 
+void stationary_fixed_bars() {
+    constexpr int width = 480, height = 280;
+    Page page{Image(width, 880, 0xfff7f6f3), height,
+              banner(width, 34, 0xffd7e6f1, 0xff253245, 347),
+              banner(width, 32, 0xff223342, 0xffabbacc, 253)};
+    for (int row = 0; row < 52; ++row)
+        line(page.pixels, {16 + row % 5, 8 + row * 16}, 18 + row % 3, 719 + 23 * row, 0xff284653);
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        const auto orient = [axis](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+        ScrollStitcher stitch(axis);
+        require(stitch.ingest(orient(page.frame(0))) == ScrollStep::Started, "begin a capture with fixed bars");
+        require(stitch.ingest(orient(page.frame(47))) == ScrollStep::Extended && stitch.position() == 47,
+                "align under fixed bars");
+        for (int blink = 0; blink < 4; ++blink) {
+            auto frame = page.frame(47);
+            if (!(blink % 2)) {
+                fill(frame, {366, 8, 368, 24}, 0xff151515);
+                fill(frame, {352, height - 24, 354, height - 8}, 0xfffcfcfd);
+            }
+            require(stitch.ingest(orient(std::move(frame))) == ScrollStep::Unchanged && stitch.position() == 47,
+                    "a caret blinking in the fixed bars leaves the viewport aligned");
+        }
+        check_image(orient(stitch.finish()), page.expected(0, 47), "keep the original bars after their caret blinks");
+        require(stitch.ingest(orient(page.frame(114))) == ScrollStep::Extended && stitch.position() == 114,
+                "resume from the same page position after chrome changes");
+        check_image(orient(stitch.finish()), page.expected(0, 114), "capture every row after the stationary update");
+    }
+}
+
 void floating_overlay_scroll() {
     constexpr int width = 480, height = 300;
     Page page{Image(width, 1350, 0xfff5f3ee), height, {}, {}};
@@ -1195,6 +1263,14 @@ void floating_overlay_scroll() {
                 const auto step = stitch.ingest(orient(std::move(image)));
                 require(step != ScrollStep::LostOverlap && step != ScrollStep::Limit && stitch.position() == offset - 240,
                         "scroll displacements remain exact under a floating button at " + std::to_string(offset));
+                if (offset == 902 && !covered) {
+                    const auto expected = page.expected(240, 902);
+                    const Rect revealed{center - 25, 902 - 240 + 157, center + 26, 902 - 240 + 208};
+                    const auto preview = orient(stitch.preview(expected.width(), expected.height()).image);
+                    const auto portion = expected.crop(revealed);
+                    check_image(orient(stitch.finish()).crop(revealed), portion, "export the newly exposed area where the button faded");
+                    check_image(preview.crop(revealed), portion, "refresh the preview after the button fades");
+                }
                 if (offset != 573) continue;
                 auto unrelated = Image(width, height, 0xffeeeaf7);
                 for (int row = 0; row < 19; ++row) line(unrelated, {7 + row, 15 * row}, 38, row * 29, 0xff3a183d);
@@ -1251,10 +1327,10 @@ int main() {
                             animation_during_page_end_probe, touchpad_rebound_at_page_ends, verify_scroll_capture_activity,
                             verify_sticky_directory, verify_foldback_directory, verify_bounded_directory,
                             fast_scroll_beside_directories, cropped_directory_label, borderless_navigation, verify_scroll_gutters,
-                            small_scroll_between_fixed_panels, independent_side_labels,
+                            small_scroll_between_fixed_panels, isolated_directory_fill, independent_side_labels,
                             side_panels, panels_at_document_end, revisit_with_side_panels, verify_distant_revisit, verify_ambiguous_revisit,
                             verify_sparse_fling, verify_scroll_auto_pilot, verify_scroll_guidance, long_shot_layout,
-                            annotation_viewport, session_state, frosted_header_scroll, floating_overlay_scroll}) {
+                            annotation_viewport, session_state, frosted_header_scroll, stationary_fixed_bars, floating_overlay_scroll}) {
         try { test(); }
         catch (const std::exception& error) { ++failures; std::cerr << error.what() << '\n'; }
     }
