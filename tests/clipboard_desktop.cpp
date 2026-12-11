@@ -41,17 +41,25 @@ bool await(Condition ready, unsigned ms = 1000) {
 }
 
 void focus(HWND window) {
-    if (GetForegroundWindow() == window) return;
+    const auto active = [=] { return GetForegroundWindow() == window; };
+    if (active()) return;
+    if (IsIconic(window)) ShowWindowAsync(window, SW_RESTORE);
+    SetForegroundWindow(window);
+    if (await(active, 300)) return;
+
     SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    RECT frame{};
-    GetWindowRect(window, &frame);
-    SetCursorPos((frame.left + frame.right) / 2, frame.top + 18);
+    RECT client{};
+    const bool client_known = GetClientRect(window, &client) != FALSE;
+    POINT pointer{client.right / 2, client.bottom / 2};
+    const bool moved = client_known && ClientToScreen(window, &pointer) && SetCursorPos(pointer.x, pointer.y);
+    const bool hit_target = moved && GetAncestor(WindowFromPoint(pointer), GA_ROOT) == window;
     INPUT click[2]{};
     click[0].type = click[1].type = INPUT_MOUSE;
     click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
     click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    const bool activated = SendInput(2, click, sizeof(INPUT)) == 2 && await([=] { return GetForegroundWindow() == window; });
+    const bool activated = hit_target && SendInput(2, click, sizeof(INPUT)) == 2 && await(active);
     SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (!activated) std::printf("Activation failed: visible=%d moved=%d hit=%d\n", IsWindowVisible(window), moved, hit_target);
     require(activated, "The clipboard test needs an unlocked foreground desktop");
 }
 

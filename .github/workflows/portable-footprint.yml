@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 layered pins and console diagnostics
+name: Windows 11 ARM64 edge scroll, pins, and console
 on:
   workflow_dispatch:
 permissions:
@@ -29,20 +29,31 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure WSnip.' }
           & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure the foreground test launcher.' }
-      - name: Build pin and clipboard tests with their launcher
+      - name: Build scroll, pin, and clipboard tests
+        id: build
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel --target WSnipLiveTextTests WSnipClipboardTests
+          cmake --build build --config Release --parallel --target WSnipScrollTests WSnipScrollDesktopTests WSnipLiveTextTests WSnipClipboardTests
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
-      - name: Read Win32 and OLE clipboard paths and exercise pin text selection
+      - name: Check native scroll core
+        shell: pwsh
+        run: ctest --test-dir build -C Release -R '^WSnipScrollTests$' --output-on-failure --no-tests=error
+      - name: Exercise the edge selection and pin text on a clean desktop
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: |
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
-          & $launcher $ctest --test-dir build --build-config Release --tests-regex '^WSnip(LiveText|Clipboard)Tests$' --parallel 1 --verbose --no-tests=error
+          & $launcher $ctest --test-dir build --build-config Release --tests-regex '^WSnip(LiveTextTests|EdgeFlingDesktopTests)$' --parallel 1 --verbose --no-tests=error
           $testExit = $LASTEXITCODE
           if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
           if ($testExit -ne 0) { throw "Foreground tests returned $testExit" }
+      - name: Read clipboard paths on the default desktop
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $env:WSNIP_DESKTOP_TESTS = '1'
+          ctest --test-dir build -C Release -R '^WSnipClipboardTests$' --verbose --no-tests=error

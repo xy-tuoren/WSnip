@@ -65,6 +65,17 @@ void move(Point screen) {
 
 Point center(Rect box) { return handle_point(box, Handle::None); }
 
+// An isolated Windows desktop can report the shell cursor through GetCursorInfo.
+// Check what the window sets while the actual pointer is over the supplied word.
+bool selects_text_at(HWND window, Point word) {
+    POINT position{};
+    if (!GetCursorPos(&position) || position.x != word.x || position.y != word.y || WindowFromPoint(position) != window) {
+        return false;
+    }
+    const auto handled = SendMessageW(window, WM_SETCURSOR, reinterpret_cast<WPARAM>(window), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+    return handled == TRUE && GetCursor() == LoadCursorW(nullptr, IDC_IBEAM);
+}
+
 std::wstring clipboard() {
     std::wstring text;
     if (!OpenClipboard(nullptr)) return text;
@@ -299,12 +310,7 @@ void pin_round(HWND host, const Image& input, const OcrResult& ocr, const Prefer
         pump(30);
         CURSORINFO cursor{sizeof(CURSORINFO)};
         composed_cursor = GetCursorInfo(&cursor) && cursor.hCursor == text_cursor;
-        POINT position{};
-        require(GetCursorPos(&position) && position.x == hover.x && position.y == hover.y && WindowFromPoint(position) == pin.window(),
-                "The desktop pointer is on a pin word");
-        const auto handled = SendMessageW(pin.window(), WM_SETCURSOR, reinterpret_cast<WPARAM>(pin.window()),
-                                          MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
-        thread_cursor = handled == TRUE && GetCursor() == text_cursor;
+        thread_cursor = selects_text_at(pin.window(), hover);
     }
     std::printf("Text cursor: global=%d thread=%d layered=%d focus_preserved=%d\n",
                 composed_cursor, thread_cursor, transparent, GetForegroundWindow() == host);
@@ -383,10 +389,7 @@ void pin_close_round(HWND host, const Image& input, const OcrResult& ocr, const 
         require(IsWindowVisible(pin.window()), "A double-click during the first OCR scan keeps the pin open");
         move(word);
         const auto until = GetTickCount64() + 7000;
-        for (;;) {
-            CURSORINFO cursor{};
-            cursor.cbSize = sizeof(cursor);
-            if (GetCursorInfo(&cursor) && cursor.hCursor == LoadCursorW(nullptr, IDC_IBEAM)) break;
+        while (!selects_text_at(pin.window(), word)) {
             require(GetTickCount64() < until, "Wait for OCR to settle before the close gesture");
             pump(25);
         }
@@ -465,15 +468,13 @@ void history_round(HWND host, const Image& input, const OcrResult& ocr, const Pr
         ClientToScreen(dialog.window(), &screen);
         return point(screen);
     };
-    move(at(ocr.lines[0].words[1].bounds));
+    const auto word = at(ocr.lines[0].words[1].bounds);
+    move(word);
     const auto limit = GetTickCount64() + 10000;
-    while (GetTickCount64() < limit) {
+    while (!selects_text_at(dialog.window(), word)) {
+        require(GetTickCount64() < limit, "Fitted preview word uses an I-beam");
         pump(30);
-        CURSORINFO ci{};
-        ci.cbSize = sizeof(ci);
-        if (GetCursorInfo(&ci) && ci.hCursor == LoadCursorW(nullptr, IDC_IBEAM)) break;
     }
-    require(GetTickCount64() < limit, "Fitted preview word uses an I-beam");
     mouse(MOUSEEVENTF_LEFTDOWN);
     move(at(ocr.lines[1].words[0].bounds));
     mouse(MOUSEEVENTF_LEFTUP);
