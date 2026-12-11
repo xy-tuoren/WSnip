@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <shlobj.h>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 using namespace wsnip;
@@ -86,18 +87,24 @@ public:
         CloseHandle(process.hProcess);
         require(owned, "Ensure the test console exits");
         HWND window{};
-        if (!await([&] { return (window = FindWindowW(L"ConsoleWindowClass", title.c_str())) != nullptr; }, 5000)) {
-            int console_count{}, terminal_count{};
-            for (auto candidate = GetTopWindow(nullptr); candidate; candidate = GetWindow(candidate, GW_HWNDNEXT)) {
+        const auto visible_console = [&] {
+            for (HWND candidate = FindWindowExW(nullptr, nullptr, L"ConsoleWindowClass", nullptr); candidate;
+                 candidate = FindWindowExW(nullptr, candidate, L"ConsoleWindowClass", nullptr)) {
                 if (!IsWindowVisible(candidate)) continue;
-                wchar_t name[64]{};
-                if (!GetClassNameW(candidate, name, static_cast<int>(std::size(name)))) continue;
-                console_count += wcscmp(name, L"ConsoleWindowClass") == 0;
-                terminal_count += wcscmp(name, L"CASCADIA_HOSTING_WINDOW_CLASS") == 0;
+                DWORD owner{};
+                GetWindowThreadProcessId(candidate, &owner);
+                wchar_t label[256]{};
+                const int length = GetWindowTextW(candidate, label, static_cast<int>(std::size(label)));
+                const bool tagged = length > 0 && std::wstring_view(label, length).find(title) != std::wstring_view::npos;
+                if (owner == process.dwProcessId || tagged) {
+                    std::printf("Found visible fixture console by process=%d or title=%d\n", owner == process.dwProcessId, tagged);
+                    window = candidate;
+                    return true;
+                }
             }
-            std::printf("Visible console windows=%d, Windows Terminal windows=%d\n", console_count, terminal_count);
-            require(false, "Find the visible test console");
-        }
+            return false;
+        };
+        require(await(visible_console, 5000), "Find the visible test console");
         return window;
     }
 

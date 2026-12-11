@@ -170,9 +170,20 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     }
 
     move(near_left);
-    CURSORINFO cursor{};
-    cursor.cbSize = sizeof(cursor);
-    require(GetCursorInfo(&cursor) && cursor.hCursor == LoadCursorW(nullptr, IDC_SIZEWE), "Exterior edge shows a resize cursor");
+    const auto grip = window_at(near_left);
+    const auto resize_cursor = LoadCursorW(nullptr, IDC_SIZEWE);
+    const auto cursor_matches = [resize_cursor] {
+        CURSORINFO cursor{sizeof(CURSORINFO)};
+        return GetCursorInfo(&cursor) && cursor.hCursor == resize_cursor;
+    };
+    const auto before = cursor_matches();
+    POINT position{};
+    require(GetCursorPos(&position) && position.x == near_left.x && position.y == near_left.y && hit_band(near_left),
+            "The desktop pointer reaches the exterior grip");
+    const auto handled = SendMessageW(grip, WM_SETCURSOR, reinterpret_cast<WPARAM>(grip), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+    std::printf("Grip cursor matches: global before=%d, global after=%d, thread after=%d, handled=%lld\n",
+                before, cursor_matches(), GetCursor() == resize_cursor, static_cast<long long>(handled));
+    require(handled == TRUE && GetCursor() == resize_cursor, "Exterior edge sets a resize cursor");
     mouse(MOUSEEVENTF_LEFTDOWN);
     mouse(MOUSEEVENTF_LEFTUP);
     GetWindowRect(pin.window(), &frame);

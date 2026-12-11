@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 composited context regression
+name: Windows 11 ARM64 layered pins and console diagnostics
 on:
   workflow_dispatch:
 permissions:
@@ -29,22 +29,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure WSnip.' }
           & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure the foreground test launcher.' }
-      - name: Build the native scroll tests and their launcher
+      - name: Build pin and clipboard tests with their launcher
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel --target WSnipScrollTests WSnipScrollDesktopTests
-          if ($LASTEXITCODE -ne 0) { throw 'Could not build the scroll test cases.' }
+          cmake --build build --config Release --parallel --target WSnipLiveTextTests WSnipClipboardTests
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
-      - name: Verify narrow and trimmed captures on the isolated input desktop
+      - name: Verify composed pin pixels, pointer input and console discovery
         shell: pwsh
         run: |
-          ctest --test-dir build --build-config Release --tests-regex '^WSnipScrollTests$' --output-on-failure --no-tests=error
-          if ($LASTEXITCODE -ne 0) { throw 'Core stitch tests failed.' }
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
-          & $launcher $ctest --test-dir build --build-config Release --tests-regex '^WSnip(Scroll|IdleRefresh|StickyDirectory|FoldbackDirectory|BoundedDirectory|AutoScroll|WheelDirection|PageEnds|ScrollGuidance)DesktopTests$' --parallel 1 --verbose --no-tests=error
+          & $launcher $ctest --test-dir build --build-config Release --tests-regex '^WSnip(LiveText|Clipboard)Tests$' --parallel 1 --verbose --no-tests=error
           $testExit = $LASTEXITCODE
           if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
           if ($testExit -ne 0) { throw "Foreground tests returned $testExit" }
