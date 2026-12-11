@@ -168,13 +168,26 @@ bool capture_region_without_pointer(HWND target) {
     ScreenGrabber reference(region);
     if (!reference.sample()) return fail("could not sample the reference pixels");
     if (!SetCursorPos(inside.x, inside.y)) return fail("could not move the pointer into the crop");
-    MSG message{};
-    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
-    DwmFlush();
+    // SetCursorPos alone can leave the cursor suppressed on a hosted desktop.
+    INPUT movement{};
+    movement.type = INPUT_MOUSE;
+    movement.mi.dwFlags = MOUSEEVENTF_MOVE;
+    movement.mi.dx = 2;
+    if (SendInput(1, &movement, sizeof(movement)) != 1) return fail("could not deliver a mouse move");
+    const auto deadline = GetTickCount64() + 500;
     CURSORINFO pointer{};
     pointer.cbSize = sizeof(pointer);
-    if (!GetCursorInfo(&pointer) || pointer.flags != CURSOR_SHOWING || !region.contains(point(pointer.ptScreenPos)))
-        return fail("no visible pointer inside the crop");
+    for (;;) {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+        if (GetCursorInfo(&pointer) && pointer.flags == CURSOR_SHOWING && region.contains(point(pointer.ptScreenPos))) break;
+        if (GetTickCount64() >= deadline) {
+            std::printf("Cursor flags %lu\n", pointer.flags);
+            return fail("no visible pointer inside the crop");
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+    }
+    DwmFlush();
     RegionCaptureSource source(region, RegionCaptureSource::Mode::WithoutCursor);
     Image actual;
     const auto state = source.sample(actual, true);

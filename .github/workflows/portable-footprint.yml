@@ -25,22 +25,18 @@ jobs:
           if (-not $vs) { throw 'Visual Studio 2026 was not found' }
           $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
           Split-Path $cmake >> $env:GITHUB_PATH
-          & $cmake -S . -B build -G 'Visual Studio 18 2026' -A ARM64 -DCMAKE_CXX_FLAGS=/MP
-          if ($LASTEXITCODE -ne 0) { throw 'Could not configure WSnip.' }
           & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64 -DCMAKE_CXX_FLAGS=/MP
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure the foreground test launcher.' }
       - name: Build native capture tests and the foreground launcher
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel --target WSnipWindowCaptureTests
-          if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
       - name: Verify independent window capture on the Default desktop
         shell: pwsh
         run: |
           $env:WSNIP_DESKTOP_TESTS = '1'
-          ctest --test-dir build --build-config Release -R '^WSnipWindowCaptureTests$' --verbose --no-tests=error
+          ctest --test-dir desktop-build --build-config Release -R '^WSnipWindowCaptureTests$' --verbose --no-tests=error
           if ($LASTEXITCODE -ne 0) { throw 'Window-capture tests failed on the Default desktop.' }
       - name: Verify cursor-free regions on the isolated input desktop
         if: always()
@@ -49,10 +45,13 @@ jobs:
           $env:WSNIP_DESKTOP_TESTS = '1'
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $ctest = (Get-Command ctest.exe).Source
-          & $launcher $ctest --test-dir build --build-config Release -R '^WSnipRegionWithoutPointerTests$' --verbose --repeat until-fail:5 --no-tests=error
-          $result = $LASTEXITCODE
-          if (!(Test-Path -LiteralPath foreground-tests.log)) { throw 'No isolated desktop results.' }
-          Get-Content -LiteralPath foreground-tests.log
-          if ($result -ne 0 -or (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped')) {
-            throw 'The cursor-free region test did not pass five times.'
+          foreach ($attempt in 1..5) {
+            if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
+            & $launcher $ctest --test-dir desktop-build --build-config Release -R '^WSnipRegionWithoutPointerTests$' --verbose --no-tests=error
+            $result = $LASTEXITCODE
+            if (!(Test-Path -LiteralPath foreground-tests.log)) { throw 'No isolated desktop results.' }
+            Get-Content -LiteralPath foreground-tests.log
+            if ($result -ne 0 -or (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped')) {
+              throw "The cursor-free region check failed on clean desktop $attempt."
+            }
           }
