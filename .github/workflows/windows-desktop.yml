@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 desktop
+name: Windows 11 ARM64 inverted wheel probe
 on:
   workflow_dispatch:
 permissions:
@@ -32,39 +32,27 @@ jobs:
       - name: Build WSnip, tests, and the foreground launcher
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel
+          cmake --build build --config Release --parallel --target WSnipScrollDesktopTests
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
-      - name: Execute the desktop tests with a clean input desktop
+      - name: Check inverted wheel export on eight fresh input desktops
         shell: pwsh
         run: |
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
-          $common = @('--test-dir', 'build', '--build-config', 'Release', '--parallel', '1', '--no-tests=error')
-          $catalog = & $ctest @common -L desktop --show-only=json-v1 | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $catalog.tests.Count -eq 0) { throw 'No desktop tests registered.' }
-          $report = [ordered]@{}
-          foreach ($test in $catalog.tests) {
-            $name = $test.name
+          $results = [ordered]@{}
+          for ($i=1; $i -le 8; ++$i) {
             if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
-            Write-Host "::group::$name"
-            # The direct window capture item requires the Default input desktop on this runner.
-            if ($name -eq 'WSnipWindowCaptureTests') {
-              $output = & $ctest @common -R "^$name$" --verbose
-              $report[$name] = $LASTEXITCODE
-              $output
-              if ($output -match '[*][*][*]Skipped') { $report[$name] = 77 }
-            } else {
-              & $launcher $ctest @common -R "^$name$" --verbose
-              $report[$name] = $LASTEXITCODE
-              if (Test-Path -LiteralPath foreground-tests.log) {
-                Get-Content -LiteralPath foreground-tests.log
-                if (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped') { $report[$name] = 77 }
-              } else { $report[$name] = -1 }
-            }
-            Write-Host "::endgroup::"
+            Write-Host "::group::Inverted wheel run $i"
+            & $launcher $ctest --test-dir build -C Release -R '^WSnipWheelDirectionDesktopTests$' --verbose
+            $results["round $i"] = $LASTEXITCODE
+            if (Test-Path -LiteralPath foreground-tests.log) {
+              Get-Content -LiteralPath foreground-tests.log
+              if (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped') { $results["round $i"] = 77 }
+            } else { $results["round $i"] = -1 }
+            Write-Host '::endgroup::'
           }
-          $report | ConvertTo-Json
-          if ($report.Values -ne 0) { throw 'The full foreground matrix contains failed or skipped tests.' }
+          $results | ConvertTo-Json
+          if ($results.Values -ne 0) { throw 'Inverted wheel check failed.' }

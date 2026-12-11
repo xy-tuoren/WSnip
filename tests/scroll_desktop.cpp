@@ -19,6 +19,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace wsnip;
@@ -51,6 +52,7 @@ enum class WheelPage { Off, Smooth, Detents, PageJump, Inverted, Takeover };
 
 struct Article {
     Image pixels = scroll_fixture::article(width, 1700, 1337);
+    std::vector<int> probe_positions;
     Image demo = scroll_fixture::article(width, height + 64, 7653);
     Rect playback;
     const scroll_fixture::StickyDirectoryPage* sticky{};
@@ -94,6 +96,7 @@ struct Article {
             position = std::clamp(position + (wheel == WheelPage::Detents ? forward / WHEEL_DELTA * 48 : forward), 0, scroll_end);
         }
         lowest = std::min(lowest, position);
+        if (wheel == WheelPage::Inverted && probe_positions.size() < 240) probe_positions.push_back(position);
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
     }
 
@@ -812,8 +815,33 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         span.bottom = span.top + actual.height();
     }
     const auto expected = article.pixels.crop(span);
-    require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
-            "auto-scroll export matches every source pixel");
+    if (actual.bounds() != expected.bounds() || !std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin())) {
+        std::fprintf(stderr, "Export mismatch: wheel=%d horizontal=%d remembered=%d start=%d lowest=%d final=%d expected=%dx%d actual=%dx%d\n",
+            static_cast<int>(wheel), horizontal, remembered, start, article.lowest, article.position,
+            expected.width(), expected.height(), actual.width(), actual.height());
+        for (const auto position : article.probe_positions) std::fprintf(stderr, " %d", position);
+        std::fprintf(stderr, "\n");
+        if (!horizontal && actual.width() == expected.width()) {
+            for (int row = 0; row < std::min(expected.height(), actual.height()); ++row) {
+                if (std::equal(expected.row(row), expected.row(row) + expected.width(), actual.row(row))) continue;
+                std::fprintf(stderr, "First differing row %d (source row %d)\n", row, span.top + row);
+                break;
+            }
+            for (const auto y : {0, 32, actual.height() - 18}) {
+                if (y < 0 || y + 17 > actual.height()) continue;
+                std::fprintf(stderr, "Export row %d: source candidates", y);
+                for (int source = 0; source + 17 <= article.pixels.height(); ++source) {
+                    bool match = true;
+                    for (int row = 0; row < 17 && match; ++row)
+                        match = std::equal(actual.row(y + row), actual.row(y + row) + actual.width(),
+                                           article.pixels.row(source + row) + local.left);
+                    if (match) std::fprintf(stderr, " %d", source);
+                }
+                std::fprintf(stderr, "\n");
+            }
+        }
+        throw std::runtime_error("auto-scroll export matches every source pixel");
+    }
     const int at_export = article.partial + article.full;
     pump(220);
     require(article.partial + article.full == at_export, "no automatic input after export");
