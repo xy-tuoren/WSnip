@@ -99,6 +99,14 @@ void copy() {
     key(VK_CONTROL, false);
 }
 
+COLORREF composited_pixel(Point p) {
+    DwmFlush();
+    ScreenGrabber grabber({p.x, p.y, p.x + 1, p.y + 1});
+    require(grabber.sample(), "Sample the composited desktop");
+    const uint32_t value = grabber.image().row(0)[0];
+    return RGB(value >> 16, value >> 8, value);
+}
+
 void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     const Rect place{188, 174, 428, 338};
     Image image(place.width(), place.height(), 0xff914630u);
@@ -125,14 +133,7 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
         return hit && GetWindow(hit, GW_OWNER) == pin.window() && GetClassNameW(hit, name, 32) &&
             wcscmp(name, L"WSnip.PinResizeBand") == 0;
     };
-    const auto pixel = [](Point p) {
-        DwmFlush();
-        ScreenGrabber grabber({p.x, p.y, p.x + 1, p.y + 1});
-        require(grabber.sample(), "Sample the layered pin and its glow");
-        const uint32_t value = grabber.image().row(0)[0];
-        return RGB(value >> 16, value >> 8, value);
-    };
-    const auto backdrop = pixel(near_left);
+    const auto backdrop = composited_pixel(near_left);
     const auto near_target = window_at(near_left);
     const auto far_target = window_at(far_left);
     const auto corner_target = window_at({place.left, place.top});
@@ -142,7 +143,7 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     RECT frame{};
     GetWindowRect(pin.window(), &frame);
     require(rect(frame) == place, "Glow leaves the pin's original pixel rectangle unchanged");
-    const auto idle = pixel(near_left);
+    const auto idle = composited_pixel(near_left);
     require(idle != backdrop, "Idle glow is visible just outside the image");
     require(hit_band(near_left), "The outer four DIP take resize input");
     require(window_at(far_left) == far_target, "The glow beyond the resize band stays click-through");
@@ -151,7 +152,7 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     const auto direct_dc = GetDC(nullptr);
     const auto direct = direct_dc ? GetPixel(direct_dc, interior.x, interior.y) : CLR_INVALID;
     if (direct_dc) ReleaseDC(nullptr, direct_dc);
-    const auto composed = pixel(interior);
+    const auto composed = composited_pixel(interior);
     std::printf("Pin interior matches original: GetPixel=%d, CAPTUREBLT=%d, hit pin=%d\n",
                 direct == RGB(145, 70, 48), composed == RGB(145, 70, 48), window_at(interior) == pin.window());
     require(composed == RGB(145, 70, 48), "Glow leaves interior image pixels untouched");
@@ -199,7 +200,7 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     SetWindowPos(pin.window(), nullptr, place.left, place.top, place.width(), place.height(), SWP_NOACTIVATE | SWP_NOZORDER);
 
     move(center(place));
-    const auto active = pixel(near_left);
+    const auto active = composited_pixel(near_left);
     require(active != idle && (high_contrast() || GetBValue(active) > GetRValue(active)), "Hover changes the idle edge to blue");
     require(GetForegroundWindow() == host, "Glow and hover tools preserve foreground focus");
     BYTE previous[256]{};
@@ -216,7 +217,7 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
 
     pin.set_passthrough(true);
     pump(60);
-    const auto ghost = pixel(near_left);
+    const auto ghost = composited_pixel(near_left);
     require(high_contrast() ? ghost != backdrop : (ghost != active && GetBValue(ghost) > GetRValue(ghost)), "Click-through mode keeps a softer blue outline");
     require(window_at(center(place)) == center_target && window_at(near_left) == near_target,
             "Click-through releases the image and resize band to the window below");
@@ -234,24 +235,24 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
         return TRUE;
     }, reinterpret_cast<LPARAM>(&surfaces));
     require(!surfaces.found && !IsWindowVisible(pin.window()), "Hiding a pin destroys the glow surfaces");
-    const auto hidden_backdrop = pixel(far_left);
+    const auto hidden_backdrop = composited_pixel(far_left);
     pin.set_passthrough(false);
     prefs.pin_glow_percent = 0;
     move({94, 125});
     pin.reload_glow_preference();
     pin.show(true);
     pump(60);
-    require(pixel(far_left) == hidden_backdrop, "A zero-strength preference suppresses idle glow");
+    require(composited_pixel(far_left) == hidden_backdrop, "A zero-strength preference suppresses idle glow");
     require(hit_band(near_left), "Zero idle glow keeps the exterior resize band available");
     Pin above(host, Image(88, 96, 0xff186048u), prefs);
     require(above.open({153, 210, 241, 306}), "Open a second pin overlapping the first pin's edge");
     pump(50);
-    const auto front_pixel = pixel(near_left);
+    const auto front_pixel = composited_pixel(near_left);
     require(front_pixel == RGB(24, 96, 72), "The newer pin is above the first one's edge");
     move(center(place));
-    require(pixel(near_left) == front_pixel, "The first pin's hover glow stays below the pin in front");
+    require(composited_pixel(near_left) == front_pixel, "The first pin's hover glow stays below the pin in front");
     require(window_at(near_left) == above.window(), "A rear pin's resize band leaves the pin in front reachable");
-    require(pixel({place.right, center(place).y}) != pixel({place.right + 16, center(place).y}),
+    require(composited_pixel({place.right, center(place).y}) != composited_pixel({place.right + 16, center(place).y}),
             "Hover retains a visible outline at zero idle strength");
     const auto center_before_snap = center(place);
     RECT other{};
@@ -292,27 +293,34 @@ void pin_round(HWND host, const Image& input, const OcrResult& ocr, const Prefer
     const auto target = at(ocr.lines[1].words[0].bounds);
     move(hover);
     const auto limit = GetTickCount64() + 10000;
-    while (GetTickCount64() < limit) {
+    const auto text_cursor = LoadCursorW(nullptr, IDC_IBEAM);
+    bool composed_cursor{}, thread_cursor{};
+    while (GetTickCount64() < limit && !thread_cursor) {
         pump(30);
-        CURSORINFO ci{};
-        ci.cbSize = sizeof(ci);
-        if (GetCursorInfo(&ci) && ci.hCursor == LoadCursorW(nullptr, IDC_IBEAM)) break;
+        CURSORINFO cursor{sizeof(CURSORINFO)};
+        composed_cursor = GetCursorInfo(&cursor) && cursor.hCursor == text_cursor;
+        POINT position{};
+        require(GetCursorPos(&position) && position.x == hover.x && position.y == hover.y && WindowFromPoint(position) == pin.window(),
+                "The desktop pointer is on a pin word");
+        const auto handled = SendMessageW(pin.window(), WM_SETCURSOR, reinterpret_cast<WPARAM>(pin.window()),
+                                          MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        thread_cursor = handled == TRUE && GetCursor() == text_cursor;
     }
-    require(GetTickCount64() < limit && GetForegroundWindow() == host, "On-demand OCR hover reaches the text cursor without moving focus");
+    std::printf("Text cursor: global=%d thread=%d layered=%d focus_preserved=%d\n",
+                composed_cursor, thread_cursor, transparent, GetForegroundWindow() == host);
+    require(thread_cursor && GetForegroundWindow() == host, "On-demand OCR hover reaches the text cursor without moving focus");
     const auto below_word = frame.top + ocr.lines[0].words[1].bounds.bottom + 2;
     move({hover.x, below_word});
     click();
     click();
     require(IsWindowVisible(pin.window()), "An ordinary double-click in the protected word margin keeps the pin open");
     move(hover);
-    const auto dc = GetDC(nullptr);
-    const auto before = GetPixel(dc, hover.x, hover.y);
+    const auto before = composited_pixel(hover);
     mouse(MOUSEEVENTF_LEFTDOWN);
     move(target);
     mouse(MOUSEEVENTF_LEFTUP);
     require(GetForegroundWindow() == pin.window() && GetFocus() == pin.window(), "An explicit word click activates keyboard selection");
-    const auto after = GetPixel(dc, hover.x, hover.y);
-    ReleaseDC(nullptr, dc);
+    const auto after = composited_pixel(hover);
     require(before != after, "Selection highlight must cover the displayed word");
     copy();
     require(clipboard() == L"WORD\r\nSECOND", "Mouse selects just the requested range across lines");

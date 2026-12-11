@@ -125,6 +125,27 @@ void verify(HWND host) {
     focus(terminal);
     require(await(has_path), "Focus on a console offers a path");
     const auto path = std::filesystem::path(clipboard_text(host));
+    if (!path.is_absolute() || path.extension() != L".png") {
+        const bool opened = OpenClipboard(host) != FALSE;
+        const auto open_error = opened ? 0ul : GetLastError();
+        SetLastError(ERROR_SUCCESS);
+        const auto raw = opened ? GetClipboardData(CF_UNICODETEXT) : nullptr;
+        const auto read_error = raw ? 0ul : GetLastError();
+        const auto raw_bytes = raw ? GlobalSize(raw) : 0;
+        if (opened) CloseClipboard();
+        ComPtr<IDataObject> data;
+        const auto ole = OleGetClipboard(data.GetAddressOf());
+        FORMATETC request{CF_UNICODETEXT, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        STGMEDIUM medium{};
+        const auto format = SUCCEEDED(ole) && data ? data->QueryGetData(&request) : E_FAIL;
+        const auto render = SUCCEEDED(format) ? data->GetData(&request, &medium) : E_FAIL;
+        const auto ole_bytes = SUCCEEDED(render) && medium.tymed == TYMED_HGLOBAL ? GlobalSize(medium.hGlobal) : 0;
+        if (SUCCEEDED(render)) ReleaseStgMedium(&medium);
+        std::printf("Terminal path: empty=%d absolute=%d .png=%d clipboard_open=%d open_error=%lu read_error=%lu raw_size=%zu\n",
+                    path.empty(), path.is_absolute(), path.extension() == L".png", opened, open_error, read_error, raw_bytes);
+        std::printf("OLE path: object=%08lx format=%08lx render=%08lx size=%zu\n", static_cast<unsigned long>(ole),
+                    static_cast<unsigned long>(format), static_cast<unsigned long>(render), ole_bytes);
+    }
     require(path.is_absolute() && path.extension() == L".png", "Terminal text is an absolute PNG path");
     const auto loaded = load_image(path);
     require(loaded.bounds() == source.bounds() && std::ranges::equal(loaded.pixels(), source.pixels()),

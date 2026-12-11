@@ -3,6 +3,7 @@
 
 #include <shlobj.h>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -34,21 +35,33 @@ struct ClipboardBacking {
     }
 
     bool materialize_path() {
-        if (retired) return false;
+        if (retired) { std::fputs("PNG backing has been retired\n", stderr); return false; }
         if (!file.empty() && GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
         if (directory.empty()) {
             wchar_t temp[MAX_PATH + 1]{};
             const DWORD size = GetTempPathW(static_cast<DWORD>(std::size(temp)), temp);
-            if (!size || size >= std::size(temp)) return false;
+            if (!size || size >= std::size(temp)) {
+                std::fprintf(stderr, "Temporary directory lookup failed: size=%lu error=%lu\n", size, GetLastError());
+                return false;
+            }
             GUID id{};
             wchar_t serial[40]{};
-            if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, serial, static_cast<int>(std::size(serial)))) return false;
+            if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, serial, static_cast<int>(std::size(serial)))) {
+                std::fputs("Could not generate the PNG directory name\n", stderr);
+                return false;
+            }
             auto candidate = std::filesystem::path(temp) / (std::wstring(L"WSnipClipboard-") + std::wstring(serial + 1, 36));
-            if (!CreateDirectoryW(candidate.c_str(), nullptr)) return false;
+            if (!CreateDirectoryW(candidate.c_str(), nullptr)) {
+                std::fprintf(stderr, "Could not create PNG directory: error=%lu\n", GetLastError());
+                return false;
+            }
             directory = std::move(candidate);
         }
         file = directory / L"WSnip.png";
-        return save_image(image, ImageFormat::PNG, file, ExistingImage::Replace);
+        const bool written = save_image(image, ImageFormat::PNG, file, ExistingImage::Replace);
+        std::fprintf(stderr, "Delayed PNG export: written=%d absolute=%d error=%lu\n",
+                     written, file.is_absolute(), written ? 0ul : GetLastError());
+        return written;
     }
 
     Image image;
