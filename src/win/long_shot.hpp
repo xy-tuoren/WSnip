@@ -46,6 +46,7 @@ private:
     void close();
     void auto_scroll();
     void park_auto_cursor();
+    void advance_auto_cursor(int probe);
     void restore_auto_cursor();
     void stop_auto();
     void start_auto();
@@ -76,7 +77,11 @@ private:
     ScrollAxis axis_{ScrollAxis::Vertical};
     ScrollStep step_{ScrollStep::Unchanged};
     HWND source_window_{};
-    struct ParkedCursor { Point original, landing; };
+    struct ParkedCursor {
+        Point original, landing;
+        AutoScrollTargets targets;
+        int probe{};
+    };
     std::optional<ParkedCursor> parked_cursor_;
     HHOOK wheel_hook_{};
     bool manual_takeover_{};

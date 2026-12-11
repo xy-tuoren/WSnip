@@ -14,12 +14,17 @@ Rect place(const Placement& part, int width, int height) {
 }
 } // namespace
 
-Point auto_scroll_landing(Rect selection, int dpi) {
-    if (selection.empty()) return {selection.left, selection.top};
+AutoScrollTargets auto_scroll_targets(Rect selection, Rect client, int dpi) {
+    if (selection.empty()) return {};
     const auto scale = [dpi](int dip) { return (dip * dpi + 48) / 96; };
-    const int inset = std::clamp(selection.width() * 8 / 100, scale(18), scale(32));
-    const int x = selection.width() >= scale(120) ? selection.right - inset : selection.left + selection.width() / 2;
-    return {x, selection.top + selection.height() * 62 / 100};
+    const Rect clipped = intersect(selection, client);
+    if (!clipped.empty() && clipped.width() >= std::min(scale(48), selection.width() / 2) &&
+        clipped.height() >= std::min(scale(48), selection.height() / 2)) selection = clipped;
+    const auto at = [selection](int x, int y) {
+        return Point{selection.left + selection.width() * x / 100, selection.top + selection.height() * y / 100};
+    };
+    if (selection.width() < scale(120)) return {{at(50, 55)}, 1};
+    return {{at(56, 55), at(30, 52), at(78, 52)}, 3};
 }
 
 Rect scroll_hint_badge(Point selection, int dpi, int text_width) {

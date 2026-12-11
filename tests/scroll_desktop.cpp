@@ -19,6 +19,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <windowsx.h>
 
 namespace {
 using namespace wsnip;
@@ -47,7 +48,7 @@ template<class Predicate> bool await(Predicate ready, int timeout_ms) {
     return ready();
 }
 
-enum class WheelPage { Off, Smooth, Detents, PageJump, Inverted, Takeover };
+enum class WheelPage { Off, Smooth, Detents, PageJump, Inverted, Takeover, Split };
 
 struct Article {
     Image pixels = scroll_fixture::article(width, 1700, 1337);
@@ -65,6 +66,7 @@ struct Article {
     WheelPage wheel{WheelPage::Off};
     bool horizontal{}, jumped{}, awaiting_reverse{};
     int scroll_end{}, before_jump{}, partial{}, full{}, reverse{}, wrong_axis{}, lowest{};
+    std::array<bool, 2> still_pane_detents{};
 
     void wheel_input(HWND window, UINT message, int delta) {
         if (horizontal != (message == WM_MOUSEHWHEEL)) { ++wrong_axis; return; }
@@ -159,7 +161,16 @@ struct Article {
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
-            article->wheel_input(hwnd, msg, GET_WHEEL_DELTA_WPARAM(wp));
+            const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            if (article->wheel == WheelPage::Split) {
+                POINT hit{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                ScreenToClient(hwnd, &hit);
+                if (hit.x < 230) {
+                    if (std::abs(delta) >= WHEEL_DELTA) article->still_pane_detents[hit.x < 145 ? 0 : 1] = true;
+                    return 0;
+                }
+            }
+            article->wheel_input(hwnd, msg, delta);
             return 0;
         }
         if (article && msg == WM_PAINT) {
@@ -719,9 +730,11 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         SendMessageW(axis, BM_CLICK, 0, 0);
         require(await([&] { return IsWindowEnabled(automatic); }, 4000), "wait for the first horizontal frame");
     }
-    const bool click_toolbar = wheel == WheelPage::Smooth || wheel == WheelPage::Takeover || remembered;
+    const bool split = wheel == WheelPage::Split;
+    const bool click_toolbar = wheel == WheelPage::Smooth || wheel == WheelPage::Takeover || split || remembered;
     Point original{};
-    const auto landing = auto_scroll_landing(region, GetDpiForWindow(window));
+    const auto targets = auto_scroll_targets(region, {}, GetDpiForWindow(window));
+    const auto landing = targets.points.front();
     if (click_toolbar) {
         RECT button{};
         require(GetWindowRect(automatic, &button), "locate the Auto button for an actual click");
@@ -767,12 +780,17 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         require(await([&] { return status_starts_with(shot.window(), L"Finding the last aligned area"); }, 4000), "show automatic overlap recovery");
         require(IsWindowEnabled(automatic), "pause remains available during recovery");
     }
+    if (split) {
+        require(targets.count == 3 && screen_cursor() == targets.points[2] &&
+                    article.still_pane_detents[0] && article.still_pane_detents[1],
+                "try the center and left panes before scrolling the right pane");
+    }
     if (wheel == WheelPage::Takeover) {
         verify_takeover(shot, article, automatic);
         require(screen_cursor() == landing, "leave the parked pointer with the source when the user takes over");
     } else {
         require(await([&] { return status_starts_with(shot.window(), L"End of page"); }, 16000), "stop at the end of the test page");
-        if (remembered) require(screen_cursor() == original, "return an untouched pointer to the Auto button at page end");
+        if (remembered || split) require(screen_cursor() == original, "return an untouched pointer to the Auto button at page end");
         if (wheel == WheelPage::Smooth) require(screen_cursor() == landing, "leaving and returning to the landing point gives the pointer to the user");
         require(article.position == article.scroll_end && !article.wrong_axis && article.partial > 0, "reach the actual document end on the requested axis");
         if (wheel == WheelPage::Inverted) {
@@ -821,6 +839,7 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     if (wheel == WheelPage::PageJump) scenario = "recovered page jump";
     if (wheel == WheelPage::Detents) scenario = "whole-detent control";
     if (wheel == WheelPage::Takeover) scenario = "manual takeover";
+    if (split) scenario = "split view";
     if (wheel == WheelPage::Inverted) scenario = remembered ? "remembered direction" : "inverted control";
     std::printf("%s %s: %d partial, %d whole, %d reverse wheel messages, %d x %d, zero differing pixels\n",
                 horizontal ? "Horizontal" : "Vertical", scenario, article.partial, article.full, article.reverse,
@@ -885,7 +904,7 @@ int main(int argc, char** argv) {
             for (bool remembered : {false, true}) for (bool horizontal : {false, true})
                 run_automatic(window, article, {x, y}, WheelPage::Inverted, horizontal, remembered);
         } else if (automatic) {
-            for (auto wheel : {WheelPage::Smooth, WheelPage::Detents, WheelPage::PageJump})
+            for (auto wheel : {WheelPage::Smooth, WheelPage::Detents, WheelPage::PageJump, WheelPage::Split})
                 run_automatic(window, article, {x, y}, wheel, wheel == WheelPage::Detents);
         } else {
             pump(120);

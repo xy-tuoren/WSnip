@@ -15,11 +15,16 @@ void verify_scroll_guidance() {
     for (int dpi : {96, 144, 192}) {
         const auto scaled = [dpi](int n) { return (n * dpi + 48) / 96; };
         const Rect wide{-scaled(600), -scaled(300), -scaled(100), -scaled(100)};
-        const auto landing = win::auto_scroll_landing(wide, dpi);
-        check(landing.x == wide.right - scaled(32) && landing.y > wide.top + wide.height() / 2 && wide.contains(landing),
-              "park in the page margin on a negative-coordinate monitor, inside the viewport and away from the scrollbar");
+        const Rect client = wide.inflated(-scaled(20));
+        const auto targets = win::auto_scroll_targets(wide, client, dpi);
+        check(targets.count == 3 && targets.points[0] == Point{client.left + client.width() * 56 / 100,
+                    client.top + client.height() * 55 / 100} &&
+                  targets.points[1].x < targets.points[0].x && targets.points[2].x > targets.points[0].x &&
+                  client.contains(targets.points[1]) && client.contains(targets.points[2]),
+              "pick the main article and both split panes in the clipped client on a negative-coordinate monitor");
         const Rect thin{-70, 25, -70 + scaled(45), 26};
-        check(win::auto_scroll_landing(thin, dpi) == Point{thin.left + thin.width() / 2, thin.top},
+        const auto one = win::auto_scroll_targets(thin, {}, dpi);
+        check(one.count == 1 && one.points[0] == Point{thin.left + thin.width() / 2, thin.top},
               "a thin or one-pixel selection still has a reachable landing point");
         const int text = scaled(100);
         check(win::scroll_hint_badge({scaled(200), scaled(45)}, dpi, text).empty(), "short selections use the toolbar direction");

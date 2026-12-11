@@ -13,10 +13,11 @@ enum class AutoScrollEnd { None, Bottom, NoMovement, Lost, InputUnavailable };
 // A positive output is a standard down/right wheel input. One detent is 120 units.
 class ScrollAutoPilot {
 public:
-    ScrollAutoPilot(int viewport, int dpi, int position, bool reversed = false);
+    ScrollAutoPilot(int viewport, int dpi, int position, bool reversed = false, int probe_count = 1);
     void observe(uint64_t now, int position, bool lost, std::optional<ScrollEdge> growth = {});
     bool reversed() const { return reversed_; }
     bool direction_confirmed() const { return direction_confirmed_; }
+    int probe_index() const { return probe_index_; }
     int next(uint64_t now);
     bool finding_overlap() const { return lost_; }
     AutoScrollEnd end() const { return end_; }
@@ -30,6 +31,7 @@ private:
     void settle(uint64_t now);
 
     int viewport_;
+    int probe_count_, probe_index_{};
     double pixels_per_unit_;
     Phase phase_{Phase::Forward};
     AutoScrollEnd end_{AutoScrollEnd::None};

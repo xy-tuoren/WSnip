@@ -42,6 +42,13 @@ private:
 std::wstring dimensions(Point size) {
     return std::to_wstring(size.x) + L" × " + std::to_wstring(size.y) + L" px";
 }
+
+bool can_park_cursor(HWND source, Point target) {
+    const POINT screen{target.x, target.y};
+    RECT clip{};
+    return GetAncestor(WindowFromPoint(screen), GA_ROOT) == source &&
+           (!GetClipCursor(&clip) || PtInRect(&clip, screen));
+}
 } // namespace
 
 thread_local LongShot* LongShot::wheel_owner_ = nullptr;
@@ -460,9 +467,10 @@ void LongShot::start_auto() {
         DWORD process{};
         GetWindowThreadProcessId(source_window_, &process);
         const bool reversed = hint.window == source_window_ && hint.process == process && hint.reversed;
-        auto_pilot_.emplace(horizontal ? region_.width() : region_.height(), dpi_, viewport_position_, reversed);
-        auto_waiting_ = true;
         park_auto_cursor();
+        const int probe_count = parked_cursor_ ? parked_cursor_->targets.count : 1;
+        auto_pilot_.emplace(horizontal ? region_.width() : region_.height(), dpi_, viewport_position_, reversed, probe_count);
+        auto_waiting_ = true;
     } else {
         stop_auto();
         auto_end_ = AutoScrollEnd::InputUnavailable;
@@ -475,19 +483,44 @@ void LongShot::park_auto_cursor() {
     const auto button = buttons_[static_cast<size_t>(Action::Auto)];
     if (!GetCursorPos(&original) || WindowFromPoint(original) != button ||
         GetAncestor(GetForegroundWindow(), GA_ROOT) != source_window_) return;
-    auto target = auto_scroll_landing(region_, dpi_);
-    if (GetAncestor(WindowFromPoint({target.x, target.y}), GA_ROOT) != source_window_) {
-        target = handle_point(region_, Handle::None);
-        if (GetAncestor(WindowFromPoint({target.x, target.y}), GA_ROOT) != source_window_) return;
+    Rect client{};
+    RECT raw{};
+    if (GetClientRect(source_window_, &raw)) {
+        SetLastError(ERROR_SUCCESS);
+        if (MapWindowPoints(source_window_, HWND_DESKTOP, reinterpret_cast<POINT*>(&raw), 2) || !GetLastError())
+            client = rect(raw);
     }
-    RECT clip{};
-    if (GetClipCursor(&clip) && !PtInRect(&clip, {target.x, target.y})) return;
-    if (SetCursorPos(target.x, target.y)) parked_cursor_ = ParkedCursor{point(original), target};
+    const auto candidates = auto_scroll_targets(region_, client, dpi_);
+    AutoScrollTargets reachable;
+    for (int i = 0; i < candidates.count; ++i) {
+        if (can_park_cursor(source_window_, candidates.points[i]))
+            reachable.points[reachable.count++] = candidates.points[i];
+    }
+    if (!reachable.count) {
+        const auto center = handle_point(region_, Handle::None);
+        if (!can_park_cursor(source_window_, center)) return;
+        reachable.points[reachable.count++] = center;
+    }
+    const auto target = reachable.points.front();
+    parked_cursor_ = ParkedCursor{point(original), target, reachable};
+    if (!SetCursorPos(target.x, target.y)) parked_cursor_.reset();
+}
+
+void LongShot::advance_auto_cursor(int probe) {
+    if (!parked_cursor_ || probe == parked_cursor_->probe) return;
+    const auto target = parked_cursor_->targets.points[probe];
+    const auto previous = parked_cursor_->landing;
+    parked_cursor_->probe = probe;
+    if (!can_park_cursor(source_window_, target)) return;
+    if (screen_cursor() != previous) { parked_cursor_.reset(); return; }
+    // Set the expected point before the low-level hook can receive WM_MOUSEMOVE.
+    parked_cursor_->landing = target;
+    if (!SetCursorPos(target.x, target.y) && parked_cursor_) parked_cursor_->landing = previous;
 }
 
 void LongShot::restore_auto_cursor() {
     if (!parked_cursor_) return;
-    const auto [original, landing] = *parked_cursor_;
+    const auto original = parked_cursor_->original, landing = parked_cursor_->landing;
     parked_cursor_.reset();
     const auto foreground = GetAncestor(GetForegroundWindow(), GA_ROOT);
     POINT current{};
@@ -587,7 +620,10 @@ void LongShot::auto_scroll() {
         update_labels();
         return;
     }
-    if (!delta) return;
+    if (!delta) {
+        advance_auto_cursor(auto_pilot_->probe_index());
+        return;
+    }
     INPUT input{};
     input.type = INPUT_MOUSE;
     const bool vertical = axis_ == ScrollAxis::Vertical;
