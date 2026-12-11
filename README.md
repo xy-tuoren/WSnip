@@ -6,7 +6,7 @@
 
 测试版在仓库的 **Actions › Windows**，文件为 `WSnip-windows-x64` 或 `WSnip-windows-ARM64`。正式版发布后可从 GitHub Releases 下载。选对系统架构，解压后运行 `WSnip.exe`。运行后可从任务栏通知区域打开设置或发起截图。需要 Windows 11。
 
-按 `Ctrl+Alt+A` 框选，`Enter` 复制，`Esc` 返回。`Ctrl+Alt+T` 把选区贴在桌面。`dd958cf` 便携版在 Windows 11 ARM64 测试机上托盘待机 24 秒后，私有工作集为 1.82 MiB，总工作集为 14.71 MiB。在 Windows 10 x64 测试机上分别为 1.37 MiB 和 9.59 MiB。两次待机测量中，进程累计 CPU 时间增量均为 0 毫秒。x64 上区域截图热键首次用时 100 毫秒，随后 20 次的中位数为 95 毫秒，P95 为 96 毫秒。[测量方法和完整记录](docs/parity.md#长截图便携包与待机占用)。
+按 `Ctrl+Alt+A` 框选，`Enter` 复制，`Esc` 返回。`Ctrl+Alt+T` 把选区贴在桌面。`1ba74ca` 便携版在 Windows 11 ARM64 运行器上托盘待机 24 秒后，私有工作集为 1.17 MiB，总工作集为 12.54 MiB。在 Windows 10 x64 测试机上分别为 1.38 MiB 和 9.61 MiB。两次待机测量中，进程累计 CPU 时间增量均为 0 毫秒。x64 上区域截图热键首次用时 101 毫秒，随后 20 次的中位数为 95 毫秒，P95 为 96 毫秒。[测量方法和完整记录](docs/parity.md#便携包滚轮交互与待机复测)。
 
 ### 命令行与 URL 唤起
 
