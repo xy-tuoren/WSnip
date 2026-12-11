@@ -2,6 +2,7 @@
 #include "win/shelf_items.hpp"
 
 #include <cstdio>
+#include <string_view>
 #include <shlobj.h>
 #include <stdexcept>
 
@@ -41,34 +42,81 @@ bool await(Condition ready, unsigned ms = 1000) {
 
 void focus(HWND window) {
     if (GetForegroundWindow() == window) return;
+    if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
     SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    RECT frame{};
-    GetWindowRect(window, &frame);
-    SetCursorPos((frame.left + frame.right) / 2, frame.top + 18);
-    INPUT click[2]{};
-    click[0].type = click[1].type = INPUT_MOUSE;
-    click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-    click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    const bool activated = SendInput(2, click, sizeof(INPUT)) == 2 && await([=] { return GetForegroundWindow() == window; });
+    SetForegroundWindow(window);
+    bool activated = await([=] { return GetForegroundWindow() == window; }, 120);
+    if (!activated) {
+        RECT frame{};
+        GetWindowRect(window, &frame);
+        POINT caption{frame.left + 132, frame.top + 18};
+        if (GetAncestor(WindowFromPoint(caption), GA_ROOT) == window && SetCursorPos(caption.x, caption.y)) {
+            INPUT click[2]{};
+            click[0].type = click[1].type = INPUT_MOUSE;
+            click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+            click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+            activated = SendInput(2, click, sizeof(INPUT)) == 2 && await([=] { return GetForegroundWindow() == window; });
+        }
+        if (!activated) {
+            wchar_t type[64]{}, front[64]{}, hit[64]{};
+            GetClassNameW(window, type, static_cast<int>(std::size(type)));
+            GetClassNameW(GetForegroundWindow(), front, static_cast<int>(std::size(front)));
+            GetClassNameW(WindowFromPoint(caption), hit, static_cast<int>(std::size(hit)));
+            std::printf("Focus target class=%ls current=%ls hit=%ls visible=%d\n", type, front, hit, IsWindowVisible(window));
+        }
+    }
     SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     require(activated, "The clipboard test needs an unlocked foreground desktop");
+}
+
+struct PasteMessage {
+    LONG phase;
+    DWORD units;
+    wchar_t line[1024];
+};
+
+int read_console_line(std::wstring_view title) {
+    const auto mapping_name = L"Local\\" + std::wstring(title);
+    const auto mapping = OpenFileMappingW(FILE_MAP_WRITE, FALSE, mapping_name.c_str());
+    if (!mapping) return 1;
+    auto* message = static_cast<PasteMessage*>(MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, sizeof(PasteMessage)));
+    if (!message) { CloseHandle(mapping); return 2; }
+    const auto input = GetStdHandle(STD_INPUT_HANDLE);
+    const bool ready = SetConsoleMode(input, ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_EXTENDED_FLAGS) &&
+        SetConsoleTitleW(std::wstring(title).c_str());
+    InterlockedExchange(&message->phase, ready ? 1 : -1);
+    if (ready) {
+        const bool read = ReadConsoleW(input, message->line, static_cast<DWORD>(std::size(message->line)), &message->units, nullptr);
+        InterlockedExchange(&message->phase, read ? 2 : -2);
+        // Keep the window open while the parent checks the clipboard's focus transition.
+        if (read) Sleep(20'000);
+    }
+    UnmapViewOfFile(message);
+    CloseHandle(mapping);
+    return ready ? 0 : 3;
 }
 
 class TestConsole {
 public:
     ~TestConsole() {
         if (job_) CloseHandle(job_);
+        if (message_) UnmapViewOfFile(message_);
+        if (mapping_) CloseHandle(mapping_);
     }
 
     HWND start() {
-        wchar_t system[MAX_PATH]{};
+        wchar_t system[MAX_PATH]{}, program[32768]{};
         const auto size = GetSystemDirectoryW(system, MAX_PATH);
-        require(size && size < MAX_PATH, "Locate the classic console host");
-        const auto directory = std::filesystem::path(system);
-        const auto console = directory / L"conhost.exe";
-        const auto cmd = directory / L"cmd.exe";
-        const auto title = L"WSnip clipboard test " + std::to_wstring(GetCurrentProcessId());
-        auto command = L"\"" + console.native() + L"\" \"" + cmd.native() + L"\" /d /q /k title " + title;
+        const auto length = GetModuleFileNameW(nullptr, program, static_cast<DWORD>(std::size(program)));
+        require(size && size < MAX_PATH && length && length < std::size(program), "Locate the classic console host and fixture");
+        const auto console = std::filesystem::path(system) / L"conhost.exe";
+        const auto title = L"WSnip paste fixture " + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+        const auto mapping_name = L"Local\\" + title;
+        mapping_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(PasteMessage), mapping_name.c_str());
+        require(mapping_ && GetLastError() != ERROR_ALREADY_EXISTS, "Create private console fixture result");
+        message_ = static_cast<PasteMessage*>(MapViewOfFile(mapping_, FILE_MAP_WRITE, 0, 0, sizeof(PasteMessage)));
+        require(message_ != nullptr, "Map the console fixture result");
+        auto command = L"\"" + console.native() + L"\" \"" + program + L"\" --read-console \"" + title + L"\"";
         job_ = CreateJobObjectW(nullptr, nullptr);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -86,13 +134,38 @@ public:
         CloseHandle(process.hProcess);
         require(owned, "Ensure the test console exits");
         HWND window{};
-        require(await([&] { return (window = FindWindowW(L"ConsoleWindowClass", title.c_str())) != nullptr; }, 5000),
+        require(await([&] { return phase() != 0; }, 5000) && phase() == 1, "Wait for the console reader");
+        require(await([&] { return (window = FindWindowW(L"ConsoleWindowClass", title.c_str())) != nullptr && IsWindowVisible(window); }, 5000),
                 "Find the visible test console");
         return window;
     }
 
+    std::filesystem::path paste_path() const {
+        INPUT input[4]{};
+        const WORD keys[]{VK_CONTROL, 'V', 'V', VK_CONTROL};
+        for (int i = 0; i < 4; ++i) {
+            input[i].type = INPUT_KEYBOARD;
+            input[i].ki.wVk = keys[i];
+            if (i >= 2) input[i].ki.dwFlags = KEYEVENTF_KEYUP;
+        }
+        require(SendInput(4, input, sizeof(INPUT)) == 4, "Paste in the focused console");
+        await([] { return false; }, 200);
+        INPUT enter[2]{};
+        enter[0].type = enter[1].type = INPUT_KEYBOARD;
+        enter[0].ki.wVk = enter[1].ki.wVk = VK_RETURN;
+        enter[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        require(SendInput(2, enter, sizeof(INPUT)) == 2, "Submit the console input line");
+        require(await([&] { return phase() != 1; }, 3000) && phase() == 2, "Read the pasted console input");
+        std::wstring_view line(message_->line, std::min<size_t>(message_->units, std::size(message_->line)));
+        while (!line.empty() && (line.back() == L'\r' || line.back() == L'\n')) line.remove_suffix(1);
+        std::printf("The console read %zu UTF-16 units\n", line.size());
+        return std::filesystem::path(line);
+    }
+
 private:
-    HANDLE job_{};
+    LONG phase() const { return InterlockedCompareExchange(&message_->phase, 0, 0); }
+    HANDLE job_{}, mapping_{};
+    PasteMessage* message_{};
 };
 
 bool has_path() { return IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE; }
@@ -107,8 +180,12 @@ void verify(HWND host) {
     const auto terminal = console.start();
     focus(terminal);
     require(await(has_path), "Focus on a console offers a path");
-    const auto path = std::filesystem::path(clipboard_text(host));
-    require(path.is_absolute() && path.extension() == L".png", "Terminal text is an absolute PNG path");
+    // Conhost must request the delayed text before this process reads it.
+    const auto path = console.paste_path();
+    require(path.is_absolute() && path.filename() == L"WSnip.png" && std::filesystem::exists(path),
+            "Ctrl+V creates and enters the temporary PNG path");
+    require(clipboard_text(host) == path.native(), "Console text matches the clipboard path exactly");
+    std::puts("Classic console Ctrl+V delivered the exact delayed PNG path");
     const auto loaded = load_image(path);
     require(loaded.bounds() == source.bounds() && std::ranges::equal(loaded.pixels(), source.pixels()),
             "Temporary PNG preserves the exact source pixels and alpha");
@@ -141,9 +218,17 @@ void verify(HWND host) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     wchar_t enabled[4]{};
     if (GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", enabled, 4) != 1 || enabled[0] != L'1') return 77;
+    if (argc == 3 && std::string_view(argv[1]) == "--read-console") {
+        int count{};
+        const auto arguments = CommandLineToArgvW(GetCommandLineW(), &count);
+        if (!arguments || count != 3) return 2;
+        const std::wstring title(arguments[2]);
+        LocalFree(arguments);
+        return read_console_line(title);
+    }
     if (FAILED(OleInitialize(nullptr))) return 2;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto module = GetModuleHandleW(nullptr);
