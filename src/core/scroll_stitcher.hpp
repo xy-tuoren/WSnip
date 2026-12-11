@@ -78,7 +78,8 @@ private:
     bool fits_output(int length) const;
     int output_length() const { return content_length() + reached_start_.extra.height() + reached_end_.extra.height(); }
     void note_edge_alignment(ScrollStep step);
-    bool confirm_current_edge(ScrollEdge edge, int retreat);
+    std::optional<EdgeMark> edge_mark(ScrollEdge edge, int slack) const;
+    bool confirm_current_edge(ScrollEdge edge, int retreat, const scroll_detail::ContextSample* prior = nullptr);
     void trim_rebound(ScrollEdge edge);
     void retain_body_span();
     const uint32_t* body_row(int y) const;
@@ -124,8 +125,9 @@ private:
     struct Reached { bool confirmed{}; Image extra; } reached_start_, reached_end_;
     struct EdgePush {
         EdgeMark start;
-        int opposite_extent;
-        std::optional<uint64_t> settled_revision;
+        int extent, opposite_extent;
+        std::optional<uint64_t> settled_revision{};
+        std::optional<scroll_detail::ContextSample> return_context{};
     };
     std::optional<EdgePush> edge_push_;
     uint64_t edge_revision_{};

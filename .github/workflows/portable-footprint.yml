@@ -44,10 +44,8 @@ jobs:
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
-          $env:WSNIP_TEST_TRACE_EDGE_CONTEXT = '1'
-          $env:WSNIP_TEST_REBOUND_ONLY = '1'
           $anyFailure = $false
-          foreach ($backend in 'DXGI default') {
+          foreach ($backend in 'DXGI default', 'GDI only') {
             Write-Host "Fullscreen source: $backend"
             if ($backend -eq 'GDI only') { $env:WSNIP_TEST_SCROLL_GDI = '1' }
             if (Test-Path foreground-tests.log) { Remove-Item foreground-tests.log }

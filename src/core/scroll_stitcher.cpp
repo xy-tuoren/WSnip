@@ -1,16 +1,9 @@
 #include "core/scroll_stitcher.hpp"
-#include <cstdio>
 
 #include "core/scroll_gutters.hpp"
 #include "core/scroll_overlays.hpp"
 
 #include <cmath>
-#include <cstdlib>
-#include <cstdio>
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
 #include <cstring>
 
 namespace wsnip {
@@ -103,8 +96,6 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
     if (context_ && (context_->selection != selected || context_->image.bounds() != capture.bounds())) reset_context();
     const bool same_geometry = context_ && context_->position == position_;
     const auto prior_position = position_;
-    static const bool trace_context = std::getenv("WSNIP_TEST_TRACE_EDGE_CONTEXT") != nullptr;
-    const auto old_rows = context_ ? context_->moving_rows : Rect{};
     const bool prior_aligned = edge_aligned_;
     std::optional<scroll_detail::ContextTravel> travel;
     if (same_geometry && !fixed_.top && !fixed_.bottom && floating_overlays_.empty() &&
@@ -138,7 +129,6 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
                 edge_body = context_->edge_body;
                 if ((edge_push_ || position_ == span_.first || position_ == span_.last) &&
                     scroll_detail::context_body_changed(context_->image, capture, edge_body)) {
-                    if (edge_push_) std::fprintf(stderr, "invalidate: stationary motion at position=%d body=%d..%d\n", position_, edge_body.top, edge_body.bottom);
                     ++edge_revision_;
                     cancel_edge_push();
                 }
@@ -157,11 +147,13 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
                 }
             }
         }
-        if (trace_context && (edge_push_ || old_rows != moving_rows))
-            std::fprintf(stderr, "context t=%llu position=%d->%d step=%d prev=%d..%d new=%d..%d selection=%d..%d\n",
-                GetTickCount64(), prior_position, position_, int(step), old_rows.top, old_rows.bottom, moving_rows.top,
-                moving_rows.bottom, selected.top, selected.bottom);
-        if (step == ScrollStep::Extended) undo_context_ = std::move(context_);
+        if (step == ScrollStep::Extended) {
+            // The next overshoot strip would replace the undo viewport at the original edge.
+            // Keep it until this gesture settles so a clean return can verify the same rows.
+            if (edge_push_ && !edge_push_->return_context && undo_context_ && undo_context_->position == edge_push_->extent)
+                edge_push_->return_context = std::move(undo_context_);
+            undo_context_ = std::move(context_);
+        }
         context_ = scroll_detail::ContextSample{std::move(capture), selected, position_, gutters, std::move(seed), moving_rows, edge_body};
         if (travel && travel->original_phase) scroll_detail::refresh_gutter_seed(*context_);
     }
@@ -263,11 +255,15 @@ void ScrollStitcher::reset_context() {
 }
 
 std::optional<ScrollStitcher::EdgeMark> ScrollStitcher::edge_mark(ScrollEdge edge) const {
+    return edge_mark(edge, 0);
+}
+
+std::optional<ScrollStitcher::EdgeMark> ScrollStitcher::edge_mark(ScrollEdge edge, int slack) const {
     const bool start = edge == ScrollEdge::Start;
     const auto& reached = start ? reached_start_ : reached_end_;
+    const int retreat = start ? position_ - span_.first : span_.last - position_;
     if (!edge_aligned_ || span_.first == span_.last || reached.confirmed || !context_ ||
-        context_->moving_rows.empty() || context_->position != position_ ||
-        position_ != (start ? span_.first : span_.last)) return {};
+        context_->moving_rows.empty() || context_->position != position_ || retreat < 0 || retreat > slack) return {};
     return EdgeMark{edge, position_, edge_revision_};
 }
 
@@ -277,14 +273,10 @@ bool ScrollStitcher::confirm_edge(EdgeMark mark) {
 
 bool ScrollStitcher::begin_edge_push(ScrollEdge edge) {
     cancel_edge_push();
-    const auto mark = edge_mark(edge);
-    if (!mark) {
-        const auto rows = context_ ? context_->moving_rows : Rect{};
-        std::fprintf(stderr, "no mark: aligned=%d span=%d..%d position=%d capture=%d moving=%d..%d confirmed=%d\n", edge_aligned_, span_.first, span_.last, position_, bool(context_), rows.top, rows.bottom,
-            (edge == ScrollEdge::Start ? reached_start_ : reached_end_).confirmed);
-        return false;
-    }
-    edge_push_ = EdgePush{*mark, edge == ScrollEdge::Start ? span_.last : span_.first, {}};
+    const auto mark = edge_mark(edge, context_ ? context_->image.height() / 3 : 0);
+    if (!mark) return false;
+    const bool start = edge == ScrollEdge::Start;
+    edge_push_ = EdgePush{*mark, start ? span_.first : span_.last, start ? span_.last : span_.first};
     return true;
 }
 
@@ -294,18 +286,22 @@ ScrollStitcher::EdgeCheck ScrollStitcher::check_edge_push() {
     const auto edge = push.start.edge;
     const bool start = edge == ScrollEdge::Start;
     const int extent = start ? span_.first : span_.last;
-    const int growth = start ? push.start.position - extent : extent - push.start.position;
+    const int growth = start ? push.extent - extent : extent - push.extent;
+    const int travel = start ? push.start.position - extent : extent - push.start.position;
     const int retreat = start ? position_ - extent : extent - position_;
     const int opposite = start ? span_.last : span_.first;
     const int allowance = context_ ? context_->image.height() / 3 : 0;
-    if (!allowance || opposite != push.opposite_extent || growth > allowance || retreat > allowance ||
-        (start ? reached_start_ : reached_end_).confirmed || (!growth && edge_revision_ != push.start.revision)) {
+    const bool began_at_edge = push.start.position == push.extent;
+    if (!allowance || opposite != push.opposite_extent || travel > allowance || retreat > allowance ||
+        (start ? reached_start_ : reached_end_).confirmed ||
+        (began_at_edge && !growth && edge_revision_ != push.start.revision)) {
         cancel_edge_push();
         return EdgeCheck::Stale;
     }
-    // Forward movement followed by a pause is ordinary scrolling. A rebound
-    // must retreat from the furthest verified position and then settle.
-    if (growth && !retreat) {
+    // An outward push can begin while rereading near an edge. Only trim a
+    // rebound from there if it first extends beyond the already captured rows.
+    const bool rereading = !began_at_edge && (!growth || retreat > growth);
+    if (rereading || (growth && !retreat)) {
         push.settled_revision.reset();
         return EdgeCheck::Waiting;
     }
@@ -313,19 +309,34 @@ ScrollStitcher::EdgeCheck ScrollStitcher::check_edge_push() {
         push.settled_revision = edge_revision_;
         return EdgeCheck::Waiting;
     }
+    const auto& prior = push.return_context ? push.return_context : undo_context_;
+    const bool confirmed = confirm_current_edge(edge, retreat, retreat && prior ? &*prior : nullptr);
     cancel_edge_push();
-    return confirm_current_edge(edge, retreat) ? EdgeCheck::Reached : EdgeCheck::Stale;
+    return confirmed ? EdgeCheck::Reached : EdgeCheck::Stale;
 }
 
-bool ScrollStitcher::confirm_current_edge(ScrollEdge edge, int retreat) {
-    if (!context_ || context_->position != position_ || context_->moving_rows.empty()) return false;
+bool ScrollStitcher::confirm_current_edge(ScrollEdge edge, int retreat, const scroll_detail::ContextSample* prior) {
+    if (!context_ || context_->position != position_) return false;
     const auto& context = *context_;
+    const auto selected = context.selection;
+    auto rows = context.moving_rows;
+    if (prior && prior->position == position_ && prior->selection == selected && !prior->moving_rows.empty() &&
+        prior->image.bounds() == context.image.bounds()) {
+        const auto agrees = [&](int y) { return equal_rows(prior->image.row(y), context.image.row(y), width_); };
+        if (equal_rows(prior->image.row(selected.top), context.image.row(selected.top), width_ * selected.height())) {
+            if (rows.empty()) rows = selected;
+            // Restore only the consecutive rows that agree pixel for pixel in the latest capture.
+            if (edge == ScrollEdge::Start) {
+                while (rows.top > prior->moving_rows.top && agrees(rows.top - 1)) --rows.top;
+            } else {
+                while (rows.bottom < prior->moving_rows.bottom && agrees(rows.bottom)) ++rows.bottom;
+            }
+        }
+    }
+    if (rows.empty()) return false;
     const auto area = edge == ScrollEdge::Start
-        ? Rect{0, context.moving_rows.top, width_, context.selection.top}
-        : Rect{0, context.selection.bottom, width_, context.moving_rows.bottom};
-    if (std::getenv("WSNIP_TEST_TRACE_EDGE_CONTEXT"))
-        std::fprintf(stderr, "confirm t=%llu trim=%d extra=%d selection=%d..%d verified=%d..%d\n", GetTickCount64(),
-            retreat, area.height(), context.selection.top, context.selection.bottom, context.moving_rows.top, context.moving_rows.bottom);
+        ? Rect{0, rows.top, width_, selected.top}
+        : Rect{0, selected.bottom, width_, rows.bottom};
     if (!fits_output(output_length() - retreat + area.height())) return false;
     if (retreat) trim_rebound(edge);
     auto& reached = edge == ScrollEdge::Start ? reached_start_ : reached_end_;

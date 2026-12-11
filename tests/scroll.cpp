@@ -420,19 +420,33 @@ void touchpad_rebound_at_page_ends() {
         Image expected(width, document);
         for (int y = 0; y < document; ++y) std::copy_n(page.row(y), width, expected.row(reflect(y, document)));
         using Check = ScrollStitcher::EdgeCheck;
-        for (const int start : {end, end - 30}) {
+        for (const int initial_retreat : {0, 30}) {
             ScrollStitcher stitch;
-            warm(stitch, start);
-            require(stitch.begin_edge_push(edge), "begin an aligned outward push");
-            if (start != end) stitch.ingest_capture(frame(end), selected);
+            warm(stitch, end);
+            if (initial_retreat) {
+                stitch.ingest_capture(frame(end - initial_retreat), selected);
+                require(!stitch.edge_mark(edge), "automatic confirmation still requires the exact edge");
+            }
+            require(stitch.begin_edge_push(edge), "begin an aligned outward push at or near the edge");
+            if (initial_retreat) stitch.ingest_capture(frame(end), selected);
             for (const int stretch : {8, 20, 32}) stitch.ingest_capture(frame(end + stretch), selected);
             require(stitch.check_edge_push() == Check::Waiting, "an extended viewport must return before confirming the edge");
-            for (const int stretch : {26, 14, 4, 0, 0}) stitch.ingest_capture(frame(end + stretch), selected);
+            for (const int stretch : {26, 14, 4, 0}) stitch.ingest_capture(frame(end + stretch), selected);
+            // One frame can contain a transient artifact immediately outside the selection.
+            // Verify the clean return against the same viewport seen before the rebound.
+            auto transient = frame(end);
+            const int obstructed_row = reverse ? selected.top - 1 : selected.bottom;
+            std::fill_n(transient.row(obstructed_row), width, 0xff000000u);
+            stitch.ingest_capture(std::move(transient), selected);
+            stitch.ingest_capture(frame(end), selected);
             require(stitch.check_edge_push() == Check::Waiting && stitch.check_edge_push() == Check::Reached,
                     "confirm the edge after two checks at the settled position");
             require(stitch.reached_edge() == edge, "the settled viewport is now the retained edge");
             check_image(stitch.finish(), expected, "touchpad rebound ends exactly at the page boundary");
             check_image(stitch.preview(width, document).image, expected, "rebound preview uses the trimmed page");
+            stitch.ingest_capture(frame(end - 40), selected);
+            stitch.ingest_capture(frame(end), selected);
+            check_image(stitch.finish(), expected, "revisiting the settled edge keeps each row once");
             require(stitch.undo() && stitch.content_length() < end + selected.height(),
                     "undo skips the discarded overshoot strips");
         }
@@ -442,6 +456,17 @@ void touchpad_rebound_at_page_ends() {
         ordinary.ingest_capture(frame(end), selected);
         require(ordinary.check_edge_push() == Check::Waiting && ordinary.check_edge_push() == Check::Waiting &&
                 ordinary.output_size().y == end + selected.height(), "a short forward scroll and pause keep the original crop");
+        ScrollStitcher rereading;
+        warm(rereading, end);
+        const auto original = rereading.finish();
+        rereading.ingest_capture(frame(end - 120), selected);
+        require(!rereading.begin_edge_push(edge), "reject a push from far inside the capture");
+        rereading.ingest_capture(frame(end - 45), selected);
+        require(rereading.begin_edge_push(edge), "probe a nearby outward push");
+        rereading.ingest_capture(frame(end - 15), selected);
+        require(rereading.check_edge_push() == Check::Waiting && rereading.check_edge_push() == Check::Waiting,
+                "scrolling within known content does not confirm a new edge");
+        check_image(rereading.finish(), original, "a pause while rereading preserves the verified edge");
     }
 }
 

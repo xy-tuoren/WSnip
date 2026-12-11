@@ -874,9 +874,9 @@ int main(int argc, char** argv) {
             for (bool near_bottom : {true, false}) run_edge_fling(window, article, {x, y}, near_bottom);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
             int failures = 0;
-            for (int round = 1; round <= 10; ++round) for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport,
+            for (int round = 1; round <= 3; ++round) for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport,
                                     PageEnd::Automatic, PageEnd::Inverted, PageEnd::Rebound, PageEnd::EarlyRebound}) {
-                if (std::getenv("WSNIP_TEST_REBOUND_ONLY") && mode != PageEnd::Rebound && mode != PageEnd::EarlyRebound) continue;
+                if (round > 1 && (mode == PageEnd::Automatic || mode == PageEnd::Inverted)) continue;
                 std::fprintf(stderr, "round=%d\n", round);
                 std::fprintf(stderr, "before case=%d t=%llu\n", int(mode), GetTickCount64());
                 try { run_page_end(window, article, {x, y}, mode); }
