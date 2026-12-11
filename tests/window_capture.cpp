@@ -1,3 +1,4 @@
+#include "win/graphics_capture.hpp"
 #include "win/capture_worker.hpp"
 #include "win/desktop_duplication.hpp"
 #include "win/window_capture_frame.hpp"
@@ -83,6 +84,13 @@ long long capture_latency(WindowCaptureTarget target) {
     const auto latency = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
     if (!result) {
         std::printf("No capture after %lld ms\n", latency);
+        const auto phase = wait_for_frame(std::async(std::launch::async, [target] {
+            GraphicsCapture capture;
+            auto opened = capture.open_window(target.window, false);
+            std::printf("Capture frame capacity=%zu, directly opened=%d\n", window_capture_detail::frame_capacity(target), opened);
+            return opened ? static_cast<int>(capture.read([](const auto&) { return true; }, 450)) : -1;
+        }));
+        std::printf("Direct capture frame status=%d\n", phase);
         return -1;
     }
     const auto pixel = result->image.row(result->image.height() / 2)[result->image.width() / 2];
@@ -196,7 +204,10 @@ bool capture_region_without_pointer(HWND target) {
 int run_fixture(bool pointer_only) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CaptureWindow target;
-    if (!target.open()) return 2;
+    if (!target.open()) {
+        std::printf("Could not create fixture window: %lu\n", GetLastError());
+        return 2;
+    }
     if (pointer_only) return capture_region_without_pointer(target.window) ? 0 : 7;
     DWORD process{};
     const auto thread = GetWindowThreadProcessId(target.window, &process);
@@ -228,14 +239,17 @@ int run_fixture(bool pointer_only) {
 
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    if (argc == 2 && std::wstring_view(argv[1]) == L"--without-pointer") return run_fixture(true);
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--without-pointer")
+        return GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0) ? run_fixture(true) : 77;
     if (argc > 1) {
         std::wstring command(argv[1]);
         for (int i = 2; i < argc; ++i) {
             command += L' ';
             command += argv[i];
         }
-        return run_capture_worker(command).value_or(2);
+        if (const auto handled = run_capture_worker(command)) return *handled;
+        std::printf("Unexpected fixture argument %ls\n", argv[1]);
+        return 2;
     }
     if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     return run_fixture(false);
