@@ -6,7 +6,9 @@
 
 测试版在仓库的 **Actions › Windows**，文件为 `WSnip-windows-x64` 或 `WSnip-windows-ARM64`。正式版发布后可从 GitHub Releases 下载。选对系统架构，解压后运行 `WSnip.exe`。运行后可从任务栏通知区域打开设置或发起截图。需要 Windows 11。
 
-按 `Ctrl+Alt+A` 框选，`Enter` 复制，`Esc` 返回。`Ctrl+Alt+T` 把选区贴在桌面。`6f94f91` 便携版在 Windows 10 x64 桌面托盘待机时，私有工作集为 1.45 MiB，总工作集为 9.67 MiB，24 秒采样内进程 CPU 时间无增量。20 次重复唤起中，截图热键到覆盖层获得焦点的中位数为 95 毫秒。[双架构构建与实测](docs/parity.md#双栏原图操作与便携包)
+按 `Ctrl+Alt+A` 框选，`Enter` 复制，`Esc` 返回。`Ctrl+Alt+T` 把选区贴在桌面。
+
+`41dd906` 便携版在 Windows 11 ARM64 运行器上托盘待机 24 秒后，私有工作集为 1.20 MiB，总工作集为 12.68 MiB。同一次构建的 Windows 10 x64 桌面测得 1.44 MiB 和 9.66 MiB。两个进程在 24 秒采样内的 CPU 时间均无增量。[双架构构建与实测](docs/parity.md#结果字号快捷键与双架构便携包)
 
 此前 `1ba74ca` 在 Windows 10 x64 上的区域截图热键首次响应为 101 毫秒，随后 20 次中位数为 95 毫秒，P95 为 96 毫秒。[热键响应实测](docs/parity.md#便携包滚轮交互与待机复测)
 
