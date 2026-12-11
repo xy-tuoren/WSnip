@@ -51,11 +51,12 @@ private:
     static constexpr UINT translation_chunk = WM_APP + 73;
     static constexpr UINT translation_speech_event = WM_APP + 75;
     static constexpr UINT_PTR progress_timer = 2;
-    static constexpr int translation_minimum_height = 470;
+    static constexpr int review_minimum_height = 336;
+    static constexpr int translation_minimum_height = 506;
     enum Button { Copy = 1, Review, Close, CopyTable, Codes, FormulaFormat, Engine, Recognize, PinWindow,
                   TranslationPane, Translate, CopyTranslation, TranslationFrom, TranslationTo, TranslationService,
                   TranslationSettings, ReadSource, ReadTranslation, ResultService, ComparisonService, MergeParagraphs,
-                  SwapLanguages, PinImage, RecognizeFormula };
+                  SwapLanguages, PinImage, RecognizeFormula, ReviewSettings, DarkAppearance };
     enum class SpeechPart { None, Source, Translation };
     enum class AutomaticTranslation { None, AfterRecognition, ReadyDefault, ReadySelected };
     struct RecognitionResult {
@@ -137,6 +138,7 @@ private:
     void rebuild_result_services();
     void select_translation_result(bool comparison);
     void refresh_translation_status();
+    bool needs_translation_settings() const;
     bool translation_ready(bool comparison = false) const;
     void copy_translation(bool selection, bool comparison = false);
     void read_aloud(SpeechPart part);
@@ -154,6 +156,7 @@ private:
     HWND engine_label_{};
     HWND engine_{};
     HWND recognize_{};
+    HWND review_settings_{}, dark_appearance_{};
     HWND source_label_{};
     HWND preview_{};
     HWND pin_image_{};

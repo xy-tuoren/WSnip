@@ -129,6 +129,9 @@ bool OcrWindow::create(Point anchor) {
     engine_label_ = create_child(L"STATIC", prefs_.label(L"引擎", L"Engine"), SS_CENTERIMAGE);
     engine_ = create_child(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS, Button::Engine);
     recognize_ = create_child(L"BUTTON", prefs_.label(L"重识", L"Recognize again"), WS_TABSTOP, Button::Recognize);
+    review_settings_ = create_child(L"BUTTON", prefs_.label(L"设置…", L"Settings…"), WS_TABSTOP, Button::ReviewSettings);
+    dark_appearance_ = create_child(L"BUTTON", prefs_.label(L"深色外观", L"Dark mode"),
+                                    WS_TABSTOP | BS_CHECKBOX | BS_PUSHLIKE, Button::DarkAppearance);
     if (!pin_.create(window_, Button::PinWindow, formula ? ResultWindowKind::Formula : ResultWindowKind::Ocr, prefs_)) return false;
     source_label_ = create_child(L"STATIC", prefs_.label(L"原图", L"Source image"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
     preview_ = create_child(L"STATIC", prefs_.label(L"原图预览", L"Source preview"), SS_NOTIFY);
@@ -163,7 +166,7 @@ bool OcrWindow::create(Point anchor) {
     codes_button_ = create_child(L"BUTTON", prefs_.label(L"码结果…", L"Codes…"), WS_TABSTOP, Button::Codes);
     review_ = create_child(L"BUTTON", prefs_.label(L"改看双栏", L"Open review"), WS_VISIBLE | WS_TABSTOP, Button::Review);
     close_ = create_child(L"BUTTON", prefs_.label(L"关闭", L"Close"), WS_VISIBLE | WS_TABSTOP, Button::Close);
-    if (!engine_label_ || !engine_ || !recognize_ || !source_label_ || !preview_ || !pin_image_ || !text_label_ || !text_ ||
+    if (!engine_label_ || !engine_ || !recognize_ || !review_settings_ || !dark_appearance_ || !source_label_ || !preview_ || !pin_image_ || !text_label_ || !text_ ||
         !status_ || !copy_ || !copy_table_ || !codes_button_ || !review_ || !close_ ||
         (formula ? (!formula_label_ || !formula_format_label_ || !formula_format_ || !math_.attach(formula_preview_, graphics_))
                  : (!recognize_formula_ || !merge_paragraphs_ || !translation_toggle_)) ||
@@ -279,14 +282,16 @@ void OcrWindow::appearance() {
     if (background_) DeleteObject(background_);
     if (field_) DeleteObject(field_);
     background_ = CreateSolidBrush(rgb(palette_.panel));
-    const BOOL dark = !high_contrast() && (prefs_.appearance == Appearance::Dark ||
-        (prefs_.appearance == Appearance::System && system_dark()));
-    const auto field = high_contrast() ? GetSysColor(COLOR_WINDOW) : dark ? RGB(27, 32, 42) : RGB(255, 255, 255);
+    const bool contrast = high_contrast();
+    const BOOL dark = !contrast && dark_appearance(prefs_.appearance);
+    const auto field = contrast ? GetSysColor(COLOR_WINDOW) : dark ? RGB(27, 32, 42) : RGB(255, 255, 255);
     field_ = CreateSolidBrush(field);
-    DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
+    DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    SendMessageW(dark_appearance_, BM_SETCHECK, dark ? BST_CHECKED : BST_UNCHECKED, 0);
+    EnableWindow(dark_appearance_, !contrast);
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    for (auto control : {engine_label_, engine_, recognize_, source_label_, preview_, pin_image_, recognize_formula_,
+    for (auto control : {engine_label_, engine_, recognize_, review_settings_, dark_appearance_, source_label_, preview_, pin_image_, recognize_formula_,
                          text_label_, merge_paragraphs_, text_, status_,
                          copy_, copy_table_, codes_button_, review_, close_, pin_.control(), translation_toggle_,
                          from_label_, from_, swap_languages_, to_label_, to_, service_label_, services_, translate_, translation_label_,
@@ -331,27 +336,33 @@ void OcrWindow::layout() {
     const int middle = translation_visible_ ? std::min<int>(area.right / 2, std::max(edge + gap + dip(110, dpi_), right - gap - dip(240, dpi_)))
                                             : area.right / 2;
     const int engine_left = edge + dip(58, dpi_);
-    const int button_limit = (right - edge) / 3;
-    const int pin_left = right - std::min(dip(110, dpi_), button_limit);
-    const int recognize_right = pin_left - gap;
-    const int recognize_left = recognize_right - std::min(dip(138, dpi_), button_limit);
+    const int pin_width = dip(110, dpi_), dark_width = dip(96, dpi_), settings_width = dip(82, dpi_);
+    const int recognize_width = dip(138, dpi_);
+    const int command_width = pin_width + dark_width + settings_width + gap * 2;
+    const bool wrap_commands = right - engine_left < dip(140, dpi_) + recognize_width + command_width + gap * 2;
+    const int command_top = wrap_commands ? edge + height + gap : edge;
+    const int command_left = right - command_width;
+    const int recognize_right = wrap_commands ? right : command_left - gap;
+    const int recognize_left = recognize_right - recognize_width;
     place(engine_label_, {edge, edge, engine_left - gap, edge + height});
     place(engine_, {engine_left, edge, std::max(engine_left + 1, recognize_left - gap), edge + dip(245, dpi_)});
     place(recognize_, {recognize_left, edge, recognize_right, edge + height});
-    place(pin_.control(), {pin_left, edge, right, edge + height});
-    const int labels = edge + height + gap;
+    place(review_settings_, {command_left, command_top, command_left + settings_width, command_top + height});
+    place(dark_appearance_, {right - pin_width - gap - dark_width, command_top, right - pin_width - gap, command_top + height});
+    place(pin_.control(), {right - pin_width, command_top, right, command_top + height});
+    const int labels = command_top + height + gap;
     const int top = labels + dip(24, dpi_);
     const int bottom = (footer_row ? footer : status_top) - gap;
     const int source_right = middle - gap;
-    const int pin_width = std::min(dip(92, dpi_), source_right - edge);
+    const int pin_image_width = std::min(dip(92, dpi_), source_right - edge);
     const int latex_width = std::min(dip(74, dpi_), source_right - edge);
-    const bool stack = !formula && pin_width + gap + latex_width > source_right - edge;
+    const bool stack = !formula && pin_image_width + gap + latex_width > source_right - edge;
     const int action_top = bottom - height - (stack ? height + gap : 0);
     place(source_label_, {edge, labels, source_right, top});
     place(preview_, {edge, top, source_right, action_top - gap});
-    place(pin_image_, {edge, action_top, edge + pin_width, action_top + height});
+    place(pin_image_, {edge, action_top, edge + pin_image_width, action_top + height});
     if (!formula) {
-        const int latex_left = stack ? edge : edge + pin_width + gap;
+        const int latex_left = stack ? edge : edge + pin_image_width + gap;
         const int latex_top = stack ? bottom - height : action_top;
         place(recognize_formula_, {latex_left, latex_top, latex_left + latex_width, latex_top + height});
     }
@@ -383,7 +394,7 @@ void OcrWindow::show_review() {
     if (visible_review) {
         follow_result_window_screen(window_, anchor_, pin_.kind(), dpi_, placement_frame_, moving_to_anchor_);
     } else {
-        const auto frame = resolve_result_window_frame(work_area(anchor_), monitor_dpi(anchor_), {920, 565}, {455, 300},
+        const auto frame = resolve_result_window_frame(work_area(anchor_), monitor_dpi(anchor_), {920, 565}, {455, review_minimum_height},
                                                        load_result_window_frame(pin_.kind()));
         SetWindowLongPtrW(window_, GWL_STYLE, GetWindowLongPtrW(window_, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
         moving_to_anchor_ = true;
@@ -395,7 +406,8 @@ void OcrWindow::show_review() {
     }
     ShowWindow(review_, SW_HIDE);
     refresh_engines();
-    for (auto control : {engine_label_, engine_, recognize_, pin_.control(), source_label_, preview_, pin_image_, text_label_, text_, copy_})
+    for (auto control : {engine_label_, engine_, recognize_, review_settings_, dark_appearance_, pin_.control(),
+                         source_label_, preview_, pin_image_, text_label_, text_, copy_})
         ShowWindow(control, SW_SHOWNA);
     if (mode_ == OcrMode::Formula) {
         for (auto control : {formula_label_, formula_preview_, formula_format_label_, formula_format_}) ShowWindow(control, SW_SHOWNA);
@@ -757,7 +769,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         RECT bounds{};
         GetWindowRect(window_, &bounds);
         const auto work = work_area(handle_point(rect(bounds), Handle::None));
-        const int height = translation_visible_ ? translation_minimum_height : reviewing_ ? 300 : 123;
+        const int height = translation_visible_ ? translation_minimum_height : reviewing_ ? review_minimum_height : 123;
         reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {std::min(dip(455, dpi_), work.width()),
             std::min(dip(height, dpi_), work.height())};
         return 0;
@@ -768,7 +780,9 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         appearance();
         layout();
         return 0;
-    case WM_THEMECHANGED: case WM_SETTINGCHANGE: if (status_) appearance(); break;
+    case appearance_changed: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED: case WM_SETTINGCHANGE:
+        if (status_ && !closing_) appearance();
+        break;
     case WM_ERASEBKGND: {
         RECT area{};
         GetClientRect(window_, &area);
@@ -831,6 +845,15 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             case Button::ReadSource: read_aloud(SpeechPart::Source); return 0;
             case Button::ReadTranslation: read_aloud(SpeechPart::Translation); return 0;
             case Button::TranslationSettings: PostMessageW(host_, translation_settings, 0, 0); return 0;
+            case Button::ReviewSettings:
+                if (reviewing_) PostMessageW(host_, needs_translation_settings() ? translation_settings : recognition_settings, 0, 0);
+                return 0;
+            case Button::DarkAppearance:
+                if (reviewing_ && !high_contrast()) {
+                    const auto next = dark_appearance(prefs_.appearance) ? Appearance::Light : Appearance::Dark;
+                    if (!apply_appearance(host_, prefs_, next)) status(L"无法保存外观。", L"Couldn't save the appearance.");
+                }
+                return 0;
             case Button::PinWindow:
                 if (!pin_.toggle()) status(L"无法保存窗口置顶状态。", L"Couldn't save the window pin setting.");
                 else if (pin_.pinned()) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_, true);

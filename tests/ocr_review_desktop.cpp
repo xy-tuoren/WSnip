@@ -1,5 +1,6 @@
 #include "loopback_http.hpp"
 
+#include "win/messages.hpp"
 #include "win/ocr_worker.hpp"
 #include "win/annotation_view.hpp"
 #include "win/brief_notice.hpp"
@@ -181,6 +182,13 @@ void verify_controls(OcrWindow& panel, bool chinese, int simulate_dpi = 0) {
     name(providers, chinese ? L"服务" : L"Service");
     check(SendMessageW(toggle, BM_GETCHECK, 0, 0) == BST_CHECKED, "Expose an active translation pane toggle");
     const auto bounds_of = [](HWND control) { RECT box{}; GetWindowRect(control, &box); return rect(box); };
+    const auto settings = child(window, L"Button", chinese ? L"设置…" : L"Settings…");
+    const auto dark = child(window, L"Button", chinese ? L"深色外观" : L"Dark mode");
+    name(settings, chinese ? L"设置…" : L"Settings…");
+    name(dark, chinese ? L"深色外观" : L"Dark mode");
+    check(bounds_of(settings).right < bounds_of(dark).left && bounds_of(dark).bottom < preview_box.top &&
+          (high_contrast() || GetNextDlgTabItem(window, settings, FALSE) == dark),
+          "Keep the review commands visible above the preview and in keyboard order");
     name(swap, chinese ? L"互换语种" : L"Swap languages");
     const auto swap_box = bounds_of(swap);
     check(GetNextDlgTabItem(window, from, FALSE) == swap && GetNextDlgTabItem(window, swap, FALSE) == to &&
@@ -338,6 +346,29 @@ void review(HWND owner, Point anchor, bool chinese) {
     key(VK_SPACE);
     check(wait_for(panel, [&] { return caption(result) == L"First line"; }), "Display the first streamed piece before completion");
     check(!IsWindowEnabled(copy), "Disable copy while a translation is partial");
+    if (!high_contrast()) {
+        const auto dark = child(window, L"Button", language(L"深色外观", L"Dark mode"));
+        SendMessageW(editor, EM_SETSEL, 2, 8);
+        SetFocus(child(window, L"Button", language(L"设置…", L"Settings…")));
+        key(VK_TAB);
+        check(wait_for(panel, [&] { return GetFocus() == dark; }), "Tab to appearance from review settings");
+        const auto expected = dark_appearance(prefs.appearance) ? Appearance::Light : Appearance::Dark;
+        key(VK_SPACE);
+        MSG request{};
+        check(wait_for(panel, [&] {
+            return PeekMessageW(&request, owner, appearance_changed, appearance_changed, PM_REMOVE) != FALSE;
+        }, 2000, appearance_changed), "Space persists the appearance and notifies the app");
+        SendMessageW(window, appearance_changed, 0, 0);
+        DWORD start{}, end{};
+        SendMessageW(editor, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+        Preferences saved;
+        saved.load();
+        check(saved.appearance == expected && prefs.appearance == expected && GetFocus() == dark &&
+              SendMessageW(dark, BM_GETCHECK, 0, 0) == (expected == Appearance::Dark ? BST_CHECKED : BST_UNCHECKED) &&
+              caption(editor) == L"Edited draft" && start == 2 && end == 8 &&
+              caption(result) == L"First line" && !IsWindowEnabled(copy) && server.request_count() == 1,
+              "Repaint the same review without disturbing the editor, selection or active translation");
+    }
     SendMessageW(result, EM_SETSEL, 0, -1);
     SendMessageW(result, WM_COPY, 0, 0);
     check(clipboard_text(window) == L"Edited draft", "Keep a partial translation out of the clipboard");
@@ -966,16 +997,31 @@ void original_image_actions(HWND owner, Point anchor, bool desktop) {
     const auto formula_source = formula.original_image();
     check(formula_source && formula_source->pixels == image && formula_source->dpi == 144 &&
           !FindWindowExW(formula.window(), nullptr, L"Button", L"LaTeX…"), "Share original pixels with the formula window");
+    const auto expect_settings = [&](OcrWindow& window, const wchar_t* label, UINT target) {
+        const auto button = child(window.window(), L"Button", label);
+        name(button, label);
+        check(IsWindowVisible(button), "Show direct settings in the full review");
+        SendMessageW(window.window(), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(button), BN_CLICKED), reinterpret_cast<LPARAM>(button));
+        MSG dispatched{};
+        check(wait_for(window, [&] {
+            return PeekMessageW(&dispatched, owner, target, target, PM_REMOVE) != FALSE;
+        }, 2000, target), "Route the review settings action to the requested tab");
+    };
+    expect_settings(review, L"Settings…", recognition_settings);
+    expect_settings(formula, L"设置…", recognition_settings);
+    name(child(formula.window(), L"Button", L"深色外观"), L"深色外观");
     const auto formula_pin = child(formula.window(), L"Button", L"贴原图");
     name(formula_pin, L"贴原图");
     expect_action(formula, formula_pin, OcrImageAction::Pin);
 
     prefs.language = Language::English;
+    for (auto& service : prefs.translation_profiles.entries) service.connection.enabled = false;
     const auto translated = std::make_shared<const Image>(sample(L"TRANSLATE THIS CAPTURE"));
     check(review.open_translation(translated, anchor, {}, 120), "Reuse the review for a screenshot translation");
     const auto translation_source = review.original_image();
     check(translation_source && translation_source->pixels == translated && translation_source->dpi == 120,
           "Use the current screenshot for the translation review's original image actions");
+    expect_settings(review, L"Settings…", translation_settings);
     expect_action(review, pin, OcrImageAction::Pin);
     expect_action(review, latex, OcrImageAction::Formula);
 

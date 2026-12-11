@@ -385,6 +385,10 @@ LRESULT QuickPreview::message(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(window, msg, wp, lp);
 }
 
+void QuickPreview::refresh_appearance() {
+    if (window_) RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
 LRESULT CALLBACK QuickPreview::button_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
     auto& self = *reinterpret_cast<QuickPreview*>(ref);
     const bool thumb = GetDlgCtrlID(window) == static_cast<int>(Action::Copy);

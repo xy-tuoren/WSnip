@@ -24,4 +24,6 @@ inline constexpr UINT pin_glow_preference_changed = WM_APP + 20;
 inline constexpr UINT release_check_finished = WM_APP + 21;
 inline constexpr UINT capture_behavior_changed = WM_APP + 22;
 inline constexpr UINT result_window_pin_changed = WM_APP + 23;
+inline constexpr UINT appearance_changed = WM_APP + 27;
+inline constexpr UINT recognition_settings = WM_APP + 28;
 } // namespace wsnip::win

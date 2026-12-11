@@ -18,7 +18,7 @@ constexpr auto window_class = L"WSnip.Translate";
 enum Control {
     Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker,
     ResultPicker, ComparisonPicker, History, Replace, FirstTask, Dictionary = FirstTask + 4, ReadWord, HideDefinition, PinWindow,
-    MergeLines, SplitNames, SwapLanguages
+    MergeLines, SplitNames, SwapLanguages, DarkAppearance
 };
 constexpr int task_row_height = 34;
 constexpr int stacked_language_title = 20;
@@ -126,7 +126,8 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     replace_ = child(L"BUTTON", prefs_.label(L"回填选区", L"Replace selection"), WS_TABSTOP | WS_DISABLED, Replace);
     if (!replace_) return false;
     ShowWindow(replace_, SW_HIDE);
-    if (!pin_.create(window_, PinWindow, kind, prefs_)) return false;
+    dark_appearance_ = child(L"BUTTON", prefs_.label(L"深色外观", L"Dark mode"), WS_TABSTOP | BS_CHECKBOX | BS_PUSHLIKE, DarkAppearance);
+    if (!dark_appearance_ || !pin_.create(window_, PinWindow, kind, prefs_)) return false;
     reload_pin();
     ShowWindow(pin_.control(), SW_SHOWNA);
     paste_ = child(L"BUTTON", prefs_.label(L"粘贴原文", L"Paste text"), WS_TABSTOP, Paste);
@@ -331,9 +332,11 @@ void TranslateWindow::layout() {
         place(definition_, edge, definition_top, column, content_bottom - definition_top);
     }
     result_edit(input_top);
-    const int pin_width = unit(112);
+    const int pin_width = unit(112), dark_width = unit(96);
+    const int dark_left = w - edge - pin_width - gap - dark_width;
+    place(dark_appearance_, dark_left, status_top, dark_width, height);
     place(pin_.control(), w - edge - pin_width, status_top, pin_width, height);
-    int status_right = w - edge - pin_width - gap;
+    int status_right = dark_left - gap;
     if (edit_target_) {
         place(replace_, status_right - unit(145), status_top, unit(145), height);
         status_right -= unit(145) + gap;
@@ -389,8 +392,7 @@ void TranslateWindow::appearance() {
     if (!close_) return;
     const auto palette = Palette::load(prefs_.appearance);
     const bool contrast = high_contrast();
-    const BOOL dark = !contrast && (prefs_.appearance == Appearance::Dark ||
-        (prefs_.appearance == Appearance::System && system_dark()));
+    const BOOL dark = !contrast && dark_appearance(prefs_.appearance);
     ink_ = rgb(palette.ink);
     panel_color_ = rgb(palette.panel);
     field_color_ = contrast ? GetSysColor(COLOR_WINDOW) : dark ? RGB(27, 32, 42) : RGB(255, 255, 255);
@@ -398,13 +400,15 @@ void TranslateWindow::appearance() {
     if (field_) DeleteObject(field_);
     panel_ = CreateSolidBrush(panel_color_);
     field_ = CreateSolidBrush(field_color_);
-    DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
+    DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    SendMessageW(dark_appearance_, BM_SETCHECK, dark ? BST_CHECKED : BST_UNCHECKED, 0);
+    EnableWindow(dark_appearance_, !contrast);
     const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, swap_languages_, to_, service_label_, services_, source_, translated_,
                          result_service_label_, result_services_, merge_lines_, split_names_, read_source_, read_result_, comparison_service_label_, comparison_services_,
                          comparison_label_, comparison_, status_, paste_, settings_, translate_, copy_, close_, history_button_,
-                         dictionary_menu_, definition_label_, definition_, read_word_, hide_definition_, pin_.control()})
+                         dictionary_menu_, definition_label_, definition_, read_word_, hide_definition_, dark_appearance_, pin_.control()})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     for (const auto control : task_buttons_)
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -500,7 +504,9 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         layout();
         return 0;
     }
-    case WM_SETTINGCHANGE: case WM_THEMECHANGED: appearance(); return 0;
+    case appearance_changed: case WM_SYSCOLORCHANGE: case WM_SETTINGCHANGE: case WM_THEMECHANGED:
+        if (!closing_) appearance();
+        return 0;
     case WM_ERASEBKGND: {
         RECT rect{};
         GetClientRect(window_, &rect);
@@ -573,6 +579,12 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case Service: PostMessageW(host_, translation_settings, 0, 0); return 0;
+        case DarkAppearance:
+            if (!high_contrast()) {
+                const auto next = dark_appearance(prefs_.appearance) ? Appearance::Light : Appearance::Dark;
+                if (!apply_appearance(host_, prefs_, next)) status(L"无法保存外观。", L"Couldn't save the appearance.");
+            }
+            return 0;
         case Translate: start(); return 0;
         case MergeLines: toggle_merge_lines(); return 0;
         case SwapLanguages: swap_languages(); return 0;

@@ -148,7 +148,7 @@ private:
     void delayed_capture();
     void end_countdown(bool capture);
     void paint_countdown(HWND window);
-    void open_settings(int tab = -1);
+    void open_settings(int tab = -1, bool above_results = false);
     void open_translation(std::optional<SelectionBubble::Source> selection = {});
     bool suppress_selection_bubble() const;
     void sync_selection_bubble();
@@ -453,7 +453,22 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (translate_) translate_->reload_pin();
         return 0;
     case input_translation_done: input_translation_.finish(translation_history_); return 0;
-    case translation_settings: open_settings(3); return 0;
+    case recognition_settings: open_settings(2, true); return 0;
+    case translation_settings: open_settings(3, true); return 0;
+    case appearance_changed: {
+        const auto refresh = [](const auto& panel) {
+            if (panel && panel->window()) SendMessageW(panel->window(), appearance_changed, 0, 0);
+        };
+        refresh(settings_);
+        refresh(ocr_);
+        refresh(formula_);
+        refresh(silent_ocr_);
+        refresh(translate_);
+        refresh(shelf_);
+        refresh(collage_);
+        quick_preview_.refresh_appearance();
+        return 0;
+    }
     case translation_profiles_changed:
         if (ocr_) ocr_->reload_translation_services();
         if (translate_) translate_->reload_services();
@@ -852,14 +867,14 @@ void App::open_translation(std::optional<SelectionBubble::Source> selection) {
     else report(L"无法打开翻译窗口。", L"Couldn't open text translation.");
 }
 
-void App::open_settings(int tab) {
+void App::open_settings(int tab, bool above_results) {
     updates_.enter(host_);
     if (!settings_) {
         settings_ = std::make_unique<win::Settings>(host_, prefs_, registered_,
             [this](Preferences draft) { return apply_preferences(host_, shortcut_base, registered_, prefs_, std::move(draft)); },
             [this] { register_missing_hotkeys(host_, shortcut_base, prefs_.hotkeys, registered_); });
     }
-    if (!settings_->open(tab)) settings_.reset();
+    if (!settings_->open(tab, above_results)) settings_.reset();
 }
 
 void App::finish_overlay() {

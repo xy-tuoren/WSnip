@@ -476,6 +476,14 @@ void OcrWindow::select_translation_result(bool comparison) {
     refresh_translation_status();
 }
 
+bool OcrWindow::needs_translation_settings() const {
+    if (!translation_visible_) return false;
+    if (translation_services_.empty()) return true;
+    if (translation_selected_ >= translation_responses_.size()) return false;
+    const auto& result = translation_responses_[translation_selected_].result;
+    return result && result->status != TranslateStatus::Complete && result->status != TranslateStatus::Canceled;
+}
+
 void OcrWindow::refresh_translation_status() {
     update_translation_controls();
     if (translation_selected_ >= translation_responses_.size()) return;

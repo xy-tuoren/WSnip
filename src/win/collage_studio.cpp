@@ -631,7 +631,9 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
         if (control(Sources)) populate_sources(ListView_GetNextItem(control(Sources), -1, LVNI_SELECTED));
         return 0;
     }
-    case WM_THEMECHANGED: case WM_SETTINGCHANGE: if (status_) appearance(); break;
+    case appearance_changed: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED: case WM_SETTINGCHANGE:
+        if (status_) appearance();
+        break;
     case WM_ERASEBKGND: {
         RECT area{};
         GetClientRect(window_, &area);

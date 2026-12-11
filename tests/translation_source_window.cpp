@@ -2,6 +2,7 @@
 
 #include "win/screen.hpp"
 #include "win/language_picker.hpp"
+#include "win/messages.hpp"
 #include "win/service_json.hpp"
 #include "win/translate_window.hpp"
 #include "win/translation_direction.hpp"
@@ -156,6 +157,9 @@ void exercise(HWND owner, bool keyboard) {
         const auto result = GetNextDlgTabItem(window, named_button(window, L"Read source"), FALSE);
         const auto merge = named_button(window, L"Merge lines"), split = named_button(window, L"Split identifiers");
         const auto copy = named_button(window, L"Copy translation");
+        const auto dark = named_button(window, L"Dark mode");
+        const auto pin = named_button(window, L"Keep on top");
+        if (!high_contrast()) check(GetNextDlgTabItem(window, dark, FALSE) == pin, "Place appearance before pinning in the Tab order");
         const auto run = FindWindowExW(window, FindWindowExW(window, nullptr, L"BUTTON", L"Translate"), L"BUTTON", L"Translate");
         check(run && source && GetNextDlgTabItem(window, source, FALSE) == merge && GetNextDlgTabItem(window, merge, FALSE) == split,
               "Tab from source to merge and split");
@@ -193,6 +197,22 @@ void exercise(HWND owner, bool keyboard) {
         edit(source, pdf); click(run);
         check(until(panel, [&] { return server.request_count() == 6 && text(result) == L"Old partial"; }),
               "Display a partial response from the slow request");
+        if (!high_contrast()) {
+            const auto expected = dark_appearance(prefs.appearance) ? Appearance::Light : Appearance::Dark;
+            if (keyboard) {
+                SetFocus(GetNextDlgTabItem(window, dark, TRUE));
+                key(VK_TAB);
+                check(until(panel, [&] { return GetFocus() == dark; }), "Tab reaches appearance on the desktop");
+                key(VK_SPACE);
+            } else click(dark);
+            check(until(panel, [&] { return prefs.appearance == expected; }), "Choose the opposite appearance while streaming");
+            SendMessageW(window, appearance_changed, 0, 0);
+            Preferences saved;
+            saved.load();
+            check(saved.appearance == expected && text(source) == pdf && text(result) == L"Old partial" && !IsWindowEnabled(copy) &&
+                  SendMessageW(dark, BM_GETCHECK, 0, 0) == (expected == Appearance::Dark ? BST_CHECKED : BST_UNCHECKED),
+                  "Keep the source and active result while applying the saved appearance");
+        }
         click(merge); click(merge); click(merge);
         finish_stream = true;
         check(!IsWindowEnabled(copy) && text(result).empty(), "Clear the stale translation while restarting");
@@ -210,6 +230,7 @@ void exercise(HWND owner, bool keyboard) {
     const auto merge = named_button(panel.window(), L"合并断行"), split = named_button(panel.window(), L"拆分标识符");
     check(SendMessageW(merge, BM_GETCHECK, 0, 0) == BST_CHECKED, "Reload only the formatting preference in a new window");
     named_button(panel.window(), L"互换语种");
+    named_button(panel.window(), L"深色外观");
     check_layout(panel.window(), merge, split, FindWindowExW(panel.window(), nullptr, L"EDIT", nullptr), 144);
     check_layout(panel.window(), merge, split, FindWindowExW(panel.window(), nullptr, L"EDIT", nullptr), 96, 865);
 }

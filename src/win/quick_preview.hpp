@@ -31,6 +31,7 @@ public:
     void present(QuickPreviewItem item, Image thumbnail, Point where) noexcept;
     void close();
     void focus();
+    void refresh_appearance();
     bool visible() const { return window_ != nullptr; }
     bool route(MSG& message);
 

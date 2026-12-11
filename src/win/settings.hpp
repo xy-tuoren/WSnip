@@ -20,7 +20,7 @@ public:
     Settings(HWND host, Preferences& preferences, const HotkeyRegistrations& registered,
              ApplySettings apply_settings, std::function<void()> retry_shortcuts);
     ~Settings();
-    bool open(int tab = -1);
+    bool open(int tab = -1, bool above_results = false);
     bool route(MSG& message);
     void refresh_selection_bubble();
     void refresh_shelf_trigger();
@@ -43,6 +43,8 @@ private:
     void button(int id, const wchar_t* zh, const wchar_t* en, Rect area);
     void capture_number(int id, int step_id, Rect area, const std::wstring& value, bool whole_number);
     void paint();
+    void refresh_appearance();
+    void update_level(bool active);
     void command(int id, int notice, HWND control);
     void transfer_preferences(bool exporting);
     struct ModelChoices {
@@ -150,6 +152,7 @@ private:
     int dpi_{96};
     bool canvas_shortcuts_page_{};
     bool building_{};
+    bool above_results_{};
     bool closing_{};
 };
 

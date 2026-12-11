@@ -71,6 +71,7 @@ private:
 
 enum class Appearance { System, Light, Dark };
 bool system_dark();
+bool dark_appearance(Appearance appearance);
 bool high_contrast();
 
 struct Palette {

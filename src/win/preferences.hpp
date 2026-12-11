@@ -99,6 +99,7 @@ bool launches_at_sign_in();
 bool set_launch_at_sign_in(bool enabled);
 std::filesystem::path local_dictionary_path();
 bool store_local_dictionary_path(const std::filesystem::path& path);
+bool apply_appearance(HWND host, Preferences& prefs, Appearance value);
 bool checks_for_updates_on_open();
 bool set_checks_for_updates_on_open(bool enabled);
 bool result_window_pinned(ResultWindowKind kind);

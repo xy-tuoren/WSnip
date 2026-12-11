@@ -25,7 +25,6 @@ namespace {
 constexpr auto settings_class = L"WSnip.Settings";
 constexpr int width = 746;
 constexpr int height = 539;
-constexpr auto use_dark_caption = 20u;
 constexpr UINT choose_translation_service = WM_APP + 67;
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
@@ -61,13 +60,36 @@ void Settings::refresh_shelf_trigger() {
     if (hwnd_) SendDlgItemMessageW(hwnd_, ShelfTriggerId, CB_SETCURSEL, static_cast<WPARAM>(prefs_.shelf_trigger), 0);
 }
 
-bool Settings::open(int tab) {
+void Settings::refresh_appearance() {
+    const BOOL dark = !high_contrast() && dark_appearance(prefs_.appearance);
+    DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    if (const auto choice = GetDlgItem(hwnd_, AppearanceId); choice &&
+        SendMessageW(choice, CB_GETCURSEL, 0, 0) != static_cast<LRESULT>(prefs_.appearance))
+        SendMessageW(choice, CB_SETCURSEL, static_cast<WPARAM>(prefs_.appearance), 0);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void Settings::update_level(bool active) {
+    const bool topmost = active && above_results_;
+    if (((GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) == topmost) return;
+    SetWindowPos(hwnd_, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+}
+
+bool Settings::open(int tab, bool above_results) {
+    above_results_ = above_results;
     const bool change_tab = tab >= 0 && tab != selected_tab_;
-    if (change_tab) selected_tab_ = tab;
+    if (change_tab) {
+        cancel_translation_test();
+        if (selected_tab_ == 2) cancel_recognition_test();
+        selected_tab_ = tab;
+    }
     if (hwnd_) {
         if (change_tab) build();
         ShowWindow(hwnd_, SW_RESTORE);
         SetForegroundWindow(hwnd_);
+        update_level(GetActiveWindow() == hwnd_);
+        if (change_tab) SetFocus(tab_);
         return true;
     }
     if (!graphics_.open()) return false;
@@ -162,12 +184,17 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
         SetFocus(GetDlgItem(hwnd_, TranslationServiceId));
         return 0;
     }
-    case WM_ACTIVATE:
-        if (LOWORD(wp) != WA_INACTIVE && watermark_) SetWindowTextW(watermark_, prefs_.watermark.c_str());
+    case WM_ACTIVATE: {
+        const bool active = LOWORD(wp) != WA_INACTIVE && !HIWORD(wp);
+        update_level(active);
+        if (active && watermark_) SetWindowTextW(watermark_, prefs_.watermark.c_str());
         break;
+    }
+    case appearance_changed:
+    case WM_SYSCOLORCHANGE:
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        refresh_appearance();
         break;
     case WM_DPICHANGED: {
         const auto focused = GetFocus();
@@ -299,8 +326,7 @@ void Settings::build(bool keep_draft) {
     font_ = CreateFontW(-units(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     SetWindowTextW(hwnd_, prefs_.label(L"WSnip 设置", L"WSnip settings"));
-    const BOOL dark = prefs_.appearance == Appearance::Dark || (prefs_.appearance == Appearance::System && system_dark());
-    DwmSetWindowAttribute(hwnd_, use_dark_caption, &dark, sizeof(dark));
+    refresh_appearance();
     tab_ = child(WC_TABCONTROLW, L"", {18, 62, 728, selected_tab_ == 2 ? 495 : 455}, TCS_FIXEDWIDTH | WS_TABSTOP, Tabs);
     TabCtrl_SetItemSize(tab_, units(173), units(29));
     SetWindowPos(tab_, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -456,9 +482,11 @@ void Settings::transfer_preferences(bool exporting) try {
         show(L"无法读取此 WSnip 设置文件。", L"Couldn't read this WSnip settings file.", MB_ICONWARNING);
         return;
     }
+    const auto previous_appearance = prefs_.appearance;
     const auto result = apply_settings_(std::move(draft));
     switch (result.outcome) {
     case ApplyPreferences::Saved:
+        if (prefs_.appearance != previous_appearance) PostMessageW(host_, appearance_changed, 0, 0);
         PostMessageW(host_, capture_behavior_changed, TRUE, 0);
         PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
         PostMessageW(host_, clipboard_preference_changed, 0, 0);
@@ -549,8 +577,11 @@ void Settings::command(int id, int notice, HWND control) {
         const auto selection = static_cast<int>(SendMessageW(control, CB_GETCURSEL, 0, 0));
         if (selection < 0) return;
         if (id == AppearanceId) {
-            prefs_.appearance = static_cast<Appearance>(selection);
-            PostMessageW(hwnd_, WM_APP + 41, 0, 0);
+            if (!apply_appearance(host_, prefs_, static_cast<Appearance>(selection))) {
+                refresh_appearance();
+                MessageBoxW(hwnd_, prefs_.label(L"无法保存外观。", L"Couldn't save the appearance."), L"WSnip", MB_OK | MB_ICONWARNING);
+            }
+            return;
         } else if (id == LanguageId) {
             prefs_.language = static_cast<Language>(selection);
             PostMessageW(hwnd_, WM_APP + 41, 0, 0);

@@ -131,6 +131,10 @@ bool system_dark() {
     return light == 0;
 }
 
+bool dark_appearance(Appearance appearance) {
+    return appearance == Appearance::Dark || (appearance == Appearance::System && system_dark());
+}
+
 bool high_contrast() {
     HIGHCONTRASTW contrast{};
     contrast.cbSize = sizeof(contrast);
@@ -151,8 +155,7 @@ Palette Palette::load(Appearance appearance) {
         const auto highlight = system_color(COLOR_HIGHLIGHT);
         return {bg, fg, fg, fg, bg, bg, highlight, highlight, system_color(COLOR_HIGHLIGHTTEXT)};
     }
-    const bool dark = appearance == Appearance::Dark || (appearance == Appearance::System && system_dark());
-    if (dark) {
+    if (dark_appearance(appearance)) {
         return {color(0xff262b35), color(0xff454e5e), color(0xfff5f7fb), color(0xffa6b2c5),
                 color(0xff3b4353), color(0xff2c4972), color(0xff77bbff), color(0xff1558ce), color(0xffffffff)};
     }

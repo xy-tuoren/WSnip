@@ -1,4 +1,5 @@
 #include "win/shelf.hpp"
+#include "win/messages.hpp"
 
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
@@ -514,7 +515,9 @@ LRESULT Shelf::message(UINT msg, WPARAM wp, LPARAM lp) {
         refresh();
         return 0;
     }
-    case WM_THEMECHANGED: case WM_SETTINGCHANGE: if (list_) appearance(); break;
+    case appearance_changed: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED: case WM_SETTINGCHANGE:
+        if (list_) appearance();
+        break;
     case WM_COMMAND:
         if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) >= Add && LOWORD(wp) <= Close) command(static_cast<Button>(LOWORD(wp)));
         return 0;

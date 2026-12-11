@@ -1,5 +1,6 @@
 #include "win/preferences.hpp"
 
+#include "win/messages.hpp"
 #include "win/preferences_format.hpp"
 #include "win/translation_direction.hpp"
 
@@ -158,6 +159,19 @@ bool Preferences::remember_recording_format(RecordingFormat value) {
 
 bool Preferences::chinese() const {
     return language == Language::Chinese || (language == Language::System && PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE);
+}
+
+bool apply_appearance(HWND host, Preferences& prefs, Appearance value) {
+    if (prefs.appearance == value) return true;
+    const auto previous = std::exchange(prefs.appearance, value);
+    try {
+        if (prefs.save()) {
+            PostMessageW(host, appearance_changed, 0, 0);
+            return true;
+        }
+    } catch (...) {}
+    prefs.appearance = previous;
+    return false;
 }
 
 bool checks_for_updates_on_open() { return read_number(L"CheckForUpdatesOnOpen", 0) == 1; }

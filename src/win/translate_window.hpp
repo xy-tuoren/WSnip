@@ -96,7 +96,7 @@ private:
     ResultWindowPin pin_;
     TextTask task_{TextTask::Translate};
     std::array<HWND, 4> task_buttons_{};
-    HWND history_button_{};
+    HWND history_button_{}, dark_appearance_{};
     HWND dictionary_menu_{}, definition_label_{}, definition_{}, read_word_{}, hide_definition_{};
     HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};
     HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, settings_{}, translate_{}, copy_{}, close_{};
