@@ -209,10 +209,7 @@ public:
         HIGHCONTRASTW state{sizeof(state)};
         check(SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(state), &state, 0), "Read the original contrast theme");
         flags_ = state.dwFlags;
-        if (state.lpszDefaultScheme) {
-            scheme_ = state.lpszDefaultScheme;
-            LocalFree(state.lpszDefaultScheme);
-        }
+        if (state.lpszDefaultScheme) scheme_ = state.lpszDefaultScheme;
         check(!(flags_ & HCF_HIGHCONTRASTON), "Start with the runner's normal contrast mode");
     }
     ~ContrastTheme() {
@@ -221,6 +218,7 @@ public:
     void changed(bool enabled) {
         changed_ = true;
         const auto desired = enabled ? flags_ | HCF_HIGHCONTRASTON : flags_ & ~HCF_HIGHCONTRASTON;
+        std::printf("Requesting Windows contrast active=%d prior=%d\n", enabled, active());
         check(apply(desired), "Apply the Windows contrast theme setting");
         ULONGLONG started{};
         check(await([&] {
@@ -233,7 +231,6 @@ public:
     static bool active() {
         HIGHCONTRASTW state{sizeof(state)};
         check(SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(state), &state, 0), "Read the current Windows contrast state");
-        if (state.lpszDefaultScheme) LocalFree(state.lpszDefaultScheme);
         return (state.dwFlags & HCF_HIGHCONTRASTON) != 0;
     }
 private:
@@ -300,6 +297,7 @@ void check_result(HWND window, ContrastTheme& theme, const char* caption) {
 } // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     try {
         wchar_t hosted[16]{};
         check(GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT", hosted, std::size(hosted)) == 13 &&
