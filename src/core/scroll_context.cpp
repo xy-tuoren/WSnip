@@ -101,7 +101,7 @@ std::vector<uint64_t> context_landmarks(const Image& image, Rect body) {
 
 namespace {
 bool confirms(const Image& earlier, const Image& later, Rect selection, int distance, int top, int end,
-              std::span<const uint64_t> later_keys) {
+              std::span<const uint64_t> later_keys, bool earlier_offscreen, bool later_offscreen) {
     const size_t bytes = static_cast<size_t>(selection.width()) * sizeof(uint32_t);
     const bool has_directory = selection.width() != earlier.width();
     const int quarter = std::max(1, selection.width() / 4);
@@ -121,17 +121,23 @@ bool confirms(const Image& earlier, const Image& later, Rect selection, int dist
         const int right = selection.width() - quarter;
         const bool left_moves = !has_directory || std::memcmp(unshifted, row, edge_bytes) != 0;
         const bool right_moves = !has_directory || std::memcmp(unshifted + right, row + right, edge_bytes) != 0;
-        if (y < selection.bottom) { ++first_ink; before[0] += left_moves; before[1] += right_moves; }
-        if (local >= selection.top) { ++last_ink; after[0] += left_moves; after[1] += right_moves; }
+        // When one selection cannot appear in the other frame, require extra
+        // motion in the context on the other side of the visible selection.
+        const bool first_witness = earlier_offscreen ? local >= selection.bottom
+                                                     : y >= selection.top && y < selection.bottom;
+        const bool last_witness = later_offscreen ? y < selection.top
+                                                  : local >= selection.top && local < selection.bottom;
+        if (first_witness && (!later_offscreen || std::memcmp(later.row(y) + selection.left, row, bytes))) {
+            ++first_ink; before[0] += left_moves; before[1] += right_moves;
+        }
+        if (last_witness) { ++last_ink; after[0] += left_moves; after[1] += right_moves; }
     }
-    // One selected strip may only contain a short centred heading. Both
-    // strips must still show motion, and at least one must show it across
-    // the article, outside the footprint of a narrow animation.
-    return std::min(first_ink, last_ink) >= 2 &&
+    // Require motion in each part and across the article, outside the footprint of a narrow animation.
+    return first_ink >= (earlier_offscreen ? 6 : 2) && last_ink >= (later_offscreen ? 6 : 2) &&
            std::max(std::min(before[0], before[1]), std::min(after[0], after[1])) >= 2;
 }
 
-std::optional<int> context_displacement(const Image& anchor, const Image& incoming, Rect body) {
+std::optional<int> context_displacement(const Image& anchor, const Image& incoming, Rect body, bool allow_edge_fling) {
     const int h = anchor.height();
     const auto a = context_landmarks(anchor, body), b = context_landmarks(incoming, body);
     std::vector<int> votes(2 * h - 1);
@@ -158,9 +164,19 @@ std::optional<int> context_displacement(const Image& anchor, const Image& incomi
             continue;
         }
         const int distance = std::abs(dy);
-        // Both selections must contribute ink to the verified overlap.
-        const int top = std::max(body.top, distance), end = std::min(body.bottom + distance, h);
-        if (top >= body.bottom || end <= body.top + distance) continue;
+        int top = std::max(body.top, distance), end = std::min(body.bottom + distance, h);
+        const bool earlier_offscreen = top >= body.bottom;
+        const bool later_offscreen = end <= body.top + distance;
+        if (earlier_offscreen || later_offscreen) {
+            // Near a window edge, a first fling can move one selection entirely out of
+            // view. Check a continuous band from the other selection to the shared
+            // part of the gap, independent of a header or footer across the window.
+            if (!allow_edge_fling || (earlier_offscreen && later_offscreen)) continue;
+            constexpr int context_rows = 48;
+            if (earlier_offscreen) end = body.bottom + distance + context_rows;
+            else top = body.top - context_rows;
+            if (top < distance || end > h) continue;
+        }
         const auto& earlier = dy > 0 ? a : b;
         const auto& later = dy > 0 ? b : a;
         // Blank lines between table rows can vote for hundreds of offsets. A
@@ -173,7 +189,8 @@ std::optional<int> context_displacement(const Image& anchor, const Image& incomi
         }
         if (!compatible) continue;
         if (++candidates > 64) return {};
-        if (!confirms(dy > 0 ? anchor : incoming, dy > 0 ? incoming : anchor, body, distance, top, end, later)) continue;
+        if (!confirms(dy > 0 ? anchor : incoming, dy > 0 ? incoming : anchor, body, distance, top, end, later,
+                      earlier_offscreen, later_offscreen)) continue;
         if (distance < min_jump || match) return {};
         match = dy;
     }
@@ -194,7 +211,7 @@ bool edge_scrolls(const Image& upper, const Image& lower, Rect selected, int dis
 } // namespace
 
 std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming,
-                                            PanelInsets known, bool learn_panels) {
+                                            PanelInsets known, bool first_move) {
     const Rect selected = previous.selection;
     const auto& anchor = previous.image;
     if (anchor.bounds() != incoming.bounds() || selected == anchor.bounds() || selected.height() < 48 ||
@@ -204,8 +221,8 @@ std::optional<ContextTravel> context_travel(const ContextSample& previous, const
     if (!known.left && !known.right) {
         // A printed row number or symbol can repeat at exactly the fling distance.
         // When every column follows the document, preserve those repeats.
-        dy = context_displacement(anchor, incoming, selected);
-        if (!dy && !learn_panels) return {};
+        dy = context_displacement(anchor, incoming, selected, first_move);
+        if (!dy && !first_move) return {};
     }
     if (!dy) {
         // Prefer whole-window evidence. A table of contents may change its
@@ -218,7 +235,7 @@ std::optional<ContextTravel> context_travel(const ContextSample& previous, const
         PanelInsets tried{};
         for (const Rect probe : {anchor.bounds(), nearby}) {
             const auto directory = [&](int width, bool right) -> std::optional<int> {
-                if (!width && !learn_panels) return 0;
+                if (!width && !first_move) return 0;
                 return fixed_directory(anchor, incoming, selected, probe.top, probe.bottom, width, right);
             };
             const auto left = directory(known.left, false), right = directory(known.right, true);
@@ -226,7 +243,7 @@ std::optional<ContextTravel> context_travel(const ContextSample& previous, const
             tried = {*left, *right};
             const Rect body{*left, selected.top, selected.right - *right, selected.bottom};
             if (body.width() * 2 <= selected.width()) continue;
-            const auto shift = context_displacement(anchor, incoming, body);
+            const auto shift = context_displacement(anchor, incoming, body, false);
             if (!shift) continue;
             const int distance = std::abs(*shift);
             const int top = std::min(selected.top, selected.bottom - distance);
@@ -245,7 +262,19 @@ std::optional<ContextTravel> context_travel(const ContextSample& previous, const
         if (!dy) return {};
     }
     const auto& earlier = *dy > 0 ? anchor : incoming;
-    return ContextTravel{*dy, panels, earlier.crop({0, selected.bottom, selected.right, selected.top + std::abs(*dy)}), {}};
+    const int distance = std::abs(*dy), gap_end = selected.top + distance;
+    if (gap_end <= earlier.height()) {
+        return ContextTravel{*dy, panels, earlier.crop({0, selected.bottom, selected.right, gap_end}), {}};
+    }
+    // The shared rows match through the end of the earlier frame. The later
+    // frame supplies the remaining rows before its selection.
+    const auto& later = *dy > 0 ? incoming : anchor;
+    Image gap(selected.width(), gap_end - selected.bottom);
+    for (int y = selected.bottom; y < gap_end; ++y) {
+        const auto* source = y < earlier.height() ? earlier.row(y) : later.row(y - distance);
+        std::copy_n(source, selected.width(), gap.row(y - selected.bottom));
+    }
+    return ContextTravel{*dy, panels, std::move(gap), {}};
 }
 
 Rect moving_context_rows(const ContextSample& previous, const Image& incoming, int dy, PanelInsets excluded) {
