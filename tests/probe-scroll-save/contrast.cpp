@@ -209,7 +209,10 @@ public:
         HIGHCONTRASTW state{sizeof(state)};
         check(SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(state), &state, 0), "Read the original contrast theme");
         flags_ = state.dwFlags;
-        if (state.lpszDefaultScheme) scheme_ = state.lpszDefaultScheme;
+        if (state.lpszDefaultScheme) {
+            scheme_ = state.lpszDefaultScheme;
+            LocalFree(state.lpszDefaultScheme);
+        }
         check(!(flags_ & HCF_HIGHCONTRASTON), "Start with the runner's normal contrast mode");
     }
     ~ContrastTheme() {
@@ -217,17 +220,26 @@ public:
     }
     void changed(bool enabled) {
         changed_ = true;
-        check(apply(flags_ | (enabled ? HCF_HIGHCONTRASTON : 0)), "Apply the Windows contrast theme setting");
+        const auto desired = enabled ? flags_ | HCF_HIGHCONTRASTON : flags_ & ~HCF_HIGHCONTRASTON;
+        check(apply(desired), "Apply the Windows contrast theme setting");
+        ULONGLONG started{};
         check(await([&] {
-            HIGHCONTRASTW current{sizeof(current)};
-            return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(current), &current, 0) &&
-                ((current.dwFlags & HCF_HIGHCONTRASTON) != 0) == enabled;
-        }), "Confirm that Windows switched contrast mode");
+            if (active() != enabled) { started = 0; return false; }
+            if (!started) started = GetTickCount64();
+            return GetTickCount64() - started >= 600;
+        }), "Wait for the Windows contrast theme to settle");
+        std::printf("Windows high contrast active=%d (requested=%d)\n", active(), enabled);
+    }
+    static bool active() {
+        HIGHCONTRASTW state{sizeof(state)};
+        check(SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(state), &state, 0), "Read the current Windows contrast state");
+        if (state.lpszDefaultScheme) LocalFree(state.lpszDefaultScheme);
+        return (state.dwFlags & HCF_HIGHCONTRASTON) != 0;
     }
 private:
     bool apply(DWORD flags) {
         HIGHCONTRASTW theme{sizeof(theme), flags, scheme_.empty() ? nullptr : scheme_.data()};
-        return SystemParametersInfoW(SPI_SETHIGHCONTRAST, sizeof(theme), &theme, SPIF_SENDCHANGE) != FALSE;
+        return SystemParametersInfoW(SPI_SETHIGHCONTRAST, sizeof(theme), &theme, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != FALSE;
     }
     DWORD flags_{};
     std::wstring scheme_;
@@ -265,10 +277,10 @@ void tab_to(HWND window, HWND button) {
 void check_result(HWND window, ContrastTheme& theme, const char* caption) {
     check(window && GetForegroundWindow() == window, "Keep the result window in the foreground");
     const auto toggle = theme_button(window);
-    std::printf("%s appearance control: present=%d enabled=%d checked=%d\n", caption, toggle != nullptr,
-                IsWindowEnabled(toggle) != FALSE, is_dark(toggle));
     check(toggle, "Find the result window's Dark mode control");
-    check(is_dark(toggle), "The open window uses the saved dark appearance");
+    std::printf("%s appearance control: system contrast=%d enabled=%d checked=%d\n", caption, ContrastTheme::active(),
+                IsWindowEnabled(toggle) != FALSE, is_dark(toggle));
+    check(await([&] { return IsWindowEnabled(toggle) && is_dark(toggle); }), "The open window uses the saved dark appearance");
     const HWND editor = FindWindowExW(window, nullptr, L"EDIT", nullptr);
     check(editor, "Find the native result text field");
     const auto original = content(editor);
@@ -307,14 +319,36 @@ int main() {
         Screen screen;
         ContrastTheme theme;
         screen.show(L"12 + 34 = 46");
-        wchar_t startup[] = L"WSnip.exe --pin";
+        wchar_t startup[] = L"WSnip.exe --ocr";
         Child app(startup, true);
         const auto pid = app.process.dwProcessId;
         HWND overlay{};
-        check(await([&] {
+        const auto wait_for_overlay = [&] {
             overlay = owned_window(L"WSnip.Selection", pid);
             return overlay && GetForegroundWindow() == overlay;
-        }), "Focus the initial overlay");
+        };
+        check(await(wait_for_overlay), "Focus the OCR selection");
+        drag(screen);
+        HWND review{};
+        check(await([&] { review = ocr_review(pid); return contains(review, L"46") && GetForegroundWindow() == review; }),
+              "Recognize the screenshot in the review window");
+        ShowWindow(screen.window, SW_HIDE);
+        check_result(review, theme, "OCR review");
+        check(PostMessageW(review, WM_CLOSE, 0, 0) && await([&] { return !IsWindow(review); }), "Release OCR review");
+
+        wchar_t translate_args[] = L"WSnip.exe --translate";
+        Child translate(translate_args, false);
+        HWND text{};
+        check(await([&] { text = owned_window(L"WSnip.Translate", pid); return text && GetForegroundWindow() == text; }), "Open text translation");
+        const auto source = FindWindowExW(text, nullptr, L"EDIT", nullptr);
+        check(source && SendMessageW(source, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"A local contrast test.")), "Enter isolated source text");
+        check_result(text, theme, "Text translation");
+        check(PostMessageW(text, WM_CLOSE, 0, 0) && await([&] { return !IsWindow(text); }), "Release text translation");
+
+        screen.show(L"12 + 34 = 46");
+        wchar_t pin_args[] = L"WSnip.exe --pin";
+        Child pin(pin_args, false);
+        check(await(wait_for_overlay), "Focus the pin selection");
         const auto canvas = accessible_action(overlay);
         check(!canvas.empty(), "Read the accessible name of the screenshot canvas");
         drag(screen);
@@ -334,26 +368,6 @@ int main() {
               "Keep the focused screenshot tool when disabling contrast");
         std::puts("Open screenshot toolbar retained its accessible focus and keyboard navigation across both theme changes.");
         check(PostMessageW(overlay, WM_CLOSE, 0, 0) && await([&] { return !IsWindow(overlay); }), "Close the pin selection");
-        screen.show(L"12 + 34 = 46");
-        wchar_t ocr_args[] = L"WSnip.exe --ocr";
-        Child ocr(ocr_args, false);
-        check(await([&] {
-            const auto selection = owned_window(L"WSnip.Selection", pid);
-            return selection && GetForegroundWindow() == selection;
-        }), "Open the OCR selection in the foreground");
-        drag(screen);
-        HWND review{};
-        check(await([&] { review = ocr_review(pid); return contains(review, L"46") && GetForegroundWindow() == review; }), "Recognize the screenshot in the review window");
-        ShowWindow(screen.window, SW_HIDE);
-        check_result(review, theme, "OCR review");
-        check(PostMessageW(review, WM_CLOSE, 0, 0) && await([&] { return !IsWindow(review); }), "Release OCR review");
-        wchar_t translate_args[] = L"WSnip.exe --translate";
-        Child translate(translate_args, false);
-        HWND text{};
-        check(await([&] { text = owned_window(L"WSnip.Translate", pid); return text && GetForegroundWindow() == text; }), "Open text translation");
-        const auto source = FindWindowExW(text, nullptr, L"EDIT", nullptr);
-        check(source && SendMessageW(source, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"A local contrast test.")), "Enter isolated source text");
-        check_result(text, theme, "Text translation");
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s (Win32 error %lu)\n", error.what(), GetLastError());
         return 1;
