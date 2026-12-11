@@ -484,15 +484,20 @@ void history_round(HWND host, const Image& input, const OcrResult& ocr, const Pr
         ClientToScreen(dialog.window(), &screen);
         return point(screen);
     };
-    move(at(ocr.lines[0].words[1].bounds));
+    const auto word = at(ocr.lines[0].words[1].bounds);
+    move(word);
     const auto limit = GetTickCount64() + 10000;
-    while (GetTickCount64() < limit) {
+    const auto text_cursor = LoadCursorW(nullptr, IDC_IBEAM);
+    bool text_hit{};
+    while (GetTickCount64() < limit && !text_hit) {
         pump(30);
-        CURSORINFO ci{};
-        ci.cbSize = sizeof(ci);
-        if (GetCursorInfo(&ci) && ci.hCursor == LoadCursorW(nullptr, IDC_IBEAM)) break;
+        POINT pointer{};
+        require(GetCursorPos(&pointer) && pointer.x == word.x && pointer.y == word.y &&
+                WindowFromPoint(pointer) == dialog.window(), "Desktop pointer reaches the fitted preview word");
+        text_hit = SendMessageW(dialog.window(), WM_SETCURSOR, reinterpret_cast<WPARAM>(dialog.window()),
+                                MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE && GetCursor() == text_cursor;
     }
-    require(GetTickCount64() < limit, "Fitted preview word uses an I-beam");
+    require(text_hit, "Fitted preview word uses an I-beam");
     mouse(MOUSEEVENTF_LEFTDOWN);
     move(at(ocr.lines[1].words[0].bounds));
     mouse(MOUSEEVENTF_LEFTUP);
