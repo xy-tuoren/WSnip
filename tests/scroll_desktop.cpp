@@ -6,6 +6,7 @@
 #include "scroll_edge_fixture.hpp"
 #include "scroll_foldback_directory_fixture.hpp"
 #include "scroll_gutter_fixture.hpp"
+#include "scroll_frame_trace.hpp"
 #include "scroll_reflow_fixture.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
 
@@ -66,6 +67,7 @@ struct Article {
 
     WheelPage wheel{WheelPage::Off};
     bool horizontal{}, jumped{}, awaiting_reverse{};
+    bool trace_horizontal{};
     int scroll_end{}, before_jump{}, partial{}, full{}, reverse{}, wrong_axis{}, lowest{};
 
     void wheel_input(HWND window, UINT message, int delta) {
@@ -97,6 +99,7 @@ struct Article {
         }
         lowest = std::min(lowest, position);
         if (wheel == WheelPage::Inverted && probe_positions.size() < 240) probe_positions.push_back(position);
+        if (trace_horizontal) std::printf("WHEEL %llu delta=%d position=%d\n", GetTickCount64(), delta, position);
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
     }
 
@@ -699,6 +702,8 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     article.pixels = article.horizontal ? transpose(scroll_fixture::article(height, width + article.scroll_end, 9876))
                                         : scroll_fixture::article(width, height + article.scroll_end, 9876);
     constexpr Rect local{16, 150, width - 16, 370};
+    article.trace_horizontal = horizontal && GetEnvironmentVariableW(L"WSNIP_HORIZONTAL_FRAME_TRACE", nullptr, 0) != 0;
+    if (article.trace_horizontal) std::printf("SCENARIO horizontal %d remembered=%d starts at %d\n", static_cast<int>(wheel), remembered, start);
     const auto region = local.offset(corner.x, corner.y);
     const auto inside = handle_point(region, Handle::None);
     require(SetCursorPos(inside.x, inside.y) && WindowFromPoint({inside.x, inside.y}) == window, "target the wheel test window");
@@ -821,6 +826,21 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
             expected.width(), expected.height(), actual.width(), actual.height());
         for (const auto position : article.probe_positions) std::fprintf(stderr, " %d", position);
         std::fprintf(stderr, "\n");
+        if (horizontal && actual.height() == expected.height()) {
+            for (const int x : {0, 32, actual.width() - 18}) {
+                if (x < 0 || x + 17 > actual.width()) continue;
+                std::fprintf(stderr, "Export column %d: source candidates", x);
+                for (int source = 0; source + 17 <= article.pixels.width(); ++source) {
+                    bool match = true;
+                    for (int y = 0; y < actual.height() && match; ++y)
+                        match = std::equal(actual.row(y) + x, actual.row(y) + x + 17, article.pixels.row(local.top + y) + source);
+                    if (match) std::fprintf(stderr, " %d", source);
+                }
+                std::fprintf(stderr, "\n");
+            }
+            for (int pos = 0; pos <= article.scroll_end; ++pos)
+                std::printf("REFERENCE %d %016llx\n", pos, static_cast<unsigned long long>(wheel_frame_digest(article.pixels, local.offset(pos, 0))));
+        }
         if (!horizontal && actual.width() == expected.width()) {
             for (int row = 0; row < std::min(expected.height(), actual.height()); ++row) {
                 if (std::equal(expected.row(row), expected.row(row) + expected.width(), actual.row(row))) continue;
@@ -870,7 +890,8 @@ int main(int argc, char** argv) {
     Article article;
     const int x = work.left + (work.width() - width) / 2, y = work.top + (work.height() - height) / 2;
     const bool direction = argc == 2 && std::string_view(argv[1]) == "--wheel-direction";
-    const bool automatic = direction || (argc == 2 && std::string_view(argv[1]) == "--auto-scroll");
+    const bool horizontal_only = argc == 2 && std::string_view(argv[1]) == "--wheel-horizontal";
+    const bool automatic = horizontal_only || direction || (argc == 2 && std::string_view(argv[1]) == "--auto-scroll");
     const bool guidance = argc == 2 && std::string_view(argv[1]) == "--pause-guidance";
     const bool idle = argc == 2 && std::string_view(argv[1]) == "--idle-refresh";
     const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
@@ -908,6 +929,8 @@ int main(int argc, char** argv) {
         } else if (guidance) {
             for (bool horizontal : {false, true}) for (bool prepend : {false, true})
                 run_guidance(window, article, {x, y}, horizontal, prepend);
+        } else if (horizontal_only) {
+            for (bool remembered : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Inverted, true, remembered);
         } else if (direction) {
             for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Takeover, horizontal);
             for (bool remembered : {false, true}) for (bool horizontal : {false, true})

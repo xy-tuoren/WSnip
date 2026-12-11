@@ -3,7 +3,10 @@
 
 #include <dwmapi.h>
 
+#include "../../tests/scroll_frame_trace.hpp"
+
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <utility>
@@ -176,6 +179,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     auto next_preview = next_sample;
     auto changed_at = next_sample;
     int failures = 0;
+    const bool trace = GetEnvironmentVariableW(L"WSNIP_HORIZONTAL_FRAME_TRACE", nullptr, 0) != 0;
+    uint64_t last_digest = 0;
     struct EdgePush { ScrollEdge edge; ULONGLONG next_check, last; int units; };
     std::optional<EdgePush> push;
     std::optional<ULONGLONG> export_deadline;
@@ -275,7 +280,14 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                     undo_frame = {};
                 }
             }
+            const uint64_t digest = trace && spec.axis == ScrollAxis::Horizontal ? wheel_frame_digest(frame, selected) : 0;
             const auto observed = wait_for_scroll ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active);
+            if (digest && digest != last_digest) {
+                last_digest = digest;
+                std::printf("FRAME %llu %016llx active=%d position=%d length=%d step=%d\n",
+                            GetTickCount64(), static_cast<unsigned long long>(digest), active, stitch.position(),
+                            stitch.content_length(), observed ? static_cast<int>(*observed) : -1);
+            }
             if (observed) {
                 auto sampled = *observed;
                 // Some context matches report a stationary, verified viewport after an ambiguous frame.
