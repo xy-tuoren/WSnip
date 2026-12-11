@@ -151,10 +151,17 @@ float fixture_sdr_white(HMONITOR monitor, Rect bounds, Point white_patch) {
     constexpr float reference = 10.0f;
     const Rect sample{white_patch.x, white_patch.y, white_patch.x + 1, white_patch.y + 1};
     Image measured(1, 1);
-    if (!capture_hdr_display({monitor, bounds, reference}, sample, measured, GetTickCount64() + 450)) return 0;
+    const auto started = GetTickCount64();
+    if (!capture_hdr_display({monitor, bounds, reference}, sample, measured, started + 450)) {
+        std::fprintf(stderr, "Could not capture the FP16 reference patch after %llu ms\n", GetTickCount64() - started);
+        return 0;
+    }
     const auto pixel = measured.row(0)[0];
     const auto channel = pixel & 0xff;
-    if (channel == 0 || channel == 255 || pixel != (0xff000000u | channel * 0x010101u)) return 0;
+    if (channel == 0 || channel == 255 || pixel != (0xff000000u | channel * 0x010101u)) {
+        std::fprintf(stderr, "FP16 reference patch was not a neutral value in range\n");
+        return 0;
+    }
     const auto code = static_cast<float>(channel) / 255.0f;
     return reference * (code <= 0.04045f ? code / 12.92f : std::pow((code + 0.055f) / 1.055f, 2.4f));
 }
@@ -261,9 +268,14 @@ int test_desktop() {
     const auto x = bounds.left + 64;
     const auto y = bounds.top + 72;
     const auto window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls.lpszClassName, L"",
-        WS_POPUP | WS_VISIBLE, x, y, window_width, window_height, nullptr, nullptr, instance, nullptr);
+        WS_POPUP, x, y, window_width, window_height, nullptr, nullptr, instance, nullptr);
     if (!require(window != nullptr, "Could not open the test window")) return 2;
     struct WindowLease { HWND value; ~WindowLease() { DestroyWindow(value); } } lease{window};
+    const BOOL disable_transitions = TRUE;
+    if (!require(SUCCEEDED(DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED,
+                                                 &disable_transitions, sizeof(disable_transitions))),
+                 "Could not disable test window transitions")) return 2;
+    ShowWindow(window, SW_SHOWNOACTIVATE);
     UpdateWindow(window);
     DwmFlush();
     const Rect region{x + 16, y + 14, x + 140, y + 67};

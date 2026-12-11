@@ -8,7 +8,7 @@
 
 按 `Ctrl+Alt+A` 框选，`Enter` 复制，`Esc` 返回。`Ctrl+Alt+T` 把选区贴在桌面。
 
-`d0a6d65` 便携版托盘待机 24 秒后，Windows 11 ARM64 上的私有工作集为 1.25 MiB，总工作集为 12.43 MiB。Windows 10 x64 上分别为 1.43 MiB 和 9.66 MiB。两次采样均未观察到 CPU 时间增加。[双架构构建与实测](docs/parity.md#d0a6d65-的便携包和托盘占用)
+`8b5d63b` 便携版托盘待机 24 秒后，Windows 11 ARM64 上的私有工作集为 1.28 MiB，总工作集为 13.23 MiB。Windows 10 x64 上分别为 1.43 MiB 和 9.66 MiB。两次采样均未观察到 CPU 时间增加。[双架构构建与实测](docs/parity.md#8b5d63b-的便携包和托盘占用)
 
 此前 `1ba74ca` 在 Windows 10 x64 上的区域截图热键首次响应为 101 毫秒，随后 20 次中位数为 95 毫秒，P95 为 96 毫秒。[热键响应实测](docs/parity.md#便携包滚轮交互与待机复测)
 
@@ -291,6 +291,6 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-输出位于 `build/Release/WSnip.exe`。Arm64 构建用 `-A ARM64` 并选择不同的构建目录。GitHub Actions 在 x64 和 Windows 11 Arm64 运行器上分别构建并运行测试。正式版按[签名发布流程](docs/releasing.md)打包。
+输出位于 `build/Release/WSnip.exe`。Arm64 构建用 `-A ARM64` 并选择不同的构建目录。GitHub Actions 在 x64 和 Windows 11 ARM64 运行器上分别构建并运行常规测试。可手动运行 **Windows 11 ARM64 desktop**，在 Windows 11 ARM64 的输入桌面上跑截图、标注、贴图等前台回归。正式版按[签名发布流程](docs/releasing.md)打包。
 
 使用 [PolyForm Noncommercial License 1.0.0](LICENSE)，沿用麦截的许可和署名。扫码解码器与字符编码模块的许可见 [第三方许可](licenses)。
