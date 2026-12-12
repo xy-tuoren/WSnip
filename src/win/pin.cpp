@@ -330,7 +330,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (moved_or_resized || (position->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))) update_glow();
         break;
     }
-    case WM_ACTIVATE: case WM_SYSCOLORCHANGE: case WM_SETTINGCHANGE:
+    case WM_ACTIVATE: case WM_SYSCOLORCHANGE: case WM_SETTINGCHANGE: case WM_THEMECHANGED:
         update_glow();
         break;
     case WM_TIMER:

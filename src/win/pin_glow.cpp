@@ -50,7 +50,8 @@ uint32_t premultiplied(double alpha, double red, double green, double blue) {
            (channel(alpha * green) << 8) | channel(alpha * blue);
 }
 
-std::vector<uint32_t> glow_palette(PinGlow::Mode mode, int percent, int dpi, int pad, bool contrast, COLORREF outline) {
+std::vector<uint32_t> glow_palette(PinGlow::Mode mode, int percent, int dpi, int pad,
+                                   bool contrast, COLORREF outline, COLORREF backing) {
     // Sample the falloff at quarter-pixel intervals and share it across all four sides.
     std::vector<uint32_t> colors(static_cast<size_t>(4 * pad + 1));
     const double strength = percent / 100.0;
@@ -61,7 +62,10 @@ std::vector<uint32_t> glow_palette(PinGlow::Mode mode, int percent, int dpi, int
     for (size_t index = 1; index < colors.size(); ++index) {
         const double distance = index * 24.0 / dpi;
         if (contrast) {
-            if (distance <= 2) colors[index] = premultiplied(1, GetRValue(outline), GetGValue(outline), GetBValue(outline));
+            // The window behind the pin may use the very same color as
+            // the outline. Keep both halves of the system color pair.
+            const auto color = distance <= 1 ? outline : backing;
+            colors[index] = premultiplied(1, GetRValue(color), GetGValue(color), GetBValue(color));
             continue;
         }
         const double taper = 1.0 - static_cast<double>(index) / (colors.size() - 1);
@@ -120,9 +124,11 @@ void PinGlow::reset_sides(Perimeter& sides) {
 void PinGlow::update(HWND pin, Rect image, int dpi, double corner_ratio, Mode mode, int percent, BYTE opacity) {
     if (image.empty()) { reset(); return; }
     const bool contrast = high_contrast();
-    const auto outline = contrast ? GetSysColor(mode == Mode::Idle ? COLOR_WINDOWTEXT : COLOR_HIGHLIGHT) : COLORREF{};
+    const bool idle = mode == Mode::Idle;
+    const auto outline = contrast ? GetSysColor(idle ? COLOR_WINDOWTEXT : COLOR_HIGHLIGHT) : COLORREF{};
+    const auto backing = contrast ? GetSysColor(idle ? COLOR_WINDOW : COLOR_HIGHLIGHTTEXT) : COLORREF{};
     const int radius = contour_radius(image, corner_ratio);
-    const Style style{dpi, radius, mode, percent, opacity, contrast, outline};
+    const Style style{dpi, radius, mode, percent, opacity, contrast, outline, backing};
     const auto desktop = desktop_bounds();
     // Monitor and resize events can repeat even when these strips did not change.
     // Position-only updates reuse the system's layered surfaces. The image stays
@@ -156,7 +162,7 @@ void PinGlow::update(HWND pin, Rect image, int dpi, double corner_ratio, Mode mo
             if (!side.window) side.window = create_side(pin, grip_proc);
             if (!side.window) continue;
             if (pixels.resize(size)) {
-                if (!grip_proc && colors.empty()) colors = glow_palette(mode, percent, dpi, pad, contrast, outline);
+                if (!grip_proc && colors.empty()) colors = glow_palette(mode, percent, dpi, pad, contrast, outline, backing);
                 draw_side(pixels, size, content, radius, colors, grip_proc ? pad : 0);
                 POINT to{screen.left, screen.top}, from{};
                 SIZE dimensions{size.x, size.y};

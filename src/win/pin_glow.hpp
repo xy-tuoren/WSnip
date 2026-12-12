@@ -23,7 +23,7 @@ private:
         int percent{};
         BYTE opacity{};
         bool contrast{};
-        COLORREF outline{};
+        COLORREF outline{}, backing{};
         bool operator==(const Style&) const = default;
     };
     struct Side {

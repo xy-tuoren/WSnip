@@ -137,6 +137,26 @@ COLORREF await_composited_pixel(Point at, Predicate matches, const char* failure
     throw std::runtime_error(failure);
 }
 
+void verify_contrast_border(HWND pin, Point inner, int direction, bool idle) {
+    const auto dpi = static_cast<int>(GetDpiForWindow(pin));
+    const Point outer{inner.x + direction * (dip(2, dpi) - 1), inner.y};
+    const auto matches = [](COLORREF expected) {
+        // A resize mask with alpha 1 can be composited over the border.
+        return [=](COLORREF value) {
+            return std::abs(GetRValue(expected) - GetRValue(value)) <= 1 &&
+                   std::abs(GetGValue(expected) - GetGValue(value)) <= 1 &&
+                   std::abs(GetBValue(expected) - GetBValue(value)) <= 1;
+        };
+    };
+    const auto foreground = GetSysColor(idle ? COLOR_WINDOWTEXT : COLOR_HIGHLIGHT);
+    const auto backing = GetSysColor(idle ? COLOR_WINDOW : COLOR_HIGHLIGHTTEXT);
+    std::printf("Border pair dpi=%d idle=%d system-colors-differ=%d near-foreground=%d near-backing=%d outer-foreground=%d outer-backing=%d\n",
+        dpi,idle,foreground!=backing,matches(foreground)(composited_pixel(inner)),matches(backing)(composited_pixel(inner)),
+        matches(foreground)(composited_pixel(outer)),matches(backing)(composited_pixel(outer)));
+    await_composited_pixel(inner, matches(foreground), "Inner pin edge follows the system foreground");
+    await_composited_pixel(outer, matches(backing), "Outer pin edge follows its system contrast partner");
+}
+
 void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     const Rect place{188, 174, 428, 338};
     Image image(place.width(), place.height(), 0xff914630u);
@@ -174,8 +194,11 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     RECT frame{};
     GetWindowRect(pin.window(), &frame);
     require(rect(frame) == place, "Glow leaves the pin's original pixel rectangle unchanged");
-    const auto idle = await_composited_pixel(near_left, [=](COLORREF value) { return value != backdrop; },
-                                             "Idle glow is visible just outside the image");
+    const bool contrast = high_contrast();
+    if (contrast) verify_contrast_border(pin.window(), near_left, -1, true);
+    const auto idle = contrast ? COLORREF{} :
+        await_composited_pixel(near_left, [=](COLORREF value) { return value != backdrop; },
+                               "Idle glow is visible just outside the image");
     require(hit_band(near_left), "The outer four DIP take resize input");
     require(window_at(far_left) == far_target, "The glow beyond the resize band stays click-through");
     require(window_at({place.left, place.top}) == corner_target, "A transparent corner outside the round grip stays click-through");
@@ -214,8 +237,10 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     SetWindowPos(pin.window(), nullptr, place.left, place.top, place.width(), place.height(), SWP_NOACTIVATE | SWP_NOZORDER);
 
     move(center(place));
-    const auto active = pixel(near_left);
-    require(active != idle && (high_contrast() || GetBValue(active) > GetRValue(active)), "Hover changes the idle edge to blue");
+    if (contrast) verify_contrast_border(pin.window(), near_left, -1, false);
+    const auto active = contrast ? COLORREF{} :
+        await_composited_pixel(near_left, [=](COLORREF value) { return value != idle && GetBValue(value) > GetRValue(value); },
+                               "Hover changes the idle edge to blue");
     require(GetForegroundWindow() == host, "Glow and hover tools preserve foreground focus");
     BYTE previous[256]{};
     require(GetKeyboardState(previous) != FALSE, "Read fixture's thread keyboard state");
@@ -231,8 +256,9 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
 
     pin.set_passthrough(true);
     pump(60);
-    const auto ghost = pixel(near_left);
-    require(high_contrast() ? ghost != backdrop : (ghost != active && GetBValue(ghost) > GetRValue(ghost)), "Click-through mode keeps a softer blue outline");
+    if (contrast) verify_contrast_border(pin.window(), near_left, -1, false);
+    else await_composited_pixel(near_left, [=](COLORREF value) { return value != active && GetBValue(value) > GetRValue(value); },
+                                "Click-through mode keeps a softer blue outline");
     require(window_at(center(place)) == center_target && window_at(near_left) == near_target,
             "Click-through releases the image and resize band to the window below");
     pin.show(false);
@@ -265,8 +291,9 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     move(center(place));
     await_composited_pixel(near_left, green, "The first pin's hover glow stays below the pin in front");
     require(window_at(near_left) == above.window(), "A rear pin's resize band leaves the pin in front reachable");
-    require(pixel({place.right, center(place).y}) != pixel({place.right + 16, center(place).y}),
-            "Hover retains a visible outline at zero idle strength");
+    if (contrast) verify_contrast_border(pin.window(), {place.right, center(place).y}, 1, false);
+    else require(pixel({place.right, center(place).y}) != pixel({place.right + 16, center(place).y}),
+                 "Hover retains a visible outline at zero idle strength");
     const auto center_before_snap = center(place);
     RECT other{};
     GetWindowRect(above.window(), &other);
