@@ -53,6 +53,7 @@ struct ReleasedDirectories {
 // The sidebar reaches its fixed position during a fling longer than the crop.
 struct FirstFlingDirectory {
     static constexpr int width = 320, height = 560, edge = 80, lag = 46, jump = 232, next = 166;
+    static constexpr int end = jump + next;
     static constexpr wsnip::Rect selected{0, 228, width, 332};
     static constexpr uint32_t background = 0xffedededu;
     wsnip::Image page{width, height + jump + next, background};
@@ -64,6 +65,7 @@ struct FirstFlingDirectory {
                 page.row(y)[x] = 0xff000000u | ((0xa5b7u * y + 0x6d5u * x) & 0xffffffu);
         }
     }
+    wsnip::Image frame(int position) const { return frame(position, std::min(position, lag)); }
     wsnip::Image frame(int position, int rail) const {
         auto result = page.crop({0, position, width, position + height});
         for (int y = 0; y < height; ++y) std::copy_n(page.row(y + rail), edge, result.row(y));
@@ -76,6 +78,46 @@ struct FirstFlingDirectory {
     }
 };
 
+
+// The leading link loses its bold face and the next link gains it.
+// The line boxes never move. Preserve the first visible table of contents.
+struct HighlightDirectory {
+    static constexpr int width = FirstFlingDirectory::width, height = FirstFlingDirectory::height;
+    static constexpr int edge = FirstFlingDirectory::edge, jump = FirstFlingDirectory::jump;
+    static constexpr int end = FirstFlingDirectory::end;
+    static constexpr auto selected = FirstFlingDirectory::selected;
+    static constexpr auto paper = FirstFlingDirectory::background;
+    static constexpr uint32_t active = 0xff232421u, normal = 0xff2d62bbu;
+    FirstFlingDirectory source;
+
+    wsnip::Image frame(int offset) const {
+        auto image = source.frame(offset, 0);
+        for (int y = selected.top; y < selected.bottom; ++y) {
+            auto* row = image.row(y);
+            std::fill_n(row, edge, paper);
+            const int line = y - selected.top;
+            if (line < 12 || line >= 76 || (line - 12) % 52 >= 12) continue;
+            const bool second = line >= 64;
+            const bool bold = (offset == end) == second;
+            const auto color = bold ? active : normal;
+            const auto tint = ((paper & 0xfefefefeu) >> 1) + ((color & 0xfefefefeu) >> 1) + 0x01000000u;
+            for (int x = 12; x < (second ? 50 : 68); x += 8) {
+                const int start = x + line % 3;
+                std::fill_n(row + start, bold ? 4 : 3, color);
+                row[start + (bold ? 4 : 3)] = tint;
+            }
+        }
+        return image;
+    }
+
+    wsnip::Image expected() const {
+        auto output = source.expected();
+        const auto original = frame(0);
+        for (int y = 0; y < selected.height(); ++y)
+            std::copy_n(original.row(selected.top + y), edge, output.row(y));
+        return output;
+    }
+};
 
 // One sidebar is fixed from the start. The opposite one scrolls with the document until it reaches the top.
 struct StickyDirectoryPage {

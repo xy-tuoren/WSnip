@@ -62,29 +62,6 @@ int stationary_width(const ContextRows& anchor, const ContextRows& incoming, int
     return limit;
 }
 
-// When a label is wider outside the crop, the gap between two selections
-// can contain strokes the user never selected. Only extend a known side
-// across columns that stayed fixed and are blank in both selected strips.
-int outside_labels(const ContextRows& a, const ContextRows& b, Rect body, int top, int bottom, int known, bool right) {
-    if (!known) return 0;
-    const int still = stationary_width(a, b, top, bottom, a.width() * 2 / 5, right);
-    int boundary = known, marked = 0;
-    for (int i = known; i < still; ++i) {
-        const int x = right ? a.width() - 1 - i : i;
-        const auto background = a.row(body.top)[x];
-        int y = body.top + 1;
-        while (y < body.bottom && a.row(y)[x] == background) ++y;
-        if (y < body.bottom) break;
-        for (y = top; y < bottom; ++y) {
-            if (a.row(y)[x] == background) continue;
-            ++marked;
-            boundary = i + 1;
-            break;
-        }
-    }
-    return marked >= 4 ? boundary : known;
-}
-
 // A stationary floating control can fill most of the crop, so its own
 // color would win a vote for the background. The complete strip has already
 // been compared in both frames. Require the same uninterrupted, solid margin
@@ -140,6 +117,30 @@ std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows&
 }
 
 } // namespace
+
+// When a label is wider outside the crop, the gap between two selections
+// can contain strokes the user never selected. Only extend a known side
+// across columns that stayed fixed and are blank in both selected strips.
+int stationary_label_extent(const ContextRows& a, const ContextRows& b, Rect body, int top, int bottom, int known, bool right) {
+    if (known <= 0 || a.bounds() != b.bounds() || top < 0 || bottom > a.height() ||
+        body.empty() || body.top < top || body.bottom > bottom) return known;
+    const int still = stationary_width(a, b, top, bottom, a.width() * 2 / 5, right);
+    int boundary = known, marked = 0;
+    for (int i = known; i < still; ++i) {
+        const int x = right ? a.width() - 1 - i : i;
+        const auto background = a.row(body.top)[x];
+        int y = body.top + 1;
+        while (y < body.bottom && a.row(y)[x] == background) ++y;
+        if (y < body.bottom) break;
+        for (y = top; y < bottom; ++y) {
+            if (a.row(y)[x] == background) continue;
+            ++marked;
+            boundary = i + 1;
+            break;
+        }
+    }
+    return marked >= 4 ? boundary : known;
+}
 
 // Index textured row transitions. Repeated fills, vertical rules and repeated scanlines
 // within a glyph cannot vote for every occurrence of the same row in a long frame.
@@ -519,16 +520,27 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
     bool use_previous_picture = false;
     if (known.left || known.right || !matches(0, w)) {
         // Only pixels between the horizontal bars can belong to a directory.
-        // Require that full strip to be stationary, including the join.
+        // Check the whole strip, including the join. Only a previously
+        // confirmed side can change its active link during this step.
         const int top = std::min(body.top, begin - distance), bottom = std::max(body.bottom, end);
-        const auto left = fixed_directory(anchor, incoming, body, top, bottom, known.left, false, &background[0]);
-        const auto right = fixed_directory(anchor, incoming, body, top, bottom, known.right, true, &background[1]);
+        bool changed_link = false;
+        const auto side = [&](int known_width, bool right_side) -> std::optional<int> {
+            auto width = fixed_directory(anchor, incoming, body, top, bottom, known_width, right_side,
+                                         &background[right_side ? 1 : 0]);
+            if (width || !known_width || known_width > w * 2 / 5 || !motion.spans_overlap || !motion.spans_article)
+                return width;
+            const int x = right_side ? w - known_width : 0;
+            if (!link_highlight_changed(anchor, incoming, {x, top, x + known_width, bottom})) return {};
+            changed_link = true;
+            return known_width;
+        };
+        const auto left = side(known.left, false), right = side(known.right, true);
         if (!left || !right || (*left + *right) * 2 >= w) return {};
         const bool exact = matches(*left, w - *right);
         if (!exact && (known.left || known.right) && !fixed.top && !fixed.bottom &&
             (motion.spans_overlap || short_join) && motion.spans_article) {
-            const int x0 = known.left ? outside_labels(anchor, incoming, body, top, bottom, known.left, false) : *left;
-            const int x1 = w - (known.right ? outside_labels(anchor, incoming, body, top, bottom, known.right, true) : *right);
+            const int x0 = known.left ? stationary_label_extent(anchor, incoming, body, top, bottom, known.left, false) : *left;
+            const int x1 = w - (known.right ? stationary_label_extent(anchor, incoming, body, top, bottom, known.right, true) : *right);
             if ((x0 > *left || x1 < w - *right) && (x1 - x0) * 2 > w && matches(x0, x1) &&
                 distinct_moving_rows(upper, lower, {x0, begin, x1, end}, distance)) {
                 auto gap = context_gap(anchor, incoming, body, dy, last);
@@ -543,7 +555,7 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
             }
         }
         if (!exact) {
-            if (short_join || clipped || !motion.spans_overlap || !motion.spans_article) return {};
+            if (changed_link || short_join || clipped || !motion.spans_overlap || !motion.spans_article) return {};
             const auto patch = moving_illustration(upper, lower, {*left, begin, w - *right, end}, distance);
             if (patch.empty()) return {};
             const bool inner = dy > 0 ? patch.top > begin : patch.bottom < end;
@@ -581,6 +593,7 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
                 changes += std::memcmp(upper.row(y) + x, lower.row(y) + x, static_cast<size_t>(quarter) * sizeof(uint32_t)) != 0;
             if (changes < 4) witnessed = false;
         }
+        if (changed_link) witnessed = false;
         if (!exact) witnessed = true; // Independent moving rows were confirmed beside the illustration.
         panels = {*left, *right};
     }

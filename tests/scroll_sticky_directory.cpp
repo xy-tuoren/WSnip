@@ -100,6 +100,79 @@ void verify_released_directories() {
     }
 }
 
+void verify_label_width() {
+    using namespace wsnip;
+    using namespace wsnip::scroll_detail;
+    constexpr int w = 320, h = 480, known = 52, label = 78, margin = 96, footer = 432;
+    constexpr Rect crop{0, 188, w, 292};
+    const auto page = scroll_fixture::article(w, h + 126, 355);
+    const auto view = [&](int position) {
+        auto image = page.crop({0, position, w, position + h});
+        for (int y = 0; y < h; ++y) {
+            auto* row = image.row(y);
+            std::fill_n(row, margin, 0xfffcfcfcu);
+            if (y >= 120 && y < 134) std::fill(row + 15, row + label, 0xff202020u);
+            if (y >= footer - 5)
+                std::fill_n(row, w, y < footer - 1 ? 0xffedededu : y == footer - 1 ? 0xff777777u : 0xffdededeu);
+            if (y >= footer + 12 && y < footer + 28) std::fill_n(row + 16, 188, 0xff242526u);
+        }
+        return image;
+    };
+    for (bool right : {false, true}) {
+        auto old = view(0), next = view(126);
+        if (right) { old.flip_horizontal(); next.flip_horizontal(); }
+        const auto ignored = label_search_insets(old, next, crop);
+        const auto extent = [&] {
+            return stationary_label_extent(old, next, crop, ignored.top, h - ignored.bottom, known, right);
+        };
+        if (extent() != label) throw std::runtime_error("a fixed footer and its shadow cannot widen a sticky directory");
+        const int x = right ? w - 1 - known : known;
+        old.row(crop.top + 4)[x] = next.row(crop.top + 4)[x] = 0xff343434u;
+        if (extent() != known) throw std::runtime_error("new directory columns must be blank throughout the selected strip");
+    }
+}
+
+void verify_active_links() {
+    using namespace wsnip;
+    const scroll_fixture::HighlightDirectory page;
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool right : {false, true}) {
+        const auto orient = [&](Image pixels) {
+            if (right) pixels.flip_horizontal();
+            return axis == ScrollAxis::Vertical ? std::move(pixels) : transpose(pixels);
+        };
+        const auto box = scroll_axes(page.selected, axis);
+        for (int fault : {0, 1, 2, 3, 4}) {
+            ScrollStitcher stitch(axis);
+            stitch.ingest_capture(orient(page.frame(0)), box);
+            if (stitch.ingest_capture(orient(page.frame(page.jump)), box) != ScrollStep::Extended)
+                throw std::runtime_error("confirm the stationary directory before the link changes");
+            const auto prior = stitch.finish();
+            auto next = page.frame(page.end);
+            if (fault == 1) next.row(page.selected.top + 40)[22] ^= 1u;
+            if (fault == 2) next.row(page.selected.top + 68)[31] = 0xffac0774u;
+            if (fault == 3) next.row(page.selected.top + 34)[page.width / 2] ^= 1u;
+            if (fault == 4) {
+                const auto old = page.frame(0);
+                for (int y = page.selected.top + 50; y < page.selected.bottom; ++y)
+                    std::copy_n(old.row(y), page.edge, next.row(y));
+            }
+            const auto status = stitch.ingest_capture(orient(std::move(next)), box);
+            if (fault) {
+                if (status != ScrollStep::LostOverlap || !std::ranges::equal(prior.pixels(), stitch.finish().pixels()))
+                    throw std::runtime_error("reject unpaired recoloring, unrelated marks and changes to the article");
+                continue;
+            }
+            const auto expected = orient(page.expected());
+            const auto actual = stitch.finish();
+            if (status != ScrollStep::Extended || stitch.position() != page.end || actual.bounds() != expected.bounds() ||
+                !std::ranges::equal(actual.pixels(), expected.pixels()))
+                throw std::runtime_error("retain one original directory while its active link changes color and weight");
+            if (!stitch.undo() || !std::ranges::equal(prior.pixels(), stitch.finish().pixels()))
+                throw std::runtime_error("undo restores the previous article and active link");
+        }
+    }
+}
+
 void verify_initial_sidebar(int top) {
     using namespace wsnip;
     const scroll_fixture::FirstFlingDirectory page;
@@ -214,6 +287,8 @@ void verify_sticky_directory() {
     for (int top : {Fixture::selected.top, 28, Fixture::height - 28 - Fixture::selected.height()})
         verify_initial_sidebar(top);
     verify_later_sidebar();
+    verify_active_links();
+    verify_label_width();
     verify_released_directories();
     verify_directory(false, 41);
     for (const int step : {15, 21, 28, 31, 33, 37, 39, 41, 44, 47, 53, 59, 63, 73, 84})

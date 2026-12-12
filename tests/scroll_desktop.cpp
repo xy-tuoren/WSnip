@@ -510,12 +510,13 @@ bool status_starts_with(HWND controls, std::wstring_view prefix) {
     return capture_status(controls).starts_with(prefix);
 }
 
-void run_first_fling_directory(HWND window, Article& article, Point origin) {
-    const scroll_fixture::FirstFlingDirectory page;
+template<class Page>
+void run_directory_flings(HWND window, Article& article, Point origin, const Page& page, bool already_fixed) {
     article = {};
     article.position = 0;
-    article.custom_scroll_end = page.jump + page.next;
-    article.custom_frame = [page](int offset) { return page.frame(offset, std::min(offset, page.lag)); };
+    article.custom_scroll_end = page.end;
+    article.custom_frame = [&page](int offset) { return page.frame(offset); };
+    struct Clear { Article& target; ~Clear() { target.custom_frame = {}; } } clear{article};
     require(SetWindowPos(window, nullptr, origin.x, origin.y, page.width, page.height, SWP_NOZORDER | SWP_NOACTIVATE),
             "restore the full client area before capturing a centered strip");
     repaint(window);
@@ -526,16 +527,23 @@ void run_first_fling_directory(HWND window, Article& article, Point origin) {
     LongShot shot(window, selected, prefs);
     const auto undo = open_capture(shot).second;
     move_to(window, article, page.jump);
-    require(!IsWindowEnabled(undo), "a slower directory is not evidence of article motion");
-    move_to(window, article, page.jump + page.next);
-    require(await([&] { return IsWindowEnabled(undo); }, 2000), "verify the two jumps after the directory sticks");
+    if (already_fixed) {
+        require(await([&] { return IsWindowEnabled(undo) && shot.viewport_position() == page.jump; }, 2000),
+                "confirm the fixed directory before changing the active link");
+    } else {
+        require(!IsWindowEnabled(undo), "a slower directory is not evidence of article motion");
+    }
+    move_to(window, article, page.end);
+    require(await([&] { return IsWindowEnabled(undo) && shot.viewport_position() == page.end; }, 2000),
+            "verify both jumps and the original directory");
     const auto actual = pin(shot, article, selected);
     const auto expected = page.expected();
     require(actual.bounds() == expected.bounds() &&
             std::equal(actual.pixels().begin(), actual.pixels().end(), expected.pixels().begin()),
             "recover both flings and preserve only the original visible directory");
-    std::printf("First fling with a sticking directory: %d x %d, zero differing pixels\n", width, actual.height());
-    article.custom_frame = {};
+    std::printf("%s: %d x %d, zero differing pixels\n",
+                already_fixed ? "Directory with a changing active link" : "First fling with a sticking directory",
+                width, actual.height());
 }
 
 void run_initial_edge(HWND window, Article& article, Point origin, bool top, bool short_band) {
@@ -1262,7 +1270,8 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--late-directory") {
             run_sticky_directory(window, article, {x, y + 160}, false);
             run_sticky_directory(window, article, {x, y + 160}, true);
-            run_first_fling_directory(window, article, {x, y});
+            run_directory_flings(window, article, {x, y}, scroll_fixture::FirstFlingDirectory{}, false);
+            run_directory_flings(window, article, {x, y}, scroll_fixture::HighlightDirectory{}, true);
         } else if (argc == 2 && std::string_view(argv[1]) == "--foldback-directory") {
             for (bool mirrored : {false, true})
                 run_foldback_directory(window, article, {x, y + 160}, scroll_fixture::FoldbackDirectoryPage(mirrored),

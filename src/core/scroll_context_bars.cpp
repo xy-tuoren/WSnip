@@ -4,6 +4,8 @@
 
 namespace wsnip::scroll_detail {
 namespace {
+constexpr int max_shadow_rows = 16;
+
 // A borderless bar can be present outside the crop. Only exclude a
 // contiguous run of identical rows from the window edge, with actual
 // lettering or icons spanning the bar. A blank margin is not a toolbar.
@@ -77,6 +79,16 @@ int shadow_alpha(const uint32_t* shaded, const uint32_t* clear, int width) {
 }
 } // namespace
 
+// A banner outside a selected strip cannot establish the width of a
+// sidebar. Omit its divider and any possible shadow for this probe only.
+Margins label_search_insets(const ContextRows& a, const ContextRows& b, Rect selection) {
+    const auto skip = [&](int available, bool bottom) {
+        const int divider = outer_divider(a, b, available, bottom);
+        return divider ? std::min(available, divider + max_shadow_rows) : 0;
+    };
+    return {skip(selection.top, false), skip(a.height() - selection.bottom, true)};
+}
+
 int outer_bar(const ContextRows& a, const ContextRows& b, const MotionEvidence& motion, PanelInsets panels,
               int available, bool bottom) {
     if (a.bounds() != b.bounds() || a.width() < 32 || available <= 0 || available >= a.height() ||
@@ -95,7 +107,7 @@ int outer_bar(const ContextRows& a, const ContextRows& b, const MotionEvidence& 
     const auto& shaded = shade_in_first ? a : b;
     const auto& clear = shade_in_first ? b : a;
     int previous = 128, levels = 0;
-    const int end = std::min({available, divider + 16, h - 1 - distance});
+    const int end = std::min({available, divider + max_shadow_rows, h - 1 - distance});
     for (int i = divider; i <= end; ++i) {
         const auto* dark = shaded.row(bottom ? h - 1 - i : i) + panels.left;
         const auto* original = clear.row(bottom ? h - 1 - i - distance : i + distance) + panels.left;

@@ -9,6 +9,64 @@ namespace {
 using scroll_detail::ContextRows;
 using scroll_detail::PanelInsets;
 
+struct LinkLine {
+    int first{}, end{};
+    uint32_t old_ink{}, new_ink{};
+};
+
+int contrast(uint32_t a, uint32_t b) {
+    int sum = 0;
+    for (int shift : {0, 8, 16})
+        sum += std::abs(static_cast<int>((a >> shift) & 255) - static_cast<int>((b >> shift) & 255));
+    return sum;
+}
+
+// Text may become bold and use a different foreground. Changed pixels
+// must remain on the two antialiasing ramps over a common background.
+bool text_shade(uint32_t color, uint32_t ink, uint32_t paper) {
+    if (color == ink || color == paper) return true;
+    int low = 0, high = 255;
+    for (int bit : {0, 8, 16}) {
+        const int base = (paper >> bit) & 255;
+        int span = static_cast<int>((ink >> bit) & 255) - base;
+        int delta = static_cast<int>((color >> bit) & 255) - base;
+        if (span < 0) { span = -span; delta = -delta; }
+        if (delta < 0 || delta > span) return false;
+        if (!span) continue;
+        low = std::max(low, (255 * delta - 255 + span - 1) / span);
+        high = std::min(high, (255 * delta + 255) / span);
+    }
+    return low <= high;
+}
+
+bool check_link(const ContextRows& a, const ContextRows& b, Rect area, LinkLine& line, uint32_t paper) {
+    if (line.end - line.first < 4) return false;
+    line.old_ink = line.new_ink = paper;
+    for (int y = line.first; y < line.end; ++y) {
+        for (int x = area.left; x < area.right; ++x) {
+            const auto old = a.row(y)[x], now = b.row(y)[x];
+            if (old == now) continue;
+            if (contrast(old, paper) > contrast(line.old_ink, paper)) line.old_ink = old;
+            if (contrast(now, paper) > contrast(line.new_ink, paper)) line.new_ink = now;
+        }
+    }
+    if (contrast(line.old_ink, line.new_ink) < 48) return false;
+    int before = 0, after = 0, shared = 0, solid = 0, blank = 0;
+    for (int y = line.first; y < line.end; ++y) {
+        for (int x = area.left; x < area.right; ++x) {
+            const auto old = a.row(y)[x], now = b.row(y)[x];
+            if (old == now) { blank += old == paper; continue; }
+            if (!text_shade(old, line.old_ink, paper) || !text_shade(now, line.new_ink, paper)) return false;
+            before += old != paper;
+            after += now != paper;
+            shared += old != paper && now != paper;
+            solid += old == line.old_ink && now == line.new_ink;
+        }
+    }
+    return blank * 2 > area.width() * (line.end - line.first) &&
+        solid >= 4 && shared * 2 >= std::max(before, after);
+}
+
 // A title bar can collapse on the first movement. Ignore it when measuring
 // the article and the two directories separately. Repeated rows get no vote.
 std::optional<int> displacement(const ContextRows& a, const ContextRows& b, int left, int right,
@@ -106,6 +164,41 @@ std::optional<Shift> measure(const ContextRows& a, const ContextRows& b, Rect se
     return Shift{*step, distance + (top + bottom) / 2, {left, w - right}};
 }
 } // namespace
+
+// Scrolling can change the selected link in a pinned table of contents.
+// Prove the color swap in both directions and require stationary lettering
+// outside the two labels. This never establishes a panel or a displacement.
+bool scroll_detail::link_highlight_changed(const ContextRows& a, const ContextRows& b, Rect area) {
+    if (area.width() < 16 || area.height() < 48 || intersect(a.bounds(), area) != area || a.bounds() != b.bounds())
+        return false;
+    std::array<LinkLine, 2> lines{};
+    int count = 0, stable = 0, votes = 0;
+    uint32_t paper = 0;
+    for (int y = area.top; y < area.bottom; ++y) {
+        const auto* old = a.row(y);
+        const auto* now = b.row(y);
+        if (std::equal(old + area.left, old + area.right, now + area.left)) {
+            if (y > area.top && !std::equal(old + area.left, old + area.right, a.row(y - 1) + area.left) &&
+                !std::equal(old + area.left + 1, old + area.right, old + area.left)) ++stable;
+            continue;
+        }
+        if (!count || y > lines[count - 1].end + 1) {
+            if (count == 2) return false;
+            lines[count++].first = y;
+        }
+        lines[count - 1].end = y + 1;
+        for (int x = area.left; x < area.right; ++x) {
+            if (!votes) paper = old[x];
+            votes += old[x] == paper ? 1 : -1;
+        }
+    }
+    if (count != 2 || stable < 12 || !votes) return false;
+    const auto rows = lines[0].end - lines[0].first + lines[1].end - lines[1].first;
+    if (rows * 3 > area.height() || rows > 192) return false;
+    for (auto& line : lines)
+        if (!check_link(a, b, area, line, paper)) return false;
+    return lines[0].old_ink == lines[1].new_ink && lines[0].new_ink == lines[1].old_ink;
+}
 
 std::optional<scroll_detail::ContextTravel> scroll_detail::fixed_panel_travel(
     const ContextView& previous, const ContextRows& incoming, PanelInsets panels) {
@@ -224,6 +317,23 @@ std::optional<scroll_detail::ContextTravel> ScrollStitcher::join_sticky_context(
     };
     if (!stable_margin(pending.panels.left, next->panels.left) ||
         !stable_margin(mid.width() - next->panels.right, mid.width() - pending.panels.right)) return {};
+    // A narrow selected label may become wider when it is highlighted.
+    // Include wider, stationary ink seen outside the selection only if
+    // these extra columns were blank in all three selected strips.
+    const auto ignored = scroll_detail::label_search_insets(mid, last, first.selection);
+    const auto full_width = [&](int known, bool right) {
+        const auto sel = first.selection;
+        const int width = scroll_detail::stationary_label_extent(mid, last, sel, ignored.top,
+                                                                  mid.height() - ignored.bottom, known, right);
+        if (width <= known || width > mid.width() * 3 / 8) return known;
+        const int left = right ? mid.width() - width : known;
+        const int end = right ? mid.width() - known : width;
+        for (int y = sel.top; y < sel.bottom; ++y)
+            if (!std::equal(first.image.row(y) + left, first.image.row(y) + end, mid.row(sel.top) + left)) return known;
+        return width;
+    };
+    PanelInsets seen{full_width(next->panels.left, false), full_width(next->panels.right, true)};
+    if ((seen.left + seen.right) * 2 >= mid.width()) seen = next->panels;
     const int dy = pending.dy + next->dy;
     const bool down = dy > 0;
     const auto& upper = down ? first.image : last;
@@ -244,6 +354,6 @@ std::optional<scroll_detail::ContextTravel> ScrollStitcher::join_sticky_context(
             std::copy_n(source, gap.width(), gap.row(i));
         }
     }
-    return scroll_detail::ContextTravel{dy, next->panels, std::move(gap), {}};
+    return scroll_detail::ContextTravel{dy, seen, std::move(gap), {}};
 }
 } // namespace wsnip

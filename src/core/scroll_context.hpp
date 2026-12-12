@@ -104,6 +104,10 @@ struct ContextTravel {
 };
 
 std::vector<uint64_t> context_landmarks(const ContextRows& image, Rect body);
+Margins label_search_insets(const ContextRows& first, const ContextRows& next, Rect selection);
+int stationary_label_extent(const ContextRows& first, const ContextRows& next, Rect selected, int top, int bottom,
+                            int known, bool right);
+bool link_highlight_changed(const ContextRows& first, const ContextRows& next, Rect area);
 int outer_bar(const ContextRows& anchor, const ContextRows& incoming, const MotionEvidence& motion,
               PanelInsets panels, int available, bool bottom);
 std::optional<ContextTravel> fixed_panel_travel(const ContextView& previous, const ContextRows& incoming, PanelInsets panels);

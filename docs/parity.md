@@ -156,6 +156,8 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
 
 ## 便携版实测
 
+[提交 c646d56 的 Windows 构建](https://github.com/xy-tuoren/WSnip/actions/runs/48985258456) 在 x64 和 ARM64 各通过 18 项常规测试。[离线翻译](https://github.com/xy-tuoren/WSnip/actions/runs/48985258481) 通过两种架构的模型测试，[Windows 11 ARM64 前台运行](https://github.com/xy-tuoren/WSnip/actions/runs/48985261069) 通过 26 项桌面测试。Windows 10 x64 另通过长截图核心、贴边快滚、短选区、断页、滚轮方向、自动滚动和页端测试。
+
 [提交 aed6c5d 的 Windows 构建](https://github.com/xy-tuoren/WSnip/actions/runs/48982256370) 在 x64 和 ARM64 各通过 18 项常规测试。MSVC 日志中没有编译警告。[Windows 11 ARM64 前台运行](https://github.com/xy-tuoren/WSnip/actions/runs/48982257101) 通过全部 26 项。两份 ZIP 的架构、SHA-256 和许可证已核对。
 
 托盘待机约 24 秒，Windows 10 x64 私有工作集为 1.42 MiB，总工作集 9.59 MiB。[Windows 11 ARM64](https://github.com/xy-tuoren/WSnip/actions/runs/48983367612) 分别为 1.20 MiB 和 12.61 MiB。两端等待期间的进程 CPU 累计时间均无增量。ARM64 开关 5 次长截图选区、静置 30 秒后私有工作集为 2.35 MiB。x64 截图快捷键到覆盖层获焦首次 136 毫秒，随后 20 次中位数 95 毫秒，P95 为 111 毫秒。采样受桌面、驱动和系统缓存影响。
@@ -491,6 +493,12 @@ x64 和 ARM64 各通过 17 项常规测试。ZIP 分别为 1.86 MiB 和 1.73 MiB
 同一版本待机 24 秒后，Windows 10 x64（19045）的私有工作集为 1.43 MiB，总工作集为 9.66 MiB。Windows 11 ARM64（26200）的私有工作集为 1.78 MiB，总工作集为 14.82 MiB。两边采样期间的进程 CPU 时间均无增量。[ARM64 待机实测](https://github.com/xy-tuoren/WSnip/actions/runs/48900181030)
 
 同一提交的 Windows 11 ARM64 前台复测通过 21/22 项。窄选区首次快滚未产生可撤回的拼接段。贴边快滚、固定目录、页边回弹与 FP16 用例均通过。[ARM64 前台复测](https://github.com/xy-tuoren/WSnip/actions/runs/48897415414)
+
+### 固定目录中的高亮链接
+
+矮选区快滚时，已确认的目录可能有一处文字恢复原色，另一处文字变粗并高亮。两处的前景色须对调、笔画仍有重叠，抗锯齿处与同一底色相符。目录内还须有多行文字保持原位，正文独立核准位移且重叠像素相同。目录刚刚吸顶时，在三次取景中检查原本空白的边缘列。测量目录宽度时排除选区外的通栏和阴影，保留选区里实际拍到的目录副本。
+
+核心测试覆盖左右镜像、纵向和横向、撤回、单独改色、第三处笔画变化、正文冲突和固定底栏。Windows 10 x64 前台测试切换高亮后，320 × 502 的贴图和原图逐像素相同。94 条网页轨迹按四种选区回放，完整覆盖从 199 增至 202 组，原先覆盖的轨迹均保留。12,742 次已接受的位置变化均在 2 像素以内。这里的覆盖统计不代表整张网页逐像素相同。
 
 ### 选区外的宽目录文字
 
