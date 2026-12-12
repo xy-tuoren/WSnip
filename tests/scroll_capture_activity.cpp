@@ -72,6 +72,68 @@ void delayed_outline() {
     }
 }
 
+void partial_composition() {
+    // The desktop texture can contain wide strips from different moments.
+    // Use a complete replacement only when the real sampler would request it.
+    for (bool horizontal : {false, true}) {
+        const auto axis = horizontal ? ScrollAxis::Horizontal : ScrollAxis::Vertical;
+        const auto article = horizontal ? scroll_fixture::article(560, 711, 9876)
+                                        : scroll_fixture::article(320, 951, 9876);
+        const Rect viewport = horizontal ? Rect{150, 0, 370, 320} : Rect{16, 0, 304, 560};
+        const Rect box = horizontal ? Rect{0, 16, 220, 304} : Rect{0, 150, 288, 370};
+        const auto selection = scroll_axes(box, axis);
+        const auto orient = [=](const Image& frame) { return horizontal ? transpose(frame) : frame; };
+        const auto verify = [&](int start, int prior_step, int delta, int cut, bool columns, bool trailing) {
+            const auto before = article.crop(viewport.offset(0, start));
+            const auto after = article.crop(viewport.offset(0, start + delta));
+            auto split = before;
+            for (int y = 0; y < before.height(); ++y)
+                for (int x = 0; x < before.width(); ++x)
+                    if (((columns ? x : y) >= cut) == trailing) split.row(y)[x] = after.row(y)[x];
+            ScrollStitcher stitch(axis);
+            stitch.observe_capture(orient(article.crop(viewport.offset(0, start - prior_step))), selection, false);
+            if (prior_step) stitch.observe_capture(orient(before), selection, true);
+            check(stitch.position() == prior_step, "establish the requested direction before a partial composition");
+            auto frame = orient(split);
+            if (stitch.needs_border_resample(frame, selection)) frame = orient(after);
+            const auto observed = stitch.observe_capture(std::move(frame), selection, true);
+            check(observed != ScrollStep::LostOverlap, "a split presentation must not force an automatic rollback");
+            const auto expected = orient(article.crop({viewport.left, start + box.top + std::min(-prior_step, delta),
+                                                        viewport.right, start + box.bottom + std::max(-prior_step, delta)}));
+            if (stitch.position() != prior_step)
+                check(stitch.position() == prior_step + delta && same(stitch.finish(), expected),
+                      "never commit the stale half of a scrolling viewport");
+            stitch.observe_capture(orient(after), selection, true);
+            check(stitch.position() == prior_step + delta && same(stitch.finish(), expected),
+                  "a complete sample must resolve both halves of the viewport");
+        };
+
+        for (bool reverse : {false, true}) for (bool trailing : {false, true}) {
+            const int initial = reverse ? 132 : 0;
+            const int first_step = (reverse ? -1 : 1) * (horizontal ? 30 : 27);
+            for (int y : {box.top + 45, box.bottom - 77, box.top + box.height() / 2})
+                verify(initial, 0, first_step, y, false, trailing);
+            for (int x : {box.width() / 3, box.width() - 43})
+                verify(initial, 0, first_step, x, true, trailing);
+            for (int step : {1, 3, 5, 8})
+                verify(reverse ? 180 + step : 59 + step, reverse ? -21 : 21, reverse ? -step : step,
+                       trailing ? 35 : box.width() - 35, true, trailing);
+        }
+        // A split within the leading or trailing blank line may leave no
+        // visible ink until a few rows inside the crop.
+        if (horizontal) {
+            verify(0, 0, 30, 301, false, false);
+            for (int cut = 21; cut <= 24; ++cut) verify(132, 0, -30, cut, false, true);
+            verify(185, -21, -5, 21, false, true);
+            verify(190, -21, -27, 298, false, false);
+        } else {
+            verify(194, -21, -14, 363, false, false);
+            verify(75, 21, 16, 362, false, false);
+            verify(186, -21, -23, 156, false, true);
+        }
+    }
+}
+
 void partial_border_update() {
     constexpr int width = 320, height = 560, start = 500, delta = 205;
     constexpr Rect strip{0, 238, width, 322};
@@ -116,6 +178,7 @@ void partial_border_update() {
 
 void verify_scroll_capture_activity() {
     partial_border_update();
+    partial_composition();
     delayed_outline();
     using namespace wsnip;
     const auto page = scroll_fixture::article(260, 1300, 6341);
