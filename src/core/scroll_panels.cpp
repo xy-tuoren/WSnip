@@ -615,13 +615,23 @@ std::optional<PanelInsets> ScrollPanels::context_insets(const Image& capture, Re
         if (panel.first > first || panel.end < end) return {}; // The viewport crosses the end of the directory.
         const auto& anchor = *panel.anchor;
         const Rect area{anchor.x, selection.top, anchor.x + anchor.pixels.width(), selection.bottom};
-        if (!visible_panel_background(capture, area, anchor.fill)) return {};
+        // A button may cover the selected rows. An exact copy of the
+        // already verified panel is sufficient, including the button.
+        const auto matches = [&] {
+            if (area.height() != anchor.pixels.height()) return false;
+            for (int y = 0; y < area.height(); ++y) {
+                const auto* row = capture.row(area.top + y) + area.left;
+                if (!std::equal(row, row + area.width(), anchor.pixels.row(y))) return false;
+            }
+            return true;
+        };
+        if (!matches() && !visible_panel_background(capture, area, anchor.fill)) return {};
     }
     return insets(capture.width(), first, end);
 }
 
 void ScrollPanels::observe_context(const Frame& previous, const Frame& current, Margins fixed, int previous_position, int position,
-                                   std::optional<int> new_head, PanelInsets verified, BoundaryRows boundary) {
+                                   std::optional<int> new_head, PanelInsets verified, PanelColors background, BoundaryRows boundary) {
     clear_candidates();
     const int width = previous.image.width(), bottom = previous.image.height() - fixed.bottom;
     const int top = previous_position + fixed.top;
@@ -632,7 +642,8 @@ void ScrollPanels::observe_context(const Frame& previous, const Frame& current, 
         if (!panel.anchor) {
             const int x = side == 0 ? 0 : width - columns;
             auto pixels = previous.image.crop({x, fixed.top, x + columns, bottom});
-            auto fill = panel_background(pixels, pixels.bounds());
+            auto fill = background[side] ? std::vector<uint32_t>(columns, *background[side])
+                                         : panel_background(pixels, pixels.bounds());
             const auto paint_height = directory_paint_height(pixels, fill, x, width, panel_row(boundary.previous, x));
             panel = {std::make_shared<const Anchor>(Anchor{x, top, std::move(pixels), std::move(fill), 0, paint_height}),
                      top, previous_position + bottom, {}, 0};

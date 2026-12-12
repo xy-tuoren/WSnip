@@ -89,6 +89,7 @@ struct ContextTravel {
     Image extension; // Complete added rows when a screen-fixed texture needs a continuous phase.
     PanelInsets gutters{};
     bool original_phase{};
+    PanelColors background{};
 };
 
 std::vector<uint64_t> context_landmarks(const ContextRows& image, Rect body);

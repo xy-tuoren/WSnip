@@ -62,10 +62,30 @@ int stationary_width(const ContextRows& anchor, const ContextRows& incoming, int
     return limit;
 }
 
+// A stationary floating control can fill most of the crop, so its own
+// color would win a vote for the background. The complete strip has already
+// been compared in both frames. Require the same uninterrupted, solid margin
+// for a whole crop outside the button and on both sides of it in the crop.
+std::optional<uint32_t> exposed_background(const ContextRows& anchor, Rect area, int top, int end) {
+    if (area.width() < 8 || area.width() > anchor.width() / 4 || end - top < area.height() * 2) return {};
+    const auto color = anchor.row(area.top)[area.left];
+    int clear = 0, run = 0, longest = 0;
+    for (int y = top; y < end; ++y) {
+        const auto* row = anchor.row(y);
+        if (row[area.left] != color || row[area.right - 1] != color) return {};
+        const bool blank = std::equal(row + area.left, row + area.right - 1, row + area.left + 1);
+        if (blank) ++clear;
+        if (blank && (y < area.top || y >= area.bottom)) longest = std::max(longest, ++run);
+        else run = 0;
+    }
+    if (clear * 2 <= end - top || longest < area.height()) return {};
+    return color;
+}
+
 // Navigation can share the article's background and have no vertical rule.
 // Prefer the rule when visible. Otherwise keep only the proven stationary band.
 std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows& incoming, Rect selected,
-                                   int top, int end, int known, bool right) {
+                                   int top, int end, int known, bool right, std::optional<uint32_t>* background = nullptr) {
     const int w = anchor.width();
     if (known < 0 || known > w * 2 / 5) return {};
     int still = stationary_width(anchor, incoming, top, end, known ? known : w * 2 / 5, right);
@@ -88,6 +108,10 @@ std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows&
     if (const auto border = panel_separator(anchor.source, first, last, top + anchor.top, end + anchor.top)) still = right ? w - *border : *border;
     const int x = right ? w - still : 0;
     const Rect area{x, selected.top + anchor.top, x + still, selected.bottom + anchor.top};
+    if (background) {
+        *background = exposed_background(anchor, area.offset(0, -anchor.top), top, end);
+        if (*background) return still;
+    }
     if (!visible_panel_background(anchor.source, area, panel_background(anchor.source, area))) return {};
     return still;
 }
@@ -438,12 +462,13 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
         return true;
     };
     PanelInsets panels;
+    PanelColors background{};
     if (known.left || known.right || !matches(0, w)) {
         // Only pixels between the horizontal bars can belong to a directory.
         // Require that full strip to be stationary, including the join.
         const int top = std::min(body.top, begin - distance), bottom = std::max(body.bottom, end);
-        const auto left = fixed_directory(anchor, incoming, body, top, bottom, known.left, false);
-        const auto right = fixed_directory(anchor, incoming, body, top, bottom, known.right, true);
+        const auto left = fixed_directory(anchor, incoming, body, top, bottom, known.left, false, &background[0]);
+        const auto right = fixed_directory(anchor, incoming, body, top, bottom, known.right, true, &background[1]);
         if (!left || !right || (!*left && !*right) || (*left + *right) * 2 >= w || !matches(*left, w - *right)) return {};
         // A line of text can look like a header when the first step is small.
         // A bar which repainted (e.g. a translucent toolbar) still needs a
@@ -475,7 +500,9 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
         }
         panels = {*left, *right};
     }
-    return ContextTravel{dy, panels, context_gap(anchor, incoming, body, dy, last), {}};
+    ContextTravel result{dy, panels, context_gap(anchor, incoming, body, dy, last), {}};
+    result.background = background;
+    return result;
 }
 
 std::optional<ContextBarTravel> context_bar_travel(const ContextView& previous, const ContextRows& incoming, Margins fixed,

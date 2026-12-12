@@ -38,6 +38,9 @@ struct PanelGap {
 };
 using PanelGaps = std::array<std::optional<PanelGap>, 2>;
 
+// Solid colors observed beyond a short crop when a button covers the margin.
+using PanelColors = std::array<std::optional<uint32_t>, 2>;
+
 struct PanelInsets {
     int left{};
     int right{};

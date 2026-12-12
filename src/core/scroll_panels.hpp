@@ -60,7 +60,7 @@ public:
                  BoundaryRows boundary);
     std::optional<PanelInsets> context_insets(const Image& capture, Rect selection, int first) const;
     void observe_context(const Frame& previous, const Frame& current, Margins fixed, int previous_position, int position,
-                         std::optional<int> new_head, PanelInsets verified, BoundaryRows boundary);
+                         std::optional<int> new_head, PanelInsets verified, PanelColors background, BoundaryRows boundary);
     PanelInsets insets(int width, int first, int end) const;
     PanelInsets repair_insets(int width, int first, int end) const;
     std::array<Row, 2> rows(int y, int body_top) const;

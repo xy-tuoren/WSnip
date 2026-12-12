@@ -219,6 +219,40 @@ void bars_with_directories() {
     }
 }
 
+void button_across_directory() {
+    using Page = scroll_fixture::ToolbarDirectoryPage;
+    for (bool header : {false, true}) for (bool reverse : {false, true}) for (bool left : {false, true}) {
+        const Page page(header, reverse, true);
+        const auto orient = [left](Image image) {
+            if (left) image.flip_horizontal();
+            return image;
+        };
+        ScrollStitcher stitch;
+        stitch.ingest_capture(orient(page.frame(page.offset(0))), page.selection);
+        for (int offset : {page.first_step, page.travel}) {
+            const auto step = stitch.ingest_capture(orient(page.frame(page.offset(offset))), page.selection);
+            check(step == ScrollStep::Extended && stitch.position() == (reverse ? -offset : offset),
+                  "a button covering the short crop can use stationary background witnessed outside it");
+            const auto output = stitch.finish(), wanted = orient(page.expected(offset));
+            check(output.bounds() == wanted.bounds() &&
+                  std::equal(output.pixels().begin(), output.pixels().end(), wanted.pixels().begin()),
+                  "a button over the right or left margin leaves one copy and no colored stripe");
+        }
+        const auto covered = [&](int position) {
+            auto image = page.frame(position);
+            for (int y = Page::edge; y < Page::height - Page::edge; ++y) {
+                if (y >= page.first_row() && y < page.last_row()) continue;
+                image.row(y)[Page::width - Page::rail / 2] = 0xff7f8f9fu;
+            }
+            return orient(std::move(image));
+        };
+        ScrollStitcher uncertain;
+        uncertain.ingest_capture(covered(page.offset(0)), page.selection);
+        check(uncertain.ingest_capture(covered(page.offset(page.first_step)), page.selection) == ScrollStep::LostOverlap &&
+              !uncertain.can_undo(), "never infer a solid background across a persistent contrasting rule");
+    }
+}
+
 void directory_beside_blank_rows() {
     constexpr int w = 384, h = 512, rail = 76, step = 48, jump = 188;
     constexpr Rect selected{0, 160, w, 296};
@@ -314,6 +348,7 @@ void verify_scroll_motion() {
     repeated_viewport();
     steady_steps();
     bars_with_directories();
+    button_across_directory();
     directory_beside_blank_rows();
     repeated_ink();
     context_keys();

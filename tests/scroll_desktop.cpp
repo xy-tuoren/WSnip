@@ -327,6 +327,10 @@ void run_fixed_bar_flings(HWND window, Article& article, Point origin) {
         verify(page, page.first_step + jump, down ? "header" : "footer");
         const scroll_fixture::ToolbarDirectoryPage rails(down, !down);
         verify(rails, rails.travel, down ? "header and directories" : "footer and directories");
+        if (!down) {
+            const scroll_fixture::ToolbarDirectoryPage button(false, true, true);
+            verify(button, button.travel, "footer, directory and floating button");
+        }
     }
 }
 

@@ -2,6 +2,8 @@
 
 #include "scroll_article_fixture.hpp"
 
+#include <cstdlib>
+
 namespace scroll_fixture {
 // The two selected strips share a short repeated row group. Independently
 // changing bars obstruct the opposite end of the expanded capture.
@@ -93,12 +95,12 @@ inline wsnip::Image test_texture(int width, int height) {
 struct ToolbarDirectoryPage {
     static constexpr int width = 320, height = 512, edge = 64, rail = 56, first_step = 206, travel = 341;
     static constexpr uint32_t paper = 0xffe4e7eau;
-    const bool header, reverse;
+    const bool header, reverse, button;
     const wsnip::Rect selection;
 
-    ToolbarDirectoryPage(bool at_top, bool upward)
-        : header(at_top), reverse(upward), selection(header ? wsnip::Rect{0, 16, width, 160}
-                                                       : wsnip::Rect{0, height - 160, width, height - 16}) {}
+    ToolbarDirectoryPage(bool at_top, bool upward, bool floating = false)
+        : header(at_top), reverse(upward), button(floating),
+          selection(header ? wsnip::Rect{0, 16, width, 160} : wsnip::Rect{0, height - 160, width, height - 16}) {}
     int first_row() const { return header ? edge : selection.top; }
     int last_row() const { return header ? selection.bottom : height - edge; }
     int offset(int distance) const { return reverse ? travel - distance : distance; }
@@ -121,6 +123,14 @@ private:
             for (int x : {0, width - rail}) {
                 std::fill_n(image.row(y) + x, rail, paper);
                 if (y >= last_row() && y < last_row() + extra) continue;
+                if (button && x) {
+                    const int distance = std::abs(source - (first_row() + last_row()) / 2);
+                    if (distance < 44) {
+                        const int pad = 8 + distance / 3;
+                        std::fill_n(image.row(y) + x + pad, rail - 2 * pad, 0xff307be5u);
+                    }
+                    continue;
+                }
                 if (source % 16 >= 5 && source % 16 < 10)
                     std::copy_n(page.row(source) + x + 6, rail - 12, image.row(y) + x + 6);
             }
