@@ -5,6 +5,7 @@
 #include <mmsystem.h>
 #include <dwmapi.h>
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <numbers>
 #include <thread>
@@ -79,6 +80,53 @@ double amplitude(const std::vector<int16_t>& pcm, int frequency, bool second) {
     }
     return blocks?total/blocks:0;
 }
+// This process is started only in the isolated VM with no hardware inputs.
+// Compare the synthetic device against a separate WinMM client through
+// the same normal runs. Never persist a reference buffer.
+struct VirtualReference {
+    HWAVEIN stream{};
+    WAVEHDR header{};
+    std::vector<int16_t> storage;
+    DWORD from{};
+    void start() {
+        WAVEFORMATEX format{WAVE_FORMAT_PCM,2,48000,192000,4,16,0};
+        storage.resize(48000 * 2 * 90);
+        header.lpData=reinterpret_cast<char*>(storage.data());
+        header.dwBufferLength=static_cast<DWORD>(storage.size()*2);
+        check(waveInOpen(&stream,WAVE_MAPPER,&format,0,0,CALLBACK_NULL)==MMSYSERR_NOERROR,"synthetic reference open");
+        check(waveInPrepareHeader(stream,&header,sizeof(header))==MMSYSERR_NOERROR,"synthetic reference prepare");
+        check(waveInAddBuffer(stream,&header,sizeof(header))==MMSYSERR_NOERROR,"synthetic reference queue");
+        check(waveInStart(stream)==MMSYSERR_NOERROR,"synthetic reference start");
+    }
+    DWORD position() {
+        MMTIME t{}; t.wType=TIME_SAMPLES;
+        check(waveInGetPosition(stream,&t,sizeof(t))==MMSYSERR_NOERROR&&t.wType==TIME_SAMPLES,"virtual sample position");
+        return t.u.sample;
+    }
+    struct Part { DWORD begin,end; };
+    std::vector<Part> ranges;
+    void mark(bool end) {
+        if (!stream) return;
+        if (!end) from=position(); else ranges.push_back({from,position()});
+    }
+    void stop() {
+        if (!stream) return;
+        check(waveInReset(stream)==MMSYSERR_NOERROR,"stop virtual comparison");
+        const DWORD frames=header.dwBytesRecorded/4;
+        check(waveInUnprepareHeader(stream,&header,sizeof(header))==MMSYSERR_NOERROR,"unprepare virtual comparison");
+        waveInClose(stream);stream=nullptr;
+        int n=0;
+        for (const auto& range:ranges) {
+            check(range.end<=frames&&range.end>range.begin,"comparison samples present");
+            const std::vector<int16_t> part(storage.begin()+range.begin*2,storage.begin()+range.end*2);
+            std::printf("Independent %d frames=%zu tone1450=%.2f noise2050=%.2f second1450=%.2f zeros=%d\n",
+                ++n,part.size()/2,amplitude(part,1450,false),amplitude(part,2050,false),amplitude(part,1450,true),
+                static_cast<int>(std::count(part.begin(),part.end(),int16_t{0})));
+        }
+        storage.clear();
+    }
+    ~VirtualReference() { if (stream) { waveInReset(stream);waveInUnprepareHeader(stream,&header,sizeof(header));waveInClose(stream); } }
+} reference;
 struct Scratch {
     std::filesystem::path path;
     ~Scratch(){std::error_code ec;std::filesystem::remove(path,ec);}
@@ -100,7 +148,7 @@ void verify(HWND window, RecordingAudio audio) {
     pump(12000,true);
     std::printf("Started fault=%d\n",fault);std::fflush(stdout);
     const int active = fault ? 3250 : 1650;
-    pump(active);
+    reference.mark(false);pump(active);reference.mark(true);
     const auto alert1 = worker.interrupted_audio();
     std::printf("Pause fault=%d alert=%d\n",fault,int(alert1));std::fflush(stdout);
     worker.pause(true);
@@ -108,7 +156,7 @@ void verify(HWND window, RecordingAudio audio) {
     pump(650);
     check(worker.elapsed()==paused,"pause elapsed during pause");
     worker.pause(false);
-    pump(active);
+    reference.mark(false);pump(active);reference.mark(true);
     const auto alert2 = worker.interrupted_audio();
     std::printf("Finish fault=%d alert=%d\n",fault,int(alert2));std::fflush(stdout);
     worker.finish();
@@ -165,7 +213,12 @@ void verify(HWND window, RecordingAudio audio) {
 }
 int main(int argc,char** argv) {
     int group=argc==2?std::atoi(argv[1]):0;
-    if(group<1||group>5)return 2;
+    if(group<1||group>7)return 2;
+    wchar_t machine[48]{};
+    DWORD count=48;
+    if (!GetComputerNameW(machine,&count)||lstrcmpiW(machine,L"WSnip-QA"))return 77;
+    const bool independent=group>=6;
+    if(independent)group-=2;
     if (!GetEnvironmentVariableW(L"WSNIP_VM_SYNTHESIZED_INPUT",nullptr,0))return 77;
     virtual_test::synthetic_only=true;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -179,7 +232,7 @@ int main(int argc,char** argv) {
         const auto hwnd=CreateWindowExW(WS_EX_TOPMOST,cls.lpszClassName,L"Synthetic test",WS_VISIBLE|WS_POPUP,
                       105,105,410,280,nullptr,nullptr,cls.hInstance,nullptr);
         check(hwnd!=nullptr,"create pattern");UpdateWindow(hwnd);DwmFlush();
-        Speaker tone;tone.play();pump(1000);
+        Speaker tone;tone.play();if(independent)reference.start();pump(1000);
         const int first=group==1?8:group==2?11:group==3?14:group==4?0:4;
         const int last=group==1?11:group==2?14:group==3?16:group==4?4:8;
         for(int run=first; run<last;++run){
@@ -193,6 +246,7 @@ int main(int argc,char** argv) {
             catch(const std::exception& e){std::printf("Mode %d failed: %s\n",int(mode),e.what());++errors;}
             std::fflush(stdout);
         }
+        reference.stop();
         DestroyWindow(hwnd);
     }catch(const std::exception& e){std::printf("Error: %s\n",e.what());++errors;}
     CoUninitialize();

@@ -139,6 +139,7 @@ try {
     if (!$cases) { throw 'No tests in payload' }
     Write-Report 'Running in the default desktop of the isolated offline guest.'
     $results = [ordered]@{}
+    if ($env:COMPUTERNAME -ne 'WSnip-QA' -or $env:USERNAME -ne 'WSnipQA') { throw 'This fixture needs the isolated guest.' }
     $env:WSNIP_VM_SYNTHESIZED_INPUT = '1'
     $ordered = @($cases)
     Write-Report "Virtual audio Windows service=$((Get-Service Audiosrv).Status)"
