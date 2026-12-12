@@ -222,11 +222,24 @@ void user_wheel(bool horizontal, int forward) {
     // thread pumping its queue while a separate sender simulates the wheel.
     const auto desktop = GetThreadDesktop(GetCurrentThreadId());
     std::atomic<int> sent{-1};
+    DWORD failure = ERROR_SUCCESS;
     std::jthread injection([&] {
-        sent.store(SetThreadDesktop(desktop) ? static_cast<int>(SendInput(1, &input, sizeof(input))) : 0);
+        if (GetThreadDesktop(GetCurrentThreadId()) != desktop && !SetThreadDesktop(desktop)) {
+            failure = GetLastError();
+            sent.store(0);
+            return;
+        }
+        SetLastError(ERROR_SUCCESS);
+        const auto delivered = SendInput(1, &input, sizeof(input));
+        if (!delivered) failure = GetLastError();
+        sent.store(static_cast<int>(delivered));
     });
-    require(await([&] { return sent.load() >= 0; }, 1800) && sent.load() == 1,
-            "deliver an external wheel while the foreground thread pumps messages");
+    if (!await([&] { return sent.load() >= 0; }, 1800) || sent.load() != 1) {
+        const int result = sent.load();
+        std::fprintf(stderr, "Wheel delivery: result %d, error %lu, horizontal %d\n",
+                     result, result < 0 ? ERROR_TIMEOUT : failure, horizontal);
+        throw std::runtime_error("deliver an external wheel while the foreground thread pumps messages");
+    }
 }
 
 void point_at_article(HWND window) {
@@ -386,7 +399,7 @@ void run(HWND window, Article& article, Rect selected) {
         move_to(window, article, origin + travel);
     };
     move(205);
-    if (!await([&] { return IsWindowEnabled(undo); }, 1800)) {
+    if (!await([&] { return IsWindowEnabled(undo) && shot.viewport_position() == 205; }, 1800)) {
         const char* layout = article.borderless ? "borderless directories" : article.directories ? "fixed directories" :
                              article.tiled ? "striped margins" : "plain article";
         wchar_t status[256]{};
@@ -395,9 +408,15 @@ void run(HWND window, Article& article, Rect selected) {
         throw std::runtime_error("first fling greater than the selected height was not stitched");
     }
     SendMessageW(undo, BM_CLICK, 0, 0);
-    pump(200);
-    require(!IsWindowEnabled(undo), "one undo restores the entire starting selection");
-    for (int travel : {0, 205, 278, 388, 278, 112, -52, -190}) move(travel);
+    require(await([&] { return !IsWindowEnabled(undo) && shot.viewport_position() == 0; }, 1800),
+            "one undo restores the entire starting selection");
+    for (int travel : {0, 205, 278, 388, 278, 112, -52, -190}) {
+        move(travel);
+        if (!await([&] { return shot.viewport_position() == travel; }, 1800)) {
+            std::fprintf(stderr, "Scroll after undo: expected %d, aligned %d\n", travel, shot.viewport_position());
+            throw std::runtime_error("show each short selection in the preview before the next gesture");
+        }
+    }
     const auto result = pin(shot, article, selected);
     auto expected = article.pixels.crop({0, origin + selection_top - 190, width, origin + selection_top + 84 + 388});
     if (article.directories) {
@@ -467,7 +486,8 @@ void run_playback(HWND window, Article& article, Point corner, Rect area, int tr
     }
     article.phase = 41;
     move_to(window, article, article.position + travel);
-    require(IsWindowEnabled(undo), "capture the scroll beside the tall animation");
+    require(await([&] { return IsWindowEnabled(undo) && shot.viewport_position() == travel; }, 1800),
+            "capture the scroll beside the tall animation");
     const auto result = pin(shot, article, selected);
     Image expected(width, selection_height + std::abs(travel));
     const auto incoming = article.view().crop(local);
@@ -1286,7 +1306,9 @@ int main(int argc, char** argv) {
             for (auto wheel : {WheelPage::Smooth, WheelPage::Detents, WheelPage::PageJump, WheelPage::Split})
                 run_automatic(window, article, {x, y}, wheel, wheel == WheelPage::Detents);
         } else {
-            pump(120);
+            // Match every subsequent test: finish the first WM_PAINT and
+            // desktop composition before WSnip captures this new window.
+            repaint(window);
             const int top = y + (height - 84) / 2;
             run(window, article, {x, top, x + width, top + 84});
             article.position = 500;

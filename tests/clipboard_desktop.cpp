@@ -202,7 +202,9 @@ void verify(HWND host) {
             "New clipboard content survives later focus changes");
 
     require(clipboard.copy(host, source) && has_path(), "Copy while a terminal is already active");
-    require(OpenClipboard(host), "Simulate a clipboard reader holding its lock");
+    // An external reader can still be releasing the freshly copied item.
+    // Wait for the test to own the lock before exercising the retry path.
+    require(await([&] { return OpenClipboard(host) != FALSE; }, 300), "Simulate a clipboard reader holding its lock");
     clipboard.set_adaptive(false);
     CloseClipboard();
     require(await([] { return !has_path(); }), "Retry a format change after another window releases the clipboard");
