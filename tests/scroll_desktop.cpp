@@ -443,6 +443,8 @@ void run_first_fling_directory(HWND window, Article& article, Point origin) {
     article.position = 0;
     article.custom_scroll_end = page.jump + page.next;
     article.custom_frame = [page](int offset) { return page.frame(offset, std::min(offset, page.lag)); };
+    require(SetWindowPos(window, nullptr, origin.x, origin.y, page.width, page.height, SWP_NOZORDER | SWP_NOACTIVATE),
+            "restore the full client area before capturing a centered strip");
     repaint(window);
     point_at_article(window);
     const auto selected = page.selected.offset(origin.x, origin.y);
