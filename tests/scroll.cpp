@@ -261,6 +261,8 @@ void short_selection_context() {
     const auto selected = region.offset(-capture.left, -capture.top);
     require(capture == Rect{-700, -161, -380, 361} && selected.height() == 84,
             "a short strip expands within its client on a negative-coordinate monitor");
+    require(scroll_context_capture({58, -700, 142, -380}, {-200, -800, 400, -160}, 96, ScrollAxis::Horizontal) ==
+            Rect{-161, -700, 361, -380}, "horizontal context grows along X only, including on a monitor above the primary");
     const Rect tall{-700, -150, -380, 270};
     require(scroll_context_capture(tall, client, 96) == tall && scroll_context_capture(tall, client, 144) != tall,
             "context height threshold uses monitor DIP");
@@ -721,9 +723,28 @@ void short_selection_page_ends() {
                 "stop the extension before new covering pixels outside the selection");
 
     ScrollStitcher horizontal(ScrollAxis::Horizontal);
-    horizontal.ingest_capture(transpose(page.pixels.crop({0, 0, width, 240})), {40, 0, 124, width});
-    horizontal.ingest_capture(transpose(page.pixels.crop({0, 30, width, 270})), {40, 0, 124, width});
-    require(!horizontal.edge_mark(ScrollEdge::End) && horizontal.output_size() == Point{114, width}, "horizontal captures use just the selection");
+    const auto columns = scroll_axes(selected, ScrollAxis::Horizontal);
+    const auto slide = [&](int offset) { return horizontal.ingest_capture(transpose(page.frame(offset)), columns); };
+    require(slide(140) == ScrollStep::Started, "open a horizontal narrow crop");
+    auto obstructed = transpose(page.frame(0));
+    obstructed.row(58)[selected.bottom + 12] ^= 0x33;
+    require(horizontal.ingest_capture(std::move(obstructed), columns) == ScrollStep::LostOverlap &&
+            !horizontal.can_undo(), "fixed rails never excuse a changed pixel in the gap");
+    require(slide(0) == ScrollStep::Extended && horizontal.position() == -140,
+            "a leftward jump longer than the selection uses the neighboring columns");
+    check_image(horizontal.finish(), transpose(page.pixels.crop({0, selected.top - top, width, 140 + selected.bottom - top})),
+                "unconfirmed left edge preserves the exact crop");
+    require(confirm(horizontal, ScrollEdge::Start), "confirm the left edge");
+    const auto left = horizontal.preview(width, document);
+    require(left.viewport == Rect{selected.top - top, 0, selected.bottom - top, width}, "left padding offsets the preview locator");
+    for (int x = 40; x < page.end(); x += 40) slide(x);
+    require(slide(page.end()) == ScrollStep::Extended && confirm(horizontal, ScrollEdge::End),
+            "cross the origin and confirm the right edge");
+    check_image(horizontal.finish(), transpose(page.pixels), "exclude both fixed rails in horizontal export");
+    check_image(horizontal.preview(width, document).image, transpose(page.pixels), "full horizontal preview matches export");
+    require(horizontal.undo() && !horizontal.reached_edge(), "undo the final right extension");
+    check_image(horizontal.finish(), transpose(page.pixels.crop({0, 0, width, (page.end() - 1) / 40 * 40 + selected.bottom - top})),
+                "undo preserves the independent left edge");
 }
 
 void fast_scroll_beside_directories() {

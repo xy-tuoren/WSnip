@@ -695,6 +695,58 @@ void run_foldback_directory(HWND window, Article& article, Point corner, const P
     std::printf("%s: %d x %d pin, zero differing pixels\n", label, actual.width(), actual.height());
 }
 
+void run_column_end(HWND window, Article& article, Point origin, bool left, bool automatic) {
+    constexpr int rail = 32, right_rail = 36, travel = 160, body = width - rail - right_rail;
+    constexpr Rect strip{118, 150, 202, 370};
+    const Rect selected = strip.offset(origin.x, origin.y);
+    article = {};
+    article.horizontal = true;
+    article.wheel = WheelPage::Smooth;
+    article.scroll_end = travel;
+    article.position = left ? travel : 0;
+    article.pixels = Image(body + travel, height);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < article.pixels.width(); ++x)
+            article.pixels.row(y)[x] = 0xff000000u | ((0xbb7c32u + x * 2677u + y * 5531u) & 0xffffffu);
+    article.custom_frame = [&article](int x) {
+        Image frame(width, height, 0xff526070);
+        for (int y = 0; y < height; ++y)
+            std::copy_n(article.pixels.row(y) + x, body, frame.row(y) + rail);
+        return frame;
+    };
+    repaint(window);
+    point_at_article(window);
+    Preferences prefs;
+    prefs.language = left ? Language::Chinese : Language::English;
+    LongShot shot(window, selected, prefs);
+    const auto [auto_button, undo] = open_capture(shot, left);
+    const auto axis = FindWindowExW(shot.window(), nullptr, L"BUTTON", left ? L"纵向" : L"Vertical");
+    require(axis != nullptr, "switch to horizontal capture");
+    SendMessageW(axis, BM_CLICK, 0, 0);
+    require(await([&] { return IsWindowEnabled(auto_button); }, 4000), "sample the first horizontal band");
+    const auto reached = [&] { return status_starts_with(shot.window(), left ? L"已滚动到最左侧 · " : L"Right edge · "); };
+    move_to(window, article, left ? travel - 112 : 112);
+    require(await([&] { return IsWindowEnabled(undo); }, 1500), "bridge a jump wider than the 84-pixel crop");
+    if (automatic) {
+        SendMessageW(auto_button, BM_CLICK, 0, 0);
+    } else {
+        move_to(window, article, left ? 0 : travel);
+        pump(440);
+        require(!reached(), "reaching the last column alone keeps the crop");
+        user_wheel(true, left ? -WHEEL_DELTA : WHEEL_DELTA);
+    }
+    require(await(reached, automatic ? 10000 : 2000) && article.position == (left ? 0 : travel),
+            "confirm the correct horizontal page edge");
+    const auto result = pin(shot, article, selected);
+    const auto expected = article.pixels.crop({left ? 0 : strip.left - rail, strip.top,
+        left ? travel + strip.right - rail : body + travel, strip.bottom});
+    require(result.bounds() == expected.bounds() &&
+            std::equal(result.pixels().begin(), result.pixels().end(), expected.pixels().begin()),
+            "the pin contains the verified outer columns without either fixed rail");
+    std::printf("%s %s edge, 112 px first jump: %d x %d, zero differing pixels\n",
+                automatic ? "Automatic" : "Manual", left ? "left" : "right", result.width(), result.height());
+}
+
 void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
     // Exercise ignored gestures while the page still has room to move. At the end,
     // Auto is allowed to stop during delayed input delivery on the test machine.
@@ -819,7 +871,9 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         verify_takeover(shot, article, automatic);
         require(screen_cursor() == landing, "leave the parked pointer with the source when the user takes over");
     } else {
-        require(await([&] { return status_starts_with(shot.window(), L"End of page"); }, 16000), "stop at the end of the test page");
+        require(await([&] { return status_starts_with(shot.window(), L"End of page") ||
+                              (horizontal && status_starts_with(shot.window(), L"Right edge")); }, 16000),
+                "stop at the end of the test page");
         if (remembered || split) require(screen_cursor() == original, "return an untouched pointer to the Auto button at page end");
         if (wheel == WheelPage::Smooth) require(screen_cursor() == landing, "leaving and returning to the landing point gives the pointer to the user");
         require(article.position == article.scroll_end && !article.wrong_axis && article.partial > 0, "reach the actual document end on the requested axis");
@@ -850,7 +904,11 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     if (article.horizontal) { span.left += article.lowest; span.right += article.scroll_end; }
     else { span.top += article.lowest; span.bottom += article.scroll_end; }
     const auto actual = pin(shot, article, region);
-    if (!article.horizontal && wheel != WheelPage::Takeover) {
+    if (article.horizontal && wheel != WheelPage::Takeover) {
+        require(actual.width() >= span.width() && actual.width() <= span.width() + width - local.right,
+                "automatic right padding is bounded by the visible context");
+        span.right = span.left + actual.width();
+    } else if (!article.horizontal && wheel != WheelPage::Takeover) {
         // The tests for direction, recovery and focus also reach the page end.
         // Verify the full crop and any eligible rows at its tail. --page-ends
         // tests the exact extent with a fixed composer and a known last row.
@@ -918,6 +976,9 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--edge-fling") {
             for (bool near_bottom : {true, false}) run_edge_fling(window, article, {x, y}, near_bottom);
             run_fixed_bar_flings(window, article, {x, y});
+        } else if (argc == 2 && std::string_view(argv[1]) == "--column-ends") {
+            for (bool left : {false, true}) run_column_end(window, article, {x, y}, left, false);
+            run_column_end(window, article, {x, y}, false, true);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
             for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted,
                                     PageEnd::Rebound, PageEnd::EarlyRebound})

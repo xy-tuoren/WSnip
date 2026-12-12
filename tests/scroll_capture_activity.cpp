@@ -20,9 +20,8 @@ void verify_scroll_capture_activity() {
     for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
         const auto orient = [&](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
         for (int band : {0, 1, 2}) {
-            if (band && axis == ScrollAxis::Horizontal) continue; // The Windows context capture expands vertically only.
             const Rect rows = band ? Rect{0, 136, 260, 220} : Rect{0, 0, 260, 340};
-            const auto selected = axis == ScrollAxis::Vertical ? rows : Rect{0, 0, rows.height(), rows.width()};
+            const auto selected = scroll_axes(rows, axis);
             const auto viewport = [&](const Image& source, int offset) {
                 auto image = source.crop({0, offset, 260, offset + 340});
                 if (band == 2) // Fixed app chrome above and below the selected web content.

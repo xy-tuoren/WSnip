@@ -32,7 +32,8 @@ public:
     void start(HWND recipient, HWND source, Rect region, int preview_cross, int preview_length);
     void change_axis(ScrollAxis axis, int preview_cross, int preview_length);
     void observe_input(HRAWINPUT input) { activity_.observe(input); }
-    void observe_wheel(int delta, bool vertical);
+    // Positive delta points toward the top or left. Modified gestures count only as activity.
+    void observe_wheel(int delta, bool unmodified);
     void confirm_auto_edge(ScrollEdge edge, int position);
     void automatic(bool on) { activity_.automatic(on); }
     void undo();

@@ -50,8 +50,8 @@ std::optional<ScrollStep> ScrollStitcher::observe_capture(Image frame, Rect sele
         return ingest_capture(std::move(frame), selected);
     }
     const Image* anchor = nullptr;
-    const bool transposed = axis_ == ScrollAxis::Horizontal && !context_;
-    if (context_ && context_->selection == selected) anchor = &context_->image;
+    const bool transposed = axis_ == ScrollAxis::Horizontal;
+    if (context_ && context_->selection == scroll_axes(selected, axis_)) anchor = &context_->image;
     else if (!context_ && selected == frame.bounds()) anchor = &previous_->image;
     const auto at_anchor = [&] { return anchor && matches(*anchor, frame, frame.bounds(), {}, transposed); };
 

@@ -5,7 +5,9 @@
 #include <cstring>
 
 namespace wsnip {
-Rect scroll_context_capture(Rect selection, Rect bounds, int dpi) {
+Rect scroll_context_capture(Rect selection, Rect bounds, int dpi, ScrollAxis axis) {
+    if (axis == ScrollAxis::Horizontal)
+        return scroll_axes(scroll_context_capture(scroll_axes(selection, axis), scroll_axes(bounds, axis), dpi), axis);
     if (dpi < 48 || dpi > 768 || selection.width() < 32 || selection.height() < 48 || bounds.empty() ||
         selection.height() * 96ll >= 400ll * dpi) return selection;
     const int slack_x = std::min(16 * dpi / 96, selection.width() / 10);
@@ -141,7 +143,16 @@ bool confirms(const Image& earlier, const Image& later, Rect selection, int dist
 std::optional<int> context_displacement(const Image& anchor, const Image& incoming, Rect body, bool allow_edge_fling,
                                         std::optional<Rect> visible_body = {}) {
     const int h = anchor.height();
-    const auto visible = visible_body.value_or(anchor.bounds());
+    auto moving = visible_body.value_or(anchor.bounds());
+    // A fixed rail beyond a narrow crop can cover part of the overlap on a large jump.
+    // Trim identical outer rows only. The gap and both selections must still have witnesses.
+    if (!visible_body && allow_edge_fling) {
+        const auto stationary = [&](int y) {
+            return !std::memcmp(anchor.row(y), incoming.row(y), static_cast<size_t>(anchor.width()) * sizeof(uint32_t));
+        };
+        while (moving.top < body.top && stationary(moving.top)) ++moving.top;
+        while (moving.bottom > body.bottom && stationary(moving.bottom - 1)) --moving.bottom;
+    }
     const auto a = context_landmarks(anchor, body), b = context_landmarks(incoming, body);
     std::vector<int> votes(2 * h - 1);
     // At least one feature of the selected strip must identify the displacement.
@@ -167,6 +178,9 @@ std::optional<int> context_displacement(const Image& anchor, const Image& incomi
             continue;
         }
         const int distance = std::abs(dy);
+        // Keep the original one-sided edge-fling check if a selection left the moving band.
+        const bool shared = moving.top + distance < body.bottom && body.top + distance < moving.bottom;
+        const Rect visible = shared || visible_body ? moving : anchor.bounds();
         int top = std::max(body.top, visible.top + distance), end = std::min(body.bottom + distance, visible.bottom);
         if (visible_body) {
             const int outside_above = std::max(0, body.top + distance - top);

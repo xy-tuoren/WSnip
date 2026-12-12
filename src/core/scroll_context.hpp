@@ -1,14 +1,20 @@
 #pragma once
 
 #include "core/scroll_match.hpp"
+#include "core/scroll_types.hpp"
 
 #include <memory>
 #include <optional>
 
 namespace wsnip {
 
-// Screen coordinates in physical pixels. Only the vertical extent can grow.
-Rect scroll_context_capture(Rect selection, Rect client_on_monitor, int dpi);
+// Swap axes without reversing the scrolling direction, including on negative-coordinate monitors.
+constexpr Rect scroll_axes(Rect box, ScrollAxis axis) {
+    return axis == ScrollAxis::Horizontal ? Rect{box.top, box.left, box.bottom, box.right} : box;
+}
+
+// Screen coordinates in physical pixels. Grow only along the scrolling axis.
+Rect scroll_context_capture(Rect selection, Rect client_on_monitor, int dpi, ScrollAxis axis = ScrollAxis::Vertical);
 
 namespace scroll_detail {
 struct GutterSeed;

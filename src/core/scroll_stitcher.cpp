@@ -78,6 +78,7 @@ void ScrollStitcher::configure_margins(Margins fixed) {
 
 ScrollStep ScrollStitcher::ingest(Image pixels) {
     reset_context();
+    if (axis_ == ScrollAxis::Horizontal) pixels = transpose(pixels);
     const auto step = ingest_selection(std::move(pixels));
     note_edge_alignment(step);
     return step;
@@ -90,8 +91,12 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
         return ScrollStep::LostOverlap;
     }
     if (selected == capture.bounds()) return ingest(std::move(capture));
-    if (axis_ != ScrollAxis::Vertical || selected.left || selected.right != capture.width())
+    const auto band = scroll_axes(selected, axis_);
+    if (band.left || band.right != scroll_axes(capture.bounds(), axis_).right)
         return ingest(capture.crop(selected));
+    // Context matching, edge checks and undo all operate in row coordinates.
+    if (axis_ == ScrollAxis::Horizontal) capture = transpose(capture);
+    selected = band;
     auto pixels = capture.crop(selected);
     if (context_ && (context_->selection != selected || context_->image.bounds() != capture.bounds())) reset_context();
     const bool same_geometry = context_ && context_->position == position_;
@@ -167,7 +172,6 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
 
 ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) {
     if (pixels.empty()) return ScrollStep::LostOverlap;
-    if (axis_ == ScrollAxis::Horizontal) pixels = transpose(pixels);
     if (pixels.width() < 32 || pixels.height() < 48 || pixels.height() > max_length_ || pixels.pixels().size() > max_pixels_)
         return ScrollStep::Limit;
     if (!previous_) {

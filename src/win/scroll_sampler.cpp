@@ -29,6 +29,7 @@ bool same_frame(const Image& a, const Image& b) {
 struct VisibleBand {
     HWND root;
     Rect selection, bounds;
+    ScrollAxis axis;
     bool reached{};
 };
 
@@ -38,7 +39,7 @@ BOOL CALLBACK limit_to_visible_window(HWND window, LPARAM parameter) {
     if (!IsWindowVisible(window) || IsIconic(window)) return TRUE;
     RECT area{};
     if (!GetWindowRect(window, &area)) return TRUE;
-    const auto cover = intersect(band.bounds, rect(area));
+    const auto cover = intersect(band.bounds, scroll_axes(rect(area), band.axis));
     if (cover.empty()) return TRUE;
     DWORD process{}, affinity{}, cloaked{};
     GetWindowThreadProcessId(window, &process);
@@ -51,14 +52,14 @@ BOOL CALLBACK limit_to_visible_window(HWND window, LPARAM parameter) {
 }
 
 HWND context_client(Rect region, int dpi) {
-    if (dpi <= 0 || region.height() * 96ll >= 400ll * dpi) return nullptr;
+    if (dpi <= 0 || std::min(region.height(), region.width()) * 96ll >= 400ll * dpi) return nullptr;
     const auto center = handle_point(region, Handle::None);
     const HWND window = WindowFromPoint({center.x, center.y});
     if (!window || window == GetDesktopWindow() || window == GetShellWindow()) return nullptr;
     return window;
 }
 
-Rect visible_context(HWND client, Rect region, int dpi) {
+Rect visible_context(HWND client, Rect region, int dpi, ScrollAxis axis) {
     if (!client || !IsWindowVisible(client)) return region;
     RECT area{};
     if (!GetClientRect(client, &area)) return region;
@@ -66,10 +67,12 @@ Rect visible_context(HWND client, Rect region, int dpi) {
     if (!MapWindowPoints(client, HWND_DESKTOP, reinterpret_cast<POINT*>(&area), 2) && GetLastError()) return region;
     const auto monitor = monitor_bounds(handle_point(region, Handle::None));
     const Rect bounds = intersect(monitor, rect(area));
-    VisibleBand band{GetAncestor(client, GA_ROOT), region, scroll_context_capture(region, bounds, dpi)};
-    if (band.bounds == region || !band.root) return region;
+    const auto capture = scroll_context_capture(region, bounds, dpi, axis);
+    if (capture == region) return region;
+    VisibleBand band{GetAncestor(client, GA_ROOT), scroll_axes(region, axis), scroll_axes(capture, axis), axis};
+    if (!band.root) return region;
     EnumWindows(limit_to_visible_window, reinterpret_cast<LPARAM>(&band));
-    return band.reached ? band.bounds : region;
+    return band.reached ? scroll_axes(band.bounds, axis) : region;
 }
 } // namespace
 
@@ -99,11 +102,11 @@ void ScrollSampler::change_axis(ScrollAxis axis, int preview_cross, int preview_
     changed_.notify_one();
 }
 
-void ScrollSampler::observe_wheel(int delta, bool vertical) {
+void ScrollSampler::observe_wheel(int delta, bool unmodified) {
     if (!delta) return;
     const auto now = GetTickCount64();
     activity_.note_wheel(now);
-    if (!vertical) return;
+    if (!unmodified) return;
     const auto edge = delta > 0 ? ScrollEdge::Start : ScrollEdge::End;
     const int units = std::min(std::abs(delta), WHEEL_DELTA);
     std::lock_guard lock(mutex_);
@@ -221,7 +224,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             next_preview = Clock::now();
             step = ScrollStep::Unchanged;
         }
-        const auto desired = spec.axis == ScrollAxis::Vertical ? visible_context(client, region, dpi) : region;
+        const auto desired = visible_context(client, region, dpi, spec.axis);
         const bool resized = desired != capture;
         if (resized) {
             capture = desired;
@@ -296,7 +299,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             if (failures < 3 && ++failures == 3) preview_dirty = true;
         }
         if (push && !stitch.edge_push_pending()) push.reset();
-        if (!failures && (spec.axis == ScrollAxis::Vertical) && (!export_now || verify_export_edge)) {
+        if (!failures && (!export_now || verify_export_edge)) {
             if (auto_request && stitch.position() == auto_request->position) {
                 if (const auto mark = stitch.edge_mark(auto_request->edge)) stitch.confirm_edge(*mark);
             }

@@ -330,6 +330,9 @@ const wchar_t* LongShot::status() const {
     if (recently_aligned_)
         return auto_pilot_ ? prefs_.label(L"已接上，继续自动滚动。", L"Aligned again. Auto-scroll resumed.") :
                              prefs_.label(L"已接上，可以继续滚动。", L"Aligned again. Continue scrolling.");
+    if (reached_edge_ && !auto_pilot_ && axis_ == ScrollAxis::Horizontal)
+        return *reached_edge_ == ScrollEdge::Start ? prefs_.label(L"已滚动到最左侧", L"Left edge") :
+                                                    prefs_.label(L"已滚动到最右侧", L"Right edge");
     if (reached_edge_ && !auto_pilot_)
         return *reached_edge_ == ScrollEdge::Start ? prefs_.label(L"已滚动到顶部", L"Top of page") :
                                                     prefs_.label(L"已滚动到底部", L"End of page");
@@ -558,9 +561,9 @@ LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
                 owner->manual_takeover_ = true; // Stop before the timer sends its next wheel.
             const auto target = WindowFromPoint(mouse.pt);
             if (GetAncestor(target, GA_ROOT) == owner->source_window_ || GetAncestor(target, GA_ROOTOWNER) == owner->source_window_) {
-                const bool normal_vertical = !horizontal && GetAsyncKeyState(VK_CONTROL) >= 0 && GetAsyncKeyState(VK_SHIFT) >= 0 &&
+                const bool unmodified = GetAsyncKeyState(VK_CONTROL) >= 0 && GetAsyncKeyState(VK_SHIFT) >= 0 &&
                                              GetAsyncKeyState(VK_MENU) >= 0;
-                owner->sampler_.observe_wheel(delta, normal_vertical);
+                owner->sampler_.observe_wheel(horizontal ? -delta : delta, unmodified);
             }
         }
     }
@@ -613,7 +616,7 @@ void LongShot::auto_scroll() {
     const int delta = auto_pilot_->next(auto_time_);
     if (auto_pilot_->end() != AutoScrollEnd::None) {
         auto_end_ = auto_pilot_->end();
-        if (auto_end_ == AutoScrollEnd::Bottom && axis_ == ScrollAxis::Vertical) {
+        if (auto_end_ == AutoScrollEnd::Bottom) {
             if (const auto edge = auto_pilot_->forward_edge()) sampler_.confirm_auto_edge(*edge, viewport_position_);
         }
         stop_auto();
