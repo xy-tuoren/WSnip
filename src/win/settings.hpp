@@ -44,6 +44,13 @@ private:
     void capture_number(int id, int step_id, Rect area, const std::wstring& value, bool whole_number);
     void paint();
     void refresh_appearance();
+    LRESULT control_colors(HWND control, HDC dc, bool input) const;
+    bool draw_button(HWND control, HDC dc, UINT state) const;
+    void draw_navigation(HWND control, HDC dc) const;
+    void draw_option(HWND control, HDC dc) const;
+    void draw_field_frame(HWND control) const;
+    void draw_shortcut(HWND control, HDC dc) const;
+    static LRESULT CALLBACK paint_control(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     void update_level(bool active);
     void command(int id, WORD notice, HWND control);
     void transfer_preferences(bool exporting);
@@ -138,6 +145,7 @@ private:
     std::vector<Control> children_;
     Graphics graphics_;
     WindowSurface surface_;
+    Palette colors_{};
     HFONT font_{};
     int selected_tab_{};
     size_t selected_service_{};

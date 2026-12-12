@@ -189,6 +189,7 @@ set(wsnip_settings_sources
     src/win/ocr_service_settings.cpp
     src/win/settings.cpp
     src/win/settings_canvas_shortcuts.cpp
+    src/win/settings_controls.cpp
     src/win/settings_ocr.cpp
     src/win/settings_recognition_test.cpp
     src/win/settings_shortcuts.cpp

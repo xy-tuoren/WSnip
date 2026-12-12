@@ -28,7 +28,7 @@ constexpr int width = 746;
 constexpr int height = 539;
 constexpr UINT choose_translation_service = WM_APP + 67;
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
-constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR & translation", L"Models & services"};
+constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR and translation", L"Models and services"};
 
 std::wstring duration_field_text(int tenths) {
     auto text = std::to_wstring(tenths / 10);
@@ -62,12 +62,13 @@ void Settings::refresh_shelf_trigger() {
 }
 
 void Settings::refresh_appearance() {
-    const BOOL dark = !high_contrast() && dark_appearance(prefs_.appearance);
+    colors_ = Palette::load(prefs_.appearance);
+    const BOOL dark = !colors_.contrast && dark_appearance(prefs_.appearance);
     DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     if (const auto choice = GetDlgItem(hwnd_, AppearanceId); choice &&
         SendMessageW(choice, CB_GETCURSEL, 0, 0) != static_cast<LRESULT>(prefs_.appearance))
         SendMessageW(choice, CB_SETCURSEL, static_cast<WPARAM>(prefs_.appearance), 0);
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
 void Settings::update_level(bool active) {
@@ -151,8 +152,19 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
         if (!building_) command(LOWORD(wp), HIWORD(wp), reinterpret_cast<HWND>(lp));
         return 0;
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        if (!colors_.contrast)
+            return control_colors(reinterpret_cast<HWND>(lp), reinterpret_cast<HDC>(wp), msg != WM_CTLCOLORSTATIC);
+        break;
     case WM_NOTIFY: {
         const auto& notice = *reinterpret_cast<const NMHDR*>(lp);
+        if (notice.code == NM_CUSTOMDRAW && !colors_.contrast) {
+            const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+            if (draw.dwDrawStage == CDDS_PREPAINT && draw_button(notice.hwndFrom, draw.hdc, draw.uItemState))
+                return CDRF_SKIPDEFAULT;
+        }
         if (notice.hwndFrom == tab_ && notice.code == TCN_SELCHANGE) {
             const auto selected = std::max(0, TabCtrl_GetCurSel(tab_));
             if (selected != selected_tab_) {
@@ -222,6 +234,10 @@ HWND Settings::child(const wchar_t* type, const wchar_t* text, Rect area, DWORD 
                                           GetModuleHandleW(nullptr), nullptr);
     if (!control) return nullptr;
     SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
+    if (id == Tabs || _wcsicmp(type, WC_COMBOBOXW) == 0 || _wcsicmp(type, HOTKEY_CLASSW) == 0 || _wcsicmp(type, WC_EDITW) == 0)
+        SetWindowSubclass(control, paint_control, 1, reinterpret_cast<DWORD_PTR>(this));
+    if (_wcsicmp(type, WC_EDITW) == 0 && !(style & ES_CENTER))
+        SendMessageW(control, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(units(5), units(3)));
     children_.push_back({control});
     return control;
 }
@@ -328,8 +344,8 @@ void Settings::build(bool keep_draft) {
                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     SetWindowTextW(hwnd_, prefs_.label(L"WSnip 设置", L"WSnip settings"));
     refresh_appearance();
-    tab_ = child(WC_TABCONTROLW, L"", {18, 62, 728, selected_tab_ == 2 ? 495 : 455}, TCS_FIXEDWIDTH | WS_TABSTOP, Tabs);
-    TabCtrl_SetItemSize(tab_, units(173), units(29));
+    tab_ = child(WC_TABCONTROLW, L"", {18, 54, 728, 92}, TCS_FIXEDWIDTH | WS_TABSTOP, Tabs);
+    TabCtrl_SetItemSize(tab_, units(175), units(32));
     SetWindowPos(tab_, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     const auto& names = prefs_.chinese() ? tabs_zh : tabs_en;
     for (int i = 0; i < static_cast<int>(names.size()); ++i) {
@@ -433,9 +449,9 @@ void Settings::build(bool keep_draft) {
     SecureZeroMemory(key, sizeof(key));
     if (selected_tab_ == 0) {
         button(UpdateSettings, L"检查更新…", L"Check for updates…", {22, 497, 170, 526});
-        button(ImportSettings, L"导入设置…", L"Import settings…", {243, 497, 366, 526});
-        button(ExportSettings, L"导出设置…", L"Export settings…", {373, 497, 496, 526});
-        button(DiagnosticSettings, L"诊断报告…", L"Diagnostic report…", {503, 497, 630, 526});
+        button(ImportSettings, L"导入设置…", L"Import settings…", {204, 497, 335, 526});
+        button(ExportSettings, L"导出设置…", L"Export settings…", {344, 497, 475, 526});
+        button(DiagnosticSettings, L"诊断报告…", L"Diagnostic report…", {484, 497, 627, 526});
     }
     button(CloseId, L"关闭", L"Close", {638, 497, 727, 526});
     building_ = false;
@@ -447,7 +463,7 @@ void Settings::paint() {
     BeginPaint(hwnd_, &state);
     if (surface_.open(graphics_, hwnd_, {}, false)) {
         auto& target = *surface_.target.Get();
-        const auto palette = Palette::load(prefs_.appearance);
+        const auto& palette = colors_;
         target.BeginDraw();
         target.Clear(palette.panel);
         Painter pen(target, graphics_);
@@ -455,11 +471,11 @@ void Settings::paint() {
         const Rect version{units(94), units(21), units(150), units(44)};
         pen.round(version, static_cast<float>(units(6)), palette.hover);
         pen.centered(version, L"v" + std::wstring(installed_release_version()), static_cast<float>(units(11)), palette.muted, true);
-        pen.line({units(18), units(486)}, {units(728), units(486)}, palette.edge);
-        if (selected_tab_ != 2) {
-            pen.text({units(188), units(505)}, prefs_.label(L"自动保存", L"Autosaved"),
-                     static_cast<float>(units(12)), palette.muted);
+        if (selected_tab_ < 3) {
+            pen.centered({units(578), units(18), units(728), units(46)},
+                         prefs_.label(L"设置自动保存", L"Saves automatically"), static_cast<float>(units(13)), palette.muted);
         }
+        if (selected_tab_ != 2) pen.line({units(18), units(488)}, {units(728), units(488)}, palette.edge);
         if (FAILED(target.EndDraw())) surface_.reset();
     }
     EndPaint(hwnd_, &state);

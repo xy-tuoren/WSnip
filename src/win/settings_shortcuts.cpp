@@ -90,9 +90,31 @@ void Settings::build_shortcuts() {
     refresh_shortcuts();
 }
 
+void Settings::draw_shortcut(HWND control, HDC dc) const {
+    if (!shortcut_field(hwnd_, control)) return;
+    const auto shortcut = prefs_.hotkeys[static_cast<size_t>(GetDlgCtrlID(control) - ShortcutFirst)];
+    const auto text = shortcut.key ? shortcut_text(shortcut) : std::wstring(prefs_.label(L"未设置", L"None"));
+    const auto brush = reinterpret_cast<HBRUSH>(control_colors(control, dc, true));
+    RECT r{};
+    GetClientRect(control, &r);
+    FillRect(dc, &r, brush);
+    if (!shortcut.key) {
+        const auto ink = colors_.muted;
+        SetTextColor(dc, RGB(ink.r * 255, ink.g * 255, ink.b * 255));
+    }
+    SelectObject(dc, font_);
+    SetBkMode(dc, TRANSPARENT);
+    r.left += units(6);
+    DrawTextW(dc, text.c_str(), -1, &r, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+}
+
 void Settings::refresh_shortcuts() {
-    for (size_t i = 0; i < prefs_.hotkeys.size(); ++i)
-        SendDlgItemMessageW(hwnd_, ShortcutFirst + static_cast<int>(i), HKM_SETHOTKEY, native_hotkey(prefs_.hotkeys[i]), 0);
+    for (size_t i = 0; i < prefs_.hotkeys.size(); ++i) {
+        if (const auto field = GetDlgItem(hwnd_, ShortcutFirst + static_cast<int>(i))) {
+            SendMessageW(field, HKM_SETHOTKEY, native_hotkey(prefs_.hotkeys[i]), 0);
+            InvalidateRect(field, nullptr, FALSE);
+        }
+    }
     size_t selected = 0;
     for (size_t i = 0; i < presets.size(); ++i) {
         if (prefs_.hotkeys == preset_hotkeys(presets[i])) { selected = i + 1; break; }

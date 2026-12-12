@@ -119,6 +119,66 @@ void wait_for_service(HWND window) {
     check(until([&] { return caption(GetDlgItem(window, TranslationName)) == L"Fixture"; }), "Show the selected service form");
 }
 
+void settings_presentation(bool chinese) {
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    prefs.appearance = Appearance::Light;
+    const HotkeyRegistrations registered{};
+    Settings settings(nullptr, prefs, registered, [](Preferences) { return PreferenceChange{}; }, [] {});
+    check(settings.open(0), "Open the native settings form");
+    const auto window = settings.window();
+    const auto dpi = static_cast<int>(GetDpiForWindow(window));
+    for (int page = 0; page < 4; ++page) {
+        check(settings.open(page), "Select a native settings page");
+        const auto tabs = GetDlgItem(window, Tabs);
+        check(TabCtrl_GetItemCount(tabs) == 4 && TabCtrl_GetCurSel(tabs) == page, "Retain the four native tabs");
+        wchar_t name[80]{};
+        TCITEMW item{};
+        item.mask = TCIF_TEXT;
+        item.pszText = name;
+        item.cchTextMax = static_cast<int>(std::size(name));
+        check(TabCtrl_GetItem(tabs, page, &item) && name[0] && !std::wcschr(name, L'&'),
+              "Express the complete tab title without a Win32 accelerator prefix");
+        RECT header{};
+        GetWindowRect(tabs, &header);
+        for (auto child = GetWindow(window, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+            if (child == tabs || !IsWindowVisible(child)) continue;
+            RECT bounds{};
+            GetWindowRect(child, &bounds);
+            check(bounds.top >= header.bottom, "Keep every control below the tab strip on all four pages");
+            wchar_t type[24]{};
+            GetClassNameW(child, type, static_cast<int>(std::size(type)));
+            if (_wcsicmp(type, WC_BUTTONW) != 0) continue;
+            const auto text = caption(child);
+            if (text.empty()) continue;
+            const auto dc = GetDC(child);
+            const auto saved = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(child, WM_GETFONT, 0, 0)));
+            SIZE extent{};
+            GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &extent);
+            SelectObject(dc, saved);
+            ReleaseDC(child, dc);
+            const bool box = (GetWindowLongPtrW(child, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX;
+            check(extent.cx + MulDiv(box ? 22 : 6, dpi, 96) <= bounds.right - bounds.left,
+                  "Show every setting action without clipping");
+        }
+    }
+    check(settings.open(0), "Return to the general page");
+    if (!high_contrast()) {
+        const auto box = GetDlgItem(window, WatermarkId);
+        for (auto theme : {Appearance::Dark, Appearance::Light}) {
+            prefs.appearance = theme;
+            SendMessageW(window, WM_THEMECHANGED, 0, 0);
+            const auto dc = GetDC(box);
+            SendMessageW(window, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc), reinterpret_cast<LPARAM>(box));
+            const int contrast = GetGValue(GetTextColor(dc)) - GetGValue(GetBkColor(dc));
+            ReleaseDC(box, dc);
+            check(theme == Appearance::Dark ? contrast > 100 : contrast < -100,
+                  "Switch form colors and keep native edit text legible in both themes");
+            check(GetDlgItem(window, WatermarkId) == box, "Keep the focused form intact when changing theme");
+        }
+    }
+}
+
 void connection_status(bool chinese, bool desktop) {
     LoopbackHttp server({
         {[](SOCKET client) { write_all(client, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); }, sample_request},
@@ -628,6 +688,8 @@ int wmain(int argc, wchar_t** argv) {
     try {
         IsolatedPreferences isolation;
         isolation.open();
+        settings_presentation(false);
+        settings_presentation(true);
         connection_status(false, desktop);
         connection_status(true, desktop);
         cancel_connection_test();
