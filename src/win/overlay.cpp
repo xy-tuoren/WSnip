@@ -243,6 +243,13 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         default: break;
         }
     }
+    // Use the mouse message that triggered each edit. A busy capture or
+    // preview can dequeue a complete stroke after the pointer has moved.
+    const auto mouse_position = [this, lp] {
+        // Client coordinates in mouse messages are signed 16-bit values.
+        if (screen_.width() > MAXSHORT || screen_.height() > MAXSHORT) return client_cursor(hwnd_);
+        return Point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    };
     switch (msg) {
     case redaction_done: complete_redaction(); return 0;
     case translation_done: complete_translation(wp); return 0;
@@ -309,7 +316,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
                 tracking_pointer_ = TrackMouseEvent(&tracking) != FALSE;
             }
         }
-        move(client_cursor(hwnd_));
+        move(mouse_position());
         refresh_inspection();
         return 0;
     case WM_MOUSELEAVE:
@@ -318,15 +325,15 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
         color_shift_pressed_.reset();
-        press(client_cursor(hwnd_), msg == WM_LBUTTONDBLCLK);
+        press(mouse_position(), msg == WM_LBUTTONDBLCLK);
         refresh_inspection();
         return 0;
     case WM_LBUTTONUP:
-        if (drag_ == Drag::MoveToolbar) release(client_cursor(hwnd_));
+        if (drag_ == Drag::MoveToolbar) release(mouse_position());
         else if (tools_.in_place) {
             compare_original(false);
             if (GetCapture() == hwnd_) ReleaseCapture();
-        } else release(client_cursor(hwnd_));
+        } else release(mouse_position());
         refresh_inspection();
         return 0;
     case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
@@ -337,7 +344,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (drag_ == Drag::MoveToolbar) { cancel_drag(); return 0; }
         if (tools_.in_place) { translation_menu(screen_cursor()); return 0; }
         if (!radius_dialog_ && !editor_ && !measuring_ && !eyedropper_ && drag_ == Drag::None && !selection_.empty()) {
-            if (const auto item = layout_.hit(client_cursor(hwnd_))) {
+            if (const auto item = layout_.hit(mouse_position())) {
                 if (is_barcode_item(*item)) { show_barcode_menu(*item); return 0; }
                 if (*item == Item::Watermark) { edit_watermark(); return 0; }
             }

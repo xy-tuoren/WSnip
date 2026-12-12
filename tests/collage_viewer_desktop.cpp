@@ -243,8 +243,14 @@ void verify(bool chinese) {
         const auto a = handle_point(stage, Handle::None);
         const Point b{a.x + 48, a.y + 12};
         SendMessageW(editor, WM_KEYDOWN, '4', 1);
-        const auto position = [&](Point p) { POINT point{p.x,p.y}; ClientToScreen(editor, &point); SetCursorPos(point.x, point.y); };
-        position(a); SendMessageW(editor, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(a.x,a.y));
+        const auto position = [&](Point p) {
+            POINT point{p.x, p.y};
+            check(ClientToScreen(editor, &point) && SetCursorPos(point.x, point.y), "Position the editor pointer");
+        };
+        // In the second language queue the press behind the actual motion.
+        // The editor must use the press location even when the cursor has moved.
+        position(chinese ? b : a);
+        SendMessageW(editor, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(a.x,a.y));
         position(b); SendMessageW(editor, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(b.x,b.y));
         SendMessageW(editor, WM_LBUTTONUP, 0, MAKELPARAM(b.x,b.y)); SendMessageW(editor, WM_KEYDOWN, VK_RETURN, 1);
         f.until([&]{ return !f.editor() && IsWindowEnabled(f.control(321)); }, "Apply native annotation");

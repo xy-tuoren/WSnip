@@ -62,12 +62,18 @@ void drain() {
     DwmFlush();
 }
 
-void drag(HWND window, Rect crop) {
-    require(SetCursorPos(crop.left, crop.top), "Place the pointer on the first physical pixel");
-    SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, 0);
-    require(SetCursorPos(crop.right, crop.bottom), "Move to the opposite edge");
-    SendMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, 0);
-    SendMessageW(window, WM_LBUTTONUP, 0, 0);
+void drag(HWND window, Rect crop, bool delayed) {
+    const auto location = [window](int x, int y) {
+        POINT p{x, y};
+        require(ScreenToClient(window, &p), "Map a physical pixel to the selection window");
+        return MAKELPARAM(p.x, p.y);
+    };
+    const auto start = location(crop.left, crop.top), end = location(crop.right, crop.bottom);
+    require(SetCursorPos(crop.left + (delayed ? 12 : 0), crop.top), "Place the pointer for the queued press");
+    SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, start);
+    require(SetCursorPos(crop.right, crop.bottom + (delayed ? 9 : 0)), "Move the pointer past a queued release");
+    SendMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, end);
+    SendMessageW(window, WM_LBUTTONUP, 0, end);
     SendMessageW(window, WM_KEYDOWN, VK_RETURN, 1);
 }
 } // namespace
@@ -115,7 +121,7 @@ void verify_capture_startup_desktop() {
                 SendMessageW(handle, WM_CLOSE, 0, 0);
                 require(!overlay.take_result(), "Cancelling a capture must not export a frame");
             } else {
-                drag(handle, crop);
+                drag(handle, crop, i % 4 >= 2);
                 auto result = overlay.take_result();
                 require(result && result->action == Output::Pin && result->region == crop, "Export the original physical region");
                 require(result->image.bounds() == expected.bounds() && std::ranges::equal(result->image.pixels(), expected.pixels()),
