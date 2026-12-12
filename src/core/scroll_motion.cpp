@@ -11,8 +11,13 @@ constexpr int samples = 12;
 
 // Three consecutive scanlines distinguish glyph strokes from the long
 // straight edges of toolbars, repeated separators and featureless padding.
-std::vector<Marks> fingerprints(const ContextRows& frame) {
-    std::vector<Marks> result(frame.height());
+using MotionRows = ContextKeyCache::MotionRows;
+const MotionRows& fingerprints(const ContextRows& frame, MotionRows& temporary, ContextKeyCache* cache) {
+    auto& result = cache && frame.height() <= ContextKeyCache::max_rows ? cache->motion : temporary;
+    if (result.band == frame.source_band() && !result.marks.empty()) return result;
+    result.band = frame.source_band();
+    result.lanes = 0;
+    result.marks.assign(frame.height(), Marks{});
     std::array<int, bands * samples> columns{};
     for (int i = 0; i < bands * samples; ++i)
         columns[i] = (2 * i + 1) * frame.width() / (2 * bands * samples);
@@ -32,8 +37,10 @@ std::vector<Marks> fingerprints(const ContextRows& frame) {
                 key = (key ^ rgb) * 1099511628211ull;
             }
             if (difference) next_ink |= 1u << i;
-            if (y >= 2 && (ink & (1u << i)) && (older[i] != previous[i] || key != previous[i]))
-                result[y - 1][i] = std::rotl(older[i], 17) ^ previous[i] ^ std::rotl(key, 37);
+            if (y >= 2 && (ink & (1u << i)) && (older[i] != previous[i] || key != previous[i])) {
+                result.marks[y - 1][i] = std::rotl(older[i], 17) ^ previous[i] ^ std::rotl(key, 37);
+                result.lanes |= 1u << i;
+            }
             older[i] = previous[i];
             previous[i] = key;
         }
@@ -354,14 +361,19 @@ MotionEvidence measure_motion(const ContextRows& anchor, const ContextRows& inco
     const int h = anchor.height();
     if (anchor.bounds() != incoming.bounds() || h < 48 || h > 32768 || anchor.width() < 64 ||
         selected.empty() || intersect(selected, anchor.bounds()) != selected) return {};
-    const auto old = fingerprints(anchor), now = fingerprints(incoming);
+    MotionRows first, second_frame;
+    const auto& old = fingerprints(anchor, first, anchor.cache);
+    const auto& now = fingerprints(incoming, second_frame, incoming.cache == anchor.cache ? nullptr : incoming.cache);
+    const auto active = old.lanes & now.lanes;
+    if (std::popcount(active) < 3) return {};
     std::vector<Pair> table(std::bit_ceil(static_cast<unsigned>(h) * 4));
     std::vector<Support> evidence(2 * h - 1);
     for (int lane = 0; lane < bands; ++lane) {
+        if (!(active & (1u << lane))) continue;
         std::fill(table.begin(), table.end(), Pair{});
         for (int y = 1; y + 1 < h; ++y) {
-            add(table, old[y][lane], y, true);
-            add(table, now[y][lane], y, false);
+            add(table, old.marks[y][lane], y, true);
+            add(table, now.marks[y][lane], y, false);
         }
         for (const auto& item : table) {
             if (item.a <= 0 || item.b <= 0 || item.a == item.b) continue;

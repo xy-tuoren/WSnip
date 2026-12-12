@@ -594,15 +594,32 @@ void context_keys() {
         check(context_landmarks(cached.image, body.offset(0, 10)) == expected,
               "narrowing a vertical search does not alter the source keys");
     }
+    const Rect upper{0, 0, w, h - 60}, lower = upper.offset(0, 60);
+    ContextSample next{capture.image, selected};
+    const auto down = measure_motion(capture.view(upper).image, next.view(lower).image, selected, 60);
+    const auto up = measure_motion(capture.view(lower).image, next.view(upper).image, selected, -60);
+    check(down.dy == 60 && up.dy == -60 && down.proposed_supported && up.proposed_supported,
+          "the motion cache keys both views by their actual band even when heights coincide");
+    check(capture.keys.motion.marks.size() == static_cast<size_t>(lower.height()) &&
+          next.keys.motion.marks.size() == static_cast<size_t>(upper.height()),
+          "retain at most one band of motion marks per capture");
+    const auto shared = measure_motion(capture.view(lower).image, capture.view(upper).image, selected);
+    check(shared.dy == -60 && capture.keys.motion.band == lower,
+          "measuring two regions of one image never invalidates the anchor during a comparison");
+    check(!measure_motion(next.view(upper).image, next.view(upper).image, selected).dy,
+          "repeating the same frame never creates motion from cached marks");
     const Rect tall{0, 0, 72, ContextKeyCache::max_rows + 1};
     ContextSample oversized{test_texture(tall.width(), tall.height()), tall};
     check(context_landmarks(oversized.view().image, tall) == context_landmarks(oversized.image, tall) &&
           oversized.keys.entries.front().rows.empty(), "an oversized frame skips the key cache without losing matches");
+    check(!measure_motion(oversized.view().image, oversized.image, tall).dy && oversized.keys.motion.marks.empty(),
+          "very tall views do not retain motion marks");
     auto replacement = capture.image;
     for (int x = 0; x < w; ++x) replacement.row(226)[x] ^= 0xff00u;
     const auto keys = context_landmarks(capture.view().image, selected);
     capture = ContextSample{std::move(replacement), selected};
     const auto fresh = context_landmarks(capture.view().image, selected);
+    check(capture.keys.motion.marks.empty(), "replacing the capture invalidates all previous motion marks");
     check(keys != fresh && fresh == context_landmarks(capture.image, selected),
           "a new capture never inherits the previous image's key cache");
 }

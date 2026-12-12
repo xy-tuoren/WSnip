@@ -37,6 +37,14 @@ struct ContextKeyCache {
     struct Entry { Rect area; std::vector<uint64_t> rows; };
     std::array<Entry, 4> entries{};
     size_t next{};
+    // The current viewport can be compared with several successive
+    // candidates. Keep only its most recent alignment band, at most 512 KiB.
+    struct MotionRows {
+        Rect band{};
+        std::vector<std::array<uint64_t, bands>> marks;
+        unsigned lanes{};
+    };
+    MotionRows motion{};
 };
 
 // Borrow contiguous rows only for the duration of a match. Neither the previous

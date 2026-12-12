@@ -117,7 +117,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     }
     if (same_geometry && alignment != selected && step == ScrollStep::Unchanged && has_scrolled_ &&
         scroll_detail::context_body_changed(context_->image, capture, alignment) &&
-        scroll_detail::measure_motion(context_->view(alignment).image, {capture, alignment},
+        scroll_detail::measure_motion(context_->view(alignment).image, incoming,
                                       selected.offset(0, -alignment.top)).dy) {
         // The body can cross a blank crop or repeat exactly while the
         // surrounding article scrolls. Keep the last aligned reference.
@@ -177,6 +177,8 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
             // Keep it until this gesture settles so a clean return can verify the same rows.
             if (edge_push_ && !edge_push_->return_context && undo_context_ && undo_context_->position == edge_push_->extent)
                 edge_push_->return_context = std::move(undo_context_);
+            // Undo and rebound checks do not need a second motion index.
+            if (context_) context_->keys.motion = {};
             undo_context_ = std::move(context_);
         }
         context_ = scroll_detail::ContextSample{std::move(capture), selected, position_, gutters, std::move(seed), moving_rows,

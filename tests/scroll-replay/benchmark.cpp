@@ -1,4 +1,6 @@
 #include "core/scroll_stitcher.hpp"
+#include "core/scroll_motion.hpp"
+#include "../scroll_edge_fixture.hpp"
 #include "../scroll_article_fixture.hpp"
 
 #include <algorithm>
@@ -6,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -62,6 +65,39 @@ void measure(const Image& original, Rect window, Rect selection, bool steady) {
     std::printf(" export=%.3f\n", ms);
 }
 
+void measure_repeated_search(int width, int height) {
+    using namespace scroll_detail;
+    const Rect window{0, 0, width, height};
+    const Rect crop{0, height / 4, width, height / 4 + 120};
+    const int distance = height / 5;
+    for (const char* layout : {"blank", "column", "text", "texture"}) {
+        const std::string_view kind(layout);
+        auto page = kind == "texture" ? scroll_fixture::test_texture(width, height + distance)
+                                       : scroll_fixture::article(width, height + distance, 731);
+        const int border = kind == "blank" ? width / 2 : kind == "column" ? width * 3 / 8 : 0;
+        for (int y = 0; y < page.height(); ++y) {
+            std::fill_n(page.row(y), border, 0xffffffffu);
+            std::fill_n(page.row(y) + width - border, border, 0xffffffffu);
+        }
+        const auto previous = page.crop(window);
+        const auto current = page.crop(window.offset(0, distance));
+        std::vector<double> samples;
+        ContextKeyCache anchor;
+        for (int i = 0; i < 145; ++i) {
+            ContextKeyCache next;
+            const auto start = Clock::now();
+            const auto result = measure_motion({previous, window, &anchor}, {current, window, &next}, crop);
+            const auto ms = elapsed_ms(start);
+            if (i >= 5) samples.push_back(ms);
+            if (kind == "blank" ? result.dy.has_value() : result.dy != distance)
+                throw std::runtime_error("Unexpected displacement during repeated search");
+        }
+        std::printf("%dx%d %s", width, height, layout);
+        report("search", samples);
+        std::putchar('\n');
+    }
+}
+
 void measure_export(const Image& original, ScrollAxis axis) {
     constexpr int window = 900, distance = 400;
     ScrollStitcher stitch(axis);
@@ -99,6 +135,9 @@ void benchmark_scroll() {
         measure(original, window, strip, steady);
         measure(original, window, window, steady);
     }
+    std::puts("140 repeated searches from one anchor, median/P95 in ms.");
+    measure_repeated_search(1200, 800);
+    measure_repeated_search(2560, 1440);
     std::puts("Five repeated exports, median/maximum in ms.");
     measure_export(original, ScrollAxis::Vertical);
     measure_export(original, ScrollAxis::Horizontal);
