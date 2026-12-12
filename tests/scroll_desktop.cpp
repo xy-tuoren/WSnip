@@ -1042,10 +1042,13 @@ void run_column_end(HWND window, Article& article, Point origin, bool left, bool
     } else {
         move_to(window, article, left ? 0 : travel);
         pump(440);
+        std::printf("Column push t=%llu source=%d preview=%d enabled=%d\n",GetTickCount64(), article.position, shot.viewport_position(), IsWindowEnabled(auto_button));
         require(!reached(), "reaching the last column alone keeps the crop");
         user_wheel(true, left ? -WHEEL_DELTA : WHEEL_DELTA);
     }
-    require(await(reached, automatic ? 10000 : 2000) && article.position == (left ? 0 : travel),
+    const bool confirmed = await(reached, automatic ? 10000 : 2000);
+    std::printf("Column verdict t=%llu auto=%d left=%d source=%d preview=%d enabled=%d reached=%d partial=%d whole=%d\n",GetTickCount64(), automatic, left, article.position, shot.viewport_position(), IsWindowEnabled(auto_button), confirmed, article.partial, article.full);
+    require(confirmed && article.position == (left ? 0 : travel),
             "confirm the correct horizontal page edge");
     const auto result = pin(shot, article, selected);
     const auto expected = article.pixels.crop({left ? 0 : strip.left - rail, strip.top,

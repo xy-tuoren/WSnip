@@ -4,6 +4,7 @@
 #include <dwmapi.h>
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <utility>
@@ -214,6 +215,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     const auto qualifying_push = [&] { return push && push->units >= edge_wheel_units; };
     const auto note_wheel = [&](std::optional<WheelBurst> wheel) {
         if (!wheel) return;
+        if (region.width()==84 && spec.axis==ScrollAxis::Horizontal) std::printf("E-wheel t=%llu first=%llu last=%llu edge=%d units=%d restarted=%d pos=%d canMark=%d pending=%d blocked=%d\n",GetTickCount64(),wheel->first,wheel->last,int(wheel->edge),wheel->units,wheel->restarted,stitch.position(),stitch.edge_mark(wheel->edge).has_value(),stitch.edge_push_pending(),wait_for_scroll || failures);
         if (wait_for_scroll || failures) { cancel_push(); return; }
         if (!push || push->edge != wheel->edge || wheel->restarted || wheel->first - push->last >= edge_burst_ms) {
             if (stitch.begin_edge_push(wheel->edge)) {
@@ -358,6 +360,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         // A long gesture can reach the page edge, then keep pushing against it.
         // Count only new input after the last confirmed move. A rebound must
         // preserve the original capture instead of marking the overshoot.
+        if (region.width()==84 && spec.axis==ScrollAxis::Horizontal && (stitch.position()!=previous_position || (push && (!stitch.edge_push_pending() || failures)))) std::printf("E-change begin=%llu t=%llu pos=%d prev=%d step=%d pending=%d after=%d failures=%d\n",before_capture,GetTickCount64(),stitch.position(),previous_position,int(step),stitch.edge_push_pending(),push?push->after_movement.value_or(-1):-2,failures);
         if (push && stitch.position() != previous_position) {
             if ((push->edge == ScrollEdge::End) == (stitch.position() > previous_position))
                 push->after_movement = 0;
@@ -366,7 +369,9 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         if (push && !stitch.edge_push_pending() && !(push->after_movement && stitch.edge_mark(push->edge))) push.reset();
         if (!failures && (!export_now || verify_export_edge)) {
             if (auto_request && stitch.position() == auto_request->position) {
-                if (const auto mark = stitch.edge_mark(auto_request->edge)) stitch.confirm_edge(*mark);
+                const auto mark=stitch.edge_mark(auto_request->edge);
+                const bool applied=mark && stitch.confirm_edge(*mark);
+                if (region.width()==84 && spec.axis==ScrollAxis::Horizontal) std::printf("E-auto t=%llu pos=%d mark=%d ok=%d edge=%d reached=%d GDI=%d size=%dx%d step=%d\n",GetTickCount64(),stitch.position(),mark.has_value(),applied,int(auto_request->edge),stitch.reached_edge().has_value(),source->last_from_gdi(),stitch.output_size().x,stitch.output_size().y,int(step));
             }
             if (push_ready()) {
                 const auto now = GetTickCount64();
@@ -374,6 +379,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                     stitch.edge_mark(push->edge) && stitch.begin_edge_push(push->edge))
                     push->after_movement.reset();
                 const auto check = stitch.check_edge_push();
+                if (region.width()==84 && spec.axis==ScrollAxis::Horizontal) std::printf("E-check t=%llu pos=%d last=%llu units=%d check=%d after=%d canMark=%d reached=%d\n",now,stitch.position(),push->last,push->units,int(check),push->after_movement.value_or(-1),stitch.edge_mark(push->edge).has_value(),stitch.reached_edge().has_value());
                 const bool continue_burst = check == ScrollStitcher::EdgeCheck::Stale && push->after_movement &&
                     now - push->last < edge_burst_ms && stitch.edge_mark(push->edge);
                 if (check == ScrollStitcher::EdgeCheck::Waiting || continue_burst)
