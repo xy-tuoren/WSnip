@@ -133,6 +133,73 @@ void verify_label_width() {
     }
 }
 
+void verify_sticky_header() {
+    using namespace wsnip;
+    using Page = scroll_fixture::StickyHeaderPage;
+    const Page page;
+    const auto prior = page.frame(Page::before);
+    const auto matched = page.frame(Page::crossing);
+    const auto candidate = [&](const Image& pixels, Rect crop, std::optional<int> rejected = {}) {
+        return scroll_detail::sticking_header_match(prior, pixels, crop, rejected);
+    };
+    const auto original = candidate(matched, matched.bounds());
+    if (!original || original->displacement != Page::crossing - Page::before ||
+        !original->panels[0] || !original->panels[1] || !original->panels[0]->tentative || !original->panels[1]->tentative)
+        throw std::runtime_error("Leave the two directory boundaries provisional until both stop");
+    const Rect crop{0, 50, Page::width, 270};
+    const auto selected = candidate(matched, crop, Page::stop - Page::before);
+    if (!selected || selected->incoming_top != Page::bar - crop.top ||
+        candidate(matched, crop, 37) || candidate(matched, {0, 0, Page::width, Page::bar + 50}))
+        throw std::runtime_error("Only override a cropped match following the same slower header with visible body evidence");
+    for (const Point point : {Point{Page::width / 2, 33}, Point{7, 130}, Point{Page::right + 5, 401},
+                              Point{Page::width / 2, 211}, Point{Page::left + 5, 308}}) {
+        auto damaged = matched;
+        damaged.row(point.y)[point.x] ^= 1u;
+        if (candidate(damaged, matched.bounds()))
+            throw std::runtime_error("A changed toolbar, article or directory must not establish the transition");
+    }
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool right : {false, true}) {
+        const auto orient = [&](Image image) {
+            if (right) image.flip_horizontal();
+            return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+        };
+        ScrollStitcher stitch(axis);
+        for (int offset : page.offsets) {
+            const auto step = stitch.ingest(orient(page.frame(offset)));
+            if ((offset && step != ScrollStep::Extended) || stitch.position() != offset)
+                throw std::runtime_error("Track an article as its header and both directories stop together at " +
+                                         std::to_string(offset));
+        }
+        auto check = [&](int offset) {
+            const auto image = stitch.finish(), expected = orient(page.expected(0, offset));
+            if (image.bounds() != expected.bounds()) throw std::runtime_error("Export the full document length");
+            const auto diff = std::ranges::mismatch(image.pixels(), expected.pixels());
+            if (diff.in1 != image.pixels().end()) {
+                const auto first = diff.in1 - image.pixels().begin();
+                throw std::runtime_error("Keep the toolbar and both directories at their original rows, mismatch at " +
+                                         std::to_string(first % image.width()) + "," + std::to_string(first / image.width()));
+            }
+        };
+        check(Page::end);
+        if (!stitch.undo()) throw std::runtime_error("Undo the last step after the directories stopped");
+        check(Page::crossing + 92);
+        for (const auto selection : {crop, Rect{0, 320, Page::width, 540}}) {
+            ScrollStitcher cropped(axis);
+            for (int offset : page.offsets) {
+                cropped.ingest_capture(orient(page.frame(offset)), scroll_axes(selection, axis));
+                if (cropped.position() != offset) throw std::runtime_error("Follow the article in a short crop with a late toolbar");
+            }
+            auto expected = page.article.crop({0, selection.top, Page::width, selection.bottom + Page::end});
+            for (int y = selection.height() + Page::stop; y < expected.height(); ++y) {
+                std::fill_n(expected.row(y), Page::left, Page::paper);
+                std::fill_n(expected.row(y) + Page::right, Page::width - Page::right, Page::paper);
+            }
+            if (!std::ranges::equal(cropped.finish().pixels(), orient(std::move(expected)).pixels()))
+                throw std::runtime_error("Limit both pinned directories to the pixels seen in the selected strip");
+        }
+    }
+}
+
 void verify_dense_labels() {
     using namespace wsnip;
     using namespace scroll_detail;
@@ -333,6 +400,7 @@ void verify_sticky_directory() {
     for (int top : {Fixture::selected.top, 28, Fixture::height - 28 - Fixture::selected.height()})
         verify_initial_sidebar(top);
     verify_later_sidebar();
+    verify_sticky_header();
     verify_dense_labels();
     verify_active_links();
     verify_label_width();

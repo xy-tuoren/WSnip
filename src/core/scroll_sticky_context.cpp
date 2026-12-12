@@ -1,4 +1,5 @@
 #include "core/scroll_stitcher.hpp"
+#include "core/scroll_motion.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -164,6 +165,62 @@ std::optional<Shift> measure(const ContextRows& a, const ContextRows& b, Rect se
     return Shift{*step, distance + (top + bottom) / 2, {left, w - right}};
 }
 } // namespace
+
+// Midway through a scroll the top bar and both directories can stop as
+// one unit. Establish their common displacement separately from the article.
+// This verifies an overlap. A subsequent frame still has to confirm each
+// directory before its pixels can be removed from the extended strip.
+std::optional<scroll_detail::Match> scroll_detail::sticking_header_match(
+    const ContextRows& a, const ContextRows& b, Rect selected, std::optional<int> rejected) {
+    const int w = a.width(), h = a.height();
+    if (a.bounds() != b.bounds() || w < 256 || h < 240 || h > ContextKeyCache::max_rows) return {};
+    const int usable = scrollbar_start(w);
+    const int first = h / 4;
+    const auto rail = displacement(a, b, 0, w / 6, first);
+    if (!rail || *rail < 2 || *rail > first || displacement(a, b, w - w / 6, usable, first) != rail) return {};
+    const auto step = displacement(a, b, w * 3 / 8, w * 5 / 8, first);
+    if (!step || *step <= *rail + 3 || *step > h / 2) return {};
+    // The selection may have tracked the directories. Never override a
+    // third displacement or a disputed article position.
+    if (rejected && rejected != rail) return {};
+
+    int top = 0;
+    for (int y = 0; y < first; ++y) {
+        const auto* row = b.row(y);
+        if (!std::equal(row, row + usable, a.row(y + *rail))) break;
+        if (y < 8 || !std::all_of(row, row + usable, [=](auto pixel) { return pixel == row[0]; })) continue;
+        const auto* below = b.row(y + 1);
+        const int changed = static_cast<int>(std::count_if(below, below + usable,
+            [=](auto pixel) { return contrast(pixel, row[0]) > 24; }));
+        if (changed * 4 >= usable * 3) top = y + 1;
+    }
+    if (!top) return {};
+    int left = 0, right = usable;
+    for (int y = top; y < h - *step; ++y) {
+        const auto* from = a.row(y + *step);
+        const auto* to = b.row(y);
+        if (std::equal(from + left, from + right, to + left)) continue;
+        for (int x = w / 2 - 1; x >= left; --x) if (from[x] != to[x]) { left = x + 1; break; }
+        for (int x = w / 2; x < right; ++x) if (from[x] != to[x]) { right = x; break; }
+        if (left > w * 3 / 8 || right < w * 5 / 8 || right - left <= w / 2) return {};
+    }
+    if (left < w / 12 || right > w - w / 12) return {};
+    for (int y = top; y < h - *rail; ++y) {
+        const auto* from = a.row(y + *rail);
+        const auto* to = b.row(y);
+        if (!std::equal(from, from + left, to) || !std::equal(from + right, from + usable, to + right)) return {};
+    }
+    const int third = (right - left) / 3;
+    if (displacement(a, b, left, left + third, top) != step ||
+        displacement(a, b, right - third, right, top) != step) return {};
+    const int incoming = std::max(0, top - selected.top);
+    if (selected != a.bounds()) {
+        const Rect overlap{left, selected.top + incoming + *step, right, selected.bottom};
+        if (!distinct_moving_rows(a, b, overlap, *step)) return {};
+    }
+    const PanelGaps panels{PanelGap{left, left, true}, PanelGap{right, right, true}};
+    return Match{*step, {}, panels, incoming, incoming};
+}
 
 // Scrolling can change the selected link in a pinned table of contents.
 // Prove the color swap in both directions and require stationary lettering

@@ -5,6 +5,42 @@
 #include <array>
 
 namespace scroll_fixture {
+// A documentation page scrolls normally until its breadcrumb bar and
+// both navigation columns reach the top during the same wheel step.
+struct StickyHeaderPage {
+    static constexpr int width = 320, height = 560, left = 64, right = 252;
+    static constexpr int start = 0, before = 58, stop = before + 22, bar = 76, crossing = before + 80, end = crossing + 170;
+    static constexpr std::array offsets{start, before, crossing, crossing + 92, end};
+    static constexpr uint32_t paper = 0xffe8e9e7u;
+    wsnip::Image article{width, height + end, paper};
+
+    StickyHeaderPage() {
+        for (int y = 0; y < article.height(); ++y) {
+            auto* row = article.row(y);
+            for (int x = 0; x < width; ++x) {
+                const bool menu = x < left || x >= right;
+                if (menu && (y >= height + stop || y % 19 >= 8)) continue;
+                row[x] = 0xff000000u | ((0x1ac9c7u * y + 0x6c4fu * x) & 0xffffffu);
+            }
+        }
+        for (int y = stop + bar - 2; y < stop + bar; ++y) std::fill_n(article.row(y), width, 0xff585459u);
+    }
+
+    wsnip::Image frame(int offset) const {
+        auto view = article.crop({0, offset, width, height + offset});
+        if (offset <= stop) return view;
+        for (int y = 0; y < height; ++y) {
+            auto* row = view.row(y);
+            const auto* source = article.row(stop + y);
+            std::copy_n(source, y < bar ? width : left, row);
+            if (y >= bar) std::copy_n(source + right, width - right, row + right);
+        }
+        return view;
+    }
+
+    wsnip::Image expected(int first, int last) const { return article.crop({0, first, width, height + last}); }
+};
+
 // Both directories are already pinned when the capture starts mid-page.
 // On the way to the top each follows the article from a different row.
 struct ReleasedDirectories {

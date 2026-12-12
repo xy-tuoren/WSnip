@@ -283,7 +283,8 @@ void complete_sticking_panel(Image& early, const Image& settled, const Image& ne
     early = std::move(completed);
 }
 
-std::optional<int> panel_seam(const Image& image, int previous_edge, int edge, int panel_start, int panel_width) {
+std::optional<int> panel_seam(const Image& previous, const Image& image, int previous_edge, int edge,
+                              int panel_start, int panel_width) {
     const int direction = edge > previous_edge ? 1 : -1;
     const int right = scrollbar_start(image.width());
     const int panel_right = std::min(right, panel_start + panel_width);
@@ -301,7 +302,13 @@ std::optional<int> panel_seam(const Image& image, int previous_edge, int edge, i
             else { ++document_samples; document_changes += changed; }
         }
         if (panel_samples >= 3 && document_samples >= 12 && panel_changes * 8 >= panel_samples * 7 &&
-            document_changes * 8 >= document_samples * 7) return y;
+            document_changes * 8 >= document_samples * 7) {
+            // A fixed label can have a strong horizontal edge next to a
+            // moving picture. The directory itself must have changed here.
+            if (std::equal(row + panel_start, row + panel_right, previous.row(y) + panel_start) &&
+                std::equal(adjacent + panel_start, adjacent + panel_right, previous.row(y - 1) + panel_start)) continue;
+            return y;
+        }
     }
     return {};
 }
@@ -505,7 +512,7 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
                     continue;
                 }
             }
-            if (const auto seam = panel_seam(current.image, old_edge - position, new_edge - position,
+            if (const auto seam = panel_seam(previous.image, current.image, old_edge - position, new_edge - position,
                                               panel.anchor->x, panel.anchor->pixels.width())) {
                 if (before) panel.first = *seam + position;
                 else {
