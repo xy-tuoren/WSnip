@@ -129,6 +129,68 @@ std::optional<scroll_detail::ContextTravel> scroll_detail::fixed_panel_travel(
     return ContextTravel{move->dy, panels, std::move(gap), {}};
 }
 
+// A directory at the start of its sticky range moves a shorter distance
+// than the article. Find that boundary from the already verified copy.
+// On the return trip its displacement follows from the same page position.
+std::optional<scroll_detail::ContextTravel> scroll_detail::ScrollPanels::released_directories(
+    const ContextView& previous, const ContextRows& incoming, int dy, bool leading) const {
+    const auto& anchor = previous.image;
+    const auto crop = previous.selection;
+    const int w = anchor.width(), h = anchor.height(), distance = std::abs(dy);
+    if ((!panels_[0].anchor && !panels_[1].anchor) || anchor.bounds() != incoming.bounds() ||
+        !distance || distance + 64 > h || h > ContextKeyCache::max_rows || w < 160 || crop.height() < 48) return {};
+    const int from = previous.position, to = from + dy;
+    const auto exact = [&](int left, int right, int delta) {
+        const int shift = std::abs(delta);
+        const auto& upper = delta > 0 ? anchor : incoming;
+        const auto& lower = delta > 0 ? incoming : anchor;
+        const int begin = std::max(shift, crop.top), end = std::min(h, crop.bottom + shift);
+        if (end - begin < 48) return false;
+        const auto bytes = static_cast<size_t>(right - left) * sizeof(uint32_t);
+        for (int y = begin; y < end; ++y)
+            if (std::memcmp(upper.row(y) + left, lower.row(y - shift) + left, bytes)) return false;
+        return true;
+    };
+    ContextTravel travel{dy, {}, {}, {}};
+    for (size_t side = 0; side < panels_.size(); ++side) {
+        const auto& panel = panels_[side];
+        if (!panel.anchor) continue;
+        const auto& stored = *panel.anchor;
+        const int columns = stored.pixels.width(), left = stored.x, right = left + columns;
+        if (stored.pixels.height() != crop.height() || columns < w / 16 ||
+            (side == 0 ? left != 0 : right != w) || from + crop.height() > panel.end) return {};
+        (side == 0 ? travel.panels.left : travel.panels.right) = columns;
+        if (panel.document_top) {
+            const int head = *panel.document_top;
+            const int shift = std::min(to, head) - std::min(from, head);
+            if (!exact(left, right, shift)) return {};
+            if (shift) travel.directory_heads[side] = head;
+            continue;
+        }
+        if (!leading || dy >= 0 || panel.first > from) return {};
+        if (exact(left, right, 0)) continue;
+        // The same panel must still be visible at the anchor. An updated
+        // selection or independent motion cannot move an old directory.
+        for (int y = 0; y < crop.height(); ++y)
+            if (!std::equal(stored.pixels.row(y), stored.pixels.row(y) + columns,
+                            anchor.row(crop.top + y) + left)) return {};
+        const auto shift = displacement(anchor, incoming, left, right, 0);
+        if (!shift || *shift >= 0 || *shift < dy || crop.top - *shift > h || !exact(left, right, *shift)) return {};
+        travel.directory_heads[side] = to - *shift;
+    }
+    if (!travel.directory_heads[0] && !travel.directory_heads[1]) return {};
+    const int left = travel.panels.left, right = w - travel.panels.right;
+    if (right - left <= w / 2 || left > w * 3 / 8 || right < w * 5 / 8 || !exact(left, right, dy)) return {};
+    if (distance > crop.height()) {
+        const auto& upper = dy > 0 ? anchor : incoming;
+        const auto& lower = dy > 0 ? incoming : anchor;
+        travel.gap = Image(w, distance - crop.height());
+        for (int y = crop.bottom; y < crop.top + distance; ++y)
+            std::copy_n(y < h ? upper.row(y) : lower.row(y - distance), w, travel.gap.row(y - crop.bottom));
+    }
+    return travel;
+}
+
 void ScrollStitcher::remember_sticky_context(Image& capture, const ContextRows& band) {
     const auto alignment = band.source_band();
     if (capture.pixels().size() > 8 * 1024 * 1024) return;

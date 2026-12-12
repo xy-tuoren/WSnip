@@ -100,6 +100,7 @@ struct ContextTravel {
     PanelColors background{};
     Rect illustration{}; // Verified changes relative to the incoming selection, including any gap.
     bool use_previous_picture{}; // The new frame clips the inner edge of the image.
+    std::array<std::optional<int>, 2> directory_heads{}; // Page rows where previously fixed directories begin.
 };
 
 std::vector<uint64_t> context_landmarks(const ContextRows& image, Rect body);

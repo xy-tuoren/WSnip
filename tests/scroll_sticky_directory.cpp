@@ -39,6 +39,67 @@ void verify_directory(bool button, int step, bool document_badge = false) {
     }
 }
 
+void verify_released_directories() {
+    using namespace wsnip;
+    const scroll_fixture::ReleasedDirectories page;
+    for (bool separate : {false, true}) for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        const auto orient = [=](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+        ScrollStitcher stitch(axis);
+        const auto crop = scroll_axes(page.selection, axis);
+        const auto capture = [&](int position) {
+            const auto step = stitch.ingest_capture(orient(page.frame(position)), crop);
+            if (step == ScrollStep::LostOverlap || step == ScrollStep::Limit || stitch.position() != position - page.start)
+                throw std::runtime_error("track the article as two directories unpin at " + std::to_string(position));
+        };
+        capture(page.start);
+        capture(page.pinned);
+        if (separate) capture(220);
+        const auto pinned = stitch.finish();
+        capture(page.crossing);
+        if (!stitch.undo() || !std::ranges::equal(stitch.finish().pixels(), pinned.pixels()))
+            throw std::runtime_error("undo restores both sticky directories and their earlier coverage");
+        capture(page.crossing);
+        capture(0);
+        const auto check = [&](int last) {
+            const auto expected = orient(page.expected(0, last));
+            const auto actual = stitch.finish();
+            if (actual.bounds() != expected.bounds()) throw std::runtime_error("released directories changed output geometry");
+            const auto diff = std::ranges::mismatch(actual.pixels(), expected.pixels());
+            if (diff.in1 != actual.pixels().end()) {
+                const auto index = diff.in1 - actual.pixels().begin();
+                throw std::runtime_error("directory should occur once at its own row: " +
+                    std::to_string(index % actual.width()) + "," + std::to_string(index / actual.width()));
+            }
+        };
+        check(page.start);
+        for (int offset : {page.crossing, 220, page.pinned, page.start, page.end}) capture(offset);
+        check(page.end);
+    }
+    for (const int fault : {0, 1, 2, 3}) {
+        ScrollStitcher stitch;
+        stitch.ingest_capture(page.frame(page.start), page.selection);
+        stitch.ingest_capture(page.frame(page.pinned), page.selection);
+        const auto before = stitch.finish();
+        auto bad = page.frame(page.crossing);
+        if (fault == 0) bad.row(page.selection.top + 93)[page.columns / 2] ^= 1u;
+        if (fault == 1) bad.row(page.selection.bottom + 16)[page.width / 2] ^= 1u;
+        if (fault >= 2) {
+            const int wrong = fault == 2 ? page.right_head + 20 : page.right_head - 244;
+            for (int y = 0; y < page.height; ++y)
+                std::copy_n(page.document.row(y + wrong) + page.width - page.columns,
+                            page.columns, bad.row(y) + page.width - page.columns);
+        }
+        if (stitch.ingest_capture(bad, page.selection) != ScrollStep::LostOverlap ||
+            stitch.position() != page.pinned - page.start || !std::ranges::equal(stitch.finish().pixels(), before.pixels()))
+            throw std::runtime_error("an inconsistent or independently scrolling panel must not move the page: " +
+                                     std::to_string(fault));
+        if (stitch.ingest_capture(page.frame(page.crossing), page.selection) != ScrollStep::Extended ||
+            stitch.ingest_capture(page.frame(0), page.selection) != ScrollStep::Extended ||
+            !std::ranges::equal(stitch.finish().pixels(), page.expected(0, page.start).pixels()))
+            throw std::runtime_error("a later clean view should recover both original directory positions");
+    }
+}
+
 void verify_initial_sidebar(int top) {
     using namespace wsnip;
     const scroll_fixture::FirstFlingDirectory page;
@@ -153,6 +214,7 @@ void verify_sticky_directory() {
     for (int top : {Fixture::selected.top, 28, Fixture::height - 28 - Fixture::selected.height()})
         verify_initial_sidebar(top);
     verify_later_sidebar();
+    verify_released_directories();
     verify_directory(false, 41);
     for (const int step : {15, 21, 28, 31, 33, 37, 39, 41, 44, 47, 53, 59, 63, 73, 84})
         verify_directory(true, step);

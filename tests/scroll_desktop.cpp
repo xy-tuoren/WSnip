@@ -834,7 +834,8 @@ void run_sticky_directory(HWND window, Article& article, Point corner, bool butt
 }
 
 template<class Page>
-void run_foldback_directory(HWND window, Article& article, Point corner, const Page& page, const char* label) {
+void run_foldback_directory(HWND window, Article& article, Point corner, const Page& page, const char* label,
+                            Rect crop = {0, 0, Page::width, Page::height}) {
     article = {};
     article.custom_frame = [&page](int offset) { return page.frame(offset); };
     article.custom_scroll_end = page.end;
@@ -843,7 +844,7 @@ void run_foldback_directory(HWND window, Article& article, Point corner, const P
     require(SetWindowPos(window, nullptr, corner.x, corner.y, page.width, page.height, SWP_NOZORDER | SWP_NOACTIVATE),
             "size the fixture for the foldback through both ends");
     repaint(window);
-    const Rect selected{corner.x, corner.y, corner.x + page.width, corner.y + page.height};
+    const auto selected = crop.offset(corner.x, corner.y);
     Preferences prefs;
     prefs.language = Language::English;
     LongShot shot(window, selected, prefs);
@@ -1244,6 +1245,8 @@ int main(int argc, char** argv) {
             for (bool mirrored : {false, true})
                 run_foldback_directory(window, article, {x, y + 160}, scroll_fixture::FoldbackDirectoryPage(mirrored),
                                        mirrored ? "Foldback with right directory" : "Foldback with left directory");
+            const scroll_fixture::ReleasedDirectories narrow;
+            run_foldback_directory(window, article, {x, y}, narrow, "Two directories unpin above a short crop", narrow.selection);
         } else if (argc == 2 && std::string_view(argv[1]) == "--bounded-directory") {
             for (bool card : {false, true}) for (bool mirrored : {false, true}) {
                 const char* label = mirrored ? (card ? "Right boundary and left card" : "Right boundary")

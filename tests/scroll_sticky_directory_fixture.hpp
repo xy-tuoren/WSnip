@@ -2,7 +2,54 @@
 
 #include "scroll_article_fixture.hpp"
 
+#include <array>
+
 namespace scroll_fixture {
+// Both directories are already pinned when the capture starts mid-page.
+// On the way to the top each follows the article from a different row.
+struct ReleasedDirectories {
+    static constexpr int width = 320, height = 560, columns = 60;
+    static constexpr int start = 570, pinned = 350, crossing = 124, end = 700;
+    static constexpr int left_head = 182, right_head = 284;
+    static constexpr std::array offsets{start, pinned, 220, crossing, 0, crossing, 220, pinned, start, end};
+    static constexpr wsnip::Rect selection{0, 220, width, 340};
+    static constexpr uint32_t paper = 0xfff2f5f8u;
+    wsnip::Image document{width, height + end, paper};
+
+    ReleasedDirectories() {
+        for (int y = 0; y < document.height(); ++y) {
+            auto* row = document.row(y);
+            for (int x = columns; x < width - columns; ++x)
+                row[x] = 0xff000000u | ((0x6f6badu * y + 0x1675u * x) & 0xffffffu);
+            for (bool right : {false, true}) {
+                const int line = y - (right ? right_head : left_head);
+                if (line < 0 || line % 20 < 3 || line % 20 >= 11) continue;
+                for (int x = 9; x < columns; ++x)
+                    row[right ? width - 1 - x : x] = 0xff000000u | ((0x8d521u * y + 0x3d9bu * x) & 0xffffffu);
+            }
+        }
+    }
+
+    wsnip::Image frame(int position) const {
+        auto image = document.crop({0, position, width, position + height});
+        for (int y = 0; y < height; ++y) {
+            std::copy_n(document.row(y + std::min(position, left_head)), columns, image.row(y));
+            std::copy_n(document.row(y + std::min(position, right_head)) + width - columns,
+                        columns, image.row(y) + width - columns);
+        }
+        return image;
+    }
+
+    wsnip::Image expected(int first, int last) const {
+        auto result = document.crop({0, selection.top + first, width, selection.bottom + last});
+        for (int y = 0; y < result.height(); ++y) {
+            if (first + y >= left_head + selection.height()) std::fill_n(result.row(y), columns, paper);
+            if (first + y >= right_head + selection.height()) std::fill_n(result.row(y) + width - columns, columns, paper);
+        }
+        return result;
+    }
+};
+
 // The sidebar reaches its fixed position during a fling longer than the crop.
 struct FirstFlingDirectory {
     static constexpr int width = 320, height = 560, edge = 80, lag = 46, jump = 232, next = 166;

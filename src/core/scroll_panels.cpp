@@ -631,14 +631,26 @@ std::optional<PanelInsets> ScrollPanels::context_insets(const Image& capture, Re
 }
 
 void ScrollPanels::observe_context(const Frame& previous, const Frame& current, Margins fixed, int previous_position, int position,
-                                   std::optional<int> new_head, PanelInsets verified, PanelColors background, BoundaryRows boundary) {
+                                   std::optional<int> new_head, const ContextTravel& travel, BoundaryRows boundary) {
     clear_candidates();
+    const auto verified = travel.panels;
+    const auto& background = travel.background;
     const int width = previous.image.width(), bottom = previous.image.height() - fixed.bottom;
     const int top = previous_position + fixed.top;
     for (size_t side = 0; side < panels_.size(); ++side) {
         const int columns = side == 0 ? verified.left : verified.right;
         if (!columns) continue;
         auto& panel = panels_[side];
+        if (panel.anchor && travel.directory_heads[side]) {
+            // The unpinned prefix belongs to the document. Its rows have
+            // already been captured, including any gap before the selection.
+            panel.first = *travel.directory_heads[side];
+            panel.document_top = panel.first;
+            panel.head_pixels.reset();
+            panel.head_paint_height.reset();
+            panel.end = std::max(panel.end, position + bottom);
+            continue;
+        }
         if (!panel.anchor) {
             const int x = side == 0 ? 0 : width - columns;
             auto pixels = previous.image.crop({x, fixed.top, x + columns, bottom});

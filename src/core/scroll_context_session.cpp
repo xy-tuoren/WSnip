@@ -226,6 +226,10 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
         if (!conflicting && !check_bar) return {};
     }
     if (!motion.dy || !floating_overlays_.empty() || fragment_length()) return {};
+    if (!initial && !fixed_.top && !fixed_.bottom && motion.spans_article && motion.spans_overlap && !fragment_) {
+        if (auto travel = panels_.released_directories(anchor, band, *motion.dy, position_ == span_.first))
+            return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
+    }
     const auto verify = [&](Margins fixed) -> std::optional<scroll_detail::ContextBarTravel> {
         auto body = context_->selection;
         body.top += fixed.top;
