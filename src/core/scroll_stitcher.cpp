@@ -100,7 +100,8 @@ std::optional<int> ScrollStitcher::continued_motion(const Image& pixels, const I
     return step;
 }
 
-ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::ContextRows* band) {
+ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
+    const auto* band = probe ? &probe->band : nullptr;
     const Image* capture = band ? &band->source : nullptr;
     const bool narrow = band && band->source_band() != context_->selection;
     if (pixels.empty()) return ScrollStep::LostOverlap;
@@ -154,7 +155,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::C
     }
     bool conflicting = false;
     if (narrow) {
-        if (auto verified = check_context(current, *band, next, insets, conflicting)) {
+        if (auto verified = check_context(current, *probe, next, insets, conflicting)) {
             const int offset = position_ + verified->travel.dy;
             if (exceeds_limit(offset)) return ScrollStep::Limit;
             if (initial_span && (verified->fixed.top || verified->fixed.bottom)) configure_margins(verified->fixed);

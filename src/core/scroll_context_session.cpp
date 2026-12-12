@@ -219,10 +219,11 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     const bool at_edge = position_ == span_.first || position_ == span_.last;
     const bool may_stick = at_edge && can_measure && !continued && !fragment_;
     if (may_stick && !travel) travel = join_sticky_context(incoming);
+    ContextProbe probe{incoming};
     const auto step = [&] {
         if (continued)
             return commit(Frame(std::move(pixels), *previous_, *continued), position_ + *continued, nullptr, nullptr, &capture);
-        if (!travel) return ingest_selection(std::move(pixels), same_geometry ? &incoming : nullptr);
+        if (!travel) return ingest_selection(std::move(pixels), same_geometry ? &probe : nullptr);
         Frame current(std::move(pixels));
         if (fragment_length()) {
             if (const auto connected = bridge_fragment(current)) return *connected;
@@ -231,7 +232,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     }();
     note_edge_alignment(step);
     sticky_context_.reset();
-    if (may_stick && step == ScrollStep::LostOverlap) remember_sticky_context(capture, incoming);
+    if (may_stick && step == ScrollStep::LostOverlap) remember_sticky_context(capture, probe);
     // On the first wheel, rows outside the selection may repaint first. Keep
     // the starting context until the selected rows confirm an actual move.
     if (same_selection && !has_scrolled_ && (step == ScrollStep::Unchanged || step == ScrollStep::Revisited)) {
@@ -321,8 +322,9 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
 }
 
 std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
-    const Frame& current, const scroll_detail::ContextRows& band, const std::optional<scroll_detail::Match>& next,
+    const Frame& current, ContextProbe& probe, const std::optional<scroll_detail::Match>& next,
     scroll_detail::PanelInsets insets, bool& conflicting) const {
+    const auto& band = probe.band;
     const auto anchor = context_->view(band.source_band());
     const bool initial = span_.first == span_.last;
     const auto proposed = next ? std::optional{next->displacement} : std::nullopt;
@@ -339,7 +341,8 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
     if (proposed && !fixed_.top && !fixed_.bottom && (insets.left || insets.right))
         conflicting |= scroll_detail::context_rejects_step(anchor, band, *proposed, prior, lost_.has_value(), insets);
 
-    auto motion = scroll_detail::measure_motion(anchor.image, band, anchor.selection, proposed.value_or(0));
+    auto& motion = probe.motion;
+    motion = scroll_detail::measure_motion(anchor.image, band, anchor.selection, proposed.value_or(0));
     if (!motion.dy && !proposed && prior && !initial && !fragment_ && floating_overlays_.empty() &&
         prior->selection == context_->selection && prior->image.bounds() == context_->image.bounds() &&
         position_ - prior->position == motion_ && position_ == (motion_ > 0 ? span_.last : span_.first)) {
@@ -391,6 +394,12 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
     };
     if (auto travel = verify(fixed_)) return travel;
     if (auto travel = shaded()) return travel;
+    if (!proposed && !fixed_.top && !fixed_.bottom && !insets.left && !insets.right &&
+        !previous_is_reconstructed_ && !fragment_ && obscured_.empty() &&
+        position_ == (*motion.dy > 0 ? span_.last : span_.first)) {
+        if (auto travel = scroll_detail::rasterized_margin_travel(anchor, band, motion))
+            return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
+    }
     if (!initial && !fixed_.top && !fixed_.bottom && !fragment_ && !previous_is_reconstructed_ &&
         position_ == (*motion.dy > 0 ? span_.last : span_.first)) {
         std::optional<scroll_detail::ContextTravel> travel;

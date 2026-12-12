@@ -250,6 +250,51 @@ std::optional<Match> late_header_match(const ContextRows& a, const ContextRows& 
     return Match{*motion.dy, {}, {}, top, top};
 }
 
+// A bar can appear in the middle of a long step. Keep the view for
+// one frame only. No pixels are committed until that entire prefix is
+// confirmed stationary while a second movement advances the article.
+std::optional<Match> new_header_above_selection(const ContextView& previous, const ContextRows& incoming,
+                                               const MotionEvidence& motion) {
+    const auto& a = previous.image;
+    const auto crop = previous.selection;
+    const int h = a.height(), w = a.width();
+    if (incoming.bounds() != a.bounds() || w < 160 || h < 240 || h > ContextKeyCache::max_rows ||
+        crop.top < 24 || crop.top > h / 4 || crop.height() < 48 || crop.bottom > h / 2) return {};
+    if (!motion.dy || *motion.dy < crop.height() || *motion.dy > h - crop.bottom - 16 ||
+        !motion.touches_selection || !motion.spans_article || !motion.spans_overlap) return {};
+    int header = 0, rows = 0;
+    for (int y = h - *motion.dy - 1; y >= 0; --y) {
+        const auto* before = a.row(y + *motion.dy);
+        if (std::equal(before, before + w, incoming.row(y))) continue;
+        if (y >= crop.top - 16) return {};
+        if (!header) header = y + 1;
+        if (++rows >= 8) return Match{*motion.dy, {}, {}, header, header};
+    }
+    return {};
+}
+
+bool settled_new_header(const ContextRows& middle, const ContextRows& last, const MotionEvidence& motion,
+                        int header, int available) {
+    const auto settled = late_header_match(middle, last, &motion);
+    if (!settled || settled->overlap_top < header || settled->overlap_top > available) return false;
+    const int w = middle.width();
+    for (int y = 0; y < header; ++y)
+        if (!std::equal(middle.row(y), middle.row(y) + w, last.row(y))) return false;
+    if (motion.spans_article) return true;
+    // Text can end well before the right margin. Every pixel below the
+    // toolbar has already agreed. Confirm both sides of the moving content
+    // independently, excluding columns that stayed blank throughout.
+    int left = w, right = 0;
+    for (int y = settled->overlap_top; y < middle.height() - settled->displacement; ++y) {
+        const auto* a = middle.row(y);
+        const auto* b = last.row(y);
+        for (int x = 0; x < left; ++x) if (a[x] != b[x]) { left = x; break; }
+        for (int x = w - 1; x >= right; --x) if (a[x] != b[x]) { right = x + 1; break; }
+    }
+    return right - left > w / 2 &&
+           moving_article_sides(middle, last, left, right, settled->overlap_top, settled->displacement);
+}
+
 // A banner outside a selected strip cannot establish the width of a
 // sidebar. Omit its divider and any possible shadow for this probe only.
 Margins label_search_insets(const ContextRows& a, const ContextRows& b, Rect selection) {

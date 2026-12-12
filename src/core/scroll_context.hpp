@@ -125,6 +125,10 @@ std::optional<ContextTravel> shaded_panel_travel(const ContextView& prior, const
 int stationary_label_extent(const ContextRows& first, const ContextRows& next, Rect selected, int top, int bottom,
                             int known, bool right);
 bool link_highlight_changed(const ContextRows& first, const ContextRows& next, Rect area);
+bool settled_new_header(const ContextRows& middle, const ContextRows& last, const MotionEvidence& motion,
+                        int header, int available);
+std::optional<Match> new_header_above_selection(const ContextView& previous, const ContextRows& incoming,
+                                               const MotionEvidence& motion);
 std::optional<Match> late_header_match(const ContextRows& anchor, const ContextRows& incoming,
                                       const MotionEvidence* measured = nullptr);
 bool repeated_margin_edges(const ContextRows& anchor, const ContextRows& incoming, Rect selection, int dy);

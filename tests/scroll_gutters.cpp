@@ -413,6 +413,142 @@ void verify_translucent_rule() {
     }
 }
 
+void verify_new_header_above_gap() {
+    using namespace wsnip;
+    constexpr int w = 384, h = 560, bar = 54, jump = 217, end = 415;
+    constexpr Rect crop{0, 80, w, 182};
+    const auto page = scroll_fixture::article(w, h + end, 923);
+    const auto frame = [&](int pos) {
+        auto image = page.crop({0, pos, w, h + pos});
+        if (pos >= jump) {
+            for (int y = 0; y < bar; ++y) for (int x = 0; x < w; ++x)
+                image.row(y)[x] = y > 10 && y < bar - 6 && x > 16 && x < 272 && (x + y) % 13 < 4
+                    ? 0xff2a304fu : 0xfff1f4f8u;
+        }
+        return image;
+    };
+    // Some text pages have a wide blank margin after their last line.
+    // The remaining article must still be wide and move on both sides.
+    for (int columns : {72, 193, 252}) {
+        auto mid = frame(jump), last = frame(end);
+        for (int y = bar; y < h; ++y) for (auto* view : {&mid, &last})
+            std::fill_n(view->row(y) + columns, w - columns, 0xfff7f4e8u);
+        auto motion = scroll_detail::measure_motion(mid, last, crop);
+        motion.dy = end - jump;
+        motion.spans_article = false;
+        motion.touches_selection = true;
+        const bool supported = scroll_detail::settled_new_header(mid, last, motion, bar, crop.top);
+        if (supported != (columns == 252) ||
+            scroll_detail::settled_new_header(mid, last, motion, bar, bar - 1))
+            throw std::runtime_error("A narrow animation cannot settle a newly visible header");
+    }
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (int fault = 0; fault <= 6; ++fault) {
+        const auto orient = [axis](Image image) {
+            return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image);
+        };
+        ScrollStitcher stitch(axis, fault == 6 ? crop.height() + end - 1 : 10000);
+        const auto push = [&](Image image) {
+            return stitch.ingest_capture(orient(std::move(image)), scroll_axes(crop, axis));
+        };
+        push(frame(0));
+        const auto first = stitch.finish();
+        auto middle = frame(jump);
+        if (fault == 1) middle.row(crop.top - 5)[167] ^= 1;
+        if (fault == 2) middle.row(261)[195] ^= 1;
+        if (push(std::move(middle)) != ScrollStep::LostOverlap || stitch.position() || stitch.can_undo())
+            throw std::runtime_error("Wait for the new toolbar to settle before joining the gap");
+        auto final = frame(fault == 5 ? jump : end);
+        if (fault == 3) final.row(37)[162] ^= 1;
+        if (fault == 4) final.row(184)[211] ^= 1;
+        const auto result = push(std::move(final));
+        if (fault) {
+            if (stitch.position() || stitch.can_undo() || (fault == 6 && result != ScrollStep::Limit) ||
+                !std::ranges::equal(stitch.finish().pixels(), first.pixels()))
+                throw std::runtime_error("Rejected toolbar transition changed the page " + std::to_string(fault));
+            continue;
+        }
+        const auto expected = orient(page.crop({0, crop.top, w, crop.bottom + end}));
+        if (result != ScrollStep::Extended || stitch.position() != end ||
+            !std::ranges::equal(stitch.finish().pixels(), expected.pixels()) ||
+            !std::ranges::equal(stitch.preview(w, crop.height() + end).image.pixels(), expected.pixels()) ||
+            !stitch.undo() || !std::ranges::equal(stitch.finish().pixels(), first.pixels()))
+            throw std::runtime_error("Recover both known moves when the new toolbar stays outside the selection");
+    }
+}
+
+void verify_margin_rasterization() {
+    using namespace wsnip;
+    using namespace wsnip::scroll_detail;
+    constexpr int w = 448, h = 600, dy = 238;
+    constexpr Rect crop{0, 118, w, 234};
+    const auto paper = scroll_fixture::article(w, h + dy, 8127);
+    auto a = paper.crop({0, 0, w, h});
+    auto b = paper.crop({0, dy, w, h + dy});
+    // Thin rounded edges in a column of badges rasterize slightly
+    // differently. A change touches both sides of the default seam.
+    const auto corner = [&](int x, int y) {
+        for (int i = -2; i <= 2; ++i) for (int j = -2; j <= 2; ++j) {
+            const auto color = i + j < 0 ? 0xff293442u : 0xffe7ecf0u;
+            a.row(dy + y + j)[x + i] = b.row(y + j)[x + i] = color;
+        }
+        a.row(y + dy)[x] = 0xff768698u;
+        b.row(y)[x] = 0xff97a0beu;
+    };
+    for (int y : {38, 112, 120, 184, 280}) for (int x : {327, 375, 417}) corner(x, y);
+    auto document = paper.crop({0, crop.top, w, crop.bottom + dy});
+    // The clean cut lies after the changes at row 38 and before row 112.
+    for (int i = 0; i < document.height(); ++i) {
+        const auto y = crop.top + i;
+        std::copy_n(y < dy + 80 ? a.row(y) : b.row(y - dy), w, document.row(i));
+    }
+    for (bool down : {true, false}) for (bool left : {false, true}) {
+        const auto mirror = [left](Image pixels) {
+            if (left) pixels.flip_horizontal();
+            return pixels;
+        };
+        const auto first = mirror(down ? a : b), second = mirror(down ? b : a);
+        const auto motion = measure_motion(first, second, crop);
+        const auto step = rasterized_margin_travel({first, crop}, second, motion);
+        const auto expected = mirror(document);
+        const auto gap = expected.crop({0, crop.height(), w, dy});
+        if (!step || step->dy != (down ? dy : -dy) || !std::ranges::equal(step->gap.pixels(), gap.pixels()))
+            throw std::runtime_error("Choose an unbroken seam between re-rasterized corners");
+        for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+            const auto orient = [axis](const Image& image) {
+                return axis == ScrollAxis::Vertical ? image : transpose(image);
+            };
+            ScrollStitcher stitch(axis);
+            const auto selection = scroll_axes(crop, axis);
+            stitch.ingest_capture(orient(first), selection);
+            const auto result = stitch.ingest_capture(orient(second), selection);
+            if (result != ScrollStep::Extended || stitch.position() != step->dy ||
+                !std::ranges::equal(stitch.finish().pixels(), orient(expected).pixels()) ||
+                !stitch.undo() || !std::ranges::equal(stitch.finish().pixels(), orient(first.crop(crop)).pixels()))
+                throw std::runtime_error("Use the original pixels on each side of the clean cut");
+        }
+    }
+
+    const auto motion = measure_motion(a, b, crop);
+    for (int fault = 0; fault < 9; ++fault) {
+        auto other = b;
+        auto measured = motion;
+        if (fault == 0) other.row(195)[197] ^= 1; // Main article.
+        if (fault == 1) other.row(184)[327] ^= 0x01000000u;
+        if (fault == 2) other.row(112)[375] = 0xffff3030u;
+        if (fault == 3) other.row(38)[417] = 0xffefefffu;
+        if (fault == 4) other.row(118)[w - 1] ^= 1; // Flat fill.
+        if (fault == 5) measured.spans_article = false;
+        if (fault == 6) measured.touches_selection = false;
+        if (fault == 7) measured.spans_overlap = false;
+        if (fault == 8) std::copy_n(a.row(dy + 40), (h - dy - 40) * w, other.row(40));
+        if (rasterized_margin_travel({a, crop}, other, measured))
+            throw std::runtime_error("Reject an unproven change at the page edge " + std::to_string(fault));
+    }
+    for (int y : {18, 60, 85, 103}) corner(327, y);
+    if (rasterized_margin_travel({a, crop}, b, motion))
+        throw std::runtime_error("Wait when no clean cut survives between the two selections");
+}
+
 void verify_margin_corners() {
     using namespace wsnip;
     using namespace wsnip::scroll_detail;
@@ -479,6 +615,8 @@ void verify_margin_corners() {
 void verify_scroll_gutters() {
     verify_stopping_directories();
     verify_shaded_navigation();
+    verify_new_header_above_gap();
+    verify_margin_rasterization();
     verify_margin_corners();
     verify_translucent_rule();
     verify_late_header();

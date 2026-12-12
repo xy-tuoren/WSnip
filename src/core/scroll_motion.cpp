@@ -229,6 +229,94 @@ bool distinct_moving_rows(const ContextRows& upper, const ContextRows& lower, Re
            moving_strip(upper, lower, {overlap.right - width, overlap.top, overlap.right, overlap.bottom}, overlap, distance);
 }
 
+namespace {
+// The two samples must remain inside the color range of the same sharp
+// edge. Compare only neighbors that the two captures reproduce exactly.
+bool rasterized_edge(const ContextRows& upper, const ContextRows& lower, int step, Point point) {
+    const auto original = upper.row(point.y + step)[point.x];
+    const auto incoming = lower.row(point.y)[point.x];
+    if ((original ^ incoming) & 0xff000000u) return false;
+    const auto area = intersect({point.x - 2, point.y - 2, point.x + 3, point.y + 3},
+                                {0, 0, upper.width(), upper.height() - step});
+    std::array<int, 3> low{255, 255, 255}, high{};
+    int same = 0;
+    const auto channel = [](uint32_t color, int c) { return int((color >> (c * 8)) & 255u); };
+    for (int y = area.top; y < area.bottom; ++y) {
+        const auto* a = upper.row(y + step);
+        const auto* b = lower.row(y);
+        for (int x = area.left; x < area.right; ++x) {
+            if (a[x] != b[x]) continue;
+            ++same;
+            for (int c = 0; c < 3; ++c) {
+                low[c] = std::min(low[c], channel(a[x], c));
+                high[c] = std::max(high[c], channel(a[x], c));
+            }
+        }
+    }
+    if (same * 3 < 2 * area.width() * area.height()) return false;
+    int contrast = 0;
+    for (int c = 0; c < 3; ++c) {
+        const int before = channel(original, c), now = channel(incoming, c);
+        const int range = high[c] - low[c];
+        if (std::min(before, now) < low[c] - 2 || std::max(before, now) > high[c] + 2 ||
+            std::abs(before - now) * 2 > range) return false;
+        contrast = std::max(contrast, range);
+    }
+    return contrast >= 16;
+}
+} // namespace
+
+std::optional<ContextTravel> rasterized_margin_travel(const ContextView& previous, const ContextRows& incoming,
+                                                       const MotionEvidence& motion) {
+    if (!motion.dy || !motion.spans_overlap || !motion.spans_article || !motion.touches_selection) return {};
+    const int w = incoming.width(), h = incoming.height(), dy = *motion.dy;
+    const auto crop = previous.selection;
+    if (w < 192 || h < 240 || h > ContextKeyCache::max_rows || previous.image.bounds() != incoming.bounds() ||
+        crop.left || crop.right != w || crop.height() < 48 || intersect(incoming.bounds(), crop) != crop ||
+        dy > step_limit(h) || dy < -step_limit(h)) return {};
+    const int step = std::abs(dy);
+    if (step < crop.height()) return {};
+    const auto& upper = dy > 0 ? previous.image : incoming;
+    const auto& lower = dy > 0 ? incoming : previous.image;
+    const int overlap = h - step;
+    const int limit = std::min(4096, w * overlap / 1024);
+    int left = w, right = 0, changes = 0, rows = 0;
+    // Neither selection can be overpainted. The cut must lie in the gap,
+    // between sixteen identical full-width lines on each side.
+    int clear = 0, seam = -1;
+    const auto consider = [&](int end) {
+        const int y = std::min(crop.top, end - 16);
+        if (y >= clear + 16 && y >= crop.bottom - step) seam = y;
+    };
+    for (int y = 0; y < overlap; ++y) {
+        const auto* a = upper.row(y + step);
+        const auto* b = lower.row(y);
+        if (std::equal(a, a + w, b)) continue;
+        consider(y);
+        clear = y + 1;
+        ++rows;
+        for (int x = 0; x < w; ++x) {
+            if (a[x] == b[x]) continue;
+            left = std::min(left, x);
+            right = std::max(right, x + 1);
+            if ((left < w - w / 3 && right > w / 3) || ++changes > limit ||
+                !rasterized_edge(upper, lower, step, {x, y})) return {};
+        }
+    }
+    consider(overlap);
+    if (seam < 0 || changes < 12 || rows < 4 || right - left < w / 24 ||
+        !moving_article_sides(upper, lower, 0, w, 0, step)) return {};
+    ContextTravel result{dy, {}, {}, {}};
+    if (step > crop.height()) {
+        result.gap = Image(w, step - crop.height());
+        for (int y = crop.bottom; y < step + crop.top; ++y) {
+            const auto* source = y < step + seam ? upper.row(y) : lower.row(y - step);
+            std::copy_n(source, w, result.gap.row(y - crop.bottom));
+        }
+    }
+    return result;
+}
+
 Rect moving_illustration(const ContextRows& upper, const ContextRows& lower, Rect overlap, int distance) {
     if (upper.bounds() != lower.bounds() || upper.height() > ContextKeyCache::max_rows ||
         overlap.height() < 48 || overlap.width() < 96 || distance <= 0 || overlap.top < distance ||

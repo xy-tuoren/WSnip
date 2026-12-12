@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/scroll_context.hpp"
+#include "core/scroll_motion.hpp"
 #include "core/scroll_panels.hpp"
 #include "core/scroll_types.hpp"
 
@@ -90,10 +90,16 @@ private:
 
     ScrollStep commit(Frame frame, int offset, const scroll_detail::Match* alignment = nullptr,
                       scroll_detail::ContextTravel* travel = nullptr, const Image* capture = nullptr);
-    ScrollStep ingest_selection(Image pixels, const scroll_detail::ContextRows* band = nullptr);
+    // Reuse the measurement for this capture only. An unresolved toolbar
+    // can need the same evidence after the selection fails to align.
+    struct ContextProbe {
+        const scroll_detail::ContextRows& band;
+        scroll_detail::MotionEvidence motion{};
+    };
+    ScrollStep ingest_selection(Image pixels, ContextProbe* probe = nullptr);
     std::optional<int> continued_motion(const Image& pixels, const Image* capture, Rect alignment) const;
     std::optional<scroll_detail::ContextBarTravel> check_context(
-        const Frame& current, const scroll_detail::ContextRows& band, const std::optional<scroll_detail::Match>& next,
+        const Frame& current, ContextProbe& probe, const std::optional<scroll_detail::Match>& next,
         scroll_detail::PanelInsets insets, bool& conflicting) const;
     void configure_margins(Margins fixed);
     bool exceeds_limit(int offset) const;
@@ -162,10 +168,10 @@ private:
         Rect alignment;
         int dy, seam;
         scroll_detail::PanelInsets panels;
-        int header{}, rail{}; // Shared toolbar edge and the directories' measured partial movement.
+        int header{}, rail{}; // A new header may settle alone or travel with both directories.
     };
     std::optional<StickyContext> sticky_context_;
-    void remember_sticky_context(Image& capture, const scroll_detail::ContextRows& band);
+    void remember_sticky_context(Image& capture, const ContextProbe& probe);
     std::optional<scroll_detail::ContextTravel> join_sticky_context(const scroll_detail::ContextRows& incoming) const;
     struct Reached { bool confirmed{}; Image extra; } reached_start_, reached_end_;
     struct EdgePush {

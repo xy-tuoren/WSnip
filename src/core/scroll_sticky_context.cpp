@@ -672,7 +672,8 @@ void scroll_detail::append_below_header(Image& target, int offset, const Context
     }
 }
 
-void ScrollStitcher::remember_sticky_context(Image& capture, const ContextRows& band) {
+void ScrollStitcher::remember_sticky_context(Image& capture, const ContextProbe& probe) {
+    const auto& band = probe.band;
     const auto alignment = band.source_band();
     if (capture.pixels().size() > 8 * 1024 * 1024) return;
     // A directory can scroll with the page for a while and then stick.
@@ -692,7 +693,7 @@ void ScrollStitcher::remember_sticky_context(Image& capture, const ContextRows& 
             const int top = full->overlap_top, rail = full->panels[0]->verified_travel;
             const int visible = crop.bottom - std::max(top, crop.top);
             if (visible < 48 || rail <= 0 || rail > visible) return;
-            const auto motion = scroll_detail::measure_motion(anchor.image, band, crop);
+            const auto& motion = probe.motion;
             if (motion.dy != full->displacement || !motion.spans_article || !motion.spans_overlap || !motion.touches_selection)
                 return;
             const PanelInsets panels{full->panels[0]->first, band.width() - full->panels[1]->first};
@@ -701,7 +702,14 @@ void ScrollStitcher::remember_sticky_context(Image& capture, const ContextRows& 
         }
     }
     const auto candidate = measure(anchor.image, band, anchor.selection, nullptr);
-    if (!candidate || position_ != (candidate->dy > 0 ? span_.last : span_.first)) return;
+    if (!candidate) {
+        if (position_ == span_.last && !previous_is_reconstructed_ && obscured_.empty() && (!lost_ || !lost_->ambiguous)) {
+            if (const auto bar = scroll_detail::new_header_above_selection(anchor, band, probe.motion))
+                sticky_context_.emplace(StickyContext{std::move(capture), alignment, bar->displacement, 0, {}, bar->overlap_top});
+        }
+        return;
+    }
+    if (position_ != (candidate->dy > 0 ? span_.last : span_.first)) return;
     sticky_context_.emplace(StickyContext{std::move(capture), alignment, candidate->dy, candidate->seam, candidate->panels});
 }
 
@@ -711,13 +719,15 @@ std::optional<scroll_detail::ContextTravel> ScrollStitcher::join_sticky_context(
     const auto& pending = *sticky_context_;
     const auto first = context_->view(alignment);
     const ContextRows mid(pending.image, alignment);
-    if (pending.rail) {
+    if (pending.header) {
         const auto crop = first.selection;
         const auto motion = scroll_detail::measure_motion(mid, last, crop);
-        if (!motion.dy || *motion.dy <= 0 || !motion.spans_article || !motion.spans_overlap || !motion.touches_selection)
-            return {};
-        const auto settled = scroll_detail::stopped_header_match(mid, last, pending.panels, *motion.dy, true);
-        if (!settled || settled->overlap_top != pending.header) return {};
+        if (!motion.dy || *motion.dy <= 0 || !motion.spans_overlap || !motion.touches_selection) return {};
+        if (pending.rail) {
+            if (!motion.spans_article) return {};
+            const auto settled = scroll_detail::stopped_header_match(mid, last, pending.panels, *motion.dy, true);
+            if (!settled || settled->overlap_top != pending.header) return {};
+        } else if (!scroll_detail::settled_new_header(mid, last, motion, pending.header, crop.top)) return {};
         const int dy = pending.dy + *motion.dy;
         scroll_detail::ContextTravel result{dy, pending.panels, {}, {}};
         if (exceeds_limit(position_ + dy)) return result; // commit reports the limit before changing the canvas.
