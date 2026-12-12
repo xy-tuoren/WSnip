@@ -97,6 +97,7 @@ private:
         scroll_detail::MotionEvidence motion{};
     };
     ScrollStep ingest_selection(Image pixels, ContextProbe* probe = nullptr);
+    bool repair_delayed_edge(Image& capture, Image& pixels, Rect selected);
     std::optional<int> continued_motion(const Image& pixels, const Image* capture, Rect alignment) const;
     std::optional<scroll_detail::ContextBarTravel> check_context(
         const Frame& current, ContextProbe& probe, const std::optional<scroll_detail::Match>& next,

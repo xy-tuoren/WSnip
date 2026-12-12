@@ -24,6 +24,22 @@ bool partial_border_update(const Image& prior, const Image& incoming, Rect selec
            same(selection.top + radius, selection.bottom - radius) && same(0, first) && same(last, h);
 }
 
+// A lost frame never replaces the last confirmed capture. A new short
+// step can restore edge coverage if its whole selected overlap agrees
+// and both sides of the surrounding article confirm that same movement.
+bool recovered_movement(const scroll_detail::ContextRows& before, const scroll_detail::ContextRows& after,
+                        Rect crop, int dy) {
+    const int distance = std::abs(dy);
+    if (!distance || crop.height() - distance < 32 || before.bounds() != after.bounds() ||
+        before.height() > scroll_detail::ContextKeyCache::max_rows || before.width() < 96) return false;
+    const auto& upper = dy > 0 ? before : after;
+    const auto& lower = dy > 0 ? after : before;
+    const auto count = static_cast<size_t>(crop.height() - distance) * before.width();
+    const auto* start = upper.row(crop.top + distance);
+    return std::equal(start, start + count, lower.row(crop.top)) &&
+           scroll_detail::moving_article_sides(before, after, 0, before.width(), 0, dy);
+}
+
 // A uniform crop cannot establish motion. Remember only distances verified
 // by two different positions of the surrounding article, never image data.
 bool blank_rows(const scroll_detail::ContextRows& image, int begin, int end, uint32_t color) {
@@ -164,6 +180,64 @@ scroll_detail::Margins context_bar(const scroll_detail::ContextView& prior, cons
 }
 } // namespace
 
+// A composition can reach the narrow band next to the outline one frame
+// after the article. Repair only the most recent extension. Its replacement
+// must already be present at the verified displacement in the earlier
+// clean capture, including a guard band beyond the outside edge.
+bool ScrollStitcher::repair_delayed_edge(Image& capture, Image& pixels, Rect selected) {
+    constexpr int rim = 8, guard = 16;
+    if (!motion_ || !undo_context_ || undo_.empty() || fragment_ || previous_is_reconstructed_ ||
+        !obscured_.empty() || lost_ || width_ < 96 || undo_context_->position + motion_ != position_ ||
+        undo_context_->selection != selected || undo_context_->image.bounds() != capture.bounds() ||
+        context_->gutters.left || context_->gutters.right) return false;
+    const bool down = motion_ > 0;
+    const int step = std::abs(motion_);
+    const auto& prior = undo_.back().span;
+    if (height_ - step < 32 ||
+        (down ? (position_ != span_.last || position_ - step != prior.last || reached_end_.confirmed)
+              : (position_ != span_.first || position_ + step != prior.first || reached_start_.confirmed))) return false;
+    const int seam = down ? selected.bottom : selected.top;
+    const int top = seam - rim, bottom = seam + rim;
+    const int first = down ? selected.top : selected.top - guard;
+    const int last = down ? selected.bottom + guard : selected.bottom;
+    const int h = capture.height();
+    if (first + motion_ < 0 || last + motion_ > h) return false;
+    const auto& partial = context_->image;
+    const auto same = [&](int y, int end) {
+        if (y >= end) return true;
+        const auto* row = partial.row(y);
+        return std::equal(row, row + static_cast<size_t>(end - y) * width_, capture.row(y));
+    };
+    // Most incoming frames are actual scrolls. Reject them after a
+    // single middle row, before comparing the rest of either frame.
+    const int middle = selected.top + height_ / 2;
+    if (!same(middle, middle + 1) || same(top, bottom) || !same(0, top) || !same(bottom, h)) return false;
+    const auto margins = panels_.repair_insets(width_, position_, position_ + height_);
+    if (margins.left || margins.right) return false;
+    const auto* row = capture.row(first);
+    if (!std::equal(row, row + static_cast<size_t>(last - first) * width_, undo_context_->image.row(first + motion_)) ||
+        !recovered_movement(undo_context_->image, capture, selected, motion_)) return false;
+    const auto rows = scroll_detail::moving_context_rows(undo_context_->view(), capture, motion_, {});
+    if (rows.top > first || rows.bottom < last) return false;
+    const int start = down ? selected.bottom - step : selected.top;
+    const auto strip = strips_.find(down ? prior.last + height_ : position_);
+    if (strip == strips_.end() || strip->second.height() != step) return false;
+    auto saved = strip->second.pixels();
+    if (!std::equal(saved.begin(), saved.end(), partial.row(start))) return false;
+
+    previous_.emplace(std::move(pixels));
+    std::copy_n(capture.row(start), saved.size(), saved.begin());
+    context_ = scroll_detail::ContextSample{std::move(capture), selected, position_, {}, {}, rows, rows};
+    ++edge_revision_;
+    // A wheel already pushed against this same edge. Require two new
+    // steady checks, but don't ask the user to repeat that gesture.
+    const auto edge = down ? ScrollEdge::End : ScrollEdge::Start;
+    if (edge_push_ && edge_push_->start.position == position_ && edge_push_->start.edge == edge)
+        begin_edge_push(edge);
+    else cancel_edge_push();
+    return true;
+}
+
 ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect alignment) {
     if (alignment.empty()) alignment = capture.bounds();
     if (intersect(alignment, selected) != selected || intersect(capture.bounds(), alignment) != alignment) {
@@ -189,9 +263,13 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     const bool same_geometry = context_ && context_->position == position_;
     const auto prior_position = position_;
     const bool prior_aligned = edge_aligned_;
+    const bool can_recover = !prior_aligned && !previous_is_reconstructed_ && !fragment_ &&
+                             !fixed_.top && !fixed_.bottom && obscured_.empty();
     const bool can_verify_context = same_geometry && !fixed_.top && !fixed_.bottom && floating_overlays_.empty();
     const bool same_selection = can_verify_context &&
         std::equal(pixels.pixels().begin(), pixels.pixels().end(), context_->image.row(selected.top));
+    if (can_verify_context && prior_aligned && repair_delayed_edge(capture, pixels, selected))
+        return ScrollStep::Revisited;
     if (can_verify_context && edge_aligned_ && !fragment_ && !same_selection &&
         partial_border_update(context_->image, capture, selected))
         return ScrollStep::Unchanged;
@@ -284,7 +362,9 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
                 const auto unchanged = [&](int y) { return std::equal(capture.row(y), capture.row(y) + width_, context_->image.row(y)); };
                 while (moving_rows.top > context_->moving_rows.top && unchanged(moving_rows.top - 1)) --moving_rows.top;
                 while (moving_rows.bottom < context_->moving_rows.bottom && unchanged(moving_rows.bottom)) ++moving_rows.bottom;
-            } else if (position_ != prior_position && (prior_aligned || travel) && floating_overlays_.empty()) {
+            } else if (position_ != prior_position && floating_overlays_.empty() &&
+                       (prior_aligned || travel || (can_recover && step == ScrollStep::Extended &&
+                        recovered_movement(context_->image, capture, selected, position_ - prior_position)))) {
                 const auto panels = panels_.repair_insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
                 const scroll_detail::PanelInsets excluded{std::max(panels.left, gutters.left), std::max(panels.right, gutters.right)};
                 moving_rows = scroll_detail::moving_context_rows(context_->view(), capture, position_ - prior_position, excluded,

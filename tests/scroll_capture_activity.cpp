@@ -13,6 +13,97 @@ bool same(const Image& a, const Image& b) {
     return a.bounds() == b.bounds() && std::equal(a.pixels().begin(), a.pixels().end(), b.pixels().begin());
 }
 
+// A temporary overlay or a mixed desktop frame can hide the last wheel
+// step. The final view must prove both its offset and the newly seen edge.
+void recovered_page_edge() {
+    constexpr int w = 220, h = 320, left = 32, right = 284, end = 160;
+    constexpr Rect crop{0, 118, w, 202};
+    Image article(w, right - left + end);
+    for (int y = 0; y < article.height(); ++y)
+        for (int x = 0; x < w; ++x)
+            article.row(y)[x] = 0xff000000u | ((0xbb7c32u + y * 2677u + x * 5531u) & 0xffffffu);
+    const auto frame = [&](int offset) {
+        Image view(w, h, 0xff526070u);
+        for (int y = left; y < right; ++y) std::copy_n(article.row(offset + y - left), w, view.row(y));
+        return view;
+    };
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (int sign : {1, -1}) {
+        const auto orient = [&](Image pixels) { return axis == ScrollAxis::Vertical ? std::move(pixels) : transpose(pixels); };
+        const auto selected = scroll_axes(crop, axis);
+        const auto edge = sign > 0 ? ScrollEdge::End : ScrollEdge::Start;
+        const int start = sign > 0 ? 0 : end, finish = end - start;
+        const auto expected = orient(article.crop({0, sign > 0 ? crop.top - left : 0, w,
+            sign > 0 ? article.height() : end + crop.bottom - left}));
+        for (int distance : {1, 3, 15, 36, 48}) for (int fault : {0, 1, 2, 3, 4, 5}) {
+            ScrollStitcher stitch(axis);
+            const auto feed = [&](Image source) { return stitch.ingest_capture(orient(std::move(source)), selected); };
+            const int prior = finish - sign * distance;
+            feed(frame(start));
+            feed(frame(start + sign * 112));
+            feed(frame(prior));
+            const auto mark = stitch.edge_mark(edge);
+            check(mark && stitch.position() == prior - start, "reach the final short step");
+            Image overlay(w, h, 0xff383838u);
+            if (fault == 1) {
+                const auto new_view = frame(finish);
+                overlay = frame(prior);
+                for (int y = 0; y < h; ++y) std::copy_n(new_view.row(y), w / 2, overlay.row(y));
+            } else if (fault == 2) {
+                overlay = frame(finish);
+                for (int y = crop.top; y < crop.bottom; ++y) std::fill_n(overlay.row(y), w, 0xff383838u);
+            } else if (fault >= 3) {
+                // Only the border next to the new edge is late. Exercise
+                // both sides of that border and the stale old desktop rows.
+                overlay = frame(finish);
+                const int seam = sign > 0 ? crop.bottom : crop.top;
+                const auto old = frame(prior);
+                for (int i = 0; i < 4; ++i) {
+                    const int y = seam + ((fault == 3) == (sign > 0) ? i : -i - 1);
+                    if (fault == 5) std::copy_n(old.row(y), w, overlay.row(y));
+                    else std::fill_n(overlay.row(y), w, 0xff383838u);
+                }
+            }
+            if (fault == 4 && distance == 36) {
+                // A late overlapping strip is safe to replace only when
+                // the candidate replays the previous article exactly.
+                for (int offset : {-1, 6, 12, 24}) {
+                    ScrollStitcher conflict(axis);
+                    for (int pos : {start, start + sign * 112, prior})
+                        conflict.ingest_capture(orient(frame(pos)), selected);
+                    conflict.ingest_capture(orient(overlay), selected);
+                    const auto original = conflict.finish();
+                    auto other = frame(finish);
+                    const int y = sign > 0 ? crop.bottom + offset : crop.top - 1 - offset;
+                    other.row(y)[w / 2] ^= 0x00555555u;
+                    conflict.ingest_capture(orient(std::move(other)), selected);
+                    check(conflict.position() == finish - start && same(conflict.finish(), original),
+                          "an unverified change cannot rewrite the last strip");
+                }
+            }
+            const auto observed = feed(std::move(overlay));
+            if (fault < 3)
+                check(observed == ScrollStep::LostOverlap && !stitch.edge_mark(edge),
+                      "a covered or torn view cannot supply the page end");
+            if (fault == 3)
+                check(stitch.begin_edge_push(edge) && stitch.check_edge_push() == ScrollStitcher::EdgeCheck::Waiting,
+                      "begin the outward wheel while the exterior rim is still pending");
+            feed(frame(finish));
+            check(stitch.position() == finish - start && !stitch.confirm_edge(*mark), "old wheel observations expire");
+            const auto fresh = stitch.edge_mark(edge);
+            if (fault == 3) {
+                check(stitch.check_edge_push() == ScrollStitcher::EdgeCheck::Waiting &&
+                      stitch.check_edge_push() == ScrollStitcher::EdgeCheck::Reached,
+                      "settle a manual push twice after the last delayed border arrives");
+            } else {
+                check(fresh && stitch.confirm_edge(*fresh), "a newly verified movement can establish the end after a lost frame");
+            }
+            check(same(stitch.finish(), expected) && same(stitch.preview(w, article.height()).image, expected),
+                  "recover the outer pixels after a lost frame and stop before the fixed rail");
+            check(stitch.undo() && stitch.position() == prior - start, "repair does not add a separate undo step");
+        }
+    }
+}
+
 void delayed_outline() {
     // A scrolling capture must not clip new rows to a stale
     // rectangle. Give the sampler a fresh read only when it asks for one.
@@ -180,6 +271,7 @@ void verify_scroll_capture_activity() {
     partial_border_update();
     partial_composition();
     delayed_outline();
+    recovered_page_edge();
     using namespace wsnip;
     const auto page = scroll_fixture::article(260, 1300, 6341);
     const auto ad = scroll_fixture::insert_ad(page, 96, 36);
