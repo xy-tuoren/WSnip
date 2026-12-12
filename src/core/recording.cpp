@@ -74,7 +74,8 @@ Point recording_pixel_extent(Point source, Point output) {
 }
 
 namespace {
-Image resample(std::span<const uint32_t> pixels, Point source, Point size, uint32_t alpha) {
+Image resample(RecordingRows rows, Point size, uint32_t alpha) {
+    const auto [pixels, source, stride] = rows;
     Image scaled(size.x, size.y);
     // A bounded four-tap box filter keeps text edges while avoiding a full-size intermediate.
     std::vector<int> from(static_cast<size_t>(size.x)), to(static_cast<size_t>(size.x));
@@ -86,8 +87,8 @@ Image resample(std::span<const uint32_t> pixels, Point source, Point size, uint3
         to[x] = sample(x, 3, source.x, size.x);
     }
     for (int y = 0; y < size.y; ++y) {
-        const auto* row_a = pixels.data() + static_cast<size_t>(sample(y, 1, source.y, size.y)) * source.x;
-        const auto* row_b = pixels.data() + static_cast<size_t>(sample(y, 3, source.y, size.y)) * source.x;
+        const auto* row_a = pixels.data() + static_cast<size_t>(sample(y, 1, source.y, size.y)) * stride;
+        const auto* row_b = pixels.data() + static_cast<size_t>(sample(y, 3, source.y, size.y)) * stride;
         auto* out = scaled.row(y);
         for (int x = 0; x < size.x; ++x) {
             const uint32_t a = row_a[from[x]], b = row_a[to[x]], c = row_b[from[x]], d = row_b[to[x]];
@@ -100,11 +101,11 @@ Image resample(std::span<const uint32_t> pixels, Point source, Point size, uint3
     return scaled;
 }
 
-bool same_bgrx(std::span<const uint32_t> pixels, int stride, const Image& previous) {
+bool same_bgrx(RecordingRows rows, const Image& previous) {
     // Compare all RGB bits. A row at a time allows a vectorized comparison
     // on still pages and an early exit when the page starts moving.
     for (int y = 0; y < previous.height(); ++y) {
-        const auto* row = pixels.data() + static_cast<size_t>(y) * stride;
+        const auto* row = rows.pixels.data() + static_cast<size_t>(y) * rows.stride;
         const auto* old = previous.row(y);
         uint32_t diff = 0;
         for (int x = 0; x < previous.width(); ++x) diff |= row[x] ^ old[x];
@@ -120,27 +121,34 @@ Image scale_recording_frame(const Image& source, Point size) {
     if (recording_pixel_extent({source.width(), source.height()}, size) == size) {
         return source.crop({0, 0, size.x, size.y});
     }
-    return resample(source.pixels(), {source.width(), source.height()}, size, 0);
+    return resample({source.pixels(), {source.width(), source.height()}, static_cast<size_t>(source.width())}, size, 0);
 }
 
-std::optional<Image> recording_from_bgrx(std::span<const uint32_t> pixels, Point source, Point size, const Image* previous) {
-    if (source.x <= 0 || source.y <= 0 || size.x <= 0 || size.y <= 0 || size.x > source.x || size.y > source.y ||
-        static_cast<uint64_t>(source.x) * source.y != pixels.size() || pixels.size() > Image::max_pixels) return Image{};
+std::optional<Image> recording_from_bgrx(RecordingRows rows, Point size, const Image* previous) {
+    const auto source = rows.size;
+    if (size.x <= 0 || size.y <= 0 || size.x > source.x || size.y > source.y ||
+        static_cast<uint64_t>(source.x) * source.y > Image::max_pixels) return Image{};
+    const auto width = static_cast<size_t>(source.x);
+    if (!rows.stride) rows.stride = width;
+    // The mapped range only needs to include the visible part of its final row.
+    if (rows.stride < width || rows.pixels.size() < width ||
+        static_cast<size_t>(source.y - 1) > (rows.pixels.size() - width) / rows.stride) return Image{};
     if (previous && previous->bounds() != Rect{0, 0, size.x, size.y}) previous = nullptr;
     if (recording_pixel_extent(source, size) != size) {
-        auto reduced = resample(pixels, source, size, 0xff000000u);
+        auto reduced = resample(rows, size, 0xff000000u);
         if (previous && std::ranges::equal(reduced.pixels(), previous->pixels())) return std::nullopt;
         return reduced;
     }
-    if (previous && same_bgrx(pixels, source.x, *previous)) return std::nullopt;
-    if (source == size) {
+    if (previous && same_bgrx(rows, *previous)) return std::nullopt;
+    if (source == size && rows.stride == width) {
+        const auto pixels = rows.pixels.first(width * source.y);
         auto frame = Image::from_pixels(size.x, size.y, {pixels.begin(), pixels.end()});
         frame.make_opaque();
         return frame;
     }
     Image cropped(size.x, size.y);
     for (int y = 0; y < size.y; ++y) {
-        const auto* row = pixels.data() + static_cast<size_t>(y) * source.x;
+        const auto* row = rows.pixels.data() + static_cast<size_t>(y) * rows.stride;
         auto* out = cropped.row(y);
         for (int x = 0; x < size.x; ++x) out[x] = row[x] | 0xff000000u;
     }

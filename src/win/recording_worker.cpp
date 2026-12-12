@@ -96,7 +96,7 @@ public:
         : region_(region), source_(recording_pixel_extent({region.width(), region.height()}, output)), size_(output), dpi_(dpi),
           show_cursor_(show_cursor) {}
 
-    GdiRecordingTarget gdi_target() const { return {size_, clean_.empty() ? nullptr : &clean_}; }
+    RecordingTarget sdr_target() const { return {size_, clean_.empty() ? nullptr : &clean_}; }
 
     HRESULT send(Encoder& encoder, Image captured, FrameSource source, const DuplicationPointer& pointer,
                  std::shared_ptr<const RecordingOverlay> overlay, int64_t time) {
@@ -108,7 +108,7 @@ public:
             auto next = captured.width() == size_.x && captured.height() == size_.y
                 ? std::move(captured) : scale_recording_frame(captured, size_);
             if (next.empty()) return E_FAIL;
-            // GDI compared the DIB with clean_ before materializing the frame.
+            // SDR sources already filter duplicates before returning pixels.
             // WGC can supply unchanged pixels and still needs this check.
             new_image = source != FrameSource::Hdr || backend_changed || clean_.empty() ||
                 std::memcmp(clean_.pixels().data(), next.pixels().data(), next.pixels().size_bytes()) != 0;
@@ -304,7 +304,7 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
     // HDR capture worker deliver cursor-free frames for the normal compositor.
     const auto read_sdr = [&](Image& frame, bool force) {
         if (!sdr) sdr.emplace(region, options.show_cursor ? RegionCaptureSource::Mode::Automatic : RegionCaptureSource::Mode::Gdi);
-        return sdr->sample(frame, force, pointer_updates, frames.gdi_target());
+        return sdr->sample(frame, force, pointer_updates, frames.sdr_target());
     };
     const auto source = [&] {
         if (hdr) return FrameSource::Hdr;

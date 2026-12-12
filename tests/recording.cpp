@@ -184,8 +184,13 @@ void clip_crop() {
 }
 
 void recording_source_pixels() {
-    const auto truncated = recording_from_bgrx({}, {64, 64}, {32, 32});
+    const auto truncated = recording_from_bgrx({{}, {64, 64}}, {32, 32});
     check(truncated && truncated->empty(), "A truncated recording buffer is a read failure, not a repeat");
+    const std::array<uint32_t, 6> small{};
+    const auto narrow = recording_from_bgrx({small, {3, 2}, 2}, {3, 2});
+    const auto overflow = recording_from_bgrx({small, {3, 2}, SIZE_MAX}, {3, 2});
+    check(narrow && narrow->empty() && overflow && overflow->empty(),
+          "Reject a short or overflowing mapped row pitch");
     // Compare the direct DIB path with the old opaque copy, crop and scale.
     for (const Point source : {Point{65, 35}, Point{64, 34}, Point{127, 73}, Point{519, 137}}) {
         Image raw(source.x, source.y);
@@ -193,28 +198,40 @@ void recording_source_pixels() {
         for (auto& pixel : raw.pixels()) pixel = value = value * 1664525u + 1013904223u;
         Image opaque = raw;
         opaque.make_opaque();
+        const auto stride = static_cast<size_t>(source.x + 13);
+        std::vector<uint32_t> padded(stride * (source.y - 1) + source.x, 0x7f8040ffu);
+        for (int y = 0; y < source.y; ++y) std::copy_n(raw.row(y), source.x, padded.data() + stride * y);
+        const RecordingRows mapped{padded, source, stride};
         for (const Point size : {source, Point{source.x & ~1, source.y & ~1}, Point{43, 23}, Point{1, 1}}) {
             const auto expected = scale_recording_frame(opaque, size);
-            const auto first = recording_from_bgrx(raw.pixels(), source, size);
+            const auto first = recording_from_bgrx({raw.pixels(), source}, size);
+            const auto texture = recording_from_bgrx(mapped, size);
+            check(texture && std::ranges::equal(texture->pixels(), expected.pixels()) &&
+                  !recording_from_bgrx(mapped, size, &expected), "Mapped row padding must not enter the output");
+            padded[source.x] ^= 1;
+            check(!recording_from_bgrx(mapped, size, &expected), "Ignore changes to row padding");
+            const RecordingRows short_view{mapped.pixels.first(mapped.pixels.size() - 1), source, stride};
+            const auto invalid = recording_from_bgrx(short_view, size);
+            check(invalid && invalid->empty(), "Reject a truncated final row before copying or scaling");
             check(first && first->bounds() == expected.bounds() && std::ranges::equal(first->pixels(), expected.pixels()),
                   "Direct recording input must preserve the original opaque crop and resampling");
             const Image wrong_size(size.x + 1, size.y, 0);
-            const auto reset = recording_from_bgrx(raw.pixels(), source, size, &wrong_size);
+            const auto reset = recording_from_bgrx({raw.pixels(), source}, size, &wrong_size);
             check(reset && std::ranges::equal(reset->pixels(), expected.pixels()), "Ignore a different-sized reference");
-            const auto same = recording_from_bgrx(raw.pixels(), source, size, &expected);
+            const auto same = recording_from_bgrx({raw.pixels(), source}, size, &expected);
             check(!same, "A static source does not produce a duplicate recording frame");
             auto changed = raw;
             for (auto& pixel : changed.pixels()) pixel ^= 0xff000000;
-            check(!recording_from_bgrx(changed.pixels(), source, size, &expected),
+            check(!recording_from_bgrx({changed.pixels(), source}, size, &expected),
                   "An unused DIB byte changing does not repaint the recording");
             if (recording_pixel_extent(source, size) != size) continue;
             if (source != size) {
                 changed.pixels().back() ^= 0x00ffffff;
-                check(!recording_from_bgrx(changed.pixels(), source, size, &expected),
+                check(!recording_from_bgrx({changed.pixels(), source}, size, &expected),
                       "NV12 padding outside the output must not advance a static frame");
             }
             changed.row(size.y - 1)[size.x - 1] ^= 1;
-            const auto last = recording_from_bgrx(changed.pixels(), source, size, &expected);
+            const auto last = recording_from_bgrx({changed.pixels(), source}, size, &expected);
             check(last && last->pixels().back() == (expected.pixels().back() ^ 1),
                   "One bit in the last visible pixel must advance the recording");
         }

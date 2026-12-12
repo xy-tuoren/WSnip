@@ -144,6 +144,43 @@ bool capture_fp16_window(WindowCaptureTarget target) {
     return matches;
 }
 
+bool verify_recording_texture() {
+    using namespace wsnip;
+    constexpr Point source{123, 89};
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                 nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = source.x;
+    desc.Height = source.y;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Image original(source.x, source.y);
+    uint32_t value = 47;
+    for (auto& pixel : original.pixels()) pixel = value = value * 1664525u + 1013904223u;
+    const D3D11_SUBRESOURCE_DATA data{original.pixels().data(), source.x * sizeof(uint32_t), 0};
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(device->CreateTexture2D(&desc, &data, &texture))) return false;
+    original.make_opaque();
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(texture.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    bool valid = true;
+    for (const Point size : {source, Point{122, 88}, Point{71, 49}}) {
+        const auto expected = scale_recording_frame(original, size);
+        const auto fresh = RecordingTarget{size}.read_texture(mapped, source);
+        const auto repeat = RecordingTarget{size, &expected}.read_texture(mapped, source);
+        valid &= fresh && fresh->bounds() == expected.bounds() &&
+                 std::ranges::equal(fresh->pixels(), expected.pixels()) && !repeat;
+    }
+    context->Unmap(texture.Get(), 0);
+    std::printf("D3D11 staging texture: 492 visible bytes, pitch %u, native/cropped/scaled %s\n",
+                mapped.RowPitch, valid ? "matched" : "failed");
+    return valid;
+}
+
 bool capture_region_without_pointer(HWND target) {
     using namespace wsnip;
     const auto fail = [](const char* check) {
@@ -274,6 +311,10 @@ int wmain(int argc, wchar_t** argv) {
         std::puts("Could not open the capture fixture");
         return 2;
     }
-    if (without_pointer) return capture_region_without_pointer(target.window) ? 0 : 7;
+    if (without_pointer) {
+        if (!capture_region_without_pointer(target.window)) return 7;
+        if (!verify_recording_texture()) { std::puts("D3D11 recording texture test failed"); return 8; }
+        return 0;
+    }
     return run_window_capture(target.window);
 }

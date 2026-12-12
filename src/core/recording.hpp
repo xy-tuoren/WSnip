@@ -30,10 +30,16 @@ int recording_rate(RecordingOptions options, int display_rate);
 uint32_t recording_bitrate(Point size, int fps, RecordingQuality quality);
 Point recording_pixel_extent(Point source, Point output);
 Image scale_recording_frame(const Image& source, Point size);
-// A top-down screen DIB has an unused fourth byte. Return nullopt for an
-// exact repeat of the uncomposited output, or an empty image on bad input.
-std::optional<Image> recording_from_bgrx(std::span<const uint32_t> pixels, Point source, Point size,
-                                         const Image* previous = nullptr);
+// Borrowed pixels from a top-down screen DIB or a mapped BGRA8 texture.
+struct RecordingRows {
+    std::span<const uint32_t> pixels;
+    Point size;
+    size_t stride{}; // In pixels, zero for tightly packed rows.
+};
+
+// Ignore the unused fourth byte. Return nullopt for an exact repeat of the
+// uncomposited output, or an empty image on bad input.
+std::optional<Image> recording_from_bgrx(RecordingRows rows, Point size, const Image* previous = nullptr);
 size_t nv12_bytes(Point size);
 bool encode_nv12(const Image& source, std::span<uint8_t> destination);
 

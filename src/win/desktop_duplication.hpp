@@ -16,13 +16,20 @@ struct DuplicationPointer {
     uint64_t revision{};
 };
 
+struct RecordingTarget {
+    Point size{};
+    const Image* previous{}; // Clean output, borrowed for this call only.
+
+    std::optional<Image> read_texture(const D3D11_MAPPED_SUBRESOURCE& mapped, Point source) const;
+};
+
 // Copies the selected rectangle out of the monitor texture after a desktop
 // update. Owns its device and staging texture only for the active session.
 class DesktopDuplication {
 public:
     bool open(Rect region, bool without_cursor = false);
     enum class State { Changed, Unchanged, Unavailable };
-    State read(Image& image, bool force, DuplicationPointer* pointer = nullptr);
+    State read(Image& image, bool force, DuplicationPointer* pointer = nullptr, RecordingTarget recording = {});
     void close();
 
 private:
@@ -40,17 +47,12 @@ private:
     bool separate_cursor_{};
 };
 
-struct GdiRecordingTarget {
-    Point size{};
-    const Image* previous{}; // Clean output, borrowed for this call only.
-};
-
 class RegionCaptureSource {
 public:
     enum class Mode { Automatic, WithoutCursor, Gdi };
     explicit RegionCaptureSource(Rect region, Mode mode = Mode::Automatic);
     DesktopDuplication::State sample(Image& frame, bool force = false, DuplicationPointer* pointer = nullptr,
-                                     GdiRecordingTarget recording = {});
+                                     RecordingTarget recording = {});
     bool last_from_gdi() const { return last_from_gdi_; }
 
 private:
