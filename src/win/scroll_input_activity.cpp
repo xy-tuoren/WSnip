@@ -44,7 +44,10 @@ bool ScrollInputActivity::observe(HRAWINPUT input) {
     const auto now = GetTickCount64();
     const auto age = static_cast<LONG>(static_cast<DWORD>(now) - static_cast<DWORD>(GetMessageTime()));
     if (age > 1000 || age < -32) return false;
-    last_.store(age > 0 ? now - static_cast<DWORD>(age) : now);
+    const auto time = age > 0 ? now - static_cast<DWORD>(age) : now;
+    if (event.header.dwType == RIM_TYPEMOUSE && (event.data.mouse.usButtonFlags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)))
+        note_wheel(time);
+    else last_.store(time);
     return true;
 }
 

@@ -203,6 +203,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         ULONGLONG next_check, last;
         int units;
         std::optional<int> after_movement{};
+        bool visual{};
     };
     std::optional<EdgePush> push;
     std::optional<ULONGLONG> export_deadline;
@@ -211,11 +212,11 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         push.reset();
         stitch.cancel_edge_push();
     };
-    const auto qualifying_push = [&] { return push && push->units >= edge_wheel_units; };
+    const auto qualifying_push = [&] { return push && (push->visual || push->units >= edge_wheel_units); };
     const auto note_wheel = [&](std::optional<WheelBurst> wheel) {
         if (!wheel) return;
         if (wait_for_scroll || failures) { cancel_push(); return; }
-        if (!push || push->edge != wheel->edge || wheel->restarted || wheel->first - push->last >= edge_burst_ms) {
+        if (!push || push->visual || push->edge != wheel->edge || wheel->restarted || wheel->first - push->last >= edge_burst_ms) {
             if (stitch.begin_edge_push(wheel->edge)) {
                 push = EdgePush{wheel->edge, wheel->first + edge_settle_ms, wheel->last, wheel->units};
             } else push.reset();
@@ -355,10 +356,21 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         } else if (sample == FrameState::Unavailable) {
             if (failures < 3 && ++failures == 3) preview_dirty = true;
         }
+        // A keyboard or drag can make the control stretch and return
+        // without any wheel events. Only a stationary terminal scrollbar
+        // can start this check. Actual wheel gestures always take priority.
+        const auto now_input = GetTickCount64();
+        if (activity_.wheel_or_auto(now_input, edge_burst_ms)) {
+            if (push && push->visual) cancel_push();
+        } else if (!push && !auto_request && !failures && !wait_for_scroll && step == ScrollStep::Revisited &&
+                   stitch.position() != previous_position) {
+            if (const auto edge = stitch.begin_visual_rebound())
+                push = EdgePush{*edge, now_input + edge_settle_ms, now_input, 0, {}, true};
+        }
         // A long gesture can reach the page edge, then keep pushing against it.
         // Count only new input after the last confirmed move. A rebound must
         // preserve the original capture instead of marking the overshoot.
-        if (push && stitch.position() != previous_position) {
+        if (push && !push->visual && stitch.position() != previous_position) {
             if ((push->edge == ScrollEdge::End) == (stitch.position() > previous_position))
                 push->after_movement = 0;
             else push->after_movement.reset();

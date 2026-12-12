@@ -52,6 +52,7 @@ add_library(wsnip_core STATIC
     src/core/scroll_context_bars.cpp
     src/core/scroll_context_session.cpp
     src/core/scroll_edges.cpp
+    src/core/scroll_rebound.cpp
     src/core/scroll_footer.cpp
     src/core/scroll_fragment.cpp
     src/core/scroll_gutters.cpp
@@ -294,6 +295,8 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipFooterDesktopTests PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipWholeEdgeDesktopTests COMMAND WSnipScrollDesktopTests --whole-edge)
     set_tests_properties(WSnipWholeEdgeDesktopTests PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
+    add_test(NAME WSnipScrollbarEdgeDesktopTests COMMAND WSnipScrollDesktopTests --scrollbar-edge)
+    set_tests_properties(WSnipScrollbarEdgeDesktopTests PROPERTIES TIMEOUT 50 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipStickyDirectoryDesktopTests COMMAND WSnipScrollDesktopTests --late-directory)
     set_tests_properties(WSnipStickyDirectoryDesktopTests PROPERTIES TIMEOUT 35 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipFoldbackDirectoryDesktopTests COMMAND WSnipScrollDesktopTests --foldback-directory)

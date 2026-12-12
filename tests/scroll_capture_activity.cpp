@@ -3,6 +3,7 @@
 #include "scroll_article_fixture.hpp"
 #include "scroll_directory_fixture.hpp"
 #include "scroll_reflow_fixture.hpp"
+#include "scroll_rebound_fixture.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -173,6 +174,102 @@ void stationary_reflow() {
         fill(changed, w - 15, 0, 15, h, 0xffd6d8da);
         fill(changed, 274, 156, 76, 36, 0xff666666);
         check(!layout_motion({old, old.bounds(), 0}, changed, {}, false), "a sidebar or periodic list cannot anchor a reflow");
+    }
+}
+
+void scrollbar_rebound() {
+    using Page = scroll_fixture::ReboundPage;
+    using Check = ScrollStitcher::EdgeCheck;
+    enum class Case { Short, Normal, Shadow, NotAtEdge, Fixed, Reading, ThinText, Tick, Divider, Center,
+                      MovingBack, SingleRule, WrongSpeed, BeforePrevious, LargeReturn };
+    for (bool down : {true, false}) for (int dpi : {96, 120, 144, 168, 192, 240, 288}) {
+        const Page page{down, dpi};
+        const int sign = down ? 1 : -1;
+        const auto edge = down ? ScrollEdge::End : ScrollEdge::Start;
+        for (auto test : {Case::Short, Case::Normal, Case::Shadow, Case::NotAtEdge, Case::Fixed, Case::Reading,
+                          Case::ThinText, Case::Tick, Case::Divider, Case::Center, Case::MovingBack,
+                          Case::SingleRule, Case::WrongSpeed, Case::BeforePrevious, Case::LargeReturn}) {
+            ScrollStitcher stitch;
+            const int border = test == Case::Shadow ? 3 : 0;
+            const int extra = test == Case::Short ? 2 : test == Case::SingleRule ? 1 : test == Case::LargeReturn ? 76 : 12;
+            const int inset = test == Case::NotAtEdge ? 10 : 0;
+            const auto feed = [&](Image image, int pos) {
+                const auto bounds = image.bounds();
+                stitch.ingest_capture(std::move(image), bounds);
+                if (stitch.position() != sign * pos) throw std::runtime_error("scrollbar fixture at " + std::to_string(stitch.position()) + " instead of " +
+                    std::to_string(pos) + " at " + std::to_string(dpi) + " DPI, case " + std::to_string(static_cast<int>(test)));
+            };
+            for (int pos = 0; pos <= 480; pos += 80) {
+                const int gap = test == Case::Fixed ? 0 : test == Case::WrongSpeed && pos == 480 ? 39 : -1;
+                feed(page.frame(pos, gap, border), pos);
+            }
+            if (test == Case::BeforePrevious) feed(page.frame(page.end + 3, 5), page.end + 3);
+            const auto prior = stitch.finish();
+            auto peak = page.frame(page.end + extra, inset, border);
+            auto* line = peak.row(page.row(page.h - 3));
+            if (test == Case::Divider) std::fill_n(line, page.w - page.scaled(15), 0xff333333);
+            if (test == Case::SingleRule)
+                std::fill_n(peak.row(page.row(page.h - 1)), page.w - page.scaled(15), 0xff551122);
+            if (test == Case::ThinText) line[6] = 0xff111111;
+            if (test == Case::Tick) line[page.w - page.scaled(16) - 1] = 0xff333333;
+            if (test == Case::Center) line[page.w / 2] = 0xff333333;
+            feed(std::move(peak), page.end + extra);
+            feed(page.frame(page.end, test == Case::Reading ? 6 : inset, border), page.end);
+            const auto mark = stitch.begin_visual_rebound();
+            if (test == Case::MovingBack) {
+                check(mark == edge && stitch.check_edge_push() == Check::Waiting, "observe the first settled thumb");
+                feed(page.frame(page.end - 14, 8), page.end - 14);
+                stitch.check_edge_push();
+                check(stitch.check_edge_push() == Check::Stale && !stitch.reached_edge(),
+                      "a thumb that moves away during confirmation invalidates the return");
+            } else if (test == Case::Short || test == Case::Normal || test == Case::Shadow) {
+                if (mark != edge || stitch.check_edge_push() != Check::Waiting || stitch.check_edge_push() != Check::Reached)
+                    throw std::runtime_error("verify the thumb and blank edge at " + std::to_string(dpi) + " DPI, case " +
+                                             std::to_string(static_cast<int>(test)));
+                const auto result = stitch.finish();
+                check(stitch.reached_edge() == edge && result.height() == page.page.height(),
+                      "the blank stretch is removed after two checks");
+                for (int y = 0; y < result.height(); ++y)
+                    check(std::equal(result.row(y) + border, result.row(y) + page.w - page.scaled(16),
+                                     page.page.row(y) + border), "a visual rebound keeps every visible article pixel");
+                check(stitch.undo(), "a settled visual rebound keeps a valid undo step");
+                const auto undone = stitch.finish();
+                if (!same(undone, prior)) {
+                    const auto diff = std::ranges::mismatch(undone.pixels(), prior.pixels());
+                    const auto changed = diff.in1 - undone.pixels().begin();
+                    throw std::runtime_error("restored " + std::to_string(undone.height()) + " first mismatch " +
+                        std::to_string(changed % page.w) + "," + std::to_string(changed / page.w) +
+                        " on " + std::to_string(dpi) + " DPI");
+                }
+                continue;
+            } else if (mark) {
+                throw std::runtime_error("false visual rebound at " + std::to_string(dpi) + " DPI, case " +
+                                         std::to_string(static_cast<int>(test)));
+            }
+            check(stitch.content_length() == page.page.height() + extra,
+                  "do not crop a real reversal or an unverified margin");
+        }
+    }
+}
+
+void wide_thumb_with_conflict() {
+    const scroll_fixture::ReboundPage page{false, 192};
+    for (int conflict : {0, 1, 2}) {
+        ScrollStitcher stitch;
+        const Rect box{0, 0, page.w, page.h};
+        for (int pos = 0; pos <= 480; pos += 80)
+            stitch.ingest_capture(page.frame(pos, pos == 480 ? 39 : -1), box);
+        const auto prior = stitch.finish();
+        auto frame = page.frame(552);
+        if (conflict == 1) frame.row(134)[112] ^= 0x00010000;
+        if (conflict == 2) frame.row(94)[page.w - 4] ^= 0x00010000;
+        const auto step = stitch.ingest_capture(std::move(frame), box);
+        if (!conflict) {
+            check(step == ScrollStep::Extended && stitch.position() == -552, "a wide moving thumb is not a page header");
+        } else {
+            check(step == ScrollStep::LostOverlap && stitch.position() == -480 && same(prior, stitch.finish()),
+                  "a single conflicting article or track pixel vetoes the wide-thumb correction");
+        }
     }
 }
 
@@ -422,6 +519,8 @@ void verify_scroll_capture_activity() {
     recovered_page_edge();
     stationary_reflow();
     whole_view_edge_animation();
+    scrollbar_rebound();
+    wide_thumb_with_conflict();
     reflow_above_and_below_selection();
     using namespace wsnip;
     const auto page = scroll_fixture::article(260, 1300, 6341);

@@ -6,6 +6,7 @@
 
 namespace wsnip {
 void ScrollStitcher::reset_context() {
+    scrollbar_edge_.reset();
     sticky_context_.reset();
     initial_edge_.reset();
     cancel_edge_push();
@@ -62,6 +63,7 @@ bool ScrollStitcher::confirm_edge(EdgeMark mark) {
 
 void ScrollStitcher::cancel_edge_push() {
     if (!edge_push_) return;
+    if (edge_push_->visual) scrollbar_edge_.reset();
     edge_push_.reset();
     limit_undo();
 }
@@ -149,7 +151,8 @@ ScrollStitcher::EdgeCheck ScrollStitcher::check_edge_push() {
         return EdgeCheck::Reached;
     }
     const auto& prior = push.return_context ? push.return_context : undo_context_;
-    const bool confirmed = !push_body_changed() && confirm_current_edge(edge, retreat, retreat && prior ? &*prior : nullptr);
+    const bool confirmed = (!push.visual || visual_rebound_matches()) && !push_body_changed() &&
+        confirm_current_edge(edge, retreat, retreat && prior ? &*prior : nullptr);
     cancel_edge_push();
     return confirmed ? EdgeCheck::Reached : EdgeCheck::Stale;
 }
@@ -232,6 +235,7 @@ void ScrollStitcher::restore_rebound_margin(const Image& settled, const Image& s
 }
 
 void ScrollStitcher::trim_rebound(ScrollEdge edge) {
+    scrollbar_edge_.reset();
     const bool start = edge == ScrollEdge::Start;
     if (start) span_.first = position_;
     else span_.last = position_;

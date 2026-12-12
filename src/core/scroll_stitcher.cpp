@@ -143,6 +143,8 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
     const bool initial_span = span_.first == span_.last;
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
+    if (whole_view_ && next && next->incoming_top && !initial_span && clipped_by_scrollbar(current, *next))
+        next->incoming_top = next->overlap_top = 0;
     if ((!next || !next->displacement || previous_->reflowed) && edge_aligned_ && !initial_span &&
         !previous_is_reconstructed_ && !lost_ && !fragment_ && floating_overlays_.empty() && obscured_.empty() &&
         (!narrow || (!fixed_.top && !fixed_.bottom && context_->position == position_))) {
@@ -316,6 +318,7 @@ void ScrollStitcher::note_edge_alignment(ScrollStep step) {
     }
     if (aligned != edge_aligned_) ++edge_revision_;
     if (!aligned) {
+        scrollbar_edge_.reset();
         initial_edge_.reset();
         cancel_edge_push();
     }
@@ -395,6 +398,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         // Save only the overwritten pixels. Directory and animation repairs
         // share one undo budget, independent of the number of captured rows.
         repair_illustration(frame, offset, travel, capture, alignment && visible_top == body_start);
+        remember_scrollbar(frame, offset);
         account_latest_undo();
     }
     if (first != span_.first) reached_start_ = {};
@@ -657,6 +661,7 @@ void ScrollStitcher::retain_body_span() {
 
 bool ScrollStitcher::undo() {
     if (undo_.empty()) return false;
+    scrollbar_edge_.reset();
     cancel_edge_push();
     const bool detached = fragment_length() != 0;
     fragment_.reset();

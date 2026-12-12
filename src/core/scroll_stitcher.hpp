@@ -47,6 +47,7 @@ public:
     bool confirm_edge(EdgeMark mark);
     enum class EdgeCheck { Waiting, Reached, Stale };
     bool begin_edge_push(ScrollEdge edge);
+    std::optional<ScrollEdge> begin_visual_rebound();
     EdgeCheck check_edge_push();
     bool edge_push_pending() const { return edge_push_.has_value(); }
     void cancel_edge_push();
@@ -128,6 +129,9 @@ private:
     void note_edge_alignment(ScrollStep step);
     int edge_allowance() const;
     bool push_body_changed() const;
+    void remember_scrollbar(const Frame& frame, int offset);
+    bool clipped_by_scrollbar(const Frame& frame, const scroll_detail::Match& match) const;
+    bool visual_rebound_matches() const;
     std::optional<EdgeMark> edge_mark(ScrollEdge edge, int slack) const;
     bool confirm_current_edge(ScrollEdge edge, int retreat, const scroll_detail::ContextSample* prior = nullptr);
     void trim_rebound(ScrollEdge edge);
@@ -181,6 +185,12 @@ private:
     std::optional<Fragment> fragment_;
     std::optional<scroll_detail::ContextSample> context_, undo_context_;
     bool whole_view_{}; // The selected viewport is the capture itself. No second image is retained.
+    struct ScrollbarEdge {
+        ScrollEdge edge;
+        int prior, peak;
+        int rail, inset, length, movement;
+    };
+    std::optional<ScrollbarEdge> scrollbar_edge_;
     struct StickyContext {
         Image image;
         Rect alignment;
@@ -199,6 +209,7 @@ private:
         std::optional<scroll_detail::ContextSample> return_context{};
         std::vector<std::array<uint32_t, scroll_detail::bands>> rows{};
         Margins fixed{};
+        bool visual{};
     };
     std::optional<EdgePush> edge_push_;
     std::optional<ScrollEdge> initial_edge_;

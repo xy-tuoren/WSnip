@@ -8,6 +8,7 @@
 #include "scroll_footer_fixture.hpp"
 #include "scroll_gutter_fixture.hpp"
 #include "scroll_reflow_fixture.hpp"
+#include "scroll_rebound_fixture.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
 
 #include <array>
@@ -866,6 +867,50 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
                 early ? "early export" : "settled", result.width(), result.height());
 }
 
+void run_scrollbar_rebound(HWND window, Article& article, Point corner, bool down, int mode) {
+    const scroll_fixture::ReboundPage page{down, mode == 0 ? 96 : mode == 1 ? 144 : 192};
+    const bool early = mode == 1, reverse = mode == 2;
+    constexpr int extra = 12;
+    constexpr std::array positions{0, 80, 160, 240, 320, 400, 480, page.end + extra, page.end};
+    static_assert(page.w == width && page.h == height);
+    article = {};
+    article.position = 0;
+    article.custom_frame = [&](int) {
+        const int pos = positions.at(article.page_keys);
+        return page.frame(pos, reverse && pos == page.end ? 8 : -1, 2);
+    };
+    const auto selection = Rect{0, 0, width, height}.offset(corner.x, corner.y);
+    point_at_article(window, selection);
+    repaint(window);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, selection, prefs);
+    open_capture(shot);
+    for (int i = 1; i < static_cast<int>(positions.size()); ++i) {
+        page_key(window, article, down ? VK_NEXT : VK_HOME);
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        require(await([&] { return shot.viewport_position() == (down ? 1 : -1) * positions[i]; }, 1500),
+                "reach each keyboard-driven position without wheel input");
+    }
+    const auto reached = [&] {
+        return status_starts_with(shot.window(), down ? L"End of page · " : L"Top of page · ");
+    };
+    if (reverse) {
+        pump(950);
+        require(!reached(), "the scrollbar moved back, so this is a real reversal");
+    } else if (!early) require(await(reached, 2000), "confirm a stationary thumb after the display settles");
+    const auto output = pin(shot, article, selection);
+    article.custom_frame = {};
+    const auto offset = !down && reverse ? extra : 0;
+    require(output.width() == width && output.height() == page.page.height() + (reverse ? extra : 0),
+            "only discard the temporary blank edge when the thumb stayed at the end");
+    for (int y = 0; y < page.page.height(); ++y)
+        require(std::equal(output.row(y + offset) + 2, output.row(y + offset) + width - page.scaled(16),
+                           page.page.row(y) + 2), "the keyboard rebound preserves every article pixel");
+    std::printf("Scrollbar %s %s: %d x %d, zero differing article pixels\n", down ? "bottom" : "top",
+                early ? "early export" : reverse ? "real reversal" : "settled", output.width(), output.height());
+}
+
 void run_reflow(HWND window, Article& article, Point origin, bool short_band) {
     const scroll_fixture::ReflowPage page;
     const int sign = short_band ? 1 : -1, start = short_band ? 0 : 1500;
@@ -1465,6 +1510,9 @@ int main(int argc, char** argv) {
             run_directory_flings(window, article, {x, y}, scroll_fixture::HighlightDirectory{}, true);
             run_foldback_directory(window, article, {x, y}, scroll_fixture::StickyHeaderPage{true},
                                    "Toolbar and both directories stopping with a new link highlight");
+        } else if (argc == 2 && std::string_view(argv[1]) == "--scrollbar-edge") {
+            for (bool down : {true, false}) for (int mode : {0, 1, 2})
+                run_scrollbar_rebound(window, article, {x, y}, down, mode);
         } else if (argc == 2 && std::string_view(argv[1]) == "--whole-edge") {
             for (bool menus : {false, true}) for (bool early : {false, true})
                 run_whole_rebound(window, article, {x, y}, menus, early);
