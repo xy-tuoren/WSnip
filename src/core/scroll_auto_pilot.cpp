@@ -1,6 +1,7 @@
 #include "core/scroll_auto_pilot.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cmath>
 
 namespace wsnip {
@@ -42,7 +43,11 @@ void ScrollAutoPilot::settle(uint64_t now) {
 void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::optional<ScrollEdge> growth) {
     if (end_ != AutoScrollEnd::None) return;
     if (lost) {
-        if (!lost_) { lost_ = true; settle(now); }
+        if (!lost_) {
+            std::fprintf(stderr,"Lost at %llu position=%d sent=%d phase=%d reversed=%d confirmed=%d\n",
+                         (unsigned long long)now,position,sent_,int(phase_),int(reversed_),int(direction_confirmed_));
+            lost_ = true; settle(now);
+        }
         return;
     }
     if (growth == target_) recoveries_ = 0;
@@ -53,6 +58,8 @@ void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::option
             if (!direction_confirmed_) {
                 direction_confirmed_ = true;
                 if (*forward_edge_ != target_) {
+                    std::fprintf(stderr,"Flip at %llu old=%d new=%d reversed=%d sent=%d\n",
+                                 (unsigned long long)now,position_,position,int(reversed_),sent_);
                     reversed_ = !reversed_;
                     settle(now);
                 }
@@ -89,6 +96,8 @@ int ScrollAutoPilot::next(uint64_t now, bool sampled) {
             // Don't oscillate indefinitely at a snap point. Only new content in
             // the intended direction earns another pair of recovery attempts.
             if (!sent_ || recoveries_ >= 2) { end_ = AutoScrollEnd::Lost; return 0; }
+            std::fprintf(stderr,"Return at %llu elapsed=%llu position=%d sent=%d reversed=%d\n",
+                         (unsigned long long)now,(unsigned long long)elapsed,position_,sent_,int(reversed_));
             ++recoveries_;
             const int unit = whole_detents_ ? detent : 1;
             const int count = sent_ / unit;

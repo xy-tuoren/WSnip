@@ -1,6 +1,7 @@
 #include "win/long_shot.hpp"
 #include "win/messages.hpp"
 #include "scroll_article_fixture.hpp"
+#include "scroll_capture_probe.hpp"
 #include "scroll_bounded_directory_fixture.hpp"
 #include "scroll_directory_fixture.hpp"
 #include "scroll_edge_fixture.hpp"
@@ -398,6 +399,7 @@ void run_fixed_bar_flings(HWND window, Article& article, Point origin) {
 
 void run(HWND window, Article& article, Rect selected) {
     constexpr int origin = 500, selection_top = (height - 84) / 2;
+    fixture_probe::Session probe(article.pixels, origin, selection_top, false, article.directories);
     Preferences prefs;
     prefs.language = Language::English;
     LongShot shot(window, selected, prefs);
@@ -1103,6 +1105,9 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     article.lowest = article.position = start;
     article.pixels = article.horizontal ? transpose(scroll_fixture::article(height, width + article.scroll_end, 9876))
                                         : scroll_fixture::article(width, height + article.scroll_end, 9876);
+    auto reference = horizontal ? transpose(article.pixels).crop({150, 0, 370, width + article.scroll_end})
+                                : article.pixels.crop({16, 0, width - 16, height + article.scroll_end});
+    fixture_probe::Session probe(std::move(reference), start, horizontal ? 16 : 150, horizontal);
     constexpr Rect local{16, 150, width - 16, 370};
     const auto region = local.offset(corner.x, corner.y);
     const auto inside = handle_point(region, Handle::None);
@@ -1158,6 +1163,8 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
                     article.partial, article.full, article.wrong_axis);
         throw std::runtime_error("auto-scroll sends wheel input to the selected window");
     }
+    if (wheel == WheelPage::Inverted)
+        std::fprintf(stderr,"Probe axis=%d remembered=%d start=%d\n",int(horizontal),int(remembered),start);
     if (wheel == WheelPage::Smooth) {
         require(SetCursorPos(inside.x, region.top - 15), "move the pointer outside the selection");
         require(await([&] { return status_starts_with(shot.window(), L"Activate the original window"); }, 1000), "show waiting while pointer is outside");
@@ -1294,7 +1301,22 @@ int main(int argc, char** argv) {
     POINT cursor{};
     const bool restore_cursor = GetCursorPos(&cursor) != FALSE;
     try {
-        if (argc == 2 && std::string_view(argv[1]) == "--late-directory") {
+        if (argc == 2 && std::string_view(argv[1]) == "--probe-fling") {
+            for (int variant : {0, 1, 2}) {
+                article = {};
+                article.directories = variant > 0;
+                article.borderless = variant == 2;
+                repaint(window);
+                const int top = y + (height - 84) / 2;
+                run(window, article, {x, top, x + width, top + 84});
+            }
+        } else if (argc == 2 && std::string_view(argv[1]) == "--probe-jump") {
+            run_automatic(window, article, {x, y}, WheelPage::PageJump, false);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--probe-axis") {
+            run_automatic(window, article, {x, y}, WheelPage::Takeover, true);
+            run_automatic(window, article, {x, y}, WheelPage::Inverted, true, false);
+            run_automatic(window, article, {x, y}, WheelPage::Inverted, true, true);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--late-directory") {
             run_sticky_directory(window, article, {x, y + 160}, false);
             run_sticky_directory(window, article, {x, y + 160}, true);
             run_directory_flings(window, article, {x, y}, scroll_fixture::FirstFlingDirectory{}, false);
