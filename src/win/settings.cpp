@@ -24,8 +24,6 @@
 namespace wsnip::win {
 namespace {
 constexpr auto settings_class = L"WSnip.Settings";
-constexpr int width = 746;
-constexpr int height = 539;
 constexpr UINT choose_translation_service = WM_APP + 67;
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR and translation", L"Models and services"};
@@ -106,15 +104,9 @@ bool Settings::open(int tab, bool above_results) {
     RegisterClassExW(&cls);
     const auto mouse = screen_cursor();
     dpi_ = monitor_dpi(mouse);
-    const auto area = work_area(mouse);
-    constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-    RECT frame{0, 0, units(width), units(height)};
-    AdjustWindowRectExForDpi(&frame, style, FALSE, 0, static_cast<UINT>(dpi_));
-    const auto w = frame.right - frame.left, h = frame.bottom - frame.top;
-    hwnd_ = CreateWindowExW(0, settings_class, prefs_.label(L"WSnip 设置", L"WSnip settings"), style,
-                            area.left + std::max(0, (area.width() - static_cast<int>(w)) / 2),
-                            area.top + std::max(0, (area.height() - static_cast<int>(h)) / 2),
-                            w, h, nullptr, nullptr, cls.hInstance, this);
+    const auto frame = fit_form(work_area(mouse));
+    hwnd_ = CreateWindowExW(0, settings_class, prefs_.label(L"WSnip 设置", L"WSnip settings"), frame_style,
+                            frame.left, frame.top, frame.width(), frame.height(), nullptr, nullptr, cls.hInstance, this);
     if (!hwnd_) return false;
     build();
     ShowWindow(hwnd_, SW_SHOWNORMAL);
@@ -150,6 +142,7 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: paint(); return 0;
     case WM_CLOSE: close(); return 0;
     case WM_COMMAND:
+        if (!building_ && HIWORD(wp) == CBN_SETFOCUS && lp) reveal(reinterpret_cast<HWND>(lp));
         if (!building_) command(LOWORD(wp), HIWORD(wp), reinterpret_cast<HWND>(lp));
         return 0;
     case WM_CTLCOLORSTATIC:
@@ -206,30 +199,34 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
     case appearance_changed:
     case WM_SYSCOLORCHANGE:
     case WM_SETTINGCHANGE:
+    case WM_DISPLAYCHANGE:
     case WM_THEMECHANGED:
+        if (msg == WM_DISPLAYCHANGE || (msg == WM_SETTINGCHANGE && wp == SPI_SETWORKAREA)) {
+            RECT current{};
+            if (!IsIconic(hwnd_) && GetWindowRect(hwnd_, &current)) place_form(current);
+        }
         refresh_appearance();
         break;
-    case WM_DPICHANGED: {
-        const auto focused = GetFocus();
-        const auto focus_id = focused && GetParent(focused) == hwnd_ ? GetDlgCtrlID(focused) : 0;
-        dpi_ = HIWORD(wp);
-        const auto placement = reinterpret_cast<const RECT*>(lp);
-        SetWindowPos(hwnd_, nullptr, placement->left, placement->top, placement->right - placement->left,
-                     placement->bottom - placement->top, SWP_NOACTIVATE | SWP_NOZORDER);
-        surface_.reset();
-        build();
-        if (focus_id) {
-            if (const auto replacement = GetDlgItem(hwnd_, focus_id)) SetFocus(replacement);
-        }
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) update_viewport();
         return 0;
-    }
+    case WM_VSCROLL: case WM_HSCROLL:
+        if (!lp) { scroll(msg == WM_HSCROLL ? SB_HORZ : SB_VERT, LOWORD(wp)); return 0; }
+        break;
+    case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
+        if (scroll_wheel(msg, wp)) return 0;
+        break;
+    case WM_DPICHANGED:
+        change_dpi(HIWORD(wp), *reinterpret_cast<const RECT*>(lp));
+        return 0;
     }
     return DefWindowProcW(hwnd_, msg, wp, lp);
 }
 
 HWND Settings::child(const wchar_t* type, const wchar_t* text, Rect area, DWORD style, int id, DWORD extended) {
+    const Point origin{units(area.left), units(area.top)};
     const auto control = CreateWindowExW(extended, type, text, WS_CHILD | WS_VISIBLE | style,
-                                          units(area.left), units(area.top), units(area.width()), units(area.height()),
+                                          origin.x - offset_.x, origin.y - offset_.y, units(area.width()), units(area.height()),
                                           hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                           GetModuleHandleW(nullptr), nullptr);
     if (!control) return nullptr;
@@ -238,7 +235,8 @@ HWND Settings::child(const wchar_t* type, const wchar_t* text, Rect area, DWORD 
         SetWindowSubclass(control, paint_control, 1, reinterpret_cast<DWORD_PTR>(this));
     if (_wcsicmp(type, WC_EDITW) == 0 && !(style & ES_CENTER))
         SendMessageW(control, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(units(5), units(3)));
-    children_.push_back({control});
+    if (style & WS_TABSTOP) SetWindowSubclass(control, follow_focus, 1, reinterpret_cast<DWORD_PTR>(this));
+    children_.push_back({control, origin});
     return control;
 }
 
@@ -465,6 +463,7 @@ void Settings::paint() {
         auto& target = *surface_.target.Get();
         const auto& palette = colors_;
         target.BeginDraw();
+        target.SetTransform(D2D1::Matrix3x2F::Translation(-static_cast<float>(offset_.x), -static_cast<float>(offset_.y)));
         target.Clear(palette.panel);
         Painter pen(target, graphics_);
         pen.text({units(22), units(19)}, L"WSnip", static_cast<float>(units(22)), palette.ink, true);
@@ -670,6 +669,15 @@ void Settings::command(int id, WORD notice, HWND control) {
 
 bool Settings::route(MSG& message) {
     if (!hwnd_ || (message.hwnd != hwnd_ && !IsChild(hwnd_, message.hwnd))) return false;
+    if ((message.message == WM_MOUSEWHEEL || message.message == WM_MOUSEHWHEEL) && (extent_.x || extent_.y)) {
+        // Keep an open list interactive. Otherwise the wheel scrolls the form without changing a preference.
+        for (auto field = message.hwnd; field && field != hwnd_; field = GetParent(field)) {
+            wchar_t name[32]{};
+            GetClassNameW(field, name, static_cast<int>(std::size(name)));
+            if (_wcsicmp(name, WC_COMBOBOXW) == 0 && SendMessageW(field, CB_GETDROPPEDSTATE, 0, 0)) return false;
+        }
+        if (scroll_wheel(message.message, message.wParam)) return true;
+    }
     if (message.message == WM_KEYDOWN && (message.wParam == VK_ESCAPE || message.wParam == VK_RETURN)) {
         for (auto control = message.hwnd; control && control != hwnd_; control = GetParent(control)) {
             wchar_t type[16]{};

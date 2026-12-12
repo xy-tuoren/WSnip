@@ -195,6 +195,7 @@ set(wsnip_settings_sources
     src/win/settings_shortcuts.cpp
     src/win/settings_tools.cpp
     src/win/settings_translation.cpp
+    src/win/settings_viewport.cpp
 )
 
 set(wsnip_translation_window_sources
@@ -455,7 +456,7 @@ if(BUILD_TESTING)
     add_test(NAME WSnipTextFormatDesktopTests COMMAND WSnipTextFormatTests --keyboard)
     set_tests_properties(WSnipTextFormatTests PROPERTIES TIMEOUT 45)
     set_tests_properties(WSnipTextFormatDesktopTests PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipSettingsTests tests/settings.cpp resources/test_search_picker.rc ${wsnip_settings_sources})
+    add_executable(WSnipSettingsTests tests/settings.cpp tests/settings_layout.cpp resources/test_search_picker.rc ${wsnip_settings_sources})
     target_link_libraries(WSnipSettingsTests PRIVATE wsnip_win comctl32 comdlg32 imm32 oleacc ws2_32)
     if(MINGW)
         target_link_options(WSnipSettingsTests PRIVATE -municode -static)

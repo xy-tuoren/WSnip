@@ -32,7 +32,19 @@ public:
 private:
     struct Control {
         HWND window{};
+        Point origin{};
     };
+    static constexpr int form_width = 746, form_height = 539;
+    static constexpr DWORD frame_style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    Rect fit_form(Rect work, const RECT* suggested = nullptr) const;
+    void place_form(const RECT& proposed);
+    void change_dpi(int dpi, const RECT& proposed);
+    void update_viewport();
+    void set_offset(Point next);
+    void reveal(HWND control);
+    void scroll(int axis, int action);
+    bool scroll_wheel(UINT message, WPARAM wp);
+    static LRESULT CALLBACK follow_focus(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     void build(bool keep_draft = true);
@@ -158,6 +170,10 @@ private:
     WPARAM recognition_test_generation_{};
     std::wstring recognition_test_status_;
     int dpi_{96};
+    Point offset_{};
+    Point extent_{};
+    Point wheel_{};
+    bool updating_viewport_{};
     bool canvas_shortcuts_page_{};
     bool building_{};
     bool above_results_{};
