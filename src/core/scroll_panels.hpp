@@ -79,7 +79,7 @@ public:
 
 private:
     static void remember_head(Panel& panel, const Image& previous, const Image& current, Rect area, int top,
-                              std::span<const uint32_t> below);
+                              std::span<const uint32_t> below, int covered = 0);
 
     Snapshot panels_;
     std::array<std::optional<Candidate>, 2> pending_;

@@ -87,7 +87,7 @@ std::optional<uint32_t> exposed_background(const ContextRows& anchor, Rect area,
 // Navigation can share the article's background and have no vertical rule.
 // Prefer the rule when visible. Otherwise keep only the proven stationary band.
 std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows& incoming, Rect selected,
-                                   int top, int end, int known, bool right, std::optional<uint32_t>* background) {
+                                   int top, int end, int known, bool right, DirectoryProbe options) {
     const int w = anchor.width();
     if (known < 0 || known > w * 2 / 5) return {};
     int still = stationary_width(anchor, incoming, top, end, known ? known : w * 2 / 5, right);
@@ -108,9 +108,10 @@ std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows&
     const int first = right ? w - still : last_mark + 1;
     const int last = right ? w - last_mark - 1 : still;
     if (const auto border = panel_separator(anchor.source, first, last, top + anchor.top, end + anchor.top)) still = right ? w - *border : *border;
+    else if (options.trim_blank) still = last_mark + 1; // A wider article may later enter the empty gutter.
     const int x = right ? w - still : 0;
     const Rect area{x, selected.top + anchor.top, x + still, selected.bottom + anchor.top};
-    if (background) {
+    if (auto* background = options.background) {
         *background = exposed_background(anchor, area.offset(0, -anchor.top), top, end);
         if (*background) return still;
     }
@@ -609,7 +610,7 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
         bool changed_link = false;
         const auto side = [&](int known_width, bool right_side) -> std::optional<int> {
             auto width = fixed_directory(anchor, incoming, body, top, bottom, known_width, right_side,
-                                         &background[right_side ? 1 : 0]);
+                                         {.background = &background[right_side ? 1 : 0]});
             if (width || !known_width || known_width > w * 2 / 5 || !motion.spans_overlap || !motion.spans_article)
                 return width;
             const int x = right_side ? w - known_width : 0;

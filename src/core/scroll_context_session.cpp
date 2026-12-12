@@ -348,10 +348,15 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
         motion.tracked_margin = motion.dy.has_value();
     }
     const auto shaded = [&]() -> std::optional<scroll_detail::ContextBarTravel> {
-        if (fixed_.top || fixed_.bottom || position_ != span_.last || previous_is_reconstructed_ || fragment_ ||
+        // A prepend may only repaint the old top when it is the current
+        // viewport. Returning through the verified canvas needs no repair.
+        if (!motion.dy || (position_ + *motion.dy < span_.first && position_ != span_.first) ||
+            fixed_.top || fixed_.bottom || previous_is_reconstructed_ || fragment_ ||
             !floating_overlays_.empty() || !obscured_.empty() || (proposed && proposed != motion.dy) ||
             (!initial && !insets.left && !insets.right)) return {};
-        if (auto travel = scroll_detail::shaded_panel_travel(anchor, band, motion, insets))
+        const int offset = position_ + *motion.dy;
+        const bool extends = offset < span_.first || offset > span_.last;
+        if (auto travel = scroll_detail::shaded_panel_travel(anchor, band, motion, insets, extends))
             return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
         return {};
     };
@@ -364,7 +369,8 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
         const bool check_bar = initial && (next->panels[0] || next->panels[1]) &&
             (next->fixed.top || next->fixed.bottom) && motion.dy == proposed;
         if (!conflicting && !check_bar) {
-            if (next->panels[0] || next->panels[1]) return shaded();
+            if (next->panels[0] || next->panels[1] || (*proposed < 0 && (insets.left || insets.right)))
+                return shaded();
             return {};
         }
     }

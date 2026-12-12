@@ -666,7 +666,8 @@ void ScrollPanels::observe_context(const Frame& previous, const Frame& current, 
         if (new_head && panel.anchor->top > *new_head + fixed.top) {
             const auto& anchor = *panel.anchor;
             remember_head(panel, previous.image, current.image,
-                          {anchor.x, fixed.top, anchor.x + anchor.pixels.width(), bottom}, *new_head + fixed.top, boundary.current);
+                          {anchor.x, fixed.top, anchor.x + anchor.pixels.width(), bottom}, *new_head + fixed.top,
+                          boundary.current, travel.header.covered);
         }
     }
 }
@@ -690,10 +691,11 @@ PanelInsets ScrollPanels::repair_insets(int width, int first, int end) const {
 }
 
 void ScrollPanels::remember_head(Panel& panel, const Image& previous, const Image& current, Rect area, int top,
-                                 std::span<const uint32_t> below) {
-    // A page heading can push the directory down. Only replace its copy when it still
-    // reaches the top of the work area in both views.
-    const Rect leading_rows{area.left, area.top, area.right, std::min(area.bottom, area.top + current.height() / 8)};
+                                 std::span<const uint32_t> below, int covered) {
+    // A page heading can push the directory down. Require the same content
+    // at the first unobscured row, below any independently verified tint.
+    const int first = area.top + covered;
+    const Rect leading_rows{area.left, first, area.right, std::min(area.bottom, first + current.height() / 8)};
     if (!panel_stays_put(previous, current, leading_rows)) return;
     const auto same_pixels = [&](const Image& pixels) {
         if (pixels.height() != area.height()) return false;

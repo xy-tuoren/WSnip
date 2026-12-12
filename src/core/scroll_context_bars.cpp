@@ -147,23 +147,25 @@ bool shaded_prefix(const ContextRows& a, const ContextRows& b, Rect area, int dy
 } // namespace
 
 std::optional<ContextTravel> shaded_panel_travel(const ContextView& prior, const ContextRows& next,
-                                                  const MotionEvidence& motion, PanelInsets known) {
-    const auto& image = prior.image;
-    const int w = image.width(), h = image.height();
+                                                  const MotionEvidence& motion, PanelInsets known, bool extends) {
+    const int w = prior.image.width(), h = prior.image.height();
     const auto crop = prior.selection;
     if (!motion.dy || !motion.spans_article || !motion.spans_overlap ||
-        image.bounds() != next.bounds() || w < 160 || h > ContextKeyCache::max_rows ||
+        prior.image.bounds() != next.bounds() || w < 160 || h > ContextKeyCache::max_rows ||
         crop.height() < 64 || crop.top < 8 || crop.bottom > h / 2 || (known.left && known.right)) return {};
-    const int dy = *motion.dy, top = crop.top + crop.height() / 4;
+    const bool down = *motion.dy > 0;
+    const auto& image = down ? prior.image : next;
+    const auto& lower = down ? next : prior.image;
+    const int dy = std::abs(*motion.dy), top = crop.top + crop.height() / 4;
     if (dy < 8 || top > h / 4 || h - dy < crop.bottom + 48) return {};
     // Measure the side outside the shadow. It has to be stationary down
     // to the bottom of the frame, including all rows used for the gap.
-    const auto left = fixed_directory(image, next, crop, top, h, known.left, false);
-    const auto right = fixed_directory(image, next, crop, top, h, known.right, true);
+    const auto left = fixed_directory(prior.image, next, crop, top, h, known.left, false, {.trim_blank = true});
+    const auto right = fixed_directory(prior.image, next, crop, top, h, known.right, true, {.trim_blank = true});
     if (!left || !right || (*left > 0) == (*right > 0) || *left + *right < w / 12) return {};
     const int end = w - *right;
     EdgeRounding ink;
-    if (!shaded_prefix(image, next, {*left, crop.top, end, top}, dy, ink)) return {};
+    if (!shaded_prefix(image, lower, {*left, crop.top, end, top}, dy, ink)) return {};
     // No output row comes from below the incoming selection. Check the
     // visible join plus another 48 rows before using the wider context for
     // column votes. A nearly blank selection requires the entire overlap.
@@ -174,20 +176,31 @@ std::optional<ContextTravel> shaded_panel_travel(const ContextView& prior, const
     const int limit = article.width() * article.height() / 64;
     for (int y = top; y < bottom; ++y) {
         const auto* old = image.row(y + dy);
-        const auto* row = next.row(y);
+        const auto* row = lower.row(y);
         if (std::equal(old + *left, old + end, row + *left)) continue;
         if (!allow_rounding) return {};
         for (int x = *left; x < end; ++x) {
             if (old[x] == row[x]) continue;
-            if (ink.lighter + ink.darker >= limit || !ink.observe(image, next, article, dy, x, y)) return {};
+            if (ink.lighter + ink.darker >= limit || !ink.observe(image, lower, article, dy, x, y)) return {};
         }
     }
     const Rect overlap{*left, top + dy, end, crop.bottom + 48 + dy};
     if (ink.rows && (ink.lighter < 8 || ink.darker < 8 || ink.rows < 4)) return {};
-    if (!distinct_moving_rows(image, next, overlap, dy) &&
-        !moving_article_sides(image, next, *left, end, top, dy)) return {};
-    ContextTravel result{dy, {*left, *right}, {}, Image(w, dy)};
-    append_below_header(result.extension, 0, image, next, crop, top, dy);
+    if (!distinct_moving_rows(image, lower, overlap, dy) &&
+        !moving_article_sides(image, lower, *left, end, top, dy)) return {};
+    ContextTravel result{*motion.dy, {*left, *right}, {}, {}};
+    if (!extends) return result; // A revisit only updates the viewport and directory coverage.
+    if (down) {
+        result.extension = Image(w, dy);
+        append_below_header(result.extension, 0, image, lower, crop, top, dy);
+    } else {
+        // Prepending makes the old shaded prefix visible in the incoming
+        // frame. Replace it through the same bounded, undoable patch path
+        // used by moving illustrations, preserving the new leading shadow.
+        result.extension = image.crop({0, crop.top, w, crop.top + dy});
+        result.illustration = {*left, dy, end, dy + top - crop.top};
+        result.header.covered = top - crop.top;
+    }
     return result;
 }
 

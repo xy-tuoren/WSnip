@@ -127,13 +127,22 @@ void verify_shaded_navigation() {
     const auto travel = [&](const Image& moved, bool known = true) {
         const auto motion = scroll_detail::measure_motion(prior, moved, crop);
         return scroll_detail::shaded_panel_travel({prior, crop}, moved, motion,
-                                                   {known ? 63 : 0, 0});
+                                                   {known ? 63 : 0, 0}, true);
     };
     auto small = view(jump + 14);
     for (int y = crop.top; y < crop.top + 4; ++y)
         std::copy_n(prior.row(y + 14) + 63, width - 63, small.row(y) + 63);
     if (const auto step = travel(small); !step || step->dy != 14)
         throw std::runtime_error("Find the shadow after a partially unchanged prefix");
+
+    for (bool down : {false, true}) {
+        const auto& old = down ? prior : small;
+        const auto& now = down ? small : prior;
+        const auto motion = scroll_detail::measure_motion(old, now, crop);
+        const auto step = scroll_detail::shaded_panel_travel({old, crop}, now, motion, {63, 0}, false);
+        if (!step || step->dy != (down ? 14 : -14) || !step->extension.empty() || !step->illustration.empty())
+            throw std::runtime_error("Avoid allocating replacement pixels while revisiting a shaded page");
+    }
 
     // A composited text layer may round some strokes up and others down.
     // No isolated change, one-way tint or damage to a flat fill can pass.
@@ -175,6 +184,76 @@ void verify_shaded_navigation() {
             scroll_fixture::directories(image, true, false, 0, crop.height(), crop.top);
             return orient(std::move(image));
         };
+        // Start below the sticky bar. Each prepend should expose the
+        // former shadow and leave only the new leading selection shaded.
+        const auto from = [&](int start, int stop) {
+            auto image = paper.crop({0, start + crop.top, width, stop + crop.bottom});
+            scroll_fixture::directories(image, true, false, 0, crop.height(), crop.top);
+            const auto first = view(start);
+            for (int y = 0; y < crop.height(); ++y)
+                std::copy_n(first.row(crop.top + y), width, image.row(y));
+            return orient(std::move(image));
+        };
+        for (bool undo : {false, true}) {
+            ScrollStitcher upward(axis);
+            const auto step = [&](int y) { return upward.ingest_capture(orient(view(y)), scroll_axes(crop, axis)); };
+            step(last);
+            const auto verify = [&](int start) {
+                const auto wanted = from(start, last);
+                if (upward.position() != start - last || !std::ranges::equal(upward.finish().pixels(), wanted.pixels()) ||
+                    !std::ranges::equal(upward.preview(width, crop.height() + last - start).image.pixels(),
+                                        wanted.pixels()))
+                    throw std::runtime_error("Preserve a single shaded leading edge at " + std::to_string(start) +
+                                             ", got position " + std::to_string(upward.position()));
+            };
+            step(jump);
+            verify(jump);
+            step(0);
+            verify(0);
+            if (undo) {
+                if (!upward.undo()) throw std::runtime_error("Undo a restored leading strip");
+                verify(jump);
+                if (!upward.undo()) throw std::runtime_error("Undo the first shaded prepend");
+                verify(last);
+            } else {
+                for (int revisit : {jump, last}) {
+                    if (step(revisit) != ScrollStep::Revisited || upward.position() != revisit - last ||
+                        !std::ranges::equal(upward.finish().pixels(), from(0, last).pixels()))
+                        throw std::runtime_error("Travel back through the shadow without extending the canvas");
+                }
+            }
+        }
+
+        for (int fault = 0; fault <= 4; ++fault) {
+            ScrollStitcher upward(axis, fault == 4 ? jump + crop.height() - 1 : 10000);
+            const auto push = [&](Image frame) {
+                return upward.ingest_capture(orient(std::move(frame)), scroll_axes(crop, axis));
+            };
+            push(view(jump));
+            const auto before = upward.finish();
+            auto arriving = view(0);
+            if (fault == 1) arriving.row(jump + 66)[146] ^= 0x40;
+            if (fault == 2) arriving.row(jump + 130)[200] ^= 1;
+            if (fault == 3) arriving.row(195)[14] ^= 1;
+            const auto result = push(std::move(arriving));
+            if (!fault) {
+                if (result != ScrollStep::Extended || upward.position() != -jump ||
+                    !std::ranges::equal(upward.finish().pixels(), expected(jump).pixels()))
+                    throw std::runtime_error("Reveal the original page through a shaded jump");
+            } else if (upward.position() || upward.can_undo() || (fault == 4 && result != ScrollStep::Limit) ||
+                       !std::ranges::equal(upward.finish().pixels(), before.pixels())) {
+                throw std::runtime_error("Reject a damaged shaded prepend or a limit " + std::to_string(fault));
+            }
+        }
+        ScrollStitcher short_steps(axis);
+        for (int start : {last, jump, jump - 8, jump - 22, jump - 38, 0}) {
+            short_steps.ingest_capture(orient(view(start)), scroll_axes(crop, axis));
+            if (short_steps.position() != start - last ||
+                !std::ranges::equal(short_steps.finish().pixels(), from(start, last).pixels()))
+                throw std::runtime_error("Preserve a single overlapping shadow at " + std::to_string(start) +
+                                         ", got position " + std::to_string(short_steps.position()));
+        }
+
         for (int fault = 0; fault <= 5; ++fault) {
             ScrollStitcher scroll(axis, fault == 5 ? jump + crop.height() - 1 : 10000);
             const auto push = [&](Image frame) {

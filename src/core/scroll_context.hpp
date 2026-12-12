@@ -112,12 +112,16 @@ void append_below_header(Image& target, int offset, const ContextRows& prior, co
                          Rect crop, int header, int distance);
 std::vector<uint64_t> context_landmarks(const ContextRows& image, Rect body);
 Margins label_search_insets(const ContextRows& first, const ContextRows& next, Rect selection);
+struct DirectoryProbe {
+    std::optional<uint32_t>* background{};
+    bool trim_blank{};
+};
 std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows& incoming, Rect selected,
-                                   int top, int end, int known, bool right, std::optional<uint32_t>* background = nullptr);
+                                   int top, int end, int known, bool right, DirectoryProbe options = {});
 bool moving_article_sides(const ContextRows& a, const ContextRows& b, int left, int right, int top, int dy,
                           int minimum = 12);
 std::optional<ContextTravel> shaded_panel_travel(const ContextView& prior, const ContextRows& next,
-                                                  const MotionEvidence& motion, PanelInsets known);
+                                                  const MotionEvidence& motion, PanelInsets known, bool extends);
 int stationary_label_extent(const ContextRows& first, const ContextRows& next, Rect selected, int top, int bottom,
                             int known, bool right);
 bool link_highlight_changed(const ContextRows& first, const ContextRows& next, Rect area);
