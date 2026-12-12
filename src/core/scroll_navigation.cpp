@@ -83,9 +83,9 @@ std::optional<Shift> measure(const ContextRows& a, const ContextRows& b, Rect se
     return Shift{*step, distance + (top + bottom) / 2, {left, w - right}};
 }
 
-// A banner can scroll out of the selection before a single menu sticks.
-// The old crop then has the banner's background, not the menu's. Recover
-// the newly visible rows only when the original frame saw them all.
+// A banner can leave the selection before a menu sticks. Even without
+// a color change the menu may have moved beyond the entire crop. Retain
+// this extra content only if the original frame saw it continuously.
 bool retain_menu(const scroll_detail::ContextView& first, const ContextRows& mid, const ContextRows& last,
                  int step, scroll_detail::ContextTravel& result) {
     const auto sides = result.panels;
@@ -101,14 +101,20 @@ bool retain_menu(const scroll_detail::ContextView& first, const ContextRows& mid
     const auto before = colors(start), after = colors(mid);
     int same = 0;
     for (int x = 0; x < width; ++x) same += before[x] == after[x];
-    if (same * 2 >= width) return true;
+    const bool banner = same * 2 < width;
+    // Near the bottom a selection can already contain a fixed footer.
+    // With the same paper, keep the selected copy when the earlier
+    // frame has no room to verify the whole interval below it.
+    if (!banner && (step <= crop.height() + 12 || crop.bottom + crop.height() > mid.height())) return true;
     const auto travel = column_displacement(start, mid, left, right, 0);
+    if (!banner && (!travel || *travel < crop.height() || crop.bottom + *travel > mid.height())) return true;
     if (!travel || *travel < 4 || *travel + 12 >= step || *travel > crop.bottom ||
         crop.bottom + *travel > mid.height()) return false;
     for (int y = 0; y < mid.height(); ++y) {
         const auto* row = mid.row(y);
         if (!std::equal(row + left, row + right, last.row(y) + left)) return false;
-        if (y < crop.bottom && !std::equal(row + left, row + right, start.row(y + *travel) + left)) return false;
+        if (y <= crop.bottom && y + *travel < start.height() &&
+            !std::equal(row + left, row + right, start.row(y + *travel) + left)) return false;
     }
     const Rect full{left, mid.top, right, mid.top + mid.height()};
     const auto fill = scroll_detail::panel_background(mid.source, full);

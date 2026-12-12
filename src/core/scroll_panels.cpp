@@ -596,8 +596,10 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
                     if (stable) fill = std::move(settled);
                 }
             }
-            const auto below = panel_row(candidate->below, offset_x);
-            const auto paint_height = same_height ? directory_paint_height(image, fill, start_x, width, below) : std::nullopt;
+            // After extending the copy, the cut lies just below the
+            // settled crop, no longer just below the first one.
+            const auto below = same_height ? panel_row(candidate->below, offset_x) : panel_row(boundary.previous, start_x);
+            const auto paint_height = directory_paint_height(image, fill, start_x, width, below);
             const int card_top = same_height ? card : 0;
             auto anchor = Anchor{start_x, candidate->anchor_top, std::move(image), std::move(fill), card_top, 0, paint_height};
             panel = {std::make_shared<const Anchor>(std::move(anchor)),
@@ -671,8 +673,8 @@ void ScrollPanels::observe_context(const Frame& previous, const Frame& current, 
                     fill = panel_background(current.image, {x, travel.header.covered, x + columns, bottom});
                 pixels = std::move(extended);
             }
-            const auto paint_height = travel.header.travel ? std::nullopt :
-                directory_paint_height(pixels, fill, x, width, panel_row(boundary.previous, x));
+            const auto below = travel.header.travel ? boundary.current : boundary.previous;
+            const auto paint_height = directory_paint_height(pixels, fill, x, width, panel_row(below, x));
             panel = {std::make_shared<const Anchor>(Anchor{x, top, std::move(pixels), std::move(fill), 0, travel.header.top, paint_height}),
                      top, previous_position + bottom, {}, 0};
         }

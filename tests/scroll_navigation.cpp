@@ -12,14 +12,15 @@ void insist(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
-void verify_stopping_menu() {
+void verify_stopping_menu(bool banner_visible, bool clipped) {
     using Page = scroll_fixture::FirstFlingDirectory;
     constexpr int w = Page::width, edge = Page::edge;
-    constexpr int travel = 127, jump = 252, advance = 88, end = jump + advance;
+    constexpr int jump = 252, advance = 88, end = jump + advance;
+    const int travel = clipped ? 127 : 123;
     constexpr Rect crop{0, 54, w, 150};
     constexpr uint32_t banner = 0xff101519u;
     Page page;
-    for (int y = 0; y < travel; ++y) std::fill_n(page.page.row(y), edge, banner);
+    if (banner_visible) for (int y = 0; y < travel; ++y) std::fill_n(page.page.row(y), edge, banner);
     const auto original = page.frame(0);
     const auto middle = page.frame(jump, travel);
     const auto stopped = page.frame(end, travel);
@@ -34,7 +35,9 @@ void verify_stopping_menu() {
         const auto verify = [&](ScrollStitcher& stitch, int position) {
             insist(stitch.position() == position, "follow the faster article after the menu stops");
             auto page_rows = page.page.crop({0, crop.top, w, crop.bottom + position});
-            for (int y = crop.height() + travel; y < page_rows.height(); ++y)
+            // The next label starts at document row 273. Its first four
+            // rows alone must not appear when the crop cuts the word.
+            for (int y = 273 - crop.top; y < page_rows.height(); ++y)
                 std::fill_n(page_rows.row(y), edge, Page::background);
             const auto expected = orient(std::move(page_rows));
             const auto check = [&](const Image& output) {
@@ -265,7 +268,7 @@ void verify_dense_menu_fill() {
 } // namespace
 
 void verify_scroll_navigation() {
-    verify_stopping_menu();
+    for (bool banner : {false, true}) for (bool clipped : {false, true}) verify_stopping_menu(banner, clipped);
     verify_margin_in_gap();
     verify_menu_highlights();
     verify_dense_menu_fill();
