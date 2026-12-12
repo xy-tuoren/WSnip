@@ -695,15 +695,21 @@ void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
     pump(80);
     require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "cross-axis and forward wheels leave Auto running");
     const int reverse = article.reverse;
-    user_wheel(article.horizontal, -60);
+    constexpr int back_delta = -60;
+    user_wheel(article.horizontal, back_delta);
+    // Windows can coalesce an already queued forward wheel into the manual back wheel.
     require(await([&] { return FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll") == automatic &&
-                               article.reverse == reverse + 1 && article.position == article.scroll_end - 60; }, 1000),
+                               article.reverse == reverse + 1 && article.position < article.scroll_end &&
+                               article.position >= article.scroll_end + back_delta; }, 1000),
             "the back gesture reaches the original window and returns Auto to manual");
+    const int stopped_position = article.position;
     const int at_stop = article.partial + article.full;
     pump(1650);
-    require(article.partial + article.full == at_stop, "no automatic input after takeover");
-    user_wheel(article.horizontal, 20);
-    require(await([&] { return article.position == article.scroll_end - 40; }, 750), "manual scrolling continues in the same capture");
+    require(article.partial + article.full == at_stop && article.position == stopped_position, "no automatic input after takeover");
+    constexpr int manual_delta = 20;
+    user_wheel(article.horizontal, manual_delta);
+    const int expected_position = std::min(article.scroll_end, stopped_position + manual_delta);
+    require(await([&] { return article.position == expected_position; }, 750), "manual scrolling continues in the same capture");
     SendMessageW(automatic, BM_CLICK, 0, 0);
     require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "can restart Auto and export while it is running");
 }
