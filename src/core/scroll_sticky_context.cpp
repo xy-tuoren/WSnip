@@ -387,6 +387,39 @@ std::optional<Shift> measure(const ContextRows& a, const ContextRows& b, Rect se
 }
 } // namespace
 
+// Without a divider, require both outer columns to move by one shorter
+// distance and then stop. Only reconnect after the third frame confirms
+// the article independently and both full-height margins are unchanged.
+std::optional<scroll_detail::ContextTravel> scroll_detail::stopping_directories(
+    const ContextRows& a, const ContextRows& b, const ContextRows& c, const Match& settled) {
+    const int w = a.width(), h = a.height();
+    if (settled.displacement < 8 || settled.overlap_top || settled.incoming_top || settled.fixed.top ||
+        settled.fixed.bottom || !settled.panels[0] || !settled.panels[1] || settled.panels[0]->tentative ||
+        settled.panels[1]->tentative || a.bounds() != b.bounds() || a.bounds() != c.bounds() ||
+        w < 256 || h < 240 || h > ContextKeyCache::max_rows) return {};
+    const auto shift = measure(a, b, a.bounds(), nullptr);
+    if (!shift || shift->dy <= 0) return {};
+    const int left = shift->panels.left, right = w - shift->panels.right;
+    const auto fits = [](int x, const PanelGap& gap) { return x >= gap.first && x <= gap.last; };
+    if (!left || right == w || !fits(left, *settled.panels[0]) || !fits(right, *settled.panels[1])) return {};
+    const auto rail = displacement(a, b, 0, left, 0);
+    if (!rail || *rail < 4 || *rail > h / 2 || *rail + 12 >= shift->dy ||
+        displacement(a, b, right, w, 0) != rail) return {};
+    const auto stable = measure(b, c, b.bounds(), &shift->panels);
+    if (!stable || stable->dy != settled.displacement || stable->panels.left != left ||
+        stable->panels.right != w - right) return {};
+    for (int y = 0; y < h - *rail; ++y) {
+        const auto* from = a.row(y + *rail);
+        const auto* to = b.row(y);
+        if (!std::equal(from, from + left, to) || !std::equal(from + right, from + w, to + right)) return {};
+    }
+    // Both moves are already verified. Store the completed margins with
+    // the first strip so undoing the second never exposes a duplicate.
+    ContextTravel result{shift->dy, shift->panels, {}, {}};
+    result.header.travel = *rail;
+    return result;
+}
+
 bool scroll_detail::moving_article_sides(const ContextRows& a, const ContextRows& b, int left, int right, int top,
                                          int dy, int minimum) {
     const int third = (right - left) / 3;

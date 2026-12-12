@@ -99,6 +99,76 @@ void verify_late_header() {
     }
 }
 
+// Two menus move with the document until they independently reach the
+// same upper edge. There is no toolbar or dividing line across the page.
+void verify_stopping_directories() {
+    using namespace wsnip;
+    constexpr int w = 480, h = 512, left = 96, right = 384, stop = 83;
+    constexpr int jump = 219, settled = 304, last = 413;
+    constexpr uint32_t paper = 0xfff7f4e8u;
+    auto doc = scroll_fixture::article(w, h + last, 97);
+    for (int y = 0; y < doc.height(); ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (x >= left && x < right) continue;
+            const bool ink = y < h + stop && y % 23 < 7 && (x + y / 23) % 7 < 4;
+            doc.row(y)[x] = ink ? 0xff253210u + ((y * 113 + x * 61) & 0x6fffu) : paper;
+        }
+    }
+    const auto view = [&](int pos, int extra = 0) {
+        auto image = doc.crop({0, pos, w, pos + h});
+        for (int y = 0; y < h; ++y) {
+            std::copy_n(doc.row(y + std::min(pos, stop)), left, image.row(y));
+            std::copy_n(doc.row(y + std::min(pos, stop + extra)) + right, w - right, image.row(y) + right);
+        }
+        return image;
+    };
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (const int start : {0, 49}) {
+        const auto orient = [axis](Image image) {
+            return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image);
+        };
+        const auto expect = [&](int end) { return orient(doc.crop({0, 0, w, h + end})); };
+        const auto capture = [&](ScrollStitcher& stitch, int pos) { return stitch.ingest(orient(view(pos))); };
+        ScrollStitcher stitch(axis);
+        capture(stitch, 0);
+        if (start) capture(stitch, start);
+        const auto before = stitch.finish();
+        if (capture(stitch, jump) != ScrollStep::LostOverlap || stitch.position() != start ||
+            !std::ranges::equal(stitch.finish().pixels(), before.pixels()))
+            throw std::runtime_error("Wait for two unsettled navigation columns to stop");
+        for (int pos : {settled, last}) {
+            if (capture(stitch, pos) != ScrollStep::Extended || stitch.position() != pos ||
+                !std::ranges::equal(stitch.finish().pixels(), expect(pos).pixels()))
+                throw std::runtime_error("Join a divider-free navigation transition at " + std::to_string(pos) +
+                                         ", got " + std::to_string(stitch.position()));
+        }
+        if (!stitch.undo() || !std::ranges::equal(stitch.finish().pixels(), expect(settled).pixels()) ||
+            !stitch.undo() || stitch.position() != jump ||
+            !std::ranges::equal(stitch.finish().pixels(), expect(jump).pixels()) ||
+            !std::ranges::equal(stitch.preview(w, h + jump).image.pixels(), expect(jump).pixels()) ||
+            !stitch.undo() || !std::ranges::equal(stitch.finish().pixels(), before.pixels()))
+            throw std::runtime_error("Undo each movement through a divider-free transition");
+
+        for (int fault = 1; fault <= 8; ++fault) {
+            ScrollStitcher damaged(axis, fault == 5 ? h + settled - 1 : 10000);
+            capture(damaged, 0);
+            if (start) capture(damaged, start);
+            const auto baseline = damaged.finish();
+            auto middle = view(jump, fault == 1 ? 9 : 0);
+            if (fault == 2) middle.row(200)[25] ^= 1;
+            if (fault == 3) middle.row(139)[w / 2] ^= 1;
+            damaged.ingest(orient(std::move(middle)));
+            auto next = view(fault == 8 ? jump : settled);
+            if (fault == 4) next.row(226)[right + 13] ^= 1;
+            if (fault == 6) next.row(192)[w / 2] ^= 1;
+            if (fault == 7) next.row(h - 1)[w - 1] ^= 1;
+            const auto result = damaged.ingest(orient(std::move(next)));
+            if (damaged.position() != start || (fault == 5 && result != ScrollStep::Limit) ||
+                !std::ranges::equal(damaged.finish().pixels(), baseline.pixels()))
+                throw std::runtime_error("Never partially commit a disputed navigation transition " + std::to_string(fault));
+        }
+    }
+}
+
 void verify_shaded_navigation() {
     using namespace wsnip;
     constexpr int width = 384, height = 560, jump = 232, last = 406;
@@ -407,6 +477,7 @@ void verify_margin_corners() {
 } // namespace
 
 void verify_scroll_gutters() {
+    verify_stopping_directories();
     verify_shaded_navigation();
     verify_margin_corners();
     verify_translucent_rule();

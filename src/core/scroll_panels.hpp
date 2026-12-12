@@ -14,6 +14,8 @@ std::optional<Match> sticking_header_match(const ContextRows& previous, const Co
                                          Rect selected, std::optional<int> rejected = {}, bool* shared_motion = nullptr);
 std::optional<Match> stopped_header_match(const ContextRows& previous, const ContextRows& current,
                                          PanelInsets panels, std::optional<int> proposed = {}, bool cropped = false);
+std::optional<ContextTravel> stopping_directories(const ContextRows& previous, const ContextRows& middle,
+                                                   const ContextRows& current, const Match& settled);
 PanelGaps detect_panels(const Frame& previous, const Frame& current, Margins fixed, int displacement);
 bool body_matches(const Frame& previous, const Frame& current, Margins fixed, int displacement, PanelInsets insets);
 

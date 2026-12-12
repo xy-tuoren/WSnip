@@ -220,13 +220,14 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::C
     if (!conflicting && !known.unresolved && lost_ && !lost_->ambiguous) {
         // One delayed frame can bridge two known movements. Check the
         // combined output size before adding either strip to the undo stack.
-        const auto reconnect = [&](int step, const scroll_detail::Match* pending, const scroll_detail::Match& final) {
+        const auto reconnect = [&](int step, const scroll_detail::Match* pending, const scroll_detail::Match& final,
+                                   scroll_detail::ContextTravel* travel = nullptr) {
             const int middle = position_ + step;
             const int end = middle + final.displacement;
             if (exceeds_limit(end)) return ScrollStep::Limit;
             auto gap = std::move(lost_->frame);
             lost_.reset();
-            const auto first = commit(std::move(gap), middle, pending);
+            const auto first = commit(std::move(gap), middle, pending, travel);
             if (first == ScrollStep::Limit || first == ScrollStep::LostOverlap) return first;
             const auto last = commit(std::move(current), end, &final);
             return last == ScrollStep::Revisited && first == ScrollStep::Extended ? first : last;
@@ -241,6 +242,13 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::C
                 if (second && second->overlap_top == first->overlap_top)
                     return reconnect(first->displacement, &*first, *second);
             }
+        }
+        if (stable && !narrow && !fragment_ && !fixed_.top && !fixed_.bottom && !previous_is_reconstructed_ &&
+            position_ == span_.last && (initial_span || motion_ > 0) && !insets.left && !insets.right &&
+            floating_overlays_.empty() && obscured_.empty()) {
+            if (auto first = scroll_detail::stopping_directories(previous_->image, lost_->frame.image,
+                                                                  current.image, *stable))
+                return reconnect(first->dy, nullptr, *stable, &*first);
         }
         if (stable && stable->overlap_top <= fixed_.top && std::abs(stable->displacement) >= 6) {
             const int prediction = signed_estimate(motion_, stable->displacement);
