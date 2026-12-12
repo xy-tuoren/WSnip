@@ -32,9 +32,10 @@ public:
     explicit ScrollStitcher(ScrollAxis axis = ScrollAxis::Vertical, int max_length = 24'000,
                             uint64_t max_pixels = 64ull * 1024 * 1024);
     ScrollStep ingest(Image frame);
-    ScrollStep ingest_capture(Image frame, Rect selection_in_capture);
+    ScrollStep ingest_capture(Image frame, Rect selection_in_capture, Rect alignment = {});
     // A skipped idle capture supplies no alignment evidence, including after a lost overlap.
-    std::optional<ScrollStep> observe_capture(Image frame, Rect selection_in_capture, bool user_scrolling);
+    std::optional<ScrollStep> observe_capture(Image frame, Rect selection_in_capture, bool user_scrolling,
+                                              Rect alignment = {});
     bool undo();
     bool can_undo() const { return !undo_.empty(); }
     int position() const { return position_; }
@@ -85,7 +86,7 @@ private:
 
     ScrollStep commit(Frame frame, int offset, const scroll_detail::Match* alignment = nullptr,
                       scroll_detail::ContextTravel* travel = nullptr, const Image* capture = nullptr);
-    ScrollStep ingest_selection(Image pixels, const Image* capture = nullptr);
+    ScrollStep ingest_selection(Image pixels, const Image* capture = nullptr, Rect alignment = {});
     void configure_margins(Margins fixed);
     bool exceeds_limit(int offset) const;
     bool fits_output(int length) const;
@@ -151,6 +152,7 @@ private:
         std::optional<scroll_detail::ContextSample> return_context{};
     };
     std::optional<EdgePush> edge_push_;
+    std::optional<ScrollEdge> initial_edge_;
     uint64_t edge_revision_{};
     bool edge_aligned_{};
 };

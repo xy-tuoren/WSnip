@@ -437,7 +437,39 @@ bool status_starts_with(HWND controls, std::wstring_view prefix) {
     return capture_status(controls).starts_with(prefix);
 }
 
-enum class PageEnd { Top, Bottom, EarlyExport, Automatic, Inverted, Rebound, EarlyRebound };
+void run_initial_edge(HWND window, Article& article, Point origin, bool top, bool short_band) {
+    article = {};
+    article.page_ends = true;
+    article.wheel = WheelPage::Smooth;
+    article.scroll_end = article.pixels.height() - (height - edge_header - edge_footer);
+    const int start = top ? 0 : article.scroll_end;
+    article.position = start;
+    for (int y = 0; y < article.pixels.height(); ++y) article.pixels.row(y)[4] = 0xff000000u | (0x31c5u * (y + 1));
+    repaint(window);
+    point_at_article(window);
+    const Rect local = short_band ? Rect{0, 214, width, 298} : Rect{0, 80, width, 480};
+    const auto selected = local.offset(origin.x, origin.y);
+    Preferences prefs;
+    prefs.language = top ? Language::Chinese : Language::English;
+    LongShot shot(window, selected, prefs);
+    const auto undo = open_capture(shot, top).second;
+    const int sign = top ? 1 : -1;
+    user_wheel(false, -sign * WHEEL_DELTA);
+    pump(680);
+    require(article.position == start && !IsWindowEnabled(undo), "outward input alone cannot extend the initial frame");
+    for (int distance : {40, 80, 120, 160}) move_to(window, article, start + sign * distance);
+    require(await([&] { return IsWindowEnabled(undo); }, 1500), "receive the first verified movement away from the edge");
+    const auto actual = pin(shot, article, selected);
+    const auto expected = article.pixels.crop({0, top ? 0 : article.position + local.top - edge_header, width,
+        top ? article.position + local.bottom - edge_header : article.pixels.height()});
+    std::printf("Initial %s, %d px selection: got %d x %d, wanted %d x %d\n",
+                top ? "top" : "bottom", local.height(), actual.width(), actual.height(), width, expected.height());
+    require(actual.bounds() == expected.bounds() &&
+            std::equal(actual.pixels().begin(), actual.pixels().end(), expected.pixels().begin()),
+            "the initial edge includes only verified article rows and excludes both fixed bars");
+}
+
+enum class PageEnd { Top, Bottom, EarlyExport, Automatic, Inverted, Rebound, EarlyRebound, Continuous };
 
 void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     const bool top = mode == PageEnd::Top;
@@ -463,7 +495,14 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     const auto [auto_button, undo] = open_capture(shot, top);
     const auto prefix = top ? L"已滚动到顶部 · " : L"End of page · ";
     const auto reached = [&] { return status_starts_with(shot.window(), prefix); };
-    if (automatic) {
+    if (mode == PageEnd::Continuous) {
+        for (int step : {100, 200, 300}) move_to(window, article, start + step);
+        require(article.position == article.scroll_end && !reached(), "the last moving sample alone cannot pad the page");
+        user_wheel(false, 44);
+        pump(80);
+        user_wheel(false, 44);
+        require(await(reached, 1800), "a sustained outward burst can confirm the end without a pause between gestures");
+    } else if (automatic) {
         SendMessageW(auto_button, BM_CLICK, 0, 0);
         const bool confirmed = await(reached, 16000);
         if (!confirmed || article.position != article.scroll_end) {
@@ -978,8 +1017,7 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         // The tests for direction, recovery and focus also reach the page end.
         // Verify the full crop and any eligible rows at its tail. --page-ends
         // tests the exact extent with a fixed composer and a known last row.
-        const auto capture = scroll_context_capture(local, {0, 0, width, height}, GetDpiForWindow(window));
-        require(actual.height() >= span.height() && actual.height() <= span.height() + capture.bottom - local.bottom,
+        require(actual.height() >= span.height() && actual.height() <= span.height() + height - local.bottom,
                 "automatic end padding is bounded by the visible context");
         span.bottom = span.top + actual.height();
     }
@@ -1048,9 +1086,12 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--column-ends") {
             for (bool left : {false, true}) run_column_end(window, article, {x, y}, left, false);
             for (bool left : {false, true}) run_column_end(window, article, {x, y}, left, true);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--initial-edge") {
+            for (bool top : {true, false}) for (bool short_band : {true, false})
+                run_initial_edge(window, article, {x, y}, top, short_band);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
             for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted,
-                                    PageEnd::Rebound, PageEnd::EarlyRebound})
+                                    PageEnd::Rebound, PageEnd::EarlyRebound, PageEnd::Continuous})
                 run_page_end(window, article, {x, y}, mode);
         } else if (idle) {
             for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})

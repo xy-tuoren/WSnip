@@ -5,16 +5,9 @@
 #include <cstring>
 
 namespace wsnip {
-Rect scroll_context_capture(Rect selection, Rect bounds, int dpi, ScrollAxis axis) {
-    if (axis == ScrollAxis::Horizontal)
-        return scroll_axes(scroll_context_capture(scroll_axes(selection, axis), scroll_axes(bounds, axis), dpi), axis);
-    if (dpi < 48 || dpi > 768 || selection.width() < 32 || selection.height() < 48 || bounds.empty() ||
-        selection.height() * 96ll >= 400ll * dpi) return selection;
-    const int slack_x = std::min(16 * dpi / 96, selection.width() / 10);
-    const int slack_y = std::min(16 * dpi / 96, selection.height() / 10);
-    if (selection.left < bounds.left - slack_x || selection.right > bounds.right + slack_x ||
-        selection.top < bounds.top - slack_y || selection.bottom > bounds.bottom + slack_y) return selection;
-
+namespace {
+Rect alignment_band(Rect selection, Rect bounds, int dpi) {
+    if (selection.height() * 96ll >= 400ll * dpi) return selection;
     const int above = std::max(0, selection.top - bounds.top);
     const int below = std::max(0, bounds.bottom - selection.bottom);
     const bool near_edge = std::min(above, below) < bounds.height() / 10;
@@ -28,12 +21,32 @@ Rect scroll_context_capture(Rect selection, Rect bounds, int dpi, ScrollAxis axi
     const int before = std::min(above, std::max(extra / 2, extra - below));
     return {selection.left, selection.top - before, selection.right, selection.bottom + extra - before};
 }
+} // namespace
+
+Rect scroll_context_capture(Rect selection, Rect client, int dpi, ScrollAxis axis) {
+    return scroll_capture_plan(selection, client, dpi, axis).alignment;
+}
+
+ScrollCapturePlan scroll_capture_plan(Rect selection, Rect client, int dpi, ScrollAxis axis) {
+    const auto box = scroll_axes(selection, axis);
+    const auto bounds = scroll_axes(client, axis);
+    if (dpi < 48 || dpi > 768 || box.width() < 32 || box.height() < 48 || bounds.empty()) return {selection, selection};
+    const int sx = std::min(16 * dpi / 96, box.width() / 10);
+    const int sy = std::min(16 * dpi / 96, box.height() / 10);
+    if (box.left < bounds.left - sx || box.right > bounds.right + sx ||
+        box.top < bounds.top - sy || box.bottom > bounds.bottom + sy) return {selection, selection};
+    const auto regular = scroll_axes(alignment_band(box, bounds, dpi), axis);
+    const Rect full{box.left, std::min(box.top, bounds.top), box.right, std::max(box.bottom, bounds.bottom)};
+    // Keep the same eight-megapixel ceiling used for the alignment band.
+    if (full.height() > 8 * 1024 * 1024 / full.width()) return {regular, regular};
+    return {scroll_axes(full, axis), regular};
+}
 
 namespace scroll_detail {
 namespace {
 // Contiguous screen-fixed columns from one edge. Never sample the opposite edge
 // or include the scrolling article past the first changed pixel.
-int stationary_width(const Image& anchor, const Image& incoming, int top, int end, int limit, bool right) {
+int stationary_width(const ContextRows& anchor, const ContextRows& incoming, int top, int end, int limit, bool right) {
     const int w = anchor.width();
     for (int y = top; y < end && limit; ++y) {
         const auto a = anchor.row(y), b = incoming.row(y);
@@ -50,7 +63,7 @@ int stationary_width(const Image& anchor, const Image& incoming, int top, int en
 
 // Navigation can share the article's background and have no vertical rule.
 // Prefer the rule when visible. Otherwise keep only the proven stationary band.
-std::optional<int> fixed_directory(const Image& anchor, const Image& incoming, Rect selected,
+std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows& incoming, Rect selected,
                                    int top, int end, int known, bool right) {
     const int w = anchor.width();
     if (known < 0 || known > w * 2 / 5) return {};
@@ -71,10 +84,10 @@ std::optional<int> fixed_directory(const Image& anchor, const Image& incoming, R
     if (marked < 4) return 0;
     const int first = right ? w - still : last_mark + 1;
     const int last = right ? w - last_mark - 1 : still;
-    if (const auto border = panel_separator(anchor, first, last, top, end)) still = right ? w - *border : *border;
+    if (const auto border = panel_separator(anchor.source, first, last, top + anchor.top, end + anchor.top)) still = right ? w - *border : *border;
     const int x = right ? w - still : 0;
-    const Rect area{x, selected.top, x + still, selected.bottom};
-    if (!visible_panel_background(anchor, area, panel_background(anchor, area))) return {};
+    const Rect area{x, selected.top + anchor.top, x + still, selected.bottom + anchor.top};
+    if (!visible_panel_background(anchor.source, area, panel_background(anchor.source, area))) return {};
     return still;
 }
 
@@ -82,7 +95,7 @@ std::optional<int> fixed_directory(const Image& anchor, const Image& incoming, R
 
 // Index textured row transitions. Repeated fills, vertical rules and repeated scanlines
 // within a glyph cannot vote for every occurrence of the same row in a long frame.
-std::vector<uint64_t> context_landmarks(const Image& image, Rect body) {
+std::vector<uint64_t> context_landmarks(const ContextRows& image, Rect body) {
     const int stride = std::max(1, (body.width() + 95) / 96);
     std::vector<uint64_t> keys(image.height());
     uint64_t previous = 0;
@@ -102,7 +115,7 @@ std::vector<uint64_t> context_landmarks(const Image& image, Rect body) {
 }
 
 namespace {
-bool confirms(const Image& earlier, const Image& later, Rect selection, int distance, int top, int end,
+bool confirms(const ContextRows& earlier, const ContextRows& later, Rect selection, int distance, int top, int end,
               std::span<const uint64_t> later_keys, bool earlier_offscreen, bool later_offscreen, int context_ink) {
     const size_t bytes = static_cast<size_t>(selection.width()) * sizeof(uint32_t);
     const bool has_directory = selection.width() != earlier.width();
@@ -140,7 +153,7 @@ bool confirms(const Image& earlier, const Image& later, Rect selection, int dist
            std::max(std::min(before[0], before[1]), std::min(after[0], after[1])) >= 2;
 }
 
-std::optional<int> context_displacement(const Image& anchor, const Image& incoming, Rect body, bool allow_edge_fling,
+std::optional<int> context_displacement(const ContextRows& anchor, const ContextRows& incoming, Rect body, bool allow_edge_fling,
                                         std::optional<Rect> visible_body = {}) {
     const int h = anchor.height();
     auto moving = visible_body.value_or(anchor.bounds());
@@ -223,7 +236,7 @@ std::optional<int> context_displacement(const Image& anchor, const Image& incomi
 }
 // Printed labels can repeat at the exact scroll distance on the opposite
 // margin of a real fixed directory. Keep those labels on every printed page.
-bool edge_scrolls(const Image& upper, const Image& lower, Rect selected, int distance, int x, int width) {
+bool edge_scrolls(const ContextRows& upper, const ContextRows& lower, Rect selected, int distance, int x, int width) {
     if (!width) return false;
     const int top = std::max(selected.top, distance);
     const int end = std::min(upper.height(), selected.bottom + distance);
@@ -233,7 +246,7 @@ bool edge_scrolls(const Image& upper, const Image& lower, Rect selected, int dis
     }
     return true;
 }
-Image context_gap(const Image& anchor, const Image& incoming, Rect body, int dy, int earlier_end) {
+Image context_gap(const ContextRows& anchor, const ContextRows& incoming, Rect body, int dy, int earlier_end) {
     const int distance = std::abs(dy);
     if (distance <= body.height()) return {};
     const auto& earlier = dy > 0 ? anchor : incoming;
@@ -253,7 +266,7 @@ Image context_gap(const Image& anchor, const Image& incoming, Rect body, int dy,
 
 enum class ContextAgreement { Unclear, Agrees, Conflicts };
 
-ContextAgreement check_context_overlap(const Image& earlier, const Image& later, Rect body, Rect visible,
+ContextAgreement check_context_overlap(const ContextRows& earlier, const ContextRows& later, Rect body, Rect visible,
                                        int distance, int max_rows = 64) {
     // Check the longer exposed side for motion, including beyond any repeated rows
     // immediately adjacent to the selection.
@@ -289,7 +302,7 @@ ContextAgreement check_context_overlap(const Image& earlier, const Image& later,
 }
 } // namespace
 
-bool context_rejects_step(const ContextSample& previous, const Image& incoming, int proposed,
+bool context_rejects_step(const ContextView& previous, const ContextRows& incoming, int proposed,
                           const ContextSample* prior, bool recovering) {
     const auto selected = previous.selection;
     const int distance = std::abs(proposed);
@@ -300,8 +313,10 @@ bool context_rejects_step(const ContextSample& previous, const Image& incoming, 
     auto visible = intersect(previous.moving_rows, previous.edge_body);
     // Undo clears page-end evidence. Recheck the two retained, aligned captures
     // on demand if the next accepted short move has not redrawn that evidence.
-    if (visible.empty() && prior && prior->selection == selected && prior->image.bounds() == incoming.bounds())
-        visible = moving_context_rows(*prior, previous.image, previous.position - prior->position, {});
+    const auto& rows = previous.image;
+    if (visible.empty() && prior && prior->selection == selected.offset(0, rows.top) &&
+        prior->image.bounds() == rows.source.bounds())
+        visible = moving_context_rows(prior->view(rows.bounds().offset(0, rows.top)), rows, previous.position - prior->position, {});
     const auto& anchor = previous.image;
     const auto& earlier = proposed > 0 ? anchor : incoming;
     const auto& later = proposed > 0 ? incoming : anchor;
@@ -312,11 +327,11 @@ bool context_rejects_step(const ContextSample& previous, const Image& incoming, 
     // Check farther than the first few rows so a repeated block cannot corroborate itself.
     const bool near_edge = std::min(selected.top, anchor.height() - selected.bottom) < anchor.height() / 10;
     if (!near_edge) return false;
-    const int rows = std::clamp(selected.height(), 64, 256);
-    return check_context_overlap(earlier, later, selected, anchor.bounds(), distance, rows) != ContextAgreement::Agrees;
+    const int witness_rows = std::clamp(selected.height(), 64, 256);
+    return check_context_overlap(earlier, later, selected, anchor.bounds(), distance, witness_rows) != ContextAgreement::Agrees;
 }
 
-std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming,
+std::optional<ContextTravel> context_travel(const ContextView& previous, const ContextRows& incoming,
                                             PanelInsets known, bool first_move) {
     const Rect selected = previous.selection;
     const auto& anchor = previous.image;
@@ -357,8 +372,8 @@ std::optional<ContextTravel> context_travel(const ContextSample& previous, const
             if ((top < probe.top || end > probe.bottom) &&
                 (stationary_width(anchor, incoming, top, end, *left, false) != *left ||
                  stationary_width(anchor, incoming, top, end, *right, true) != *right)) continue;
-            const Image& upper = *shift > 0 ? anchor : incoming;
-            const Image& lower = *shift > 0 ? incoming : anchor;
+            const ContextRows& upper = *shift > 0 ? anchor : incoming;
+            const ContextRows& lower = *shift > 0 ? incoming : anchor;
             panels.left = !known.left && edge_scrolls(upper, lower, selected, distance, 0, *left) ? 0 : *left;
             panels.right = !known.right && edge_scrolls(upper, lower, selected, distance, body.right, *right) ? 0 : *right;
             if (!panels.left && !panels.right) continue;
@@ -370,7 +385,7 @@ std::optional<ContextTravel> context_travel(const ContextSample& previous, const
     return ContextTravel{*dy, panels, context_gap(anchor, incoming, selected, *dy, anchor.height()), {}};
 }
 
-std::optional<ContextBarTravel> context_bar_travel(const ContextSample& previous, const Image& incoming, Margins fixed,
+std::optional<ContextBarTravel> context_bar_travel(const ContextView& previous, const ContextRows& incoming, Margins fixed,
                                                    bool detect_fixed, std::optional<int> proposed, bool& conflicting) {
     if (!fixed.top && !fixed.bottom) return {};
     const auto& anchor = previous.image;
@@ -408,7 +423,7 @@ std::optional<ContextBarTravel> context_bar_travel(const ContextSample& previous
     return ContextBarTravel{fixed, {*dy, {}, context_gap(anchor, incoming, body, *dy, visible.bottom), {}}};
 }
 
-Rect moving_context_rows(const ContextSample& previous, const Image& incoming, int dy, PanelInsets excluded) {
+Rect moving_context_rows(const ContextView& previous, const ContextRows& incoming, int dy, PanelInsets excluded) {
     const auto& earlier = previous.image;
     const auto selected = previous.selection;
     const int left = excluded.left, right = selected.right - excluded.right;

@@ -49,6 +49,7 @@ add_library(wsnip_core STATIC
     src/core/scroll_auto_pilot.cpp
     src/core/scroll_capture_activity.cpp
     src/core/scroll_context.cpp
+    src/core/scroll_edges.cpp
     src/core/scroll_fragment.cpp
     src/core/scroll_gutters.cpp
     src/core/scroll_match.cpp
@@ -295,6 +296,8 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipSplitPageDesktopTests PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipColumnEndsDesktopTests COMMAND WSnipScrollDesktopTests --column-ends)
     set_tests_properties(WSnipColumnEndsDesktopTests PROPERTIES TIMEOUT 55 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
+    add_test(NAME WSnipInitialEdgeDesktopTests COMMAND WSnipScrollDesktopTests --initial-edge)
+    set_tests_properties(WSnipInitialEdgeDesktopTests PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipPageEndsDesktopTests COMMAND WSnipScrollDesktopTests --page-ends)
     set_tests_properties(WSnipPageEndsDesktopTests PROPERTIES TIMEOUT 65 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipScrollGuidanceDesktopTests COMMAND WSnipScrollDesktopTests --pause-guidance)

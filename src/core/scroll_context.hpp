@@ -16,8 +16,40 @@ constexpr Rect scroll_axes(Rect box, ScrollAxis axis) {
 // Screen coordinates in physical pixels. Grow only along the scrolling axis.
 Rect scroll_context_capture(Rect selection, Rect client_on_monitor, int dpi, ScrollAxis axis = ScrollAxis::Vertical);
 
+// Capture to the visible client edges, but only use the regular band for alignment.
+struct ScrollCapturePlan {
+    Rect extent;
+    Rect alignment;
+    bool operator==(const ScrollCapturePlan&) const = default;
+};
+ScrollCapturePlan scroll_capture_plan(Rect selection, Rect client, int dpi, ScrollAxis axis);
+
 namespace scroll_detail {
 struct GutterSeed;
+
+// Borrow contiguous rows only for the duration of a match. Neither the previous
+// nor the incoming frame needs a second pixel buffer for the alignment band.
+struct ContextRows {
+    const Image& source;
+    int top, count;
+    ContextRows(const Image& image) : source(image), top(0), count(image.height()) {}
+    ContextRows(const Image& image, Rect band) : source(image), top(band.top), count(band.height()) {}
+    int width() const { return source.width(); }
+    int height() const { return count; }
+    Rect bounds() const { return {0, 0, width(), count}; }
+    const uint32_t* row(int y) const { return source.row(y + top); }
+    Image crop(Rect area) const { return source.crop(intersect(area, bounds()).offset(0, top)); }
+};
+
+struct ContextView {
+    ContextRows image;
+    Rect selection;
+    int position{};
+    PanelInsets gutters{};
+    const GutterSeed* seed{};
+    Rect moving_rows{}, edge_body{};
+};
+
 struct ContextSample {
     Image image;
     Rect selection;
@@ -26,6 +58,12 @@ struct ContextSample {
     std::shared_ptr<const GutterSeed> seed{};
     Rect moving_rows{}; // Selection and the surrounding rows verified at this geometry.
     Rect edge_body{}; // Body witnessed at the last displacement, excluding fixed side panels.
+
+    ContextView view(Rect band) const {
+        const auto local = [band](Rect area) { return intersect(area, band).offset(0, -band.top); };
+        return {{image, band}, local(selection), position, gutters, seed.get(), local(moving_rows), local(edge_body)};
+    }
+    ContextView view() const { return view(image.bounds()); }
 };
 
 struct ContextTravel {
@@ -37,19 +75,19 @@ struct ContextTravel {
     bool original_phase{};
 };
 
-std::vector<uint64_t> context_landmarks(const Image& image, Rect body);
-std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming,
+std::vector<uint64_t> context_landmarks(const ContextRows& image, Rect body);
+std::optional<ContextTravel> context_travel(const ContextView& previous, const ContextRows& incoming,
                                             PanelInsets known = {}, bool first_move = false);
-bool context_rejects_step(const ContextSample& previous, const Image& incoming, int proposed,
+bool context_rejects_step(const ContextView& previous, const ContextRows& incoming, int proposed,
                           const ContextSample* prior, bool recovering);
 struct ContextBarTravel {
     Margins fixed;
     ContextTravel travel;
 };
 
-std::optional<ContextBarTravel> context_bar_travel(const ContextSample& previous, const Image& incoming, Margins fixed,
+std::optional<ContextBarTravel> context_bar_travel(const ContextView& previous, const ContextRows& incoming, Margins fixed,
                                                    bool detect_fixed, std::optional<int> proposed, bool& conflicting);
-Rect moving_context_rows(const ContextSample& previous, const Image& incoming, int dy, PanelInsets excluded);
+Rect moving_context_rows(const ContextView& previous, const ContextRows& incoming, int dy, PanelInsets excluded);
 bool context_body_changed(const Image& previous, const Image& incoming, Rect body);
 } // namespace scroll_detail
 } // namespace wsnip

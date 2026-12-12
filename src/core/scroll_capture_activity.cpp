@@ -44,10 +44,10 @@ Rect changed_bounds(const Image& a, const Image& b) {
 }
 } // namespace
 
-std::optional<ScrollStep> ScrollStitcher::observe_capture(Image frame, Rect selected, bool active) {
+std::optional<ScrollStep> ScrollStitcher::observe_capture(Image frame, Rect selected, bool active, Rect alignment) {
     if (!previous_ || has_scrolled_) {
         if (previous_ && !active) return {};
-        return ingest_capture(std::move(frame), selected);
+        return ingest_capture(std::move(frame), selected, alignment);
     }
     const Image* anchor = nullptr;
     const bool transposed = axis_ == ScrollAxis::Horizontal;
@@ -65,8 +65,8 @@ std::optional<ScrollStep> ScrollStitcher::observe_capture(Image frame, Rect sele
         if (same_image(idle_capture_->image, frame)) return {};
         if (!at_anchor()) {
             ScrollStitcher trial(axis_, max_length_, max_pixels_);
-            if (trial.ingest_capture(idle_capture_->image, selected) == ScrollStep::Started &&
-                trial.ingest_capture(frame, selected) == ScrollStep::Extended) {
+            if (trial.ingest_capture(idle_capture_->image, selected, alignment) == ScrollStep::Started &&
+                trial.ingest_capture(frame, selected, alignment) == ScrollStep::Extended) {
                 const Point shift = axis_ == ScrollAxis::Vertical ? Point{0, trial.position()} : Point{trial.position(), 0};
                 const auto moving = changed_bounds(idle_capture_->image, frame);
                 const auto overlap = intersect(moving, moving.offset(-shift.x, -shift.y));
@@ -79,6 +79,6 @@ std::optional<ScrollStep> ScrollStitcher::observe_capture(Image frame, Rect sele
         }
     }
     idle_capture_.reset();
-    return ingest_capture(std::move(frame), selected);
+    return ingest_capture(std::move(frame), selected, alignment);
 }
 } // namespace wsnip

@@ -66,3 +66,76 @@ void verify_scroll_capture_activity() {
         }
     }
 }
+
+void verify_window_edge_coverage() {
+    constexpr int w = 192, h = 800, end = 400;
+    Image page(w, h + end);
+    for (int y = 0; y < page.height(); ++y) for (int x = 0; x < w; ++x)
+        page.row(y)[x] = 0xff000000u | ((0x13793u * y + 0x137fu * x) & 0xffffffu);
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        const auto turn = [&](Image image) { return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image); };
+        const auto window = scroll_axes({0, 0, w, h}, axis);
+        for (const auto rows : {Rect{0, 340, w, 460}, Rect{0, 72, w, 192}, Rect{0, 168, w, 632}}) {
+            const auto box = scroll_axes(rows, axis);
+            const auto plan = scroll_capture_plan(box, window, 96, axis);
+            check(plan.extent == window && intersect(box, plan.alignment) == box, "capture both window edges on either axis");
+            if (rows.height() > 400) check(plan.alignment == box, "outside pixels cannot locate a tall selection");
+            if (rows.top == 340) check(plan.alignment != plan.extent, "the middle strip keeps its original alignment band");
+            for (bool upward : {false, true}) for (bool first_push : {false, true}) {
+                ScrollStitcher st(axis);
+                const auto sample = [&](int distance) {
+                    const int y = upward ? end - distance : distance;
+                    return st.observe_capture(turn(page.crop({0, y, w, y + h})), box, true, plan.alignment);
+                };
+                check(sample(0) == ScrollStep::Started, "open window extent fixture");
+                if (first_push) {
+                    using Check = ScrollStitcher::EdgeCheck;
+                    check(st.begin_edge_push(upward ? ScrollEdge::End : ScrollEdge::Start) &&
+                          st.check_edge_push() == Check::Waiting && st.check_edge_push() == Check::Reached,
+                          "remember the initial outward gesture only after two stable samples");
+                    check(st.output_size() == Point{box.width(), box.height()}, "a first-frame push alone cannot add pixels");
+                }
+                for (int distance = 80; distance <= end; distance += 80)
+                    check(sample(distance) == ScrollStep::Extended, "align independently from supplementary pixels");
+                const int first = upward || first_push ? 0 : rows.top;
+                const int last = !upward || first_push ? h + end : end + rows.bottom;
+                const auto mark = st.edge_mark(upward ? ScrollEdge::Start : ScrollEdge::End);
+                check(mark && st.confirm_edge(*mark), "confirm the opposite page end");
+                const auto expected = turn(page.crop({0, first, w, last}));
+                check(same(st.finish(), expected) && same(st.preview(w, h + end).image, expected),
+                      "preview and export include only the window ends confirmed by actual motion");
+            }
+        }
+    }
+    const Rect strip{0, 340, w, 460}, bounds{0, 0, w, h};
+    check(scroll_capture_plan(strip, {30, 0, w, h}, 192, ScrollAxis::Vertical).extent == strip,
+          "a strip spanning two windows may not expand to either window edge");
+    const auto plan = scroll_capture_plan(strip, bounds, 96, ScrollAxis::Vertical);
+    for (bool settled : {false, true}) {
+        ScrollStitcher st;
+        const auto first = page.crop(bounds);
+        st.ingest_capture(first, strip, plan.alignment);
+        check(st.begin_edge_push(ScrollEdge::Start), "outward input on the initial page");
+        st.check_edge_push();
+        if (settled) st.check_edge_push();
+        auto changed = first;
+        for (int y = 0; y < 150; ++y) std::fill_n(changed.row(y), w, 0xff506070u);
+        st.ingest_capture(std::move(changed), strip, plan.alignment);
+        check(!st.edge_push_pending(), "a large stationary repaint cannot confirm the first edge");
+        st.ingest_capture(page.crop(bounds.offset(0, 80)), strip, plan.alignment);
+        check(same(st.finish(), page.crop({0, strip.top, w, strip.bottom + 80})),
+              "an in-place animation invalidates the edge even after two stable readings");
+    }
+    for (bool fixed : {false, true}) {
+        ScrollStitcher st;
+        for (int y = 0; y <= end; y += 80) {
+            auto view = page.crop({0, y, w, y + h});
+            for (int k = 0; k < 60; ++k)
+                std::copy_n(page.row((fixed ? 0 : 500 - y / 2) + k), w, view.row(740 + k));
+            st.observe_capture(std::move(view), strip, true, plan.alignment);
+        }
+        const auto mark = st.edge_mark(ScrollEdge::End);
+        check(mark && st.confirm_edge(*mark) && same(st.finish(), page.crop({0, strip.top, w, 1140})),
+              "stop before the fixed or independently scrolling panel beyond the regular band");
+    }
+}

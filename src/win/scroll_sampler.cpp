@@ -13,10 +13,12 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using FrameState = DesktopDuplication::State;
+constexpr ULONGLONG edge_burst_ms = 600;
 constexpr ULONGLONG edge_settle_ms = 350;
+constexpr ULONGLONG edge_quiet_ms = 100;
 constexpr ULONGLONG edge_recheck_ms = 150;
 constexpr ULONGLONG edge_rebound_timeout_ms = 1'500;
-constexpr ULONGLONG edge_export_wait_ms = 600;
+constexpr ULONGLONG edge_export_wait_ms = 800;
 constexpr int edge_wheel_units = 3 * WHEEL_DELTA / 5; // 24 points in the Mac behavior, with 40 points per detent.
 
 // Remember the on-screen viewport when undo is pressed. Do not re-append the
@@ -51,28 +53,30 @@ BOOL CALLBACK limit_to_visible_window(HWND window, LPARAM parameter) {
     return TRUE;
 }
 
-HWND context_client(Rect region, int dpi) {
-    if (dpi <= 0 || std::min(region.height(), region.width()) * 96ll >= 400ll * dpi) return nullptr;
+HWND context_client(Rect region) {
     const auto center = handle_point(region, Handle::None);
     const HWND window = WindowFromPoint({center.x, center.y});
     if (!window || window == GetDesktopWindow() || window == GetShellWindow()) return nullptr;
     return window;
 }
 
-Rect visible_context(HWND client, Rect region, int dpi, ScrollAxis axis) {
-    if (!client || !IsWindowVisible(client)) return region;
+ScrollCapturePlan visible_context(HWND client, Rect region, int dpi, ScrollAxis axis) {
+    if (!client || !IsWindowVisible(client)) return {region, region};
     RECT area{};
-    if (!GetClientRect(client, &area)) return region;
+    if (!GetClientRect(client, &area)) return {region, region};
     SetLastError(ERROR_SUCCESS);
-    if (!MapWindowPoints(client, HWND_DESKTOP, reinterpret_cast<POINT*>(&area), 2) && GetLastError()) return region;
+    if (!MapWindowPoints(client, HWND_DESKTOP, reinterpret_cast<POINT*>(&area), 2) && GetLastError()) return {region, region};
     const auto monitor = monitor_bounds(handle_point(region, Handle::None));
     const Rect bounds = intersect(monitor, rect(area));
-    const auto capture = scroll_context_capture(region, bounds, dpi, axis);
-    if (capture == region) return region;
+    const auto plan = scroll_capture_plan(region, bounds, dpi, axis);
+    const auto capture = plan.extent;
+    if (capture == region) return {region, region};
     VisibleBand band{GetAncestor(client, GA_ROOT), scroll_axes(region, axis), scroll_axes(capture, axis), axis};
-    if (!band.root) return region;
+    if (!band.root) return {region, region};
     EnumWindows(limit_to_visible_window, reinterpret_cast<LPARAM>(&band));
-    return band.reached ? scroll_axes(band.bounds, axis) : region;
+    if (!band.reached) return {region, region};
+    const auto visible = scroll_axes(band.bounds, axis);
+    return {visible, intersect(visible, plan.alignment)};
 }
 } // namespace
 
@@ -110,7 +114,7 @@ void ScrollSampler::observe_wheel(int delta, bool unmodified) {
     const auto edge = delta > 0 ? ScrollEdge::Start : ScrollEdge::End;
     const int units = std::min(std::abs(delta), WHEEL_DELTA);
     std::lock_guard lock(mutex_);
-    if (!wheel_ || wheel_->edge != edge || now - wheel_->last >= edge_settle_ms)
+    if (!wheel_ || wheel_->edge != edge || now - wheel_->last >= edge_burst_ms)
         wheel_ = WheelBurst{edge, now, now, units, wheel_.has_value()};
     else {
         wheel_->units = std::min(WHEEL_DELTA, wheel_->units + units);
@@ -163,8 +167,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     // composition presenting that change before taking the first live frame.
     DwmFlush();
     const int dpi = capture_dpi(region);
-    const auto client = context_client(region, dpi);
-    Rect capture;
+    const auto client = context_client(region);
+    ScrollCapturePlan plan;
     std::optional<RegionCaptureSource> source;
     ScrollStitcher stitch(spec.axis);
     Image undo_frame;
@@ -179,7 +183,12 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     auto next_preview = next_sample;
     auto changed_at = next_sample;
     int failures = 0;
-    struct EdgePush { ScrollEdge edge; ULONGLONG next_check, last; int units; };
+    struct EdgePush {
+        ScrollEdge edge;
+        ULONGLONG next_check, last;
+        int units;
+        std::optional<int> after_movement{};
+    };
     std::optional<EdgePush> push;
     std::optional<ULONGLONG> export_deadline;
     std::optional<AutoEdge> auto_request;
@@ -191,12 +200,14 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     const auto note_wheel = [&](std::optional<WheelBurst> wheel) {
         if (!wheel) return;
         if (wait_for_scroll || failures) { cancel_push(); return; }
-        if (!push || push->edge != wheel->edge || wheel->restarted || wheel->first - push->last >= edge_settle_ms) {
+        if (!push || push->edge != wheel->edge || wheel->restarted || wheel->first - push->last >= edge_burst_ms) {
             if (stitch.begin_edge_push(wheel->edge)) {
                 push = EdgePush{wheel->edge, wheel->first + edge_settle_ms, wheel->last, wheel->units};
             } else push.reset();
         } else {
             push->units = std::min(WHEEL_DELTA, push->units + wheel->units);
+            if (push->after_movement)
+                *push->after_movement = std::min(WHEEL_DELTA, *push->after_movement + wheel->units);
             push->last = wheel->last;
         }
     };
@@ -225,14 +236,16 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             step = ScrollStep::Unchanged;
         }
         const auto desired = visible_context(client, region, dpi, spec.axis);
-        const bool resized = desired != capture;
+        const bool resized = desired != plan;
         if (resized) {
-            capture = desired;
-            source.emplace(capture, RegionCaptureSource::Mode::WithoutCursor);
+            if (desired.extent != plan.extent)
+                source.emplace(desired.extent, RegionCaptureSource::Mode::WithoutCursor);
+            plan = desired;
             stitch.reset_context();
             preview_dirty |= has_frame;
         }
-        const auto selected = region.offset(-capture.left, -capture.top);
+        const auto selected = region.offset(-plan.extent.left, -plan.extent.top);
+        const auto alignment = plan.alignment.offset(-plan.extent.left, -plan.extent.top);
         if (undo && stitch.undo()) {
             wait_for_scroll = true;
             undo_frame = {};
@@ -246,7 +259,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         } else note_wheel(wheel);
         const auto before_capture = GetTickCount64();
         if (finishing && !export_deadline) export_deadline = before_capture + edge_export_wait_ms;
-        if (push && (before_capture - push->last >= (qualifying_push() ? edge_rebound_timeout_ms : edge_export_wait_ms) ||
+        if (push && (before_capture - push->last >= (qualifying_push() ? edge_rebound_timeout_ms : edge_burst_ms) ||
                      (export_deadline && before_capture >= *export_deadline))) cancel_push();
         const auto push_ready = [&] { return qualifying_push() && before_capture >= push->next_check; };
         // Finishing gives an outward gesture a bounded window to settle.
@@ -268,6 +281,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         }
         const auto previously_reached = stitch.reached_edge();
         const auto previous_size = stitch.output_size();
+        const int previous_position = stitch.position();
         if (sample == FrameState::Changed) {
             // Input can arrive while the desktop texture is being read back.
             const bool active = active_at_start || activity_.active() || push.has_value() || verify_export_edge;
@@ -279,7 +293,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                     undo_frame = {};
                 }
             }
-            const auto observed = wait_for_scroll ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active);
+            const auto observed = wait_for_scroll ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active, alignment);
             if (observed) {
                 auto sampled = *observed;
                 // Some context matches report a stationary, verified viewport after an ambiguous frame.
@@ -299,14 +313,29 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         } else if (sample == FrameState::Unavailable) {
             if (failures < 3 && ++failures == 3) preview_dirty = true;
         }
-        if (push && !stitch.edge_push_pending()) push.reset();
+        // A long gesture can reach the page edge, then keep pushing against it.
+        // Count only new input after the last confirmed move. A rebound must
+        // preserve the original capture instead of marking the overshoot.
+        if (push && stitch.position() != previous_position) {
+            if ((push->edge == ScrollEdge::End) == (stitch.position() > previous_position))
+                push->after_movement = 0;
+            else push->after_movement.reset();
+        }
+        if (push && !stitch.edge_push_pending() && !(push->after_movement && stitch.edge_mark(push->edge))) push.reset();
         if (!failures && (!export_now || verify_export_edge)) {
             if (auto_request && stitch.position() == auto_request->position) {
                 if (const auto mark = stitch.edge_mark(auto_request->edge)) stitch.confirm_edge(*mark);
             }
             if (push_ready()) {
-                if (stitch.check_edge_push() == ScrollStitcher::EdgeCheck::Waiting)
-                    push->next_check = GetTickCount64() + edge_recheck_ms;
+                const auto now = GetTickCount64();
+                if (push->after_movement.value_or(0) >= edge_wheel_units && now - push->last >= edge_quiet_ms &&
+                    stitch.edge_mark(push->edge) && stitch.begin_edge_push(push->edge))
+                    push->after_movement.reset();
+                const auto check = stitch.check_edge_push();
+                const bool continue_burst = check == ScrollStitcher::EdgeCheck::Stale && push->after_movement &&
+                    now - push->last < edge_burst_ms && stitch.edge_mark(push->edge);
+                if (check == ScrollStitcher::EdgeCheck::Waiting || continue_burst)
+                    push->next_check = now + edge_recheck_ms;
                 else push.reset();
             }
             auto_request.reset();

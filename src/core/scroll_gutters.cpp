@@ -21,7 +21,7 @@ bool same(const uint32_t* a, const uint32_t* b, int count) {
 
 // Only landmarks unique in both captures vote. A repeating border or ruled
 // list cannot give hundreds of votes to a convenient, but shorter, shift.
-std::unordered_map<uint64_t, int> unique_rows(const Image& image, Rect body) {
+std::unordered_map<uint64_t, int> unique_rows(const ContextRows& image, Rect body) {
     const auto keys = context_landmarks(image, body);
     std::unordered_map<uint64_t, int> rows;
     for (int y = 0; y < image.height(); ++y) {
@@ -32,7 +32,7 @@ std::unordered_map<uint64_t, int> unique_rows(const Image& image, Rect body) {
     return rows;
 }
 
-std::optional<int> article_displacement(const Image& first, const Image& next, Rect body) {
+std::optional<int> article_displacement(const ContextRows& first, const ContextRows& next, Rect body) {
     const auto a = unique_rows(first, body), b = unique_rows(next, body);
     const int h = first.height();
     struct Votes { int count{}, inside{}, above{}, below{}; };
@@ -70,7 +70,7 @@ struct Edge { int left, right; };
 
 // Keep the whole gap in this comparison. A playing card at the far end of
 // either selection can legitimately change between the two screen captures.
-std::optional<std::array<Edge, 2>> verify_article(const Image& upper, const Image& lower, Rect core,
+std::optional<std::array<Edge, 2>> verify_article(const ContextRows& upper, const ContextRows& lower, Rect core,
                                                    int distance, int start, int end, PanelInsets known) {
     const int width = upper.width(), half = core.width() / 2;
     int left = known.left, right = width - known.right, before = 0, after = 0;
@@ -93,7 +93,7 @@ std::optional<std::array<Edge, 2>> verify_article(const Image& upper, const Imag
 constexpr int max_period = 32;
 using Tile = std::array<uint32_t, max_period>;
 
-bool has_edge_texture(const Image& image, Rect selected) {
+bool has_edge_texture(const ContextRows& image, Rect selected) {
     const int limit = std::min(max_period, (selected.width() / 8 - 4) / 3);
     for (int y = selected.top; y < selected.bottom; y += std::max(1, selected.height() / 4)) {
         const auto row = image.row(y);
@@ -170,7 +170,7 @@ bool complete_scanline(const std::map<Tile, const uint32_t*>& samples, const Til
 // A CSS background can stay fixed on screen while horizontal rules scroll
 // across it. Compare the actual repeating tile at both phases, including the
 // colour of a rule. The narrow outside border comes from an observed scanline.
-bool copy_gutter(const Image& upper, const Image& lower, int upper_position, int distance, Edge edge,
+bool copy_gutter(const ContextRows& upper, const ContextRows& lower, int upper_position, int distance, Edge edge,
                  int start, int end, int output_top, Image& output, const GutterSeed* seed, size_t side,
                  int incoming_position, bool& original_phase) {
     const int width = edge.right - edge.left;
@@ -275,7 +275,7 @@ bool copy_gutter(const Image& upper, const Image& lower, int upper_position, int
 
 // Keep only a texture fingerprint and the narrow border pixels from each
 // starting row. Successive captures and undo share it for this scroll session.
-std::shared_ptr<const GutterSeed> remember_gutter_seed(const ContextSample& previous, PanelInsets gutters) {
+std::shared_ptr<const GutterSeed> remember_gutter_seed(const ContextView& previous, PanelInsets gutters) {
     auto seed = std::make_shared<GutterSeed>();
     seed->position = previous.position;
     for (int side = 0; side < 2; ++side) {
@@ -296,12 +296,12 @@ std::shared_ptr<const GutterSeed> remember_gutter_seed(const ContextSample& prev
     return seed;
 }
 
-void refresh_gutter_seed(ContextSample& current) {
+void refresh_gutter_seed(ContextSample& current, Rect alignment) {
     if (!current.seed || std::abs(current.position - current.seed->position) >= current.selection.height())
-        current.seed = remember_gutter_seed(current, current.gutters);
+        current.seed = remember_gutter_seed(current.view(alignment), current.gutters);
 }
 
-std::optional<ContextTravel> tiled_gutter_travel(const ContextSample& previous, const Image& incoming, bool& unresolved) {
+std::optional<ContextTravel> tiled_gutter_travel(const ContextView& previous, const ContextRows& incoming, bool& unresolved) {
     const auto selected = previous.selection;
     const int inset = selected.width() / 8;
     if (inset < 8 || ((!previous.gutters.left && !previous.gutters.right) && !has_edge_texture(previous.image, selected))) return {};
@@ -328,7 +328,7 @@ std::optional<ContextTravel> tiled_gutter_travel(const ContextSample& previous, 
     bool original_phase = true;
     for (size_t side = 0; side < edges->size(); ++side) {
         if (copy_gutter(upper, lower, upper_position, distance, (*edges)[side], start, end, top, extension,
-                        previous.seed.get(), side, previous.position + *dy, original_phase)) continue;
+                        previous.seed, side, previous.position + *dy, original_phase)) continue;
         // A verified fling contradicts short, repeated lines in the selection.
         // Keep the original until a clear frame supplies the missing pixels.
         unresolved = distance >= selected.height() - std::max(20, selected.height() * 12 / 100);

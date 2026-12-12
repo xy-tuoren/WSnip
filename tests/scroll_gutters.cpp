@@ -31,19 +31,20 @@ void verify_scroll_gutters() {
             if (actual.bounds() != expected.bounds() || !std::equal(actual.pixels().begin(), actual.pixels().end(), expected.pixels().begin()))
                 throw std::runtime_error("tiled edge or article changed at position " + std::to_string(position));
         };
+        for (const Rect band : {Rect{0, 0, width, height}, Rect{0, 19, width, height - 15}})
         for (const int sign : {-1, 1}) {
             ScrollStitcher stitch;
             int first = 0, last = 0;
             for (const int travel : {0, 138, 152, 306, 316, 150, -7, -164}) {
                 const int offset = sign * travel;
-                const auto step = stitch.ingest_capture(view(offset), selected);
+                const auto step = stitch.ingest_capture(view(offset), selected, band);
                 if (stitch.position() != offset || step == ScrollStep::LostOverlap)
                     throw std::runtime_error("tiled article expected " + std::to_string(offset) + ", got " + std::to_string(stitch.position()));
                 first = std::min(first, offset); last = std::max(last, offset);
                 check(stitch.finish(), expected(first, last), offset);
             }
             check(stitch.preview(width, 1024).image, expected(first, last), stitch.position());
-            if (!stitch.undo() || stitch.position() != -7 * sign || stitch.ingest_capture(view(-150 * sign), selected) != ScrollStep::Extended)
+            if (!stitch.undo() || stitch.position() != -7 * sign || stitch.ingest_capture(view(-150 * sign), selected, band) != ScrollStep::Extended)
                 throw std::runtime_error("recover textured margins after undo");
             check(stitch.finish(), expected(std::min(-150 * sign, 316 * sign), std::max(-150 * sign, 316 * sign)), stitch.position());
         }
