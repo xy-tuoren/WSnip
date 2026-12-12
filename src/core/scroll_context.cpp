@@ -597,10 +597,12 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
         // coverage rounded in both directions. The motion must already
         // be established independently, including the selected rows.
         const bool exact = matches(*left, w - *right);
+        const Rect article{*left, begin, w - *right, end};
         const bool rounded = !exact && !changed_link && (known.left || known.right) &&
             known.left == *left && known.right == *right && !fixed.top && !fixed.bottom &&
             !short_join && !clipped && motion.spans_overlap && motion.spans_article && motion.touches_selection &&
-            rounded_article(upper, lower, {*left, begin, w - *right, end}, distance);
+            (rounded_article(upper, lower, article, distance) ||
+             rasterized_article_ends(upper, lower, article, distance, body));
         if (!exact && !rounded && (known.left || known.right) && !fixed.top && !fixed.bottom &&
             (motion.spans_overlap || short_join) && motion.spans_article) {
             const int x0 = known.left ? stationary_label_extent(anchor, incoming, body, top, bottom, known.left, false) : *left;

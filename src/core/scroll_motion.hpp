@@ -41,6 +41,7 @@ std::optional<int> illustrated_step(const ContextRows& anchor, const ContextRows
                                    PanelInsets panels, int previous_step, Rect* illustration = nullptr);
 
 bool distinct_moving_rows(const ContextRows& upper, const ContextRows& lower, Rect overlap, int distance);
+bool rasterized_article_ends(const ContextRows& upper, const ContextRows& lower, Rect overlap, int step, Rect crop);
 
 bool exact_translation(const ContextRows& anchor, const ContextRows& incoming, Rect selected, int step);
 

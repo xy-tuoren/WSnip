@@ -100,10 +100,55 @@ void rounded_gap() {
         check(stitch.undo() && std::ranges::equal(stitch.finish().pixels(), before.pixels()), "undo a rounded edge crossing");
     }
 }
+void card_edges() {
+    for (bool right : {false, true}) {
+        const scroll_fixture::CardEdgeArticle page{right};
+        constexpr int step = page.end - 104;
+        const int left = right ? 0 : page.page.edge;
+        const Rect overlap{left, page.crop.top, left + page.width - page.page.edge, page.crop.bottom + step};
+        auto a = page.frame(104), b = page.frame(page.end);
+        for (bool reverse : {false, true}) {
+            if (reverse) for (auto* image : {&a, &b}) for (int y = 0; y < page.height / 2; ++y)
+                std::swap_ranges(image->row(y), image->row(y) + page.width, image->row(page.height - 1 - y));
+            const auto index = [&](int y) { return reverse ? page.height - 1 - y - step : y; };
+            // Keep the same overlap after exchanging the two captures.
+            const auto& upper = reverse ? b : a;
+            const auto& lower = reverse ? a : b;
+            for (int fault : {0, 1, 2, 3, 4, 5}) {
+                auto bad = lower;
+                if (fault == 1) bad.row(index(page.crop.top - 1))[left + 12] ^= 1u;
+                if (fault == 2) bad.row(index(page.crop.bottom - 18))[left + 16] ^= 0x01000000u;
+                if (fault == 3) bad.row(index(page.crop.bottom - 18))[left + 16] = 0xff010101u;
+                if (fault == 4) bad.row(index(page.crop.bottom - 12))[left + 100] ^= 1u;
+                if (fault == 5) for (int y = page.crop.bottom - 18; y < page.crop.bottom - 11; ++y)
+                    std::copy_n(upper.row(index(y) + step) + left, 48, bad.row(index(y)) + left);
+                check(rasterized_article_ends(upper, bad, overlap, step, page.crop) == !fault,
+                      "require both corners, neighboring colors and intact seams");
+            }
+        }
+        for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+            const auto orient = [=](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+            const auto crop = scroll_axes(page.crop, axis);
+            ScrollStitcher stitch(axis);
+            for (int pos : {0, 104}) stitch.ingest_capture(orient(page.frame(pos)), crop);
+            const auto saved = stitch.finish();
+            auto bad = page.frame(page.end);
+            bad.row(page.crop.top - 1)[left + 12] ^= 1u;
+            check(stitch.ingest_capture(orient(std::move(bad)), crop) == ScrollStep::LostOverlap &&
+                  std::ranges::equal(stitch.finish().pixels(), saved.pixels()), "a gap with an extra changed pixel remains unresolved");
+            stitch.ingest_capture(orient(page.frame(page.end)), crop);
+            const auto expected = page.expected(0, page.end);
+            check(stitch.position() == page.end && std::ranges::equal(orient(stitch.finish()).pixels(), expected.pixels()),
+                  "draw original pixels past the seam with the new card corners");
+            check(stitch.undo() && std::ranges::equal(stitch.finish().pixels(), saved.pixels()), "undo the card edges");
+        }
+    }
+}
 } // namespace
 
 void verify_article_edges() {
     shadow_outside_selection();
     article_rounding();
     rounded_gap();
+    card_edges();
 }

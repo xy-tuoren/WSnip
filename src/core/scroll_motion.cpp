@@ -317,7 +317,7 @@ bool distinct_moving_rows(const ContextRows& upper, const ContextRows& lower, Re
 namespace {
 // The two samples must remain inside the color range of the same sharp
 // edge. Compare only neighbors that the two captures reproduce exactly.
-bool rasterized_edge(const ContextRows& upper, const ContextRows& lower, int step, Point point) {
+bool rasterized_edge(const ContextRows& upper, const ContextRows& lower, int step, Point point, bool check_surround = false) {
     const auto original = upper.row(point.y + step)[point.x];
     const auto incoming = lower.row(point.y)[point.x];
     if ((original ^ incoming) & 0xff000000u) return false;
@@ -338,7 +338,19 @@ bool rasterized_edge(const ContextRows& upper, const ContextRows& lower, int ste
             }
         }
     }
-    if (same * 3 < 2 * area.width() * area.height()) return false;
+    if (check_surround) {
+        // Closely spaced strokes can cover much of the small sample.
+        // Keep its exact color range and verify a wider matching rim.
+        if (same < 10 || point.x < 5 || point.y < 5 || point.x + 5 >= upper.width() ||
+            point.y + step + 5 >= upper.height()) return false;
+        int matching = 0;
+        for (int y = point.y - 5; y <= point.y + 5; ++y) {
+            const auto* a = upper.row(y + step);
+            const auto* b = lower.row(y);
+            for (int x = point.x - 5; x <= point.x + 5; ++x) matching += a[x] == b[x];
+        }
+        if (matching * 3 < 2 * 121) return false;
+    } else if (same * 3 < 2 * area.width() * area.height()) return false;
     int contrast = 0;
     for (int c = 0; c < 3; ++c) {
         const int before = channel(original, c), now = channel(incoming, c);
@@ -350,6 +362,43 @@ bool rasterized_edge(const ContextRows& upper, const ContextRows& lower, int ste
     return contrast >= 16;
 }
 } // namespace
+
+// A card near the far end of a crop can have two differently rasterized
+// corners. Require the whole gap, its seams, and the adjacent three
+// quarters of both crops to agree exactly. Never blend the source pixels.
+bool rasterized_article_ends(const ContextRows& upper, const ContextRows& lower, Rect overlap, int step, Rect crop) {
+    const int h = crop.height(), width = overlap.width();
+    if (h < 80 || width < 192 || upper.bounds() != lower.bounds() || intersect(upper.bounds(), crop) != crop ||
+        step <= h || step > h * 2 || step >= upper.height() ||
+        overlap.top != crop.top || overlap.bottom != crop.bottom + step || overlap.top < step ||
+        intersect(upper.bounds(), overlap) != overlap) return false;
+    const int depth = std::min(64, h / 4);
+    const auto shared = overlap.offset(0, -step);
+    const int limit = static_cast<int>(std::min<int64_t>(256, int64_t(width) * shared.height() / 2048));
+    int left = 0, right = 0, brighter = 0, rows = 0, end = 0;
+    for (int y = shared.top; y < shared.bottom; ++y) {
+        const auto* a = upper.row(y + step);
+        const auto* b = lower.row(y);
+        if (std::equal(a + shared.left, a + shared.right, b + shared.left)) continue;
+        const int side = y < shared.top + depth ? -1 : y >= shared.bottom - depth ? 1 : 0;
+        if (!side || (end && end != side)) return false;
+        end = side;
+        ++rows;
+        for (int x = shared.left; x < shared.right; ++x) {
+            if (a[x] == b[x]) continue;
+            if (x < shared.left + 5 || x >= shared.right - 5 || left + right >= limit) return false;
+            if (x < shared.left + width / 4) ++left;
+            else if (x >= shared.right - width / 4) ++right;
+            else return false;
+            brighter += a[x] < b[x];
+            if (!rasterized_edge(upper, lower, step, {x, y}, true)) return false;
+        }
+    }
+    if (left < 4 || right < 4 || rows < 4 || brighter < 4 || left + right - brighter < 4) return false;
+    overlap.top += depth;
+    overlap.bottom -= depth;
+    return distinct_moving_rows(upper, lower, overlap, step);
+}
 
 std::optional<ContextTravel> rasterized_margin_travel(const ContextView& previous, const ContextRows& incoming,
                                                        const MotionEvidence& motion) {

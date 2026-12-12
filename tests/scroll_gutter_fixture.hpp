@@ -72,6 +72,39 @@ struct RoundedArticle {
     }
 };
 
+struct CardEdgeArticle {
+    static constexpr int width = WideningArticle::width, height = WideningArticle::height;
+    static constexpr int start = 0, end = 244;
+    static constexpr std::array offsets{start, 104, end};
+    static constexpr auto crop = WideningArticle::crop;
+    WideningArticle page;
+    explicit CardEdgeArticle(bool right) : page{right, false} {}
+
+    void draw(wsnip::Image& image, int top, bool final) const {
+        // Two compositing passes give the corners different coverage.
+        // Every changed pixel has two exactly matching adjacent shades.
+        const int left = page.right ? 0 : page.edge, right = left + width - page.edge;
+        for (int side : {0, 1}) for (int i = 0; i < 7; ++i) {
+            const int y = end + crop.bottom - 18 + i - top;
+            if (y < 0 || y >= image.height()) continue;
+            const int x = side ? right - 16 - i : left + 16 + i;
+            image.row(y)[x - 1] = 0xff303030u;
+            image.row(y)[x] = !final ? 0xff808080u : side ? 0xff606060u : 0xffa0a0a0u;
+            image.row(y)[x + 1] = 0xffe0e0e0u;
+        }
+    }
+    wsnip::Image frame(int offset) const {
+        auto image = page.frame(offset);
+        draw(image, offset, offset == end);
+        return image;
+    }
+    wsnip::Image expected(int begin, int finish) const {
+        auto image = page.expected(begin, finish);
+        draw(image, begin + crop.top, true);
+        return image;
+    }
+};
+
 // The hatch is fixed in window coordinates. Printed rules travel with the page.
 inline void gutters(wsnip::Image& frame, int page_top, int screen_top, bool left = true, bool right = true) {
     constexpr int columns = 36, period = 7;
