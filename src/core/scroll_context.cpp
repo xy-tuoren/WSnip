@@ -285,13 +285,13 @@ ContextAgreement check_context_overlap(const ContextRows& earlier, const Context
     int agrees = 0, conflicts = 0;
     bool exact = true;
     for (int y = start; y < start + rows; ++y) {
-        const auto* a = earlier.row(y);
-        const auto* b = later.row(y - distance);
+        const auto* a = earlier.row(y) + body.left;
+        const auto* b = later.row(y - distance) + body.left;
         const bool same = std::memcmp(a, b, bytes) == 0;
         exact &= same;
-        if (!std::memcmp(a, later.row(y), bytes)) continue;
-        if (y > start && !std::memcmp(a, earlier.row(y - 1), bytes) &&
-            !std::memcmp(b, later.row(y - distance - 1), bytes)) continue;
+        if (!std::memcmp(a, later.row(y) + body.left, bytes)) continue;
+        if (y > start && !std::memcmp(a, earlier.row(y - 1) + body.left, bytes) &&
+            !std::memcmp(b, later.row(y - distance - 1) + body.left, bytes)) continue;
         if (!textured(a) && (same || !textured(b))) continue;
         if (same) ++agrees;
         else ++conflicts;
@@ -303,8 +303,11 @@ ContextAgreement check_context_overlap(const ContextRows& earlier, const Context
 } // namespace
 
 bool context_rejects_step(const ContextView& previous, const ContextRows& incoming, int proposed,
-                          const ContextSample* prior, bool recovering) {
-    const auto selected = previous.selection;
+                          const ContextSample* prior, bool recovering, PanelInsets insets) {
+    auto selected = previous.selection;
+    selected.left += insets.left;
+    selected.right -= insets.right;
+    if (selected.empty()) return true;
     const int distance = std::abs(proposed);
     const bool long_step = distance * 2 > selected.height();
     if (!long_step && !recovering) return false;
@@ -321,12 +324,11 @@ bool context_rejects_step(const ContextView& previous, const ContextRows& incomi
     const auto& earlier = proposed > 0 ? anchor : incoming;
     const auto& later = proposed > 0 ? incoming : anchor;
     if (visible.left == selected.left && visible.right == selected.right && intersect(visible, selected) == selected)
-        return long_step && check_context_overlap(earlier, later, selected, visible, distance) == ContextAgreement::Conflicts;
+        return check_context_overlap(earlier, later, selected, visible, distance) == ContextAgreement::Conflicts;
 
-    // A selection near a window edge has a large context on the opposite side.
-    // Check farther than the first few rows so a repeated block cannot corroborate itself.
-    const bool near_edge = std::min(selected.top, anchor.height() - selected.bottom) < anchor.height() / 10;
-    if (!near_edge) return false;
+    // A repeated paragraph can mimic a short overlap anywhere in the window.
+    // An unproven long jump or a recovery needs matching ink beyond the selected rows.
+    if (std::max(selected.top, anchor.height() - selected.bottom) < 24) return false;
     const int witness_rows = std::clamp(selected.height(), 64, 256);
     return check_context_overlap(earlier, later, selected, anchor.bounds(), distance, witness_rows) != ContextAgreement::Agrees;
 }

@@ -3,6 +3,33 @@
 #include "scroll_article_fixture.hpp"
 
 namespace scroll_fixture {
+// The sidebar reaches its fixed position during a fling longer than the crop.
+struct FirstFlingDirectory {
+    static constexpr int width = 320, height = 560, edge = 80, lag = 46, jump = 232, next = 166;
+    static constexpr wsnip::Rect selected{0, 228, width, 332};
+    static constexpr uint32_t background = 0xffedededu;
+    wsnip::Image page{width, height + jump + next, background};
+    FirstFlingDirectory() {
+        for (int y = 0; y < page.height(); ++y) {
+            for (int x = edge; x < width; ++x)
+                page.row(y)[x] = 0xff000000u | ((0x10ad37u * y + 0x6c4fu * x) & 0xffffffu);
+            if (y % 21 < 7) for (int x = 15; x < edge; ++x)
+                page.row(y)[x] = 0xff000000u | ((0xa5b7u * y + 0x6d5u * x) & 0xffffffu);
+        }
+    }
+    wsnip::Image frame(int position, int rail) const {
+        auto result = page.crop({0, position, width, position + height});
+        for (int y = 0; y < height; ++y) std::copy_n(page.row(y + rail), edge, result.row(y));
+        return result;
+    }
+    wsnip::Image expected() const {
+        auto result = page.crop({0, selected.top, width, selected.bottom + jump + next});
+        for (int y = selected.height(); y < result.height(); ++y) std::fill_n(result.row(y), edge, background);
+        return result;
+    }
+};
+
+
 // One sidebar is fixed from the start. The opposite one scrolls with the document until it reaches the top.
 struct StickyDirectoryPage {
     static constexpr int width = 320, height = 220, length = 1290, header = 113, left = 69, right = 244;

@@ -382,7 +382,7 @@ void edge_selection_first_fling() {
 
 void edge_selection_later_fling() {
     constexpr int w = 220, h = 360, rows = 96, first = 28, jump = 116, repeated = 32;
-    for (int top : {0, h - rows}) {
+    for (int top : {0, h - rows, (h - rows) / 2}) {
         Image page(w, 660);
         for (int y = 0; y < page.height(); ++y) for (int x = 0; x < w; ++x) {
             const uint32_t shade = ((x / 3 + y * 19) ^ (y * y >> 4)) & 255;

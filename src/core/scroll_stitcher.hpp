@@ -144,6 +144,15 @@ private:
     std::optional<UnplacedFrame> lost_;
     std::optional<Fragment> fragment_;
     std::optional<scroll_detail::ContextSample> context_, undo_context_;
+    struct StickyContext {
+        Image image;
+        Rect alignment;
+        int dy, seam;
+        scroll_detail::PanelInsets panels;
+    };
+    std::optional<StickyContext> sticky_context_;
+    void remember_sticky_context(Image& capture, Rect alignment);
+    std::optional<scroll_detail::ContextTravel> join_sticky_context(const Image& incoming, Rect alignment) const;
     struct Reached { bool confirmed{}; Image extra; } reached_start_, reached_end_;
     struct EdgePush {
         EdgeMark start;

@@ -5,6 +5,7 @@
 
 namespace wsnip {
 void ScrollStitcher::reset_context() {
+    sticky_context_.reset();
     initial_edge_.reset();
     cancel_edge_push();
     if (!context_ && !undo_context_) return;

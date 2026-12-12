@@ -37,9 +37,57 @@ void verify_directory(bool button, int step, bool document_badge = false) {
             throw std::runtime_error("Keep the complete directory at its original document position in preview and export");
     }
 }
+
+void verify_initial_sidebar() {
+    using namespace wsnip;
+    const scroll_fixture::FirstFlingDirectory page;
+    constexpr int w = page.width, h = page.height, edge = page.edge, lag = page.lag, jump = page.jump, next = page.next;
+    constexpr Rect selected = page.selected, band{0, 28, w, h - 28};
+    for (bool right : {false, true}) for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        const auto orient = [&](Image image) {
+            if (right) image.flip_horizontal();
+            return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+        };
+        for (bool reverse : {false, true}) for (int damage : {0, 1, 2, 3, 4}) {
+            ScrollStitcher stitch(axis);
+            const auto feed = [&](Image image) {
+                return stitch.ingest_capture(orient(std::move(image)), scroll_axes(selected, axis), scroll_axes(band, axis));
+            };
+            const int start = reverse ? jump + next : 0, rail = reverse ? 0 : lag;
+            feed(page.frame(start, reverse ? lag : 0));
+            auto middle = page.frame(reverse ? next : jump, rail);
+            if (damage == 1) middle.row(reverse ? 202 + jump : 202)[w / 2] ^= 1u;
+            if (damage == 4) middle.row(selected.top + 5)[23] ^= 1u;
+            feed(std::move(middle));
+            if (stitch.can_undo()) throw std::runtime_error("wait for the partially scrolled sidebar to stop");
+            auto last = page.frame(reverse ? 0 : jump + next, damage == 2 ? rail + 18 : rail);
+            if (damage == 3) last.row(reverse ? 230 + next : 230)[w / 2] ^= 1u;
+            feed(std::move(last));
+            if (damage) {
+                if (stitch.can_undo()) throw std::runtime_error("never fill an unverified gap across a moving sidebar");
+                continue;
+            }
+            if (stitch.position() != (reverse ? -1 : 1) * (jump + next))
+                throw std::runtime_error("reconnect the first jump after a slower sidebar stops moving");
+            const auto output = stitch.finish();
+            auto rows = axis == ScrollAxis::Horizontal ? transpose(output) : output;
+            if (right) rows.flip_horizontal();
+            if (rows.height() != selected.height() + jump + next) throw std::runtime_error("recover the entire article");
+            for (int y = 0; y < rows.height(); ++y) {
+                const auto* src = page.page.row(selected.top + y);
+                if (!std::equal(src + edge, src + w, rows.row(y) + edge)) throw std::runtime_error("preserve each article pixel");
+            }
+            const auto expected = page.expected();
+            if (!reverse && !std::equal(rows.pixels().begin(), rows.pixels().end(), expected.pixels().begin()))
+                throw std::runtime_error("avoid repeating the directory");
+            if (!stitch.undo() || stitch.can_undo()) throw std::runtime_error("undo the recovered jump as one action");
+        }
+    }
+}
 } // namespace
 
 void verify_sticky_directory() {
+    verify_initial_sidebar();
     verify_directory(false, 41);
     for (const int step : {15, 21, 28, 31, 33, 37, 39, 41, 44, 47, 53, 59, 63, 73, 84})
         verify_directory(true, step);

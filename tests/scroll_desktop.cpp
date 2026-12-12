@@ -437,6 +437,32 @@ bool status_starts_with(HWND controls, std::wstring_view prefix) {
     return capture_status(controls).starts_with(prefix);
 }
 
+void run_first_fling_directory(HWND window, Article& article, Point origin) {
+    const scroll_fixture::FirstFlingDirectory page;
+    article = {};
+    article.position = 0;
+    article.custom_scroll_end = page.jump + page.next;
+    article.custom_frame = [page](int offset) { return page.frame(offset, std::min(offset, page.lag)); };
+    repaint(window);
+    point_at_article(window);
+    const auto selected = page.selected.offset(origin.x, origin.y);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, selected, prefs);
+    const auto undo = open_capture(shot).second;
+    move_to(window, article, page.jump);
+    require(!IsWindowEnabled(undo), "a slower directory is not evidence of article motion");
+    move_to(window, article, page.jump + page.next);
+    require(await([&] { return IsWindowEnabled(undo); }, 2000), "verify the two jumps after the directory sticks");
+    const auto actual = pin(shot, article, selected);
+    const auto expected = page.expected();
+    require(actual.bounds() == expected.bounds() &&
+            std::equal(actual.pixels().begin(), actual.pixels().end(), expected.pixels().begin()),
+            "recover both flings and preserve only the original visible directory");
+    std::printf("First fling with a sticking directory: %d x %d, zero differing pixels\n", width, actual.height());
+    article.custom_frame = {};
+}
+
 void run_initial_edge(HWND window, Article& article, Point origin, bool top, bool short_band) {
     article = {};
     article.page_ends = true;
@@ -1067,6 +1093,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--late-directory") {
             run_sticky_directory(window, article, {x, y + 160}, false);
             run_sticky_directory(window, article, {x, y + 160}, true);
+            run_first_fling_directory(window, article, {x, y});
         } else if (argc == 2 && std::string_view(argv[1]) == "--foldback-directory") {
             for (bool mirrored : {false, true})
                 run_foldback_directory(window, article, {x, y + 160}, scroll_fixture::FoldbackDirectoryPage(mirrored),

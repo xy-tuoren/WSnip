@@ -56,6 +56,7 @@ add_library(wsnip_core STATIC
     src/core/scroll_overlays.cpp
     src/core/scroll_panels.cpp
     src/core/scroll_revisit.cpp
+    src/core/scroll_sticky_context.cpp
     src/core/scroll_stitcher.cpp
     src/core/sensitive_text.cpp
     src/core/translation_text.cpp

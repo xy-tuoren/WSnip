@@ -126,8 +126,12 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
                 return ScrollStep::LostOverlap;
             }
             if (!travel) travel = scroll_detail::context_travel(reference, incoming, *insets, span_.first == span_.last);
+            if (!travel && (insets->left || insets->right))
+                travel = scroll_detail::fixed_panel_travel(reference, incoming, *insets);
         }
     }
+    const bool first_motion = !has_scrolled_ && can_verify_context && alignment != selected && !same_selection;
+    if (first_motion && !travel) travel = join_sticky_context(capture, alignment);
     const auto step = [&] {
         if (!travel) return ingest_selection(std::move(pixels), same_geometry ? &capture : nullptr, alignment);
         Frame current(std::move(pixels));
@@ -137,6 +141,8 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
         return commit(std::move(current), position_ + travel->dy, nullptr, &*travel, &capture);
     }();
     note_edge_alignment(step);
+    sticky_context_.reset();
+    if (first_motion && step == ScrollStep::LostOverlap) remember_sticky_context(capture, alignment);
     // On the first wheel, rows outside the selection may repaint first. Keep
     // the starting context until the selected rows confirm an actual move.
     if (same_selection && !has_scrolled_ && (step == ScrollStep::Unchanged || step == ScrollStep::Revisited)) {
@@ -260,6 +266,12 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture, 
         if (proposed && (initial_span || (!fixed.top && !fixed.bottom)))
             conflicting |= scroll_detail::context_rejects_step(anchor, band, *proposed,
                                                               undo_context_ ? &*undo_context_ : nullptr, lost_.has_value());
+    }
+    if (capture && next && next->displacement && alignment != context_->selection && !fixed_.top && !fixed_.bottom &&
+        (insets.left || insets.right) && (lost_ || std::abs(next->displacement) * 2 > height_)) {
+        const auto anchor = context_->view(alignment);
+        conflicting |= scroll_detail::context_rejects_step(anchor, {*capture, alignment}, next->displacement,
+            undo_context_ ? &*undo_context_ : nullptr, lost_.has_value(), insets);
     }
     if (fragment_length() && !conflicting) {
         if (const auto connected = bridge_fragment(current)) return *connected;
