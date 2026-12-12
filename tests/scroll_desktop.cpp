@@ -1140,8 +1140,26 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         span.bottom = span.top + actual.height();
     }
     const auto expected = article.pixels.crop(span);
-    require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
-            "auto-scroll export matches every source pixel");
+    if (actual.bounds() != expected.bounds() || !std::ranges::equal(actual.pixels(), expected.pixels())) {
+        const auto shared = intersect(actual.bounds(), expected.bounds());
+        Rect changed{shared.right, shared.bottom, 0, 0};
+        int count = 0;
+        for (int y = 0; y < shared.bottom; ++y) for (int x = 0; x < shared.right; ++x) {
+            if (actual.row(y)[x] == expected.row(y)[x]) continue;
+            changed.left = std::min(changed.left, x);
+            changed.top = std::min(changed.top, y);
+            changed.right = std::max(changed.right, x + 1);
+            changed.bottom = std::max(changed.bottom, y + 1);
+            ++count;
+        }
+        if (!count) changed = {};
+        std::fprintf(stderr, "Wheel case %d %s: output %dx%d expected %dx%d, different %d in [%d,%d,%d,%d], "
+                     "source %d/%d, partial %d, whole %d, reverse %d\n",
+                     static_cast<int>(wheel), horizontal ? "horizontal" : "vertical", actual.width(), actual.height(),
+                     expected.width(), expected.height(), count, changed.left, changed.top, changed.right, changed.bottom,
+                     article.position, article.scroll_end, article.partial, article.full, article.reverse);
+        throw std::runtime_error("auto-scroll export matches every source pixel");
+    }
     const int at_export = article.partial + article.full;
     pump(220);
     require(article.partial + article.full == at_export, "no automatic input after export");
