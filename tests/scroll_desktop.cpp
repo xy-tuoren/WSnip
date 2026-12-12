@@ -926,24 +926,31 @@ void run_column_end(HWND window, Article& article, Point origin, bool left, bool
 
 void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
     const auto manual = [&] { return FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll") == automatic; };
-    const auto restart = [&] {
+    const auto restart = [&](const char* gesture) {
         const int before = article.position;
+        require(before < article.scroll_end, "the test article has room to resume after the manual wheel");
+        require(await([&] { return shot.viewport_position() == before; }, 2200),
+                "the last manual wheel reaches the preview before restarting Auto");
         SendMessageW(automatic, BM_CLICK, 0, 0);
-        require(await([&] { return !manual() && article.position > before; }, 1800),
-                "restart in the measured direction while there is still room to scroll");
+        if (!await([&] { return !manual() && article.position > before; }, 1800)) {
+            std::printf("Restart %s after %s: manual %d, position %d to %d/%d, aligned %d, partial %d, whole %d, reverse %d, waiting %d\n",
+                        article.horizontal ? "horizontal" : "vertical", gesture, manual(), before, article.position, article.scroll_end,
+                        shot.viewport_position(), article.partial, article.full, article.reverse,
+                        status_starts_with(shot.window(), L"Activate the original window"));
+            throw std::runtime_error("restart in the measured direction while there is still room to scroll");
+        }
     };
     user_wheel(!article.horizontal, -WHEEL_DELTA);
     require(await([&] { return article.wrong_axis == 1 && manual(); }, 1000),
             "a cross-axis wheel reaches the original window and stops automatic input");
-    pump(240);
-    restart();
+    restart("cross-axis");
     const int before = article.position;
+    require(before + 24 < article.scroll_end, "leave room for forward manual motion and a subsequent restart");
     user_wheel(article.horizontal, 24);
     require(await([&] { return article.position >= before + 24 && manual(); }, 1000),
             "a forward manual wheel also takes over and moves the source");
-    pump(240);
-    restart();
-    require(await([&] { return article.position == article.scroll_end; }, 5000), "reach a stable viewport before takeover");
+    restart("forward");
+    require(await([&] { return article.position == article.scroll_end; }, 12000), "reach a stable viewport before takeover");
     require(await([&] { return shot.viewport_position() == article.scroll_end; }, 1200),
             "the preview reaches the same position as the source before takeover");
     require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "roll back before Auto finishes at the page end");
@@ -978,7 +985,9 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     article = {};
     article.wheel = wheel;
     article.horizontal = horizontal;
-    article.scroll_end = wheel == WheelPage::PageJump ? 814 : wheel == WheelPage::Takeover ? 160 : 391;
+    // Two separate Auto starts may each send a whole detent before
+    // the next manual gesture. Both restarts need room to advance.
+    article.scroll_end = wheel == WheelPage::PageJump ? 814 : wheel == WheelPage::Takeover ? 480 : 391;
     const int start = wheel == WheelPage::Inverted && !remembered ? 132 : 0;
     article.lowest = article.position = start;
     article.pixels = article.horizontal ? transpose(scroll_fixture::article(height, width + article.scroll_end, 9876))
