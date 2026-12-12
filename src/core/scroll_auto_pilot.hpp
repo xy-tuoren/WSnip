@@ -46,7 +46,7 @@ private:
     uint64_t since_{}, last_motion_{};
     std::optional<ScrollEdge> forward_edge_;
     bool reversed_{}, direction_confirmed_{};
-    bool moved_{}, ever_moved_{}, lost_{}, whole_detents_{};
+    bool moved_{}, ever_moved_{}, lost_{}, whole_detents_{}, quiet_observed_{};
 };
 
 } // namespace wsnip

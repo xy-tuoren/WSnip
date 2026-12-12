@@ -35,6 +35,7 @@ void ScrollAutoPilot::begin_forward(int quota) {
 
 void ScrollAutoPilot::settle(uint64_t now) {
     phase_ = Phase::Settle;
+    quiet_observed_ = false;
     since_ = now;
 }
 
@@ -81,15 +82,6 @@ int ScrollAutoPilot::next(uint64_t now, bool sampled) {
     // Let a calibrated forward burst keep its normal wheel cadence.
     if (!sampled && phase_ != Phase::Forward) return 0;
     switch (phase_) {
-    case Phase::Forward: {
-        const int delta = std::min(remaining_, chunk());
-        remaining_ -= delta;
-        sent_ += delta;
-        // Wait for a captured strip after a single probe. Several wheel messages
-        // can move an inverted control farther back than the sampler has seen.
-        if (!remaining_ || !direction_confirmed_) settle(now);
-        return forward(delta);
-    }
     case Phase::Settle: {
         const auto elapsed = now - since_;
         if (lost_) {
@@ -106,6 +98,10 @@ int ScrollAutoPilot::next(uint64_t now, bool sampled) {
             return 0;
         }
         if (elapsed < settle_ms || (now - last_motion_ < quiet_ms && elapsed < max_settle_ms)) return 0;
+        // Keep the last input until we actually send the next one. A delayed
+        // frame between ticks can still confirm a fractional trial or require
+        // backing out the previous step, including a single indivisible detent.
+        if (!quiet_observed_) { quiet_observed_ = true; return 0; }
         if (moved_) {
             idle_steps_ = 0;
             const int distance = std::abs(position_ - step_start_);
@@ -123,8 +119,10 @@ int ScrollAutoPilot::next(uint64_t now, bool sampled) {
                 whole_detents_ = false;
                 idle_steps_ = 0;
                 begin_forward(units(0.25));
+                return 0; // Move the pointer to the next pane before sending input.
             } else if (idle_steps_ >= 2 && now - last_motion_ >= idle_ms) {
                 end_ = ever_moved_ ? AutoScrollEnd::Edge : AutoScrollEnd::NoMovement;
+                return 0;
             } else if (!ever_moved_) {
                 // Some Win32 controls discard each fractional WM_MOUSEWHEEL independently.
                 whole_detents_ = true;
@@ -133,7 +131,16 @@ int ScrollAutoPilot::next(uint64_t now, bool sampled) {
                 begin_forward(units(0.25));
             }
         }
-        return 0;
+        [[fallthrough]];
+    }
+    case Phase::Forward: {
+        const int delta = std::min(remaining_, chunk());
+        remaining_ -= delta;
+        sent_ += delta;
+        // Wait for a captured strip after a single probe. Several wheel messages
+        // can move an inverted control farther back than the sampler has seen.
+        if (!remaining_ || !direction_confirmed_) settle(now);
+        return forward(delta);
     }
     case Phase::Back: {
         const int delta = std::min(remaining_, chunk());

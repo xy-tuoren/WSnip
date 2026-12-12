@@ -156,6 +156,36 @@ void delayed_captures() {
                "no elapsed timeout substitutes for a post-wheel frame");
 }
 
+void late_settling_frames() {
+    for (const auto direction : {ScrollEdge::Start, ScrollEdge::End}) for (bool inverted : {false, true}) {
+        const int sign = (direction == ScrollEdge::End) != inverted ? 1 : -1;
+        const int offset = direction == ScrollEdge::End ? 1 : -1;
+        ScrollAutoPilot jump(220, 96, 0, inverted, 1, direction);
+        expect(jump.next(0) == sign * 27, "Start with the measured fractional trial");
+        expect(!jump.next(256) && jump.next(288) == sign * 120, "The first sample was stationary");
+        jump.observe(320, offset * 27, false, direction);
+        jump.observe(416, offset * 147, false, direction);
+        expect(!jump.next(608) && jump.next(640) == sign * 120, "Continue on the verified axis");
+        expect(!jump.next(896), "Wait before sending another step");
+        // The previous step snapped to a distant section. Its frame arrived
+        // after the quiet interval and before the next wheel was sent.
+        jump.observe(912, offset * 147, true);
+        expect(!jump.next(1696) && !jump.next(1728) && jump.next(1760) == -sign * 120,
+               "A delayed jump must return the last whole detent even between two steps");
+        jump.observe(1792, offset * 147, false);
+        expect(!jump.finding_overlap() && jump.next(1824) == sign * 120, "Resume after recovering the viewport");
+
+        ScrollAutoPilot slow(220, 96, 0, inverted, 1, direction);
+        const auto trial = slow.next(0);
+        expect(trial == sign * 27 && !slow.next(256), "Delay the first partial response past quiet time");
+        slow.observe(272, offset * 27, false, direction);
+        expect(slow.direction_confirmed() && slow.next(288) == 0, "Wait for late calibrated motion to settle");
+        int delta = 0;
+        for (uint64_t t = 320; !delta && t < 1024; t += 32) delta = slow.next(t);
+        expect(delta * sign > 0 && std::abs(delta) < 120, "A late partial response still rules out whole detents");
+    }
+}
+
 void bounded_recovery() {
     for (const auto target : {ScrollEdge::Start, ScrollEdge::End}) {
         const int sign = target == ScrollEdge::Start ? -1 : 1;
@@ -250,6 +280,7 @@ void verify_scroll_auto_pilot() {
     probe_panes(2);
     wheel_direction();
     delayed_captures();
+    late_settling_frames();
     bounded_recovery();
     toward_start();
     recover(true, false);

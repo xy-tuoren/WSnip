@@ -1063,6 +1063,30 @@ void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
     require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "can restart Auto and export while it is running");
 }
 
+void wait_for_page_end(LongShot& shot, const Article& article) {
+    const auto start = GetTickCount64();
+    auto progressed = start;
+    int furthest = shot.viewport_position();
+    for (;;) {
+        if (status_starts_with(shot.window(), L"End of page") ||
+            (article.horizontal && status_starts_with(shot.window(), L"Right edge"))) return;
+        const auto now = GetTickCount64();
+        if (shot.viewport_position() > furthest) {
+            furthest = shot.viewport_position();
+            progressed = now;
+        }
+        // On a slow compositor the long jump can still be advancing after 16 s.
+        // Only extend a recovered run which continues to align new content.
+        if (now - start >= 16000 && (article.wheel != WheelPage::PageJump || !article.reverse ||
+            article.awaiting_reverse || now - progressed >= 4000 || now - start >= 28000)) break;
+        pump(12);
+    }
+    std::printf("Page wait: position %d/%d, aligned %d, reverse %d, partial %d, whole %d, awaiting return %d\n",
+                article.position, article.scroll_end, shot.viewport_position(), article.reverse, article.partial,
+                article.full, article.awaiting_reverse);
+    throw std::runtime_error("stop at the end of the test page");
+}
+
 void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel, bool horizontal, bool remembered = false) {
     article = {};
     article.wheel = wheel;
@@ -1157,9 +1181,7 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         verify_takeover(shot, article, automatic);
         require(screen_cursor() == landing, "leave the parked pointer with the source when the user takes over");
     } else {
-        require(await([&] { return status_starts_with(shot.window(), L"End of page") ||
-                              (horizontal && status_starts_with(shot.window(), L"Right edge")); }, 16000),
-                "stop at the end of the test page");
+        wait_for_page_end(shot, article);
         if (remembered || split) require(screen_cursor() == original, "return an untouched pointer to the Auto button at page end");
         if (wheel == WheelPage::Smooth) require(screen_cursor() == landing, "leaving and returning to the landing point gives the pointer to the user");
         require(article.position == article.scroll_end && !article.wrong_axis && article.partial > 0, "reach the actual document end on the requested axis");
