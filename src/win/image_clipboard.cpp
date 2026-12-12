@@ -77,7 +77,7 @@ public:
         : backing_(std::move(backing)), formats_(formats), count_(with_path ? FormatCount : ImageFormatCount) {
         const auto name = default_image_path({}, backing_->image, ImageFormat::PNG).filename().wstring();
         wcscpy_s(file_.cFileName, name.c_str());
-        file_.dwFlags = FD_UNICODE | FD_ATTRIBUTES | FD_WRITESTIME;
+        file_.dwFlags = static_cast<DWORD>(FD_UNICODE | FD_ATTRIBUTES | FD_WRITESTIME);
         file_.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
         GetSystemTimeAsFileTime(&file_.ftLastWriteTime);
     }

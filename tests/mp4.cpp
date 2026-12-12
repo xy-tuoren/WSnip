@@ -17,6 +17,8 @@ using namespace wsnip;
 using namespace wsnip::win;
 
 namespace {
+constexpr DWORD video_stream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+
 void check(HRESULT status, const char* operation) {
     if (SUCCEEDED(status)) return;
     std::cerr << operation << " returned 0x" << std::hex << static_cast<uint32_t>(status) << '\n';
@@ -50,7 +52,7 @@ void verify_clip(const std::filesystem::path& file, bool audio) {
     ComPtr<IMFSourceReader> reader;
     check(MFCreateSourceReaderFromURL(file.c_str(), nullptr, &reader), "Read finalized MP4");
     ComPtr<IMFMediaType> type;
-    check(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &type), "Read H.264 stream type");
+    check(reader->GetNativeMediaType(video_stream, 0, &type), "Read H.264 stream type");
     GUID codec{};
     check(type->GetGUID(MF_MT_SUBTYPE, &codec), "Read codec");
     if (codec != MFVideoFormat_H264) throw std::runtime_error("file has no H.264 track");
@@ -61,14 +63,14 @@ void verify_clip(const std::filesystem::path& file, bool audio) {
     check(MFCreateMediaType(&decoded), "Make decoded video type");
     check(decoded->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), "Set decoded video type");
     check(decoded->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12), "Set NV12 decoder output");
-    check(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, decoded.Get()), "Select H.264 decoder");
+    check(reader->SetCurrentMediaType(video_stream, nullptr, decoded.Get()), "Select H.264 decoder");
     int frames = 0;
     LONGLONG last = -1;
     for (int attempt = 0; attempt < 32; ++attempt) {
         DWORD flags{};
         LONGLONG time{};
         ComPtr<IMFSample> sample;
-        check(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, &time, &sample), "Decode video frame");
+        check(reader->ReadSample(video_stream, 0, nullptr, &flags, &time, &sample), "Decode video frame");
         if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
         if (!sample) continue;
         if (time <= last) throw std::runtime_error("non-monotonic MP4 presentation timestamps");
@@ -79,13 +81,13 @@ void verify_clip(const std::filesystem::path& file, bool audio) {
         (frames == 4 && last >= 2 * media_second - media_second / 20 && last < 2 * media_second);
     if (!kept_hold) throw std::runtime_error("decoded MP4 lost frames or hold time");
     PROPVARIANT duration{};
-    check(reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &duration), "Read clip duration");
+    check(reader->GetPresentationAttribute(static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &duration), "Read clip duration");
     const auto time = duration.vt == VT_UI8 ? duration.uhVal.QuadPart : 0;
     PropVariantClear(&duration);
     if (time < 2 * media_second || time > 2 * media_second + media_second / 10) throw std::runtime_error("final MP4 duration");
     if (audio) {
         ComPtr<IMFMediaType> native;
-        check(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &native), "Read AAC stream type");
+        check(reader->GetNativeMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), 0, &native), "Read AAC stream type");
         check(native->GetGUID(MF_MT_SUBTYPE, &codec), "Read audio codec");
         if (codec != MFAudioFormat_AAC) throw std::runtime_error("file has no AAC track");
         UINT32 channels{}, rate{};
@@ -266,7 +268,7 @@ std::vector<std::vector<BYTE>> compressed_frames(const std::filesystem::path& pa
     for (int attempts = 0; attempts < 32 && frames.size() < limit; ++attempts) {
         ComPtr<IMFSample> sample;
         DWORD flags{};
-        check(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, nullptr, &sample), "Read H.264 sample");
+        check(reader->ReadSample(video_stream, 0, nullptr, &flags, nullptr, &sample), "Read H.264 sample");
         if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
         if (!sample) continue;
         ComPtr<IMFMediaBuffer> buffer;

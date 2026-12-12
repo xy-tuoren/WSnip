@@ -86,7 +86,7 @@ std::wstring clipboard() {
 
 std::wstring acc_value(HWND pin, bool name = false) {
     ComPtr<IAccessible> provider;
-    if (FAILED(AccessibleObjectFromWindow(pin, OBJID_CLIENT, IID_IAccessible,
+    if (FAILED(AccessibleObjectFromWindow(pin, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
             reinterpret_cast<void**>(provider.GetAddressOf())))) return {};
     VARIANT child{};
     child.vt = VT_I4;

@@ -1,4 +1,5 @@
 #include "win/settings_tools.hpp"
+#include "win/msaa_properties.hpp"
 
 #include "win/diagnostic_report.hpp"
 #include "win/screen.hpp"
@@ -7,7 +8,6 @@
 
 #include <commctrl.h>
 #include <dwmapi.h>
-#include <oleacc.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 
@@ -71,9 +71,6 @@ struct GlowDialog {
     ComPtr<IAccPropServices> accessibility;
 };
 
-constexpr GUID acc_services{0xb5f8350b, 0x0548, 0x48b1, {0xa6, 0xee, 0x88, 0xbd, 0x00, 0xb4, 0xa5, 0xe7}};
-constexpr GUID acc_name{0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
-
 void show_glow_value(HWND dialog, int value) {
     wchar_t text[6]{};
     swprintf_s(text, L"%d%%", value);
@@ -95,9 +92,8 @@ INT_PTR CALLBACK pin_glow_dialog(HWND dialog, UINT message, WPARAM wp, LPARAM lp
         SendMessageW(slider, TBM_SETPAGESIZE, 0, 10);
         SendMessageW(slider, TBM_SETPOS, TRUE, state.percent);
         show_glow_value(dialog, state.percent);
-        if (SUCCEEDED(CoCreateInstance(acc_services, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices,
-                                       reinterpret_cast<void**>(state.accessibility.GetAddressOf())))) {
-            state.accessibility->SetHwndPropStr(slider, OBJID_CLIENT, CHILDID_SELF, acc_name, label);
+        if (SUCCEEDED(msaa::create(state.accessibility.GetAddressOf()))) {
+            state.accessibility->SetHwndPropStr(slider, msaa::client_id, CHILDID_SELF, msaa::name, label);
         }
         const BOOL dark = prefs.appearance == Appearance::Dark || (prefs.appearance == Appearance::System && system_dark());
         DwmSetWindowAttribute(dialog, 20, &dark, sizeof(dark));
@@ -121,7 +117,7 @@ INT_PTR CALLBACK pin_glow_dialog(HWND dialog, UINT message, WPARAM wp, LPARAM lp
         return TRUE;
     }
     if (message == WM_DESTROY && state->accessibility) {
-        state->accessibility->ClearHwndProps(slider, OBJID_CLIENT, CHILDID_SELF, &acc_name, 1);
+        state->accessibility->ClearHwndProps(slider, msaa::client_id, CHILDID_SELF, &msaa::name, 1);
     }
     return FALSE;
 }

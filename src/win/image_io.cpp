@@ -324,8 +324,8 @@ bool save_image(const Image& image, ImageFormat format, const Path& path, Existi
     // Encode once and try another name if a prior capture already used this one.
     for (unsigned index = 2;; ++index) {
         if (committed(0)) return true;
-        const auto error = GetLastError();
-        if (index > 1000 || (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)) return false;
+        const auto publish_error = GetLastError();
+        if (index > 1000 || (publish_error != ERROR_ALREADY_EXISTS && publish_error != ERROR_FILE_EXISTS)) return false;
         candidate = path.parent_path() / (path.stem().native() + L"-" + std::to_wstring(index) + path.extension().native());
     }
 }

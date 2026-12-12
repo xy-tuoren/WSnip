@@ -102,8 +102,8 @@ bool HdrRecordingCapture::open(const HdrDisplay& display, Rect region) {
     if (!stream->view || !stream->request || !stream->ready) return false;
     const SharedFrame args{display, region, stream->request.get(), stream->ready.get()};
     std::memcpy(stream->view.get(), &args, sizeof(args));
-    HANDLE handles[]{mapping.get(), args.request, args.ready};
-    if (!stream->child.start(current_executable(), worker_flag, handles) || !stream->request_frame()) return false;
+    HANDLE inherited_handles[]{mapping.get(), args.request, args.ready};
+    if (!stream->child.start(current_executable(), worker_flag, inherited_handles) || !stream->request_frame()) return false;
     stream->size = {region.width(), region.height()};
     stream_ = std::move(stream);
     return true;

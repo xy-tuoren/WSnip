@@ -1,9 +1,9 @@
 #include "win/clip_editor.hpp"
+#include "win/msaa_properties.hpp"
 
 #include "core/clip_crop.hpp"
 #include "win/selection_view.hpp"
 
-#include <oleacc.h>
 #include <windowsx.h>
 
 namespace wsnip::win {
@@ -116,20 +116,16 @@ void ClipEditor::paint_frame() {
 void ClipEditor::set_crop_accessibility(bool enabled) {
     // Dynamic MSAA properties label the focusable viewport without hiding
     // the standard accessibility of the neighboring native buttons.
-    constexpr GUID services{0xb5f8350b, 0x0548, 0x48b1, {0xa6, 0xee, 0x88, 0xbd, 0, 0xb4, 0xa5, 0xe7}};
-    constexpr GUID name{0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
-    constexpr GUID description{0x4d48dfe4, 0xbd3f, 0x491f, {0xa6, 0x48, 0x49, 0x2d, 0x6f, 0x20, 0xc5, 0x88}};
     ComPtr<IAccPropServices> properties;
-    if (FAILED(CoCreateInstance(services, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices,
-                                reinterpret_cast<void**>(properties.GetAddressOf())))) return;
+    if (FAILED(msaa::create(properties.GetAddressOf()))) return;
     if (enabled) {
-        properties->SetHwndPropStr(viewport_, OBJID_CLIENT, CHILDID_SELF, name, prefs_.label(L"画面裁剪选区", L"Video crop selection"));
-        properties->SetHwndPropStr(viewport_, OBJID_CLIENT, CHILDID_SELF, description, prefs_.label(
+        properties->SetHwndPropStr(viewport_, msaa::client_id, CHILDID_SELF, msaa::name, prefs_.label(L"画面裁剪选区", L"Video crop selection"));
+        properties->SetHwndPropStr(viewport_, msaa::client_id, CHILDID_SELF, msaa::description, prefs_.label(
             L"方向键移动。按住 Shift 再按方向键调整大小。回车确认，Esc 取消。",
             L"Arrow keys move the selection. Shift and arrows resize it. Enter applies and Escape cancels."));
     } else {
-        constexpr std::array keys{name, description};
-        properties->ClearHwndProps(viewport_, OBJID_CLIENT, CHILDID_SELF, keys.data(), static_cast<int>(keys.size()));
+        constexpr std::array keys{msaa::name, msaa::description};
+        properties->ClearHwndProps(viewport_, msaa::client_id, CHILDID_SELF, keys.data(), static_cast<int>(keys.size()));
     }
 }
 

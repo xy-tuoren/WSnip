@@ -94,7 +94,7 @@ HWND named_button(HWND panel, const wchar_t* label) {
     const auto control = FindWindowExW(panel, nullptr, L"BUTTON", label);
     check(control && (GetWindowLongPtrW(control, GWL_STYLE) & WS_VISIBLE), "Find native formatting control");
     ComPtr<IAccessible> accessible;
-    check(SUCCEEDED(AccessibleObjectFromWindow(control, OBJID_CLIENT, IID_IAccessible,
+    check(SUCCEEDED(AccessibleObjectFromWindow(control, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
           reinterpret_cast<void**>(accessible.GetAddressOf()))), "Read native accessible control");
     VARIANT self{};
     self.vt = VT_I4;
@@ -337,9 +337,9 @@ void swap_in_window(HWND owner, bool keyboard) {
         check(until(panel, [&] { return server.request_count() == count && text(run) == L"Translate" && IsWindowEnabled(copy) && text(source) == expected; }),
               "Send the exact source and language pair and finish translation");
     };
-    check(SendMessageW(from, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"Cantonese")) == 11 &&
-          SendMessageW(to, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"Classical Chinese")) == 11 &&
-          SendMessageW(to, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"Arabic")) == 15,
+    check(SendMessageW(from, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(L"Cantonese")) == 11 &&
+          SendMessageW(to, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(L"Classical Chinese")) == 11 &&
+          SendMessageW(to, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(L"Arabic")) == 15,
           "Keep source and target indices aligned with the additional languages in the text window");
     check(selected(from) == 0 && language_choice(to) == automatic_translation_target, "Start with detection and bilingual translation");
     click(swap);

@@ -77,7 +77,7 @@ HRESULT Mp4ClipReader::open(const std::filesystem::path& file, bool decode_audio
         if (!info_.audio && major == MFMediaType_Audio) { info_.audio = true; audio_ = index; }
     }
     if (!video_found) return MF_E_INVALIDMEDIATYPE;
-    if (FAILED(status = reader_->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE)) ||
+    if (FAILED(status = reader_->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE)) ||
         FAILED(status = reader_->SetStreamSelection(video_, TRUE))) return status;
     ComPtr<IMFMediaType> type;
     if (FAILED(status = subtype(*reader_.Get(), video_, MFMediaType_Video, MFVideoFormat_RGB32, type))) return status;
@@ -92,7 +92,8 @@ HRESULT Mp4ClipReader::open(const std::filesystem::path& file, bool decode_audio
     if (SUCCEEDED(MFGetAttributeRatio(type.Get(), MF_MT_FRAME_RATE, &rate, &base)) && base)
         info_.fps = static_cast<int>(std::clamp<uint64_t>((static_cast<uint64_t>(rate) + base / 2u) / base, 1, 120));
     AttributeValue duration;
-    if (FAILED(status = reader_->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &duration.value))) return status;
+    status = reader_->GetPresentationAttribute(static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &duration.value);
+    if (FAILED(status)) return status;
     if (duration.value.vt != VT_UI8 || duration.value.uhVal.QuadPart == 0 ||
         duration.value.uhVal.QuadPart > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) return E_INVALIDARG;
     info_.duration = static_cast<int64_t>(duration.value.uhVal.QuadPart);
@@ -115,7 +116,7 @@ HRESULT Mp4ClipReader::seek(int64_t time) {
 HRESULT Mp4ClipReader::read(ClipSample& next, bool with_audio) {
     next = {};
     if (video_end_ && (!with_audio || audio_end_)) { next.kind = ClipSample::Kind::End; return S_OK; }
-    const DWORD selection = !with_audio || audio_end_ ? video_ : video_end_ ? audio_ : MF_SOURCE_READER_ANY_STREAM;
+    const DWORD selection = !with_audio || audio_end_ ? video_ : video_end_ ? audio_ : static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM);
     DWORD stream{}, flags{};
     auto status = reader_->ReadSample(selection, 0, &stream, &flags, &next.time, &next.sample);
     if (FAILED(status)) return status;

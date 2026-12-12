@@ -321,12 +321,11 @@ void TranslateWindow::layout() {
     place(source_, edge, source_top, column, source_height);
     if (has_definition) {
         const int top = source_top + source_height + unit(6);
-        const int spacing = unit(4);
-        const int read_width = narrow ? std::min(unit(98), (column - spacing) / 2) : unit(98);
-        const int hide_width = narrow ? std::min(unit(104), column - spacing - read_width) : unit(104);
-        place(definition_label_, edge, top, narrow ? column : column - read_width - hide_width - gap, unit(24));
+        const int word_button_width = narrow ? std::min(unit(98), (column - spacing) / 2) : unit(98);
+        const int hide_width = narrow ? std::min(unit(104), column - spacing - word_button_width) : unit(104);
+        place(definition_label_, edge, top, narrow ? column : column - word_button_width - hide_width - gap, unit(24));
         const int buttons_top = top + (narrow ? unit(24) : 0);
-        place(read_word_, edge + column - read_width - hide_width - spacing, buttons_top, read_width, unit(24));
+        place(read_word_, edge + column - word_button_width - hide_width - spacing, buttons_top, word_button_width, unit(24));
         place(hide_definition_, edge + column - hide_width, buttons_top, hide_width, unit(24));
         const int definition_top = buttons_top + unit(26);
         place(definition_, edge, definition_top, column, content_bottom - definition_top);

@@ -88,7 +88,7 @@ std::wstring caption(HWND control) {
 
 bool has_accessible_name(HWND control, std::wstring_view label) {
     ComPtr<IAccessible> accessible;
-    if (FAILED(AccessibleObjectFromWindow(control, OBJID_CLIENT, IID_IAccessible,
+    if (FAILED(AccessibleObjectFromWindow(control, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
                reinterpret_cast<void**>(accessible.GetAddressOf())))) return false;
     VARIANT self{};
     self.vt = VT_I4;

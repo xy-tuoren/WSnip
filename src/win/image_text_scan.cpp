@@ -1,13 +1,10 @@
 #include "win/image_text_scan.hpp"
+#include "win/msaa_properties.hpp"
 #include "win/ocr_engine.hpp"
 
 namespace wsnip::win {
 namespace {
-constexpr GUID accessibility_services{0xb5f8350b, 0x0548, 0x48b1, {0xa6, 0xee, 0x88, 0xbd, 0, 0xb4, 0xa5, 0xe7}};
-constexpr GUID accessibility_name{0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
-constexpr GUID accessibility_description{0x4d48dfe4, 0xbd3f, 0x491f, {0xa6, 0x48, 0x49, 0x2d, 0x6f, 0x20, 0xc5, 0x88}};
-constexpr GUID accessibility_value{0x123fe443, 0x211a, 0x4615, {0x95, 0x27, 0xc4, 0x5a, 0x7e, 0x93, 0x71, 0x7a}};
-constexpr std::array accessibility_properties{accessibility_name, accessibility_description, accessibility_value};
+constexpr std::array accessibility_properties{msaa::name, msaa::description, msaa::value};
 std::atomic_uint active_scans{};
 WPARAM next_ticket = 0; // Accessed only on the GUI thread.
 } // namespace
@@ -63,10 +60,9 @@ bool ImageTextScan::take(WPARAM ticket, ImageText& destination) {
 }
 
 void ImageTextAccessibility::attach(HWND window, const wchar_t* name, const wchar_t* instructions) {
-    if (service_ || FAILED(CoCreateInstance(accessibility_services, nullptr, CLSCTX_INPROC_SERVER,
-            IID_IAccPropServices, reinterpret_cast<void**>(service_.GetAddressOf())))) return;
-    service_->SetHwndPropStr(window, OBJID_CLIENT, CHILDID_SELF, accessibility_name, name);
-    service_->SetHwndPropStr(window, OBJID_CLIENT, CHILDID_SELF, accessibility_description, instructions);
+    if (service_ || FAILED(msaa::create(service_.GetAddressOf()))) return;
+    service_->SetHwndPropStr(window, msaa::client_id, CHILDID_SELF, msaa::name, name);
+    service_->SetHwndPropStr(window, msaa::client_id, CHILDID_SELF, msaa::description, instructions);
 }
 
 void ImageTextAccessibility::announce(HWND window, std::wstring_view selection) {
@@ -74,12 +70,12 @@ void ImageTextAccessibility::announce(HWND window, std::wstring_view selection) 
     auto snippet = selection.substr(0, 2048);
     if (!snippet.empty() && snippet.back() >= 0xd800 && snippet.back() <= 0xdbff) snippet.remove_suffix(1);
     const std::wstring value(snippet);
-    service_->SetHwndPropStr(window, OBJID_CLIENT, CHILDID_SELF, accessibility_value, value.c_str());
+    service_->SetHwndPropStr(window, msaa::client_id, CHILDID_SELF, msaa::value, value.c_str());
     NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, window, OBJID_CLIENT, CHILDID_SELF);
 }
 
 void ImageTextAccessibility::clear(HWND window) {
-    if (service_ && window) service_->ClearHwndProps(window, OBJID_CLIENT, CHILDID_SELF, accessibility_properties.data(),
+    if (service_ && window) service_->ClearHwndProps(window, msaa::client_id, CHILDID_SELF, accessibility_properties.data(),
         static_cast<int>(accessibility_properties.size()));
     service_.Reset();
 }

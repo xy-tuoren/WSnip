@@ -63,8 +63,8 @@ BOOL CALLBACK describe_display(HMONITOR monitor, HDC, LPRECT, LPARAM data) try {
 std::wstring build_diagnostic_report(const Preferences& prefs, const std::filesystem::path& log_directory) {
     USHORT process{}, native{};
     IsWow64Process2(GetCurrentProcess(), &process, &native);
-    DWORD handles{};
-    GetProcessHandleCount(GetCurrentProcess(), &handles);
+    DWORD process_handles{};
+    GetProcessHandleCount(GetCurrentProcess(), &process_handles);
     DisplayList displays{prefs, {}};
     EnumDisplayMonitors(nullptr, nullptr, describe_display, reinterpret_cast<LPARAM>(&displays));
     const auto shortcuts = std::ranges::count_if(prefs.hotkeys, [](Hotkey key) { return key.key != 0; });
@@ -89,7 +89,7 @@ std::wstring build_diagnostic_report(const Preferences& prefs, const std::filesy
     field(L"Windows", L"Windows", system_version(prefs) + L" (" + architecture(native, prefs) + L")");
     field(L"显示器", L"Displays", std::to_wstring(displays.count));
     report += displays.text + L"\r\n";
-    field(L"进程句柄", L"Process handles", std::to_wstring(handles));
+    field(L"进程句柄", L"Process handles", std::to_wstring(process_handles));
     field(L"GDI 对象", L"GDI objects", std::to_wstring(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS)));
     field(L"USER 对象", L"USER objects", std::to_wstring(GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS)));
     field(L"已配置的快捷键", L"Configured shortcuts", std::to_wstring(shortcuts));

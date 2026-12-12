@@ -37,7 +37,7 @@ bool load_tracks(IMFSourceReader& reader, Track& video, Track& audio) {
             audio.type = std::move(type);
         } else return false;
     }
-    if (!video.type || FAILED(reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE))) return false;
+    if (!video.type || FAILED(reader.SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE))) return false;
     for (auto* track : {&video, &audio}) {
         if (!track->type) { track->done = true; continue; }
         if (FAILED(reader.SetCurrentMediaType(track->input, nullptr, track->type.Get())) ||
@@ -148,7 +148,7 @@ HRESULT try_remux_mp4(const std::filesystem::path& source, const std::filesystem
         ComPtr<IMFSample> sample;
         DWORD index{}, flags{};
         LONGLONG time{};
-        if (FAILED(reader->ReadSample(MF_SOURCE_READER_ANY_STREAM, 0, &index, &flags, &time, &sample))) return S_FALSE;
+        if (FAILED(reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM), 0, &index, &flags, &time, &sample))) return S_FALSE;
         constexpr DWORD unsupported = MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED |
                                       MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED | MF_SOURCE_READERF_STREAMTICK;
         if (flags & unsupported) return S_FALSE;

@@ -511,7 +511,7 @@ void Settings::transfer_preferences(bool exporting) try {
     MessageBoxW(hwnd_, prefs_.label(L"无法读写设置文件。", L"Couldn't access the settings file."), L"WSnip", MB_OK | MB_ICONWARNING);
 }
 
-void Settings::command(int id, int notice, HWND control) {
+void Settings::command(int id, WORD notice, HWND control) {
     if (id == IDCANCEL || (id == CloseId && notice == BN_CLICKED)) { close(); return; }
     if (notice == EN_KILLFOCUS && commit_capture_number(control)) return;
     if (selected_tab_ == 1 && shortcut_command(id, notice)) return;

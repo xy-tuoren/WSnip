@@ -1,4 +1,5 @@
 #include "win/overlay.hpp"
+#include "win/msaa_properties.hpp"
 #include "core/recording.hpp"
 #include "win/long_shot_layout.hpp"
 #include "win/recording_session.hpp"
@@ -15,8 +16,6 @@ namespace wsnip::win {
 namespace {
 constexpr auto window_class = L"WSnip.Selection";
 constexpr UINT finish_text = WM_APP + 20;
-constexpr GUID accessibility_services{0xb5f8350b, 0x0548, 0x48b1, {0xa6, 0xee, 0x88, 0xbd, 0, 0xb4, 0xa5, 0xe7}};
-constexpr GUID accessibility_description{0x4d48dfe4, 0xbd3f, 0x491f, {0xa6, 0x48, 0x49, 0x2d, 0x6f, 0x20, 0xc5, 0x88}};
 
 bool down(int key) { return (GetKeyState(key) & 0x8000) != 0; }
 bool freehand(Tool tool) { return tool == Tool::Pen || tool == Tool::Highlight; }
@@ -87,8 +86,8 @@ Overlay::~Overlay() {
     if (translation_worker_.joinable()) translation_worker_.join();
     if (hwnd_) {
         if (accessibility_) {
-            constexpr std::array properties{accessibility_name, accessibility_description};
-            accessibility_->ClearHwndProps(hwnd_, OBJID_CLIENT, CHILDID_SELF, properties.data(), static_cast<int>(properties.size()));
+            constexpr std::array properties{msaa::name, msaa::description};
+            accessibility_->ClearHwndProps(hwnd_, msaa::client_id, CHILDID_SELF, properties.data(), static_cast<int>(properties.size()));
         }
         DestroyWindow(hwnd_);
     }
@@ -133,8 +132,7 @@ bool Overlay::open(Rect initial, InlineEditor inline_editor) {
     // default input context for composition when it is opened.
     ImmAssociateContextEx(hwnd_, nullptr, 0);
     if (!embedded_) set_excluded_from_capture(hwnd_);
-    if (SUCCEEDED(CoCreateInstance(accessibility_services, nullptr, CLSCTX_INPROC_SERVER, IID_IAccPropServices,
-                                       reinterpret_cast<void**>(accessibility_.GetAddressOf())))) {
+    if (SUCCEEDED(msaa::create(accessibility_.GetAddressOf()))) {
         set_redaction_status({});
         announce_focus();
     }
@@ -302,7 +300,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         refresh_inspection();
         return 0;
     case WM_HSCROLL: case WM_VSCROLL:
-        if (scrollable() && msg == (vertical_viewport() ? WM_VSCROLL : WM_HSCROLL)) {
+        if (scrollable() && msg == static_cast<UINT>(vertical_viewport() ? WM_VSCROLL : WM_HSCROLL)) {
             viewport_scroll_command(LOWORD(wp));
             return 0;
         }
@@ -438,7 +436,7 @@ void Overlay::announce_focus() const {
         : scrollable() ? prefs_.label(L"贴图标注画布", L"Pin annotation canvas")
         : embedded_ ? prefs_.label(L"拼图标注画布", L"Collage annotation canvas")
                     : prefs_.label(L"WSnip 截图选区", L"WSnip screenshot selection");
-    accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_name, label.c_str());
+    accessibility_->SetHwndPropStr(hwnd_, msaa::client_id, CHILDID_SELF, msaa::name, label.c_str());
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd_, OBJID_CLIENT, CHILDID_SELF);
 }
 
@@ -543,7 +541,7 @@ void Overlay::announce_description() const {
             description += prefs_.label(L" 已找到二维码或条码，可按 Shift+Tab 选中。",
                                         L" Codes found. Press Shift+Tab to reach them.");
     }
-    accessibility_->SetHwndPropStr(hwnd_, OBJID_CLIENT, CHILDID_SELF, accessibility_description, description.c_str());
+    accessibility_->SetHwndPropStr(hwnd_, msaa::client_id, CHILDID_SELF, msaa::description, description.c_str());
     NotifyWinEvent(EVENT_OBJECT_DESCRIPTIONCHANGE, hwnd_, OBJID_CLIENT, CHILDID_SELF);
 }
 
@@ -1444,7 +1442,7 @@ void Overlay::begin_text(Point p, std::optional<size_t> existing) {
                              hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!editor_) { text_index_.reset(); return; }
     ImmAssociateContextEx(editor_, nullptr, IACE_DEFAULT);
-    if (accessibility_) accessibility_->SetHwndPropStr(editor_, OBJID_CLIENT, CHILDID_SELF, accessibility_name,
+    if (accessibility_) accessibility_->SetHwndPropStr(editor_, msaa::client_id, CHILDID_SELF, msaa::name,
                                                      prefs_.label(L"标注文字", L"Annotation text"));
     editor_font_ = CreateFontW(-size, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
@@ -1473,7 +1471,7 @@ void Overlay::end_text(bool accept) {
     editor_ = nullptr;
     wchar_t content[201]{};
     const auto length = GetWindowTextW(control, content, static_cast<int>(std::size(content)));
-    if (accessibility_) accessibility_->ClearHwndProps(control, OBJID_CLIENT, CHILDID_SELF, &accessibility_name, 1);
+    if (accessibility_) accessibility_->ClearHwndProps(control, msaa::client_id, CHILDID_SELF, &msaa::name, 1);
     DestroyWindow(control);
     if (editor_font_) DeleteObject(editor_font_);
     editor_font_ = nullptr;

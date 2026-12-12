@@ -109,8 +109,8 @@ bool RecordingProcess::start(HWND tray, Rect region, const Preferences& prefs) t
     shared.format = prefs.recording_format;
     run->exit_wait = CreateThreadpoolWait(Running::exited, run.get(), nullptr);
     if (!run->exit_wait) return false;
-    HANDLE handles[]{mapping.get(), shared.requested, shared.replied};
-    if (!run->child.start(current_executable(), flag, handles)) return false;
+    HANDLE inherited_handles[]{mapping.get(), shared.requested, shared.replied};
+    if (!run->child.start(current_executable(), flag, inherited_handles)) return false;
     run->pid = GetProcessId(run->child.handle());
     AllowSetForegroundWindow(run->pid);
     SetThreadpoolWait(run->exit_wait, run->child.handle(), nullptr);

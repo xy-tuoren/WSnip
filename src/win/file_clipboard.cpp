@@ -215,7 +215,7 @@ HRESULT describe_clipboard_file(const std::filesystem::path& temporary, const wc
     FILEDESCRIPTORW descriptor{};
     if (wcslen(display_name) >= std::size(descriptor.cFileName) || wcspbrk(display_name, L"\\/:*?\"<>|")) return E_INVALIDARG;
     wcscpy_s(descriptor.cFileName, display_name);
-    descriptor.dwFlags = FD_UNICODE | FD_ATTRIBUTES | FD_FILESIZE | FD_WRITESTIME;
+    descriptor.dwFlags = static_cast<DWORD>(FD_UNICODE | FD_ATTRIBUTES | FD_FILESIZE | FD_WRITESTIME);
     descriptor.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
     descriptor.ftLastWriteTime = source.ftLastWriteTime;
     descriptor.nFileSizeHigh = source.nFileSizeHigh;

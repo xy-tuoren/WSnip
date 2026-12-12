@@ -30,23 +30,32 @@ ReleaseResult fixture(std::string_view code, std::string_view body, std::string_
 }
 
 void check_release_assets() {
-    const auto name_wide = release_asset_name();
-    const std::string name(name_wide.begin(), name_wide.end());
-    const auto url = "https://github.com/xy-tuoren/WSnip/releases/download/v65535.0.0/" + name;
+    const std::string x64 = "WSnip-windows-x64.exe", arm64 = "WSnip-windows-ARM64.exe";
+#if defined(_M_ARM64) || defined(__aarch64__)
+    const auto& name = arm64;
+    const auto& other = x64;
+#else
+    const auto& name = x64;
+    const auto& other = arm64;
+#endif
+    check(release_asset_name() == wide(name), "Match the published executable name for this build architecture");
+    constexpr auto prefix = "https://github.com/xy-tuoren/WSnip/releases/download/v65535.0.0/";
+    const auto url = prefix + name;
     const std::string hex = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-    const auto asset = [&](std::string_view href, std::string_view size, std::string_view digest) {
-        return "{\"name\":\"" + name + "\",\"state\":\"uploaded\",\"size\":" + std::string(size) +
+    const auto asset = [&](std::string_view href, std::string_view size, std::string_view digest, const std::string& file = {}) {
+        return "{\"name\":\"" + (file.empty() ? name : file) + "\",\"state\":\"uploaded\",\"size\":" + std::string(size) +
             ",\"digest\":\"sha256:" + std::string(digest) + "\",\"browser_download_url\":\"" + std::string(href) + "\"}";
     };
     const auto release = [&](std::string assets) {
         return fixture("200 OK", std::string(published.substr(0, published.size() - 1)) + ",\"assets\":[" + assets + "]}");
     };
     const auto valid = asset(url, "50000", hex);
-    const auto with_asset = release(valid);
+    const auto foreign = asset(prefix + other, "51000", hex, other);
+    const auto with_asset = release(foreign + "," + valid);
     check(with_asset.status == ReleaseStatus::Available && with_asset.stable && with_asset.stable->asset &&
           with_asset.stable->asset->url == wide(url) && with_asset.stable->asset->bytes == 50000 &&
           with_asset.stable->asset->sha256[0] == 0xab, "The native asset must provide a valid digest, size and exact URL");
-    for (const auto& invalid : {asset("https://example.invalid/" + name, "50000", hex),
+    for (const auto& invalid : {foreign, asset(prefix + other, "50000", hex), asset("https://example.invalid/" + name, "50000", hex),
          asset(url + "?wrong", "50000", hex), asset(url, "12.5", hex), asset(url, "0", hex),
          asset(url, "33554433", hex), asset(url, "50000", "not-a-checksum"), valid + "," + valid}) {
         const auto result = release(invalid);

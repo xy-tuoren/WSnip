@@ -37,7 +37,7 @@ std::wstring caption(HWND hwnd) {
 
 std::wstring accessible_name(HWND hwnd) {
     ComPtr<IAccessible> accessible;
-    if (FAILED(AccessibleObjectFromWindow(hwnd, OBJID_CLIENT, IID_IAccessible,
+    if (FAILED(AccessibleObjectFromWindow(hwnd, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
               reinterpret_cast<void**>(accessible.GetAddressOf())))) return {};
     VARIANT self{};
     self.vt = VT_I4;
@@ -388,7 +388,7 @@ void default_formula_settings(bool chinese, bool desktop) {
           "Screen readers can name the presentation control, which defaults to in-place translation");
     const auto input_target = GetDlgItem(window, InputTranslationTarget);
     const auto arabic = chinese ? L"阿拉伯语" : L"Arabic";
-    check(SendMessageW(input_target, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(arabic)) == 16 &&
+    check(SendMessageW(input_target, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(arabic)) == 16 &&
           SendMessageW(input_target, CB_SETCURSEL, 16, 0) == 16, "Select Arabic for translation in an input field");
     SendMessageW(window, WM_COMMAND, MAKEWPARAM(InputTranslationTarget, CBN_SELCHANGE), reinterpret_cast<LPARAM>(input_target));
     Preferences input_settings;

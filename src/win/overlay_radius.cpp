@@ -1,4 +1,5 @@
 #include "win/overlay.hpp"
+#include "win/msaa_properties.hpp"
 #include "wsnip_ids.h"
 
 #include <commctrl.h>
@@ -126,8 +127,8 @@ INT_PTR CALLBACK Overlay::radius_dialog_message(HWND dialog, UINT message, WPARA
         SendMessageW(slider, TBM_SETPAGESIZE, 0, 10);
         SendMessageW(slider, TBM_SETPOS, TRUE, overlay.radius_percent_);
         if (overlay.accessibility_)
-            overlay.accessibility_->SetHwndPropStr(slider, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF,
-                                                   accessibility_name, description);
+            overlay.accessibility_->SetHwndPropStr(slider, msaa::client_id, CHILDID_SELF,
+                                                   msaa::name, description);
         show_percent(dialog, overlay.radius_percent_);
         const BOOL dark = prefs.appearance == Appearance::Dark || (prefs.appearance == Appearance::System && system_dark());
         DwmSetWindowAttribute(dialog, 20, &dark, sizeof(dark));
@@ -150,8 +151,8 @@ INT_PTR CALLBACK Overlay::radius_dialog_message(HWND dialog, UINT message, WPARA
     case WM_CLOSE: overlay->close_radius_dialog(); return TRUE;
     case WM_DESTROY:
         if (overlay->accessibility_)
-            overlay->accessibility_->ClearHwndProps(GetDlgItem(dialog, IDC_RADIUS_SLIDER), static_cast<DWORD>(OBJID_CLIENT),
-                                                    CHILDID_SELF, &accessibility_name, 1);
+            overlay->accessibility_->ClearHwndProps(GetDlgItem(dialog, IDC_RADIUS_SLIDER), msaa::client_id,
+                                                    CHILDID_SELF, &msaa::name, 1);
         break;
     case WM_NCDESTROY:
         if (overlay->radius_dialog_ == dialog) overlay->radius_dialog_ = nullptr;

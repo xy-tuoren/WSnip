@@ -77,7 +77,8 @@ std::wstring caption(HWND window) {
 
 std::wstring accessible_name(HWND window) {
     ComPtr<IAccessible> acc;
-    if (FAILED(AccessibleObjectFromWindow(window, OBJID_CLIENT, IID_IAccessible, reinterpret_cast<void**>(acc.GetAddressOf())))) return {};
+    if (FAILED(AccessibleObjectFromWindow(window, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
+                                          reinterpret_cast<void**>(acc.GetAddressOf())))) return {};
     VARIANT self{};
     self.vt = VT_I4;
     self.lVal = CHILDID_SELF;

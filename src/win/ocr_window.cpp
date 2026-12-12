@@ -478,7 +478,7 @@ void OcrWindow::paint_preview() {
     if (codes_ready_) {
         for (const auto& code : codes_) {
             const auto bounds = display(code.bounds);
-            if (!bounds.empty()) pen.round_border(bounds.inflated(dip(2, dpi_)), dip(4, dpi_), palette_.blue);
+            if (!bounds.empty()) pen.round_border(bounds.inflated(dip(2, dpi_)), static_cast<float>(dip(4, dpi_)), palette_.blue);
         }
     }
     if (GetFocus() == preview_) {

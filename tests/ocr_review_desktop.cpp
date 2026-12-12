@@ -90,7 +90,7 @@ void key(WORD code, WORD modifier = 0) {
 
 void name(HWND control, std::wstring_view expected) {
     ComPtr<IAccessible> accessible;
-    check(SUCCEEDED(AccessibleObjectFromWindow(control, OBJID_CLIENT, IID_IAccessible,
+    check(SUCCEEDED(AccessibleObjectFromWindow(control, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
         reinterpret_cast<void**>(accessible.GetAddressOf()))), "Expose the control through MSAA");
     VARIANT self{};
     self.vt = VT_I4;
@@ -105,7 +105,7 @@ void merge_state(HWND control, bool checked) {
     check(SendMessageW(control, BM_GETCHECK, 0, 0) == (checked ? BST_CHECKED : BST_UNCHECKED),
           "Reflect the selected paragraph layout on the native button");
     ComPtr<IAccessible> accessible;
-    check(SUCCEEDED(AccessibleObjectFromWindow(control, OBJID_CLIENT, IID_IAccessible,
+    check(SUCCEEDED(AccessibleObjectFromWindow(control, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
         reinterpret_cast<void**>(accessible.GetAddressOf()))), "Expose the merge layout button through MSAA");
     VARIANT self{}, state{};
     self.vt = VT_I4;
@@ -689,8 +689,8 @@ void reflow_translation(HWND owner, Point anchor, bool keyboard) {
     const auto to = child(window, L"ComboBox", nullptr, from);
     const auto copy = child(window, L"Button", L"Copy translation");
     const auto selected = [](HWND combo) { return SendMessageW(combo, CB_GETCURSEL, 0, 0); };
-    check(SendMessageW(from, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"Vietnamese")) == 14 &&
-          SendMessageW(to, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"Thai")) == 14,
+    check(SendMessageW(from, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(L"Vietnamese")) == 14 &&
+          SendMessageW(to, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(L"Thai")) == 14,
           "Populate both OCR review pickers with the additional common languages");
     const auto click_swap = [&] { SendMessageW(swap, BM_CLICK, 0, 0); };
     if (keyboard) {

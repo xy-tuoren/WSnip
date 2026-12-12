@@ -22,7 +22,7 @@ std::wstring title(HWND window) {
 
 std::wstring accessible_name(HWND window) {
     ComPtr<IAccessible> object;
-    check(SUCCEEDED(AccessibleObjectFromWindow(window, OBJID_CLIENT, IID_PPV_ARGS(&object))), "Read control accessibility");
+    check(SUCCEEDED(AccessibleObjectFromWindow(window, static_cast<DWORD>(OBJID_CLIENT), IID_PPV_ARGS(&object))), "Read control accessibility");
     VARIANT self{};
     self.vt = VT_I4;
     self.lVal = CHILDID_SELF;

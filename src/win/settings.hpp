@@ -45,7 +45,7 @@ private:
     void paint();
     void refresh_appearance();
     void update_level(bool active);
-    void command(int id, int notice, HWND control);
+    void command(int id, WORD notice, HWND control);
     void transfer_preferences(bool exporting);
     struct ModelChoices {
         TranslationProfile connection;

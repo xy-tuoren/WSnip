@@ -51,7 +51,7 @@ struct PickerProbe {
 };
 
 inline void search_from_combo(HWND combo, const wchar_t* query, const wchar_t* expected_code, bool confirm, const wchar_t* search_label) {
-    const auto row = SendMessageW(combo, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(search_label));
+    const auto row = SendMessageW(combo, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(search_label));
     check(row >= 0, "Find the search command in the native dropdown");
     PickerProbe probe{GetAncestor(combo, GA_ROOT), query, expected_code, confirm};
     PickerProbe::active = &probe;
