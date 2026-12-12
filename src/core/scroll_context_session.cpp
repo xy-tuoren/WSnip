@@ -24,6 +24,112 @@ bool partial_border_update(const Image& prior, const Image& incoming, Rect selec
            same(selection.top + radius, selection.bottom - radius) && same(0, first) && same(last, h);
 }
 
+// A uniform crop cannot establish motion. Remember only distances verified
+// by two different positions of the surrounding article, never image data.
+bool blank_rows(const scroll_detail::ContextRows& image, int begin, int end, uint32_t color) {
+    if (begin < 0 || end > image.height() || begin >= end) return false;
+    const auto* first = image.row(begin);
+    return std::all_of(first, first + static_cast<size_t>(end - begin) * image.width(),
+                       [=](uint32_t pixel) { return pixel == color; });
+}
+
+void note_blank_motion(scroll_detail::ContextSample& sample, const scroll_detail::ContextRows& incoming,
+                       const scroll_detail::MotionEvidence& motion, int previous_step) {
+    auto& run = sample.blank;
+    const auto band = incoming.source_band();
+    const int dy = motion.dy.value_or(0);
+    if (!dy || !previous_step || (dy > 0) != (previous_step > 0)) {
+        run = {};
+        return;
+    }
+    if (run.band != band || std::abs(dy) < std::abs(run.distance)) run = {};
+    if (dy == run.distance) return;
+    const auto view = sample.view(band);
+    const auto box = view.selection;
+    const int delta = std::abs(dy - run.distance);
+    if (box.height() < 48 || delta < 6 || delta * 4 > box.height() * 3 ||
+        !motion.spans_article || !motion.spans_overlap || motion.touches_selection) return;
+    const auto& base = view.image;
+    const auto color = base.row(box.top)[0];
+    // Verify all the whitespace which the two windows can see in common,
+    // including the rows between the original and the new selection.
+    if (!blank_rows(base, dy > 0 ? box.top : 0, dy > 0 ? base.height() : box.bottom, color) ||
+        !blank_rows(incoming, box.top - std::max(dy, 0), box.bottom - std::min(dy, 0), color)) return;
+    const auto& upper = dy > 0 ? base : incoming;
+    const auto& lower = dy > 0 ? incoming : base;
+    const int distance = std::abs(dy);
+    const auto* first = upper.row(distance);
+    if (!std::equal(first, first + static_cast<size_t>(base.height() - distance) * base.width(), lower.row(0))) {
+        const auto header = scroll_detail::late_header_match(base, incoming, &motion);
+        if (!header || header->overlap_top > box.top - std::max(dy, 0)) return;
+    }
+    run = {band, dy, run.distance != 0};
+}
+
+// A long blank margin can leave one third of an otherwise
+// exact overlap without a single landmark. Recheck the measured step across
+// the part containing ink. Still require every shared pixel under the header.
+bool printed_overlap(const scroll_detail::ContextView& view, const scroll_detail::ContextRows& incoming, int dy,
+                     uint32_t color) {
+    const auto& base = view.image;
+    const int h = base.height(), w = base.width(), distance = std::abs(dy);
+    const auto& upper = dy > 0 ? base : incoming;
+    const auto& lower = dy > 0 ? incoming : base;
+    if (distance < 6 || distance > h * 2 / 3 || h > scroll_detail::ContextKeyCache::max_rows) return false;
+    int first = h - distance;
+    while (first > 0) {
+        const auto* row = upper.row(first - 1 + distance);
+        if (!std::equal(row, row + w, lower.row(first - 1))) break;
+        --first;
+    }
+    const int start = first;
+    int last = h - distance;
+    while (first < last && blank_rows(lower, first, first + 1, color)) ++first;
+    while (first < last && blank_rows(lower, last - 1, last, color)) --last;
+    if (last - first < std::max(96, (h - distance) / 5)) return false;
+    const auto trim = [&](const scroll_detail::ContextRows& image) {
+        return scroll_detail::ContextRows(image.source, {0, image.top + first, w, image.top + last + distance});
+    };
+    const auto a = trim(base);
+    const auto checked = scroll_detail::measure_motion(a, trim(incoming), a.bounds());
+    if (checked.dy != dy || !checked.spans_article || !checked.spans_overlap) return false;
+    if (!start) return true;
+    const auto header = scroll_detail::late_header_match(base, incoming, &checked);
+    return header && header->overlap_top <= view.selection.top - std::max(0, dy);
+}
+
+std::optional<scroll_detail::ContextTravel> leave_blank(const scroll_detail::ContextSample& sample,
+                                                        const scroll_detail::ContextRows& incoming,
+                                                        const scroll_detail::MotionEvidence& motion) {
+    if (!motion.dy || !*motion.dy || motion.touches_selection) return {};
+    const auto view = sample.view(incoming.source_band());
+    const auto& run = sample.blank;
+    const auto box = view.selection;
+    const int dy = *motion.dy, distance = std::abs(dy), h = incoming.height();
+    const int margin = dy > 0 ? h - box.bottom : box.top;
+    if (box.height() < 48 || margin >= distance || distance > (dy > 0 ? box.top : h - box.bottom)) return {};
+    const auto color = view.image.row(box.top)[0];
+    if (!blank_rows(view.image, dy > 0 ? box.top : 0, dy > 0 ? h : box.bottom, color)) return {};
+    const int delta = distance - std::abs(run.distance);
+    const bool crossed = run.confirmed && run.band == incoming.source_band() && (dy > 0) == (run.distance > 0) &&
+        motion.spans_overlap && motion.spans_article && distance > box.height() && delta >= 6 && delta * 4 <= box.height() * 3;
+    // The whole gap and the still visible part of the last blank crop must
+    // match. Only newly exposed rows may carry the next paragraph.
+    const int exposed = crossed ? delta : std::min(box.height(), distance - margin);
+    const int begin = dy > 0 ? box.top - dy : box.top + exposed;
+    const int end = dy > 0 ? box.bottom - exposed : box.bottom - dy;
+    if (!blank_rows(incoming, begin, end, color)) return {};
+    int printed = 0;
+    for (int y = dy > 0 ? end : box.top; y < (dy > 0 ? box.bottom : begin); ++y) {
+        const auto* row = incoming.row(y);
+        if (std::count_if(row, row + box.width(), [=](uint32_t p) { return p != color; }) >= 4) ++printed;
+    }
+    if (printed < 6 || (!crossed && !printed_overlap(view, incoming, dy, color))) return {};
+    Image gap;
+    if (distance > box.height()) gap = Image(box.width(), distance - box.height(), color);
+    return scroll_detail::ContextTravel{dy, {}, std::move(gap), {}};
+}
+
 // A short crop may cross a toolbar wider than the ordinary frame detector
 // allows. Only trim a bar that is identical all the way to the capture edge
 // and has a sharp boundary across both frames. A blank paragraph alone
@@ -136,17 +242,23 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
         return step;
     }
     if (same_geometry && alignment != selected && step == ScrollStep::Unchanged && has_scrolled_ &&
-        scroll_detail::context_body_changed(context_->image, capture, alignment) &&
-        scroll_detail::measure_motion(context_->view(alignment).image, incoming,
-                                      selected.offset(0, -alignment.top)).dy) {
-        // The body can cross a blank crop or repeat exactly while the
-        // surrounding article scrolls. Keep the last aligned reference.
-        ++edge_revision_;
-        cancel_edge_push();
-        context_->moving_rows = selected;
-        context_->edge_body = {};
-        return step;
+        scroll_detail::context_body_changed(context_->image, capture, alignment)) {
+        const auto view = context_->view(alignment);
+        const auto motion = scroll_detail::measure_motion(view.image, incoming, view.selection);
+        if (motion.dy) {
+            // The body can cross a blank crop or repeat exactly while the
+            // surrounding article scrolls. Keep the last aligned reference.
+            if (same_selection && at_edge && !fragment_ && undo_context_ &&
+                position_ - undo_context_->position == motion_ && !previous_is_reconstructed_)
+                note_blank_motion(*context_, incoming, motion, motion_);
+            ++edge_revision_;
+            cancel_edge_push();
+            context_->moving_rows = selected;
+            context_->edge_body = {};
+            return step;
+        }
     }
+    if (context_) context_->blank = {};
     if (step != ScrollStep::LostOverlap && step != ScrollStep::Limit) {
         if (travel) lost_.reset();
         const auto gutters = travel ? travel->gutters : same_geometry && step == ScrollStep::Unchanged
@@ -266,8 +378,12 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
         std::optional<scroll_detail::ContextTravel> travel;
         if (insets.left && insets.right)
             travel = panels_.pinned_fling(anchor, band, motion);
-        else if (!insets.left && !insets.right && obscured_.empty())
+        else if (!insets.left && !insets.right && obscured_.empty()) {
             travel = scroll_detail::verified_margin_travel(anchor, band, motion);
+            if (!travel && !proposed && !conflicting && motion_ && (*motion.dy > 0) == (motion_ > 0) &&
+                prior && position_ - prior->position == motion_)
+                travel = leave_blank(*context_, band, motion);
+        }
         if (travel) return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
     }
     if (initial) {

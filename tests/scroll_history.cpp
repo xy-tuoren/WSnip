@@ -75,7 +75,93 @@ void verify_ambiguous_revisit() {
     }
 }
 
+namespace {
+Image orient_margin(Image frame, bool backwards, bool across) {
+    if (backwards) for (int i = 0; i < frame.height() / 2; ++i)
+        std::swap_ranges(frame.row(i), frame.row(i) + width, frame.row(frame.height() - 1 - i));
+    if (across) return transpose(frame);
+    return frame;
+}
+
+void cross_blank_margin() {
+    constexpr int h = 720, first = 300, step = 112;
+    constexpr Rect band{0, 592, width, 712};
+    auto page = scroll_fixture::article(width, first + h + step, 9267);
+    std::fill(page.row(first + 340), page.row(first + h + 16), paper);
+    for (bool backwards : {false, true}) for (bool across : {false, true}) {
+        const auto axis = across ? ScrollAxis::Horizontal : ScrollAxis::Vertical;
+        const auto selection = scroll_axes(backwards ? Rect{0, h - band.bottom, width, h - band.top} : band, axis);
+        const auto orient = [&](Image image) { return orient_margin(std::move(image), backwards, across); };
+        for (int fault : {0, 1, 2}) {
+            ScrollStitcher stitch(axis);
+            const auto feed = [&](int position) {
+                auto seen = page.crop({0, position, width, h + position});
+                if (position > first && fault == 1) seen.row(270)[width - 1] ^= 1;
+                if (position > first && fault == 2) seen.row(602)[width / 2] ^= 1;
+                return stitch.ingest_capture(orient(std::move(seen)), selection);
+            };
+            require(feed(0) == ScrollStep::Started && feed(first) == ScrollStep::Extended,
+                    "reach a completely blank crop after the last printed lines");
+            const auto before = stitch.finish();
+            const auto result = feed(first + step);
+            if (fault) {
+                require(equal(before, stitch.finish()), "reject a nonmatching row in either the shared article or the blank seam");
+            } else {
+                require(result == ScrollStep::Extended && equal(stitch.finish(), orient(page.crop({0, band.top, width, band.bottom + first + step}))),
+                        "ink in a shorter shared body can confirm the next paragraph beyond a wide blank margin");
+            }
+        }
+    }
+}
+
+void cross_blank_run() {
+    constexpr int h = 720, step = 64;
+    constexpr Rect band{0, 592, width, 712};
+    auto page = scroll_fixture::article(width, h + step * 5, 2201);
+    std::fill(page.row(band.top + step), page.row(band.top + 4 * step + 60), paper);
+    for (bool backwards : {false, true}) for (bool across : {false, true}) {
+        const auto axis = across ? ScrollAxis::Horizontal : ScrollAxis::Vertical;
+        const auto selection = scroll_axes(backwards ? Rect{0, h - band.bottom, width, h - band.top} : band, axis);
+        const auto orient = [&](Image image) { return orient_margin(std::move(image), backwards, across); };
+        const auto frame = [&](int n, bool conflict = false) {
+            auto pixels = page.crop({0, n * step, width, h + n * step});
+            if (n == 4) {
+                // A previous illustration repainted just behind the blank strip.
+                for (int y : {365, 388}) std::fill_n(pixels.row(y), width, 0xff121316);
+                if (conflict) pixels.row(535)[width - 1] ^= 1; // Inside the otherwise blank join.
+            }
+            return orient(std::move(pixels));
+        };
+        for (int variant : {0, 1, 2, 3}) {
+            ScrollStitcher stitch(axis);
+            const auto sign = backwards ? -1 : 1;
+            require(stitch.ingest_capture(frame(0), selection) == ScrollStep::Started &&
+                    stitch.ingest_capture(frame(1), selection) == ScrollStep::Extended && stitch.position() == sign * step,
+                    "lock the edge before the blank section");
+            const auto locked = stitch.finish();
+            for (int n : {2, 3}) {
+                const auto sampled = stitch.observe_capture(frame(variant == 2 ? 2 : n), selection, variant != 3);
+                require((!sampled || *sampled == ScrollStep::Unchanged) && equal(stitch.finish(), locked),
+                        "movement outside a blank selection cannot extend the canvas");
+            }
+            const auto result = stitch.ingest_capture(frame(4, variant == 1), selection);
+            if (variant) {
+                require(stitch.position() == sign * step && equal(stitch.finish(), locked),
+                        "ignore one stale witness, idle movement and a single conflicting seam pixel");
+                continue;
+            }
+            const auto expected = orient(page.crop({0, band.top, width, band.bottom + 4 * step}));
+            require(result == ScrollStep::Extended && stitch.position() == sign * 4 * step && equal(stitch.finish(), expected),
+                    "continue after verified blank scrolling without losing or duplicating rows");
+            require(stitch.undo() && equal(stitch.finish(), locked), "undo the whole verified blank crossing at once");
+        }
+    }
+}
+} // namespace
+
 void verify_sparse_fling() {
+    cross_blank_margin();
+    cross_blank_run();
     constexpr int rows = 510;
     auto page = scroll_fixture::article(width, rows, 937);
     for (int y = 0; y < rows; ++y)

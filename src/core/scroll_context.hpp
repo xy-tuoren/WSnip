@@ -82,6 +82,8 @@ struct ContextSample {
     Rect moving_rows{}; // Selection and the surrounding rows verified at this geometry.
     Rect edge_body{}; // Body witnessed at the last displacement, excluding fixed side panels.
     mutable ContextKeyCache keys{};
+    struct BlankRun { Rect band{}; int distance{}; bool confirmed{}; };
+    BlankRun blank{};
 
     ContextView view(Rect band) const {
         const auto local = [band](Rect area) { return intersect(area, band).offset(0, -band.top); };
