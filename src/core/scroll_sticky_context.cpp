@@ -47,23 +47,31 @@ bool directory(const ContextRows& image, Rect selected, int left, int right) {
 struct Shift { int dy, seam; PanelInsets panels; };
 std::optional<Shift> measure(const ContextRows& a, const ContextRows& b, Rect selected, const PanelInsets* known) {
     const int w = a.width(), h = a.height();
-    if (w < 160 || h < 240 || selected.top < h / 4 || selected.bottom > h * 3 / 4) return {};
+    if (w < 160 || h < 240) return {};
+    const bool near_edge = selected.top < h / 4 || selected.bottom > h * 3 / 4;
     const int required = std::max(48, selected.height() / 3);
     auto step = displacement(a, b, w * 3 / 8, w * 5 / 8, h / 4);
     if (!step) {
         step = displacement(a, b, w * 3 / 8, w * 5 / 8, h / 6);
         if (step && h - std::abs(*step) - h / 4 >= required) return {};
     }
-    if (!step || (!known && std::abs(*step) * 2 <= selected.height()) || std::abs(*step) < 8) return {};
+    if (!step || std::abs(*step) < 8) return {};
     const int distance = std::abs(*step);
     const auto& upper = *step > 0 ? a : b;
     const auto& lower = *step > 0 ? b : a;
     // Stay clear of the toolbar unless the surviving overlap is short. Even
     // near the top require a continuous run, never skip conflicting rows.
-    const int bottom = std::min(h - distance, selected.bottom);
-    const int first_row = bottom - h / 4 >= required ? h / 4 : h / 6;
-    const int top = std::max(first_row, selected.top - distance);
-    if (bottom - top < required) return {};
+    int bottom = std::min(h - distance, selected.bottom);
+    const int first_row = near_edge ? 0 : (bottom - h / 4 >= required ? h / 4 : h / 6);
+    int top = std::max(first_row, selected.top - distance);
+    if (near_edge) {
+        // One selection can disappear completely during the first fling.
+        // Check the shared rows all the way to the crop and a separate
+        // stretch of the article on its far side, in either direction.
+        if (distance >= selected.bottom) bottom += required;
+        if (selected.top + distance >= h) top -= required;
+    }
+    if (top < 0 || bottom > h - distance || bottom - top < required) return {};
     int left = known ? known->left : 0, right = known ? w - known->right : w;
     if (right - left <= w / 2 || left > w * 3 / 8 || right < w * 5 / 8) return {};
     for (int y = top; y < bottom; ++y) {
@@ -123,10 +131,14 @@ std::optional<scroll_detail::ContextTravel> scroll_detail::fixed_panel_travel(
 
 void ScrollStitcher::remember_sticky_context(Image& capture, Rect alignment) {
     if (capture.pixels().size() > 8 * 1024 * 1024) return;
+    // A directory can scroll with the page for a while and then stick.
+    // Only begin a new observation at an outward edge with no prior rail.
+    const auto insets = panels_.insets(width_, position_, position_ + height_);
+    if (insets.left || insets.right) return;
     const auto anchor = context_->view(alignment);
     const auto candidate = measure(anchor.image, {capture, alignment}, anchor.selection, nullptr);
-    if (candidate)
-        sticky_context_.emplace(StickyContext{std::move(capture), alignment, candidate->dy, candidate->seam, candidate->panels});
+    if (!candidate || position_ != (candidate->dy > 0 ? span_.last : span_.first)) return;
+    sticky_context_.emplace(StickyContext{std::move(capture), alignment, candidate->dy, candidate->seam, candidate->panels});
 }
 
 std::optional<scroll_detail::ContextTravel> ScrollStitcher::join_sticky_context(const Image& incoming, Rect alignment) const {

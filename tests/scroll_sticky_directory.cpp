@@ -4,6 +4,7 @@
 #include "scroll_foldback_directory_fixture.hpp"
 
 #include <stdexcept>
+#include <string>
 
 namespace {
 void verify_directory(bool button, int step, bool document_badge = false) {
@@ -38,11 +39,18 @@ void verify_directory(bool button, int step, bool document_badge = false) {
     }
 }
 
-void verify_initial_sidebar() {
+void verify_initial_sidebar(int top) {
     using namespace wsnip;
     const scroll_fixture::FirstFlingDirectory page;
     constexpr int w = page.width, h = page.height, edge = page.edge, lag = page.lag, jump = page.jump, next = page.next;
-    constexpr Rect selected = page.selected, band{0, 28, w, h - 28};
+    constexpr Rect band{0, 28, w, h - 28};
+    const Rect selected{0, top, w, top + page.selected.height()};
+    const auto shared_row = [&](int distance, bool reverse) {
+        const int start = std::max(band.top, selected.top - distance);
+        const int end = std::min(band.bottom - distance, selected.bottom);
+        const int y = selected == page.selected ? (distance == jump ? 202 : 230) : (start + end) / 2;
+        return y + (reverse ? distance : 0);
+    };
     for (bool right : {false, true}) for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
         const auto orient = [&](Image image) {
             if (right) image.flip_horizontal();
@@ -56,12 +64,12 @@ void verify_initial_sidebar() {
             const int start = reverse ? jump + next : 0, rail = reverse ? 0 : lag;
             feed(page.frame(start, reverse ? lag : 0));
             auto middle = page.frame(reverse ? next : jump, rail);
-            if (damage == 1) middle.row(reverse ? 202 + jump : 202)[w / 2] ^= 1u;
+            if (damage == 1) middle.row(shared_row(jump, reverse))[w / 2] ^= 1u;
             if (damage == 4) middle.row(selected.top + 5)[23] ^= 1u;
             feed(std::move(middle));
             if (stitch.can_undo()) throw std::runtime_error("wait for the partially scrolled sidebar to stop");
             auto last = page.frame(reverse ? 0 : jump + next, damage == 2 ? rail + 18 : rail);
-            if (damage == 3) last.row(reverse ? 230 + next : 230)[w / 2] ^= 1u;
+            if (damage == 3) last.row(shared_row(next, reverse))[w / 2] ^= 1u;
             feed(std::move(last));
             if (damage) {
                 if (stitch.can_undo()) throw std::runtime_error("never fill an unverified gap across a moving sidebar");
@@ -77,17 +85,74 @@ void verify_initial_sidebar() {
                 const auto* src = page.page.row(selected.top + y);
                 if (!std::equal(src + edge, src + w, rows.row(y) + edge)) throw std::runtime_error("preserve each article pixel");
             }
-            const auto expected = page.expected();
-            if (!reverse && !std::equal(rows.pixels().begin(), rows.pixels().end(), expected.pixels().begin()))
-                throw std::runtime_error("avoid repeating the directory");
+            auto expected = page.page.crop({0, selected.top, w, selected.bottom + jump + next});
+            // The fixture prints seven rows of ink every twenty-one rows.
+            // Do not leave a partial directory label at the crop boundary.
+            const int remainder = selected.bottom % 21;
+            const int painted = selected.height() - (remainder < 7 ? remainder : 0);
+            for (int y = painted; y < expected.height(); ++y)
+                std::fill_n(expected.row(y), edge, page.background);
+            if (!reverse) {
+                const auto difference = std::mismatch(rows.pixels().begin(), rows.pixels().end(), expected.pixels().begin());
+                if (difference.first != rows.pixels().end()) {
+                    const auto offset = difference.first - rows.pixels().begin();
+                    throw std::runtime_error("directory at " + std::to_string(top) + " differs at " +
+                                             std::to_string(offset % w) + "," + std::to_string(offset / w));
+                }
+            }
             if (!stitch.undo() || stitch.can_undo()) throw std::runtime_error("undo the recovered jump as one action");
         }
+    }
+}
+
+void verify_later_sidebar() {
+    using namespace wsnip;
+    const scroll_fixture::FirstFlingDirectory page;
+    constexpr int w = page.width, h = page.height;
+    constexpr int before = 34, distance = 130, remainder = 26, after = 78, total = before + distance + after;
+    for (int top : {28, page.selected.top, h - 28 - page.selected.height()}) for (int sign : {1, -1}) for (bool moving : {false, true}) {
+        const int start = sign > 0 ? 0 : total;
+        const Rect selected{0, top, w, top + page.selected.height()};
+        ScrollStitcher stitch;
+        const auto feed = [&](int article, int rail) {
+            return stitch.ingest_capture(page.frame(start + sign * article, start + sign * rail), selected);
+        };
+        if (feed(0, 0) != ScrollStep::Started || feed(before, before) != ScrollStep::Extended ||
+            stitch.position() != sign * before)
+            throw std::runtime_error("begin with a directory following the page");
+        const auto early = stitch.finish();
+        if (feed(before + distance, before + remainder) != ScrollStep::LostOverlap ||
+            stitch.position() != sign * before)
+            throw std::runtime_error("wait for the sidebar to finish sliding");
+        const auto status = feed(total, before + remainder + (moving ? 16 : 0));
+        if (moving) {
+            if (status != ScrollStep::LostOverlap || stitch.position() != sign * before)
+                throw std::runtime_error("an independently moving sidebar cannot supply missing rows");
+            continue;
+        }
+        if (status != ScrollStep::Extended || stitch.position() != sign * total)
+            throw std::runtime_error("reconnect after a sidebar stops part way through the capture");
+        const auto output = stitch.finish();
+        if (output.height() != total + selected.height()) throw std::runtime_error("include both steps after the pause");
+        for (int y = 0; y < output.height(); ++y) {
+            const auto* row = page.page.row(selected.top + y);
+            if (!std::equal(row + page.edge, row + w, output.row(y) + page.edge))
+                throw std::runtime_error("reconnecting the directory must not skip an article row");
+        }
+        if (!stitch.undo() || stitch.position() != sign * before) throw std::runtime_error("undo both steps together");
+        const auto restored = stitch.finish();
+        if (restored.bounds() != early.bounds() ||
+            !std::equal(early.pixels().begin(), early.pixels().end(), restored.pixels().begin()))
+            throw std::runtime_error("undo must also remove the later directory correction");
     }
 }
 } // namespace
 
 void verify_sticky_directory() {
-    verify_initial_sidebar();
+    using Fixture = scroll_fixture::FirstFlingDirectory;
+    for (int top : {Fixture::selected.top, 28, Fixture::height - 28 - Fixture::selected.height()})
+        verify_initial_sidebar(top);
+    verify_later_sidebar();
     verify_directory(false, 41);
     for (const int step : {15, 21, 28, 31, 33, 37, 39, 41, 44, 47, 53, 59, 63, 73, 84})
         verify_directory(true, step);

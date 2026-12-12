@@ -52,8 +52,9 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
                 travel = scroll_detail::fixed_panel_travel(reference, incoming, *insets);
         }
     }
-    const bool first_motion = !has_scrolled_ && can_verify_context && alignment != selected && !same_selection;
-    if (first_motion && !travel) travel = join_sticky_context(capture, alignment);
+    const bool at_edge = position_ == span_.first || position_ == span_.last;
+    const bool may_stick = at_edge && can_verify_context && alignment != selected && !same_selection && !fragment_;
+    if (may_stick && !travel) travel = join_sticky_context(capture, alignment);
     const auto step = [&] {
         if (!travel) return ingest_selection(std::move(pixels), same_geometry ? &capture : nullptr, alignment);
         Frame current(std::move(pixels));
@@ -64,7 +65,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     }();
     note_edge_alignment(step);
     sticky_context_.reset();
-    if (first_motion && step == ScrollStep::LostOverlap) remember_sticky_context(capture, alignment);
+    if (may_stick && step == ScrollStep::LostOverlap) remember_sticky_context(capture, alignment);
     // On the first wheel, rows outside the selection may repaint first. Keep
     // the starting context until the selected rows confirm an actual move.
     if (same_selection && !has_scrolled_ && (step == ScrollStep::Unchanged || step == ScrollStep::Revisited)) {
