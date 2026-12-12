@@ -44,11 +44,15 @@ void key(WORD code, bool down) {
     pump(25);
 }
 
-void mouse(DWORD event) {
+void send_mouse(DWORD event) {
     INPUT input{};
     input.type = INPUT_MOUSE;
     input.mi.dwFlags = event;
     require(SendInput(1, &input, sizeof(input)) == 1, "SendInput mouse");
+}
+
+void mouse(DWORD event) {
+    send_mouse(event);
     pump(30);
 }
 
@@ -394,12 +398,25 @@ void pin_close_round(HWND host, const Image& input, const OcrResult& ocr, const 
         move(shifted);
         mouse(MOUSEEVENTF_LEFTUP);
         require(IsWindowVisible(pin.window()), "Moving the pin cancels a pending double-click close");
-        click();
-        require(IsWindowVisible(pin.window()), "The first stationary click after a drag keeps the pin open");
+        // The first release and a much later press reach the message loop
+        // together. They must still count as two separate clicks.
         mouse(MOUSEEVENTF_LEFTDOWN);
-        require(IsWindowVisible(pin.window()), "The second down keeps the pin open until release");
+        send_mouse(MOUSEEVENTF_LEFTUP);
+        Sleep(GetDoubleClickTime() + 100);
+        pump();
+        require(IsWindowVisible(pin.window()) && GetCapture() != pin.window(),
+                "The first stationary click after a drag keeps the pin open");
+        click();
+        require(IsWindowVisible(pin.window()), "Two widely spaced clicks do not dismiss a busy pin");
+        // Queue the second click promptly, then simulate a busy UI thread.
+        // The click interval must be measured when the events were generated.
+        send_mouse(MOUSEEVENTF_LEFTDOWN);
+        Sleep(GetDoubleClickTime() + 100);
+        pump(30);
+        const bool captured = GetCapture() == pin.window() && IsWindowVisible(pin.window());
         mouse(MOUSEEVENTF_LEFTUP);
-        require(!IsWindowVisible(pin.window()), "Two clean clicks close the pin after OCR is ready");
+        require(captured, "The second down keeps the pin open until release");
+        require(!IsWindowVisible(pin.window()), "Two clean clicks close the pin even if dispatch was delayed");
     }
     {
         Pin pin(host, input, prefs);
@@ -422,7 +439,7 @@ void pin_close_round(HWND host, const Image& input, const OcrResult& ocr, const 
         key(VK_ESCAPE, false);
         require(!IsWindowVisible(pin.window()), "Esc closes a focused pin with no text selection");
     }
-    std::cout << "Pin close passes text guards, drag cancellation, Alt override and keyboard focus\n";
+    std::cout << "Pin close passes delayed input, text guards, drag cancellation, Alt override and keyboard focus\n";
 }
 
 void history_round(HWND host, const Image& input, const OcrResult& ocr, const Preferences& prefs) {
@@ -515,7 +532,8 @@ int wmain(int argc, wchar_t** argv) {
             ComPtr<IDataObject> previous;
             ~ClipboardRestore() { if (previous) OleSetClipboard(previous.Get()); }
         } clipboard_restore;
-        OleGetClipboard(&clipboard_restore.previous);
+        const bool close_only = argc == 2 && std::wstring_view(argv[1]) == L"--pin-close";
+        if (!close_only) OleGetClipboard(&clipboard_restore.previous);
         Graphics graphics;
         require(graphics.open(), "Open fixture renderer");
         Image blank(440, 240, 0xffffffffu);
@@ -541,6 +559,10 @@ int wmain(int argc, wchar_t** argv) {
         Preferences prefs;
         prefs.language = Language::English;
         prefs.ocr_language = OcrLanguage::Profile;
+        if (close_only) {
+            pin_close_round(host, image, ocr, prefs);
+            return 0;
+        }
         pin_glow_round(host, graphics, prefs);
         pin_round(host, image, ocr, prefs, false);
         pin_round(host, image, ocr, prefs, true);

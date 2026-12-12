@@ -71,7 +71,7 @@ private:
     void set_opacity(int value);
     void begin_move_or_resize();
     void drag_to(Point cursor);
-    void note_blank_press(Point client, Point screen, WPARAM flags);
+    void note_blank_press(Point client, Point screen, WPARAM flags, DWORD pressed_at);
     void begin_png_drag();
     void replace_image(std::shared_ptr<const Image> next, std::optional<Rect> screen_frame = {});
     void refresh_bitmap();
@@ -123,8 +123,8 @@ private:
     Point anchor_{};
     Rect start_;
     Handle grip_{Handle::None};
-    struct BlankClick { Point point; ULONGLONG released_at{}; };
-    BlankClick last_blank_click_{};
+    struct BlankClick { Point point; DWORD released_at{}; };
+    std::optional<BlankClick> last_blank_click_;
     bool blank_press_{};
     bool close_on_release_{};
     std::optional<Point> middle_press_;

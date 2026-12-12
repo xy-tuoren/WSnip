@@ -342,6 +342,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_LBUTTONDOWN: {
         if (passthrough_ || closed_) return 0;
+        const auto pressed_at = static_cast<DWORD>(GetMessageTime());
         hide_tools();
         anchor_ = screen_cursor();
         middle_press_.reset();
@@ -355,7 +356,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         start_ = capture_bounds();
         grip_ = resize_grip(start_, anchor_);
         const Point client{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        note_blank_press(client, anchor_, wp);
+        note_blank_press(client, anchor_, wp, pressed_at);
         if (grip_ == Handle::None && GetKeyState(VK_MENU) >= 0) {
             if (const auto word = text_hit(client)) {
                 drag_ = Drag::Text;
@@ -418,7 +419,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
             const auto cursor = screen_cursor();
             if (blank_press_ && pointer_distance(anchor_, cursor) < dip(4, display_dpi_)) {
                 if (close_on_release_) { close(); return 0; }
-                last_blank_click_ = {anchor_, GetTickCount64()};
+                last_blank_click_ = BlankClick{anchor_, static_cast<DWORD>(GetMessageTime())};
             } else drag_to(cursor);
         } else if (drag_ == Drag::Text) {
             if (const auto word = text_hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, true)) text_.extend(*word);
@@ -457,8 +458,8 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd_, msg, wp, lp);
 }
 
-void Pin::note_blank_press(Point client, Point screen, WPARAM flags) {
-    const auto previous = std::exchange(last_blank_click_, {});
+void Pin::note_blank_press(Point client, Point screen, WPARAM flags, DWORD pressed_at) {
+    const auto previous = std::exchange(last_blank_click_, std::nullopt);
     blank_press_ = false;
     close_on_release_ = false;
     if (grip_ != Handle::None || (flags & MK_SHIFT)) return;
@@ -471,8 +472,10 @@ void Pin::note_blank_press(Point client, Point screen, WPARAM flags) {
         if (text_.caret() || text_select_all_ || near_text(client, dip(6, dpi))) return;
     }
     blank_press_ = true;
-    close_on_release_ = previous.released_at && GetTickCount64() - previous.released_at <= GetDoubleClickTime() &&
-        pointer_distance(previous.point, screen) <= dip(8, dpi);
+    // Compare queued input times so a slow repaint cannot stretch or compress
+    // the interval. Unsigned subtraction handles the message clock wrapping.
+    close_on_release_ = previous && pressed_at - previous->released_at <= GetDoubleClickTime() &&
+        pointer_distance(previous->point, screen) <= dip(8, dpi);
 }
 
 Handle Pin::resize_grip(Rect frame, Point pointer) const {
