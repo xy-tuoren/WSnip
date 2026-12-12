@@ -703,13 +703,7 @@ std::optional<scroll_detail::ContextTravel> scroll_detail::ScrollPanels::release
     if (!travel.directory_heads[0] && !travel.directory_heads[1]) return {};
     const int left = travel.panels.left, right = w - travel.panels.right;
     if (right - left <= w / 2 || left > w * 3 / 8 || right < w * 5 / 8 || !exact(left, right, dy)) return {};
-    if (distance > crop.height()) {
-        const auto& upper = dy > 0 ? anchor : incoming;
-        const auto& lower = dy > 0 ? incoming : anchor;
-        travel.gap = Image(w, distance - crop.height());
-        for (int y = crop.bottom; y < crop.top + distance; ++y)
-            std::copy_n(y < h ? upper.row(y) : lower.row(y - distance), w, travel.gap.row(y - crop.bottom));
-    }
+    travel.gap = context_gap(anchor, incoming, crop, dy, h);
     return travel;
 }
 

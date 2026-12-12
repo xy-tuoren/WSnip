@@ -124,6 +124,27 @@ bool retain_menu(const scroll_detail::ContextView& first, const ContextRows& mid
     result.header.travel = result.header.original_rows = *travel;
     return true;
 }
+
+// On the first forward step the menu may still travel with the page.
+// Measure the complete span that did not follow it and include only
+// symmetric blank padding around the stationary separator.
+std::optional<Rect> first_footer(const ContextRows& a, const ContextRows& b, Rect crop, int dy) {
+    if (dy <= 0 || dy > crop.height() / 2) return {};
+    const int w = a.width();
+    int left = w, right = 0;
+    for (int y = crop.top; y < a.height(); ++y) {
+        const auto* u = a.row(y);
+        const auto* v = b.row(y - dy);
+        if (std::equal(u, u + w, v)) continue;
+        for (int x = 0; x < left; ++x) if (u[x] != v[x]) { left = x; break; }
+        for (int x = w - 1; x >= right; --x) if (u[x] != v[x]) { right = x + 1; break; }
+        if (right - left > w * 3 / 8) return {};
+    }
+    if (right - left < w / 16) return {};
+    const int inset = std::min(left, w - right);
+    if (inset * 6 > right - left) return {};
+    return Rect{left - inset, crop.top, right + inset, crop.bottom};
+}
 } // namespace
 
 // Without a divider, require both outer columns to move by one shorter
@@ -179,6 +200,88 @@ std::optional<scroll_detail::ContextTravel> scroll_detail::fixed_panel_travel(
         }
     }
     return ContextTravel{move->dy, panels, std::move(gap), {}};
+}
+
+// A menu may slide while the controls at its bottom never move. The
+// separator and everything below it must stay pixel-exact. Independently
+// verify the article and the menu content above the separator.
+std::optional<scroll_detail::ContextTravel> scroll_detail::ScrollPanels::fixed_menu_footer(
+    const ContextView& previous, const ContextRows& incoming, int dy) const {
+    const auto& a = previous.image;
+    const auto crop = previous.selection;
+    const int h = a.height(), w = a.width();
+    if (a.bounds() != incoming.bounds() || w < 160 || h < 240 || h > ContextKeyCache::max_rows ||
+        crop.height() < 96 || crop.top < h / 2 || h - crop.bottom > h / 8 || !dy || dy < 64 - h || dy > h - 64 ||
+        (panels_[0].anchor && panels_[1].anchor)) return {};
+    const int distance = std::abs(dy);
+    const auto& panel = panels_[panels_[0].anchor ? 0 : 1];
+    const auto* stored = panel.anchor.get();
+    int left, right;
+    std::vector<uint32_t> initial;
+    if (stored) {
+        if (stored->pixels.height() != crop.height() || panel.document_top || stored->card_top ||
+            previous.position < panel.first || previous.position + crop.height() > panel.end) return {};
+        left = stored->x;
+        right = left + stored->pixels.width();
+    } else {
+        const auto area = first_footer(a, incoming, crop, dy);
+        if (!area) return {};
+        left = area->left;
+        right = area->right;
+        const Rect original = area->offset(0, a.top);
+        initial = panel_background(a.source, original);
+        if (!visible_panel_background(a.source, original, initial)) return {};
+    }
+    const int columns = right - left;
+    if (columns < w / 16 || columns > w * 3 / 8 || (left && right != w)) return {};
+    const auto& fill = stored ? stored->fill : initial;
+    const auto same = [&](const uint32_t* u, const uint32_t* v) { return std::equal(u, u + columns, v); };
+
+    // Start at a broad separator with an exposed blank row above it.
+    // The controls below must have several distinct nonempty scan lines.
+    int divider = 0;
+    for (int y = crop.top + crop.height() / 3; y <= crop.bottom - 24; ++y) {
+        const auto* row = a.row(y) + left;
+        const auto color = row[columns / 2];
+        if (color == fill[columns / 2] ||
+            std::count(row, row + columns, color) * 4 < columns * 3 ||
+            !same(a.row(y - 1) + left, fill.data())) continue;
+        divider = y;
+        break;
+    }
+    if (!divider) return {};
+    int printed = 0;
+    for (int y = divider; y < h; ++y) {
+        const auto* row = a.row(y) + left;
+        if (!same(row, incoming.row(y) + left)) return {};
+        if (y >= crop.bottom) continue;
+        if (stored && !same(row, stored->pixels.row(y - crop.top))) return {};
+        if (y >= divider + 4 && !same(row, fill.data()) && !same(row, a.row(y - 1) + left)) ++printed;
+    }
+    if (printed < 6) return {};
+
+    const int body_left = left ? 0 : right, body_right = left ? left : w;
+    const auto& upper = dy > 0 ? a : incoming;
+    const auto& lower = dy > 0 ? incoming : a;
+    if (!moving_article_sides(a, incoming, body_left, body_right, 0, dy)) return {};
+    for (int y = 0; y < h - distance; ++y)
+        if (!std::equal(upper.row(y + distance) + body_left, upper.row(y + distance) + body_right,
+                        lower.row(y) + body_left)) return {};
+
+    const auto menu = [&](const ContextRows& view) {
+        return ContextRows(view.source, {0, view.top, w, view.top + divider});
+    };
+    const auto shift = column_displacement(menu(upper), menu(lower), left, right, 0);
+    if (!shift || (!stored && *shift != distance) || *shift < 4 || *shift > distance || *shift > divider / 2) return {};
+    // Nothing may disappear behind the footer. Match the entire common
+    // menu and require plain paper on every row beyond its final label.
+    for (int y = 0; y < divider; ++y) {
+        const auto* expected = y + *shift < divider ? upper.row(y + *shift) + left : fill.data();
+        if (!same(expected, lower.row(y) + left)) return {};
+    }
+    ContextTravel result{dy, {body_left, w - body_right}, context_gap(a, incoming, crop, dy, h), {}};
+    result.panel_footer = divider - crop.top;
+    return result;
 }
 
 void ScrollStitcher::remember_sticky_context(Image& capture, const ContextProbe& probe) {

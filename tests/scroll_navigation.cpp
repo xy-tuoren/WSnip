@@ -265,6 +265,152 @@ void verify_dense_menu_fill() {
         }
     }
 }
+
+struct FixedFooterMenu {
+    static constexpr int w = 320, h = 560, edge = 80, divider = 510;
+    static constexpr int start = 445, pinned = 245, stop = 124, end = 504;
+    static constexpr Rect crop{0, 432, w, 552};
+    static constexpr uint32_t paper = 0xfff0f1f4u, ink = 0xff2f3839u;
+    Image page{w, h + end, paper};
+    FixedFooterMenu() {
+        for (int y = 0; y < page.height(); ++y) {
+            for (int x = edge; x < w; ++x)
+                page.row(y)[x] = 0xff000000u | ((0x12a445u * y + 0x21637u * x) & 0xffffffu);
+            if (y >= 478 || y % 20 > 5) continue;
+            for (int x = 8; x < edge; ++x)
+                page.row(y)[x] = 0xff000000u | ((0x5345u * y + 0x1451u * x) & 0xffffffu);
+        }
+    }
+
+    Image frame(int position) const {
+        auto image = page.crop({0, position, w, position + h});
+        const int side = std::min(position, stop);
+        for (int y = 0; y < divider; ++y) std::copy_n(page.row(y + side), edge, image.row(y));
+        for (int y = divider; y < h; ++y) {
+            auto* row = image.row(y);
+            std::fill_n(row, edge, paper);
+            if (y < divider + 2) std::fill_n(row + 4, edge - 8, ink);
+            if (y >= divider + 12 && y < divider + 24)
+                for (int x = 10; x < edge - 12; x += 7) std::fill_n(row + x + y % 3, 4, ink);
+        }
+        return image;
+    }
+};
+
+void verify_menu_footer() {
+    const FixedFooterMenu page;
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool right : {false, true}) {
+        const auto orient = [&](Image image) {
+            if (right) image.flip_horizontal();
+            return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+        };
+        const auto box = scroll_axes(page.crop, axis);
+        ScrollStitcher stitch(axis);
+        auto feed = [&](int pos) {
+            stitch.ingest_capture(orient(page.frame(pos)), box);
+            if (stitch.position() != pos - page.start) throw std::runtime_error(
+                "keep a fixed menu footer while the menu moves above it at " + std::to_string(pos));
+        };
+        const auto check = [&](ScrollStitcher& active, int top, int bottom) {
+            auto wanted = page.page.crop({0, page.crop.top + top, page.w, page.crop.bottom + bottom});
+            const auto first = page.frame(top);
+            for (int y = 0; y < wanted.height(); ++y) {
+                if (y < page.crop.height()) std::copy_n(first.row(page.crop.top + y), page.edge, wanted.row(y));
+                else std::fill_n(wanted.row(y), page.edge, page.paper);
+            }
+            const auto expected = orient(std::move(wanted));
+            const auto output = active.finish();
+            insist(expected.bounds() == output.bounds(), "preserve the full span beside a fixed menu footer");
+            const auto diff = std::ranges::mismatch(expected.pixels(), output.pixels());
+            if (diff.in1 != expected.pixels().end()) {
+                const auto n = diff.in1 - expected.pixels().begin();
+                throw std::runtime_error("keep the highest menu and footer once from " + std::to_string(top) +
+                    " to " + std::to_string(bottom) + " at " + std::to_string(n % expected.width()) + "," +
+                    std::to_string(n / expected.width()));
+            }
+            insist(std::ranges::equal(expected.pixels(), active.preview(page.w, bottom - top + page.crop.height()).image.pixels()),
+                    "preview and export use the same unpinned menu");
+        };
+        feed(page.start);
+        feed(page.pinned);
+        check(stitch, page.pinned, page.start);
+        feed(100);
+        feed(35);
+        check(stitch, 35, page.start);
+        feed(0);
+        check(stitch, 0, page.start);
+        insist(stitch.undo(), "undo a menu release above a stationary footer");
+        check(stitch, 35, page.start);
+        feed(0);
+        feed(216);
+        feed(page.start);
+        feed(page.end);
+        check(stitch, 0, page.end);
+        ScrollStitcher forward(axis);
+        for (int pos : {0, 26, 52, 78, 104, 130, 156, 216, 256}) {
+            forward.ingest_capture(orient(page.frame(pos)), box);
+            insist(forward.position() == pos, "track an early menu through repeated short steps");
+            check(forward, 0, pos);
+        }
+        insist(forward.undo(), "undo the final short step beside a stationary footer");
+        check(forward, 0, 216);
+    }
+}
+
+void verify_footer_evidence() {
+    using namespace scroll_detail;
+    const FixedFooterMenu page;
+    for (int fault = 0; fault < 9; ++fault) {
+        auto before = page.frame(0);
+        constexpr int step = 26;
+        auto after = page.frame(step);
+        if (fault == 1) after.row(14)[page.edge + 7] ^= 1u;
+        if (fault == 2) after.row(102)[21] ^= 1u;
+        if (fault == 3) after.row(page.divider + 12)[27] ^= 1u;
+        if (fault == 4) before.row(page.divider - 1)[21] ^= 1u;
+        if (fault == 5) after.row(page.divider - 2)[18] ^= 1u;
+        if (fault == 6) {
+            const auto other = page.frame(step - 9);
+            for (int y = 0; y < page.divider; ++y)
+                std::copy_n(other.row(y), page.edge, after.row(y));
+        }
+        if (fault == 7) after.row(page.divider + 3)[page.w - 1] ^= 1u;
+        if (fault == 8) for (auto* image : {&before, &after})
+            for (int y = page.divider + 2; y < page.h; ++y) std::fill_n(image->row(y), page.edge, page.paper);
+        const auto travel = ScrollPanels{}.fixed_menu_footer({before, page.crop, 0}, after, step);
+        if (travel.has_value() != (fault == 0))
+            throw std::runtime_error("the first step must independently verify the fixed controls " + std::to_string(fault));
+    }
+    constexpr int dy = 100 - page.pinned;
+    for (int fault = 0; fault < 12; ++fault) {
+        auto stored = page.frame(page.start);
+        auto before = page.frame(page.pinned);
+        auto now = page.frame(100);
+        if (fault == 1) now.row(-dy + 22)[page.w / 2] ^= 1u;
+        if (fault == 2) now.row(page.h - 1)[page.edge + 3] ^= 1u;
+        if (fault == 3) before.row(page.divider - 6)[9] ^= 1u;
+        if (fault == 4) now.row(page.divider + 19)[26] ^= 1u;
+        if (fault == 5) stored.row(page.divider + 22)[23] ^= 1u;
+        if (fault == 6) now.row(263)[51] ^= 1u;
+        if (fault == 7) before.row(231)[17] ^= 1u;
+        if (fault == 8 || fault == 9) {
+            const int top = fault == 8 ? page.divider : page.divider + 2;
+            const int end = fault == 8 ? page.divider + 2 : page.h;
+            for (auto* image : {&stored, &before, &now})
+                for (int y = top; y < end; ++y) std::fill_n(image->row(y), page.edge, page.paper);
+        }
+        if (fault == 10) for (int y = 0; y < page.divider; ++y)
+            std::copy_n(before.row(y), page.edge, now.row(y));
+        ScrollPanels panels;
+        ContextTravel confirmed{page.pinned - page.start, {page.edge, 0}, {}, {}};
+        if (fault != 11)
+            panels.observe_context(Frame(stored.crop(page.crop)), Frame(before.crop(page.crop)), {},
+                                   page.start, page.pinned, page.pinned, confirmed, {});
+        const auto travel = panels.fixed_menu_footer({before, page.crop, page.pinned}, now, dy);
+        if (travel.has_value() != (fault == 0))
+            throw std::runtime_error("require independent motion and intact footer evidence " + std::to_string(fault));
+    }
+}
 } // namespace
 
 void verify_scroll_navigation() {
@@ -272,4 +418,6 @@ void verify_scroll_navigation() {
     verify_margin_in_gap();
     verify_menu_highlights();
     verify_dense_menu_fill();
+    verify_menu_footer();
+    verify_footer_evidence();
 }

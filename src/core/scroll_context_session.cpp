@@ -363,6 +363,14 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
             return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
         return {};
     };
+    // A valid short step can still move the top of a known directory.
+    // Confirm its stationary footer before committing the cropped match.
+    if (motion.dy && (!proposed || proposed == motion.dy) && !fixed_.top && !fixed_.bottom &&
+        !fragment_ && !previous_is_reconstructed_ && floating_overlays_.empty() && obscured_.empty() &&
+        motion.spans_article && motion.spans_overlap && motion.touches_selection && (initial || insets.left || insets.right)) {
+        if (auto travel = panels_.fixed_menu_footer(anchor, band, *motion.dy))
+            return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
+    }
     if (proposed) {
         if (motion.dy && *motion.dy != *proposed && (motion.touches_selection || !motion.proposed_supported))
             conflicting = true;

@@ -308,6 +308,8 @@ bool edge_scrolls(const ContextRows& upper, const ContextRows& lower, Rect selec
     }
     return true;
 }
+} // namespace
+
 Image context_gap(const ContextRows& anchor, const ContextRows& incoming, Rect body, int dy, int earlier_end) {
     const int distance = std::abs(dy);
     if (distance <= body.height()) return {};
@@ -325,6 +327,7 @@ Image context_gap(const ContextRows& anchor, const ContextRows& incoming, Rect b
     }
     return gap;
 }
+namespace {
 
 enum class ContextAgreement { Unclear, Agrees, Conflicts };
 

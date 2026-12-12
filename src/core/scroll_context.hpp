@@ -106,8 +106,10 @@ struct ContextTravel {
     struct Header {
         int top{}, travel{}, covered{}, original_rows{};
     } header{}; // Divider in the alignment band, directory travel, covered prefix and available original rows.
+    int panel_footer{}; // First stationary row of a menu footer relative to the selection.
 };
 
+Image context_gap(const ContextRows& anchor, const ContextRows& incoming, Rect body, int dy, int earlier_end);
 void append_below_header(Image& target, int offset, const ContextRows& prior, const ContextRows& current,
                          Rect crop, int header, int distance);
 std::vector<uint64_t> context_landmarks(const ContextRows& image, Rect body);

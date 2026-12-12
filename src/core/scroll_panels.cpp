@@ -680,6 +680,7 @@ void ScrollPanels::observe_context(const Frame& previous, const Frame& current, 
         }
         panel.first = std::min(panel.first, position + fixed.top);
         panel.end = std::max(panel.end, position + bottom);
+        if (travel.panel_footer) panel.footer = travel.panel_footer;
         if (new_head && panel.anchor->top > *new_head + fixed.top) {
             const auto& anchor = *panel.anchor;
             remember_head(panel, previous.image, current.image,
@@ -713,14 +714,17 @@ void ScrollPanels::remember_head(Panel& panel, const Image& previous, const Imag
     // at the first unobscured row, below any independently verified tint.
     const int first = area.top + covered;
     const Rect leading_rows{area.left, first, area.right, std::min(area.bottom, first + current.height() / 8)};
-    if (!panel_stays_put(previous, current, leading_rows)) return;
-    const auto same_pixels = [&](const Image& pixels) {
-        if (pixels.height() != area.height()) return false;
+    const auto same_pixels = [&](const Image& pixels, int start = 0) {
+        if (pixels.height() != area.height() || start >= area.height()) return false;
         const auto bytes = static_cast<size_t>(area.width()) * sizeof(uint32_t);
-        for (int y = 0; y < pixels.height(); ++y)
+        for (int y = start; y < pixels.height(); ++y)
             if (std::memcmp(pixels.row(y), current.row(area.top + y) + area.left, bytes)) return false;
         return true;
     };
+    // A short step after undo may have only the selected rows. Reuse
+    // the verified footer only if the whole suffix still agrees.
+    if (!panel_stays_put(previous, current, leading_rows) &&
+        !(panel.footer && same_pixels(panel.anchor->pixels, panel.footer))) return;
     if (same_pixels(panel.anchor->pixels)) {
         panel.head_pixels = {panel.anchor, &panel.anchor->pixels};
         panel.head_paint_height = panel.anchor->paint_height;

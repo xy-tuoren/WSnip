@@ -39,6 +39,7 @@ class ScrollPanels {
         std::optional<int> document_top{};
         bool keep_card_at_end{};
         std::optional<int> head_paint_height{};
+        int footer{}; // First row of a previously verified stationary menu footer.
     };
     struct Candidate {
         PanelGap gap;
@@ -73,6 +74,7 @@ public:
                                               const MotionEvidence& motion) const;
     std::optional<ContextTravel> released_directories(const ContextView& previous, const ContextRows& incoming,
                                                       int dy, bool leading) const;
+    std::optional<ContextTravel> fixed_menu_footer(const ContextView& previous, const ContextRows& incoming, int dy) const;
     PanelInsets insets(int width, int first, int end) const;
     PanelInsets repair_insets(int width, int first, int end) const;
     std::array<Row, 2> rows(int y, int body_top) const;
