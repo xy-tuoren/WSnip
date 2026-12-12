@@ -79,6 +79,9 @@ private:
         size_t retained_bytes{};
         Point picture_origin{};
         Image previous_picture{};
+        Image previous_footer{};
+        int detached_rule{};
+        enum class Footer { None, AlreadyVisible, NewlyVisible } footer{};
     };
     struct CapturedStrip { int offset; Rect added; };
     struct RepairFrame {
@@ -89,7 +92,8 @@ private:
     };
 
     ScrollStep commit(Frame frame, int offset, const scroll_detail::Match* alignment = nullptr,
-                      scroll_detail::ContextTravel* travel = nullptr, const Image* capture = nullptr);
+                      scroll_detail::ContextTravel* travel = nullptr, const Image* capture = nullptr,
+                      int previous_extra = 0);
     // Reuse the measurement for this capture only. An unresolved toolbar
     // can need the same evidence after the selection fails to align.
     struct ContextProbe {
@@ -103,6 +107,12 @@ private:
         const Frame& current, ContextProbe& probe, const std::optional<scroll_detail::Match>& next,
         scroll_detail::PanelInsets insets, bool& conflicting) const;
     void configure_margins(Margins fixed);
+    std::optional<ScrollStep> attach_footer(Frame& frame, const Image* capture,
+                                            const std::optional<scroll_detail::Match>& candidate);
+    bool settle_footer(Image& frame);
+    void refresh_footer(const Image& frame, UndoStep& undo);
+    void account_latest_undo();
+    void restore_footer(UndoStep& saved);
     bool exceeds_limit(int offset) const;
     bool fits_output(int length) const;
     int main_length() const { return content_length() + reached_start_.extra.height() + reached_end_.extra.height(); }
@@ -152,6 +162,7 @@ private:
     std::map<int, Image> strips_;
     Image header_;
     Image footer_;
+    int footer_rule_{}; // Opaque part of a footer that appeared after the first step.
     scroll_detail::ScrollPanels panels_;
     std::deque<UndoStep> undo_;
     size_t undo_pixel_bytes_{};

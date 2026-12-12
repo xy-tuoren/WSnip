@@ -1,6 +1,6 @@
 #include "core/scroll_stitcher.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
-#include "scroll_reflow_fixture.hpp"
+#include "scroll_footer_fixture.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -472,6 +472,95 @@ void verify_fling_past_outer_bar() {
         }
     }
 }
+
+void verify_late_footer() {
+    using Page = scroll_fixture::LateFooterPage;
+    const auto equal = [](const Image& a, const Image& b) {
+        return a.bounds() == b.bounds() && std::ranges::equal(a.pixels(), b.pixels());
+    };
+    for (bool shadow : {false, true}) for (bool menus : {false, true}) {
+        const Page page{shadow, menus};
+        for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+            ScrollStitcher stitch(axis);
+            const auto orient = [axis](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+            std::vector<int> stops;
+            const auto verify = [&](int pos) {
+                const bool visible = pos >= Page::first && pos < 550;
+                const auto expected = orient(page.expected(pos, visible));
+                insist(stitch.position() == pos && equal(stitch.finish(), expected),
+                       "preserve all article and menu pixels around a late footer");
+                insist(equal(stitch.preview(Page::w, Page::h + pos).image, expected),
+                       "preview the latest shadow and a single footer");
+            };
+            for (int pos : {0, 96, Page::before, Page::first, 408, 451, 512, 567, 632}) {
+                const bool visible = pos >= Page::first && pos < 550;
+                const auto step = stitch.ingest(orient(page.frame(pos, visible)));
+                if (pos == Page::first && step == ScrollStep::LostOverlap) {
+                    insist(menus, "only simultaneous menu movement may require the next view");
+                    verify(Page::before);
+                    continue;
+                }
+                insist(step == (pos ? ScrollStep::Extended : ScrollStep::Started), "advance at every verified stop");
+                if (pos > Page::first)
+                    insist(stitch.viewport_length() == (visible ? Page::edge : Page::h), "restore viewport length after dismissal");
+                verify(pos);
+                stops.push_back(pos);
+            }
+            while (stops.size() > 1) {
+                stops.pop_back();
+                insist(stitch.undo(), "undo the footer transition once");
+                verify(stops.back());
+            }
+            insist(!stitch.undo(), "a deferred frame creates no phantom undo step");
+        }
+    }
+    const Page page{true, false};
+    for (int fault : {0, 1, 2, 3}) {
+        ScrollStitcher stitch;
+        for (int pos : {0, 96, Page::before, Page::first}) stitch.ingest(page.frame(pos, pos == Page::first));
+        auto next = page.frame(408, true);
+        // The old shadow has scrolled onto an unshaded part of the new
+        // view. The last frame's own shadow has no such counterpart.
+        const int exposed = Page::edge + 2 - (408 - Page::first);
+        const int y = std::array{210, exposed, Page::h - 12, Page::edge + 2}[fault];
+        next.row(y)[Page::w / 2] ^= 0x00123456;
+        const auto changed = next.row(y)[Page::w / 2];
+        stitch.ingest(std::move(next));
+        if (fault == 3)
+            insist(stitch.viewport_length() == Page::edge && stitch.finish().row(408 + y)[Page::w / 2] == changed,
+                   "preserve the newest shadow pixels without guessing what they cover");
+        else
+            insist(stitch.viewport_length() == Page::h, "reject a conflict in overlapping text, shadow evidence or footer");
+    }
+    for (bool menus : {false, true}) for (int final : {408, 512}) {
+        const Page test{true, menus};
+        ScrollStitcher stitch;
+        const int earlier = final == 512 ? 451 : menus ? Page::before : Page::first;
+        for (int pos : {0, 96, Page::before, Page::first, 408, 451, 512}) {
+            if (pos > final) break;
+            stitch.ingest(test.frame(pos, pos >= Page::first));
+        }
+        auto revised = test.frame(final, true);
+        revised.row(Page::h - 10)[95] ^= 0x00ff00;
+        auto expected = test.expected(final, true);
+        expected.row(final + Page::h - 10)[95] ^= 0x00ff00;
+        insist(stitch.ingest(revised) == ScrollStep::Revisited && equal(stitch.finish(), expected),
+               "use the visible banner after a stationary control changes");
+        auto clear = test.frame(final, false);
+        insist(stitch.ingest(clear) == ScrollStep::Revisited && stitch.viewport_length() == Page::h &&
+               stitch.ingest(clear) == ScrollStep::Unchanged && equal(stitch.finish(), test.expected(final, false)),
+               "dismiss the footer without requiring another wheel step");
+        insist(stitch.undo() && stitch.position() == earlier &&
+               equal(stitch.finish(), test.expected(earlier, earlier >= Page::first)),
+               "undo after repeated stationary changes restores the real previous footer");
+    }
+
+    ScrollStitcher limited(ScrollAxis::Vertical, Page::h + 400);
+    for (int pos : {0, 96, Page::before, Page::first}) limited.ingest(page.frame(pos, pos == Page::first));
+    const auto before = limited.finish();
+    insist(limited.ingest(page.frame(408, true)) == ScrollStep::Limit && equal(before, limited.finish()) &&
+           limited.viewport_length() == Page::h, "reject oversized footer adoption without mutating the old extent");
+}
 } // namespace
 
 void verify_scroll_navigation() {
@@ -482,4 +571,5 @@ void verify_scroll_navigation() {
     verify_menu_footer();
     verify_footer_evidence();
     verify_fling_past_outer_bar();
+    verify_late_footer();
 }

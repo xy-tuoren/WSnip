@@ -64,6 +64,9 @@ public:
     Snapshot snapshot() const { return panels_; }
     void restore(Snapshot snapshot);
     void clear_candidates() { pending_ = {}; }
+    void expose_footer_rows(int first, int end);
+    void before_footer(const Image& previous, const Image& current, Rect body, const PanelGaps& gaps,
+                       int origin, int travel, const std::map<int, Image>& strips);
     void observe(const Frame& previous, const Frame& current, Margins fixed, const PanelGaps& gaps,
                  int previous_position, int position, Rect old_body, Rect body, const std::map<int, Image>& strips,
                  BoundaryRows boundary);

@@ -167,9 +167,10 @@ void ScrollStitcher::trim_rebound(ScrollEdge edge) {
     // A whole overshoot strip is never an undo stop. If an append crosses
     // the settled edge, its valid prefix still belongs to that undo step.
     while (!undo_.empty()) {
-        const auto& saved = undo_.back();
+        auto& saved = undo_.back();
         if (start ? saved.span.first > position_ : saved.span.last < position_) break;
         restore_illustration(saved);
+        restore_footer(saved);
         undo_pixel_bytes_ -= saved.retained_bytes;
         undo_.pop_back();
     }

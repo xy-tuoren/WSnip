@@ -134,7 +134,8 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
             for (int y = fixed_.top; y < end; ++y) {
                 const auto& row = previous_->rows[y];
                 const bool textured = std::any_of(row.begin(), row.end(), [](const auto& band) { return band.range >= 20; });
-                if (textured && ++textured_rows == 4) return ScrollStep::Unchanged;
+                if (textured && ++textured_rows == 4)
+                    return footer_rule_ && settle_footer(pixels) ? ScrollStep::Revisited : ScrollStep::Unchanged;
             }
         }
     }
@@ -172,6 +173,9 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
                 return commit(std::move(current), position_ + layout->step, nullptr, nullptr, capture);
             }
         }
+    }
+    if (!narrow && (!next || lost_)) {
+        if (auto adopted = attach_footer(current, capture, next)) return *adopted;
     }
     if (!next && !narrow && motion_ > 0 && position_ == span_.last && !fixed_.top && !fixed_.bottom &&
         !previous_is_reconstructed_ && !fragment_ && floating_overlays_.empty()) {
@@ -323,13 +327,14 @@ void ScrollStitcher::note_edge_alignment(ScrollStep step) {
 }
 
 ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::Match* alignment,
-                                  scroll_detail::ContextTravel* travel, const Image* capture) {
+                                  scroll_detail::ContextTravel* travel, const Image* capture, int previous_extra) {
     const Image* gap = travel && !travel->gap.empty() ? &travel->gap : nullptr;
     const int first = std::min(span_.first, offset), last = std::max(span_.last, offset);
     if (exceeds_limit(offset)) return ScrollStep::Limit;
     const int body_start = fixed_.top, body_end = height_ - fixed_.bottom;
+    const int old_body_end = body_end + previous_extra;
     const int visible_top = alignment ? std::max(body_start, alignment->incoming_top) : body_start;
-    if (!travel && (offset + body_end <= span_.first + body_start || offset + visible_top >= span_.last + body_end))
+    if (!travel && (offset + body_end <= span_.first + body_start || offset + visible_top >= span_.last + old_body_end))
         return ScrollStep::LostOverlap;
     // A bar that only appeared later can hide new rows during a prepend.
     // Keep the existing span until an unobscured frame can supply those pixels.
@@ -366,9 +371,11 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         remember_strip(offset, first + body_start, span_.first + body_start);
     }
     if (last > span_.last) {
-        const int old_end = span_.last + body_end;
-        strips_.emplace(old_end, new_rows(old_end, last + body_end));
-        remember_strip(offset, old_end, last + body_end);
+        const int old_end = span_.last + old_body_end;
+        if (!travel) refresh_footer(frame.image, undo_.back());
+        const int new_end = last + height_ - fixed_.bottom;
+        strips_.emplace(old_end, new_rows(old_end, new_end));
+        remember_strip(offset, old_end, new_end);
     }
     scroll_detail::ScrollPanels::BoundaryRows boundary{};
     if (capture && context_ && !fixed_.bottom && !previous_is_reconstructed_) {
@@ -385,20 +392,14 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
                                 *travel, boundary);
     } else {
         panels_.observe(*previous_, frame, fixed_, alignment ? alignment->panels : scroll_detail::PanelGaps{}, position_, offset,
-                        {0, span_.first + body_start, width_, span_.last + body_end}, {0, first + body_start, width_, last + body_end},
+                        {0, span_.first + body_start, width_, span_.last + old_body_end}, {0, first + body_start, width_, last + height_ - fixed_.bottom},
                         strips_, boundary);
     }
     if (extends) {
         // Save only the overwritten pixels. Directory and animation repairs
         // share one undo budget, independent of the number of captured rows.
         repair_illustration(frame, offset, travel, capture, alignment && visible_top == body_start);
-        auto& saved = undo_.back();
-        saved.retained_bytes = panels_.replaced_head_bytes(saved.panels) + saved.previous_picture.pixels().size_bytes();
-        undo_pixel_bytes_ += saved.retained_bytes;
-        while (undo_.size() > 100 || (undo_.size() > 1 && undo_pixel_bytes_ > undo_pixel_budget)) {
-            undo_pixel_bytes_ -= undo_.front().retained_bytes;
-            undo_.pop_front();
-        }
+        account_latest_undo();
     }
     if (first != span_.first) reached_start_ = {};
     if (last != span_.last) reached_end_ = {};
@@ -409,7 +410,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     }
     if (alignment) repair_floating_overlays(frame, offset, visible_top);
     else floating_overlays_.clear();
-    if (!assembled && !frame.reflowed) repair_overlap(frame, offset, visible_top);
+    if (!assembled && !frame.reflowed && !previous_extra) repair_overlap(frame, offset, visible_top);
     if (offset != position_) {
         motion_ = offset - position_;
         ++edge_revision_;
@@ -421,15 +422,34 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     return extends ? ScrollStep::Extended : ScrollStep::Revisited;
 }
 
+void ScrollStitcher::account_latest_undo() {
+    auto& saved = undo_.back();
+    undo_pixel_bytes_ -= saved.retained_bytes;
+    saved.retained_bytes = panels_.replaced_head_bytes(saved.panels) + saved.previous_picture.pixels().size_bytes()
+                         + saved.previous_footer.pixels().size_bytes();
+    undo_pixel_bytes_ += saved.retained_bytes;
+    while (undo_.size() > 100 || (undo_.size() > 1 && undo_pixel_bytes_ > undo_pixel_budget)) {
+        undo_pixel_bytes_ -= undo_.front().retained_bytes;
+        undo_.pop_front();
+    }
+}
+
 void ScrollStitcher::repair_overlap(const Frame& frame, int offset, int visible_top) {
     const int top = offset + visible_top;
     const int bottom = offset + height_ - fixed_.bottom;
+    // A pinned menu covers the right edge of earlier document rows.
+    // Treating its letters as a fading thumb corrupts the pixels needed
+    // when the user undoes the step that first pinned this directory.
+    const int rail = width_ - scroll_detail::scrollbar_start(width_);
+    const bool has_menu = panels_.repair_insets(width_, top, bottom).right >= rail;
     const auto start = strips_.upper_bound(top);
     for (auto it = start == strips_.begin() ? start : std::prev(start); it != strips_.end() && it->first < bottom; ++it) {
         const auto section_top = std::max(top, it->first);
         const auto section_end = std::min(bottom, it->first + it->second.height());
-        for (int y = section_top; y < section_end; ++y)
+        for (int y = section_top; y < section_end; ++y) {
+            if (has_menu && panels_.repair_insets(width_, y, y + 1).right >= rail) continue;
             scroll_detail::clean_scrollbar(it->second.row(y - it->first), frame.image.row(y - offset), width_, polarity_);
+        }
     }
 }
 
@@ -643,6 +663,7 @@ bool ScrollStitcher::undo() {
     span_ = retained_span;
     last_extension_ = undo_.back().edge;
     restore_illustration(undo_.back());
+    restore_footer(undo_.back());
     panels_.restore(std::move(undo_.back().panels));
     undo_pixel_bytes_ -= undo_.back().retained_bytes;
     undo_.pop_back();

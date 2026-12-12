@@ -5,6 +5,7 @@
 #include "scroll_directory_fixture.hpp"
 #include "scroll_edge_fixture.hpp"
 #include "scroll_foldback_directory_fixture.hpp"
+#include "scroll_footer_fixture.hpp"
 #include "scroll_gutter_fixture.hpp"
 #include "scroll_reflow_fixture.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
@@ -781,6 +782,49 @@ void run_idle(HWND window, Article& article, Point corner, bool short_band, Idle
                 actual.width(), actual.height());
 }
 
+enum class FooterAction { ScrollPast, Undo, Close };
+void run_late_footer(HWND window, Article& article, Point corner, bool menus, FooterAction action) {
+    const bool undo_dismissal = action == FooterAction::Undo;
+    bool closed = false;
+    const scroll_fixture::LateFooterPage page{true, menus};
+    static_assert(page.w == width && page.h == height);
+    article = {};
+    article.position = 0;
+    article.custom_scroll_end = 900;
+    article.custom_frame = [&](int pos) { return page.frame(pos, pos >= page.first && pos < 550 && !closed); };
+    const auto selection = Rect{0, 0, width, height}.offset(corner.x, corner.y);
+    point_at_article(window, selection);
+    repaint(window);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, selection, prefs);
+    const auto [automatic, undo] = open_capture(shot);
+    for (int pos : {96, 192, 332, 408, 451, 512, 567}) {
+        move_to(window, article, pos, selection);
+        if (menus && pos == page.first) continue; // The next view confirms the two stopping panels.
+        require(await([&] { return shot.viewport_position() == pos && IsWindowEnabled(automatic); }, 1800),
+                "keep the full selection aligned when a bottom bar appears and disappears");
+        if (pos == 512 && action == FooterAction::Close) {
+            click_article(window);
+            closed = true;
+            repaint(window);
+            break;
+        }
+    }
+    if (undo_dismissal) {
+        require(IsWindowEnabled(undo), "a confirmed step past the last banner has an undo action");
+        SendMessageW(undo, BM_CLICK, 0, 0);
+        require(await([&] { return shot.viewport_position() == 512; }, 1600), "return to the last view with a footer");
+    }
+    const auto result = pin(shot, article, selection);
+    article.custom_frame = {};
+    const auto expected = page.expected(undo_dismissal || closed ? 512 : 567, undo_dismissal);
+    require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
+            "export the whole article with the visible footer exactly once");
+    std::printf("Late footer %s %s: %d x %d, zero differing pixels\n", menus ? "with directories" : "alone",
+                undo_dismissal ? "restored" : closed ? "closed" : "dismissed", result.width(), result.height());
+}
+
 void run_reflow(HWND window, Article& article, Point origin, bool short_band) {
     const scroll_fixture::ReflowPage page;
     const int sign = short_band ? 1 : -1, start = short_band ? 0 : 1500;
@@ -1380,6 +1424,10 @@ int main(int argc, char** argv) {
             run_directory_flings(window, article, {x, y}, scroll_fixture::HighlightDirectory{}, true);
             run_foldback_directory(window, article, {x, y}, scroll_fixture::StickyHeaderPage{true},
                                    "Toolbar and both directories stopping with a new link highlight");
+        } else if (argc == 2 && std::string_view(argv[1]) == "--footer") {
+            for (bool menus : {false, true})
+                for (auto action : {FooterAction::ScrollPast, FooterAction::Undo, FooterAction::Close})
+                    run_late_footer(window, article, {x, y}, menus, action);
         } else if (argc == 2 && std::string_view(argv[1]) == "--foldback-directory") {
             for (bool mirrored : {false, true})
                 run_foldback_directory(window, article, {x, y + 160}, scroll_fixture::FoldbackDirectoryPage(mirrored),
