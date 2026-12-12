@@ -315,7 +315,17 @@ x64 和 ARM64 各通过 17 项常规测试。ZIP 分别为 1.86 MiB 和 1.73 MiB
 
 检测新增浮层时，移位后的采样点必须有一侧未被已知浮层遮挡。重复出现的正文笔画曾借由已被遮挡的对照点误判为另一处浮层，导致正文露出后仍有旧像素。回放对比按钮淡出后整张长图的预览和导出，覆盖纵向、横向和右缘滚动条。核心回放通过 ASan、UBSan 和 Windows 10 x64。Windows 10 x64 前台复测 8 张目录吸顶、折返和受限目录长图，均逐像素一致。
 
+### `24ddda2` 的试用包和托盘占用
+
 提交 `24ddda2` 在 x64 和 ARM64 各通过 17 项常规测试。Windows 11 ARM64 前台通过全部 22 项。两份便携 ZIP 已下载核对 SHA-256 和 PE 架构，x64 为 1.86 MiB，ARM64 为 1.73 MiB。[双架构试用包](https://github.com/xy-tuoren/WSnip/actions/runs/48902782126) · [ARM64 前台回归](https://github.com/xy-tuoren/WSnip/actions/runs/48902781471)
+
+同一构建的托盘待机实测。Windows 10 x64（19045）待机 24 秒后，私有工作集为 1.42 MiB，总工作集为 9.65 MiB。Windows 11 ARM64（26200）分别为 1.18 MiB 和 12.41 MiB。两边进程 CPU 时间在采样期间均无增量。连续开关五次长截图选区再静置 30 秒，私有工作集分别为 2.98 MiB 和 2.31 MiB。[ARM64 待机实测](https://github.com/xy-tuoren/WSnip/actions/runs/48905432187)
+
+### Windows 11 x64 虚拟机前台回归
+
+Windows 11 Enterprise Evaluation x64（26300）上的虚拟机前台测试使用提交 `2dbdee2` 的产品代码，22 项通过 19 项。独立窗口连抓 100 次，进程句柄保持 142，GDI 和 USER 句柄各保持 10。耗时中位数 269 ms，P95 为 331 ms。FP16 窗口颜色以及普通屏幕抓图通过像素校验。[x64 前台结果](https://github.com/xy-tuoren/WSnip/actions/runs/48901641766)
+
+三项失败分别发生在动态遮挡用例的测试滚轮注入、滚轮方向用例的导出像素对比、以及 FP16 显示器抓屏的 SDR 参考白点采样。后续用 `24ddda2` 复测滚轮注入与导出，并分别在隔离和默认桌面核对 FP16 显示器抓屏。[三项复测](https://github.com/xy-tuoren/WSnip/actions/runs/48906422353)
 
 ### 手动长截图的找回提示
 
