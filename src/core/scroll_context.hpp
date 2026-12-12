@@ -104,6 +104,8 @@ struct ContextTravel {
 };
 
 std::vector<uint64_t> context_landmarks(const ContextRows& image, Rect body);
+int outer_bar(const ContextRows& anchor, const ContextRows& incoming, const MotionEvidence& motion,
+              PanelInsets panels, int available, bool bottom);
 std::optional<ContextTravel> fixed_panel_travel(const ContextView& previous, const ContextRows& incoming, PanelInsets panels);
 std::optional<ContextTravel> context_travel(const ContextView& previous, const ContextRows& incoming,
                                             PanelInsets known = {}, bool first_move = false);

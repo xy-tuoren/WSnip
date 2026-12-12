@@ -1,0 +1,111 @@
+#include "core/scroll_motion.hpp"
+
+#include <cstdlib>
+
+namespace wsnip::scroll_detail {
+namespace {
+// A borderless bar can be present outside the crop. Only exclude a
+// contiguous run of identical rows from the window edge, with actual
+// lettering or icons spanning the bar. A blank margin is not a toolbar.
+int stationary_toolbar(const ContextRows& a, const ContextRows& b, int available, bool bottom) {
+    const int w = a.width(), h = a.height();
+    const auto row = [=](int i) { return bottom ? h - 1 - i : i; };
+    int still = 0, marked = 0, left = w, right = 0;
+    for (; still < std::min(available, h / 4); ++still) {
+        const auto* line = a.row(row(still));
+        if (!std::equal(line, line + w, b.row(row(still)))) break;
+        if (!still) continue;
+        const auto* prior = a.row(row(still - 1));
+        int first = 0;
+        while (first < w && prior[first] == line[first]) ++first;
+        if (first == w) continue;
+        int last = w;
+        while (last > first && prior[last - 1] == line[last - 1]) --last;
+        if (std::equal(line + 1, line + w, line)) continue;
+        left = std::min(left, first);
+        right = std::max(right, last);
+        ++marked;
+    }
+    return marked >= 8 && right - left >= w / 8 ? still : 0;
+}
+
+// A translucent toolbar can change on every scroll. A narrow stationary
+// divider across the window still separates it from the article. Only look
+// outside the selection and require different colors on both sides of the
+// line in both frames. Never cut at an ordinary paragraph's blank row.
+int outer_divider(const ContextRows& a, const ContextRows& b, int available, bool bottom) {
+    const int w = a.width(), h = a.height();
+    const auto row = [=](int i) { return bottom ? h - 1 - i : i; };
+    for (int i = std::min(available, h / 4) - 1; i >= 1; --i) {
+        const int y = row(i), inside = row(i + 1);
+        const auto* edge = a.row(y);
+        const auto color = edge[w / 2];
+        if (b.row(y)[w / 2] != color || a.row(inside)[w / 2] == color || b.row(inside)[w / 2] == color) continue;
+        int j = i - 1;
+        while (j > 0 && j > i - 4 && a.row(row(j))[w / 2] == color && b.row(row(j))[w / 2] == color) --j;
+        const int outside = row(j);
+        if (a.row(outside)[w / 2] == color || b.row(outside)[w / 2] == color) continue;
+        if (!std::equal(edge, edge + w, b.row(y))) continue;
+        int separated = 0;
+        for (int x = 0; x < w; ++x)
+            separated += edge[x] == color && a.row(inside)[x] != color && b.row(inside)[x] != color &&
+                         a.row(outside)[x] != color && b.row(outside)[x] != color;
+        if (separated * 5 >= w * 4) return i + 1;
+    }
+    return 0;
+}
+
+// A black translucent shadow multiplies all RGB channels by the same
+// factor. Intersect the integer alpha ranges consistent with rounding
+// for every channel. Do not accept a changed glyph or a colored overlay.
+int shadow_alpha(const uint32_t* shaded, const uint32_t* clear, int width) {
+    int low = 1, high = 127, changed = 0;
+    for (int x = 0; x < width; ++x) {
+        if ((shaded[x] ^ clear[x]) & 0xff000000u) return -1;
+        changed += shaded[x] != clear[x];
+        for (int shift : {0, 8, 16}) {
+            const int base = (clear[x] >> shift) & 255u;
+            const int delta = base - static_cast<int>((shaded[x] >> shift) & 255u);
+            if (delta < 0) return -1;
+            if (!base) continue;
+            low = std::max(low, (255 * delta - 127 + base - 1) / base);
+            high = std::min(high, (255 * delta + 127) / base);
+            if (low > high) return -1;
+        }
+    }
+    return low == high && changed * 4 >= width * 3 ? low : -1;
+}
+} // namespace
+
+int outer_bar(const ContextRows& a, const ContextRows& b, const MotionEvidence& motion, PanelInsets panels,
+              int available, bool bottom) {
+    if (a.bounds() != b.bounds() || a.width() < 32 || available <= 0 || available >= a.height() ||
+        panels.left < 0 || panels.right < 0 || panels.left >= a.width() || panels.right >= a.width()) return 0;
+    const int divider = outer_divider(a, b, available, bottom);
+    if (!motion.dy || !motion.spans_article || *motion.dy <= -a.height() || *motion.dy >= a.height()) return divider;
+    if (!divider) return motion.spans_overlap ? stationary_toolbar(a, b, available, bottom) : 0;
+
+    // A fixed rule may cast a short shadow onto moving text. Look only
+    // outside the crop and only when the other view exposes the same
+    // page rows. The gap will then use those original, unshaded pixels.
+    const int h = a.height(), distance = std::abs(*motion.dy);
+    const int width = a.width() - panels.left - panels.right;
+    if (width * 2 <= a.width()) return divider;
+    const bool shade_in_first = bottom == (*motion.dy > 0);
+    const auto& shaded = shade_in_first ? a : b;
+    const auto& clear = shade_in_first ? b : a;
+    int previous = 128, levels = 0;
+    const int end = std::min({available, divider + 16, h - 1 - distance});
+    for (int i = divider; i <= end; ++i) {
+        const auto* dark = shaded.row(bottom ? h - 1 - i : i) + panels.left;
+        const auto* original = clear.row(bottom ? h - 1 - i - distance : i + distance) + panels.left;
+        if (std::equal(dark, dark + width, original)) return levels >= 2 ? i : divider;
+        const int alpha = shadow_alpha(dark, original, width);
+        if (alpha < 1 || alpha > previous) break;
+        levels += alpha != previous;
+        previous = alpha;
+    }
+    return divider;
+}
+
+} // namespace wsnip::scroll_detail

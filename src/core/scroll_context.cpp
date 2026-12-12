@@ -324,57 +324,6 @@ Image context_gap(const ContextRows& anchor, const ContextRows& incoming, Rect b
     return gap;
 }
 
-// A borderless bar can be present outside the crop. Only exclude a
-// contiguous run of identical rows from the window edge, with actual
-// lettering or icons spanning the bar. A blank margin is not a toolbar.
-int stationary_toolbar(const ContextRows& a, const ContextRows& b, int available, bool bottom) {
-    const int w = a.width(), h = a.height();
-    const auto row = [=](int i) { return bottom ? h - 1 - i : i; };
-    int still = 0, marked = 0, left = w, right = 0;
-    for (; still < std::min(available, h / 4); ++still) {
-        const auto* line = a.row(row(still));
-        if (!std::equal(line, line + w, b.row(row(still)))) break;
-        if (!still) continue;
-        const auto* prior = a.row(row(still - 1));
-        int first = 0;
-        while (first < w && prior[first] == line[first]) ++first;
-        if (first == w) continue;
-        int last = w;
-        while (last > first && prior[last - 1] == line[last - 1]) --last;
-        if (std::equal(line + 1, line + w, line)) continue;
-        left = std::min(left, first);
-        right = std::max(right, last);
-        ++marked;
-    }
-    return marked >= 8 && right - left >= w / 8 ? still : 0;
-}
-
-// A translucent toolbar can change on every scroll. A narrow stationary
-// divider across the window still separates it from the article. Only look
-// outside the selection and require different colors on both sides of the
-// line in both frames. Never cut at an ordinary paragraph's blank row.
-int outer_divider(const ContextRows& a, const ContextRows& b, int available, bool bottom) {
-    const int w = a.width(), h = a.height();
-    const auto row = [=](int i) { return bottom ? h - 1 - i : i; };
-    for (int i = std::min(available, h / 4) - 1; i >= 1; --i) {
-        const int y = row(i), inside = row(i + 1);
-        const auto* edge = a.row(y);
-        const auto color = edge[w / 2];
-        if (b.row(y)[w / 2] != color || a.row(inside)[w / 2] == color || b.row(inside)[w / 2] == color) continue;
-        int j = i - 1;
-        while (j > 0 && j > i - 4 && a.row(row(j))[w / 2] == color && b.row(row(j))[w / 2] == color) --j;
-        const int outside = row(j);
-        if (a.row(outside)[w / 2] == color || b.row(outside)[w / 2] == color) continue;
-        if (!std::equal(edge, edge + w, b.row(y))) continue;
-        int separated = 0;
-        for (int x = 0; x < w; ++x)
-            separated += edge[x] == color && a.row(inside)[x] != color && b.row(inside)[x] != color &&
-                         a.row(outside)[x] != color && b.row(outside)[x] != color;
-        if (separated * 5 >= w * 4) return i + 1;
-    }
-    return 0;
-}
-
 enum class ContextAgreement { Unclear, Agrees, Conflicts };
 
 ContextAgreement check_context_overlap(const ContextRows& earlier, const ContextRows& later, Rect body, Rect visible,
@@ -513,22 +462,40 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
     if (body.height() < 48 || h - body.height() < 48 || !distance || distance >= h) return {};
     int first = fixed.top ? body.top : 0, last = fixed.bottom ? body.bottom : h;
     const bool supported = motion.spans_overlap || motion.tracked_margin;
-    if (supported) {
-        const auto outside = [&](int available, bool bottom) {
-            const int divider = outer_divider(anchor, incoming, available, bottom);
-            if (divider || !motion.spans_overlap || !motion.spans_article) return divider;
-            return stationary_toolbar(anchor, incoming, available, bottom);
-        };
-        if (!fixed.top && body.top - distance < h / 4) first = outside(body.top, false);
-        if (!fixed.bottom && h - body.bottom - distance < h / 4) last -= outside(h - body.bottom, true);
+    const bool offscreen = !fixed.top && !fixed.bottom && motion.spans_article &&
+        distance >= body.bottom && body.top + distance >= h;
+    if (supported || offscreen) {
+        if (!fixed.top && body.top - distance < h / 4)
+            first = outer_bar(anchor, incoming, motion, known, body.top, false);
+        if (!fixed.bottom && h - body.bottom - distance < h / 4)
+            last -= outer_bar(anchor, incoming, motion, known, h - body.bottom, true);
     }
     int begin = std::max(first + distance, body.top);
     int end = std::min(last, body.bottom + distance);
     if (end - begin < 32) return {};
     const bool disjoint = begin >= body.bottom && end <= body.top + distance;
-    if (disjoint) {
-        if (!motion.spans_overlap || end - begin < std::max(64, (last - first) / 4)) return {};
-    } else {
+    // A few rows of a crop may still be visible on the opposite edge,
+    // with no room for the usual second witness beyond that crop.
+    const bool clipped = !disjoint && ((begin >= body.bottom && end + 48 > last) ||
+                                       (end <= body.top + distance && begin - 48 < first + distance));
+    if (clipped) {
+        if (!motion.spans_article || !motion.spans_overlap) return {};
+        begin = first + distance;
+        end = last;
+    }
+    const bool short_join = disjoint && (!motion.spans_overlap || end - begin < std::max(64, (last - first) / 4));
+    if (short_join) {
+        // A fixed bar can consume the far end of the apparent overlap.
+        // Recheck the same displacement independently in the moving band.
+        if (!offscreen || (!first && last == h) || end - begin < std::max(96, body.height() / 2)) return {};
+        const auto trimmed = [first, last, w](const ContextRows& image) {
+            return ContextRows(image.source, {0, image.top + first, w, image.top + last});
+        };
+        const auto verify = measure_motion(trimmed(anchor), trimmed(incoming), body.offset(0, -first));
+        if (verify.dy != motion.dy || !verify.spans_overlap || !verify.spans_article) return {};
+    } else if (clipped) {
+        if (end - begin < std::max(64, (last - first) / 4)) return {};
+    } else if (!disjoint) {
         if (!motion.touches_selection && !supported) return {};
         // If one selection has left the overlap, the other alone does
         // not verify its surroundings. Include the adjacent context too.
@@ -547,7 +514,7 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
     };
     PanelInsets panels;
     PanelColors background{};
-    bool witnessed = disjoint || motion.touches_selection;
+    bool witnessed = !short_join && (disjoint || motion.touches_selection);
     Rect illustration{};
     bool use_previous_picture = false;
     if (known.left || known.right || !matches(0, w)) {
@@ -559,7 +526,7 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
         if (!left || !right || (*left + *right) * 2 >= w) return {};
         const bool exact = matches(*left, w - *right);
         if (!exact && (known.left || known.right) && !fixed.top && !fixed.bottom &&
-            motion.spans_overlap && motion.spans_article) {
+            (motion.spans_overlap || short_join) && motion.spans_article) {
             const int x0 = known.left ? outside_labels(anchor, incoming, body, top, bottom, known.left, false) : *left;
             const int x1 = w - (known.right ? outside_labels(anchor, incoming, body, top, bottom, known.right, true) : *right);
             if ((x0 > *left || x1 < w - *right) && (x1 - x0) * 2 > w && matches(x0, x1) &&
@@ -576,7 +543,7 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
             }
         }
         if (!exact) {
-            if (!motion.spans_overlap || !motion.spans_article) return {};
+            if (short_join || clipped || !motion.spans_overlap || !motion.spans_article) return {};
             const auto patch = moving_illustration(upper, lower, {*left, begin, w - *right, end}, distance);
             if (patch.empty()) return {};
             const bool inner = dy > 0 ? patch.top > begin : patch.bottom < end;
@@ -617,7 +584,7 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
         if (!exact) witnessed = true; // Independent moving rows were confirmed beside the illustration.
         panels = {*left, *right};
     }
-    if (!witnessed && (!supported ||
+    if (!witnessed && (!(supported || short_join) ||
         !distinct_moving_rows(upper, lower, {panels.left, begin, w - panels.right, end}, distance))) return {};
     ContextTravel result{dy, panels, context_gap(anchor, incoming, body, dy, last), {}};
     result.background = background;

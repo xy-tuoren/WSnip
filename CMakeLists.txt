@@ -49,6 +49,7 @@ add_library(wsnip_core STATIC
     src/core/scroll_auto_pilot.cpp
     src/core/scroll_capture_activity.cpp
     src/core/scroll_context.cpp
+    src/core/scroll_context_bars.cpp
     src/core/scroll_context_session.cpp
     src/core/scroll_edges.cpp
     src/core/scroll_fragment.cpp

@@ -587,6 +587,53 @@ void divider_outside_crop() {
     }
 }
 
+void shadow_outside_crop() {
+    constexpr int w = 320, h = 520, edge = 52;
+    constexpr Rect selected{0, 208, w, 312};
+    // At 285 one crop barely overlaps. At 330 neither does. At 360 the
+    // bar consumes over a third of the remaining overlap.
+    for (int step : {285, 330, 360, 376}) for (bool top : {true, false}) for (bool reverse : {true, false}) {
+        const auto page = test_texture(w, h + step);
+        const auto frame = [&](int offset, int fault) {
+            auto image = page.crop({0, offset, w, h + offset});
+            const auto row = [&](int i) { return image.row(top ? i : h - 1 - i); };
+            for (int i = 0; i < edge; ++i)
+                std::fill_n(row(i), w, i == edge - 1 ? 0xff585858u : offset ? 0xffdadadau : 0xffe5e5e5u);
+            constexpr int opacity[]{34, 17, 9, 4};
+            for (int i = 0; i < 4; ++i) {
+                const unsigned scale = 255u - (fault == 2 && i == 2 ? 20u : static_cast<unsigned>(opacity[i]));
+                auto* line = row(edge + i);
+                for (int x = 0; x < w; ++x) {
+                    uint32_t dark = 0xff000000u;
+                    for (int bit : {0, 8, 16}) dark |= ((((line[x] >> bit) & 255u) * scale + 127) / 255) << bit;
+                    line[x] = dark;
+                }
+            }
+            if (fault == 1) row(edge + 1)[7] ^= 1u;
+            if (fault == 3) row(edge + 8)[w / 2] ^= 1u;
+            return image;
+        };
+        for (int fault : {0, 1, 2, 3}) {
+            auto first = frame(0, top ? 0 : fault);
+            auto next = frame(step, top ? fault : 0);
+            if (reverse) std::swap(first, next);
+            ScrollStitcher stitch;
+            stitch.ingest_capture(std::move(first), selected);
+            const auto status = stitch.ingest_capture(std::move(next), selected);
+            if (fault || step == 376) {
+                check(status == ScrollStep::LostOverlap && !stitch.can_undo(),
+                      "too little overlap, a non-monotone shadow or one changed pixel stops the join");
+                continue;
+            }
+            const auto expected = page.crop({0, selected.top, w, selected.bottom + step});
+            const auto actual = stitch.finish();
+            check(status == ScrollStep::Extended && actual.bounds() == expected.bounds() &&
+                  std::ranges::equal(actual.pixels(), expected.pixels()),
+                  "take every shaded article pixel from the opposing unobstructed view");
+        }
+    }
+}
+
 void borderless_toolbar() {
     using Page = scroll_fixture::BorderlessBarPage;
     for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool top : {true, false})
@@ -716,6 +763,7 @@ void verify_scroll_motion() {
     moving_margin_over_whitespace();
     divider_outside_crop();
     borderless_toolbar();
+    shadow_outside_crop();
     repeated_ink();
     context_keys();
 }
