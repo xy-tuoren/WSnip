@@ -269,17 +269,24 @@ bool same_article(const ContextRows& a, const ContextRows& b, Rect area, int ste
                         (single || repeated_edges(a, b, area, step, changes)));
 }
 
-int shared_divider(const ContextRows& a, const ContextRows& b, int rail) {
+bool divider_at(const ContextRows& image, int y, int usable) {
+    const auto* row = image.row(y);
+    const auto* below = image.row(y + 1);
+    // A matching quarter plus one pixel rules out a three-quarter edge.
+    // Check this before walking a whole blank paragraph.
+    if (row[0] != row[usable - 1] || std::equal(row, row + usable / 4 + 1, below) ||
+        !std::equal(row + 1, row + usable, row)) return false;
+    const int changed = static_cast<int>(std::count_if(below, below + usable,
+        [=](auto pixel) { return contrast(pixel, row[0]) > 24; }));
+    return changed * 4 >= usable * 3;
+}
+
+int shared_divider(const ContextRows& a, const ContextRows& b, int rail, int first = -1) {
     const int usable = scroll_detail::scrollbar_start(a.width());
     int top = 0;
     for (int y = 0; y < a.height() / 4; ++y) {
-        const auto* row = b.row(y);
-        if (!std::equal(row, row + usable, a.row(y + rail))) break;
-        if (y < 8 || !std::all_of(row, row + usable, [=](auto pixel) { return pixel == row[0]; })) continue;
-        const auto* below = b.row(y + 1);
-        const int changed = static_cast<int>(std::count_if(below, below + usable,
-            [=](auto pixel) { return contrast(pixel, row[0]) > 24; }));
-        if (changed * 4 >= usable * 3) top = y + 1;
+        if (!std::equal(b.row(y), b.row(y) + usable, a.row(y + rail))) break;
+        if (y >= 8 && (y == first || (y > first && divider_at(b, y, usable)))) top = y + 1;
     }
     return top;
 }
@@ -406,6 +413,11 @@ std::optional<scroll_detail::Match> scroll_detail::sticking_header_match(
     if (a.bounds() != b.bounds() || w < 256 || h < 240 || h > ContextKeyCache::max_rows) return {};
     const int usable = scrollbar_start(w);
     const int first = h / 4;
+    // A missing divider rejects both directories without building three
+    // landmark indexes. The shared prefix still has to match at the measured shift.
+    int divider = 8;
+    while (divider < first && !divider_at(b, divider, usable)) ++divider;
+    if (divider == first) return {};
     const auto rail = displacement(a, b, 0, w / 6, first);
     if (!rail || *rail < 2 || *rail > first || displacement(a, b, w - w / 6, usable, first) != rail) return {};
     const auto step = displacement(a, b, w * 3 / 8, w * 5 / 8, first);
@@ -414,7 +426,7 @@ std::optional<scroll_detail::Match> scroll_detail::sticking_header_match(
     // third displacement or a disputed article position.
     if (rejected && rejected != rail) return {};
 
-    const int top = shared_divider(a, b, *rail);
+    const int top = shared_divider(a, b, *rail, divider);
     if (!top) return {};
     if (shared_motion) *shared_motion = true;
     int left = 0, right = usable;
