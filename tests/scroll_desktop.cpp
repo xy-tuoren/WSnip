@@ -1592,6 +1592,15 @@ int main(int argc, char** argv) {
                 run_directory_steps(window, article, {x, y}, scroll_fixture::CardEdgeArticle{right},
                     right ? "Card corners by a right directory" : "Card corners by a left directory", page.crop);
             }
+        } else if (argc == 2 && std::string_view(argv[1]) == "--shaded-article") {
+            for (bool right : {false, true}) {
+                const scroll_fixture::ShadowFlingPage shade{right};
+                run_directory_steps(window, article, {x, y}, shade,
+                    right ? "Shadow and right directory" : "Shadow and left directory", shade.crop);
+                const scroll_fixture::CardEdgeArticle corners{right, true};
+                run_directory_steps(window, article, {x, y}, corners,
+                    right ? "Mirrored corners by a right directory" : "Mirrored corners by a left directory", corners.crop);
+            }
         } else if (argc == 2 && std::string_view(argv[1]) == "--bounded-directory") {
             for (bool card : {false, true}) for (bool mirrored : {false, true}) {
                 const char* label = mirrored ? (card ? "Right boundary and left card" : "Right boundary")

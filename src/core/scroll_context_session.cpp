@@ -508,7 +508,11 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
             travel = panels_.pinned_fling(anchor, band, motion);
             if (!travel && !conflicting && !proposed && !lost_ && edge_aligned_ && obscured_.empty())
                 travel = scroll_detail::past_outer_bar(anchor, band, motion, insets);
-        } else if (!insets.left && !insets.right && obscured_.empty()) {
+        } else if (insets.left || insets.right) {
+            if (!conflicting && !proposed && !lost_ && edge_aligned_ && obscured_.empty() &&
+                motion_ && (*motion.dy > 0) == (motion_ > 0))
+                travel = scroll_detail::past_shaded_bar(anchor, band, motion, insets);
+        } else if (obscured_.empty()) {
             travel = scroll_detail::verified_margin_travel(anchor, band, motion);
             if (!travel && !proposed && !conflicting && motion_ && (*motion.dy > 0) == (motion_ > 0) &&
                 prior && position_ - prior->position == motion_)

@@ -361,29 +361,62 @@ bool rasterized_edge(const ContextRows& upper, const ContextRows& lower, int ste
     }
     return contrast >= 16;
 }
+
+// If every changed row has a single sample on each side, compare the
+// actual reflected pixels. One complete rendering must match across both
+// corners, not alternate between the two frames from row to row.
+struct MirroredCorners {
+    int first{}, last{}, bottom{}, center{};
+    bool before{true}, after{true};
+
+    bool observe(const ContextRows& upper, const ContextRows& lower, int step, int y, int x, int other) {
+        if (!bottom) {
+            center = x + other;
+            first = x;
+        } else if (y != bottom || x + other != center || std::abs(last - x) != 1) return false;
+        last = x;
+        bottom = y + 1;
+        for (int u : {x, other}) for (int bit : {0, 8, 16}) {
+            const auto channel = [=](uint32_t color) { return static_cast<int>((color >> bit) & 255u); };
+            if (std::abs(channel(upper.row(y + step)[u]) - channel(lower.row(y)[u])) > 8) return false;
+        }
+        const auto mirrors = [&](const ContextRows& frame, int row) {
+            for (int v = row - 2; v <= row + 2; ++v) for (int i = -2; i <= 2; ++i)
+                if (frame.row(v)[x + i] != frame.row(v)[other - i]) return false;
+            return true;
+        };
+        before = before && mirrors(upper, y + step);
+        after = after && mirrors(lower, y);
+        return before || after;
+    }
+};
 } // namespace
 
 // A card near the far end of a crop can have two differently rasterized
-// corners. Require the whole gap, its seams, and the adjacent three
-// quarters of both crops to agree exactly. Never blend the source pixels.
+// corners. Keep the entire gap and both seams exact. Only a verified
+// reflected pair can extend beyond the far quarter of either crop.
 bool rasterized_article_ends(const ContextRows& upper, const ContextRows& lower, Rect overlap, int step, Rect crop) {
     const int h = crop.height(), width = overlap.width();
     if (h < 80 || width < 192 || upper.bounds() != lower.bounds() || intersect(upper.bounds(), crop) != crop ||
         step <= h || step > h * 2 || step >= upper.height() ||
         overlap.top != crop.top || overlap.bottom != crop.bottom + step || overlap.top < step ||
         intersect(upper.bounds(), overlap) != overlap) return false;
-    const int depth = std::min(64, h / 4);
+    const int depth = std::min(64, h / 4), extent = h * 2 / 3;
     const auto shared = overlap.offset(0, -step);
     const int limit = static_cast<int>(std::min<int64_t>(256, int64_t(width) * shared.height() / 2048));
     int left = 0, right = 0, brighter = 0, rows = 0, end = 0;
+    MirroredCorners pair;
+    bool reflected = true, near_end = true;
     for (int y = shared.top; y < shared.bottom; ++y) {
         const auto* a = upper.row(y + step);
         const auto* b = lower.row(y);
         if (std::equal(a + shared.left, a + shared.right, b + shared.left)) continue;
-        const int side = y < shared.top + depth ? -1 : y >= shared.bottom - depth ? 1 : 0;
+        const int side = y < shared.top + extent ? -1 : y >= shared.bottom - extent ? 1 : 0;
         if (!side || (end && end != side)) return false;
         end = side;
+        near_end &= y < shared.top + depth || y >= shared.bottom - depth;
         ++rows;
+        int first = shared.right, last = shared.left, count = 0;
         for (int x = shared.left; x < shared.right; ++x) {
             if (a[x] == b[x]) continue;
             if (x < shared.left + 5 || x >= shared.right - 5 || left + right >= limit) return false;
@@ -391,12 +424,21 @@ bool rasterized_article_ends(const ContextRows& upper, const ContextRows& lower,
             else if (x >= shared.right - width / 4) ++right;
             else return false;
             brighter += a[x] < b[x];
+            if (!count) first = x;
+            ++count;
+            last = x;
             if (!rasterized_edge(upper, lower, step, {x, y}, true)) return false;
         }
+        reflected = reflected && count == 2 && first < shared.left + width / 4 &&
+                    last >= shared.right - width / 4 && pair.observe(upper, lower, step, y, first, last);
+        if (!reflected && !near_end) return false;
     }
-    if (left < 4 || right < 4 || rows < 4 || brighter < 4 || left + right - brighter < 4) return false;
-    overlap.top += depth;
-    overlap.bottom -= depth;
+    if (left < 4 || right < 4 || rows < 4) return false;
+    const bool paired = reflected && left == right && std::abs(pair.last - pair.first) == rows - 1;
+    if (!paired && (!near_end || brighter < 4 || left + right - brighter < 4)) return false;
+    // Keep the opposite crop as an independent source of moving text.
+    if (end < 0) overlap.top += near_end ? depth : extent;
+    else overlap.bottom -= near_end ? depth : extent;
     return distinct_moving_rows(upper, lower, overlap, step);
 }
 

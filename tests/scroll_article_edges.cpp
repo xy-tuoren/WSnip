@@ -144,6 +144,71 @@ void card_edges() {
         }
     }
 }
+void mirrored_edges() {
+    for (bool right : {false, true}) {
+        const scroll_fixture::CardEdgeArticle page{right, true};
+        const auto a = page.frame(104);
+        const int left = right ? 0 : page.page.edge;
+        constexpr int step = page.end - 104;
+        const Rect overlap{left, page.crop.top, left + page.width - page.page.edge, page.crop.bottom + step};
+        for (int fault : {0, 1, 2, 3, 4}) {
+            auto b = page.frame(page.end);
+            auto* line = b.row(page.crop.bottom - 42);
+            if (fault == 1) line[left + 19] ^= 1u;
+            if (fault == 2) line[left + 19] = 0xff808080u;
+            if (fault == 3) line[left + 19] = line[overlap.right - 19] = 0xff9a9a9au;
+            if (fault == 4) line[left + 21] ^= 1u;
+            check(rasterized_article_ends(a, b, overlap, step, page.crop) == !fault,
+                  "require a complete mirrored pair, consistent coverage and no extra pixels");
+        }
+        ScrollStitcher stitch;
+        for (int pos : page.offsets) stitch.ingest_capture(page.frame(pos), page.crop);
+        const auto expected = page.expected(0, page.end);
+        check(stitch.position() == page.end && std::ranges::equal(stitch.finish().pixels(), expected.pixels()),
+              "keep both original mirrored corners");
+    }
+}
+
+void shadow_fling() {
+    for (bool right : {false, true}) {
+        const scroll_fixture::ShadowFlingPage page{right};
+        const auto a = page.frame(page.middle), b = page.frame(page.end);
+        const auto crop = page.crop;
+        const auto mask = right ? PanelInsets{0, page.menu} : PanelInsets{page.menu, 0};
+        const auto x = [&](int i) { return right ? page.width - 1 - i : i; };
+        for (const bool reverse : {false, true}) {
+            const auto& first = reverse ? b : a;
+            const auto& last = reverse ? a : b;
+            const auto motion = measure_motion(first, last, crop);
+            check(motion.dy == (reverse ? -page.jump : page.jump), "measure the jump between two separated crops");
+            for (int fault : {0, 1, 2, 3, 4, 5}) {
+                auto changed = last;
+                if (fault == 1) changed.row(page.bar + 6 + (reverse ? page.jump : 0))[x(110)] ^= 0x40u;
+                if (fault == 2) changed.row(180)[x(50)] ^= 1u;
+                if (fault == 3) changed.row((reverse ? page.height : page.height - page.jump) - 1)[x(100)] ^= 1u;
+                if (fault == 4) std::fill_n(changed.row(page.bar - 2), page.width, 0xff3a4145u);
+                if (fault == 5) changed.row(reverse ? 460 : 132)[x(270)] ^= 1u;
+                const auto result = past_shaded_bar({first, crop}, changed, motion, mask);
+                if (result.has_value() != !fault) throw std::runtime_error("shadow jump fault " +
+                    std::to_string(fault) + (right ? " right" : " left") + (reverse ? " up" : " down"));
+            }
+        }
+        for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+            const auto orient = [=](Image frame) { return axis == ScrollAxis::Vertical ? std::move(frame) : transpose(frame); };
+            ScrollStitcher stitch(axis);
+            const auto selected = scroll_axes(crop, axis);
+            stitch.ingest_capture(orient(page.frame(0)), selected);
+            stitch.ingest_capture(orient(a), selected);
+            check(stitch.position() == page.middle, "establish the original directory before the long jump");
+            const auto saved = stitch.finish();
+            stitch.ingest_capture(orient(b), selected);
+            check(stitch.position() == page.end, "continue past the shaded rule outside both selections");
+            const auto expected = page.expected(0, page.end);
+            check(std::ranges::equal(orient(stitch.finish()).pixels(), expected.pixels()), "never print the toolbar shadow");
+            check(stitch.undo() && std::ranges::equal(stitch.finish().pixels(), saved.pixels()), "undo the shadow crossing");
+        }
+    }
+}
 } // namespace
 
 void verify_article_edges() {
@@ -151,4 +216,6 @@ void verify_article_edges() {
     article_rounding();
     rounded_gap();
     card_edges();
+    mirrored_edges();
+    shadow_fling();
 }

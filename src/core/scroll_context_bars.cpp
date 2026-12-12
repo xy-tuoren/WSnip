@@ -379,6 +379,105 @@ int outer_bar(const ContextRows& a, const ContextRows& b, const MotionEvidence& 
     return divider;
 }
 
+namespace {
+// The color of a translucent rule may change with the underlying page.
+// Its two edges still have opposite contrast at the same rows in both
+// frames. Use this only together with the separately verified shadow.
+int translucent_rule(const ContextRows& a, const ContextRows& b, int available) {
+    const int width = a.width(), limit = std::min(available, a.height() / 4);
+    const auto brighter = [](uint32_t one, uint32_t other) {
+        for (int bit : {0, 8, 16})
+            if (((one >> bit) & 255u) < ((other >> bit) & 255u) + 2u) return false;
+        return true;
+    };
+    const auto contrast = [&](int y, int x) {
+        const auto p = a.row(y)[x], q = b.row(y)[x], u = a.row(y - 1)[x], v = b.row(y - 1)[x];
+        if (brighter(p, u) && brighter(q, v)) return 1;
+        return brighter(u, p) && brighter(v, q) ? -1 : 0;
+    };
+    for (int y = 1; y < limit; ++y) {
+        const int sign = contrast(y, width / 2);
+        if (!sign) continue;
+        int samples = 0;
+        for (int i = 0; i < 16; ++i) samples += contrast(y, (2 * i + 1) * width / 32) == sign;
+        if (samples < 14) continue;
+        int start = 0;
+        for (int x = 0; x < width; ++x) start += contrast(y, x) == sign;
+        if (start * 10 < width * 9) continue;
+        for (int end = y + 1; end <= std::min(y + 4, limit); ++end) {
+            int opposite = 0;
+            for (int x = 0; x < width; ++x) opposite += contrast(end, x) == -sign;
+            if (opposite * 3 >= width * 2) return end;
+        }
+    }
+    return 0;
+}
+} // namespace
+
+// A large jump may leave only a narrow text column beside a directory
+// and a toolbar shadow in the overlap, outside both selected strips.
+// Both ends of the actual text must independently confirm the jump.
+std::optional<ContextTravel> past_shaded_bar(const ContextView& previous, const ContextRows& next,
+                                             const MotionEvidence& motion, PanelInsets panels) {
+    const auto& prior = previous.image;
+    const auto crop = previous.selection;
+    const int w = prior.width(), h = prior.height(), left = panels.left, right = w - panels.right;
+    if (!motion.dy || !motion.spans_article || !motion.spans_overlap || prior.bounds() != next.bounds() ||
+        h > ContextKeyCache::max_rows || w < 192 || crop.height() < 96 || crop.left || crop.right != w ||
+        intersect(prior.bounds(), crop) != crop || left < 0 || right > w || (left == 0) == (right == w) ||
+        right - left <= w / 2 || *motion.dy <= -h || *motion.dy >= h) return {};
+    const int dy = *motion.dy, step = std::abs(dy);
+    if (step < crop.height() || (!motion.touches_selection && (step < crop.bottom || step + crop.top < h))) return {};
+    const int divider = translucent_rule(prior, next, crop.top);
+    const int top = divider + std::min(80, crop.height() / 3);
+    if (!divider || top > crop.top || top + step < crop.top || h - top - step < std::max(96, h / 4)) return {};
+    // Keep the entire directory stationary, even on rows outside both
+    // selected strips. A changed link or a late footer invalidates the step.
+    for (int y = divider; y < h; ++y) {
+        const auto* a = prior.row(y);
+        const auto* b = next.row(y);
+        if (!std::equal(a, a + left, b) || !std::equal(a + right, a + w, b + right)) return {};
+    }
+    const auto& upper = dy > 0 ? prior : next;
+    const auto& lower = dy > 0 ? next : prior;
+    EdgeRounding ink;
+    if (!shaded_prefix(upper, lower, {left, divider, right, top}, step, ink) ||
+        !ink.matches(upper, lower, {left, top, right, h - step}, step, true) ||
+        (ink.rows && !ink.balanced())) return {};
+
+    // Only ignore columns that were entirely flat in both aligned views.
+    int first = right, last = left;
+    for (int y = top + 1; y < h - step; ++y) {
+        const auto* a = upper.row(y + step);
+        const auto* b = lower.row(y);
+        const auto flat = [&](int x) {
+            return a[x] == b[x] && a[x] == upper.row(top + step)[x] && b[x] == lower.row(top)[x];
+        };
+        int x = left;
+        while (x < first && flat(x)) ++x;
+        first = x;
+        x = right;
+        while (x > last && flat(x - 1)) --x;
+        last = x;
+    }
+    if (last - first < std::max(w / 4, (right - left) / 3)) return {};
+    // The end of the earlier view may fall inside the gap. Leave the
+    // last 16 rows pixel-identical across both versions of that cut.
+    const int cut = std::min(h, crop.top + step);
+    if (cut - 16 < top + step) return {};
+    for (int y = cut - 16; y < cut; ++y)
+        if (!std::equal(upper.row(y) + left, upper.row(y) + right, lower.row(y - step) + left)) return {};
+    const auto trim = [&](const ContextRows& image) {
+        return ContextRows(image.source, {0, image.top + top, w, image.top + h});
+    };
+    const auto a = trim(prior), b = trim(next);
+    const auto check = measure_motion(a, b, crop.offset(0, -top));
+    if (check.dy != dy || !check.spans_article || !check.spans_overlap ||
+        !moving_article_sides(a, b, first, last, 0, dy)) return {};
+    // The shaded pixels in the lower frame are all before this cut.
+    return ContextTravel{dy, panels, context_gap(prior, next, crop, dy, h), {}};
+}
+
 // A full-width bar outside a shallow selection can mask most of the
 // apparent overlap. The untrimmed motion alone cannot authorize the jump.
 // Both known directories must stay fixed, including their visible tails.

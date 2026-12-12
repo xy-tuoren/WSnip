@@ -78,12 +78,26 @@ struct CardEdgeArticle {
     static constexpr std::array offsets{start, 104, end};
     static constexpr auto crop = WideningArticle::crop;
     WideningArticle page;
-    explicit CardEdgeArticle(bool right) : page{right, false} {}
+    bool paired;
+    explicit CardEdgeArticle(bool right, bool mirror = false) : page{right, false}, paired(mirror) {}
 
     void draw(wsnip::Image& image, int top, bool final) const {
         // Two compositing passes give the corners different coverage.
         // Every changed pixel has two exactly matching adjacent shades.
         const int left = page.right ? 0 : page.edge, right = left + width - page.edge;
+        if (paired) {
+            for (int i = -3; i < 10; ++i) {
+                const int y = end + crop.bottom - 45 + i - top;
+                if (y < 0 || y >= image.height()) continue;
+                for (int side : {0, 1}) {
+                    const int x = side ? right - 16 - i : left + 16 + i;
+                    std::fill_n(image.row(y) + x - 5, 11, 0xffe0e0e0u);
+                    std::fill_n(image.row(y) + x + (side ? -5 : 1), 5, 0xff303030u);
+                    if (i >= 0 && i < 7) image.row(y)[x] = final ? 0xff858585u : 0xff808080u + side;
+                }
+            }
+            return;
+        }
         for (int side : {0, 1}) for (int i = 0; i < 7; ++i) {
             const int y = end + crop.bottom - 18 + i - top;
             if (y < 0 || y >= image.height()) continue;
@@ -101,6 +115,51 @@ struct CardEdgeArticle {
     wsnip::Image expected(int begin, int finish) const {
         auto image = page.expected(begin, finish);
         draw(image, begin + crop.top, true);
+        return image;
+    }
+};
+
+struct ShadowFlingPage {
+    static constexpr int width = 320, height = 560, menu = 72, bar = 38, jump = 328;
+    static constexpr int start = 0, middle = 104, end = middle + jump;
+    static constexpr wsnip::Rect crop{0, 232, width, 328};
+    static constexpr std::array offsets{start, middle, end};
+    static constexpr uint32_t paper = 0xfff7f4e8u;
+    bool right;
+    wsnip::Image directory = article(menu, height, 8283);
+    wsnip::Image content{width, end + height, paper};
+
+    explicit ShadowFlingPage(bool mirror) : right(mirror) {
+        for (int y = 0; y < content.height(); ++y) {
+            // In the overlap the right half of the article is empty.
+            const int stop = y >= end && y < middle + height ? 190 : width;
+            for (int x = menu; x < stop; ++x) {
+                const unsigned pixel = (y * 31337u + x * 11351u + (x ^ y) * 5567u) * 26317u;
+                content.row(y)[x] = 0xff303030u | (pixel & 0x00cfcfcfu);
+            }
+        }
+    }
+    wsnip::Image frame(int offset) const {
+        auto image = content.crop({0, offset, width, offset + height});
+        for (int y = 0; y < height; ++y) {
+            auto* row = image.row(y);
+            if (y < bar) {
+                const auto tint = offset == middle ? 0x00010101u : 0u;
+                std::fill_n(row, width, (y < bar - 2 ? 0xff3a4145u : 0xfffefefeu) + tint);
+            } else {
+                if (y % 24 < 12) std::copy_n(directory.row(y), menu, row);
+                if (y < bar + 24) for (int x = menu; x < width; ++x)
+                    row[x] -= (1 + (bar + 23 - y) / 3) * 0x00010101u;
+            }
+        }
+        if (right) image.flip_horizontal();
+        return image;
+    }
+    wsnip::Image expected(int begin, int finish) const {
+        auto image = content.crop({0, begin + crop.top, width, finish + crop.bottom});
+        for (int y = crop.top; y < crop.bottom; ++y)
+            if (y % 24 < 12) std::copy_n(directory.row(y), menu, image.row(y - crop.top));
+        if (right) image.flip_horizontal();
         return image;
     }
 };
