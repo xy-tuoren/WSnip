@@ -633,20 +633,36 @@ Image ScrollStitcher::finish() const {
     if (!previous_) return {};
     const int length = output_length();
     if (axis_ == ScrollAxis::Vertical) {
-        Image result(width_, length);
+        std::vector<uint32_t> pixels;
+        pixels.reserve(static_cast<size_t>(width_) * length);
         for (int y = 0; y < length; ++y) {
-            if (const auto* row = output_row(y)) std::copy_n(row, width_, result.row(y));
+            const auto start = pixels.size();
+            if (const auto* row = output_row(y)) pixels.insert(pixels.end(), row, row + width_);
+            else pixels.insert(pixels.end(), width_, 0xff000000u);
             for (const auto& panel : output_panels(y))
-                if (!panel.pixels.empty()) std::copy(panel.pixels.begin(), panel.pixels.end(), result.row(y) + panel.x);
+                if (!panel.pixels.empty()) std::copy(panel.pixels.begin(), panel.pixels.end(), pixels.data() + start + panel.x);
         }
-        return result;
+        return Image::from_pixels(width_, length, std::move(pixels));
     }
+
+    // Transpose directly into the final image. Write adjacent output pixels
+    // together instead of walking the entire destination column by column.
     Image result(length, width_);
-    for (int y = 0; y < length; ++y) {
-        if (const auto* row = output_row(y))
-            for (int x = 0; x < width_; ++x) result.row(x)[y] = row[x];
-        for (const auto& panel : output_panels(y))
-            for (size_t x = 0; x < panel.pixels.size(); ++x) result.row(panel.x + static_cast<int>(x))[y] = panel.pixels[x];
+    constexpr int tile = 32;
+    std::array<const uint32_t*, tile> rows{};
+    for (int y = 0; y < length; y += tile) {
+        const int count = std::min(length - y, tile);
+        for (int i = 0; i < count; ++i) rows[i] = output_row(y + i);
+        for (int x = 0; x < width_; ++x) {
+            auto* destination = result.row(x) + y;
+            for (int i = 0; i < count; ++i)
+                if (rows[i]) destination[i] = rows[i][x];
+        }
+        for (int i = 0; i < count; ++i) {
+            for (const auto& panel : output_panels(y + i))
+                for (size_t x = 0; x < panel.pixels.size(); ++x)
+                    result.row(panel.x + static_cast<int>(x))[y + i] = panel.pixels[x];
+        }
     }
     return result;
 }

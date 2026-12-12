@@ -61,6 +61,33 @@ void measure(const Image& original, Rect window, Rect selection, bool steady) {
     report("preview", preview);
     std::printf(" export=%.3f\n", ms);
 }
+
+void measure_export(const Image& original, ScrollAxis axis) {
+    constexpr int window = 900, distance = 400;
+    ScrollStitcher stitch(axis);
+    const auto oriented = [axis](const Image& frame) {
+        return axis == ScrollAxis::Vertical ? frame : transpose(frame);
+    };
+    for (int y = 0; y <= original.height() - window; y += distance) {
+        const auto step = stitch.ingest(oriented(original.crop({0, y, original.width(), y + window})));
+        if (step != (y ? ScrollStep::Extended : ScrollStep::Started) || stitch.position() != y)
+            throw std::runtime_error("Unexpected position before export");
+    }
+    const auto expected = oriented(original);
+    std::vector<double> samples;
+    for (int i = 0; i < 5; ++i) {
+        const auto start = Clock::now();
+        const auto result = stitch.finish();
+        samples.push_back(elapsed_ms(start));
+        if (result.bounds() != expected.bounds() ||
+            !std::equal(result.pixels().begin(), result.pixels().end(), expected.pixels().begin()))
+            throw std::runtime_error("Export differs from the original pixels");
+    }
+    std::printf("%s verified=%dx%d", axis == ScrollAxis::Vertical ? "vertical" : "horizontal",
+                expected.width(), expected.height());
+    report("export", samples);
+    std::putchar('\n');
+}
 } // namespace
 
 void benchmark_scroll() {
@@ -72,4 +99,7 @@ void benchmark_scroll() {
         measure(original, window, strip, steady);
         measure(original, window, window, steady);
     }
+    std::puts("Five repeated exports, median/maximum in ms.");
+    measure_export(original, ScrollAxis::Vertical);
+    measure_export(original, ScrollAxis::Horizontal);
 }

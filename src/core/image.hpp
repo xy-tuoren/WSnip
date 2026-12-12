@@ -13,6 +13,8 @@ class Image {
 public:
     Image() = default;
     Image(int width, int height, uint32_t color = 0xff000000);
+    // Adopt a complete, tightly packed BGRA8 buffer without allocating another one.
+    static Image from_pixels(int width, int height, std::vector<uint32_t>&& pixels);
 
     int width() const { return width_; }
     int height() const { return height_; }

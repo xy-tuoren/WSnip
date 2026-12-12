@@ -871,6 +871,15 @@ void semantic_control_probe(bool show_fixture) {
 }
 
 void pixels() {
+    std::vector<uint32_t> packed{0x80504020u, 0xff302010u};
+    const auto* source = packed.data();
+    const auto adopted = Image::from_pixels(1, 2, std::move(packed));
+    check(adopted.bounds() == Rect{0, 0, 1, 2} && adopted.row(0) == source && adopted.row(0)[0] == 0x80504020u,
+          "packed BGRA storage is reused without changing alpha");
+    bool rejected = false;
+    try { (void)Image::from_pixels(2, 2, {1u, 2u}); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    check(rejected, "a partial buffer cannot supply an image");
     Image image(3, 2);
     for (size_t i = 0; i < image.pixels().size(); ++i) image.pixels()[i] |= static_cast<uint32_t>(i + 1);
     const auto cropped = image.crop({1, 0, 3, 2});

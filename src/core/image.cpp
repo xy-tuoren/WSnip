@@ -1,6 +1,7 @@
 #include "core/image.hpp"
 
 #include <stdexcept>
+#include <utility>
 
 namespace wsnip {
 
@@ -11,6 +12,17 @@ Image::Image(int width, int height, uint32_t color) {
     width_ = width;
     height_ = height;
     pixels_.assign(static_cast<size_t>(count), color);
+}
+
+Image Image::from_pixels(int width, int height, std::vector<uint32_t>&& pixels) {
+    if (width <= 0 || height <= 0 || static_cast<uint64_t>(width) * height != pixels.size())
+        throw std::invalid_argument("inconsistent image dimensions");
+    if (pixels.size() > max_pixels) throw std::length_error("image pixel budget exceeded");
+    Image result;
+    result.width_ = width;
+    result.height_ = height;
+    result.pixels_ = std::move(pixels);
+    return result;
 }
 
 Image Image::crop(Rect region) const {
