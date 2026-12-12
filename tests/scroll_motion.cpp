@@ -308,6 +308,7 @@ void animated_article() {
         }
         ScrollStitcher stitch;
         stitch.ingest_capture(reverse ? late : early, crop);
+        const auto before = stitch.finish();
         const auto step = stitch.ingest_capture(reverse ? early : late, crop);
         if (fault) {
             check(step == ScrollStep::LostOverlap && !stitch.can_undo(),
@@ -326,7 +327,15 @@ void animated_article() {
             check(std::equal(output.row(y), output.row(y) + keep, expected) &&
                   std::equal(output.row(y) + video.right, output.row(y) + w, expected + video.right),
                   "all text outside the animation stays at its document row");
+            if (moving_picture) {
+                const uint32_t phase = reverse ? 0xff704bbau : 0xff309977u;
+                check(std::all_of(output.row(y) + video.left, output.row(y) + video.right,
+                                  [=](uint32_t color) { return color == phase; }),
+                      "the illustration has a single phase across two disjoint selections and their gap");
+            }
         }
+        check(stitch.undo() && std::ranges::equal(stitch.finish().pixels(), before.pixels()),
+              "undo after a gap restores the animation in the original short selection");
     }
     auto early = page.crop({0, 0, w, h}), late = early;
     for (int y = 100; y < 400; ++y)
@@ -335,6 +344,71 @@ void animated_article() {
     animation.ingest_capture(early, crop);
     animation.ingest_capture(late, crop);
     check(animation.position() == 0 && !animation.can_undo(), "a playing illustration cannot move a stationary page");
+}
+
+void animation_in_context() {
+    constexpr int w = 384, h = 620;
+    for (bool clipped : {false, true}) for (bool reverse : {false, true}) {
+        const int dy = clipped ? 132 : 196;
+        const int first = clipped ? 50 : 260;
+        const int top = reverse ? h - first - 120 : first;
+        const Rect crop{0, top, w, top + 120};
+        const auto page = test_texture(w, h + dy);
+        const int from = clipped ? 106 : 406, end = clipped ? 220 : 500;
+        const Rect video{48, reverse ? h + dy - end : from, w - 16, reverse ? h + dy - from : end};
+        const auto frame = [&](int y0, uint32_t color) {
+            auto image = page.crop({0, y0, w, y0 + h});
+            for (int y = std::max(y0, video.top); y < std::min(y0 + h, video.bottom); ++y)
+                std::fill_n(image.row(y - y0) + video.left, video.width(), color);
+            return image;
+        };
+        constexpr uint32_t old_color = 0xff00aa22u, new_color = 0xff443399u;
+        const auto old = frame(reverse ? dy : 0, old_color);
+        const auto next = frame(reverse ? 0 : dy, new_color);
+        ScrollStitcher stitch;
+        stitch.ingest_capture(old, crop);
+        check(stitch.ingest_capture(next, crop) == ScrollStep::Extended, "verify motion across a clipped animation");
+        const auto result = stitch.finish();
+        auto expected = page.crop({0, top, w, crop.bottom + dy});
+        for (int y = video.top; y < video.bottom; ++y)
+            std::fill_n(expected.row(y - top) + video.left, video.width(), clipped ? old_color : new_color);
+        check(std::ranges::equal(result.pixels(), expected.pixels()),
+              "use the view with the complete image even when only the gap and new rows change");
+        check(stitch.undo() && std::ranges::equal(stitch.finish().pixels(), old.crop(crop).pixels()),
+              "gap-only or previous-frame repair must leave the old selection intact on undo");
+    }
+}
+
+void animation_across_join() {
+    constexpr int w = 480, h = 560, start = 90, distance = 136;
+    const auto page = test_texture(w, h + start + distance);
+    for (bool reverse : {false, true}) for (bool horizontal : {false, true}) {
+        const int seam = reverse ? distance : h + start;
+        const Rect video{60, reverse ? seam - 48 : seam - 150, w - 24, reverse ? seam + 150 : seam + 48};
+        const auto orient = [=](Image image) { return horizontal ? transpose(image) : std::move(image); };
+        const auto frame = [&](int position, uint32_t color) {
+            auto image = page.crop({0, position, w, position + h});
+            for (int y = std::max(video.top, position); y < std::min(video.bottom, position + h); ++y)
+                std::fill_n(image.row(y - position) + video.left, video.width(), color);
+            return orient(std::move(image));
+        };
+        constexpr uint32_t old_color = 0xff2266aau, new_color = 0xffb08080u;
+        ScrollStitcher stitch(horizontal ? ScrollAxis::Horizontal : ScrollAxis::Vertical);
+        stitch.ingest(frame(reverse ? distance + start : 0, old_color));
+        check(stitch.ingest(frame(reverse ? distance : start, old_color)) == ScrollStep::Extended,
+              "establish motion before a second frame of the animation");
+        const auto before = stitch.finish();
+        check(stitch.ingest(frame(reverse ? 0 : start + distance, new_color)) == ScrollStep::Extended,
+              "extend across an animation at the write edge");
+        const auto result = orient(stitch.finish());
+        auto expected = page;
+        for (int y = video.top; y < video.bottom; ++y)
+            std::fill_n(expected.row(y) + video.left, video.width(), new_color);
+        check(result.bounds() == page.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
+              "the entire animation straddling the join must come from one view");
+        check(stitch.undo() && std::ranges::equal(stitch.finish().pixels(), before.pixels()),
+              "undo restores the old animation pixels across strip boundaries");
+    }
 }
 
 void full_animated_article() {
@@ -544,6 +618,8 @@ void verify_scroll_motion() {
     button_across_directory();
     directory_beside_blank_rows();
     animated_article();
+    animation_in_context();
+    animation_across_join();
     full_animated_article();
     independent_sidebar_motion();
     moving_margin_over_whitespace();

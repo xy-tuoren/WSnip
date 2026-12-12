@@ -53,6 +53,7 @@ add_library(wsnip_core STATIC
     src/core/scroll_edges.cpp
     src/core/scroll_fragment.cpp
     src/core/scroll_gutters.cpp
+    src/core/scroll_illustration.cpp
     src/core/scroll_match.cpp
     src/core/scroll_motion.cpp
     src/core/scroll_overlays.cpp

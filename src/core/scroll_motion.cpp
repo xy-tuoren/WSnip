@@ -222,10 +222,10 @@ bool distinct_moving_rows(const ContextRows& upper, const ContextRows& lower, Re
            moving_strip(upper, lower, {overlap.right - width, overlap.top, overlap.right, overlap.bottom}, overlap, distance);
 }
 
-bool follows_illustration(const ContextRows& upper, const ContextRows& lower, Rect overlap, int distance) {
+Rect moving_illustration(const ContextRows& upper, const ContextRows& lower, Rect overlap, int distance) {
     if (upper.bounds() != lower.bounds() || upper.height() > ContextKeyCache::max_rows ||
         overlap.height() < 48 || overlap.width() < 96 || distance <= 0 || overlap.top < distance ||
-        intersect(overlap, upper.bounds()) != overlap) return false;
+        intersect(overlap, upper.bounds()) != overlap) return {};
     Rect patch{overlap.right, overlap.bottom, overlap.left, overlap.top};
     const int minimum = std::max(24, overlap.width() / 8);
     const auto bytes = static_cast<size_t>(overlap.width()) * sizeof(uint32_t);
@@ -235,37 +235,38 @@ bool follows_illustration(const ContextRows& upper, const ContextRows& lower, Re
         if (!std::memcmp(a + overlap.left, b + overlap.left, bytes)) continue;
         // Refuse scattered edits, including a conflicting text pixel outside
         // the rectangle. Every pixel in either remaining side strip matches.
-        if (!patch.empty() && patch.bottom != y) return false;
+        if (!patch.empty() && patch.bottom != y) return {};
         int left = overlap.left, right = overlap.right;
         while (a[left] == b[left]) ++left;
         while (a[right - 1] == b[right - 1]) --right;
-        if (right - left < minimum) return false;
+        if (right - left < minimum) return {};
         // Do not stretch a box around an unrelated glyph beside a picture.
         // Check a short run on each edge, then sample across its interior.
         const int edge = std::clamp((right - left) / 32, 3, 8);
         for (int i = 1; i < edge; ++i)
-            if (a[left + i] == b[left + i] || a[right - i - 1] == b[right - i - 1]) return false;
+            if (a[left + i] == b[left + i] || a[right - i - 1] == b[right - i - 1]) return {};
         patch.left = std::min(patch.left, left);
         patch.right = std::max(patch.right, right);
-        if (patch.left - overlap.left < 16 && overlap.right - patch.right < 16) return false;
+        if (patch.left - overlap.left < 16 && overlap.right - patch.right < 16) return {};
         patch.top = std::min(patch.top, y);
         patch.bottom = y + 1;
         int changed = 0, gap = 0;
         for (int i = 0; i < 16; ++i) {
             const int x = left + (2 * i + 1) * (right - left) / 32;
             gap = a[x] == b[x] ? gap + 1 : 0;
-            if (gap >= 4) return false;
+            if (gap >= 4) return {};
             changed += gap == 0;
         }
-        if (changed < 8) return false;
+        if (changed < 8) return {};
     }
-    if (patch.height() < 8) return false;
-    return moving_strip(upper, lower, {overlap.left, overlap.top, patch.left, overlap.bottom}, patch, distance) ||
-           moving_strip(upper, lower, {patch.right, overlap.top, overlap.right, overlap.bottom}, patch, distance);
+    if (patch.height() < 8) return {};
+    if (moving_strip(upper, lower, {overlap.left, overlap.top, patch.left, overlap.bottom}, patch, distance) ||
+        moving_strip(upper, lower, {patch.right, overlap.top, overlap.right, overlap.bottom}, patch, distance)) return patch;
+    return {};
 }
 
 std::optional<int> illustrated_step(const ContextRows& anchor, const ContextRows& incoming,
-                                   PanelInsets panels, int previous_step) {
+                                   PanelInsets panels, int previous_step, Rect* illustration) {
     const int w = anchor.width(), h = anchor.height();
     if (incoming.bounds() != anchor.bounds() || !previous_step || h < 160 || h > ContextKeyCache::max_rows ||
         panels.left < 0 || panels.right < 0 || panels.left + panels.right >= w / 2) return {};
@@ -282,8 +283,13 @@ std::optional<int> illustrated_step(const ContextRows& anchor, const ContextRows
     if (distance > step_limit(h)) return {};
     const auto& upper = step > 0 ? anchor : incoming;
     const auto& lower = step > 0 ? incoming : anchor;
-    if (follows_illustration(upper, lower, {panels.left, distance, right, h}, distance)) return step;
-    return {};
+    const auto patch = moving_illustration(upper, lower, {panels.left, distance, right, h}, distance);
+    if (patch.empty()) return {};
+    // To repaint an old strip, see the inner edge of the picture. A
+    // partial frame could otherwise move the seam farther into the article.
+    if (illustration && (step > 0 ? patch.top > distance : patch.bottom < h))
+        *illustration = patch.offset(0, -std::max(0, step));
+    return step;
 }
 
 // A previous wheel step is a cheap hypothesis for steady motion. Compare

@@ -496,6 +496,8 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
     PanelInsets panels;
     PanelColors background{};
     bool witnessed = disjoint || motion.touches_selection;
+    Rect illustration{};
+    bool use_previous_picture = false;
     if (known.left || known.right || !matches(0, w)) {
         // Only pixels between the horizontal bars can belong to a directory.
         // Require that full strip to be stationary, including the join.
@@ -504,8 +506,17 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
         const auto right = fixed_directory(anchor, incoming, body, top, bottom, known.right, true, &background[1]);
         if (!left || !right || (*left + *right) * 2 >= w) return {};
         const bool exact = matches(*left, w - *right);
-        if (!exact && (!motion.spans_overlap || !motion.spans_article ||
-            !follows_illustration(upper, lower, {*left, begin, w - *right, end}, distance))) return {};
+        if (!exact) {
+            if (!motion.spans_overlap || !motion.spans_article) return {};
+            const auto patch = moving_illustration(upper, lower, {*left, begin, w - *right, end}, distance);
+            if (patch.empty()) return {};
+            const bool inner = dy > 0 ? patch.top > begin : patch.bottom < end;
+            const bool outer = dy > 0 ? patch.bottom < end : patch.top > begin;
+            if (inner || outer) {
+                illustration = patch.offset(0, -previous.selection.top - std::max(0, dy));
+                use_previous_picture = !inner;
+            }
+        }
         // A line of text can look like a header when the first step is small.
         // A bar which repainted (e.g. a translucent toolbar) still needs a
         // visible divider in both views. Its edge must not move with the text.
@@ -541,6 +552,8 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
         !distinct_moving_rows(upper, lower, {panels.left, begin, w - panels.right, end}, distance))) return {};
     ContextTravel result{dy, panels, context_gap(anchor, incoming, body, dy, last), {}};
     result.background = background;
+    result.illustration = illustration;
+    result.use_previous_picture = use_previous_picture;
     return result;
 }
 

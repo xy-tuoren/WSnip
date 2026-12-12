@@ -20,12 +20,12 @@ std::optional<int> continued_margin_step(const ContextRows& prior, const Context
 
 // A single changing illustration can interrupt an otherwise exact overlap.
 // Require moving text beside the illustration, in addition to window-wide evidence.
-bool follows_illustration(const ContextRows& upper, const ContextRows& lower, Rect overlap, int distance);
+Rect moving_illustration(const ContextRows& upper, const ContextRows& lower, Rect overlap, int distance);
 
 // A full selection has no surrounding context. Check both fixed margins
 // and moving article pixels before continuing past a changed illustration.
 std::optional<int> illustrated_step(const ContextRows& anchor, const ContextRows& incoming,
-                                   PanelInsets panels, int previous_step);
+                                   PanelInsets panels, int previous_step, Rect* illustration = nullptr);
 
 bool distinct_moving_rows(const ContextRows& upper, const ContextRows& lower, Rect overlap, int distance);
 

@@ -300,6 +300,42 @@ void run_edge_fling(HWND window, Article& article, Point origin, bool near_botto
     article.custom_frame = {};
 }
 
+void run_animated_fling(HWND window, Article& article, Point origin) {
+    constexpr int step = 196;
+    constexpr Rect crop{0, 220, width, 340}, video{44, 270, width - 16, 424};
+    const auto selection = crop.offset(origin.x, origin.y);
+    const auto page = scroll_fixture::test_texture(width, height + step);
+    const auto paint = [=](Image& image, int y0, int phase) {
+        for (int y = video.top; y < video.bottom; ++y)
+            std::fill_n(image.row(y - y0) + video.left, video.width(), phase ? 0xff4488bbu : 0xffb03344u);
+    };
+    article.custom_frame = [=](int offset) {
+        auto view = page.crop({0, offset, width, height + offset});
+        paint(view, offset, offset);
+        return view;
+    };
+    article.custom_scroll_end = step;
+    Preferences prefs;
+    prefs.language = Language::English;
+    for (const int end : {step, 0}) {
+        article.position = step - end;
+        repaint(window);
+        LongShot shot(window, selection, prefs);
+        const auto undo = open_capture(shot).second;
+        move_to(window, article, end);
+        require(await([&] { return IsWindowEnabled(undo) && shot.viewport_position() == 2 * end - step; }, 2200),
+                "join disjoint selections across the moving illustration");
+        const auto result = pin(shot, article, selection);
+        auto expected = page.crop({0, crop.top, width, crop.bottom + step});
+        paint(expected, crop.top, end);
+        require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
+                "pin one phase of the illustration together with every surrounding pixel");
+        std::printf("Animation across a %d px gap, %s: %d x %d, zero differing pixels\n",
+                    step - crop.height(), end ? "down" : "up", result.width(), result.height());
+    }
+    article.custom_frame = {};
+}
+
 void run_fixed_bar_flings(HWND window, Article& article, Point origin) {
     Preferences prefs;
     prefs.language = Language::English;
@@ -1217,6 +1253,7 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--edge-fling") {
             for (bool near_bottom : {true, false}) run_edge_fling(window, article, {x, y}, near_bottom);
             run_fixed_bar_flings(window, article, {x, y});
+            run_animated_fling(window, article, {x, y});
         } else if (argc == 2 && std::string_view(argv[1]) == "--split-page") {
             for (bool horizontal : {false, true}) for (bool reconnect : {false, true})
                 run_split_page(window, article, {x, y}, horizontal, reconnect);

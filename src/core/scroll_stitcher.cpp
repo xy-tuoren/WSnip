@@ -157,10 +157,14 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::C
     } else if (!next && motion_ && !previous_is_reconstructed_ && !fragment_ && floating_overlays_.empty() &&
                obscured_.empty() && position_ == (motion_ > 0 ? span_.last : span_.first)) {
         const Rect body{0, fixed_.top, width_, height_ - fixed_.bottom};
-        if (const auto step = scroll_detail::illustrated_step({previous_->image, body}, {current.image, body}, insets, motion_)) {
+        Rect patch{};
+        if (const auto step = scroll_detail::illustrated_step({previous_->image, body}, {current.image, body},
+                                                               insets, motion_, &patch)) {
             if (exceeds_limit(position_ + *step)) return ScrollStep::Limit;
             lost_.reset();
-            return commit(std::move(current), position_ + *step, nullptr, nullptr, capture);
+            scroll_detail::ContextTravel travel{*step, {}, {}, {}};
+            travel.illustration = patch.offset(0, body.top);
+            return commit(std::move(current), position_ + *step, nullptr, &travel, capture);
         }
     } else if (next && next->displacement && (lost_ || std::abs(next->displacement) * 2 > height_)) {
         const auto proposed = next->displacement;
@@ -312,13 +316,14 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
                         strips_, boundary);
     }
     if (extends) {
-        // Old directory copies share their pixels until the sidebar in the first viewport changes.
-        constexpr size_t panel_undo_budget = 16 * 1024 * 1024;
+        // Save only the overwritten pixels. Directory and animation repairs
+        // share one undo budget, independent of the number of captured rows.
+        repair_illustration(frame, offset, travel, capture, alignment && visible_top == body_start);
         auto& saved = undo_.back();
-        saved.retained_panel_bytes = panels_.replaced_head_bytes(saved.panels);
-        undo_panel_bytes_ += saved.retained_panel_bytes;
-        while (undo_.size() > 100 || (undo_.size() > 1 && undo_panel_bytes_ > panel_undo_budget)) {
-            undo_panel_bytes_ -= undo_.front().retained_panel_bytes;
+        saved.retained_bytes = panels_.replaced_head_bytes(saved.panels) + saved.previous_picture.pixels().size_bytes();
+        undo_pixel_bytes_ += saved.retained_bytes;
+        while (undo_.size() > 100 || (undo_.size() > 1 && undo_pixel_bytes_ > undo_pixel_budget)) {
+            undo_pixel_bytes_ -= undo_.front().retained_bytes;
             undo_.pop_front();
         }
     }
@@ -564,8 +569,9 @@ bool ScrollStitcher::undo() {
     if (retained_span.last != span_.last) reached_end_ = {};
     span_ = retained_span;
     last_extension_ = undo_.back().edge;
+    restore_illustration(undo_.back());
     panels_.restore(std::move(undo_.back().panels));
-    undo_panel_bytes_ -= undo_.back().retained_panel_bytes;
+    undo_pixel_bytes_ -= undo_.back().retained_bytes;
     undo_.pop_back();
     retain_body_span();
     floating_overlays_.clear();

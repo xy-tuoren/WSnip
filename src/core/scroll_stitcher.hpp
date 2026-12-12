@@ -75,7 +75,9 @@ private:
         Span span;
         scroll_detail::ScrollPanels::Snapshot panels;
         ScrollEdge edge;
-        size_t retained_panel_bytes{};
+        size_t retained_bytes{};
+        Point picture_origin{};
+        Image previous_picture{};
     };
     struct CapturedStrip { int offset; Rect added; };
     struct RepairFrame {
@@ -112,6 +114,11 @@ private:
     const uint32_t* output_row(int y) const;
     std::array<scroll_detail::ScrollPanels::Row, 2> output_panels(int y) const;
     void crop_body(int first, int end);
+    static constexpr size_t undo_pixel_budget = 16 * 1024 * 1024;
+    void repair_illustration(const Frame& frame, int offset, const scroll_detail::ContextTravel* travel,
+                             const Image* capture, bool aligned);
+    void repaint_illustration(Rect area, const Image& source, int source_top, int offset, bool keep_previous);
+    void restore_illustration(const UndoStep& step);
     void repair_overlap(const Frame& current, int offset, int visible_top);
     void remember_strip(int offset, int top, int bottom);
     void repair_floating_overlays(const Frame& current, int offset, int visible_top);
@@ -139,7 +146,7 @@ private:
     Image footer_;
     scroll_detail::ScrollPanels panels_;
     std::deque<UndoStep> undo_;
-    size_t undo_panel_bytes_{};
+    size_t undo_pixel_bytes_{};
     std::deque<CapturedStrip> recent_strips_;
     std::vector<Rect> floating_overlays_;
     std::vector<Rect> obscured_;

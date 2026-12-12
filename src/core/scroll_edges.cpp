@@ -169,7 +169,8 @@ void ScrollStitcher::trim_rebound(ScrollEdge edge) {
     while (!undo_.empty()) {
         const auto& saved = undo_.back();
         if (start ? saved.span.first > position_ : saved.span.last < position_) break;
-        undo_panel_bytes_ -= saved.retained_panel_bytes;
+        restore_illustration(saved);
+        undo_pixel_bytes_ -= saved.retained_bytes;
         undo_.pop_back();
     }
     undo_context_.reset();
