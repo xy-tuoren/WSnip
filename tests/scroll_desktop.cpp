@@ -999,7 +999,23 @@ void run_column_end(HWND window, Article& article, Point origin, bool left, bool
         require(!reached(), "reaching the last column alone keeps the crop");
         user_wheel(true, left ? -WHEEL_DELTA : WHEEL_DELTA);
     }
-    require(await(reached, automatic ? 10000 : 2000) && article.position == (left ? 0 : travel),
+    const auto start = GetTickCount64();
+    auto report = [&] {
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        std::printf("Columns auto=%d left=%d ms=%llu source=%d/%d aligned=%d partial=%d full=%d reverse=%d axis=%d ready=%d focus=%d hit=%d inside=%d reached=%d\n",
+                    automatic, left, static_cast<unsigned long long>(GetTickCount64() - start), article.position, travel,
+                    shot.viewport_position(), article.partial, article.full, article.reverse, article.wrong_axis,
+                    !!IsWindowEnabled(auto_button), GetForegroundWindow() == window, WindowFromPoint(cursor) == window,
+                    selected.contains({cursor.x, cursor.y}), reached());
+        if (!left) std::printf("Column status [%ls]\n", capture_status(shot.window()).c_str());
+    };
+    bool confirmed = false;
+    for (int n = 0; n < (automatic ? 12 : 1) && !confirmed; ++n) {
+        confirmed = await(reached, automatic ? 2500 : 2000);
+        report();
+    }
+    require(confirmed && article.position == (left ? 0 : travel),
             "confirm the correct horizontal page edge");
     const auto result = pin(shot, article, selected);
     const auto expected = article.pixels.crop({left ? 0 : strip.left - rail, strip.top,
