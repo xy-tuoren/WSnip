@@ -336,4 +336,43 @@ int outer_bar(const ContextRows& a, const ContextRows& b, const MotionEvidence& 
     return divider;
 }
 
+// A full-width bar outside a shallow selection can mask most of the
+// apparent overlap. The untrimmed motion alone cannot authorize the jump.
+// Both known directories must stay fixed, including their visible tails.
+std::optional<ContextTravel> past_outer_bar(const ContextView& previous, const ContextRows& next,
+                                            const MotionEvidence& motion, PanelInsets panels) {
+    const auto& prior = previous.image;
+    const auto crop = previous.selection;
+    const int w = prior.width(), h = prior.height();
+    if (!motion.dy || !motion.touches_selection || !motion.spans_article || motion.spans_overlap ||
+        prior.bounds() != next.bounds() || h > ContextKeyCache::max_rows || crop.empty() ||
+        intersect(prior.bounds(), crop) != crop || panels.left <= 0 || panels.right <= 0 ||
+        panels.left + panels.right >= w / 2 || *motion.dy <= -h || *motion.dy >= h) return {};
+    const int dy = *motion.dy, distance = std::abs(dy);
+    if (distance < crop.height()) return {};
+    const int top = outer_bar(prior, next, motion, panels, crop.top, false);
+    const int end = h - outer_bar(prior, next, motion, panels, h - crop.bottom, true);
+    if ((!top && end == h) || end - top - distance < std::max(96, crop.height() / 2)) return {};
+    const int left = panels.left, right = w - panels.right;
+    for (int y = top; y < end; ++y) {
+        const auto* a = prior.row(y);
+        const auto* b = next.row(y);
+        if (!std::equal(a, a + left, b) || !std::equal(a + right, a + w, b + right)) return {};
+    }
+    const auto trim = [&](const ContextRows& image) {
+        return ContextRows(image.source, {0, image.top + top, w, image.top + end});
+    };
+    const auto a = trim(prior), b = trim(next);
+    const auto& upper = dy > 0 ? a : b;
+    const auto& lower = dy > 0 ? b : a;
+    for (int y = distance; y < a.height(); ++y) {
+        const auto* row = upper.row(y);
+        if (!std::equal(row + left, row + right, lower.row(y - distance) + left)) return {};
+    }
+    const auto check = measure_motion(a, b, crop.offset(0, -top));
+    if (check.dy != motion.dy || !check.spans_overlap || !check.spans_article || !check.touches_selection ||
+        !moving_article_sides(a, b, left, right, 0, dy)) return {};
+    return ContextTravel{dy, panels, context_gap(prior, next, crop, dy, end), {}};
+}
+
 } // namespace wsnip::scroll_detail

@@ -1,5 +1,6 @@
 #include "core/scroll_stitcher.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
+#include "scroll_reflow_fixture.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -411,6 +412,66 @@ void verify_footer_evidence() {
             throw std::runtime_error("require independent motion and intact footer evidence " + std::to_string(fault));
     }
 }
+
+void verify_fling_past_outer_bar() {
+    using namespace scroll_detail;
+    constexpr int width = 400, height = 800, side = 80, bottom = 666, jump = 513, end = jump + 36;
+    const auto text = scroll_fixture::wrapped_text(width, height + end, 6723);
+    const auto directory = scroll_fixture::wrapped_text(width, height, 599);
+    const auto frame = [&](int offset, bool above) {
+        auto image = text.crop({0, offset, width, height + offset});
+        for (int y = 0; y < height; ++y) {
+            const int index = above ? height - y - 1 : y;
+            if (index < bottom) {
+                std::copy_n(directory.row(y), side, image.row(y));
+                std::copy_n(directory.row(y) + width - side, side, image.row(y) + width - side);
+            } else if (index < bottom + 2) std::fill_n(image.row(y), width, 0xffaaaaaa);
+            else std::copy_n(directory.row(y), width, image.row(y));
+        }
+        return image;
+    };
+    for (bool above : {false, true}) for (int sign : {1, -1}) {
+        const Rect box = above ? Rect{0, 608, width, 728} : Rect{0, 72, width, 192};
+        const int origin = sign > 0 ? 0 : end;
+        const auto at = [&](int distance) { return frame(origin + sign * distance, above); };
+        const auto old = at(36), next = at(end);
+        const auto motion = measure_motion(old, next, box);
+        const ContextView prior{old, box, 36 * sign};
+        const PanelInsets sides{side, side};
+        insist(motion.dy == jump * sign && motion.spans_article && !motion.spans_overlap,
+               "a fixed outer bar covers part of the apparent overlap");
+        const auto travel = past_outer_bar(prior, next, motion, sides);
+        insist(travel && travel->gap.height() == jump - box.height(), "remeasure the article above or below its fixed bar");
+        for (int x : {side - 1, width / 2, width - side}) {
+            auto changed = next;
+            const int y = (above ? height - bottom : 0) + (sign < 0 ? jump : 0) + 70;
+            changed.row(y)[x] ^= 0x00808080;
+            insist(!past_outer_bar(prior, changed, motion, sides), "one wrong pixel in either directory or body vetoes the jump");
+        }
+        auto wrong = motion;
+        wrong.dy = sign * (jump - 1);
+        insist(!past_outer_bar(prior, next, wrong, sides) &&
+               !past_outer_bar(prior, next, motion, {side, 0}), "require both known panels and the same step");
+
+        for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+            ScrollStitcher stitch(axis);
+            const auto orient = [axis](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+            const auto feed = [&](int d) { return stitch.ingest_capture(orient(at(d)), scroll_axes(box, axis)); };
+            for (int d : {0, 18, 36}) feed(d);
+            const auto before = stitch.finish();
+            insist(feed(end) == ScrollStep::Extended && stitch.position() == sign * end,
+                   "recover a fast movement between the confirmed directories");
+            const auto result = orient(stitch.finish());
+            insist(result.height() == box.height() + end, "never add the outer bar to a short crop");
+            for (int y = 0; y < result.height(); ++y) {
+                const auto* source = text.row(box.top + y);
+                insist(std::equal(source + side, source + width - side, result.row(y) + side),
+                       "keep every article pixel through the gap");
+            }
+            insist(stitch.undo() && std::ranges::equal(stitch.finish().pixels(), before.pixels()), "undo the outer bar jump");
+        }
+    }
+}
 } // namespace
 
 void verify_scroll_navigation() {
@@ -420,4 +481,5 @@ void verify_scroll_navigation() {
     verify_dense_menu_fill();
     verify_menu_footer();
     verify_footer_evidence();
+    verify_fling_past_outer_bar();
 }
