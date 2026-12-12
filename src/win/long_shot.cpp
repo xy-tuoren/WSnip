@@ -2,6 +2,7 @@
 #include "win/messages.hpp"
 
 #include <dwmapi.h>
+#include <cstdio>
 
 namespace wsnip::win {
 namespace {
@@ -579,6 +580,9 @@ LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
             if (GetAncestor(target, GA_ROOT) == owner->source_window_ || GetAncestor(target, GA_ROOTOWNER) == owner->source_window_) {
                 // Stop before the next timer tick. The original event still goes to the source.
                 const auto now = GetTickCount64();
+#ifdef WSNIP_QA_LAYOUT
+                if (owner->auto_pilot_) std::printf("Manual hook t%llu dx%d horizontal%d\n", now, delta, horizontal);
+#endif
                 owner->take_over(now);
                 if (horizontal == (owner->axis_ == ScrollAxis::Horizontal)) {
                     const bool unmodified = GetAsyncKeyState(VK_CONTROL) >= 0 && GetAsyncKeyState(VK_SHIFT) >= 0 &&
@@ -677,6 +681,10 @@ void LongShot::auto_scroll() {
     input.mi.mouseData = static_cast<DWORD>(vertical ? -delta : delta);
     if (SendInput(1, &input, sizeof(input)) == 1) {
         last_auto_wheel_ = GetTickCount64();
+#ifdef WSNIP_QA_LAYOUT
+        if (std::abs(delta) >= 50 || viewport_position_ >= 398)
+            std::printf("Auto t%llu pos%d send%d\n", last_auto_wheel_, viewport_position_, delta);
+#endif
     } else {
         stop_auto();
         auto_end_ = AutoScrollEnd::InputUnavailable;

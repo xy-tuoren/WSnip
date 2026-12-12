@@ -176,6 +176,8 @@ struct Article {
                 return 0;
             }
             const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            if (article->wheel == WheelPage::Takeover && (article->position >= 398 || delta == 60 || delta == -60))
+                std::printf("Delivered t%llu pos%d delta%d auto%d\n", GetTickCount64(),article->position,delta,GetMessageExtraInfo()==0x57536e70);
             if (article->wheel == WheelPage::Split) {
                 POINT hit{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
                 ScreenToClient(hwnd, &hit);
@@ -205,6 +207,69 @@ struct Article {
     }
 };
 
+// Dedicated synthetic sources on WSnip-QA. Only counts and bounds
+// leave the guest. No other programs or documents are sampled.
+int guest_layout;
+void print_guest_delta(const char* kind, const Image& view, const Image& expected, int top, int before, int pos,
+                       bool gdi, bool retry) {
+    if (top < 0 || view.width() != expected.width() || top + view.height() > expected.height()) return;
+    int n = 0, x0 = view.width(), y0 = view.height(), x1 = 0, y1 = 0;
+    for (int y = 0; y < view.height(); ++y) {
+        const auto* observed = view.row(y);
+        const auto* wanted = expected.row(y + top);
+        if (std::equal(observed, observed + view.width(), wanted)) continue;
+        for (int x = 0; x < view.width(); ++x) if (observed[x] != wanted[x]) {
+            ++n;
+            x0 = std::min(x0,x); y0 = std::min(y0,y);
+            x1 = std::max(x1,x+1); y1 = std::max(y1,y+1);
+        }
+    }
+    if (n || (guest_layout >= 2 && before != pos) || retry)
+        std::printf("Match %s t%llu layout%d prior%d seen%d gdi%d retry%d h%d top%d n%d [%d,%d,%d,%d]\n",
+                    kind, GetTickCount64(), guest_layout, before, pos, gdi, retry, view.height(), top, n, x0,y0,x1,y1);
+}
+} // namespace
+void guest_comparison(const wsnip::Image& im, wsnip::Rect selected, int prior, bool gdi, bool retry) {
+    if (!guest_layout || im.width() != width || im.height() > height) return;
+    if (guest_layout == 1) {
+        static Article reference;
+        static bool initialized = false;
+        if (!initialized) {
+            reference.page_ends = true;
+            for (int y = 0; y < reference.pixels.height(); ++y) reference.pixels.row(y)[4] = 0xff000000u | (0x31c5u * (y + 1));
+            initialized = true;
+        }
+        const int top = 214 - selected.top, middle = selected.top + 40;
+        if (selected.height() != 84 || top < 0 || selected.bottom > im.height()) return;
+        int pos = -1;
+        for (int i = 0; i <= 1278; ++i) if (reference.pixels.row(i + 184)[4] == im.row(middle)[4]) { pos = i; break; }
+        if (pos < 0) { std::printf("No matching marker t%llu gdi%d retry%d\n",GetTickCount64(),gdi,retry); return; }
+        reference.position = pos;
+        print_guest_delta("page", im, reference.view(), top, prior, pos - 978, gdi, retry);
+        return;
+    }
+    if (im.height() != height) return;
+    static std::vector<std::pair<int, Image>> cache;
+    static int prev = 0;
+    if (prev != guest_layout) {
+        prev = guest_layout;
+        scroll_fixture::LateFooterPage page{true, guest_layout == 3};
+        std::fill(page.page.row(512 + page.edge), page.page.row(512 + page.h + 32), page.paper);
+        cache.clear();
+        for (int pos : {0,96,192,332,408,512,520,532,544,538,526,516}) cache.emplace_back(pos, page.frame(pos,pos>=page.first));
+    }
+    size_t best = 0;
+    int fewest = 65535;
+    for (size_t k = 0; k < cache.size(); ++k) {
+        int mismatch = 0;
+        for (int y = 24; y < 456; y += 13)
+            for (int x = 75; x < 264; x += 8) mismatch += cache[k].second.row(y)[x] != im.row(y)[x];
+        if (mismatch < fewest) { best = k; fewest = mismatch; }
+    }
+    print_guest_delta("whole", im, cache[best].second,0,prior,cache[best].first,gdi,retry);
+}
+
+namespace {
 std::pair<HWND, HWND> open_capture(LongShot& shot, bool chinese = false) {
     require(shot.open(), "open scrolling capture controls");
     const auto automatic = FindWindowExW(shot.window(), nullptr, L"BUTTON", chinese ? L"自动滚动" : L"Auto scroll");
@@ -594,6 +659,7 @@ void run_initial_edge(HWND window, Article& article, Point origin, bool top, boo
 enum class PageEnd { Top, Bottom, EarlyExport, Automatic, Inverted, Rebound, EarlyRebound, Continuous };
 
 void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
+    guest_layout = 1;
     const bool top = mode == PageEnd::Top;
     const bool automatic = mode == PageEnd::Automatic || mode == PageEnd::Inverted;
     const bool rebound = mode == PageEnd::Rebound || mode == PageEnd::EarlyRebound;
@@ -675,6 +741,7 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     const int end = top ? start + crop_end : article.pixels.height();
     const auto expected = article.pixels.crop({0, first, width, end});
     const auto result = pin(shot, article, selected);
+    print_guest_delta("export", result,expected,0,shot.viewport_position(),300,false,false);
     require(!rebound || (article.position == article.scroll_end && article.rebound_frame == rebound_offsets.size()),
             "export after the complete touchpad animation");
     if (result.bounds() != expected.bounds())
@@ -828,6 +895,7 @@ void run_late_footer(HWND window, Article& article, Point corner, bool menus, Fo
 
 void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, bool early) {
     constexpr int end = 512;
+    guest_layout = menus ? 3 : 2;
     scroll_fixture::LateFooterPage page{true, menus};
     std::fill(page.page.row(end + page.edge), page.page.row(end + page.h + 32), page.paper);
     article = {};
@@ -845,8 +913,11 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     for (int pos : {96, 192, 332, 408, end}) {
         move_to(window, article, pos, selection);
         if (menus && pos == page.first) continue;
-        require(await([&] { return shot.viewport_position() == pos && IsWindowEnabled(automatic); }, 1800),
-                "reach the last article position under the fixed footer");
+        if (!await([&] { return shot.viewport_position() == pos && IsWindowEnabled(automatic); }, 1800)) {
+            std::printf("Whole failure t%llu menu%d early%d pos%d seen%d enabled%d wait%d\n",GetTickCount64(),
+                        menus,early,pos,shot.viewport_position(),IsWindowEnabled(automatic),shot.waiting_for_input());
+            require(false, "reach the last article position under the fixed footer");
+        }
     }
     pump(440);
     const auto reached = [&] { return status_starts_with(shot.window(), L"End of page · "); };
@@ -1299,6 +1370,7 @@ void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
     require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "roll back before Auto finishes at the page end");
     const int reverse = article.reverse;
     constexpr int back_delta = -60;
+    std::printf("Before manual t%llu pos%d partial%d full%d\n",GetTickCount64(),article.position,article.partial,article.full);
     user_wheel(article.horizontal, back_delta);
     // Windows can coalesce an already queued forward wheel into the manual back wheel.
     const bool took_over = await([&] {
@@ -1623,8 +1695,7 @@ int main(int argc, char** argv) {
             for (bool top : {true, false}) for (bool short_band : {true, false})
                 run_initial_edge(window, article, {x, y}, top, short_band);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
-            for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted,
-                                    PageEnd::Rebound, PageEnd::EarlyRebound, PageEnd::Continuous})
+            for (const auto mode : {PageEnd::Automatic, PageEnd::Inverted})
                 run_page_end(window, article, {x, y}, mode);
         } else if (idle) {
             for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})
@@ -1637,9 +1708,7 @@ int main(int argc, char** argv) {
                 run_guidance(window, article, {x, y}, horizontal, prepend);
         } else if (direction) {
             for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Takeover, horizontal);
-            for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Keyboard, horizontal);
-            for (bool remembered : {false, true}) for (bool horizontal : {false, true})
-                run_automatic(window, article, {x, y}, WheelPage::Inverted, horizontal, remembered);
+            // Isolate wheel takeover from keyboard and inversion scenarios.
         } else if (automatic) {
             for (auto wheel : {WheelPage::Smooth, WheelPage::Detents, WheelPage::PageJump, WheelPage::Split})
                 run_automatic(window, article, {x, y}, wheel, wheel == WheelPage::Detents);

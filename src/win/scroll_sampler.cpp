@@ -8,6 +8,9 @@
 #include <cstring>
 #include <utility>
 
+#ifdef WSNIP_QA_LAYOUT
+void guest_comparison(const wsnip::Image&, wsnip::Rect, int, bool, bool);
+#endif
 namespace wsnip::win {
 namespace {
 using namespace std::chrono_literals;
@@ -310,6 +313,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         auto sample = !export_now || !has_frame || verify_export_edge || retry
             ? source->sample(frame, recheck || resized || !has_frame || verify_export_edge || (wait_for_scroll && undo_frame.empty()))
             : FrameState::Unchanged;
+#ifdef WSNIP_QA_LAYOUT
+        if (sample == FrameState::Changed)
+            guest_comparison(frame, selected, stitch.position(), source->last_from_gdi(), false);
+#endif
         if (sample == FrameState::Changed && has_frame && !wait_for_scroll &&
             (active_at_start || activity_.active() || push || verify_export_edge || retry) &&
             stitch.needs_border_resample(frame, selected)) {
@@ -319,6 +326,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             frame = {};
             DwmFlush();
             sample = source->sample(frame, true);
+#ifdef WSNIP_QA_LAYOUT
+            if (sample == FrameState::Changed)
+                guest_comparison(frame, selected, stitch.position(), source->last_from_gdi(), true);
+#endif
             if (sample == FrameState::Changed && stitch.mixed_scroll_positions(frame, selected)) {
                 // Preserve the last verified canvas and the pending gesture
                 // for one more read. A persistent split cannot supply pixels
