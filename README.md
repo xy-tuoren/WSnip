@@ -4,11 +4,13 @@
 
 ## 运行
 
-测试版在仓库的 **Actions › Windows**，文件为 `WSnip-windows-x64` 或 `WSnip-windows-ARM64`。正式版发布后可从 GitHub Releases 下载。选对系统架构，解压后运行 `WSnip.exe`。运行后可从任务栏通知区域打开设置或发起截图。需要 Windows 11。
+WSnip 需要 Windows 11。在「设置 → 系统 → 系统信息」查看系统类型，下载对应的 x64 或 ARM64 便携 ZIP，解压后运行 `WSnip.exe`。试用版尚未签名，下载页提供 SHA-256 校验值。[下载便携试用版](https://github.com/xy-tuoren/WSnip/releases/tag/v0.1.0-preview.1)
 
 按 `Ctrl+Alt+A` 框选，`Enter` 复制，`Esc` 返回。`Ctrl+Alt+T` 把选区贴在桌面。
 
-`24ddda2` 的 x64 和 ARM64 便携 ZIP 分别为 1.86 MiB 和 1.73 MiB。托盘待机 24 秒后，Windows 10 x64 的私有工作集为 1.42 MiB、总工作集为 9.65 MiB。Windows 11 ARM64 分别为 1.18 MiB 和 12.41 MiB。两台测试机的进程 CPU 时间在待机采样期间均无增量。[双架构试用包（24ddda2）](https://github.com/xy-tuoren/WSnip/actions/runs/48902782126) · [构建与实测](docs/parity.md#24ddda2-的试用包和托盘占用)
+试用版的 x64 和 ARM64 ZIP 分别为 1.86 MiB 和 1.73 MiB。两种架构各通过 17 项常规测试。Windows 11 ARM64 已通过 22 项前台测试，Windows 11 x64 的前台验证仍在进行。
+
+同一试用版托盘待机 24 秒后，Windows 11 ARM64 的私有工作集为 1.19 MiB、总工作集为 12.47 MiB。Windows 10 x64 补测分别为 1.44 MiB 和 9.66 MiB。两边进程 CPU 时间在待机采样期间均无增量。[构建与实测](docs/parity.md#首个便携试用版)
 
 ### 命令行与 URL 唤起
 

@@ -325,6 +325,14 @@ x64 和 ARM64 各通过 17 项常规测试。ZIP 分别为 1.86 MiB 和 1.73 MiB
 
 首轮压力夹具找到选区窗口时，窗口可能还未显示。等待窗口可见且实际命中拖选起点后改用 `SendInput` 补测，15 次都完成拖选并进入长截图会话。
 
+### 首个便携试用版
+
+`v0.1.0-preview.1` 由 `c695e0e` 的同一轮构建发布。x64 和 ARM64 ZIP 分别为 1.86 MiB 和 1.73 MiB。已核对发布文件的 SHA-256、EXE 架构和附带许可证。两种架构各通过 17 项常规测试，另有 22 项前台测试在常规 CI 中按配置跳过。[下载试用版](https://github.com/xy-tuoren/WSnip/releases/tag/v0.1.0-preview.1) · [双架构构建](https://github.com/xy-tuoren/WSnip/actions/runs/48914634260)
+
+同一提交在 Windows 11 ARM64（26200）通过全部 22 项前台测试。在 SDR 测试桌面连续取 30 次 FP16 显示器帧及运行 8 次 FP16 录屏会话，进程句柄保持 173。Windows 10 x64 补测了发布包的命令行长截图和另存为，320 × 1290 的导出与原文档逐像素相同。[Windows 11 ARM64 前台回归](https://github.com/xy-tuoren/WSnip/actions/runs/48914634361)
+
+使用发布包测量 24 秒托盘待机。Windows 11 ARM64 的私有工作集为 1.19 MiB，总工作集为 12.47 MiB。Windows 10 x64（19045）分别为 1.44 MiB 和 9.66 MiB。两边的进程 CPU 累计时间均无增量。连续开关五次长截图选区再静置 30 秒，私有工作集分别为 2.29 MiB 和 3.06 MiB。[ARM64 待机记录](https://github.com/xy-tuoren/WSnip/actions/runs/48916116679)
+
 ### Windows 11 x64 虚拟机前台回归
 
 Windows 11 Enterprise Evaluation x64（26300）上的虚拟机前台测试使用提交 `2dbdee2` 的产品代码，22 项通过 19 项。独立窗口连抓 100 次，进程句柄保持 142，GDI 和 USER 句柄各保持 10。耗时中位数 269 ms，P95 为 331 ms。FP16 窗口颜色以及普通屏幕抓图通过像素校验。[x64 前台结果](https://github.com/xy-tuoren/WSnip/actions/runs/48901641766)
@@ -335,7 +343,7 @@ Windows 11 Enterprise Evaluation x64（26300）上的虚拟机前台测试使用
 
 将同一批 MSVC 测试程序拿到 Windows 10 x64（19045）的 Intel UHD 630 桌面运行。动态遮挡的七个用例均逐像素通过。纵向接管导出正确，横向回拨时未完成手动接管。隔离与默认桌面各通过 30 次 FP16 显示器取帧及 8 次 FP16 录屏会话，进程句柄数回到测试前水平。
 
-下一轮 Windows 11 x64 回归使用相同产品源码，运行全部 22 个前台用例。夹具在失败时额外记录滚轮到达低层钩子与源窗口的次数、贴图完成状态及 FP16 显示器会话是否能打开与读取。[完整复测](https://github.com/xy-tuoren/WSnip/actions/runs/48910387315)
+使用相同产品源码的完整复测中，拼图、控件探测、基础长截图三项通过。虚拟机在动态遮挡用例启动后重启，后续用例没有结果。新版测试脚本在检测到虚拟机重启时记录最后启动的用例。`c695e0e` 已在诊断分支启动复测。[重启日志](https://github.com/xy-tuoren/WSnip/actions/runs/48910387315) · [当前版本复测](https://github.com/xy-tuoren/WSnip/actions/runs/48915710738)
 
 Windows 10 x64（19045）用 `24ddda2` 的产品代码复测。动态遮挡用例的 7 个场景逐像素通过。FP16 显示器抓屏在隔离桌面和默认桌面均通过，两边各核对 30 次显示器取帧及 8 次录屏会话，句柄数回到基线。
 
