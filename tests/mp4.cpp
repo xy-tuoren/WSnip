@@ -177,6 +177,80 @@ void verify_original(const std::filesystem::path& path, RecordingFormat format, 
     require(file_bytes(destination.path) == file_bytes(path), "An untrimmed split must not re-encode the original");
 }
 
+// Drive the real-time sink without an audio device or a display. With a
+// stationary desktop the video encoder can wait for more frames while
+// WriteSample on the same worker waits for the audio queue to drain.
+void verify_stationary_recording(int fps) {
+    const ScratchFile file;
+    constexpr int seconds = 12;
+    constexpr int64_t change = 6 * media_second;
+    constexpr int64_t duration = seconds * media_second;
+    {
+        Mp4Writer movie;
+        check(movie.open(file.path, {320, 180}, fps, RecordingQuality::Standard, true), "Open live MP4");
+        check(movie.add(Image(320, 180, 0xff284e89), 0), "Start stationary recording");
+        std::array<int16_t, 1920 * audio_channels> tone{};
+        for (size_t i = 0; i < tone.size(); ++i) tone[i] = static_cast<int16_t>((int(i % 96) - 48) * 96);
+        int64_t cursor = 0;
+        for (int frame = 1; frame <= seconds * fps; ++frame) {
+            const auto now = frame * media_second / fps;
+            // The worker normally retains 80 ms of audio. Pausing drains
+            // those samples, and a delayed display can leave a much longer
+            // stretch to flush before the next video frame is available.
+            if (now > 7 * media_second && now < 11 * media_second) continue;
+            const auto until = audio_frame_at(now == change || now == duration ? now : now - media_second * 8 / 100);
+            while (cursor < until) {
+                const auto frames = std::min<int64_t>(1920, until - cursor);
+                check(movie.add_audio(std::span(tone).first(static_cast<size_t>(frames) * audio_channels), cursor),
+                      "Add live PCM while the desktop is unchanged");
+                cursor += frames;
+            }
+            if (now == change) check(movie.add(Image(320, 180, 0xffc44940), now), "Change frame after a hold");
+            else if (now < duration) check(movie.hold(now), "Hold a live frame");
+        }
+        check(movie.finish(duration), "Finish stationary recording");
+    }
+    Mp4ClipReader reader;
+    check(reader.open(file.path, true), "Open stationary recording");
+    constexpr auto tolerance = media_second / 10;
+    require(reader.info().audio && std::abs(reader.info().duration - duration) < tolerance, "Duration of a stationary recording");
+    int video = 0;
+    int64_t last = -1, audio_end = -1;
+    bool complete = false, changed = false;
+    std::array<bool, seconds> audible{};
+    ClipSample sample;
+    Image image;
+    std::vector<int16_t> pcm;
+    for (int i = 0; i < 1024; ++i) {
+        check(reader.read(sample, true), "Decode stationary recording");
+        if (sample.kind == ClipSample::Kind::End) { complete = true; break; }
+        if (sample.kind == ClipSample::Kind::Video) {
+            require(sample.time > last && (last < 0 ? sample.time == 0 : sample.time - last < media_second / 2),
+                    "Keep sparse, increasing H.264 timestamps during an audio flush");
+            check(reader.image(sample, image), "Read held pixels");
+            const auto pixel = image.row(90)[160];
+            const auto red = int((pixel >> 16) & 255), blue = int(pixel & 255);
+            if (red > blue + 45 && !changed) {
+                require(std::abs(sample.time - change) < media_second / 100, "Preserve the frame at the resume boundary");
+                changed = true;
+            }
+            require(changed ? red > blue + 45 : blue > red + 45, "Hold the original pixels until the display changes");
+            last = sample.time;
+            ++video;
+        } else if (sample.kind == ClipSample::Kind::Audio) {
+            check(reader.audio(sample, pcm), "Decode live AAC");
+            require(std::abs(sample.time - std::max<int64_t>(0, audio_end)) < tolerance, "Continuous AAC");
+            audio_end = sample.time + audio_media_time(static_cast<int64_t>(pcm.size() / audio_channels));
+            if (sample.time >= 0 && sample.time < duration &&
+                std::any_of(pcm.begin(), pcm.end(), [](int wave) { return std::abs(wave) > 256; }))
+                audible[static_cast<size_t>(sample.time / media_second)] = true;
+        }
+    }
+    require(std::all_of(audible.begin(), audible.end(), [](bool value) { return value; }), "Signal in every second of AAC");
+    require(complete && changed && video <= 4 * seconds + 3 && last >= duration - media_second / 2 &&
+            std::abs(audio_end - duration) < tolerance, "Sparse live H.264 and AAC reach the end of the recording");
+}
+
 void verify_trimmed_mp4(const std::filesystem::path& path, bool with_audio) {
     const ScratchFile destination;
     constexpr auto start = media_second / 4;
@@ -534,12 +608,17 @@ void verify_gif_trim() {
 int main() {
     try {
         const Apartment com;
+        for (int fps : {24, 30, 120}) {
+            std::cerr << "Record stationary desktop with audio at " << fps << " fps\n";
+            verify_stationary_recording(fps);
+        }
         for (const bool audio : {false, true}) {
             const ScratchFile file;
             std::cerr << (audio ? "Encode H.264 and AAC\n" : "Encode H.264\n");
             {
                 Mp4Writer movie;
-                check(movie.open(file.path, {192, 144}, 30, RecordingQuality::Standard, audio), "Open MP4 writer");
+                // The trim fixtures explicitly control all source timestamps.
+                check(movie.open(file.path, {192, 144}, 30, RecordingQuality::Standard, audio, false), "Open offline MP4 writer");
                 Image first(192, 144, 0xff284e89);
                 for (int y = 0; y < 40; ++y) std::fill_n(first.row(y) + 112, 80, 0xff208e22);
                 check(movie.add(first, 0), "Add first video sample");

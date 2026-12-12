@@ -8,6 +8,8 @@ WSnip 需要 Windows 11。在「设置 → 系统 → 系统信息」查看系�
 
 按 `Ctrl+Alt+A` 框选，`Enter` 复制，`Esc` 返回。`Ctrl+Alt+T` 把选区贴在桌面。
 
+如需长时间录制带声音的静止画面，请使用包含[录屏修复](docs/parity.md#带声音录制静止画面)的开发包。首个试用版在部分设备上可能卡在写入音频这一步。
+
 下文介绍当前开发版。诊断日志、横向页边补齐、跨屏缺口补拍和首次快滚的侧栏修复都在首个试用版之后加入。可从 [Windows 构建记录](https://github.com/xy-tuoren/WSnip/actions/workflows/windows.yml) 获取对应架构的开发包。[开发版实测](docs/parity.md#长截图与-windows-原生回归)
 
 试用版的 x64 和 ARM64 ZIP 分别为 1.86 MiB 和 1.73 MiB。两种架构各通过 17 项常规测试。Windows 11 ARM64 已通过 22 项前台测试，Windows 11 x64 的前台验证仍在进行。
