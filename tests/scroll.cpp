@@ -387,6 +387,38 @@ void edge_selection_later_fling() {
             std::copy_n(page.row(first + top + rows - repeated + y), w, page.row(first + jump + top + y));
         const Rect selection{0, top, w, top + rows};
         const auto frame = [&](int offset) { return page.crop({0, offset, w, offset + h}); };
+        // A fast first wheel can leave a repeated strip inside the selection
+        // while the surrounding pixels cannot confirm its proposed short overlap.
+        for (bool down : {false, true}) {
+            const int start = down ? first : first + jump;
+            const int end = down ? first + jump : first;
+            ScrollStitcher stitch;
+            const auto first_frame = frame(start);
+            require(stitch.ingest_capture(first_frame, selection) == ScrollStep::Started,
+                    "start an edge selection before the first wheel");
+            auto obstructed = article(w, h, 72419);
+            const auto moved = frame(end);
+            for (int y = selection.top; y < selection.bottom; ++y)
+                std::copy_n(moved.row(y), w, obstructed.row(y));
+            require(stitch.ingest_capture(std::move(obstructed), selection) == ScrollStep::LostOverlap &&
+                    stitch.position() == 0 && !stitch.can_undo(),
+                    "an unverified first long step cannot append repeated rows");
+            constexpr int repeated_step = 36;
+            auto lookalike = article(w, h, 72420);
+            for (int y = 0; y < rows - repeated_step; ++y) {
+                const int old_row = top + y + (down ? repeated_step : 0);
+                const int new_row = top + y + (down ? 0 : repeated_step);
+                std::copy_n(first_frame.row(old_row), w, lookalike.row(new_row));
+            }
+            require(stitch.ingest_capture(std::move(lookalike), selection) == ScrollStep::LostOverlap &&
+                    stitch.position() == 0 && !stitch.can_undo(),
+                    "a repeated strip cannot recover lost overlap without matching context");
+            check_image(stitch.finish(), first_frame.crop(selection), "keep the original pixels while overlap is unverified");
+            require(stitch.ingest_capture(moved, selection) == ScrollStep::Extended && stitch.position() == end - start,
+                    "correct context allows the first long step to recover");
+            check_image(stitch.finish(), page.crop({0, top + std::min(start, end), w, top + rows + std::max(start, end)}),
+                        "first edge fling recovers without the repeated strip");
+        }
         for (bool down : {false, true}) for (bool undo_first : {false, true}) {
             const int start = down ? 0 : first * 2 + jump;
             const int aligned = down ? first : first + jump;
