@@ -3,6 +3,7 @@
 #include "win/ocr_engine.hpp"
 #include "win/ocr_worker.hpp"
 #include "win/ocr_worker_detail.hpp"
+#include "win/worker_process.hpp"
 
 #include <array>
 #include <cstring>
@@ -50,17 +51,26 @@ bool response_round_trip() {
     return masks && masks->masks == source.masks && masks->text.lines.empty();
 }
 
-OwnedHandle running_child() {
+// In an isolated desktop the console host can also be a direct child.
+// The OCR worker always starts a second copy of this executable.
+bool find_worker(OwnedHandle& child) {
+    const auto executable = current_executable();
+    const auto separator = executable.find_last_of(L"\\/");
+    if (separator == executable.npos) return false;
+    const auto name = executable.c_str() + separator + 1;
     const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) return {};
+    if (snapshot == INVALID_HANDLE_VALUE) return false;
     const OwnedHandle snapshot_owner(snapshot);
     PROCESSENTRY32W process{};
     process.dwSize = sizeof(process);
-    for (BOOL more = Process32FirstW(snapshot, &process); more; more = Process32NextW(snapshot, &process)) {
-        if (process.th32ParentProcessID == GetCurrentProcessId())
-            return OwnedHandle(OpenProcess(SYNCHRONIZE, FALSE, process.th32ProcessID));
-    }
-    return {};
+    if (!Process32FirstW(snapshot, &process)) return false;
+    do {
+        if (process.th32ParentProcessID != GetCurrentProcessId() ||
+            CompareStringOrdinal(process.szExeFile, -1, name, -1, TRUE) != CSTR_EQUAL) continue;
+        child.reset(OpenProcess(SYNCHRONIZE, FALSE, process.th32ProcessID));
+        return child != nullptr;
+    } while (Process32NextW(snapshot, &process));
+    return GetLastError() == ERROR_NO_MORE_FILES;
 }
 
 bool cancel_active_worker() {
@@ -73,12 +83,14 @@ bool cancel_active_worker() {
         return recognize_isolated(image, image.bounds(), Operation::Text, {}, canceled.get_token());
     });
     const bool started = WaitForSingleObject(ready.get(), 5000) == WAIT_OBJECT_0;
-    const auto child = started ? running_child() : OwnedHandle{};
+    OwnedHandle child;
+    const bool found = started && find_worker(child) && child && WaitForSingleObject(child.get(), 0) == WAIT_TIMEOUT;
     const auto start = GetTickCount64();
     canceled.request_stop();
     const auto result = pending.get();
     SetEnvironmentVariableW(hold_worker, nullptr);
-    return child && WaitForSingleObject(child.get(), 1000) == WAIT_OBJECT_0 && GetTickCount64() - start < 3000 &&
+    if (!found) std::cerr << "Could not identify the active OCR worker before cancellation\n";
+    return found && WaitForSingleObject(child.get(), 1000) == WAIT_OBJECT_0 && GetTickCount64() - start < 3000 &&
         result && result->text.status == OcrStatus::Canceled;
 }
 } // namespace
@@ -247,7 +259,12 @@ int wmain(int argc, wchar_t** argv) {
         return 9;
     }
     std::cout << "Offline formula OCR returned LaTeX source without table recovery\n";
-    if (running_child()) {
+    OwnedHandle remaining;
+    if (!find_worker(remaining)) {
+        std::cerr << "Could not inspect the OCR worker after recognition\n";
+        return 13;
+    }
+    if (remaining) {
         std::cerr << "An OCR worker remained alive after the recognition request finished\n";
         return 13;
     }
