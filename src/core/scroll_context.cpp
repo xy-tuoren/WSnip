@@ -1,5 +1,6 @@
 #include "core/scroll_context.hpp"
 #include "core/scroll_panels.hpp"
+#include "core/scroll_motion.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -385,6 +386,63 @@ std::optional<ContextTravel> context_travel(const ContextView& previous, const C
         if (!dy) return {};
     }
     return ContextTravel{*dy, panels, context_gap(anchor, incoming, selected, *dy, anchor.height()), {}};
+}
+
+// The narrow crop may contain only a few strokes and a long stretch of
+// whitespace. A window-wide candidate still has to match every shared
+// pixel across the two selections and the gap. A wider field can also
+// prove a centered fling where neither selection survives in the other view.
+std::optional<ContextTravel> measured_travel(const ContextView& previous, const ContextRows& incoming,
+                                             const MotionEvidence& motion, PanelInsets known, Margins fixed) {
+    if (!motion.dy) return {};
+    const auto& anchor = previous.image;
+    const int dy = *motion.dy, distance = std::abs(dy), w = anchor.width(), h = anchor.height();
+    auto body = previous.selection;
+    body.top += fixed.top;
+    body.bottom -= fixed.bottom;
+    if (body.height() < 48 || h - body.height() < 48 || !distance || distance >= h) return {};
+    const int first = fixed.top ? body.top : 0, last = fixed.bottom ? body.bottom : h;
+    int begin = std::max(first + distance, body.top);
+    int end = std::min(last, body.bottom + distance);
+    if (end - begin < 32) return {};
+    const bool disjoint = begin >= body.bottom && end <= body.top + distance;
+    if (disjoint) {
+        if (!motion.spans_overlap || end - begin < std::max(64, h / 4)) return {};
+    } else {
+        if (!motion.touches_selection) return {};
+        // If one selection has left the overlap, the other alone does
+        // not verify its surroundings. Include the adjacent context too.
+        if (begin >= body.bottom) end += 48;
+        if (end <= body.top + distance) begin -= 48;
+        if (begin < first + distance || end > last) return {};
+    }
+
+    const auto& upper = dy > 0 ? anchor : incoming;
+    const auto& lower = dy > 0 ? incoming : anchor;
+    const auto matches = [&](int left, int right) {
+        const auto bytes = static_cast<size_t>(right - left) * sizeof(uint32_t);
+        for (int y = begin; y < end; ++y)
+            if (std::memcmp(upper.row(y) + left, lower.row(y - distance) + left, bytes)) return false;
+        return true;
+    };
+    PanelInsets panels;
+    if (known.left || known.right || !matches(0, w)) {
+        if (fixed.top || fixed.bottom) return {};
+        const int top = std::min(body.top, begin - distance), bottom = std::max(body.bottom, end);
+        const auto left = fixed_directory(anchor, incoming, body, top, bottom, known.left, false);
+        const auto right = fixed_directory(anchor, incoming, body, top, bottom, known.right, true);
+        if (!left || !right || (!*left && !*right) || (*left + *right) * 2 >= w || !matches(*left, w - *right)) return {};
+        // Ink in a narrow video between otherwise still panels is insufficient.
+        const int quarter = (w - *left - *right) / 4;
+        for (int x : {*left, w - *right - quarter}) {
+            int changes = 0;
+            for (int y = begin; y < end && changes < 4; ++y)
+                changes += std::memcmp(upper.row(y) + x, lower.row(y) + x, static_cast<size_t>(quarter) * sizeof(uint32_t)) != 0;
+            if (changes < 4) return {};
+        }
+        panels = {*left, *right};
+    }
+    return ContextTravel{dy, panels, context_gap(anchor, incoming, body, dy, last), {}};
 }
 
 std::optional<ContextBarTravel> context_bar_travel(const ContextView& previous, const ContextRows& incoming, Margins fixed,

@@ -26,6 +26,7 @@ ScrollCapturePlan scroll_capture_plan(Rect selection, Rect client, int dpi, Scro
 
 namespace scroll_detail {
 struct GutterSeed;
+struct MotionEvidence;
 
 // Borrow contiguous rows only for the duration of a match. Neither the previous
 // nor the incoming frame needs a second pixel buffer for the alignment band.
@@ -79,6 +80,8 @@ std::vector<uint64_t> context_landmarks(const ContextRows& image, Rect body);
 std::optional<ContextTravel> fixed_panel_travel(const ContextView& previous, const ContextRows& incoming, PanelInsets panels);
 std::optional<ContextTravel> context_travel(const ContextView& previous, const ContextRows& incoming,
                                             PanelInsets known = {}, bool first_move = false);
+std::optional<ContextTravel> measured_travel(const ContextView& previous, const ContextRows& incoming,
+                                             const MotionEvidence& motion, PanelInsets known, Margins fixed);
 bool context_rejects_step(const ContextView& previous, const ContextRows& incoming, int proposed,
                           const ContextSample* prior, bool recovering, PanelInsets insets = {});
 struct ContextBarTravel {

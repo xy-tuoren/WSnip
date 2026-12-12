@@ -87,6 +87,9 @@ private:
     ScrollStep commit(Frame frame, int offset, const scroll_detail::Match* alignment = nullptr,
                       scroll_detail::ContextTravel* travel = nullptr, const Image* capture = nullptr);
     ScrollStep ingest_selection(Image pixels, const Image* capture = nullptr, Rect alignment = {});
+    std::optional<scroll_detail::ContextBarTravel> check_context(
+        const Frame& current, const Image& capture, Rect alignment, const std::optional<scroll_detail::Match>& next,
+        scroll_detail::PanelInsets insets, bool& conflicting) const;
     void configure_margins(Margins fixed);
     bool exceeds_limit(int offset) const;
     bool fits_output(int length) const;

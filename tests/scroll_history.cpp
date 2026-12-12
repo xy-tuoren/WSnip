@@ -114,6 +114,25 @@ void verify_sparse_fling() {
             "reject both halves of a blank bridge when the second extension exceeds the limit");
     require(bounded.undo() && !bounded.can_undo(), "a rejected bridge adds no undo steps");
 
+    // A blank intersection in the narrow crop is not evidence of the
+    // distance travelled. An unrelated pane below it cannot supply that proof.
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        ScrollStitcher narrow(axis);
+        const Rect selection{0, 0, width, height};
+        const auto feed = [&](int offset) {
+            auto frame = scroll_fixture::article(width, height * 2, 923 + offset);
+            std::copy_n(page.row(offset), width * height, frame.row(0));
+            if (axis == ScrollAxis::Horizontal) frame = transpose(frame);
+            return narrow.ingest_capture(std::move(frame), scroll_axes(selection, axis));
+        };
+        require(feed(0) == ScrollStep::Started && feed(60) == ScrollStep::Extended &&
+                feed(182) == ScrollStep::LostOverlap, "lose the narrow selection across a blank seam");
+        require(feed(242) == ScrollStep::LostOverlap && narrow.position() == 60 &&
+                narrow.content_length() == 60 + height, "never infer a blank seam against conflicting context");
+        require(feed(60) == ScrollStep::Revisited && narrow.position() == 60,
+                "the original viewport remains available after a rejected blank seam");
+    }
+
     // A fine mark at the right edge of the selection is still document content.
     page.row(200)[width - 1] = 0xff111111;
     ScrollStitcher marked;

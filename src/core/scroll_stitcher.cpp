@@ -1,6 +1,6 @@
 #include "core/scroll_stitcher.hpp"
 
-#include "core/scroll_gutters.hpp"
+#include "core/scroll_motion.hpp"
 #include "core/scroll_overlays.hpp"
 
 #include <cmath>
@@ -84,131 +84,6 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
     return step;
 }
 
-ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect alignment) {
-    if (alignment.empty()) alignment = capture.bounds();
-    if (intersect(alignment, selected) != selected || intersect(capture.bounds(), alignment) != alignment) {
-        note_edge_alignment(ScrollStep::LostOverlap);
-        return ScrollStep::LostOverlap;
-    }
-    if (selected.empty() || intersect(capture.bounds(), selected) != selected) {
-        reset_context();
-        note_edge_alignment(ScrollStep::LostOverlap);
-        return ScrollStep::LostOverlap;
-    }
-    if (selected == capture.bounds()) return ingest(std::move(capture));
-    const auto band = scroll_axes(selected, axis_);
-    if (band.left || band.right != scroll_axes(capture.bounds(), axis_).right)
-        return ingest(capture.crop(selected));
-    // Context matching, edge checks and undo all operate in row coordinates.
-    if (axis_ == ScrollAxis::Horizontal) capture = transpose(capture);
-    selected = band;
-    alignment = scroll_axes(alignment, axis_);
-    if (alignment.left || alignment.right != capture.width()) alignment = selected;
-    auto pixels = capture.crop(selected);
-    if (context_ && (context_->selection != selected || context_->image.bounds() != capture.bounds())) reset_context();
-    const bool same_geometry = context_ && context_->position == position_;
-    const auto prior_position = position_;
-    const bool prior_aligned = edge_aligned_;
-    const bool can_verify_context = same_geometry && !fixed_.top && !fixed_.bottom && floating_overlays_.empty();
-    const bool same_selection = can_verify_context &&
-        equal_rows(context_->image.row(selected.top), pixels.row(0), selected.width() * selected.height());
-    // Extra rows can complete a confirmed edge but cannot vote for a displacement.
-    std::optional<scroll_detail::ContextTravel> travel;
-    if (alignment != selected && can_verify_context && !same_selection) {
-        if (const auto insets = panels_.context_insets(context_->image, selected, position_)) {
-            const auto reference = context_->view(alignment);
-            const scroll_detail::ContextRows incoming(capture, alignment);
-            bool unresolved = false;
-            if (!insets->left && !insets->right)
-                travel = scroll_detail::tiled_gutter_travel(reference, incoming, unresolved);
-            if (unresolved) {
-                note_edge_alignment(ScrollStep::LostOverlap);
-                return ScrollStep::LostOverlap;
-            }
-            if (!travel) travel = scroll_detail::context_travel(reference, incoming, *insets, span_.first == span_.last);
-            if (!travel && (insets->left || insets->right))
-                travel = scroll_detail::fixed_panel_travel(reference, incoming, *insets);
-        }
-    }
-    const bool first_motion = !has_scrolled_ && can_verify_context && alignment != selected && !same_selection;
-    if (first_motion && !travel) travel = join_sticky_context(capture, alignment);
-    const auto step = [&] {
-        if (!travel) return ingest_selection(std::move(pixels), same_geometry ? &capture : nullptr, alignment);
-        Frame current(std::move(pixels));
-        if (fragment_length()) {
-            if (const auto connected = bridge_fragment(current)) return *connected;
-        }
-        return commit(std::move(current), position_ + travel->dy, nullptr, &*travel, &capture);
-    }();
-    note_edge_alignment(step);
-    sticky_context_.reset();
-    if (first_motion && step == ScrollStep::LostOverlap) remember_sticky_context(capture, alignment);
-    // On the first wheel, rows outside the selection may repaint first. Keep
-    // the starting context until the selected rows confirm an actual move.
-    if (same_selection && !has_scrolled_ && (step == ScrollStep::Unchanged || step == ScrollStep::Revisited)) {
-        if ((edge_push_ || initial_edge_) && scroll_detail::context_body_changed(context_->image, capture, capture.bounds())) {
-            initial_edge_.reset();
-            cancel_edge_push();
-        }
-        return step;
-    }
-    if (step != ScrollStep::LostOverlap && step != ScrollStep::Limit) {
-        if (travel) lost_.reset();
-        const auto gutters = travel ? travel->gutters : same_geometry && step == ScrollStep::Unchanged
-            ? context_->gutters : scroll_detail::PanelInsets{};
-        std::shared_ptr<const scroll_detail::GutterSeed> seed;
-        if (same_geometry && (gutters.left || gutters.right)) {
-            seed = context_->seed;
-            if (!seed && !context_->position) seed = scroll_detail::remember_gutter_seed(context_->view(alignment), gutters);
-        }
-        Rect moving_rows, edge_body;
-        if (same_geometry) {
-            if (position_ == prior_position && !context_->moving_rows.empty()) {
-                edge_body = context_->edge_body;
-                if ((edge_push_ || position_ == span_.first || position_ == span_.last) &&
-                    scroll_detail::context_body_changed(context_->image, capture, edge_body)) {
-                    ++edge_revision_;
-                    cancel_edge_push();
-                }
-                // The strip can stay put while a menu or a loading indicator changes
-                // the pixels outside it. Keep only the extension still visible.
-                moving_rows = selected;
-                const auto unchanged = [&](int y) { return equal_rows(context_->image.row(y), capture.row(y), width_); };
-                while (moving_rows.top > context_->moving_rows.top && unchanged(moving_rows.top - 1)) --moving_rows.top;
-                while (moving_rows.bottom < context_->moving_rows.bottom && unchanged(moving_rows.bottom)) ++moving_rows.bottom;
-            } else if (position_ != prior_position && (prior_aligned || travel) && floating_overlays_.empty()) {
-                const auto panels = panels_.repair_insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
-                const scroll_detail::PanelInsets excluded{std::max(panels.left, gutters.left), std::max(panels.right, gutters.right)};
-                moving_rows = scroll_detail::moving_context_rows(context_->view(), capture, position_ - prior_position, excluded);
-                if (!moving_rows.empty()) {
-                    edge_body = {excluded.left, moving_rows.top, width_ - excluded.right, moving_rows.bottom};
-                }
-            }
-        }
-        if (initial_edge_ && position_ != prior_position) {
-            const bool start = *initial_edge_ == ScrollEdge::Start;
-            if (same_geometry && !moving_rows.empty() && start == (position_ > prior_position) &&
-                std::abs(position_ - prior_position) >= 3 && std::abs(position_ - prior_position) < capture.height() / 2) {
-                const Rect area = start ? Rect{0, moving_rows.top, width_, selected.top}
-                                        : Rect{0, selected.bottom, width_, moving_rows.bottom};
-                if (!area.empty() && fits_output(output_length() + area.height()))
-                    (start ? reached_start_ : reached_end_) = Reached{true, context_->image.crop(area)};
-            }
-            initial_edge_.reset();
-        }
-        if (step == ScrollStep::Extended) {
-            // The next overshoot strip would replace the undo viewport at the original edge.
-            // Keep it until this gesture settles so a clean return can verify the same rows.
-            if (edge_push_ && !edge_push_->return_context && undo_context_ && undo_context_->position == edge_push_->extent)
-                edge_push_->return_context = std::move(undo_context_);
-            undo_context_ = std::move(context_);
-        }
-        context_ = scroll_detail::ContextSample{std::move(capture), selected, position_, gutters, std::move(seed), moving_rows, edge_body};
-        if (travel && travel->original_phase) scroll_detail::refresh_gutter_seed(*context_, alignment);
-    }
-    return step;
-}
-
 ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture, Rect alignment) {
     if (pixels.empty()) return ScrollStep::LostOverlap;
     if (pixels.width() < 32 || pixels.height() < 48 || pixels.height() > max_length_ || pixels.pixels().size() > max_pixels_)
@@ -249,29 +124,18 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture, 
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     const auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
     bool conflicting = false;
-    if (capture && alignment != context_->selection && floating_overlays_.empty() && !insets.left && !insets.right &&
-        (!next || (next->displacement && !next->panels[0] && !next->panels[1]))) {
-        const auto anchor = context_->view(alignment);
-        const scroll_detail::ContextRows band(*capture, alignment);
-        auto fixed = fixed_;
-        if (initial_span) fixed = next ? next->fixed : scroll_detail::stationary_margins(*previous_, current);
-        const auto proposed = next ? std::optional{next->displacement} : std::nullopt;
-        if (auto verified = scroll_detail::context_bar_travel(anchor, band, fixed, initial_span, proposed, conflicting)) {
+    if (capture && alignment != context_->selection) {
+        if (auto verified = check_context(current, *capture, alignment, next, insets, conflicting)) {
             const int offset = position_ + verified->travel.dy;
             if (exceeds_limit(offset)) return ScrollStep::Limit;
-            if (initial_span) configure_margins(verified->fixed);
+            if (initial_span && (verified->fixed.top || verified->fixed.bottom)) configure_margins(verified->fixed);
             lost_.reset();
-            return commit(std::move(current), offset, nullptr, &verified->travel);
+            return commit(std::move(current), offset, nullptr, &verified->travel, capture);
         }
-        if (proposed && (initial_span || (!fixed.top && !fixed.bottom)))
-            conflicting |= scroll_detail::context_rejects_step(anchor, band, *proposed,
-                                                              undo_context_ ? &*undo_context_ : nullptr, lost_.has_value());
-    }
-    if (capture && next && next->displacement && alignment != context_->selection && !fixed_.top && !fixed_.bottom &&
-        (insets.left || insets.right) && (lost_ || std::abs(next->displacement) * 2 > height_)) {
-        const auto anchor = context_->view(alignment);
-        conflicting |= scroll_detail::context_rejects_step(anchor, {*capture, alignment}, next->displacement,
-            undo_context_ ? &*undo_context_ : nullptr, lost_.has_value(), insets);
+    } else if (next && next->displacement && (lost_ || std::abs(next->displacement) * 2 > height_)) {
+        const auto proposed = next->displacement;
+        const auto check = scroll_detail::measure_motion(previous_->image, current.image, current.image.bounds(), proposed);
+        conflicting = (check.dy && *check.dy != proposed) || (lost_ && !check.proposed_supported);
     }
     if (fragment_length() && !conflicting) {
         if (const auto connected = bridge_fragment(current)) return *connected;
@@ -303,7 +167,11 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture, 
             const int prediction = signed_estimate(motion_, stable->displacement);
             const bool continuing = stable->displacement > 0 ? motion_ > 0 && position_ == span_.last
                                                              : motion_ < 0 && position_ == span_.first;
-            const auto blank = !fragment_ ? scroll_detail::infer_blank_displacement(
+            // A uniform seam in a short selection can hide a much larger
+            // jump. When a wider band was available, only its measured
+            // displacement can bridge the gap. Keep the unplaced frame.
+            const bool narrow = capture && alignment != context_->selection;
+            const auto blank = !narrow && !fragment_ ? scroll_detail::infer_blank_displacement(
                 *previous_, lost_->frame, fixed_, prediction, insets, continuing) : std::nullopt;
             if (blank) {
                 const int gap_offset = position_ + *blank;
