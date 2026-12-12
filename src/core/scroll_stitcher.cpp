@@ -307,9 +307,9 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         undo_.push_back({span_, panels_.snapshot(), last_extension_});
         last_extension_ = first < span_.first ? ScrollEdge::Start : ScrollEdge::End;
     }
-    const bool tiled = travel && !travel->extension.empty();
+    const bool assembled = travel && !travel->extension.empty();
     const auto new_rows = [&](int from, int end) {
-        if (tiled) {
+        if (assembled) {
             const int start = offset < position_ ? offset : position_ + height_;
             if (from == start && end - from == travel->extension.height()) return std::move(travel->extension);
             return travel->extension.crop({0, from - start, width_, end - start});
@@ -340,6 +340,8 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         if (row < capture->height()) {
             const auto width = static_cast<size_t>(width_);
             boundary = {{context_->image.row(row), width}, {capture->row(row), width}};
+            if (travel && travel->header.original_rows > 0 && travel->header.original_rows <= context_->image.height() - row)
+                boundary.original = {context_->image.row(row), width * travel->header.original_rows};
         }
     }
     if (travel && (travel->panels.left || travel->panels.right)) {
@@ -371,7 +373,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     }
     if (alignment) repair_floating_overlays(frame, offset, visible_top);
     else floating_overlays_.clear();
-    if (!tiled) repair_overlap(frame, offset, visible_top);
+    if (!assembled) repair_overlap(frame, offset, visible_top);
     if (offset != position_) {
         motion_ = offset - position_;
         ++edge_revision_;

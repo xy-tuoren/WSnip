@@ -471,14 +471,36 @@ std::optional<ContextTravel> ScrollPanels::pinned_fling(const ContextView& previ
                                                          const MotionEvidence& motion) const {
     const auto& anchor = previous.image;
     const auto crop = previous.selection;
-    if (!motion.dy || !motion.spans_article || *motion.dy < crop.height() || crop.height() < 48) return {};
+    if (!motion.dy || !motion.spans_article || *motion.dy <= 0 || crop.height() < 48) return {};
     for (const auto& side : panels_) {
         if (!side.anchor || side.first > previous.position || side.end < previous.position + crop.height()) return {};
     }
+    const int verified = panels_[0].anchor->confirmed_header;
+    const bool paired = verified && verified == panels_[1].anchor->confirmed_header && motion.touches_selection &&
+                        crop.bottom - std::max(crop.top, verified) >= 48;
+    if (!paired && *motion.dy < crop.height()) return {};
     const auto columns = insets(anchor.width(), previous.position, previous.position + crop.height());
     const auto layout = stopped_header_match(anchor, incoming, columns, *motion.dy, true);
-    if (!layout || layout->overlap_top > crop.top) return {};
+    if (!layout) return {};
     const int top = layout->overlap_top, h = anchor.height();
+    if (paired && top == verified) {
+        // The two directories were measured before and after they stopped.
+        // Reconfirm the same divider and all three article columns on every jump.
+        const auto exact = [&] {
+            const int right = anchor.width() - columns.right;
+            for (int y = top; y < h - *motion.dy; ++y) {
+                const auto* before = anchor.row(y + *motion.dy);
+                if (!std::equal(before + columns.left, before + right, incoming.row(y) + columns.left)) return false;
+            }
+            return true;
+        };
+        if (motion.spans_overlap || exact()) {
+            ContextTravel result{*motion.dy, columns, {}, Image(anchor.width(), *motion.dy)};
+            append_below_header(result.extension, 0, anchor, incoming, crop, top, *motion.dy);
+            return result;
+        }
+    }
+    if (top > crop.top || *motion.dy < crop.height()) return {};
     if (!motion.spans_overlap && !motion.touches_selection) {
         if (*motion.dy < crop.bottom || crop.top + *motion.dy < h) return {};
         const auto body = [top](const ContextRows& image) {

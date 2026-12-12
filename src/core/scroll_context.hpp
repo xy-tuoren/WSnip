@@ -96,15 +96,20 @@ struct ContextTravel {
     int dy;
     PanelInsets panels;
     Image gap; // Rows strictly between two disjoint selections in document order.
-    Image extension; // Complete added rows when a screen-fixed texture needs a continuous phase.
+    Image extension; // Complete added rows for a tiled background or an obstructed crop.
     PanelInsets gutters{};
     bool original_phase{};
     PanelColors background{};
     Rect illustration{}; // Verified changes relative to the incoming selection, including any gap.
     bool use_previous_picture{}; // The new frame clips the inner edge of the image.
     std::array<std::optional<int>, 2> directory_heads{}; // Page rows where previously fixed directories begin.
+    struct Header {
+        int top{}, travel{}, covered{}, original_rows{};
+    } header{}; // Divider in the alignment band, directory travel, covered prefix and available original rows.
 };
 
+void append_below_header(Image& target, int offset, const ContextRows& prior, const ContextRows& current,
+                         Rect crop, int header, int distance);
 std::vector<uint64_t> context_landmarks(const ContextRows& image, Rect body);
 Margins label_search_insets(const ContextRows& first, const ContextRows& next, Rect selection);
 int stationary_label_extent(const ContextRows& first, const ContextRows& next, Rect selected, int top, int bottom,

@@ -585,7 +585,7 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
             const auto below = panel_row(candidate->below, offset_x);
             const auto paint_height = same_height ? directory_paint_height(image, fill, start_x, width, below) : std::nullopt;
             const int card_top = same_height ? card : 0;
-            auto anchor = Anchor{start_x, candidate->anchor_top, std::move(image), std::move(fill), card_top, paint_height};
+            auto anchor = Anchor{start_x, candidate->anchor_top, std::move(image), std::move(fill), card_top, 0, paint_height};
             panel = {std::make_shared<const Anchor>(std::move(anchor)),
                      std::max(body.top, std::min(range.top, candidate->region.top)),
                      std::min(body.bottom, std::max(range.bottom, candidate->region.bottom)), {}, 0};
@@ -643,8 +643,22 @@ void ScrollPanels::observe_context(const Frame& previous, const Frame& current, 
             auto pixels = previous.image.crop({x, fixed.top, x + columns, bottom});
             auto fill = background[side] ? std::vector<uint32_t>(columns, *background[side])
                                          : panel_background(pixels, pixels.bounds());
-            const auto paint_height = directory_paint_height(pixels, fill, x, width, panel_row(boundary.previous, x));
-            panel = {std::make_shared<const Anchor>(Anchor{x, top, std::move(pixels), std::move(fill), 0, paint_height}),
+            if (travel.header.travel > 0) {
+                const int shift = travel.header.travel;
+                Image extended(columns, pixels.height() + shift);
+                std::copy(pixels.pixels().begin(), pixels.pixels().end(), extended.row(0));
+                const int original = static_cast<int>(boundary.original.size() / width);
+                for (int y = 0; y < shift; ++y) {
+                    const auto* row = y < original ? boundary.original.data() + static_cast<size_t>(y) * width
+                                                   : current.image.row(bottom - shift + y);
+                    std::copy_n(row + x, columns, extended.row(pixels.height() + y));
+                }
+                fill = panel_background(current.image, {x, travel.header.covered, x + columns, bottom});
+                pixels = std::move(extended);
+            }
+            const auto paint_height = travel.header.travel ? std::nullopt :
+                directory_paint_height(pixels, fill, x, width, panel_row(boundary.previous, x));
+            panel = {std::make_shared<const Anchor>(Anchor{x, top, std::move(pixels), std::move(fill), 0, travel.header.top, paint_height}),
                      top, previous_position + bottom, {}, 0};
         }
         panel.first = std::min(panel.first, position + fixed.top);

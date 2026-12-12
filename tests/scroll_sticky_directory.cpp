@@ -273,6 +273,63 @@ void verify_initial_header_jump() {
     }
 }
 
+void verify_cropped_header_jump() {
+    using namespace wsnip;
+    using Page = scroll_fixture::StickyHeaderPage;
+    const Page page(true);
+    for (bool fast_end : {false, true})
+    for (const auto crop : {Rect{0, 50, Page::width, 166}, Rect{0, 410, Page::width, 526}})
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool mirror : {false, true}) {
+        const int jump = fast_end ? 126 : Page::crossing + 24;
+        const int settled = fast_end ? 174 : Page::end - 52;
+        const auto orient = [&](Image image) {
+            if (mirror) image.flip_horizontal();
+            return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image);
+        };
+        const auto expected = [&](int distance) {
+            auto img = page.article.crop({0, crop.top, Page::width, crop.bottom + distance});
+            for (int y = crop.height() + Page::stop; y < img.height(); ++y) {
+                std::fill_n(img.row(y), Page::left, Page::paper);
+                std::fill_n(img.row(y) + Page::right, Page::width - Page::right, Page::paper);
+            }
+            return orient(std::move(img));
+        };
+        for (int fault = 0; fault <= 5; ++fault) {
+            ScrollStitcher stitch(axis, fault == 5 ? crop.height() + settled - 1 : 10000);
+            const auto step = [&](int offset) {
+                auto frame = page.frame(offset);
+                if (offset == jump && fault == 1) frame.row(202)[155] ^= 1u;
+                if (offset == settled && fault == 2) frame.row(15)[140] ^= 1u;
+                if (offset == settled && fault == 3) frame.row(250)[133] ^= 1u;
+                if (offset == settled && fault == 4) frame.row(180)[21] ^= 1u;
+                return stitch.ingest_capture(orient(std::move(frame)), scroll_axes(crop, axis));
+            };
+            step(0);
+            if (step(jump) != ScrollStep::LostOverlap || stitch.can_undo() || stitch.position())
+                throw std::runtime_error("Wait for a stationary pair after jumping across a cropped header");
+            const auto result = step(settled);
+            if (fault) {
+                if (stitch.can_undo() || stitch.position() || !std::ranges::equal(stitch.finish().pixels(), expected(0).pixels()) ||
+                    (fault == 5 && result != ScrollStep::Limit))
+                    throw std::runtime_error("Unexpected result at crop " + std::to_string(crop.top) +
+                                             " with disputed or oversized sticky join " + std::to_string(fault));
+                continue;
+            }
+            if (result != ScrollStep::Extended || stitch.position() != settled ||
+                !std::ranges::equal(stitch.finish().pixels(), expected(settled).pixels()))
+                throw std::runtime_error("Restore the article and both directories across two verified steps outside the crop");
+            const auto last = expected(Page::end);
+            if (step(Page::end) != ScrollStep::Extended || stitch.position() != Page::end ||
+                !std::ranges::equal(stitch.finish().pixels(), last.pixels()) ||
+                !std::ranges::equal(stitch.preview(crop.width(), crop.height() + Page::end).image.pixels(), last.pixels()) ||
+                !stitch.undo() || !std::ranges::equal(stitch.finish().pixels(), expected(settled).pixels()))
+                throw std::runtime_error("Continue past the stopped header, preview and undo the last fling");
+            if (!stitch.undo() || stitch.can_undo() || !std::ranges::equal(stitch.finish().pixels(), expected(0).pixels()))
+                throw std::runtime_error("Undo the confirmed pair back to the starting selection");
+        }
+    }
+}
+
 void verify_stopped_directories() {
     using namespace wsnip;
     using Page = scroll_fixture::StickyHeaderPage;
@@ -648,6 +705,7 @@ void verify_sticky_directory() {
     verify_sticky_header(false);
     verify_sticky_header(true);
     verify_initial_header_jump();
+    verify_cropped_header_jump();
     verify_stopped_directories();
     verify_stopped_fling();
     verify_repeated_corners();

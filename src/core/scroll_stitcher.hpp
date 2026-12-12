@@ -162,6 +162,7 @@ private:
         Rect alignment;
         int dy, seam;
         scroll_detail::PanelInsets panels;
+        int header{}, rail{}; // Shared toolbar edge and the directories' measured partial movement.
     };
     std::optional<StickyContext> sticky_context_;
     void remember_sticky_context(Image& capture, const scroll_detail::ContextRows& band);

@@ -400,7 +400,8 @@ bool scroll_detail::repeated_margin_edges(const ContextRows& a, const ContextRow
 // This verifies an overlap. A subsequent frame still has to confirm each
 // directory before its pixels can be removed from the extended strip.
 std::optional<scroll_detail::Match> scroll_detail::sticking_header_match(
-    const ContextRows& a, const ContextRows& b, Rect selected, std::optional<int> rejected) {
+    const ContextRows& a, const ContextRows& b, Rect selected, std::optional<int> rejected, bool* shared_motion) {
+    if (shared_motion) *shared_motion = false;
     const int w = a.width(), h = a.height();
     if (a.bounds() != b.bounds() || w < 256 || h < 240 || h > ContextKeyCache::max_rows) return {};
     const int usable = scrollbar_start(w);
@@ -415,6 +416,7 @@ std::optional<scroll_detail::Match> scroll_detail::sticking_header_match(
 
     const int top = shared_divider(a, b, *rail);
     if (!top) return {};
+    if (shared_motion) *shared_motion = true;
     int left = 0, right = usable;
     for (int y = top; y < h - *step; ++y) {
         const auto* from = a.row(y + *step);
@@ -609,6 +611,19 @@ std::optional<scroll_detail::ContextTravel> scroll_detail::ScrollPanels::release
     return travel;
 }
 
+// The header hides some of the new selection. Borrow those article rows from
+// the earlier capture. Switch to the newer one at the first visible selected
+// row or at the edge of the older capture, whichever comes first.
+void scroll_detail::append_below_header(Image& target, int offset, const ContextRows& prior, const ContextRows& current,
+                                         Rect crop, int header, int distance) {
+    const int seam = std::min(prior.height(), distance + std::max(crop.top, header));
+    for (int i = 0; i < distance; ++i) {
+        const int y = crop.bottom + i;
+        const auto* source = y < seam ? prior.row(y) : current.row(y - distance);
+        std::copy_n(source, target.width(), target.row(offset + i));
+    }
+}
+
 void ScrollStitcher::remember_sticky_context(Image& capture, const ContextRows& band) {
     const auto alignment = band.source_band();
     if (capture.pixels().size() > 8 * 1024 * 1024) return;
@@ -617,6 +632,26 @@ void ScrollStitcher::remember_sticky_context(Image& capture, const ContextRows& 
     const auto insets = panels_.insets(width_, position_, position_ + height_);
     if (insets.left || insets.right) return;
     const auto anchor = context_->view(alignment);
+    // A fling can cross both the selection and the point where a navigation bar sticks.
+    // Once we see that common motion, a crop-only match could erase a directory tail.
+    // Wait for the entire article and both settled panels, within the one-frame budget.
+    if (position_ == span_.last && !previous_is_reconstructed_ && obscured_.empty() && (!lost_ || !lost_->ambiguous)) {
+        bool shared = false;
+        const auto full = scroll_detail::sticking_header_match(anchor.image, band, band.bounds(), {}, &shared);
+        if (shared && !full) return;
+        if (full) {
+            const auto crop = anchor.selection;
+            const int top = full->overlap_top, rail = full->panels[0]->verified_travel;
+            const int visible = crop.bottom - std::max(top, crop.top);
+            if (visible < 48 || rail <= 0 || rail > visible) return;
+            const auto motion = scroll_detail::measure_motion(anchor.image, band, crop);
+            if (motion.dy != full->displacement || !motion.spans_article || !motion.spans_overlap || !motion.touches_selection)
+                return;
+            const PanelInsets panels{full->panels[0]->first, band.width() - full->panels[1]->first};
+            sticky_context_.emplace(StickyContext{std::move(capture), alignment, *motion.dy, 0, panels, top, rail});
+            return;
+        }
+    }
     const auto candidate = measure(anchor.image, band, anchor.selection, nullptr);
     if (!candidate || position_ != (candidate->dy > 0 ? span_.last : span_.first)) return;
     sticky_context_.emplace(StickyContext{std::move(capture), alignment, candidate->dy, candidate->seam, candidate->panels});
@@ -628,6 +663,23 @@ std::optional<scroll_detail::ContextTravel> ScrollStitcher::join_sticky_context(
     const auto& pending = *sticky_context_;
     const auto first = context_->view(alignment);
     const ContextRows mid(pending.image, alignment);
+    if (pending.rail) {
+        const auto crop = first.selection;
+        const auto motion = scroll_detail::measure_motion(mid, last, crop);
+        if (!motion.dy || *motion.dy <= 0 || !motion.spans_article || !motion.spans_overlap || !motion.touches_selection)
+            return {};
+        const auto settled = scroll_detail::stopped_header_match(mid, last, pending.panels, *motion.dy, true);
+        if (!settled || settled->overlap_top != pending.header) return {};
+        const int dy = pending.dy + *motion.dy;
+        scroll_detail::ContextTravel result{dy, pending.panels, {}, {}};
+        if (exceeds_limit(position_ + dy)) return result; // commit reports the limit before changing the canvas.
+        result.header = {pending.header, pending.rail, std::max(0, pending.header - crop.top),
+                         std::min(pending.rail, first.image.height() - crop.bottom)};
+        result.extension = Image(width_, dy);
+        scroll_detail::append_below_header(result.extension, 0, first.image, mid, crop, pending.header, pending.dy);
+        scroll_detail::append_below_header(result.extension, pending.dy, mid, last, crop, pending.header, *motion.dy);
+        return result;
+    }
     const auto next = measure(mid, last, first.selection, &pending.panels);
     if (!next || (next->dy > 0) != (pending.dy > 0)) return {};
     const auto stable_margin = [&](int left, int right) {
