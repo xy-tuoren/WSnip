@@ -166,7 +166,26 @@ void change_display_dpi(HWND window, int dpi, Point size) {
     expect(frame_size(bounds(window)) == size, "Apply the physical dimensions from the DPI change");
 }
 
-void dpi_transitions(HWND owner, bool capture) {
+void delayed_edge_drag(HWND window) {
+    const auto frame = bounds(window);
+    const Point origin{frame.left - 1, (frame.top + frame.bottom) / 2};
+    auto band = WindowFromPoint({origin.x, origin.y});
+    wchar_t name[32]{};
+    expect(band && GetWindow(band, GW_OWNER) == window && GetClassNameW(band, name, 32) &&
+           std::wstring_view(name) == L"WSnip.PinResizeBand", "Locate the pin's exterior resize handle");
+    POINT local{origin.x, origin.y};
+    expect(ScreenToClient(band, &local) && SetCursorPos(origin.x - 23, origin.y), "Queue an exterior drag");
+    SendMessageW(band, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(local.x, local.y));
+    expect(GetCapture() == window, "A delayed press outside the pin must retain its resize handle");
+    POINT end{origin.x - 23, origin.y};
+    expect(ScreenToClient(window, &end), "Resolve the release position");
+    SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(end.x, end.y));
+    const auto after = bounds(window);
+    expect(!GetCapture() && after.left == frame.left - 23 && after.right == frame.right,
+           "Resize by the full pointer travel from the original press");
+}
+
+void dpi_transitions(HWND owner, bool capture, bool delayed_press) {
     const auto area = work_area(screen_cursor());
     const auto center = handle_point(area, Handle::None);
     const int dpi = monitor_dpi(center), scaled = MulDiv(dpi, 3, 2);
@@ -187,8 +206,12 @@ void dpi_transitions(HWND owner, bool capture) {
     const auto before = bounds(window);
     const Point pressed{before.left + 45, before.top + 38};
     const Point moved{pressed.x + 14, pressed.y + 9};
-    const auto input = [](HWND target, UINT msg, WPARAM buttons, Point point) {
-        expect(SetCursorPos(point.x, point.y), "Position the fixture pointer");
+    const auto input = [=](HWND target, UINT msg, WPARAM buttons, Point point) {
+        // A busy window thread can receive the original press after the
+        // live cursor has already moved. The press still carries its point.
+        const bool ahead = delayed_press && msg == WM_LBUTTONDOWN;
+        const Point live = ahead ? Point{point.x + 11, point.y + 5} : point;
+        expect(SetCursorPos(live.x, live.y), "Position the fixture pointer");
         POINT local{point.x, point.y};
         expect(ScreenToClient(target, &local), "Resolve the native client coordinate");
         SendMessageW(target, msg, buttons, MAKELPARAM(local.x, local.y));
@@ -200,6 +223,9 @@ void dpi_transitions(HWND owner, bool capture) {
     change_display_dpi(window, scaled, expected);
     const Point fixed{moved.x - MulDiv(45, expected.x, dimensions.x), moved.y - MulDiv(38, expected.y, dimensions.y)};
     const auto after = bounds(window);
+    if (after.left != fixed.x || after.top != fixed.y || GetCapture() != window)
+        std::cout << "Pin scale " << dpi << " to " << scaled << ", delayed=" << delayed_press << ", offset "
+                  << after.left - fixed.x << "," << after.top - fixed.y << ", attached=" << (GetCapture() == window) << "\n";
     expect(after.left == fixed.x && after.top == fixed.y && GetCapture() == window,
            "Preserve the point under the cursor through the DPI change");
     if (capture) {
@@ -275,12 +301,15 @@ void verify_pin_view_desktop() {
         Pin file(owner, Image(151, 87, 0xff2b829au), prefs);
         expect(file.open({}) && file.source_dpi() == 0 &&
                bounds(file.window()) == fitted_pin_frame({151, 87}, area, dpi), "Open a raw bitmap centered, pixel-for-pixel");
+        delayed_edge_drag(file.window());
     }
     shelf_note(owner);
     exercise(owner, false);
     exercise(owner, true);
-    dpi_transitions(owner, true);
-    dpi_transitions(owner, false);
+    for (bool delayed : {false, true}) {
+        dpi_transitions(owner, true, delayed);
+        dpi_transitions(owner, false, delayed);
+    }
     verify_pin_annotation_desktop(owner);
     std::cout << "Shelf note raster, per-monitor pin sizing and drag anchors, fit, opacity, original pixel copy, annotation re-entry and crop passed\n";
 }

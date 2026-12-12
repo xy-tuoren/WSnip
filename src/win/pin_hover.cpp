@@ -195,7 +195,7 @@ LRESULT CALLBACK Pin::dispatch_tool_button(HWND window, UINT msg, WPARAM wp, LPA
         break;
     case WM_LBUTTONDOWN:
         if (move) {
-            pin.anchor_ = screen_cursor();
+            pin.anchor_ = press_location(window, lp);
             pin.start_ = pin.capture_bounds();
             pin.grip_ = Handle::None;
             SetCapture(window);

@@ -245,6 +245,13 @@ LRESULT CALLBACK Pin::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 }
 
+Point Pin::press_location(HWND target, LPARAM position) {
+    // A queued press can be several physical pixels behind the live cursor.
+    // Only the press point determines which pixel or handle was grabbed.
+    POINT origin{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
+    return ClientToScreen(target, &origin) ? point(origin) : screen_cursor();
+}
+
 LRESULT CALLBACK Pin::dispatch_resize_band(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     const auto owner = GetWindow(window, GW_OWNER);
     auto* pin = reinterpret_cast<Pin*>(GetWindowLongPtrW(owner, GWLP_USERDATA));
@@ -274,7 +281,7 @@ LRESULT CALLBACK Pin::dispatch_resize_band(HWND window, UINT msg, WPARAM wp, LPA
             return 0;
         case WM_LBUTTONDOWN: {
             const auto frame = pin->capture_bounds();
-            const auto cursor = screen_cursor();
+            const auto cursor = press_location(window, lp);
             const auto grip = pin->resize_grip(frame, cursor);
             if (grip == Handle::None || pin->passthrough_ || pin->closed_) return 0;
             pin->hide_tools();
@@ -343,8 +350,8 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: {
         if (passthrough_ || closed_) return 0;
         const auto pressed_at = static_cast<DWORD>(GetMessageTime());
+        anchor_ = press_location(hwnd_, lp);
         hide_tools();
-        anchor_ = screen_cursor();
         middle_press_.reset();
         if (wp & MK_CONTROL) {
             last_blank_click_ = {};

@@ -69,6 +69,7 @@ private:
     Point view_size_at_dpi(int dpi) const;
     void change_display_dpi(int dpi, Rect suggested);
     void set_opacity(int value);
+    static Point press_location(HWND target, LPARAM position);
     void begin_move_or_resize();
     void drag_to(Point cursor);
     void note_blank_press(Point client, Point screen, WPARAM flags, DWORD pressed_at);
