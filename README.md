@@ -8,7 +8,7 @@
 
 按 `Ctrl+Alt+A` 框选，`Enter` 复制，`Esc` 返回。`Ctrl+Alt+T` 把选区贴在桌面。
 
-`0663356` 的 x64 和 ARM64 便携 ZIP 分别为 1.86 MiB 和 1.73 MiB。托盘待机 24 秒后，Windows 10 x64 的私有工作集为 1.41 MiB、总工作集为 9.65 MiB。Windows 11 ARM64 分别为 1.22 MiB 和 12.66 MiB。两次采样均未观察到进程 CPU 时间增加。Windows 10 x64 上，从区域截图热键按下到覆盖层取得焦点的 20 次实测中位数为 96 毫秒，P95 为 126 毫秒。[双架构构建与实测](docs/parity.md#0663356-的便携包和托盘占用)
+`2dbdee2` 的 x64 和 ARM64 便携 ZIP 分别为 1.86 MiB 和 1.73 MiB。托盘待机 24 秒后，Windows 10 x64 的私有工作集为 1.43 MiB、总工作集为 9.66 MiB。Windows 11 ARM64 分别为 1.18 MiB 和 12.68 MiB。两边的进程 CPU 时间在采样期间均无增量。[双架构试用包（24ddda2）](https://github.com/xy-tuoren/WSnip/actions/runs/48902782126) · [构建与实测](docs/parity.md#2dbdee2-的试用包和托盘占用)
 
 ### 命令行与 URL 唤起
 

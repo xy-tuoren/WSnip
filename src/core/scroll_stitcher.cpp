@@ -567,7 +567,7 @@ void ScrollStitcher::repair_floating_overlays(const Frame& frame, int offset, in
     const Rect before = intersect(body, {0, previous_visible_top_, width_, bottom});
     const Rect after = intersect(body, {0, visible_top, width_, bottom});
     const int dy = offset - position_;
-    auto detected = scroll_detail::stationary_overlays(*previous_, frame, dy, intersect(before, after));
+    auto detected = scroll_detail::stationary_overlays(*previous_, frame, dy, intersect(before, after), floating_overlays_);
     auto incoming = detected;
     auto previous = detected;
     bool expanded = false;

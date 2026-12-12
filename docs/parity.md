@@ -283,7 +283,17 @@ Windows 10 x64（19045）前台桌面只有一块 1920 × 1080、96 DPI 的屏�
 
 提交 `5861ecb` 在 x64 和 ARM64 各通过 17 项常规测试。在 Windows 11 Enterprise ARM64（26200）前台通过全部 22 项回归。SDR 测试桌面上的 FP16 首次裁切读取为 110 毫秒。连续 30 次显示器取帧和 8 次录屏的句柄数均为 173 → 173。[双架构构建](https://github.com/xy-tuoren/WSnip/actions/runs/48894425810) · [ARM64 前台回归](https://github.com/xy-tuoren/WSnip/actions/runs/48895162051)
 
+### `2dbdee2` 的试用包和托盘占用
+
+x64 和 ARM64 各通过 17 项常规测试。ZIP 分别为 1.86 MiB 和 1.73 MiB，均已核对下载文件的 SHA-256、PE 架构及许可证。Windows 11 Enterprise ARM64（26200）的前台回归通过全部 22 项，包括首次快滚。[双架构便携包](https://github.com/xy-tuoren/WSnip/actions/runs/48901315930) · [ARM64 前台回归](https://github.com/xy-tuoren/WSnip/actions/runs/48901760439)
+
+从以上便携包启动托盘，待机 24 秒后，Windows 10 x64（19045）的私有工作集为 1.43 MiB，总工作集为 9.66 MiB。Windows 11 ARM64（26200）的私有工作集为 1.18 MiB，总工作集为 12.68 MiB。两台机器的进程 CPU 时间在采样期间均无增量。连续开关五次长截图选区再静置 30 秒后，私有工作集分别为 3.08 MiB 和 2.28 MiB。[ARM64 待机实测](https://github.com/xy-tuoren/WSnip/actions/runs/48903083462)
+
+### `f997653` 的试用包和托盘占用
+
 `f997653` 在 x64 与 ARM64 各通过 17 项常规测试。两份便携包已核对 SHA-256、PE 架构和许可证，x64 为 1.86 MiB，ARM64 为 1.73 MiB。[双架构构建与便携包](https://github.com/xy-tuoren/WSnip/actions/runs/48897415399)
+
+同一版本待机 24 秒后，Windows 10 x64（19045）的私有工作集为 1.43 MiB，总工作集为 9.66 MiB。Windows 11 ARM64（26200）的私有工作集为 1.78 MiB，总工作集为 14.82 MiB。两边采样期间的进程 CPU 时间均无增量。[ARM64 待机实测](https://github.com/xy-tuoren/WSnip/actions/runs/48900181030)
 
 同一提交的 Windows 11 ARM64 前台复测通过 21/22 项。窄选区首次快滚未产生可撤回的拼接段。贴边快滚、固定目录、页边回弹与 FP16 用例均通过。[ARM64 前台复测](https://github.com/xy-tuoren/WSnip/actions/runs/48897415414)
 
@@ -294,6 +304,18 @@ Windows 10 x64（19045）前台桌面只有一块 1920 × 1080、96 DPI 的屏�
 ### 固定栏静止更新与目录补色
 
 固定顶栏或底栏识别完成后，如果正文逐像素相同且有足够的内容供核验，输入光标在固定栏里闪烁时保持拼接位置。长度不足 4 像素的孤立目录补色带保留采集像素，按整个文档中的连续区间判断。回归覆盖纵向与横向光标闪烁、再次滚动、两侧目录从短补色带延长为连续区间，以及页尾悬浮按钮淡出后预览和导出露出的像素。核心回放已通过 ASan、UBSan 和 Windows 10 x64 实测。Windows 10 x64 桌面的三轮手动长截图、后吸顶目录、有限目录、贴边快滚和页边回弹共导出 40 张长图，均与夹具逐像素一致。
+
+`40e195d` 在 Windows 11 ARM64 前台通过全部 22 项测试。[ARM64 前台回归](https://github.com/xy-tuoren/WSnip/actions/runs/48899992105)
+
+### 窄选区首次快滚
+
+外围先刷新且选区内像素仍然相同时，保留首次滚动前的对齐参照。新增回放覆盖外围先移动、选区后重绘的 205 px 快滚，逐像素检查拼接结果。核心回放通过 ASan、UBSan 和 Windows 10 x64。Windows 10 x64 前台的折返、动态遮挡、贴边快滚及页边四组回归共核对 27 次导出，像素全部吻合。
+
+### 悬浮按钮消失后的像素补回
+
+检测新增浮层时，移位后的采样点必须有一侧未被已知浮层遮挡。重复出现的正文笔画曾借由已被遮挡的对照点误判为另一处浮层，导致正文露出后仍有旧像素。回放对比按钮淡出后整张长图的预览和导出，覆盖纵向、横向和右缘滚动条。核心回放通过 ASan、UBSan 和 Windows 10 x64。Windows 10 x64 前台复测 8 张目录吸顶、折返和受限目录长图，均逐像素一致。
+
+提交 `24ddda2` 在 x64 和 ARM64 各通过 17 项常规测试。Windows 11 ARM64 前台通过全部 22 项。两份便携 ZIP 已下载核对 SHA-256 和 PE 架构，x64 为 1.86 MiB，ARM64 为 1.73 MiB。[双架构试用包](https://github.com/xy-tuoren/WSnip/actions/runs/48902782126) · [ARM64 前台回归](https://github.com/xy-tuoren/WSnip/actions/runs/48902781471)
 
 ### 手动长截图的找回提示
 
@@ -601,15 +623,3 @@ x64 和 ARM64 各通过 17 项常规测试，默认构建流程各跳过 22 项�
 运行上述便携包，托盘待机 24 秒后，Windows 11 Enterprise ARM64（26200）的私有工作集为 1.28 MiB，总工作集为 13.23 MiB。Windows 10 x64（19045）分别为 1.43 MiB 和 9.66 MiB。两边的进程 CPU 累计时间均无增量。连续开关五次长截图选区并静置 30 秒后，私有工作集分别为 2.45 MiB 和 3.03 MiB。[ARM64 待机实测](https://github.com/xy-tuoren/WSnip/actions/runs/48876293140)
 
 `e90a5d0` 的常规 Windows 构建也在 x64 和 ARM64 上通过。两份便携 ZIP 各为 1.86 MiB 和 1.73 MiB，均已核对 SHA-256、PE 架构和许可证。[便携包](https://github.com/xy-tuoren/WSnip/actions/runs/48877986582)
-
-### 窄选区首次快滚
-
-固定顶栏或底栏的光标闪烁时，正文逐像素相同的帧保持原有对齐。侧栏补色按整张长图的连续区间判断，保留孤立的 1–3 行采集像素。Windows 10 x64（19045）的桌面回归导出 40 张长图，均逐像素一致。
-
-外围先刷新而选区内仍相同时，保留首次滚动前的对齐参照。新增回放覆盖外围先移动、选区后重绘的 205 px 快滚，检查最终拼接像素。核心测试通过 ASan、UBSan 和 Windows 10 x64。Windows 10 x64 前台的折返、动态遮挡、贴边快滚及页边四组回归共核对 27 次导出，像素全部吻合。
-
-### `f997653` 的试用包和托盘占用
-
-两架构各通过 17 项常规测试。x64 ZIP 为 1.86 MiB，ARM64 ZIP 为 1.73 MiB，均已核对 SHA-256、PE 架构和许可证。[双架构便携包](https://github.com/xy-tuoren/WSnip/actions/runs/48897415399)
-
-同一版本待机 24 秒后，Windows 10 x64（19045）的私有工作集为 1.43 MiB，总工作集为 9.66 MiB。Windows 11 ARM64（26200）的私有工作集为 1.78 MiB，总工作集为 14.82 MiB。两边采样期间的进程 CPU 时间均无增量。[ARM64 待机实测](https://github.com/xy-tuoren/WSnip/actions/runs/48900181030)

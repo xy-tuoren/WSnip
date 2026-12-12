@@ -1268,11 +1268,9 @@ void floating_overlay_scroll() {
                         "scroll displacements remain exact under a floating button at " + std::to_string(offset));
                 if (offset == 902 && !covered) {
                     const auto expected = page.expected(240, 902);
-                    const Rect revealed{center - 25, 902 - 240 + 157, center + 26, 902 - 240 + 208};
                     const auto preview = orient(stitch.preview(expected.width(), expected.height()).image);
-                    const auto portion = expected.crop(revealed);
-                    check_image(orient(stitch.finish()).crop(revealed), portion, "export the newly exposed area where the button faded");
-                    check_image(preview.crop(revealed), portion, "refresh the preview after the button fades");
+                    check_image(orient(stitch.finish()), expected, "restore the page, including older strips, when the button fades");
+                    check_image(preview, expected, "refresh the entire preview when the button fades");
                 }
                 if (offset != 573) continue;
                 auto unrelated = Image(width, height, 0xffeeeaf7);
