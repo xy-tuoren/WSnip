@@ -473,6 +473,109 @@ void verify_fling_past_outer_bar() {
     }
 }
 
+void verify_long_rebound() {
+    using Check = ScrollStitcher::EdgeCheck;
+    constexpr int w = 144, h = 420;
+    constexpr Rect bounds{0, 0, w, h};
+    const auto page = scroll_fixture::wrapped_text(w, 1060, 1652);
+    for (bool drop : {false, true}) {
+        ScrollStitcher stitch;
+        const auto feed = [&](int offset) { return stitch.ingest_capture(page.crop(bounds.offset(0, offset)), bounds); };
+        feed(0);
+        for (int offset = 24; offset <= 120; offset += 24) feed(offset);
+        insist(stitch.position() == 120 && stitch.begin_edge_push(ScrollEdge::End), "start a long touchpad gesture");
+        for (int y = 121; y <= 245; ++y)
+            insist(feed(y) == ScrollStep::Extended && stitch.position() == y, "track the individual rebound pixels");
+        if (drop) {
+            stitch.cancel_edge_push();
+            int count = 0;
+            while (stitch.undo()) ++count;
+            insist(count == 100, "a cancelled gesture keeps the normal undo limit");
+        } else {
+            feed(120);
+            insist(stitch.check_edge_push() == Check::Waiting && stitch.check_edge_push() == Check::Reached,
+                   "a long string of fine steps returns to the edge");
+            for (int offset = 96; offset >= 0; offset -= 24) {
+                insist(stitch.undo() && stitch.position() == offset && stitch.content_length() == h + offset,
+                       "temporary one-pixel stretches must not evict pre-gesture history");
+                const auto expected = page.crop({0, 0, w, h + offset});
+                insist(std::ranges::equal(stitch.finish().pixels(), expected.pixels()), "keep original pre-gesture pixels");
+            }
+            insist(!stitch.undo(), "no extra history after discarding rebound rows");
+        }
+    }
+}
+
+void verify_full_window_edges() {
+    using Page = scroll_fixture::LateFooterPage;
+    using Check = ScrollStitcher::EdgeCheck;
+    const auto same = [](const Image& a, const Image& b) {
+        return a.bounds() == b.bounds() && std::ranges::equal(a.pixels(), b.pixels());
+    };
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool menus : {false, true}) {
+        const Page page{true, menus};
+        const auto orient = [axis](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+        const auto rect = scroll_axes({0, 0, page.w, page.h}, axis);
+        const auto feed = [&](ScrollStitcher& s, int pos) {
+            return s.observe_capture(orient(page.frame(pos, pos >= page.first)), rect, true);
+        };
+        const auto warm = [&](ScrollStitcher& s) {
+            feed(s, 0);
+            insist(!s.begin_edge_push(ScrollEdge::End), "do not infer an end from a single whole-window capture");
+            for (int pos : {96, page.before, page.first, 408, 451}) feed(s, pos);
+            insist(s.position() == 451 && s.begin_edge_push(ScrollEdge::End), "initial whole-view edge push");
+        };
+        for (int settled : {451, 479, 512}) {
+            ScrollStitcher stitch(axis);
+            warm(stitch);
+            for (int pos : {512, 537, 552}) feed(stitch, pos);
+            insist(stitch.check_edge_push() == Check::Waiting && stitch.check_edge_push() == Check::Waiting,
+                   "a pause after real scroll progress is not a rebound");
+            feed(stitch, settled);
+            if (stitch.check_edge_push() != Check::Waiting || stitch.check_edge_push() != Check::Reached)
+                throw std::runtime_error("settle at " + std::to_string(settled) + " after returning to " +
+                    std::to_string(stitch.position()) + " with menus " + std::to_string(menus));
+            const auto expected = orient(page.expected(settled, true));
+            const auto result = stitch.finish();
+            if (stitch.position() != settled || !same(result, expected) ||
+                !same(stitch.preview(page.w, page.h + settled).image, expected)) {
+                auto mismatch = std::ranges::mismatch(result.pixels(), expected.pixels());
+                throw std::runtime_error("settled shadow at " + std::to_string(settled) +
+                    ", first differing pixel " + std::to_string(mismatch.in1 - result.pixels().begin()));
+            }
+            const int next = settled + 12;
+            insist(feed(stitch, next) == ScrollStep::Extended && !stitch.reached_edge() &&
+                   same(stitch.finish(), orient(page.expected(next, true))),
+                   "a small update past the settled edge reveals new article rows");
+            insist(stitch.undo() && same(stitch.finish(), expected), "undo the new article after a rebound");
+            const int prior = settled == 451 ? 408 : 451;
+            insist(stitch.undo() && same(stitch.finish(), orient(page.expected(prior, true))),
+                   "undo skips every fully discarded stretch");
+        }
+        ScrollStitcher automatic(axis);
+        warm(automatic);
+        automatic.cancel_edge_push();
+        const auto mark = automatic.edge_mark(ScrollEdge::End);
+        insist(mark && automatic.confirm_edge(*mark) && !automatic.confirm_edge(*mark) &&
+               same(automatic.finish(), orient(page.expected(451, true))),
+               "automatic whole-view confirmation cannot add outside pixels");
+        ScrollStitcher resized(axis);
+        warm(resized);
+        const auto old = resized.edge_mark(ScrollEdge::End);
+        Image larger(page.w, page.h + 24, page.paper);
+        const auto view = page.frame(451, true);
+        std::copy(view.pixels().begin(), view.pixels().end(), larger.row(12));
+        resized.ingest_capture(orient(std::move(larger)), scroll_axes({0, 12, page.w, page.h + 12}, axis));
+        insist(old && !resized.confirm_edge(*old) && resized.check_edge_push() == Check::Stale,
+               "switching to expanded context cancels the whole-view edge check");
+        ScrollStitcher farther(axis);
+        warm(farther);
+        for (int pos : {512, 592, 671}) feed(farther, pos);
+        insist(farther.position() == 671 && farther.check_edge_push() == Check::Stale,
+               "real progress beyond one third of the viewport cancels a pending rebound");
+    }
+}
+
 void verify_late_footer() {
     using Page = scroll_fixture::LateFooterPage;
     const auto equal = [](const Image& a, const Image& b) {
@@ -572,4 +675,6 @@ void verify_scroll_navigation() {
     verify_footer_evidence();
     verify_fling_past_outer_bar();
     verify_late_footer();
+    verify_full_window_edges();
+    verify_long_rebound();
 }

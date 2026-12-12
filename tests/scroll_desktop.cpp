@@ -825,6 +825,47 @@ void run_late_footer(HWND window, Article& article, Point corner, bool menus, Fo
                 undo_dismissal ? "restored" : closed ? "closed" : "dismissed", result.width(), result.height());
 }
 
+void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, bool early) {
+    constexpr int end = 512;
+    scroll_fixture::LateFooterPage page{true, menus};
+    std::fill(page.page.row(end + page.edge), page.page.row(end + page.h + 32), page.paper);
+    article = {};
+    article.position = 0;
+    article.wheel = WheelPage::Smooth;
+    article.scroll_end = end;
+    article.custom_frame = [&](int pos) { return page.frame(pos, pos >= page.first); };
+    const auto selection = Rect{0, 0, width, height}.offset(corner.x, corner.y);
+    point_at_article(window, selection);
+    repaint(window);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, selection, prefs);
+    const auto automatic = open_capture(shot).first;
+    for (int pos : {96, 192, 332, 408, end}) {
+        move_to(window, article, pos, selection);
+        if (menus && pos == page.first) continue;
+        require(await([&] { return shot.viewport_position() == pos && IsWindowEnabled(automatic); }, 1800),
+                "reach the last article position under the fixed footer");
+    }
+    pump(440);
+    const auto reached = [&] { return status_starts_with(shot.window(), L"End of page · "); };
+    require(!reached(), "reaching the last position alone does not confirm a whole-window edge");
+    article.rebound_enabled = true;
+    user_wheel(false, WHEEL_DELTA);
+    require(await([&] { return article.position > end; }, 800), "the source stretches past the last paragraph");
+    if (early) pump(145);
+    else require(await(reached, 2200), "show the whole-window page edge after the viewport returns");
+    const auto result = pin(shot, article, selection);
+    article.custom_frame = {};
+    const auto expected = page.expected(end, true);
+    require(article.position == end && article.rebound_frame == rebound_offsets.size(),
+            "the whole-window export waits for the last rebound frame");
+    require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
+            "no pull-past rows or duplicate menus in a whole-window export");
+    std::printf("Whole rebound %s %s: %d x %d, zero differing pixels\n", menus ? "with directories" : "alone",
+                early ? "early export" : "settled", result.width(), result.height());
+}
+
 void run_reflow(HWND window, Article& article, Point origin, bool short_band) {
     const scroll_fixture::ReflowPage page;
     const int sign = short_band ? 1 : -1, start = short_band ? 0 : 1500;
@@ -1424,6 +1465,9 @@ int main(int argc, char** argv) {
             run_directory_flings(window, article, {x, y}, scroll_fixture::HighlightDirectory{}, true);
             run_foldback_directory(window, article, {x, y}, scroll_fixture::StickyHeaderPage{true},
                                    "Toolbar and both directories stopping with a new link highlight");
+        } else if (argc == 2 && std::string_view(argv[1]) == "--whole-edge") {
+            for (bool menus : {false, true}) for (bool early : {false, true})
+                run_whole_rebound(window, article, {x, y}, menus, early);
         } else if (argc == 2 && std::string_view(argv[1]) == "--footer") {
             for (bool menus : {false, true})
                 for (auto action : {FooterAction::ScrollPast, FooterAction::Undo, FooterAction::Close})

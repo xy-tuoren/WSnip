@@ -19,6 +19,21 @@ bool fixed_content(const scroll_detail::Frame& a, const scroll_detail::Frame& b,
     }
     return false;
 }
+
+// Save the original prefix only once, even if a moving shadow is refreshed
+// several times before the next strip is added.
+void replace_bar(const Image& frame, int start, Image& bar, Image* previous) {
+    int rows = bar.height();
+    while (rows && std::equal(bar.row(rows - 1), bar.row(rows - 1) + bar.width(), frame.row(start + rows - 1))) --rows;
+    if (!rows) return;
+    if (previous && rows > previous->height()) {
+        auto saved = bar.crop({0, 0, bar.width(), rows});
+        const auto original = previous->pixels();
+        if (!original.empty()) std::copy(original.begin(), original.end(), saved.row(0));
+        *previous = std::move(saved);
+    }
+    std::copy_n(frame.row(start), static_cast<size_t>(bar.width()) * rows, bar.row(0));
+}
 } // namespace
 
 namespace scroll_detail {
@@ -195,19 +210,22 @@ void ScrollStitcher::refresh_footer(const Image& frame, UndoStep& undo) {
         footer_rule_ = 0;
         return;
     }
-    int rows = fixed_.bottom;
-    while (rows && std::equal(footer_.row(rows - 1), footer_.row(rows - 1) + width_, frame.row(start + rows - 1))) --rows;
-    if (!rows) return;
-    if (rows > undo.previous_footer.height()) {
-        auto saved = footer_.crop({0, 0, width_, rows});
-        const auto original = undo.previous_footer.pixels();
-        if (!original.empty()) std::copy(original.begin(), original.end(), saved.row(0));
-        undo.previous_footer = std::move(saved);
-    }
-    std::copy_n(frame.row(start), static_cast<size_t>(width_) * rows, footer_.row(0));
+    replace_bar(frame, start, footer_, &undo.previous_footer);
 }
 
-void ScrollStitcher::restore_footer(UndoStep& saved) {
+void ScrollStitcher::settle_rebound_bar(ScrollEdge edge) {
+    if (!whole_view_ || !previous_) return;
+    const bool start = edge == ScrollEdge::Start;
+    auto& bar = start ? header_ : footer_;
+    if (bar.empty()) return;
+    auto* previous = undo_.empty() ? nullptr : start ? &undo_.back().previous_header : &undo_.back().previous_footer;
+    replace_bar(previous_->image, start ? 0 : height_ - bar.height(), bar, previous);
+    if (previous) account_latest_undo();
+}
+
+void ScrollStitcher::restore_bars(UndoStep& saved) {
+    if (!saved.previous_header.empty())
+        std::copy(saved.previous_header.pixels().begin(), saved.previous_header.pixels().end(), header_.row(0));
     if (saved.detached_rule) {
         footer_ = std::move(saved.previous_footer);
         fixed_.bottom = footer_.height();

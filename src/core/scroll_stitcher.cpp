@@ -77,11 +77,7 @@ void ScrollStitcher::configure_margins(Margins fixed) {
 }
 
 ScrollStep ScrollStitcher::ingest(Image pixels) {
-    reset_context();
-    if (axis_ == ScrollAxis::Horizontal) pixels = transpose(pixels);
-    const auto step = ingest_selection(std::move(pixels));
-    note_edge_alignment(step);
-    return step;
+    return ingest_view(std::move(pixels), false);
 }
 
 std::optional<int> ScrollStitcher::continued_motion(const Image& pixels, const Image* capture, Rect alignment) const {
@@ -411,6 +407,9 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     if (alignment) repair_floating_overlays(frame, offset, visible_top);
     else floating_overlays_.clear();
     if (!assembled && !frame.reflowed && !previous_extra) repair_overlap(frame, offset, visible_top);
+    if (whole_view_ && edge_push_ && !extends && offset != position_ &&
+        (edge_push_->start.edge == ScrollEdge::End ? offset < position_ : offset > position_))
+        restore_rebound_margin(frame.image, previous_->image, 0, offset, offset - position_);
     if (offset != position_) {
         motion_ = offset - position_;
         ++edge_revision_;
@@ -426,9 +425,17 @@ void ScrollStitcher::account_latest_undo() {
     auto& saved = undo_.back();
     undo_pixel_bytes_ -= saved.retained_bytes;
     saved.retained_bytes = panels_.replaced_head_bytes(saved.panels) + saved.previous_picture.pixels().size_bytes()
-                         + saved.previous_footer.pixels().size_bytes();
+                         + saved.previous_header.pixels().size_bytes() + saved.previous_footer.pixels().size_bytes();
     undo_pixel_bytes_ += saved.retained_bytes;
-    while (undo_.size() > 100 || (undo_.size() > 1 && undo_pixel_bytes_ > undo_pixel_budget)) {
+    limit_undo();
+}
+
+void ScrollStitcher::limit_undo() {
+    // A stretch can arrive one physical pixel at a time. Temporarily
+    // reserve one entry per possible overshoot row while the gesture
+    // settles, still charging all saved pixels to the same budget.
+    const size_t limit = 100u + (edge_push_ ? static_cast<size_t>(edge_allowance()) : 0u);
+    while (undo_.size() > limit || (undo_.size() > 1 && undo_pixel_bytes_ > undo_pixel_budget)) {
         undo_pixel_bytes_ -= undo_.front().retained_bytes;
         undo_.pop_front();
     }
@@ -663,7 +670,7 @@ bool ScrollStitcher::undo() {
     span_ = retained_span;
     last_extension_ = undo_.back().edge;
     restore_illustration(undo_.back());
-    restore_footer(undo_.back());
+    restore_bars(undo_.back());
     panels_.restore(std::move(undo_.back().panels));
     undo_pixel_bytes_ -= undo_.back().retained_bytes;
     undo_.pop_back();

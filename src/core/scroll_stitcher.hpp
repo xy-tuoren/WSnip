@@ -49,7 +49,7 @@ public:
     bool begin_edge_push(ScrollEdge edge);
     EdgeCheck check_edge_push();
     bool edge_push_pending() const { return edge_push_.has_value(); }
-    void cancel_edge_push() { edge_push_.reset(); }
+    void cancel_edge_push();
     std::optional<ScrollEdge> reached_edge() const;
     void reset_context();
     Point output_size() const;
@@ -79,7 +79,7 @@ private:
         size_t retained_bytes{};
         Point picture_origin{};
         Image previous_picture{};
-        Image previous_footer{};
+        Image previous_header{}, previous_footer{};
         int detached_rule{};
         enum class Footer { None, AlreadyVisible, NewlyVisible } footer{};
     };
@@ -101,6 +101,7 @@ private:
         scroll_detail::MotionEvidence motion{};
     };
     ScrollStep ingest_selection(Image pixels, ContextProbe* probe = nullptr);
+    ScrollStep ingest_view(Image pixels, bool whole);
     bool repair_delayed_edge(Image& capture, Image& pixels, Rect selected);
     std::optional<int> continued_motion(const Image& pixels, const Image* capture, Rect alignment) const;
     std::optional<scroll_detail::ContextBarTravel> check_context(
@@ -112,7 +113,9 @@ private:
     bool settle_footer(Image& frame);
     void refresh_footer(const Image& frame, UndoStep& undo);
     void account_latest_undo();
-    void restore_footer(UndoStep& saved);
+    void limit_undo();
+    void settle_rebound_bar(ScrollEdge edge);
+    void restore_bars(UndoStep& saved);
     bool exceeds_limit(int offset) const;
     bool fits_output(int length) const;
     int main_length() const { return content_length() + reached_start_.extra.height() + reached_end_.extra.height(); }
@@ -123,10 +126,12 @@ private:
     bool extend_fragment(const Frame& next, int dy);
     std::optional<ScrollStep> bridge_fragment(Frame& current);
     void note_edge_alignment(ScrollStep step);
+    int edge_allowance() const;
+    bool push_body_changed() const;
     std::optional<EdgeMark> edge_mark(ScrollEdge edge, int slack) const;
     bool confirm_current_edge(ScrollEdge edge, int retreat, const scroll_detail::ContextSample* prior = nullptr);
     void trim_rebound(ScrollEdge edge);
-    void restore_rebound_margin(const scroll_detail::ContextSample& settled, const scroll_detail::ContextSample& shifted);
+    void restore_rebound_margin(const Image& settled, const Image& shifted, int first_row, int offset, int shift);
     void retain_body_span();
     const uint32_t* body_row(int y) const;
     const uint32_t* output_row(int y) const;
@@ -175,6 +180,7 @@ private:
     std::optional<UnplacedFrame> lost_;
     std::optional<Fragment> fragment_;
     std::optional<scroll_detail::ContextSample> context_, undo_context_;
+    bool whole_view_{}; // The selected viewport is the capture itself. No second image is retained.
     struct StickyContext {
         Image image;
         Rect alignment;
@@ -191,6 +197,8 @@ private:
         int extent, opposite_extent;
         std::optional<uint64_t> settled_revision{};
         std::optional<scroll_detail::ContextSample> return_context{};
+        std::vector<std::array<uint32_t, scroll_detail::bands>> rows{};
+        Margins fixed{};
     };
     std::optional<EdgePush> edge_push_;
     std::optional<ScrollEdge> initial_edge_;

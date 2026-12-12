@@ -249,7 +249,8 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
         note_edge_alignment(ScrollStep::LostOverlap);
         return ScrollStep::LostOverlap;
     }
-    if (selected == capture.bounds()) return ingest(std::move(capture));
+    if (selected == capture.bounds()) return ingest_view(std::move(capture), true);
+    if (whole_view_) reset_context();
     const auto band = scroll_axes(selected, axis_);
     if (band.left || band.right != scroll_axes(capture.bounds(), axis_).right)
         return ingest(capture.crop(selected));

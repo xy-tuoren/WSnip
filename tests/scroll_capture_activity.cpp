@@ -176,6 +176,31 @@ void stationary_reflow() {
     }
 }
 
+void whole_view_edge_animation() {
+    using Check = ScrollStitcher::EdgeCheck;
+    const scroll_fixture::ReflowPage page;
+    const auto box = page.selection(page.height);
+    for (bool large : {false, true}) {
+        ScrollStitcher stitch;
+        for (int pos : {0, 80, 160, 240, 320, 400}) stitch.ingest_capture(page.frame(pos, false), box);
+        const auto mark = stitch.edge_mark(ScrollEdge::End);
+        check(mark && stitch.begin_edge_push(ScrollEdge::End), "observe the whole article at the end");
+        const auto before = stitch.finish();
+        auto changed = page.frame(400, false);
+        for (int y : {77, 181, 276, 410}) for (int j = 0; j < 21; ++j)
+            std::fill_n(changed.row(y + j) + 43, large ? 185 : 4, 0xff777777);
+        const auto result = stitch.ingest_capture(std::move(changed), box);
+        check(stitch.position() == 400 && same(before, stitch.finish()), "stationary changes do not extend the page");
+        if (large) {
+            check(stitch.check_edge_push() == Check::Stale && !stitch.confirm_edge(*mark),
+                  "a large animation cancels the pending whole-window edge");
+        } else {
+            check(result != ScrollStep::LostOverlap && stitch.check_edge_push() == Check::Waiting &&
+                  stitch.check_edge_push() == Check::Reached, "a blinking caret does not block the page edge");
+        }
+    }
+}
+
 void reflow_above_and_below_selection() {
     const scroll_fixture::ReflowPage page;
     const Rect client{0, 0, page.width, page.height};
@@ -396,6 +421,7 @@ void verify_scroll_capture_activity() {
     delayed_outline();
     recovered_page_edge();
     stationary_reflow();
+    whole_view_edge_animation();
     reflow_above_and_below_selection();
     using namespace wsnip;
     const auto page = scroll_fixture::article(260, 1300, 6341);
