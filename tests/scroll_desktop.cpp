@@ -532,7 +532,16 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
         require(await(reached, 1800), "a sustained outward burst can confirm the end without a pause between gestures");
     } else if (automatic) {
         SendMessageW(auto_button, BM_CLICK, 0, 0);
-        const bool confirmed = await(reached, 16000);
+        // A software display adapter can spend hundreds of milliseconds
+        // delivering each sample. Keep the deadline finite and report late
+        // confirmation separately without accepting a partial image.
+        const auto started = GetTickCount64();
+        const bool confirmed = await(reached, 30000);
+        const auto elapsed = GetTickCount64() - started;
+        if (elapsed >= 16000) {
+            std::printf("Automatic page edge %d after %llu ms, aligned position %d\n",
+                        static_cast<int>(mode), static_cast<unsigned long long>(elapsed), shot.viewport_position());
+        }
         if (!confirmed || article.position != article.scroll_end) {
             std::printf("Automatic page edge %d: source position %d/%d, reverse %d, partial %d, whole %d, status [%ls]\n",
                         static_cast<int>(mode), article.position, article.scroll_end, article.reverse, article.partial,
@@ -753,7 +762,17 @@ void run_foldback_directory(HWND window, Article& article, Point corner, const P
     prefs.language = Language::English;
     LongShot shot(window, selected, prefs);
     open_capture(shot);
-    for (int offset : page.offsets) if (offset != article.position) move_to(window, article, offset);
+    for (int offset : page.offsets) {
+        if (offset == article.position) continue;
+        move_to(window, article, offset);
+        // The source painting is independent of capture and the preview.
+        // A foldback deliberately leaves too little overlap to skip a frame.
+        if (!await([&] { return shot.viewport_position() == offset - page.start; }, 2500)) {
+            std::printf("%s: source %d, aligned %d, expected %d\n", label, article.position,
+                        shot.viewport_position(), offset - page.start);
+            require(false, "each foldback step must reach the preview before the next wheel input");
+        }
+    }
     const auto actual = pin(shot, article, selected);
     const auto expected = page.expected(0, page.end);
     require(actual.bounds() == expected.bounds(), "the pinned result spans the entire document after folding back");
@@ -890,16 +909,22 @@ void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
     pump(240);
     restart();
     require(await([&] { return article.position == article.scroll_end; }, 5000), "reach a stable viewport before takeover");
-    pump(220); // Let the sampler publish the last strip while Auto is still active.
+    require(await([&] { return shot.viewport_position() == article.scroll_end; }, 1200),
+            "the preview reaches the same position as the source before takeover");
     require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "roll back before Auto finishes at the page end");
     const int reverse = article.reverse;
     constexpr int back_delta = -60;
     user_wheel(article.horizontal, back_delta);
     // Windows can coalesce an already queued forward wheel into the manual back wheel.
-    require(await([&] { return FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll") == automatic &&
-                               article.reverse == reverse + 1 && article.position < article.scroll_end &&
-                               article.position >= article.scroll_end + back_delta; }, 1000),
-            "the back gesture reaches the original window and returns Auto to manual");
+    const bool took_over = await([&] {
+        return manual() && article.reverse == reverse + 1 && article.position < article.scroll_end &&
+               article.position >= article.scroll_end + back_delta;
+    }, 1400);
+    if (!took_over)
+        std::printf("Takeover %s: manual %d, reverse %d to %d, position %d/%d, aligned %d\n",
+                    article.horizontal ? "horizontal" : "vertical", manual(), reverse, article.reverse,
+                    article.position, article.scroll_end, shot.viewport_position());
+    require(took_over, "the back gesture reaches the original window and returns Auto to manual");
     const int stopped_position = article.position;
     const int at_stop = article.partial + article.full;
     pump(1650);

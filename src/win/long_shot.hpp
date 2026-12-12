@@ -18,6 +18,7 @@ public:
     HWND window() const { return controls_.hwnd; }
     std::optional<SelectionResult> take_result() { return std::move(result_); }
     bool capture_failed() const { return capture_failed_; }
+    int viewport_position() const { return viewport_position_; }
 
 private:
     enum class Action { Auto, Axis, Undo, Annotate, Pin, Save, Ocr, Translate, Cancel, Copy };
