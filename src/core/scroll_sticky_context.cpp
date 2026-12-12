@@ -129,23 +129,25 @@ std::optional<scroll_detail::ContextTravel> scroll_detail::fixed_panel_travel(
     return ContextTravel{move->dy, panels, std::move(gap), {}};
 }
 
-void ScrollStitcher::remember_sticky_context(Image& capture, Rect alignment) {
+void ScrollStitcher::remember_sticky_context(Image& capture, const ContextRows& band) {
+    const auto alignment = band.source_band();
     if (capture.pixels().size() > 8 * 1024 * 1024) return;
     // A directory can scroll with the page for a while and then stick.
     // Only begin a new observation at an outward edge with no prior rail.
     const auto insets = panels_.insets(width_, position_, position_ + height_);
     if (insets.left || insets.right) return;
     const auto anchor = context_->view(alignment);
-    const auto candidate = measure(anchor.image, {capture, alignment}, anchor.selection, nullptr);
+    const auto candidate = measure(anchor.image, band, anchor.selection, nullptr);
     if (!candidate || position_ != (candidate->dy > 0 ? span_.last : span_.first)) return;
     sticky_context_.emplace(StickyContext{std::move(capture), alignment, candidate->dy, candidate->seam, candidate->panels});
 }
 
-std::optional<scroll_detail::ContextTravel> ScrollStitcher::join_sticky_context(const Image& incoming, Rect alignment) const {
+std::optional<scroll_detail::ContextTravel> ScrollStitcher::join_sticky_context(const ContextRows& last) const {
+    const auto alignment = last.source_band();
     if (!sticky_context_ || sticky_context_->alignment != alignment) return {};
     const auto& pending = *sticky_context_;
     const auto first = context_->view(alignment);
-    const ContextRows mid(pending.image, alignment), last(incoming, alignment);
+    const ContextRows mid(pending.image, alignment);
     const auto next = measure(mid, last, first.selection, &pending.panels);
     if (!next || (next->dy > 0) != (pending.dy > 0)) return {};
     const auto stable_margin = [&](int left, int right) {

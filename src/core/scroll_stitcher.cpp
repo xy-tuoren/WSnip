@@ -100,7 +100,9 @@ std::optional<int> ScrollStitcher::continued_motion(const Image& pixels, const I
     return step;
 }
 
-ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture, Rect alignment) {
+ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::ContextRows* band) {
+    const Image* capture = band ? &band->source : nullptr;
+    const bool narrow = band && band->source_band() != context_->selection;
     if (pixels.empty()) return ScrollStep::LostOverlap;
     if (pixels.width() < 32 || pixels.height() < 48 || pixels.height() > max_length_ || pixels.pixels().size() > max_pixels_)
         return ScrollStep::Limit;
@@ -144,8 +146,8 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture, 
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     const auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
     bool conflicting = false;
-    if (capture && alignment != context_->selection) {
-        if (auto verified = check_context(current, *capture, alignment, next, insets, conflicting)) {
+    if (narrow) {
+        if (auto verified = check_context(current, *band, next, insets, conflicting)) {
             const int offset = position_ + verified->travel.dy;
             if (exceeds_limit(offset)) return ScrollStep::Limit;
             if (initial_span && (verified->fixed.top || verified->fixed.bottom)) configure_margins(verified->fixed);
@@ -190,7 +192,6 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture, 
             // A uniform seam in a short selection can hide a much larger
             // jump. When a wider band was available, only its measured
             // displacement can bridge the gap. Keep the unplaced frame.
-            const bool narrow = capture && alignment != context_->selection;
             const auto blank = !narrow && !fragment_ ? scroll_detail::infer_blank_displacement(
                 *previous_, lost_->frame, fixed_, prediction, insets, continuing) : std::nullopt;
             if (blank) {

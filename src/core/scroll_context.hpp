@@ -3,8 +3,10 @@
 #include "core/scroll_match.hpp"
 #include "core/scroll_types.hpp"
 
+#include <array>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace wsnip {
 
@@ -28,13 +30,25 @@ namespace scroll_detail {
 struct GutterSeed;
 struct MotionEvidence;
 
+// Each immutable capture owns up to four sets of row keys. A different
+// alignment band or a newly discovered sidebar requires a different set.
+struct ContextKeyCache {
+    static constexpr int max_rows = 4096;
+    struct Entry { Rect area; std::vector<uint64_t> rows; };
+    std::array<Entry, 4> entries{};
+    size_t next{};
+};
+
 // Borrow contiguous rows only for the duration of a match. Neither the previous
 // nor the incoming frame needs a second pixel buffer for the alignment band.
 struct ContextRows {
     const Image& source;
     int top, count;
+    ContextKeyCache* cache{};
     ContextRows(const Image& image) : source(image), top(0), count(image.height()) {}
-    ContextRows(const Image& image, Rect band) : source(image), top(band.top), count(band.height()) {}
+    ContextRows(const Image& image, Rect band, ContextKeyCache* index = nullptr)
+        : source(image), top(band.top), count(band.height()), cache(index) {}
+    Rect source_band() const { return {0, top, width(), top + count}; }
     int width() const { return source.width(); }
     int height() const { return count; }
     Rect bounds() const { return {0, 0, width(), count}; }
@@ -59,10 +73,11 @@ struct ContextSample {
     std::shared_ptr<const GutterSeed> seed{};
     Rect moving_rows{}; // Selection and the surrounding rows verified at this geometry.
     Rect edge_body{}; // Body witnessed at the last displacement, excluding fixed side panels.
+    mutable ContextKeyCache keys{};
 
     ContextView view(Rect band) const {
         const auto local = [band](Rect area) { return intersect(area, band).offset(0, -band.top); };
-        return {{image, band}, local(selection), position, gutters, seed.get(), local(moving_rows), local(edge_body)};
+        return {{image, band, &keys}, local(selection), position, gutters, seed.get(), local(moving_rows), local(edge_body)};
     }
     ContextView view() const { return view(image.bounds()); }
 };

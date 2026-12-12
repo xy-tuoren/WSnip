@@ -36,12 +36,13 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
         std::equal(pixels.pixels().begin(), pixels.pixels().end(), context_->image.row(selected.top));
     // Extra rows can complete a confirmed edge but cannot vote for a displacement.
     std::optional<scroll_detail::ContextTravel> travel;
+    scroll_detail::ContextKeyCache keys;
+    const scroll_detail::ContextRows incoming(capture, alignment, &keys);
     const bool can_measure = alignment != selected && can_verify_context && !same_selection;
     const auto continued = can_measure ? continued_motion(pixels, &capture, alignment) : std::nullopt;
     if (can_measure && !continued) {
         if (const auto insets = panels_.context_insets(context_->image, selected, position_)) {
             const auto reference = context_->view(alignment);
-            const scroll_detail::ContextRows incoming(capture, alignment);
             bool unresolved = false;
             if (!insets->left && !insets->right)
                 travel = scroll_detail::tiled_gutter_travel(reference, incoming, unresolved);
@@ -56,11 +57,11 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     }
     const bool at_edge = position_ == span_.first || position_ == span_.last;
     const bool may_stick = at_edge && can_measure && !continued && !fragment_;
-    if (may_stick && !travel) travel = join_sticky_context(capture, alignment);
+    if (may_stick && !travel) travel = join_sticky_context(incoming);
     const auto step = [&] {
         if (continued)
             return commit(Frame(std::move(pixels), *previous_, *continued), position_ + *continued, nullptr, nullptr, &capture);
-        if (!travel) return ingest_selection(std::move(pixels), same_geometry ? &capture : nullptr, alignment);
+        if (!travel) return ingest_selection(std::move(pixels), same_geometry ? &incoming : nullptr);
         Frame current(std::move(pixels));
         if (fragment_length()) {
             if (const auto connected = bridge_fragment(current)) return *connected;
@@ -69,7 +70,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     }();
     note_edge_alignment(step);
     sticky_context_.reset();
-    if (may_stick && step == ScrollStep::LostOverlap) remember_sticky_context(capture, alignment);
+    if (may_stick && step == ScrollStep::LostOverlap) remember_sticky_context(capture, incoming);
     // On the first wheel, rows outside the selection may repaint first. Keep
     // the starting context until the selected rows confirm an actual move.
     if (same_selection && !has_scrolled_ && (step == ScrollStep::Unchanged || step == ScrollStep::Revisited)) {
@@ -143,17 +144,17 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
                 edge_push_->return_context = std::move(undo_context_);
             undo_context_ = std::move(context_);
         }
-        context_ = scroll_detail::ContextSample{std::move(capture), selected, position_, gutters, std::move(seed), moving_rows, edge_body};
+        context_ = scroll_detail::ContextSample{std::move(capture), selected, position_, gutters, std::move(seed), moving_rows,
+                                                edge_body, std::move(keys)};
         if (travel && travel->original_phase) scroll_detail::refresh_gutter_seed(*context_, alignment);
     }
     return step;
 }
 
 std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
-    const Frame& current, const Image& capture, Rect alignment, const std::optional<scroll_detail::Match>& next,
+    const Frame& current, const scroll_detail::ContextRows& band, const std::optional<scroll_detail::Match>& next,
     scroll_detail::PanelInsets insets, bool& conflicting) const {
-    const auto anchor = context_->view(alignment);
-    const scroll_detail::ContextRows band(capture, alignment);
+    const auto anchor = context_->view(band.source_band());
     const bool initial = span_.first == span_.last;
     const auto proposed = next ? std::optional{next->displacement} : std::nullopt;
     if (proposed && !*proposed) return {};

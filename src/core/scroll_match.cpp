@@ -260,9 +260,19 @@ void Frame::sample(int top, int end_row) {
     const int width = scrollbar_start(image.width());
     for (int y = top; y < end_row; ++y) {
         const auto row = image.row(y);
+        const auto previous = y ? image.row(y - 1) : nullptr;
         for (int band = 0; band < bands; ++band) {
             const int first = band * width / bands;
             const int end = std::max(first + 1, (band + 1) * width / bands);
+            // A band of padding or a straight stroke can span many rows.
+            // The center pixel only rejects mismatches. Verify the whole
+            // band before reusing its hash, brightness and contrast.
+            const int middle = (first + end) / 2;
+            if (previous && row[middle] == previous[middle] &&
+                !std::memcmp(row + first, previous + first, static_cast<size_t>(end - first) * sizeof(uint32_t))) {
+                rows[y][band] = rows[y - 1][band];
+                continue;
+            }
             uint32_t hash = 2166136261u;
             int sum = 0, low = 1020, high = 0;
             for (int x = first; x < end; ++x) {

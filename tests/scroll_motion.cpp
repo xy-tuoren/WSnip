@@ -167,6 +167,66 @@ void steady_steps() {
     check(!exact_translation(blank, blank, narrow, delta) && !exact_translation(blank, blank, narrow, 0),
           "whitespace alone cannot enable row reuse");
 }
+
+void repeated_ink() {
+    using namespace scroll_detail;
+    for (int w : {32, 137, 256, 385}) {
+        auto page = texture(w, 80);
+        for (int y = 1; y < page.height(); ++y) {
+            if (y % 9 == 0) continue;
+            std::copy_n(page.row(y - 1), w, page.row(y));
+            if (y % 2 == 0) page.row(y)[(y * 13) % w] ^= 0x010400u;
+        }
+        const Frame frame(page);
+        const int width = scrollbar_start(w);
+        for (int y = 0; y < page.height(); ++y) for (int lane = 0; lane < bands; ++lane) {
+            const int left = lane * width / bands;
+            const int right = std::max(left + 1, (lane + 1) * width / bands);
+            int low = 1020, high = 0, sum = 0;
+            uint32_t hash = 2166136261u;
+            for (int x = left; x < right; ++x) {
+                const auto pixel = page.row(y)[x];
+                hash = (hash ^ (pixel & 0xffffffu)) * 16777619u;
+                const int value = static_cast<int>((pixel & 255) + ((pixel >> 8) & 255) * 2 + ((pixel >> 16) & 255));
+                low = std::min(low, value);
+                high = std::max(high, value);
+                sum += value;
+            }
+            const auto& sampled = frame.rows[y][lane];
+            check(sampled.hash == hash && sampled.mean == sum / (right - left) && sampled.range == high - low,
+                  "a single changed pixel anywhere in a repeated band forces a fresh sample");
+        }
+    }
+}
+
+void context_keys() {
+    using namespace scroll_detail;
+    constexpr int w = 245, h = 544;
+    const Rect selected{0, 210, w, 330};
+    ContextSample capture{texture(w, h), selected};
+    for (int i : {0, 1, 0, 2, 3, 4, 5, 0, 1}) {
+        const int start = i % 3 * 16;
+        const Rect band{0, start, w, h - 40 + start};
+        const Rect body{i / 3 * 11, 50, w - i / 3 * 3, band.height() - 50};
+        const auto cached = capture.view(band);
+        const ContextRows original(capture.image, band);
+        const auto expected = context_landmarks(original, body);
+        check(context_landmarks(cached.image, body) == expected, "the cache distinguishes equal-height bands and sidebars");
+        check(context_landmarks(cached.image, body.offset(0, 10)) == expected,
+              "narrowing a vertical search does not alter the source keys");
+    }
+    const Rect tall{0, 0, 72, ContextKeyCache::max_rows + 1};
+    ContextSample oversized{texture(tall.width(), tall.height()), tall};
+    check(context_landmarks(oversized.view().image, tall) == context_landmarks(oversized.image, tall) &&
+          oversized.keys.entries.front().rows.empty(), "an oversized frame skips the key cache without losing matches");
+    auto replacement = capture.image;
+    for (int x = 0; x < w; ++x) replacement.row(226)[x] ^= 0xff00u;
+    const auto keys = context_landmarks(capture.view().image, selected);
+    capture = ContextSample{std::move(replacement), selected};
+    const auto fresh = context_landmarks(capture.view().image, selected);
+    check(keys != fresh && fresh == context_landmarks(capture.image, selected),
+          "a new capture never inherits the previous image's key cache");
+}
 } // namespace
 
 void verify_scroll_motion() {
@@ -175,4 +235,6 @@ void verify_scroll_motion() {
     disjoint_crop();
     repeated_viewport();
     steady_steps();
+    repeated_ink();
+    context_keys();
 }

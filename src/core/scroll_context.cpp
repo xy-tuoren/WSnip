@@ -97,6 +97,14 @@ std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows&
 // Index textured row transitions. Repeated fills, vertical rules and repeated scanlines
 // within a glyph cannot vote for every occurrence of the same row in a long frame.
 std::vector<uint64_t> context_landmarks(const ContextRows& image, Rect body) {
+    // All rows in this band are hashed. The caller chooses which of them
+    // vote, so different vertical search limits can use the same keys.
+    auto* cache = image.height() <= ContextKeyCache::max_rows ? image.cache : nullptr;
+    const Rect area{body.left, image.top, body.right, image.top + image.height()};
+    if (cache) {
+        for (const auto& entry : cache->entries)
+            if (entry.area == area && !entry.rows.empty()) return entry.rows;
+    }
     const int stride = std::max(1, (body.width() + 95) / 96);
     std::vector<uint64_t> keys(image.height());
     uint64_t previous = 0;
@@ -111,6 +119,10 @@ std::vector<uint64_t> context_landmarks(const ContextRows& image, Rect body) {
         }
         if (y && textured && key != previous) keys[y] = key;
         previous = key;
+    }
+    if (cache) {
+        cache->entries[cache->next] = {area, keys};
+        cache->next = (cache->next + 1) % cache->entries.size();
     }
     return keys;
 }
