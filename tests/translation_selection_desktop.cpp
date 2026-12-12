@@ -23,9 +23,17 @@ void check(bool ok, const char* reason) { if (!ok) throw std::runtime_error(reas
 bool put_text(HWND owner, const wchar_t* text, bool rich = false) {
     auto plain = clipboard_memory(text, (wcslen(text) + 1) * sizeof(wchar_t));
     auto html = clipboard_memory(old_html, sizeof(old_html));
-    OpenedClipboard lock(owner);
-    return plain && html && lock.open && EmptyClipboard() && publish_clipboard_format(CF_UNICODETEXT, plain) &&
-           (!rich || publish_clipboard_format(RegisterClipboardFormatW(L"HTML Format"), html));
+    if (!plain || !html) return false;
+    const auto deadline = GetTickCount64() + 300;
+    do {
+        OpenedClipboard lock(owner);
+        if (lock.open) {
+            return EmptyClipboard() && publish_clipboard_format(CF_UNICODETEXT, plain) &&
+                   (!rich || publish_clipboard_format(RegisterClipboardFormatW(L"HTML Format"), html));
+        }
+        Sleep(5); // Clipboard observers on the test desktop can briefly hold it open.
+    } while (GetTickCount64() < deadline);
+    return false;
 }
 
 bool contents_match(HWND owner, const wchar_t* wanted, bool rich) {

@@ -103,7 +103,9 @@ bool has_accessible_name(HWND control, std::wstring_view label) {
 struct DialogProbe {
     const Preferences& prefs;
     int step{};
-    bool passed{};
+    DWORD clipboard_sequence{};
+    ULONGLONG copy_deadline{}, next_copy_attempt{};
+    bool retried_copy{}, passed{};
     const char* error{};
 };
 thread_local DialogProbe* probe{};
@@ -128,16 +130,39 @@ BOOL CALLBACK check_dialog(HWND dialog, LPARAM) {
             SendMessageW(dialog, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(text), TRUE);
             PostMessageW(text, WM_KEYDOWN, VK_TAB, 0);
             break;
-        case 1:
+        case 1: {
             if (GetFocus() != copy) return fail("Tab from the report reaches Copy report");
-            PostMessageW(copy, WM_KEYDOWN, VK_RETURN, 0);
+            const auto now = GetTickCount64();
+            probe->clipboard_sequence = GetClipboardSequenceNumber();
+            probe->copy_deadline = now + 1000;
+            probe->next_copy_attempt = now + 100;
+            if (!PostMessageW(copy, WM_KEYDOWN, VK_RETURN, 0)) return fail("Send Enter to Copy report");
             break;
-        case 2:
-            if (clipboard_text(dialog) != caption(text) ||
-                caption(GetDlgItem(dialog, IDC_DIAGNOSTIC_STATUS)) != probe->prefs.label(L"报告已复制。", L"Report copied."))
-                return fail("Copy report puts the visible report on the clipboard");
-            PostMessageW(copy, WM_KEYDOWN, VK_TAB, 0);
+        }
+        case 2: {
+            const auto status = caption(GetDlgItem(dialog, IDC_DIAGNOSTIC_STATUS));
+            const bool copied = status == probe->prefs.label(L"报告已复制。", L"Report copied.");
+            const bool retry = status == probe->prefs.label(L"剪贴板暂不可用，可重试。", L"Clipboard unavailable. Try again.");
+            if (copied && GetClipboardSequenceNumber() != probe->clipboard_sequence && clipboard_text(dialog) == caption(text)) {
+                PostMessageW(copy, WM_KEYDOWN, VK_TAB, 0);
+                break;
+            }
+            const auto now = GetTickCount64();
+            if (now >= probe->copy_deadline) {
+                if (copied) return fail("Read the exact visible report from the clipboard after Copy report succeeds");
+                if (retry) return fail("The clipboard remained unavailable after retrying Copy report");
+                return fail("Enter on Copy report produces localized feedback");
+            }
+            if (retry && now >= probe->next_copy_attempt) {
+                if (!probe->retried_copy) std::puts("The dialog requested a clipboard retry");
+                probe->retried_copy = true;
+                probe->next_copy_attempt = now + 100;
+                if (!PostMessageW(copy, WM_KEYDOWN, VK_RETURN, 0)) return fail("Retry Copy report with Enter");
+            }
+            // Clipboard readers can temporarily keep the report locked even after a successful copy.
+            --probe->step;
             break;
+        }
         case 3:
             if (GetFocus() != logs) return fail("Tab from Copy report reaches Open logs");
             PostMessageW(logs, WM_KEYDOWN, VK_RETURN, 0);

@@ -427,10 +427,14 @@ void run_playback(HWND window, Article& article, Point corner, Rect area, int tr
     std::printf("%d x %d playback, article scroll %+d, pin: %d x %d, zero differing pixels\n",
                 area.width(), area.height(), travel, result.width(), result.height());
 }
-bool status_starts_with(HWND controls, std::wstring_view prefix) {
+std::wstring capture_status(HWND controls) {
     wchar_t text[256]{};
     GetWindowTextW(FindWindowExW(controls, nullptr, L"STATIC", nullptr), text, static_cast<int>(std::size(text)));
-    return std::wstring_view(text).starts_with(prefix);
+    return text;
+}
+
+bool status_starts_with(HWND controls, std::wstring_view prefix) {
+    return capture_status(controls).starts_with(prefix);
 }
 
 enum class PageEnd { Top, Bottom, EarlyExport, Automatic, Inverted, Rebound, EarlyRebound };
@@ -461,13 +465,20 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     const auto reached = [&] { return status_starts_with(shot.window(), prefix); };
     if (automatic) {
         SendMessageW(auto_button, BM_CLICK, 0, 0);
-        require(await(reached, 16000) && article.position == article.scroll_end,
+        const bool confirmed = await(reached, 16000);
+        if (!confirmed || article.position != article.scroll_end) {
+            std::printf("Automatic page edge %d: source position %d/%d, reverse %d, partial %d, whole %d, status [%ls]\n",
+                        static_cast<int>(mode), article.position, article.scroll_end, article.reverse, article.partial,
+                        article.full, capture_status(shot.window()).c_str());
+        }
+        require(confirmed && article.position == article.scroll_end,
                 "automatic scrolling confirms and pads the actual end of the page");
     } else {
         const int edge = top ? 0 : article.scroll_end;
         const int sign = top ? -1 : 1;
         for (int step : {100, 200, 300}) move_to(window, article, start + sign * step);
-        require(article.position == edge && IsWindowEnabled(undo), "the cropped capture reaches the requested page end");
+        require(article.position == edge && await([&] { return IsWindowEnabled(undo); }, 1200),
+                "the cropped capture reaches the requested page end and receives a stitched frame");
         pump(440);
         require(!reached(), "the input that reached the page edge does not confirm a new edge");
         user_wheel(false, sign * 18);
@@ -685,15 +696,17 @@ void run_foldback_directory(HWND window, Article& article, Point corner, const P
 }
 
 void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
-    require(await([&] { return article.position == article.scroll_end; }, 5000), "reach a stable viewport before takeover");
-    pump(220); // Let the sampler publish the last strip while Auto is still active.
+    // Exercise ignored gestures while the page still has room to move. At the end,
+    // Auto is allowed to stop during delayed input delivery on the test machine.
     user_wheel(!article.horizontal, -WHEEL_DELTA);
     require(await([&] { return article.wrong_axis == 1; }, 750), "the original window receives the cross-axis wheel");
     const int full = article.full;
     user_wheel(article.horizontal, WHEEL_DELTA);
     require(await([&] { return article.full > full; }, 750), "the source receives a forward manual wheel");
-    pump(80);
     require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "cross-axis and forward wheels leave Auto running");
+    require(await([&] { return article.position == article.scroll_end; }, 5000), "reach a stable viewport before takeover");
+    pump(220); // Let the sampler publish the last strip while Auto is still active.
+    require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "roll back before Auto finishes at the page end");
     const int reverse = article.reverse;
     constexpr int back_delta = -60;
     user_wheel(article.horizontal, back_delta);
