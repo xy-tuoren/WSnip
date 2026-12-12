@@ -1,5 +1,6 @@
 #include "win/scroll_sampler.hpp"
 #include "win/desktop_duplication.hpp"
+#include "../../tests/scroll_frame_probe.hpp"
 
 #include <dwmapi.h>
 
@@ -326,7 +327,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                     undo_frame = {};
                 }
             }
+            const bool probing = !fixture_probe::source.empty() && fixture_probe::across == (spec.axis == ScrollAxis::Horizontal);
+            Image snapshot = probing ? frame.crop(selected) : Image{};
             const auto observed = wait_for_scroll ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active, alignment);
+            if (probing && observed) fixture_probe::sample(stitch, std::move(snapshot), *observed, source->last_from_gdi());
             if (observed) {
                 auto sampled = *observed;
                 // Some context matches report a stationary, verified viewport after an ambiguous frame.

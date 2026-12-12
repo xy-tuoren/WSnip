@@ -11,6 +11,7 @@
 
 #include <array>
 #include <atomic>
+#include "scroll_frame_probe.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <dwmapi.h>
@@ -897,6 +898,7 @@ void run_split_page(HWND window, Article& article, Point origin, bool horizontal
     article.horizontal = horizontal;
     article.custom_scroll_end = end;
     article.pixels = scroll_fixture::article(cross, end + along, 3401);
+    fixture_probe::Session probe(article.pixels, horizontal, 0, true);
     // A viewport between two opaque rails leaves no extra rows for a fast jump.
     article.custom_frame = [&article, horizontal, box](int pos) {
         Image frame(width, height, 0xff405762);
@@ -1065,6 +1067,9 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     article.pixels = article.horizontal ? transpose(scroll_fixture::article(height, width + article.scroll_end, 9876))
                                         : scroll_fixture::article(width, height + article.scroll_end, 9876);
     constexpr Rect local{16, 150, width - 16, 370};
+    const auto wanted = horizontal ? transpose(article.pixels).crop({150, 16, 370, width + article.scroll_end})
+                                   : article.pixels.crop({16, 150, width-16, height + article.scroll_end});
+    fixture_probe::Session probe(wanted, horizontal, start, false);
     const auto region = local.offset(corner.x, corner.y);
     const auto inside = handle_point(region, Handle::None);
     require(SetCursorPos(inside.x, inside.y) && WindowFromPoint({inside.x, inside.y}) == window, "target the wheel test window");
@@ -1147,9 +1152,14 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         verify_takeover(shot, article, automatic);
         require(screen_cursor() == landing, "leave the parked pointer with the source when the user takes over");
     } else {
-        require(await([&] { return status_starts_with(shot.window(), L"End of page") ||
-                              (horizontal && status_starts_with(shot.window(), L"Right edge")); }, 16000),
-                "stop at the end of the test page");
+        const auto done = [&] { return status_starts_with(shot.window(), L"End of page") ||
+                              (horizontal && status_starts_with(shot.window(), L"Right edge")); };
+        if (!await(done,16000)) {
+            std::fprintf(stderr,"Page wait wheel=%d pos=%d/%d stitch=%d reverse=%d partial=%d whole=%d jumped=%d waiting=%d state=%ls\n",
+                int(wheel), article.position,article.scroll_end,shot.viewport_position(),article.reverse,article.partial,article.full,
+                int(article.jumped),int(article.awaiting_reverse),capture_status(shot.window()).c_str());
+            require(await(done,12000), "stop at the end of the test page");
+        }
         if (remembered || split) require(screen_cursor() == original, "return an untouched pointer to the Auto button at page end");
         if (wheel == WheelPage::Smooth) require(screen_cursor() == landing, "leaving and returning to the landing point gives the pointer to the user");
         require(article.position == article.scroll_end && !article.wrong_axis && article.partial > 0, "reach the actual document end on the requested axis");
@@ -1298,6 +1308,14 @@ int main(int argc, char** argv) {
         } else if (guidance) {
             for (bool horizontal : {false, true}) for (bool prepend : {false, true})
                 run_guidance(window, article, {x, y}, horizontal, prepend);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--probe-axes") {
+            run_split_page(window, article, {x, y}, true, false);
+            run_split_page(window, article, {x, y}, true, true);
+            run_automatic(window, article, {x, y}, WheelPage::Takeover, true);
+            run_automatic(window, article, {x, y}, WheelPage::Inverted, true, false);
+            run_automatic(window, article, {x, y}, WheelPage::Inverted, true, true);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--probe-jump") {
+            run_automatic(window, article, {x, y}, WheelPage::PageJump, false);
         } else if (direction) {
             for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Takeover, horizontal);
             for (bool remembered : {false, true}) for (bool horizontal : {false, true})

@@ -1,70 +1,66 @@
-name: Windows 11 ARM64 desktop
+name: Windows 11 x64 synthetic scroll frame comparison
 on:
   workflow_dispatch:
+    inputs:
+      boot_baseline:
+        description: Let the guest reach five minutes of uptime before starting WSnip
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
-  foreground:
-    runs-on: windows-11-vs2026-arm
-    timeout-minutes: 25
+  build:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Configure native ARM64 builds
+      - name: Build the x64 test fixture with frame comparisons
         shell: pwsh
         run: |
-          $os = Get-CimInstance Win32_OperatingSystem
-          $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
-          Write-Host "Windows $($os.Caption) build=$($os.BuildNumber) arch=$arch session=$((Get-Process -Id $PID).SessionId)"
-          if ([int]$os.BuildNumber -lt 22000 -or $arch -ne 'Arm64') {
-            throw 'This verification requires native Windows 11 ARM64.'
-          }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -products '*' -version '[18,19)' -property installationPath
-          if (-not $vs) { throw 'Visual Studio 2026 was not found' }
           $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
-          Split-Path $cmake >> $env:GITHUB_PATH
-          & $cmake -S . -B build -G 'Visual Studio 18 2026' -A ARM64 -DCMAKE_CXX_FLAGS=/MP
-          if ($LASTEXITCODE -ne 0) { throw 'Could not configure WSnip.' }
-          & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64 -DCMAKE_CXX_FLAGS=/MP
-          if ($LASTEXITCODE -ne 0) { throw 'Could not configure the foreground test launcher.' }
-      - name: Build WSnip, tests, and the foreground launcher
-        shell: pwsh
-        run: |
-          cmake --build build --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
-          cmake --build desktop-build --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
-      - name: Execute the desktop tests with a clean input desktop
-        shell: pwsh
-        run: |
-          $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
-          $ctest = (Get-Command ctest.exe).Source
-          $env:WSNIP_DESKTOP_TESTS = '1'
-          $common = @('--test-dir', 'build', '--build-config', 'Release', '--parallel', '1', '--no-tests=error')
-          $catalog = & $ctest @common -L desktop --show-only=json-v1 | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $catalog.tests.Count -eq 0) { throw 'No desktop tests registered.' }
-          $report = [ordered]@{}
-          foreach ($test in $catalog.tests) {
-            $name = $test.name
-            if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
-            Write-Host "::group::$name"
-            # The direct window capture item requires the Default input desktop on this runner.
-            if ($name -eq 'WSnipWindowCaptureTests') {
-              $output = & $ctest @common -R "^$name$" --verbose
-              $report[$name] = $LASTEXITCODE
-              $output
-              if ($output -match '[*][*][*]Skipped') { $report[$name] = 77 }
-            } else {
-              & $launcher $ctest @common -R "^$name$" --verbose
-              $report[$name] = $LASTEXITCODE
-              if (Test-Path -LiteralPath foreground-tests.log) {
-                Get-Content -LiteralPath foreground-tests.log
-                if (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped') { $report[$name] = 77 }
-              } else { $report[$name] = -1 }
+          & $cmake -S . -B build -G 'Visual Studio 18 2026' -A x64 -DCMAKE_CXX_FLAGS=/MP
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot configure WSnip' }
+          & $cmake --build build --config Release --parallel --target WSnipScrollDesktopTests
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot build the x64 test binary' }
+          New-Item -ItemType Directory -Path payload | Out-Null
+          $exe = 'WSnipScrollDesktopTests.exe'
+          Copy-Item -LiteralPath "build/Release/$exe" -Destination payload
+          $cases = foreach ($pass in 1..5) {
+            foreach ($mode in 'probe-jump','split-page','wheel-direction','probe-axes') {
+              [ordered]@{ name = "WSnip-$mode-$pass"; exe = $exe; args = @("--$mode") }
             }
-            Write-Host "::endgroup::"
           }
-          $report | ConvertTo-Json
-          if ($report.Values -ne 0) { throw 'The full foreground matrix contains failed or skipped tests.' }
+          ConvertTo-Json -InputObject @($cases) -Depth 6 | Set-Content payload/cases.json -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: x64-client-test-payload
+          path: payload/
+          retention-days: 3
+          if-no-files-found: error
+  client:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: x64-client-test-payload
+          path: payload
+      - name: Run the foreground tests in Windows 11 Enterprise Evaluation x64
+        shell: bash
+        env:
+          WSNIP_BOOT_BASELINE: ${{ inputs.boot_baseline }}
+        run: bash tests/windows-client/run-vm.sh "$PWD/payload" "$PWD/client-report"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x64-client-test-report
+          path: client-report/
+          retention-days: 7

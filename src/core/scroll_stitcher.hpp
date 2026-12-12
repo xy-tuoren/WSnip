@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdio>
 
 #include "core/scroll_context.hpp"
 #include "core/scroll_panels.hpp"
@@ -40,6 +41,13 @@ public:
     bool can_undo() const { return !undo_.empty(); }
     bool needs_idle_capture() const { return !has_scrolled_; }
     int position() const { return position_; }
+    int fixture_start() const { return span_.first; }
+    void report_fixture() const {
+        const auto sides = panels_.insets(width_, position_, position_ + height_);
+        std::fprintf(stderr,"bounds=%d,%d panels=%d,%d fixed=%d,%d overlays=%zu hidden=%zu polarity=%d\n",
+            span_.first, span_.last, sides.left, sides.right, fixed_.top, fixed_.bottom,
+            floating_overlays_.size(), obscured_.size(), polarity_);
+    }
     int viewport_length() const { return height_ - fixed_.top - fixed_.bottom; }
     int content_length() const { return height_ + span_.last - span_.first; }
     std::optional<EdgeMark> edge_mark(ScrollEdge edge) const;
