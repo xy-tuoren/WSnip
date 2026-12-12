@@ -19,6 +19,7 @@ public:
     std::optional<SelectionResult> take_result() { return std::move(result_); }
     bool capture_failed() const { return capture_failed_; }
     int viewport_position() const { return viewport_position_; }
+    bool waiting_for_input() const { return sampler_.waiting_for_input(); }
 
 private:
     enum class Action { Auto, Axis, Undo, Annotate, Pin, Save, Ocr, Translate, Cancel, Copy };

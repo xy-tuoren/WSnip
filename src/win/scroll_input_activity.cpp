@@ -19,14 +19,14 @@ void ScrollInputActivity::stop() {
     reset();
 }
 
-void ScrollInputActivity::observe(HRAWINPUT input) {
-    if (!registered_) return;
+bool ScrollInputActivity::observe(HRAWINPUT input) {
+    if (!registered_) return false;
     RAWINPUT event{};
     UINT size = sizeof(event);
-    if (GetRawInputData(input, RID_INPUT, &event, &size, sizeof(RAWINPUTHEADER)) == UINT(-1)) return;
+    if (GetRawInputData(input, RID_INPUT, &event, &size, sizeof(RAWINPUTHEADER)) == UINT(-1)) return false;
     HWND target{};
     if (event.header.dwType == RIM_TYPEKEYBOARD) {
-        if (event.data.keyboard.Flags & RI_KEY_BREAK) return;
+        if (event.data.keyboard.Flags & RI_KEY_BREAK) return false;
         target = GetForegroundWindow(); // Only note an interaction time. The key itself is never needed.
     } else if (event.header.dwType == RIM_TYPEMOUSE) {
         const auto& mouse = event.data.mouse;
@@ -34,16 +34,18 @@ void ScrollInputActivity::observe(HRAWINPUT input) {
                                  RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN;
         if (!(mouse.usButtonFlags & gestures)) {
             if ((!mouse.lLastX && !mouse.lLastY) || !((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_MBUTTON) |
-                                                       GetAsyncKeyState(VK_RBUTTON)) & 0x8000)) return;
+                                                       GetAsyncKeyState(VK_RBUTTON)) & 0x8000)) return false;
         }
         POINT point{};
-        if (!GetCursorPos(&point)) return;
+        if (!GetCursorPos(&point)) return false;
         target = WindowFromPoint(point);
-    } else return;
-    if (source_ && GetAncestor(target, GA_ROOT) != source_ && GetAncestor(target, GA_ROOTOWNER) != source_) return;
+    } else return false;
+    if (source_ && GetAncestor(target, GA_ROOT) != source_ && GetAncestor(target, GA_ROOTOWNER) != source_) return false;
     const auto now = GetTickCount64();
     const auto age = static_cast<LONG>(static_cast<DWORD>(now) - static_cast<DWORD>(GetMessageTime()));
-    if (age <= 1000 && age >= -32) last_.store(age > 0 ? now - static_cast<DWORD>(age) : now);
+    if (age > 1000 || age < -32) return false;
+    last_.store(age > 0 ? now - static_cast<DWORD>(age) : now);
+    return true;
 }
 
 bool ScrollInputActivity::active() const {

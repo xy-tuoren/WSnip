@@ -38,6 +38,7 @@ public:
                                               Rect alignment = {});
     bool undo();
     bool can_undo() const { return !undo_.empty(); }
+    bool needs_idle_capture() const { return !has_scrolled_; }
     int position() const { return position_; }
     int viewport_length() const { return height_ - fixed_.top - fixed_.bottom; }
     int content_length() const { return height_ + span_.last - span_.first; }

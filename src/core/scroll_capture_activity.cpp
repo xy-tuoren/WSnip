@@ -45,7 +45,7 @@ Rect changed_bounds(const Image& a, const Image& b) {
 } // namespace
 
 std::optional<ScrollStep> ScrollStitcher::observe_capture(Image frame, Rect selected, bool active, Rect alignment) {
-    if (!previous_ || has_scrolled_) {
+    if (!previous_ || !needs_idle_capture()) {
         if (previous_ && !active) return {};
         return ingest_capture(std::move(frame), selected, alignment);
     }

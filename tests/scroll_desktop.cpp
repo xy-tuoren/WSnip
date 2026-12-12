@@ -667,6 +667,7 @@ void run_idle(HWND window, Article& article, Point corner, bool short_band, Idle
     LongShot shot(window, region, prefs);
     const auto [automatic, undo] = open_capture(shot);
     const auto original = article.pixels;
+    if (change == IdleChange::PersistentAd) pump(1100); // Allow the pre-scroll refresh rate to settle.
     if (change == IdleChange::Modal) { article.playback = {65, 150, 250, 360}; article.dismiss_on_click = true; }
     else article.pixels = scroll_fixture::insert_ad(original, 145, 36);
     repaint(window);
@@ -704,7 +705,7 @@ void run_idle_recovery(HWND window, Article& article, Point corner) {
     move_to(window, article, 950);
     const auto paused = [&] { return !IsWindowEnabled(automatic) && status_starts_with(shot.window(), L"Paused. Scroll up"); };
     require(await(paused, 1500), "a large jump loses overlap");
-    pump(1250);
+    require(await([&] { return shot.waiting_for_input(); }, 2800), "pause screen readback after a lost jump");
     INPUT hover{};
     hover.type = INPUT_MOUSE;
     hover.mi.dwFlags = MOUSEEVENTF_MOVE;
@@ -712,7 +713,7 @@ void run_idle_recovery(HWND window, Article& article, Point corner) {
     require(SendInput(1, &hover, sizeof(INPUT)) == 1, "hover over the restored page");
     article.position = 0; // The page returns by itself, after keyboard and wheel activity has expired.
     repaint(window);
-    require(paused(), "idle redraw and plain mouse motion leave the lost-overlap guidance on screen");
+    require(shot.waiting_for_input() && paused(), "idle redraw and plain mouse motion leave capture asleep");
     page_key(window, article, VK_HOME); // Already at the beginning, so the control does not repaint.
     require(await([&] { return status_starts_with(shot.window(), L"Aligned again"); }, 1500), "a navigation key confirms the restored pixels");
     const auto actual = pin(shot, article, region);
@@ -720,6 +721,40 @@ void run_idle_recovery(HWND window, Article& article, Point corner) {
     require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
             "an idle return after genuine loss preserves every exported pixel");
     std::puts("Page Down, lost overlap, idle return, hover and Home with no repaint: zero differing pixels");
+}
+
+void run_idle_resume(HWND window, Article& article, Point corner) {
+    article = {};
+    article.position = 0;
+    const Rect local{12, 238, width - 12, 322};
+    const auto region = local.offset(corner.x, corner.y);
+    point_at_article(window);
+    repaint(window);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, region, prefs);
+    const auto undo = open_capture(shot).second;
+    const auto waiting_at = [&](int position) {
+        return await([&] { return shot.viewport_position() == position && shot.waiting_for_input(); }, 3200);
+    };
+    move_to(window, article, 48);
+    require(waiting_at(48), "suspend readback after the manual wheel settles");
+    article.position = 88;
+    repaint(window);
+    require(shot.waiting_for_input() && shot.viewport_position() == 48, "an idle repaint does not wake the worker");
+    click_article(window);
+    require(await([&] { return shot.viewport_position() == 88; }, 1800), "a click rechecks the visible pixels");
+    require(waiting_at(88), "return to sleep after a click");
+    move_to(window, article, 132);
+    require(waiting_at(132), "a wheel wakes capture and records the complete new strip");
+    SendMessageW(undo, BM_CLICK, 0, 0);
+    require(waiting_at(88), "undo wakes the sampler and preserves the restored position");
+    const auto result = pin(shot, article, region);
+    const auto expected = article.pixels.crop({local.left, local.top, local.right, local.bottom + 88});
+    require(result.bounds() == expected.bounds() &&
+            std::equal(result.pixels().begin(), result.pixels().end(), expected.pixels().begin()),
+            "pinning a sleeping capture exports the verified strips without reappending an undone view");
+    std::puts("Idle readback, click, wheel, undo and pin: zero differing pixels");
 }
 
 void run_sticky_directory(HWND window, Article& article, Point corner, bool button) {
@@ -933,6 +968,8 @@ void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
     user_wheel(article.horizontal, manual_delta);
     const int expected_position = std::min(article.scroll_end, stopped_position + manual_delta);
     require(await([&] { return article.position == expected_position; }, 750), "manual scrolling continues in the same capture");
+    require(await([&] { return shot.waiting_for_input() && shot.viewport_position() == expected_position; }, 3000),
+            "manual motion settles before Auto wakes the sampler");
     SendMessageW(automatic, BM_CLICK, 0, 0);
     require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "can restart Auto and export while it is running");
 }
@@ -1151,6 +1188,7 @@ int main(int argc, char** argv) {
             for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})
                 run_idle(window, article, {x, y}, short_band, change);
             run_idle_recovery(window, article, {x, y});
+            run_idle_resume(window, article, {x, y});
         } else if (guidance) {
             for (bool horizontal : {false, true}) for (bool prepend : {false, true})
                 run_guidance(window, article, {x, y}, horizontal, prepend);

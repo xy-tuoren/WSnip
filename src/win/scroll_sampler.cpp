@@ -106,11 +106,19 @@ void ScrollSampler::change_axis(ScrollAxis axis, int preview_cross, int preview_
     changed_.notify_one();
 }
 
+void ScrollSampler::wake_on_input() {
+    // Activity is atomic. Pair the notification with the wait mutex so
+    // the first gesture cannot arrive between testing and blocking.
+    if (!waiting_.load()) return;
+    std::lock_guard lock(mutex_);
+    changed_.notify_one();
+}
+
 void ScrollSampler::observe_wheel(int delta, bool unmodified) {
     if (!delta) return;
     const auto now = GetTickCount64();
     activity_.note_wheel(now);
-    if (!unmodified) return;
+    if (!unmodified) { wake_on_input(); return; }
     const auto edge = delta > 0 ? ScrollEdge::Start : ScrollEdge::End;
     const int units = std::min(std::abs(delta), WHEEL_DELTA);
     std::lock_guard lock(mutex_);
@@ -120,11 +128,13 @@ void ScrollSampler::observe_wheel(int delta, bool unmodified) {
         wheel_->units = std::min(WHEEL_DELTA, wheel_->units + units);
         wheel_->last = now;
     }
+    if (waiting_) changed_.notify_one();
 }
 
 void ScrollSampler::confirm_auto_edge(ScrollEdge edge, int position) {
     std::lock_guard lock(mutex_);
     auto_edge_ = AutoEdge{edge, position};
+    if (waiting_) changed_.notify_one();
 }
 
 void ScrollSampler::undo() {
@@ -212,12 +222,30 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         }
     };
     for (;;) {
-        bool undo = false;
+        bool undo = false, resumed = false;
         std::optional<Spec> change;
         std::optional<WheelBurst> wheel;
         {
             std::unique_lock lock(mutex_);
-            changed_.wait_until(lock, next_sample, [&] { return stop_ || undo_ || new_spec_ || (finish_ && !finishing); });
+            const auto requested = [&] { return stop_ || undo_ || new_spec_ || (finish_ && !finishing); };
+            // While waiting for the very first movement, keep one idle
+            // candidate in case the article finishes loading. Once scrolling
+            // has started the core ignores idle frames, so avoid both the
+            // window enumeration and the GPU/GDI readback until new input.
+            if (has_frame && !preview_dirty && !failures && !finishing && !push && !auto_request &&
+                (!wait_for_scroll || !undo_frame.empty()) && !activity_.active()) {
+                const auto wake = [&] { return requested() || wheel_ || auto_edge_ || activity_.active(); };
+                waiting_.store(true);
+                if (stitch.needs_idle_capture()) {
+                    resumed = changed_.wait_until(lock, next_sample, wake);
+                } else {
+                    changed_.wait(lock, wake);
+                    resumed = true;
+                }
+                waiting_.store(false);
+            } else {
+                changed_.wait_until(lock, next_sample, requested);
+            }
             if (stop_) return;
             finishing = finish_;
             undo = std::exchange(undo_, false);
@@ -268,7 +296,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         Image frame;
         const bool active_at_start = activity_.active();
         // DXGI may already have delivered the restored pixels while idle. Recheck once on the next gesture.
-        const bool recheck = active_at_start && !was_active && step == ScrollStep::LostOverlap;
+        const bool recheck = resumed || (active_at_start && !was_active && step == ScrollStep::LostOverlap);
         was_active = active_at_start;
         const auto sample = !export_now || !has_frame || verify_export_edge
             ? source->sample(frame, recheck || resized || !has_frame || verify_export_edge || (wait_for_scroll && undo_frame.empty()))
@@ -363,7 +391,12 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             next_preview = now + 80ms;
             preview_dirty = false;
         }
-        const auto interval = now - changed_at < 650ms ? 32ms : 65ms;
+        // Input can precede the application's first repaint. Sample again
+        // promptly after waking, even if the first read was unchanged.
+        if (resumed) changed_at = now;
+        const bool idle_start = has_frame && stitch.needs_idle_capture() && !push && !auto_request &&
+                                !finishing && !failures && !activity_.active();
+        const auto interval = now - changed_at < 650ms ? 32ms : (idle_start ? 160ms : 65ms);
         next_sample = now + interval;
     }
 }

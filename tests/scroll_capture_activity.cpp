@@ -33,6 +33,7 @@ void verify_scroll_capture_activity() {
                 ScrollStitcher stitch(axis);
                 const auto origin = viewport(page, 0);
                 check(stitch.observe_capture(origin, selected, false) == ScrollStep::Started, "accept the initial idle frame");
+                check(stitch.needs_idle_capture(), "allow a late article load to supply a starting candidate");
                 auto idle = viewport(ad, 0);
                 if (scenario == 2) {
                     idle = origin;
@@ -56,12 +57,16 @@ void verify_scroll_capture_activity() {
                 auto expected_rows = rows;
                 expected_rows.bottom += 200;
                 check(same(stitch.finish(), orient(expected.crop(expected_rows))), "no idle modal, stale article or repeated rows in the long image");
+                check(!stitch.needs_idle_capture(), "stop reading idle images once the document has extended");
                 const auto distant = viewport(expected, 900);
                 check(stitch.observe_capture(distant, selected, true) == ScrollStep::LostOverlap, "genuine loss is reported");
                 const auto aligned = viewport(expected, 200);
                 check(!stitch.observe_capture(aligned, selected, false) && stitch.position() == 200 &&
                       same(stitch.finish(), orient(expected.crop(expected_rows))), "an idle return cannot clear the loss or replace existing rows");
                 check(stitch.observe_capture(aligned, selected, true).has_value(), "a real gesture can recheck the known position");
+                while (stitch.can_undo()) check(stitch.undo(), "restore all confirmed steps");
+                check(!stitch.needs_idle_capture() && stitch.position() == 0,
+                      "undoing to the first viewport does not let idle changes replace it");
             }
         }
     }
