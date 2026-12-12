@@ -582,6 +582,20 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
                                         candidate->gap.verified_travel, fill, candidate->anchor_top, appending ? &strips : nullptr);
             }
             const bool same_height = image.height() == captured_height;
+            if (!same_height) {
+                // A partial first step may put most of a letter stem in
+                // one column of the old crop. Check the background again
+                // after the menu stops. Never change the captured rows.
+                const Rect area{start_x, fixed.top, start_x + columns, bottom};
+                auto settled = panel_background(previous.image, area);
+                if (settled != fill && visible_panel_background(previous.image, area, settled)) {
+                    bool stable = true;
+                    for (int y = area.top; stable && y < area.bottom; ++y)
+                        stable = std::equal(previous.image.row(y) + area.left, previous.image.row(y) + area.right,
+                                            current.image.row(y) + area.left);
+                    if (stable) fill = std::move(settled);
+                }
+            }
             const auto below = panel_row(candidate->below, offset_x);
             const auto paint_height = same_height ? directory_paint_height(image, fill, start_x, width, below) : std::nullopt;
             const int card_top = same_height ? card : 0;

@@ -441,12 +441,179 @@ std::optional<scroll_detail::Match> scroll_detail::stopped_header_match(
     return Match{*step, {}, {PanelGap{left, left}, PanelGap{right, right}}, top, top};
 }
 
+namespace {
+struct FillSwap {
+    static constexpr int max_height = 128;
+    int first{}, second{}, height{};
+    uint32_t paper{};
+    std::optional<Point> rounding;
+};
+
+// Look for two wide bands, which may touch. All other rows must be
+// stationary. One rounded accent pixel is checked against its counterpart
+// on the moving stripe below, including the surrounding neighborhood.
+std::optional<FillSwap> fill_swap(const ContextRows& a, const ContextRows& b, Rect area) {
+    if (area.width() < 48 || area.height() < 96 || area.height() > scroll_detail::ContextKeyCache::max_rows) return {};
+    std::array<Rect, 2> bands{};
+    FillSwap result{};
+    int count = 0, stable = 0, votes = 0;
+    for (int y = area.top; y < area.bottom; ++y) {
+        const auto* u = a.row(y);
+        const auto* v = b.row(y);
+        const auto* diff = std::mismatch(u + area.left, u + area.right, v + area.left).first;
+        if (diff == u + area.right) {
+            if (y > area.top && !std::equal(u + area.left, u + area.right, a.row(y - 1) + area.left) &&
+                !std::equal(u + area.left + 1, u + area.right, u + area.left)) ++stable;
+            for (int x = area.left; x < area.right; ++x) {
+                if (!votes) result.paper = u[x];
+                votes += u[x] == result.paper ? 1 : -1;
+            }
+            continue;
+        }
+        const int x = static_cast<int>(diff - u);
+        int changes = 1;
+        for (int i = x + 1; i < area.right; ++i) changes += u[i] != v[i];
+        if (changes * 2 <= area.width()) {
+            if (changes != 1 || result.rounding || !close_channels(u[x], v[x], 1)) return {};
+            result.rounding = Point{x, y};
+            continue;
+        }
+        if (!count || y != bands[count - 1].bottom) {
+            if (count == 2) return {};
+            bands[count++] = {area.left, y, area.right, y};
+        }
+        bands[count - 1].bottom = y + 1;
+    }
+    if (!count || stable < 12 || votes <= 0) return {};
+    result.first = bands[0].top;
+    result.height = bands[0].height() / (count == 1 ? 2 : 1);
+    result.second = count == 1 ? result.first + result.height : bands[1].top;
+    if (result.second + result.height != bands[count - 1].bottom || result.height < 12 ||
+        result.height > FillSwap::max_height || 6 * result.height > area.height()) return {};
+    return result;
+}
+
+uint32_t block_color(const ContextRows& view, Rect box) {
+    uint32_t color = 0;
+    int votes = 0;
+    for (int y = box.top; y < box.bottom; ++y) {
+        const auto* row = view.row(y);
+        for (int x = box.left; x < box.right; ++x) {
+            if (!votes) color = row[x];
+            votes += color == row[x] ? 1 : -1;
+        }
+    }
+    return color;
+}
+
+// A renderer can put a rounding difference on a different copy of a
+// repeated accent. Require the exact reverse swap in matching neighborhoods.
+bool exchanged_corner(const ContextRows& a, const ContextRows& b, Rect area, Point old, Point incoming, Point outside) {
+    if (old.x != outside.x) return false;
+    for (const auto p : {old, incoming, outside})
+        if (!area.contains({p.x - 2, p.y - 2}) || !area.contains({p.x + 2, p.y + 2})) return false;
+    for (int dy = -2; dy <= 2; ++dy) {
+        const int x = old.x - 2;
+        if (!std::equal(a.row(old.y + dy) + x, a.row(old.y + dy) + x + 5, b.row(outside.y + dy) + x) ||
+            !std::equal(b.row(incoming.y + dy) + x, b.row(incoming.y + dy) + x + 5, a.row(outside.y + dy) + x))
+            return false;
+    }
+    return true;
+}
+
+bool moved_highlight(const ContextRows& a, const ContextRows& b, Rect area) {
+    const auto swap = fill_swap(a, b, area);
+    if (!swap) return false;
+    const uint32_t paper = swap->paper;
+    const int h = swap->height;
+    const Rect first{area.left, swap->first, area.right, swap->first + h};
+    const auto first_color = block_color(a, first);
+    const bool forward = first_color != paper;
+    const int old = forward ? swap->first : swap->second;
+    const int now = forward ? swap->second : swap->first;
+    const uint32_t fill = forward ? first_color : block_color(b, first);
+    if (contrast(fill, paper) < 24) return false;
+    uint32_t ink = paper;
+    int left = area.right, right = area.left;
+    for (int i = 0; i < h; ++i) {
+        const auto* before = a.row(old + i);
+        const auto* after = b.row(now + i);
+        for (int x = area.left; x < area.right; ++x) {
+            if (before[x] == fill && after[x] == fill) {
+                left = std::min(left, x);
+                right = std::max(right, x + 1);
+            }
+            for (auto p : {a.row(now + i)[x], b.row(old + i)[x]})
+                if (contrast(p, paper) > contrast(ink, paper)) ink = p;
+        }
+    }
+    if ((right - left) * 2 <= area.width() || std::min(contrast(ink, paper), contrast(ink, fill)) < 72) return false;
+
+    int stripe_left = area.right, stripe_right = area.left, accent = 0;
+    bool rounded = false;
+    struct Letters {
+        int same{}, active{}, plain{}, rows{};
+        std::array<int, FillSwap::max_height + 2> ink_rows{};
+    };
+    std::array<Letters, 2> text{};
+    for (int i = 0; i < h; ++i) {
+        std::array<int, 2> solids{}, background{};
+        for (int x = area.left; x < area.right; ++x) {
+            const uint32_t u = a.row(old + i)[x], v = b.row(now + i)[x];
+            const uint32_t p = b.row(old + i)[x], q = a.row(now + i)[x];
+            if (((u ^ paper) | (v ^ paper) | (p ^ paper) | (q ^ paper)) & 0xff000000u) return false;
+            if (x < left || x >= right) {
+                if (p != paper || q != paper) return false;
+                if (u == paper && v == paper) continue;
+                if (u != v) {
+                    if (rounded || !swap->rounding ||
+                        !exchanged_corner(a, b, area, {x, old + i}, {x, now + i}, *swap->rounding)) return false;
+                    rounded = true;
+                }
+                stripe_left = std::min(stripe_left, x);
+                stripe_right = std::max(stripe_right, x + 1);
+                accent += contrast(u, paper) >= 48;
+                continue;
+            }
+            // The two chapter titles usually have different lengths.
+            // Verify clear background for each title at its own position.
+            background[0] += p == paper && u == fill;
+            background[1] += q == paper && v == fill;
+            if (p == paper && q == paper && u == v && text_shade(u, fill, paper)) continue;
+            for (size_t j = 0; j < 2; ++j) {
+                const uint32_t plain = j ? q : p, active = j ? v : u;
+                if (!text_shade(plain, ink, paper) || !text_shade(active, ink, fill)) return false;
+                auto& line = text[j];
+                line.ink_rows[i + 1] |= (plain != paper ? 1 : 0) | (active != fill ? 2 : 0);
+                line.active += active == ink;
+                line.plain += plain == ink;
+                solids[j] += plain == ink && active == ink;
+            }
+        }
+        for (size_t j = 0; j < text.size(); ++j) {
+            if (background[j] * 4 < right - left) return false;
+            text[j].same += solids[j];
+            text[j].rows += solids[j] > 0;
+        }
+    }
+    if (rounded != swap->rounding.has_value() || stripe_right <= stripe_left || (stripe_right - stripe_left) * 8 > area.width() ||
+        accent * 3 < (stripe_right - stripe_left) * h) return false;
+    for (const auto& line : text) {
+        if (line.rows < 4 || line.same < 8 || line.same * 6 < std::max(line.active, line.plain)) return false;
+        // A heavier font may extend a line by one pixel. Standalone marks
+        // in wholly blank rows do not belong to that same title.
+        for (int i = 1; i <= h; ++i) {
+            const auto& rows = line.ink_rows;
+            if (rows[i] && (rows[i - 1] | rows[i] | rows[i + 1]) != 3) return false;
+        }
+    }
+    return true;
+}
+
 // Scrolling can change the selected link in a pinned table of contents.
 // Prove the color swap in both directions and require stationary lettering
 // outside the two labels. This never establishes a panel or a displacement.
-bool scroll_detail::link_highlight_changed(const ContextRows& a, const ContextRows& b, Rect area) {
-    if (area.width() < 16 || area.height() < 48 || intersect(a.bounds(), area) != area || a.bounds() != b.bounds())
-        return false;
+bool moved_text_color(const ContextRows& a, const ContextRows& b, Rect area) {
     std::array<LinkLine, 2> lines{};
     int count = 0, stable = 0, votes = 0;
     uint32_t paper = 0;
@@ -474,6 +641,14 @@ bool scroll_detail::link_highlight_changed(const ContextRows& a, const ContextRo
     for (auto& line : lines)
         if (!check_link(a, b, area, line, paper)) return false;
     return lines[0].old_ink == lines[1].new_ink && lines[0].new_ink == lines[1].old_ink;
+}
+
+} // namespace
+
+bool scroll_detail::link_highlight_changed(const ContextRows& a, const ContextRows& b, Rect area) {
+    if (area.width() < 16 || area.height() < 48 || intersect(a.bounds(), area) != area || a.bounds() != b.bounds())
+        return false;
+    return moved_text_color(a, b, area) || moved_highlight(a, b, area);
 }
 
 // A directory at the start of its sticky range moves a shorter distance

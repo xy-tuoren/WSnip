@@ -115,9 +115,158 @@ void verify_margin_in_gap() {
         }
     }
 }
+
+// The old active row loses the same shaded rectangle and side stripe the
+// next row gains. Bold text need not have identical character positions.
+struct Menu {
+    using Page = scroll_fixture::FirstFlingDirectory;
+    Page article;
+    static constexpr int w = Page::width, edge = Page::edge, height = 28;
+    static constexpr auto paper = Page::background;
+    static constexpr auto crop = Page::selected;
+    static constexpr int top = crop.top + 13, marker = top - 70;
+    static constexpr uint32_t ink = 0xff282828u, fill = 0xffbababau, accent = 0xff235b93u;
+    void stripe(Image& image, int y, bool rounded) const {
+        for (int row = 3; row < height - 3; ++row)
+            std::fill_n(image.row(y + row) + 3, 4, accent);
+        image.row(y + 3)[6] = rounded ? 0xff88a4c0u : 0xff88a4c1u;
+    }
+
+    Image frame(int offset, bool second, bool separated, bool rounding) const {
+        auto image = article.frame(offset, 0);
+        for (int y = marker; y < marker + height; ++y) std::fill_n(image.row(y), edge, paper);
+        stripe(image, marker, rounding && !second);
+        for (int y = crop.top; y < crop.bottom; ++y) std::fill_n(image.row(y), edge, paper);
+        for (int i = 0; i < 2; ++i) {
+            const auto y = top + i * (height + (separated ? 5 : 0));
+            const bool active = second == (i != 0);
+            if (active) {
+                stripe(image, y, rounding && second);
+                for (int row = 0; row < height; ++row) {
+                    const int inset = std::max({0, 3 - row, row - height + 4});
+                    std::fill(image.row(y + row) + 12 + inset, image.row(y + row) + edge - inset, fill);
+                }
+            }
+            for (int row = 9; row < 18; ++row) {
+                auto* pixels = image.row(y + row);
+                for (int x = 18; x < (i ? 62 : 72); x += 9) {
+                    const int start = x + row % 3 + (active ? 1 : 0);
+                    std::fill_n(pixels + start, active ? 5 : 4, ink);
+                    pixels[start + (active ? 5 : 4)] = active ? 0xff717171u : 0xff8b8b8bu;
+                }
+            }
+        }
+        return image;
+    }
+};
+
+void verify_menu_highlights() {
+    Menu menu;
+    using Page = Menu::Page;
+    const Rect side{0, 0, menu.edge, Page::height};
+    const auto changed = [&](const Image& a, const Image& b) {
+        return scroll_detail::link_highlight_changed(a, b, side);
+    };
+    for (bool separated : {false, true}) for (bool rounded : {false, true}) {
+        const auto first = menu.frame(0, false, separated, rounded);
+        auto mid = menu.frame(Page::jump, false, separated, rounded);
+        const auto last = menu.frame(Page::end, true, separated, rounded);
+        insist(changed(mid, last) && changed(last, mid), "verify paired active menu fills and bold labels in both directions");
+        const int second = Menu::top + menu.height + (separated ? 5 : 0);
+        for (int fault = 0; fault < 13; ++fault) {
+            auto bad = last;
+            if (fault == 0) bad.row(Menu::marker + 10)[10] ^= 1u;
+            if (fault == 1) bad.row(second + 20)[3] ^= 1u;
+            if (fault == 2) bad.row(second + 23)[49] = 0xffff0077u;
+            if (fault == 3) bad.row(second + 12)[21] = 0xffff0077u;
+            if (fault == 4) bad.row(second + 3)[6] ^= 1u;
+            if (fault == 5) bad.row(Menu::marker + 3)[6] ^= 1u;
+            if (fault == 6) for (int y = 0; y < Menu::height; ++y)
+                std::copy_n(mid.row(second + y), menu.edge, bad.row(second + y));
+            if (fault == 7) for (int y = 8; y < 20; ++y)
+                std::fill_n(bad.row(second + y) + 12, menu.edge - 12, Menu::fill);
+            if (fault == 8) bad.row(second + 1)[18] ^= 0xff000000u;
+            if (fault == 9) bad.row(second + 12)[18] = 0xff890000u;
+            if (fault == 10) bad.row(second + 23)[34] = Menu::ink;
+            if (fault == 11) std::fill_n(bad.row(second + 6) + 28, 5, Menu::ink);
+            if (fault == 12) bad.row(Menu::top + 5)[22] = 0xff717171u;
+            if (changed(mid, bad) || changed(bad, mid))
+                throw std::runtime_error("never mistake an unrelated change for a moved highlight " + std::to_string(fault));
+        }
+        for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool right : {false, true}) {
+            const auto orient = [&](Image image) {
+                if (right) image.flip_horizontal();
+                return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+            };
+            const auto box = scroll_axes(menu.crop, axis);
+            ScrollStitcher stitch(axis);
+            stitch.ingest_capture(orient(first), box);
+            insist(stitch.ingest_capture(orient(mid), box) == ScrollStep::Extended, "confirm menu before moving highlight");
+            const auto saved = stitch.finish();
+            auto damaged = last;
+            damaged.row(menu.crop.top + 18)[menu.w / 2] ^= 1u;
+            insist(stitch.ingest_capture(orient(damaged), box) == ScrollStep::LostOverlap,
+                    "a moving menu highlight cannot obscure a broken article join");
+            insist(stitch.ingest_capture(orient(last), box) == ScrollStep::Extended && stitch.position() == Page::end,
+                    "resume scrolling beyond the current chapter");
+            auto expected = menu.article.expected();
+            for (int y = 0; y < menu.crop.height(); ++y)
+                std::copy_n(first.row(y + menu.crop.top), menu.edge, expected.row(y));
+            insist(std::ranges::equal(stitch.finish().pixels(), orient(std::move(expected)).pixels()),
+                    "retain the original selection without another active chapter");
+            insist(stitch.undo() && std::ranges::equal(saved.pixels(), stitch.finish().pixels()),
+                    "undo a heading change without leaving the new highlight behind");
+        }
+    }
+}
+
+// In a short crop an upright stroke can briefly occupy most of a column.
+// When the menu comes to rest the same column has a clear background.
+void verify_dense_menu_fill() {
+    using namespace scroll_detail;
+    constexpr int w = 320, h = 104, width = 80, travel = 16, jump = 68;
+    constexpr uint32_t paper = 0xfff7f4f0u, ink = 0xff263841u, rule = 0xff909398u;
+    for (const bool right : {false, true}) for (const bool proven : {false, true}) {
+        const int x = right ? w - width : 0;
+        const int boundary = right ? x : width;
+        const int side = right ? 1 : 0;
+        const auto view = [&](int offset) {
+            Image image(w, h, paper);
+            for (int y = 0; y < h; ++y) {
+                const int line = y + offset;
+                auto* row = image.row(y) + x;
+                row[width - 2] = rule;
+                if (line < 16 || (line >= 26 && line < 48) || (line >= 62 && line < 84)) {
+                    std::fill_n(row + 9, 2, ink);
+                    row[14 + line % 45] = ink;
+                }
+            }
+            return Frame(std::move(image));
+        };
+        const auto early = view(0), settled = view(travel);
+        ScrollPanels panels;
+        PanelGaps gaps{};
+        gaps[side] = PanelGap{boundary, boundary, true, proven ? travel : 0};
+        const auto body = [](int end) { return Rect{0, 0, w, end + h}; };
+        panels.observe(early, settled, {}, gaps, 0, jump, body(0), body(jump), {}, {});
+        gaps[side]->tentative = false;
+        panels.observe(settled, settled, {}, gaps, jump, jump * 2, body(jump), body(jump * 2), {}, {});
+        for (int y = 0; y < h + 2 * jump; ++y) {
+            const auto row = panels.rows(y, 0)[side];
+            insist(row.x == x && row.pixels.size() == width, "retain the same width after a menu sticks");
+            for (int i = 0; i < width; ++i) {
+                const auto expected = y < h ? early.image.row(y)[x + i] :
+                    y < h + travel ? settled.image.row(y - travel)[x + i] : i == width - 2 ? rule : paper;
+                insist(row.pixels[i] == expected, "the original menu must end without a vertical text streak");
+            }
+        }
+    }
+}
 } // namespace
 
 void verify_scroll_navigation() {
     verify_stopping_menu();
     verify_margin_in_gap();
+    verify_menu_highlights();
+    verify_dense_menu_fill();
 }
