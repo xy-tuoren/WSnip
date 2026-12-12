@@ -371,37 +371,6 @@ bool matches_panel_card(const Image& old, const Image& frame, Point origin, int 
 }
 } // namespace
 
-std::vector<uint32_t> panel_background(const Image& image, Rect area) {
-    std::vector<uint32_t> colors(area.width());
-    std::vector<int> votes(area.width());
-    for (int y = area.top; y < area.bottom; ++y) {
-        const auto row = image.row(y) + area.left;
-        for (int x = 0; x < area.width(); ++x) {
-            if (votes[x] == 0) { colors[x] = row[x]; votes[x] = 1; }
-            else votes[x] += row[x] == colors[x] ? 1 : -1;
-        }
-    }
-    return colors;
-}
-
-bool visible_panel_background(const Image& image, Rect area, std::span<const uint32_t> fill) {
-    // Staggered or wrapped labels can ink most scanlines, even though each
-    // column has a clear background. Also require whole matching rows across
-    // the selection so a synthetic combination of colors cannot pass.
-    std::vector<int> different(area.width());
-    int first = area.bottom, last = area.top, clear = 0;
-    for (int y = area.top; y < area.bottom; ++y) {
-        const auto row = image.row(y) + area.left;
-        if (std::equal(fill.begin(), fill.end(), row)) {
-            first = std::min(y, first); last = y; ++clear;
-        } else {
-            for (int x = 0; x < area.width(); ++x) different[x] += row[x] != fill[x];
-        }
-    }
-    return clear * 4 >= area.height() && (last - first) * 2 >= area.height() &&
-        std::none_of(different.begin(), different.end(), [&](int count) { return count * 2 >= area.height(); });
-}
-
 std::optional<int> panel_separator(const Image& anchor, int first, int last, int top, int bottom) {
     std::optional<int> best;
     int best_contrast = 12;

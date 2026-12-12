@@ -3,6 +3,7 @@
 #include "scroll_sticky_directory_fixture.hpp"
 #include "scroll_foldback_directory_fixture.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -129,6 +130,51 @@ void verify_label_width() {
         const int x = right ? w - 1 - known : known;
         old.row(crop.top + 4)[x] = next.row(crop.top + 4)[x] = 0xff343434u;
         if (extent() != known) throw std::runtime_error("new directory columns must be blank throughout the selected strip");
+    }
+}
+
+void verify_dense_labels() {
+    using namespace wsnip;
+    using namespace scroll_detail;
+    using Page = scroll_fixture::FirstFlingDirectory;
+    constexpr Rect area{0, Page::selected.top, Page::edge, Page::selected.bottom};
+    static_assert(area.height() == 104);
+    constexpr uint32_t ink = 0xff2f3236u, tint = 0xff727678u;
+    for (int fault = 0; fault < 6; ++fault) {
+        Image panel(Page::edge, Page::height, Page::background);
+        const int x = fault == 3 ? 0 : 9;
+        const int width = fault == 2 ? 10 : 2;
+        for (int y = 0; y < 26; ++y) {
+            std::fill_n(panel.row(area.top + 9 + y) + x, width, ink);
+            std::fill_n(panel.row(area.top + 65 + y) + x, width, fault == 1 ? ink : tint);
+        }
+        if (fault == 4) panel.row(area.top + 36)[x] = ink;
+        if (fault == 5) {
+            for (int y = area.top; y < area.bottom; ++y) panel.row(y)[x + width] = 0xffbcbabbu;
+        }
+        const auto fill = panel_background(panel, area);
+        if (visible_panel_background(panel, area, fill) != (fault == 0))
+            throw std::runtime_error("Only isolated strokes with a unique, supported paper color may cover half the rows");
+        if (!fault && !std::ranges::all_of(fill, [](auto color) { return color == Page::background; }))
+            throw std::runtime_error("Ink on every other row must not cause a vertical streak");
+    }
+    Page page;
+    for (int y = 0; y < 26; ++y) {
+        std::fill_n(page.page.row(area.top + 9 + y) + 9, 2, ink);
+        std::fill_n(page.page.row(area.top + 65 + y) + 9, 2, tint);
+    }
+    for (const auto axis : {ScrollAxis::Horizontal, ScrollAxis::Vertical}) for (bool right : {false, true}) {
+        const auto orient = [&](Image image) {
+            if (right) image.flip_horizontal();
+            return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+        };
+        ScrollStitcher stitch(axis);
+        for (const int offset : {0, Page::jump, Page::end})
+            stitch.ingest_capture(orient(page.frame(offset, 0)), scroll_axes(Page::selected, axis));
+        const auto actual = stitch.finish(), expected = orient(page.expected());
+        if (stitch.position() != Page::end || expected.bounds() != actual.bounds() ||
+            !std::ranges::equal(expected.pixels(), actual.pixels()))
+            throw std::runtime_error("Do not repeat dense directory labels or carry their colors into the article");
     }
 }
 
@@ -287,6 +333,7 @@ void verify_sticky_directory() {
     for (int top : {Fixture::selected.top, 28, Fixture::height - 28 - Fixture::selected.height()})
         verify_initial_sidebar(top);
     verify_later_sidebar();
+    verify_dense_labels();
     verify_active_links();
     verify_label_width();
     verify_released_directories();
