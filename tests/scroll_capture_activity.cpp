@@ -1,4 +1,5 @@
 #include "core/scroll_stitcher.hpp"
+#include "core/scroll_motion.hpp"
 #include "scroll_article_fixture.hpp"
 #include "scroll_directory_fixture.hpp"
 #include "scroll_reflow_fixture.hpp"
@@ -101,6 +102,128 @@ void recovered_page_edge() {
                   "recover the outer pixels after a lost frame and stop before the fixed rail");
             check(stitch.undo() && stitch.position() == prior - start, "repair does not add a separate undo step");
         }
+    }
+}
+
+void stationary_reflow() {
+    using namespace scroll_detail;
+    constexpr int w = 640, h = 400;
+    const auto page = scroll_fixture::wrapped_text(w, 2400, 6781, true);
+    const auto fill = [](Image& image, int x, int y, int width, int height, uint32_t color) {
+        for (int i = 0; i < height; ++i) std::fill_n(image.row(y + i) + x, width, color);
+    };
+    for (int sign : {1, -1}) for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
+        for (int variant : {0, 1, 2}) {
+            ScrollStitcher stitch(axis);
+            const auto orient = [=](Image pixels) { return axis == ScrollAxis::Vertical ? std::move(pixels) : transpose(pixels); };
+            const auto view = [&](int distance, bool reflow = false) {
+                const int top = sign > 0 ? distance : page.height() - h - distance;
+                auto image = page.crop({0, top, w, top + h});
+                if (reflow) {
+                    fill(image, w - 15, 0, 15, h, 0xffd6d8da);
+                    for (int y : {51, 163, 289}) {
+                        const int x = variant == 0 ? 398 : variant == 1 ? y - 30 : 40;
+                        fill(image, x, y, variant == 2 ? 560 : 192, 21, 0xffffffff);
+                        fill(image, x + 23, y + 4, 98, 6, 0xff505356);
+                    }
+                }
+                return image;
+            };
+            for (int d = 0; d <= 1500; d += 100) stitch.ingest(orient(view(d)));
+            const auto initial = orient(stitch.finish());
+            check(stitch.position() == sign * 1500 && initial.height() == h + 1500, "capture repeated release cards");
+            auto hover = view(1500);
+            fill(hover, 100, 43, 26, 17, 0xff8a9ead);
+            fill(hover, 431, 262, 32, 21, 0xff88a6c5);
+            check(stitch.ingest(orient(hover)) == ScrollStep::Unchanged &&
+                  stitch.ingest(orient(view(1500, true))) == ScrollStep::Unchanged &&
+                  stitch.ingest(orient(view(1500, true))) == ScrollStep::Unchanged &&
+                  stitch.position() == sign * 1500 && same(initial, orient(stitch.finish())),
+                  "a hover and a changing scrollbar keep the same verified card");
+            int distance = 1500;
+            for (int step : {70, 12}) {
+                distance += step;
+                const auto moved = view(distance, true);
+                check(stitch.ingest(orient(moved)) == ScrollStep::Extended && stitch.position() == sign * distance,
+                      "measure the next small movement after line wrapping");
+                const auto result = orient(stitch.finish());
+                const int origin = sign > 0 ? 0 : distance - 1500;
+                const int next = sign > 0 ? h + distance - step : 0;
+                const int source = sign > 0 ? h - step : 0;
+                check(result.height() == h + distance && same(initial, result.crop({0, origin, w, origin + initial.height()})) &&
+                      same(moved.crop({0, source, w, source + step}), result.crop({0, next, w, next + step})),
+                      "reflow appends only the verified new pixels without repainting older text");
+            }
+            check(stitch.undo() && stitch.undo() && same(initial, orient(stitch.finish())),
+                  "a hover or a track change does not consume an undo step");
+        }
+
+    // A broad fixed list on just one side, two stationary sidebars and
+    // repeated rows are all insufficient to prove the position.
+    for (int layout : {0, 1, 2, 3}) {
+        Image old(w, h, 0xffffffff);
+        for (int y = 0; y < h; ++y) {
+            if (layout == 3) std::copy_n(page.row(y % 48), w, old.row(y));
+            else {
+                if (layout != 1) std::copy_n(page.row(y), layout == 2 ? 220 : 300, old.row(y));
+                if (layout != 0) std::copy_n(page.row(y) + 350, layout == 2 ? 216 : 290, old.row(y) + (layout == 2 ? 424 : 350));
+            }
+        }
+        auto changed = old;
+        fill(changed, w - 15, 0, 15, h, 0xffd6d8da);
+        fill(changed, 274, 156, 76, 36, 0xff666666);
+        check(!layout_motion({old, old.bounds(), 0}, changed, {}, false), "a sidebar or periodic list cannot anchor a reflow");
+    }
+}
+
+void reflow_above_and_below_selection() {
+    const scroll_fixture::ReflowPage page;
+    const Rect client{0, 0, page.width, page.height};
+    const auto small = page.selection(84);
+    const auto initial = page.frame(400, false);
+    const auto wrapped = page.frame(400, true);
+    const auto next = page.frame(470, true);
+    {
+        using scroll_detail::layout_motion;
+        auto unrelated = wrapped;
+        const auto other = page.frame(1050, false);
+        std::copy_n(other.row(small.top), small.width() * small.height(), unrelated.row(small.top));
+        check(!layout_motion({initial, small, 0}, unrelated, {}, false),
+              "stationary surroundings cannot anchor an unrelated selection");
+        auto frozen = next;
+        std::copy_n(wrapped.row(small.top), small.width() * small.height(), frozen.row(small.top));
+        check(!layout_motion({wrapped, small, 0}, frozen, {}, true),
+              "the moving outside window cannot drag a static selection");
+        check(!layout_motion({initial, small, 0}, next, {}, false),
+              "a later scroll cannot establish that a missing reflow was stationary");
+        auto partial = wrapped;
+        for (int i : {0, 1}) {
+            const int y = (2 * i + 1) * client.height() / 16;
+            partial.row(y)[client.right - 4] = initial.row(y)[client.right - 4];
+            const auto layout = layout_motion({initial, small, 0}, partial, {}, false);
+            check((layout && layout->reflowed) == (i == 0), "only a track change at seven sampled heights can arm reflow");
+        }
+    }
+    for (int dpi : {96, 144}) for (int height : {560, 500, 388, 220, 84}) for (int sign : {1, -1}) {
+        const auto crop = page.selection(height);
+        const auto plan = scroll_capture_plan(crop, client, dpi, ScrollAxis::Vertical);
+        const auto box = crop.offset(0, -plan.extent.top);
+        const auto band = plan.alignment.offset(0, -plan.extent.top);
+        const int start = sign > 0 ? 0 : 1500;
+        ScrollStitcher stitch;
+        const auto feed = [&](int distance, bool wrap) {
+            return stitch.ingest_capture(page.frame(start + sign * distance, wrap).crop(plan.extent), box, band);
+        };
+        for (int d = 0; d <= 400; d += 80) feed(d, false);
+        // GDI can return identical captures on every sample while the
+        // compositor-backed path reports just the first changed frame.
+        check(feed(400, true) == ScrollStep::Unchanged && feed(400, true) == ScrollStep::Unchanged &&
+              stitch.position() == 400 * sign,
+              "a stationary reflow leaves the selected article in place");
+        for (int d : {470, 482, 532})
+            check(feed(d, true) == ScrollStep::Extended && stitch.position() == d * sign,
+                  "advance through a reflow with the window and crop in agreement");
+        check(same(stitch.finish(), page.expected(start, sign, crop)), "wrapping preserves the original rows at both DPIs");
     }
 }
 
@@ -272,6 +395,8 @@ void verify_scroll_capture_activity() {
     partial_composition();
     delayed_outline();
     recovered_page_edge();
+    stationary_reflow();
+    reflow_above_and_below_selection();
     using namespace wsnip;
     const auto page = scroll_fixture::article(260, 1300, 6341);
     const auto ad = scroll_fixture::insert_ad(page, 96, 36);

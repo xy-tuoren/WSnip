@@ -166,7 +166,92 @@ bool moving_strip(const ContextRows& upper, const ContextRows& lower, Rect strip
 int step_limit(int height) {
     return std::min(height - min_displacement_overlap, height * 2 / 3);
 }
+
+bool track_changed(const ContextRows& a, const ContextRows& b) {
+    const int x = a.width() - 4;
+    int same = 0;
+    for (int i = 0; i < 8; ++i) {
+        const int y = (2 * i + 1) * a.height() / 16;
+        const auto u = a.row(y)[x], v = b.row(y)[x];
+        int difference = 0;
+        for (int s = 0; s < 24; s += 8)
+            difference += std::abs(static_cast<int>((u >> s) & 255) - static_cast<int>((v >> s) & 255));
+        if (difference <= 24 && ++same > 1) return false;
+    }
+    return true;
+}
+
+bool article_changed(const ContextRows& a, const ContextRows& b, bool track) {
+    // A fading thumb alone still needs normal scrollbar cleanup.
+    const size_t bytes = size_t(scrollbar_start(a.width())) * sizeof(uint32_t);
+    int changes = 0;
+    for (int y = 0; y < a.height(); ++y) {
+        if (!std::memcmp(a.row(y), b.row(y), bytes)) continue;
+        if (track) return true;
+        if (++changes >= a.height() / 4) return false;
+    }
+    return changes != 0;
+}
+
+// Count only distinctive strokes with the same position in each frame.
+// For a short crop, both its own text and the surrounding page must agree.
+bool layout_agrees(const MotionRows& a, const MotionRows& b, Rect selected, PanelInsets panels, int dy, int tenths) {
+    const int h = static_cast<int>(a.marks.size());
+    const int first = std::max(0, -dy), end = h - std::max(0, dy);
+    const int mid = (first + end) / 2;
+    std::vector<Pair> table(std::bit_ceil(static_cast<unsigned>(h) * 4));
+    unsigned upper = 0, lower = 0;
+    int hits = 0, total = 0, inside = 0, local = 0;
+    const int width = a.band.width();
+    for (int lane = 0; lane < bands; ++lane) {
+        if (lane * width / bands < panels.left || (lane + 1) * width / bands > width - panels.right) continue;
+        std::fill(table.begin(), table.end(), Pair{});
+        for (int y = 1; y + 1 < h; ++y) {
+            add(table, a.marks[y][lane], y, true);
+            add(table, b.marks[y][lane], y, false);
+        }
+        for (const auto& mark : table) {
+            if (mark.b <= first || mark.b + 1 >= end) continue;
+            const bool selected_row = mark.b >= selected.top && mark.b < selected.bottom;
+            ++total;
+            local += selected_row;
+            if (mark.a != mark.b + dy) continue;
+            ++hits;
+            inside += selected_row;
+            (mark.b < mid ? upper : lower) |= 1u << lane;
+        }
+    }
+    const auto both = upper & lower;
+    return hits >= 64 && hits * 10 >= total * tenths && inside >= 16 && inside * 10 >= local * tenths &&
+           std::popcount(both & 0xffu) >= 3 && std::popcount(both >> 8) >= 3 && std::popcount(both & 0x03c0u) >= 2;
+}
 } // namespace
+
+std::optional<LayoutMotion> layout_motion(ContextView prior, ContextRows current, PanelInsets panels, bool reflowed) {
+    const auto selected = prior.selection;
+    auto& image = prior.image;
+    if (image.bounds() != current.bounds() || image.width() < 160 || image.height() < 96 ||
+        image.height() > ContextKeyCache::max_rows || selected.empty() || intersect(image.bounds(), selected) != selected) return {};
+    const bool track = track_changed(image, current);
+    const bool stationary = article_changed(image, current, track);
+    if (!stationary && !reflowed) return {};
+    ContextKeyCache first, second;
+    if (!image.cache) image.cache = &first;
+    if (!current.cache || current.cache == image.cache) current.cache = &second;
+    const auto& old = fingerprints(image, first.motion, image.cache);
+    const auto& now = fingerprints(current, second.motion, current.cache);
+    if (stationary && layout_agrees(old, now, selected, panels, 0, track ? 6 : 9))
+        return LayoutMotion{0, track || reflowed};
+
+    // Only after a witnessed reflow, and only for a short, independently
+    // measured scroll. Never use this exception to search history.
+    if (!reflowed) return {};
+    const auto movement = measure_motion(image, current, selected);
+    if (!movement.dy || !movement.spans_article || !movement.spans_overlap ||
+        std::abs(*movement.dy) > std::min(image.height() / 3, selected.height() - 12) ||
+        !layout_agrees(old, now, selected, panels, *movement.dy, 6)) return {};
+    return LayoutMotion{*movement.dy, true};
+}
 
 // Some pages have long blank stretches next to a narrow moving column.
 // A column cannot start a capture. It must have traveled with the article

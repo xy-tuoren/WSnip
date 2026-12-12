@@ -15,6 +15,14 @@ struct MotionEvidence {
     bool tracked_margin{}; // Three views, same moving strokes. Requires an exact overlap.
 };
 
+// The same article may still be on screen after a scrollbar changes
+// the available text width. Zero means hold the current, unmodified image.
+struct LayoutMotion {
+    int step{};
+    bool reflowed{};
+};
+std::optional<LayoutMotion> layout_motion(ContextView prior, ContextRows current, PanelInsets panels, bool reflowed);
+
 std::optional<int> continued_margin_step(const ContextRows& prior, const ContextRows& anchor,
                                          const ContextRows& incoming, int previous_step, PanelInsets panels);
 

@@ -21,6 +21,7 @@ struct Frame {
     Frame(Image pixels, const Frame& previous, int verified_step);
     Image image;
     std::vector<Fingerprint> rows;
+    bool reflowed{}; // A track change was verified against this locked article.
 
 private:
     void sample(int top, int end);

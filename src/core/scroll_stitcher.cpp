@@ -146,6 +146,33 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
     const bool initial_span = span_.first == span_.last;
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
+    if ((!next || !next->displacement || previous_->reflowed) && edge_aligned_ && !initial_span &&
+        !previous_is_reconstructed_ && !lost_ && !fragment_ && floating_overlays_.empty() && obscured_.empty() &&
+        (!narrow || (!fixed_.top && !fixed_.bottom && context_->position == position_))) {
+        const Rect body{0, fixed_.top, width_, height_ - fixed_.bottom};
+        const auto prior = narrow ? context_->view(band->source_band())
+            : scroll_detail::ContextView{{previous_->image, body}, {0, 0, width_, body.height()}, position_};
+        const auto incoming = narrow ? *band : scroll_detail::ContextRows(current.image, body);
+        if (const auto layout = scroll_detail::layout_motion(prior, incoming, insets, previous_->reflowed)) {
+            if (!layout->step) {
+                // Keep the sampled article and its context in sync even
+                // when GDI supplies the identical rewrapped frame again.
+                // The committed strips and the undo stack are unchanged.
+                if (layout->reflowed) {
+                    current.reflowed = true;
+                    previous_.emplace(std::move(current));
+                }
+                return ScrollStep::Unchanged;
+            }
+            // Rewrapped lines must not become floating overlays that
+            // erase the old article. Keep the verified overlap intact.
+            if (!next || (next->displacement == layout->step && !next->panels[0] && !next->panels[1] &&
+                          next->incoming_top <= fixed_.top)) {
+                current.reflowed = true;
+                return commit(std::move(current), position_ + layout->step, nullptr, nullptr, capture);
+            }
+        }
+    }
     if (!next && !narrow && motion_ > 0 && position_ == span_.last && !fixed_.top && !fixed_.bottom &&
         !previous_is_reconstructed_ && !fragment_ && floating_overlays_.empty()) {
         if (insets.left && insets.right)
@@ -382,7 +409,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     }
     if (alignment) repair_floating_overlays(frame, offset, visible_top);
     else floating_overlays_.clear();
-    if (!assembled) repair_overlap(frame, offset, visible_top);
+    if (!assembled && !frame.reflowed) repair_overlap(frame, offset, visible_top);
     if (offset != position_) {
         motion_ = offset - position_;
         ++edge_revision_;

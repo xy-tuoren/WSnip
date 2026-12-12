@@ -781,6 +781,46 @@ void run_idle(HWND window, Article& article, Point corner, bool short_band, Idle
                 actual.width(), actual.height());
 }
 
+void run_reflow(HWND window, Article& article, Point origin, bool short_band) {
+    const scroll_fixture::ReflowPage page;
+    const int sign = short_band ? 1 : -1, start = short_band ? 0 : 1500;
+    const auto crop = page.selection(short_band ? 84 : 388);
+    const auto region = crop.offset(origin.x + 16, origin.y);
+    bool wrapped = false;
+    article = {};
+    article.position = start;
+    article.custom_scroll_end = 1500;
+    article.custom_frame = [&](int offset) {
+        Image image(width, height, 0xff526070);
+        const auto view = page.frame(offset, wrapped);
+        for (int y = 0; y < height; ++y) std::copy_n(view.row(y), page.width, image.row(y) + 16);
+        return image;
+    };
+    point_at_article(window, region);
+    repaint(window);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, region, prefs);
+    const auto automatic = open_capture(shot).first;
+    const auto advance = [&](int distance) {
+        move_to(window, article, start + sign * distance, region);
+        require(await([&] { return shot.viewport_position() == distance * sign; }, 1800),
+                "the page and preview remain aligned across a track change");
+    };
+    for (int step = 80; step <= 400; step += 80) advance(step);
+    wrapped = true;
+    repaint(window);
+    require(IsWindowEnabled(automatic) && shot.viewport_position() == sign * 400, "keep Auto enabled after wrapping");
+    for (int step : {470, 482, 532}) advance(step);
+    const auto result = pin(shot, article, region);
+    article.custom_frame = {};
+    const auto expected = page.expected(start, sign, crop);
+    require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
+            "the previous text and every added row survive a reflow");
+    std::printf("%d px reflow %s: %d x %d, zero differing pixels\n", crop.height(),
+                short_band ? "down" : "up", result.width(), result.height());
+}
+
 void run_idle_recovery(HWND window, Article& article, Point corner) {
     article = {};
     article.position = 0;
@@ -1374,6 +1414,7 @@ int main(int argc, char** argv) {
                 run_idle(window, article, {x, y}, short_band, change);
             run_idle_recovery(window, article, {x, y});
             run_idle_resume(window, article, {x, y});
+            for (bool short_band : {false, true}) run_reflow(window, article, {x, y}, short_band);
         } else if (guidance) {
             for (bool horizontal : {false, true}) for (bool prepend : {false, true})
                 run_guidance(window, article, {x, y}, horizontal, prepend);
