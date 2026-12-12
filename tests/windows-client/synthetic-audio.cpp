@@ -85,6 +85,7 @@ struct Scratch {
 };
 void verify(HWND window, RecordingAudio audio) {
     started=stopped=false;done=E_PENDING;
+    virtual_test::pre_encode.clear();
     Scratch file{std::filesystem::temp_directory_path()/ (L"wsnip-tone-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(static_cast<int>(audio))+L".mp4")};
     RecordingWorker worker;
     RecordingOptions options{RecordingFormat::Mp4,RecordingQuality::Standard,30,audio,false};
@@ -148,6 +149,9 @@ void verify(HWND window, RecordingAudio audio) {
     check(complete&&packets>20&&video>0&&std::abs(end-duration)<media_second/8,"audio timeline matches video");
     bool good=true;
     for(bool second:{false,true}){
+        const auto& before=virtual_test::pre_encode;
+        const double raw_s=amplitude(before,550,second),raw_m=amplitude(before,1450,second),raw_n=amplitude(before,2050,second);
+        std::printf("pre mode=%d afterPause=%d system550=%.2f mic1450=%.2f control2050=%.2f\n",int(audio),int(second),raw_s,raw_m,raw_n);
         const double render=amplitude(pcm,550,second), mic=amplitude(pcm,1450,second), noise=amplitude(pcm,2050,second);
         std::printf("tone mode=%d afterPause=%d system550=%.2f mic1450=%.2f control2050=%.2f\n",int(audio),int(second),render,mic,noise);
         const auto audible=[&](double v){return v>std::max(60.0,noise*4);};
@@ -163,6 +167,7 @@ int main(int argc,char** argv) {
     int group=argc==2?std::atoi(argv[1]):0;
     if(group<1||group>5)return 2;
     if (!GetEnvironmentVariableW(L"WSNIP_VM_SYNTHESIZED_INPUT",nullptr,0))return 77;
+    virtual_test::synthetic_only=true;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
     int errors=0;

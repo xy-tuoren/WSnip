@@ -79,6 +79,12 @@ HRESULT Mp4Writer::open(const std::filesystem::path& path, Point size, int fps, 
     if (FAILED(status)) return status;
     started_ = true;
     if (encoder == Encoder::PreferHardware) {
+        // Prefer a short H.264 queue while recording two interleaved
+        // tracks. Preserve the default hardware path on unsupported drivers.
+        if (real_time && audio) {
+            const auto live = open_sink(path, fps, quality, audio, true, real_time, true);
+            if (SUCCEEDED(live)) return live;
+        }
         const auto hardware = open_sink(path, fps, quality, audio, true, real_time);
         if (SUCCEEDED(hardware)) return hardware;
     }

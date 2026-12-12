@@ -60,6 +60,7 @@ HRESULT RecordingAudioCapture::disconnect(RecordingAudio source, HRESULT status,
 HRESULT RecordingAudioCapture::start() {
     ++virtual_test::segments;virtual_test::segment_resets=0;
     for(auto& s : virtual_test::raw) s={};
+    for(auto& s : virtual_test::clocks) s={};
     const auto start_source = [&](std::optional<Endpoint>& device, RecordingAudio source) {
         if (!device) return S_OK;
         const auto status = device->start();
@@ -79,6 +80,9 @@ HRESULT RecordingAudioCapture::start() {
 void RecordingAudioCapture::stop() {
     if(running_) for(int k=0;k<2;++k){
         const auto& s=virtual_test::raw[k];
+        const auto& timing=virtual_test::clocks[k];
+        if (s.packets) std::printf("Timing segment=%d mic=%d invalid=%u duplicates=%u delayed=%u missing=%u maxLead=%u maxLag=%u\n",
+            virtual_test::segments,k,timing.qpc_missing,timing.duplicate,timing.blocked,timing.lost,timing.lead,timing.lag);
         std::printf("Raw segment=%d mic=%d packets=%u samples=%u silent=%u nonzero=%u mixed=%u jumps=%u late=%u early=%u rangeMs=%u..%u rms=%.2f\n",
              virtual_test::segments,k,s.packets,s.frames,s.silent,s.nonzero,s.mixed,s.jumps,s.late,s.early,s.first,s.last,std::sqrt(s.energy/std::max(s.frames,1u)));
     }
@@ -202,6 +206,13 @@ HRESULT RecordingAudioCapture::Endpoint::mix(AudioTimeline& timeline, int64_t se
         int64_t start = audio_frame_at(segment_offset + (packet_time - segment_start));
         if (has_timestamp_ && !(flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) &&
             (!has_qpc || std::abs(start - next_frame_) < audio_rate / 300)) start = next_frame_;
+        auto& timing=virtual_test::clocks[test_microphone_?1:0];
+        if(!has_qpc) ++timing.qpc_missing;
+        if(has_timestamp_){
+            const int64_t delta=start-next_frame_;
+            if(delta<0){++timing.duplicate;timing.lead=std::max(timing.lead,static_cast<unsigned>(-delta));}
+            if(delta>0){++timing.blocked;timing.lost+=static_cast<unsigned>(delta);timing.lag=std::max(timing.lag,static_cast<unsigned>(delta));}
+        }
         const auto skip = std::max<int64_t>(0, first_frame - start);
         const auto count = std::min<int64_t>(frames, end_frame - start) - skip;
         if (bytes && count > 0 && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {

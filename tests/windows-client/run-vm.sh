@@ -60,7 +60,7 @@ pactl list short sources
 pactl list short sinks
 pactl list short sources | grep -w 'tone' > /dev/null
 pactl list short sinks | grep -w 'discard' > /dev/null
-audio=(-audiodev "pa,id=fixture,server=$PULSE_SERVER,in.name=tone,out.name=discard,in.frequency=48000,out.frequency=48000"
+audio=(-audiodev "pa,id=fixture,server=$PULSE_SERVER,in.name=tone,out.name=discard,in.frequency=48000,out.frequency=48000,timer-period=2500,in.latency=20000,out.latency=20000"
        -device ich9-intel-hda -device hda-duplex,audiodev=fixture)
 guest_cpu=host,hv-time=on,hv-runtime=on,hv-vapic=on,hv-spinlocks=0x1fff,hv-vpindex=on,hv-synic=on,hv-stimer=on
 qemu-system-x86_64 -machine q35,accel=kvm,smm=on -cpu "$guest_cpu" -smp 4,sockets=1,cores=4,threads=1 -m 7680 \

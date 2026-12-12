@@ -12,6 +12,10 @@ namespace virtual_test {
 inline int fault{}, resets{}, segment_resets{}, segments{}, opened{};
 struct Stats { unsigned packets{}, frames{}, silent{}, nonzero{}, mixed{}, jumps{}, late{}, early{}, first{}, last{}; double energy{}; };
 inline Stats raw[2];
+struct ClockStats { unsigned qpc_missing{}, duplicate{}, blocked{}, lost{}, lead{}, lag{}; };
+inline ClockStats clocks[2];
+inline std::vector<int16_t> pre_encode;
+inline bool synthetic_only{};
 }
 
 // WASAPI specifies timestamps in 100 ns units of QueryPerformanceCounter.

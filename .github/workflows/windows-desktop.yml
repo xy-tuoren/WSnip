@@ -1,4 +1,4 @@
-name: Windows 11 x64 stationary video and WASAPI interruption recovery
+name: Windows 11 x64 interleaved audio clock and decoded tone checks
 on:
   workflow_dispatch:
     inputs:

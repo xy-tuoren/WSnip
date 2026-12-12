@@ -199,6 +199,8 @@ private:
         while (timeline_->cursor() < until) {
             const auto first = timeline_->cursor();
             const auto count = timeline_->read(until, block);
+            if(virtual_test::synthetic_only && virtual_test::pre_encode.size()+count<=audio_rate*audio_channels*10)
+                virtual_test::pre_encode.insert(virtual_test::pre_encode.end(),block.data(),block.data()+count);
             const auto status = encoder.audio(std::span<const int16_t>(block).first(count), first);
             if (FAILED(status)) return status;
         }
