@@ -735,11 +735,16 @@ void backup_translation_review(HWND owner, Point anchor) {
     const auto expect = [](std::string_view request) {
         return request.find("BACKUP ROUTE") != request.npos && request.find("Simplified Chinese") != request.npos;
     };
-    std::atomic<bool> primary_visible{};
+    // Keep the first stream open until the UI has actually observed the
+    // partial result. OCR startup and stream delivery have separate deadlines.
+    std::promise<void> allow_fallback;
+    const auto inspected = allow_fallback.get_future();
+    std::atomic<bool> primary_sent{};
     LoopbackHttp primary(std::vector<LoopbackHttp::Exchange>{
         {[&](SOCKET socket) {
             if (write_all(socket, header) && delta(socket, "Incomplete primary")) {
-                for (int i = 0; i < 400 && !primary_visible; ++i) std::this_thread::sleep_for(10ms);
+                primary_sent = true;
+                inspected.wait_for(12s);
             }
         }, expect},
         {[&](SOCKET socket) { if (write_all(socket, header)) delta(socket, R"({"0":"Old"})"); }, expect},
@@ -767,9 +772,18 @@ void backup_translation_review(HWND owner, Point anchor) {
     const auto source = child(window, L"Edit");
     const auto result = child(window, L"Edit", nullptr, source);
     const auto copy = child(window, L"Button", L"Copy translation");
-    check(wait_for(panel, [&] { return caption(result) == L"Incomplete primary"; }) && !IsWindowEnabled(copy),
-          "Show the attempted primary stream while its result remains unavailable to copy");
-    primary_visible = true;
+    const bool recognized = wait_for(panel, [&] { return !caption(source).empty(); }, 5000);
+    const bool sent = recognized && wait_for(panel, [&] { return primary_sent || backup.request_received(); });
+    const bool partial = sent && primary_sent && wait_for(panel, [&] { return caption(result) == L"Incomplete primary"; });
+    const bool blocked = !IsWindowEnabled(copy);
+    const bool premature = backup.request_received();
+    allow_fallback.set_value();
+    if (!recognized || !partial || !blocked || premature)
+        std::fprintf(stderr, "Backup review: source ready %d, primary requests %zu, sent %d, partial %d, copy blocked %d, early backup %d\n",
+                     recognized, primary.request_count(), int(primary_sent.load()), partial, blocked, premature);
+    check(recognized, "Complete local OCR before waiting for the primary service");
+    check(sent && primary_sent, "Deliver the first partial response after validating the primary request");
+    check(partial && blocked && !premature, "Show the attempted primary stream while its result remains unavailable to copy");
     check(wait_for(panel, [&] { return caption(result) == L"Backup result" && IsWindowEnabled(copy); }) &&
           primary.request_count() == 1 && backup.request_count() == 1, "Replace visible partial output after switching services");
 
