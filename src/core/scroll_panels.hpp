@@ -65,6 +65,8 @@ public:
     void restore(Snapshot snapshot);
     void clear_candidates() { pending_ = {}; }
     void expose_footer_rows(int first, int end);
+    std::optional<PanelInsets> wider_article(const ContextView& prior, const ContextRows& current, int dy) const;
+    void reveal_article(const ContextView& prior, const ContextRows& current, int dy);
     void before_footer(const Image& previous, const Image& current, Rect body, const PanelGaps& gaps,
                        int origin, int travel, const std::map<int, Image>& strips);
     void observe(const Frame& previous, const Frame& current, Margins fixed, const PanelGaps& gaps,
@@ -82,7 +84,7 @@ public:
     PanelInsets repair_insets(int width, int first, int end) const;
     std::array<Row, 2> rows(int y, int body_top) const;
     std::array<Row, 2> tail_fill(int last) const;
-    size_t replaced_head_bytes(const Snapshot& old) const;
+    size_t replaced_bytes(const Snapshot& old) const;
 
 private:
     static void remember_head(Panel& panel, const Image& previous, const Image& current, Rect area, int top,

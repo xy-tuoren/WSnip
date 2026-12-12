@@ -1,8 +1,44 @@
 #pragma once
 
 #include "core/image.hpp"
+#include "scroll_article_fixture.hpp"
 
 namespace scroll_fixture {
+struct WideningArticle {
+    static constexpr int width = 320, height = 560, edge = 80, outer = 72, first = 715, last = 744;
+    static constexpr int start = 0, end = 596;
+    static constexpr std::array offsets{0, 104, 184, 264, 344, 424, end};
+    static constexpr wsnip::Rect crop{0, 238, width, 322};
+    static constexpr uint32_t paper = 0xfff7f4e8;
+    bool right;
+    wsnip::Image text = article(width, 1300, 547);
+    wsnip::Image menu = article(60, height, 3693);
+
+    wsnip::Image frame(int offset) const {
+        return render(offset, 0, height, height);
+    }
+
+    wsnip::Image expected(int begin, int finish) const {
+        return render(begin, crop.top, finish - begin + crop.bottom, crop.bottom);
+    }
+
+private:
+    wsnip::Image render(int offset, int top, int bottom, int menu_end) const {
+        auto image = text.crop({0, offset + top, width, offset + bottom});
+        for (int y = top; y < bottom; ++y) {
+            auto* row = image.row(y - top);
+            const int pos = offset + y;
+            std::fill_n(row, edge, paper);
+            if (y < menu_end && y % 24 < 12) std::copy_n(menu.row(y), menu.width(), row);
+            row[edge] = 0xff000000u | (0x004141u * (pos + 1));
+            if (pos >= first && pos < last) for (int x = outer; x < edge; ++x)
+                row[x] = 0xff111111u + (x + pos - first) * 0x00010101u;
+        }
+        if (right) image.flip_horizontal();
+        return image;
+    }
+};
+
 // The hatch is fixed in window coordinates. Printed rules travel with the page.
 inline void gutters(wsnip::Image& frame, int page_top, int screen_top, bool left = true, bool right = true) {
     constexpr int columns = 36, period = 7;

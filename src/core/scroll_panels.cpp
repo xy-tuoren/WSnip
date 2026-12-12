@@ -738,10 +738,12 @@ void ScrollPanels::remember_head(Panel& panel, const Image& previous, const Imag
     panel.head_top = top;
 }
 
-size_t ScrollPanels::replaced_head_bytes(const Snapshot& old) const {
+size_t ScrollPanels::replaced_bytes(const Snapshot& old) const {
     size_t bytes = 0;
     for (size_t side = 0; side < panels_.size(); ++side) {
         const auto& panel = old[side];
+        if (panel.anchor && panel.anchor != panels_[side].anchor)
+            bytes += panel.anchor->pixels.pixels().size_bytes() + panel.anchor->fill.size() * sizeof(uint32_t);
         if (panel.head_pixels && panel.head_pixels != panels_[side].head_pixels &&
             panel.head_pixels.get() != &panel.anchor->pixels) bytes += panel.head_pixels->pixels().size_bytes();
     }

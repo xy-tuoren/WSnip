@@ -98,7 +98,6 @@ std::optional<int> ScrollStitcher::continued_motion(const Image& pixels, const I
 
 ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
     const auto* band = probe ? &probe->band : nullptr;
-    const Image* capture = band ? &band->source : nullptr;
     const bool narrow = band && band->source_band() != context_->selection;
     if (pixels.empty()) return ScrollStep::LostOverlap;
     if (pixels.width() < 32 || pixels.height() < 48 || pixels.height() > max_length_ || pixels.pixels().size() > max_pixels_)
@@ -117,7 +116,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
         if (lost_) { lost_.reset(); return ScrollStep::Revisited; }
         return ScrollStep::Unchanged;
     }
-    if (!capture) {
+    if (!band) {
         if (auto continued = continued_motion(pixels, nullptr, {}))
             return commit(Frame(std::move(pixels), *previous_, *continued), position_ + *continued);
     }
@@ -136,7 +135,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
         }
     }
     // The selection can be unchanged while the pixels needed to verify it reappear outside it.
-    if ((!capture || fragment_) && lost_ && equal_rows(pixels.pixels().data(), lost_->frame.image.pixels().data(), width_ * height_))
+    if ((!band || fragment_) && lost_ && equal_rows(pixels.pixels().data(), lost_->frame.image.pixels().data(), width_ * height_))
         return ScrollStep::LostOverlap;
 
     Frame current(std::move(pixels));
@@ -168,12 +167,12 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
             if (!next || (next->displacement == layout->step && !next->panels[0] && !next->panels[1] &&
                           next->incoming_top <= fixed_.top)) {
                 current.reflowed = true;
-                return commit(std::move(current), position_ + layout->step, nullptr, nullptr, capture);
+                return commit(std::move(current), position_ + layout->step, nullptr, nullptr, band);
             }
         }
     }
     if (!narrow && (!next || lost_)) {
-        if (auto adopted = attach_footer(current, capture, next)) return *adopted;
+        if (auto adopted = attach_footer(current, band, next)) return *adopted;
     }
     if (!next && !narrow && motion_ > 0 && position_ == span_.last && !fixed_.top && !fixed_.bottom &&
         !previous_is_reconstructed_ && !fragment_ && floating_overlays_.empty()) {
@@ -189,7 +188,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
             if (exceeds_limit(offset)) return ScrollStep::Limit;
             if (initial_span && (verified->fixed.top || verified->fixed.bottom)) configure_margins(verified->fixed);
             lost_.reset();
-            return commit(std::move(current), offset, nullptr, &verified->travel, capture);
+            return commit(std::move(current), offset, nullptr, &verified->travel, band);
         }
     } else if (!next && motion_ && !previous_is_reconstructed_ && !fragment_ && floating_overlays_.empty() &&
                obscured_.empty() && position_ == (motion_ > 0 ? span_.last : span_.first)) {
@@ -201,7 +200,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
             lost_.reset();
             scroll_detail::ContextTravel travel{*step, {}, {}, {}};
             travel.illustration = patch.offset(0, body.top);
-            return commit(std::move(current), position_ + *step, nullptr, &travel, capture);
+            return commit(std::move(current), position_ + *step, nullptr, &travel, band);
         }
     } else if (next && next->displacement && (lost_ || std::abs(next->displacement) * 2 > height_)) {
         const auto proposed = next->displacement;
@@ -235,7 +234,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
         if (initial_span && next->displacement && (next->fixed.top || next->fixed.bottom)) configure_margins(next->fixed);
         const auto offset = position_ + next->displacement;
         lost_.reset();
-        return commit(std::move(current), offset, &*next, nullptr, capture);
+        return commit(std::move(current), offset, &*next, nullptr, band);
     }
     const auto known = find_revisit(current);
     if (known.offset) {
@@ -326,7 +325,8 @@ void ScrollStitcher::note_edge_alignment(ScrollStep step) {
 }
 
 ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::Match* alignment,
-                                  scroll_detail::ContextTravel* travel, const Image* capture, int previous_extra) {
+                                  scroll_detail::ContextTravel* travel, const scroll_detail::ContextRows* band, int previous_extra) {
+    const Image* capture = band ? &band->source : nullptr;
     const Image* gap = travel && !travel->gap.empty() ? &travel->gap : nullptr;
     const int first = std::min(span_.first, offset), last = std::max(span_.last, offset);
     if (exceeds_limit(offset)) return ScrollStep::Limit;
@@ -378,6 +378,9 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     }
     scroll_detail::ScrollPanels::BoundaryRows boundary{};
     if (capture && context_ && !fixed_.bottom && !previous_is_reconstructed_) {
+        if (extends && !fixed_.top && !fragment_ && !lost_ && context_->position == position_ &&
+            edge_aligned_ && obscured_.empty() && floating_overlays_.empty())
+            panels_.reveal_article(context_->view(band->source_band()), *band, offset - position_);
         const int row = context_->selection.bottom;
         if (row < capture->height()) {
             const auto width = static_cast<size_t>(width_);
@@ -428,7 +431,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
 void ScrollStitcher::account_latest_undo() {
     auto& saved = undo_.back();
     undo_pixel_bytes_ -= saved.retained_bytes;
-    saved.retained_bytes = panels_.replaced_head_bytes(saved.panels) + saved.previous_picture.pixels().size_bytes()
+    saved.retained_bytes = panels_.replaced_bytes(saved.panels) + saved.previous_picture.pixels().size_bytes()
                          + saved.previous_header.pixels().size_bytes() + saved.previous_footer.pixels().size_bytes();
     undo_pixel_bytes_ += saved.retained_bytes;
     limit_undo();

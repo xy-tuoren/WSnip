@@ -87,7 +87,7 @@ void ScrollPanels::expose_footer_rows(int first, int end) {
 // When a footer appears during a capture, the preceding extension can
 // already contain its first copy. Promote it only when both frames show
 // the same footer and establish the article's motion independently.
-std::optional<ScrollStep> ScrollStitcher::attach_footer(Frame& frame, const Image* capture,
+std::optional<ScrollStep> ScrollStitcher::attach_footer(Frame& frame, const scroll_detail::ContextRows* band,
                                                           const std::optional<scroll_detail::Match>& candidate) {
     using namespace scroll_detail;
     const bool delayed = lost_ && !lost_->ambiguous && candidate && candidate->displacement > 0;
@@ -166,7 +166,7 @@ std::optional<ScrollStep> ScrollStitcher::attach_footer(Frame& frame, const Imag
     if (!delayed) retain_body_span();
     lost_.reset();
     step->displacement = distance;
-    const auto result = commit(std::move(frame), position_ + distance, &*step, nullptr, capture, delayed ? footer : 0);
+    const auto result = commit(std::move(frame), position_ + distance, &*step, nullptr, band, delayed ? footer : 0);
     undo_.back().footer = delayed ? UndoStep::Footer::NewlyVisible : UndoStep::Footer::AlreadyVisible;
     return result;
 }

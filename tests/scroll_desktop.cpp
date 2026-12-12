@@ -1045,7 +1045,7 @@ void run_sticky_directory(HWND window, Article& article, Point corner, bool butt
 }
 
 template<class Page>
-void run_foldback_directory(HWND window, Article& article, Point corner, const Page& page, const char* label,
+void run_directory_steps(HWND window, Article& article, Point corner, const Page& page, const char* label,
                             Rect crop = {0, 0, Page::width, Page::height}) {
     article = {};
     article.custom_frame = [&page](int offset) { return page.frame(offset); };
@@ -1053,7 +1053,7 @@ void run_foldback_directory(HWND window, Article& article, Point corner, const P
     struct Reset { Article& article; ~Reset() { article.custom_frame = {}; } } reset{article};
     article.position = page.start;
     require(SetWindowPos(window, nullptr, corner.x, corner.y, page.width, page.height, SWP_NOZORDER | SWP_NOACTIVATE),
-            "size the fixture for the foldback through both ends");
+            "size the fixture for the directory test");
     repaint(window);
     const auto selected = crop.offset(corner.x, corner.y);
     Preferences prefs;
@@ -1064,16 +1064,16 @@ void run_foldback_directory(HWND window, Article& article, Point corner, const P
         if (offset == article.position) continue;
         move_to(window, article, offset);
         // The source painting is independent of capture and the preview.
-        // A foldback deliberately leaves too little overlap to skip a frame.
+        // Fast turns and short selections leave too little overlap to skip a frame.
         if (!await([&] { return shot.viewport_position() == offset - page.start; }, 2500)) {
             std::printf("%s: source %d, aligned %d, expected %d\n", label, article.position,
                         shot.viewport_position(), offset - page.start);
-            require(false, "each foldback step must reach the preview before the next wheel input");
+            require(false, "each directory step must reach the preview before the next wheel input");
         }
     }
     const auto actual = pin(shot, article, selected);
     const auto expected = page.expected(0, page.end);
-    require(actual.bounds() == expected.bounds(), "the pinned result spans the entire document after folding back");
+    require(actual.bounds() == expected.bounds(), "the pinned result spans the entire document");
     require(std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
             "the pinned result contains every expected article and directory pixel");
     std::printf("%s: %d x %d pin, zero differing pixels\n", label, actual.width(), actual.height());
@@ -1564,7 +1564,7 @@ int main(int argc, char** argv) {
             run_sticky_directory(window, article, {x, y + 160}, true);
             run_directory_flings(window, article, {x, y}, scroll_fixture::FirstFlingDirectory{}, false);
             run_directory_flings(window, article, {x, y}, scroll_fixture::HighlightDirectory{}, true);
-            run_foldback_directory(window, article, {x, y}, scroll_fixture::StickyHeaderPage{true},
+            run_directory_steps(window, article, {x, y}, scroll_fixture::StickyHeaderPage{true},
                                    "Toolbar and both directories stopping with a new link highlight");
         } else if (argc == 2 && std::string_view(argv[1]) == "--scrollbar-edge") {
             for (bool down : {true, false}) for (int mode : {0, 1, 2})
@@ -1578,15 +1578,21 @@ int main(int argc, char** argv) {
                     run_late_footer(window, article, {x, y}, menus, action);
         } else if (argc == 2 && std::string_view(argv[1]) == "--foldback-directory") {
             for (bool mirrored : {false, true})
-                run_foldback_directory(window, article, {x, y + 160}, scroll_fixture::FoldbackDirectoryPage(mirrored),
+                run_directory_steps(window, article, {x, y + 160}, scroll_fixture::FoldbackDirectoryPage(mirrored),
                                        mirrored ? "Foldback with right directory" : "Foldback with left directory");
             const scroll_fixture::ReleasedDirectories narrow;
-            run_foldback_directory(window, article, {x, y}, narrow, "Two directories unpin above a short crop", narrow.selection);
+            run_directory_steps(window, article, {x, y}, narrow, "Two directories unpin above a short crop", narrow.selection);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--wider-article") {
+            for (bool right : {false, true}) {
+                const scroll_fixture::WideningArticle page{right};
+                run_directory_steps(window, article, {x, y}, page,
+                    right ? "Wider text by a right directory" : "Wider text by a left directory", page.crop);
+            }
         } else if (argc == 2 && std::string_view(argv[1]) == "--bounded-directory") {
             for (bool card : {false, true}) for (bool mirrored : {false, true}) {
                 const char* label = mirrored ? (card ? "Right boundary and left card" : "Right boundary")
                                              : (card ? "Left boundary and right card" : "Left boundary");
-                run_foldback_directory(window, article, {x, y + 160}, scroll_fixture::BoundedDirectoryPage(card, mirrored), label);
+                run_directory_steps(window, article, {x, y + 160}, scroll_fixture::BoundedDirectoryPage(card, mirrored), label);
             }
         } else if (argc == 2 && std::string_view(argv[1]) == "--edge-fling") {
             for (bool near_bottom : {true, false}) run_edge_fling(window, article, {x, y}, near_bottom);

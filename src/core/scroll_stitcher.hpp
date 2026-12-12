@@ -94,7 +94,7 @@ private:
     };
 
     ScrollStep commit(Frame frame, int offset, const scroll_detail::Match* alignment = nullptr,
-                      scroll_detail::ContextTravel* travel = nullptr, const Image* capture = nullptr,
+                      scroll_detail::ContextTravel* travel = nullptr, const scroll_detail::ContextRows* band = nullptr,
                       int previous_extra = 0);
     // Reuse the measurement for this capture only. An unresolved toolbar
     // can need the same evidence after the selection fails to align.
@@ -110,7 +110,7 @@ private:
         const Frame& current, ContextProbe& probe, const std::optional<scroll_detail::Match>& next,
         scroll_detail::PanelInsets insets, bool& conflicting) const;
     void configure_margins(Margins fixed);
-    std::optional<ScrollStep> attach_footer(Frame& frame, const Image* capture,
+    std::optional<ScrollStep> attach_footer(Frame& frame, const scroll_detail::ContextRows* band,
                                             const std::optional<scroll_detail::Match>& candidate);
     bool settle_footer(Image& frame);
     void refresh_footer(const Image& frame, UndoStep& undo);

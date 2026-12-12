@@ -610,9 +610,73 @@ void verify_margin_corners() {
     };
     if (arc(1) || !arc(3)) throw std::runtime_error("Only a separately verified pair can cover a small symmetric arc");
 }
+void verify_widening_article() {
+    using namespace wsnip;
+    using namespace scroll_detail;
+    for (bool right : {false, true}) {
+        const scroll_fixture::WideningArticle page{right};
+        const auto crop = page.crop;
+        const auto old = page.frame(344);
+        const auto next = page.frame(424);
+        const int x = right ? page.width - page.edge : page.outer;
+        for (int fault : {0, 1, 2, 3}) {
+            auto original = page.frame(0).crop(crop);
+            if (fault == 1) original.row(5)[x + 3] = 0xff555555;
+            ScrollPanels panels;
+            ContextTravel travel{104, right ? PanelInsets{0, page.edge} : PanelInsets{page.edge, 0}, {}, {}};
+            panels.observe_context(Frame(std::move(original)), Frame(page.frame(104).crop(crop)), {}, 0, 104,
+                                   {}, travel, {});
+            const auto saved = panels.snapshot();
+            auto test = next;
+            if (fault == 2) test.row(301)[x + 3] ^= 1;
+            if (fault == 3) {
+                for (int y = 0; y < page.height; ++y)
+                    std::copy_n(old.row(y) + x, page.edge - page.outer, test.row(y) + x);
+            }
+            const Rect band{0, 72, page.width, 372};
+            if (panels.wider_article({{old, band}, crop.offset(0, -band.top), 104}, {test, band}, 80))
+                throw std::runtime_error("edge-only pixels cannot move a directory boundary");
+            panels.reveal_article({old, crop, 104}, test, 80);
+            const auto width = [&] {
+                auto size = panels.insets(page.width, 104, 104 + crop.height());
+                return right ? size.right : size.left;
+            };
+            if (width() != (fault ? page.edge : page.outer))
+                throw std::runtime_error("verify all newly exposed columns before changing the directory");
+            if (!fault && panels.replaced_bytes(saved) < page.edge * crop.height() * sizeof(uint32_t))
+                throw std::runtime_error("the previous directory is part of the shared undo budget");
+            panels.restore(saved);
+            if (width() != page.edge) throw std::runtime_error("restore the directory width on undo");
+            panels.reveal_article({test, crop, 104}, old, -80);
+            if (width() != (fault ? page.edge : page.outer))
+                throw std::runtime_error("apply the same directory checks when scrolling up");
+        }
+        for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+            const auto orient = [=](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+            const auto selection = scroll_axes(crop, axis);
+            ScrollStitcher stitch(axis);
+            const auto feed = [&](int pos) {
+                stitch.ingest_capture(orient(page.frame(pos)), selection);
+                if (stitch.position() != pos)
+                    throw std::runtime_error("follow an article that widens beside a menu at " + std::to_string(pos));
+            };
+            for (int pos : {0, 104, 184, 264, 344}) feed(pos);
+            const auto before = stitch.finish();
+            feed(424);
+            feed(596);
+            const auto print = orient(stitch.finish());
+            const auto expected = page.expected(0, page.end);
+            if (print.bounds() != expected.bounds() || !std::ranges::equal(expected.pixels(), print.pixels()))
+                throw std::runtime_error("restore original pixels beside a directory");
+            if (!stitch.undo() || !stitch.undo() || !std::ranges::equal(stitch.finish().pixels(), before.pixels()))
+                throw std::runtime_error("undo the first wider paragraph together with its new boundary");
+        }
+    }
+}
 } // namespace
 
 void verify_scroll_gutters() {
+    verify_widening_article();
     verify_stopping_directories();
     verify_shaded_navigation();
     verify_new_header_above_gap();

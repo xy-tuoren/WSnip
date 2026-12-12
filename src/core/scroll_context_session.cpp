@@ -301,13 +301,13 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     ContextProbe probe{incoming};
     const auto step = [&] {
         if (continued)
-            return commit(Frame(std::move(pixels), *previous_, *continued), position_ + *continued, nullptr, nullptr, &capture);
+            return commit(Frame(std::move(pixels), *previous_, *continued), position_ + *continued, nullptr, nullptr, &incoming);
         if (!travel) return ingest_selection(std::move(pixels), same_geometry ? &probe : nullptr);
         Frame current(std::move(pixels));
         if (fragment_length()) {
             if (const auto connected = bridge_fragment(current)) return *connected;
         }
-        return commit(std::move(current), position_ + travel->dy, nullptr, &*travel, &capture);
+        return commit(std::move(current), position_ + travel->dy, nullptr, &*travel, &incoming);
     }();
     note_edge_alignment(step);
     sticky_context_.reset();
@@ -482,6 +482,18 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
         return {};
     };
     if (auto travel = verify(fixed_)) return travel;
+    // On a short selection the first wider line can enter in a single
+    // step. Validate the new estimate without altering the saved menu.
+    if (!proposed && !fixed_.top && !fixed_.bottom && (insets.left || insets.right) &&
+        !previous_is_reconstructed_ && !fragment_ && edge_aligned_ && obscured_.empty() &&
+        motion.spans_overlap && motion.spans_article && motion.touches_selection &&
+        position_ == (*motion.dy > 0 ? span_.last : span_.first)) {
+        const auto sides = panels_.wider_article(anchor, band, *motion.dy);
+        if (sides) {
+            if (auto travel = scroll_detail::measured_travel(anchor, band, motion, *sides, {}))
+                return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
+        }
+    }
     if (auto travel = shaded()) return travel;
     if (!proposed && !fixed_.top && !fixed_.bottom && !insets.left && !insets.right &&
         !previous_is_reconstructed_ && !fragment_ && obscured_.empty() &&
