@@ -448,6 +448,51 @@ std::optional<ContextTravel> context_travel(const ContextView& previous, const C
     return ContextTravel{*dy, panels, context_gap(anchor, incoming, selected, *dy, anchor.height()), {}};
 }
 
+// A highlighted chapter can cover most of a short crop. Both previously
+// verified directories must still span the last selection. Look for their
+// original background over the full window before filling a missed strip.
+std::optional<ContextTravel> ScrollPanels::pinned_fling(const ContextView& previous, const ContextRows& incoming,
+                                                         const MotionEvidence& motion) const {
+    const auto& anchor = previous.image;
+    const auto crop = previous.selection;
+    if (!motion.dy || !motion.spans_article || *motion.dy < crop.height() || crop.height() < 48) return {};
+    for (const auto& side : panels_) {
+        if (!side.anchor || side.first > previous.position || side.end < previous.position + crop.height()) return {};
+    }
+    const auto columns = insets(anchor.width(), previous.position, previous.position + crop.height());
+    const auto layout = stopped_header_match(anchor, incoming, columns, *motion.dy, true);
+    if (!layout || layout->overlap_top > crop.top) return {};
+    const int top = layout->overlap_top, h = anchor.height();
+    if (!motion.spans_overlap && !motion.touches_selection) {
+        if (*motion.dy < crop.bottom || crop.top + *motion.dy < h) return {};
+        const auto body = [top](const ContextRows& image) {
+            return ContextRows(image.source, {0, image.top + top, image.width(), image.top + image.height()});
+        };
+        const auto checked = measure_motion(body(anchor), body(incoming), crop.offset(0, -top));
+        if (checked.dy != motion.dy || !checked.spans_overlap || !checked.spans_article) return {};
+    }
+    for (const auto& side : panels_) {
+        const auto& stored = *side.anchor;
+        const int count = std::min(static_cast<int>(stored.fill.size()), scrollbar_start(anchor.width()) - stored.x);
+        if (count < 16) return {};
+        int clear = 0, first = h, last = 0;
+        for (int y = top; y < h; ++y) {
+            const auto* row = anchor.row(y) + stored.x;
+            if (!std::equal(row, row + count, stored.fill.data()) ||
+                !std::equal(row, row + count, incoming.row(y) + stored.x)) continue;
+            first = std::min(first, y);
+            last = y;
+            ++clear;
+        }
+        // A footer or a long example can fill the lower directory.
+        // Require clear rows across half the panel or on both sides
+        // of the entire crop, with enough samples in either case.
+        const bool surrounds = first < crop.top && last >= crop.bottom;
+        if (clear * 8 < h - top || (!surrounds && (last - first) * 2 < h - top)) return {};
+    }
+    return ContextTravel{*motion.dy, columns, context_gap(anchor, incoming, crop, *motion.dy, h), {}};
+}
+
 // The narrow crop may contain only a few strokes and a long stretch of
 // whitespace. A window-wide candidate still has to match every shared
 // pixel across the two selections and the gap. A wider field can also

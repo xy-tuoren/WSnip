@@ -241,6 +241,11 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
         return {};
     };
     if (auto travel = verify(fixed_)) return travel;
+    if (!initial && !fixed_.top && !fixed_.bottom && !fragment_ && position_ == span_.last &&
+        insets.left && insets.right && !previous_is_reconstructed_) {
+        if (auto travel = panels_.pinned_fling(anchor, band, motion))
+            return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
+    }
     if (initial) {
         const auto fixed = context_bar(anchor, band);
         if (fixed.top || fixed.bottom) return verify(fixed);

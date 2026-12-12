@@ -145,6 +145,9 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::C
     const bool initial_span = span_.first == span_.last;
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
+    if (!next && !narrow && insets.left && insets.right && motion_ > 0 && position_ == span_.last &&
+        !fixed_.top && !fixed_.bottom && !previous_is_reconstructed_ && !fragment_ && floating_overlays_.empty())
+        next = scroll_detail::stopped_header_match(previous_->image, current.image, insets);
     bool conflicting = false;
     if (narrow) {
         if (auto verified = check_context(current, *band, next, insets, conflicting)) {
@@ -174,7 +177,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::C
     // The article can already be aligned while a changing link makes a
     // partially scrolled directory look stationary. Verify both boundaries.
     if ((!next || conflicting || (next->panels[0] && next->panels[1])) &&
-        !fixed_.top && !fixed_.bottom && motion_ > 0 && position_ == span_.last &&
+        !fixed_.top && !fixed_.bottom && (motion_ > 0 || (initial_span && next && !conflicting)) && position_ == span_.last &&
         !previous_is_reconstructed_ && !fragment_ && !insets.left && !insets.right && floating_overlays_.empty()) {
         const auto prior = narrow ? context_->view(band->source_band())
                                   : scroll_detail::ContextView{previous_->image, previous_->image.bounds(), position_};
@@ -211,7 +214,30 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::C
     }
     bool advanced = false;
     if (!conflicting && !known.unresolved && lost_ && !lost_->ambiguous) {
+        // One delayed frame can bridge two known movements. Check the
+        // combined output size before adding either strip to the undo stack.
+        const auto reconnect = [&](int step, const scroll_detail::Match* pending, const scroll_detail::Match& final) {
+            const int middle = position_ + step;
+            const int end = middle + final.displacement;
+            if (exceeds_limit(end)) return ScrollStep::Limit;
+            auto gap = std::move(lost_->frame);
+            lost_.reset();
+            const auto first = commit(std::move(gap), middle, pending);
+            if (first == ScrollStep::Limit || first == ScrollStep::LostOverlap) return first;
+            const auto last = commit(std::move(current), end, &final);
+            return last == ScrollStep::Revisited && first == ScrollStep::Extended ? first : last;
+        };
         const auto stable = scroll_detail::match(lost_->frame, current, fixed_, motion_, false);
+        if (initial_span && !narrow && !fragment_ && !fixed_.top && !fixed_.bottom && stable && stable->displacement > 0) {
+            const auto first = scroll_detail::sticking_header_match(previous_->image, lost_->frame.image, current.image.bounds());
+            if (first) {
+                const scroll_detail::PanelInsets sides{first->panels[0]->first, width_ - first->panels[1]->first};
+                const auto second = scroll_detail::stopped_header_match(lost_->frame.image, current.image, sides,
+                                                                        stable->displacement);
+                if (second && second->overlap_top == first->overlap_top)
+                    return reconnect(first->displacement, &*first, *second);
+            }
+        }
         if (stable && stable->overlap_top <= fixed_.top && std::abs(stable->displacement) >= 6) {
             const int prediction = signed_estimate(motion_, stable->displacement);
             const bool continuing = stable->displacement > 0 ? motion_ > 0 && position_ == span_.last
@@ -221,17 +247,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::C
             // displacement can bridge the gap. Keep the unplaced frame.
             const auto blank = !narrow && !fragment_ ? scroll_detail::infer_blank_displacement(
                 *previous_, lost_->frame, fixed_, prediction, insets, continuing) : std::nullopt;
-            if (blank) {
-                const int gap_offset = position_ + *blank;
-                const int final_offset = gap_offset + stable->displacement;
-                if (exceeds_limit(final_offset)) return ScrollStep::Limit;
-                auto gap = std::move(lost_->frame);
-                lost_.reset();
-                const auto first = commit(std::move(gap), gap_offset);
-                if (first == ScrollStep::Limit || first == ScrollStep::LostOverlap) return first;
-                const auto second = commit(std::move(current), final_offset, &*stable);
-                return second == ScrollStep::Revisited && first == ScrollStep::Extended ? first : second;
-            }
+            if (blank) return reconnect(*blank, nullptr, *stable);
             if (continuing && !insets.left && !insets.right && !stable->stationary_page && !stable->panels[0] && !stable->panels[1])
                 advanced = extend_fragment(current, stable->displacement);
         }

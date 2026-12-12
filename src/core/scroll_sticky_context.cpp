@@ -1,9 +1,11 @@
 #include "core/scroll_stitcher.hpp"
 #include "core/scroll_motion.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
+#include <utility>
 
 namespace wsnip {
 namespace {
@@ -117,19 +119,153 @@ bool same_label(const ContextRows& a, const ContextRows& b, Rect box, int shift)
     return solid >= 12 && rows >= 4 && clear * 2 >= box.width() * box.height();
 }
 
+bool close_channels(uint32_t old, uint32_t now, int tolerance) {
+    for (int bit : {0, 8, 16}) {
+        const int delta = static_cast<int>((old >> bit) & 255) - static_cast<int>((now >> bit) & 255);
+        if (std::abs(delta) > tolerance) return false;
+    }
+    return true;
+}
+
+// A composited gradient can round up and down in different places on
+// successive frames. Check this independently of a verified link highlight.
+bool balanced_rounding(const ContextRows& a, const ContextRows& b, Rect area, Rect label) {
+    int lighter = 0, darker = 0, rows = 0;
+    for (int y = area.top; y < area.bottom; ++y) {
+        const auto* old = a.row(y);
+        const auto* now = b.row(y);
+        if (std::equal(old + area.left, old + area.right, now + area.left)) continue;
+        const int before = lighter + darker;
+        for (int x = area.left; x < area.right; ++x) {
+            if (old[x] == now[x] || label.contains({x, y})) continue;
+            if (now[x] > old[x]) ++lighter;
+            else ++darker;
+        }
+        rows += before != lighter + darker;
+    }
+    return !rows || (rows >= 4 && lighter >= 8 && darker >= 8 &&
+                     lighter + darker <= area.width() * area.height() / 32);
+}
+
 bool same_directory(const ContextRows& a, const ContextRows& b, Rect area, int shift) {
-    Rect changed{};
+    Rect label{};
+    bool rounded = false;
     for (int y = area.top; y < area.bottom; ++y) {
         const auto* old = a.row(y + shift);
         const auto* now = b.row(y);
-        const auto pair = std::mismatch(old + area.left, old + area.right, now + area.left);
-        if (pair.first == old + area.right) continue;
-        int end = area.right;
-        while (old[end - 1] == now[end - 1]) --end;
-        changed = unite(changed, {static_cast<int>(pair.first - old), y, end, y + 1});
-        if (changed.height() > area.height() / 6) return false;
+        if (std::equal(old + area.left, old + area.right, now + area.left)) continue;
+        for (int x = area.left; x < area.right; ++x) {
+            if (old[x] == now[x]) continue;
+            if (!shift && close_channels(old[x], now[x], 1)) { rounded = true; continue; }
+            label = unite(label, {x, y, x + 1, y + 1});
+            if (label.height() > area.height() / 6) return false;
+        }
     }
-    return changed.empty() || (changed.bottom < area.bottom && same_label(a, b, changed, shift));
+    if (!label.empty() && (label.bottom >= area.bottom || !same_label(a, b, label, shift))) return false;
+    return !rounded || balanced_rounding(a, b, area, label);
+}
+
+// With multiple foreground colors, a rounded corner can switch between
+// an interior blend and its background. Require a separate, pixel-exact
+// copy of every 5 x 5 neighborhood, in both frames. Allow reflections.
+bool repeated_edges(const ContextRows& a, const ContextRows& b, Rect area, int step, const std::vector<Point>& changes) {
+    using Patch = std::array<uint32_t, 50>;
+    struct Sample { Patch patch; Point at; };
+    std::vector<Sample> samples;
+    samples.reserve(changes.size());
+    for (const auto point : changes) {
+        if (!area.contains({point.x - 2, point.y - 2}) || !area.contains({point.x + 2, point.y + 2})) return false;
+        Patch key{};
+        for (int sy : {-1, 1}) for (int sx : {-1, 1}) {
+            Patch patch;
+            size_t i = 0;
+            for (int y = -2; y <= 2; ++y) {
+                const auto* old = a.row(point.y + y * sy + step);
+                const auto* now = b.row(point.y + y * sy);
+                for (int x = -2; x <= 2; ++x) {
+                    patch[i++] = old[point.x + x * sx];
+                    patch[i++] = now[point.x + x * sx];
+                }
+            }
+            if ((sy == -1 && sx == -1) || patch < key) key = patch;
+        }
+        samples.push_back({key, point});
+    }
+    std::sort(samples.begin(), samples.end(), [](const Sample& lhs, const Sample& rhs) { return lhs.patch < rhs.patch; });
+    for (size_t i = 0; i < samples.size();) {
+        size_t end = i + 1;
+        auto p = samples[i].at;
+        Rect bounds{p.x, p.y, p.x + 1, p.y + 1};
+        while (end < samples.size() && samples[i].patch == samples[end].patch) {
+            p = samples[end++].at;
+            bounds = unite(bounds, {p.x, p.y, p.x + 1, p.y + 1});
+        }
+        for (; i < end; ++i) {
+            p = samples[i].at;
+            if (std::max({p.x - bounds.left, bounds.right - 1 - p.x, p.y - bounds.top, bounds.bottom - 1 - p.y}) < 3)
+                return false;
+        }
+    }
+    return true;
+}
+
+// Adjacent edges can rasterize with slightly different coverage. Every
+// change must lie on a blend between two unchanged neighboring colors.
+bool same_article(const ContextRows& a, const ContextRows& b, Rect area, int step, bool exact) {
+    const int limit = std::min(512, area.width() * area.height() / 2048);
+    std::pair<uint32_t, uint32_t> palette{};
+    std::vector<Point> changes;
+    int lighter = 0, first = area.bottom, last = 0;
+    bool single = true;
+    for (int y = area.top; y < area.bottom; ++y) {
+        const auto* old = a.row(y + step);
+        const auto* now = b.row(y);
+        if (std::equal(old + area.left, old + area.right, now + area.left)) continue;
+        if (exact) return false;
+        first = std::min(first, y);
+        last = y;
+        for (int x = area.left; x < area.right; ++x) {
+            if (old[x] == now[x]) continue;
+            if (static_cast<int>(changes.size()) >= limit || !close_channels(old[x], now[x], 8)) return false;
+            bool supported = false;
+            const auto blends = [&](int dx, int dy) {
+                if (!area.contains({x - dx, y - dy}) || !area.contains({x + dx, y + dy})) return false;
+                const auto p = b.row(y - dy)[x - dx], q = b.row(y + dy)[x + dx];
+                if (p != a.row(y + step - dy)[x - dx] || q != a.row(y + step + dy)[x + dx] ||
+                    contrast(p, q) < 32 || !text_shade(old[x], p, q) || !text_shade(now[x], p, q)) return false;
+                supported = true;
+                const std::pair<uint32_t, uint32_t> colors = std::minmax(p, q);
+                if ((!changes.empty() && palette != colors) || p == old[x] || q == old[x] || p == now[x] || q == now[x])
+                    return false;
+                palette = colors;
+                return true;
+            };
+            if (!blends(1, 0) && !blends(0, 1) && !blends(1, 1) && !blends(1, -1)) {
+                if (!supported) return false;
+                single = false;
+            }
+            changes.push_back({x, y});
+            lighter += now[x] > old[x];
+        }
+    }
+    const int changed = static_cast<int>(changes.size());
+    return !changed || (changed >= 12 && lighter >= 2 && changed - lighter >= 2 && (last - first) * 6 >= area.height() &&
+                        (single || repeated_edges(a, b, area, step, changes)));
+}
+
+int shared_divider(const ContextRows& a, const ContextRows& b, int rail) {
+    const int usable = scroll_detail::scrollbar_start(a.width());
+    int top = 0;
+    for (int y = 0; y < a.height() / 4; ++y) {
+        const auto* row = b.row(y);
+        if (!std::equal(row, row + usable, a.row(y + rail))) break;
+        if (y < 8 || !std::all_of(row, row + usable, [=](auto pixel) { return pixel == row[0]; })) continue;
+        const auto* below = b.row(y + 1);
+        const int changed = static_cast<int>(std::count_if(below, below + usable,
+            [=](auto pixel) { return contrast(pixel, row[0]) > 24; }));
+        if (changed * 4 >= usable * 3) top = y + 1;
+    }
+    return top;
 }
 
 // A title bar can collapse on the first movement. Ignore it when measuring
@@ -248,16 +384,7 @@ std::optional<scroll_detail::Match> scroll_detail::sticking_header_match(
     // third displacement or a disputed article position.
     if (rejected && rejected != rail) return {};
 
-    int top = 0;
-    for (int y = 0; y < first; ++y) {
-        const auto* row = b.row(y);
-        if (!std::equal(row, row + usable, a.row(y + *rail))) break;
-        if (y < 8 || !std::all_of(row, row + usable, [=](auto pixel) { return pixel == row[0]; })) continue;
-        const auto* below = b.row(y + 1);
-        const int changed = static_cast<int>(std::count_if(below, below + usable,
-            [=](auto pixel) { return contrast(pixel, row[0]) > 24; }));
-        if (changed * 4 >= usable * 3) top = y + 1;
-    }
+    const int top = shared_divider(a, b, *rail);
     if (!top) return {};
     int left = 0, right = usable;
     for (int y = top; y < h - *step; ++y) {
@@ -281,6 +408,57 @@ std::optional<scroll_detail::Match> scroll_detail::sticking_header_match(
     }
     const PanelGaps panels{PanelGap{left, left, true, *rail}, PanelGap{right, right, true, *rail}};
     return Match{*step, {}, panels, incoming, incoming};
+}
+
+// Once both sides stop, require the same layout and an unbroken match
+// across the entire body. Check the article in three separate columns.
+std::optional<scroll_detail::Match> scroll_detail::stopped_header_match(
+    const ContextRows& a, const ContextRows& b, PanelInsets panels, std::optional<int> proposed, bool cropped) {
+    const int h = a.height(), w = a.width(), usable = scrollbar_start(w);
+    if (a.bounds() != b.bounds() || w < 256 || h < 240 || h > ContextKeyCache::max_rows) return {};
+    const int left = panels.left, right = w - panels.right;
+    if (left < w / 12 || right >= usable || right - left <= w / 2) return {};
+    const int top = shared_divider(a, b, 0);
+    if (!top) return {};
+    const int third = (right - left) / 3;
+    const auto step = displacement(a, b, left + third, left + 2 * third, top);
+    if (!step || (proposed && step != proposed) || *step < 6 || h - top - *step < std::max(48, h / 4)) return {};
+    const auto lhs = displacement(a, b, left, left + third, top);
+    const auto rhs = displacement(a, b, right - third, right, top);
+    if ((lhs && lhs != step) || (rhs && rhs != step) || (!lhs && !rhs)) return {};
+    if (!lhs || !rhs) {
+        // A code block can leave one third without unique rows. Only in
+        // a confirmed crop, require two independent groups in the other
+        // third, the window's motion and an exact match of the entire body.
+        if (!cropped || !proposed || third < 64) return {};
+        const auto group = [&](int start, int end) {
+            if (displacement(a, b, start, end, top) != step) return false;
+            // A single changing column at a split can yield many unique
+            // row keys. Require strokes spread across the moving group.
+            int rows = 0;
+            for (int y = top + 1; y < h - *step; ++y) {
+                const auto* current = b.row(y);
+                int first = end;
+                for (int x = start; x < end; ++x) {
+                    if (current[x] == b.row(y - 1)[x] || current[x] == a.row(y)[x]) continue;
+                    first = std::min(first, x);
+                    if (x - first >= (end - start) / 8) {
+                        if (++rows >= 12) return true;
+                        break;
+                    }
+                }
+            }
+            return false;
+        };
+        const int x = lhs ? left : right - third;
+        if (!group(x, x + third / 2) || !group(x + third / 2, x + third) ||
+            !group(left + third, left + 2 * third)) return {};
+    }
+    if (!same_article(a, b, {left, top, right, h - *step}, *step, !lhs || !rhs)) return {};
+    for (auto panel : {Rect{0, top, left, h}, Rect{right, top, usable, h}}) {
+        if (!same_directory(a, b, panel, 0) || displacement(a, b, panel.left, panel.right, top) != 0) return {};
+    }
+    return Match{*step, {}, {PanelGap{left, left}, PanelGap{right, right}}, top, top};
 }
 
 // Scrolling can change the selected link in a pinned table of contents.

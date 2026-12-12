@@ -12,6 +12,8 @@ bool visible_panel_background(const Image& image, Rect area, std::span<const uin
 std::optional<int> panel_separator(const Image& image, int first, int last, int top, int bottom);
 std::optional<Match> sticking_header_match(const ContextRows& previous, const ContextRows& current,
                                          Rect selected, std::optional<int> rejected = {});
+std::optional<Match> stopped_header_match(const ContextRows& previous, const ContextRows& current,
+                                         PanelInsets panels, std::optional<int> proposed = {}, bool cropped = false);
 PanelGaps detect_panels(const Frame& previous, const Frame& current, Margins fixed, int displacement);
 bool body_matches(const Frame& previous, const Frame& current, Margins fixed, int displacement, PanelInsets insets);
 
@@ -63,6 +65,8 @@ public:
     std::optional<PanelInsets> context_insets(const Image& capture, Rect selection, int first) const;
     void observe_context(const Frame& previous, const Frame& current, Margins fixed, int previous_position, int position,
                          std::optional<int> new_head, const ContextTravel& travel, BoundaryRows boundary);
+    std::optional<ContextTravel> pinned_fling(const ContextView& previous, const ContextRows& incoming,
+                                              const MotionEvidence& motion) const;
     std::optional<ContextTravel> released_directories(const ContextView& previous, const ContextRows& incoming,
                                                       int dy, bool leading) const;
     PanelInsets insets(int width, int first, int end) const;

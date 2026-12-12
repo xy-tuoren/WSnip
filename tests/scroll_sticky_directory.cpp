@@ -1,4 +1,5 @@
 #include "core/scroll_stitcher.hpp"
+#include "core/scroll_motion.hpp"
 #include "scroll_bounded_directory_fixture.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
 #include "scroll_foldback_directory_fixture.hpp"
@@ -214,6 +215,236 @@ void verify_sticky_header(bool highlight) {
     }
 }
 
+void verify_initial_header_jump() {
+    using namespace wsnip;
+    using Page = scroll_fixture::StickyHeaderPage;
+    const Page page(true);
+    constexpr int first = Page::crossing + 60;
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool right : {false, true}) {
+        const auto orient = [&](Image image) {
+            if (right) image.flip_horizontal();
+            return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+        };
+        for (int fault = 0; fault < 6; ++fault) {
+            ScrollStitcher stitch(axis);
+            stitch.ingest(orient(page.frame(0)));
+            auto middle = page.frame(first);
+            if (fault == 1) middle.row(136)[Page::width / 2] ^= 1u;
+            const auto jump = stitch.ingest(orient(std::move(middle)));
+            if (jump != ScrollStep::LostOverlap || stitch.can_undo() || stitch.position() != 0)
+                throw std::runtime_error("A single jump across the page header cannot confirm two sticky directories");
+            auto frame = page.frame(Page::end);
+            if (fault == 2) frame.row(5)[Page::width / 2] ^= 1u;
+            if (fault == 3) frame.row(124)[Page::left + 25] ^= 1u;
+            if (fault == 4) frame.row(205)[29] ^= 1u;
+            if (fault == 5) {
+                for (int y = 0; y < frame.height(); ++y)
+                    std::copy_n(page.article.row(y + Page::end), Page::left, frame.row(y));
+            }
+            const auto step = stitch.ingest(orient(std::move(frame)));
+            if (fault) {
+                if (stitch.can_undo() || stitch.position() || !std::ranges::equal(stitch.finish().pixels(), orient(page.frame(0)).pixels()))
+                    throw std::runtime_error("Disputed motion at either seam must keep the original viewport");
+                continue;
+            }
+            const auto expected = orient(page.expected(0, Page::end));
+            if (step != ScrollStep::Extended || stitch.position() != Page::end ||
+                !std::ranges::equal(stitch.finish().pixels(), expected.pixels()) ||
+                !std::ranges::equal(stitch.preview(Page::width, Page::height + Page::end).image.pixels(), expected.pixels()))
+                throw std::runtime_error("Recover both verified movements after the initial page header jump");
+            if (!stitch.undo() || stitch.position() != first || !stitch.undo() || stitch.can_undo() ||
+                !std::ranges::equal(stitch.finish().pixels(), orient(page.frame(0)).pixels()))
+                throw std::runtime_error("Undo both confirmed steps back to the initial viewport");
+        }
+        ScrollStitcher bounded(axis, Page::height + Page::end - 1);
+        bounded.ingest(orient(page.frame(0)));
+        bounded.ingest(orient(page.frame(first)));
+        if (bounded.ingest(orient(page.frame(Page::end))) != ScrollStep::Limit || bounded.can_undo() ||
+            bounded.position() || !std::ranges::equal(bounded.finish().pixels(), orient(page.frame(0)).pixels()))
+            throw std::runtime_error("Reject an oversized two-step join before modifying either strip");
+
+        // This nearby landing already passes the ordinary article match.
+        // The partially moving directories need the same correction.
+        ScrollStitcher direct(axis);
+        for (int offset : {0, Page::crossing + 48, Page::end})
+            direct.ingest(orient(page.frame(offset)));
+        if (!std::ranges::equal(direct.finish().pixels(), orient(page.expected(0, Page::end)).pixels()))
+            throw std::runtime_error("Recover the last visible rows of directly aligned initial directories");
+    }
+}
+
+void verify_stopped_directories() {
+    using namespace wsnip;
+    using Page = scroll_fixture::StickyHeaderPage;
+    const Page page(true);
+    constexpr int dy = Page::end - Page::crossing;
+    constexpr scroll_detail::PanelInsets sides{Page::left, Page::width - Page::right};
+    const auto verify = [&](const Image& a, const Image& b) {
+        const auto match = scroll_detail::stopped_header_match(a, b, sides);
+        return match && match->displacement == dy && match->overlap_top == Page::bar;
+    };
+    auto old = page.frame(Page::crossing);
+    const auto settled = page.frame(Page::end);
+    auto rounded = settled;
+    for (int y = 0; y < 8; ++y) for (int x = 0; x < 4; ++x) {
+        auto& pixel = rounded.row(280 + 3 * y)[10 + x];
+        pixel = (pixel & 0xffffff00u) | (((pixel & 255u) + (x % 2 ? 1 : -1)) & 255u);
+    }
+    if (!verify(old, rounded)) throw std::runtime_error("Allow sparse, bidirectional rounding on a verified stationary side");
+    auto edited = rounded;
+    edited.row(281)[9] ^= 0x80;
+    if (verify(old, edited)) throw std::runtime_error("Rounding never excuses a changed letter");
+    Page::paint_link(rounded, 0, false);
+    if (!verify(old, rounded)) throw std::runtime_error("Verify a cleared label separately from a rounding gradient");
+    auto edge = settled;
+    for (int i = 0; i < 16; ++i) {
+        const int y = 96 + i * 13, x = 112 + i * 3;
+        for (auto* row : {old.row(y + dy), edge.row(y)}) {
+            row[x - 1] = 0xff222222u;
+            row[x + 1] = 0xffccccccu;
+            row[x] = 0xff555555u;
+        }
+        edge.row(y)[x] = i % 2 ? 0xff575757u : 0xff525252u;
+    }
+    if (!verify(old, edge)) throw std::runtime_error("Check each anti-aliased edge against its own unchanged neighbors");
+    for (int fault = 0; fault < 3; ++fault) {
+        auto next = edge;
+        if (!fault) next.row(96)[112] = 0xff525752u;
+        if (fault == 1) next.row(96)[113] ^= 1u;
+        if (fault == 2) next.row(118)[153] ^= 1u;
+        if (verify(old, next)) throw std::runtime_error("Reject changed edge hues, missing support or unrelated pixels " + std::to_string(fault));
+    }
+}
+
+void verify_repeated_corners() {
+    using namespace wsnip;
+    using Page = scroll_fixture::StickyHeaderPage;
+    const Page page(true);
+    constexpr int dy = Page::end - Page::crossing;
+    constexpr scroll_detail::PanelInsets sides{Page::left, Page::width - Page::right};
+    auto a = page.frame(Page::crossing), b = page.frame(Page::end);
+    const auto corner = [&](int x, int y, int sx, int sy, uint32_t old, uint32_t now, uint32_t ink) {
+        for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) {
+            const auto color = i >= 0 && j > 0 ? ink : 0xff181818u;
+            a.row(y + dy + j * sy)[x + i * sx] = b.row(y + j * sy)[x + i * sx] = color;
+        }
+        a.row(y + dy)[x] = old;
+        b.row(y)[x] = now;
+    };
+    for (int j = 0; j < 3; ++j) for (int x : {96, 176}) for (int sx : {-1, 1})
+        corner(x + sx * 12, 120 + 44 * j, sx, 1, 0xff212121u, 0xff1c1c1cu, 0xff363636u);
+    for (int sy : {-1, 1}) corner(217, 273 - sy * 2, -1, sy, 0xff181818u, 0xff1b1b1bu, 0xff646464u);
+    const auto matched = [&](const Image& first, const Image& last) {
+        return scroll_detail::stopped_header_match(first, last, sides, dy).has_value();
+    };
+    if (!matched(a, b)) throw std::runtime_error("Verify repeated and reflected antialias coverage on separate shapes");
+    for (int test = 0; test < 4; ++test) {
+        auto old = a, now = b;
+        if (test == 0) now.row(271)[217] = old.row(271 + dy)[217];
+        if (test == 1) now.row(120)[84] ^= 1u;
+        if (test == 2) now.row(275)[215] = old.row(275 + dy)[215] = 0xff383838u;
+        if (test == 3) for (int y : {271, 275}) now.row(y)[217] = 0xff1c181cu;
+        if (matched(old, now)) throw std::runtime_error("Reject a missing, mismatched or recolored edge witness");
+    }
+}
+
+void verify_stopped_fling() {
+    using namespace wsnip;
+    using Page = scroll_fixture::StickyHeaderPage;
+    const Page page(true);
+    constexpr Rect crop{0, 188, Page::width, 316};
+    constexpr int prior = Page::crossing + 30;
+    auto expected = page.article.crop({0, crop.top, Page::width, crop.bottom + Page::end});
+    for (int y = crop.height() + Page::stop; y < expected.height(); ++y) {
+        std::fill_n(expected.row(y), Page::left, Page::paper);
+        std::fill_n(expected.row(y) + Page::right, Page::width - Page::right, Page::paper);
+    }
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        const auto orient = [=](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+        for (bool damaged : {false, true}) {
+            ScrollStitcher stitch(axis);
+            for (int offset : {0, Page::before, Page::crossing, prior}) {
+                stitch.ingest_capture(orient(page.frame(offset)), scroll_axes(crop, axis));
+                if (stitch.position() != offset)
+                    throw std::runtime_error("Establish stationary directories before a fling at " + std::to_string(offset));
+            }
+            auto final = page.frame(Page::end);
+            for (int y = 0; y < 8; ++y) for (int x = 0; x < 4; ++x) {
+                auto& pixel = final.row(251 + 3 * y)[10 + x];
+                pixel = (pixel & 0xffffff00u) | (((pixel & 255u) + (x % 2 ? 1 : -1)) & 255u);
+            }
+            if (damaged) final.row(crop.top - 5)[Page::width / 2] ^= 1u;
+            const auto before = stitch.finish();
+            const auto step = stitch.ingest_capture(orient(std::move(final)), scroll_axes(crop, axis));
+            if (damaged) {
+                if (step != ScrollStep::LostOverlap || stitch.position() != prior ||
+                    !std::ranges::equal(stitch.finish().pixels(), before.pixels()))
+                    throw std::runtime_error("An unverified gap must not extend the cropped page");
+            } else if (step != ScrollStep::Extended || stitch.position() != Page::end ||
+                       !std::ranges::equal(stitch.finish().pixels(), orient(expected).pixels()) ||
+                       !stitch.undo() || !std::ranges::equal(stitch.finish().pixels(), before.pixels())) {
+                throw std::runtime_error("Bridge the cropped page from the original rows and undo it intact");
+            }
+        }
+    }
+}
+
+void verify_sparse_pinned_fling() {
+    using namespace wsnip;
+    using namespace wsnip::scroll_detail;
+    using Page = scroll_fixture::StickyHeaderPage;
+    constexpr int w = Page::width * 2, h = Page::height;
+    constexpr int left = Page::left * 2, right = Page::right * 2;
+    constexpr int dy = Page::end - Page::crossing;
+    constexpr Rect crop{0, 188, w, 316};
+    const Page page(true);
+    const auto wide = [&](int position, bool mirror, bool sparse) {
+        const auto input = page.frame(position);
+        Image result(w, h);
+        for (int y = 0; y < h; ++y) {
+            auto* row = result.row(y);
+            for (int x = 0; x < w; ++x) row[x] = input.row(y)[x / 2];
+            if (y < Page::bar) continue;
+            std::fill_n(row + right - (right - left) / 3, (right - left) / 3, 0xff202020u);
+            if (sparse) std::fill_n(row + left, (right - left) / 6 - 1, 0xff202020u);
+        }
+        if (mirror) result.flip_horizontal();
+        return result;
+    };
+    for (bool mirror : {false, true}) {
+        const auto old = wide(Page::crossing, mirror, false);
+        const auto next = wide(Page::end, mirror, false);
+        const PanelInsets sides = mirror ? PanelInsets{w - right, left} : PanelInsets{left, w - right};
+        const auto recorded = [&](uint32_t background) {
+            ScrollPanels history;
+            const Frame original(old.crop(crop));
+            ContextTravel travel{Page::crossing, sides, {}, {}};
+            travel.background = {background, background};
+            history.observe_context(original, original, {}, 0, Page::crossing, {}, travel, {});
+            return history;
+        };
+        const auto history = recorded(Page::paper);
+        const ContextView previous{old, crop, Page::crossing};
+        const auto motion = measure_motion(old, next, crop);
+        const auto move = history.pinned_fling(previous, next, motion);
+        const auto expected = old.crop({0, crop.bottom, w, crop.top + dy});
+        if (!move || move->dy != dy || !std::ranges::equal(move->gap.pixels(), expected.pixels()))
+            throw std::runtime_error("Bridge a uniform code margin only from three independent moving groups");
+        auto conflict = motion;
+        conflict.dy = dy - 1;
+        auto changed = next;
+        changed.row(crop.top - 3)[mirror ? 180 : w - 180] ^= 1u;
+        const auto few = wide(Page::crossing, mirror, true);
+        if (history.pinned_fling(previous, next, conflict) || history.pinned_fling(previous, changed, motion))
+            throw std::runtime_error("Reject conflicting motion or an edited margin");
+        if (history.pinned_fling({old, crop, Page::crossing + 1}, next, motion) ||
+            recorded(0xff123456u).pinned_fling(previous, next, motion))
+            throw std::runtime_error("Reject an incomplete panel or a different background");
+        if (history.pinned_fling({few, crop, Page::crossing}, wide(Page::end, mirror, true), motion))
+            throw std::runtime_error("One moving group cannot make up for both margins");
+    }
+}
+
 void verify_dense_labels() {
     using namespace wsnip;
     using namespace scroll_detail;
@@ -416,6 +647,11 @@ void verify_sticky_directory() {
     verify_later_sidebar();
     verify_sticky_header(false);
     verify_sticky_header(true);
+    verify_initial_header_jump();
+    verify_stopped_directories();
+    verify_stopped_fling();
+    verify_repeated_corners();
+    verify_sparse_pinned_fling();
     verify_dense_labels();
     verify_active_links();
     verify_label_width();
