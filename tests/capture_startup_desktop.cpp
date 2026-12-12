@@ -21,10 +21,10 @@ struct Panel {
     COLORREF color{};
     unsigned paints{};
 
-    Panel(Rect area, COLORREF fill, bool layered) : color(fill) {
-        const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | (layered ? WS_EX_LAYERED : 0);
-        window = CreateWindowExW(style, fixture_class, L"", WS_POPUP, area.left, area.top, area.width(), area.height(),
-                                 nullptr, nullptr, GetModuleHandleW(nullptr), this);
+    Panel(Rect area, COLORREF fill, bool layered, HWND parent = nullptr) : color(fill) {
+        const DWORD style = parent ? 0 : WS_EX_TOPMOST | WS_EX_TOOLWINDOW | (layered ? WS_EX_LAYERED : 0);
+        window = CreateWindowExW(style, fixture_class, L"", parent ? WS_CHILD : WS_POPUP,
+                                 area.left, area.top, area.width(), area.height(), parent, nullptr, GetModuleHandleW(nullptr), this);
         require(window != nullptr, "Create the capture source");
         if (layered) require(SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA), "Make the floating panel opaque");
         ShowWindow(window, SW_SHOWNOACTIVATE);
@@ -107,7 +107,7 @@ void verify_capture_startup_desktop() {
         prefs.language = i % 2 ? Language::English : Language::Chinese;
         HWND handle{};
         {
-            Overlay overlay(source.window, screen, {}, prefs, true);
+            Overlay overlay(source.window, screen, capture_candidates(screen), prefs, true);
             require(overlay.open_capture() == Overlay::CaptureResult::Ready, "Open a real desktop selection");
             handle = overlay.window();
             wchar_t title[96]{};
@@ -141,4 +141,26 @@ void verify_capture_startup_desktop() {
     std::printf("12 capture sessions, 8 frozen 393 x 217 crops, 4 cancelled, GDI %lu -> %lu, USER %lu -> %lu\n",
                 gdi, final_gdi, user, final_user);
     require(gdi && user && final_gdi <= gdi + 2 && final_user <= user + 2, "Release per-session window and GDI resources");
+
+    // This child blends into its parent. Only the frozen native hierarchy
+    // can recover its original rectangle after it disappears.
+    constexpr Rect child{48, 60, 140, 234};
+    const auto bounds = child.offset(screen.left, screen.top);
+    const auto point = handle_point(bounds, Handle::None);
+    for (bool enabled : {true, false}) {
+        Panel target(child, source.color, false, source.window);
+        require(SetCursorPos(point.x, point.y), "Place the cursor over the native child");
+        drain();
+        prefs.auto_snap = enabled;
+        Overlay overlay(source.window, screen, capture_candidates(screen), prefs, true);
+        require(overlay.open_capture() == Overlay::CaptureResult::Ready, "Freeze the native control hierarchy");
+        ShowWindow(target.window, SW_HIDE);
+        const auto handle = overlay.window();
+        if (!enabled) SendMessageW(handle, WM_KEYDOWN, prefs.canvas_keys[canvas_index(CanvasAction::ToggleSnap)], 1);
+        drag(handle, {point.x, point.y, point.x, point.y}, false);
+        const auto result = overlay.take_result();
+        require(result && result->action == Output::Pin && result->region == bounds && prefs.auto_snap == enabled,
+                "Snap to the original child in physical desktop coordinates, including after a temporary toggle");
+    }
+    std::printf("Frozen native child selected twice, including after turning snap on during capture\n");
 }

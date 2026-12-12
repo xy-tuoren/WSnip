@@ -3,6 +3,7 @@
 
 #include <dwmapi.h>
 #include <shellscalingapi.h>
+#include <utility>
 
 namespace wsnip::win {
 namespace {
@@ -28,16 +29,18 @@ BOOL CALLBACK uniform_monitor_dpi(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
 
 struct Enumeration {
     Rect screen;
-    std::vector<WindowCandidate> results;
+    HWND desktop{GetDesktopWindow()};
+    HWND shell{GetShellWindow()};
+    std::vector<WindowCandidate> results{};
 };
 
 BOOL CALLBACK collect_window(HWND hwnd, LPARAM value) {
     auto& found = *reinterpret_cast<Enumeration*>(value);
-    if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || hwnd == GetDesktopWindow() || hwnd == GetShellWindow()) return TRUE;
-    DWORD cloaked = 0;
-    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return TRUE;
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || hwnd == found.desktop || hwnd == found.shell) return TRUE;
     const auto style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if ((style & WS_EX_TRANSPARENT) || (style & WS_EX_NOREDIRECTIONBITMAP)) return TRUE;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return TRUE;
     RECT bounds{};
     if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) &&
         !GetWindowRect(hwnd, &bounds)) return TRUE;
@@ -191,7 +194,7 @@ Image capture_screen_on_displays(Rect screen, std::span<const HdrDisplay> hdr, U
 }
 
 std::vector<WindowCandidate> capture_candidates(Rect screen) {
-    Enumeration result{screen, {}};
+    Enumeration result{screen};
     EnumWindows(collect_window, reinterpret_cast<LPARAM>(&result));
     constexpr int budget_per_window = 160;
     int remaining = 960;
@@ -202,7 +205,7 @@ std::vector<WindowCandidate> capture_candidates(Rect screen) {
         remaining -= limit - budget;
         if (remaining <= 0) break;
     }
-    return result.results;
+    return std::move(result.results);
 }
 
 void set_excluded_from_capture(HWND hwnd) { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE); }
