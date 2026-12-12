@@ -147,7 +147,7 @@ void RecordingAudioCapture::Endpoint::stop() {
 
 HRESULT RecordingAudioCapture::Endpoint::mix(AudioTimeline& timeline, int64_t segment_start, int64_t segment_offset, int64_t end) {
     delivered_ = false;
-    const auto first_frame = audio_frame_at(segment_offset);
+    const auto first_frame = std::max(audio_frame_at(segment_offset), timeline.cursor());
     const auto end_frame = audio_frame_at(end);
     for (int packet = 0; packet < 64; ++packet) {
         UINT32 available{};
@@ -165,16 +165,24 @@ HRESULT RecordingAudioCapture::Endpoint::mix(AudioTimeline& timeline, int64_t se
         const bool has_qpc = timestamp && !(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR);
         const auto packet_time = has_qpc ? static_cast<int64_t>(timestamp) : recording_time() - audio_media_time(frames);
         int64_t start = audio_frame_at(segment_offset + (packet_time - segment_start));
-        if (has_timestamp_ && !(flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) &&
-            (!has_qpc || std::abs(start - next_frame_) < audio_rate / 300)) start = next_frame_;
-        const auto skip = std::max<int64_t>(0, first_frame - start);
+        // If silence was already committed during a packet gap, the old
+        // expected time cannot anchor another run of unstamped packets.
+        if (has_timestamp_ && next_frame_ >= first_frame && !(flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) &&
+            (!has_qpc || (start + frames > next_frame_ && std::abs(start - next_frame_) < audio_rate / 300)))
+            start = next_frame_;
+        // Each endpoint owns its own cursor. Never add the same portion of
+        // one stream twice when a device reports an overlapping buffer.
+        const auto earliest = has_timestamp_ ? std::max(first_frame, next_frame_) : first_frame;
+        const auto skip = std::max<int64_t>(0, earliest - start);
         const auto count = std::min<int64_t>(frames, end_frame - start) - skip;
         if (bytes && count > 0 && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {
             const auto* samples = reinterpret_cast<const int16_t*>(bytes) + skip * audio_channels;
             timeline.mix(start + skip, {samples, static_cast<size_t>(count) * audio_channels});
         }
-        next_frame_ = start + frames;
-        has_timestamp_ = true;
+        if (count > 0) {
+            next_frame_ = start + skip + count;
+            has_timestamp_ = true;
+        }
         status = capture_->ReleaseBuffer(frames);
         if (FAILED(status)) return status;
     }

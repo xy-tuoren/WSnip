@@ -28,6 +28,7 @@ struct Source final : IMMDevice, IAudioClient, IAudioCaptureClient {
     bool loopback{}, running{}, available{}, silent{};
     static constexpr UINT32 frames = 8;
     UINT64 packet_time{};
+    DWORD packet_flags{};
     std::array<int16_t, frames * audio_channels> data{};
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** result) override {
@@ -68,7 +69,7 @@ struct Source final : IMMDevice, IAudioClient, IAudioCaptureClient {
         if (!available) return AUDCLNT_S_BUFFER_EMPTY;
         *buffer = silent ? nullptr : reinterpret_cast<BYTE*>(data.data());
         *count = frames;
-        *flags = silent ? AUDCLNT_BUFFERFLAGS_SILENT : 0;
+        *flags = packet_flags | (silent ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
         *time = packet_time;
         return S_OK;
     }
@@ -183,6 +184,70 @@ void missing_packets(bool fail_restart) {
     }
 }
 
+void invalid_clock_after_gap(bool flagged) {
+    Devices devices;
+    RecordingAudioCapture capture;
+    check(capture.open(RecordingAudio::Microphone, devices) == S_OK && capture.start() == S_OK, "Open timestamp test");
+    const auto origin = recording_time() - media_second / 8;
+    auto& mic = devices.mic;
+    mic.packet_time = origin;
+    mic.available = true;
+    check(capture.mix(devices.timeline, origin, 0, media_second, false) == S_OK, "Read a timestamped packet");
+    // Advance the writer beyond a gap, using silence to maintain duration.
+    std::vector<int16_t> buffer(audio_rate * audio_channels);
+    check(devices.timeline.read(audio_rate / 10, buffer) == audio_rate / 10 * audio_channels &&
+          buffer.front() == -400, "The first packet is on time");
+    const int64_t earliest = audio_frame_at(recording_time() - origin) - Source::frames;
+    mic.packet_time = flagged ? origin : 0;
+    mic.packet_flags = flagged ? AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR : 0;
+    for (const auto level : {-800, -1200}) {
+        mic.data.fill(static_cast<int16_t>(level));
+        mic.available = true;
+        check(capture.mix(devices.timeline, origin, 0, media_second, false) == S_OK, "Read an unstamped packet");
+    }
+    const auto first = devices.timeline.cursor();
+    const auto size = devices.timeline.read(audio_rate, buffer);
+    const auto data = std::span(buffer).first(size);
+    const auto resumed = std::find(data.begin(), data.end(), -800);
+    check(resumed != data.end(), "An invalid timestamp after a gap must not mute all later packets");
+    check((resumed - data.begin()) / audio_channels + first >= earliest, "Never fill the preceding silence with later packets");
+    check(std::count(data.begin(), data.end(), -800) == Source::frames * audio_channels &&
+          std::count(data.begin(), data.end(), -1200) == Source::frames * audio_channels &&
+          std::find(data.begin(), data.end(), -1200) - resumed == Source::frames * audio_channels,
+          "Consecutive packets remain contiguous after resynchronizing");
+}
+
+void overlapping_packets(bool microphone) {
+    Devices devices;
+    RecordingAudioCapture capture;
+    check(capture.open(RecordingAudio::Both, devices) == S_OK && capture.start() == S_OK, "Open timestamp overlap test");
+    auto& source = microphone ? devices.mic : devices.output;
+    const auto packet = [&](int start, int value, bool discontinuous = true) {
+        source.packet_time = media_second + audio_media_time(start);
+        source.data.fill(static_cast<int16_t>(value));
+        source.packet_flags = discontinuous ? AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY : 0;
+        source.available = true;
+        check(capture.mix(devices.timeline, media_second, 0, media_second, false) == S_OK, "Mix a discontinuous packet");
+    };
+    // The other input legitimately shares the same eight samples.
+    auto& other = microphone ? devices.output : devices.mic;
+    other.available = true;
+    other.data.fill(300);
+    other.packet_time = media_second;
+    packet(0, 1000);
+    packet(4, 2000);
+    packet(0, 3000);
+    packet(4, 2500, false);
+    packet(20, 4000);
+    std::array<int16_t, 28 * audio_channels> result{};
+    check(devices.timeline.read(28, result) == result.size(), "Read overlapping packets");
+    for (size_t i = 0; i < result.size(); ++i) {
+        const auto frame = i / audio_channels;
+        const int expected = frame < 8 ? 1300 : frame < 12 ? 2000 : frame < 20 ? 0 : 4000;
+        check(result[i] == expected, "Mix distinct endpoints only once at each timestamp and keep gaps silent");
+    }
+}
+
 void first_start_and_errors() {
     Devices devices;
     {
@@ -218,12 +283,16 @@ void wsnip::win::log_diagnostic_event(DiagnosticEvent event, uint32_t status) no
 }
 
 int main() try {
+    for (bool variant : {false, true}) {
+        overlapping_packets(variant);
+        invalid_clock_after_gap(variant);
+    }
     first_start_and_errors();
     missing_packets(false);
     missing_packets(true);
     for (bool resume : {false, true})
         for (auto source : {RecordingAudio::System, RecordingAudio::Microphone, RecordingAudio::Both}) loss(source, resume);
-    std::cout << "WASAPI client setup, mixing, silence, device loss, pause and cleanup passed\n";
+    std::cout << "WASAPI setup, packet timing, mixing, silence, device loss, pause and cleanup passed\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
