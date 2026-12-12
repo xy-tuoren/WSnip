@@ -523,7 +523,10 @@ void RecordingSession::tick() {
         swprintf_s(clock, L"%02lld:%02lld", static_cast<long long>(elapsed / 60), static_cast<long long>(elapsed % 60));
         status = stage_ == Stage::Paused ? prefs_.label(L"已暂停  ", L"Paused  ") : prefs_.label(L"录制中  ", L"Recording  ");
         status += clock;
-        if (drawing_failed_) status = prefs_.label(L"实时标注不可用", L"Drawing unavailable");
+        if (stage_ == Stage::Active && worker_.microphone_stalled()) {
+            status = prefs_.label(L"麦克风中断  ", L"Mic interrupted  ");
+            status += clock;
+        } else if (drawing_failed_) status = prefs_.label(L"实时标注不可用", L"Drawing unavailable");
         else if (options_.audio == RecordingAudio::Microphone || options_.audio == RecordingAudio::Both)
             status += prefs_.label(L"  ·  麦克风", L"  ·  Mic");
         else if (options_.audio == RecordingAudio::System) status += prefs_.label(L"  ·  系统声音", L"  ·  Audio");

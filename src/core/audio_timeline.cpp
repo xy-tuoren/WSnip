@@ -14,6 +14,29 @@ int64_t audio_media_time(int64_t audio_frame) {
     return audio_frame / audio_rate * media_second + audio_frame % audio_rate * media_second / audio_rate;
 }
 
+void MicrophonePackets::start(int64_t now) {
+    last_packet_ = stable_since_ = retry_after_ = now;
+    attempts_ = 0;
+    stalled_ = false;
+}
+
+bool MicrophonePackets::observe(int64_t now, bool delivered) {
+    constexpr auto gap = media_second * 3 / 10;
+    if (delivered) {
+        if (stalled_ || now - last_packet_ >= gap) stable_since_ = now;
+        last_packet_ = now;
+        stalled_ = false;
+        if (now - stable_since_ >= 2 * media_second) attempts_ = 0;
+        return false;
+    }
+    if (now - last_packet_ < gap) return false;
+    stalled_ = true;
+    if (attempts_ >= 2 || now < retry_after_) return false;
+    ++attempts_;
+    retry_after_ = now + media_second * 7 / 10;
+    return true;
+}
+
 AudioTimeline::AudioTimeline() : samples_(capacity * audio_channels) {}
 
 void AudioTimeline::mix(int64_t start_frame, std::span<const int16_t> samples) {

@@ -1,8 +1,10 @@
 #include "win/audio_capture.hpp"
+#include "win/diagnostic_log.hpp"
 #include "win/recording_status.hpp"
 
 #include <mmreg.h>
 #include <cstdlib>
+#include <cstdio>
 
 namespace wsnip::win {
 
@@ -40,25 +42,48 @@ HRESULT RecordingAudioCapture::start() {
         stop();
         return status;
     }
+    if (mic_) {
+        packets_.start(recording_time());
+        ++virtual_test::segments; virtual_test::segment_resets=0; virtual_test::sent=0;
+    }
     running_ = true;
     return S_OK;
 }
 
 void RecordingAudioCapture::stop() {
+    if (running_ && mic_) std::printf("Mic segment #%d packets=%d resets=%d stalled=%d\n",
+        virtual_test::segments, virtual_test::sent,virtual_test::segment_resets, int(packets_.stalled()));
     if (system_) system_->stop();
     if (mic_) mic_->stop();
     running_ = false;
 }
 
-HRESULT RecordingAudioCapture::mix(AudioTimeline& timeline, int64_t segment_start, int64_t segment_offset, int64_t end) {
+HRESULT RecordingAudioCapture::mix(AudioTimeline& timeline, int64_t segment_start, int64_t segment_offset,
+                                   int64_t end, bool draining) {
     HRESULT status;
     if (system_ && FAILED(status = system_->mix(timeline, segment_start, segment_offset, end))) return status;
-    return mic_ ? mic_->mix(timeline, segment_start, segment_offset, end) : S_OK;
+    if (!mic_) return S_OK;
+    status = mic_->mix(timeline, segment_start, segment_offset, end);
+    if (SUCCEEDED(status)) {
+        // Loopback may legitimately return no packets while the desktop is quiet.
+        // Only recover the chosen microphone, after releasing all outstanding buffers.
+        if (draining || !packets_.observe(recording_time(), mic_->delivered())) return S_OK;
+        status = mic_->restart();
+        if (SUCCEEDED(status)) return S_OK;
+    } else if (status != AUDCLNT_E_DEVICE_INVALIDATED && status != AUDCLNT_E_RESOURCES_INVALIDATED) {
+        return status;
+    }
+    // Keep the movie and the loopback track. Do not silently switch to a different mic.
+    microphone_failed_ = true;
+    mic_.reset();
+    log_diagnostic_event(DiagnosticEvent::MicrophoneInterrupted, static_cast<uint32_t>(status));
+    return S_OK;
 }
 
 RecordingAudioCapture::Endpoint::~Endpoint() { stop(); }
 
 HRESULT RecordingAudioCapture::Endpoint::open(IMMDeviceEnumerator& devices, EDataFlow flow) {
+    test_microphone_ = flow == eCapture;
     ComPtr<IMMDevice> endpoint;
     HRESULT status = devices.GetDefaultAudioEndpoint(flow, eMultimedia, &endpoint);
     if (status == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
@@ -88,6 +113,18 @@ HRESULT RecordingAudioCapture::Endpoint::start() {
     return status;
 }
 
+HRESULT RecordingAudioCapture::Endpoint::restart() {
+    if (test_microphone_) {
+        ++virtual_test::resets; ++virtual_test::segment_resets;
+        std::printf("Restart microphone segment=%d after=%d packets\n",virtual_test::segments,virtual_test::sent);
+    } else std::puts("Error: reset loopback");
+    auto status = client_->Stop();
+    if (FAILED(status)) return status;
+    started_ = false;
+    if (FAILED(status = client_->Reset())) return status;
+    return start();
+}
+
 void RecordingAudioCapture::Endpoint::stop() {
     if (!started_) return;
     client_->Stop();
@@ -96,6 +133,11 @@ void RecordingAudioCapture::Endpoint::stop() {
 }
 
 HRESULT RecordingAudioCapture::Endpoint::mix(AudioTimeline& timeline, int64_t segment_start, int64_t segment_offset, int64_t end) {
+    delivered_ = false;
+    if (test_microphone_ && virtual_test::fault && recording_time()-segment_start >= media_second/5) {
+        if (virtual_test::fault==3) return AUDCLNT_E_DEVICE_INVALIDATED;
+        if (virtual_test::fault==2 || !virtual_test::segment_resets) return S_OK;
+    }
     const auto first_frame = audio_frame_at(segment_offset);
     const auto end_frame = audio_frame_at(end);
     for (int packet = 0; packet < 64; ++packet) {
@@ -108,6 +150,8 @@ HRESULT RecordingAudioCapture::Endpoint::mix(AudioTimeline& timeline, int64_t se
         UINT64 timestamp{};
         status = capture_->GetBuffer(&bytes, &frames, &flags, nullptr, &timestamp);
         if (FAILED(status) || status == AUDCLNT_S_BUFFER_EMPTY) return status;
+        if (test_microphone_ && frames) ++virtual_test::sent;
+        if (frames) delivered_ = true;
         // Prefer the device timestamp. Some drivers mark the first timestamp
         // invalid or jitter the boundary between consecutive packets.
         const bool has_qpc = timestamp && !(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR);
