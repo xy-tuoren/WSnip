@@ -37,7 +37,7 @@ void WorkerProcess::stop(DWORD wait_ms) {
         job_ = nullptr;
     }
     if (process_) {
-        WaitForSingleObject(process_, wait_ms);
+        if (wait_ms) WaitForSingleObject(process_, wait_ms);
         CloseHandle(process_);
         process_ = nullptr;
     }
@@ -91,7 +91,13 @@ DWORD run_isolated_worker(const std::wstring& executable, std::wstring_view mode
     const HANDLE waits[]{canceled.get(), child.handle()};
     const auto now = GetTickCount64();
     const auto remaining = now < deadline ? static_cast<DWORD>(deadline - now) : 0;
-    if (WaitForMultipleObjects(2, waits, FALSE, remaining) != WAIT_OBJECT_0 + 1) return STILL_ACTIVE;
+    const auto result = WaitForMultipleObjects(2, waits, FALSE, remaining);
+    if (result != WAIT_OBJECT_0 + 1) {
+        // The job terminates its child on close. Once the caller's budget
+        // has expired, do not add the normal shutdown wait to that budget.
+        if (result == WAIT_TIMEOUT) child.stop(0);
+        return STILL_ACTIVE;
+    }
     DWORD code{};
     return !stop.stop_requested() && GetExitCodeProcess(child.handle(), &code) ? code : STILL_ACTIVE;
 }

@@ -161,14 +161,18 @@ Image ScreenGrabber::image() const {
 
 Image capture_screen(Rect screen) {
     if (screen.empty() || static_cast<uint64_t>(screen.width()) * screen.height() > Image::max_pixels) return {};
+    const auto hdr = find_hdr_displays(screen);
+    return capture_screen_on_displays(screen, hdr, GetTickCount64() + 450);
+}
+
+Image capture_screen_on_displays(Rect screen, std::span<const HdrDisplay> hdr, ULONGLONG deadline) {
+    if (screen.empty() || static_cast<uint64_t>(screen.width()) * screen.height() > Image::max_pixels) return {};
     const auto capture_gdi = [screen] {
         ScreenGrabber grabber(screen);
         return grabber.sample() ? grabber.image() : Image{};
     };
-    const auto hdr = find_hdr_displays(screen);
-    if (hdr.empty()) return capture_gdi();
+    if (hdr.empty() || GetTickCount64() >= deadline) return capture_gdi();
 
-    const auto deadline = GetTickCount64() + 450;
     if (hdr.size() == 1 && intersect(hdr.front().bounds, screen) == screen) {
         Image image(screen.width(), screen.height());
         if (capture_hdr_display(hdr.front(), screen, image, deadline)) return image;
@@ -177,7 +181,10 @@ Image capture_screen(Rect screen) {
         // intersection in place, retaining the GDI pixels if that capture fails.
         auto image = capture_gdi();
         if (image.empty()) return {};
-        for (const auto& display : hdr) capture_hdr_display(display, screen, image, deadline);
+        for (const auto& display : hdr) {
+            if (GetTickCount64() >= deadline) break;
+            capture_hdr_display(display, screen, image, deadline);
+        }
         return image;
     }
     return capture_gdi();

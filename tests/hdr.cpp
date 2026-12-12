@@ -7,6 +7,7 @@
 #include "win/mp4_writer.hpp"
 #include "win/screen.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -252,6 +253,59 @@ bool test_recording_stream(HdrDisplay display, Rect region, HWND fixture) {
         require(check_recording_output(first, second), "HDR-to-SDR GIF or MP4 did not preserve the two frames");
 }
 
+// Only the test executable handles this signal. The child takes ownership
+// before blocking, so an abandoned mutex proves that it ran and was stopped.
+constexpr auto stall_variable = L"WSNIP_HDR_TEST_BLOCK";
+bool blocked_test_worker() {
+    wchar_t name[96]{};
+    const DWORD length = GetEnvironmentVariableW(stall_variable, name, static_cast<DWORD>(std::size(name)));
+    if (!length || length >= std::size(name)) return false;
+    const auto mutex = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, name);
+    if (!mutex) return true;
+    const auto state = WaitForSingleObject(mutex, 0);
+    if (state == WAIT_OBJECT_0) Sleep(8000);
+    // A second worker after the first timeout would inherit an abandoned
+    // mutex and release it here. The parent then detects the extra launch.
+    if (state == WAIT_OBJECT_0 || state == WAIT_ABANDONED) ReleaseMutex(mutex);
+    CloseHandle(mutex);
+    return true;
+}
+
+bool check_expired_capture(HdrDisplay display, Rect region) {
+    const auto reference = capture_screen_on_displays(region, {}, 0);
+    if (!require(!reference.empty(), "Capture the ordinary desktop reference")) return false;
+    const auto unchanged = [&](const Image& image) {
+        return image.bounds() == reference.bounds() && std::ranges::equal(image.pixels(), reference.pixels());
+    };
+    const auto name = L"Local\\WSnip.HdrTest." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64());
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, name.c_str());
+    if (!require(mutex != nullptr, "Create the capture worker fixture")) return false;
+    struct Lease {
+        HANDLE mutex;
+        ~Lease() { SetEnvironmentVariableW(stall_variable, nullptr); CloseHandle(mutex); }
+    } cleanup{mutex};
+    if (!require(SetEnvironmentVariableW(stall_variable, name.c_str()), "Prepare the capture worker fixture")) return false;
+    const std::array single{display};
+    if (!require(unchanged(capture_screen_on_displays(region, single, GetTickCount64())),
+                 "An expired deadline must return the ordinary desktop pixels")) return false;
+    const int middle = region.left + region.width() / 2;
+    auto halves = std::array{display, display};
+    halves[0].bounds.right = halves[1].bounds.left = middle;
+    for (auto screens : {std::span<const HdrDisplay>(single), std::span<const HdrDisplay>(halves)}) {
+        const auto start = GetTickCount64();
+        const auto pixels = capture_screen_on_displays(region, screens, start + 450);
+        const auto elapsed = GetTickCount64() - start;
+        const auto wait = WaitForSingleObject(mutex, 1500);
+        if (wait == WAIT_ABANDONED || wait == WAIT_OBJECT_0) ReleaseMutex(mutex);
+        std::printf("FP16 timeout with %zu display(s), ordinary capture after %llu ms, worker stopped=%d\n",
+                    screens.size(), elapsed, int(wait == WAIT_ABANDONED));
+        if (!require(wait == WAIT_ABANDONED, "A stalled capture child must terminate on timeout") ||
+            !require(elapsed < 4000, "Do not wait for the blocked worker to exit on its own") ||
+            !require(unchanged(pixels), "Failed captures must preserve all ordinary desktop pixels")) return false;
+    }
+    return true;
+}
+
 int test_desktop() {
     if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -320,17 +374,22 @@ int test_desktop() {
     constexpr int repetitions = 30;
     std::array<long long, repetitions> times{};
     if (!GetProcessHandleCount(GetCurrentProcess(), &before)) return 3;
-    for (auto& time : times) {
+    for (size_t i = 0; i < times.size(); ++i) {
         const auto started = Clock::now();
         Image full(bounds.width(), bounds.height());
-        if (!require(capture_hdr_display(display, bounds, full, GetTickCount64() + 450), "Repeated FP16 capture failed")) return 3;
-        time = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
+        const bool ok = capture_hdr_display(display, bounds, full, GetTickCount64() + 450);
+        times[i] = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
+        if (!ok) {
+            std::fprintf(stderr, "FP16 capture %zu of %zu failed after %lld ms\n", i + 1, times.size(), times[i]);
+            return 3;
+        }
     }
     if (!GetProcessHandleCount(GetCurrentProcess(), &after)) return 3;
     std::sort(times.begin(), times.end());
     std::printf("%d monitor captures at %d x %d, p50 %lld ms, p95 %lld ms, handles %lu -> %lu\n",
         repetitions, bounds.width(), bounds.height(), times[repetitions / 2], times[(repetitions * 95 + 99) / 100 - 1], before, after);
     if (!require(after <= before + 2, "Repeated isolated monitor captures retained process handles")) return 3;
+    if (!check_expired_capture(display, region)) return 5;
     return test_recording_stream(display, {x + 16, y + 12, x + 144, y + 68}, window) ? 0 : 4;
 }
 
@@ -339,6 +398,7 @@ int test_desktop() {
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--desktop") return test_desktop();
     if (argc == 3) {
+        if (std::wstring_view(argv[1]) == L"--capture-worker" && blocked_test_worker()) return 2;
         const auto command = std::wstring(argv[1]) + L" " + argv[2];
         if (const auto capture = run_capture_worker(command)) return *capture;
         return run_hdr_recording_worker(command).value_or(2);
