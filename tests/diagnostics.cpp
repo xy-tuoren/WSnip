@@ -52,6 +52,11 @@ void storage_test() {
     tail = recent_diagnostic_events(logs);
     check(tail.size() == 3 && tail.back().ends_with(L"recording.microphone-interrupted 0x88890004"),
           "Include only the fixed microphone event and numeric result");
+    check(append_diagnostic_event(logs, DiagnosticEvent::SystemAudioInterrupted, 0x88890026),
+          "Record only the event and result for an interrupted output");
+    tail = recent_diagnostic_events(logs);
+    check(tail.size() == 4 && tail.back().ends_with(L"recording.system-audio-interrupted 0x88890026"),
+          "Distinguish system audio from microphone interruption");
     for (const auto first : {true, false}) {
         const std::string_view old_event = first ? "2026-01-01T00:00:00Z app.started 0x0000002A\n" :
                                                   "2026-01-01T00:00:00Z app.started 0x0000002B\n";

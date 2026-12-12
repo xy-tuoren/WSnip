@@ -173,7 +173,7 @@ public:
         return capture_.start();
     }
 
-    bool microphone_stalled() const { return capture_.microphone_stalled(); }
+    RecordingAudio interrupted() const { return capture_.interrupted(); }
 
     HRESULT sample(Encoder& encoder, int64_t end) {
         if (!capture_.running()) return S_OK;
@@ -388,8 +388,8 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
             overlay = overlay_;
         }
         if (FAILED(status = audio.sample(encoder, timestamp))) return status;
-        const bool interrupted = audio.microphone_stalled();
-        if (microphone_stalled() != interrupted) microphone_stalled_.store(interrupted, std::memory_order_relaxed);
+        const auto interrupted = audio.interrupted();
+        if (interrupted_audio() != interrupted) interrupted_audio_.store(interrupted, std::memory_order_relaxed);
         switch (captured) {
         case CaptureState::Changed:
             failures = 0;

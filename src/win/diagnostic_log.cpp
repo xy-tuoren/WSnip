@@ -32,6 +32,7 @@ constexpr std::pair<Event, std::string_view> events[]{
     {Event::RecordingStartFailed, "recording.start-failed"},
     {Event::RecordingFailed, "recording.failed"},
     {Event::MicrophoneInterrupted, "recording.microphone-interrupted"},
+    {Event::SystemAudioInterrupted, "recording.system-audio-interrupted"},
     {Event::OfflineOcrFailed, "ocr.offline-failed"},
     {Event::RemoteOcrFailed, "ocr.remote-failed"},
     {Event::RemoteOcrHttpError, "ocr.remote-http-error"},

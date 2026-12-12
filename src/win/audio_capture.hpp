@@ -15,10 +15,11 @@ int64_t recording_time();
 class RecordingAudioCapture {
 public:
     HRESULT open(RecordingAudio mode);
+    HRESULT open(RecordingAudio mode, IMMDeviceEnumerator& devices);
     HRESULT start();
     void stop();
     HRESULT mix(AudioTimeline& timeline, int64_t segment_start, int64_t segment_offset, int64_t end, bool draining);
-    bool microphone_stalled() const { return microphone_failed_ || packets_.stalled(); }
+    RecordingAudio interrupted() const;
     bool running() const { return running_; }
 
 private:
@@ -41,11 +42,12 @@ private:
         bool delivered_{};
     };
 
+    HRESULT disconnect(RecordingAudio source, HRESULT status, bool restarting = false);
     std::optional<Endpoint> system_;
     std::optional<Endpoint> mic_;
     MicrophonePackets packets_;
-    bool microphone_failed_{};
-    bool running_{};
+    bool microphone_failed_{}, system_failed_{};
+    bool activated_{}, running_{};
 };
 
 } // namespace wsnip::win

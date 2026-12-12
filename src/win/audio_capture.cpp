@@ -20,29 +20,59 @@ int64_t recording_time() {
 
 HRESULT RecordingAudioCapture::open(RecordingAudio mode) {
     ComPtr<IMMDeviceEnumerator> devices;
-    HRESULT status = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&devices));
-    if (FAILED(status)) return status;
+    const auto status = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&devices));
+    return FAILED(status) ? status : open(mode, *devices.Get());
+}
+
+HRESULT RecordingAudioCapture::open(RecordingAudio mode, IMMDeviceEnumerator& devices) {
+    HRESULT status;
     if (mode == RecordingAudio::System || mode == RecordingAudio::Both) {
         system_.emplace();
-        if (FAILED(status = system_->open(*devices.Get(), eRender))) return status;
+        if (FAILED(status = system_->open(devices, eRender))) return status;
     }
     if (mode == RecordingAudio::Microphone || mode == RecordingAudio::Both) {
         mic_.emplace();
-        status = mic_->open(*devices.Get(), eCapture);
+        status = mic_->open(devices, eCapture);
         if (status == E_ACCESSDENIED) return recording_microphone_access_denied;
         if (FAILED(status)) return status;
     }
     return S_OK;
 }
 
+RecordingAudio RecordingAudioCapture::interrupted() const {
+    const bool mic = microphone_failed_ || packets_.stalled();
+    if (system_failed_) return mic ? RecordingAudio::Both : RecordingAudio::System;
+    return mic ? RecordingAudio::Microphone : RecordingAudio::None;
+}
+
+HRESULT RecordingAudioCapture::disconnect(RecordingAudio source, HRESULT status, bool restarting) {
+    // Opening a recording still requires every requested source. Once it
+    // has started, losing a device (even while paused) must not discard the
+    // movie. Never substitute a different endpoint without user input.
+    if (!activated_ || (!restarting && status != AUDCLNT_E_DEVICE_INVALIDATED &&
+                        status != AUDCLNT_E_RESOURCES_INVALIDATED)) return status;
+    const bool mic = source == RecordingAudio::Microphone;
+    (mic ? mic_ : system_).reset();
+    (mic ? microphone_failed_ : system_failed_) = true;
+    log_diagnostic_event(mic ? DiagnosticEvent::MicrophoneInterrupted : DiagnosticEvent::SystemAudioInterrupted,
+                         static_cast<uint32_t>(status));
+    return S_OK;
+}
+
 HRESULT RecordingAudioCapture::start() {
-    HRESULT status;
-    if ((system_ && FAILED(status = system_->start())) || (mic_ && FAILED(status = mic_->start()))) {
+    const auto start_source = [&](std::optional<Endpoint>& device, RecordingAudio source) {
+        if (!device) return S_OK;
+        const auto status = device->start();
+        return FAILED(status) ? disconnect(source, status) : S_OK;
+    };
+    auto status = start_source(system_, RecordingAudio::System);
+    if (SUCCEEDED(status)) status = start_source(mic_, RecordingAudio::Microphone);
+    if (FAILED(status)) {
         stop();
         return status;
     }
     if (mic_) packets_.start(recording_time());
-    running_ = true;
+    activated_ = running_ = true;
     return S_OK;
 }
 
@@ -54,24 +84,18 @@ void RecordingAudioCapture::stop() {
 
 HRESULT RecordingAudioCapture::mix(AudioTimeline& timeline, int64_t segment_start, int64_t segment_offset,
                                    int64_t end, bool draining) {
-    HRESULT status;
-    if (system_ && FAILED(status = system_->mix(timeline, segment_start, segment_offset, end))) return status;
-    if (!mic_) return S_OK;
-    status = mic_->mix(timeline, segment_start, segment_offset, end);
-    if (SUCCEEDED(status)) {
-        // Loopback may legitimately return no packets while the desktop is quiet.
-        // Only recover the chosen microphone, after releasing all outstanding buffers.
-        if (draining || !packets_.observe(recording_time(), mic_->delivered())) return S_OK;
-        status = mic_->restart();
-        if (SUCCEEDED(status)) return S_OK;
-    } else if (status != AUDCLNT_E_DEVICE_INVALIDATED && status != AUDCLNT_E_RESOURCES_INVALIDATED) {
-        return status;
+    if (system_) {
+        const auto status = system_->mix(timeline, segment_start, segment_offset, end);
+        if (FAILED(status) && FAILED(disconnect(RecordingAudio::System, status))) return status;
     }
-    // Keep the movie and the loopback track. Do not silently switch to a different mic.
-    microphone_failed_ = true;
-    mic_.reset();
-    log_diagnostic_event(DiagnosticEvent::MicrophoneInterrupted, static_cast<uint32_t>(status));
-    return S_OK;
+    if (!mic_) return S_OK;
+    const auto status = mic_->mix(timeline, segment_start, segment_offset, end);
+    if (FAILED(status)) return disconnect(RecordingAudio::Microphone, status);
+    // Loopback may legitimately return no packets while the desktop is quiet.
+    // Only recover the chosen microphone, after releasing all outstanding buffers.
+    if (draining || !packets_.observe(recording_time(), mic_->delivered())) return S_OK;
+    const auto reset = mic_->restart();
+    return FAILED(reset) ? disconnect(RecordingAudio::Microphone, reset, true) : S_OK;
 }
 
 RecordingAudioCapture::Endpoint::~Endpoint() { stop(); }
