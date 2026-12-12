@@ -50,6 +50,8 @@ private:
     void park_auto_cursor();
     void advance_auto_cursor(int probe);
     void restore_auto_cursor();
+    void observe_auto(std::optional<ScrollEdge> growth = {});
+    void take_over(uint64_t now);
     void stop_auto();
     void start_auto();
     void hide_panels();
@@ -90,6 +92,7 @@ private:
     std::optional<ScrollAutoPilot> auto_pilot_;
     AutoScrollEnd auto_end_{};
     ULONGLONG auto_time_{}, last_tick_{}, last_auto_wheel_{};
+    ScrollDirection direction_;
     ScrollEdge target_edge_{ScrollEdge::End};
     int viewport_length_{};
     int viewport_position_{};

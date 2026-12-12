@@ -10,6 +10,71 @@ namespace {
 using namespace wsnip;
 void expect(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 
+void manual_direction() {
+    for (int sign : {1, -1}) {
+        const auto forward = sign > 0 ? ScrollEdge::End : ScrollEdge::Start;
+        const auto backward = sign > 0 ? ScrollEdge::Start : ScrollEdge::End;
+        for (bool inverted : {false, true}) {
+            ScrollDirection direction;
+            direction.moved(0, sign);
+            direction.wheel(0, -sign);
+            expect(direction.edge() == forward, "ordinary manual scrolling follows confirmed movement only");
+            direction.stopped(0, inverted);
+            direction.moved(0, -402 * sign);
+            for (int i = 1; i <= 4; ++i) direction.moved(16 * i, 12 * sign);
+            direction.reached(68, forward);
+            expect(direction.edge() == backward, "residual Auto frames cannot undo a larger position change");
+            direction.moved(200, 354 * sign);
+            expect(direction.edge() == backward, "zero net travel preserves the last observed direction");
+            direction.moved(249, sign);
+            expect(direction.edge() == forward, "a real reversal can outweigh the first manual movement");
+            direction.stopped(1000, inverted);
+            const int units = inverted ? -sign : sign;
+            direction.wheel(1000, -units);
+            direction.moved(1080, 48 * sign);
+            direction.reached(1081, forward);
+            expect(direction.edge() == backward, "manual wheel beats a late forward frame or stale edge");
+            direction.wheel(1100, units);
+            direction.moved(1249, -48 * sign);
+            direction.wheel(1249, 0);
+            expect(direction.edge() == forward, "a second user wheel immediately changes course");
+            direction.moved(1250, -sign);
+            direction.wheel(1251, units);
+            expect(direction.edge() == backward, "after settling a single pixel can override wheel direction");
+            direction.reached(1300, forward);
+            expect(direction.edge() == forward, "a subsequent confirmed edge can determine the next direction");
+        }
+    }
+}
+
+void yield_on_reverse() {
+    for (int sign : {1, -1}) {
+        const auto target = sign > 0 ? ScrollEdge::End : ScrollEdge::Start;
+        ScrollAutoPilot pilot(1200, 96, 0, false, 1, target);
+        expect(pilot.next(0) * sign > 0, "probe the requested direction");
+        pilot.set_viewport(600);
+        pilot.observe(100, -300 * sign, false);
+        expect(pilot.reversed() && !pilot.yield_movement(), "first inverted motion calibrates, even beyond rebound range");
+        pilot.observe(200, -180 * sign, false);
+        pilot.observe(300, -380 * sign, false);
+        expect(!pilot.yield_movement(), "one third of the actual article still allows a rebound");
+        pilot.observe(400, -320 * sign, false);
+        pilot.observe(500, -400 * sign, false);
+        expect(!pilot.yield_movement(), "forward motion separates two rebounds");
+        auto recovery = pilot;
+        pilot.observe(550, -400 * sign, false);
+        pilot.observe(600, -530 * sign, false);
+        expect(pilot.yield_movement() == -210 * sign && !pilot.next(1800) && !pilot.next(2200) &&
+               pilot.end() == AutoScrollEnd::None, "continuous reversal surrenders input without declaring the page end");
+        recovery.observe(600, -400 * sign, true);
+        recovery.next(1500);
+        recovery.observe(1600, -680 * sign, false);
+        expect(!recovery.yield_movement(), "automatic recovery is not a manual reversal");
+        recovery.observe(1650, -980 * sign, false);
+        expect(!recovery.yield_movement(), "wait for fresh forward progress after recovery");
+    }
+}
+
 enum class Page { Smooth, Detents, Delayed, Still };
 void replay(Page page) {
     constexpr int viewport = 224, bottom = 1537;
@@ -279,6 +344,8 @@ void verify_scroll_auto_pilot() {
     probe_panes(1);
     probe_panes(2);
     wheel_direction();
+    manual_direction();
+    yield_on_reverse();
     delayed_captures();
     late_settling_frames();
     bounded_recovery();

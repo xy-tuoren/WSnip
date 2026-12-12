@@ -48,7 +48,7 @@ template<class Predicate> bool await(Predicate ready, int timeout_ms) {
     return ready();
 }
 
-enum class WheelPage { Off, Smooth, Detents, PageJump, Inverted, Takeover, Split };
+enum class WheelPage { Off, Smooth, Detents, PageJump, Inverted, Takeover, Split, Keyboard };
 
 struct Article {
     Image pixels = scroll_fixture::article(width, 1700, 1337);
@@ -146,6 +146,12 @@ struct Article {
             article->dismiss_on_click = false;
             article->playback = {};
             InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (article && article->wheel == WheelPage::Keyboard && msg == WM_KEYDOWN && wp == VK_PRIOR) {
+            ++article->page_keys;
+            article->position = std::max(0, article->position - (article->horizontal ? 180 : 144));
+            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
             return 0;
         }
         if (article && article->wheel == WheelPage::Off && msg == WM_KEYDOWN && (wp == VK_NEXT || wp == VK_HOME)) {
@@ -266,7 +272,7 @@ void click_article(HWND window) {
 }
 
 void page_key(HWND window, Article& article, WORD key) {
-    point_at_article(window);
+    if (article.wheel != WheelPage::Keyboard) point_at_article(window);
     require(GetForegroundWindow() == window, "send the navigation key to the test article");
     const int count = article.page_keys;
     INPUT input[2]{};
@@ -1011,6 +1017,30 @@ void run_column_end(HWND window, Article& article, Point origin, bool left, bool
                 automatic ? "Automatic" : "Manual", left ? "left" : "right", result.width(), result.height());
 }
 
+void verify_keyboard_takeover(LongShot& shot, HWND window, Article& article, HWND automatic, Point landing) {
+    const auto manual = [&] { return FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll") == automatic; };
+    require(await([&] { return article.position == article.scroll_end && shot.viewport_position() == article.scroll_end; }, 12000)
+            && !manual(), "arm keyboard takeover after verified forward progress");
+    page_key(window, article, VK_PRIOR);
+    if (!await([&] { return manual() && shot.viewport_position() == article.position; }, 1300)) {
+        std::printf("Page Up %s: manual %d, position %d/%d, aligned %d, partial %d, whole %d, reverse %d\n",
+                    article.horizontal ? "horizontal" : "vertical", manual(), article.position, article.scroll_end,
+                    shot.viewport_position(), article.partial, article.full, article.reverse);
+        throw std::runtime_error("a keyboard reversal returns control before automatic end detection");
+    }
+    const int stopped = article.position, count = article.partial + article.full;
+    pump(450);
+    require(stopped < article.scroll_end && stopped == article.position && !article.reverse &&
+            article.partial + article.full == count && screen_cursor() == landing,
+            "Page Up stops automatic input and leaves the pointer on the article");
+    SendMessageW(automatic, BM_CLICK, 0, 0);
+    require(await([&] { return article.reverse && article.position < stopped; }, 1800) &&
+            article.partial + article.full == count + article.reverse,
+            "the next Auto starts in the keyboard direction");
+    SendMessageW(automatic, BM_CLICK, 0, 0);
+    require(manual(), "pause the restarted session");
+}
+
 void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
     const auto manual = [&] { return FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll") == automatic; };
     const auto restart = [&](const char* gesture) {
@@ -1133,7 +1163,7 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         require(await([&] { return IsWindowEnabled(automatic); }, 4000), "wait for the first horizontal frame");
     }
     const bool split = wheel == WheelPage::Split;
-    const bool click_toolbar = wheel == WheelPage::Smooth || wheel == WheelPage::Takeover || split || remembered;
+    const bool click_toolbar = wheel == WheelPage::Smooth || wheel == WheelPage::Takeover || wheel == WheelPage::Keyboard || split || remembered;
     Point original{};
     const auto targets = auto_scroll_targets(region, {}, GetDpiForWindow(window));
     const auto landing = targets.points.front();
@@ -1187,7 +1217,9 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
                     article.still_pane_detents[0] && article.still_pane_detents[1],
                 "try the center and left panes before scrolling the right pane");
     }
-    if (wheel == WheelPage::Takeover) {
+    if (wheel == WheelPage::Keyboard) {
+        verify_keyboard_takeover(shot, window, article, automatic, landing);
+    } else if (wheel == WheelPage::Takeover) {
         verify_takeover(shot, article, automatic);
         require(screen_cursor() == landing, "leave the parked pointer with the source when the user takes over");
     } else {
@@ -1226,11 +1258,12 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     if (article.horizontal) { span.left += article.lowest; span.right += article.scroll_end; }
     else { span.top += article.lowest; span.bottom += article.scroll_end; }
     const auto actual = pin(shot, article, region);
-    if (article.horizontal && wheel != WheelPage::Takeover) {
+    const bool takeover = wheel == WheelPage::Takeover || wheel == WheelPage::Keyboard;
+    if (article.horizontal && !takeover) {
         require(actual.width() >= span.width() && actual.width() <= span.width() + width - local.right,
                 "automatic right padding is bounded by the visible context");
         span.right = span.left + actual.width();
-    } else if (!article.horizontal && wheel != WheelPage::Takeover) {
+    } else if (!article.horizontal && !takeover) {
         // The tests for direction, recovery and focus also reach the page end.
         // Verify the full crop and any eligible rows at its tail. --page-ends
         // tests the exact extent with a fixed composer and a known last row.
@@ -1266,6 +1299,7 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     if (wheel == WheelPage::PageJump) scenario = "recovered page jump";
     if (wheel == WheelPage::Detents) scenario = "whole-detent control";
     if (wheel == WheelPage::Takeover) scenario = "manual takeover";
+    if (wheel == WheelPage::Keyboard) scenario = "keyboard takeover";
     if (split) scenario = "split view";
     if (wheel == WheelPage::Inverted) scenario = remembered ? "remembered direction" : "inverted control";
     std::printf("%s %s: %d partial, %d whole, %d reverse wheel messages, %d x %d, zero differing pixels\n",
@@ -1345,6 +1379,7 @@ int main(int argc, char** argv) {
                 run_guidance(window, article, {x, y}, horizontal, prepend);
         } else if (direction) {
             for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Takeover, horizontal);
+            for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Keyboard, horizontal);
             for (bool remembered : {false, true}) for (bool horizontal : {false, true})
                 run_automatic(window, article, {x, y}, WheelPage::Inverted, horizontal, remembered);
         } else if (automatic) {

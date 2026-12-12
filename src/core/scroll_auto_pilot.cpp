@@ -10,6 +10,36 @@ constexpr uint64_t settle_ms = 250, quiet_ms = 180, max_settle_ms = 1200;
 constexpr uint64_t loss_settle_ms = 800, recovery_ms = 1500, idle_ms = 1500;
 }
 
+bool ScrollDirection::settling(uint64_t now) const {
+    return stopped_at_ && now - *stopped_at_ < settle_ms;
+}
+
+void ScrollDirection::stopped(uint64_t now, bool reversed) {
+    stopped_at_ = now;
+    reversed_ = reversed;
+    net_ = 0;
+}
+
+void ScrollDirection::wheel(uint64_t now, int units) {
+    if (!units || !settling(now)) return;
+    edge_ = (units > 0) != reversed_ ? ScrollEdge::End : ScrollEdge::Start;
+    net_.reset();
+}
+
+void ScrollDirection::moved(uint64_t now, int64_t delta) {
+    if (!delta) return;
+    if (settling(now)) {
+        if (!net_) return;
+        *net_ += delta;
+        delta = *net_;
+    }
+    if (delta) edge_ = delta > 0 ? ScrollEdge::End : ScrollEdge::Start;
+}
+
+void ScrollDirection::reached(uint64_t now, ScrollEdge edge) {
+    if (!settling(now) || net_ == 0) edge_ = edge;
+}
+
 ScrollAutoPilot::ScrollAutoPilot(int viewport, int dpi, int position, bool reversed, int probe_count, ScrollEdge target)
     : target_(target), viewport_(std::max(1, viewport)), probe_count_(std::max(1, probe_count)),
       pixels_per_unit_(0.4 * std::max(96, dpi) / 96.0),
@@ -42,6 +72,7 @@ void ScrollAutoPilot::settle(uint64_t now) {
 void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::optional<ScrollEdge> growth) {
     if (end_ != AutoScrollEnd::None) return;
     if (lost) {
+        reverse_.reset();
         if (!lost_) { lost_ = true; settle(now); }
         return;
     }
@@ -49,6 +80,10 @@ void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::option
     if (position != position_) {
         if (sent_ && !lost_ && (phase_ == Phase::Forward || phase_ == Phase::Settle)) {
             forward_edge_ = position > position_ ? ScrollEdge::End : ScrollEdge::Start;
+            // Arm only on a proven step in the requested direction. The
+            // initial inverted probe and deliberate recovery are exempt.
+            if (*forward_edge_ == target_) reverse_ = 0;
+            else if (reverse_) *reverse_ += static_cast<int64_t>(position) - position_;
             // Continuing through captured pixels may not extend the image for several steps.
             if (!direction_confirmed_) {
                 direction_confirmed_ = true;
@@ -75,8 +110,12 @@ void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::option
     }
 }
 
+int64_t ScrollAutoPilot::yield_movement() const {
+    return reverse_ && std::abs(*reverse_) > viewport_ / 3 ? *reverse_ : 0;
+}
+
 int ScrollAutoPilot::next(uint64_t now, bool sampled) {
-    if (end_ != AutoScrollEnd::None) return 0;
+    if (end_ != AutoScrollEnd::None || yield_movement()) return 0;
     // The preview may be delayed by capture or rendering. Elapsed time alone
     // must not turn a fractional probe into a whole detent or mark an edge.
     // Let a calibrated forward burst keep its normal wheel cadence.

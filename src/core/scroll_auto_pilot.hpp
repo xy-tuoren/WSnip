@@ -9,6 +9,24 @@ namespace wsnip {
 
 enum class AutoScrollEnd { None, Edge, NoMovement, Lost, InputUnavailable };
 
+// During handoff the source may still paint earlier automatic inputs.
+// Wheel units here follow the same down/right-positive convention as next().
+class ScrollDirection {
+public:
+    ScrollEdge edge() const { return edge_; }
+    void stopped(uint64_t now, bool reversed);
+    void wheel(uint64_t now, int units);
+    void moved(uint64_t now, int64_t delta);
+    void reached(uint64_t now, ScrollEdge edge);
+
+private:
+    bool settling(uint64_t now) const;
+    ScrollEdge edge_{ScrollEdge::End};
+    std::optional<uint64_t> stopped_at_;
+    std::optional<int64_t> net_;
+    bool reversed_{};
+};
+
 // Positions and the viewport are physical pixels. Time is milliseconds spent over the active target.
 // A positive output is a standard down/right wheel input. One detent is 120 units.
 class ScrollAutoPilot {
@@ -23,6 +41,9 @@ public:
     // Only a frame sampled after the latest wheel can close a step.
     // A checked, stationary frame counts even when it needs no new preview.
     int next(uint64_t now, bool sampled = true);
+    // Signed travel of a sustained manual reversal, or zero while Auto
+    // can still account for the movement itself.
+    int64_t yield_movement() const;
     bool finding_overlap() const { return lost_; }
     AutoScrollEnd end() const { return end_; }
     std::optional<ScrollEdge> forward_edge() const { return forward_edge_; }
@@ -45,6 +66,7 @@ private:
     int position_, step_start_, remaining_{}, sent_{}, back_remaining_{}, recoveries_{}, idle_steps_{};
     uint64_t since_{}, last_motion_{};
     std::optional<ScrollEdge> forward_edge_;
+    std::optional<int64_t> reverse_;
     bool reversed_{}, direction_confirmed_{};
     bool moved_{}, ever_moved_{}, lost_{}, whole_detents_{}, quiet_observed_{};
 };

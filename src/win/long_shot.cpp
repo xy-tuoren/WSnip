@@ -397,8 +397,8 @@ void LongShot::sample_update() {
     if (!auto_pilot_ && !capture_failed_ && update->content_length >= content_length_ &&
         (update->step == ScrollStep::Extended || update->step == ScrollStep::Revisited) &&
         update->position != viewport_position_)
-        target_edge_ = update->position > viewport_position_ ? ScrollEdge::End : ScrollEdge::Start;
-    if (update->reached_edge && !auto_pilot_) target_edge_ = *update->reached_edge;
+        direction_.moved(GetTickCount64(), static_cast<int64_t>(update->position) - viewport_position_);
+    if (update->reached_edge && !auto_pilot_) direction_.reached(GetTickCount64(), *update->reached_edge);
     viewport_length_ = update->viewport_length;
     if (auto_pilot_) auto_pilot_->set_viewport(viewport_length_);
     content_length_ = update->content_length;
@@ -412,7 +412,7 @@ void LongShot::sample_update() {
     preview_ = std::move(update->preview);
     preview_surface_.bitmap.Reset();
     if (capture_failed_ || step_ == ScrollStep::Limit) stop_auto();
-    else if (auto_pilot_ && !auto_waiting_) auto_pilot_->observe(auto_time_, viewport_position_, step_ == ScrollStep::LostOverlap, growth);
+    else if (auto_pilot_ && !auto_waiting_) observe_auto(growth);
     EnableWindow(buttons_[static_cast<size_t>(Action::Undo)], can_undo_ && !exporting_);
     update_labels();
     InvalidateRect(preview_panel_.hwnd, nullptr, FALSE);
@@ -433,7 +433,7 @@ void LongShot::act(Action action) {
         axis_ = axis_ == ScrollAxis::Vertical ? ScrollAxis::Horizontal : ScrollAxis::Vertical;
         layout_ = layout_long_shot(region_, work_, dpi_, axis_ == ScrollAxis::Horizontal);
         preview_ = {};
-        target_edge_ = ScrollEdge::End;
+        direction_ = {};
         viewport_length_ = 0;
         viewport_position_ = 0;
         content_length_ = 0;
@@ -491,6 +491,7 @@ void LongShot::start_auto() {
         const bool reversed = hint.window == source_window_ && hint.process == process && hint.reversed;
         park_auto_cursor();
         const int probe_count = parked_cursor_ ? parked_cursor_->targets.count : 1;
+        target_edge_ = direction_.edge();
         auto_pilot_.emplace(viewport_length_, dpi_, viewport_position_, reversed, probe_count, target_edge_);
         auto_waiting_ = true;
     } else {
@@ -577,11 +578,14 @@ LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
             const auto target = WindowFromPoint(mouse.pt);
             if (GetAncestor(target, GA_ROOT) == owner->source_window_ || GetAncestor(target, GA_ROOTOWNER) == owner->source_window_) {
                 // Stop before the next timer tick. The original event still goes to the source.
-                if (owner->auto_pilot_) owner->manual_takeover_ = true;
+                const auto now = GetTickCount64();
+                owner->take_over(now);
                 if (horizontal == (owner->axis_ == ScrollAxis::Horizontal)) {
                     const bool unmodified = GetAsyncKeyState(VK_CONTROL) >= 0 && GetAsyncKeyState(VK_SHIFT) >= 0 &&
                                             GetAsyncKeyState(VK_MENU) >= 0;
-                    owner->sampler_.observe_wheel(horizontal ? -delta : delta, unmodified);
+                    const int forward = horizontal ? delta : -delta;
+                    if (unmodified) owner->direction_.wheel(now, forward);
+                    owner->sampler_.observe_wheel(-forward, unmodified);
                 }
             }
         }
@@ -589,7 +593,26 @@ LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
     return CallNextHookEx(nullptr, code, event, data);
 }
 
+void LongShot::take_over(uint64_t now) {
+    if (!auto_pilot_ || manual_takeover_) return;
+    direction_.stopped(now, auto_pilot_->reversed());
+    manual_takeover_ = true;
+}
+
+void LongShot::observe_auto(std::optional<ScrollEdge> growth) {
+    auto_pilot_->observe(auto_time_, viewport_position_, step_ == ScrollStep::LostOverlap, growth);
+    // A keyboard command or an in-page control may never send a wheel.
+    if (const auto movement = auto_pilot_->yield_movement()) {
+        const auto now = GetTickCount64();
+        take_over(now);
+        direction_.moved(now, movement);
+        stop_auto();
+    }
+}
+
 void LongShot::stop_auto() {
+    if (auto_pilot_ && !manual_takeover_)
+        direction_.stopped(GetTickCount64(), auto_pilot_->reversed());
     sampler_.automatic(false);
     restore_auto_cursor();
     manual_takeover_ = false;
@@ -629,8 +652,9 @@ void LongShot::auto_scroll() {
     }
     if (auto_waiting_) {
         auto_waiting_ = false;
-        auto_pilot_->observe(auto_time_, viewport_position_, step_ == ScrollStep::LostOverlap);
+        observe_auto();
         update_labels();
+        if (!auto_pilot_) return;
     } else auto_time_ += elapsed;
     const int delta = auto_pilot_->next(auto_time_, !last_auto_wheel_ || sampler_.sampled_after(last_auto_wheel_));
     if (auto_pilot_->end() != AutoScrollEnd::None) {
