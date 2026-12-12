@@ -473,6 +473,7 @@ void LongShot::act(Action action) {
 void LongShot::start_auto() {
     auto_end_ = AutoScrollEnd::None;
     auto_time_ = 0;
+    last_auto_wheel_ = 0;
     last_tick_ = GetTickCount64();
     if (!IsWindow(source_window_)) { auto_end_ = AutoScrollEnd::InputUnavailable; return; }
     // A native button can activate its toolbar even when the toolbar uses WS_EX_NOACTIVATE.
@@ -631,7 +632,7 @@ void LongShot::auto_scroll() {
         auto_pilot_->observe(auto_time_, viewport_position_, step_ == ScrollStep::LostOverlap);
         update_labels();
     } else auto_time_ += elapsed;
-    const int delta = auto_pilot_->next(auto_time_);
+    const int delta = auto_pilot_->next(auto_time_, !last_auto_wheel_ || sampler_.sampled_after(last_auto_wheel_));
     if (auto_pilot_->end() != AutoScrollEnd::None) {
         auto_end_ = auto_pilot_->end();
         if (auto_end_ == AutoScrollEnd::Edge && auto_pilot_->forward_edge() == target_edge_)
@@ -650,7 +651,9 @@ void LongShot::auto_scroll() {
     input.mi.dwFlags = vertical ? MOUSEEVENTF_WHEEL : MOUSEEVENTF_HWHEEL;
     input.mi.dwExtraInfo = automatic_wheel_tag;
     input.mi.mouseData = static_cast<DWORD>(vertical ? -delta : delta);
-    if (SendInput(1, &input, sizeof(input)) != 1) {
+    if (SendInput(1, &input, sizeof(input)) == 1) {
+        last_auto_wheel_ = GetTickCount64();
+    } else {
         stop_auto();
         auto_end_ = AutoScrollEnd::InputUnavailable;
         update_labels();

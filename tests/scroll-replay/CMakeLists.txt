@@ -3,7 +3,7 @@ project(WSnipScrollReplay LANGUAGES CXX)
 
 set(core "${CMAKE_CURRENT_SOURCE_DIR}/../../src/core")
 file(GLOB sources CONFIGURE_DEPENDS "${core}/scroll_*.cpp")
-add_executable(WSnipScrollReplay runner.cpp benchmark.cpp "${core}/image.cpp" ${sources})
+add_executable(WSnipScrollReplay runner.cpp benchmark.cpp wheel.cpp "${core}/image.cpp" ${sources})
 target_include_directories(WSnipScrollReplay PRIVATE "${core}/..")
 target_compile_features(WSnipScrollReplay PRIVATE cxx_std_20)
 if(MSVC)
@@ -14,6 +14,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME WheelDelivery COMMAND WSnipScrollReplay --check-wheel)
     find_package(Python3 3.9 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME ReplayProtocol COMMAND "${Python3_EXECUTABLE}" -B

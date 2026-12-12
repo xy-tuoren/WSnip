@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <deque>
 #include <stdexcept>
 
 namespace {
@@ -109,6 +110,52 @@ void recover(bool realign, bool resume_while_settling) {
     throw std::runtime_error("Recovery did not resolve");
 }
 
+void delayed_captures() {
+    // The source responds immediately but capture and delivery to the UI
+    // can both take longer than the usual settling interval.
+    struct Sample { int time, position; };
+    struct Timing { int interval, delivery, phase; };
+    constexpr Timing cases[]{{32, 0, 0}, {80, 320, 0}, {352, 16, 288}, {576, 64, 288}, {960, 512, 320}};
+    for (const auto [interval, delivery, phase] : cases) for (bool detents : {false, true}) {
+        constexpr int viewport = 288, end = 1500;
+        ScrollAutoPilot pilot(viewport, 96, 0, true);
+        int source = 0, last_frame = 0, preview = 0, next_frame = phase;
+        int checked = -1, last_wheel = -2;
+        std::deque<Sample> pending;
+        for (int now = 0; now < 60000 && pilot.end() == AutoScrollEnd::None; now += 16) {
+            if (now >= next_frame) {
+                expect(source - last_frame < viewport, "a slow capture must keep enough overlap");
+                last_frame = source;
+                pending.push_back({now, source});
+                next_frame += interval;
+            }
+            while (!pending.empty() && pending.front().time + delivery <= now) {
+                const auto sample = pending.front();
+                pending.pop_front();
+                checked = sample.time;
+                if (preview == sample.position) continue;
+                preview = sample.position;
+                pilot.observe(now, preview, false, ScrollEdge::End);
+            }
+            if (now % 32) continue;
+            const int delta = pilot.next(now, checked > last_wheel);
+            if (!delta) continue;
+            expect(delta < 0 && (detents || delta > -120),
+                   "a late preview cannot reverse the remembered direction or force detent mode");
+            source = std::min(end, source - (detents ? delta / 120 * 48 : delta));
+            last_wheel = now;
+        }
+        expect(pilot.end() == AutoScrollEnd::Edge && source == end && preview == end,
+               "only confirm the edge after a final stationary sample");
+    }
+
+    ScrollAutoPilot pending(288, 96, 0);
+    expect(pending.next(0) > 0, "start a fractional probe");
+    for (uint64_t now = 32; now < 3000; now += 32)
+        expect(!pending.next(now, false) && pending.end() == AutoScrollEnd::None,
+               "no elapsed timeout substitutes for a post-wheel frame");
+}
+
 void bounded_recovery() {
     for (const auto target : {ScrollEdge::Start, ScrollEdge::End}) {
         const int sign = target == ScrollEdge::Start ? -1 : 1;
@@ -202,6 +249,7 @@ void verify_scroll_auto_pilot() {
     probe_panes(1);
     probe_panes(2);
     wheel_direction();
+    delayed_captures();
     bounded_recovery();
     toward_start();
     recover(true, false);

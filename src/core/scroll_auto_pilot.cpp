@@ -74,8 +74,12 @@ void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::option
     }
 }
 
-int ScrollAutoPilot::next(uint64_t now) {
+int ScrollAutoPilot::next(uint64_t now, bool sampled) {
     if (end_ != AutoScrollEnd::None) return 0;
+    // The preview may be delayed by capture or rendering. Elapsed time alone
+    // must not turn a fractional probe into a whole detent or mark an edge.
+    // Let a calibrated forward burst keep its normal wheel cadence.
+    if (!sampled && phase_ != Phase::Forward) return 0;
     switch (phase_) {
     case Phase::Forward: {
         const int delta = std::min(remaining_, chunk());

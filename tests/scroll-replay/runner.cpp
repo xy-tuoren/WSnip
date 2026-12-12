@@ -114,6 +114,7 @@ int replay() {
 } // namespace
 
 void benchmark_scroll();
+void check_wheel_delivery();
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
@@ -121,9 +122,9 @@ int main(int argc, char** argv) {
 #endif
     try {
         if (argc == 1) return replay();
-        if (argc != 2 || std::string_view(argv[1]) != "--benchmark")
-            throw std::runtime_error("Expected a frame stream on stdin or --benchmark");
-        benchmark_scroll();
+        if (argc == 2 && std::string_view(argv[1]) == "--benchmark") benchmark_scroll();
+        else if (argc == 2 && std::string_view(argv[1]) == "--check-wheel") check_wheel_delivery();
+        else throw std::runtime_error("Expected a frame stream on stdin, --benchmark or --check-wheel");
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

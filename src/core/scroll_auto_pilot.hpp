@@ -20,7 +20,9 @@ public:
     bool reversed() const { return reversed_; }
     bool direction_confirmed() const { return direction_confirmed_; }
     int probe_index() const { return probe_index_; }
-    int next(uint64_t now);
+    // Only a frame sampled after the latest wheel can close a step.
+    // A checked, stationary frame counts even when it needs no new preview.
+    int next(uint64_t now, bool sampled = true);
     bool finding_overlap() const { return lost_; }
     AutoScrollEnd end() const { return end_; }
     std::optional<ScrollEdge> forward_edge() const { return forward_edge_; }

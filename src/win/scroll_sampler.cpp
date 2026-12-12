@@ -159,6 +159,11 @@ void ScrollSampler::stop() {
     activity_.stop();
 }
 
+bool ScrollSampler::sampled_after(ULONGLONG wheel_time) {
+    std::lock_guard lock(mutex_);
+    return sampled_at_ > wheel_time && !pending_ && !new_spec_;
+}
+
 std::optional<ScrollUpdate> ScrollSampler::take() {
     std::lock_guard lock(mutex_);
     return std::exchange(pending_, std::nullopt);
@@ -390,6 +395,12 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             publish(recipient, std::move(update));
             next_preview = now + 80ms;
             preview_dirty = false;
+        }
+        // A frame already being captured when the wheel was sent is stale.
+        // Wait for any changed preview to reach the UI before acknowledging it.
+        if (has_frame && !preview_dirty && !failures) {
+            std::lock_guard lock(mutex_);
+            sampled_at_ = before_capture;
         }
         // Input can precede the application's first repaint. Sample again
         // promptly after waking, even if the first read was unchanged.

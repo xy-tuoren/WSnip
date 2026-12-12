@@ -39,6 +39,7 @@ public:
     void confirm_auto_edge(ScrollEdge edge, int position);
     void automatic(bool on) { activity_.automatic(on); if (on) wake_on_input(); }
     bool waiting_for_input() const { return waiting_.load(); }
+    bool sampled_after(ULONGLONG wheel_time);
     void undo();
     void finish();
     void stop();
@@ -57,6 +58,7 @@ private:
     std::mutex mutex_;
     std::condition_variable changed_;
     std::thread thread_;
+    ULONGLONG sampled_at_{};
     std::optional<ScrollUpdate> pending_;
     std::optional<Spec> new_spec_;
     std::optional<WheelBurst> wheel_;

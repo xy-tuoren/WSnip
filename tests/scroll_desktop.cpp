@@ -67,10 +67,16 @@ struct Article {
     bool horizontal{}, jumped{}, awaiting_reverse{};
     int scroll_end{}, before_jump{}, partial{}, full{}, reverse{}, wrong_axis{}, lowest{};
     std::array<bool, 2> still_pane_detents{};
+    int first_request{}, first_positive_at{-1}, positive_position{-1};
 
     void wheel_input(HWND window, UINT message, int delta) {
         if (horizontal != (message == WM_MOUSEHWHEEL)) { ++wrong_axis; return; }
         const int requested = horizontal ? delta : -delta;
+        if (!first_request) first_request = requested;
+        if (requested > 0 && first_positive_at < 0) {
+            first_positive_at = partial + full;
+            positive_position = position;
+        }
         if (requested < 0) ++reverse;
         const int forward = wheel == WheelPage::Inverted ? -requested : requested;
         if (std::abs(delta) < WHEEL_DELTA) ++partial;
@@ -1092,6 +1098,10 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         require(article.position == article.scroll_end && !article.wrong_axis && article.partial > 0, "reach the actual document end on the requested axis");
         if (wheel == WheelPage::Inverted) {
             require(article.reverse > 0 && (remembered || article.lowest < start), "verify inverted direction by following a prepend through to the end");
+            if (remembered && article.reverse != article.partial + article.full)
+                std::printf("Remembered %s: first=%d, positive after %d events at %d, %d reverse of %d, aligned=%d\n",
+                            horizontal ? "horizontal" : "vertical", article.first_request, article.first_positive_at,
+                            article.positive_position, article.reverse, article.partial + article.full, shot.viewport_position());
             if (remembered) require(article.reverse == article.partial + article.full, "use the confirmed direction from the first wheel of the new capture");
         } else {
             require(wheel != WheelPage::Detents || article.full > 1, "retry a control that only accepts whole detents");
