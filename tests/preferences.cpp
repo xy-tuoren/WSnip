@@ -390,11 +390,11 @@ void registry_round_trip() {
     reloaded.language = Language::English;
     check(checks_for_updates_on_open() && set_checks_for_updates_on_open(false) && !checks_for_updates_on_open(),
         "Saving ordinary preferences preserves the independent network opt-in");
-    const auto report = build_diagnostic_report(reloaded);
+    const auto report = build_diagnostic_report(reloaded, {});
     check(report.find(L"App architecture:") != report.npos && report.find(L"Windows:") != report.npos && report.find(L"Displays:") != report.npos &&
         report.find(L"GDI objects:") != report.npos && report.find(L"new-folder") == report.npos, "Diagnostics include system data without the local path");
     reloaded.language = Language::Chinese;
-    const auto chinese_report = build_diagnostic_report(reloaded);
+    const auto chinese_report = build_diagnostic_report(reloaded, {});
     check(chinese_report.starts_with(L"WSnip 诊断报告") && chinese_report.find(L"显示器：") != chinese_report.npos &&
           chinese_report.find(L"new-folder") == chinese_report.npos, "Diagnostics also localize the complete report");
 }

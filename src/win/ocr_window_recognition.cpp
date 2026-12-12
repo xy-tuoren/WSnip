@@ -1,6 +1,7 @@
 #include "win/ocr_window.hpp"
 
 #include "core/formula.hpp"
+#include "win/diagnostic_log.hpp"
 
 #include <algorithm>
 #include <type_traits>
@@ -150,6 +151,11 @@ void OcrWindow::start_recognition(std::optional<RemoteOcrEngine> remote, bool fa
         if (remote) {
             try { pending_.remote = recognize_with_remote_engine(*remote, *image, mode_, stop); }
             catch (...) { pending_.remote.emplace(); }
+            const auto& request = pending_.remote->request;
+            if (request.status == TranslateStatus::HttpError)
+                log_diagnostic_event(DiagnosticEvent::RemoteOcrHttpError, request.http_status);
+            else if (request.status != TranslateStatus::Complete && request.status != TranslateStatus::Canceled)
+                log_diagnostic_event(DiagnosticEvent::RemoteOcrFailed, static_cast<uint32_t>(request.status));
             if (fallback_offline && pending_.remote->request.status != TranslateStatus::Complete && !stop.stop_requested()) {
                 pending_.remote.reset();
                 pending_.used_offline_fallback = true;
@@ -159,6 +165,9 @@ void OcrWindow::start_recognition(std::optional<RemoteOcrEngine> remote, bool fa
             const auto tag = language == OcrLanguage::Chinese ? L"zh-Hans" : language == OcrLanguage::English ? L"en-US" : L"";
             try { pending_.offline = formula ? recognize_formula(*image, stop, tag) : recognize_text(*image, stop, tag); }
             catch (...) { pending_.offline = {}; }
+            const auto state = pending_.offline.status;
+            if (state != OcrStatus::Complete && state != OcrStatus::Canceled)
+                log_diagnostic_event(DiagnosticEvent::OfflineOcrFailed, static_cast<uint32_t>(state));
         }
         if (scan_codes && !pending_.remote && !stop.stop_requested()) {
             try { pending_.codes = read_barcodes(*image, image->bounds(), stop); } catch (...) { pending_.codes.clear(); }

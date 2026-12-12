@@ -1,10 +1,13 @@
 #include "win/diagnostic_report.hpp"
 
+#include "win/diagnostic_faults.hpp"
+#include "win/diagnostic_log.hpp"
 #include "win/ocr_service.hpp"
 #include "win/screen.hpp"
 
 #include <algorithm>
 #include <cstring>
+#include <cwchar>
 
 namespace wsnip::win {
 namespace {
@@ -57,7 +60,7 @@ BOOL CALLBACK describe_display(HMONITOR monitor, HDC, LPRECT, LPARAM data) try {
 
 } // namespace
 
-std::wstring build_diagnostic_report(const Preferences& prefs) {
+std::wstring build_diagnostic_report(const Preferences& prefs, const std::filesystem::path& log_directory) {
     USHORT process{}, native{};
     IsWow64Process2(GetCurrentProcess(), &process, &native);
     DWORD handles{};
@@ -97,6 +100,24 @@ std::wstring build_diagnostic_report(const Preferences& prefs) {
     field(L"划词悬浮译标", L"Selection translation button", status(prefs.selection_bubble));
     field(L"已配置的云识字服务", L"Configured cloud OCR services", std::to_wstring(ocr_services));
     field(L"已启用的模型服务", L"Enabled model services", std::to_wstring(models));
+    const auto faults = recent_application_faults();
+    report += L"\r\n";
+    field(L"近期崩溃和卡死（最近 14 天，UTC）", L"Recent crashes and hangs (14 days, UTC)",
+          faults ? std::to_wstring(faults->size()) : prefs.label(L"无法读取", L"unavailable"));
+    if (faults) {
+        for (const auto& fault : *faults) {
+            const auto& t = fault.utc;
+            wchar_t time[32]{};
+            swprintf_s(time, L"%04d-%02d-%02dT%02d:%02d:%02dZ  ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+            report += time;
+            report += fault.hang ? prefs.label(L"卡死", L"Hang") : prefs.label(L"崩溃", L"Crash");
+            report += L"\r\n";
+        }
+    }
+    const auto events = recent_diagnostic_events(log_directory);
+    report += L"\r\n";
+    field(L"最近运行日志（UTC）", L"Recent application log (UTC)", std::to_wstring(events.size()));
+    for (const auto& event : events) report += event + L"\r\n";
     return report;
 }
 

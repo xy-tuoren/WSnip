@@ -10,6 +10,7 @@
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/settings_control_ids.hpp"
+#include "win/diagnostic_log.hpp"
 #include "win/settings_tools.hpp"
 
 #include <commctrl.h>
@@ -544,7 +545,7 @@ void Settings::command(int id, int notice, HWND control) {
         return;
     }
     if (notice == BN_CLICKED && id == DiagnosticSettings) {
-        try { show_diagnostic_report(hwnd_, prefs_); }
+        try { show_diagnostic_report(hwnd_, prefs_, diagnostic_log_directory()); }
         catch (...) {
             MessageBoxW(hwnd_, prefs_.label(L"无法生成诊断报告。", L"Couldn't generate the diagnostic report."), L"WSnip", MB_OK | MB_ICONWARNING);
         }

@@ -8,14 +8,24 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <oleacc.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 
 namespace wsnip::win {
 namespace {
 struct Report {
     const Preferences& prefs;
+    const std::filesystem::path& log_directory;
     std::wstring text;
 };
+
+bool open_log_folder(HWND owner, const std::filesystem::path& path) noexcept try {
+    if (path.empty()) return false;
+    std::error_code error;
+    std::filesystem::create_directories(path, error);
+    if (error) return false;
+    return reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+} catch (...) { return false; }
 
 INT_PTR CALLBACK diagnostic_dialog(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_INITDIALOG) {
@@ -24,7 +34,8 @@ INT_PTR CALLBACK diagnostic_dialog(HWND window, UINT message, WPARAM wp, LPARAM 
         SetWindowTextW(window, report.prefs.label(L"WSnip 诊断报告", L"WSnip diagnostic report"));
         SetDlgItemTextW(window, IDC_DIAGNOSTIC_LABEL, report.prefs.label(L"本机系统与 WSnip 运行信息", L"Local system and WSnip information"));
         SetDlgItemTextW(window, IDC_DIAGNOSTIC_TEXT, report.text.c_str());
-        SetDlgItemTextW(window, IDOK, report.prefs.label(L"复制报告", L"Copy report"));
+        SetDlgItemTextW(window, IDOK, report.prefs.label(L"复制报告(&C)", L"&Copy report"));
+        SetDlgItemTextW(window, IDC_DIAGNOSTIC_OPEN_LOGS, report.prefs.label(L"打开日志(&L)", L"Open &logs"));
         SetDlgItemTextW(window, IDCANCEL, report.prefs.label(L"关闭", L"Close"));
         return TRUE;
     }
@@ -32,13 +43,25 @@ INT_PTR CALLBACK diagnostic_dialog(HWND window, UINT message, WPARAM wp, LPARAM 
         EndDialog(window, IDCANCEL);
         return TRUE;
     }
-    if (message != WM_COMMAND || LOWORD(wp) != IDOK || HIWORD(wp) != BN_CLICKED) return FALSE;
+    if (message != WM_COMMAND || HIWORD(wp) != BN_CLICKED) return FALSE;
     const auto* report = reinterpret_cast<const Report*>(GetWindowLongPtrW(window, DWLP_USER));
     if (!report) return FALSE;
-    const bool copied = copy_text(window, report->text);
+    const auto& prefs = report->prefs;
+    const wchar_t* feedback{};
+    switch (LOWORD(wp)) {
+    case IDOK:
+        feedback = copy_text(window, report->text) ? prefs.label(L"报告已复制。", L"Report copied.") :
+            prefs.label(L"剪贴板暂不可用，可重试。", L"Clipboard unavailable. Try again.");
+        break;
+    case IDC_DIAGNOSTIC_OPEN_LOGS:
+        feedback = open_log_folder(window, report->log_directory) ? L"" :
+            prefs.label(L"无法打开日志文件夹。", L"Couldn't open the logs folder.");
+        break;
+    default:
+        return FALSE;
+    }
     const auto status = GetDlgItem(window, IDC_DIAGNOSTIC_STATUS);
-    SetWindowTextW(status, copied ? report->prefs.label(L"报告已复制。", L"Report copied.") :
-        report->prefs.label(L"剪贴板暂不可用，可重试。", L"Clipboard unavailable. Try again."));
+    SetWindowTextW(status, feedback);
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status, OBJID_CLIENT, CHILDID_SELF);
     return TRUE;
 }
@@ -132,8 +155,8 @@ std::filesystem::path choose_preferences_file(HWND owner, const Preferences& pre
     return path.value ? std::filesystem::path(path.value) : std::filesystem::path{};
 }
 
-void show_diagnostic_report(HWND owner, const Preferences& prefs) {
-    const Report report{prefs, build_diagnostic_report(prefs)};
+void show_diagnostic_report(HWND owner, const Preferences& prefs, const std::filesystem::path& log_directory) {
+    const Report report{prefs, log_directory, build_diagnostic_report(prefs, log_directory)};
     DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_DIAGNOSTIC), owner,
         diagnostic_dialog, reinterpret_cast<LPARAM>(&report));
 }

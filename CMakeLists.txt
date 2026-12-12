@@ -87,6 +87,8 @@ add_library(wsnip_win STATIC
     src/win/clip_export.cpp
     src/win/clip_gif_export.cpp
     src/win/desktop_duplication.cpp
+    src/win/diagnostic_faults.cpp
+    src/win/diagnostic_log.cpp
     src/win/diagnostic_report.cpp
     src/win/file_clipboard.cpp
     src/win/hotkey_settings.cpp
@@ -167,7 +169,7 @@ add_library(wsnip_win STATIC
     src/win/window_capture.cpp
     src/win/worker_process.cpp
 )
-target_link_libraries(wsnip_win PUBLIC wsnip_core comctl32 d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt crypt32 oleaut32 wintrust version)
+target_link_libraries(wsnip_win PUBLIC wsnip_core comctl32 d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt crypt32 oleaut32 wintrust version wevtapi)
 target_include_directories(wsnip_win PRIVATE resources)
 target_compile_definitions(wsnip_win PRIVATE WSNIP_VERSION=L"${PROJECT_VERSION}")
 target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
@@ -235,7 +237,7 @@ endif()
 if(MSVC)
     # The single embedded manifest handles DPI and the Common Controls v6 opt-in.
     target_link_libraries(WSnip PRIVATE delayimp)
-    target_link_options(WSnip PRIVATE /MANIFEST:NO /DELAYLOAD:d3d11.dll /DELAYLOAD:dxgi.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
+    target_link_options(WSnip PRIVATE /MANIFEST:NO /DELAYLOAD:d3d11.dll /DELAYLOAD:dxgi.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll /DELAYLOAD:wevtapi.dll)
 endif()
 
 include(CTest)
@@ -341,6 +343,16 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipReleaseCheckTests COMMAND WSnipReleaseCheckTests)
     set_tests_properties(WSnipReleaseCheckTests PROPERTIES TIMEOUT 20)
+    add_executable(WSnipDiagnosticTests tests/diagnostics.cpp src/win/settings_tools.cpp resources/diagnostic_dialog.rc)
+    target_link_libraries(WSnipDiagnosticTests PRIVATE wsnip_win oleacc)
+    target_include_directories(WSnipDiagnosticTests PRIVATE resources)
+    if(MINGW)
+        target_link_options(WSnipDiagnosticTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipDiagnosticTests COMMAND WSnipDiagnosticTests)
+    add_test(NAME WSnipDiagnosticDesktopTests COMMAND WSnipDiagnosticTests --keyboard)
+    set_tests_properties(WSnipDiagnosticTests PROPERTIES TIMEOUT 15)
+    set_tests_properties(WSnipDiagnosticDesktopTests PROPERTIES TIMEOUT 15 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_executable(WSnipPreferencesTests tests/preferences.cpp)
     target_link_libraries(WSnipPreferencesTests PRIVATE wsnip_win)
     if(MINGW)
@@ -440,7 +452,7 @@ if(BUILD_TESTING)
     endforeach()
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipScrollDesktopTests WSnipRecordingTests WSnipRecordingAreaDesktopTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipScrollDesktopTests WSnipRecordingTests WSnipRecordingAreaDesktopTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipDiagnosticTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

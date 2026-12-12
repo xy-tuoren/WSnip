@@ -3,6 +3,7 @@
 #include "win/brief_notice.hpp"
 #include "win/collage_studio.hpp"
 #include "win/color_card.hpp"
+#include "win/diagnostic_log.hpp"
 #include "win/file_clipboard.hpp"
 #include "win/image_clipboard.hpp"
 #include "win/history_menu.hpp"
@@ -240,12 +241,26 @@ int App::run(const Arguments& args) {
     cls.hIcon = icon_;
     cls.lpfnWndProc = dispatch;
     cls.lpszClassName = host_class;
-    if (!RegisterClassExW(&cls)) return 2;
+    if (!RegisterClassExW(&cls)) {
+        log_diagnostic_event(DiagnosticEvent::StartupFailed, GetLastError());
+        return 2;
+    }
     host_ = CreateWindowExW(WS_EX_TOOLWINDOW, host_class, L"WSnip", WS_POPUP, 0, 0, 0, 0,
                             nullptr, nullptr, module, this);
-    if (!host_) return 2;
+    if (!host_) {
+        log_diagnostic_event(DiagnosticEvent::StartupFailed, GetLastError());
+        return 2;
+    }
+    log_diagnostic_event(DiagnosticEvent::Started);
     clipboard_.open(host_, prefs_.adaptive_image_clipboard);
-    if (prefs_.hotkeys_enabled) register_missing_hotkeys(host_, shortcut_base, prefs_.hotkeys, registered_);
+    if (prefs_.hotkeys_enabled) {
+        register_missing_hotkeys(host_, shortcut_base, prefs_.hotkeys, registered_);
+        uint32_t unavailable{};
+        for (size_t i = 0; i < registered_.size(); ++i) {
+            if (prefs_.hotkeys[i].key && !registered_[i]) ++unavailable;
+        }
+        if (unavailable) log_diagnostic_event(DiagnosticEvent::HotkeyUnavailable, unavailable);
+    }
     tray_icon(NIM_ADD);
     if (!history_.set_limit(prefs_.capture_history_limit))
         report(L"部分旧截图未能删除。", L"Some older captures couldn't be removed.");
@@ -257,7 +272,8 @@ int App::run(const Arguments& args) {
         else add_pin(std::move(image));
     } else act(args.command);
     MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    BOOL next{};
+    while ((next = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
         if (popup_ && popup_->route(msg)) continue;
         if (quick_preview_.route(msg)) continue;
         if (long_shot_ && long_shot_->route(msg)) continue;
@@ -272,6 +288,11 @@ int App::run(const Arguments& args) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (next == -1) {
+        log_diagnostic_event(DiagnosticEvent::OperationFailed, GetLastError());
+        return 2;
+    }
+    log_diagnostic_event(DiagnosticEvent::Exited, static_cast<uint32_t>(msg.wParam));
     return static_cast<int>(msg.wParam);
 }
 
@@ -291,6 +312,7 @@ LRESULT CALLBACK App::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     try {
         return app->message(msg, wp, lp);
     } catch (...) {
+        log_diagnostic_event(DiagnosticEvent::OperationFailed);
         app->report(L"操作未完成。", L"WSnip couldn't complete the operation.");
         return msg == WM_NCCREATE ? FALSE : 0;
     }
@@ -721,10 +743,15 @@ void App::start_capture(bool pin, std::optional<Output> start_action) {
     const auto screen = desktop_bounds();
     auto candidates = capture_candidates(screen);
     auto image = capture_screen(screen);
-    if (image.empty()) { report(L"无法截取桌面。", L"Couldn't capture the desktop."); return; }
+    if (image.empty()) {
+        log_diagnostic_event(DiagnosticEvent::CaptureFailed);
+        report(L"无法截取桌面。", L"Couldn't capture the desktop.");
+        return;
+    }
     popup_ = std::make_unique<Overlay>(host_, screen, std::move(image), std::move(candidates), prefs_, pin, start_action);
     if (!popup_->open()) {
         popup_.reset();
+        log_diagnostic_event(DiagnosticEvent::OverlayFailed);
         report(L"无法打开截图选区。", L"Couldn't open the screenshot overlay.");
     }
 }
@@ -741,12 +768,18 @@ void App::repeat_capture() {
     dismiss_capture_feedback();
     if (dismiss_shelf) DwmFlush();
     auto image = capture_screen(region);
-    if (image.empty()) { report(L"无法重截上次选区。", L"Couldn't capture the last region."); return; }
+    if (image.empty()) {
+        log_diagnostic_event(DiagnosticEvent::CaptureFailed);
+        report(L"无法重截上次选区。", L"Couldn't capture the last region.");
+        return;
+    }
     uint64_t ticket{};
     const bool copied = clipboard_.copy(host_, image, &ticket);
     finish_image_output(std::move(image), region, capture_dpi(region), ticket, {}, true);
-    if (!copied) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
-    else if (prefs_.quick_preview == QuickPreviewMode::Off)
+    if (!copied) {
+        log_diagnostic_event(DiagnosticEvent::ClipboardWriteFailed);
+        report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+    } else if (prefs_.quick_preview == QuickPreviewMode::Off)
         notice(L"已重截并复制上次选区", L"Last region captured and copied", handle_point(region, Handle::None));
 }
 
@@ -755,7 +788,11 @@ void App::full_screen() {
     dismiss_capture_feedback();
     const auto region = monitor_bounds(screen_cursor());
     auto image = capture_screen(region);
-    if (image.empty()) { report(L"无法截取当前显示器。", L"Couldn't capture the current display."); return; }
+    if (image.empty()) {
+        log_diagnostic_event(DiagnosticEvent::CaptureFailed);
+        report(L"无法截取当前显示器。", L"Couldn't capture the current display.");
+        return;
+    }
 
     const auto action = prefs_.fullscreen_action;
     const bool copy = action != FullscreenAction::Save;
@@ -769,6 +806,8 @@ void App::full_screen() {
     finish_image_output(std::move(image), region, dpi, ticket, std::move(path), true);
     if (copied || saved) last_region_ = region;
 
+    if (copy && !copied) log_diagnostic_event(DiagnosticEvent::ClipboardWriteFailed);
+    if (save && !saved) log_diagnostic_event(DiagnosticEvent::ImageSaveFailed);
     if (copy && !copied && save && !saved)
         report(L"无法复制或保存截图。", L"Couldn't copy or save the screenshot.");
     else if (copy && !copied) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
@@ -901,6 +940,7 @@ void App::start_long_shot(Rect region) {
     long_shot_ = std::make_unique<LongShot>(host_, region, prefs_);
     if (!long_shot_->open()) {
         long_shot_.reset();
+        log_diagnostic_event(DiagnosticEvent::ScrollStartFailed);
         report(L"无法打开长截图。请在单个显示器内框选，并给操作栏留出位置。",
                L"Couldn't start scrolling capture. Leave room for the controls on one display.");
     }
@@ -911,7 +951,10 @@ void App::finish_long_shot() {
     auto result = long_shot_->take_result();
     long_shot_.reset();
     if (result) output_selection(std::move(*result));
-    else if (failed) report(L"无法读取长截图选区。", L"Couldn't read the scrolling capture region.");
+    else if (failed) {
+        log_diagnostic_event(DiagnosticEvent::ScrollCaptureFailed);
+        report(L"无法读取长截图选区。", L"Couldn't read the scrolling capture region.");
+    }
 }
 
 void App::start_recording(Rect region) {
@@ -920,6 +963,7 @@ void App::start_recording(Rect region) {
     const auto target = GetAncestor(WindowFromPoint({center.x, center.y}), GA_ROOT);
     auto recording = std::make_unique<RecordingProcess>();
     if (!recording->start(host_, region, prefs_)) {
+        log_diagnostic_event(DiagnosticEvent::RecordingStartFailed);
         report(L"无法打开录屏操作栏。", L"Couldn't open the recording controls.");
         return;
     }
@@ -929,6 +973,7 @@ void App::start_recording(Rect region) {
 
 void App::finish_recording() {
     const auto status = recording_->result();
+    if (FAILED(status)) log_diagnostic_event(DiagnosticEvent::RecordingFailed, static_cast<uint32_t>(status));
     recording_.reset();
     if (closing_) {
         KillTimer(host_, recording_close_timer);
@@ -1019,9 +1064,10 @@ void App::output_selection(SelectionResult result, Pin* pin) {
         return;
     case Output::Copy: case Output::CopyWithPath:
         if (!clipboard_.copy(host_, image, &ticket, action == Output::CopyWithPath ? CaptureClipboard::Copy::WithPath
-                                                                                   : CaptureClipboard::Copy::Adaptive))
+                                                                                   : CaptureClipboard::Copy::Adaptive)) {
+            log_diagnostic_event(DiagnosticEvent::ClipboardWriteFailed);
             report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
-        else if (action == Output::CopyWithPath && prefs_.quick_preview != QuickPreviewMode::All)
+        } else if (action == Output::CopyWithPath && prefs_.quick_preview != QuickPreviewMode::All)
             notice(L"已复制截图与临时 PNG 路径", L"Capture and temporary PNG path copied", handle_point(region, Handle::None));
         break;
     case Output::Pin: case Output::PinAndEdit:
@@ -1034,7 +1080,10 @@ void App::output_selection(SelectionResult result, Pin* pin) {
         const bool saved = action == Output::Save
             ? quick_save_image(image, prefs_.format, prefs_.folder, prefs_.image_template, resize_from_dpi, &path)
             : save_dialog(host_, image, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, resize_from_dpi, &path);
-        if (!saved) report(L"无法保存截图。", L"Couldn't save the screenshot.");
+        if (!saved) {
+            log_diagnostic_event(DiagnosticEvent::ImageSaveFailed);
+            report(L"无法保存截图。", L"Couldn't save the screenshot.");
+        }
         break;
     }
     case Output::Scroll: case Output::Record: case Output::Rotate: case Output::Flip: return;
@@ -1387,11 +1436,17 @@ int run_application() {
         return set_launch_protocol(args.intent == Arguments::Intent::Register);
     const auto mutex = CreateMutexW(nullptr, FALSE, instance_mutex);
     const auto prior = GetLastError();
-    if (!mutex) return 2;
+    if (!mutex) {
+        log_diagnostic_event(DiagnosticEvent::StartupFailed, prior);
+        return 2;
+    }
     struct Close { HANDLE value; ~Close() { CloseHandle(value); } } close{mutex};
     if (prior == ERROR_ALREADY_EXISTS) return send_to_running(args) ? 0 : 2;
     const HRESULT initialized = OleInitialize(nullptr);
-    if (FAILED(initialized)) return 2;
+    if (FAILED(initialized)) {
+        log_diagnostic_event(DiagnosticEvent::StartupFailed, static_cast<uint32_t>(initialized));
+        return 2;
+    }
     struct Apartment { ~Apartment() { OleUninitialize(); } } apartment;
     return App{}.run(args);
 }
@@ -1409,6 +1464,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command_line, int) {
         wsnip::win::enable_ocr_worker();
         return wsnip::win::run_application();
     } catch (...) {
+        wsnip::win::log_diagnostic_event(wsnip::win::DiagnosticEvent::StartupFailed);
         MessageBoxW(nullptr, L"WSnip couldn't start.", L"WSnip", MB_OK | MB_ICONERROR);
         return 2;
     }
