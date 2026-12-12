@@ -90,6 +90,38 @@ inline wsnip::Image test_texture(int width, int height) {
     return page;
 }
 
+// The stationary bar ends just outside the selection and has no divider.
+// None of these controls belong in the exported pixels.
+struct BorderlessBarPage {
+    static constexpr int width = 320, height = 520, bar = 46, first_step = 244, travel = 379;
+    const bool header, reverse;
+    const wsnip::Rect selection;
+
+    BorderlessBarPage(bool at_top, bool upward, bool centered = false)
+        : header(at_top), reverse(upward),
+          selection(centered ? wsnip::Rect{0, 212, width, 308} :
+                    header ? wsnip::Rect{0, 58, width, 148} : wsnip::Rect{0, height - 148, width, height - 58}) {}
+    int end() const { return travel; }
+    int offset(int distance) const { return reverse ? travel - distance : distance; }
+    wsnip::Image frame(int at) const {
+        auto image = page.crop({0, at, width, height + at});
+        for (int i = 0; i < bar; ++i) {
+            auto* row = image.row(header ? i : height - 1 - i);
+            std::fill_n(row, width, 0xffeeeeeeu);
+            if (i >= 7 && i < 32) for (int x : {24, 88, 204})
+                std::fill_n(row + x + i % 7, 14, 0xff353538u);
+        }
+        return image;
+    }
+    wsnip::Image expected(int distance) const {
+        const int start = reverse ? travel - distance : 0;
+        return page.crop({0, start + selection.top, width, start + selection.bottom + distance});
+    }
+
+private:
+    const wsnip::Image page = test_texture(width, height + travel);
+};
+
 // A short crop includes 48 rows of chrome and only 96 rows of text.
 // The page moves by more than either the text area or the whole selection.
 struct ToolbarDirectoryPage {

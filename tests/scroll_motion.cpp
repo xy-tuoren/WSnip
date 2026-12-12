@@ -547,6 +547,39 @@ void divider_outside_crop() {
     }
 }
 
+void borderless_toolbar() {
+    using Page = scroll_fixture::BorderlessBarPage;
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool top : {true, false})
+        for (bool reverse : {true, false}) for (const int jump : {Page::first_step, 350}) {
+            const Page page(top, reverse, jump == 350);
+            const auto crop = scroll_axes(page.selection, axis);
+            const auto orient = [=](Image pixels) {
+                if (axis == ScrollAxis::Horizontal) return transpose(pixels);
+                return pixels;
+            };
+            for (int fault : {0, 1, 2}) {
+                ScrollStitcher stitch(axis);
+                stitch.ingest_capture(orient(page.frame(page.offset(0))), crop);
+                auto last = page.frame(page.offset(jump));
+                if (fault == 1) last.row(top ? 22 : page.height - 23)[63] ^= 1u;
+                if (fault == 2) last.row((page.height - jump) / 2 + (reverse ? jump : 0))[page.width / 2] ^= 1u;
+                const auto status = stitch.ingest_capture(orient(std::move(last)), crop);
+                if (fault) {
+                    check(status == ScrollStep::LostOverlap && !stitch.can_undo(),
+                          "a repaint inside the toolbar or the article invalidates a borderless join");
+                    continue;
+                }
+                const auto expect = page.expected(jump);
+                const auto output = orient(stitch.finish());
+                check(status == ScrollStep::Extended && stitch.position() == (reverse ? -jump : jump) &&
+                      output.bounds() == expect.bounds() && std::ranges::equal(output.pixels(), expect.pixels()),
+                      "an unchanged toolbar outside the selection is not part of the moving article");
+                check(stitch.undo() && stitch.position() == 0 && !stitch.can_undo(),
+                      "undo the entire jump across a borderless toolbar");
+            }
+        }
+}
+
 void repeated_ink() {
     using namespace scroll_detail;
     for (int w : {32, 137, 256, 385}) {
@@ -641,6 +674,7 @@ void verify_scroll_motion() {
     independent_sidebar_motion();
     moving_margin_over_whitespace();
     divider_outside_crop();
+    borderless_toolbar();
     repeated_ink();
     context_keys();
 }

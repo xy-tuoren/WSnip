@@ -301,6 +301,31 @@ Image context_gap(const ContextRows& anchor, const ContextRows& incoming, Rect b
     return gap;
 }
 
+// A borderless bar can be present outside the crop. Only exclude a
+// contiguous run of identical rows from the window edge, with actual
+// lettering or icons spanning the bar. A blank margin is not a toolbar.
+int stationary_toolbar(const ContextRows& a, const ContextRows& b, int available, bool bottom) {
+    const int w = a.width(), h = a.height();
+    const auto row = [=](int i) { return bottom ? h - 1 - i : i; };
+    int still = 0, marked = 0, left = w, right = 0;
+    for (; still < std::min(available, h / 4); ++still) {
+        const auto* line = a.row(row(still));
+        if (!std::equal(line, line + w, b.row(row(still)))) break;
+        if (!still) continue;
+        const auto* prior = a.row(row(still - 1));
+        int first = 0;
+        while (first < w && prior[first] == line[first]) ++first;
+        if (first == w) continue;
+        int last = w;
+        while (last > first && prior[last - 1] == line[last - 1]) --last;
+        if (std::equal(line + 1, line + w, line)) continue;
+        left = std::min(left, first);
+        right = std::max(right, last);
+        ++marked;
+    }
+    return marked >= 8 && right - left >= w / 8 ? still : 0;
+}
+
 // A translucent toolbar can change on every scroll. A narrow stationary
 // divider across the window still separates it from the article. Only look
 // outside the selection and require different colors on both sides of the
@@ -466,16 +491,20 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
     int first = fixed.top ? body.top : 0, last = fixed.bottom ? body.bottom : h;
     const bool supported = motion.spans_overlap || motion.tracked_margin;
     if (supported) {
-        if (!fixed.top && body.top - distance < h / 4) first = outer_divider(anchor, incoming, body.top, false);
-        if (!fixed.bottom && h - body.bottom - distance < h / 4)
-            last -= outer_divider(anchor, incoming, h - body.bottom, true);
+        const auto outside = [&](int available, bool bottom) {
+            const int divider = outer_divider(anchor, incoming, available, bottom);
+            if (divider || !motion.spans_overlap || !motion.spans_article) return divider;
+            return stationary_toolbar(anchor, incoming, available, bottom);
+        };
+        if (!fixed.top && body.top - distance < h / 4) first = outside(body.top, false);
+        if (!fixed.bottom && h - body.bottom - distance < h / 4) last -= outside(h - body.bottom, true);
     }
     int begin = std::max(first + distance, body.top);
     int end = std::min(last, body.bottom + distance);
     if (end - begin < 32) return {};
     const bool disjoint = begin >= body.bottom && end <= body.top + distance;
     if (disjoint) {
-        if (!motion.spans_overlap || end - begin < std::max(64, h / 4)) return {};
+        if (!motion.spans_overlap || end - begin < std::max(64, (last - first) / 4)) return {};
     } else {
         if (!motion.touches_selection && !supported) return {};
         // If one selection has left the overlap, the other alone does

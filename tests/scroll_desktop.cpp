@@ -380,6 +380,8 @@ void run_fixed_bar_flings(HWND window, Article& article, Point origin) {
         constexpr int jump = 112;
         const scroll_fixture::FixedBarRepeatPage page(down, jump);
         verify(page, page.first_step + jump, down ? "header" : "footer");
+        const scroll_fixture::BorderlessBarPage outside(down, !down);
+        verify(outside, outside.travel, down ? "borderless header outside crop" : "borderless footer outside crop");
         const scroll_fixture::ToolbarDirectoryPage rails(down, !down);
         verify(rails, rails.travel, down ? "header and directories" : "footer and directories");
         if (!down) {
