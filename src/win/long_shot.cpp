@@ -326,6 +326,8 @@ const wchar_t* LongShot::status() const {
     if (auto_waiting_) return prefs_.label(L"激活原窗口并将指针移入取景框，继续自动滚动。", L"Activate the original window and move the pointer inside the frame.");
     if (auto_pilot_ && auto_pilot_->finding_overlap())
         return prefs_.label(L"自动滚动正在找回重叠区域…", L"Finding the last aligned area…");
+    if (preview_.has_gap)
+        return prefs_.label(L"中间缺一段。回滚补齐，或保留分隔线。", L"Gap in capture. Scroll back to fill it or keep the divider.");
     if (step_ == ScrollStep::LostOverlap) return pause_direction();
     if (recently_aligned_)
         return auto_pilot_ ? prefs_.label(L"已接上，继续自动滚动。", L"Aligned again. Auto-scroll resumed.") :

@@ -267,6 +267,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             if (!new_spec_ && !undo_) note_wheel(std::exchange(wheel_, std::nullopt));
         }
         const auto previously_reached = stitch.reached_edge();
+        const auto previous_size = stitch.output_size();
         if (sample == FrameState::Changed) {
             // Input can arrive while the desktop texture is being read back.
             const bool active = active_at_start || activity_.active() || push.has_value() || verify_export_edge;
@@ -310,7 +311,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             }
             auto_request.reset();
         }
-        preview_dirty |= stitch.reached_edge() != previously_reached;
+        preview_dirty |= stitch.reached_edge() != previously_reached || previous_size != stitch.output_size();
         if (finishing && !qualifying_push()) {
             ScrollUpdate result;
             result.finished = true;

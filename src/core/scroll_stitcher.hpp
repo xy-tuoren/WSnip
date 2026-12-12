@@ -15,6 +15,7 @@ struct ScrollPreview {
     Point output_size;
     ScrollEdge last_extension{ScrollEdge::End};
     bool shows_extended_edge{};
+    bool has_gap{};
 };
 
 // A viewport coordinate system anchored at the first frame. Rows can be added at either end.
@@ -58,6 +59,16 @@ private:
     struct Span { int first; int last; };
     struct HistoryMatch { std::optional<int> offset; bool unresolved{}; };
     struct UnplacedFrame { Frame frame; bool ambiguous{}; };
+    // Body rows are local to the first detached frame. Their unknown page offset
+    // never enters the position history or the automatic scroll controller.
+    struct Fragment {
+        Frame first;
+        bool above;
+        std::map<int, Image> strips;
+        int tip{}, steps{};
+        bool active{};
+        Image separator;
+    };
     struct UndoStep {
         Span span;
         scroll_detail::ScrollPanels::Snapshot panels;
@@ -78,7 +89,13 @@ private:
     void configure_margins(Margins fixed);
     bool exceeds_limit(int offset) const;
     bool fits_output(int length) const;
-    int output_length() const { return content_length() + reached_start_.extra.height() + reached_end_.extra.height(); }
+    int main_length() const { return content_length() + reached_start_.extra.height() + reached_end_.extra.height(); }
+    int output_length() const { return main_length() + fragment_length(); }
+    int fragment_length() const;
+    int fragment_begin() const;
+    const uint32_t* fragment_row(int y) const;
+    bool extend_fragment(const Frame& next, int dy);
+    std::optional<ScrollStep> bridge_fragment(Frame& current);
     void note_edge_alignment(ScrollStep step);
     std::optional<EdgeMark> edge_mark(ScrollEdge edge, int slack) const;
     bool confirm_current_edge(ScrollEdge edge, int retreat, const scroll_detail::ContextSample* prior = nullptr);
@@ -124,6 +141,7 @@ private:
     bool previous_is_reconstructed_{};
     std::optional<Frame> previous_;
     std::optional<UnplacedFrame> lost_;
+    std::optional<Fragment> fragment_;
     std::optional<scroll_detail::ContextSample> context_, undo_context_;
     struct Reached { bool confirmed{}; Image extra; } reached_start_, reached_end_;
     struct EdgePush {

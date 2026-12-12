@@ -118,8 +118,14 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected) {
             if (!travel) travel = scroll_detail::context_travel(*context_, capture, *insets, span_.first == span_.last);
         }
     }
-    const auto step = travel ? commit(Frame(std::move(pixels)), position_ + travel->dy, nullptr, &*travel, &capture)
-                             : ingest_selection(std::move(pixels), same_geometry ? &capture : nullptr);
+    const auto step = [&] {
+        if (!travel) return ingest_selection(std::move(pixels), same_geometry ? &capture : nullptr);
+        Frame current(std::move(pixels));
+        if (fragment_length()) {
+            if (const auto connected = bridge_fragment(current)) return *connected;
+        }
+        return commit(std::move(current), position_ + travel->dy, nullptr, &*travel, &capture);
+    }();
     note_edge_alignment(step);
     // On the first wheel, rows outside the selection may repaint first. Keep
     // the starting context until the selected rows confirm an actual move.
@@ -202,7 +208,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
         }
     }
     // The selection can be unchanged while the pixels needed to verify it reappear outside it.
-    if (!capture && lost_ && equal_rows(pixels.pixels().data(), lost_->frame.image.pixels().data(), width_ * height_))
+    if ((!capture || fragment_) && lost_ && equal_rows(pixels.pixels().data(), lost_->frame.image.pixels().data(), width_ * height_))
         return ScrollStep::LostOverlap;
 
     Frame current(std::move(pixels));
@@ -226,6 +232,9 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
             conflicting |= scroll_detail::context_rejects_step(*context_, *capture, *proposed,
                                                               undo_context_ ? &*undo_context_ : nullptr, lost_.has_value());
     }
+    if (fragment_length() && !conflicting) {
+        if (const auto connected = bridge_fragment(current)) return *connected;
+    }
     if (next && !conflicting) {
         if (next->stationary_page && floating_overlays_.empty()) {
             const bool recovered = lost_.has_value();
@@ -246,13 +255,16 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
         motion_ = 0;
         return step;
     }
+    bool advanced = false;
     if (!conflicting && !known.unresolved && lost_ && !lost_->ambiguous) {
         const auto stable = scroll_detail::match(lost_->frame, current, fixed_, motion_, false);
         if (stable && stable->overlap_top <= fixed_.top && std::abs(stable->displacement) >= 6) {
             const int prediction = signed_estimate(motion_, stable->displacement);
             const bool continuing = stable->displacement > 0 ? motion_ > 0 && position_ == span_.last
                                                              : motion_ < 0 && position_ == span_.first;
-            if (const auto blank = scroll_detail::infer_blank_displacement(*previous_, lost_->frame, fixed_, prediction, insets, continuing)) {
+            const auto blank = !fragment_ ? scroll_detail::infer_blank_displacement(
+                *previous_, lost_->frame, fixed_, prediction, insets, continuing) : std::nullopt;
+            if (blank) {
                 const int gap_offset = position_ + *blank;
                 const int final_offset = gap_offset + stable->displacement;
                 if (exceeds_limit(final_offset)) return ScrollStep::Limit;
@@ -263,14 +275,20 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
                 const auto second = commit(std::move(current), final_offset, &*stable);
                 return second == ScrollStep::Revisited && first == ScrollStep::Extended ? first : second;
             }
+            if (continuing && !insets.left && !insets.right && !stable->stationary_page && !stable->panels[0] && !stable->panels[1])
+                advanced = extend_fragment(current, stable->displacement);
         }
+    }
+    if (!advanced && fragment_) {
+        if (fragment_length()) fragment_->active = false;
+        else fragment_.reset();
     }
     lost_.emplace(UnplacedFrame{std::move(current), known.unresolved || conflicting});
     return ScrollStep::LostOverlap;
 }
 
 bool ScrollStitcher::exceeds_limit(int offset) const {
-    return !fits_output(height_ + std::max(span_.last, offset) - std::min(span_.first, offset));
+    return !fits_output(height_ + std::max(span_.last, offset) - std::min(span_.first, offset) + fragment_length());
 }
 
 bool ScrollStitcher::fits_output(int length) const {
@@ -279,6 +297,10 @@ bool ScrollStitcher::fits_output(int length) const {
 
 void ScrollStitcher::note_edge_alignment(ScrollStep step) {
     const bool aligned = step != ScrollStep::LostOverlap && step != ScrollStep::Limit;
+    if (aligned && fragment_) {
+        if (fragment_length()) fragment_->active = false;
+        else fragment_.reset();
+    }
     if (aligned != edge_aligned_) ++edge_revision_;
     if (!aligned) cancel_edge_push();
     edge_aligned_ = aligned;
@@ -302,6 +324,7 @@ std::optional<ScrollStitcher::EdgeMark> ScrollStitcher::edge_mark(ScrollEdge edg
     const bool start = edge == ScrollEdge::Start;
     const auto& reached = start ? reached_start_ : reached_end_;
     const int retreat = start ? position_ - span_.first : span_.last - position_;
+    if (fragment_length() && fragment_->above == start) return {};
     if (!edge_aligned_ || span_.first == span_.last || reached.confirmed || !context_ ||
         context_->moving_rows.empty() || context_->position != position_ || retreat < 0 || retreat > slack) return {};
     return EdgeMark{edge, position_, edge_revision_};
@@ -689,6 +712,15 @@ const uint32_t* ScrollStitcher::body_row(int y) const {
 }
 
 const uint32_t* ScrollStitcher::output_row(int y) const {
+    if (const int length = fragment_length(); length && y >= fragment_begin()) {
+        const int local = y - fragment_begin();
+        if (local < length) {
+            const int row = fragment_->above ? local : local - 2;
+            if (row < 0 || row >= length - 2) return fragment_->separator.row(0);
+            return fragment_row(row + std::min(0, fragment_->tip));
+        }
+        y -= length;
+    }
     if (y < reached_start_.extra.height()) return reached_start_.extra.row(y);
     y -= reached_start_.extra.height();
     if (y >= content_length()) return reached_end_.extra.row(y - content_length());
@@ -699,6 +731,10 @@ const uint32_t* ScrollStitcher::output_row(int y) const {
 }
 
 std::array<scroll_detail::ScrollPanels::Row, 2> ScrollStitcher::output_panels(int y) const {
+    if (const int length = fragment_length(); length && y >= fragment_begin()) {
+        if (y < fragment_begin() + length) return {};
+        y -= length;
+    }
     y -= reached_start_.extra.height();
     const int body_end = span_.last - span_.first + height_ - fixed_.bottom;
     return y >= fixed_.top && y < body_end ? panels_.rows(y + span_.first, fixed_.top + span_.first)
@@ -742,6 +778,12 @@ void ScrollStitcher::retain_body_span() {
 bool ScrollStitcher::undo() {
     if (undo_.empty()) return false;
     cancel_edge_push();
+    const bool detached = fragment_length() != 0;
+    fragment_.reset();
+    if (detached) {
+        lost_.reset();
+        return true;
+    }
     const auto retained_span = undo_.back().span;
     if (retained_span.first != span_.first) reached_start_ = {};
     if (retained_span.last != span_.last) reached_end_ = {};
@@ -772,7 +814,11 @@ Point ScrollStitcher::output_size() const {
 }
 
 Rect ScrollStitcher::viewport_in_output() const {
-    const int offset = position_ - span_.first + reached_start_.extra.height();
+    int offset = position_ - span_.first + reached_start_.extra.height();
+    if (const int extra = fragment_length()) {
+        if (fragment_->active) offset = fragment_->above ? 0 : output_length() - height_;
+        else if (fragment_->above) offset += extra;
+    }
     return {0, offset, width_, offset + height_};
 }
 
@@ -780,6 +826,7 @@ ScrollPreview ScrollStitcher::preview(int cross_pixels, int along_pixels) const 
     ScrollPreview result;
     result.output_size = output_size();
     result.last_extension = last_extension_;
+    result.has_gap = fragment_length() != 0;
     if (!previous_ || cross_pixels <= 0 || along_pixels <= 0) return result;
     const auto length = output_length();
     const int cross = std::min(width_, cross_pixels);

@@ -49,7 +49,7 @@ void LongShot::prepare_hint() {
 }
 
 void LongShot::sync_hint() {
-    const bool paused = !exporting_ && !capture_failed_ && !auto_pilot_ && step_ == ScrollStep::LostOverlap;
+    const bool paused = !preview_.has_gap && !exporting_ && !capture_failed_ && !auto_pilot_ && step_ == ScrollStep::LostOverlap;
     if (paused == manual_guide_) return;
     manual_guide_ = paused;
     const auto wanted = paused && frame_excluded(frame_.hwnd) ? hint_layout_ : Rect{};

@@ -122,3 +122,118 @@ void verify_sparse_fling() {
             "the rightmost pixel breaks a purported solid overlap");
 
 }
+
+void verify_split_pages() {
+    using namespace wsnip;
+    constexpr int h = 260;
+    Image source(width, 1600);
+    for (int y = 0; y < source.height(); ++y)
+        for (int x = 0; x < width; ++x)
+            source.row(y)[x] = 0xff000000u | ((y * 15331u + x * 811u + x * y * 73u) & 0xffffffu);
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool above : {false, true}) {
+        const auto turn = [axis](Image image) { return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image); };
+        const auto frame = [&](int base, int offset) {
+            const int first = above ? base - offset : offset;
+            return turn(source.crop({0, first, width, first + h}));
+        };
+        ScrollStitcher st(axis);
+        for (int x : {0, 80, 160}) st.ingest(frame(900, x));
+        const auto before = st.finish();
+        for (int x : {620, 690, 690}) st.ingest(frame(900, x));
+        require(equal(st.finish(), before), "one unplaced step and duplicate frames are not a new segment");
+        for (int x : {790, 900, 900}) st.ingest(frame(900, x));
+        const auto split = turn(st.finish());
+        const int line = above ? 540 : 420;
+        require(split.height() == 962 && split.width() == width, "preserve both verified sections around the missing rows");
+        for (int y = 0; y < split.height(); ++y) {
+            const auto row = split.row(y);
+            if (y == line || y == line + 1)
+                require(std::all_of(row, row + width, [](auto p) { return p == 0xff808080u; }), "two grey rows mark the gap");
+            else require(std::equal(row, row + width, source.row(y < line ? y : y + 198)), "preserve each disconnected pixel");
+        }
+        const auto preview = st.preview(width, 1500);
+        require(preview.has_gap && equal(turn(preview.image), split) && scroll_axes(preview.viewport, axis).top == (above ? 0 : 702),
+                "preview follows the detached tip and shows the exact output");
+        require(st.undo() && equal(st.finish(), before), "undo the entire disconnected section in one step");
+
+        ScrollStitcher bridge(axis);
+        for (int x : {0, 80, 160, 500, 570, 670, 780, 160}) bridge.ingest(frame(780, x));
+        const auto saved = bridge.finish();
+        require(turn(saved).height() == 962, "revisiting main rows preserves the detached section");
+        auto damaged = turn(frame(780, 330));
+        damaged.row(above ? 32 : 220)[104] ^= 0x00808080;
+        bridge.ingest(turn(std::move(damaged)));
+        require(equal(bridge.finish(), saved), "a bridge touching a changed row must not merge either side");
+        require(bridge.ingest(frame(780, 330)) == ScrollStep::Extended && !bridge.preview(0, 0).has_gap,
+                "bridge both sides without scrolling all the way to the far tip");
+        require(equal(turn(bridge.finish()), source.crop({0, 0, width, 1040})), "bridge removes divider and all duplicate rows");
+        require(bridge.ingest(frame(780, 780)) == ScrollStep::Revisited &&
+                bridge.ingest(frame(780, 740)) == ScrollStep::Revisited,
+                "history also tracks the reconnected strips");
+        require(bridge.undo() && equal(turn(bridge.finish()), source.crop({0, above ? 620 : 0, width, above ? 1040 : 420})),
+                "undoing the connection restores the original continuous part");
+
+        ScrollStitcher limited(axis, 24000, 970ull * width);
+        for (int x : {0, 80, 160, 620, 690, 790, 900, 0}) limited.ingest(frame(900, x + (above ? 0 : 200)));
+        const auto bounded = limited.finish();
+        require(turn(bounded).height() == 962 && limited.ingest(frame(900, above ? -70 : 130)) == ScrollStep::Limit &&
+                equal(limited.finish(), bounded), "shared pixel cap protects both ends of an interrupted capture");
+    }
+}
+
+void verify_split_boundaries() {
+    const auto page = scroll_fixture::article(width, 1280, 1111);
+    const auto frame = [&](int pos) {
+        auto result = page.crop({0, pos, width, pos + 260});
+        for (int y = 0; y < 260; ++y) {
+            if (y >= 26 && y < 236) std::copy_n(page.row(pos + y - 26), width, result.row(y));
+            else for (int x = 0; x < width; ++x) result.row(y)[x] =
+                0xff000000u | ((x * 7 + y * 19) & 0xffu) * 0x010101u;
+        }
+        return result;
+    };
+    ScrollStitcher rails;
+    for (int pos : {0, 60, 120, 440, 510, 580, 650}) rails.ingest(frame(pos));
+    const auto output = rails.finish();
+    const auto outer = frame(0);
+    require(output.height() == 802 && equal(output.crop({0, 0, width, 26}), outer.crop({0, 0, width, 26})) &&
+            equal(output.crop({0, 778, width, 802}), outer.crop({0, 236, width, 260})) &&
+            equal(output.crop({0, 26, width, 356}), page.crop({0, 0, width, 330})) &&
+            equal(output.crop({0, 358, width, 778}), page.crop({0, 440, width, 860})),
+            "the omitted middle never repeats fixed headers and footers");
+
+    // Three lines of print in each overlap, separated by broad margins and whitespace.
+    Image list(width, 1280, paper);
+    for (int i = 0; i < 32; ++i) for (int y = 0; y < 10; ++y) {
+        auto row = list.row(40 * i + 15 + y);
+        for (int x = 78; x < 219; ++x)
+            if (((x * 173 + y * 71 + i * 249) ^ (x * 29 + i * 139)) % 7 < 3) row[x] = 0xff131313;
+    }
+    for (bool above : {false, true}) {
+        ScrollStitcher sparse;
+        for (int pos : {0, 120, 240, 640, 800, 960}) {
+            const int start = above ? 960 - pos : pos;
+            sparse.ingest(list.crop({0, start, width, start + 320}));
+        }
+        const auto before = sparse.finish();
+        require(sparse.preview(0, 0).has_gap && before.height() == 1202, "retain both parts of a sparse list");
+        const int pos = above ? 520 : 440;
+        auto bridge = list.crop({0, pos, width, pos + 320});
+        auto conflict = bridge;
+        for (int y = 0; y < 10; ++y) std::fill_n(conflict.row((above ? 15 : 215) + y) + 78, 160, 0xff555555);
+        sparse.ingest(std::move(conflict));
+        require(equal(before, sparse.finish()), "a changed line in the sparse overlap blocks the whole bridge");
+        sparse.ingest(std::move(bridge));
+        require(equal(list, sparse.finish()), "a narrow list bridges through both short overlaps");
+    }
+
+    ScrollStitcher periodic;
+    for (int x : {0, 60, 120}) periodic.ingest(page.crop({0, x, width, x + 260}));
+    const auto known = periodic.finish();
+    for (int shift : {0, 70, 145, 230}) {
+        Image repeated(width, 260);
+        for (int y = 0; y < 260; ++y) std::copy_n(page.row(820 + (y + shift) % 40), width, repeated.row(y));
+        periodic.ingest(std::move(repeated));
+    }
+    require(!periodic.preview(0, 0).has_gap && equal(known, periodic.finish()), "repeating rows cannot create a second section");
+}

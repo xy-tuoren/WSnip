@@ -49,6 +49,7 @@ add_library(wsnip_core STATIC
     src/core/scroll_auto_pilot.cpp
     src/core/scroll_capture_activity.cpp
     src/core/scroll_context.cpp
+    src/core/scroll_fragment.cpp
     src/core/scroll_gutters.cpp
     src/core/scroll_match.cpp
     src/core/scroll_overlays.cpp
@@ -290,6 +291,8 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipWheelDirectionDesktopTests PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipEdgeFlingDesktopTests COMMAND WSnipScrollDesktopTests --edge-fling)
     set_tests_properties(WSnipEdgeFlingDesktopTests PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
+    add_test(NAME WSnipSplitPageDesktopTests COMMAND WSnipScrollDesktopTests --split-page)
+    set_tests_properties(WSnipSplitPageDesktopTests PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipColumnEndsDesktopTests COMMAND WSnipScrollDesktopTests --column-ends)
     set_tests_properties(WSnipColumnEndsDesktopTests PROPERTIES TIMEOUT 55 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipPageEndsDesktopTests COMMAND WSnipScrollDesktopTests --page-ends)
