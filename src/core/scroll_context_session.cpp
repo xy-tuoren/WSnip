@@ -205,7 +205,14 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
     if (proposed && !fixed_.top && !fixed_.bottom && (insets.left || insets.right))
         conflicting |= scroll_detail::context_rejects_step(anchor, band, *proposed, prior, lost_.has_value(), insets);
 
-    const auto motion = scroll_detail::measure_motion(anchor.image, band, anchor.selection, proposed.value_or(0));
+    auto motion = scroll_detail::measure_motion(anchor.image, band, anchor.selection, proposed.value_or(0));
+    if (!motion.dy && !proposed && prior && !initial && !fragment_ && floating_overlays_.empty() &&
+        prior->selection == context_->selection && prior->image.bounds() == context_->image.bounds() &&
+        position_ - prior->position == motion_ && position_ == (motion_ > 0 ? span_.last : span_.first)) {
+        motion.dy = scroll_detail::continued_margin_step(prior->view(band.source_band()).image, anchor.image, band,
+                                                        motion_, insets);
+        motion.tracked_margin = motion.dy.has_value();
+    }
     if (proposed) {
         if (motion.dy && *motion.dy != *proposed && (motion.touches_selection || !motion.proposed_supported))
             conflicting = true;

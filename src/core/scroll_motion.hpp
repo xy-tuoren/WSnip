@@ -10,8 +10,19 @@ struct MotionEvidence {
     std::optional<int> dy;
     bool touches_selection{};
     bool spans_overlap{};
+    bool spans_article{}; // Unique central strokes at multiple heights, away from the screen edges.
     bool proposed_supported{};
+    bool tracked_margin{}; // Three views, same moving strokes. Requires an exact overlap.
 };
+
+std::optional<int> continued_margin_step(const ContextRows& prior, const ContextRows& anchor,
+                                         const ContextRows& incoming, int previous_step, PanelInsets panels);
+
+// A single changing illustration can interrupt an otherwise exact overlap.
+// Require moving text beside the illustration, in addition to window-wide evidence.
+bool follows_illustration(const ContextRows& upper, const ContextRows& lower, Rect overlap, int distance);
+
+bool distinct_moving_rows(const ContextRows& upper, const ContextRows& lower, Rect overlap, int distance);
 
 bool exact_translation(const ContextRows& anchor, const ContextRows& incoming, Rect selected, int step);
 

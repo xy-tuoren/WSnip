@@ -66,14 +66,25 @@ void add(std::vector<Pair>& table, uint64_t key, int y, bool first) {
 struct Support {
     int count{}, inside{}, central{}, first{}, last{};
     std::array<int, bands> votes{};
+    std::array<uint8_t, 4> center{};
 
-    void observe(int a, int b, int lane, Rect selected) {
+    void observe(int a, int b, int lane, Rect selected, int height) {
         first = count ? std::min(first, a) : a;
         last = std::max(last, a);
         ++votes[lane];
         ++count;
         central += lane >= bands / 4 && lane < bands * 3 / 4;
+        if (lane >= bands * 3 / 8 && lane < bands * 5 / 8) {
+            auto& hits = center[std::min(a, b) * 4 / (height - std::abs(a - b))];
+            if (hits < 8) ++hits;
+        }
         inside += (selected.top <= a && a < selected.bottom) || (selected.top <= b && b < selected.bottom);
+    }
+
+    bool article_moves() const {
+        // Two scrolling directories and a collapsing title can agree on
+        // their own displacement while the entire article has changed.
+        return (center[1] >= 8 || center[2] >= 8) && std::count(center.begin(), center.end(), 8) >= 2;
     }
 
     bool both_sides(int overlap) const {
@@ -123,10 +134,135 @@ std::vector<uint64_t> transitions(int w, int count, Row row_at) {
     return keys;
 }
 
+// Each key must occur only once in each view. Count only marks that
+// independently witness this displacement, distributed along the whole cut.
+bool moving_strip(const ContextRows& upper, const ContextRows& lower, Rect strip, Rect patch, int distance) {
+    if (strip.width() < std::max(16, upper.width() / 64)) return false;
+    const auto a = context_landmarks(upper, strip), b = context_landmarks(lower, strip);
+    std::vector<Pair> table(std::bit_ceil(static_cast<unsigned>(upper.height()) * 4));
+    for (int y = 1; y < upper.height(); ++y) {
+        add(table, a[y], y, true);
+        add(table, b[y], y, false);
+    }
+    int matches = 0, alongside = 0, first = strip.bottom, last = strip.top;
+    for (const auto& mark : table) {
+        if (mark.a < strip.top || mark.a >= strip.bottom || mark.b <= 0 || mark.a - mark.b != distance) continue;
+        ++matches;
+        alongside += mark.a >= patch.top && mark.a < patch.bottom;
+        first = std::min(first, mark.a);
+        last = std::max(last, mark.a);
+    }
+    return matches >= std::max(10, strip.height() / 6) && alongside >= std::max(3, patch.height() / 6) &&
+        first < strip.top + strip.height() / 4 && last >= strip.bottom - strip.height() / 4;
+}
+
 int step_limit(int height) {
     return std::min(height - min_displacement_overlap, height * 2 / 3);
 }
 } // namespace
+
+// Some pages have long blank stretches next to a narrow moving column.
+// A column cannot start a capture. It must have traveled with the article
+// in the preceding step, using the same physical columns in all three views.
+std::optional<int> continued_margin_step(const ContextRows& prior, const ContextRows& anchor,
+                                         const ContextRows& incoming, int previous_step, PanelInsets panels) {
+    const int w = anchor.width(), h = anchor.height();
+    if (prior.bounds() != anchor.bounds() || incoming.bounds() != anchor.bounds() || h < 240 ||
+        h > ContextKeyCache::max_rows || w < 160 || !previous_step || previous_step <= -h || previous_step >= h) return {};
+    const int left = panels.left, right = w - panels.right;
+    if (left < 0 || right > w || (right - left) * 2 <= w) return {};
+    const int width = std::min((right - left) / 4, std::max(64, w / 9));
+    std::vector<Pair> table(std::bit_ceil(static_cast<unsigned>(h) * 4));
+    struct Count { int hits{}, first{}, last{}; };
+    std::vector<Count> votes(2 * h - 1);
+    const auto dominant = [&](const auto& a, const auto& b) -> std::optional<int> {
+        std::fill(table.begin(), table.end(), Pair{});
+        std::fill(votes.begin(), votes.end(), Count{});
+        for (int y = 1; y < h; ++y) {
+            add(table, a[y], y, true);
+            add(table, b[y], y, false);
+        }
+        for (const auto& mark : table) {
+            if (mark.a <= 0 || mark.b <= 0) continue;
+            auto& v = votes[h - 1 + mark.a - mark.b];
+            v.first = v.hits ? std::min(v.first, mark.a) : mark.a;
+            v.last = std::max(v.last, mark.a);
+            ++v.hits;
+        }
+        const auto best = std::max_element(votes.begin(), votes.end(), [](Count lhs, Count rhs) { return lhs.hits < rhs.hits; });
+        const int dy = static_cast<int>(best - votes.begin()) - h + 1;
+        const int length = h - std::abs(dy), top = std::max(0, dy);
+        if (!dy || best->hits < std::max(20, length / 6) || best->first >= top + length / 3 ||
+            best->last < top + 2 * length / 3) return {};
+        for (auto it = votes.begin(); it != votes.end(); ++it)
+            if (it != best && it->hits * 4 >= best->hits) return {};
+        return dy;
+    };
+    std::optional<int> step;
+    for (int x : {left, right - width}) {
+        const Rect strip{x, 0, x + width, h};
+        const auto reference = context_landmarks(anchor, strip);
+        const auto dy = dominant(reference, context_landmarks(incoming, strip));
+        if (!dy || dominant(context_landmarks(prior, strip), reference) != previous_step) continue;
+        if ((*dy > 0) != (previous_step > 0) || (step && step != dy)) return {};
+        step = dy;
+    }
+    return step;
+}
+
+bool distinct_moving_rows(const ContextRows& upper, const ContextRows& lower, Rect overlap, int distance) {
+    // The caller has checked every pixel. These keys distinguish blank
+    // surroundings with a moving margin from a repeated blank viewport.
+    if (upper.bounds() != lower.bounds() || overlap.height() < 48 || upper.height() > ContextKeyCache::max_rows ||
+        distance <= 0 || overlap.top < distance || intersect(overlap, upper.bounds()) != overlap) return false;
+    // Fine detail near one edge can be lost at the sampling stride of a
+    // wide page. Keep the unbroken row check and inspect both outer bands.
+    const int width = overlap.width() / 4;
+    return moving_strip(upper, lower, {overlap.left, overlap.top, overlap.left + width, overlap.bottom}, overlap, distance) ||
+           moving_strip(upper, lower, {overlap.right - width, overlap.top, overlap.right, overlap.bottom}, overlap, distance);
+}
+
+bool follows_illustration(const ContextRows& upper, const ContextRows& lower, Rect overlap, int distance) {
+    if (upper.bounds() != lower.bounds() || upper.height() > ContextKeyCache::max_rows ||
+        overlap.height() < 48 || overlap.width() < 96 || distance <= 0 || overlap.top < distance ||
+        intersect(overlap, upper.bounds()) != overlap) return false;
+    Rect patch{overlap.right, overlap.bottom, overlap.left, overlap.top};
+    const int minimum = std::max(24, overlap.width() / 8);
+    const auto bytes = static_cast<size_t>(overlap.width()) * sizeof(uint32_t);
+    for (int y = overlap.top; y < overlap.bottom; ++y) {
+        const auto* a = upper.row(y);
+        const auto* b = lower.row(y - distance);
+        if (!std::memcmp(a + overlap.left, b + overlap.left, bytes)) continue;
+        // Refuse scattered edits, including a conflicting text pixel outside
+        // the rectangle. Every pixel in either remaining side strip matches.
+        if (!patch.empty() && patch.bottom != y) return false;
+        int left = overlap.left, right = overlap.right;
+        while (a[left] == b[left]) ++left;
+        while (a[right - 1] == b[right - 1]) --right;
+        if (right - left < minimum) return false;
+        // Do not stretch a box around an unrelated glyph beside a picture.
+        // Check a short run on each edge, then sample across its interior.
+        const int edge = std::clamp((right - left) / 32, 3, 8);
+        for (int i = 1; i < edge; ++i)
+            if (a[left + i] == b[left + i] || a[right - i - 1] == b[right - i - 1]) return false;
+        patch.left = std::min(patch.left, left);
+        patch.right = std::max(patch.right, right);
+        if (patch.left - overlap.left < 16 && overlap.right - patch.right < 16) return false;
+        patch.top = std::min(patch.top, y);
+        patch.bottom = y + 1;
+        int changed = 0, gap = 0;
+        for (int i = 0; i < 16; ++i) {
+            const int x = left + (2 * i + 1) * (right - left) / 32;
+            gap = a[x] == b[x] ? gap + 1 : 0;
+            if (gap >= 4) return false;
+            changed += gap == 0;
+        }
+        if (changed < 8) return false;
+    }
+    if (patch.height() < 8) return false;
+    return moving_strip(upper, lower, {overlap.left, overlap.top, patch.left, overlap.bottom}, patch, distance) ||
+           moving_strip(upper, lower, {patch.right, overlap.top, overlap.right, overlap.bottom}, patch, distance);
+}
 
 // A previous wheel step is a cheap hypothesis for steady motion. Compare
 // every pixel before reusing any fingerprints. Two well-separated rows in
@@ -201,7 +337,7 @@ MotionEvidence measure_motion(const ContextRows& anchor, const ContextRows& inco
         }
         for (const auto& item : table) {
             if (item.a <= 0 || item.b <= 0 || item.a == item.b) continue;
-            evidence[h - 1 + item.a - item.b].observe(item.a, item.b, lane, selected);
+            evidence[h - 1 + item.a - item.b].observe(item.a, item.b, lane, selected, h);
         }
     }
     // A title bar can move part of the way while the article keeps going.
@@ -225,6 +361,7 @@ MotionEvidence measure_motion(const ContextRows& anchor, const ContextRows& inco
     if (best && lookup(best).central > lookup(second).central * 2) {
         result.dy = best;
         result.touches_selection = lookup(best).inside >= 4;
+        result.spans_article = lookup(best).article_moves();
         const int overlap = h - std::abs(best);
         const int top = std::max(0, best);
         result.spans_overlap = lookup(best).first < top + overlap / 3 &&

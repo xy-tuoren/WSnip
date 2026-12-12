@@ -301,6 +301,32 @@ Image context_gap(const ContextRows& anchor, const ContextRows& incoming, Rect b
     return gap;
 }
 
+// A translucent toolbar can change on every scroll. A narrow stationary
+// divider across the window still separates it from the article. Only look
+// outside the selection and require different colors on both sides of the
+// line in both frames. Never cut at an ordinary paragraph's blank row.
+int outer_divider(const ContextRows& a, const ContextRows& b, int available, bool bottom) {
+    const int w = a.width(), h = a.height();
+    const auto row = [=](int i) { return bottom ? h - 1 - i : i; };
+    for (int i = std::min(available, h / 4) - 1; i >= 1; --i) {
+        const int y = row(i), inside = row(i + 1);
+        const auto* edge = a.row(y);
+        const auto color = edge[w / 2];
+        if (b.row(y)[w / 2] != color || a.row(inside)[w / 2] == color || b.row(inside)[w / 2] == color) continue;
+        int j = i - 1;
+        while (j > 0 && j > i - 4 && a.row(row(j))[w / 2] == color && b.row(row(j))[w / 2] == color) --j;
+        const int outside = row(j);
+        if (a.row(outside)[w / 2] == color || b.row(outside)[w / 2] == color) continue;
+        if (!std::equal(edge, edge + w, b.row(y))) continue;
+        int separated = 0;
+        for (int x = 0; x < w; ++x)
+            separated += edge[x] == color && a.row(inside)[x] != color && b.row(inside)[x] != color &&
+                         a.row(outside)[x] != color && b.row(outside)[x] != color;
+        if (separated * 5 >= w * 4) return i + 1;
+    }
+    return 0;
+}
+
 enum class ContextAgreement { Unclear, Agrees, Conflicts };
 
 ContextAgreement check_context_overlap(const ContextRows& earlier, const ContextRows& later, Rect body, Rect visible,
@@ -437,7 +463,13 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
     body.top += fixed.top;
     body.bottom -= fixed.bottom;
     if (body.height() < 48 || h - body.height() < 48 || !distance || distance >= h) return {};
-    const int first = fixed.top ? body.top : 0, last = fixed.bottom ? body.bottom : h;
+    int first = fixed.top ? body.top : 0, last = fixed.bottom ? body.bottom : h;
+    const bool supported = motion.spans_overlap || motion.tracked_margin;
+    if (supported) {
+        if (!fixed.top && body.top - distance < h / 4) first = outer_divider(anchor, incoming, body.top, false);
+        if (!fixed.bottom && h - body.bottom - distance < h / 4)
+            last -= outer_divider(anchor, incoming, h - body.bottom, true);
+    }
     int begin = std::max(first + distance, body.top);
     int end = std::min(last, body.bottom + distance);
     if (end - begin < 32) return {};
@@ -445,7 +477,7 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
     if (disjoint) {
         if (!motion.spans_overlap || end - begin < std::max(64, h / 4)) return {};
     } else {
-        if (!motion.touches_selection) return {};
+        if (!motion.touches_selection && !supported) return {};
         // If one selection has left the overlap, the other alone does
         // not verify its surroundings. Include the adjacent context too.
         if (begin >= body.bottom) end += 48;
@@ -463,13 +495,17 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
     };
     PanelInsets panels;
     PanelColors background{};
+    bool witnessed = disjoint || motion.touches_selection;
     if (known.left || known.right || !matches(0, w)) {
         // Only pixels between the horizontal bars can belong to a directory.
         // Require that full strip to be stationary, including the join.
         const int top = std::min(body.top, begin - distance), bottom = std::max(body.bottom, end);
         const auto left = fixed_directory(anchor, incoming, body, top, bottom, known.left, false, &background[0]);
         const auto right = fixed_directory(anchor, incoming, body, top, bottom, known.right, true, &background[1]);
-        if (!left || !right || (!*left && !*right) || (*left + *right) * 2 >= w || !matches(*left, w - *right)) return {};
+        if (!left || !right || (*left + *right) * 2 >= w) return {};
+        const bool exact = matches(*left, w - *right);
+        if (!exact && (!motion.spans_overlap || !motion.spans_article ||
+            !follows_illustration(upper, lower, {*left, begin, w - *right, end}, distance))) return {};
         // A line of text can look like a header when the first step is small.
         // A bar which repainted (e.g. a translucent toolbar) still needs a
         // visible divider in both views. Its edge must not move with the text.
@@ -496,10 +532,13 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
             int changes = 0;
             for (int y = begin; y < end && changes < 4; ++y)
                 changes += std::memcmp(upper.row(y) + x, lower.row(y) + x, static_cast<size_t>(quarter) * sizeof(uint32_t)) != 0;
-            if (changes < 4) return {};
+            if (changes < 4) witnessed = false;
         }
+        if (!exact) witnessed = true; // Independent moving rows were confirmed beside the illustration.
         panels = {*left, *right};
     }
+    if (!witnessed && (!supported ||
+        !distinct_moving_rows(upper, lower, {panels.left, begin, w - panels.right, end}, distance))) return {};
     ContextTravel result{dy, panels, context_gap(anchor, incoming, body, dy, last), {}};
     result.background = background;
     return result;

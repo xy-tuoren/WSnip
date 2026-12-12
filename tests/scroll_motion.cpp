@@ -280,6 +280,153 @@ void directory_beside_blank_rows() {
               "keep all document rows behind the apparent header");
 }
 
+void animated_article() {
+    constexpr int w = 384, h = 620, distance = 196;
+    constexpr Rect crop{0, 260, w, 380}, video{48, 310, w - 16, 460};
+    const auto page = test_texture(w, h + distance);
+    const auto frame = [&](int position, int phase, bool repeated) {
+        auto image = page.crop({0, position, w, position + h});
+        if (repeated) for (int y = 0; y < h; ++y) {
+            const auto row = page.row((y + position) % 18);
+            std::copy_n(row, video.left, image.row(y));
+            std::copy_n(row + video.right, w - video.right, image.row(y) + video.right);
+        }
+        for (int y = video.top; y < video.bottom; ++y)
+            std::fill_n(image.row(y - position) + video.left, video.width(), phase ? 0xff309977u : 0xff704bbau);
+        return image;
+    };
+    for (bool reverse : {false, true}) for (int fault : {0, 1, 2, 3, 4, 5, 6}) {
+        auto early = frame(0, 0, fault == 1);
+        auto late = frame(distance, 1, fault == 1);
+        if (fault == 2) late.row(video.top - distance - 8)[12] ^= 1u;
+        if (fault == 3) late.row(video.bottom - distance + 10)[w / 2] ^= 1u;
+        if (fault == 4) late.row(video.bottom - distance - 10)[w - 3] ^= 1u;
+        if (fault == 5) std::fill_n(late.row(video.bottom - distance - 10) + w - 4, 2, 0xff181818u);
+        if (fault == 6) {
+            for (int y = video.top; y < video.bottom; ++y)
+                std::fill_n(late.row(y - distance) + 150, 110, 0xff704bbau);
+        }
+        ScrollStitcher stitch;
+        stitch.ingest_capture(reverse ? late : early, crop);
+        const auto step = stitch.ingest_capture(reverse ? early : late, crop);
+        if (fault) {
+            check(step == ScrollStep::LostOverlap && !stitch.can_undo(),
+                  "repeated side text or a conflict outside a changing illustration cannot establish a join");
+            continue;
+        }
+        check(step == ScrollStep::Extended && stitch.position() == (reverse ? -distance : distance),
+              "independent strokes beside a playing illustration confirm the article's displacement");
+        const auto output = stitch.finish();
+        check(output.height() == crop.height() + distance, "a changing illustration never adds its own height");
+        for (int y = 0; y < output.height(); ++y) {
+            const int original = crop.top + y;
+            const auto expected = page.row(original);
+            const bool moving_picture = original >= video.top && original < video.bottom;
+            const int keep = moving_picture ? video.left : w;
+            check(std::equal(output.row(y), output.row(y) + keep, expected) &&
+                  std::equal(output.row(y) + video.right, output.row(y) + w, expected + video.right),
+                  "all text outside the animation stays at its document row");
+        }
+    }
+    auto early = page.crop({0, 0, w, h}), late = early;
+    for (int y = 100; y < 400; ++y)
+        std::copy_n(early.row(y + distance) + video.left, video.width(), late.row(y) + video.left);
+    ScrollStitcher animation;
+    animation.ingest_capture(early, crop);
+    animation.ingest_capture(late, crop);
+    check(animation.position() == 0 && !animation.can_undo(), "a playing illustration cannot move a stationary page");
+}
+
+void independent_sidebar_motion() {
+    using namespace scroll_detail;
+    constexpr int w = 384, h = 620, toolbar = 82, slow = 72;
+    const Rect selected{0, 390, w, 515};
+    const auto master = test_texture(w, h + slow);
+    const auto first = master.crop({0, 0, w, h});
+    auto next = master.crop({0, slow, w, h + slow});
+    for (int y = toolbar; y < h; ++y)
+        std::fill_n(next.row(y) + w / 4, w / 2, 0xff303030u);
+    const auto motion = measure_motion(first, next, selected);
+    check(motion.dy == slow && motion.spans_overlap && !motion.spans_article,
+          "moving sidebars and a collapsing title need independent evidence from the article");
+    ContextSample original{first, selected};
+    check(!measured_travel(original.view(), next, motion, {}, {}),
+          "a completely replaced article cannot be treated as an animation between directories");
+    ScrollStitcher stitch;
+    stitch.ingest_capture(first, selected);
+    stitch.ingest_capture(next, selected);
+    check(!stitch.can_undo() && stitch.position() == 0, "do not move a lost page to the new sidebar position");
+}
+
+void moving_margin_over_whitespace() {
+    using namespace scroll_detail;
+    constexpr int w = 420, h = 520, first = 112, next = 132;
+    const auto page = test_texture(w, h + first + next);
+    const auto make = [&](int step, int other, bool repeated) {
+        Image frame(w, h, 0xfffafafau);
+        for (int y = 0; y < h; ++y) {
+            const int row = repeated ? (y + step) % 21 : y + step;
+            std::copy_n(page.row(row) + 52, 40, frame.row(y) + 52);
+            if (other >= 0) std::copy_n(page.row(other + y) + w - 90, 38, frame.row(y) + w - 90);
+        }
+        return frame;
+    };
+    for (const int problem : {0, 1, 2, 3}) {
+        const auto a = make(0, problem == 2 ? 0 : -1, problem == 3);
+        const auto b = make(problem == 1 ? 0 : first, problem == 2 ? first : -1, problem == 3);
+        const auto c = make(first + next, problem == 2 ? first + 48 : -1, problem == 3);
+        const auto proposal = continued_margin_step(a, b, c, first, {48, 48});
+        if (problem) check(!proposal, "a new or repeating margin, or two different speeds, cannot cross blank text");
+        else {
+            check(proposal == next, "a column verified in both steps can propose a jump over blank text");
+            check(!continued_margin_step(b, c, a, next, {48, 48}), "margin continuity does not decide a reversal");
+            auto stationary = b, scrolling = c;
+            for (int y = 0; y < h; ++y) {
+                std::copy_n(page.row(y) + 120, 196, stationary.row(y) + 120);
+                std::copy_n(page.row(y) + 120, 196, scrolling.row(y) + 120);
+            }
+            MotionEvidence motion;
+            motion.dy = continued_margin_step(a, stationary, scrolling, first, {48, 48});
+            motion.tracked_margin = true;
+            ContextSample sample{stationary, {0, 168, w, 340}};
+            check(motion.dy == next && !measured_travel(sample.view(), scrolling, motion, {48, 48}, {}),
+                  "even a previously verified moving margin cannot drag stationary text");
+        }
+    }
+}
+
+void divider_outside_crop() {
+    constexpr int w = 320, h = 520, step = 244;
+    const auto page = test_texture(w, h + step);
+    for (const int bar : {2, 46}) for (const bool top : {true, false}) {
+        const Rect selected = top ? Rect{0, 58, w, 148} : Rect{0, h - 148, w, h - 58};
+        const auto frame = [&](int offset, bool conflict) {
+            auto image = page.crop({0, offset, w, h + offset});
+            for (int i = 0; i < bar; ++i) {
+                auto* row = image.row(top ? i : h - 1 - i);
+                const auto color = i == bar - 1 ? 0xff888888u : offset ? 0xff101010u : 0xff202020u;
+                std::fill_n(row, w, color);
+                if (conflict && i == bar - 1) row[13] ^= 0x11u;
+            }
+            return image;
+        };
+        for (bool mismatch : {false, true}) {
+            ScrollStitcher stitch;
+            stitch.ingest_capture(frame(0, false), selected);
+            const auto step_result = stitch.ingest_capture(frame(step, mismatch), selected);
+            if (mismatch) {
+                check(step_result == ScrollStep::LostOverlap && !stitch.can_undo(),
+                      "a moving or incomplete divider cannot excuse a conflicting outer strip");
+                continue;
+            }
+            const auto result = stitch.finish(), wanted = page.crop({0, selected.top, w, selected.bottom + step});
+            check(step_result == ScrollStep::Extended && result.bounds() == wanted.bounds() &&
+                  std::equal(result.pixels().begin(), result.pixels().end(), wanted.pixels().begin()),
+                  "a fixed divider keeps a translucent toolbar outside the verified article");
+        }
+    }
+}
+
 void repeated_ink() {
     using namespace scroll_detail;
     for (int w : {32, 137, 256, 385}) {
@@ -350,6 +497,10 @@ void verify_scroll_motion() {
     bars_with_directories();
     button_across_directory();
     directory_beside_blank_rows();
+    animated_article();
+    independent_sidebar_motion();
+    moving_margin_over_whitespace();
+    divider_outside_crop();
     repeated_ink();
     context_keys();
 }
