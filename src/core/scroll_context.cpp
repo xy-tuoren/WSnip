@@ -82,10 +82,12 @@ std::optional<uint32_t> exposed_background(const ContextRows& anchor, Rect area,
     return color;
 }
 
+} // namespace
+
 // Navigation can share the article's background and have no vertical rule.
 // Prefer the rule when visible. Otherwise keep only the proven stationary band.
 std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows& incoming, Rect selected,
-                                   int top, int end, int known, bool right, std::optional<uint32_t>* background = nullptr) {
+                                   int top, int end, int known, bool right, std::optional<uint32_t>* background) {
     const int w = anchor.width();
     if (known < 0 || known > w * 2 / 5) return {};
     int still = stationary_width(anchor, incoming, top, end, known ? known : w * 2 / 5, right);
@@ -115,8 +117,6 @@ std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows&
     if (!visible_panel_background(anchor.source, area, panel_background(anchor.source, area))) return {};
     return still;
 }
-
-} // namespace
 
 // When a label is wider outside the crop, the gap between two selections
 // can contain strokes the user never selected. Only extend a known side

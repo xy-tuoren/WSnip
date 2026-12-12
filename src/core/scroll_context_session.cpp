@@ -347,6 +347,14 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
                                                         motion_, insets);
         motion.tracked_margin = motion.dy.has_value();
     }
+    const auto shaded = [&]() -> std::optional<scroll_detail::ContextBarTravel> {
+        if (fixed_.top || fixed_.bottom || position_ != span_.last || previous_is_reconstructed_ || fragment_ ||
+            !floating_overlays_.empty() || !obscured_.empty() || (proposed && proposed != motion.dy) ||
+            (!initial && !insets.left && !insets.right)) return {};
+        if (auto travel = scroll_detail::shaded_panel_travel(anchor, band, motion, insets))
+            return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
+        return {};
+    };
     if (proposed) {
         if (motion.dy && *motion.dy != *proposed && (motion.touches_selection || !motion.proposed_supported))
             conflicting = true;
@@ -355,7 +363,10 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
         // Prefer a fully verified, untrimmed body to that first estimate.
         const bool check_bar = initial && (next->panels[0] || next->panels[1]) &&
             (next->fixed.top || next->fixed.bottom) && motion.dy == proposed;
-        if (!conflicting && !check_bar) return {};
+        if (!conflicting && !check_bar) {
+            if (next->panels[0] || next->panels[1]) return shaded();
+            return {};
+        }
     }
     if (!motion.dy || !floating_overlays_.empty() || fragment_length()) return {};
     if (!initial && !fixed_.top && !fixed_.bottom && motion.spans_article && motion.spans_overlap && !fragment_) {
@@ -373,6 +384,7 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
         return {};
     };
     if (auto travel = verify(fixed_)) return travel;
+    if (auto travel = shaded()) return travel;
     if (!initial && !fixed_.top && !fixed_.bottom && !fragment_ && !previous_is_reconstructed_ &&
         position_ == (*motion.dy > 0 ? span_.last : span_.first)) {
         std::optional<scroll_detail::ContextTravel> travel;

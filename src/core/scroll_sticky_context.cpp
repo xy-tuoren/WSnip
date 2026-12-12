@@ -382,12 +382,17 @@ std::optional<Shift> measure(const ContextRows& a, const ContextRows& b, Rect se
     if (!panel(0, left) || !panel(right, w)) return {};
     // Check moving detail on both sides of the body. A local animation in a
     // central card cannot establish the motion of a page surrounding it.
-    const int third = (right - left) / 3;
-    if (displacement(a, b, left, left + third, first_row, 8) != step ||
-        displacement(a, b, right - third, right, first_row, 8) != step) return {};
+    if (!scroll_detail::moving_article_sides(a, b, left, right, first_row, *step, 8)) return {};
     return Shift{*step, distance + (top + bottom) / 2, {left, w - right}};
 }
 } // namespace
+
+bool scroll_detail::moving_article_sides(const ContextRows& a, const ContextRows& b, int left, int right, int top,
+                                         int dy, int minimum) {
+    const int third = (right - left) / 3;
+    return displacement(a, b, left, left + third, top, minimum) == dy &&
+           displacement(a, b, right - third, right, top, minimum) == dy;
+}
 
 // A rounded corner just outside the incoming selection can change its
 // rasterization. Protect every selected row and its two adjacent rows.
@@ -441,9 +446,7 @@ std::optional<scroll_detail::Match> scroll_detail::sticking_header_match(
     if (left < w / 12 || right > w - w / 12) return {};
     if (!same_directory(a, b, {0, top, left, h - *rail}, *rail) ||
         !same_directory(a, b, {right, top, usable, h - *rail}, *rail)) return {};
-    const int third = (right - left) / 3;
-    if (displacement(a, b, left, left + third, top) != step ||
-        displacement(a, b, right - third, right, top) != step) return {};
+    if (!moving_article_sides(a, b, left, right, top, *step)) return {};
     const int incoming = std::max(0, top - selected.top);
     if (selected != a.bounds()) {
         const Rect overlap{left, selected.top + incoming + *step, right, selected.bottom};

@@ -80,6 +80,117 @@ int rule_alpha(const uint32_t* shaded, const uint32_t* clear, int width, bool wh
 }
 } // namespace
 
+namespace {
+// Text under a browser compositing layer can be rounded in either
+// direction. Each changed sample must still sit on the same sharp edge.
+// A single stray pixel or a different flat fill cannot establish this.
+struct EdgeRounding {
+    int lighter{}, darker{}, rows{}, last{-1};
+
+    bool observe(const ContextRows& a, const ContextRows& b, Rect article, int dy, int x, int y) {
+        const auto before = a.row(y + dy)[x], after = b.row(y)[x];
+        if ((before ^ after) & 0xff000000u) return false;
+        const auto channel = [](uint32_t value, int shift) { return static_cast<int>((value >> shift) & 255u); };
+        for (int bit : {0, 8, 16})
+            if (std::abs(channel(before, bit) - channel(after, bit)) > 1) return false;
+        for (int v = y - 1; v <= y + 1; ++v) for (int u = x - 1; u <= x + 1; ++u) {
+            if (!article.contains({u, v})) continue;
+            const auto neighbor = a.row(v + dy)[u], other = b.row(v)[u];
+            for (int bit : {0, 8, 16}) {
+                const int contrast = channel(before, bit) - channel(neighbor, bit);
+                if (std::abs(contrast) < 24 || std::abs(channel(neighbor, bit) - channel(other, bit)) > 2) continue;
+                if (before < after) ++lighter; else ++darker;
+                rows += y != last;
+                last = y;
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+// A translucent shadow covers the first selected lines. The article and
+// its directory have different reference rows. Both must remain recognizable
+// under one faint tint, which must spread across the article and then fade.
+bool shaded_prefix(const ContextRows& a, const ContextRows& b, Rect area, int dy, EdgeRounding& ink) {
+    int direction = 0, run = 0, broad = 0;
+    for (int y = area.top; y < area.bottom; ++y) {
+        const auto* clear = a.row(y + dy);
+        const auto* now = b.row(y);
+        const int limit = (y - area.top) * 2 < area.height() ? 16 : 3;
+        int changed = 0;
+        for (int x = 0; x < a.width(); ++x) {
+            const bool article = x >= area.left && x < area.right;
+            const auto pixel = article ? clear[x] : a.row(y)[x];
+            if (pixel == now[x]) continue;
+            if ((pixel ^ now[x]) & 0xff000000u) return false;
+            for (int bit : {0, 8, 16}) {
+                const int diff = static_cast<int>((pixel >> bit) & 255u) - static_cast<int>((now[x] >> bit) & 255u);
+                if (!diff) continue;
+                if (!direction) direction = diff < 0 ? -1 : 1;
+                if (direction * diff > limit) return false;
+                if (direction * diff < 0) {
+                    if (!article || limit != 3 || !ink.observe(a, b, area, dy, x, y)) return false;
+                    break;
+                }
+            }
+            changed += article;
+        }
+        // For a small step the two shadows can cancel at the selection
+        // boundary. Require several adjacent tinted rows in its upper half.
+        if ((y - area.top) * 2 < area.height() && changed * 4 >= area.width() * 3)
+            broad = std::max(broad, ++run);
+        else run = 0;
+    }
+    return broad >= 3;
+}
+} // namespace
+
+std::optional<ContextTravel> shaded_panel_travel(const ContextView& prior, const ContextRows& next,
+                                                  const MotionEvidence& motion, PanelInsets known) {
+    const auto& image = prior.image;
+    const int w = image.width(), h = image.height();
+    const auto crop = prior.selection;
+    if (!motion.dy || !motion.spans_article || !motion.spans_overlap ||
+        image.bounds() != next.bounds() || w < 160 || h > ContextKeyCache::max_rows ||
+        crop.height() < 64 || crop.top < 8 || crop.bottom > h / 2 || (known.left && known.right)) return {};
+    const int dy = *motion.dy, top = crop.top + crop.height() / 4;
+    if (dy < 8 || top > h / 4 || h - dy < crop.bottom + 48) return {};
+    // Measure the side outside the shadow. It has to be stationary down
+    // to the bottom of the frame, including all rows used for the gap.
+    const auto left = fixed_directory(image, next, crop, top, h, known.left, false);
+    const auto right = fixed_directory(image, next, crop, top, h, known.right, true);
+    if (!left || !right || (*left > 0) == (*right > 0) || *left + *right < w / 12) return {};
+    const int end = w - *right;
+    EdgeRounding ink;
+    if (!shaded_prefix(image, next, {*left, crop.top, end, top}, dy, ink)) return {};
+    // No output row comes from below the incoming selection. Check the
+    // visible join plus another 48 rows before using the wider context for
+    // column votes. A nearly blank selection requires the entire overlap.
+    if (!motion.touches_selection && !known.left && !known.right) return {};
+    const int bottom = motion.touches_selection ? crop.bottom + 48 : h - dy;
+    const Rect article{*left, top, end, bottom};
+    const bool allow_rounding = motion.touches_selection && (known.left || known.right);
+    const int limit = article.width() * article.height() / 64;
+    for (int y = top; y < bottom; ++y) {
+        const auto* old = image.row(y + dy);
+        const auto* row = next.row(y);
+        if (std::equal(old + *left, old + end, row + *left)) continue;
+        if (!allow_rounding) return {};
+        for (int x = *left; x < end; ++x) {
+            if (old[x] == row[x]) continue;
+            if (ink.lighter + ink.darker >= limit || !ink.observe(image, next, article, dy, x, y)) return {};
+        }
+    }
+    const Rect overlap{*left, top + dy, end, crop.bottom + 48 + dy};
+    if (ink.rows && (ink.lighter < 8 || ink.darker < 8 || ink.rows < 4)) return {};
+    if (!distinct_moving_rows(image, next, overlap, dy) &&
+        !moving_article_sides(image, next, *left, end, top, dy)) return {};
+    ContextTravel result{dy, {*left, *right}, {}, Image(w, dy)};
+    append_below_header(result.extension, 0, image, next, crop, top, dy);
+    return result;
+}
+
 // A title can pin after the first screen of an article. Its text need
 // not reach the last row. Only extend a confirmed edge after checking
 // the entire shared body below the unchanged strip.

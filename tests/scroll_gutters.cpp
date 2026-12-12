@@ -99,6 +99,116 @@ void verify_late_header() {
     }
 }
 
+void verify_shaded_navigation() {
+    using namespace wsnip;
+    constexpr int width = 384, height = 560, jump = 232, last = 406;
+    constexpr Rect crop{0, 60, width, 174};
+    const auto paper = scroll_fixture::article(width, height + last, 2953);
+    const auto view = [&](int offset) {
+        auto image = paper.crop({0, offset, width, offset + height});
+        scroll_fixture::directories(image, true, false, 0, height, 0);
+        for (int y = 0; y < 55; ++y) {
+            auto* row = image.row(y);
+            for (int x = 0; x < width; ++x)
+                row[x] = y > 10 && y < 34 && (x + y) % 19 < 7 ? 0xff375771u : 0xffefefefu;
+        }
+        if (!offset) return image;
+        // The divider appears as the page scrolls. Its translucent shadow
+        // extends into the crop, including the top of the directory.
+        for (int y = 55; y < 72; ++y) {
+            const int shade = y == 55 ? -6 : (75 - y) / 4;
+            for (int x = 0; x < width; ++x) image.row(y)[x] -= shade * 0x010101;
+        }
+        return image;
+    };
+    // Small movements can leave the top rows unchanged. The rest of
+    // the shadow and the moving text still confirm the shorter step.
+    const auto prior = view(jump);
+    const auto travel = [&](const Image& moved, bool known = true) {
+        const auto motion = scroll_detail::measure_motion(prior, moved, crop);
+        return scroll_detail::shaded_panel_travel({prior, crop}, moved, motion,
+                                                   {known ? 63 : 0, 0});
+    };
+    auto small = view(jump + 14);
+    for (int y = crop.top; y < crop.top + 4; ++y)
+        std::copy_n(prior.row(y + 14) + 63, width - 63, small.row(y) + 63);
+    if (const auto step = travel(small); !step || step->dy != 14)
+        throw std::runtime_error("Find the shadow after a partially unchanged prefix");
+
+    // A composited text layer may round some strokes up and others down.
+    // No isolated change, one-way tint or damage to a flat fill can pass.
+    for (int fault = 0; fault <= 5; ++fault) {
+        auto moved = view(last);
+        int marks = 0;
+        for (int y = 94; y < 155; ++y) {
+            auto* row = moved.row(y);
+            for (int x = 190; x < 235; ++x) {
+                if (row[x] == 0xfff7f4e8u || row[x - 1] != 0xfff7f4e8u) continue;
+                if (fault != 1 || !marks) row[x] += fault == 2 || marks % 2 ? 1 : -1;
+                ++marks;
+                break;
+            }
+        }
+        if (marks < 20) throw std::runtime_error("Exercise independent changes across multiple text rows");
+        if (fault == 3) moved.row(136)[240] ^= 1;
+        if (fault == 4) moved.row(120)[202] ^= 2;
+        const auto joined = travel(moved, fault != 5);
+        if (bool(joined) != !fault)
+            throw std::runtime_error("Unexpected edge rounding at a shaded join " + std::to_string(fault));
+        if (!joined) continue;
+        for (int i = 0; i < joined->dy; ++i) {
+            const int y = crop.bottom + i;
+            const auto* original = y < joined->dy + crop.top + crop.height() / 4
+                ? prior.row(y) : moved.row(y - joined->dy);
+            if (!std::equal(original + 63, original + width, joined->extension.row(i) + 63))
+                throw std::runtime_error("Never synthesize an antialiased article pixel");
+        }
+    }
+
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool mirror : {false, true}) {
+        const auto orient = [&](Image image) {
+            if (mirror) image.flip_horizontal();
+            return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+        };
+        const auto expected = [&](int offset) {
+            auto image = paper.crop({0, crop.top, width, crop.bottom + offset});
+            scroll_fixture::directories(image, true, false, 0, crop.height(), crop.top);
+            return orient(std::move(image));
+        };
+        for (int fault = 0; fault <= 5; ++fault) {
+            ScrollStitcher scroll(axis, fault == 5 ? jump + crop.height() - 1 : 10000);
+            const auto push = [&](Image frame) {
+                return scroll.ingest_capture(orient(std::move(frame)), scroll_axes(crop, axis));
+            };
+            push(view(0));
+            auto moved = view(jump);
+            if (fault == 1) moved.row(122)[146] ^= 1;
+            if (fault == 2) moved.row(67)[165] = 0xff112233u;
+            if (fault == 3) moved.row(195)[14] ^= 1;
+            if (fault == 4) {
+                auto independent = view(jump - 27);
+                for (int y = 75; y < height; ++y) std::copy_n(independent.row(y) + 145, 110, moved.row(y) + 145);
+            }
+            const auto step = push(std::move(moved));
+            if (fault) {
+                if (scroll.position() || scroll.can_undo() || (fault == 5 && step != ScrollStep::Limit) ||
+                    !std::ranges::equal(scroll.finish().pixels(), expected(0).pixels()))
+                    throw std::runtime_error("Reject a disputed shaded jump or a limit " + std::to_string(fault));
+                continue;
+            }
+            if (step != ScrollStep::Extended || scroll.position() != jump ||
+                !std::ranges::equal(scroll.finish().pixels(), expected(jump).pixels()))
+                throw std::runtime_error("Use the unobscured article under the first shadow at " + std::to_string(scroll.position()));
+            if (push(view(last)) != ScrollStep::Extended || scroll.position() != last ||
+                !std::ranges::equal(scroll.finish().pixels(), expected(last).pixels()) ||
+                !std::ranges::equal(scroll.preview(width, crop.height() + last).image.pixels(), expected(last).pixels()) ||
+                !scroll.undo() || !std::ranges::equal(scroll.finish().pixels(), expected(jump).pixels()) ||
+                !scroll.undo() || !std::ranges::equal(scroll.finish().pixels(), expected(0).pixels()))
+                throw std::runtime_error("Continue and undo below a partly shaded navigation bar");
+        }
+    }
+}
+
 void verify_translucent_rule() {
     using namespace wsnip;
     constexpr int width = 384, height = 520, dy = 183, bar = 84;
@@ -218,6 +328,7 @@ void verify_margin_corners() {
 } // namespace
 
 void verify_scroll_gutters() {
+    verify_shaded_navigation();
     verify_margin_corners();
     verify_translucent_rule();
     verify_late_header();
