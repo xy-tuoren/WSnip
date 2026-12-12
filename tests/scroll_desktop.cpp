@@ -1135,6 +1135,62 @@ void run_split_page(HWND window, Article& article, Point origin, bool horizontal
                 reconnect ? "rejoined" : "split", actual.height());
 }
 
+void run_late_side(HWND window, Article& article, Point origin, int prior) {
+    constexpr Rect crop{16, 150, 304, 370};
+    const Rect selected = crop.offset(origin.x, origin.y);
+    article = {};
+    article.wheel = WheelPage::Keyboard;
+    article.horizontal = true;
+    article.scroll_end = 391;
+    article.position = 0;
+    article.pixels = transpose(scroll_fixture::article(height, width + article.scroll_end, 9876));
+    bool partial = true;
+    article.custom_frame = [&](int x) {
+        auto image = article.pixels.crop({x, 0, x + width, height});
+        // Present the 311-pixel position with its bottom four rows at
+        // 296. Hold the incomplete frame across several compositor reads.
+        if (partial && x == 311) for (int y = crop.bottom - 4; y < crop.bottom; ++y)
+            std::copy_n(article.pixels.row(y) + 296 + crop.left, crop.width(), image.row(y) + crop.left);
+        return image;
+    };
+    repaint(window);
+    point_at_article(window, selected);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, selected, prefs);
+    const auto automatic = open_capture(shot).first;
+    const auto axis = FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Vertical");
+    require(axis != nullptr, "switch to horizontal before the delayed side update");
+    SendMessageW(axis, BM_CLICK, 0, 0);
+    require(await([&] { return IsWindowEnabled(automatic); }, 4000), "lock the first horizontal viewport");
+    const auto aligned = [&](int pos) {
+        return await([&] { return shot.viewport_position() == pos; }, 1800);
+    };
+    for (int pos : {84, 164, prior}) {
+        move_to(window, article, pos, selected);
+        require(aligned(pos), "use the verified article before the split repaint");
+    }
+    move_to(window, article, 311, selected);
+    require(shot.viewport_position() == prior, "a persistent split must not overwrite the last aligned viewport");
+    partial = false;
+    repaint(window);
+    require(aligned(311), "the late side completes the same step without another wheel");
+    for (int pos : {341, 371, 391}) {
+        move_to(window, article, pos, selected);
+        require(aligned(pos), "continue past the delayed border");
+    }
+    page_key(window, article, VK_PRIOR);
+    require(article.position == 211 && aligned(211), "revisit the original rows with Page Up");
+    move_to(window, article, 187, selected);
+    require(aligned(187), "resume in the keyboard direction");
+    const auto output = pin(shot, article, selected);
+    article.custom_frame = {};
+    const auto expected = article.pixels.crop({crop.left, crop.top, crop.right + 391, crop.bottom});
+    require(output.bounds() == expected.bounds() && std::ranges::equal(output.pixels(), expected.pixels()),
+            "a late side and a keyboard reversal must preserve every article pixel");
+    std::printf("Delayed side %d -> 296 / 311: %d x %d, zero differing pixels\n", prior, output.width(), output.height());
+}
+
 void run_column_end(HWND window, Article& article, Point origin, bool left, bool automatic) {
     constexpr int rail = 32, right_rail = 36, travel = 160, body = width - rail - right_rail;
     constexpr Rect strip{118, 150, 202, 370};
@@ -1539,6 +1595,8 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--split-page") {
             for (bool horizontal : {false, true}) for (bool reconnect : {false, true})
                 run_split_page(window, article, {x, y}, horizontal, reconnect);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--late-side") {
+            for (int prior : {296, 280}) run_late_side(window, article, {x, y}, prior);
         } else if (argc == 2 && std::string_view(argv[1]) == "--column-ends") {
             for (bool left : {false, true}) run_column_end(window, article, {x, y}, left, false);
             for (bool left : {false, true}) run_column_end(window, article, {x, y}, left, true);

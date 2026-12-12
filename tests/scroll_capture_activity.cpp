@@ -349,6 +349,54 @@ void reflow_above_and_below_selection() {
     }
 }
 
+void delayed_side_after_takeover() {
+    const auto article = scroll_fixture::article(560, 711, 9876);
+    constexpr Rect strip{0, 16, 220, 304};
+    for (auto axis : {ScrollAxis::Horizontal, ScrollAxis::Vertical}) for (bool left : {false, true}) {
+        const auto orient = [axis](Image image) { return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image); };
+        const auto selection = scroll_axes(strip, axis);
+        const auto view = [&](int pos) { return article.crop({150, pos, 370, pos + 320}); };
+        for (int old : {296, 280, 264, 248}) for (int depth : {2, 4, 8}) {
+            ScrollStitcher stitch(axis);
+            for (int pos : {0, 84, 164, old})
+                stitch.observe_capture(orient(view(pos)), selection, true);
+            check(stitch.position() == old, "establish movement before the split capture");
+            auto split = view(311);
+            const auto behind = view(296);
+            const int x = left ? 0 : strip.width() - depth;
+            for (int y = strip.top; y < strip.bottom; ++y)
+                std::copy_n(behind.row(y) + x, depth, split.row(y) + x);
+            auto frame = orient(std::move(split));
+            check(stitch.needs_border_resample(frame, selection),
+                  "resample when the outer edge and article show two different scroll positions");
+            check(stitch.mixed_scroll_positions(frame, selection),
+                  "reject a surviving split even if the second capture is also late");
+            for (int pos : {311, 341, 356, 371, 391, 211, 187}) {
+                auto clean = orient(view(pos));
+                check(!stitch.mixed_scroll_positions(clean, selection), "a coherent return is immediately usable");
+                stitch.observe_capture(std::move(clean), selection, true);
+            }
+            const auto expected = orient(article.crop({150, 16, 370, 695}));
+            check(stitch.position() == 187 && same(stitch.finish(), expected),
+                  "Page Up and a restarted Auto preserve the previously exposed edge pixels");
+        }
+        // A narrow, genuine sidebar may stay in place throughout every
+        // scroll. Confirm motion in the earlier view before rejecting it.
+        ScrollStitcher fixed(axis);
+        const auto still = view(296);
+        for (int pos : {0, 84, 164, 296, 311}) {
+            auto frame = view(pos);
+            const int x = left ? 0 : strip.width() - 4;
+            for (int y = 0; y < frame.height(); ++y)
+                std::copy_n(still.row(y) + x, 4, frame.row(y) + x);
+            auto pixels = orient(std::move(frame));
+            check(!fixed.mixed_scroll_positions(pixels, selection), "a fixed sidebar is not a split repaint");
+            fixed.observe_capture(std::move(pixels), selection, true);
+        }
+        check(fixed.position() == 311, "continue past a stationary narrow strip");
+    }
+}
+
 void delayed_outline() {
     // A scrolling capture must not clip new rows to a stale
     // rectangle. Give the sampler a fresh read only when it asks for one.
@@ -516,6 +564,7 @@ void verify_scroll_capture_activity() {
     partial_border_update();
     partial_composition();
     delayed_outline();
+    delayed_side_after_takeover();
     recovered_page_edge();
     stationary_reflow();
     whole_view_edge_animation();

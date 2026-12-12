@@ -1,5 +1,6 @@
 #include "core/scroll_stitcher.hpp"
 
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -44,7 +45,83 @@ Rect changed_bounds(const Image& a, const Image& b) {
 }
 } // namespace
 
-// Desktop Duplication can present an excluded outline or one side of
+// Two different updates can both be newer than the last read. A narrow
+// strip that was previously moving with the article must not be processed
+// as a fading scrollbar if it now shows a different scroll position.
+bool ScrollStitcher::mixed_scroll_positions(const Image& frame, Rect selected) const {
+    constexpr int rim = 8;
+    if (!edge_aligned_ || !previous_ || previous_is_reconstructed_ || !context_ || !undo_context_ ||
+        fixed_.top || fixed_.bottom || fragment_ || width_ < 64 || height_ < 96 ||
+        context_->position != position_ || undo_context_->position == position_) return false;
+    const auto box = scroll_axes(selected, axis_);
+    if (box != context_->selection || box != undo_context_->selection || box.left || box.width() != width_ ||
+        box.height() != height_ || scroll_axes(frame.bounds(), axis_) != context_->image.bounds() ||
+        undo_context_->image.bounds() != context_->image.bounds()) return false;
+    const int last_step = position_ - undo_context_->position;
+    if (height_ - std::abs(last_step) < 48) return false;
+    const auto sides = panels_.repair_insets(width_, position_, position_ + height_);
+    const auto& old = previous_->image;
+    const auto pair = [](uint32_t a, uint32_t b) { return static_cast<uint64_t>(a) << 32 | b; };
+    const auto stored = [&](int x, int y) { return pair(old.row(y)[x], old.row(y)[x + 1]); };
+    const auto read = [&](int x, int y) {
+        const int at = box.top + y;
+        return axis_ == ScrollAxis::Horizontal ? pair(frame.row(x)[at], frame.row(x + 1)[at])
+                                               : pair(frame.row(at)[x], frame.row(at)[x + 1]);
+    };
+    // Each probe must identify a unique translation across the whole
+    // shared column. Bound repeated-pattern candidates on uniform pages.
+    const auto shift = [&](int x) -> std::optional<int> {
+        const int reach = (height_ - 2 * rim) / 3;
+        const int first = rim + reach, last = height_ - first;
+        int pivot = first, transitions = 0;
+        auto prior = read(x, first);
+        for (int y = first + 1; y < last; ++y) {
+            const auto p = read(x, y);
+            if (p != prior) {
+                pivot = y;
+                if (++transitions >= 6) break;
+            }
+            prior = p;
+        }
+        if (transitions < 6) return {};
+        const auto anchor = read(x, pivot);
+        const auto matches_shift = [&](int dy) {
+            const int begin = rim + std::max(0, -dy), end = height_ - rim - std::max(0, dy);
+            for (int y = begin; y < end; ++y) if (stored(x, y + dy) != read(x, y)) return false;
+            return true;
+        };
+        std::optional<int> result;
+        int attempts = 0;
+        for (int dy = -reach; dy <= reach; ++dy) {
+            if (stored(x, pivot + dy) != anchor || stored(x, pivot + dy - 1) != prior) continue;
+            if (++attempts > 24) return {};
+            if (!matches_shift(dy)) continue;
+            if (result) return {};
+            result = dy;
+        }
+        return result;
+    };
+    for (bool right : {false, true}) {
+        if ((right ? sides.right : sides.left) > 0) continue;
+        const int outer = right ? width_ - 2 : 0;
+        const int inner = right ? outer - rim : rim;
+        const auto edge = shift(outer);
+        if (!edge) continue;
+        const auto article = shift(inner);
+        if (!article || *article == *edge || shift(width_ / 2) != article) continue;
+        const int start = rim + std::max(0, -last_step), end = height_ - rim - std::max(0, last_step);
+        bool moved = true;
+        for (int y = start; y < end && moved; ++y) {
+            const auto* row = undo_context_->image.row(box.top + y + last_step);
+            moved = pair(row[outer], row[outer + 1]) == stored(outer, y) &&
+                    pair(row[inner], row[inner + 1]) == stored(inner, y);
+        }
+        if (moved) return true;
+    }
+    return false;
+}
+
+// A desktop read can present an excluded outline or one side of
 // the viewport before the rest. Request a fresh read before committing.
 bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected) const {
     constexpr int rim = 8;
@@ -157,7 +234,7 @@ bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected) co
     if (!changed) return false;
     const Rect middle{w / 4, box.top + rim, w - w / 4, box.bottom - rim};
     if (matches(prior, frame, scroll_axes(middle, axis_), {}, horizontal)) return true;
-    if (!rows_split && !columns_split) return false;
+    if (!rows_split && !columns_split) return mixed_scroll_positions(frame, selected);
     const auto aligned = [&](int dy) {
         const Rect overlap{columns_split ? 0 : middle.left, rows_split ? std::max(box.top, -dy) : middle.top,
                            columns_split ? w : middle.right, rows_split ? std::min(box.bottom, prior.height() - dy) : middle.bottom};

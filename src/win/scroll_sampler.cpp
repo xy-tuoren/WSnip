@@ -192,6 +192,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     bool has_frame = false;
     bool awaiting_confirmation = false;
     bool was_active = false;
+    bool pending_repaint = false;
     bool finishing = false;
     auto step = ScrollStep::Unchanged;
     auto next_sample = Clock::now();
@@ -238,7 +239,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             // candidate in case the article finishes loading. Once scrolling
             // has started the core ignores idle frames, so avoid both the
             // window enumeration and the GPU/GDI readback until new input.
-            if (has_frame && !preview_dirty && !failures && !finishing && !push && !auto_request &&
+            if (has_frame && !preview_dirty && !failures && !finishing && !push && !auto_request && !pending_repaint &&
                 (!wait_for_scroll || !undo_frame.empty()) && !activity_.active()) {
                 const auto wake = [&] { return requested() || wheel_ || auto_edge_ || activity_.active(); };
                 waiting_.store(true);
@@ -288,6 +289,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             next_preview = Clock::now();
         }
         if (change || resized || undo) {
+            pending_repaint = false;
             cancel_push();
             auto_request.reset();
         } else note_wheel(wheel);
@@ -302,19 +304,34 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         Image frame;
         const bool active_at_start = activity_.active();
         // DXGI may already have delivered the restored pixels while idle. Recheck once on the next gesture.
-        const bool recheck = resumed || (active_at_start && !was_active && step == ScrollStep::LostOverlap);
+        const bool retry = std::exchange(pending_repaint, false);
+        const bool recheck = resumed || retry || (active_at_start && !was_active && step == ScrollStep::LostOverlap);
         was_active = active_at_start;
-        auto sample = !export_now || !has_frame || verify_export_edge
+        auto sample = !export_now || !has_frame || verify_export_edge || retry
             ? source->sample(frame, recheck || resized || !has_frame || verify_export_edge || (wait_for_scroll && undo_frame.empty()))
             : FrameState::Unchanged;
-        if (sample == FrameState::Changed && !source->last_from_gdi() && has_frame && !wait_for_scroll &&
-            (active_at_start || activity_.active() || push || verify_export_edge) &&
+        if (sample == FrameState::Changed && has_frame && !wait_for_scroll &&
+            (active_at_start || activity_.active() || push || verify_export_edge || retry) &&
             stitch.needs_border_resample(frame, selected)) {
-            // A capture-excluded outline can refresh in a separate composition.
-            // Read once after that composition, before changing any page state.
+            // Both DXGI and a GDI fallback can see the outline and
+            // the article in different compositions. A forced read
+            // can also switch backends while a repaint is pending.
             frame = {};
             DwmFlush();
             sample = source->sample(frame, true);
+            if (sample == FrameState::Changed && stitch.mixed_scroll_positions(frame, selected)) {
+                // Preserve the last verified canvas and the pending gesture
+                // for one more read. A persistent split cannot supply pixels
+                // or confirm that a page has ended.
+                if (!retry && !finishing) {
+                    pending_repaint = true;
+                    next_sample = Clock::now() + 16ms;
+                    continue;
+                }
+                sample = FrameState::Unchanged;
+                cancel_push();
+                auto_request.reset();
+            }
         }
         // The wheel hook observes input before delivery. Drain again before using
         // this sample so the mark belongs to the viewport before that input.
@@ -327,7 +344,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         const int previous_position = stitch.position();
         if (sample == FrameState::Changed) {
             // Input can arrive while the desktop texture is being read back.
-            const bool active = active_at_start || activity_.active() || push.has_value() || verify_export_edge;
+            const bool active = active_at_start || activity_.active() || push.has_value() || verify_export_edge || retry;
             if (wait_for_scroll && (active || undo_frame.empty())) {
                 auto view = frame.crop(selected);
                 if (undo_frame.empty()) undo_frame = std::move(view);
