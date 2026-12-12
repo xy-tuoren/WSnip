@@ -1466,6 +1466,8 @@ int main(int argc, char** argv) {
         } else if (guidance) {
             for (bool horizontal : {false, true}) for (bool prepend : {false, true})
                 run_guidance(window, article, {x, y}, horizontal, prepend);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--horizontal-keyboard") {
+            run_automatic(window, article, {x, y}, WheelPage::Keyboard, true);
         } else if (direction) {
             for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Takeover, horizontal);
             for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Keyboard, horizontal);
