@@ -20,7 +20,8 @@ bool has_edge(const Image& image, int x, int y) {
 }
 } // namespace
 
-std::vector<Rect> stationary_overlays(const Frame& previous, const Frame& current, int dy, Rect body) {
+std::vector<Rect> stationary_overlays(const Frame& previous, const Frame& current, int dy, Rect body,
+                                      std::span<const Rect> known_overlays) {
     auto area = body;
     const int sample_width = scrollbar_start(current.image.width());
     area.right = std::min(area.right, sample_width);
@@ -33,6 +34,9 @@ std::vector<Rect> stationary_overlays(const Frame& previous, const Frame& curren
     const int columns = (area.width() + cell - 1) / cell;
     const int rows = (area.height() + cell - 1) / cell;
     std::vector<uint8_t> seeds;
+    const auto covered = [known_overlays](Point p) {
+        return std::any_of(known_overlays.begin(), known_overlays.end(), [p](Rect mask) { return mask.contains(p); });
+    };
     for (int y = area.top; y < area.bottom; y += 2) {
         const bool compare_previous = y + dy >= body.top && y + dy < body.bottom;
         const bool compare_current = y - dy >= body.top && y - dy < body.bottom;
@@ -52,6 +56,10 @@ std::vector<Rect> stationary_overlays(const Frame& previous, const Frame& curren
                 if (previous_shifted && color_distance(color, previous_shifted[x]) <= 36) continue;
                 if (current_shifted && color_distance(color, current_shifted[x]) <= 36) continue;
                 if (!has_edge(current.image, x, y) || !has_edge(previous.image, x, y)) continue;
+                // Repeated text can stay at the same screen position by chance. Require
+                // a shifted comparison against an area that an existing overlay did not cover.
+                if (!known_overlays.empty() && (!previous_shifted || covered({x, y + dy})) &&
+                    (!current_shifted || covered({x, y - dy}))) continue;
                 if (seeds.empty()) seeds.resize(static_cast<size_t>(rows) * columns);
                 auto& value = seeds[(y - area.top) / cell * columns + (x - area.left) / cell];
                 if (value < 2) ++value;
