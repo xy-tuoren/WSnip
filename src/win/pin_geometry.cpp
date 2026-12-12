@@ -97,7 +97,9 @@ void Pin::change_display_dpi(int dpi, Rect suggested) {
     if (size.x > 0 && size.y > 0 && !suggested.empty()) {
         Rect frame{suggested.left, suggested.top, suggested.left + size.x, suggested.top + size.y};
         const bool moving = dragging_from_tools_ || (drag_ == Drag::Move && grip_ == Handle::None);
-        const auto cursor = screen_cursor();
+        // A DPI change can be sent synchronously by drag_to. Keep the same
+        // physical point for both halves of that move.
+        const auto cursor = drag_point_;
         bool reset_anchor = false;
         if (moving) {
             const auto anchored = move_pin_at(start_, anchor_, cursor, size);
@@ -166,6 +168,7 @@ void Pin::zoom(int delta, Point location) {
 }
 
 void Pin::begin_move_or_resize() {
+    drag_point_ = anchor_;
     clear_text_selection();
     drag_ = Drag::Move;
     SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -174,6 +177,7 @@ void Pin::begin_move_or_resize() {
 }
 
 void Pin::drag_to(Point cursor) {
+    drag_point_ = cursor;
     if (grip_ == Handle::None) {
         const auto view = capture_bounds();
         auto frame = move_pin_at(start_, anchor_, cursor, {view.width(), view.height()});

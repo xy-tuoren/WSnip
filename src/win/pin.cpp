@@ -245,9 +245,9 @@ LRESULT CALLBACK Pin::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 }
 
-Point Pin::press_location(HWND target, LPARAM position) {
-    // A queued press can be several physical pixels behind the live cursor.
-    // Only the press point determines which pixel or handle was grabbed.
+Point Pin::pointer_location(HWND target, LPARAM position) {
+    // A delayed drag or release can arrive after the pointer has moved
+    // again. Convert the signed client coordinates before moving the window.
     POINT origin{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
     return ClientToScreen(target, &origin) ? point(origin) : screen_cursor();
 }
@@ -281,7 +281,7 @@ LRESULT CALLBACK Pin::dispatch_resize_band(HWND window, UINT msg, WPARAM wp, LPA
             return 0;
         case WM_LBUTTONDOWN: {
             const auto frame = pin->capture_bounds();
-            const auto cursor = press_location(window, lp);
+            const auto cursor = pointer_location(window, lp);
             const auto grip = pin->resize_grip(frame, cursor);
             if (grip == Handle::None || pin->passthrough_ || pin->closed_) return 0;
             pin->hide_tools();
@@ -350,7 +350,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: {
         if (passthrough_ || closed_) return 0;
         const auto pressed_at = static_cast<DWORD>(GetMessageTime());
-        anchor_ = press_location(hwnd_, lp);
+        anchor_ = pointer_location(hwnd_, lp);
         hide_tools();
         middle_press_.reset();
         if (wp & MK_CONTROL) {
@@ -380,11 +380,11 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MBUTTONDOWN:
         last_blank_click_ = {};
-        if (!passthrough_ && drag_ == Drag::None) middle_press_ = screen_cursor();
+        if (!passthrough_ && drag_ == Drag::None) middle_press_ = pointer_location(hwnd_, lp);
         return 0;
     case WM_MBUTTONUP:
         if (const auto start = std::exchange(middle_press_, {}); start && !passthrough_ &&
-            pointer_distance(*start, screen_cursor()) < dip(6, display_dpi_)) close();
+            pointer_distance(*start, pointer_location(hwnd_, lp)) < dip(6, display_dpi_)) close();
         return 0;
     case WM_MOUSEHOVER:
         text_hover_tracking_ = false;
@@ -404,7 +404,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
             if (const auto word = text_hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, true); word && text_.extend(*word))
                 text_changed(false);
         } else if (drag_ == Drag::Move) {
-            const auto cursor = screen_cursor();
+            const auto cursor = pointer_location(hwnd_, lp);
             if (blank_press_ && pointer_distance(anchor_, cursor) >= dip(4, display_dpi_)) {
                 blank_press_ = false;
                 close_on_release_ = false;
@@ -412,7 +412,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
             if (!blank_press_) drag_to(cursor);
         }
         else if (drag_ == Drag::Png) {
-            const auto cursor = screen_cursor();
+            const auto cursor = pointer_location(hwnd_, lp);
             const auto dpi = static_cast<UINT>(display_dpi_);
             if (std::abs(cursor.x - anchor_.x) >= GetSystemMetricsForDpi(SM_CXDRAG, dpi) ||
                 std::abs(cursor.y - anchor_.y) >= GetSystemMetricsForDpi(SM_CYDRAG, dpi)) begin_png_drag();
@@ -423,7 +423,7 @@ LRESULT Pin::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_LBUTTONUP:
         if (drag_ == Drag::Move) {
-            const auto cursor = screen_cursor();
+            const auto cursor = pointer_location(hwnd_, lp);
             if (blank_press_ && pointer_distance(anchor_, cursor) < dip(4, display_dpi_)) {
                 if (close_on_release_) { close(); return 0; }
                 last_blank_click_ = BlankClick{anchor_, static_cast<DWORD>(GetMessageTime())};

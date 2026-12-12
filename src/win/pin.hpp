@@ -69,7 +69,7 @@ private:
     Point view_size_at_dpi(int dpi) const;
     void change_display_dpi(int dpi, Rect suggested);
     void set_opacity(int value);
-    static Point press_location(HWND target, LPARAM position);
+    static Point pointer_location(HWND target, LPARAM position);
     void begin_move_or_resize();
     void drag_to(Point cursor);
     void note_blank_press(Point client, Point screen, WPARAM flags, DWORD pressed_at);
@@ -121,7 +121,7 @@ private:
     bool passthrough_{};
     Drag drag_{Drag::None};
     bool closed_{};
-    Point anchor_{};
+    Point anchor_{}, drag_point_{};
     Rect start_;
     Handle grip_{Handle::None};
     struct BlankClick { Point point; DWORD released_at{}; };

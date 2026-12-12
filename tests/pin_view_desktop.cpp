@@ -178,14 +178,18 @@ void delayed_edge_drag(HWND window) {
     SendMessageW(band, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(local.x, local.y));
     expect(GetCapture() == window, "A delayed press outside the pin must retain its resize handle");
     POINT end{origin.x - 23, origin.y};
-    expect(ScreenToClient(window, &end), "Resolve the release position");
+    expect(ScreenToClient(window, &end) && SetCursorPos(origin.x + 7, origin.y + 4),
+           "Move the live cursor past the queued release");
     SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(end.x, end.y));
     const auto after = bounds(window);
+    if (after.left != frame.left - 23 || after.right != frame.right)
+        std::cout << "Exterior drag: left delta " << after.left - frame.left
+                  << ", right delta " << after.right - frame.right << "\n";
     expect(!GetCapture() && after.left == frame.left - 23 && after.right == frame.right,
-           "Resize by the full pointer travel from the original press");
+           "Resize by the full pointer travel between queued press and release");
 }
 
-void dpi_transitions(HWND owner, bool capture, bool delayed_press) {
+void dpi_transitions(HWND owner, bool capture, bool delayed_input) {
     const auto area = work_area(screen_cursor());
     const auto center = handle_point(area, Handle::None);
     const int dpi = monitor_dpi(center), scaled = MulDiv(dpi, 3, 2);
@@ -207,10 +211,9 @@ void dpi_transitions(HWND owner, bool capture, bool delayed_press) {
     const Point pressed{before.left + 45, before.top + 38};
     const Point moved{pressed.x + 14, pressed.y + 9};
     const auto input = [=](HWND target, UINT msg, WPARAM buttons, Point point) {
-        // A busy window thread can receive the original press after the
-        // live cursor has already moved. The press still carries its point.
-        const bool ahead = delayed_press && msg == WM_LBUTTONDOWN;
-        const Point live = ahead ? Point{point.x + 11, point.y + 5} : point;
+        // Move the physical cursor ahead of each message, including the
+        // motion that triggers a synchronous DPI change.
+        const Point live = delayed_input ? Point{point.x + 11, point.y + 5} : point;
         expect(SetCursorPos(live.x, live.y), "Position the fixture pointer");
         POINT local{point.x, point.y};
         expect(ScreenToClient(target, &local), "Resolve the native client coordinate");
@@ -224,7 +227,7 @@ void dpi_transitions(HWND owner, bool capture, bool delayed_press) {
     const Point fixed{moved.x - MulDiv(45, expected.x, dimensions.x), moved.y - MulDiv(38, expected.y, dimensions.y)};
     const auto after = bounds(window);
     if (after.left != fixed.x || after.top != fixed.y || GetCapture() != window)
-        std::cout << "Pin scale " << dpi << " to " << scaled << ", delayed=" << delayed_press << ", offset "
+        std::cout << "Pin scale " << dpi << " to " << scaled << ", delayed=" << delayed_input << ", offset "
                   << after.left - fixed.x << "," << after.top - fixed.y << ", attached=" << (GetCapture() == window) << "\n";
     expect(after.left == fixed.x && after.top == fixed.y && GetCapture() == window,
            "Preserve the point under the cursor through the DPI change");
@@ -238,6 +241,7 @@ void dpi_transitions(HWND owner, bool capture, bool delayed_press) {
     input(window, WM_MOUSEMOVE, MK_LBUTTON, continued);
     expect(bounds(window) == after.offset(16, 11), "Continuing the drag does not jump back to the old pixel offset");
     input(window, WM_LBUTTONUP, 0, continued);
+    expect(!GetCapture() && bounds(window) == after.offset(16, 11), "Release the pin at the queued endpoint");
 
     SendMessageW(window, WM_MOUSEMOVE, 0, 0);
     const auto toolbar = FindWindowW(L"WSnip.PinTools", nullptr);
@@ -259,6 +263,7 @@ void dpi_transitions(HWND owner, bool capture, bool delayed_press) {
            GetCapture() == move_button && bounds(toolbar).height() == MulDiv(30, dpi, 96),
            "Keep dragging the same pin from the floating toolbar as both windows scale");
     input(move_button, WM_LBUTTONUP, 0, drag);
+    expect(!GetCapture() && bounds(window) == returned, "Release the toolbar handle at the queued endpoint");
     SendMessageW(toolbar, WM_CLOSE, 0, 0);
     change_display_dpi(window, scaled, expected);
     SendMessageW(window, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
@@ -302,6 +307,15 @@ void verify_pin_view_desktop() {
         expect(file.open({}) && file.source_dpi() == 0 &&
                bounds(file.window()) == fitted_pin_frame({151, 87}, area, dpi), "Open a raw bitmap centered, pixel-for-pixel");
         delayed_edge_drag(file.window());
+        // The live pointer did not move between dispatches. A middle drag
+        // queued earlier must still be distinguishable from a click.
+        SendMessageW(file.window(), WM_MBUTTONDOWN, MK_MBUTTON, MAKELPARAM(60, 40));
+        SendMessageW(file.window(), WM_MBUTTONUP, 0, MAKELPARAM(106, 40));
+        expect(IsWindowVisible(file.window()), "Keep a pin open after a queued middle drag");
+        SendMessageW(file.window(), WM_MBUTTONDOWN, MK_MBUTTON, MAKELPARAM(60, 40));
+        expect(SetCursorPos(center.x, center.y), "Advance the pointer beyond a queued middle click");
+        SendMessageW(file.window(), WM_MBUTTONUP, 0, MAKELPARAM(60, 40));
+        expect(!IsWindowVisible(file.window()), "Close on a stationary middle click even when the pointer has since moved");
     }
     shelf_note(owner);
     exercise(owner, false);

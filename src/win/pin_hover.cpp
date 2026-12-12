@@ -181,7 +181,7 @@ LRESULT CALLBACK Pin::dispatch_tool_button(HWND window, UINT msg, WPARAM wp, LPA
     const bool move = GetDlgCtrlID(window) == MovePin;
     switch (msg) {
     case WM_MOUSEMOVE:
-        if (pin.dragging_from_tools_ && move) { pin.drag_to(screen_cursor()); return 0; }
+        if (pin.dragging_from_tools_ && move) { pin.drag_to(pointer_location(window, lp)); return 0; }
         if (pin.hovered_tool_ != window) {
             const auto previous = std::exchange(pin.hovered_tool_, window);
             if (previous) InvalidateRect(previous, nullptr, FALSE);
@@ -195,7 +195,7 @@ LRESULT CALLBACK Pin::dispatch_tool_button(HWND window, UINT msg, WPARAM wp, LPA
         break;
     case WM_LBUTTONDOWN:
         if (move) {
-            pin.anchor_ = press_location(window, lp);
+            pin.drag_point_ = pin.anchor_ = pointer_location(window, lp);
             pin.start_ = pin.capture_bounds();
             pin.grip_ = Handle::None;
             SetCapture(window);
@@ -205,7 +205,7 @@ LRESULT CALLBACK Pin::dispatch_tool_button(HWND window, UINT msg, WPARAM wp, LPA
         }
         break;
     case WM_LBUTTONUP:
-        if (pin.dragging_from_tools_ && move) { pin.drag_to(screen_cursor()); ReleaseCapture(); return 0; }
+        if (pin.dragging_from_tools_ && move) { pin.drag_to(pointer_location(window, lp)); ReleaseCapture(); return 0; }
         break;
     case WM_CAPTURECHANGED:
         if (move) { pin.dragging_from_tools_ = false; pin.defer_hiding_tools(); }
