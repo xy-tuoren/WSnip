@@ -91,7 +91,8 @@ struct ContextBarTravel {
 
 std::optional<ContextBarTravel> context_bar_travel(const ContextView& previous, const ContextRows& incoming, Margins fixed,
                                                    bool detect_fixed, std::optional<int> proposed, bool& conflicting);
-Rect moving_context_rows(const ContextView& previous, const ContextRows& incoming, int dy, PanelInsets excluded);
+Rect moving_context_rows(const ContextView& previous, const ContextRows& incoming, int dy, PanelInsets excluded,
+                         Rect exact_band = {});
 bool context_body_changed(const Image& previous, const Image& incoming, Rect body);
 } // namespace scroll_detail
 } // namespace wsnip

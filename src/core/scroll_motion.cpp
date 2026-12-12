@@ -2,6 +2,7 @@
 
 #include <bit>
 #include <cstdlib>
+#include <cstring>
 
 namespace wsnip::scroll_detail {
 namespace {
@@ -98,7 +99,92 @@ struct Support {
         return active >= 3 && inner >= 2;
     }
 };
+
+template<typename Row>
+std::vector<uint64_t> transitions(int w, int count, Row row_at) {
+    constexpr int points = 32;
+    std::array<int, points> columns{};
+    for (int i = 0; i < points; ++i) columns[i] = (2 * i + 1) * w / (points * 2);
+    std::vector<uint64_t> keys(count);
+    uint64_t previous = 0;
+    for (int y = 0; y < count; ++y) {
+        const auto* row = row_at(y);
+        uint64_t key = 14695981039346656037ull;
+        unsigned changes = 0;
+        for (int i = 0; i < points; ++i) {
+            const auto rgb = row[columns[i]] & 0xffffffu;
+            key = (key ^ rgb) * 1099511628211ull;
+            if (i && rgb != (row[columns[i - 1]] & 0xffffffu)) changes |= 1u << i;
+        }
+        // Count the leading edge of a repeated scanline in a single glyph once.
+        if (y && key != previous && (changes & 0x0000ffffu) && (changes & 0xfffe0000u)) keys[y] = key;
+        previous = key;
+    }
+    return keys;
+}
+
+int step_limit(int height) {
+    return std::min(height - min_displacement_overlap, height * 2 / 3);
+}
 } // namespace
+
+// A previous wheel step is a cheap hypothesis for steady motion. Compare
+// every pixel before reusing any fingerprints. Two well-separated rows in
+// the selected overlap must also be unique in the union of both views, so
+// repeated list cells or a long stretch of whitespace cannot set the speed.
+bool exact_translation(const ContextRows& anchor, const ContextRows& incoming, Rect selected, int step) {
+    const int w = anchor.width(), h = anchor.height();
+    if (!step || anchor.bounds() != incoming.bounds() || w < 64 || h > 32768 ||
+        selected.empty() || intersect(selected, anchor.bounds()) != selected ||
+        step < -step_limit(selected.height()) || step > step_limit(selected.height())) return false;
+    const int distance = std::abs(step);
+    const auto& upper = step > 0 ? anchor : incoming;
+    const auto& lower = step > 0 ? incoming : anchor;
+    if (std::memcmp(upper.row(distance), lower.row(0), static_cast<size_t>(h - distance) * w * sizeof(uint32_t)))
+        return false;
+    const auto keys = transitions(w, h + distance, [&](int y) {
+        return y < h ? upper.row(y) : lower.row(y - distance);
+    });
+    const auto unique = [&](int begin, int end) {
+        int attempts = 0;
+        for (int y = begin; y < end && attempts < 8; ++y) {
+            if (!keys[y]) continue;
+            ++attempts;
+            if (std::count(keys.begin(), keys.end(), keys[y]) == 1) return true;
+        }
+        return false;
+    };
+    const int begin = selected.top + distance, end = selected.bottom;
+    const int third = (end - begin) / 3;
+    return unique(begin, begin + third) && unique(end - third, end);
+}
+
+std::optional<int> continued_translation(const ContextRows& anchor, const ContextRows& incoming, Rect selected, int predicted) {
+    if (exact_translation(anchor, incoming, selected, predicted)) return predicted;
+    const int w = anchor.width(), h = selected.height();
+    if (!predicted || w < 64 || h < 48 || anchor.height() > 32768 || anchor.bounds() != incoming.bounds() ||
+        intersect(selected, anchor.bounds()) != selected) return {};
+    // A wheel can accelerate between samples. Search in the part of the
+    // selection that survives any short step along the current direction.
+    const auto& upper = predicted > 0 ? anchor : incoming;
+    const auto& lower = predicted > 0 ? incoming : anchor;
+    const auto old = transitions(w, h, [&](int y) { return upper.row(selected.top + y); });
+    const auto now = transitions(w, h, [&](int y) { return lower.row(selected.top + y); });
+    int attempts = 0;
+    for (int y = step_limit(h) + 1; y < h && attempts < 8; ++y) {
+        if (!old[y]) continue;
+        ++attempts;
+        if (std::count(old.begin(), old.end(), old[y]) != 1) continue;
+        auto found = std::find(now.begin(), now.end(), old[y]);
+        if (found == now.end() || std::find(found + 1, now.end(), old[y]) != now.end()) continue;
+        const int distance = y - static_cast<int>(found - now.begin());
+        if (distance <= 0 || distance > step_limit(h)) return {};
+        const int step = predicted > 0 ? distance : -distance;
+        if (step != predicted && exact_translation(anchor, incoming, selected, step)) return step;
+        return {};
+    }
+    return {};
+}
 
 MotionEvidence measure_motion(const ContextRows& anchor, const ContextRows& incoming, Rect selected, int proposed) {
     const int h = anchor.height();

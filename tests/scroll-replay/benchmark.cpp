@@ -1,0 +1,75 @@
+#include "core/scroll_stitcher.hpp"
+#include "../scroll_article_fixture.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace {
+using namespace wsnip;
+using Clock = std::chrono::steady_clock;
+
+double elapsed_ms(Clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+void report(const char* label, std::vector<double>& samples) {
+    std::sort(samples.begin(), samples.end());
+    const auto n = samples.size();
+    const double median = (samples[(n - 1) / 2] + samples[n / 2]) / 2;
+    std::printf(" %s=%.3f/%.3f", label, median, samples[(n * 95 - 1) / 100]);
+}
+
+void measure(const Image& original, Rect window, Rect selection, bool steady) {
+    constexpr std::array varied{27, 43, 62, 60};
+    constexpr int steps = 100;
+    const auto plan = scroll_capture_plan(selection, window, 96, ScrollAxis::Vertical);
+    const auto selected = selection.offset(0, -plan.extent.top);
+    const auto band = plan.alignment.offset(0, -plan.extent.top);
+    std::vector<double> ingest, preview;
+    ScrollStitcher stitch;
+    int offset = 0;
+    for (int i = 0; i <= steps; ++i) {
+        if (i) offset += steady ? 48 : varied[(i - 1) % varied.size()];
+        auto frame = original.crop(plan.extent.offset(0, offset));
+        const auto begin = Clock::now();
+        const auto step = stitch.observe_capture(std::move(frame), selected, true, band);
+        const double ms = elapsed_ms(begin);
+        if (i) ingest.push_back(ms);
+        if (step != (i ? ScrollStep::Extended : ScrollStep::Started) || stitch.position() != offset)
+            throw std::runtime_error("The benchmark lost alignment");
+        if (i % 3 == 0) {
+            const auto start = Clock::now();
+            const auto image = stitch.preview(220, 500);
+            preview.push_back(elapsed_ms(start));
+            if (image.image.empty() || image.has_gap || image.output_size.y != offset + selection.height())
+                throw std::runtime_error("Unexpected preview size or gap");
+        }
+    }
+    const auto start = Clock::now();
+    const auto result = stitch.finish();
+    const auto ms = elapsed_ms(start);
+    if (result.width() != original.width() || result.height() != selection.height() + offset ||
+        !std::equal(result.pixels().begin(), result.pixels().end(), original.row(selection.top)))
+        throw std::runtime_error("Export differs from the original document");
+    std::printf("%s crop=%d verified=%dx%d", steady ? "steady" : "varied", selection.height(), result.width(), result.height());
+    report("ingest", ingest);
+    report("preview", preview);
+    std::printf(" export=%.3f\n", ms);
+}
+} // namespace
+
+void benchmark_scroll() {
+    constexpr Rect window{0, 0, 1600, 900};
+    constexpr Rect strip{0, 390, 1600, 510};
+    const auto original = scroll_fixture::article(window.width(), window.height() + 4800, 21738);
+    std::puts("1600x900, 100 scroll steps. Ingest and preview median/P95, one export. All values in ms.");
+    for (bool steady : {true, false}) {
+        measure(original, window, strip, steady);
+        measure(original, window, window, steady);
+    }
+}

@@ -36,7 +36,9 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
         std::equal(pixels.pixels().begin(), pixels.pixels().end(), context_->image.row(selected.top));
     // Extra rows can complete a confirmed edge but cannot vote for a displacement.
     std::optional<scroll_detail::ContextTravel> travel;
-    if (alignment != selected && can_verify_context && !same_selection) {
+    const bool can_measure = alignment != selected && can_verify_context && !same_selection;
+    const auto continued = can_measure ? continued_motion(pixels, &capture, alignment) : std::nullopt;
+    if (can_measure && !continued) {
         if (const auto insets = panels_.context_insets(context_->image, selected, position_)) {
             const auto reference = context_->view(alignment);
             const scroll_detail::ContextRows incoming(capture, alignment);
@@ -53,9 +55,11 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
         }
     }
     const bool at_edge = position_ == span_.first || position_ == span_.last;
-    const bool may_stick = at_edge && can_verify_context && alignment != selected && !same_selection && !fragment_;
+    const bool may_stick = at_edge && can_measure && !continued && !fragment_;
     if (may_stick && !travel) travel = join_sticky_context(capture, alignment);
     const auto step = [&] {
+        if (continued)
+            return commit(Frame(std::move(pixels), *previous_, *continued), position_ + *continued, nullptr, nullptr, &capture);
         if (!travel) return ingest_selection(std::move(pixels), same_geometry ? &capture : nullptr, alignment);
         Frame current(std::move(pixels));
         if (fragment_length()) {
@@ -114,7 +118,8 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
             } else if (position_ != prior_position && (prior_aligned || travel) && floating_overlays_.empty()) {
                 const auto panels = panels_.repair_insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
                 const scroll_detail::PanelInsets excluded{std::max(panels.left, gutters.left), std::max(panels.right, gutters.right)};
-                moving_rows = scroll_detail::moving_context_rows(context_->view(), capture, position_ - prior_position, excluded);
+                moving_rows = scroll_detail::moving_context_rows(context_->view(), capture, position_ - prior_position, excluded,
+                                                                 continued ? alignment : Rect{});
                 if (!moving_rows.empty()) {
                     edge_body = {excluded.left, moving_rows.top, width_ - excluded.right, moving_rows.bottom};
                 }

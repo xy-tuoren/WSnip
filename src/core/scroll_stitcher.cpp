@@ -84,6 +84,22 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
     return step;
 }
 
+std::optional<int> ScrollStitcher::continued_motion(const Image& pixels, const Image* capture, Rect alignment) const {
+    if (!motion_ || !edge_aligned_ || !previous_ || previous_is_reconstructed_ || fixed_.top || fixed_.bottom ||
+        lost_ || fragment_ || sticky_context_ || !floating_overlays_.empty() || !obscured_.empty() ||
+        previous_->image.bounds() != pixels.bounds()) return {};
+    const auto panels = panels_.repair_insets(width_, position_, position_ + height_);
+    if (panels.left || panels.right) return {};
+    if (!capture) return scroll_detail::continued_translation(previous_->image, pixels, pixels.bounds(), motion_);
+    if (context_->gutters.left || context_->gutters.right) return {};
+    const auto anchor = context_->view(alignment);
+    const auto step = scroll_detail::continued_translation(anchor.image, {*capture, alignment}, anchor.selection, motion_);
+    // An embedded animation can have refreshed just the outer context.
+    if (step && !equal_rows(context_->image.row(context_->selection.top), previous_->image.row(0), width_ * height_))
+        return {};
+    return step;
+}
+
 ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture, Rect alignment) {
     if (pixels.empty()) return ScrollStep::LostOverlap;
     if (pixels.width() < 32 || pixels.height() < 48 || pixels.height() > max_length_ || pixels.pixels().size() > max_pixels_)
@@ -101,6 +117,10 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture, 
         previous_is_reconstructed_ = false;
         if (lost_) { lost_.reset(); return ScrollStep::Revisited; }
         return ScrollStep::Unchanged;
+    }
+    if (!capture) {
+        if (auto continued = continued_motion(pixels, nullptr, {}))
+            return commit(Frame(std::move(pixels), *previous_, *continued), position_ + *continued);
     }
     // A caret in a verified fixed bar can be the only changed column. The
     // document still identifies this viewport even if that column is blank.

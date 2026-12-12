@@ -87,6 +87,7 @@ private:
     ScrollStep commit(Frame frame, int offset, const scroll_detail::Match* alignment = nullptr,
                       scroll_detail::ContextTravel* travel = nullptr, const Image* capture = nullptr);
     ScrollStep ingest_selection(Image pixels, const Image* capture = nullptr, Rect alignment = {});
+    std::optional<int> continued_motion(const Image& pixels, const Image* capture, Rect alignment) const;
     std::optional<scroll_detail::ContextBarTravel> check_context(
         const Frame& current, const Image& capture, Rect alignment, const std::optional<scroll_detail::Match>& next,
         scroll_detail::PanelInsets insets, bool& conflicting) const;

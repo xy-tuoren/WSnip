@@ -17,8 +17,13 @@ using Fingerprint = std::array<Band, bands>;
 
 struct Frame {
     explicit Frame(Image pixels);
+    // The entire overlap must have been checked pixel-for-pixel.
+    Frame(Image pixels, const Frame& previous, int verified_step);
     Image image;
     std::vector<Fingerprint> rows;
+
+private:
+    void sample(int top, int end);
 };
 
 struct Margins {

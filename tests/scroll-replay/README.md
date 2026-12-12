@@ -16,6 +16,14 @@ python3 tests/scroll-replay/replay.py out/replay/WSnipScrollReplay /path/to/reco
 
 使用 Visual Studio 生成器时，可执行文件通常为 `out/replay/Release/WSnipScrollReplay.exe`。默认只运行 `gentle`、`fast` 和 `updown`。可用 `--sites` 和 `--modes` 限定页面及取景。每个并行任务都会为所选的各个取景分别维护一份画布，内存不足时使用默认的一个任务。
 
+## 合成页面性能测试
+
+运行 `out/replay/WSnipScrollReplay --benchmark` 即可测试，无需 Python、图片或桌面权限。使用 Release 构建，比较时选用同一台机器和编译器，交替运行多个版本。
+
+基准页为 1600 × 900 的视口和 5700 行的原图。每次滚动 100 步，匀速为每步 48 像素，变速依次为 27、43、62 和 60 像素。每种速度分别使用居中 120 像素高的选区和整个窗口。输入图像在计时前准备好，计时不包含系统采集和桌面合成。
+
+程序逐步核对位置，每三步生成一次预览，最后逐像素比较整张导出图。输出单位为毫秒，`ingest` 和 `preview` 分别显示中位数与 P95，`export` 只计最后一次导出。任何位置或像素错误都会使测试失败。
+
 ## 输入和测量
 
 将每条轨迹保存在 `<根目录>/<页面名>/<轨迹名>/`。该目录包含完整视口的 PNG 序列和 `meta.json`。下面的例子使用宽 1200、高 800 的视口，设备像素比为 2，PNG 为 2400 × 1600 像素。

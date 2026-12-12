@@ -876,6 +876,12 @@ void pixels() {
     const auto cropped = image.crop({1, 0, 3, 2});
     check(cropped.bounds() == Rect{0, 0, 2, 2}, "crop dimensions");
     check((cropped.row(0)[0] & 255) == 2 && (cropped.row(1)[1] & 255) == 6, "crop preserves exact pixels");
+    auto strip = image.crop({-5, 1, 12, 3});
+    check(strip.bounds() == Rect{0, 0, 3, 1} && std::equal(strip.pixels().begin(), strip.pixels().end(), image.row(1)),
+          "full-width crops copy only the visible source rows");
+    strip.row(0)[0] ^= 0xff;
+    check(strip.row(0)[0] != image.row(1)[0] && image.crop({0, 2, 3, 8}).empty() && Image{}.crop({0, 0, 2, 1}).empty(),
+          "contiguous strips have their own storage and preserve empty intersections");
     const auto rotated = image.rotated_right();
     check(rotated.bounds() == Rect{0, 0, 2, 3}, "physical-pixel rotation dimensions");
     check((rotated.row(0)[0] & 255) == 4 && (rotated.row(2)[1] & 255) == 3, "rotate clockwise");

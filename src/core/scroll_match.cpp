@@ -2,6 +2,7 @@
 
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <unordered_map>
 
@@ -238,10 +239,26 @@ unsigned document_bands(int width, PanelInsets insets) {
     return mask;
 }
 
-Frame::Frame(Image pixels) : image(std::move(pixels)) {
+Frame::Frame(Image pixels) : image(std::move(pixels)), rows(image.height()) {
+    sample(0, image.height());
+}
+
+Frame::Frame(Image pixels, const Frame& previous, int verified_step) : image(std::move(pixels)), rows(image.height()) {
+    const int height = image.height();
+    if (previous.image.bounds() != image.bounds() || verified_step <= -height || verified_step >= height) {
+        sample(0, height);
+        return;
+    }
+    const int offset = std::max(0, verified_step), target = std::max(0, -verified_step);
+    const int overlap = height - std::abs(verified_step);
+    std::copy_n(previous.rows.begin() + offset, overlap, rows.begin() + target);
+    if (target) sample(0, target);
+    else sample(overlap, height);
+}
+
+void Frame::sample(int top, int end_row) {
     const int width = scrollbar_start(image.width());
-    rows.resize(image.height());
-    for (int y = 0; y < image.height(); ++y) {
+    for (int y = top; y < end_row; ++y) {
         const auto row = image.row(y);
         for (int band = 0; band < bands; ++band) {
             const int first = band * width / bands;
@@ -584,6 +601,8 @@ std::optional<int> infer_blank_displacement(const Frame& a, const Frame& b, Marg
 
 void clean_scrollbar(uint32_t* stored, const uint32_t* incoming, int width, int& polarity) {
     const int start = scrollbar_start(width);
+    if (width <= start || !std::memcmp(stored + start, incoming + start, static_cast<size_t>(width - start) * sizeof(uint32_t)))
+        return;
     // An animated object away from the right edge cannot be repaired as a scrollbar.
     int start_diff = -1, end_diff = -1;
     int edges_a = 0, edges_b = 0, brightness = 0;

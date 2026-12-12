@@ -483,7 +483,8 @@ std::optional<ContextBarTravel> context_bar_travel(const ContextView& previous, 
     return ContextBarTravel{fixed, {*dy, {}, context_gap(anchor, incoming, body, *dy, visible.bottom), {}}};
 }
 
-Rect moving_context_rows(const ContextView& previous, const ContextRows& incoming, int dy, PanelInsets excluded) {
+Rect moving_context_rows(const ContextView& previous, const ContextRows& incoming, int dy, PanelInsets excluded,
+                         Rect exact_band) {
     const auto& earlier = previous.image;
     const auto selected = previous.selection;
     const int left = excluded.left, right = selected.right - excluded.right;
@@ -492,7 +493,12 @@ Rect moving_context_rows(const ContextView& previous, const ContextRows& incomin
     const auto bytes = static_cast<size_t>(right - left) * sizeof(uint32_t);
     const auto same = [&](const uint32_t* a, const uint32_t* b) { return std::memcmp(a + left, b + left, bytes) == 0; };
     const auto textured = [&](const uint32_t* row) {
-        return std::any_of(row + left + 1, row + right, [&](uint32_t pixel) { return pixel != row[left]; });
+        return std::memcmp(row + left, row + left + 1, bytes - sizeof(uint32_t)) != 0;
+    };
+    // Only the regular alignment band was compared in full. Supplementary
+    // rows at the actual window edges still need an independent comparison.
+    const auto verified = [&](int a, int b) {
+        return a >= exact_band.top && b >= exact_band.top && a < exact_band.bottom && b < exact_band.bottom;
     };
     // Check both halves of the overlap. A row newly exposed in one frame
     // can still be witnessed at the same screen position in the other.
@@ -503,8 +509,10 @@ Rect moving_context_rows(const ContextView& previous, const ContextRows& incomin
         const bool ink = textured(now);
         if (ink && same(old, now)) return Row::Stop;
         const int before = y + dy, after = y - dy;
-        if (before >= 0 && before < height && same(now, earlier.row(before))) return ink ? Row::Moving : Row::Blank;
-        if (after >= 0 && after < height && same(old, incoming.row(after))) return textured(old) ? Row::Moving : Row::Blank;
+        if (before >= 0 && before < height && (verified(y, before) || same(now, earlier.row(before))))
+            return ink ? Row::Moving : Row::Blank;
+        if (after >= 0 && after < height && (verified(y, after) || same(old, incoming.row(after))))
+            return textured(old) ? Row::Moving : Row::Blank;
         return Row::Stop;
     };
     Rect rows = selected;

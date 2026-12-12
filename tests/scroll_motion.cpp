@@ -128,6 +128,45 @@ void repeated_viewport() {
           std::equal(output.pixels().begin(), output.pixels().end(), expected.pixels().begin()),
           "a repeated paragraph must remain in the exported image");
 }
+
+void steady_steps() {
+    using namespace scroll_detail;
+    constexpr int w = 352, h = 480, delta = 48;
+    constexpr Rect narrow{0, 180, w, 300};
+    for (const auto& page : {texture(w, h + delta), scroll_fixture::article(w, h + delta, 738)}) {
+        const auto before = page.crop({0, 0, w, h}), after = page.crop({0, delta, w, h + delta});
+        for (bool reverse : {true, false}) {
+            const auto& first = reverse ? after : before;
+            const auto& second = reverse ? before : after;
+            const int step = reverse ? -delta : delta;
+            check(exact_translation(first, second, narrow, step),
+                  "an exact scroll can reuse fingerprints even when a glyph repeats scanlines");
+            check(!exact_translation(first, second, narrow, step + 1), "a changed wheel speed requires a new match");
+            check(continued_translation(first, second, narrow, step / 2) == step,
+                  "recover the new wheel speed from distinct scanlines in the selection");
+            check(!continued_translation(first, second, narrow, -step),
+                  "a direction change must return to the normal bidirectional matcher");
+            auto changed = second;
+            changed.row(70)[9] ^= 1;
+            check(!exact_translation(first, changed, narrow, step),
+                  "one changed context pixel prevents reuse on an otherwise matching step");
+            const Frame anchor(first), full(second), continued(second, anchor, step);
+            for (int y = 0; y < h; ++y) for (int lane = 0; lane < bands; ++lane) {
+                const auto& a = full.rows[y][lane];
+                const auto& b = continued.rows[y][lane];
+                check(a.hash == b.hash && a.mean == b.mean && a.range == b.range,
+                      "reused and newly exposed rows must have the exact same fingerprints as a fresh frame");
+            }
+        }
+    }
+    auto page = texture(w, h + delta);
+    for (int y = 37; y < h + delta; ++y) std::copy_n(page.row(y - 37), w, page.row(y));
+    check(!exact_translation(page.crop({0, 0, w, h}), page.crop({0, delta, w, h + delta}), narrow, delta),
+          "a repeating list cannot prove a wheel step, even with an exact pixel overlap");
+    const Image blank(w, h, 0xffffffff);
+    check(!exact_translation(blank, blank, narrow, delta) && !exact_translation(blank, blank, narrow, 0),
+          "whitespace alone cannot enable row reuse");
+}
 } // namespace
 
 void verify_scroll_motion() {
@@ -135,4 +174,5 @@ void verify_scroll_motion() {
     repeated_crop();
     disjoint_crop();
     repeated_viewport();
+    steady_steps();
 }

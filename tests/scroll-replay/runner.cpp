@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <deque>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 #include <vector>
 #ifdef _WIN32
@@ -112,12 +113,19 @@ int replay() {
 }
 } // namespace
 
-int main() {
+void benchmark_scroll();
+
+int main(int argc, char** argv) {
 #ifdef _WIN32
     if (_setmode(_fileno(stdin), _O_BINARY) == -1) return 2;
 #endif
-    try { return replay(); }
-    catch (const std::exception& e) {
+    try {
+        if (argc == 1) return replay();
+        if (argc != 2 || std::string_view(argv[1]) != "--benchmark")
+            throw std::runtime_error("Expected a frame stream on stdin or --benchmark");
+        benchmark_scroll();
+        return 0;
+    } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
         return 1;
     }

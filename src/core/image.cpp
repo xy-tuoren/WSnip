@@ -15,6 +15,17 @@ Image::Image(int width, int height, uint32_t color) {
 
 Image Image::crop(Rect region) const {
     region = intersect(region, bounds());
+    if (region.empty()) return {};
+    if (region.width() == width_) {
+        // Most scroll strips are contiguous. Copy them once without first
+        // filling every destination pixel with the default background.
+        Image result;
+        result.width_ = width_;
+        result.height_ = region.height();
+        const auto begin = row(region.top);
+        result.pixels_.assign(begin, begin + static_cast<size_t>(width_) * result.height_);
+        return result;
+    }
     Image result(region.width(), region.height());
     for (int y = 0; y < result.height(); ++y)
         std::copy_n(row(region.top + y) + region.left, result.width(), result.row(y));
