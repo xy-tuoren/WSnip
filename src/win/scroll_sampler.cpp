@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "win/scroll_sampler.hpp"
 #include "win/desktop_duplication.hpp"
 
@@ -332,6 +333,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 // Some context matches report a stationary, verified viewport after an ambiguous frame.
                 if (sampled == ScrollStep::Unchanged && step == ScrollStep::LostOverlap) sampled = ScrollStep::Revisited;
                 if (sampled != ScrollStep::Unchanged) {
+                    std::fprintf(stderr,"sample %llu %d step=%d pos=%d content=%d visible=%d\n", before_capture, static_cast<int>(spec.axis), static_cast<int>(sampled), stitch.position(), stitch.content_length(), stitch.viewport_length());
                     if (sampled == ScrollStep::Started) has_frame = true;
                     if (sampled != step || sampled == ScrollStep::Extended || sampled == ScrollStep::Revisited || awaiting_confirmation) {
                         step = sampled;

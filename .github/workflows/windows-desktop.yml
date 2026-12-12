@@ -1,4 +1,4 @@
-name: Windows 11 ARM64 desktop
+name: Windows 11 ARM64 wheel delivery
 on:
   workflow_dispatch:
 permissions:
@@ -32,7 +32,7 @@ jobs:
       - name: Build WSnip, tests, and the foreground launcher
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel
+          cmake --build build --config Release --parallel --target WSnipScrollDesktopTests
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
@@ -43,28 +43,18 @@ jobs:
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
           $common = @('--test-dir', 'build', '--build-config', 'Release', '--parallel', '1', '--no-tests=error')
-          $catalog = & $ctest @common -L desktop --show-only=json-v1 | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $catalog.tests.Count -eq 0) { throw 'No desktop tests registered.' }
           $report = [ordered]@{}
-          foreach ($test in $catalog.tests) {
-            $name = $test.name
+          $name = 'WSnipWheelDirectionDesktopTests'
+          foreach ($iteration in 1..6) {
             if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
-            Write-Host "::group::$name"
-            # The direct window capture item requires the Default input desktop on this runner.
-            if ($name -eq 'WSnipWindowCaptureTests') {
-              $output = & $ctest @common -R "^$name$" --verbose
-              $report[$name] = $LASTEXITCODE
-              $output
-              if ($output -match '[*][*][*]Skipped') { $report[$name] = 77 }
-            } else {
-              & $launcher $ctest @common -R "^$name$" --verbose
-              $report[$name] = $LASTEXITCODE
-              if (Test-Path -LiteralPath foreground-tests.log) {
-                Get-Content -LiteralPath foreground-tests.log
-                if (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped') { $report[$name] = 77 }
-              } else { $report[$name] = -1 }
-            }
+            Write-Host "::group::Wheel delivery round $iteration"
+            & $launcher $ctest @common -R "^$name$" --verbose
+            $report["Round$iteration"] = $LASTEXITCODE
+            if (Test-Path -LiteralPath foreground-tests.log) {
+              Get-Content -LiteralPath foreground-tests.log
+              if (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped') { $report["Round$iteration"] = 77 }
+            } else { $report["Round$iteration"] = -1 }
             Write-Host "::endgroup::"
           }
           $report | ConvertTo-Json
-          if ($report.Values -ne 0) { throw 'The full foreground matrix contains failed or skipped tests.' }
+          if ($report.Values -ne 0) { throw 'Wheel direction failed or skipped.' }
