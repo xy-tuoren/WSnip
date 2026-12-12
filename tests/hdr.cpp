@@ -154,6 +154,10 @@ float fixture_sdr_white(HMONITOR monitor, Rect bounds, Point white_patch) {
     const auto started = GetTickCount64();
     if (!capture_hdr_display({monitor, bounds, reference}, sample, measured, started + 450)) {
         std::fprintf(stderr, "Could not capture the FP16 reference patch after %llu ms\n", GetTickCount64() - started);
+        const auto retry = GetTickCount64();
+        const auto captured = capture_hdr_display({monitor, bounds, reference}, sample, measured, retry + 1500);
+        std::fprintf(stderr, "FP16 reference patch with 1500 ms budget: %s in %llu ms\n",
+                     captured ? "frame received" : "no frame", GetTickCount64() - retry);
         return 0;
     }
     const auto pixel = measured.row(0)[0];

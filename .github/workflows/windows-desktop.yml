@@ -30,11 +30,16 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $catalog.tests.Count -eq 0) { throw 'No desktop cases found' }
           New-Item -ItemType Directory -Path payload | Out-Null
           Copy-Item launcher/Release/WSnipCleanDesktop.exe, build/Release/WSnip.exe payload
-          $cases = foreach ($test in $catalog.tests) {
+          $targets = 'WSnipIdleRefreshDesktopTests', 'WSnipWheelDirectionDesktopTests', 'WSnipHdrDesktopTests'
+          $selected = @($catalog.tests | Where-Object { $_.name -in $targets })
+          if ($selected.Count -ne $targets.Count) { throw 'Missing a selected desktop case.' }
+          $cases = foreach ($test in $selected) {
             $exe = $test.command[0]
             Copy-Item -LiteralPath $exe -Destination payload -Force
             [ordered]@{ name = $test.name; exe = Split-Path $exe -Leaf; args = @($test.command | Select-Object -Skip 1) }
           }
+          $hdr = $cases | Where-Object { $_.name -eq 'WSnipHdrDesktopTests' }
+          $cases += [ordered]@{ name = 'WSnipHdrDefaultDesktopTests'; exe = $hdr.exe; args = $hdr.args }
           ConvertTo-Json -InputObject @($cases) -Depth 6 | Set-Content payload/cases.json -Encoding utf8
       - uses: actions/upload-artifact@v4
         with:

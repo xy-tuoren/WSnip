@@ -216,11 +216,25 @@ void user_wheel(bool horizontal, int forward) {
     // thread pumping its queue while a separate sender simulates the wheel.
     const auto desktop = GetThreadDesktop(GetCurrentThreadId());
     std::atomic<int> sent{-1};
+    DWORD error{};
+    const char* step = "SetThreadDesktop";
     std::jthread injection([&] {
-        sent.store(SetThreadDesktop(desktop) ? static_cast<int>(SendInput(1, &input, sizeof(input))) : 0);
+        if (!SetThreadDesktop(desktop)) {
+            error = GetLastError();
+            sent.store(0);
+            return;
+        }
+        step = "SendInput";
+        SetLastError(ERROR_SUCCESS);
+        const auto count = SendInput(1, &input, sizeof(input));
+        if (!count) error = GetLastError();
+        sent.store(static_cast<int>(count));
     });
-    require(await([&] { return sent.load() >= 0; }, 1800) && sent.load() == 1,
-            "deliver an external wheel while the foreground thread pumps messages");
+    const auto reported = await([&] { return sent.load() >= 0; }, 1800);
+    if (!reported) std::fputs("Wheel sender did not return within 1800 ms\n", stderr);
+    else if (sent.load() != 1) std::fprintf(stderr, "External wheel: %s returned 0, error %lu, axis %d, delta %d\n",
+                                           step, error, horizontal, forward);
+    require(reported && sent.load() == 1, "deliver an external wheel while the foreground thread pumps messages");
 }
 
 void point_at_article(HWND window) {
@@ -841,8 +855,17 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
         span.bottom = span.top + actual.height();
     }
     const auto expected = article.pixels.crop(span);
-    require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
-            "auto-scroll export matches every source pixel");
+    const auto same_size = actual.bounds() == expected.bounds();
+    const auto first_difference = same_size
+        ? std::ranges::mismatch(expected.pixels(), actual.pixels()).in1 - expected.pixels().begin() : -1;
+    if (!same_size || first_difference != static_cast<ptrdiff_t>(expected.pixels().size())) {
+        std::fprintf(stderr, "Auto export: mode %d, horizontal %d, remembered %d, start %d, lowest %d, position %d, end %d, "
+                             "partial %d, whole %d, reverse %d, actual %d x %d, expected %d x %d, first mismatch %td\n",
+            static_cast<int>(wheel), article.horizontal, remembered, start, article.lowest, article.position, article.scroll_end,
+            article.partial, article.full, article.reverse, actual.width(), actual.height(), expected.width(), expected.height(),
+            first_difference);
+        throw std::runtime_error("auto-scroll export matches every source pixel");
+    }
     const int at_export = article.partial + article.full;
     pump(220);
     require(article.partial + article.full == at_export, "no automatic input after export");

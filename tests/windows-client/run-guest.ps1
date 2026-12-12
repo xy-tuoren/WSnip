@@ -53,6 +53,9 @@ try {
         if ([DateTime]::UtcNow -gt $deadline) { throw 'No Explorer in the interactive session' }
         Start-Sleep -Milliseconds 500
     }
+    Get-CimInstance Win32_VideoController | ForEach-Object {
+        Write-Report "Display adapter=$($_.Name) driver=$($_.DriverVersion) mode=$($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)"
+    }
     $work = 'C:\wsnip-client'
     New-Item -ItemType Directory $work -Force | Out-Null
     Copy-Item -Path "$PSScriptRoot\*" -Destination $work -Force
@@ -68,7 +71,7 @@ try {
             throw 'Invalid test entry in cases.json'
         }
         Remove-Item foreground-tests.log -ErrorAction SilentlyContinue
-        $direct = $test.name -eq 'WSnipWindowCaptureTests'
+        $direct = $test.name -in @('WSnipWindowCaptureTests', 'WSnipHdrDefaultDesktopTests')
         $exe = (Resolve-Path -LiteralPath $test.exe).Path
         $runner = if ($direct) { $exe } else { $launcher }
         $arguments = @($test.args | Where-Object { $_ -ne $null })
