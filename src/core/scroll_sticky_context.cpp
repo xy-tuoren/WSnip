@@ -291,10 +291,12 @@ int shared_divider(const ContextRows& a, const ContextRows& b, int rail, int fir
     return top;
 }
 
+} // namespace
+
 // A title bar can collapse on the first movement. Ignore it when measuring
 // the article and the two directories separately. Repeated rows get no vote.
-std::optional<int> displacement(const ContextRows& a, const ContextRows& b, int left, int right,
-                                int first_row, int minimum = 12, int tolerance = 0) {
+std::optional<int> scroll_detail::column_displacement(const ContextRows& a, const ContextRows& b, int left, int right,
+                                                      int first_row, int minimum, int tolerance) {
     const int h = a.height();
     const Rect body{left, first_row, right, h};
     const auto first = scroll_detail::context_landmarks(a, body);
@@ -319,112 +321,11 @@ std::optional<int> displacement(const ContextRows& a, const ContextRows& b, int 
     return static_cast<int>(best - votes.begin()) - h + 1;
 }
 
-bool directory(const ContextRows& image, Rect selected, int left, int right) {
-    const Rect area{left, selected.top + image.top, right, selected.bottom + image.top};
-    return scroll_detail::visible_panel_background(image.source, area, scroll_detail::panel_background(image.source, area));
-}
-
-// Verify every article pixel across the transition. An outer strip with
-// a shorter travel is only a candidate until it stops in a third frame.
-struct Shift { int dy, seam; PanelInsets panels; };
-std::optional<Shift> measure(const ContextRows& a, const ContextRows& b, Rect selected, const PanelInsets* known) {
-    const int w = a.width(), h = a.height();
-    if (w < 160 || h < 240) return {};
-    const bool near_edge = selected.top < h / 4 || selected.bottom > h * 3 / 4;
-    const int required = std::max(48, selected.height() / 3);
-    auto step = displacement(a, b, w * 3 / 8, w * 5 / 8, h / 4);
-    if (!step) {
-        step = displacement(a, b, w * 3 / 8, w * 5 / 8, h / 6);
-        if (step && h - std::abs(*step) - h / 4 >= required) return {};
-    }
-    if (!step || std::abs(*step) < 8) return {};
-    const int distance = std::abs(*step);
-    const auto& upper = *step > 0 ? a : b;
-    const auto& lower = *step > 0 ? b : a;
-    // Stay clear of the toolbar unless the surviving overlap is short. Even
-    // near the top require a continuous run, never skip conflicting rows.
-    int bottom = std::min(h - distance, selected.bottom);
-    const int first_row = near_edge ? 0 : (bottom - h / 4 >= required ? h / 4 : h / 6);
-    int top = std::max(first_row, selected.top - distance);
-    if (near_edge) {
-        // One selection can disappear completely during the first fling.
-        // Check the shared rows all the way to the crop and a separate
-        // stretch of the article on its far side, in either direction.
-        if (distance >= selected.bottom) bottom += required;
-        if (selected.top + distance >= h) top -= required;
-    }
-    if (top < 0 || bottom > h - distance || bottom - top < required) return {};
-    int left = known ? known->left : 0, right = known ? w - known->right : w;
-    if (right - left <= w / 2 || left > w * 3 / 8 || right < w * 5 / 8) return {};
-    for (int y = top; y < bottom; ++y) {
-        const auto* u = upper.row(y + distance);
-        const auto* v = lower.row(y);
-        if (!std::memcmp(u + left, v + left, static_cast<size_t>(right - left) * sizeof(uint32_t))) continue;
-        for (int x = w / 2 - 1; x >= left; --x) if (u[x] != v[x]) { left = x + 1; break; }
-        for (int x = w / 2; x < right; ++x) if (u[x] != v[x]) { right = x; break; }
-        if (right - left <= w / 2 || left > w * 3 / 8 || right < w * 5 / 8) return {};
-    }
-    if (!left && right == w) return {};
-    // After the first crop, more of the same stationary directory can become
-    // visible. Never admit a new side or move the boundary into an article.
-    if (known && ((!known->left && left) || (!known->right && right != w))) return {};
-    const auto panel = [&](int start, int end) {
-        if (start == end) return true;
-        if (end - start < w / 16 || !directory(a, selected, start, end) || !directory(b, selected, start, end)) return false;
-        const auto motion = displacement(a, b, start, end, first_row, 12, known ? 0 : 2);
-        if (!motion) return false;
-        if (!known && *motion) return (*motion > 0) == (*step > 0) && std::abs(*motion) >= 4 && std::abs(*motion) + 12 < distance;
-        if (*motion) return false;
-        for (int y = selected.top; y < selected.bottom; ++y)
-            if (!std::equal(a.row(y) + start, a.row(y) + end, b.row(y) + start)) return false;
-        return true;
-    };
-    if (!panel(0, left) || !panel(right, w)) return {};
-    // Check moving detail on both sides of the body. A local animation in a
-    // central card cannot establish the motion of a page surrounding it.
-    if (!scroll_detail::moving_article_sides(a, b, left, right, first_row, *step, 8)) return {};
-    return Shift{*step, distance + (top + bottom) / 2, {left, w - right}};
-}
-} // namespace
-
-// Without a divider, require both outer columns to move by one shorter
-// distance and then stop. Only reconnect after the third frame confirms
-// the article independently and both full-height margins are unchanged.
-std::optional<scroll_detail::ContextTravel> scroll_detail::stopping_directories(
-    const ContextRows& a, const ContextRows& b, const ContextRows& c, const Match& settled) {
-    const int w = a.width(), h = a.height();
-    if (settled.displacement < 8 || settled.overlap_top || settled.incoming_top || settled.fixed.top ||
-        settled.fixed.bottom || !settled.panels[0] || !settled.panels[1] || settled.panels[0]->tentative ||
-        settled.panels[1]->tentative || a.bounds() != b.bounds() || a.bounds() != c.bounds() ||
-        w < 256 || h < 240 || h > ContextKeyCache::max_rows) return {};
-    const auto shift = measure(a, b, a.bounds(), nullptr);
-    if (!shift || shift->dy <= 0) return {};
-    const int left = shift->panels.left, right = w - shift->panels.right;
-    const auto fits = [](int x, const PanelGap& gap) { return x >= gap.first && x <= gap.last; };
-    if (!left || right == w || !fits(left, *settled.panels[0]) || !fits(right, *settled.panels[1])) return {};
-    const auto rail = displacement(a, b, 0, left, 0);
-    if (!rail || *rail < 4 || *rail > h / 2 || *rail + 12 >= shift->dy ||
-        displacement(a, b, right, w, 0) != rail) return {};
-    const auto stable = measure(b, c, b.bounds(), &shift->panels);
-    if (!stable || stable->dy != settled.displacement || stable->panels.left != left ||
-        stable->panels.right != w - right) return {};
-    for (int y = 0; y < h - *rail; ++y) {
-        const auto* from = a.row(y + *rail);
-        const auto* to = b.row(y);
-        if (!std::equal(from, from + left, to) || !std::equal(from + right, from + w, to + right)) return {};
-    }
-    // Both moves are already verified. Store the completed margins with
-    // the first strip so undoing the second never exposes a duplicate.
-    ContextTravel result{shift->dy, shift->panels, {}, {}};
-    result.header.travel = *rail;
-    return result;
-}
-
 bool scroll_detail::moving_article_sides(const ContextRows& a, const ContextRows& b, int left, int right, int top,
                                          int dy, int minimum) {
     const int third = (right - left) / 3;
-    return displacement(a, b, left, left + third, top, minimum) == dy &&
-           displacement(a, b, right - third, right, top, minimum) == dy;
+    return column_displacement(a, b, left, left + third, top, minimum) == dy &&
+           column_displacement(a, b, right - third, right, top, minimum) == dy;
 }
 
 // A rounded corner just outside the incoming selection can change its
@@ -456,9 +357,9 @@ std::optional<scroll_detail::Match> scroll_detail::sticking_header_match(
     int divider = 8;
     while (divider < first && !divider_at(b, divider, usable)) ++divider;
     if (divider == first) return {};
-    const auto rail = displacement(a, b, 0, w / 6, first);
-    if (!rail || *rail < 2 || *rail > first || displacement(a, b, w - w / 6, usable, first) != rail) return {};
-    const auto step = displacement(a, b, w * 3 / 8, w * 5 / 8, first);
+    const auto rail = column_displacement(a, b, 0, w / 6, first);
+    if (!rail || *rail < 2 || *rail > first || column_displacement(a, b, w - w / 6, usable, first) != rail) return {};
+    const auto step = column_displacement(a, b, w * 3 / 8, w * 5 / 8, first);
     if (!step || *step <= *rail + 3 || *step > h / 2) return {};
     // The selection may have tracked the directories. Never override a
     // third displacement or a disputed article position.
@@ -500,10 +401,10 @@ std::optional<scroll_detail::Match> scroll_detail::stopped_header_match(
     const int top = shared_divider(a, b, 0);
     if (!top) return {};
     const int third = (right - left) / 3;
-    const auto step = displacement(a, b, left + third, left + 2 * third, top);
+    const auto step = column_displacement(a, b, left + third, left + 2 * third, top);
     if (!step || (proposed && step != proposed) || *step < 6 || h - top - *step < std::max(48, h / 4)) return {};
-    const auto lhs = displacement(a, b, left, left + third, top);
-    const auto rhs = displacement(a, b, right - third, right, top);
+    const auto lhs = column_displacement(a, b, left, left + third, top);
+    const auto rhs = column_displacement(a, b, right - third, right, top);
     if ((lhs && lhs != step) || (rhs && rhs != step) || (!lhs && !rhs)) return {};
     if (!lhs || !rhs) {
         // A code block can leave one third without unique rows. Only in
@@ -511,7 +412,7 @@ std::optional<scroll_detail::Match> scroll_detail::stopped_header_match(
         // third, the window's motion and an exact match of the entire body.
         if (!cropped || !proposed || third < 64) return {};
         const auto group = [&](int start, int end) {
-            if (displacement(a, b, start, end, top) != step) return false;
+            if (column_displacement(a, b, start, end, top) != step) return false;
             // A single changing column at a split can yield many unique
             // row keys. Require strokes spread across the moving group.
             int rows = 0;
@@ -535,7 +436,7 @@ std::optional<scroll_detail::Match> scroll_detail::stopped_header_match(
     }
     if (!same_article(a, b, {left, top, right, h - *step}, *step, !lhs || !rhs)) return {};
     for (auto panel : {Rect{0, top, left, h}, Rect{right, top, usable, h}}) {
-        if (!same_directory(a, b, panel, 0) || displacement(a, b, panel.left, panel.right, top) != 0) return {};
+        if (!same_directory(a, b, panel, 0) || column_displacement(a, b, panel.left, panel.right, top) != 0) return {};
     }
     return Match{*step, {}, {PanelGap{left, left}, PanelGap{right, right}}, top, top};
 }
@@ -573,28 +474,6 @@ bool scroll_detail::link_highlight_changed(const ContextRows& a, const ContextRo
     for (auto& line : lines)
         if (!check_link(a, b, area, line, paper)) return false;
     return lines[0].old_ink == lines[1].new_ink && lines[0].new_ink == lines[1].old_ink;
-}
-
-std::optional<scroll_detail::ContextTravel> scroll_detail::fixed_panel_travel(
-    const ContextView& previous, const ContextRows& incoming, PanelInsets panels) {
-    const auto& anchor = previous.image;
-    const auto selected = previous.selection;
-    const auto move = measure(anchor, incoming, selected, &panels);
-    if (!move || move->panels.left != panels.left || move->panels.right != panels.right ||
-        std::abs(move->dy) * 2 <= selected.height()) return {};
-    const bool down = move->dy > 0;
-    const auto& upper = down ? anchor : incoming;
-    const auto& lower = down ? incoming : anchor;
-    const int distance = std::abs(move->dy);
-    Image gap;
-    if (distance > selected.height()) {
-        gap = Image(anchor.width(), distance - selected.height());
-        for (int i = 0; i < gap.height(); ++i) {
-            const int y = selected.bottom + i;
-            std::copy_n(y < move->seam ? upper.row(y) : lower.row(y - distance), gap.width(), gap.row(i));
-        }
-    }
-    return ContextTravel{move->dy, panels, std::move(gap), {}};
 }
 
 // A directory at the start of its sticky range moves a shorter distance
@@ -642,7 +521,7 @@ std::optional<scroll_detail::ContextTravel> scroll_detail::ScrollPanels::release
         for (int y = 0; y < crop.height(); ++y)
             if (!std::equal(stored.pixels.row(y), stored.pixels.row(y) + columns,
                             anchor.row(crop.top + y) + left)) return {};
-        const auto shift = displacement(anchor, incoming, left, right, 0);
+        const auto shift = column_displacement(anchor, incoming, left, right, 0);
         if (!shift || *shift >= 0 || *shift < dy || crop.top - *shift > h || !exact(left, right, *shift)) return {};
         travel.directory_heads[side] = to - *shift;
     }
@@ -672,123 +551,4 @@ void scroll_detail::append_below_header(Image& target, int offset, const Context
     }
 }
 
-void ScrollStitcher::remember_sticky_context(Image& capture, const ContextProbe& probe) {
-    const auto& band = probe.band;
-    const auto alignment = band.source_band();
-    if (capture.pixels().size() > 8 * 1024 * 1024) return;
-    // A directory can scroll with the page for a while and then stick.
-    // Only begin a new observation at an outward edge with no prior rail.
-    const auto insets = panels_.insets(width_, position_, position_ + height_);
-    if (insets.left || insets.right) return;
-    const auto anchor = context_->view(alignment);
-    // A fling can cross both the selection and the point where a navigation bar sticks.
-    // Once we see that common motion, a crop-only match could erase a directory tail.
-    // Wait for the entire article and both settled panels, within the one-frame budget.
-    if (position_ == span_.last && !previous_is_reconstructed_ && obscured_.empty() && (!lost_ || !lost_->ambiguous)) {
-        bool shared = false;
-        const auto full = scroll_detail::sticking_header_match(anchor.image, band, band.bounds(), {}, &shared);
-        if (shared && !full) return;
-        if (full) {
-            const auto crop = anchor.selection;
-            const int top = full->overlap_top, rail = full->panels[0]->verified_travel;
-            const int visible = crop.bottom - std::max(top, crop.top);
-            if (visible < 48 || rail <= 0 || rail > visible) return;
-            const auto& motion = probe.motion;
-            if (motion.dy != full->displacement || !motion.spans_article || !motion.spans_overlap || !motion.touches_selection)
-                return;
-            const PanelInsets panels{full->panels[0]->first, band.width() - full->panels[1]->first};
-            sticky_context_.emplace(StickyContext{std::move(capture), alignment, *motion.dy, 0, panels, top, rail});
-            return;
-        }
-    }
-    const auto candidate = measure(anchor.image, band, anchor.selection, nullptr);
-    if (!candidate) {
-        if (position_ == span_.last && !previous_is_reconstructed_ && obscured_.empty() && (!lost_ || !lost_->ambiguous)) {
-            if (const auto bar = scroll_detail::new_header_above_selection(anchor, band, probe.motion))
-                sticky_context_.emplace(StickyContext{std::move(capture), alignment, bar->displacement, 0, {}, bar->overlap_top});
-        }
-        return;
-    }
-    if (position_ != (candidate->dy > 0 ? span_.last : span_.first)) return;
-    sticky_context_.emplace(StickyContext{std::move(capture), alignment, candidate->dy, candidate->seam, candidate->panels});
-}
-
-std::optional<scroll_detail::ContextTravel> ScrollStitcher::join_sticky_context(const ContextRows& last) const {
-    const auto alignment = last.source_band();
-    if (!sticky_context_ || sticky_context_->alignment != alignment) return {};
-    const auto& pending = *sticky_context_;
-    const auto first = context_->view(alignment);
-    const ContextRows mid(pending.image, alignment);
-    if (pending.header) {
-        const auto crop = first.selection;
-        const auto motion = scroll_detail::measure_motion(mid, last, crop);
-        if (!motion.dy || *motion.dy <= 0 || !motion.spans_overlap || !motion.touches_selection) return {};
-        if (pending.rail) {
-            if (!motion.spans_article) return {};
-            const auto settled = scroll_detail::stopped_header_match(mid, last, pending.panels, *motion.dy, true);
-            if (!settled || settled->overlap_top != pending.header) return {};
-        } else if (!scroll_detail::settled_new_header(mid, last, motion, pending.header, crop.top)) return {};
-        const int dy = pending.dy + *motion.dy;
-        scroll_detail::ContextTravel result{dy, pending.panels, {}, {}};
-        if (exceeds_limit(position_ + dy)) return result; // commit reports the limit before changing the canvas.
-        result.header = {pending.header, pending.rail, std::max(0, pending.header - crop.top),
-                         std::min(pending.rail, first.image.height() - crop.bottom)};
-        result.extension = Image(width_, dy);
-        scroll_detail::append_below_header(result.extension, 0, first.image, mid, crop, pending.header, pending.dy);
-        scroll_detail::append_below_header(result.extension, pending.dy, mid, last, crop, pending.header, *motion.dy);
-        return result;
-    }
-    const auto next = measure(mid, last, first.selection, &pending.panels);
-    if (!next || (next->dy > 0) != (pending.dy > 0)) return {};
-    const auto stable_margin = [&](int left, int right) {
-        if (right == left) return true;
-        // The new columns must already have been a blank gutter in the first
-        // selection. Newly seen ink belongs to the confirmed, stationary side.
-        const auto& sel = first.selection;
-        for (int y = sel.top + 1; y < sel.bottom; ++y)
-            if (!std::equal(first.image.row(y) + left, first.image.row(y) + right, first.image.row(sel.top) + left))
-                return false;
-        return true;
-    };
-    if (!stable_margin(pending.panels.left, next->panels.left) ||
-        !stable_margin(mid.width() - next->panels.right, mid.width() - pending.panels.right)) return {};
-    // A narrow selected label may become wider when it is highlighted.
-    // Include wider, stationary ink seen outside the selection only if
-    // these extra columns were blank in all three selected strips.
-    const auto ignored = scroll_detail::label_search_insets(mid, last, first.selection);
-    const auto full_width = [&](int known, bool right) {
-        const auto sel = first.selection;
-        const int width = scroll_detail::stationary_label_extent(mid, last, sel, ignored.top,
-                                                                  mid.height() - ignored.bottom, known, right);
-        if (width <= known || width > mid.width() * 3 / 8) return known;
-        const int left = right ? mid.width() - width : known;
-        const int end = right ? mid.width() - known : width;
-        for (int y = sel.top; y < sel.bottom; ++y)
-            if (!std::equal(first.image.row(y) + left, first.image.row(y) + end, mid.row(sel.top) + left)) return known;
-        return width;
-    };
-    PanelInsets seen{full_width(next->panels.left, false), full_width(next->panels.right, true)};
-    if ((seen.left + seen.right) * 2 >= mid.width()) seen = next->panels;
-    const int dy = pending.dy + next->dy;
-    const bool down = dy > 0;
-    const auto& upper = down ? first.image : last;
-    const auto& lower = down ? last : first.image;
-    const int a = std::abs(down ? pending.dy : next->dy);
-    const int first_seam = down ? pending.seam : next->seam;
-    const int last_seam = a + (down ? next->seam : pending.seam);
-    if (first_seam >= last_seam || exceeds_limit(position_ + dy)) return {};
-    // Join only inside the two verified overlaps. Pixels in the selection
-    // itself come from the endpoint frames through the ordinary commit path.
-    Image gap;
-    const int length = std::abs(dy) - first.selection.height();
-    if (length > 0) {
-        gap = Image(upper.width(), length);
-        for (int i = 0; i < length; ++i) {
-            const int y = first.selection.bottom + i;
-            const auto* source = y < first_seam ? upper.row(y) : y < last_seam ? mid.row(y - a) : lower.row(y - std::abs(dy));
-            std::copy_n(source, gap.width(), gap.row(i));
-        }
-    }
-    return scroll_detail::ContextTravel{dy, seen, std::move(gap), {}};
-}
 } // namespace wsnip

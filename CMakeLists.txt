@@ -62,6 +62,7 @@ add_library(wsnip_core STATIC
     src/core/scroll_panel_background.cpp
     src/core/scroll_revisit.cpp
     src/core/scroll_sticky_context.cpp
+    src/core/scroll_navigation.cpp
     src/core/scroll_stitcher.cpp
     src/core/sensitive_text.cpp
     src/core/translation_text.cpp
@@ -273,7 +274,7 @@ if(BUILD_TESTING)
     add_test(NAME WSnipTests COMMAND WSnipTests)
     add_test(NAME WSnipControlProbeDesktopTests COMMAND WSnipTests --control-probe-desktop)
     set_tests_properties(WSnipControlProbeDesktopTests PROPERTIES TIMEOUT 12 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipScrollTests tests/scroll.cpp tests/scroll_capture_activity.cpp tests/scroll_sticky_directory.cpp tests/scroll_auto_pilot.cpp tests/scroll_guidance.cpp tests/scroll_gutters.cpp tests/scroll_history.cpp tests/scroll_motion.cpp src/win/long_shot_layout.cpp)
+    add_executable(WSnipScrollTests tests/scroll.cpp tests/scroll_capture_activity.cpp tests/scroll_sticky_directory.cpp tests/scroll_navigation.cpp tests/scroll_auto_pilot.cpp tests/scroll_guidance.cpp tests/scroll_gutters.cpp tests/scroll_history.cpp tests/scroll_motion.cpp src/win/long_shot_layout.cpp)
     target_link_libraries(WSnipScrollTests PRIVATE wsnip_core)
     if(MINGW)
         target_link_options(WSnipScrollTests PRIVATE -static)

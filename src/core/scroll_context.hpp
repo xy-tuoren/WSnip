@@ -118,6 +118,8 @@ struct DirectoryProbe {
 };
 std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows& incoming, Rect selected,
                                    int top, int end, int known, bool right, DirectoryProbe options = {});
+std::optional<int> column_displacement(const ContextRows& a, const ContextRows& b, int left, int right,
+                                       int first_row, int minimum = 12, int tolerance = 0);
 bool moving_article_sides(const ContextRows& a, const ContextRows& b, int left, int right, int top, int dy,
                           int minimum = 12);
 std::optional<ContextTravel> shaded_panel_travel(const ContextView& prior, const ContextRows& next,

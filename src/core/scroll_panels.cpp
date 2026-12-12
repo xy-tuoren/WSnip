@@ -653,7 +653,8 @@ void ScrollPanels::observe_context(const Frame& previous, const Frame& current, 
                                                    : current.image.row(bottom - shift + y);
                     std::copy_n(row + x, columns, extended.row(pixels.height() + y));
                 }
-                fill = panel_background(current.image, {x, travel.header.covered, x + columns, bottom});
+                if (!background[side])
+                    fill = panel_background(current.image, {x, travel.header.covered, x + columns, bottom});
                 pixels = std::move(extended);
             }
             const auto paint_height = travel.header.travel ? std::nullopt :
