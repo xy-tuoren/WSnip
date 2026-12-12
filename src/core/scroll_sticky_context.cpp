@@ -68,6 +68,70 @@ bool check_link(const ContextRows& a, const ContextRows& b, Rect area, LinkLine&
         solid >= 4 && shared * 2 >= std::max(before, after);
 }
 
+// A table of contents may shade the current link just as it reaches
+// its pinned position. Require a single rectangular fill (with an optional
+// accent stripe), unchanged solid ink and matching glyph coverage.
+bool same_label(const ContextRows& a, const ContextRows& b, Rect box, int shift) {
+    if (box.width() < 16 || box.height() < 8 || box.height() > a.height() / 6) return false;
+    const auto* before = a.row(box.top + shift);
+    const auto* after = b.row(box.top);
+    int transitions = 0;
+    for (int x = box.left; x < box.right; ++x) {
+        if (contrast(before[x], after[x]) < 24) return false;
+        if (x > box.left && (before[x] != before[x - 1] || after[x] != after[x - 1]) && ++transitions > 1)
+            return false;
+    }
+    int strength = 0;
+    uint32_t ink{};
+    for (int y = box.top + 1; y < box.bottom - 1; ++y) {
+        const auto* old = a.row(y + shift);
+        const auto* now = b.row(y);
+        for (int x = box.left; x < box.right; ++x) {
+            if (old[x] != now[x]) continue;
+            const int distance = std::min(contrast(old[x], before[x]), contrast(now[x], after[x]));
+            if (distance > strength) { strength = distance; ink = old[x]; }
+        }
+    }
+    if (strength < 96) return false;
+    int solid = 0, clear = 0, rows = 0;
+    for (int y = box.top; y < box.bottom; ++y) {
+        const auto* old = a.row(y + shift);
+        const auto* now = b.row(y);
+        bool lettering = false;
+        for (int x = box.left; x < box.right; ++x) {
+            if (old[x] == before[x] && now[x] == after[x]) { ++clear; continue; }
+            if (old[x] == before[x] || now[x] == after[x] || y == box.bottom - 1 ||
+                !text_shade(old[x], ink, before[x]) || !text_shade(now[x], ink, after[x])) return false;
+            // Test the same coverage in both composites, allowing one level of rounding.
+            for (int bit : {0, 8, 16}) {
+                const auto channel = [=](uint32_t pixel) { return static_cast<int>((pixel >> bit) & 255); };
+                const int u = channel(ink) - channel(before[x]), v = channel(ink) - channel(after[x]);
+                const int error = (channel(old[x]) - channel(before[x])) * v - (channel(now[x]) - channel(after[x])) * u;
+                if (std::abs(error) > std::abs(u) + std::abs(v)) return false;
+            }
+            solid += old[x] == ink && now[x] == ink;
+            lettering = true;
+        }
+        rows += lettering;
+    }
+    return solid >= 12 && rows >= 4 && clear * 2 >= box.width() * box.height();
+}
+
+bool same_directory(const ContextRows& a, const ContextRows& b, Rect area, int shift) {
+    Rect changed{};
+    for (int y = area.top; y < area.bottom; ++y) {
+        const auto* old = a.row(y + shift);
+        const auto* now = b.row(y);
+        const auto pair = std::mismatch(old + area.left, old + area.right, now + area.left);
+        if (pair.first == old + area.right) continue;
+        int end = area.right;
+        while (old[end - 1] == now[end - 1]) --end;
+        changed = unite(changed, {static_cast<int>(pair.first - old), y, end, y + 1});
+        if (changed.height() > area.height() / 6) return false;
+    }
+    return changed.empty() || (changed.bottom < area.bottom && same_label(a, b, changed, shift));
+}
+
 // A title bar can collapse on the first movement. Ignore it when measuring
 // the article and the two directories separately. Repeated rows get no vote.
 std::optional<int> displacement(const ContextRows& a, const ContextRows& b, int left, int right,
@@ -205,11 +269,8 @@ std::optional<scroll_detail::Match> scroll_detail::sticking_header_match(
         if (left > w * 3 / 8 || right < w * 5 / 8 || right - left <= w / 2) return {};
     }
     if (left < w / 12 || right > w - w / 12) return {};
-    for (int y = top; y < h - *rail; ++y) {
-        const auto* from = a.row(y + *rail);
-        const auto* to = b.row(y);
-        if (!std::equal(from, from + left, to) || !std::equal(from + right, from + usable, to + right)) return {};
-    }
+    if (!same_directory(a, b, {0, top, left, h - *rail}, *rail) ||
+        !same_directory(a, b, {right, top, usable, h - *rail}, *rail)) return {};
     const int third = (right - left) / 3;
     if (displacement(a, b, left, left + third, top) != step ||
         displacement(a, b, right - third, right, top) != step) return {};
@@ -218,7 +279,7 @@ std::optional<scroll_detail::Match> scroll_detail::sticking_header_match(
         const Rect overlap{left, selected.top + incoming + *step, right, selected.bottom};
         if (!distinct_moving_rows(a, b, overlap, *step)) return {};
     }
-    const PanelGaps panels{PanelGap{left, left, true}, PanelGap{right, right, true}};
+    const PanelGaps panels{PanelGap{left, left, true, *rail}, PanelGap{right, right, true, *rail}};
     return Match{*step, {}, panels, incoming, incoming};
 }
 

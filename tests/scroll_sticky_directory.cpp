@@ -133,10 +133,10 @@ void verify_label_width() {
     }
 }
 
-void verify_sticky_header() {
+void verify_sticky_header(bool highlight) {
     using namespace wsnip;
     using Page = scroll_fixture::StickyHeaderPage;
-    const Page page;
+    const Page page(highlight);
     const auto prior = page.frame(Page::before);
     const auto matched = page.frame(Page::crossing);
     const auto candidate = [&](const Image& pixels, Rect crop, std::optional<int> rejected = {}) {
@@ -151,6 +151,14 @@ void verify_sticky_header() {
     if (!selected || selected->incoming_top != Page::bar - crop.top ||
         candidate(matched, crop, 37) || candidate(matched, {0, 0, Page::width, Page::bar + 50}))
         throw std::runtime_error("Only override a cropped match following the same slower header with visible body evidence");
+    if (highlight) {
+        for (const Point point : {Point{21, 105}, Point{32, 105}, Point{28, 114}, Point{30, 114}}) {
+            auto damaged = matched;
+            damaged.row(point.y)[point.x] = 0xffee1111u;
+            if (candidate(damaged, matched.bounds()))
+                throw std::runtime_error("Reject a changed stripe, fill, letter or antialias color in the active link");
+        }
+    }
     for (const Point point : {Point{Page::width / 2, 33}, Point{7, 130}, Point{Page::right + 5, 401},
                               Point{Page::width / 2, 211}, Point{Page::left + 5, 308}}) {
         auto damaged = matched;
@@ -194,8 +202,14 @@ void verify_sticky_header() {
                 std::fill_n(expected.row(y), Page::left, Page::paper);
                 std::fill_n(expected.row(y) + Page::right, Page::width - Page::right, Page::paper);
             }
-            if (!std::ranges::equal(cropped.finish().pixels(), orient(std::move(expected)).pixels()))
-                throw std::runtime_error("Limit both pinned directories to the pixels seen in the selected strip");
+            const auto wanted = orient(std::move(expected)), actual = cropped.finish();
+            const auto diff = std::ranges::mismatch(actual.pixels(), wanted.pixels());
+            if (diff.in1 != actual.pixels().end() || actual.bounds() != wanted.bounds()) {
+                const auto first = diff.in1 - actual.pixels().begin();
+                throw std::runtime_error("Limit pinned directories to the selected strip, mismatch at " +
+                    std::to_string(first % actual.width()) + "," + std::to_string(first / actual.width()) +
+                    " from " + std::to_string(selection.top) + " active=" + std::to_string(highlight));
+            }
         }
     }
 }
@@ -400,7 +414,8 @@ void verify_sticky_directory() {
     for (int top : {Fixture::selected.top, 28, Fixture::height - 28 - Fixture::selected.height()})
         verify_initial_sidebar(top);
     verify_later_sidebar();
-    verify_sticky_header();
+    verify_sticky_header(false);
+    verify_sticky_header(true);
     verify_dense_labels();
     verify_active_links();
     verify_label_width();

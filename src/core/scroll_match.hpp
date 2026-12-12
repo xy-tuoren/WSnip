@@ -35,6 +35,7 @@ struct Margins {
 struct PanelGap {
     int first, last;
     bool tentative{}; // Only a subsequent, fully stationary observation can confirm the boundary.
+    int verified_travel{}; // Measured before the toolbar and both directories stopped together.
 };
 using PanelGaps = std::array<std::optional<PanelGap>, 2>;
 

@@ -171,13 +171,17 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::C
         const auto check = scroll_detail::measure_motion(previous_->image, current.image, current.image.bounds(), proposed);
         conflicting = (check.dy && *check.dy != proposed) || (lost_ && !check.proposed_supported);
     }
-    if ((!next || conflicting) && !fixed_.top && !fixed_.bottom && motion_ > 0 && position_ == span_.last &&
+    // The article can already be aligned while a changing link makes a
+    // partially scrolled directory look stationary. Verify both boundaries.
+    if ((!next || conflicting || (next->panels[0] && next->panels[1])) &&
+        !fixed_.top && !fixed_.bottom && motion_ > 0 && position_ == span_.last &&
         !previous_is_reconstructed_ && !fragment_ && !insets.left && !insets.right && floating_overlays_.empty()) {
         const auto prior = narrow ? context_->view(band->source_band())
                                   : scroll_detail::ContextView{previous_->image, previous_->image.bounds(), position_};
-        const auto rejected = next ? std::optional{next->displacement} : std::nullopt;
-        if (auto header = scroll_detail::sticking_header_match(prior.image, narrow ? *band : current.image,
-                                                               prior.selection, rejected)) {
+        const auto rejected = next && conflicting ? std::optional{next->displacement} : std::nullopt;
+        const auto header = scroll_detail::sticking_header_match(prior.image, narrow ? *band : current.image,
+                                                                 prior.selection, rejected);
+        if (header && (!next || conflicting || next->displacement == header->displacement)) {
             next = header;
             conflicting = false;
         }

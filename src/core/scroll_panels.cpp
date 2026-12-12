@@ -196,13 +196,26 @@ std::vector<Rect> panel_overlays(const Image& early, const Image& settled, Point
 
 // A directory can travel part of a wheel step before it sticks. Keep the early pixels and
 // complete the missing lines from the settled panel only after proving a unique shift.
-void complete_sticking_panel(Image& early, const Image& settled, const Image& next, Point origin, int travel,
+void complete_sticking_panel(Image& early, const Image& settled, const Image& next, Point origin, int travel, int verified,
                              std::span<const uint32_t> fill, int anchor_top, const std::map<int, Image>* history) {
     const int height = early.height(), width = early.width();
     const int limit = std::min(travel, height - std::max(48, height / 2));
     const Rect area{origin.x, origin.y, origin.x + width, origin.y + height};
     if (limit <= 0 || intersect(settled.bounds(), area) != area || intersect(next.bounds(), area) != area) return;
     const auto stable = [&](int y) { return settled.row(origin.y + y) + origin.x; };
+    const auto extend = [&](int offset) {
+        Image completed(width, height + offset);
+        std::copy(early.pixels().begin(), early.pixels().end(), completed.row(0));
+        for (int y = height - offset; y < height; ++y)
+            std::copy_n(stable(y), width, completed.row(y + offset));
+        return completed;
+    };
+    // A confirmed boundary can carry an independently verified partial
+    // shift. Preserve the original link state and only add the exposed tail.
+    if (verified > 0 && verified <= limit) {
+        early = extend(verified);
+        return;
+    }
     const size_t bytes = static_cast<size_t>(width) * sizeof(uint32_t);
     int witness = -1, changed = 0;
     for (int y = 1; y < height - limit; ++y) {
@@ -249,9 +262,7 @@ void complete_sticking_panel(Image& early, const Image& settled, const Image& ne
         }
         return true;
     });
-    Image completed(width, height + offset);
-    std::copy(early.pixels().begin(), early.pixels().end(), completed.row(0));
-    for (int y = height - offset; y < height; ++y) std::copy_n(stable(y), width, completed.row(y + offset));
+    Image completed = extend(offset);
     for (const Rect box : overlays) {
         // Keep an earlier strip when its source viewport saw behind the button. For a forward
         // extension, the end of the strip was the bottom of that viewport's scrolling body.
@@ -568,7 +579,7 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
                 const bool appending = old_body.top == fixed.top && old_body.bottom == previous_position + bottom;
                 const int travel = previous_position + fixed.top - candidate->anchor_top;
                 complete_sticking_panel(image, previous.image, current.image, {start_x, fixed.top}, travel,
-                                        fill, candidate->anchor_top, appending ? &strips : nullptr);
+                                        candidate->gap.verified_travel, fill, candidate->anchor_top, appending ? &strips : nullptr);
             }
             const bool same_height = image.height() == captured_height;
             const auto below = panel_row(candidate->below, offset_x);

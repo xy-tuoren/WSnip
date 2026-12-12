@@ -1294,8 +1294,8 @@ int main(int argc, char** argv) {
             run_sticky_directory(window, article, {x, y + 160}, true);
             run_directory_flings(window, article, {x, y}, scroll_fixture::FirstFlingDirectory{}, false);
             run_directory_flings(window, article, {x, y}, scroll_fixture::HighlightDirectory{}, true);
-            run_foldback_directory(window, article, {x, y}, scroll_fixture::StickyHeaderPage{},
-                                   "Toolbar and both directories stopping mid-step");
+            run_foldback_directory(window, article, {x, y}, scroll_fixture::StickyHeaderPage{true},
+                                   "Toolbar and both directories stopping with a new link highlight");
         } else if (argc == 2 && std::string_view(argv[1]) == "--foldback-directory") {
             for (bool mirrored : {false, true})
                 run_foldback_directory(window, article, {x, y + 160}, scroll_fixture::FoldbackDirectoryPage(mirrored),

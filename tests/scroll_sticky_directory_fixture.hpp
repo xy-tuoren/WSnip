@@ -14,7 +14,22 @@ struct StickyHeaderPage {
     static constexpr uint32_t paper = 0xffe8e9e7u;
     wsnip::Image article{width, height + end, paper};
 
-    StickyHeaderPage() {
+    bool highlight{};
+    static void paint_link(wsnip::Image& image, int origin, bool active) {
+        const uint32_t ink = 0xff16191cu, fill = active ? 0xff83c4eeu : paper;
+        for (int y = 104; y < 136; ++y) {
+            auto* row = image.row(y + origin);
+            std::fill_n(row + 20, 40, fill);
+            std::fill_n(row + 20, 2, active ? 0xff00448bu : 0xff9a9c9bu);
+            if (y < 112 || y >= 127) continue;
+            for (int x : {26, 35, 44, 50}) {
+                const int first = x + y % 3;
+                std::fill_n(row + first, 3, ink);
+                row[first + 3] = 0xff000000u | (((ink & 0xfefefeu) + (fill & 0xfefefeu)) >> 1);
+            }
+        }
+    }
+    explicit StickyHeaderPage(bool active = false) : highlight(active) {
         for (int y = 0; y < article.height(); ++y) {
             auto* row = article.row(y);
             for (int x = 0; x < width; ++x) {
@@ -24,6 +39,7 @@ struct StickyHeaderPage {
             }
         }
         for (int y = stop + bar - 2; y < stop + bar; ++y) std::fill_n(article.row(y), width, 0xff585459u);
+        if (highlight) paint_link(article, stop, false);
     }
 
     wsnip::Image frame(int offset) const {
@@ -35,6 +51,7 @@ struct StickyHeaderPage {
             std::copy_n(source, y < bar ? width : left, row);
             if (y >= bar) std::copy_n(source + right, width - right, row + right);
         }
+        if (highlight) paint_link(view, 0, true);
         return view;
     }
 
