@@ -242,11 +242,16 @@ void user_wheel(bool horizontal, int forward) {
     }
 }
 
-void point_at_article(HWND window) {
+void point_at_article(HWND window, Rect selection = {}) {
     RECT client{};
-    require(GetClientRect(window, &client), "locate the test article");
-    POINT p{client.right / 2, client.bottom / 2};
-    require(ClientToScreen(window, &p) && SetCursorPos(p.x, p.y) && WindowFromPoint(p) == window,
+    POINT corner{};
+    require(GetClientRect(window, &client) && ClientToScreen(window, &corner), "locate the test article");
+    // At high DPI the controls below a shallow top selection can cover
+    // the middle of the article. Aim the real wheel inside the selection.
+    const auto article = rect(client).offset(corner.x, corner.y);
+    const auto target = selection.empty() ? article : intersect(article, selection);
+    const auto p = handle_point(target, Handle::None);
+    require(!target.empty() && SetCursorPos(p.x, p.y) && WindowFromPoint({p.x, p.y}) == window,
             "aim the real input at the test article");
     if (GetForegroundWindow() != window) SetForegroundWindow(window);
 }
@@ -272,8 +277,8 @@ void page_key(HWND window, Article& article, WORD key) {
             "the source receives the navigation key");
 }
 
-void move_to(HWND window, Article& article, int target) {
-    point_at_article(window);
+void move_to(HWND window, Article& article, int target, Rect selection = {}) {
+    point_at_article(window, selection);
     user_wheel(article.horizontal, target - article.position);
     require(await([&] { return article.position == target; }, 1200), "the source responds to the manual wheel");
     repaint(window);
@@ -302,7 +307,7 @@ void run_edge_fling(HWND window, Article& article, Point origin, bool near_botto
         repaint(window);
         LongShot shot(window, selection, prefs);
         const auto undo = open_capture(shot).second;
-        move_to(window, article, down ? page.jump : 0);
+        move_to(window, article, down ? page.jump : 0, selection);
         require(await([&] { return IsWindowEnabled(undo); }, 1800), "stitch the first wheel step beside the changing bar");
         const auto result = pin(shot, article, selection);
         require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
@@ -365,7 +370,7 @@ void run_fixed_bar_flings(HWND window, Article& article, Point origin) {
         const auto undo = open_capture(shot).second;
         for (const int distance : {page.first_step, total, page.first_step}) {
             const int offset = page.offset(distance);
-            move_to(window, article, offset);
+            move_to(window, article, offset, selected);
             require(await([&] { return IsWindowEnabled(undo) && shot.viewport_position() == offset - page.offset(0); }, 2000),
                     "the preview follows both fixed-bar flings and the return");
         }

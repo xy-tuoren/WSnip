@@ -1,10 +1,56 @@
 #include "core/scroll_stitcher.hpp"
+#include "scroll_article_fixture.hpp"
+#include "scroll_directory_fixture.hpp"
 #include "scroll_gutter_fixture.hpp"
 
 #include <stdexcept>
 #include <string>
 
+namespace {
+// Hold the physical selection and document constant. The alignment band
+// grows with the monitor DPI and can reach the edges of the source window.
+void verify_physical_fling() {
+    using namespace wsnip;
+    constexpr Rect client{0, 0, 320, 560}, selected{0, 238, 320, 322};
+    constexpr int origin = 500;
+    const auto paper = scroll_fixture::article(client.width(), 1700, 1337);
+    enum class Side { Directory, Borderless, Hatch };
+    for (auto side : {Side::Directory, Side::Borderless, Side::Hatch}) {
+        const auto frame = [&](int offset) {
+            auto pixels = paper.crop(client.offset(0, origin + offset));
+            if (side == Side::Hatch) scroll_fixture::gutters(pixels, origin + offset, 0);
+            else scroll_fixture::directories(pixels, true, true, 0, client.height(), 0, side == Side::Borderless);
+            return pixels;
+        };
+        auto expected = paper.crop({0, origin + selected.top - 190, selected.right, origin + selected.bottom + 388});
+        if (side == Side::Hatch) scroll_fixture::gutters(expected, origin + selected.top - 190, selected.top - 190);
+        else {
+            // The lower boundary clips three pixels of the next label.
+            scroll_fixture::directories(expected, true, true, 0, selected.height() - 3, selected.top, side == Side::Borderless);
+        }
+        for (int dpi : {96, 110, 120, 124, 132, 144, 192}) {
+            const auto plan = scroll_capture_plan(selected, client, dpi, ScrollAxis::Vertical);
+            ScrollStitcher stitch;
+            const auto feed = [&](int offset) {
+                stitch.ingest_capture(frame(offset), selected, plan.alignment);
+                if (stitch.position() != offset)
+                    throw std::runtime_error("Physical fling lost position at " + std::to_string(dpi) + " DPI");
+            };
+            feed(0);
+            feed(205);
+            if (!stitch.undo() || stitch.position() != 0 || stitch.can_undo())
+                throw std::runtime_error("Undo the first fling in one step");
+            for (int offset : {0, 205, 278, 388, 278, 112, -52, -190}) feed(offset);
+            const auto actual = stitch.finish();
+            if (actual.bounds() != expected.bounds() || !std::ranges::equal(actual.pixels(), expected.pixels()))
+                throw std::runtime_error("Preserve physical rows and both margins at " + std::to_string(dpi) + " DPI");
+        }
+    }
+}
+} // namespace
+
 void verify_scroll_gutters() {
+    verify_physical_fling();
     using namespace wsnip;
     constexpr int width = 320, height = 512, origin = 600;
     constexpr Rect selected{0, 208, width, 304};
