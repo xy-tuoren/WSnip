@@ -114,6 +114,7 @@ private:
     std::filesystem::path staging_;
     std::filesystem::path temporary_;
     std::wstring displayed_status_;
+    bool microphone_alert_{};
     HRESULT status_{S_FALSE};
     ULONGLONG deadline_{};
     bool worker_started_{};

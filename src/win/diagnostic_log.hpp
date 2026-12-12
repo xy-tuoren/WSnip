@@ -22,6 +22,7 @@ enum class DiagnosticEvent {
     ImageSaveFailed,
     RecordingStartFailed,
     RecordingFailed,
+    MicrophoneInterrupted,
     OfflineOcrFailed,
     RemoteOcrFailed,
     RemoteOcrHttpError,

@@ -48,6 +48,10 @@ void storage_test() {
     auto tail = recent_diagnostic_events(logs);
     check(tail.size() == 2 && tail.front().ends_with(L"app.started 0x00000000") &&
           tail.back().ends_with(L"recording.failed 0x80070005"), "Read structured events in write order");
+    check(append_diagnostic_event(logs, DiagnosticEvent::MicrophoneInterrupted, 0x88890004), "Log endpoint loss without device names");
+    tail = recent_diagnostic_events(logs);
+    check(tail.size() == 3 && tail.back().ends_with(L"recording.microphone-interrupted 0x88890004"),
+          "Include only the fixed microphone event and numeric result");
     for (const auto first : {true, false}) {
         const std::string_view old_event = first ? "2026-01-01T00:00:00Z app.started 0x0000002A\n" :
                                                   "2026-01-01T00:00:00Z app.started 0x0000002B\n";

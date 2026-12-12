@@ -17,7 +17,8 @@ public:
     HRESULT open(RecordingAudio mode);
     HRESULT start();
     void stop();
-    HRESULT mix(AudioTimeline& timeline, int64_t segment_start, int64_t segment_offset, int64_t end);
+    HRESULT mix(AudioTimeline& timeline, int64_t segment_start, int64_t segment_offset, int64_t end, bool draining);
+    bool microphone_stalled() const { return microphone_failed_ || packets_.stalled(); }
     bool running() const { return running_; }
 
 private:
@@ -26,7 +27,9 @@ private:
         ~Endpoint();
         HRESULT open(IMMDeviceEnumerator& devices, EDataFlow flow);
         HRESULT start();
+        HRESULT restart();
         void stop();
+        bool delivered() const { return delivered_; }
         HRESULT mix(AudioTimeline& timeline, int64_t segment_start, int64_t segment_offset, int64_t end);
 
     private:
@@ -35,10 +38,13 @@ private:
         int64_t next_frame_{};
         bool has_timestamp_{};
         bool started_{};
+        bool delivered_{};
     };
 
     std::optional<Endpoint> system_;
     std::optional<Endpoint> mic_;
+    MicrophonePackets packets_;
+    bool microphone_failed_{};
     bool running_{};
 };
 

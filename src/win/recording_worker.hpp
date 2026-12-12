@@ -3,6 +3,7 @@
 #include "core/recording_overlay.hpp"
 
 #include <windows.h>
+#include <atomic>
 #include <filesystem>
 #include <mutex>
 #include <thread>
@@ -22,6 +23,7 @@ public:
     void cancel();
     void join();
     int64_t elapsed() const;
+    bool microphone_stalled() const { return microphone_stalled_.load(std::memory_order_relaxed); }
 
 private:
     enum class State { Preparing, Capturing, Paused, Finishing, Cancelled };
@@ -34,6 +36,7 @@ private:
     RecordingClock clock_;
     std::shared_ptr<const RecordingOverlay> overlay_;
     uint64_t generation_{};
+    std::atomic_bool microphone_stalled_{};
 };
 
 } // namespace wsnip::win

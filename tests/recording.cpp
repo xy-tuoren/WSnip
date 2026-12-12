@@ -273,6 +273,30 @@ void timing_and_pixels() {
     check(cropped.bounds() == Rect{0, 0, 4, 4} && cropped.pixels()[0] == 0xffccee00, "even-side crop retains native pixels");
 }
 
+void microphone_delivery() {
+    constexpr auto ms = media_second / 1000;
+    MicrophonePackets packets;
+    packets.start(0);
+    check(!packets.stalled() && !packets.observe(290 * ms, false), "Wait through a slow first buffer");
+    check(!packets.observe(310 * ms, true) && !packets.stalled(), "A real packet wins over an elapsed deadline");
+    for (int t = 320; t <= 2000; t += 40)
+        check(!packets.observe(t * ms, true), "Silent packets still count as normal microphone delivery");
+    check(!packets.observe(2299 * ms, false) && packets.observe(2300 * ms, false) && packets.stalled(),
+          "Restart a microphone that stopped producing packets");
+    check(!packets.observe(2301 * ms, false) && !packets.observe(2999 * ms, false) &&
+          packets.observe(3000 * ms, false), "Back off before one last recovery attempt");
+    for (int t = 3300; t <= 20000; t += 100)
+        check(!packets.observe(t * ms, false) && packets.stalled(), "A disconnected device cannot cause a restart loop");
+    check(!packets.observe(20010 * ms, true) && !packets.stalled(), "Hide the interruption notice as soon as a packet arrives");
+    check(!packets.observe(20400 * ms, false) && packets.stalled(), "An isolated buffer cannot renew the retry budget");
+    for (int t = 20500; t <= 22500; t += 100)
+        check(!packets.observe(t * ms, true), "Continuous delivery recovers without touching the device");
+    check(packets.observe(22800 * ms, false), "A healthy stream gets a new budget for a later interruption");
+    packets.start(60000 * ms);
+    check(!packets.stalled() && !packets.observe(60001 * ms, false) && packets.observe(60300 * ms, false),
+          "Elapsed pause time cannot count as missing microphone data");
+}
+
 void audio_timing() {
     check(audio_frame_at(media_second / 10) == 4800 && audio_media_time(4800) == media_second / 10,
           "audio uses the recording clock");
@@ -460,6 +484,7 @@ int main(int argc, char** argv) {
         clip_crop();
         timing_and_pixels();
         recording_source_pixels();
+        microphone_delivery();
         audio_timing();
         recording_overlay();
         recording_cursor();

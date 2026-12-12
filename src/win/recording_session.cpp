@@ -505,6 +505,7 @@ void RecordingSession::close(HRESULT result) {
 
 void RecordingSession::tick() {
     std::wstring status;
+    const bool interrupted = stage_ == Stage::Active && worker_.microphone_stalled();
     if (configuring()) {
         const auto source = Point{region_.width(), region_.height()};
         const auto size = stage_ == Stage::Adjust ? source : recording_size(source, options_);
@@ -521,18 +522,28 @@ void RecordingSession::tick() {
         const auto elapsed = worker_.elapsed() / media_second;
         wchar_t clock[32]{};
         swprintf_s(clock, L"%02lld:%02lld", static_cast<long long>(elapsed / 60), static_cast<long long>(elapsed % 60));
-        status = stage_ == Stage::Paused ? prefs_.label(L"已暂停  ", L"Paused  ") : prefs_.label(L"录制中  ", L"Recording  ");
-        status += clock;
-        if (drawing_failed_) status = prefs_.label(L"实时标注不可用", L"Drawing unavailable");
-        else if (options_.audio == RecordingAudio::Microphone || options_.audio == RecordingAudio::Both)
-            status += prefs_.label(L"  ·  麦克风", L"  ·  Mic");
-        else if (options_.audio == RecordingAudio::System) status += prefs_.label(L"  ·  系统声音", L"  ·  Audio");
+        if (interrupted) {
+            status = prefs_.label(L"麦克风中断  ", L"Mic interrupted  ");
+            status += clock;
+        } else if (drawing_failed_) {
+            status = prefs_.label(L"实时标注不可用", L"Drawing unavailable");
+        } else {
+            status = stage_ == Stage::Paused ? prefs_.label(L"已暂停  ", L"Paused  ") : prefs_.label(L"录制中  ", L"Recording  ");
+            status += clock;
+            if (options_.audio == RecordingAudio::Microphone || options_.audio == RecordingAudio::Both)
+                status += prefs_.label(L"  ·  麦克风", L"  ·  Mic");
+            else if (options_.audio == RecordingAudio::System) status += prefs_.label(L"  ·  系统声音", L"  ·  Audio");
+        }
     } else if (stage_ == Stage::Starting) status = prefs_.label(L"正在启动…", L"Starting…");
     else if (stage_ == Stage::Encoding) status = prefs_.label(L"正在封装…", L"Finalizing…");
     else if (stage_ == Stage::Closing) status = prefs_.label(L"正在取消…", L"Cancelling…");
     if (status != displayed_status_) {
         displayed_status_ = std::move(status);
         SetWindowTextW(status_label_, displayed_status_.c_str());
+    }
+    if (microphone_alert_ != interrupted) {
+        microphone_alert_ = interrupted;
+        NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status_label_, OBJID_CLIENT, CHILDID_SELF);
     }
 }
 

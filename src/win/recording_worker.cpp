@@ -173,9 +173,11 @@ public:
         return capture_.start();
     }
 
+    bool microphone_stalled() const { return capture_.microphone_stalled(); }
+
     HRESULT sample(Encoder& encoder, int64_t end) {
         if (!capture_.running()) return S_OK;
-        const auto status = capture_.mix(*timeline_, start_, offset_, end + media_second / 10);
+        const auto status = capture_.mix(*timeline_, start_, offset_, end + media_second / 10, false);
         if (FAILED(status)) return status;
         // Let each endpoint deliver its buffered packets before committing the mix.
         return flush(encoder, end - media_second * 8 / 100);
@@ -183,7 +185,7 @@ public:
 
     HRESULT pause(Encoder& encoder, int64_t end) {
         if (!capture_.running()) return S_OK;
-        auto status = capture_.mix(*timeline_, start_, offset_, end);
+        auto status = capture_.mix(*timeline_, start_, offset_, end, true);
         capture_.stop();
         if (SUCCEEDED(status)) status = flush(encoder, end);
         timeline_->clear_pending();
@@ -386,6 +388,8 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
             overlay = overlay_;
         }
         if (FAILED(status = audio.sample(encoder, timestamp))) return status;
+        const bool interrupted = audio.microphone_stalled();
+        if (microphone_stalled() != interrupted) microphone_stalled_.store(interrupted, std::memory_order_relaxed);
         switch (captured) {
         case CaptureState::Changed:
             failures = 0;
