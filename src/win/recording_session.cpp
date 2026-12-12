@@ -505,7 +505,7 @@ void RecordingSession::close(HRESULT result) {
 
 void RecordingSession::tick() {
     std::wstring status;
-    const bool interrupted = stage_ == Stage::Active && worker_.microphone_stalled();
+    const auto interrupted = stage_ == Stage::Active ? worker_.interrupted_audio() : RecordingAudio::None;
     if (configuring()) {
         const auto source = Point{region_.width(), region_.height()};
         const auto size = stage_ == Stage::Adjust ? source : recording_size(source, options_);
@@ -522,8 +522,10 @@ void RecordingSession::tick() {
         const auto elapsed = worker_.elapsed() / media_second;
         wchar_t clock[32]{};
         swprintf_s(clock, L"%02lld:%02lld", static_cast<long long>(elapsed / 60), static_cast<long long>(elapsed % 60));
-        if (interrupted) {
-            status = prefs_.label(L"麦克风中断  ", L"Mic interrupted  ");
+        if (interrupted != RecordingAudio::None) {
+            if (interrupted == RecordingAudio::Microphone) status = prefs_.label(L"麦克风中断  ", L"Mic interrupted  ");
+            else if (interrupted == RecordingAudio::System) status = prefs_.label(L"系统声音中断  ", L"System audio lost  ");
+            else status = prefs_.label(L"两路声音中断  ", L"Both sources lost  ");
             status += clock;
         } else if (drawing_failed_) {
             status = prefs_.label(L"实时标注不可用", L"Drawing unavailable");
@@ -541,8 +543,8 @@ void RecordingSession::tick() {
         displayed_status_ = std::move(status);
         SetWindowTextW(status_label_, displayed_status_.c_str());
     }
-    if (microphone_alert_ != interrupted) {
-        microphone_alert_ = interrupted;
+    if (audio_alert_ != interrupted) {
+        audio_alert_ = interrupted;
         NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status_label_, OBJID_CLIENT, CHILDID_SELF);
     }
 }

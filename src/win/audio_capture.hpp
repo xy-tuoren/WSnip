@@ -8,6 +8,11 @@
 #include <optional>
 
 namespace wsnip::win {
+namespace virtual_test {
+inline int fault{}, resets{}, segment_resets{}, segments{}, opened{};
+struct Stats { unsigned packets{}, frames{}, silent{}, nonzero{}, mixed{}, jumps{}, late{}, early{}, first{}, last{}; double energy{}; };
+inline Stats raw[2];
+}
 
 // WASAPI specifies timestamps in 100 ns units of QueryPerformanceCounter.
 int64_t recording_time();
@@ -18,7 +23,7 @@ public:
     HRESULT start();
     void stop();
     HRESULT mix(AudioTimeline& timeline, int64_t segment_start, int64_t segment_offset, int64_t end, bool draining);
-    bool microphone_stalled() const { return microphone_failed_ || packets_.stalled(); }
+    RecordingAudio interrupted() const;
     bool running() const { return running_; }
 
 private:
@@ -39,13 +44,15 @@ private:
         bool has_timestamp_{};
         bool started_{};
         bool delivered_{};
+        bool test_microphone_{};
     };
 
+    HRESULT disconnect(RecordingAudio source, HRESULT status, bool restarting = false);
     std::optional<Endpoint> system_;
     std::optional<Endpoint> mic_;
     MicrophonePackets packets_;
-    bool microphone_failed_{};
-    bool running_{};
+    bool microphone_failed_{}, system_failed_{};
+    bool activated_{}, running_{};
 };
 
 } // namespace wsnip::win
