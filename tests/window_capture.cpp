@@ -1,3 +1,4 @@
+#include "core/recording.hpp"
 #include "win/capture_worker.hpp"
 #include "win/desktop_duplication.hpp"
 #include "win/window_capture_frame.hpp"
@@ -203,7 +204,28 @@ bool capture_region_without_pointer(HWND target) {
                     *mismatch.in1, *mismatch.in2);
     std::printf("Scrolling sample via %s with a visible pointer: %s\n", source.last_from_gdi() ? "GDI" : "DXGI",
                 exact ? "all pixels match" : "unexpected pixels");
-    return exact;
+    if (!exact) return false;
+
+    using State = DesktopDuplication::State;
+    RegionCaptureSource recording(region, RegionCaptureSource::Mode::Gdi);
+    for (const Point size : {Point{128, 96}, Point{73, 59}}) {
+        const auto clean = scale_recording_frame(expected, size);
+        Image fresh;
+        if (recording.sample(fresh, true, nullptr, {size, &clean}) != State::Changed ||
+            !std::ranges::equal(fresh.pixels(), clean.pixels())) return fail("force the first uncomposited frame");
+        Image repeat;
+        if (recording.sample(repeat, false, nullptr, {size, &clean}) != State::Unchanged || !repeat.empty())
+            return fail("skip an exact repeat with a visible system pointer");
+        Image stale = clean;
+        stale.pixels().back() ^= 1;
+        if (recording.sample(repeat, false, nullptr, {size, &stale}) != State::Changed ||
+            !std::ranges::equal(repeat.pixels(), clean.pixels())) return fail("refresh the last pixel");
+        Image resumed;
+        if (recording.sample(resumed, true, nullptr, {size, &clean}) != State::Changed ||
+            !std::ranges::equal(resumed.pixels(), clean.pixels())) return fail("force a fresh frame after resume");
+    }
+    std::puts("GDI recording at 128 x 96 and 73 x 59: first, repeat, last pixel and resume passed");
+    return true;
 }
 
 int run_window_capture(HWND window) {

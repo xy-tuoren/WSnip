@@ -40,11 +40,17 @@ private:
     bool separate_cursor_{};
 };
 
+struct GdiRecordingTarget {
+    Point size{};
+    const Image* previous{}; // Clean output, borrowed for this call only.
+};
+
 class RegionCaptureSource {
 public:
     enum class Mode { Automatic, WithoutCursor, Gdi };
     explicit RegionCaptureSource(Rect region, Mode mode = Mode::Automatic);
-    DesktopDuplication::State sample(Image& frame, bool force = false, DuplicationPointer* pointer = nullptr);
+    DesktopDuplication::State sample(Image& frame, bool force = false, DuplicationPointer* pointer = nullptr,
+                                     GdiRecordingTarget recording = {});
     bool last_from_gdi() const { return last_from_gdi_; }
 
 private:

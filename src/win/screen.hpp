@@ -36,6 +36,8 @@ public:
     ScreenGrabber& operator=(const ScreenGrabber&) = delete;
     bool ready() const { return bits_ && old_ && old_ != HGDI_ERROR; }
     bool sample();
+    // Borrowed until the next sample. The DIB's fourth byte is unspecified.
+    std::span<const uint32_t> bgrx() const;
     Image image() const;
 
 private:

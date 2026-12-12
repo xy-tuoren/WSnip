@@ -30,6 +30,11 @@ bool matches_pattern(const Image& image, Rect region, Point origin) {
     return true;
 }
 
+// The last physical pixel changes during pause. Repaint it whenever the
+// fixture is exposed, including when the recording controls change state.
+struct Marker { Point at; uint32_t color; };
+std::optional<Marker> marker;
+
 LRESULT CALLBACK pattern(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg != WM_PAINT) return DefWindowProcW(window, msg, wp, lp);
     PAINTSTRUCT paint{};
@@ -45,6 +50,10 @@ LRESULT CALLBACK pattern(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
                 FillRect(dc, &cell, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             }
         }
+    }
+    if (marker) {
+        const auto color = marker->color;
+        SetPixelV(dc, marker->at.x, marker->at.y, RGB((color >> 16) & 255, (color >> 8) & 255, color & 255));
     }
     EndPaint(window, &paint);
     return 0;
@@ -180,8 +189,25 @@ void run(HWND host, Point origin, bool record, const std::filesystem::path& stag
     key(session, VK_RETURN);
     check(until(session, [&] { return !IsWindow(editor) && caption(start) == L"Start now" && GetFocus() == start; }), "Discard adjustment overlay before the fresh countdown");
     check(until(session, [&] { return caption(start) == L"Pause"; }, 8000), "Fresh countdown reaches the real capture worker");
-    const auto begin = GetTickCount64();
-    until(session, [&] { return GetTickCount64() - begin >= 400; });
+    const auto hold = [&](DWORD ms) {
+        const auto begin = GetTickCount64();
+        check(until(session, [&] { return GetTickCount64() - begin >= ms; }), "Allow the recording worker to sample");
+    };
+    hold(400);
+    SendMessageW(start, BM_CLICK, 0, 0);
+    check(until(session, [&] { return caption(start) == L"Resume"; }), "Pause the static recording");
+    const Point corner{expected.right - origin.x - 1, expected.bottom - origin.y - 1};
+    const auto update = [&](uint32_t color) {
+        marker = Marker{corner, color};
+        check(RedrawWindow(host, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW), "Update one pixel of the backdrop");
+        DwmFlush();
+    };
+    update(0xff0080ff); // This intermediate color must never be encoded.
+    hold(240);
+    update(pixel(corner.x, corner.y) ^ 1);
+    SendMessageW(start, BM_CLICK, 0, 0);
+    check(until(session, [&] { return caption(start) == L"Pause"; }), "Resume after changing one bit");
+    hold(600);
     const auto finish = FindWindowExW(panel, nullptr, L"Button", L"Save…");
     check(finish && IsWindowVisible(finish), "Find the recording finish action");
     SendMessageW(finish, BM_CLICK, 0, 0);
@@ -190,6 +216,13 @@ void run(HWND host, Point origin, bool record, const std::filesystem::path& stag
     check(SUCCEEDED(read_clip_frame(session.temporary(), RecordingFormat::Gif, 0, frame)) &&
           frame.width() == expected.width() && frame.height() == expected.height(), "Decode a GIF with the adjusted dimensions");
     check(matches_pattern(frame, expected, origin), "Every exported pixel matches its final screen coordinates");
+    GifClipReader decoded;
+    check(SUCCEEDED(decoded.open(session.temporary())) && decoded.count() == 2 && decoded.frame(1),
+          "Keep only the initial frame and the one-pixel change after resume");
+    frame.pixels().back() ^= 1;
+    check(std::ranges::equal(decoded.image().pixels(), frame.pixels()),
+          "The resumed frame preserves every other pixel and never shows the paused color");
+    std::puts("Paused GIF: two frames, one changed bit, no intermediate paused frame");
     std::printf("Decoded %d x %d GIF, %d pixels match their adjusted screen coordinates\n", frame.width(), frame.height(), frame.width()*frame.height());
 }
 } // namespace

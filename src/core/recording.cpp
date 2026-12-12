@@ -73,12 +73,8 @@ Point recording_pixel_extent(Point source, Point output) {
     return source;
 }
 
-Image scale_recording_frame(const Image& source, Point size) {
-    if (source.empty() || size.x <= 0 || size.y <= 0) return {};
-    if (size == Point{source.width(), source.height()}) return source;
-    if (recording_pixel_extent({source.width(), source.height()}, size) == size) {
-        return source.crop({0, 0, size.x, size.y});
-    }
+namespace {
+Image resample(std::span<const uint32_t> pixels, Point source, Point size, uint32_t alpha) {
     Image scaled(size.x, size.y);
     // A bounded four-tap box filter keeps text edges while avoiding a full-size intermediate.
     std::vector<int> from(static_cast<size_t>(size.x)), to(static_cast<size_t>(size.x));
@@ -86,22 +82,69 @@ Image scale_recording_frame(const Image& source, Point size) {
         return std::min(source_length - 1, static_cast<int>((4ll * index + offset) * source_length / (4ll * dest_length)));
     };
     for (int x = 0; x < size.x; ++x) {
-        from[x] = sample(x, 1, source.width(), size.x);
-        to[x] = sample(x, 3, source.width(), size.x);
+        from[x] = sample(x, 1, source.x, size.x);
+        to[x] = sample(x, 3, source.x, size.x);
     }
     for (int y = 0; y < size.y; ++y) {
-        const auto* row_a = source.row(sample(y, 1, source.height(), size.y));
-        const auto* row_b = source.row(sample(y, 3, source.height(), size.y));
+        const auto* row_a = pixels.data() + static_cast<size_t>(sample(y, 1, source.y, size.y)) * source.x;
+        const auto* row_b = pixels.data() + static_cast<size_t>(sample(y, 3, source.y, size.y)) * source.x;
         auto* out = scaled.row(y);
         for (int x = 0; x < size.x; ++x) {
             const uint32_t a = row_a[from[x]], b = row_a[to[x]], c = row_b[from[x]], d = row_b[to[x]];
             const uint32_t rb = (((a & 0xff00ff) + (b & 0xff00ff) + (c & 0xff00ff) + (d & 0xff00ff) + 0x020002) >> 2) & 0xff00ff;
             const uint32_t ag = ((((a >> 8) & 0xff00ff) + ((b >> 8) & 0xff00ff) + ((c >> 8) & 0xff00ff) +
                                   ((d >> 8) & 0xff00ff) + 0x020002) >> 2) & 0xff00ff;
-            out[x] = rb | (ag << 8);
+            out[x] = rb | (ag << 8) | alpha;
         }
     }
     return scaled;
+}
+
+bool same_bgrx(std::span<const uint32_t> pixels, int stride, const Image& previous) {
+    // Compare all RGB bits. A row at a time allows a vectorized comparison
+    // on still pages and an early exit when the page starts moving.
+    for (int y = 0; y < previous.height(); ++y) {
+        const auto* row = pixels.data() + static_cast<size_t>(y) * stride;
+        const auto* old = previous.row(y);
+        uint32_t diff = 0;
+        for (int x = 0; x < previous.width(); ++x) diff |= row[x] ^ old[x];
+        if (diff & 0x00ffffffu) return false;
+    }
+    return true;
+}
+} // namespace
+
+Image scale_recording_frame(const Image& source, Point size) {
+    if (source.empty() || size.x <= 0 || size.y <= 0) return {};
+    if (size == Point{source.width(), source.height()}) return source;
+    if (recording_pixel_extent({source.width(), source.height()}, size) == size) {
+        return source.crop({0, 0, size.x, size.y});
+    }
+    return resample(source.pixels(), {source.width(), source.height()}, size, 0);
+}
+
+std::optional<Image> recording_from_bgrx(std::span<const uint32_t> pixels, Point source, Point size, const Image* previous) {
+    if (source.x <= 0 || source.y <= 0 || size.x <= 0 || size.y <= 0 || size.x > source.x || size.y > source.y ||
+        static_cast<uint64_t>(source.x) * source.y != pixels.size() || pixels.size() > Image::max_pixels) return Image{};
+    if (previous && previous->bounds() != Rect{0, 0, size.x, size.y}) previous = nullptr;
+    if (recording_pixel_extent(source, size) != size) {
+        auto reduced = resample(pixels, source, size, 0xff000000u);
+        if (previous && std::ranges::equal(reduced.pixels(), previous->pixels())) return std::nullopt;
+        return reduced;
+    }
+    if (previous && same_bgrx(pixels, source.x, *previous)) return std::nullopt;
+    if (source == size) {
+        auto frame = Image::from_pixels(size.x, size.y, {pixels.begin(), pixels.end()});
+        frame.make_opaque();
+        return frame;
+    }
+    Image cropped(size.x, size.y);
+    for (int y = 0; y < size.y; ++y) {
+        const auto* row = pixels.data() + static_cast<size_t>(y) * source.x;
+        auto* out = cropped.row(y);
+        for (int x = 0; x < size.x; ++x) out[x] = row[x] | 0xff000000u;
+    }
+    return cropped;
 }
 
 size_t nv12_bytes(Point size) {

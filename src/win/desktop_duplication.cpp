@@ -1,4 +1,5 @@
 #include "win/desktop_duplication.hpp"
+#include "core/recording.hpp"
 
 #include <cstddef>
 #include <cstring>
@@ -176,7 +177,8 @@ void DesktopDuplication::close() {
 RegionCaptureSource::RegionCaptureSource(Rect region, Mode mode)
     : region_(region), use_duplication_(mode != Mode::Gdi && duplication_.open(region, mode == Mode::WithoutCursor)) {}
 
-DesktopDuplication::State RegionCaptureSource::sample(Image& frame, bool force, DuplicationPointer* pointer) {
+DesktopDuplication::State RegionCaptureSource::sample(Image& frame, bool force, DuplicationPointer* pointer,
+                                                      GdiRecordingTarget recording) {
     using State = DesktopDuplication::State;
     if (use_duplication_) {
         const auto result = duplication_.read(frame, force, pointer);
@@ -192,7 +194,15 @@ DesktopDuplication::State RegionCaptureSource::sample(Image& frame, bool force, 
     }
     if (!gdi_) gdi_.emplace(region_);
     if (!gdi_->sample()) return State::Unavailable;
-    frame = gdi_->image();
+    if (recording.size != Point{}) {
+        // Resuming and switching backends must refresh the cached source,
+        // even if a pointer or overlay is the only visible change.
+        const auto* previous = !force && last_from_gdi_ ? recording.previous : nullptr;
+        auto next = recording_from_bgrx(gdi_->bgrx(), {region_.width(), region_.height()}, recording.size, previous);
+        if (!next) return State::Unchanged;
+        if (next->empty()) return State::Unavailable;
+        frame = std::move(*next);
+    } else frame = gdi_->image();
     last_from_gdi_ = true;
     if (use_duplication_) gdi_.reset();
     return State::Changed;

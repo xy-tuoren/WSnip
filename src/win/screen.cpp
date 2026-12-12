@@ -153,11 +153,15 @@ bool ScreenGrabber::sample() {
     return sampled_;
 }
 
-Image ScreenGrabber::image() const {
+std::span<const uint32_t> ScreenGrabber::bgrx() const {
     if (!sampled_) return {};
-    const auto* begin = static_cast<const uint32_t*>(bits_);
-    const auto count = static_cast<size_t>(region_.width()) * region_.height();
-    auto result = Image::from_pixels(region_.width(), region_.height(), std::vector<uint32_t>(begin, begin + count));
+    return {static_cast<const uint32_t*>(bits_), static_cast<size_t>(region_.width()) * region_.height()};
+}
+
+Image ScreenGrabber::image() const {
+    const auto pixels = bgrx();
+    if (pixels.empty()) return {};
+    auto result = Image::from_pixels(region_.width(), region_.height(), {pixels.begin(), pixels.end()});
     result.make_opaque();
     return result;
 }

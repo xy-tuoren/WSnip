@@ -19,6 +19,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using MediaTime = std::chrono::duration<int64_t, std::ratio<1, media_second>>;
 using CaptureState = DesktopDuplication::State;
+enum class FrameSource { Duplication, Gdi, Hdr };
 
 // High-resolution pacing is scoped to recording. It leaves the system timer
 // resolution and the idle tray thread alone.
@@ -95,17 +96,21 @@ public:
         : region_(region), source_(recording_pixel_extent({region.width(), region.height()}, output)), size_(output), dpi_(dpi),
           show_cursor_(show_cursor) {}
 
-    HRESULT send(Encoder& encoder, Image captured, bool software_cursor, const DuplicationPointer& pointer,
+    GdiRecordingTarget gdi_target() const { return {size_, clean_.empty() ? nullptr : &clean_}; }
+
+    HRESULT send(Encoder& encoder, Image captured, FrameSource source, const DuplicationPointer& pointer,
                  std::shared_ptr<const RecordingOverlay> overlay, int64_t time) {
         bool new_image = !captured.empty();
+        const bool software_cursor = source != FrameSource::Duplication;
         const bool backend_changed = new_image && software_cursor != software_cursor_;
         if (new_image) {
             software_cursor_ = software_cursor;
             auto next = captured.width() == size_.x && captured.height() == size_.y
                 ? std::move(captured) : scale_recording_frame(captured, size_);
             if (next.empty()) return E_FAIL;
-            // GDI and WGC can supply the same pixels again.
-            new_image = !software_cursor_ || backend_changed || clean_.empty() ||
+            // GDI compared the DIB with clean_ before materializing the frame.
+            // WGC can supply unchanged pixels and still needs this check.
+            new_image = source != FrameSource::Hdr || backend_changed || clean_.empty() ||
                 std::memcmp(clean_.pixels().data(), next.pixels().data(), next.pixels().size_bytes()) != 0;
             if (new_image) clean_ = std::move(next);
         }
@@ -292,16 +297,19 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
     DwmFlush();
     std::optional<HdrRecordingCapture> hdr;
     std::optional<RegionCaptureSource> sdr;
+    ClipFrames frames(region, size, dpi, options.show_cursor);
     DuplicationPointer pointer;
     auto* pointer_updates = options.show_cursor ? &pointer : nullptr;
     // Desktop Duplication can bake the pointer into the pixels. GDI and the
     // HDR capture worker deliver cursor-free frames for the normal compositor.
     const auto read_sdr = [&](Image& frame, bool force) {
         if (!sdr) sdr.emplace(region, options.show_cursor ? RegionCaptureSource::Mode::Automatic : RegionCaptureSource::Mode::Gdi);
-        return sdr->sample(frame, force, pointer_updates);
+        return sdr->sample(frame, force, pointer_updates, frames.gdi_target());
     };
-    const auto software_cursor = [&] { return hdr || (sdr && sdr->last_from_gdi()); };
-    ClipFrames frames(region, size, dpi, options.show_cursor);
+    const auto source = [&] {
+        if (hdr) return FrameSource::Hdr;
+        return sdr && sdr->last_from_gdi() ? FrameSource::Gdi : FrameSource::Duplication;
+    };
     Image first;
     const auto displays = find_hdr_displays(region);
     const auto display = std::ranges::find_if(displays, [&](const auto& display) { return intersect(display.bounds, region) == region; });
@@ -322,7 +330,7 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
         clock_.resume(started_at);
         state_ = State::Capturing;
     }
-    if (FAILED(status = frames.send(encoder, std::move(first), software_cursor(), pointer, {}, 0))) return status;
+    if (FAILED(status = frames.send(encoder, std::move(first), source(), pointer, {}, 0))) return status;
     PostMessageW(recipient, recording_started, 0, 0);
 
     FrameTimer timer;
@@ -390,7 +398,7 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
             if (++failures >= rate) return E_FAIL;
             break;
         }
-        if (FAILED(status = frames.send(encoder, std::move(frame), software_cursor(), pointer,
+        if (FAILED(status = frames.send(encoder, std::move(frame), source(), pointer,
                                         std::move(overlay), timestamp))) return status;
     }
 }
