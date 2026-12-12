@@ -303,9 +303,18 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         // DXGI may already have delivered the restored pixels while idle. Recheck once on the next gesture.
         const bool recheck = resumed || (active_at_start && !was_active && step == ScrollStep::LostOverlap);
         was_active = active_at_start;
-        const auto sample = !export_now || !has_frame || verify_export_edge
+        auto sample = !export_now || !has_frame || verify_export_edge
             ? source->sample(frame, recheck || resized || !has_frame || verify_export_edge || (wait_for_scroll && undo_frame.empty()))
             : FrameState::Unchanged;
+        if (sample == FrameState::Changed && !source->last_from_gdi() && has_frame && !wait_for_scroll &&
+            (active_at_start || activity_.active() || push || verify_export_edge) &&
+            stitch.needs_border_resample(frame, selected)) {
+            // A capture-excluded outline can refresh in a separate composition.
+            // Read once after that composition, before changing any page state.
+            frame = {};
+            DwmFlush();
+            sample = source->sample(frame, true);
+        }
         // The wheel hook observes input before delivery. Drain again before using
         // this sample so the mark belongs to the viewport before that input.
         if (!export_now) {

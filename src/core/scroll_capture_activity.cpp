@@ -44,6 +44,98 @@ Rect changed_bounds(const Image& a, const Image& b) {
 }
 } // namespace
 
+// Desktop Duplication sometimes presents a thin band around an excluded
+// outline separately. This is a reason to resample, never to modify pixels.
+bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected) const {
+    constexpr int rim = 8;
+    const bool horizontal = axis_ == ScrollAxis::Horizontal;
+    const Rect box = scroll_axes(selected, axis_);
+    if (!previous_ || previous_is_reconstructed_ || !edge_aligned_ || fragment_ ||
+        std::min(box.width(), box.height()) < 48 || intersect(frame.bounds(), selected) != selected) return false;
+    const Image* source = nullptr;
+    if (context_ && context_->position == position_ && context_->selection == box) source = &context_->image;
+    else if (!context_ && frame.bounds() == selected) source = &previous_->image;
+    if (!source || source->bounds() != scroll_axes(frame.bounds(), axis_) || box.left || box.right != source->width())
+        return false;
+
+    const auto& prior = *source;
+    const int w = box.width(), h = box.height();
+    const auto pixel = [&](int x, int y) {
+        return horizontal ? frame.row(x)[box.top + y] : frame.row(box.top + y)[x];
+    };
+    // A blank edge next to ink is often normal line spacing. Check that
+    // the blank continues outside the crop and look for the same transition
+    // in the previous article before requesting an extra read.
+    const auto clipped_line = [&](int side, int depth, bool end) {
+        if (depth > 2 || (end ? prior.height() - box.bottom : box.top) < 2) return false;
+        const int sign = end ? -1 : 1, outer = end ? h - 1 : 0;
+        const int left = w / 3, right = w - left;
+        for (int k = 1; k <= 2; ++k) {
+            const int y = outer - k * sign;
+            for (int x = left; x < right; ++x) if (pixel(x, y) != prior.row(box.top + y)[x]) return false;
+        }
+        bool ink = false;
+        const auto color = pixel(left, side);
+        for (int x = left + 1; x < right && !ink; ++x) ink = pixel(x, side) != color;
+        if (!ink) return false;
+        constexpr int reach = 24;
+        const int step = std::max(1, (right - left) / 24);
+        for (int y = 0; y < prior.height(); ++y) {
+            if (y + sign * reach < 0 || y + sign * reach >= prior.height()) continue;
+            const auto same = [&](int offset) {
+                const auto* old = prior.row(y + offset * sign);
+                for (int x = left; x < right; x += step)
+                    if (pixel(x, outer + offset * sign) != old[x]) return false;
+                return true;
+            };
+            if (same(depth) && same(0) && same(5) && same(9) && same(14) && same(18) && same(reach)) return false;
+        }
+        return true;
+    };
+    enum class Edge { Still, Changed, Split };
+    const auto inspect = [&](bool columns, bool end) {
+        const int length = columns ? h : w, depth = columns ? w : h;
+        // The center is less likely to contain a fixed directory.
+        const int inset = columns ? rim : w / 4;
+        int transitions = 0;
+        for (int i = 0; i <= rim; ++i) {
+            const int side = end ? depth - 1 - i : i;
+            auto color = columns ? prior.row(box.top + inset)[side] : prior.row(box.top + side)[inset];
+            int edges = 0;
+            for (int j = inset; j < length - inset; ++j) {
+                const int x = columns ? side : j, y = columns ? j : side;
+                const auto old = prior.row(box.top + y)[x];
+                if (old != pixel(x, y)) {
+                    // One or two dividers can cross every blank line in a document.
+                    if (transitions >= 8 || (!transitions && i && !columns && clipped_line(side, i, end))) return Edge::Split;
+                    return Edge::Changed;
+                }
+                edges += old != color;
+                color = old;
+            }
+            transitions = std::max(transitions, edges);
+        }
+        return Edge::Still;
+    };
+    bool changed = false, split = false;
+    for (bool columns : {false, true}) for (bool end : {false, true}) {
+        const auto state = inspect(columns, end);
+        changed |= state != Edge::Still;
+        split |= state == Edge::Split;
+    }
+    if (!changed) return false;
+    const auto middle = scroll_axes({w / 4, box.top + rim, w - w / 4, box.bottom - rim}, axis_);
+    const auto aligned = [&](int dy) {
+        return matches(prior, frame, middle, horizontal ? Point{dy, 0} : Point{0, dy}, horizontal);
+    };
+    if (aligned(0)) return true;
+    if (!split) return false;
+    // A small real movement can leave part of a glyph identical. In that
+    // case the middle of the page still matches the translated source.
+    for (int d = 1; d <= rim; ++d) if (aligned(d) || aligned(-d)) return false;
+    return true;
+}
+
 std::optional<ScrollStep> ScrollStitcher::observe_capture(Image frame, Rect selected, bool active, Rect alignment) {
     if (!previous_ || !needs_idle_capture()) {
         if (previous_ && !active) return {};

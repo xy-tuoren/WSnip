@@ -13,6 +13,65 @@ bool same(const Image& a, const Image& b) {
     return a.bounds() == b.bounds() && std::equal(a.pixels().begin(), a.pixels().end(), b.pixels().begin());
 }
 
+void delayed_outline() {
+    // A scrolling capture must not clip new rows to a stale
+    // rectangle. Give the sampler a fresh read only when it asks for one.
+    for (bool horizontal : {false, true}) {
+        const auto axis = horizontal ? ScrollAxis::Horizontal : ScrollAxis::Vertical;
+        const auto article = horizontal ? scroll_fixture::article(560, 711, 9876)
+                                        : scroll_fixture::article(320, 951, 9876);
+        const Rect viewport = horizontal ? Rect{150, 0, 370, 320} : Rect{16, 0, 304, 560};
+        const Rect box = horizontal ? Rect{0, 16, 220, 304} : Rect{0, 150, 288, 370};
+        const auto orient = [=](const Image& frame) { return horizontal ? transpose(frame) : frame; };
+        const auto selection = scroll_axes(box, axis);
+        const int delta = horizontal ? 30 : 28;
+        const auto before = article.crop(viewport);
+        const auto next = article.crop(viewport.offset(0, delta));
+        const auto start = orient(before), complete = orient(next);
+        const auto expected = orient(article.crop({viewport.left, box.top, viewport.right, box.bottom + delta}));
+        const auto verify = [&](bool late, int mask, int edge, int outside) {
+            auto split = late ? next : before;
+            const auto& border = late ? before : next;
+            for (int y = box.top - outside; y < box.bottom + outside; ++y) {
+                for (int x = 0; x < box.width(); ++x) {
+                    if (((mask & 1) && y < box.top + edge) || ((mask & 2) && y >= box.bottom - edge) ||
+                        ((mask & 4) && x < edge) || ((mask & 8) && x >= box.width() - edge))
+                        split.row(y)[x] = border.row(y)[x];
+                }
+            }
+            ScrollStitcher stitch(axis);
+            stitch.observe_capture(start, selection, false);
+            auto captured = orient(split);
+            if (stitch.needs_border_resample(captured, selection)) captured = complete;
+            stitch.observe_capture(std::move(captured), selection, true);
+            stitch.observe_capture(complete, selection, true);
+            check(stitch.position() == delta && same(stitch.finish(), expected),
+                  "a split outline must never leave a seam in the exported strip");
+        };
+        for (bool late : {false, true}) for (int mask : {1, 2, 3, 4, 8, 12, 15})
+            for (int edge : {1, 2, 4, 8}) for (int outside : {2, 3, 4}) verify(late, mask, edge, outside);
+    }
+    const auto page = scroll_fixture::article(320, 1000, 9876);
+    constexpr Rect strip{0, 238, 320, 322};
+    for (bool fixed : {true, false}) {
+        const auto frame = [&](int pos) {
+            auto pixels = page.crop({0, pos, 320, pos + 560});
+            if (fixed) {
+                scroll_fixture::directories(pixels, true, true, 0, 560, 0);
+                for (int y = 0; y < pixels.height(); ++y) pixels.row(y)[119] = pixels.row(y)[201] = 0xff606067;
+            }
+            return pixels;
+        };
+        for (int start = 0; start < 17; ++start) {
+            ScrollStitcher stitch;
+            stitch.ingest_capture(frame(start), strip);
+            for (int d : {0, 3, 16, 30, 76, 205})
+                check(!stitch.needs_border_resample(frame(start + d), strip),
+                      "ordinary small movements, blank lines and fixed directories need no extra capture");
+        }
+    }
+}
+
 void partial_border_update() {
     constexpr int width = 320, height = 560, start = 500, delta = 205;
     constexpr Rect strip{0, 238, width, 322};
@@ -57,6 +116,7 @@ void partial_border_update() {
 
 void verify_scroll_capture_activity() {
     partial_border_update();
+    delayed_outline();
     using namespace wsnip;
     const auto page = scroll_fixture::article(260, 1300, 6341);
     const auto ad = scroll_fixture::insert_ad(page, 96, 36);

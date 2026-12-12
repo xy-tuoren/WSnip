@@ -36,6 +36,7 @@ public:
     // A skipped idle capture supplies no alignment evidence, including after a lost overlap.
     std::optional<ScrollStep> observe_capture(Image frame, Rect selection_in_capture, bool user_scrolling,
                                               Rect alignment = {});
+    bool needs_border_resample(const Image& frame, Rect selected) const;
     bool undo();
     bool can_undo() const { return !undo_.empty(); }
     bool needs_idle_capture() const { return !has_scrolled_; }
