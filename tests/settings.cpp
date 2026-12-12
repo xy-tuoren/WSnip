@@ -632,6 +632,10 @@ int wmain(int argc, wchar_t** argv) {
         isolation.open();
         settings_presentation(false);
         settings_presentation(true);
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--form-only") {
+            std::puts("Windows 11 bilingual settings form, viewport and DPI changes passed");
+            return 0;
+        }
         connection_status(false, desktop);
         connection_status(true, desktop);
         cancel_connection_test();

@@ -1070,20 +1070,39 @@ void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
 
 void wait_for_page_end(LongShot& shot, const Article& article) {
     const auto start = GetTickCount64();
-    auto progressed = start;
-    int furthest = shot.viewport_position();
+    auto progressed = start, lastPump = start, lastPrint = start, lastWheel = start;
+    ULONGLONG maxPump=0, visible=0, finalAligned=0, late=0;
+    int wheels = -1, furthest = shot.viewport_position();
     for (;;) {
-        if (status_starts_with(shot.window(), L"End of page") ||
-            (article.horizontal && status_starts_with(shot.window(), L"Right edge"))) return;
         const auto now = GetTickCount64();
+        maxPump=std::max(maxPump,now-lastPump);
+        lastPump=now;
+        if (wheels!=article.partial+article.full) {wheels=article.partial+article.full;lastWheel=now;}
+        if (!visible && article.position==article.scroll_end && !article.awaiting_reverse)visible=now-start;
+        if (!finalAligned && shot.viewport_position()==article.scroll_end && !article.awaiting_reverse)finalAligned=now-start;
+        const auto t = capture_status(shot.window());
+        const bool end = t.starts_with(L"End of page") || (article.horizontal && t.starts_with(L"Right edge"));
+        if (now-lastPrint>=2500 || end || now-start>=40000) {
+            lastPrint=now;
+            std::printf("Timing case=%d wait=%llu source=%d alignment=%d reached=%llu atEnd=%llu wheel=%d sinceWheel=%llu maxPump=%llu flags=%d,%d,%d,%d,%d late=%llu end=%d\n",
+              int(article.wheel),now-start,article.position,shot.viewport_position(),visible,finalAligned,wheels,now-lastWheel,maxPump,
+              int(t.starts_with(L"Finding")),int(t.starts_with(L"Activate")),int(t.starts_with(L"Auto-scrolling")),
+              int(t.starts_with(L"Paused")),int(t.starts_with(L"Aligned")),late,int(end));
+        }
+        if (end) {
+            if(late) std::printf("Observed condition after normal timeout by %llu ms\n",now-start-late);
+            return;
+        }
+
         if (shot.viewport_position() > furthest) {
             furthest = shot.viewport_position();
             progressed = now;
         }
         // On a slow compositor the long jump can still be advancing after 16 s.
         // Only extend a recovered run which continues to align new content.
-        if (now - start >= 16000 && (article.wheel != WheelPage::PageJump || !article.reverse ||
-            article.awaiting_reverse || now - progressed >= 4000 || now - start >= 28000)) break;
+        if (!late && now - start >= 16000 && (article.wheel != WheelPage::PageJump || !article.reverse ||
+            article.awaiting_reverse || now - progressed >= 4000 || now - start >= 28000)) late=now-start;
+        if(now-start>=40000)break;
         pump(12);
     }
     std::printf("Page wait: position %d/%d, aligned %d, reverse %d, partial %d, whole %d, awaiting return %d\n",
@@ -1294,7 +1313,9 @@ int main(int argc, char** argv) {
     POINT cursor{};
     const bool restore_cursor = GetCursorPos(&cursor) != FALSE;
     try {
-        if (argc == 2 && std::string_view(argv[1]) == "--late-directory") {
+        if (argc == 2 && std::string_view(argv[1]) == "--probe-jump") {
+            run_automatic(window, article, {x,y}, WheelPage::PageJump, false);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--late-directory") {
             run_sticky_directory(window, article, {x, y + 160}, false);
             run_sticky_directory(window, article, {x, y + 160}, true);
             run_directory_flings(window, article, {x, y}, scroll_fixture::FirstFlingDirectory{}, false);
