@@ -79,6 +79,19 @@ for ((i=0; i < 20; ++i)); do
     kill -0 "$qemu_pid" || { cat "$report_dir/qemu.log"; exit 1; }
     sleep 1
 done
+guest_reboot_case() {
+    awk '
+        /^Begin / {
+            name = substr($0, 7)
+            sub(/\r$/, "", name)
+        }
+        name != "" && /BdsDxe: (loading|starting) Boot[[:xdigit:]]+/ {
+            print name
+            exit
+        }
+    ' "$report_dir/serial.log"
+}
+
 # The setup DVD briefly asks for a key. The installed disk boots first after setup.
 for ((i=0; i < 12; ++i)); do
     vm_command 'sendkey ret'
@@ -92,6 +105,12 @@ for ((i=0; i < 360; ++i)); do
         vm_command "screendump $report_dir/desktop.ppm" || true
         grep -q '^WSNIP_CLIENT_RESULT=0' "$report_dir/serial.log"
         exit
+    fi
+    reboot_case=$(guest_reboot_case)
+    if [[ -n "$reboot_case" ]]; then
+        vm_command "screendump $report_dir/desktop.ppm" || true
+        echo "The Windows 11 guest restarted after starting $reboot_case"
+        exit 1
     fi
     if ! kill -0 "$qemu_pid"; then cat "$report_dir/qemu.log"; exit 1; fi
     if ((i % 12 == 0)); then vm_command "screendump $report_dir/desktop.ppm" || true; fi

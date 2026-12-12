@@ -218,9 +218,9 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const Image* capture) 
             lost_.reset();
             return commit(std::move(current), offset, nullptr, &verified->travel);
         }
-        if (!fixed.top && !fixed.bottom && proposed)
-            conflicting = scroll_detail::context_rejects_long_step(*context_, *capture, *proposed,
-                                                                  undo_context_ ? &*undo_context_ : nullptr);
+        if (proposed && (initial_span || (!fixed.top && !fixed.bottom)))
+            conflicting |= scroll_detail::context_rejects_step(*context_, *capture, *proposed,
+                                                              undo_context_ ? &*undo_context_ : nullptr, lost_.has_value());
     }
     if (next && !conflicting) {
         if (next->stationary_page && floating_overlays_.empty()) {

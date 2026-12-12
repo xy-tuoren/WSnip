@@ -239,7 +239,8 @@ Image context_gap(const Image& anchor, const Image& incoming, Rect body, int dy,
 
 enum class ContextAgreement { Unclear, Agrees, Conflicts };
 
-ContextAgreement check_context_overlap(const Image& earlier, const Image& later, Rect body, Rect visible, int distance) {
+ContextAgreement check_context_overlap(const Image& earlier, const Image& later, Rect body, Rect visible,
+                                       int distance, int max_rows = 64) {
     // Check the longer exposed side for motion, including beyond any repeated rows
     // immediately adjacent to the selection.
     const int shared_start = visible.top + distance;
@@ -247,7 +248,7 @@ ContextAgreement check_context_overlap(const Image& earlier, const Image& later,
     const int after = std::max(body.bottom, shared_start);
     const int before = std::min(body.top + distance, shared_end);
     const bool below = shared_end - after >= before - shared_start;
-    const int rows = std::min(64, below ? shared_end - after : before - shared_start);
+    const int rows = std::min(max_rows, below ? shared_end - after : before - shared_start);
     if (rows < 24) return ContextAgreement::Unclear;
     const int start = below ? after : before - rows;
     const auto bytes = static_cast<size_t>(body.width()) * sizeof(uint32_t);
@@ -274,11 +275,12 @@ ContextAgreement check_context_overlap(const Image& earlier, const Image& later,
 }
 } // namespace
 
-bool context_rejects_long_step(const ContextSample& previous, const Image& incoming, int proposed,
-                               const ContextSample* prior) {
+bool context_rejects_step(const ContextSample& previous, const Image& incoming, int proposed,
+                          const ContextSample* prior, bool recovering) {
     const auto selected = previous.selection;
     const int distance = std::abs(proposed);
-    if (distance * 2 <= selected.height()) return false;
+    const bool long_step = distance * 2 > selected.height();
+    if (!long_step && !recovering) return false;
     // A region that never moved with the selection may be another pane. Only
     // use the surrounding body already witnessed moving with the selected rows.
     auto visible = intersect(previous.moving_rows, previous.edge_body);
@@ -286,11 +288,18 @@ bool context_rejects_long_step(const ContextSample& previous, const Image& incom
     // on demand if the next accepted short move has not redrawn that evidence.
     if (visible.empty() && prior && prior->selection == selected && prior->image.bounds() == incoming.bounds())
         visible = moving_context_rows(*prior, previous.image, previous.position - prior->position, {});
-    if (visible.left != selected.left || visible.right != selected.right || intersect(visible, selected) != selected)
-        return false;
     const auto& anchor = previous.image;
-    return check_context_overlap(proposed > 0 ? anchor : incoming, proposed > 0 ? incoming : anchor,
-                                 selected, visible, distance) == ContextAgreement::Conflicts;
+    const auto& earlier = proposed > 0 ? anchor : incoming;
+    const auto& later = proposed > 0 ? incoming : anchor;
+    if (visible.left == selected.left && visible.right == selected.right && intersect(visible, selected) == selected)
+        return long_step && check_context_overlap(earlier, later, selected, visible, distance) == ContextAgreement::Conflicts;
+
+    // A selection near a window edge has a large context on the opposite side.
+    // Check farther than the first few rows so a repeated block cannot corroborate itself.
+    const bool near_edge = std::min(selected.top, anchor.height() - selected.bottom) < anchor.height() / 10;
+    if (!near_edge) return false;
+    const int rows = std::clamp(selected.height(), 64, 256);
+    return check_context_overlap(earlier, later, selected, anchor.bounds(), distance, rows) != ContextAgreement::Agrees;
 }
 
 std::optional<ContextTravel> context_travel(const ContextSample& previous, const Image& incoming,
