@@ -7,6 +7,23 @@
 
 namespace wsnip {
 namespace {
+// Desktop Duplication can update the narrow bands around the excluded
+// selection border before it delivers the rest of the same scroll. Keep the
+// prior reference only if the interior and the rest of the window are exact.
+bool partial_border_update(const Image& prior, const Image& incoming, Rect selection) {
+    constexpr int radius = 8;
+    const int h = prior.height();
+    if (selection.height() < 48 || !selection.top || selection.bottom == h) return false;
+    const auto same = [&](int begin, int end) {
+        if (begin == end) return true;
+        const auto* row = prior.row(begin);
+        return std::equal(row, row + static_cast<size_t>(end - begin) * prior.width(), incoming.row(begin));
+    };
+    const int first = std::max(0, selection.top - radius), last = std::min(h, selection.bottom + radius);
+    return !same(first, selection.top) && !same(selection.bottom, last) &&
+           same(selection.top + radius, selection.bottom - radius) && same(0, first) && same(last, h);
+}
+
 // A short crop may cross a toolbar wider than the ordinary frame detector
 // allows. Only trim a bar that is identical all the way to the capture edge
 // and has a sharp boundary across both frames. A blank paragraph alone
@@ -69,6 +86,9 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     const bool can_verify_context = same_geometry && !fixed_.top && !fixed_.bottom && floating_overlays_.empty();
     const bool same_selection = can_verify_context &&
         std::equal(pixels.pixels().begin(), pixels.pixels().end(), context_->image.row(selected.top));
+    if (can_verify_context && edge_aligned_ && !fragment_ && !same_selection &&
+        partial_border_update(context_->image, capture, selected))
+        return ScrollStep::Unchanged;
     // Extra rows can complete a confirmed edge but cannot vote for a displacement.
     std::optional<scroll_detail::ContextTravel> travel;
     scroll_detail::ContextKeyCache keys;

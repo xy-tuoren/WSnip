@@ -1,5 +1,6 @@
 #include "core/scroll_stitcher.hpp"
 #include "scroll_article_fixture.hpp"
+#include "scroll_directory_fixture.hpp"
 #include "scroll_reflow_fixture.hpp"
 
 #include <stdexcept>
@@ -11,9 +12,51 @@ void check(bool condition, const char* error) { if (!condition) throw std::runti
 bool same(const Image& a, const Image& b) {
     return a.bounds() == b.bounds() && std::equal(a.pixels().begin(), a.pixels().end(), b.pixels().begin());
 }
+
+void partial_border_update() {
+    constexpr int width = 320, height = 560, start = 500, delta = 205;
+    constexpr Rect strip{0, 238, width, 322};
+    const auto page = scroll_fixture::article(width, 1700, 1337);
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (int layout : {1, 0, 2}) {
+        const auto capture = [&](int offset) {
+            auto pixels = page.crop({0, start + offset, width, start + offset + height});
+            if (layout) scroll_fixture::directories(pixels, true, true, 0, height, 0, layout == 2);
+            return pixels;
+        };
+        const auto orient = [&](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+        const auto selected = scroll_axes(strip, axis);
+        const auto initial = capture(0), scrolled = capture(delta);
+        ScrollStitcher reference(axis);
+        reference.ingest_capture(orient(initial), selected);
+        check(reference.ingest_capture(orient(scrolled), selected) == ScrollStep::Extended,
+              "the complete article can be located across a fling");
+        auto partial = initial;
+        int different = 0;
+        for (int y = 0; y < height; ++y) {
+            // The 144 DPI desktop delivered rows 235..238 and 321..324
+            // from the next paint before the other rows.
+            if ((y < 235 || y >= 239) && (y < 321 || y >= 325)) continue;
+            for (int x = 0; x < width; ++x) different += partial.row(y)[x] != scrolled.row(y)[x];
+            std::copy_n(scrolled.row(y), width, partial.row(y));
+        }
+        ScrollStitcher stitch(axis);
+        stitch.observe_capture(orient(initial), selected, false);
+        const auto before = stitch.finish();
+        check(different == (layout ? 952 : 1388), "reproduce both captured border differences");
+        check(stitch.observe_capture(orient(partial), selected, true) == ScrollStep::Unchanged &&
+              stitch.position() == 0 && !stitch.can_undo() && same(stitch.finish(), before),
+              "keep the last coherent frame while the two border bands update first");
+        const auto full = stitch.observe_capture(orient(scrolled), selected, true);
+        check(full == ScrollStep::Extended && stitch.position() == delta && same(stitch.finish(), reference.finish()),
+              "a partial border repaint must not displace the reference for the first fling");
+        check(stitch.undo() && same(stitch.finish(), before), "undo the complete fling, retaining the starting strip");
+    }
+}
+
 }
 
 void verify_scroll_capture_activity() {
+    partial_border_update();
     using namespace wsnip;
     const auto page = scroll_fixture::article(260, 1300, 6341);
     const auto ad = scroll_fixture::insert_ad(page, 96, 36);
