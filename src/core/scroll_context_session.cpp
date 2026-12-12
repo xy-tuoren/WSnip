@@ -2,6 +2,7 @@
 
 #include "core/scroll_gutters.hpp"
 #include "core/scroll_motion.hpp"
+#include <cstdio>
 
 #include <cstdlib>
 
@@ -22,6 +23,22 @@ bool partial_border_update(const Image& prior, const Image& incoming, Rect selec
     const int first = std::max(0, selection.top - radius), last = std::min(h, selection.bottom + radius);
     return !same(first, selection.top) && !same(selection.bottom, last) &&
            same(selection.top + radius, selection.bottom - radius) && same(0, first) && same(last, h);
+}
+
+// A lost frame never replaces the last confirmed capture. A new short
+// step can restore edge coverage if its whole selected overlap agrees
+// and both sides of the surrounding article confirm that same movement.
+bool recovered_movement(const scroll_detail::ContextRows& before, const scroll_detail::ContextRows& after,
+                        Rect crop, int dy) {
+    const int distance = std::abs(dy);
+    if (!distance || crop.height() - distance < 32 || before.bounds() != after.bounds() ||
+        before.height() > scroll_detail::ContextKeyCache::max_rows || before.width() < 96) return false;
+    const auto& upper = dy > 0 ? before : after;
+    const auto& lower = dy > 0 ? after : before;
+    const auto count = static_cast<size_t>(crop.height() - distance) * before.width();
+    const auto* start = upper.row(crop.top + distance);
+    return std::equal(start, start + count, lower.row(crop.top)) &&
+           scroll_detail::moving_article_sides(before, after, 0, before.width(), 0, dy);
 }
 
 // A uniform crop cannot establish motion. Remember only distances verified
@@ -189,6 +206,8 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     const bool same_geometry = context_ && context_->position == position_;
     const auto prior_position = position_;
     const bool prior_aligned = edge_aligned_;
+    const bool can_recover = !prior_aligned && !previous_is_reconstructed_ && !fragment_ &&
+                             !fixed_.top && !fixed_.bottom && obscured_.empty();
     const bool can_verify_context = same_geometry && !fixed_.top && !fixed_.bottom && floating_overlays_.empty();
     const bool same_selection = can_verify_context &&
         std::equal(pixels.pixels().begin(), pixels.pixels().end(), context_->image.row(selected.top));
@@ -284,7 +303,9 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
                 const auto unchanged = [&](int y) { return std::equal(capture.row(y), capture.row(y) + width_, context_->image.row(y)); };
                 while (moving_rows.top > context_->moving_rows.top && unchanged(moving_rows.top - 1)) --moving_rows.top;
                 while (moving_rows.bottom < context_->moving_rows.bottom && unchanged(moving_rows.bottom)) ++moving_rows.bottom;
-            } else if (position_ != prior_position && (prior_aligned || travel) && floating_overlays_.empty()) {
+            } else if (position_ != prior_position && floating_overlays_.empty() &&
+                       (prior_aligned || travel || (can_recover && step == ScrollStep::Extended &&
+                        recovered_movement(context_->image, capture, selected, position_ - prior_position)))) {
                 const auto panels = panels_.repair_insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
                 const scroll_detail::PanelInsets excluded{std::max(panels.left, gutters.left), std::max(panels.right, gutters.right)};
                 moving_rows = scroll_detail::moving_context_rows(context_->view(), capture, position_ - prior_position, excluded,
@@ -316,6 +337,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
         }
         context_ = scroll_detail::ContextSample{std::move(capture), selected, position_, gutters, std::move(seed), moving_rows,
                                                 edge_body, std::move(keys)};
+        if (width_==220 && height_==84 && (position_!=prior_position || !prior_aligned)) std::printf("H-sample prior=%d pos=%d step=%d aligned=%d coverage=%d..%d selected=%d..%d size=%d\n", prior_position,position_,int(step),prior_aligned,moving_rows.top,moving_rows.bottom,selected.top,selected.bottom,output_size().x);
         if (travel && travel->original_phase) scroll_detail::refresh_gutter_seed(*context_, alignment);
     }
     return step;

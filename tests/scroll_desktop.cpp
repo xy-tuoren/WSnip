@@ -67,11 +67,12 @@ struct Article {
     bool horizontal{}, jumped{}, awaiting_reverse{};
     int scroll_end{}, before_jump{}, partial{}, full{}, reverse{}, wrong_axis{}, lowest{};
     std::array<bool, 2> still_pane_detents{};
-    int first_request{}, first_positive_at{-1}, positive_position{-1};
+    int first_request{}, first_positive_at{-1}, positive_position{-1}, last_packet{}, total_units{};
 
     void wheel_input(HWND window, UINT message, int delta) {
         if (horizontal != (message == WM_MOUSEHWHEEL)) { ++wrong_axis; return; }
         const int requested = horizontal ? delta : -delta;
+        last_packet=requested;total_units+=requested;
         if (!first_request) first_request = requested;
         if (requested > 0 && first_positive_at < 0) {
             first_positive_at = partial + full;
@@ -999,11 +1000,34 @@ void run_column_end(HWND window, Article& article, Point origin, bool left, bool
         require(!reached(), "reaching the last column alone keeps the crop");
         user_wheel(true, left ? -WHEEL_DELTA : WHEEL_DELTA);
     }
-    require(await(reached, automatic ? 10000 : 2000) && article.position == (left ? 0 : travel),
+    const auto start = GetTickCount64();
+    auto report = [&] {
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        std::printf("Columns auto=%d left=%d ms=%llu source=%d/%d aligned=%d partial=%d full=%d reverse=%d axis=%d ready=%d focus=%d hit=%d inside=%d reached=%d\n",
+                    automatic, left, static_cast<unsigned long long>(GetTickCount64() - start), article.position, travel,
+                    shot.viewport_position(), article.partial, article.full, article.reverse, article.wrong_axis,
+                    !!IsWindowEnabled(auto_button), GetForegroundWindow() == window, WindowFromPoint(cursor) == window,
+                    selected.contains({cursor.x, cursor.y}), reached());
+        if (!left) std::printf("Column status [%ls]\n", capture_status(shot.window()).c_str());
+    };
+    bool confirmed = false;
+    for (int n = 0; n < (automatic ? 5 : 1) && !confirmed; ++n) {
+        confirmed = await(reached, automatic ? 2500 : 2000);
+        report();
+    }
+    require(confirmed && article.position == (left ? 0 : travel),
             "confirm the correct horizontal page edge");
     const auto result = pin(shot, article, selected);
     const auto expected = article.pixels.crop({left ? 0 : strip.left - rail, strip.top,
         left ? travel + strip.right - rail : body + travel, strip.bottom});
+    int wrong=0,minX=result.width(),minY=result.height(),maxX=-1,maxY=-1;
+    for(int y=0;y<std::min(result.height(),expected.height());++y) for(int x=0;x<std::min(result.width(),expected.width());++x) {
+        if(result.row(y)[x]==expected.row(y)[x])continue;
+        ++wrong; minX=std::min(x,minX);maxX=std::max(x,maxX);minY=std::min(y,minY);maxY=std::max(y,maxY);
+    }
+    std::printf("Column dimensions=%dx%d expected=%dx%d different=%d bounds=%d..%d,%d..%d\n",
+        result.width(),result.height(),expected.width(),expected.height(),wrong,minX,maxX,minY,maxY);
     require(result.bounds() == expected.bounds() &&
             std::equal(result.pixels().begin(), result.pixels().end(), expected.pixels().begin()),
             "the pin contains the verified outer columns without either fixed rail");
@@ -1042,6 +1066,7 @@ void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
             "the preview reaches the same position as the source before takeover");
     require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "roll back before Auto finishes at the page end");
     const int reverse = article.reverse;
+    const int total_before=article.total_units, packets_before=article.partial+article.full;
     constexpr int back_delta = -60;
     user_wheel(article.horizontal, back_delta);
     // Windows can coalesce an already queued forward wheel into the manual back wheel.
@@ -1049,6 +1074,7 @@ void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
         return manual() && article.reverse == reverse + 1 && article.position < article.scroll_end &&
                article.position >= article.scroll_end + back_delta;
     }, 1400);
+    std::printf("Back at end: total change=%d count=%d last=%d axis=%d foreground=%d\n",article.total_units-total_before,article.partial+article.full-packets_before,article.last_packet,article.wrong_axis,GetForegroundWindow()==GetAncestor(shot.window(),GA_ROOT));
     if (!took_over)
         std::printf("Takeover %s: manual %d, reverse %d to %d, position %d/%d, aligned %d\n",
                     article.horizontal ? "horizontal" : "vertical", manual(), reverse, article.reverse,

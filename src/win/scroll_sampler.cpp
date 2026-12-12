@@ -4,6 +4,7 @@
 #include <dwmapi.h>
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <utility>
@@ -366,7 +367,9 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         if (push && !stitch.edge_push_pending() && !(push->after_movement && stitch.edge_mark(push->edge))) push.reset();
         if (!failures && (!export_now || verify_export_edge)) {
             if (auto_request && stitch.position() == auto_request->position) {
-                if (const auto mark = stitch.edge_mark(auto_request->edge)) stitch.confirm_edge(*mark);
+                const auto mark=stitch.edge_mark(auto_request->edge);
+                const bool applied=mark && stitch.confirm_edge(*mark);
+                std::printf("H-confirm pos=%d mark=%d applied=%d edge=%d reached=%d GDI=%d size=%dx%d status=%d\n",stitch.position(),mark.has_value(),applied,int(auto_request->edge),stitch.reached_edge().has_value(),source->last_from_gdi(),stitch.output_size().x,stitch.output_size().y,int(step));
             }
             if (push_ready()) {
                 const auto now = GetTickCount64();
