@@ -1143,15 +1143,19 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     if (actual.bounds() != expected.bounds() || !std::ranges::equal(actual.pixels(), expected.pixels())) {
         const auto shared = intersect(actual.bounds(), expected.bounds());
         Rect changed{shared.right, shared.bottom, 0, 0};
-        int count = 0;
+        int count = 0, lost_ink = 0, foreign = 0;
         for (int y = 0; y < shared.bottom; ++y) for (int x = 0; x < shared.right; ++x) {
             if (actual.row(y)[x] == expected.row(y)[x]) continue;
+            const auto v=actual.row(y)[x];
+            lost_ink += v==0xfff7f4e8u;
+            foreign += v!=0xfff7f4e8u && (v<0xff373a40u || v>=0xff373a60u);
             changed.left = std::min(changed.left, x);
             changed.top = std::min(changed.top, y);
             changed.right = std::max(changed.right, x + 1);
             changed.bottom = std::max(changed.bottom, y + 1);
             ++count;
         }
+        std::fprintf(stderr,"OUTPUT blanked=%d foreign=%d\n", lost_ink, foreign);
         if (!count) changed = {};
         std::fprintf(stderr, "Wheel case %d %s: output %dx%d expected %dx%d, different %d in [%d,%d,%d,%d], "
                      "source %d/%d, partial %d, whole %d, reverse %d\n",
@@ -1242,6 +1246,8 @@ int main(int argc, char** argv) {
             for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Takeover, horizontal);
             for (bool remembered : {false, true}) for (bool horizontal : {false, true})
                 run_automatic(window, article, {x, y}, WheelPage::Inverted, horizontal, remembered);
+            for (int trial=0;trial<6;++trial)
+                run_automatic(window,article,{x,y}, WheelPage::Inverted, true, true);
         } else if (automatic) {
             for (auto wheel : {WheelPage::Smooth, WheelPage::Detents, WheelPage::PageJump, WheelPage::Split})
                 run_automatic(window, article, {x, y}, wheel, wheel == WheelPage::Detents);

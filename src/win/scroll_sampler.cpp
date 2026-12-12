@@ -1,4 +1,8 @@
 #include "win/scroll_sampler.hpp"
+#ifdef WSNIP_CHECK_WHEEL_FIXTURE
+#include "../../tests/scroll_article_fixture.hpp"
+#include <cstdio>
+#endif
 #include "win/desktop_duplication.hpp"
 
 #include <dwmapi.h>
@@ -13,6 +17,46 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using FrameState = DesktopDuplication::State;
+#ifdef WSNIP_CHECK_WHEEL_FIXTURE
+// The isolated wheel test draws a deterministic page. Compare its source before
+// the stitcher sees it. Only emit positions and error counts, never pixel data.
+void check_article_frame(const Image& frame, Rect selected, bool gdi, int position) {
+    if (selected.width()!=288 || selected.height()!=220 || frame.width()>320 || frame.height()!=220) return;
+    static const auto page = transpose(scroll_fixture::article(560,800,9876));
+    const int start = 16 - selected.left;
+    if(start<0 || start+frame.width()>320)return;
+    int winner=-1,best=-1,second=-1;
+    for(int offset=0;offset<=480;++offset) {
+        int good=0;
+        for(int y=8;y<220;y+=32)for(int x=11;x<frame.width();x+=29){
+            const auto expected=page.row(150+y)[offset+start+x];
+            if(expected!=0xfff7f4e8u && frame.row(y)[x]==expected)++good;
+        }
+        if(good>best){second=best;best=good;winner=offset;}
+        else second=std::max(second,good);
+    }
+    if(winner<0 || best<6 || best==second) {
+        std::fprintf(stderr,"Unidentified input %d %d at %d gdi=%d\n",best,second,position,gdi);
+        return;
+    }
+    int errors=0,blanked=0,unknown=0;
+    Rect bounds{frame.width(),frame.height(),0,0};
+    for(int y=0;y<frame.height();++y) {
+        const auto* row=frame.row(y);
+        const auto* expected=page.row(150+y)+start+winner;
+        for(int x=0;x<frame.width();++x)if(row[x]!=expected[x]) {
+            ++errors;
+            blanked+=row[x]==0xfff7f4e8u;
+            unknown+=row[x]!=0xfff7f4e8u && (row[x]<0xff373a40u||row[x]>=0xff373a60u);
+            bounds.left=std::min(bounds.left,x);bounds.top=std::min(bounds.top,y);
+            bounds.right=std::max(bounds.right,x+1);bounds.bottom=std::max(bounds.bottom,y+1);
+        }
+    }
+    if(errors)std::fprintf(stderr,"INPUT mismatch: tracked=%d source=%d gdi=%d x0=%d errors=%d blanked=%d foreign=%d at [%d,%d,%d,%d]\n",
+        position,winner,gdi,start,errors,blanked,unknown,bounds.left,bounds.top,bounds.right,bounds.bottom);
+    else std::fprintf(stderr,"check-input %d %d %d %d\n",position,winner,gdi,start);
+}
+#endif
 constexpr ULONGLONG edge_burst_ms = 600;
 constexpr ULONGLONG edge_settle_ms = 350;
 constexpr ULONGLONG edge_quiet_ms = 100;
@@ -326,6 +370,9 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                     undo_frame = {};
                 }
             }
+#ifdef WSNIP_CHECK_WHEEL_FIXTURE
+            if(spec.axis==ScrollAxis::Horizontal)check_article_frame(frame,selected,source->last_from_gdi(),stitch.position());
+#endif
             const auto observed = wait_for_scroll ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active, alignment);
             if (observed) {
                 auto sampled = *observed;
