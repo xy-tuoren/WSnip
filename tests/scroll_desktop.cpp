@@ -27,6 +27,14 @@ using namespace wsnip::win;
 constexpr int width = 320, height = 560;
 constexpr int edge_header = 70, edge_footer = 68;
 constexpr UINT_PTR rebound_timer = 1;
+constexpr ULONG_PTR fixture_wheel_tag = 0x57535473;
+unsigned fixture_hook_wheels{};
+
+LRESULT CALLBACK observe_fixture_wheel(int code, WPARAM message, LPARAM data) {
+    if (code == HC_ACTION && (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) &&
+        reinterpret_cast<const MSLLHOOKSTRUCT*>(data)->dwExtraInfo == fixture_wheel_tag) ++fixture_hook_wheels;
+    return CallNextHookEx(nullptr, code, message, data);
+}
 constexpr std::array rebound_offsets{8, 20, 32, 26, 14, 4, 0};
 
 void require(bool value, const char* message) {
@@ -67,6 +75,7 @@ struct Article {
     bool horizontal{}, jumped{}, awaiting_reverse{};
     int scroll_end{}, before_jump{}, partial{}, full{}, reverse{}, wrong_axis{}, lowest{};
     std::array<bool, 2> still_pane_detents{};
+    unsigned fixture_wheels{};
 
     void wheel_input(HWND window, UINT message, int delta) {
         if (horizontal != (message == WM_MOUSEHWHEEL)) { ++wrong_axis; return; }
@@ -152,6 +161,7 @@ struct Article {
             return 0;
         }
         if (article && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)) {
+            if (GetMessageExtraInfo() == static_cast<LPARAM>(fixture_wheel_tag)) ++article->fixture_wheels;
             if (article->wheel == WheelPage::Off) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wp);
                 int end = article->horizontal ? article->pixels.width() - width : article->pixels.height() - height;
@@ -207,8 +217,9 @@ void repaint(HWND window) {
     pump(240);
 }
 
-void user_wheel(bool horizontal, int forward) {
-    INPUT input{}; // Deliberately untagged, like an external wheel or accessibility tool.
+void user_wheel(bool horizontal, int forward, ULONG_PTR tag = 0) {
+    INPUT input{};
+    input.mi.dwExtraInfo = tag;
     input.type = INPUT_MOUSE;
     input.mi.dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
     input.mi.mouseData = static_cast<DWORD>(horizontal ? forward : -forward);
@@ -276,11 +287,17 @@ void move_to(HWND window, Article& article, int target) {
 
 Image pin(LongShot& shot, Article& article, Rect selected) {
     article.finished = false;
+    const auto started = GetTickCount64();
     shot.pin_current();
-    const auto finish = GetTickCount64() + 4000;
-    while (!article.finished && GetTickCount64() < finish) pump(10);
+    while (!article.finished && GetTickCount64() - started < 4000) pump(10);
     auto result = shot.take_result();
-    require(article.finished && result && result->action == Output::Pin && result->region == selected, "finish through the Pin command");
+    if (!article.finished || !result || result->action != Output::Pin || result->region != selected) {
+        wchar_t status[256]{};
+        GetWindowTextW(FindWindowExW(shot.window(), nullptr, L"STATIC", nullptr), status, static_cast<int>(std::size(status)));
+        std::fprintf(stderr, "Pin after %llu ms, finished %d, result %d, capture failed %d, position %d, status [%ls]\n",
+                     GetTickCount64() - started, article.finished, result.has_value(), shot.capture_failed(), article.position, status);
+        throw std::runtime_error("finish through the Pin command");
+    }
     return std::move(result->image);
 }
 
@@ -699,20 +716,37 @@ void run_foldback_directory(HWND window, Article& article, Point corner, const P
 }
 
 void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
+    fixture_hook_wheels = 0;
+    struct Hook {
+        HHOOK handle = SetWindowsHookExW(WH_MOUSE_LL, observe_fixture_wheel, GetModuleHandleW(nullptr), 0);
+        ~Hook() { if (handle) UnhookWindowsHookEx(handle); }
+    } hook;
+    require(hook.handle != nullptr, "observe simulated manual wheels independently of the capture");
     require(await([&] { return article.position == article.scroll_end; }, 5000), "reach a stable viewport before takeover");
+    const auto reached_at = GetTickCount64();
+    const auto check = [&](bool ok, const char* message) {
+        if (ok) return;
+        wchar_t status[256]{};
+        GetWindowTextW(FindWindowExW(shot.window(), nullptr, L"STATIC", nullptr), status, static_cast<int>(std::size(status)));
+        std::fprintf(stderr, "Takeover horizontal %d, after %llu ms, hook received %u, source received %u, "
+                             "position %d, reverse %d, cross-axis %d, status [%ls]\n",
+                     article.horizontal, GetTickCount64() - reached_at, fixture_hook_wheels, article.fixture_wheels,
+                     article.position, article.reverse, article.wrong_axis, status);
+        throw std::runtime_error(message);
+    };
     pump(220); // Let the sampler publish the last strip while Auto is still active.
-    user_wheel(!article.horizontal, -WHEEL_DELTA);
-    require(await([&] { return article.wrong_axis == 1; }, 750), "the original window receives the cross-axis wheel");
+    user_wheel(!article.horizontal, -WHEEL_DELTA, fixture_wheel_tag);
+    check(await([&] { return article.wrong_axis == 1; }, 750), "the original window receives the cross-axis wheel");
     const int full = article.full;
-    user_wheel(article.horizontal, WHEEL_DELTA);
-    require(await([&] { return article.full > full; }, 750), "the source receives a forward manual wheel");
+    user_wheel(article.horizontal, WHEEL_DELTA, fixture_wheel_tag);
+    check(await([&] { return article.full > full; }, 750), "the source receives a forward manual wheel");
     pump(80);
-    require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "cross-axis and forward wheels leave Auto running");
+    check(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "cross-axis and forward wheels leave Auto running");
     const int reverse = article.reverse;
-    user_wheel(article.horizontal, -60);
-    require(await([&] { return FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll") == automatic &&
-                               article.reverse == reverse + 1 && article.position == article.scroll_end - 60; }, 1000),
-            "the back gesture reaches the original window and returns Auto to manual");
+    user_wheel(article.horizontal, -60, fixture_wheel_tag);
+    check(await([&] { return FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll") == automatic &&
+                             article.reverse == reverse + 1 && article.position == article.scroll_end - 60; }, 1000),
+          "the back gesture reaches the original window and returns Auto to manual");
     const int at_stop = article.partial + article.full;
     pump(1650);
     require(article.partial + article.full == at_stop, "no automatic input after takeover");

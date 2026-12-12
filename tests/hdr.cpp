@@ -2,6 +2,7 @@
 #include "core/hdr_tone_map.hpp"
 #include "win/capture_worker.hpp"
 #include "win/clip_reader.hpp"
+#include "win/graphics_capture.hpp"
 #include "win/hdr_recording_capture.hpp"
 #include "win/hdr_screen.hpp"
 #include "win/mp4_writer.hpp"
@@ -16,6 +17,7 @@
 #include <limits>
 #include <objbase.h>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -154,10 +156,21 @@ float fixture_sdr_white(HMONITOR monitor, Rect bounds, Point white_patch) {
     const auto started = GetTickCount64();
     if (!capture_hdr_display({monitor, bounds, reference}, sample, measured, started + 450)) {
         std::fprintf(stderr, "Could not capture the FP16 reference patch after %llu ms\n", GetTickCount64() - started);
-        const auto retry = GetTickCount64();
-        const auto captured = capture_hdr_display({monitor, bounds, reference}, sample, measured, retry + 1500);
-        std::fprintf(stderr, "FP16 reference patch with 1500 ms budget: %s in %llu ms\n",
-                     captured ? "frame received" : "no frame", GetTickCount64() - retry);
+        // The test itself runs in an STA. Match the worker's apartment on a separate thread.
+        const auto crop = sample.offset(-bounds.left, -bounds.top);
+        std::jthread diagnose([=] {
+            GraphicsCapture capture;
+            const auto start = GetTickCount64();
+            if (!capture.open_hdr_monitor(monitor, crop, {bounds.width(), bounds.height()})) {
+                std::fprintf(stderr, "In-process FP16 monitor session could not open after %llu ms\n", GetTickCount64() - start);
+                return;
+            }
+            std::fprintf(stderr, "In-process FP16 monitor session opened in %llu ms\n", GetTickCount64() - start);
+            const auto result = capture.read([](const MappedGraphicsFrame&) { return true; }, 1800);
+            const auto* outcome = result == GraphicsCapture::State::Frame ? "read a frame" :
+                                  result == GraphicsCapture::State::Pending ? "no frame before deadline" : "read failed";
+            std::fprintf(stderr, "In-process FP16 monitor session %s after %llu ms\n", outcome, GetTickCount64() - start);
+        });
         return 0;
     }
     const auto pixel = measured.row(0)[0];
