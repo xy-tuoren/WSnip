@@ -108,6 +108,11 @@ Margins label_search_insets(const ContextRows& first, const ContextRows& next, R
 int stationary_label_extent(const ContextRows& first, const ContextRows& next, Rect selected, int top, int bottom,
                             int known, bool right);
 bool link_highlight_changed(const ContextRows& first, const ContextRows& next, Rect area);
+std::optional<Match> late_header_match(const ContextRows& anchor, const ContextRows& incoming,
+                                      const MotionEvidence* measured = nullptr);
+bool repeated_margin_edges(const ContextRows& anchor, const ContextRows& incoming, Rect selection, int dy);
+std::optional<ContextTravel> verified_margin_travel(const ContextView& previous, const ContextRows& incoming,
+                                                      const MotionEvidence& motion);
 int outer_bar(const ContextRows& anchor, const ContextRows& incoming, const MotionEvidence& motion,
               PanelInsets panels, int available, bool bottom);
 std::optional<ContextTravel> fixed_panel_travel(const ContextView& previous, const ContextRows& incoming, PanelInsets panels);

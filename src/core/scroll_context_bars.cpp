@@ -57,17 +57,18 @@ int outer_divider(const ContextRows& a, const ContextRows& b, int available, boo
     return 0;
 }
 
-// A black translucent shadow multiplies all RGB channels by the same
-// factor. Intersect the integer alpha ranges consistent with rounding
-// for every channel. Do not accept a changed glyph or a colored overlay.
-int shadow_alpha(const uint32_t* shaded, const uint32_t* clear, int width) {
+// A neutral translucent rule multiplies all RGB channels (or their
+// complements for a white rule) by the same factor. Intersect the integer
+// alpha ranges consistent with rounding in every channel.
+int rule_alpha(const uint32_t* shaded, const uint32_t* clear, int width, bool white = false) {
     int low = 1, high = 127, changed = 0;
     for (int x = 0; x < width; ++x) {
         if ((shaded[x] ^ clear[x]) & 0xff000000u) return -1;
         changed += shaded[x] != clear[x];
         for (int shift : {0, 8, 16}) {
-            const int base = (clear[x] >> shift) & 255u;
-            const int delta = base - static_cast<int>((shaded[x] >> shift) & 255u);
+            const unsigned invert = white ? 255u : 0u;
+            const int base = ((clear[x] >> shift) & 255u) ^ invert;
+            const int delta = base - static_cast<int>(((shaded[x] >> shift) & 255u) ^ invert);
             if (delta < 0) return -1;
             if (!base) continue;
             low = std::max(low, (255 * delta - 127 + base - 1) / base);
@@ -78,6 +79,52 @@ int shadow_alpha(const uint32_t* shaded, const uint32_t* clear, int width) {
     return low == high && changed * 4 >= width * 3 ? low : -1;
 }
 } // namespace
+
+// A title can pin after the first screen of an article. Its text need
+// not reach the last row. Only extend a confirmed edge after checking
+// the entire shared body below the unchanged strip.
+std::optional<Match> late_header_match(const ContextRows& a, const ContextRows& b, const MotionEvidence* measured) {
+    const int h = a.height(), w = a.width();
+    if (a.bounds() != b.bounds() || w < 160 || h < 160 || h > ContextKeyCache::max_rows) return {};
+    int top = stationary_toolbar(a, b, h / 4, false);
+    if (!top) return {};
+    const auto motion = measured ? *measured : measure_motion(a, b, a.bounds());
+    if (!motion.dy || *motion.dy < -h * 2 / 3 || *motion.dy > h * 2 / 3 ||
+        (!measured && *motion.dy < 0) || std::abs(*motion.dy) < 6 ||
+        (!motion.spans_article && !(measured && motion.touches_selection))) return {};
+    const int dy = std::abs(*motion.dy);
+    const auto& upper = *motion.dy > 0 ? a : b;
+    const auto& lower = *motion.dy > 0 ? b : a;
+    // A one- or two-pixel underline can be translucent on a dark
+    // background. Check it against the original unobscured article rows.
+    int alpha = 0;
+    for (int i = 0; i < 2 && top < h - dy; ++i) {
+        const auto* current = lower.row(top);
+        const auto* original = upper.row(top + dy);
+        if (std::equal(current, current + w, original)) break;
+        int unchanged = 0;
+        const auto* other = upper.row(top);
+        for (int x = 0; x < w; ++x) unchanged += current[x] == other[x];
+        if (unchanged * 4 < w) {
+            const int edge = std::max(8, w / 64);
+            if (unchanged * 8 < w || !std::equal(current, current + edge, other) ||
+                !std::equal(current + w - edge, current + w, other + w - edge)) return {};
+        }
+        int shade = rule_alpha(current, original, w);
+        if (shade < 0) {
+            shade = rule_alpha(current, original, w, true);
+            if (shade < 0) return {};
+            shade = -shade;
+        }
+        if (i && shade != alpha) return {};
+        alpha = shade;
+        ++top;
+    }
+    if (h - dy - top < h / 4) return {};
+    for (int y = top; y < h - dy; ++y)
+        if (!std::equal(upper.row(y + dy), upper.row(y + dy) + w, lower.row(y))) return {};
+    return Match{*motion.dy, {}, {}, top, top};
+}
 
 // A banner outside a selected strip cannot establish the width of a
 // sidebar. Omit its divider and any possible shadow for this probe only.
@@ -112,7 +159,7 @@ int outer_bar(const ContextRows& a, const ContextRows& b, const MotionEvidence& 
         const auto* dark = shaded.row(bottom ? h - 1 - i : i) + panels.left;
         const auto* original = clear.row(bottom ? h - 1 - i - distance : i + distance) + panels.left;
         if (std::equal(dark, dark + width, original)) return levels >= 2 ? i : divider;
-        const int alpha = shadow_alpha(dark, original, width);
+        const int alpha = rule_alpha(dark, original, width);
         if (alpha < 1 || alpha > previous) break;
         levels += alpha != previous;
         previous = alpha;

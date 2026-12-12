@@ -448,6 +448,22 @@ std::optional<ContextTravel> context_travel(const ContextView& previous, const C
     return ContextTravel{*dy, panels, context_gap(anchor, incoming, selected, *dy, anchor.height()), {}};
 }
 
+// The selection can be temporarily blank beneath a fixed bar. If there
+// are no strokes in it to track, require evidence near both ends of the
+// shared body and exact pixels from the bar through the entire overlap.
+std::optional<ContextTravel> verified_margin_travel(const ContextView& previous, const ContextRows& incoming,
+                                                      const MotionEvidence& motion) {
+    if (!motion.dy || !*motion.dy || (!motion.touches_selection && !motion.spans_overlap)) return {};
+    const auto& anchor = previous.image;
+    const auto crop = previous.selection;
+    const auto layout = late_header_match(anchor, incoming, &motion);
+    if (layout) {
+        if (layout->overlap_top > crop.top) return {};
+    } else if (!motion.touches_selection || !motion.spans_article || !motion.spans_overlap ||
+               !repeated_margin_edges(anchor, incoming, crop, *motion.dy)) return {};
+    return ContextTravel{*motion.dy, {}, context_gap(anchor, incoming, crop, *motion.dy, anchor.height()), {}};
+}
+
 // A highlighted chapter can cover most of a short crop. Both previously
 // verified directories must still span the last selection. Look for their
 // original background over the full window before filling a missed strip.

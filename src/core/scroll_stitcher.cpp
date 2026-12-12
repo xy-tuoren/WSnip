@@ -145,9 +145,13 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::C
     const bool initial_span = span_.first == span_.last;
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
-    if (!next && !narrow && insets.left && insets.right && motion_ > 0 && position_ == span_.last &&
-        !fixed_.top && !fixed_.bottom && !previous_is_reconstructed_ && !fragment_ && floating_overlays_.empty())
-        next = scroll_detail::stopped_header_match(previous_->image, current.image, insets);
+    if (!next && !narrow && motion_ > 0 && position_ == span_.last && !fixed_.top && !fixed_.bottom &&
+        !previous_is_reconstructed_ && !fragment_ && floating_overlays_.empty()) {
+        if (insets.left && insets.right)
+            next = scroll_detail::stopped_header_match(previous_->image, current.image, insets);
+        else if (!insets.left && !insets.right && obscured_.empty())
+            next = scroll_detail::late_header_match(previous_->image, current.image);
+    }
     bool conflicting = false;
     if (narrow) {
         if (auto verified = check_context(current, *band, next, insets, conflicting)) {

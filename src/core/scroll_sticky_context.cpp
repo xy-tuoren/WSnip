@@ -167,27 +167,28 @@ bool same_directory(const ContextRows& a, const ContextRows& b, Rect area, int s
 
 // With multiple foreground colors, a rounded corner can switch between
 // an interior blend and its background. Require a separate, pixel-exact
-// copy of every 5 x 5 neighborhood, in both frames. Allow reflections.
-bool repeated_edges(const ContextRows& a, const ContextRows& b, Rect area, int step, const std::vector<Point>& changes) {
+// copy of every 5 x 5 neighborhood, in both frames. A corner can
+// appear mirrored or rotated through a multiple of 90 degrees.
+bool repeated_edges(const ContextRows& a, const ContextRows& b, Rect area, int step,
+                    const std::vector<Point>& changes, bool outside = false) {
     using Patch = std::array<uint32_t, 50>;
-    struct Sample { Patch patch; Point at; };
+    struct Sample { Patch patch; Point at; bool independent{}; };
     std::vector<Sample> samples;
     samples.reserve(changes.size());
     for (const auto point : changes) {
         if (!area.contains({point.x - 2, point.y - 2}) || !area.contains({point.x + 2, point.y + 2})) return false;
-        Patch key{};
-        for (int sy : {-1, 1}) for (int sx : {-1, 1}) {
+        Patch key;
+        key.fill(0xffffffffu);
+        for (bool swap : {false, true}) for (int sy : {-1, 1}) for (int sx : {-1, 1}) {
             Patch patch;
             size_t i = 0;
-            for (int y = -2; y <= 2; ++y) {
-                const auto* old = a.row(point.y + y * sy + step);
-                const auto* now = b.row(point.y + y * sy);
-                for (int x = -2; x <= 2; ++x) {
-                    patch[i++] = old[point.x + x * sx];
-                    patch[i++] = now[point.x + x * sx];
-                }
+            for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) {
+                const int px = point.x + (swap ? y : x) * sx;
+                const int py = point.y + (swap ? x : y) * sy;
+                patch[i++] = a.row(py + step)[px];
+                patch[i++] = b.row(py)[px];
             }
-            if ((sy == -1 && sx == -1) || patch < key) key = patch;
+            if (patch < key) key = patch;
         }
         samples.push_back({key, point});
     }
@@ -200,33 +201,46 @@ bool repeated_edges(const ContextRows& a, const ContextRows& b, Rect area, int s
             p = samples[end++].at;
             bounds = unite(bounds, {p.x, p.y, p.x + 1, p.y + 1});
         }
+        if (end - i < 2) return false;
         for (; i < end; ++i) {
             p = samples[i].at;
-            if (std::max({p.x - bounds.left, bounds.right - 1 - p.x, p.y - bounds.top, bounds.bottom - 1 - p.y}) < 3)
-                return false;
+            samples[i].independent =
+                std::max({p.x - bounds.left, bounds.right - 1 - p.x, p.y - bounds.top, bounds.bottom - 1 - p.y}) >= 3;
+            if (!outside && !samples[i].independent) return false;
         }
+    }
+    // Two adjacent pixels of a tiny arc cannot independently validate
+    // each other. Outside the crop each must also be inside an already
+    // verified 5 x 5 pair. Never propagate that evidence a second time.
+    for (const auto& sample : samples) {
+        if (sample.independent) continue;
+        if (!std::any_of(samples.begin(), samples.end(), [&](const Sample& other) {
+                return other.independent && std::abs(other.at.x - sample.at.x) <= 2 &&
+                       std::abs(other.at.y - sample.at.y) <= 2;
+            })) return false;
     }
     return true;
 }
 
 // Adjacent edges can rasterize with slightly different coverage. Every
 // change must lie on a blend between two unchanged neighboring colors.
-bool same_article(const ContextRows& a, const ContextRows& b, Rect area, int step, bool exact) {
+bool same_article(const ContextRows& a, const ContextRows& b, Rect area, int step, bool exact, Rect protected_rows = {}) {
     const int limit = std::min(512, area.width() * area.height() / 2048);
     std::pair<uint32_t, uint32_t> palette{};
     std::vector<Point> changes;
     int lighter = 0, first = area.bottom, last = 0;
-    bool single = true;
+    bool single = true, slight = true;
     for (int y = area.top; y < area.bottom; ++y) {
         const auto* old = a.row(y + step);
         const auto* now = b.row(y);
         if (std::equal(old + area.left, old + area.right, now + area.left)) continue;
-        if (exact) return false;
+        if (exact || (y >= protected_rows.top && y < protected_rows.bottom)) return false;
         first = std::min(first, y);
         last = y;
         for (int x = area.left; x < area.right; ++x) {
             if (old[x] == now[x]) continue;
             if (static_cast<int>(changes.size()) >= limit || !close_channels(old[x], now[x], 8)) return false;
+            if (!protected_rows.empty()) slight &= close_channels(old[x], now[x], 1);
             bool supported = false;
             const auto blends = [&](int dx, int dy) {
                 if (!area.contains({x - dx, y - dy}) || !area.contains({x + dx, y + dy})) return false;
@@ -249,6 +263,8 @@ bool same_article(const ContextRows& a, const ContextRows& b, Rect area, int ste
         }
     }
     const int changed = static_cast<int>(changes.size());
+    if (!protected_rows.empty())
+        return changed >= (slight ? 2 : 12) && repeated_edges(a, b, area, step, changes, true);
     return !changed || (changed >= 12 && lighter >= 2 && changed - lighter >= 2 && (last - first) * 6 >= area.height() &&
                         (single || repeated_edges(a, b, area, step, changes)));
 }
@@ -365,6 +381,19 @@ std::optional<Shift> measure(const ContextRows& a, const ContextRows& b, Rect se
     return Shift{*step, distance + (top + bottom) / 2, {left, w - right}};
 }
 } // namespace
+
+// A rounded corner just outside the incoming selection can change its
+// rasterization. Protect every selected row and its two adjacent rows.
+// The preceding image supplies the old strip, never these changed pixels.
+bool scroll_detail::repeated_margin_edges(const ContextRows& a, const ContextRows& b, Rect crop, int dy) {
+    if (!dy || a.bounds() != b.bounds() || crop.empty() || intersect(crop, a.bounds()) != crop ||
+        dy >= a.height() || dy <= -a.height() || a.height() > ContextKeyCache::max_rows) return false;
+    const int distance = std::abs(dy);
+    const Rect shared{0, 0, a.width(), a.height() - distance};
+    if (shared.height() < std::max(96, a.height() / 3)) return false;
+    const auto selected = crop.offset(0, dy < 0 ? -distance : 0).inflated(2);
+    return same_article(dy > 0 ? a : b, dy > 0 ? b : a, shared, distance, false, selected);
+}
 
 // Midway through a scroll the top bar and both directories can stop as
 // one unit. Establish their common displacement separately from the article.
