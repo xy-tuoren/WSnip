@@ -49,18 +49,43 @@ unset PULSE_SERVER
 cat >"$vm_dir/fixture.pa" <<'PULSE'
 load-module module-native-protocol-unix
 load-module module-null-sink sink_name=discard rate=48000 channels=2
-load-module module-sine-source source_name=tone rate=48000 frequency=1450
+load-module module-null-sink sink_name=tone rate=48000 channels=2
+load-module module-sine sink=tone frequency=1450
 set-default-sink discard
-set-default-source tone
+set-default-source tone.monitor
 PULSE
 pulseaudio -n --daemonize=yes --exit-idle-time=-1 --log-target="file:$vm_dir/synth.log" -F "$vm_dir/fixture.pa" || {
     cat "$vm_dir/synth.log"; exit 1; }
 export PULSE_SERVER="unix:$PULSE_RUNTIME_PATH/native"
 pactl list short sources
 pactl list short sinks
-pactl list short sources | grep -w 'tone' > /dev/null
+pactl list short sources | awk '$2=="tone.monitor" {hit=1} END {exit !hit}'
 pactl list short sinks | grep -w 'discard' > /dev/null
-audio=(-audiodev "pa,id=fixture,server=$PULSE_SERVER,in.name=tone,out.name=discard,in.frequency=48000,out.frequency=48000,timer-period=2500,in.latency=20000,out.latency=20000"
+# Validate only the explicitly named, generated signal on this private
+# server. Never use a hardware endpoint or store a PCM file.
+timeout 20s python3 - <<'VERIFY'
+import array,math,os,subprocess,time
+assert os.environ['PULSE_SERVER']=='unix:'+os.environ['PULSE_RUNTIME_PATH']+'/native'
+command=['parec','--device=tone.monitor','--raw','--format=s16le','--rate=48000','--channels=1','--latency-msec=20']
+process=subprocess.Popen(command,stdout=subprocess.PIPE)
+try:
+    process.stdout.read(48000)
+    begin=time.monotonic()
+    signal=array.array('h',process.stdout.read(96000))
+    elapsed=time.monotonic()-begin
+    assert len(signal)==48000
+    def level(freq):
+        def energy(k):
+            return abs(sum(complex(math.cos(j*k),math.sin(j*k))*sample for j,sample in enumerate(signal)))*2/len(signal)
+        return energy(2*math.pi*freq/48000)
+    source,noise=level(1450),level(2050)
+    print('Generated monitor frames=%d elapsed=%.3f tone1450=%.1f noise2050=%.1f' %(len(signal),elapsed,source,noise))
+    assert source>max(60,4*noise)
+finally:
+    process.terminate()
+    process.wait(timeout=10)
+VERIFY
+audio=(-audiodev "pa,id=fixture,server=$PULSE_SERVER,in.name=tone.monitor,out.name=discard,in.frequency=48000,out.frequency=48000,timer-period=2500,in.latency=20000,out.latency=20000"
        -device ich9-intel-hda -device hda-duplex,audiodev=fixture)
 guest_cpu=host,hv-time=on,hv-runtime=on,hv-vapic=on,hv-spinlocks=0x1fff,hv-vpindex=on,hv-synic=on,hv-stimer=on
 qemu-system-x86_64 -machine q35,accel=kvm,smm=on -cpu "$guest_cpu" -smp 4,sockets=1,cores=4,threads=1 -m 7680 \
@@ -133,6 +158,10 @@ for ((i=0; i < 552; ++i)); do
         vm_command "screendump $report_dir/desktop.ppm" || true
         grep -q '^WSNIP_CLIENT_RESULT=0' "$report_dir/serial.log"
         exit
+    fi
+    if grep -aq 'BdsDxe: No bootable option or device was found' "$report_dir/serial.log"; then
+        echo 'UEFI found no bootable device. Windows setup did not launch the test harness.'
+        exit 1
     fi
     reboot_case=$(guest_reboot_case)
     if [[ -n "$reboot_case" ]]; then

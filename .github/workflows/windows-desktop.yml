@@ -1,4 +1,4 @@
-name: Windows 11 x64 isolated synthetic device and parallel WinMM comparison
+name: Windows 11 x64 synthetic monitor and independent input comparison
 on:
   workflow_dispatch:
     inputs:
