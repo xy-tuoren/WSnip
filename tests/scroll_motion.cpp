@@ -337,6 +337,52 @@ void animated_article() {
     check(animation.position() == 0 && !animation.can_undo(), "a playing illustration cannot move a stationary page");
 }
 
+void full_animated_article() {
+    using namespace scroll_detail;
+    constexpr int w = 480, h = 580, start = 64, step = 144;
+    constexpr Rect video{80, 258, w - 44, 414};
+    const auto page = test_texture(w, h + start + step);
+    const auto frame = [&](int position, bool changed, bool fixed) {
+        auto image = page.crop({0, position, w, position + h});
+        if (fixed) for (int y = 0; y < h; ++y) {
+            std::copy_n(page.row(y), 32, image.row(y));
+            std::copy_n(page.row(y) + w - 32, 32, image.row(y) + w - 32);
+        }
+        for (int y = video.top; y < video.bottom; ++y)
+            std::fill_n(image.row(y - position) + video.left, video.width(), changed ? 0xff0055bbu : 0xffaa6600u);
+        return image;
+    };
+    const auto a = frame(start, false, true);
+    auto b = frame(start + step, true, true);
+    check(illustrated_step(a, b, {32, 32}, start) == step && illustrated_step(b, a, {32, 32}, -start) == -step,
+          "a changing illustration between verified directories can continue a full capture in either direction");
+    check(!illustrated_step(a, b, {32, 32}, 0) && !illustrated_step(a, b, {32, 32}, -start),
+          "an animation cannot start or reverse a whole-window capture");
+    b.row(12)[18] ^= 1u;
+    check(!illustrated_step(a, b, {32, 32}, start), "a changed sidebar invalidates the full-frame fallback");
+    for (bool reverse : {false, true}) {
+        const auto first = frame(reverse ? start + step : 0, false, false);
+        const auto middle = frame(start, false, false);
+        const auto last = frame(reverse ? 0 : start + step, true, false);
+        ScrollStitcher stitch;
+        stitch.ingest(first);
+        check(stitch.ingest(middle) == ScrollStep::Extended, "establish article motion before animation");
+        const auto prior = stitch.finish();
+        check(stitch.ingest(last) == ScrollStep::Extended && stitch.position() == (reverse ? -1 : 1) * (start + step),
+              "continue a full view through the changed area");
+        const auto image = stitch.finish();
+        check(image.bounds() == page.bounds(), "the illustration cannot change the page extent");
+        for (int y = 0; y < image.height(); ++y) {
+            const bool animated = y >= video.top && y < video.bottom;
+            check(std::equal(image.row(y), image.row(y) + (animated ? video.left : w), page.row(y)) &&
+                  std::equal(image.row(y) + video.right, image.row(y) + w, page.row(y) + video.right),
+                  "full-width animation keeps every surrounding pixel at its page position");
+        }
+        check(stitch.undo() && std::ranges::equal(stitch.finish().pixels(), prior.pixels()),
+              "undo after a changing illustration restores the previous picture");
+    }
+}
+
 void independent_sidebar_motion() {
     using namespace scroll_detail;
     constexpr int w = 384, h = 620, toolbar = 82, slow = 72;
@@ -498,6 +544,7 @@ void verify_scroll_motion() {
     button_across_directory();
     directory_beside_blank_rows();
     animated_article();
+    full_animated_article();
     independent_sidebar_motion();
     moving_margin_over_whitespace();
     divider_outside_crop();

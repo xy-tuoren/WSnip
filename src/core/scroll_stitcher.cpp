@@ -154,6 +154,14 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, const scroll_detail::C
             lost_.reset();
             return commit(std::move(current), offset, nullptr, &verified->travel, capture);
         }
+    } else if (!next && motion_ && !previous_is_reconstructed_ && !fragment_ && floating_overlays_.empty() &&
+               obscured_.empty() && position_ == (motion_ > 0 ? span_.last : span_.first)) {
+        const Rect body{0, fixed_.top, width_, height_ - fixed_.bottom};
+        if (const auto step = scroll_detail::illustrated_step({previous_->image, body}, {current.image, body}, insets, motion_)) {
+            if (exceeds_limit(position_ + *step)) return ScrollStep::Limit;
+            lost_.reset();
+            return commit(std::move(current), position_ + *step, nullptr, nullptr, capture);
+        }
     } else if (next && next->displacement && (lost_ || std::abs(next->displacement) * 2 > height_)) {
         const auto proposed = next->displacement;
         const auto check = scroll_detail::measure_motion(previous_->image, current.image, current.image.bounds(), proposed);

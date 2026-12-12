@@ -264,6 +264,28 @@ bool follows_illustration(const ContextRows& upper, const ContextRows& lower, Re
            moving_strip(upper, lower, {patch.right, overlap.top, overlap.right, overlap.bottom}, patch, distance);
 }
 
+std::optional<int> illustrated_step(const ContextRows& anchor, const ContextRows& incoming,
+                                   PanelInsets panels, int previous_step) {
+    const int w = anchor.width(), h = anchor.height();
+    if (incoming.bounds() != anchor.bounds() || !previous_step || h < 160 || h > ContextKeyCache::max_rows ||
+        panels.left < 0 || panels.right < 0 || panels.left + panels.right >= w / 2) return {};
+    const int right = w - panels.right;
+    for (int y = 0; y < h; ++y) {
+        const auto* a = anchor.row(y);
+        const auto* b = incoming.row(y);
+        if (!std::equal(a, a + panels.left, b) || !std::equal(a + right, a + w, b + right)) return {};
+    }
+    const auto motion = measure_motion(anchor, incoming, anchor.bounds());
+    if (!motion.dy || !motion.spans_overlap || !motion.spans_article || (*motion.dy > 0) != (previous_step > 0))
+        return {};
+    const int step = *motion.dy, distance = std::abs(step);
+    if (distance > step_limit(h)) return {};
+    const auto& upper = step > 0 ? anchor : incoming;
+    const auto& lower = step > 0 ? incoming : anchor;
+    if (follows_illustration(upper, lower, {panels.left, distance, right, h}, distance)) return step;
+    return {};
+}
+
 // A previous wheel step is a cheap hypothesis for steady motion. Compare
 // every pixel before reusing any fingerprints. Two well-separated rows in
 // the selected overlap must also be unique in the union of both views, so
