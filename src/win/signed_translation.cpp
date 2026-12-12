@@ -1,5 +1,6 @@
 #include "win/signed_translation.hpp"
 
+#include "win/service_fields.hpp"
 #include "win/service_json.hpp"
 #include "win/tencent_cloud.hpp"
 #include "win/translation_credentials.hpp"
@@ -44,21 +45,15 @@ std::string new_salt(bool baidu) {
         if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&nonce), sizeof(nonce), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return {};
         return std::to_string(nonce & 0x7fff'ffff);
     }
-    GUID id{};
-    wchar_t guid[39]{};
-    if (FAILED(CoCreateGuid(&id)) || StringFromGUID2(id, guid, static_cast<int>(std::size(guid))) != std::size(guid)) return {};
-    return {guid + 1, guid + 37};
+    return request_guid();
 }
 
 std::string signature(bool baidu, std::string_view app, std::string_view query, std::string_view salt,
                       std::string_view time, std::wstring_view secret) {
-    struct SignatureInput {
-        std::string value;
-        ~SignatureInput() { SecureZeroMemory(value.data(), value.size()); }
-    } input;
+    ServiceBytes input;
     input.value.reserve(app.size() + query.size() + salt.size() + time.size() + secret.size());
     input.value.append(app).append(query).append(salt).append(time);
-    input.value.append(secret.begin(), secret.end());
+    if (!append_token_bytes(input.value, secret)) return {};
     BCRYPT_ALG_HANDLE algorithm{};
     if (BCryptOpenAlgorithmProvider(&algorithm, baidu ? BCRYPT_MD5_ALGORITHM : BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return {};
     std::array<UCHAR, 32> digest{};
@@ -77,7 +72,8 @@ std::string signed_form(bool baidu, std::span<const Phrase> phrases, std::string
                         std::wstring_view id, std::wstring_view secret) {
     const auto salt = new_salt(baidu);
     if (salt.empty()) return {};
-    const std::string app(id.begin(), id.end());
+    std::string app;
+    if (!append_token_bytes(app, id)) return {};
     const auto time = baidu ? std::string{} : std::to_string(std::time(nullptr));
     std::string query, body, input;
     if (baidu) {

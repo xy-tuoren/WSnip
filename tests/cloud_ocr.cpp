@@ -1,6 +1,7 @@
 #include "loopback_http.hpp"
 
 #include "win/ocr_service.hpp"
+#include "win/service_fields.hpp"
 
 #include <bcrypt.h>
 
@@ -39,19 +40,19 @@ std::string header(std::string_view request, std::string_view name) {
 }
 
 std::map<std::string, std::string> form_values(std::string_view data) {
-    const auto decode = [](std::string_view source) {
+    const auto decode = [](std::string_view encoded) {
         std::string result;
-        for (size_t i = 0; i < source.size(); ++i) {
-            if (source[i] == '%' && source.size() - i >= 3) {
+        for (size_t i = 0; i < encoded.size(); ++i) {
+            if (encoded[i] == '%' && encoded.size() - i >= 3) {
                 unsigned ch{};
-                const auto first = source.data() + i + 1;
+                const auto first = encoded.data() + i + 1;
                 if (std::from_chars(first, first + 2, ch, 16).ptr == first + 2) {
                     result += static_cast<char>(ch);
                     i += 2;
                     continue;
                 }
             }
-            result += source[i] == '+' ? ' ' : source[i];
+            result += encoded[i] == '+' ? ' ' : encoded[i];
         }
         return result;
     };
@@ -153,9 +154,31 @@ void tencent() {
         "Tencent signs the exact UTF-8 payload and parses the detection array");
 }
 
+void service_fields() {
+    std::wstring printable;
+    std::string expected = "prefix";
+    for (int ch = '!'; ch <= '~'; ++ch) {
+        printable += static_cast<wchar_t>(ch);
+        expected += static_cast<char>(ch);
+    }
+    std::string actual = "prefix";
+    check(append_token_bytes(actual, printable) && actual == expected &&
+        service_token(printable, printable.size()) && !service_token(printable, printable.size() - 1),
+        "All printable token characters survive the checked conversion up to the configured limit");
+    constexpr std::wstring_view invalid[] = {L"", L"a b", L"bad\r\n", L"ab\u0141", L"a\x7f", {L"ab\0cd", 5}};
+    for (const auto token : invalid)
+        check(!append_token_bytes(actual, token) && actual == expected,
+            "Reject an invalid token before appending any bytes, even when its low byte would be printable");
+    const auto guid = request_guid();
+    const auto another = request_guid();
+    check(guid.size() == 36 && guid[8] == '-' && guid[13] == '-' && guid[18] == '-' && guid[23] == '-' &&
+        guid.find_first_not_of("0123456789abcdefABCDEF-") == guid.npos && another.size() == 36 && another != guid,
+        "Request salts use fresh UUIDs with no braces");
+}
+
 void youdao() {
     OcrServiceConfig config;
-    config.account = L"fixture-app";
+    config.account = L"fixture+app&%=";
     config.secret = L"fixture-secret";
     LoopbackHttp ocr([](SOCKET client) {
         write_all(client, json_ok);
@@ -165,7 +188,7 @@ void youdao() {
         auto fields = form_values(payload(req));
         const auto img = fields["img"];
         if (!img.starts_with("iVBORw0KGgo") || img.size() <= 20 || fields["langType"] != "auto" ||
-            fields["appKey"] != "fixture-app" || fields["signType"] != "v3" || fields["detectType"] != "10012" ||
+            fields["appKey"] != "fixture+app&%=" || fields["signType"] != "v3" || fields["detectType"] != "10012" ||
             fields["docType"] != "json" || fields["imageType"] != "1" || fields["salt"].size() != 36 || fields["curtime"].empty()) return false;
         const auto input = img.substr(0, 10) + std::to_string(img.size()) + img.substr(img.size() - 10);
         return fields["sign"] == hex(sha256(fields["appKey"] + input + fields["salt"] + fields["curtime"] + "fixture-secret"));
@@ -231,6 +254,7 @@ int main() {
     if (WSAStartup(MAKEWORD(2, 2), &ws) != 0) return 1;
     struct Cleanup { ~Cleanup() { WSACleanup(); } } cleanup;
     try {
+        service_fields();
         baidu();
         tencent();
         youdao();

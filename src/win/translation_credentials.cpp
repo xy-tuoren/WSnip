@@ -1,4 +1,5 @@
 #include "win/translation_credentials.hpp"
+#include "win/service_fields.hpp"
 #include "win/signed_translation.hpp"
 #include "win/webhook_translation.hpp"
 
@@ -93,7 +94,7 @@ void load_translation_key(const TranslationProfile& profile, TranslationSecret& 
 }
 
 bool valid_translation_key(std::wstring_view key) {
-    return key.size() <= translation_key_limit && std::ranges::all_of(key, [](wchar_t ch) { return ch >= 0x21 && ch <= 0x7e; });
+    return key.empty() || service_token(key, translation_key_limit);
 }
 
 bool save_translation_key(const TranslationProfile& profile, std::wstring_view value) {

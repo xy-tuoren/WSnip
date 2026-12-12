@@ -1,5 +1,6 @@
 #include "win/ocr_service.hpp"
 
+#include "win/service_fields.hpp"
 #include "win/ocr_service_json.hpp"
 
 #include "win/service_sha256.hpp"
@@ -29,16 +30,6 @@ struct SecretHeaders {
     std::wstring value;
     ~SecretHeaders() { SecureZeroMemory(value.data(), value.size() * sizeof(wchar_t)); }
 };
-
-struct SecretText {
-    std::string value;
-    ~SecretText() { SecureZeroMemory(value.data(), value.size()); }
-};
-
-bool token(std::wstring_view text, size_t limit) {
-    return !text.empty() && text.size() <= limit &&
-        std::ranges::all_of(text, [](wchar_t ch) { return ch >= L'!' && ch <= L'~'; });
-}
 
 std::string utf8(std::wstring_view text) {
     if (text.empty()) return {};
@@ -83,7 +74,7 @@ ServiceResult baidu_authorize(const OcrServiceConfig& config, ServiceUrl url, st
     append_encoded(url.path, config.account);
     url.path += L"&client_secret=";
     append_encoded(url.path, config.secret);
-    SecretText response;
+    ServiceBytes response;
     std::string body;
     const auto result = post_ocr(url, form_header, body, 32 * 1024, stop, response.value);
     SecureZeroMemory(url.path.data(), url.path.size() * sizeof(wchar_t));
@@ -93,7 +84,7 @@ ServiceResult baidu_authorize(const OcrServiceConfig& config, ServiceUrl url, st
     const auto root = factory ? parse_json_object(*factory.Get(), decoded.value) : nullptr;
     if (!root) return {ServiceStatus::InvalidResponse};
     access.value = json_string(*root.Get(), L"access_token");
-    return {token(access.value, baidu_token_limit) ? ServiceStatus::Complete : ServiceStatus::InvalidResponse};
+    return {service_token(access.value, baidu_token_limit) ? ServiceStatus::Complete : ServiceStatus::InvalidResponse};
 }
 
 bool tencent_request(const OcrServiceConfig& config, std::string_view png, std::time_t now, std::wstring& headers, std::string& body) {
@@ -106,14 +97,12 @@ bool tencent_request(const OcrServiceConfig& config, std::string_view png, std::
 }
 
 bool youdao_request(const OcrServiceConfig& config, std::string_view png, std::time_t now, std::string& body) {
-    GUID nonce{};
-    wchar_t guid[39]{};
-    if (FAILED(CoCreateGuid(&nonce)) || StringFromGUID2(nonce, guid, static_cast<int>(std::size(guid))) != std::size(guid)) return false;
-    const std::string salt(guid + 1, guid + 37);
+    const auto salt = request_guid();
+    if (salt.empty()) return false;
     const auto timestamp = std::to_string(now);
-    SecretText input;
+    ServiceBytes input;
     input.value.reserve(config.account.size() + config.secret.size() + 90);
-    input.value.append(config.account.begin(), config.account.end());
+    if (!append_token_bytes(input.value, config.account)) return false;
     if (png.size() <= 20) input.value += png;
     else {
         input.value += png.substr(0, 10);
@@ -122,12 +111,12 @@ bool youdao_request(const OcrServiceConfig& config, std::string_view png, std::t
     }
     input.value += salt;
     input.value += timestamp;
-    input.value.append(config.secret.begin(), config.secret.end());
+    if (!append_token_bytes(input.value, config.secret)) return false;
     Sha256 sha;
     ShaDigest signature;
     if (!sha.hash(input.value, signature)) return false;
     body = "langType=auto&detectType=10012&imageType=1&docType=json&signType=v3&appKey=";
-    append_encoded(body, std::string(config.account.begin(), config.account.end()));
+    append_encoded(body, std::wstring_view(config.account));
     body += "&salt=" + salt + "&curtime=" + timestamp + "&sign=" + signature.hex() + "&img=";
     append_encoded(body, png);
     return true;
@@ -168,7 +157,7 @@ bool valid_ocr_service_config(OcrService service, const OcrServiceConfig& config
         SecretHeaders checked;
         return custom_ocr_headers(config.headers, checked.value);
     }
-    if (service >= OcrService::Custom || !token(config.account, ocr_account_limit) || !token(config.secret, ocr_secret_limit)) return false;
+    if (service >= OcrService::Custom || !service_token(config.account, ocr_account_limit) || !service_token(config.secret, ocr_secret_limit)) return false;
     return service != OcrService::Tencent || (config.region.size() <= ocr_region_limit &&
         std::ranges::all_of(config.region, [](wchar_t ch) { return (ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9') || ch == L'-'; }));
 }
@@ -185,7 +174,7 @@ VisionResult request_ocr_service(OcrService service, const OcrServiceConfig& con
     if (FAILED(initialized)) return {{ServiceStatus::InvalidResponse}, {}};
     struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
     SecretHeaders headers, access;
-    SecretText body;
+    ServiceBytes body;
     const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     switch (service) {
     case OcrService::Baidu: {

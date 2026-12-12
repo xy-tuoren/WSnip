@@ -1,5 +1,6 @@
 #include "win/tencent_cloud.hpp"
 
+#include "win/service_fields.hpp"
 #include "win/service_sha256.hpp"
 
 namespace wsnip::win {
@@ -26,13 +27,10 @@ bool tencent_cloud_headers(TencentCloudOperation operation, std::string_view hos
     auto scope = std::string(date) + '/';
     scope.append(operation.service).append("/tc3_request");
     const auto sign = "TC3-HMAC-SHA256\n" + timestamp + "\n" + scope + "\n" + request_digest.hex();
-    struct SecretBytes {
-        std::string value;
-        ~SecretBytes() { SecureZeroMemory(value.data(), value.size()); }
-    } key;
+    ServiceBytes key;
     key.value.reserve(3 + secret.size());
     key.value = "TC3";
-    key.value.append(secret.begin(), secret.end());
+    if (!append_token_bytes(key.value, secret)) return false;
     if (!hmac.hash(date, date_key, reinterpret_cast<const UCHAR*>(key.value.data()), static_cast<ULONG>(key.value.size())) ||
         !hmac.hash(operation.service, service_key, date_key.bytes.data(), static_cast<ULONG>(date_key.bytes.size())) ||
         !hmac.hash("tc3_request", signing_key, service_key.bytes.data(), static_cast<ULONG>(service_key.bytes.size())) ||

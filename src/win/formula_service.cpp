@@ -1,5 +1,6 @@
 #include "win/formula_service.hpp"
 
+#include "win/service_fields.hpp"
 #include "win/service_json.hpp"
 
 #include <bcrypt.h>
@@ -27,11 +28,6 @@ struct SecureText {
     ~SecureText() { SecureZeroMemory(value.data(), value.size() * sizeof(wchar_t)); }
 };
 
-struct SecureBytes {
-    std::string value;
-    ~SecureBytes() { SecureZeroMemory(value.data(), value.size()); }
-};
-
 struct Keys {
     std::wstring_view account, key;
 };
@@ -40,14 +36,9 @@ const wchar_t* credential_target(FormulaService service) {
     return service == FormulaService::SimpleTex ? L"WSnip/Formula/SimpleTex" : L"WSnip/Formula/Mathpix";
 }
 
-bool valid_token(std::wstring_view value, size_t limit) {
-    return !value.empty() && value.size() <= limit &&
-        std::ranges::all_of(value, [](wchar_t character) { return character >= L'!' && character <= L'~'; });
-}
-
 bool valid_keys(FormulaService service, Keys keys) {
-    if (!valid_token(keys.key, formula_token_limit)) return false;
-    return (service == FormulaService::SimpleTex && keys.account.empty()) || valid_token(keys.account, formula_account_limit);
+    if (!service_token(keys.key, formula_token_limit)) return false;
+    return (service == FormulaService::SimpleTex && keys.account.empty()) || service_token(keys.account, formula_account_limit);
 }
 
 std::optional<Keys> read_keys(FormulaService service, SecureText& storage) {
@@ -91,13 +82,13 @@ bool append_simpletex_auth(Keys keys, SecureText& headers) {
     const auto nonce = hex(seed);
     const auto timestamp = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
-    SecureBytes signed_data;
+    ServiceBytes signed_data;
     auto& fields = signed_data.value;
     fields.reserve(keys.account.size() + keys.key.size() + 90);
     fields += "app-id=";
-    fields.append(keys.account.begin(), keys.account.end());
+    if (!append_token_bytes(fields, keys.account)) return false;
     fields += "&random-str=" + nonce + "&timestamp=" + timestamp + "&secret=";
-    fields.append(keys.key.begin(), keys.key.end());
+    if (!append_token_bytes(fields, keys.key)) return false;
     BCRYPT_ALG_HANDLE md5{};
     if (BCryptOpenAlgorithmProvider(&md5, BCRYPT_MD5_ALGORITHM, nullptr, 0) < 0) return false;
     std::array<UCHAR, 16> digest{};
@@ -112,12 +103,10 @@ bool append_simpletex_auth(Keys keys, SecureText& headers) {
 }
 
 bool make_simpletex_request(std::string_view png, Keys keys, SecureText& headers, std::string& body) {
-    GUID guid{};
-    wchar_t id[39]{};
-    if (FAILED(CoCreateGuid(&guid)) || StringFromGUID2(guid, id, static_cast<int>(std::size(id))) != 39) return false;
-    std::wstring boundary = L"WSnip-";
-    boundary.append(id + 1, 36);
-    const std::string ascii_boundary(boundary.begin(), boundary.end());
+    const auto id = request_guid();
+    if (id.empty()) return false;
+    const auto ascii_boundary = "WSnip-" + id;
+    const auto boundary = wide(ascii_boundary);
     headers.value.reserve(230 + std::max(keys.account.size(), keys.key.size()));
     headers.value += L"Content-Type: multipart/form-data; boundary=" + boundary + L"\r\nAccept: application/json\r\n";
     if (!append_simpletex_auth(keys, headers)) return false;
