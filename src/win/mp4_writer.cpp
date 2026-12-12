@@ -112,6 +112,7 @@ HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, Recordi
         FAILED(status = sink->BeginWriting())) return status;
     sink_ = std::move(sink);
     has_audio_ = audio;
+    live_audio_ = real_time && audio;
     allow_hardware_ = allow_hardware;
     return S_OK;
 }
@@ -148,6 +149,11 @@ HRESULT Mp4Writer::add_audio(std::span<const int16_t> pcm, int64_t start_frame) 
     if (FAILED(status = buffer->Unlock()) || FAILED(status = buffer->SetCurrentLength(length))) return status;
     const auto start = audio_media_time(start_frame);
     const auto end = audio_media_time(start_frame + static_cast<int64_t>(pcm.size() / audio_channels));
+    // The live sink throttles audio until the H.264 encoder produces
+    // output. On an unchanged desktop both can wait for this same thread.
+    // Advance the existing NV12 buffer from the audio clock, even during
+    // a pause drain or a delayed capture. Offline edits own their timing.
+    if (live_audio_ && start - time_ >= media_second / 4 && FAILED(status = write_pending(start))) return status;
     return write_sample(*sink_.Get(), audio_stream_, *buffer.Get(), start, end - start);
 }
 

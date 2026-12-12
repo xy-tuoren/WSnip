@@ -1,4 +1,4 @@
-name: Windows 11 x64 interrupted WASAPI tracks and pause recovery
+name: Windows 11 x64 stationary video and WASAPI interruption recovery
 on:
   workflow_dispatch:
     inputs:

@@ -97,9 +97,11 @@ void verify(HWND window, RecordingAudio audio) {
         std::puts("Initial failure reported, recording never started");return;
     }
     pump(12000,true);
+    std::printf("Started fault=%d\n",fault);std::fflush(stdout);
     const int active = fault ? 3250 : 1650;
     pump(active);
     const auto alert1 = worker.interrupted_audio();
+    std::printf("Pause fault=%d alert=%d\n",fault,int(alert1));std::fflush(stdout);
     worker.pause(true);
     const auto paused=worker.elapsed();
     pump(650);
@@ -107,6 +109,7 @@ void verify(HWND window, RecordingAudio audio) {
     worker.pause(false);
     pump(active);
     const auto alert2 = worker.interrupted_audio();
+    std::printf("Finish fault=%d alert=%d\n",fault,int(alert2));std::fflush(stdout);
     worker.finish();
     const auto duration=worker.elapsed();
     pump(15000,false,true);worker.join();
@@ -180,7 +183,7 @@ int main(int argc,char** argv) {
             const auto mode=run<8?modes[run]:RecordingAudio::Both;
             virtual_test::fault = run<8?0:run-7;
             virtual_test::resets=virtual_test::segments=virtual_test::opened=0;
-            std::printf("Begin tone mode %d\n",int(mode));std::fflush(stdout);
+            std::printf("Begin tone mode %d fault=%d\n",int(mode),virtual_test::fault);std::fflush(stdout);
             try { verify(hwnd,mode); }
             catch(const std::exception& e){std::printf("Mode %d failed: %s\n",int(mode),e.what());++errors;}
             std::fflush(stdout);
