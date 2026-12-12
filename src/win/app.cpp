@@ -741,16 +741,14 @@ void App::start_capture(bool pin, std::optional<Output> start_action) {
     if (shelf_ && shelf_trigger_ != ShelfTrigger::Always) shelf_->close();
     dismiss_capture_feedback();
     const auto screen = desktop_bounds();
-    auto candidates = capture_candidates(screen);
-    auto image = capture_screen(screen);
-    if (image.empty()) {
+    popup_ = std::make_unique<Overlay>(host_, screen, capture_candidates(screen), prefs_, pin, start_action);
+    const auto opened = popup_->open_capture();
+    if (opened == Overlay::CaptureResult::Ready) return;
+    popup_.reset();
+    if (opened == Overlay::CaptureResult::NoImage) {
         log_diagnostic_event(DiagnosticEvent::CaptureFailed);
         report(L"无法截取桌面。", L"Couldn't capture the desktop.");
-        return;
-    }
-    popup_ = std::make_unique<Overlay>(host_, screen, std::move(image), std::move(candidates), prefs_, pin, start_action);
-    if (!popup_->open()) {
-        popup_.reset();
+    } else {
         log_diagnostic_event(DiagnosticEvent::OverlayFailed);
         report(L"无法打开截图选区。", L"Couldn't open the screenshot overlay.");
     }

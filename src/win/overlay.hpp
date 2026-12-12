@@ -48,11 +48,13 @@ struct InlineEditor {
 
 class Overlay {
 public:
-    Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
+    enum class CaptureResult { Ready, NoImage, WindowFailed };
+    Overlay(HWND host, Rect screen, std::vector<WindowCandidate> windows,
             Preferences& preferences, bool pin_on_enter, std::optional<Output> start_action = {});
     Overlay(HWND host, Rect screen, AnnotationCanvas canvas, Preferences& preferences, Rect viewport, bool crop);
     Overlay(HWND host, Preferences& preferences, AnnotationCanvas canvas);
     ~Overlay();
+    CaptureResult open_capture();
     bool open(Rect initial = {}, InlineEditor inline_editor = {});
     std::optional<SelectionResult> take_result() { return std::move(result_); }
     std::optional<AnnotationEdit> take_edit() { return std::move(edit_); }
@@ -62,6 +64,8 @@ public:
     bool route(MSG& message);
 
 private:
+    Rect create_window(InlineEditor inline_editor);
+    void present(Rect frame, Rect initial);
     enum class SnapLayer { Control, Window, Display, Desktop, Count };
     enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase, MoveToolbar };
     static constexpr UINT redaction_done = WM_APP + 21;

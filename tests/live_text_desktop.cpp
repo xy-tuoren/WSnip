@@ -1,5 +1,6 @@
 #include "core/geometry.hpp"
 #include "win/ocr_worker.hpp"
+#include "win/capture_worker.hpp"
 #include "win/annotation_view.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/history_preview.hpp"
@@ -513,9 +514,14 @@ void history_round(HWND host, const Image& input, const OcrResult& ocr, const Pr
 } // namespace
 
 void verify_pin_view_desktop();
+void verify_capture_startup_desktop();
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc == 3) return run_ocr_worker(std::wstring(argv[1]) + L" " + argv[2]).value_or(2);
+    if (argc == 3) {
+        const auto command = std::wstring(argv[1]) + L" " + argv[2];
+        if (const auto exit_code = run_capture_worker(command)) return *exit_code;
+        return run_ocr_worker(command).value_or(2);
+    }
     enable_ocr_worker();
     if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     try {
@@ -524,6 +530,10 @@ int wmain(int argc, wchar_t** argv) {
         struct Ole { ~Ole() { OleUninitialize(); } } ole;
         const auto before = screen_cursor();
         struct CursorRestore { Point p; ~CursorRestore() { SetCursorPos(p.x, p.y); } } cursor_restore{before};
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--capture-startup") {
+            verify_capture_startup_desktop();
+            return 0;
+        }
         if (argc == 2 && std::wstring_view(argv[1]) == L"--pin-view") {
             verify_pin_view_desktop();
             return 0;

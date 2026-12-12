@@ -3,7 +3,6 @@
 
 #include <dwmapi.h>
 #include <shellscalingapi.h>
-#include <cstring>
 
 namespace wsnip::win {
 namespace {
@@ -153,8 +152,9 @@ bool ScreenGrabber::sample() {
 
 Image ScreenGrabber::image() const {
     if (!sampled_) return {};
-    Image result(region_.width(), region_.height());
-    std::memcpy(result.pixels().data(), bits_, result.pixels().size_bytes());
+    const auto* begin = static_cast<const uint32_t*>(bits_);
+    const auto count = static_cast<size_t>(region_.width()) * region_.height();
+    auto result = Image::from_pixels(region_.width(), region_.height(), std::vector<uint32_t>(begin, begin + count));
     result.make_opaque();
     return result;
 }

@@ -52,10 +52,9 @@ void shade_outside(Painter& pen, Rect full, Rect selection, D2D1_COLOR_F shade) 
 }
 } // namespace
 
-Overlay::Overlay(HWND host, Rect screen, Image frozen, std::vector<WindowCandidate> windows,
+Overlay::Overlay(HWND host, Rect screen, std::vector<WindowCandidate> windows,
                  Preferences& preferences, bool pin_on_enter, std::optional<Output> start_action)
-    : host_(host), screen_(screen), frozen_(std::make_shared<const Image>(std::move(frozen))),
-      prefs_(preferences), start_action_(start_action), windows_(std::move(windows)),
+    : host_(host), screen_(screen), prefs_(preferences), start_action_(start_action), windows_(std::move(windows)),
       palette_(Palette::load(preferences.appearance)), auto_snap_(preferences.auto_snap) {
     tools_.pin_on_enter = pin_on_enter;
     if (regular_capture()) radius_percent_ = preferences.capture_radius_percent;
@@ -94,8 +93,50 @@ Overlay::~Overlay() {
     if (editor_font_) DeleteObject(editor_font_);
 }
 
+Overlay::CaptureResult Overlay::open_capture() {
+    if (screen_.empty() || static_cast<uint64_t>(screen_.width()) * screen_.height() > Image::max_pixels)
+        return CaptureResult::NoImage;
+
+    // Prepare a hidden Direct2D target on the UI thread while GDI reads the
+    // desktop on its own DCs. Even a failed window creation joins the reader.
+    Image image;
+    const auto read = [&image, screen = screen_]() noexcept {
+        try { image = capture_screen(screen); }
+        catch (...) { image = {}; } // Report NoImage through the normal capture failure path.
+    };
+    std::jthread reader;
+    try {
+        reader = std::jthread([read] {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            read();
+        });
+    } catch (...) {
+        read(); // No worker available. Keep the same single HDR deadline.
+    }
+    const auto frame = create_window({});
+    if (frame.empty() || !surface_.open(graphics_, hwnd_, {}, false)) return CaptureResult::WindowFailed;
+    if (reader.joinable()) reader.join();
+    if (image.empty()) return CaptureResult::NoImage;
+    frozen_ = std::make_shared<const Image>(std::move(image));
+    surface_.bitmap = make_bitmap(*surface_.target.Get(), *frozen_);
+    if (!surface_.bitmap) {
+        surface_.reset();
+        if (!surface_.open(graphics_, hwnd_, *frozen_)) return CaptureResult::WindowFailed;
+    }
+    present(frame, {});
+    return CaptureResult::Ready;
+}
+
 bool Overlay::open(Rect initial, InlineEditor inline_editor) {
-    if (!frozen_ || frozen_->empty() || !graphics_.open()) return false;
+    if (!frozen_ || frozen_->empty()) return false;
+    const auto frame = create_window(inline_editor);
+    if (frame.empty() || !surface_.open(graphics_, hwnd_, *frozen_, !scaled_canvas())) return false;
+    present(frame, initial);
+    return true;
+}
+
+Rect Overlay::create_window(InlineEditor inline_editor) {
+    if (!graphics_.open()) return {};
     embedded_ = inline_editor;
     const auto parent = inline_editor.parent;
     if (embedded_) {
@@ -126,7 +167,11 @@ bool Overlay::open(Rect initial, InlineEditor inline_editor) {
         : parent ? WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP : WS_POPUP;
     hwnd_ = CreateWindowExW(parent ? 0 : WS_EX_TOPMOST | WS_EX_TOOLWINDOW, window_class, title, style,
                             frame.left, frame.top, frame.width(), frame.height(), parent, nullptr, wc.hInstance, this);
-    if (!hwnd_ || !surface_.open(graphics_, hwnd_, *frozen_, !scaled_canvas())) return false;
+    return hwnd_ ? frame : Rect{};
+}
+
+void Overlay::present(Rect frame, Rect initial) {
+    const auto parent = embedded_.parent;
     if (scrollable()) style_viewport_title();
     // The canvas handles shortcuts. The annotation edit control uses the
     // default input context for composition when it is opened.
@@ -149,7 +194,6 @@ bool Overlay::open(Rect initial, InlineEditor inline_editor) {
     SetFocus(hwnd_);
     UpdateWindow(hwnd_);
     schedule_barcode_scan();
-    return true;
 }
 
 LRESULT CALLBACK Overlay::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -172,6 +216,8 @@ LRESULT CALLBACK Overlay::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
+    // Creation messages can be delivered while the desktop is still being read.
+    if (!view->frozen_) return DefWindowProcW(hwnd, msg, wp, lp);
     try {
         return view->message(msg, wp, lp);
     } catch (...) {
