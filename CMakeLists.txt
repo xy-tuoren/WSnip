@@ -478,3 +478,6 @@ foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipScrol
         endif()
     endif()
 endforeach()
+
+add_executable(WSnipSyntheticAudio tests/windows-client/synthetic-audio.cpp)
+target_link_libraries(WSnipSyntheticAudio PRIVATE wsnip_win winmm comdlg32 oleacc imm32)
