@@ -1,4 +1,5 @@
 #include "win/scroll_sampler.hpp"
+#include <cstdio>
 #include "win/desktop_duplication.hpp"
 
 #include <dwmapi.h>
@@ -327,6 +328,11 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 }
             }
             const auto observed = wait_for_scroll ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active, alignment);
+            if (wheel || (observed && *observed != ScrollStep::Unchanged)) {
+                std::printf("sample %llu wheel=%d active=%d was=%d push=%d from=%d to=%d step=%d\n",
+                    before_capture, (int)wheel.has_value(), (int)active, (int)active_at_start, (int)push.has_value(),
+                    previous_position, stitch.position(), observed ? (int)*observed : -1);
+            }
             if (observed) {
                 auto sampled = *observed;
                 // Some context matches report a stationary, verified viewport after an ambiguous frame.

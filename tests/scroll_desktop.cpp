@@ -882,6 +882,7 @@ void run_foldback_directory(HWND window, Article& article, Point corner, const P
     for (int offset : page.offsets) {
         if (offset == article.position) continue;
         move_to(window, article, offset);
+        std::printf("fixture %llu target=%d aligned=%d\n",GetTickCount64(),offset-page.start,shot.viewport_position());
         // The source painting is independent of capture and the preview.
         // A foldback deliberately leaves too little overlap to skip a frame.
         if (!await([&] { return shot.viewport_position() == offset - page.start; }, 2500)) {

@@ -189,6 +189,9 @@ void dpi_transitions(HWND owner, bool capture) {
     const Point moved{pressed.x + 14, pressed.y + 9};
     const auto input = [](HWND target, UINT msg, WPARAM buttons, Point point) {
         expect(SetCursorPos(point.x, point.y), "Position the fixture pointer");
+        const auto observed = screen_cursor();
+        if (observed.x != point.x || observed.y != point.y)
+            std::cout << "Cursor lag msg=" << msg << " distance=" << observed.x-point.x << "," << observed.y-point.y << "\n";
         POINT local{point.x, point.y};
         expect(ScreenToClient(target, &local), "Resolve the native client coordinate");
         SendMessageW(target, msg, buttons, MAKELPARAM(local.x, local.y));
@@ -200,6 +203,10 @@ void dpi_transitions(HWND owner, bool capture) {
     change_display_dpi(window, scaled, expected);
     const Point fixed{moved.x - MulDiv(45, expected.x, dimensions.x), moved.y - MulDiv(38, expected.y, dimensions.y)};
     const auto after = bounds(window);
+    const auto at = screen_cursor();
+    std::cout << "Pin DPI=" << dpi << " capture=" << capture << " pointer delay=" << at.x-moved.x << "," << at.y-moved.y
+              << " after offset=" << after.left-fixed.x << "," << after.top-fixed.y << " hasCapture=" << (GetCapture()==window)
+              << " initial=" << before.width() << "x" << before.height() << " expected=" << expected.x << "x" << expected.y << "\n";
     expect(after.left == fixed.x && after.top == fixed.y && GetCapture() == window,
            "Preserve the point under the cursor through the DPI change");
     if (capture) {

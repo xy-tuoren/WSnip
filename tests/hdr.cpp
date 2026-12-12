@@ -320,10 +320,15 @@ int test_desktop() {
     constexpr int repetitions = 30;
     std::array<long long, repetitions> times{};
     if (!GetProcessHandleCount(GetCurrentProcess(), &before)) return 3;
+    int missed = 0;
     for (auto& time : times) {
         const auto started = Clock::now();
         Image full(bounds.width(), bounds.height());
-        if (!require(capture_hdr_display(display, bounds, full, GetTickCount64() + 450), "Repeated FP16 capture failed")) return 3;
+        if (!capture_hdr_display(display, bounds, full, GetTickCount64() + 450)) {
+            ++missed;
+            std::printf("missed FP16 readback %d after %lld ms\n", int(&time-times.data()),
+                        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count());
+        }
         time = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
     }
     if (!GetProcessHandleCount(GetCurrentProcess(), &after)) return 3;
@@ -331,7 +336,8 @@ int test_desktop() {
     std::printf("%d monitor captures at %d x %d, p50 %lld ms, p95 %lld ms, handles %lu -> %lu\n",
         repetitions, bounds.width(), bounds.height(), times[repetitions / 2], times[(repetitions * 95 + 99) / 100 - 1], before, after);
     if (!require(after <= before + 2, "Repeated isolated monitor captures retained process handles")) return 3;
-    return test_recording_stream(display, {x + 16, y + 12, x + 144, y + 68}, window) ? 0 : 4;
+    if (!test_recording_stream(display, {x + 16, y + 12, x + 144, y + 68}, window)) return 4;
+    return missed ? 3 : 0;
 }
 
 } // namespace

@@ -5,6 +5,7 @@
 #include "win/window_capture_frame.hpp"
 #include "win/worker_process.hpp"
 
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -47,7 +48,13 @@ View isolate_capture(SharedCapture& transfer, std::stop_token stop) {
 
     std::memcpy(view.get(), &transfer, sizeof(transfer));
     // Windows Graphics Capture can retain a compositor handle in the process.
-    if (run_isolated_worker(current_executable(), worker_flag, mapping.get(), stop, transfer.deadline) != 0) return {};
+    const auto rc = run_isolated_worker(current_executable(), worker_flag, mapping.get(), stop, transfer.deadline);
+    if (rc != 0) {
+        const auto* state = reinterpret_cast<const SharedCapture*>(view.get());
+        std::printf("Worker rc=%lu stage=%d remaining=%lld\n",rc,state->bounds.left,
+                    static_cast<long long>(transfer.deadline)-static_cast<long long>(GetTickCount64()));
+        return {};
+    }
 
     std::memcpy(&transfer, view.get(), sizeof(transfer));
     const auto count = capture_pixel_count(transfer.bounds);
@@ -140,7 +147,9 @@ std::optional<int> run_capture_worker(std::wstring_view command_line) noexcept {
             break;
         }
         case CaptureKind::Monitor:
+            reinterpret_cast<SharedCapture*>(view.get())->bounds.left = -1;
             if (!read_monitor_frame(transfer, pixels)) return 1;
+            reinterpret_cast<SharedCapture*>(view.get())->bounds.left = -2;
             transfer.bounds = transfer.region;
             break;
         default: return 1;
