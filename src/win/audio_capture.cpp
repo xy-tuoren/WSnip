@@ -3,6 +3,8 @@
 
 #include <mmreg.h>
 #include <cstdlib>
+#include <cstdio>
+#include <cmath>
 
 namespace wsnip::win {
 
@@ -59,6 +61,7 @@ HRESULT RecordingAudioCapture::mix(AudioTimeline& timeline, int64_t segment_star
 RecordingAudioCapture::Endpoint::~Endpoint() { stop(); }
 
 HRESULT RecordingAudioCapture::Endpoint::open(IMMDeviceEnumerator& devices, EDataFlow flow) {
+    test_flow = flow;
     ComPtr<IMMDevice> endpoint;
     HRESULT status = devices.GetDefaultAudioEndpoint(flow, eMultimedia, &endpoint);
     if (status == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
@@ -91,6 +94,16 @@ HRESULT RecordingAudioCapture::Endpoint::start() {
 void RecordingAudioCapture::Endpoint::stop() {
     if (!started_) return;
     client_->Stop();
+    // Virtual device in the offline QEMU tone fixture. No input content is logged.
+    if (GetEnvironmentVariableW(L"WSNIP_VM_SYNTHESIZED_INPUT", nullptr, 0)) {
+        int i=0;
+        for (auto& s : stats) {
+            std::printf("testEndpoint=%s chunk=%d packets=%d samples=%d silent=%d zero=%d late=%d before=%d beyond=%d ts=%d breaks=%d qpcLagMs=%.1f,%.1f,%.1f rms=%.1f\n",
+                 test_flow==eCapture?"mic":"sys", i++, s.packets, s.frames, s.silent, s.muted, s.late, s.before, s.beyond, s.errors, s.breaks,
+                 s.first_lag/10000.,s.lag_sum/10000./std::max(1,s.packets),s.last_lag/10000., std::sqrt(s.energy/std::max(1,s.frames)));
+            s = {};
+        }
+    }
     client_->Reset();
     started_ = false;
 }
@@ -117,6 +130,29 @@ HRESULT RecordingAudioCapture::Endpoint::mix(AudioTimeline& timeline, int64_t se
             (!has_qpc || std::abs(start - next_frame_) < audio_rate / 300)) start = next_frame_;
         const auto skip = std::max<int64_t>(0, first_frame - start);
         const auto count = std::min<int64_t>(frames, end_frame - start) - skip;
+        if (GetEnvironmentVariableW(L"WSNIP_VM_SYNTHESIZED_INPUT", nullptr, 0)) {
+            const auto now = recording_time();
+            auto& s = stats[std::clamp<int64_t>((now - segment_start) * 2 / media_second, 0, 3)];
+            s.last_lag = now - packet_time;
+            if (!s.packets) s.first_lag = s.last_lag;
+            s.lag_sum += s.last_lag;
+            s.packets++;
+            s.frames += frames;
+            s.silent += (!bytes || (flags & AUDCLNT_BUFFERFLAGS_SILENT)) ? frames : 0;
+            s.late += static_cast<int>(std::clamp<int64_t>(timeline.cursor()-start,0,frames));
+            s.before += static_cast<int>(std::clamp<int64_t>(skip, 0, frames));
+            s.beyond += static_cast<int>(std::clamp<int64_t>(start+frames-end_frame,0,frames));
+            s.errors += !has_qpc;
+            s.breaks += (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0;
+            if(bytes && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {
+                const auto* raw = reinterpret_cast<const int16_t*>(bytes);
+                for (UINT32 f=0; f<frames; ++f) {
+                    const int a=raw[f*audio_channels];
+                    s.muted += (a==0);
+                    s.energy += a*a;
+                }
+            }
+        }
         if (bytes && count > 0 && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {
             const auto* samples = reinterpret_cast<const int16_t*>(bytes) + skip * audio_channels;
             timeline.mix(start + skip, {samples, static_cast<size_t>(count) * audio_channels});

@@ -148,7 +148,8 @@ int main() {
                       105,105,410,280,nullptr,nullptr,cls.hInstance,nullptr);
         check(hwnd!=nullptr,"create pattern");UpdateWindow(hwnd);DwmFlush();
         Speaker tone;tone.play();pump(1000);
-        for(auto mode:{RecordingAudio::System,RecordingAudio::Microphone,RecordingAudio::Both,RecordingAudio::None}) {
+        for(auto mode:{RecordingAudio::System,RecordingAudio::Microphone,RecordingAudio::Both,RecordingAudio::None,
+             RecordingAudio::Both,RecordingAudio::Microphone,RecordingAudio::Both,RecordingAudio::System}) {
             std::printf("Begin tone mode %d\n",int(mode));std::fflush(stdout);
             try { verify(hwnd,mode); }
             catch(const std::exception& e){std::printf("Mode %d failed: %s\n",int(mode),e.what());++errors;}

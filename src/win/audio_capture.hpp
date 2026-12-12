@@ -32,6 +32,12 @@ private:
     private:
         ComPtr<IAudioClient> client_;
         ComPtr<IAudioCaptureClient> capture_;
+        EDataFlow test_flow{};
+        struct TestSample {
+            int packets{}, frames{}, silent{}, muted{}, late{}, before{}, beyond{}, errors{}, breaks{};
+            long long lag_sum{}, last_lag{}, first_lag{};
+            double energy{};
+        } stats[4]{};
         int64_t next_frame_{};
         bool has_timestamp_{};
         bool started_{};
