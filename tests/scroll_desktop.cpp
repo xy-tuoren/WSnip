@@ -295,15 +295,11 @@ void run_edge_fling(HWND window, Article& article, Point origin, bool near_botto
 }
 
 void run_fixed_bar_flings(HWND window, Article& article, Point origin) {
-    using scroll_fixture::FixedBarRepeatPage;
-    require(SetWindowPos(window, nullptr, origin.x, origin.y, FixedBarRepeatPage::width, FixedBarRepeatPage::height,
-                         SWP_NOZORDER | SWP_NOACTIVATE), "size the fixed toolbar fixture");
     Preferences prefs;
     prefs.language = Language::English;
-    for (const bool down : {true, false}) {
-        constexpr int jump = 112;
-        constexpr int total = FixedBarRepeatPage::first_step + jump;
-        const FixedBarRepeatPage page(down, jump);
+    const auto verify = [&](const auto& page, int total, const char* description) {
+        require(SetWindowPos(window, nullptr, origin.x, origin.y, page.width, page.height,
+                             SWP_NOZORDER | SWP_NOACTIVATE), "size the fixed toolbar fixture");
         article.custom_frame = [&page](int offset) { return page.frame(offset); };
         struct Reset { Article& article; ~Reset() { article.custom_frame = {}; } } reset{article};
         article.custom_scroll_end = page.end();
@@ -312,16 +308,25 @@ void run_fixed_bar_flings(HWND window, Article& article, Point origin) {
         const auto selected = page.selection.offset(origin.x, origin.y);
         LongShot shot(window, selected, prefs);
         const auto undo = open_capture(shot).second;
-        move_to(window, article, page.offset(FixedBarRepeatPage::first_step));
-        require(await([&] { return IsWindowEnabled(undo); }, 1800), "lock the first position with the fixed bar in view");
-        move_to(window, article, page.offset(total));
-        move_to(window, article, page.offset(FixedBarRepeatPage::first_step));
+        for (const int distance : {page.first_step, total, page.first_step}) {
+            const int offset = page.offset(distance);
+            move_to(window, article, offset);
+            require(await([&] { return IsWindowEnabled(undo) && shot.viewport_position() == offset - page.offset(0); }, 2000),
+                    "the preview follows both fixed-bar flings and the return");
+        }
         const auto result = pin(shot, article, selected);
         const auto expected = page.expected(total);
         require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
-                "the extra rows are copied from the article instead of the repeated rows or the fixed bar");
-        std::printf("Fixed %s, 72 px step, 112 px jump and return: %d x %d, zero differing pixels\n",
-                    down ? "header" : "footer", result.width(), result.height());
+                "the pin retains the complete article, one toolbar and one copy of each directory");
+        std::printf("Fixed %s, %d px step, %d px jump and return: %d x %d, zero differing pixels\n",
+                    description, page.first_step, total - page.first_step, result.width(), result.height());
+    };
+    for (const bool down : {true, false}) {
+        constexpr int jump = 112;
+        const scroll_fixture::FixedBarRepeatPage page(down, jump);
+        verify(page, page.first_step + jump, down ? "header" : "footer");
+        const scroll_fixture::ToolbarDirectoryPage rails(down, !down);
+        verify(rails, rails.travel, down ? "header and directories" : "footer and directories");
     }
 }
 

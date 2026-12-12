@@ -59,7 +59,7 @@ public:
                  int previous_position, int position, Rect old_body, Rect body, const std::map<int, Image>& strips,
                  BoundaryRows boundary);
     std::optional<PanelInsets> context_insets(const Image& capture, Rect selection, int first) const;
-    void observe_context(const Frame& previous, const Frame& current, int previous_position, int position,
+    void observe_context(const Frame& previous, const Frame& current, Margins fixed, int previous_position, int position,
                          std::optional<int> new_head, PanelInsets verified, BoundaryRows boundary);
     PanelInsets insets(int width, int first, int end) const;
     PanelInsets repair_insets(int width, int first, int end) const;

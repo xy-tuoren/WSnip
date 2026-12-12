@@ -81,4 +81,52 @@ private:
     wsnip::Image header_ = article(width, bar, 671);
     wsnip::Image footer_ = article(width, bar, 749);
 };
+inline wsnip::Image test_texture(int width, int height) {
+    wsnip::Image page(width, height);
+    for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x)
+        page.row(y)[x] = 0xff000000u | ((x * 76349u + y * 55677u + (x ^ y) * 4787u) & 0xffffffu);
+    return page;
+}
+
+// A short crop includes 48 rows of chrome and only 96 rows of text.
+// The page moves by more than either the text area or the whole selection.
+struct ToolbarDirectoryPage {
+    static constexpr int width = 320, height = 512, edge = 64, rail = 56, first_step = 206, travel = 341;
+    static constexpr uint32_t paper = 0xffe4e7eau;
+    const bool header, reverse;
+    const wsnip::Rect selection;
+
+    ToolbarDirectoryPage(bool at_top, bool upward)
+        : header(at_top), reverse(upward), selection(header ? wsnip::Rect{0, 16, width, 160}
+                                                       : wsnip::Rect{0, height - 160, width, height - 16}) {}
+    int first_row() const { return header ? edge : selection.top; }
+    int last_row() const { return header ? selection.bottom : height - edge; }
+    int offset(int distance) const { return reverse ? travel - distance : distance; }
+    int end() const { return travel; }
+    wsnip::Image frame(int position) const { return draw(position, 0); }
+    wsnip::Image expected(int distance) const {
+        return draw(reverse ? travel - distance : 0, distance).crop({0, selection.top, width, selection.bottom + distance});
+    }
+
+private:
+    wsnip::Image draw(int position, int extra) const {
+        auto image = page.crop({0, position, width, position + height + extra});
+        for (int y = 0; y < image.height(); ++y) {
+            if (header ? y < edge : y >= image.height() - edge) {
+                std::fill_n(image.row(y), width, 0xff404a55u);
+                continue;
+            }
+            // Only the body grows. Retain one copy of each stationary label.
+            const int source = y < last_row() ? y : y - extra;
+            for (int x : {0, width - rail}) {
+                std::fill_n(image.row(y) + x, rail, paper);
+                if (y >= last_row() && y < last_row() + extra) continue;
+                if (source % 16 >= 5 && source % 16 < 10)
+                    std::copy_n(page.row(source) + x + 6, rail - 12, image.row(y) + x + 6);
+            }
+        }
+        return image;
+    }
+    wsnip::Image page = test_texture(width, height + travel);
+};
 } // namespace scroll_fixture

@@ -296,7 +296,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         }
     }
     if (travel && (travel->panels.left || travel->panels.right)) {
-        panels_.observe_context(*previous_, frame, position_, offset, first < span_.first ? std::optional(first) : std::nullopt,
+        panels_.observe_context(*previous_, frame, fixed_, position_, offset, first < span_.first ? std::optional(first) : std::nullopt,
                                 travel->panels, boundary);
     } else {
         panels_.observe(*previous_, frame, fixed_, alignment ? alignment->panels : scroll_detail::PanelGaps{}, position_, offset,

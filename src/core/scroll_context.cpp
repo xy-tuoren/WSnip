@@ -439,11 +439,32 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
     };
     PanelInsets panels;
     if (known.left || known.right || !matches(0, w)) {
-        if (fixed.top || fixed.bottom) return {};
+        // Only pixels between the horizontal bars can belong to a directory.
+        // Require that full strip to be stationary, including the join.
         const int top = std::min(body.top, begin - distance), bottom = std::max(body.bottom, end);
         const auto left = fixed_directory(anchor, incoming, body, top, bottom, known.left, false);
         const auto right = fixed_directory(anchor, incoming, body, top, bottom, known.right, true);
         if (!left || !right || (!*left && !*right) || (*left + *right) * 2 >= w || !matches(*left, w - *right)) return {};
+        // A line of text can look like a header when the first step is small.
+        // A bar which repainted (e.g. a translucent toolbar) still needs a
+        // visible divider in both views. Its edge must not move with the text.
+        const auto bar = [&](int edge, int adjacent, int shifted, const ContextRows& outside,
+                             const ContextRows& inside) {
+            const auto* a = anchor.row(edge);
+            const auto* b = incoming.row(edge);
+            const int right_edge = w - *right;
+            if (std::equal(a + *left, a + right_edge, b + *left)) return true;
+            const auto* row = outside.row(edge);
+            const auto* moved = inside.row(shifted);
+            const auto* before = anchor.row(adjacent);
+            const auto* after = incoming.row(adjacent);
+            int divider = 0;
+            for (int x = *left; x < right_edge; ++x)
+                divider += a[x] != before[x] && b[x] != after[x] && row[x] != moved[x];
+            return divider * 2 > right_edge - *left;
+        };
+        if (fixed.top && !bar(body.top - 1, body.top, body.top - 1 + distance, lower, upper)) return {};
+        if (fixed.bottom && !bar(body.bottom, body.bottom - 1, body.bottom - distance, upper, lower)) return {};
         // Ink in a narrow video between otherwise still panels is insufficient.
         const int quarter = (w - *left - *right) / 4;
         for (int x : {*left, w - *right - quarter}) {

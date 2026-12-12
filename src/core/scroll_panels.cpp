@@ -620,28 +620,29 @@ std::optional<PanelInsets> ScrollPanels::context_insets(const Image& capture, Re
     return insets(capture.width(), first, end);
 }
 
-void ScrollPanels::observe_context(const Frame& previous, const Frame& current, int previous_position, int position,
+void ScrollPanels::observe_context(const Frame& previous, const Frame& current, Margins fixed, int previous_position, int position,
                                    std::optional<int> new_head, PanelInsets verified, BoundaryRows boundary) {
     clear_candidates();
-    const int width = previous.image.width(), height = previous.image.height();
+    const int width = previous.image.width(), bottom = previous.image.height() - fixed.bottom;
+    const int top = previous_position + fixed.top;
     for (size_t side = 0; side < panels_.size(); ++side) {
         const int columns = side == 0 ? verified.left : verified.right;
         if (!columns) continue;
         auto& panel = panels_[side];
         if (!panel.anchor) {
             const int x = side == 0 ? 0 : width - columns;
-            auto pixels = previous.image.crop({x, 0, x + columns, height});
+            auto pixels = previous.image.crop({x, fixed.top, x + columns, bottom});
             auto fill = panel_background(pixels, pixels.bounds());
             const auto paint_height = directory_paint_height(pixels, fill, x, width, panel_row(boundary.previous, x));
-            panel = {std::make_shared<const Anchor>(Anchor{x, previous_position, std::move(pixels), std::move(fill), 0, paint_height}),
-                     previous_position, previous_position + height, {}, 0};
+            panel = {std::make_shared<const Anchor>(Anchor{x, top, std::move(pixels), std::move(fill), 0, paint_height}),
+                     top, previous_position + bottom, {}, 0};
         }
-        panel.first = std::min(panel.first, position);
-        panel.end = std::max(panel.end, position + height);
-        if (new_head && panel.anchor->top > *new_head) {
+        panel.first = std::min(panel.first, position + fixed.top);
+        panel.end = std::max(panel.end, position + bottom);
+        if (new_head && panel.anchor->top > *new_head + fixed.top) {
             const auto& anchor = *panel.anchor;
             remember_head(panel, previous.image, current.image,
-                          {anchor.x, 0, anchor.x + anchor.pixels.width(), height}, *new_head, boundary.current);
+                          {anchor.x, fixed.top, anchor.x + anchor.pixels.width(), bottom}, *new_head + fixed.top, boundary.current);
         }
     }
 }

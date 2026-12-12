@@ -6,6 +6,41 @@
 #include <cstdlib>
 
 namespace wsnip {
+namespace {
+// A short crop may cross a toolbar wider than the ordinary frame detector
+// allows. Only trim a bar that is identical all the way to the capture edge
+// and has a sharp boundary across both frames. A blank paragraph alone
+// must not shorten the document.
+scroll_detail::Margins context_bar(const scroll_detail::ContextView& prior, const scroll_detail::ContextRows& next) {
+    const auto& image = prior.image;
+    const auto& selection = prior.selection;
+    const int width = image.width(), h = image.height();
+    const auto edge = [&](bool bottom) {
+        const int outer = bottom ? h - selection.bottom : selection.top;
+        const int limit = std::min(selection.height() / 2, selection.height() - 48);
+        const auto row = [=](int index) { return bottom ? h - 1 - index : index; };
+        int count = 0;
+        for (; count <= limit; ++count) {
+            const int y = row(outer + count);
+            if (!std::equal(image.row(y), image.row(y) + width, next.row(y))) break;
+        }
+        if (!count || count > limit || count + outer < 9) return 0;
+        for (int i = 0; i < outer; ++i) {
+            const int y = row(i);
+            if (!std::equal(image.row(y), image.row(y) + width, next.row(y))) return 0;
+        }
+        const auto* bar = image.row(row(outer + count - 1));
+        const int y = row(outer + count);
+        const auto* first = image.row(y);
+        const auto* second = next.row(y);
+        int boundary = 0;
+        for (int x = 0; x < width; ++x) boundary += first[x] != bar[x] && second[x] != bar[x];
+        return boundary * 4 >= width * 3 ? count : 0;
+    };
+    return {edge(false), edge(true)};
+}
+} // namespace
+
 ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect alignment) {
     if (alignment.empty()) alignment = capture.bounds();
     if (intersect(alignment, selected) != selected || intersect(capture.bounds(), alignment) != alignment) {
@@ -175,13 +210,27 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
         if (motion.dy && *motion.dy != *proposed && (motion.touches_selection || !motion.proposed_supported))
             conflicting = true;
         if (lost_ && !motion.proposed_supported) conflicting = true;
-        if (!conflicting) return {};
+        // A directory can make a few otherwise blank rows look stationary.
+        // Prefer a fully verified, untrimmed body to that first estimate.
+        const bool check_bar = initial && (next->panels[0] || next->panels[1]) &&
+            (next->fixed.top || next->fixed.bottom) && motion.dy == proposed;
+        if (!conflicting && !check_bar) return {};
     }
     if (!motion.dy || !floating_overlays_.empty() || fragment_length()) return {};
-    const auto panels = panels_.context_insets(context_->image, context_->selection, position_);
-    if (panels) {
-        if (auto travel = scroll_detail::measured_travel(anchor, band, motion, *panels, fixed_))
-            return scroll_detail::ContextBarTravel{fixed_, std::move(*travel)};
+    const auto verify = [&](Margins fixed) -> std::optional<scroll_detail::ContextBarTravel> {
+        auto body = context_->selection;
+        body.top += fixed.top;
+        body.bottom -= fixed.bottom;
+        const auto panels = panels_.context_insets(context_->image, body, position_ + fixed.top);
+        if (!panels) return {};
+        if (auto travel = scroll_detail::measured_travel(anchor, band, motion, *panels, fixed))
+            return scroll_detail::ContextBarTravel{fixed, std::move(*travel)};
+        return {};
+    };
+    if (auto travel = verify(fixed_)) return travel;
+    if (initial) {
+        const auto fixed = context_bar(anchor, band);
+        if (fixed.top || fixed.bottom) return verify(fixed);
     }
     return {};
 }

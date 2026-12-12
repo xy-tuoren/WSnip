@@ -1,6 +1,6 @@
 #include "core/scroll_motion.hpp"
 #include "core/scroll_stitcher.hpp"
-#include "scroll_article_fixture.hpp"
+#include "scroll_edge_fixture.hpp"
 
 #include <stdexcept>
 
@@ -11,17 +11,12 @@ void check(bool result, const char* failure) {
     if (!result) throw std::runtime_error(failure);
 }
 
-Image texture(int width, int height) {
-    Image page(width, height);
-    for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x)
-        page.row(y)[x] = 0xff000000u | ((x * 76349u + y * 55677u + (x ^ y) * 4787u) & 0xffffffu);
-    return page;
-}
+using scroll_fixture::test_texture;
 
 void competing_directories() {
     constexpr int w = 384, h = 420, dy = 80, slow = 22;
     const auto page = scroll_fixture::article(w, h + dy, 597);
-    const auto rail = texture(w, h + dy);
+    const auto rail = test_texture(w, h + dy);
     const auto frame = [&](int body, int directory) {
         auto image = page.crop({0, body, w, body + h});
         for (int y = 0; y < h; ++y) {
@@ -59,7 +54,7 @@ void repeated_crop() {
     constexpr int w = 288, h = 440, rows = 120, step = 60, period = 42;
     for (int top : {12, 160, h - rows}) {
         const Rect selected{0, top, w, top + rows};
-        auto page = texture(w, h + step);
+        auto page = test_texture(w, h + step);
         for (int y = top + period; y < selected.bottom + step; ++y)
             std::copy_n(page.row(y - period), w, page.row(y));
         const auto a = page.crop({0, 0, w, h}), b = page.crop({0, step, w, h + step});
@@ -84,7 +79,7 @@ void repeated_crop() {
 void disjoint_crop() {
     constexpr int w = 256, h = 480, step = 314;
     const Rect selected{0, 192, w, 288};
-    const auto page = texture(w, h + step);
+    const auto page = test_texture(w, h + step);
     const auto first = page.crop({0, 0, w, h}), last = page.crop({0, step, w, h + step});
     const auto expected = page.crop({0, selected.top, w, selected.bottom + step});
     for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool reverse : {false, true}) {
@@ -110,7 +105,7 @@ void disjoint_crop() {
 void repeated_viewport() {
     constexpr int w = 256, h = 420, initial = 35, repeat = 72, last = initial + 117;
     const Rect selected{0, 280, w, 380};
-    auto page = texture(w, h + last);
+    auto page = test_texture(w, h + last);
     for (int y = initial + selected.top; y < initial + selected.bottom; ++y)
         std::copy_n(page.row(y), w, page.row(y + repeat));
     ScrollStitcher stitch;
@@ -133,7 +128,7 @@ void steady_steps() {
     using namespace scroll_detail;
     constexpr int w = 352, h = 480, delta = 48;
     constexpr Rect narrow{0, 180, w, 300};
-    for (const auto& page : {texture(w, h + delta), scroll_fixture::article(w, h + delta, 738)}) {
+    for (const auto& page : {test_texture(w, h + delta), scroll_fixture::article(w, h + delta, 738)}) {
         const auto before = page.crop({0, 0, w, h}), after = page.crop({0, delta, w, h + delta});
         for (bool reverse : {true, false}) {
             const auto& first = reverse ? after : before;
@@ -159,7 +154,7 @@ void steady_steps() {
             }
         }
     }
-    auto page = texture(w, h + delta);
+    auto page = test_texture(w, h + delta);
     for (int y = 37; y < h + delta; ++y) std::copy_n(page.row(y - 37), w, page.row(y));
     check(!exact_translation(page.crop({0, 0, w, h}), page.crop({0, delta, w, h + delta}), narrow, delta),
           "a repeating list cannot prove a wheel step, even with an exact pixel overlap");
@@ -168,10 +163,93 @@ void steady_steps() {
           "whitespace alone cannot enable row reuse");
 }
 
+void bars_with_directories() {
+    using Page = scroll_fixture::ToolbarDirectoryPage;
+    constexpr int w = Page::width, rail = Page::rail, first_jump = Page::first_step, last = Page::travel;
+    for (bool header : {false, true}) for (bool reverse : {false, true}) {
+        const Page page(header, reverse);
+        const Rect selection = page.selection;
+        const int start = page.first_row(), end = page.last_row();
+        if (!reverse) {
+            using namespace scroll_detail;
+            ContextSample first{page.frame(0), selection};
+            auto next = page.frame(first_jump);
+            const auto move = measure_motion(first.image, next, selection);
+            const Margins fixed = header ? Margins{48, 0} : Margins{0, 48};
+            const int adjacent = header ? start - 1 : end;
+            const auto join = [&] { return measured_travel(first.view(), next, move, {rail, rail}, fixed); };
+            std::fill_n(next.row(adjacent), w, 0xff506070u);
+            check(join().has_value(), "a repainted toolbar divider remains separate from the moving document");
+            if (header) std::copy_n(first.image.row(adjacent + first_jump), w, next.row(adjacent));
+            else std::copy_n(next.row(adjacent - first_jump), w, first.image.row(adjacent));
+            check(!join(), "a row traveling with the article cannot confirm a previously guessed toolbar");
+        }
+        for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+            const auto orient = [axis](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+            const int origin = reverse ? last : 0;
+            const auto crop = scroll_axes(selection, axis);
+            const auto expected = [&](int extra) {
+                return orient(page.expected(extra));
+            };
+            ScrollStitcher stitch(axis);
+            stitch.ingest_capture(orient(page.frame(origin)), crop);
+            for (int jump : {first_jump, last}) {
+                const int delta = reverse ? -jump : jump;
+                const auto step = stitch.ingest_capture(orient(page.frame(origin + delta)), crop);
+                check(step == ScrollStep::Extended && stitch.position() == delta,
+                      "a short edge selection can cross a fixed toolbar and two stationary directories");
+                const auto output = stitch.finish(), wanted = expected(jump);
+                check(output.bounds() == wanted.bounds() &&
+                      std::equal(output.pixels().begin(), output.pixels().end(), wanted.pixels().begin()),
+                      "keep the toolbar once and the two directories below or above it, without repeating a label");
+            }
+            check(stitch.undo(), "undo the last fling beside a fixed toolbar");
+            const auto undone = stitch.finish(), wanted = expected(first_jump);
+            check(undone.bounds() == wanted.bounds() &&
+                  std::equal(undone.pixels().begin(), undone.pixels().end(), wanted.pixels().begin()),
+                  "restore the previous toolbar and directory bounds after undo");
+            ScrollStitcher damaged(axis);
+            damaged.ingest_capture(orient(page.frame(origin)), crop);
+            auto changed = page.frame(page.offset(first_jump));
+            const int row = (start + end) / 2 + (header ? 0 : -first_jump) + (reverse ? first_jump : 0);
+            changed.row(row)[w / 2] ^= 1u;
+            check(damaged.ingest_capture(orient(std::move(changed)), crop) == ScrollStep::LostOverlap && !damaged.can_undo(),
+                  "one inconsistent body pixel across a toolbar fling blocks the entire join");
+        }
+    }
+}
+
+void directory_beside_blank_rows() {
+    constexpr int w = 384, h = 512, rail = 76, step = 48, jump = 188;
+    constexpr Rect selected{0, 160, w, 296};
+    constexpr uint32_t fill = 0xfff5f7f9u;
+    auto page = test_texture(w, h + step + jump);
+    for (int offset : {0, step}) for (int y = selected.top; y < selected.top + 14; ++y)
+        std::fill_n(page.row(y + offset) + rail, w - rail, 0xffffffffu);
+    const auto view = [&](int offset) {
+        auto image = page.crop({0, offset, w, offset + h});
+        for (int y = 0; y < h; ++y) {
+            std::fill_n(image.row(y), rail, fill);
+            if (y % 32 < 14) std::copy_n(page.row(y) + 16, rail - 16, image.row(y) + 16);
+        }
+        return image;
+    };
+    ScrollStitcher stitch;
+    stitch.ingest_capture(view(0), selected);
+    for (int offset : {step, step + jump}) {
+        check(stitch.ingest_capture(view(offset), selected) == ScrollStep::Extended && stitch.position() == offset,
+              "identical paragraph spacing beside a directory must not lock in a false header");
+    }
+    const auto output = stitch.finish();
+    for (int y = 0; y < output.height(); ++y)
+        check(std::equal(output.row(y) + rail, output.row(y) + w, page.row(y + selected.top) + rail),
+              "keep all document rows behind the apparent header");
+}
+
 void repeated_ink() {
     using namespace scroll_detail;
     for (int w : {32, 137, 256, 385}) {
-        auto page = texture(w, 80);
+        auto page = test_texture(w, 80);
         for (int y = 1; y < page.height(); ++y) {
             if (y % 9 == 0) continue;
             std::copy_n(page.row(y - 1), w, page.row(y));
@@ -203,7 +281,7 @@ void context_keys() {
     using namespace scroll_detail;
     constexpr int w = 245, h = 544;
     const Rect selected{0, 210, w, 330};
-    ContextSample capture{texture(w, h), selected};
+    ContextSample capture{test_texture(w, h), selected};
     for (int i : {0, 1, 0, 2, 3, 4, 5, 0, 1}) {
         const int start = i % 3 * 16;
         const Rect band{0, start, w, h - 40 + start};
@@ -216,7 +294,7 @@ void context_keys() {
               "narrowing a vertical search does not alter the source keys");
     }
     const Rect tall{0, 0, 72, ContextKeyCache::max_rows + 1};
-    ContextSample oversized{texture(tall.width(), tall.height()), tall};
+    ContextSample oversized{test_texture(tall.width(), tall.height()), tall};
     check(context_landmarks(oversized.view().image, tall) == context_landmarks(oversized.image, tall) &&
           oversized.keys.entries.front().rows.empty(), "an oversized frame skips the key cache without losing matches");
     auto replacement = capture.image;
@@ -235,6 +313,8 @@ void verify_scroll_motion() {
     disjoint_crop();
     repeated_viewport();
     steady_steps();
+    bars_with_directories();
+    directory_beside_blank_rows();
     repeated_ink();
     context_keys();
 }
