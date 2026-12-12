@@ -283,6 +283,12 @@ Windows 10 x64（19045）前台桌面只有一块 1920 × 1080、96 DPI 的屏�
 
 提交 `5861ecb` 在 x64 和 ARM64 各通过 17 项常规测试。在 Windows 11 Enterprise ARM64（26200）前台通过全部 22 项回归。SDR 测试桌面上的 FP16 首次裁切读取为 110 毫秒。连续 30 次显示器取帧和 8 次录屏的句柄数均为 173 → 173。[双架构构建](https://github.com/xy-tuoren/WSnip/actions/runs/48894425810) · [ARM64 前台回归](https://github.com/xy-tuoren/WSnip/actions/runs/48895162051)
 
+### `2dbdee2` 的试用包和托盘占用
+
+x64 和 ARM64 各通过 17 项常规测试。ZIP 分别为 1.86 MiB 和 1.73 MiB，均已核对下载文件的 SHA-256、PE 架构及许可证。Windows 11 Enterprise ARM64（26200）的前台回归通过全部 22 项，包括首次快滚。[双架构便携包](https://github.com/xy-tuoren/WSnip/actions/runs/48901315930) · [ARM64 前台回归](https://github.com/xy-tuoren/WSnip/actions/runs/48901760439)
+
+从以上便携包启动托盘，待机 24 秒后，Windows 10 x64（19045）的私有工作集为 1.43 MiB，总工作集为 9.66 MiB。Windows 11 ARM64（26200）的私有工作集为 1.18 MiB，总工作集为 12.68 MiB。两台机器的进程 CPU 时间在采样期间均无增量。连续开关五次长截图选区再静置 30 秒后，私有工作集分别为 3.08 MiB 和 2.28 MiB。[ARM64 待机实测](https://github.com/xy-tuoren/WSnip/actions/runs/48903083462)
+
 ### `f997653` 的试用包和托盘占用
 
 `f997653` 在 x64 与 ARM64 各通过 17 项常规测试。两份便携包已核对 SHA-256、PE 架构和许可证，x64 为 1.86 MiB，ARM64 为 1.73 MiB。[双架构构建与便携包](https://github.com/xy-tuoren/WSnip/actions/runs/48897415399)
