@@ -34,6 +34,6 @@ jobs:
           gh run download $env:WINDOWS_RUN --repo $repo --name WSnip-windows-ARM64 --dir portable
           if ($LASTEXITCODE -ne 0) { throw 'Could not download the ARM64 portable.' }
           Write-Host "WSnip build=$($run.html_url) commit=$($run.head_sha)"
-      - name: Measure the tray and open five scrolling selections
+      - name: Measure the tray, capture activation and five scrolling selections
         shell: pwsh
-        run: ./scripts/Measure-PortableIdle.ps1 -Executable portable/WSnip.exe
+        run: ./scripts/Measure-PortableIdle.ps1 -Executable portable/WSnip.exe -MeasureActivation

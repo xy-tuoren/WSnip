@@ -641,6 +641,8 @@ Windows 10 x64（19045）交互桌面的 `WSnipScrollDesktopTests --wheel-direct
 
 到达页末时，仍停在程序设置的落点上的指针会回到「自动滚动」按钮。用滚轮接管或移动过指针后，用户保留指针位置。Windows 10 x64 的纵向与横向桌面测试通过原生按钮点击验证落点、页末还原和手动接管。几何测试覆盖负坐标、单像素高的选区及 100%、150%、200% 缩放。
 
+加上 `-MeasureActivation` 可测默认区域热键的处理耗时。脚本只向本次启动的托盘窗口发 `WM_HOTKEY`，等待选区可见、窗口响应和 `DwmFlush` 返回，没有系统键盘输入。先记录首次，再测 20 次的中位数和 P95，另记虚拟桌面物理尺寸、进程句柄、GDI 和 USER 对象。需要启用默认 Ctrl+Alt+A。这个数字不包含实体键盘的输入延迟，不能直接与系统按键计时混用。ARM64 便携包占用工作流默认开启这项检查。
+
 在 Windows 11 上复测便携包的待机占用，可在 PowerShell 中运行 `./scripts/Measure-PortableIdle.ps1 -Executable ./WSnip.exe`。脚本从托盘启动程序，记录 24 秒内的进程 CPU 时间和工作集，连续打开并关闭五次长截图选区，再测使用后的待机占用。仓库 Actions 的 **Windows 11 portable footprint** 可在原生 ARM64 运行器上执行同一测试，输入 `main` 上一次成功的 **Windows** 构建编号即可。
 
 [Windows 11 ARM64 前台复测](https://github.com/xy-tuoren/WSnip/actions/runs/48969903757) 在 `d26b9e4` 上通过 26/26 项。纵横接管分别导出 288 × 700 和 768 × 220，均逐像素一致。

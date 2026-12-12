@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Executable)
+param(
+    [Parameter(Mandatory)][string]$Executable,
+    [switch]$MeasureActivation
+)
 
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Executable).Path
@@ -26,6 +29,11 @@ public static class TrayProbe {
     [DllImport("user32")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32")] public static extern uint GetGuiResources(IntPtr process, uint flags);
+    [DllImport("dwmapi")] static extern int DwmFlush();
+    [DllImport("user32")] static extern int GetSystemMetrics(int index);
+    [DllImport("user32")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr awareness);
+    [DllImport("user32", CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp, uint flags, uint ms, out IntPtr result);
     public static IntPtr Window(string cls, uint pid, bool visible) {
         IntPtr hwnd=IntPtr.Zero;
         while ((hwnd=FindWindowEx(IntPtr.Zero,hwnd,cls,null))!=IntPtr.Zero) {
@@ -33,6 +41,43 @@ public static class TrayProbe {
             if (owner==pid && (!visible || IsWindowVisible(hwnd))) return hwnd;
         }
         return IntPtr.Zero;
+    }
+
+    // Post the default region hotkey directly to this portable's tray window.
+    // A disabled or remapped shortcut is an error. Never inject system input.
+    public static double Capture(uint pid) {
+        var tray = Window("WSnip.TrayHost", pid, false);
+        if (tray == IntPtr.Zero || Window("WSnip.Selection", pid, false) != IntPtr.Zero)
+            throw new InvalidOperationException("Expected an idle tray with no selection.");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        if (!PostMessage(tray, 0x0312, (IntPtr)100, (IntPtr)(('A' << 16) | 3)))
+            throw new InvalidOperationException("Could not post the region hotkey.");
+        IntPtr overlay;
+        while ((overlay = Window("WSnip.Selection", pid, true)) == IntPtr.Zero) {
+            if (watch.ElapsedMilliseconds > 5000)
+                throw new TimeoutException("No selection. Check that Ctrl+Alt+A is registered and enabled.");
+            System.Threading.Thread.Sleep(1);
+        }
+        // Let the UI thread finish showing the selection and wait for composition.
+        IntPtr ignored;
+        if (SendMessageTimeout(overlay, 0, IntPtr.Zero, IntPtr.Zero, 2, 5000, out ignored) == IntPtr.Zero || DwmFlush() < 0)
+            throw new TimeoutException("The selection did not respond or DWM was unavailable.");
+        double elapsed = watch.Elapsed.TotalMilliseconds;
+        if (!PostMessage(overlay, 0x10, IntPtr.Zero, IntPtr.Zero))
+            throw new InvalidOperationException("Could not dismiss the selection.");
+        watch.Restart();
+        while (Window("WSnip.Selection", pid, false) != IntPtr.Zero) {
+            if (watch.ElapsedMilliseconds > 5000) throw new TimeoutException("The selection was not destroyed.");
+            System.Threading.Thread.Sleep(1);
+        }
+        System.Threading.Thread.Sleep(50);
+        return elapsed;
+    }
+    public static string DesktopSize() {
+        var previous = SetThreadDpiAwarenessContext((IntPtr)(-4));
+        if (previous == IntPtr.Zero) throw new InvalidOperationException("Unknown desktop DPI.");
+        try { return GetSystemMetrics(78) + "x" + GetSystemMetrics(79); }
+        finally { SetThreadDpiAwarenessContext(previous); }
     }
 }
 '@
@@ -54,6 +99,21 @@ try {
     $clock.Stop()
     Snapshot 'after-idle'
     Write-Host "WSnip idleMs=$($clock.ElapsedMilliseconds)"
+    if ($MeasureActivation) {
+        $first = [TrayProbe]::Capture($app.Id)
+        Snapshot 'after-first-hotkey'
+        $repeats = @(for ($i=0; $i -lt 20; ++$i) { [TrayProbe]::Capture($app.Id) })
+        [array]::Sort($repeats)
+        $timing = [ordered]@{
+            desktop = [TrayProbe]::DesktopSize()
+            firstMs = [Math]::Round($first, 1)
+            repeats = $repeats.Count
+            medianMs = [Math]::Round(($repeats[9] + $repeats[10]) / 2, 1)
+            p95Ms = [Math]::Round($repeats[18], 1)
+        }
+        Write-Host ('WSnip hotkeyMessageToDwmFlush=' + ($timing | ConvertTo-Json -Compress))
+        Snapshot 'after-repeated-hotkeys'
+    }
     for ($i=0; $i -lt 5; ++$i) {
         $client = Start-Process $exe -ArgumentList '--scroll' -PassThru
         if (-not $client.WaitForExit(4000)) { throw 'The secondary invocation did not return.' }
@@ -62,12 +122,12 @@ try {
         if ($overlay -eq [IntPtr]::Zero) { throw 'The primary process did not present the selection window.' }
         if (-not [TrayProbe]::PostMessage($overlay,0x10,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Could not close the selection.' }
         $clock.Restart()
-        while ([TrayProbe]::Window('WSnip.Selection',$app.Id,$true) -ne [IntPtr]::Zero) {
+        while ([TrayProbe]::Window('WSnip.Selection',$app.Id,$false) -ne [IntPtr]::Zero) {
             if ($clock.ElapsedMilliseconds -ge 5000) { throw 'The selection stayed open.' }
             Start-Sleep -Milliseconds 25
         }
     }
-    Snapshot 'after-five-selections'
+    Snapshot 'after-five-scroll-selections'
     Start-Sleep -Seconds 30
     Snapshot 'after-use-idle'
     Write-Host 'WSnip command-line scrolling selection rounds=5'
