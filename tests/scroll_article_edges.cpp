@@ -1,0 +1,109 @@
+#include "core/scroll_motion.hpp"
+#include "core/scroll_stitcher.hpp"
+#include "scroll_edge_fixture.hpp"
+#include "scroll_gutter_fixture.hpp"
+
+#include <stdexcept>
+#include <string>
+
+namespace {
+using namespace wsnip;
+using namespace wsnip::scroll_detail;
+
+void check(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+void shadow_outside_selection() {
+    constexpr int w = 320, h = 520, step = 244, bar = 46;
+    for (bool bottom : {false, true}) for (int length : {5, 7, 8, 9}) {
+        auto page = scroll_fixture::test_texture(w, h + step);
+        const Rect crop = bottom ? Rect{0, h - 148, w, h - 58} : Rect{0, 58, w, 148};
+        const auto index = [=](int i) { return bottom ? h - 1 - i : i; };
+        for (int offset : {0, step}) for (int y = bar; y < bar + 10; ++y)
+            std::fill_n(page.row(index(y) + offset), w, 0xff25282au);
+        const auto paint = [&](int offset, int fault) {
+            auto frame = page.crop({0, offset, w, h + offset});
+            for (int i = 0; i < bar; ++i) {
+                auto* row = frame.row(index(i));
+                if (i < bar - length - 1) std::fill_n(row, w, offset ? 0xff123445u : 0xff432110u);
+                else if (i == bar - length - 1) std::fill_n(row, w, fault == 2 ? 0xff28292au : 0xff232729u);
+                else {
+                    std::fill_n(row, w, 0xff242729u);
+                    std::fill_n(row, 2 * (i - bar + length), 0xff25282au);
+                    if (fault == 1 && offset && i == bar - 3) row[65] ^= 1u;
+                    if (fault == 3) std::fill_n(row, w / 4, 0xff25282au);
+                }
+            }
+            return frame;
+        };
+        for (int fault : {0, 1, 2, 3}) {
+            const bool valid = length <= 8 && !fault;
+            auto a = paint(0, fault), b = paint(step, fault);
+            const int measured = outer_bar(a, b, {}, {}, 58, bottom);
+            if ((measured == bar) != valid) throw std::runtime_error("shade " + std::to_string(length) +
+                " fault " + std::to_string(fault) + " detected " + std::to_string(measured));
+            ScrollStitcher stitch;
+            stitch.ingest_capture(std::move(a), crop);
+            const auto status = stitch.ingest_capture(std::move(b), crop);
+            if (!valid) {
+                check(status == ScrollStep::LostOverlap && !stitch.can_undo(), "reject a shadow with conflicting pixels");
+                continue;
+            }
+            const auto expected = page.crop({0, crop.top, w, crop.bottom + step});
+            check(status == ScrollStep::Extended && std::ranges::equal(stitch.finish().pixels(), expected.pixels()),
+                  "export only the unshaded original article");
+        }
+    }
+}
+
+void article_rounding() {
+    constexpr int step = 140, width = 320, height = 520;
+    const auto page = scroll_fixture::test_texture(width, height + step);
+    const auto a = page.crop({0, 0, width, height});
+    const Rect overlap{72, 220, width, 474};
+    for (int fault : {0, 1, 2, 3, 4, 5}) {
+        auto b = page.crop({0, step, width, height + step});
+        auto before = a;
+        for (int i = 0; i < (fault == 1 ? 1 : 24); ++i) {
+            const int x = 98 + 8 * (i % 6), y = 128 + 7 * (i / 6);
+            if (fault == 4) for (int j = -1; j <= 1; ++j) {
+                std::fill_n(before.row(y + step + j) + x - 1, 3, 0xff838383u);
+                std::fill_n(b.row(y + j) + x - 1, 3, 0xff838383u);
+            }
+            before.row(y + step)[x] = 0xff838383u;
+            b.row(y)[x] = (i % 2 && fault != 2) ? 0xff838384u : 0xff838382u;
+        }
+        if (fault == 3) b.row(128)[98] = 0xff838385u;
+        if (fault == 5) b.row(128)[98] ^= 0x01000000u;
+        check(rounded_article(before, b, overlap, step) == !fault,
+              "require balanced one-level changes on verified high-contrast edges");
+    }
+}
+void rounded_gap() {
+    for (const bool right : {false, true}) for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        const scroll_fixture::RoundedArticle page{right};
+        const auto orient = [=](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+        const auto crop = scroll_axes(page.crop, axis);
+        ScrollStitcher stitch(axis);
+        for (int pos : {0, 104}) stitch.ingest_capture(orient(page.frame(pos)), crop);
+        check(stitch.position() == 104, "confirm the fixed menu before the text rounds");
+        const auto before = stitch.finish();
+        auto bad = page.frame(page.end);
+        bad.row(185)[118] ^= 0x10u;
+        check(stitch.ingest_capture(orient(std::move(bad)), crop) == ScrollStep::LostOverlap &&
+              std::ranges::equal(stitch.finish().pixels(), before.pixels()), "preserve the old capture after one conflicting edge");
+        const auto status = stitch.ingest_capture(orient(page.frame(page.end)), crop);
+        const auto expected = page.expected(0, page.end);
+        check(status == ScrollStep::Extended && stitch.position() == page.end &&
+              std::ranges::equal(orient(stitch.finish()).pixels(), expected.pixels()), "keep the original glyphs in the gap");
+        check(stitch.undo() && std::ranges::equal(stitch.finish().pixels(), before.pixels()), "undo a rounded edge crossing");
+    }
+}
+} // namespace
+
+void verify_article_edges() {
+    shadow_outside_selection();
+    article_rounding();
+    rounded_gap();
+}

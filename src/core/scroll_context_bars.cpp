@@ -32,6 +32,30 @@ int stationary_toolbar(const ContextRows& a, const ContextRows& b, int available
     return marked >= 8 && right - left >= w / 8 ? still : 0;
 }
 
+// A shallow shadow may end with several rows rounded to the same
+// shade. A wider run needs a continuous fade across two separate steps,
+// with exactly the same pixels in both frames, including its curved ends.
+bool shadow_tail(const ContextRows& a, const ContextRows& b, int outside, int edge, int inside) {
+    const int w = a.width(), step = inside - edge;
+    const auto from = a.row(outside)[w / 2], mid = a.row(edge)[w / 2], to = a.row(inside)[w / 2];
+    if (from == mid || mid == to || (((from ^ mid) | (mid ^ to)) & 0xff000000u)) return false;
+    for (int bit : {0, 8, 16}) {
+        const auto channel = [bit](uint32_t c) { return static_cast<int>((c >> bit) & 255u); };
+        const int first = channel(mid) - channel(from), last = channel(to) - channel(mid);
+        if (first < 0 || last < 0 || first + last > 4) return false;
+    }
+    for (int y = outside; y != inside; y += step)
+        if (!std::equal(a.row(y), a.row(y) + w, b.row(y))) return false;
+    int faded = 0;
+    for (int x = 0; x < w; ++x) {
+        if (a.row(outside)[x] != from || a.row(inside)[x] != to || b.row(inside)[x] != to) continue;
+        int y = outside + step;
+        while (y != inside && a.row(y)[x] == mid) y += step;
+        faded += y == inside;
+    }
+    return faded * 5 >= w * 4;
+}
+
 // A translucent toolbar can change on every scroll. A narrow stationary
 // divider across the window still separates it from the article. Only look
 // outside the selection and require different colors on both sides of the
@@ -45,9 +69,13 @@ int outer_divider(const ContextRows& a, const ContextRows& b, int available, boo
         const auto color = edge[w / 2];
         if (b.row(y)[w / 2] != color || a.row(inside)[w / 2] == color || b.row(inside)[w / 2] == color) continue;
         int j = i - 1;
-        while (j > 0 && j > i - 4 && a.row(row(j))[w / 2] == color && b.row(row(j))[w / 2] == color) --j;
+        while (j > 0 && j > i - 8 && a.row(row(j))[w / 2] == color && b.row(row(j))[w / 2] == color) --j;
         const int outside = row(j);
         if (a.row(outside)[w / 2] == color || b.row(outside)[w / 2] == color) continue;
+        if (i - j > 4) {
+            if (shadow_tail(a, b, outside, y, inside)) return i + 1;
+            continue;
+        }
         if (!std::equal(edge, edge + w, b.row(y))) continue;
         int separated = 0;
         for (int x = 0; x < w; ++x)
@@ -88,6 +116,8 @@ namespace {
 struct EdgeRounding {
     int lighter{}, darker{}, rows{}, last{-1};
 
+    bool balanced() const { return lighter >= 8 && darker >= 8 && rows >= 4; }
+
     bool observe(const ContextRows& a, const ContextRows& b, Rect article, int dy, int x, int y) {
         const auto before = a.row(y + dy)[x], after = b.row(y)[x];
         if ((before ^ after) & 0xff000000u) return false;
@@ -107,6 +137,21 @@ struct EdgeRounding {
             }
         }
         return false;
+    }
+
+    bool matches(const ContextRows& a, const ContextRows& b, Rect article, int dy, bool allow) {
+        const auto limit = static_cast<int64_t>(article.width()) * article.height() / 64;
+        for (int y = article.top; y < article.bottom; ++y) {
+            const auto* prior = a.row(y + dy);
+            const auto* next = b.row(y);
+            if (std::equal(prior + article.left, prior + article.right, next + article.left)) continue;
+            if (!allow) return false;
+            for (int x = article.left; x < article.right; ++x) {
+                if (prior[x] == next[x]) continue;
+                if (lighter + darker >= limit || !observe(a, b, article, dy, x, y)) return false;
+            }
+        }
+        return true;
     }
 };
 
@@ -147,6 +192,14 @@ bool shaded_prefix(const ContextRows& a, const ContextRows& b, Rect area, int dy
 }
 } // namespace
 
+bool rounded_article(const ContextRows& upper, const ContextRows& lower, Rect overlap, int step) {
+    if (step < 8 || overlap.top < step || upper.bounds() != lower.bounds() ||
+        overlap.height() < 96 || overlap.width() < 128 || intersect(upper.bounds(), overlap) != overlap) return false;
+    EdgeRounding ink;
+    return ink.matches(upper, lower, overlap.offset(0, -step), step, true) && ink.balanced() &&
+           distinct_moving_rows(upper, lower, overlap, step);
+}
+
 std::optional<ContextTravel> shaded_panel_travel(const ContextView& prior, const ContextRows& next,
                                                   const MotionEvidence& motion, PanelInsets known, bool extends) {
     const int w = prior.image.width(), h = prior.image.height();
@@ -174,19 +227,8 @@ std::optional<ContextTravel> shaded_panel_travel(const ContextView& prior, const
     const int bottom = motion.touches_selection ? crop.bottom + 48 : h - dy;
     const Rect article{*left, top, end, bottom};
     const bool allow_rounding = motion.touches_selection && (known.left || known.right);
-    const int limit = article.width() * article.height() / 64;
-    for (int y = top; y < bottom; ++y) {
-        const auto* old = image.row(y + dy);
-        const auto* row = lower.row(y);
-        if (std::equal(old + *left, old + end, row + *left)) continue;
-        if (!allow_rounding) return {};
-        for (int x = *left; x < end; ++x) {
-            if (old[x] == row[x]) continue;
-            if (ink.lighter + ink.darker >= limit || !ink.observe(image, lower, article, dy, x, y)) return {};
-        }
-    }
+    if (!ink.matches(image, lower, article, dy, allow_rounding) || (ink.rows && !ink.balanced())) return {};
     const Rect overlap{*left, top + dy, end, crop.bottom + 48 + dy};
-    if (ink.rows && (ink.lighter < 8 || ink.darker < 8 || ink.rows < 4)) return {};
     if (!distinct_moving_rows(image, lower, overlap, dy) &&
         !moving_article_sides(image, lower, *left, end, top, dy)) return {};
     ContextTravel result{*motion.dy, {*left, *right}, {}, {}};

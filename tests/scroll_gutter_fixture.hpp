@@ -10,7 +10,7 @@ struct WideningArticle {
     static constexpr std::array offsets{0, 104, 184, 264, 344, 424, end};
     static constexpr wsnip::Rect crop{0, 238, width, 322};
     static constexpr uint32_t paper = 0xfff7f4e8;
-    bool right;
+    bool right, widen{true};
     wsnip::Image text = article(width, 1300, 547);
     wsnip::Image menu = article(60, height, 3693);
 
@@ -31,10 +31,43 @@ private:
             std::fill_n(row, edge, paper);
             if (y < menu_end && y % 24 < 12) std::copy_n(menu.row(y), menu.width(), row);
             row[edge] = 0xff000000u | (0x004141u * (pos + 1));
-            if (pos >= first && pos < last) for (int x = outer; x < edge; ++x)
+            if (widen && pos >= first && pos < last) for (int x = outer; x < edge; ++x)
                 row[x] = 0xff111111u + (x + pos - first) * 0x00010101u;
         }
         if (right) image.flip_horizontal();
+        return image;
+    }
+};
+
+// The second jump is longer than the selection. The same glyphs appear
+// in both copies of the gap, rounded differently by the compositor.
+struct RoundedArticle {
+    static constexpr int width = WideningArticle::width, height = WideningArticle::height;
+    static constexpr int start = 0, end = 280;
+    static constexpr std::array offsets{start, 104, end};
+    static constexpr auto crop = WideningArticle::crop;
+    WideningArticle page;
+    explicit RoundedArticle(bool right) : page{right, false} {}
+
+    static void draw(wsnip::Image& image, int top, bool rounded) {
+        for (int i = 0; i < 24; ++i) {
+            const int y = 458 + i / 6 * 7 - top;
+            if (y < 0 || y >= image.height()) continue;
+            auto* row = image.row(y);
+            const int x = 118 + 12 * (i % 6);
+            row[x - 1] = 0xff303030u;
+            row[x] = !rounded ? 0xff838383u : (i % 2 ? 0xff838384u : 0xff838382u);
+            row[x + 1] = 0xfff7f4e8u;
+        }
+    }
+    wsnip::Image frame(int offset) const {
+        auto image = page.frame(offset);
+        draw(image, offset, offset == end);
+        return image;
+    }
+    wsnip::Image expected(int begin, int finish) const {
+        auto image = page.expected(begin, finish);
+        draw(image, begin + crop.top, false);
         return image;
     }
 };

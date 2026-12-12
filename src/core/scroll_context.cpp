@@ -593,8 +593,15 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
         };
         const auto left = side(known.left, false), right = side(known.right, true);
         if (!left || !right || (*left + *right) * 2 >= w) return {};
+        // A known, unchanged directory can flank text with subpixel
+        // coverage rounded in both directions. The motion must already
+        // be established independently, including the selected rows.
         const bool exact = matches(*left, w - *right);
-        if (!exact && (known.left || known.right) && !fixed.top && !fixed.bottom &&
+        const bool rounded = !exact && !changed_link && (known.left || known.right) &&
+            known.left == *left && known.right == *right && !fixed.top && !fixed.bottom &&
+            !short_join && !clipped && motion.spans_overlap && motion.spans_article && motion.touches_selection &&
+            rounded_article(upper, lower, {*left, begin, w - *right, end}, distance);
+        if (!exact && !rounded && (known.left || known.right) && !fixed.top && !fixed.bottom &&
             (motion.spans_overlap || short_join) && motion.spans_article) {
             const int x0 = known.left ? stationary_label_extent(anchor, incoming, body, top, bottom, known.left, false) : *left;
             const int x1 = w - (known.right ? stationary_label_extent(anchor, incoming, body, top, bottom, known.right, true) : *right);
@@ -611,7 +618,7 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
                 return travel;
             }
         }
-        if (!exact) {
+        if (!exact && !rounded) {
             if (changed_link || short_join || clipped || !motion.spans_overlap || !motion.spans_article) return {};
             const auto patch = moving_illustration(upper, lower, {*left, begin, w - *right, end}, distance);
             if (patch.empty()) return {};
@@ -651,7 +658,7 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
             if (changes < 4) witnessed = false;
         }
         if (changed_link) witnessed = false;
-        if (!exact) witnessed = true; // Independent moving rows were confirmed beside the illustration.
+        if (!exact) witnessed = true; // Independent motion was verified in the article.
         panels = {*left, *right};
     }
     if (!witnessed && (!(supported || short_join) ||

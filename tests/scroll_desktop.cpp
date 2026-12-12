@@ -1587,6 +1587,8 @@ int main(int argc, char** argv) {
                 const scroll_fixture::WideningArticle page{right};
                 run_directory_steps(window, article, {x, y}, page,
                     right ? "Wider text by a right directory" : "Wider text by a left directory", page.crop);
+                run_directory_steps(window, article, {x, y}, scroll_fixture::RoundedArticle{right},
+                    right ? "Rounded text by a right directory" : "Rounded text by a left directory", page.crop);
             }
         } else if (argc == 2 && std::string_view(argv[1]) == "--bounded-directory") {
             for (bool card : {false, true}) for (bool mirrored : {false, true}) {
