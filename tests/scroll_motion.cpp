@@ -280,6 +280,46 @@ void directory_beside_blank_rows() {
               "keep all document rows behind the apparent header");
 }
 
+void labels_outside_crop() {
+    using namespace scroll_detail;
+    constexpr int w = 320, h = 520, step = 284, known = 52, wide = 78;
+    const Rect selected{0, 206, w, 310};
+    const auto page = test_texture(w, h + step);
+    const auto background = [](int x) { return 0xffeeeeeeu + static_cast<unsigned>(x); };
+    const auto view = [&](int offset, bool outside, int fault) {
+        auto image = page.crop({0, offset, w, offset + h});
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < wide; ++x) image.row(y)[x] = background(x);
+            if (y % 32 < 8) std::copy_n(page.row(y) + 7, known - 7, image.row(y) + 7);
+            if (outside && y >= 375 && y < 390)
+                std::copy_n(page.row(y) + known, wide - known, image.row(y) + known);
+        }
+        if (fault == 1 && offset) image.row(378)[known + 8] ^= 1u;
+        if (fault == 2) image.row(selected.top + 45)[known + 4] ^= 1u;
+        if (fault == 3 && offset) image.row(66)[w / 2] ^= 1u;
+        return image;
+    };
+    for (bool mirror : {true, false}) for (bool reverse : {true, false}) for (int fault : {0, 1, 2, 3}) {
+        auto a = view(reverse ? step : 0, true, fault);
+        auto b = view(reverse ? 0 : step, true, fault);
+        if (mirror) { a.flip_horizontal(); b.flip_horizontal(); }
+        const PanelInsets panels = mirror ? PanelInsets{0, known} : PanelInsets{known, 0};
+        const auto motion = measure_motion(a, b, selected);
+        check(motion.dy == (reverse ? -step : step), "the article independently verifies this jump");
+        const auto result = measured_travel({a, selected}, b, motion, panels, {});
+        if (fault) {
+            check(!result, "a changing label, selected ink or conflicting article pixel prevents widening a directory");
+            continue;
+        }
+        check(result && result->panels.left == panels.left && result->panels.right == panels.right,
+              "a wider off-crop label cannot resize a confirmed directory");
+        auto expected = view(0, false, 0).crop({0, selected.bottom, w, selected.top + step});
+        if (mirror) expected.flip_horizontal();
+        check(result->gap.bounds() == expected.bounds() && std::ranges::equal(result->gap.pixels(), expected.pixels()),
+              "the gap retains each column's background and no off-crop glyphs");
+    }
+}
+
 void animated_article() {
     constexpr int w = 384, h = 620, distance = 196;
     constexpr Rect crop{0, 260, w, 380}, video{48, 310, w - 16, 460};
@@ -667,6 +707,7 @@ void verify_scroll_motion() {
     bars_with_directories();
     button_across_directory();
     directory_beside_blank_rows();
+    labels_outside_crop();
     animated_article();
     animation_in_context();
     animation_across_join();

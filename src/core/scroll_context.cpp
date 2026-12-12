@@ -62,6 +62,29 @@ int stationary_width(const ContextRows& anchor, const ContextRows& incoming, int
     return limit;
 }
 
+// When a label is wider outside the crop, the gap between two selections
+// can contain strokes the user never selected. Only extend a known side
+// across columns that stayed fixed and are blank in both selected strips.
+int outside_labels(const ContextRows& a, const ContextRows& b, Rect body, int top, int bottom, int known, bool right) {
+    if (!known) return 0;
+    const int still = stationary_width(a, b, top, bottom, a.width() * 2 / 5, right);
+    int boundary = known, marked = 0;
+    for (int i = known; i < still; ++i) {
+        const int x = right ? a.width() - 1 - i : i;
+        const auto background = a.row(body.top)[x];
+        int y = body.top + 1;
+        while (y < body.bottom && a.row(y)[x] == background) ++y;
+        if (y < body.bottom) break;
+        for (y = top; y < bottom; ++y) {
+            if (a.row(y)[x] == background) continue;
+            ++marked;
+            boundary = i + 1;
+            break;
+        }
+    }
+    return marked >= 4 ? boundary : known;
+}
+
 // A stationary floating control can fill most of the crop, so its own
 // color would win a vote for the background. The complete strip has already
 // been compared in both frames. Require the same uninterrupted, solid margin
@@ -535,6 +558,23 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
         const auto right = fixed_directory(anchor, incoming, body, top, bottom, known.right, true, &background[1]);
         if (!left || !right || (*left + *right) * 2 >= w) return {};
         const bool exact = matches(*left, w - *right);
+        if (!exact && (known.left || known.right) && !fixed.top && !fixed.bottom &&
+            motion.spans_overlap && motion.spans_article) {
+            const int x0 = known.left ? outside_labels(anchor, incoming, body, top, bottom, known.left, false) : *left;
+            const int x1 = w - (known.right ? outside_labels(anchor, incoming, body, top, bottom, known.right, true) : *right);
+            if ((x0 > *left || x1 < w - *right) && (x1 - x0) * 2 > w && matches(x0, x1) &&
+                distinct_moving_rows(upper, lower, {x0, begin, x1, end}, distance)) {
+                auto gap = context_gap(anchor, incoming, body, dy, last);
+                const auto* fill = anchor.row(body.top);
+                for (int y = 0; y < gap.height(); ++y) {
+                    std::copy(fill + *left, fill + x0, gap.row(y) + *left);
+                    std::copy(fill + x1, fill + w - *right, gap.row(y) + x1);
+                }
+                ContextTravel travel{dy, {*left, *right}, std::move(gap), {}};
+                travel.background = background;
+                return travel;
+            }
+        }
         if (!exact) {
             if (!motion.spans_overlap || !motion.spans_article) return {};
             const auto patch = moving_illustration(upper, lower, {*left, begin, w - *right, end}, distance);
