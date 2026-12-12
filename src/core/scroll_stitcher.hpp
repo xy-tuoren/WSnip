@@ -37,6 +37,7 @@ public:
     bool undo();
     bool can_undo() const { return !undo_.empty(); }
     int position() const { return position_; }
+    int viewport_length() const { return height_ - fixed_.top - fixed_.bottom; }
     int content_length() const { return height_ + span_.last - span_.first; }
     std::optional<EdgeMark> edge_mark(ScrollEdge edge) const;
     bool confirm_edge(EdgeMark mark);

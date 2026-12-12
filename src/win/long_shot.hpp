@@ -88,6 +88,8 @@ private:
     std::optional<ScrollAutoPilot> auto_pilot_;
     AutoScrollEnd auto_end_{};
     ULONGLONG auto_time_{}, last_tick_{};
+    ScrollEdge target_edge_{ScrollEdge::End};
+    int viewport_length_{};
     int viewport_position_{};
     int content_length_{};
     std::optional<ScrollEdge> reached_edge_;

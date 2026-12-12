@@ -17,6 +17,7 @@ struct ScrollUpdate {
     ScrollStep step{ScrollStep::Unchanged};
     ScrollPreview preview;
     int position{}; // Last aligned source viewport, even when the preview thumbnail is hidden.
+    int viewport_length{};
     int content_length{}; // Appended length before adding any rows at the page ends.
     std::optional<ScrollEdge> reached_edge;
     bool can_undo{};

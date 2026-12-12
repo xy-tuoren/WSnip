@@ -10,8 +10,8 @@ constexpr uint64_t settle_ms = 250, quiet_ms = 180, max_settle_ms = 1200;
 constexpr uint64_t loss_settle_ms = 800, recovery_ms = 1500, idle_ms = 1500;
 }
 
-ScrollAutoPilot::ScrollAutoPilot(int viewport, int dpi, int position, bool reversed, int probe_count)
-    : viewport_(std::max(1, viewport)), probe_count_(std::max(1, probe_count)),
+ScrollAutoPilot::ScrollAutoPilot(int viewport, int dpi, int position, bool reversed, int probe_count, ScrollEdge target)
+    : target_(target), viewport_(std::max(1, viewport)), probe_count_(std::max(1, probe_count)),
       pixels_per_unit_(0.4 * std::max(96, dpi) / 96.0),
       position_(position), step_start_(position), reversed_(reversed) {
     begin_forward(units(0.25));
@@ -44,21 +44,22 @@ void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::option
         if (!lost_) { lost_ = true; settle(now); }
         return;
     }
+    if (growth == target_) recoveries_ = 0;
     if (position != position_) {
-        if (sent_ && !lost_ && (phase_ == Phase::Forward || phase_ == Phase::Settle))
+        if (sent_ && !lost_ && (phase_ == Phase::Forward || phase_ == Phase::Settle)) {
             forward_edge_ = position > position_ ? ScrollEdge::End : ScrollEdge::Start;
+            // Continuing through captured pixels may not extend the image for several steps.
+            if (!direction_confirmed_) {
+                direction_confirmed_ = true;
+                if (*forward_edge_ != target_) {
+                    reversed_ = !reversed_;
+                    settle(now);
+                }
+            }
+        }
         position_ = position;
         last_motion_ = now;
         moved_ = ever_moved_ = true;
-    }
-    // A revisit or a strip exposed by our recovery wheel is not evidence about a forward step.
-    if (growth && !direction_confirmed_ && sent_ && !lost_ &&
-        (phase_ == Phase::Forward || phase_ == Phase::Settle)) {
-        direction_confirmed_ = true;
-        if (*growth == ScrollEdge::Start) {
-            reversed_ = !reversed_;
-            settle(now); // Let any already delivered input settle before changing direction.
-        }
     }
     if (!lost_) return;
     lost_ = false;
@@ -67,7 +68,6 @@ void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::option
     // The next successful step measures actual travel again, including travel inside the existing image.
     if (phase_ == Phase::Back || phase_ == Phase::Await) {
         const auto shorter = whole_detents_ ? detent : std::max(1, sent_ / 2);
-        attempts_ = 0;
         begin_forward(shorter);
     } else {
         settle(now);
@@ -84,16 +84,20 @@ int ScrollAutoPilot::next(uint64_t now) {
         // Wait for a captured strip after a single probe. Several wheel messages
         // can move an inverted control farther back than the sampler has seen.
         if (!remaining_ || !direction_confirmed_) settle(now);
-        return reversed_ ? -delta : delta;
+        return forward(delta);
     }
     case Phase::Settle: {
         const auto elapsed = now - since_;
         if (lost_) {
             if (elapsed < loss_settle_ms) return 0; // A lazy-loaded page may align once its animation settles.
-            back_budget_ = whole_detents_ ? std::max(detent, (sent_ * 7 / 10 + detent / 2) / detent * detent)
-                                         : std::max(chunk(), sent_ * 7 / 10);
-            remaining_ = back_budget_;
-            attempts_ = 0;
+            // Don't oscillate indefinitely at a snap point. Only new content in
+            // the intended direction earns another pair of recovery attempts.
+            if (!sent_ || recoveries_ >= 2) { end_ = AutoScrollEnd::Lost; return 0; }
+            ++recoveries_;
+            const int unit = whole_detents_ ? detent : 1;
+            const int count = sent_ / unit;
+            remaining_ = std::max(1, (count * 7 + 5) / 10) * unit;
+            back_remaining_ = sent_ - remaining_;
             phase_ = Phase::Back;
             return 0;
         }
@@ -116,7 +120,7 @@ int ScrollAutoPilot::next(uint64_t now) {
                 idle_steps_ = 0;
                 begin_forward(units(0.25));
             } else if (idle_steps_ >= 2 && now - last_motion_ >= idle_ms) {
-                end_ = ever_moved_ ? AutoScrollEnd::Bottom : AutoScrollEnd::NoMovement;
+                end_ = ever_moved_ ? AutoScrollEnd::Edge : AutoScrollEnd::NoMovement;
             } else if (!ever_moved_) {
                 // Some Win32 controls discard each fractional WM_MOUSEWHEEL independently.
                 whole_detents_ = true;
@@ -131,12 +135,16 @@ int ScrollAutoPilot::next(uint64_t now) {
         const int delta = std::min(remaining_, chunk());
         remaining_ -= delta;
         if (!remaining_) { phase_ = Phase::Await; since_ = now; }
-        return reversed_ ? delta : -delta;
+        return -forward(delta);
     }
     case Phase::Await:
         if (now - since_ >= recovery_ms) {
-            if (++attempts_ == 2) end_ = AutoScrollEnd::Lost;
-            else { phase_ = Phase::Back; remaining_ = back_budget_; }
+            if (!back_remaining_) end_ = AutoScrollEnd::Lost;
+            else {
+                phase_ = Phase::Back;
+                remaining_ = back_remaining_;
+                back_remaining_ = 0;
+            }
         }
         return 0;
     }

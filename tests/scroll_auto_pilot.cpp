@@ -37,7 +37,7 @@ void replay(Page page) {
     if (page == Page::Still) {
         expect(ended == AutoScrollEnd::NoMovement && detents > 0, "Unscrollable control needs a full-detent trial");
     } else {
-        expect(ended == AutoScrollEnd::Bottom && confirmed == bottom, "Capture must reach the true end, including delayed content");
+        expect(ended == AutoScrollEnd::Edge && confirmed == bottom, "Capture must reach the true end, including delayed content");
         expect(largest_step < viewport, "Adaptive scrolling should retain an overlapping frame");
         if (page == Page::Detents) expect(detents > 1, "Controls that discard partial deltas need whole detents");
     }
@@ -62,7 +62,7 @@ void probe_panes(int scrollable_pane) {
             }
         }
         if (pilot.end() == AutoScrollEnd::None) continue;
-        expect(pilot.end() == AutoScrollEnd::Bottom && position == end, "Find the pane and stop at its end");
+        expect(pilot.end() == AutoScrollEnd::Edge && position == end, "Find the pane and stop at its end");
         for (int skipped = 0; skipped < scrollable_pane; ++skipped) {
             expect(fractional[skipped] == 1 && detents[skipped] == 1, "Try both styles of wheel input at each still pane");
         }
@@ -74,7 +74,9 @@ void probe_panes(int scrollable_pane) {
 
 void recover(bool realign, bool resume_while_settling) {
     ScrollAutoPilot pilot(480, 144, 600);
-    expect(pilot.next(0) > 0, "Start the first step");
+    const auto requested = pilot.next(0);
+    expect(requested > 0, "Start the first step");
+    int reversed = 0;
     pilot.observe(64, 600, true);
     uint64_t first_back = 0, last_back = 0;
     int bursts = 0;
@@ -86,6 +88,8 @@ void recover(bool realign, bool resume_while_settling) {
             return;
         }
         if (command < 0) {
+            reversed -= command;
+            expect(reversed <= requested, "Recovery must never exceed the lost forward step");
             expect(time >= 864, "Give transient content a chance to settle before reversing");
             if (!first_back || time - last_back > 100) ++bursts;
             if (!first_back) first_back = time;
@@ -96,7 +100,7 @@ void recover(bool realign, bool resume_while_settling) {
             return;
         }
         if (pilot.end() != AutoScrollEnd::None) {
-            expect(!realign && !resume_while_settling && bursts == 2 && pilot.end() == AutoScrollEnd::Lost,
+            expect(!realign && !resume_while_settling && bursts == 2 && reversed == requested && pilot.end() == AutoScrollEnd::Lost,
                    "Two unsuccessful reverse attempts must hand control back to the user");
             return;
         }
@@ -105,14 +109,62 @@ void recover(bool realign, bool resume_while_settling) {
     throw std::runtime_error("Recovery did not resolve");
 }
 
+void bounded_recovery() {
+    for (const auto target : {ScrollEdge::Start, ScrollEdge::End}) {
+        const int sign = target == ScrollEdge::Start ? -1 : 1;
+        ScrollAutoPilot pilot(320, 96, 0, false, 1, target);
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            const uint64_t start = attempt * 1000;
+            const auto sent = pilot.next(start);
+            expect(sent * sign > 0, "Keep the chosen direction through recovery");
+            pilot.observe(start + 32, 0, true);
+            pilot.next(start + 864);
+            if (attempt == 2) {
+                expect(pilot.end() == AutoScrollEnd::Lost && !pilot.next(start + 896),
+                       "Repeatedly rejoining at the same point must not loop forever");
+                break;
+            }
+            const auto back = pilot.next(start + 896);
+            expect(back * sign < 0 && std::abs(back) <= std::abs(sent), "Back up within the current step");
+            pilot.observe(start + 928, 0, false);
+        }
+    }
+
+    ScrollAutoPilot detent(320, 96, 0);
+    detent.next(0);
+    detent.next(300);
+    expect(detent.next(332) == 120, "Use one whole wheel detent");
+    detent.observe(364, 0, true);
+    detent.next(1200);
+    expect(detent.next(1232) == -120 && !detent.next(2800) && detent.end() == AutoScrollEnd::Lost,
+           "A single indivisible detent may only be returned once");
+}
+
+void toward_start() {
+    for (bool inverted : {false, true}) {
+        ScrollAutoPilot pilot(320, 96, 200, false, 1, ScrollEdge::Start);
+        int position = 200;
+        for (uint64_t now = 0; now < 12000 && pilot.end() == AutoScrollEnd::None; now += 32) {
+            const int delta = pilot.next(now);
+            if (!now) expect(delta < 0, "Default upward or leftward wheel after a manual prepend");
+            if (!delta) continue;
+            const auto next = std::max(0, position + (inverted ? -delta : delta));
+            if (next != position) pilot.observe(now, next, false);
+            position = next;
+        }
+        expect(position == 0 && pilot.reversed() == inverted && pilot.forward_edge() == ScrollEdge::Start &&
+               pilot.end() == AutoScrollEnd::Edge, "Distinguish intended motion from wheel inversion");
+    }
+}
+
 void wheel_direction() {
     ScrollAutoPilot pilot(320, 96, 0);
     pilot.observe(0, -15, false, ScrollEdge::Start); // A manual frame already in flight before Auto started.
     expect(!pilot.forward_edge() && !pilot.direction_confirmed() && pilot.next(32) > 0, "Wait for an actual forward wheel trial");
     expect(pilot.next(64) == 0 && pilot.next(80) == 0,
            "One unverified wheel is enough until the sampler can capture the turning point");
-    pilot.observe(88, -20, false); // Revisiting old rows cannot decide the direction.
-    expect(!pilot.direction_confirmed(), "Only a new strip identifies the growing edge");
+    pilot.observe(88, -20, false); // Auto restarted over previously captured rows.
+    expect(pilot.direction_confirmed() && pilot.reversed(), "Use the first measured displacement even on a revisit");
     pilot.observe(96, -30, false, ScrollEdge::Start);
     expect(pilot.forward_edge() == ScrollEdge::Start && pilot.direction_confirmed() && pilot.reversed(),
            "A first prepend records the real motion and reverses subsequent wheel input");
@@ -150,6 +202,8 @@ void verify_scroll_auto_pilot() {
     probe_panes(1);
     probe_panes(2);
     wheel_direction();
+    bounded_recovery();
+    toward_start();
     recover(true, false);
     recover(false, false);
     recover(false, true);

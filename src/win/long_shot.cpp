@@ -336,7 +336,13 @@ const wchar_t* LongShot::status() const {
     if (reached_edge_ && !auto_pilot_)
         return *reached_edge_ == ScrollEdge::Start ? prefs_.label(L"已滚动到顶部", L"Top of page") :
                                                     prefs_.label(L"已滚动到底部", L"End of page");
-    if (auto_end_ == AutoScrollEnd::Bottom) return prefs_.label(L"已到页面末端，可以完成截图。", L"End of page. Finish the capture.");
+    if (auto_end_ == AutoScrollEnd::Edge) {
+        if (axis_ == ScrollAxis::Horizontal)
+            return target_edge_ == ScrollEdge::Start ? prefs_.label(L"已到最左侧，可以完成截图。", L"Left edge. Finish the capture.") :
+                                                       prefs_.label(L"已到最右侧，可以完成截图。", L"Right edge. Finish the capture.");
+        return target_edge_ == ScrollEdge::Start ? prefs_.label(L"已到页面顶部，可以完成截图。", L"Top of page. Finish the capture.") :
+                                                   prefs_.label(L"已到页面末端，可以完成截图。", L"End of page. Finish the capture.");
+    }
     if (auto_end_ == AutoScrollEnd::NoMovement) return prefs_.label(L"页面没有滚动，可手动滚动。", L"Page did not scroll. Try scrolling manually.");
     if (auto_end_ == AutoScrollEnd::InputUnavailable) return prefs_.label(L"自动滚动已停止，可手动滚动。", L"Auto-scroll stopped. Continue manually.");
     if (auto_pilot_) return prefs_.label(L"正在自动滚动…", L"Auto-scrolling…");
@@ -380,11 +386,19 @@ void LongShot::sample_update() {
         close();
         return;
     }
+    if (manual_takeover_) stop_auto();
     if (update->step == ScrollStep::LostOverlap || update->position != viewport_position_ ||
         update->content_length != content_length_)
         auto_end_ = AutoScrollEnd::None;
     std::optional<ScrollEdge> growth;
     if (update->content_length > content_length_) growth = update->preview.last_extension;
+    if (!auto_pilot_ && !capture_failed_ && update->content_length >= content_length_ &&
+        (update->step == ScrollStep::Extended || update->step == ScrollStep::Revisited) &&
+        update->position != viewport_position_)
+        target_edge_ = update->position > viewport_position_ ? ScrollEdge::End : ScrollEdge::Start;
+    if (update->reached_edge && !auto_pilot_) target_edge_ = *update->reached_edge;
+    viewport_length_ = update->viewport_length;
+    if (auto_pilot_) auto_pilot_->set_viewport(viewport_length_);
     content_length_ = update->content_length;
     viewport_position_ = update->position;
     reached_edge_ = update->reached_edge;
@@ -417,6 +431,8 @@ void LongShot::act(Action action) {
         axis_ = axis_ == ScrollAxis::Vertical ? ScrollAxis::Horizontal : ScrollAxis::Vertical;
         layout_ = layout_long_shot(region_, work_, dpi_, axis_ == ScrollAxis::Horizontal);
         preview_ = {};
+        target_edge_ = ScrollEdge::End;
+        viewport_length_ = 0;
         viewport_position_ = 0;
         content_length_ = 0;
         reached_edge_.reset();
@@ -472,7 +488,7 @@ void LongShot::start_auto() {
         const bool reversed = hint.window == source_window_ && hint.process == process && hint.reversed;
         park_auto_cursor();
         const int probe_count = parked_cursor_ ? parked_cursor_->targets.count : 1;
-        auto_pilot_.emplace(horizontal ? region_.width() : region_.height(), dpi_, viewport_position_, reversed, probe_count);
+        auto_pilot_.emplace(viewport_length_, dpi_, viewport_position_, reversed, probe_count, target_edge_);
         auto_waiting_ = true;
     } else {
         stop_auto();
@@ -553,17 +569,17 @@ LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
     if (code == HC_ACTION && owner && (event == WM_MOUSEWHEEL || event == WM_MOUSEHWHEEL)) {
         const auto& mouse = *reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
         const bool horizontal = event == WM_MOUSEHWHEEL;
-        if (mouse.dwExtraInfo != automatic_wheel_tag && horizontal == (owner->axis_ == ScrollAxis::Horizontal) &&
-            owner->source_window_) {
-            const auto delta = GET_WHEEL_DELTA_WPARAM(mouse.mouseData);
-            if (owner->auto_pilot_ && (horizontal ? delta < 0 : delta > 0) &&
-                owner->region_.contains(point(mouse.pt)) && GetAncestor(GetForegroundWindow(), GA_ROOT) == owner->source_window_)
-                owner->manual_takeover_ = true; // Stop before the timer sends its next wheel.
+        const int delta = GET_WHEEL_DELTA_WPARAM(mouse.mouseData);
+        if (delta && mouse.dwExtraInfo != automatic_wheel_tag && owner->source_window_) {
             const auto target = WindowFromPoint(mouse.pt);
             if (GetAncestor(target, GA_ROOT) == owner->source_window_ || GetAncestor(target, GA_ROOTOWNER) == owner->source_window_) {
-                const bool unmodified = GetAsyncKeyState(VK_CONTROL) >= 0 && GetAsyncKeyState(VK_SHIFT) >= 0 &&
-                                             GetAsyncKeyState(VK_MENU) >= 0;
-                owner->sampler_.observe_wheel(horizontal ? -delta : delta, unmodified);
+                // Stop before the next timer tick. The original event still goes to the source.
+                if (owner->auto_pilot_) owner->manual_takeover_ = true;
+                if (horizontal == (owner->axis_ == ScrollAxis::Horizontal)) {
+                    const bool unmodified = GetAsyncKeyState(VK_CONTROL) >= 0 && GetAsyncKeyState(VK_SHIFT) >= 0 &&
+                                            GetAsyncKeyState(VK_MENU) >= 0;
+                    owner->sampler_.observe_wheel(horizontal ? -delta : delta, unmodified);
+                }
             }
         }
     }
@@ -616,9 +632,8 @@ void LongShot::auto_scroll() {
     const int delta = auto_pilot_->next(auto_time_);
     if (auto_pilot_->end() != AutoScrollEnd::None) {
         auto_end_ = auto_pilot_->end();
-        if (auto_end_ == AutoScrollEnd::Bottom) {
-            if (const auto edge = auto_pilot_->forward_edge()) sampler_.confirm_auto_edge(*edge, viewport_position_);
-        }
+        if (auto_end_ == AutoScrollEnd::Edge && auto_pilot_->forward_edge() == target_edge_)
+            sampler_.confirm_auto_edge(target_edge_, viewport_position_);
         stop_auto();
         update_labels();
         return;

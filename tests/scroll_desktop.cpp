@@ -748,14 +748,24 @@ void run_column_end(HWND window, Article& article, Point origin, bool left, bool
 }
 
 void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
-    // Exercise ignored gestures while the page still has room to move. At the end,
-    // Auto is allowed to stop during delayed input delivery on the test machine.
+    const auto manual = [&] { return FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Auto scroll") == automatic; };
+    const auto restart = [&] {
+        const int before = article.position;
+        SendMessageW(automatic, BM_CLICK, 0, 0);
+        require(await([&] { return !manual() && article.position > before; }, 1800),
+                "restart in the measured direction while there is still room to scroll");
+    };
     user_wheel(!article.horizontal, -WHEEL_DELTA);
-    require(await([&] { return article.wrong_axis == 1; }, 750), "the original window receives the cross-axis wheel");
-    const int full = article.full;
-    user_wheel(article.horizontal, WHEEL_DELTA);
-    require(await([&] { return article.full > full; }, 750), "the source receives a forward manual wheel");
-    require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "cross-axis and forward wheels leave Auto running");
+    require(await([&] { return article.wrong_axis == 1 && manual(); }, 1000),
+            "a cross-axis wheel reaches the original window and stops automatic input");
+    pump(240);
+    restart();
+    const int before = article.position;
+    user_wheel(article.horizontal, 24);
+    require(await([&] { return article.position >= before + 24 && manual(); }, 1000),
+            "a forward manual wheel also takes over and moves the source");
+    pump(240);
+    restart();
     require(await([&] { return article.position == article.scroll_end; }, 5000), "reach a stable viewport before takeover");
     pump(220); // Let the sampler publish the last strip while Auto is still active.
     require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "roll back before Auto finishes at the page end");
@@ -978,7 +988,7 @@ int main(int argc, char** argv) {
             run_fixed_bar_flings(window, article, {x, y});
         } else if (argc == 2 && std::string_view(argv[1]) == "--column-ends") {
             for (bool left : {false, true}) run_column_end(window, article, {x, y}, left, false);
-            run_column_end(window, article, {x, y}, false, true);
+            for (bool left : {false, true}) run_column_end(window, article, {x, y}, left, true);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
             for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted,
                                     PageEnd::Rebound, PageEnd::EarlyRebound})

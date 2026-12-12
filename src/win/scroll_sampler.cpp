@@ -323,6 +323,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             ScrollUpdate update;
             update.step = step;
             update.position = stitch.position();
+            update.viewport_length = stitch.viewport_length();
             update.content_length = stitch.content_length();
             update.reached_edge = stitch.reached_edge();
             update.preview = stitch.preview(spec.cross, spec.length);
