@@ -1,4 +1,5 @@
 #include "core/scroll_motion.hpp"
+#include "core/scroll_panels.hpp"
 
 #include <cstdlib>
 
@@ -373,6 +374,73 @@ std::optional<ContextTravel> past_outer_bar(const ContextView& previous, const C
     if (check.dy != motion.dy || !check.spans_overlap || !check.spans_article || !check.touches_selection ||
         !moving_article_sides(a, b, left, right, 0, dy)) return {};
     return ContextTravel{dy, panels, context_gap(prior, next, crop, dy, end), {}};
+}
+
+// A highlighted chapter can cover most of a short crop. Both previously
+// verified directories must still span the last selection. Look for their
+// original background over the full window before filling a missed strip.
+std::optional<ContextTravel> ScrollPanels::pinned_fling(const ContextView& previous, const ContextRows& incoming,
+                                                         const MotionEvidence& motion) const {
+    const auto& anchor = previous.image;
+    const auto crop = previous.selection;
+    if (!motion.dy || !motion.spans_article || *motion.dy <= 0 || crop.height() < 48) return {};
+    for (const auto& side : panels_) {
+        if (!side.anchor || side.first > previous.position || side.end < previous.position + crop.height()) return {};
+    }
+    const int verified = panels_[0].anchor->confirmed_header;
+    const bool paired = verified && verified == panels_[1].anchor->confirmed_header && motion.touches_selection &&
+                        crop.bottom - std::max(crop.top, verified) >= 48;
+    if (!paired && *motion.dy < crop.height()) return {};
+    const auto columns = insets(anchor.width(), previous.position, previous.position + crop.height());
+    const auto layout = stopped_header_match(anchor, incoming, columns, *motion.dy, true);
+    if (!layout) return {};
+    const int top = layout->overlap_top, h = anchor.height();
+    if (paired && top == verified) {
+        // The two directories were measured before and after they stopped.
+        // Reconfirm the same divider and all three article columns on every jump.
+        const auto exact = [&] {
+            const int right = anchor.width() - columns.right;
+            for (int y = top; y < h - *motion.dy; ++y) {
+                const auto* before = anchor.row(y + *motion.dy);
+                if (!std::equal(before + columns.left, before + right, incoming.row(y) + columns.left)) return false;
+            }
+            return true;
+        };
+        if (motion.spans_overlap || exact()) {
+            ContextTravel result{*motion.dy, columns, {}, Image(anchor.width(), *motion.dy)};
+            append_below_header(result.extension, 0, anchor, incoming, crop, top, *motion.dy);
+            return result;
+        }
+    }
+    if (top > crop.top || *motion.dy < crop.height()) return {};
+    if (!motion.spans_overlap && !motion.touches_selection) {
+        if (*motion.dy < crop.bottom || crop.top + *motion.dy < h) return {};
+        const auto body = [top](const ContextRows& image) {
+            return ContextRows(image.source, {0, image.top + top, image.width(), image.top + image.height()});
+        };
+        const auto checked = measure_motion(body(anchor), body(incoming), crop.offset(0, -top));
+        if (checked.dy != motion.dy || !checked.spans_overlap || !checked.spans_article) return {};
+    }
+    for (const auto& side : panels_) {
+        const auto& stored = *side.anchor;
+        const int count = std::min(static_cast<int>(stored.fill.size()), scrollbar_start(anchor.width()) - stored.x);
+        if (count < 16) return {};
+        int clear = 0, first = h, last = 0;
+        for (int y = top; y < h; ++y) {
+            const auto* row = anchor.row(y) + stored.x;
+            if (!std::equal(row, row + count, stored.fill.data()) ||
+                !std::equal(row, row + count, incoming.row(y) + stored.x)) continue;
+            first = std::min(first, y);
+            last = y;
+            ++clear;
+        }
+        // A footer or a long example can fill the lower directory.
+        // Require clear rows across half the panel or on both sides
+        // of the entire crop, with enough samples in either case.
+        const bool surrounds = first < crop.top && last >= crop.bottom;
+        if (clear * 8 < h - top || (!surrounds && (last - first) * 2 < h - top)) return {};
+    }
+    return ContextTravel{*motion.dy, columns, context_gap(anchor, incoming, crop, *motion.dy, h), {}};
 }
 
 } // namespace wsnip::scroll_detail

@@ -473,6 +473,70 @@ void verify_fling_past_outer_bar() {
     }
 }
 
+void verify_outside_directory_stroke() {
+    using namespace scroll_detail;
+    constexpr int w = 480, h = 480, x = 95, jump = 156;
+    constexpr Rect crop{0, 380, w, 460};
+    constexpr uint32_t paper = 0xfff7f4e8;
+    const auto text = scroll_fixture::wrapped_text(w, h + jump, 6781);
+    const auto menu = scroll_fixture::wrapped_text(80, h, 941);
+    for (bool right : {false, true}) for (int sign : {1, -1}) for (int fault : {0, 1, 2, 3, 4}) {
+        auto upper = text.crop({0, 0, w, h});
+        auto lower = text.crop({0, jump, w, h + jump});
+        for (auto* view : {&upper, &lower}) for (int y = 0; y < h; ++y) {
+            auto* row = view->row(y);
+            std::fill_n(row, x + 1, paper);
+            if (y % 24 < 12) std::copy_n(menu.row(y), 80, row);
+        }
+        // The article starts one column earlier just above the shared
+        // region. That narrow stroke will reach this crop on a later turn.
+        for (int y : {43, 44, 45}) {
+            upper.row(y)[x] = 0xfff3f0e4;
+            upper.row(y)[x + 1] = fault == 1 ? paper : 0xff333333;
+            lower.row(y)[x + 1] = paper;
+        }
+        if (fault == 2) upper.row(jump + 5)[x] ^= 1;
+        if (fault == 3) for (auto* view : {&upper, &lower}) view->row(crop.top + 5)[x] = 0xff333333;
+        if (fault == 4) upper.row(44)[x] = upper.row(45)[x] = paper;
+        if (right) { upper.flip_horizontal(); lower.flip_horizontal(); }
+        const auto& a = sign > 0 ? upper : lower;
+        const auto& b = sign > 0 ? lower : upper;
+        const auto motion = measure_motion(a, b, crop);
+        insist(motion.dy == sign * jump && motion.touches_selection && motion.spans_article && motion.spans_overlap,
+               "both parts of the article support the measured fling");
+        const auto travel = measured_travel({a, crop, 0}, b, motion, {}, {});
+        if (!travel || (right ? travel->panels.right : travel->panels.left) != x + (fault != 0))
+            throw std::runtime_error("preserve an independently verified stroke just outside the crop, case " +
+                                     std::to_string(fault) + ", width " +
+                                     std::to_string(travel ? (right ? travel->panels.right : travel->panels.left) : -1));
+        if (fault || sign > 0) continue;
+        // Scroll the same narrow lettering into the crop. Check the
+        // planner's result at the export and preview boundaries too.
+        constexpr int second = 340;
+        auto earlier = scroll_fixture::wrapped_text(w, h, 901);
+        if (right) earlier.flip_horizontal();
+        for (int y = 0; y < h; ++y) {
+            if (y >= second) std::copy_n(upper.row(y - second), w, earlier.row(y));
+            const int edge = right ? w - x : 0;
+            std::copy_n(upper.row(y) + edge, x, earlier.row(y) + edge);
+        }
+        ScrollStitcher stitch;
+        stitch.ingest_capture(lower, crop);
+        insist(stitch.ingest_capture(upper, crop) == ScrollStep::Extended, "join across the empty directory margin");
+        const auto prior = stitch.finish();
+        insist(stitch.ingest_capture(earlier, crop) == ScrollStep::Extended && stitch.position() == -jump - second,
+               "move the visible edge of an antialiased letter into the selected strip");
+        const auto visible = right ? w - 1 - x : x;
+        const auto output = stitch.finish();
+        const auto preview = stitch.preview(w, crop.height() + jump + second);
+        for (int y : {3, 4, 5})
+            insist(output.row(y)[visible] == 0xfff3f0e4 && preview.image.row(y)[visible] == 0xfff3f0e4,
+                   "never cover a newly visible article stroke with the menu background");
+        insist(stitch.undo() && std::ranges::equal(prior.pixels(), stitch.finish().pixels()),
+               "undo to the original directory and visible article");
+    }
+}
+
 void verify_long_rebound() {
     using Check = ScrollStitcher::EdgeCheck;
     constexpr int w = 144, h = 420;
@@ -677,4 +741,5 @@ void verify_scroll_navigation() {
     verify_late_footer();
     verify_full_window_edges();
     verify_long_rebound();
+    verify_outside_directory_stroke();
 }

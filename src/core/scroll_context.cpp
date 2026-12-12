@@ -62,6 +62,40 @@ int stationary_width(const ContextRows& anchor, const ContextRows& incoming, int
     return limit;
 }
 
+// A wide fling can expose a stroke on what looked like the inner padding
+// of a directory. Narrow only the first estimate. The entire band beside
+// the selected rows must be plain, and the new edge must continue into
+// visible article ink at a verified translation elsewhere in the window.
+int article_boundary(const ContextRows& a, const ContextRows& b, int top, int bottom, int dy,
+                     int width, bool right) {
+    const int w = a.width(), h = a.height();
+    const int still = stationary_width(a, b, 0, h, width, right);
+    if (still < 16 || still == width || width - still > w / 16) return width;
+    const int x = right ? w - 1 - still : still;
+    const int next = right ? x - 1 : x + 1;
+    const int from = right ? w - width : x;
+    const int end = from + width - still;
+    const auto paper = a.row(top)[x];
+    int strokes = 0;
+    const auto& earlier = dy > 0 ? a : b;
+    const auto& later = dy > 0 ? b : a;
+    for (int y = 0; y < h; ++y) {
+        const auto* row = a.row(y);
+        const auto* other = b.row(y);
+        if (y >= top && y < bottom) {
+            for (int i = from; i < end; ++i) if (row[i] != paper) return width;
+        } else if (row[x] != other[x] && row[next] != other[next] &&
+                   ((row[x] != paper && row[next] != paper) || (other[x] != paper && other[next] != paper))) {
+            ++strokes;
+        }
+        if (y < std::abs(dy)) continue;
+        const auto* upper = earlier.row(y);
+        const auto* lower = later.row(y - std::abs(dy));
+        if (upper[next] != lower[next] || !std::equal(upper + from, upper + end, lower + from)) return width;
+    }
+    return strokes >= 2 ? still : width;
+}
+
 // A stationary floating control can fill most of the crop, so its own
 // color would win a vote for the background. The complete strip has already
 // been compared in both frames. Require the same uninterrupted, solid margin
@@ -468,73 +502,6 @@ std::optional<ContextTravel> verified_margin_travel(const ContextView& previous,
     return ContextTravel{*motion.dy, {}, context_gap(anchor, incoming, crop, *motion.dy, anchor.height()), {}};
 }
 
-// A highlighted chapter can cover most of a short crop. Both previously
-// verified directories must still span the last selection. Look for their
-// original background over the full window before filling a missed strip.
-std::optional<ContextTravel> ScrollPanels::pinned_fling(const ContextView& previous, const ContextRows& incoming,
-                                                         const MotionEvidence& motion) const {
-    const auto& anchor = previous.image;
-    const auto crop = previous.selection;
-    if (!motion.dy || !motion.spans_article || *motion.dy <= 0 || crop.height() < 48) return {};
-    for (const auto& side : panels_) {
-        if (!side.anchor || side.first > previous.position || side.end < previous.position + crop.height()) return {};
-    }
-    const int verified = panels_[0].anchor->confirmed_header;
-    const bool paired = verified && verified == panels_[1].anchor->confirmed_header && motion.touches_selection &&
-                        crop.bottom - std::max(crop.top, verified) >= 48;
-    if (!paired && *motion.dy < crop.height()) return {};
-    const auto columns = insets(anchor.width(), previous.position, previous.position + crop.height());
-    const auto layout = stopped_header_match(anchor, incoming, columns, *motion.dy, true);
-    if (!layout) return {};
-    const int top = layout->overlap_top, h = anchor.height();
-    if (paired && top == verified) {
-        // The two directories were measured before and after they stopped.
-        // Reconfirm the same divider and all three article columns on every jump.
-        const auto exact = [&] {
-            const int right = anchor.width() - columns.right;
-            for (int y = top; y < h - *motion.dy; ++y) {
-                const auto* before = anchor.row(y + *motion.dy);
-                if (!std::equal(before + columns.left, before + right, incoming.row(y) + columns.left)) return false;
-            }
-            return true;
-        };
-        if (motion.spans_overlap || exact()) {
-            ContextTravel result{*motion.dy, columns, {}, Image(anchor.width(), *motion.dy)};
-            append_below_header(result.extension, 0, anchor, incoming, crop, top, *motion.dy);
-            return result;
-        }
-    }
-    if (top > crop.top || *motion.dy < crop.height()) return {};
-    if (!motion.spans_overlap && !motion.touches_selection) {
-        if (*motion.dy < crop.bottom || crop.top + *motion.dy < h) return {};
-        const auto body = [top](const ContextRows& image) {
-            return ContextRows(image.source, {0, image.top + top, image.width(), image.top + image.height()});
-        };
-        const auto checked = measure_motion(body(anchor), body(incoming), crop.offset(0, -top));
-        if (checked.dy != motion.dy || !checked.spans_overlap || !checked.spans_article) return {};
-    }
-    for (const auto& side : panels_) {
-        const auto& stored = *side.anchor;
-        const int count = std::min(static_cast<int>(stored.fill.size()), scrollbar_start(anchor.width()) - stored.x);
-        if (count < 16) return {};
-        int clear = 0, first = h, last = 0;
-        for (int y = top; y < h; ++y) {
-            const auto* row = anchor.row(y) + stored.x;
-            if (!std::equal(row, row + count, stored.fill.data()) ||
-                !std::equal(row, row + count, incoming.row(y) + stored.x)) continue;
-            first = std::min(first, y);
-            last = y;
-            ++clear;
-        }
-        // A footer or a long example can fill the lower directory.
-        // Require clear rows across half the panel or on both sides
-        // of the entire crop, with enough samples in either case.
-        const bool surrounds = first < crop.top && last >= crop.bottom;
-        if (clear * 8 < h - top || (!surrounds && (last - first) * 2 < h - top)) return {};
-    }
-    return ContextTravel{*motion.dy, columns, context_gap(anchor, incoming, crop, *motion.dy, h), {}};
-}
-
 // The narrow crop may contain only a few strokes and a long stretch of
 // whitespace. A window-wide candidate still has to match every shared
 // pixel across the two selections and the gap. A wider field can also
@@ -614,6 +581,9 @@ std::optional<ContextTravel> measured_travel(const ContextView& previous, const 
         const auto side = [&](int known_width, bool right_side) -> std::optional<int> {
             auto width = fixed_directory(anchor, incoming, body, top, bottom, known_width, right_side,
                                          {.background = &background[right_side ? 1 : 0]});
+            if (width && *width && !known.left && !known.right && !first && last == h && !fixed.top && !fixed.bottom &&
+                distance >= body.height() && motion.spans_overlap && motion.spans_article && motion.touches_selection)
+                return article_boundary(anchor, incoming, top, bottom, dy, *width, right_side);
             if (width || !known_width || known_width > w * 2 / 5 || !motion.spans_overlap || !motion.spans_article)
                 return width;
             const int x = right_side ? w - known_width : 0;
