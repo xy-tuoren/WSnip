@@ -26,6 +26,7 @@
 #include <array>
 #include <cmath>
 #include <shlobj.h>
+#include <dwmapi.h>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -823,7 +824,8 @@ void semantic_control_probe(bool show_fixture) {
     if (show_fixture) {
         check(SetWindowPos(parent, HWND_TOPMOST, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE),
               "Show the UI Automation fixture without changing focus");
-        UpdateWindow(parent);
+        RedrawWindow(parent, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        DwmFlush();
     }
     RECT window_bounds{}, button_bounds{};
     check(GetWindowRect(parent, &window_bounds) && GetWindowRect(button, &button_bounds), "Read fixture geometry");
@@ -849,7 +851,11 @@ void semantic_control_probe(bool show_fixture) {
         }
         throw std::runtime_error("Timed out waiting for the background control probe");
     };
-    const auto hit = query(handle_point(rect(button_bounds), Handle::None));
+    const auto point = handle_point(rect(button_bounds), Handle::None);
+    if (show_fixture) {
+        check(WindowFromPoint({point.x, point.y}) == button, "The visible button receives hit tests on this desktop");
+    }
+    const auto hit = query(point);
     if (show_fixture) {
         if (hit != rect(button_bounds))
             std::cerr << "UI Automation bounds: " << hit.left << ',' << hit.top << ',' << hit.right << ',' << hit.bottom

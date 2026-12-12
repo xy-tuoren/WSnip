@@ -152,10 +152,13 @@ float fixture_sdr_white(HMONITOR monitor, Rect bounds, Point white_patch) {
     const Rect sample{white_patch.x, white_patch.y, white_patch.x + 1, white_patch.y + 1};
     Image measured(1, 1);
     const auto started = GetTickCount64();
-    if (!capture_hdr_display({monitor, bounds, reference}, sample, measured, started + 450)) {
+    // This SDR-only calibration is the first use of the graphics provider on a clean desktop.
+    // The crop and all 30 timed captures below still have the application's 450 ms budget.
+    if (!capture_hdr_display({monitor, bounds, reference}, sample, measured, started + 1500)) {
         std::fprintf(stderr, "Could not capture the FP16 reference patch after %llu ms\n", GetTickCount64() - started);
         return 0;
     }
+    std::printf("Cold FP16 white calibration in %llu ms\n", GetTickCount64() - started);
     const auto pixel = measured.row(0)[0];
     const auto channel = pixel & 0xff;
     if (channel == 0 || channel == 255 || pixel != (0xff000000u | channel * 0x010101u)) {

@@ -349,6 +349,8 @@ Windows 10 x64 通过诊断日志的两次轮转、最近 120 条事件和非法
 
 `ce1c855` 的 Windows 11 ARM64 前台复测通过 21/23 项，诊断报告复制、划词复制、长截图均已通过。控件探测返回空边界，SDR 桌面上强制走 FP16 的参考白点采集超时。[ARM64 复测](https://github.com/xy-tuoren/WSnip/actions/runs/48949994465)
 
+前台测试先绘制窗口及其子控件，确认原生点击位置命中按钮，再对比 UI Automation 返回的边界。仅在 SDR 设备上校准白点时允许图形服务首次启动用时 1.5 秒并单独报告耗时。应用、实际裁切及随后 30 次整屏采集仍使用 450 毫秒上限。
+
 ### Windows 11 x64 虚拟机前台回归
 
 Windows 11 Enterprise Evaluation x64（26300）上的虚拟机前台测试使用提交 `2dbdee2` 的产品代码，22 项通过 19 项。独立窗口连抓 100 次，进程句柄保持 142，GDI 和 USER 句柄各保持 10。耗时中位数 269 ms，P95 为 331 ms。FP16 窗口颜色以及普通屏幕抓图通过像素校验。[x64 前台结果](https://github.com/xy-tuoren/WSnip/actions/runs/48901641766)
