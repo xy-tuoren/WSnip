@@ -1,7 +1,6 @@
 #include <windows.h>
 
 #include <cstdio>
-#include <iterator>
 #include <string>
 #include <string_view>
 
@@ -58,10 +57,7 @@ int failure(const char* action) {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc < 2) return 2;
-    wchar_t hosted[16]{};
-    if (GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT", hosted, std::size(hosted)) != 13 ||
-        std::wstring_view(hosted) != L"github-hosted") return 3;
+    if (argc < 3 || std::wstring_view(argv[1]) != L"--test-desktop") return 2;
     const auto station = object_name(GetProcessWindowStation());
     const auto thread_desktop = object_name(GetThreadDesktop(GetCurrentThreadId()));
     const Desktop original{OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS | DESKTOP_SWITCHDESKTOP)};
@@ -92,8 +88,8 @@ int wmain(int argc, wchar_t** argv) {
         return failure("Guard the lifetime of the test processes");
 
     auto desktop = station + L"\\" + name;
-    auto command = quote_argument(argv[1]);
-    for (int i = 2; i < argc; ++i) {
+    auto command = quote_argument(argv[2]);
+    for (int i = 3; i < argc; ++i) {
         command += L' ';
         command += quote_argument(argv[i]);
     }
@@ -109,7 +105,7 @@ int wmain(int argc, wchar_t** argv) {
     std::fflush(stdout);
 
     PROCESS_INFORMATION proc{};
-    if (!CreateProcessW(argv[1], command.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW,
+    if (!CreateProcessW(argv[2], command.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW,
                         nullptr, nullptr, &startup, &proc)) return failure("Start the foreground tests");
     const Handle process{proc.hProcess}, thread{proc.hThread};
     if (!AssignProcessToJobObject(job.value, process.value)) {
