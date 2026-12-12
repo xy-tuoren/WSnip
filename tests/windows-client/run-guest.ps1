@@ -56,6 +56,12 @@ try {
     Get-CimInstance Win32_VideoController | ForEach-Object {
         Write-Report "Display adapter=$($_.Name) driver=$($_.DriverVersion) mode=$($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)"
     }
+    if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'boot-baseline')) {
+        Write-Report 'Begin WSnipClientBootBaseline'
+        while ([Environment]::TickCount -lt 300000) { Start-Sleep -Seconds 1 }
+        Write-Report "Boot baseline passed at $([Environment]::TickCount) ms without running WSnip"
+        Write-Report 'Exit WSnipClientBootBaseline 0'
+    }
     $work = 'C:\wsnip-client'
     New-Item -ItemType Directory $work -Force | Out-Null
     Copy-Item -Path "$PSScriptRoot\*" -Destination $work -Force

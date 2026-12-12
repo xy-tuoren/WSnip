@@ -20,6 +20,9 @@ curl --fail --silent --show-error --location --retry 2 --max-time 780 \
 sha256sum "$vm_dir/windows.iso" | cut -d ' ' -f 1 > "$report_dir/evaluation-iso.sha256"
 cp -a "$payload_dir/." "$vm_dir/answer/wsnip-client"
 cp -- "$fixture_dir/start-guest.cmd" "$fixture_dir/run-guest.ps1" "$vm_dir/answer/wsnip-client"
+if [[ ${WSNIP_BOOT_BASELINE:-false} == true ]]; then
+    touch "$vm_dir/answer/wsnip-client/boot-baseline"
+fi
 password="Qa7-$(openssl rand -hex 12)"
 sed "s/GUEST_PASSWORD/$password/g" "$fixture_dir/unattend.xml" > "$vm_dir/answer/autounattend.xml"
 xorriso -as mkisofs -quiet -iso-level 3 -J -r -V WSNIP_QA -o "$vm_dir/answer.iso" "$vm_dir/answer"

@@ -1,6 +1,11 @@
 name: Windows 11 x64 client desktop
 on:
   workflow_dispatch:
+    inputs:
+      boot_baseline:
+        description: Let the guest reach five minutes of uptime before starting WSnip
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -58,6 +63,8 @@ jobs:
           path: payload
       - name: Run the foreground tests in Windows 11 Enterprise Evaluation x64
         shell: bash
+        env:
+          WSNIP_BOOT_BASELINE: ${{ inputs.boot_baseline }}
         run: bash tests/windows-client/run-vm.sh "$PWD/payload" "$PWD/client-report"
       - uses: actions/upload-artifact@v4
         if: always()
