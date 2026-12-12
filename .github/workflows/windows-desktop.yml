@@ -25,9 +25,9 @@ jobs:
           if (-not $vs) { throw 'Visual Studio 2026 was not found' }
           $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
           Split-Path $cmake >> $env:GITHUB_PATH
-          & $cmake -S . -B build -G 'Visual Studio 18 2026' -A ARM64 -DCMAKE_CXX_FLAGS=/MP
+          & $cmake -S . -B build -G 'Visual Studio 18 2026' -A ARM64
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure WSnip.' }
-          & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64 -DCMAKE_CXX_FLAGS=/MP
+          & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure the foreground test launcher.' }
       - name: Build WSnip, tests, and the foreground launcher
         shell: pwsh
