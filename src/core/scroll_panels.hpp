@@ -112,7 +112,7 @@ public:
 private:
     static void extend_side(Panel& panel, const Image& previous, const Image& current, Margins fixed,
                             const std::optional<PanelGap>& gap, int previous_position, int position,
-                            Rect old_body, Rect body);
+                            Rect old_body, Rect body, const std::map<int, Image>& strips);
     static void remember_head(Panel& panel, const Image& previous, const Image& current, Rect area, int top,
                               std::span<const uint32_t> below, int covered = 0);
 

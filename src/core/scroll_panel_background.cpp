@@ -72,6 +72,106 @@ std::optional<uint32_t> common_paper(const Image& image, Rect area) {
     return paper;
 }
 
+// A button can extend a little past the fixed toolbar into the new
+// column. Its opaque pixels must still be in the first viewport and its
+// antialiased rim can only combine those colors with earlier text.
+struct MenuButton {
+    int reproduced{}, blended{};
+    Rect bounds{};
+
+    bool accept(const uint32_t* first, const uint32_t* now, uint32_t old, uint32_t paper,
+                int border, int x, int y) {
+        if (same_color(first[border], paper) || !same_color(first[border], now[border]) ||
+            ((first[x] ^ now[x]) & 0xff000000u) || ((old ^ now[x]) & 0xff000000u)) return false;
+        for (int i = x; i != border; i += x < border ? 1 : -1)
+            if (same_color(first[i], paper)) return false;
+        bounds = unite(bounds, {x, y, x + 1, y + 1});
+        if (same_color(first[x], now[x])) { ++reproduced; return true; }
+        for (int bit : {0, 8, 16}) {
+            const auto channel = [bit](uint32_t p) { return static_cast<int>((p >> bit) & 255u); };
+            const int lo = std::min(channel(old), channel(first[x]));
+            const int hi = std::max(channel(old), channel(first[x]));
+            if (channel(now[x]) < lo - 5 || channel(now[x]) > hi + 5) return false;
+        }
+        ++blended;
+        return true;
+    }
+    bool verified(int height) const {
+        return bounds.empty() || (bounds.height() >= 8 && bounds.height() <= height / 4 &&
+                                  reproduced >= std::max(16, blended * 8));
+    }
+};
+
+// A column may settle after sliding a few pixels opposite the document.
+// In that case the last strip already holds a second copy of its links.
+// Recover only one strip, and only if every new row has an older source.
+int repeated_menu_tail(const std::map<int, Image>& strips, const Image& menu, Rect area,
+                       int edge, bool right, uint32_t paper) {
+    const int h = menu.height(), w = menu.width();
+    if (h > ContextKeyCache::max_rows || area.top || area.bottom != h || area.width() < 48 ||
+        area.left < 1 || area.right >= w || strips.empty() || strips.begin()->first != 0) return 0;
+    const auto& first = strips.begin()->second;
+    auto recent = strips.lower_bound(edge);
+    if (recent == strips.begin() || first.height() != h || first.width() != w) return 0;
+    --recent;
+    const int added = edge - recent->first;
+    if (added < std::max(32, h / 20) || added > h / 3 || added != recent->second.height() ||
+        recent->second.width() != w || recent->first < h) return 0;
+    const int start = h - added;
+    const int limit = std::min(h / 10, added / 2);
+    const int origin = recent->first - h;
+    const auto earlier = [&](int y) -> const uint32_t* {
+        const int row = origin + y;
+        const auto it = std::prev(strips.upper_bound(row));
+        return it->second.width() == w && row - it->first < it->second.height()
+            ? it->second.row(row - it->first) : nullptr;
+    };
+    const int fringe = std::min(24, area.width() / 12);
+    const int left = area.left + (right ? 0 : fringe), end = area.right - (right ? fringe : 0);
+    const auto has_ink = [&](const uint32_t* row) {
+        int count = 0;
+        for (int x = left; x < end; ++x)
+            if (!same_color(row[x], paper) && ++count >= 4) return true;
+        return false;
+    };
+    // Match the onset of a separate group of links below a blank gap.
+    int before = -1, after = -1;
+    for (int y = start - limit; y < h; ++y) {
+        const auto* old = earlier(y);
+        if (!old) return 0;
+        if (before < 0 && has_ink(old)) before = y;
+        if (after < 0 && has_ink(menu.row(y))) after = y;
+        if (before >= 0 && after >= 0) break;
+    }
+    const int shift = after - before;
+    if (before < start - limit + 4 || after < start + 4 || shift <= 0 || shift > limit) return 0;
+
+    int heading = 0, links = 0;
+    MenuButton button;
+    for (int y = h / 3; y < h; ++y) {
+        const auto* old = earlier(y - shift);
+        const auto* now = menu.row(y);
+        if (!old) return 0;
+        if (y >= start) {
+            if (!std::equal(now + area.left, now + area.right, recent->second.row(y - start) + area.left)) return 0;
+            links += has_ink(now);
+        } else if (has_ink(now)) {
+            const auto* aligned = earlier(y + added);
+            if (!aligned) return 0;
+            int different = 0;
+            for (int x = left; x < end; ++x) different += !same_color(aligned[x], now[x]);
+            heading += different >= 4;
+        }
+        for (int x = area.left; x < area.right; ++x) {
+            if (same_color(old[x], now[x])) continue;
+            if (x >= left && x < end) return 0;
+            const int border = right ? area.right : area.left - 1;
+            if (!button.accept(first.row(y), now, old[x], paper, border, x, y)) return 0;
+        }
+    }
+    return heading >= 12 && links >= 12 && button.verified(h) ? added : 0;
+}
+
 constexpr int minimum_stroke_rows = 16;
 
 // A thin antialiased stem can cover exactly half a short crop. At a
@@ -146,7 +246,7 @@ bool ScrollPanels::retains_button(const Image& previous, const Image& current, i
 
 void ScrollPanels::extend_side(Panel& panel, const Image& previous, const Image& current, Margins fixed,
                                const std::optional<PanelGap>& gap, int previous_position, int position,
-                               Rect old_body, Rect body) {
+                               Rect old_body, Rect body, const std::map<int, Image>& strips) {
     const auto& anchor = *panel.anchor;
     const int step = position - previous_position;
     const int bottom = current.height() - fixed.bottom;
@@ -181,6 +281,8 @@ void ScrollPanels::extend_side(Panel& panel, const Image& previous, const Image&
         if (!paper) return;
         auto fill = std::make_shared<const std::vector<uint32_t>>(area.width(), *paper);
         extra = {{area.left, edge, area.right, edge}, step, std::move(fill), column_signature(current, area)};
+        if (down && !anchor.top && !old_body.top)
+            extra.area.top -= repeated_menu_tail(strips, previous, area, edge, right, *paper);
     } else if (extra.step && extra.step != step) extra.step = 0;
     if (down) extra.area.bottom = body.bottom;
     else extra.area.top = body.top;

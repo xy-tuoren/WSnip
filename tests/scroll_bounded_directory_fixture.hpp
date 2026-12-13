@@ -105,6 +105,50 @@ private:
     }
 };
 
+// The links settle ten pixels lower on screen while the article advances.
+// If even one link changes color the new strip must remain available.
+struct DriftingMenuPage {
+    static constexpr int width = 360, height = 264, start = 0, end = 602, edge = 301;
+    static constexpr int stop = 146, settled = 210, pending = 266, drift = 10, links = 238;
+    static constexpr uint32_t paper = 0xfff7f4e8u;
+    static constexpr std::array offsets{start, 69, stop, settled, pending, 341, 380, 453, 510, end};
+    bool mirrored;
+    bool changed;
+    wsnip::Image text = article(width, height + end, 843);
+
+    wsnip::Image frame(int pos) const { return draw(pos, height); }
+    wsnip::Image expected(int, int last) const { return draw(0, height + last); }
+private:
+    wsnip::Image draw(int pos, int size) const {
+        auto result = text.crop({0, pos, width, pos + size});
+        const bool live = size == height;
+        const int menu = pos > stop ? stop - drift : pos;
+        for (int y = 0; y < size; ++y) {
+            auto* row = result.row(y);
+            const bool waiting = !live && size == height + pending;
+            // Until the second, different step, both unconfirmed strips
+            // remain visible. A changed link keeps the first of them.
+            const bool keep_change = !live && y >= height + stop &&
+                (waiting || (changed && y < height + settled));
+            const int source = y < height + settled ? settled : pending;
+            const int line = keep_change ? y - (source - stop + drift) : menu + y;
+            std::fill(row + links, row + width, paper);
+            if (y < height) std::copy_n(text.row(y) + edge, width - edge, row + edge);
+            std::copy_n(text.row(line) + links, edge - links, row + links);
+            if (line >= 310) {
+                std::fill(row + links, row + edge, paper);
+                if ((line >= 355 && line < 365) || (line >= 375 && line < 386)) {
+                    for (int x = links + 6; x < edge - 6; ++x)
+                        if ((x + line / 3) % 11 < 6) row[x] = 0xff424446u + static_cast<uint32_t>(line);
+                }
+            }
+            if (changed && (pos > stop || keep_change) && line == 377) row[266] = 0xffca2125;
+        }
+        if (mirrored) result.flip_horizontal();
+        return result;
+    }
+};
+
 // A horizontal gradient scrolls behind an otherwise stationary toolbar.
 // The left and right blank gaps expose its original raster on every row.
 struct ShadedDirectoryPage {

@@ -1823,6 +1823,11 @@ int main(int argc, char** argv) {
                     mirrored ? "Button across the left menu edge" : "Button across the right menu edge");
             }
         } else if (argc == 2 && std::string_view(argv[1]) == "--bounded-directory") {
+            for (bool changed : {false, true}) {
+                const scroll_fixture::DriftingMenuPage links{changed, changed};
+                run_directory_steps(window, article, {x, y + 96}, links,
+                    changed ? "Changed links after menu movement" : "Repeated links after menu movement");
+            }
             for (bool card : {false, true}) for (bool mirrored : {false, true}) {
                 const char* label = mirrored ? (card ? "Right boundary and left card" : "Right boundary")
                                              : (card ? "Left boundary and right card" : "Left boundary");

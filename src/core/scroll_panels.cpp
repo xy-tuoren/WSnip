@@ -530,7 +530,7 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
             const bool before = prepended && panel.first <= old_body.top;
             const bool after = body.bottom > old_body.bottom && panel.end >= old_body.bottom;
             if (!before && !after) continue;
-            extend_side(panel, previous.image, current.image, fixed, gaps[side], previous_position, position, old_body, body);
+            extend_side(panel, previous.image, current.image, fixed, gaps[side], previous_position, position, old_body, body, strips);
             const int old_edge = before ? old_body.top : old_body.bottom;
             const int new_edge = before ? body.top : body.bottom;
             const auto& anchor = *panel.anchor;

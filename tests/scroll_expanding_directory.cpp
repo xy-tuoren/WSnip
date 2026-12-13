@@ -150,6 +150,49 @@ void button_boundary() {
         throw std::runtime_error("Independent article and directory controls do not span the boundary");
 }
 
+void links_under_button() {
+    using namespace scroll_detail;
+    using Menu = scroll_fixture::DriftingMenuPage;
+    const Menu page{false, false};
+    const auto view = [&](int pos) {
+        auto frame = page.frame(pos);
+        for (int y = 198; y < 220; ++y) {
+            std::fill_n(frame.row(y) + Menu::edge - 4, 18, 0xff2973ccu);
+            if (pos >= Menu::settled && y == 211) frame.row(y)[Menu::edge - 4] = 0xff76abdfu;
+        }
+        return frame;
+    };
+    const auto body = [](int pos) { return Rect{0, 0, Menu::width, Menu::height + pos}; };
+    const auto strip = [&](int pos, int last) {
+        return view(pos).crop({0, Menu::height + last - pos, Menu::width, Menu::height});
+    };
+    // Earlier rows outside the first screen have already been repaired
+    // from neighboring frames, leaving a single copy of the button.
+    const auto clean = page.expected(0, Menu::stop);
+    const Rect lower{0, Menu::height, Menu::width, Menu::height + Menu::stop};
+    enum class Case { Connected, BrokenRim, ChangedStrip, MissingHistory };
+    for (auto variant : {Case::Connected, Case::BrokenRim, Case::ChangedStrip, Case::MissingHistory}) {
+        std::map<int, Image> strips{{0, view(0)}, {lower.top, clean.crop(lower)},
+                                    {lower.bottom, strip(Menu::settled, Menu::stop)}};
+        if (variant == Case::BrokenRim) strips.at(0).row(206)[Menu::edge - 2] = Menu::paper;
+        if (variant == Case::ChangedStrip) strips.at(lower.bottom).row(32)[Menu::links + 12] ^= 0x00110011u;
+        if (variant == Case::MissingHistory) strips.erase(lower.top);
+        ScrollPanels panels;
+        int before = 0;
+        for (const int pos : {69, Menu::stop, Menu::settled, Menu::pending, 341}) {
+            PanelGaps gaps{};
+            const int x = pos > Menu::settled ? Menu::links : Menu::edge;
+            if (pos != Menu::settled) gaps[1] = PanelGap{x, x};
+            panels.observe(Frame(view(before)), Frame(view(pos)), {}, gaps, before, pos, body(before), body(pos), strips, {});
+            before = pos;
+        }
+        const auto rows = panels.rows(lower.bottom + 32, 0);
+        const bool removed = !rows[3].pixels.empty();
+        if (removed != (variant == Case::Connected))
+            throw std::runtime_error("Remove duplicate links only behind a confirmed button and with full history");
+    }
+}
+
 void reject_disputed_background() {
     using namespace scroll_detail;
     const scroll_fixture::ShadedDirectoryPage page{false, 8};
@@ -210,6 +253,7 @@ void reject_disputed_background() {
 
 void verify_expanding_directory() {
     button_boundary();
+    links_under_button();
     reject_disputed_background();
     for (bool mirrored : {false, true}) repeating_article(mirrored);
     for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
@@ -220,5 +264,7 @@ void verify_expanding_directory() {
         for (bool hides : {false, true})
             fixed_controls(scroll_fixture::ToolbarMenuPage{mirrored, hides}, axis, "returning toolbar");
         fixed_controls(scroll_fixture::EdgeButtonPage{mirrored}, axis, "button across menu edge");
+        for (bool changed : {false, true})
+            fixed_controls(scroll_fixture::DriftingMenuPage{mirrored, changed}, axis, "links below a settling menu");
     }
 }
