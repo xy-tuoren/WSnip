@@ -5,6 +5,7 @@
 #include <cmath>
 #include <deque>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 using namespace wsnip;
@@ -72,6 +73,40 @@ void yield_on_reverse() {
         expect(!recovery.yield_movement(), "automatic recovery is not a manual reversal");
         recovery.observe(1650, -980 * sign, false);
         expect(!recovery.yield_movement(), "wait for fresh forward progress after recovery");
+    }
+}
+
+void preview_handoff() {
+    for (const int sign : {1, -1}) for (const int viewport : {120, 220, 384, 1200}) {
+        const auto edge = sign > 0 ? ScrollEdge::End : ScrollEdge::Start;
+        ScrollAutoPilot pilot(viewport, 144, 0, false, 1, edge);
+        const int probe = pilot.next(0);
+        expect(probe * sign > 0, "a new session can send its first probe immediately");
+        pilot.observe(32, probe, false);
+        expect(!pilot.next(400), "observe the settled probe");
+        const int first = pilot.next(432);
+        expect(first * sign > 0, "a verified direction enables a fractional burst");
+        pilot.expect_wheel(first);
+        pilot.observed_wheel(first);
+        pilot.observe(464, probe + first, false);
+        auto regular = pilot;
+        expect(!pilot.next(464) && !pilot.next(480), "leave the newly presented frame free for user input");
+        const auto quota = [sign](ScrollAutoPilot& state) {
+            int sum = 0, count = 0;
+            for (int tick = 496; tick < 2000; tick += 32) {
+                const int amount = sign * state.next(tick);
+                if (!amount) break;
+                expect(amount > 0 && amount <= 30, "the first delayed pulse still respects the fractional limit");
+                sum += amount;
+                ++count;
+            }
+            expect(sum > 0 && count < 47, "the burst must resume and settle");
+            return std::pair{sum, count};
+        };
+        const auto normal = quota(regular), delayed = quota(pilot);
+        expect(delayed.first == normal.first && delayed.second <= normal.second,
+               "a handoff opportunity cannot increase or drop the remaining movement");
+        if (viewport == 120) expect(delayed.second < normal.second, "combine small delayed inputs within the same budget");
     }
 }
 
@@ -386,6 +421,7 @@ void verify_scroll_auto_pilot() {
     manual_direction();
     yield_on_reverse();
     coalesced_wheels();
+    preview_handoff();
     delayed_captures();
     late_settling_frames();
     bounded_recovery();

@@ -5,7 +5,8 @@
 
 namespace wsnip {
 namespace {
-constexpr int detent = 120;
+constexpr int detent = 120, max_fraction = detent / 4;
+constexpr uint64_t handoff_ms = 16;
 constexpr uint64_t settle_ms = 250, quiet_ms = 180, max_settle_ms = 1200;
 constexpr uint64_t loss_settle_ms = 800, recovery_ms = 1500, idle_ms = 1500;
 }
@@ -53,10 +54,11 @@ int ScrollAutoPilot::units(double fraction) const {
     return static_cast<int>(std::lround(budget));
 }
 
-int ScrollAutoPilot::chunk() const { return whole_detents_ ? detent : std::min(30, units(0.05)); }
+int ScrollAutoPilot::chunk() const { return whole_detents_ ? detent : std::min(max_fraction, units(0.05)); }
 
 void ScrollAutoPilot::begin_forward(int quota) {
     phase_ = Phase::Forward;
+    delayed_fraction_ = false;
     step_start_ = position_;
     remaining_ = quota;
     sent_ = 0;
@@ -184,7 +186,18 @@ int ScrollAutoPilot::next(uint64_t now, bool sampled) {
         [[fallthrough]];
     }
     case Phase::Forward: {
-        const int delta = std::min(remaining_, chunk());
+        // A timer can already be due when a new viewport arrives.
+        // Sending a wheel in that same input cycle can swallow a
+        // user's reversal even though both hooks were delivered.
+        if (direction_confirmed_ && now - last_motion_ <= handoff_ms) {
+            delayed_fraction_ = !whole_detents_;
+            return 0;
+        }
+        // Carry at most one fraction within this step's original
+        // budget. Whole detents and recovery keep their own cadence.
+        const int amount = delayed_fraction_ ? std::min(max_fraction, 2 * chunk()) : chunk();
+        delayed_fraction_ = false;
+        const int delta = std::min(remaining_, amount);
         remaining_ -= delta;
         sent_ += delta;
         // Wait for a captured strip after a single probe. Several wheel messages
