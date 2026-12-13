@@ -72,7 +72,7 @@ private:
     std::optional<ScrollEdge> forward_edge_;
     std::optional<int64_t> reverse_;
     int pending_wheel_{};
-    bool unobserved_reverse_{};
+    bool unobserved_reverse_{}, delayed_fraction_{};
     bool reversed_{}, direction_confirmed_{};
     bool moved_{}, ever_moved_{}, lost_{}, whole_detents_{}, quiet_observed_{};
 };

@@ -611,10 +611,14 @@ void LongShot::take_over(uint64_t now) {
 }
 
 void LongShot::observe_auto(std::optional<ScrollEdge> growth) {
+    // Record the actual delivery time. The preceding timer tick can
+    // predate this preview by an entire wheel interval.
+    const auto now = GetTickCount64();
+    auto_time_ += now - last_tick_;
+    last_tick_ = now;
     auto_pilot_->observe(auto_time_, viewport_position_, step_ == ScrollStep::LostOverlap, growth);
     // A keyboard command or an in-page control may never send a wheel.
     if (const auto movement = auto_pilot_->yield_movement()) {
-        const auto now = GetTickCount64();
         take_over(now);
         direction_.moved(now, movement);
         stop_auto();
