@@ -43,9 +43,15 @@ struct Trial {
     Rect selected, alignment;
     int low{}, high{};
     std::vector<std::pair<int, uint64_t>> rows;
+    struct Observation {
+        int position;
+        std::vector<uint64_t> keys;
+    };
+    std::vector<Observation> observations;
+    bool audit{}, complete{true};
     bool gap{};
 
-    Trial(Rect client, int dpi) {
+    Trial(Rect client, int dpi, bool row_audit) : audit(row_audit) {
         const int first = read_number(), last = read_number();
         if (last > client.height() || last - first < 48) throw std::runtime_error("Invalid crop");
         const Rect area{0, first, client.width(), last};
@@ -66,11 +72,28 @@ struct Trial {
         const auto preview = stitch.preview(0, 0);
         const int pos = stitch.position();
         gap |= preview.gap_count != 0;
+        // Optional replay-only evidence. Stay outside the timed region and
+        // never send the browser's reference positions to the stitcher.
+        const int first = plan.extent.top + selected.top;
+        if (audit && !gap && complete &&
+            (step == ScrollStep::Started || step == ScrollStep::Revisited || step == ScrollStep::Extended)) {
+            constexpr size_t max_keys = 2 * 1024 * 1024; // 16 MiB of row keys per selection.
+            if (observations.size() >= max_keys / selected.height()) {
+                observations.clear();
+                complete = false;
+            } else {
+                auto& saved = observations.emplace_back();
+                saved.position = pos;
+                saved.keys.reserve(selected.height());
+                for (int y = 0; y < selected.height(); ++y) saved.keys.push_back(fingerprint(source, first + y));
+            }
+        }
         if (step == ScrollStep::Started || step == ScrollStep::Extended) {
             for (int y = 0; y < selected.height(); ++y) {
                 const int target = pos + y;
                 if (step == ScrollStep::Started || target < low || target >= high + selected.height())
-                    rows.emplace_back(target, fingerprint(source, plan.extent.top + selected.top + y));
+                    rows.emplace_back(target, audit && complete && !gap ? observations.back().keys[y]
+                                                                       : fingerprint(source, first + y));
             }
             low = std::min(low, pos);
             high = std::max(high, pos);
@@ -85,25 +108,50 @@ struct Trial {
         if (image.empty() || image.height() != size.y || image.width() != size.x)
             throw std::runtime_error("Export and preview disagree");
         int checked = 0, changed = 0;
+        std::vector<uint64_t> exported;
+        std::vector<bool> unresolved;
         if (!gap && image.height() == high - low + selected.height()) {
+            if (audit && complete) {
+                exported.resize(image.height());
+                unresolved.resize(image.height());
+            }
             for (const auto& [pos, key] : rows) {
                 if (pos < low || pos - low >= image.height()) throw std::runtime_error("Export row out of range");
                 ++checked;
-                if (key != fingerprint(image, pos - low)) ++changed;
+                const auto actual = fingerprint(image, pos - low);
+                if (actual == key) continue;
+                ++changed;
+                if (!exported.empty()) {
+                    exported[pos - low] = actual;
+                    unresolved[pos - low] = true;
+                }
             }
         }
         std::printf("%d %d ", checked, changed);
+        if (audit) {
+            int unseen = exported.empty() ? -1 : changed;
+            for (const auto& saved : observations) {
+                if (unseen <= 0) break;
+                for (int y = 0; y < selected.height(); ++y) {
+                    const int index = saved.position - low + y;
+                    if (index < 0 || index >= image.height() || !unresolved[index] || saved.keys[y] != exported[index]) continue;
+                    unresolved[index] = false;
+                    --unseen;
+                }
+            }
+            std::printf("%d ", unseen);
+        }
     }
 };
 
-int replay() {
+int replay(bool row_audit) {
     const int width = read_number(), height = read_number(), dpi = read_number();
     const int frames = read_number(), modes = read_number();
     if (width < 32 || height < 48 || dpi < 48 || dpi > 768 || !modes || modes > 4 || !frames ||
         width > 8 * 1024 * 1024 / height) throw std::runtime_error("Invalid recording dimensions");
     Image pixels(width, height);
     std::deque<Trial> trials;
-    for (int i = 0; i < modes; ++i) trials.emplace_back(pixels.bounds(), dpi);
+    for (int i = 0; i < modes; ++i) trials.emplace_back(pixels.bounds(), dpi, row_audit);
     for (int i = 0; i < frames; ++i) {
         const int active = std::fgetc(stdin);
         if ((active != 0 && active != 1) || std::fread(pixels.row(0), 1, pixels.pixels().size_bytes(), stdin) != pixels.pixels().size_bytes())
@@ -126,10 +174,11 @@ int main(int argc, char** argv) {
     if (_setmode(_fileno(stdin), _O_BINARY) == -1) return 2;
 #endif
     try {
-        if (argc == 1) return replay();
+        if (argc == 1) return replay(false);
+        if (argc == 2 && std::string_view(argv[1]) == "--row-audit") return replay(true);
         if (argc == 2 && std::string_view(argv[1]) == "--benchmark") benchmark_scroll();
         else if (argc == 2 && std::string_view(argv[1]) == "--check-wheel") check_wheel_delivery();
-        else throw std::runtime_error("Expected a frame stream on stdin, --benchmark or --check-wheel");
+        else throw std::runtime_error("Expected a frame stream on stdin, --row-audit, --benchmark or --check-wheel");
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

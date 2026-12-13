@@ -29,7 +29,7 @@ def receive(pipe, count):
     return [int(x) for x in fields]
 
 
-def replay(executable, path, modes):
+def replay(executable, path, modes, row_audit=False):
     from PIL import Image
 
     directory = path.parent
@@ -64,7 +64,11 @@ def replay(executable, path, modes):
     auto = meta["traj"] in ("auto", "tail")
     last_move = -5
     traces = [[] for _ in modes]
-    with subprocess.Popen([str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+    command = [str(executable)]
+    fields = 3 if row_audit else 2
+    if row_audit:
+        command.append("--row-audit")
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         child.stdin.write(struct.pack("<5I", width, height, 96 * scale, len(frames), len(modes)))
         for crop in crops:
             child.stdin.write(struct.pack("<2I", *crop))
@@ -82,7 +86,7 @@ def replay(executable, path, modes):
             values = receive(child.stdout, 5 * len(modes))
             for j, trace in enumerate(traces):
                 trace.append(values[5 * j:5 * j + 5])
-        verify = receive(child.stdout, 2 * len(modes))
+        verify = receive(child.stdout, fields * len(modes))
         child.stdin.close()
         if child.wait() != 0:
             raise RuntimeError("stitching failed")
@@ -95,7 +99,7 @@ def replay(executable, path, modes):
         wrong = [i for i in moves if abs(expected[i] - actual[i]) > 2]
         ends = [abs(min(expected) - min(actual)), abs(max(expected) - max(actual))]
         gap = any(row[3] for row in trace)
-        checked, changed = verify[2 * j:2 * j + 2]
+        checked, changed = verify[fields * j:fields * j + 2]
         result.append(dict(site=directory.parent.name, trajectory=directory.name, mode=mode,
                            crop=crops[j], frames=len(trace), moves=len(moves), wrong=wrong,
                            exact=sum(a == b for a, b in zip(expected, actual)),
@@ -104,6 +108,9 @@ def replay(executable, path, modes):
                            gap=gap, checked_rows=checked, changed_rows=changed,
                            covered=not wrong and not gap and max(ends) <= 2 and len(set(expected)) > 1,
                            expected=expected, trace=trace))
+        if row_audit:
+            unmatched = verify[fields * j + 2]
+            result[-1]["unseen_rows"] = unmatched if unmatched >= 0 else None
     return result
 
 
@@ -116,6 +123,7 @@ def main():
     parser.add_argument("--trajectories", nargs="+", default=["gentle", "fast", "updown"])
     parser.add_argument("--modes", nargs="+", default=MODES, choices=MODES)
     parser.add_argument("--jobs", type=int, default=1, choices=range(1, 5))
+    parser.add_argument("--row-audit", action="store_true", help="check changed center rows against other aligned frames")
     options = parser.parse_args()
     if len(set(options.modes)) != len(options.modes):
         parser.error("duplicate modes")
@@ -126,7 +134,7 @@ def main():
         parser.error("no matching recordings")
     results = []
     with ThreadPoolExecutor(max_workers=options.jobs) as pool:
-        queued = {pool.submit(replay, options.runner.resolve(), path, options.modes): path for path in paths}
+        queued = {pool.submit(replay, options.runner.resolve(), path, options.modes, options.row_audit): path for path in paths}
         for finished in as_completed(queued):
             path = queued[finished]
             results.extend(finished.result())
@@ -142,6 +150,10 @@ def main():
               "off-reference moves", sum(len(r["wrong"]) for r in cases),
               "mixed frames", sum(r["mixed_frames"] for r in cases),
               "changed rows", sum(r["changed_rows"] for r in cases), "/", sum(r["checked_rows"] for r in cases))
+        if options.row_audit:
+            audited = [r for r in cases if r["unseen_rows"] is not None]
+            print(mode, "unseen rows", sum(r["unseen_rows"] for r in audited), "/",
+                  sum(r["checked_rows"] for r in audited), "audited", len(audited), "/", len(cases))
 
 
 if __name__ == "__main__":

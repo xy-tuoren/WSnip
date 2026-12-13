@@ -69,6 +69,51 @@ class ReplayTest(unittest.TestCase):
                 self.assertGreaterEqual(micros, 0)
             self.assertEqual(values[-1][i * 2:i * 2 + 2], [height + 135, 0])
 
+    def test_row_audit_prepend(self):
+        # The toolbar should appear only once at the new top. Article rows
+        # replacing the earlier copies were visible at the same page offset.
+        prefix = WIDTH * 4 * 32
+        toolbar = frame(9200)[:prefix]
+        moves = (160, 80, 0, 80)
+        data = struct.pack("<7I", WIDTH, HEIGHT, 96, len(moves), 1, 0, HEIGHT)
+        data += b"".join(b"\x01" + toolbar + frame(y)[prefix:] for y in moves)
+
+        def run(*options):
+            result = subprocess.run([RUNNER, *options], input=data, capture_output=True, timeout=15, check=True)
+            return [list(map(int, row.split())) for row in result.stdout.splitlines()]
+
+        baseline, audited = run(), run("--row-audit")
+        self.assertEqual([r[:4] for r in baseline[:-1]], [r[:4] for r in audited[:-1]])
+        self.assertEqual(baseline[-1], audited[-1][:2])
+        self.assertEqual(audited[-1][0], HEIGHT + 160)
+        self.assertGreater(audited[-1][1], 0)
+        self.assertEqual(audited[-1][2], 0)
+
+    def test_row_audit_sidebar_and_gap(self):
+        def audit(pictures):
+            data = struct.pack("<7I", WIDTH, HEIGHT, 96, len(pictures), 1, 0, HEIGHT)
+            data += b"".join(b"\x01" + pixels for pixels in pictures)
+            result = subprocess.run([RUNNER, "--row-audit"], input=data, capture_output=True, timeout=15, check=True)
+            return [list(map(int, row.split())) for row in result.stdout.splitlines()]
+
+        # A fixed navigation column reaches into the center third. Where
+        # the compositor fills it, some output rows have no single donor.
+        samples = []
+        for offset in (0, 66, 138, 226, 295, 352, 422):
+            pixels = bytearray(frame(offset))
+            for y in range(HEIGHT):
+                for x in range(70):
+                    color = 0xff909077 if y % 70 < 12 and x < 66 else 0xfffefefe
+                    struct.pack_into("<I", pixels, 4 * (y * WIDTH + x), color)
+            samples.append(pixels)
+        checked, changed, unseen = audit(samples)[-1]
+        self.assertEqual(checked, HEIGHT + 422)
+        self.assertGreater(unseen, 0)
+        self.assertLess(unseen, changed)
+        interrupted = audit([frame(y) for y in (0, 56, 140, 850, 911, 992)])
+        self.assertEqual(interrupted[-2][3], 1)
+        self.assertEqual(interrupted[-1], [0, 0, -1])
+
     @unittest.skipUnless(importlib.util.find_spec("PIL"), "PNG input requires Pillow")
     def test_png_and_oracle(self):
         from PIL import Image
@@ -84,14 +129,18 @@ class ReplayTest(unittest.TestCase):
                 pictures.append(dict(file=name, offsetPx=offset))
             metadata = dict(viewport=dict(w=WIDTH, h=HEIGHT), dpr=1, region=REGION, traj="auto", frames=pictures)
 
-            def run():
+            def run(audit=False):
                 path.write_text(json.dumps(metadata), encoding="utf-8")
-                return replay(RUNNER, path, MODES)
+                return replay(RUNNER, path, MODES, row_audit=audit)
 
             for item in run():
                 self.assertTrue(item["covered"])
                 self.assertEqual(item["exact"], 3)
                 self.assertEqual(item["changed_rows"], 0)
+                self.assertNotIn("unseen_rows", item)
+            for item in run(True):
+                self.assertTrue(item["covered"])
+                self.assertEqual(item["unseen_rows"], 0)
             # The reported reference cannot steer the measured displacement.
             pictures[-1]["offsetPx"] += 20
             for item in run():

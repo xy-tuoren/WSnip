@@ -16,6 +16,12 @@ python3 tests/scroll-replay/replay.py out/replay/WSnipScrollReplay /path/to/reco
 
 使用 Visual Studio 生成器时，可执行文件通常为 `out/replay/Release/WSnipScrollReplay.exe`。默认只运行 `gentle`、`fast` 和 `updown`。可用 `--sites` 和 `--modes` 限定页面及取景。每个并行任务都会为所选的各个取景分别维护一份画布，内存不足时使用默认的一个任务。
 
+### 检查导出行的来源
+
+在回放命令中加 `--row-audit` 可进一步核对发生变化的行。原有的 `changed_rows` 比较导出图与每行首次加入画布时的中央三分之一。固定顶栏去重和动画补画也会产生差异。新增的 `unseen_rows` 只统计在所有已确认的首帧、回看帧和扩展帧中，同一页面位置都找不到相同中央行指纹的行数。两项都以 `checked_rows` 为分母。
+
+例如，向上拼接时，后续帧中的正文会替代先前的顶栏。这些行会计入 `changed_rows`，能在同一位置找到来源的行不会计入 `unseen_rows`。侧栏补底色等合法合成也可能没有单一来源，需复核原像素。存在缺口、输出高度无法映射或单个取景的行指纹超过 16 MiB 时，`unseen_rows` 为 `null`。该选项只影响回放工具，额外核对不计入拼接耗时。
+
 ## 合成页面性能测试
 
 运行 `out/replay/WSnipScrollReplay --benchmark` 即可测试，无需 Python、图片或桌面权限。使用 Release 构建，比较时选用同一台机器和编译器，交替运行多个版本。
