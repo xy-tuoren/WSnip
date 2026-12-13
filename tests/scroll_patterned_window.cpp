@@ -132,6 +132,50 @@ void verify_blank_bands() {
     compare(result->travel.extension, expected, -step, "first strip below the toolbar");
 }
 
+void verify_card_at_cut(int sign, ScrollAxis axis, bool right) {
+    using namespace scroll_detail;
+    const scroll_fixture::PatternedSlideshow page{sign, right};
+    const int middle = page.middle, end = page.end;
+    const auto orient = [axis](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+    const auto old = page.frame(middle);
+    const auto next = page.frame(end);
+    const auto motion = [&](Image incoming, int prior) {
+        return tiled_window_travel(Frame(old), Frame(std::move(incoming)), Margins{}, middle, prior, false);
+    };
+    require(!motion(next, 0) && !motion(next, -middle), "a changing panel cannot start or reverse scrolling");
+    require(!motion(page.frame(end, true), middle), "a blank covering rectangle is not a slide");
+    auto disputed = next;
+    disputed.row(260)[right ? 96 : 218] ^= 0x00ffffffu;
+    require(!motion(std::move(disputed), middle), "a change outside the playing card cannot be repainted");
+    auto transparent = next;
+    transparent.row(sign > 0 ? 420 : 136)[right ? 218 : 96] ^= 0x01000000u;
+    require(!motion(std::move(transparent), middle), "an alpha change inside the picture is still a conflict");
+    scroll_fixture::PatternedSlideshow simple{sign, right, false};
+    const auto uncaptioned = tiled_window_travel(Frame(simple.frame(middle)), Frame(simple.frame(end)),
+                                                 Margins{}, middle, middle, false);
+    require(uncaptioned && uncaptioned->travel.illustration.height() == 176, "keep the captionless picture tight");
+    // Exact whitespace outside the card is insufficient. The text on
+    // this half must independently confirm the page displacement.
+    for (int y = 0; y < simple.page.text.height(); ++y)
+        std::fill_n(simple.page.text.row(y) + (right ? Page::width / 2 : 0), Page::width / 2, 0xfff7f4e8u);
+    require(!tiled_window_travel(Frame(simple.frame(middle)), Frame(simple.frame(end)), Margins{}, middle, middle, false),
+            "an independent moving column cannot supply the missing article strokes");
+    const auto match = motion(next, middle);
+    require(match && match->travel.dy == end - middle && match->travel.illustration.height() == 212,
+            "a moving article alongside one changing illustration and caption supplies the cut");
+    ScrollStitcher stitch(axis);
+    stitch.ingest(orient(page.frame(0)));
+    stitch.ingest(orient(old));
+    const auto saved = stitch.finish();
+    compare(saved, orient(page.expected(std::min(0, middle), std::max(0, middle))), middle, "first slide");
+    stitch.ingest(orient(next));
+    const auto expected = orient(page.expected(std::min(0, end), std::max(0, end)));
+    compare(stitch.finish(), expected, end, "one illustration and caption from a single frame");
+    compare(stitch.preview(Page::width, 2000).image, expected, end, "one card in preview");
+    require(stitch.undo(), "undo a changing picture at the seam");
+    compare(stitch.finish(), saved, middle, "undo restores the earlier slide");
+}
+
 void verify_label_at_cut(int sign, ScrollAxis axis) {
     Page page;
     const int middle = sign * 82, end = sign * 174;
@@ -170,8 +214,12 @@ void verify_patterned_window() {
     verify_evidence();
     verify_blank_bands();
     verify_selection_only_alignment();
-    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
-        for (int sign : {1, -1}) verify_label_at_cut(sign, axis);
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        for (int sign : {1, -1}) {
+            verify_label_at_cut(sign, axis);
+            for (bool right : {false, true}) verify_card_at_cut(sign, axis, right);
+        }
+    }
     Page page;
     for (int header : {0, 41}) for (bool reverse : {true, false}) {
         page.header = header;

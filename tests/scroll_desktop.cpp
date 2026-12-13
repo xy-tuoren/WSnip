@@ -1768,6 +1768,11 @@ int main(int argc, char** argv) {
                 run_directory_steps(window, article, {x, y}, page,
                     fixed ? "Tiled rails below a toolbar after undo" : "Tiled rails with a changing border");
             }
+            for (bool right : {false, true}) {
+                const scroll_fixture::PatternedSlideshow page{1, right};
+                run_directory_steps(window, article, {x, y}, page,
+                    right ? "Right slideshow across a cut" : "Left slideshow across a cut");
+            }
         } else if (argc == 2 && std::string_view(argv[1]) == "--wider-article") {
             for (bool right : {false, true}) {
                 const scroll_fixture::WideningArticle page{right};

@@ -403,6 +403,16 @@ int color_delta(uint32_t a, uint32_t b) {
     return delta;
 }
 
+bool strokes_in_both(const uint32_t* a, const uint32_t* b, int left, int right, int threshold) {
+    int old_edges = 0, new_edges = 0;
+    for (int x = left + 1; x < right; ++x) {
+        old_edges += color_delta(a[x - 1], a[x]) > threshold;
+        new_edges += color_delta(b[x - 1], b[x]) > threshold;
+        if (old_edges >= 4 && new_edges >= 4) return true;
+    }
+    return false;
+}
+
 // A title in an animated card may straddle the cut. The new frame must
 // show the entire changed run. Require multiple glyph edges in each view
 // so a caret or a rectangular overlay cannot trigger a replacement.
@@ -415,12 +425,7 @@ bool label_crossing_cut(const ContextRows& upper, const ContextRows& lower, Rect
     for (int y = box.top; y < box.bottom; ++y) {
         const auto* a = upper.row(y + distance);
         const auto* b = lower.row(y);
-        int old_edges = 0, new_edges = 0;
-        for (int x = box.left + 1; x < box.right; ++x) {
-            old_edges += color_delta(a[x - 1], a[x]) > 48;
-            new_edges += color_delta(b[x - 1], b[x]) > 48;
-        }
-        shared += old_edges >= 4 && new_edges >= 4;
+        shared += strokes_in_both(a, b, box.left, box.right, 48);
     }
     return shared >= 4;
 }
@@ -429,7 +434,7 @@ bool label_crossing_cut(const ContextRows& upper, const ContextRows& lower, Rect
 // Require independent strokes across the article before this pixel check.
 // A small repaint of one or two lines is only safe away from either cut.
 bool article_over_texture(const ContextRows& upper, const ContextRows& lower, int dy, bool first,
-                          Rail leading, Rail trailing, Rect& label) {
+                          Rail leading, Rail trailing, Rect& label, Rect picture = {}) {
     const int left = leading.width, right = upper.width() - trailing.width;
     const int period = leading.period == trailing.period ? leading.period : 0;
     const int distance = std::abs(dy);
@@ -447,6 +452,7 @@ bool article_over_texture(const ContextRows& upper, const ContextRows& lower, in
         for (int x = left; x < right; ++x) {
             if (a[x] == b[x]) continue;
             if ((a[x] ^ b[x]) & 0xff000000u) return false;
+            if (picture.contains({x, y})) continue;
             if (++changed > area / 8) return false;
             const int delta = color_delta(a[x], b[x]);
             if (delta <= 1) continue;
@@ -460,7 +466,7 @@ bool article_over_texture(const ContextRows& upper, const ContextRows& lower, in
                 stationary += earlier[x] == b[x] || later[x] == a[x] || repeats(period) || repeats(-period);
                 continue;
             }
-            if (first || ++ink > area / 128) return false;
+            if (first || !picture.empty() || ++ink > area / 128) return false;
             box.left = std::min(box.left, x);
             box.right = std::max(box.right, x + 1);
             box.top = std::min(box.top, y);
@@ -478,6 +484,84 @@ bool article_over_texture(const ContextRows& upper, const ContextRows& lower, in
     }
     return true;
 }
+
+// A slideshow can change at the cut while text above it and an adjacent
+// column scroll together. Only marks *outside* the slide may establish
+// the movement. Both halves of its column must have their own witnesses.
+bool text_beyond_picture(const ContextRows& upper, const ContextRows& lower, Rect region, int distance) {
+    if (region.height() < 48) return false;
+    const auto old = unique_rows(upper, region), now = unique_rows(lower, region);
+    int aligned = 0, first = region.bottom, last = region.top;
+    for (const auto& [key, y] : now) {
+        if (y < region.top || y >= region.bottom) continue;
+        const auto other = old.find(key);
+        if (other == old.end()) continue;
+        if (other->second == y) return false;
+        if (other->second != y + distance) continue;
+        ++aligned;
+        first = std::min(first, y);
+        last = std::max(last, y);
+    }
+    return aligned >= 12 && last - first >= region.height() / 32;
+}
+
+// Count from the seam into the overlap. Require one broad, textured image
+// crossing the seam, optionally followed by one short caption inside its
+// horizontal bounds. Reject a plain sheet or changes on both sides.
+Rect picture_crossing_cut(const ContextRows& upper, const ContextRows& lower, int dy, int left, int right) {
+    const int distance = std::abs(dy), overlap = upper.height() - distance;
+    const int width = right - left, middle = left + width / 2;
+    int first = right, last = left, rows = 0, textured = 0;
+    int extent = 0, caption = 0, glyphs = 0;
+    for (int i = 0; i < overlap; ++i) {
+        const int y = dy > 0 ? overlap - 1 - i : i;
+        const auto* a = upper.row(y + distance);
+        const auto* b = lower.row(y);
+        int begin = right, end = left, ink = 0;
+        if (!same(a + left, b + left, width)) {
+            for (int x = left; x < right; ++x) {
+                if (a[x] == b[x] || color_delta(a[x], b[x]) <= 32) continue;
+                begin = std::min(begin, x);
+                end = x + 1;
+                ++ink;
+            }
+        }
+        if (!ink) {
+            if (!i) return {};
+            continue;
+        }
+        if (i == rows) {
+            if (ink < width / 8 || end - begin < width / 5) return {};
+            first = std::min(first, begin);
+            last = std::max(last, end);
+            if (first < left + 4 || last > right - 4 || (first < middle + 4 && last > middle - 4)) return {};
+            ++rows;
+            textured += strokes_in_both(a, b, begin, end, 12);
+        } else {
+            if ((caption ? i != extent : i - rows > overlap / 8) || begin < first - 2 || end > last + 2 ||
+                ink * 2 > last - first || ++caption > overlap / 10) return {};
+            glyphs += strokes_in_both(a, b, begin, end, 48);
+        }
+        extent = i + 1;
+    }
+    if (rows < std::max(24, overlap / 8) || textured * 2 < rows || (caption && glyphs < 4)) return {};
+    const bool on_left = last < middle;
+    // The other column must follow the article near both ends, even if
+    // the picture column has only a few lines of text above the slide.
+    const int other_left = on_left ? middle : left, other_right = on_left ? right : middle;
+    for (int i = 0; i < 2; ++i) {
+        const Rect region{other_left, i * overlap / 2, other_right, (i + 1) * overlap / 2};
+        if (!text_beyond_picture(upper, lower, region, distance)) return {};
+    }
+    const int x = on_left ? left : middle, end = on_left ? middle : right;
+    for (int i = 0; i < 2; ++i) {
+        const Rect region{x + i * (end - x) / 2, dy > 0 ? 0 : extent,
+                          x + (i + 1) * (end - x) / 2, dy > 0 ? overlap - extent : overlap};
+        if (!text_beyond_picture(upper, lower, region, distance)) return {};
+    }
+    // Keep the two antialiased edge pixels next to the high-contrast image.
+    return {first - 2, dy > 0 ? overlap - extent : 0, last + 2, dy > 0 ? overlap : extent};
+}
 } // namespace
 
 std::optional<TiledWindow> tiled_window_travel(const Frame& previous, const Frame& incoming,
@@ -489,10 +573,12 @@ std::optional<TiledWindow> tiled_window_travel(const Frame& previous, const Fram
     if (a.bounds() != b.bounds() || w < 240 || h < 180 || h > ContextKeyCache::max_rows ||
         !has_edge_texture(a, a.bounds()) || !has_edge_texture(b, b.bounds())) return {};
     int dy = accepted ? accepted->displacement : 0;
+    bool distributed = false;
     if (!accepted) {
         const auto motion = measure_motion(a, b, a.bounds());
         if (!motion.dy || !motion.spans_overlap || (!motion.spans_article && *motion.dy != predicted)) return {};
         dy = *motion.dy;
+        distributed = motion.spans_article;
     }
     const int distance = std::abs(dy);
     // The verified article match can exclude blank bands that happen to
@@ -522,13 +608,19 @@ std::optional<TiledWindow> tiled_window_travel(const Frame& previous, const Fram
         if ((panels[0] && panels[0]->first > left) || (panels[1] && panels[1]->last < w - right)) {
             const auto check = measure_motion(a, b, a.bounds());
             if (check.dy != dy || !check.spans_overlap) return {};
+            distributed = check.spans_article;
             verify_body = true;
         }
     }
     // An ordinary article match can still cut a label in two. Check the
     // shared strip before deciding whether its old pixels can be replaced.
     Rect label{};
-    if (!article_over_texture(upper, lower, dy, !fixed, leading, trailing, label) && verify_body) return {};
+    if (!article_over_texture(upper, lower, dy, !fixed, leading, trailing, label) && verify_body) {
+        if (!distributed || !fixed || reconstructed || !predicted || (predicted > 0) != down) return {};
+        const auto picture = picture_crossing_cut(upper, lower, dy, left, w - right);
+        if (picture.empty() || !article_over_texture(upper, lower, dy, false, leading, trailing, label, picture)) return {};
+        label = picture.offset(0, std::max(0, -dy));
+    }
     const int top = down ? body.height() : 0;
     const int start = down ? h - distance : bars.top;
     Image extension = b.crop({0, start, w, start + distance});

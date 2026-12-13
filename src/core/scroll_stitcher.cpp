@@ -232,9 +232,13 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
         !insets.left && !insets.right && floating_overlays_.empty() && obscured_.empty() &&
         (patterned_window_ || position_ == span_.first || position_ == span_.last)) {
         const auto bars = initial_span ? std::nullopt : std::optional(fixed_);
-        if (auto tiled = scroll_detail::tiled_window_travel(*previous_, current, bars, position_, motion_,
+        const int continuing = position_ == (motion_ > 0 ? span_.last : span_.first) ? motion_ : 0;
+        if (auto tiled = scroll_detail::tiled_window_travel(*previous_, current, bars, position_, continuing,
                                                             previous_is_reconstructed_, next ? &*next : nullptr)) {
             const int offset = position_ + tiled->travel.dy;
+            const auto patch = tiled->travel.illustration;
+            if (!patch.empty() && static_cast<size_t>(patch.width()) * patch.height() > undo_pixel_budget / sizeof(uint32_t))
+                return ScrollStep::LostOverlap;
             if (patterned_window_ || (tiled->travel.dy > 0 ? position_ == span_.last : position_ == span_.first)) {
                 if (exceeds_limit(offset)) return ScrollStep::Limit;
                 if (initial_span && tiled->fixed.top) configure_margins(tiled->fixed);

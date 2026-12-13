@@ -232,6 +232,41 @@ private:
     }
 };
 
+// The two sides scroll together. Only one slide and its caption change.
+struct PatternedSlideshow {
+    static constexpr int width = PatternedWindow::width, height = PatternedWindow::height, start = 0;
+    int sign;
+    bool right;
+    bool has_caption{true};
+    int middle{sign * 82}, end{sign * 174};
+    std::array<int, 3> offsets{start, middle, end};
+    PatternedWindow page{};
+
+    wsnip::Image frame(int position, bool cover = false) const {
+        return render(page.frame(position), position, position == end, cover);
+    }
+    wsnip::Image expected(int first, int last) const {
+        return render(page.expected(first, last), first, first == end || last == end, false);
+    }
+private:
+    wsnip::Image render(wsnip::Image image, int position, bool changed, bool cover) const {
+        const int cut = middle + (sign > 0 ? height : 0);
+        const int left = right ? width - 148 : 48;
+        for (int y = 0; y < image.height(); ++y) {
+            const int distance = sign > 0 ? cut - position - y : position + y - cut + 1;
+            const bool caption = has_caption && distance > 192 && distance <= 212;
+            if (!caption && (distance > 176 || distance < -48)) continue;
+            for (int x = 0; x < 100; ++x) {
+                if (caption && (x < 30 || x >= 70)) continue;
+                const bool stroke = ((x + distance * distance) % 11) < 4;
+                image.row(y)[left + x] = changed ? (stroke && !cover ? 0xffcc9260u : 0xfffff0d9u)
+                                                 : (stroke ? 0xff397789u : 0xff121922u);
+            }
+        }
+        return image;
+    }
+};
+
 // The hatch is fixed in window coordinates. Printed rules travel with the page.
 inline void gutters(wsnip::Image& frame, int page_top, int screen_top, bool left = true, bool right = true) {
     constexpr int columns = 36, period = 7;
