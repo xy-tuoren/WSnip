@@ -5,6 +5,7 @@
 #include <dwmapi.h>
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <utility>
@@ -371,6 +372,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             const auto observed = wait_for_scroll ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active, alignment);
             if (observed) {
                 auto sampled = *observed;
+                if (spec.axis == ScrollAxis::Horizontal && sampled != ScrollStep::Unchanged)
+                    std::printf("Frame %llu done %llu prev %d pos %d step %d lost %d\n", before_capture,
+                                GetTickCount64(), previous_position, stitch.position(), static_cast<int>(sampled),
+                                sampled == ScrollStep::LostOverlap);
                 // Some context matches report a stationary, verified viewport after an ambiguous frame.
                 if (sampled == ScrollStep::Unchanged && step == ScrollStep::LostOverlap) sampled = ScrollStep::Revisited;
                 if (sampled != ScrollStep::Unchanged) {

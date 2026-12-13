@@ -2,6 +2,7 @@
 #include "win/messages.hpp"
 
 #include <dwmapi.h>
+#include <cstdio>
 
 namespace wsnip::win {
 namespace {
@@ -611,6 +612,9 @@ void LongShot::observe_auto(std::optional<ScrollEdge> growth) {
     const auto now = GetTickCount64();
     auto_time_ += now - last_tick_;
     last_tick_ = now;
+    if (axis_ == ScrollAxis::Horizontal)
+        std::printf("Update %llu now %llu pos %d len %d step %d lost %d\n", now, auto_time_, viewport_position_,
+                    content_length_, static_cast<int>(step_), step_ == ScrollStep::LostOverlap);
     auto_pilot_->observe(auto_time_, viewport_position_, step_ == ScrollStep::LostOverlap, growth);
     // A keyboard command or an in-page control may never send a wheel.
     if (const auto movement = auto_pilot_->yield_movement()) {
@@ -685,6 +689,8 @@ void LongShot::auto_scroll() {
     input.mi.dwFlags = vertical ? MOUSEEVENTF_WHEEL : MOUSEEVENTF_HWHEEL;
     input.mi.dwExtraInfo = automatic_wheel_tag;
     input.mi.mouseData = static_cast<DWORD>(vertical ? -delta : delta);
+    if (!vertical) std::printf("Wheel %llu now %llu pos %d units %d lost %d\n", GetTickCount64(),
+                               auto_time_, viewport_position_, delta, auto_pilot_->finding_overlap());
     auto_pilot_->expect_wheel(delta);
     if (SendInput(1, &input, sizeof(input)) == 1) {
         last_auto_wheel_ = GetTickCount64();
