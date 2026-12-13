@@ -562,7 +562,8 @@ void ScrollStitcher::repair_floating_overlays(const Frame& frame, int offset, in
     const auto note = [&](const CapturedStrip& strip, std::span<const Rect> overlays) {
         for (const auto area : overlays) {
             const auto hole = intersect(intersect(area.offset(0, strip.offset), strip.added), canvas);
-            if (hole.empty() || std::any_of(obscured_.begin(), obscured_.end(),
+            if (hole.empty() || panels_.retains_button(previous_->image, frame.image, strip.offset + fixed_.top, body, area) ||
+                std::any_of(obscured_.begin(), obscured_.end(),
                     [&](Rect existing) { return intersect(existing, hole) == hole; })) continue;
             obscured_.push_back(hole);
         }

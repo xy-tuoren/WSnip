@@ -3,6 +3,7 @@
 #include "scroll_article_fixture.hpp"
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 
 namespace scroll_fixture {
 // The outside controls are fixed from the beginning. After the introduction
@@ -67,6 +68,37 @@ private:
                 std::fill_n(row + 141, 55 + y % 3, 0xff253045u);
             }
             if (y + 1 == bar) std::fill_n(row, width, 0xff131313u);
+        }
+        if (mirrored) result.flip_horizontal();
+        return result;
+    }
+};
+
+// Part of a round button lies over the scrolling article. The rest is on
+// the directory whose first screen is already being kept.
+struct EdgeButtonPage {
+    static constexpr int width = 400, height = 396, start = 0, end = 455;
+    static constexpr int edge = 318, center = 255, radius = 28, x = edge + 14;
+    static constexpr uint32_t paper = 0xfff7f4e8u;
+    static constexpr std::array offsets{0, 73, 134, 204, 280, 348, 400, end};
+    bool mirrored;
+    wsnip::Image text = article(width, height + end, 843);
+
+    wsnip::Image frame(int pos) const { return draw(pos, height); }
+    wsnip::Image expected(int, int last) const { return draw(0, height + last); }
+
+private:
+    wsnip::Image draw(int pos, int size) const {
+        auto result = text.crop({0, pos, width, pos + size});
+        for (int y = 0; y < size; ++y) {
+            auto* row = result.row(y);
+            std::fill(row + edge, row + width, paper);
+            if (y < 158) std::copy_n(text.row(y) + edge + 5, width - edge - 5, row + edge + 5);
+            for (int dx = -radius; dx <= radius; ++dx) {
+                const int dy = y - center;
+                if (dx * dx + dy * dy < radius * radius)
+                    row[x + dx] = std::abs(dx) < 2 && std::abs(dy) < 12 ? 0xfff7f7f7u : 0xff4889c4u;
+            }
         }
         if (mirrored) result.flip_horizontal();
         return result;

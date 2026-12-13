@@ -100,6 +100,50 @@ std::optional<uint32_t> stroke_background(const Image& image, Rect area, int x,
 }
 } // namespace
 
+// The overlay detector stops at the menu boundary. If a button straddles
+// that boundary, removing just its inner half would leave a clipped icon.
+// Keep the whole original in the strip aligned to the retained menu only.
+bool ScrollPanels::retains_button(const Image& previous, const Image& current, int strip_top, Rect body, Rect area) const {
+    const bool right = area.right == body.right;
+    if (!right && area.left != body.left) return false;
+    const auto& panel = panels_[right];
+    const auto& candidate = pending_[right];
+    const int boundary = right ? body.right : body.left;
+    if (panel.anchor) {
+        const auto& menu = *panel.anchor;
+        if (panel.document_top.value_or(menu.top) != strip_top ||
+            boundary != (right ? menu.x : menu.pixels.width())) return false;
+    } else if (!candidate || candidate->gap.tentative || candidate->anchor_top != strip_top ||
+               boundary != (right ? candidate->gap.last : candidate->gap.first)) return false;
+
+    constexpr int reach = 4;
+    if (area.height() < 16 || boundary < reach || boundary + reach > current.width()) return false;
+    const int edge = right ? boundary : boundary - 1;
+    // A later detection may end exactly at the last antialiased pixel.
+    // Sample immediately outside the half-open box when possible.
+    const int above = std::max(body.top, area.top - 1);
+    const int below = std::min(body.bottom - 1, area.bottom);
+    const auto paper = previous.row(above)[edge];
+    if (!same_color(paper, current.row(above)[edge]) ||
+        !same_color(paper, previous.row(below)[edge]) ||
+        !same_color(paper, current.row(below)[edge])) return false;
+    int run = 0;
+    for (int y = area.top + 1; y < area.bottom - 1; ++y) {
+        const auto* a = previous.row(y);
+        const auto* b = current.row(y);
+        const auto color = a[edge];
+        int contrast = 0;
+        for (int shift : {0, 8, 16})
+            contrast += std::abs(int((color >> shift) & 255u) - int((paper >> shift) & 255u));
+        bool spans = contrast >= 48;
+        for (int x = boundary - reach; spans && x < boundary + reach; ++x)
+            spans = same_color(a[x], color) && same_color(b[x], color);
+        if (!spans) run = 0;
+        else if (++run >= 8) return true;
+    }
+    return false;
+}
+
 void ScrollPanels::extend_side(Panel& panel, const Image& previous, const Image& current, Margins fixed,
                                const std::optional<PanelGap>& gap, int previous_position, int position,
                                Rect old_body, Rect body) {

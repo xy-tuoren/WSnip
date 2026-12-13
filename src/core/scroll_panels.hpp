@@ -97,6 +97,7 @@ public:
     std::optional<ContextTravel> fixed_menu_footer(const ContextView& previous, const ContextRows& incoming, int dy) const;
     PanelInsets insets(int width, int first, int end) const;
     PanelInsets repair_insets(int width, int first, int end) const;
+    bool retains_button(const Image& previous, const Image& current, int strip_top, Rect body, Rect area) const;
     std::optional<Match> resume_sidebar(const Image& restored, const Image& current, int position,
                                         Margins fixed, int visible_top) const;
     Rows rows(int y, int body_top, const uint32_t* source = nullptr) const;

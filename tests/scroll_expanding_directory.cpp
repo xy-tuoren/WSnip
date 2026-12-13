@@ -108,26 +108,46 @@ void moving_background(bool mirrored, ScrollAxis axis, int period) {
     compare(stitch.take_output(), orient(page.expected(0, page.end)), page.end, "background export");
 }
 
-void returning_toolbar(bool mirrored, bool hides, ScrollAxis axis) {
-    const scroll_fixture::ToolbarMenuPage page{mirrored, hides};
+template<class Fixture>
+void fixed_controls(const Fixture& page, ScrollAxis axis, const char* name) {
     const auto orient = [axis](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
     ScrollStitcher stitch(axis);
     const auto shot = [&](int pos) {
         auto frame = orient(page.frame(pos));
         const auto bounds = frame.bounds();
         if (stitch.ingest_capture(std::move(frame), bounds) == ScrollStep::LostOverlap)
-            throw std::runtime_error("Lost menu after the toolbar came back");
+            throw std::runtime_error(std::string("Lost menu in ") + name);
     };
     for (int pos : page.offsets) {
         shot(pos);
-        if (pos >= 266) compare(stitch.finish(), orient(page.expected(0, pos)), pos, "returning toolbar");
+        if (pos >= page.offsets[4]) compare(stitch.finish(), orient(page.expected(0, pos)), pos, name);
     }
-    if (!stitch.undo()) throw std::runtime_error("Toolbar cannot undo");
-    compare(stitch.finish(), orient(page.expected(0, 317)), 317, "toolbar undo");
+    if (!stitch.undo()) throw std::runtime_error("Fixed controls cannot undo");
+    const int back = page.offsets[page.offsets.size() - 2];
+    compare(stitch.finish(), orient(page.expected(0, back)), back, "fixed controls undo");
     shot(page.end);
     const auto result = orient(page.expected(0, page.end));
-    compare(stitch.preview(page.width, 2000).image, result, page.end, "toolbar preview");
-    compare(stitch.take_output(), result, page.end, "toolbar export");
+    compare(stitch.preview(page.width, 2000).image, result, page.end, "fixed controls preview");
+    compare(stitch.take_output(), result, page.end, "fixed controls export");
+}
+
+void button_boundary() {
+    using namespace scroll_detail;
+    const scroll_fixture::EdgeButtonPage page{false};
+    const Frame a(page.frame(0)), b(page.frame(73));
+    ScrollPanels panels;
+    const Rect body{0, 0, page.edge, page.height};
+    const Rect view{0, 0, page.width, page.height};
+    const Rect area{page.edge - 16, page.center - 24, page.edge, page.center + 25};
+    panels.observe(a, b, {}, {std::nullopt, PanelGap{page.edge, page.edge}}, 0, 73,
+                   view, {0, 0, page.width, page.height + 73}, {}, {});
+    if (!panels.retains_button(a.image, b.image, 0, body, area) ||
+        panels.retains_button(a.image, b.image, 73, body, area))
+        throw std::runtime_error("A tight overlay is retained only at its directory's original position");
+    auto moving = b.image;
+    for (int y = area.top; y < area.bottom; ++y) moving.row(y)[page.edge - 1] = page.paper;
+    if (panels.retains_button(a.image, moving, 0, body, area))
+        throw std::runtime_error("Independent article and directory controls do not span the boundary");
 }
 
 void reject_disputed_background() {
@@ -189,12 +209,16 @@ void reject_disputed_background() {
 }
 
 void verify_expanding_directory() {
+    button_boundary();
     reject_disputed_background();
     for (bool mirrored : {false, true}) repeating_article(mirrored);
     for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
         for (bool mirrored : {false, true}) for (bool prepend : {false, true}) run(mirrored, axis, prepend);
     for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
         for (bool mirrored : {false, true}) for (int period : {1, 8}) moving_background(mirrored, axis, period);
-    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
-        for (bool mirrored : {false, true}) for (bool hides : {false, true}) returning_toolbar(mirrored, hides, axis);
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool mirrored : {false, true}) {
+        for (bool hides : {false, true})
+            fixed_controls(scroll_fixture::ToolbarMenuPage{mirrored, hides}, axis, "returning toolbar");
+        fixed_controls(scroll_fixture::EdgeButtonPage{mirrored}, axis, "button across menu edge");
+    }
 }
