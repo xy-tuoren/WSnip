@@ -2,28 +2,12 @@
 
 #include <algorithm>
 #include <array>
-#include <cstring>
 
 namespace wsnip::win {
 
 std::mutex& translation_clipboard_mutex() {
     static std::mutex mutex;
     return mutex;
-}
-
-ClipboardMemory clipboard_memory(const void* bytes, size_t size) {
-    ClipboardMemory memory(GlobalAlloc(GMEM_MOVEABLE, size), GlobalFree);
-    auto* buffer = GlobalLock(memory.get());
-    if (!buffer) return {nullptr, GlobalFree};
-    std::memcpy(buffer, bytes, size);
-    GlobalUnlock(memory.get());
-    return memory;
-}
-
-bool publish_clipboard_format(UINT format, ClipboardMemory& memory) {
-    if (!SetClipboardData(format, memory.get())) return false;
-    memory.release();
-    return true;
 }
 
 bool TextClipboardSnapshot::capture(size_t remaining) {

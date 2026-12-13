@@ -3,8 +3,11 @@
 
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <memory>
+#include <span>
 #include <utility>
 
 namespace wsnip::win {
@@ -12,21 +15,6 @@ namespace {
 using Path = std::filesystem::path;
 struct ComFree { void operator()(void* memory) const { CoTaskMemFree(memory); } };
 using ShellName = std::unique_ptr<wchar_t, ComFree>;
-
-struct Clipboard {
-    explicit Clipboard(HWND owner) : open(OpenClipboard(owner) != FALSE) {}
-    ~Clipboard() { if (open) CloseClipboard(); }
-    bool open;
-};
-
-struct GlobalMemory {
-    explicit GlobalMemory(size_t bytes) : value(GlobalAlloc(GMEM_MOVEABLE, bytes)) {}
-    ~GlobalMemory() { if (value) GlobalFree(value); }
-    GlobalMemory(const GlobalMemory&) = delete;
-    GlobalMemory& operator=(const GlobalMemory&) = delete;
-    HGLOBAL release() { return std::exchange(value, nullptr); }
-    HGLOBAL value;
-};
 
 const GUID& container(ImageFormat format) {
     switch (format) {
@@ -187,6 +175,31 @@ Path default_image_path(const Path& directory, const Image& image, ImageFormat f
 }
 
 namespace {
+bool is_opaque(std::span<const uint32_t> pixels) {
+    if (pixels.empty() || (pixels.front() >> 24) != 255) return false;
+    uint32_t mask = 0xffffffffu;
+    for (const auto pixel : pixels) mask &= pixel;
+    return (mask >> 24) == 255;
+}
+
+uint32_t straight_bgra(uint32_t pixel) {
+    const uint32_t alpha = pixel >> 24;
+    if (!alpha || alpha == 255) return pixel;
+
+    // Keep the exact floor of channel * 255 / alpha. Rounding the 16.16
+    // scale up adds less than channel / 65536, smaller than 1 / alpha.
+    static constexpr auto scale = [] {
+        std::array<uint32_t, 256> table{};
+        for (uint32_t a = 1; a < 256; ++a) table[a] = ((255u << 16) + a - 1) / a;
+        return table;
+    }();
+    const auto straight = [&](int shift) {
+        const auto channel = std::min((pixel >> shift) & 255u, alpha);
+        return (channel * scale[alpha]) >> 16;
+    };
+    return (alpha << 24) | (straight(16) << 16) | (straight(8) << 8) | straight(0);
+}
+
 bool encode_at_display_scale(const Image& image, ImageFormat format, IStream& stream, int resize_from_dpi) {
     if (image.empty()) return false;
     const auto wic = imaging_factory();
@@ -234,9 +247,7 @@ bool encode_at_display_scale(const Image& image, ImageFormat format, IStream& st
     // requested format. Avoid both an intermediate bitmap and a conversion.
     if (!resizing && pixel_format == GUID_WICPixelFormat32bppBGRA && !heif_format(format)) {
         const auto data = image.pixels();
-        uint32_t alpha = 0xffffffffu;
-        for (const auto pixel : data) alpha &= pixel;
-        if ((alpha >> 24) == 255) {
+        if (is_opaque(data)) {
             auto* bytes = reinterpret_cast<BYTE*>(const_cast<uint32_t*>(data.data()));
             return SUCCEEDED(frame->WritePixels(h, w * 4, static_cast<UINT>(data.size_bytes()), bytes)) &&
                    SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
@@ -464,29 +475,36 @@ ComPtr<IStream> encode_clipboard_png(const Image& image) {
     return result;
 }
 
-HGLOBAL duplicate_clipboard_stream(IStream& stream) {
+ClipboardPng render_clipboard_png(const Image& image) {
+    // FALSE lets us pass the encoder's movable block to the paste target.
+    // On all exits, retrieve the final handle before releasing the stream.
+    struct Transfer {
+        ComPtr<IStream> stream;
+        ClipboardMemory take() noexcept {
+            HGLOBAL memory{};
+            GetHGlobalFromStream(stream.Get(), &memory);
+            stream.Reset();
+            return ClipboardMemory(memory);
+        }
+        ~Transfer() { if (stream) take(); }
+    } transfer;
     STATSTG stats{};
-    HGLOBAL buffer{};
-    if (FAILED(stream.Stat(&stats, STATFLAG_NONAME)) || FAILED(GetHGlobalFromStream(&stream, &buffer))) return nullptr;
-    const auto size = static_cast<size_t>(stats.cbSize.QuadPart);
-    if (!size || size > GlobalSize(buffer)) return nullptr;
-    GlobalMemory duplicate(size);
-    if (!duplicate.value) return nullptr;
-    const auto* source = GlobalLock(buffer);
-    auto* destination = GlobalLock(duplicate.value);
-    if (source && destination) std::memcpy(destination, source, size);
-    if (destination) GlobalUnlock(duplicate.value);
-    if (source) GlobalUnlock(buffer);
-    return source && destination ? duplicate.release() : nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, FALSE, &transfer.stream)) ||
+        !encode_image(image, ImageFormat::PNG, *transfer.stream.Get()) ||
+        FAILED(transfer.stream->Stat(&stats, STATFLAG_NONAME))) return {};
+    auto memory = transfer.take();
+    const auto length = static_cast<size_t>(stats.cbSize.QuadPart);
+    if (!memory || !length || length > GlobalSize(memory.get())) return {};
+    return {std::move(memory), length};
 }
 
-HGLOBAL encode_clipboard_dib(const Image& image) {
-    if (image.empty()) return nullptr;
+ClipboardMemory encode_clipboard_dib(const Image& image) {
+    if (image.empty()) return {};
     const auto pixel_bytes = image.pixels().size_bytes();
-    GlobalMemory dib(sizeof(BITMAPV5HEADER) + pixel_bytes);
-    if (!dib.value) return nullptr;
-    auto data = static_cast<BYTE*>(GlobalLock(dib.value));
-    if (!data) return nullptr;
+    ClipboardMemory dib(GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPV5HEADER) + pixel_bytes));
+    if (!dib) return {};
+    auto data = static_cast<BYTE*>(GlobalLock(dib.get()));
+    if (!data) return {};
     BITMAPV5HEADER header{};
     header.bV5Size = sizeof(header);
     header.bV5Width = image.width();
@@ -503,37 +521,33 @@ HGLOBAL encode_clipboard_dib(const Image& image) {
     header.bV5Intent = LCS_GM_IMAGES;
     std::memcpy(data, &header, sizeof(header));
     auto output = reinterpret_cast<uint32_t*>(data + sizeof(header));
-    for (const auto pixel : image.pixels()) {
-        const uint32_t alpha = pixel >> 24;
-        if (!alpha || alpha == 255) *output++ = pixel;
-        else {
-            const auto straight = [&](int shift) { return std::min(255u, ((pixel >> shift) & 255u) * 255u / alpha); };
-            *output++ = (alpha << 24) | (straight(16) << 16) | (straight(8) << 8) | straight(0);
-        }
+    // Most screenshots need no conversion. Check small blocks so a single
+    // translucent edge does not force scalar conversion of the entire image.
+    auto pixels = image.pixels();
+    while (!pixels.empty()) {
+        const auto chunk = pixels.first(std::min<size_t>(pixels.size(), 4096));
+        if (is_opaque(chunk)) std::memcpy(output, chunk.data(), chunk.size_bytes());
+        else std::transform(chunk.begin(), chunk.end(), output, straight_bgra);
+        output += chunk.size();
+        pixels = pixels.subspan(chunk.size());
     }
-    GlobalUnlock(dib.value);
-    return dib.release();
+    GlobalUnlock(dib.get());
+    return dib;
 }
 
 bool copy_image(HWND owner, const Image& image) {
-    const auto dib = encode_clipboard_dib(image);
+    auto dib = encode_clipboard_dib(image);
     if (!dib) return false;
     const auto png_format = RegisterClipboardFormatW(L"PNG");
-    const auto png = png_format ? encode_clipboard_png(image) : ComPtr<IStream>{};
-    Clipboard clipboard(owner);
-    if (!clipboard.open || !EmptyClipboard() || !SetClipboardData(CF_DIBV5, dib)) {
-        GlobalFree(dib);
-        return false;
-    }
-    if (png) {
-        const auto copy = duplicate_clipboard_stream(*png.Get());
-        if (copy && !SetClipboardData(png_format, copy)) GlobalFree(copy);
-    }
+    auto png = png_format ? render_clipboard_png(image) : ClipboardPng{};
+    OpenedClipboard clipboard(owner);
+    if (!clipboard.open || !EmptyClipboard() || !publish_clipboard_format(CF_DIBV5, dib)) return false;
+    if (png.memory) publish_clipboard_format(png_format, png.memory);
     return true;
 }
 
 Image paste_image(HWND owner) {
-    Clipboard clipboard(owner);
+    OpenedClipboard clipboard(owner);
     if (!clipboard.open) return {};
     const auto format = RegisterClipboardFormatW(L"PNG");
     auto image = format ? decode_clipboard_png(format) : Image{};

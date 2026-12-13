@@ -3,7 +3,6 @@
 
 #include <shlobj.h>
 #include <atomic>
-#include <cstring>
 #include <memory>
 #include <new>
 
@@ -51,8 +50,25 @@ struct ClipboardBacking {
         return save_image(*image, ImageFormat::PNG, file, ExistingImage::Replace);
     }
 
+    ClipboardPng png_for_paste() {
+        // Every consumer may mutate its medium. Only small PNGs get a
+        // private copy for repeat requests.
+        constexpr size_t cache_limit = 8 * 1024 * 1024;
+        auto duplicate = [](const ClipboardPng& source) -> ClipboardPng {
+            const auto* data = GlobalLock(source.memory.get());
+            if (!data) return {};
+            auto bytes = clipboard_memory(data, source.length);
+            GlobalUnlock(source.memory.get());
+            return {std::move(bytes), source.length};
+        };
+        if (cached_png.memory) return duplicate(cached_png);
+        auto result = render_clipboard_png(*image);
+        if (result.memory && result.length <= cache_limit) cached_png = duplicate(result);
+        return result;
+    }
+
     std::shared_ptr<const Image> image;
-    ComPtr<IStream> png;
+    ClipboardPng cached_png;
     std::filesystem::path directory;
     std::filesystem::path file;
     bool retired{};
@@ -115,39 +131,49 @@ public:
         const auto validation = QueryGetData(request);
         if (FAILED(validation)) return validation;
         const auto format = request->cfFormat;
-        HGLOBAL storage{};
+        ClipboardMemory storage;
         if (format == formats_[Dib].cfFormat) storage = encode_clipboard_dib(*backing_->image);
         else if (format == formats_[FileDescriptor].cfFormat) {
             FILEGROUPDESCRIPTORW group{};
             group.cItems = 1;
             group.fgd[0] = file_;
-            storage = copy_storage(&group, sizeof(group));
+            storage = clipboard_memory(&group, sizeof(group));
         } else if (format == formats_[DropEffect].cfFormat) {
             const DWORD effect = DROPEFFECT_COPY;
-            storage = copy_storage(&effect, sizeof(effect));
+            storage = clipboard_memory(&effect, sizeof(effect));
         } else if (format == CF_UNICODETEXT) {
             try {
                 if (!backing_->materialize_path()) return E_FAIL;
                 const auto& path = backing_->file.native();
-                storage = copy_storage(path.c_str(), (path.size() + 1) * sizeof(wchar_t));
+                storage = clipboard_memory(path.c_str(), (path.size() + 1) * sizeof(wchar_t));
             } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
         } else if (has_path() && (format == formats_[HistoryPolicy].cfFormat || format == formats_[CloudPolicy].cfFormat)) {
             const DWORD disabled{};
-            storage = copy_storage(&disabled, sizeof(disabled));
+            storage = clipboard_memory(&disabled, sizeof(disabled));
         } else {
-            if (!backing_->png) backing_->png = encode_clipboard_png(*backing_->image);
-            if (!backing_->png) return E_FAIL;
-            storage = duplicate_clipboard_stream(*backing_->png.Get());
-            if (storage && format == formats_[FileContents].cfFormat && (request->tymed & TYMED_ISTREAM)) {
-                const auto status = CreateStreamOnHGlobal(storage, TRUE, &medium->pstm);
-                if (FAILED(status)) { GlobalFree(storage); return status; }
+            auto png = backing_->png_for_paste();
+            if (!png.memory) return backing_->cached_png.memory ? E_OUTOFMEMORY : E_FAIL;
+            if (format == formats_[FileContents].cfFormat && (request->tymed & TYMED_ISTREAM)) {
+                const bool rounded = GlobalSize(png.memory.get()) != png.length;
+                ComPtr<IStream> stream;
+                const auto status = CreateStreamOnHGlobal(png.memory.get(), TRUE, &stream);
+                if (FAILED(status)) return status;
+                png.memory.release(); // the stream owns this consumer's copy
+                if (rounded) {
+                    ULARGE_INTEGER length{};
+                    length.QuadPart = png.length;
+                    const auto resized = stream->SetSize(length);
+                    if (FAILED(resized)) return resized;
+                }
                 medium->tymed = TYMED_ISTREAM;
+                medium->pstm = stream.Detach();
                 return S_OK;
             }
+            storage = std::move(png.memory);
         }
         if (!storage) return E_OUTOFMEMORY;
         medium->tymed = TYMED_HGLOBAL;
-        medium->hGlobal = storage;
+        medium->hGlobal = storage.release();
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD direction, IEnumFORMATETC** out) override {
@@ -168,16 +194,6 @@ public:
     HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA**) override { return OLE_E_ADVISENOTSUPPORTED; }
 
 private:
-    static HGLOBAL copy_storage(const void* source, size_t size) {
-        const auto storage = GlobalAlloc(GMEM_MOVEABLE, size);
-        if (!storage) return nullptr;
-        auto* destination = GlobalLock(storage);
-        if (!destination) { GlobalFree(storage); return nullptr; }
-        std::memcpy(destination, source, size);
-        GlobalUnlock(storage);
-        return storage;
-    }
-
     std::atomic<ULONG> references_{1};
     std::shared_ptr<ClipboardBacking> backing_;
     std::array<FORMATETC, FormatCount> formats_;

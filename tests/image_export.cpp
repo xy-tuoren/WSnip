@@ -1,7 +1,8 @@
-#include "win/image_io.hpp"
+#include "win/image_clipboard.hpp"
 #include "win/wic_image_source.hpp"
 
 #include <psapi.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <array>
@@ -145,6 +146,97 @@ struct Payload {
     ~Payload() { GlobalUnlock(memory); }
 };
 
+void check_dib(const Image& image) {
+    const auto dib = encode_clipboard_dib(image);
+    check(dib && GlobalSize(dib.get()) >= sizeof(BITMAPV5HEADER) + image.pixels().size_bytes(), "DIB storage");
+    const auto* header = static_cast<const BITMAPV5HEADER*>(GlobalLock(dib.get()));
+    check(header != nullptr, "Read DIB contents");
+    const auto* pixels = reinterpret_cast<const uint32_t*>(header + 1);
+    bool exact = header->bV5Width == image.width() && header->bV5Height == -image.height() &&
+                 header->bV5SizeImage == image.pixels().size_bytes() && header->bV5AlphaMask == 0xff000000u;
+    for (const auto source : image.pixels()) {
+        const auto alpha = source >> 24;
+        auto expected = source;
+        if (alpha && alpha < 255) {
+            expected = alpha << 24;
+            for (int shift : {0, 8, 16})
+                expected |= std::min(255u, ((source >> shift) & 255u) * 255u / alpha) << shift;
+        }
+        if (*pixels++ != expected) { exact = false; break; }
+    }
+    GlobalUnlock(dib.get());
+    check(exact, "DIBV5 is identical to scalar straight-alpha conversion");
+}
+
+void check_alpha() {
+    Image table(256, 256);
+    for (uint32_t a = 0; a <= 255; ++a) {
+        for (uint32_t c = 0; c <= 255; ++c)
+            table.row(static_cast<int>(a))[c] = (a << 24) | (c << 16) | ((255 - c) << 8) | ((c + 97) & 255);
+    }
+    check_dib(table);
+    Image edges(1367, 9, 0xffeeddccu);
+    for (auto i : {0, 4095, 4096, 8193, 12287, 12288, 12302})
+        edges.pixels()[i] = 0x7f216648u;
+    check_dib(edges);
+}
+
+// Do not write to the system clipboard. Request each format from the
+// production OLE object, including a recipient that modifies its copy.
+void check_offer(Image image, bool large) {
+    const auto expected_stream = encode_clipboard_png(image);
+    const Payload expected(expected_stream.Get());
+    check((expected.bytes.size() > 8 * 1024 * 1024) == large, "Exercise both sides of the PNG cache limit");
+    ComPtr<IDataObject> object;
+    check(SUCCEEDED(make_image_clipboard_data(std::make_shared<const Image>(std::move(image)), object)),
+          "Create the clipboard image offer");
+    const auto png = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"PNG"));
+    const auto file = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILECONTENTS));
+    FORMATETC native{png, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    FORMATETC stream{file, nullptr, DVASPECT_CONTENT, 0, TYMED_ISTREAM | TYMED_HGLOBAL};
+    FORMATETC block{file, nullptr, DVASPECT_CONTENT, 0, TYMED_HGLOBAL};
+    struct Medium {
+        STGMEDIUM data{};
+        ~Medium() { ReleaseStgMedium(&data); }
+    } first, second, third;
+    const auto compare = [&](HGLOBAL handle) {
+        check(handle && GlobalSize(handle) >= expected.bytes.size(), "PNG block contains the complete file");
+        auto* bytes = static_cast<BYTE*>(GlobalLock(handle));
+        check(bytes != nullptr, "Access the consumer's PNG block");
+        const bool exact = std::equal(expected.bytes.begin(), expected.bytes.end(), bytes);
+        bytes[0] ^= 0xff;
+        GlobalUnlock(handle);
+        check(exact, "Mutating an earlier medium must not change a later PNG");
+    };
+    check(SUCCEEDED(object->GetData(&native, &first.data)) && first.data.tymed == TYMED_HGLOBAL, "Get native PNG");
+    compare(first.data.hGlobal);
+    check(SUCCEEDED(object->GetData(&stream, &second.data)) && second.data.tymed == TYMED_ISTREAM, "Get file stream");
+    {
+        const Payload contents(second.data.pstm);
+        check(std::ranges::equal(contents.bytes, expected.bytes), "Virtual file has exact bytes and logical length");
+    }
+    BYTE value{};
+    ULONG written{};
+    check(SUCCEEDED(second.data.pstm->Write(&value, 1, &written)) && written == 1, "Change consumer stream");
+    check(SUCCEEDED(object->GetData(&block, &third.data)) && third.data.tymed == TYMED_HGLOBAL, "Get file block");
+    object.Reset();
+    compare(third.data.hGlobal);
+}
+
+void check_clipboard() {
+    check(!render_clipboard_png({}).memory && !encode_clipboard_dib({}), "Empty image has no clipboard bytes");
+    check_offer(fixture(257, 493, true), false);
+    Image noise(2048, 1536);
+    uint32_t state = 0x13245ac7u;
+    for (auto& pixel : noise.pixels()) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        pixel = 0xff000000u | state;
+    }
+    check_offer(std::move(noise), true);
+}
+
 void benchmark(IWICImagingFactory& wic, bool translucent, bool copied) {
     auto image = fixture(2560, 21600, translucent);
     const auto peak = [] {
@@ -180,6 +272,8 @@ int main(int argc, char** argv) {
         }
         if (argc != 1) return 2;
         check_source(*wic.Get());
+        check_alpha();
+        check_clipboard();
         for (auto size : {Point{1, 533}, Point{1297, 1}, Point{509, 569}, Point{97, 3251}, Point{4049, 103}}) {
             for (bool alpha : {false, true}) {
                 auto image = fixture(size.x, size.y, alpha);
@@ -188,9 +282,10 @@ int main(int argc, char** argv) {
                 check(std::ranges::equal(Payload(expected.Get()).bytes, Payload(actual.Get()).bytes),
                       "The complete PNG and its metadata must match the full-bitmap encoder");
                 check_scaled(*wic.Get(), image);
+                check_dib(image);
             }
         }
-        std::puts("WIC source bounds, 10 exact PNGs and 20 scaled alpha comparisons passed");
+        std::puts("WIC source bounds, 10 exact PNGs, 20 scaled comparisons, DIB alpha and independent OLE media passed");
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Image export: %s\n", e.what());
