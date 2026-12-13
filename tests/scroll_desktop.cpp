@@ -1791,6 +1791,9 @@ int main(int argc, char** argv) {
                 run_directory_steps(window, article, center, page,
                                     left ? "Fading toolbar and left directory" : "Fading toolbar and right directory",
                                     page.crop);
+                const scroll_fixture::CenteredArticle middle{{left}};
+                run_directory_steps(window, article, center, middle,
+                                    left ? "Centered crop with left menu" : "Centered crop with right menu", middle.crop);
             }
         } else if (argc == 2 && std::string_view(argv[1]) == "--scrollbar-edge") {
             for (bool down : {true, false}) for (int mode : {0, 1, 2})

@@ -15,7 +15,10 @@ void check(bool success, const char* message) {
 }
 
 void compare(const Image& actual, const Image& expected, int position) {
-    check(actual.bounds() == expected.bounds(), "the shadow must not change the length of the article");
+    if (actual.bounds() != expected.bounds())
+        throw std::runtime_error("Article at " + std::to_string(position) + " is " + std::to_string(actual.width()) +
+                                 "x" + std::to_string(actual.height()) + ", expected " +
+                                 std::to_string(expected.width()) + "x" + std::to_string(expected.height()));
     if (!std::ranges::equal(actual.pixels(), expected.pixels()))
         throw std::runtime_error("A header, menu or article pixel changed at position " + std::to_string(position));
 }
@@ -52,6 +55,66 @@ void follow(ScrollAxis axis, bool left, bool reverse) {
     last = 240;
     for (int pos : {320, 400}) send(pos);
     compare(stitch.take_output(), result, page.end);
+}
+
+void centered(ScrollAxis axis, bool left, bool reverse) {
+    const scroll_fixture::CenteredArticle page{{left}};
+    const auto selected = scroll_axes(page.crop, axis);
+    const auto orient = [=](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+    const int origin = reverse ? page.end : 0;
+    const int dest = page.end - origin;
+    const auto expected = orient(page.expected(0, page.end));
+    ScrollStitcher stitch(axis);
+    stitch.observe_capture(orient(page.frame(origin)), selected, true);
+    for (int offset : {dest, origin, dest}) {
+        stitch.observe_capture(orient(page.frame(offset)), selected, true);
+        check(stitch.position() == offset - origin, "centered selection crossed the shadow and footer");
+        compare(stitch.finish(), expected, offset);
+    }
+    compare(stitch.preview(900, 900).image, expected, dest);
+    check(stitch.undo(), "a fast step can be removed");
+    compare(stitch.finish(), orient(page.frame(origin).crop(page.crop)), origin);
+    stitch.observe_capture(orient(page.frame(dest)), selected, true);
+    compare(stitch.take_output(), expected, dest);
+}
+
+void centered_directory() {
+    const scroll_fixture::CenteredArticle page{{false}};
+    const auto crop = page.crop;
+    const int shift = Page::sticky, x = Page::text + 10;
+    auto upper = page.frame(0);
+    for (int y = Page::header + 16; y < Page::footer; ++y)
+        std::copy_n(page.source.directory.row(y), Page::menu, upper.row(y) + Page::text);
+    ContextSample prior{page.frame(page.end), crop};
+    const auto travel = [&] {
+        return shadowed_window_travel(prior.view(), upper, -page.end, {0, Page::menu}, true, nullptr);
+    };
+    // Two separated underline ends shift in color by one level. All
+    // the surrounding paper and the rest of each stroke are unchanged.
+    for (int y : {crop.top + 16, crop.bottom - 8}) {
+        for (auto* row : {upper.row(y + shift), prior.image.row(y)}) {
+            row[x - 1] = Page::paper;
+            row[x] = 0xffa7a7a7;
+            std::fill_n(row + x + 1, 14, Page::ink);
+        }
+        upper.row(y + shift)[x] += 0x010101;
+    }
+    const auto movement = travel();
+    check(movement && movement->directory_heads[1] == shift - page.end &&
+          movement->directory_start == shift - page.end + crop.height(),
+          "keep the first copy of the directory across minor underline rounding");
+    const auto change = [&](int column, int y, uint32_t mask) {
+        upper.row(y)[column] ^= mask;
+        const bool accepted = travel().has_value();
+        upper.row(y)[column] ^= mask;
+        return accepted;
+    };
+    const int edge = crop.top + 16 + shift;
+    check(!change(x, edge, 0x80), "high contrast changes are not rounding");
+    check(!change(x, edge, 0x01000000), "a change in alpha is not rounding");
+    check(!change(x + 3, edge, 1), "a rounded endpoint needs a shared solid stroke");
+    check(!change(x + 24, edge, 1), "scattered changes cannot qualify as underline edges");
+    check(!change(110, crop.top + page.end + 2, 1), "a disputed article pixel blocks the entire step");
 }
 
 void changed_after_undo() {
@@ -137,8 +200,12 @@ void dark_article() {
 
 void verify_header_shadow() {
     for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
-        for (bool left : {false, true}) for (bool reverse : {false, true}) follow(axis, left, reverse);
+        for (bool left : {false, true}) for (bool reverse : {false, true}) {
+            follow(axis, left, reverse);
+            centered(axis, left, reverse);
+        }
     require_independent_views();
+    centered_directory();
     changed_after_undo();
     dark_article();
 }

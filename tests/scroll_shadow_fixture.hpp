@@ -97,4 +97,31 @@ struct ShadowPage {
         return image;
     }
 };
+
+// A short selection in the middle of a taller window. A fast wheel
+// step crosses the entire selection. The shaded header and the footer
+// both fall inside the two frames' overlap, outside the selection.
+struct CenteredArticle {
+    static constexpr int width = ShadowPage::width, height = ShadowPage::height;
+    static constexpr int start = 248, end = start;
+    static constexpr wsnip::Rect crop{0, 256, width, 376};
+    static constexpr std::array offsets{start, 0, end};
+    ShadowPage source;
+
+    wsnip::Image frame(int position) const { return source.frame(source.sticky + position); }
+
+    wsnip::Image expected(int first, int last) const {
+        const int top = first + crop.top + source.sticky;
+        auto image = source.page.crop({0, top, width, last + crop.bottom + source.sticky});
+        for (int y = 0; y < image.height(); ++y) {
+            auto* row = image.row(y);
+            row[source.text - 1] = 0xff000000u | ((top + y + 1) * 0x1011u);
+            if (y < crop.height())
+                std::copy_n(source.directory.row(crop.top + source.sticky + y), source.menu, row + source.text);
+            else std::fill_n(row + source.text, source.menu, source.paper);
+        }
+        if (source.left) image.flip_horizontal();
+        return image;
+    }
+};
 } // namespace scroll_fixture

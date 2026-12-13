@@ -165,7 +165,7 @@ bool settled_menu(const Image& pending, const ContextRows& last, Rect crop, Rect
     const ContextRows latest(last.source, crop.offset(0, last.top));
     const int left = menu.left ? 0 : menu.right, end = menu.left ? menu.left : crop.right;
     const auto shift = column_displacement(pending, latest, left, end, 0, 6);
-    if (!shift || *shift <= 0 || *shift >= step || *shift + clear + 32 > crop.bottom) return false;
+    if (!shift || *shift <= 0 || *shift >= step || *shift + std::max(clear, crop.top) + 32 > crop.bottom) return false;
     for (int y = crop.top; y < crop.bottom; ++y) {
         const auto* row = pending.row(y - crop.top);
         if (!std::equal(row + menu.left, row + menu.right, last.row(y) + menu.left)) return false;
@@ -177,11 +177,40 @@ bool settled_menu(const Image& pending, const ContextRows& last, Rect crop, Rect
     return true;
 }
 
+// A browser may round the last pixel of several underlines differently
+// after a menu sticks. Require unchanged paper and a solid, contrasting
+// line at that edge in both views, including at a rounded corner.
+bool rounded_label_edge(const ContextRows& upper, const ContextRows& lower, Rect area, Point p, int shift) {
+    const auto a = upper.row(p.y + shift)[p.x], b = lower.row(p.y)[p.x];
+    if ((a ^ b) & 0xff000000u) return false;
+    for (int bit : {0, 8, 16})
+        if (std::abs(channel(a, bit) - channel(b, bit)) > 16) return false;
+    for (int sign : {-1, 1}) {
+        if (!area.contains({p.x + 4 * sign, p.y}) || !area.contains({p.x - sign, p.y})) continue;
+        for (int y = std::max(p.y - 1, area.top); y < std::min(p.y + 2, area.bottom); ++y) {
+            const auto* old = upper.row(y + shift);
+            const auto* now = lower.row(y);
+            const auto paper = old[p.x - sign], stroke = old[p.x + sign];
+            if (paper != now[p.x - sign]) continue;
+            bool strong = false;
+            for (int bit : {0, 8, 16}) strong |= std::abs(channel(stroke, bit) - channel(paper, bit)) >= 32;
+            if (!strong) continue;
+            bool same = true;
+            for (int i = 1; i <= 4; ++i)
+                same &= old[p.x + i * sign] == stroke && now[p.x + i * sign] == stroke;
+            if (same) return true;
+        }
+    }
+    return false;
+}
+
 // A single active-link highlight at the inner edge can change when
 // the menu sticks. The remaining text and blank paper must be exact.
 std::optional<uint32_t> sliding_menu(const ContextRows& upper, const ContextRows& lower, Rect visible, int shift) {
     const int width = visible.width();
     const int inner = visible.left ? visible.left : visible.right - width / 3;
+    int differences = 0;
+    bool only_edges = true;
     int first = visible.bottom, end = visible.top, marks = 0, blank = 0;
     std::optional<uint32_t> paper;
     for (int y = visible.top; y < visible.bottom; ++y) {
@@ -196,11 +225,15 @@ std::optional<uint32_t> sliding_menu(const ContextRows& upper, const ContextRows
         } else {
             first = std::min(first, y);
             end = y + 1;
-            for (int x = visible.left; x < visible.right; ++x)
-                if (a[x] != b[x] && (x < inner || x >= inner + width / 3)) return {};
+            for (int x = visible.left; x < visible.right; ++x) {
+                if (a[x] == b[x]) continue;
+                if (x < inner || x >= inner + width / 3) return {};
+                if (only_edges && (++differences > 48 || !rounded_label_edge(upper, lower, visible, {x, y}, shift)))
+                    only_edges = false;
+            }
         }
     }
-    if ((end - first) * 2 > visible.height() || marks < 12 || blank < 8) return {};
+    if ((!only_edges && (end - first) * 2 > visible.height()) || marks < 12 || blank < 8) return {};
     return paper;
 }
 
@@ -216,13 +249,26 @@ struct ArticleBand {
         return {rows.source, {0, rows.top + top, rows.width(), rows.top + limit}};
     }
 
-    std::optional<int> directory(bool right, PanelColors& paper) const {
-        const auto width = fixed_directory(upper, lower, crop, top, limit, 0, right, {.trim_blank = true});
+    // Above a centered crop, extend the search for fixed strokes up to
+    // the first tinted row. The middle fifth excludes both possible menus.
+    int directory_top() const {
+        int first = top;
+        const int inset = upper.width() * 2 / 5;
+        while (top < crop.top && first > 0) {
+            const auto* line = upper.row(first - 1 + step);
+            if (!std::equal(line + inset, line + upper.width() - inset, lower.row(first - 1) + inset)) break;
+            --first;
+        }
+        return first;
+    }
+
+    std::optional<int> directory(int first, bool right, PanelColors& paper) const {
+        const auto width = fixed_directory(upper, lower, crop, first, limit, 0, right, {.trim_blank = true});
         if (width) return width;
         // The title can cover the blank lines normally used to sample
         // the fill. Look for exposed paper farther down the same menu.
         const auto sample = crop.offset(0, limit - crop.bottom);
-        return fixed_directory(upper, lower, sample, top, limit, 0, right,
+        return fixed_directory(upper, lower, sample, first, limit, 0, right,
                                {.background = &paper[right ? 1 : 0], .trim_blank = true, .clipped_by_banner = true});
     }
 
@@ -231,7 +277,7 @@ struct ArticleBand {
         for (int y = clear; y < limit - step; ++y) {
             const auto* row = lower.row(y);
             if (!std::equal(row + left, row + right, upper.row(y + step) + left)) return false;
-            if (y < crop.bottom && !std::equal(row + left, row + right, upper.row(y) + left)) ++selected;
+            if (y >= crop.top && y < crop.bottom && !std::equal(row + left, row + right, upper.row(y) + left)) ++selected;
         }
         const Rect overlap{left, top + step, right, limit};
         return selected >= 4 && distinct_moving_rows(upper, lower, overlap, step) &&
@@ -253,12 +299,13 @@ struct ArticleBand {
         if (!delta || *delta <= 0 || *delta > step) return false;
         const int shift = *delta;
         if (pending || travel.dy < 0) {
-            if (shift >= step || shift > crop.bottom - clear) return false;
-            const auto paper = sliding_menu(upper, lower, {left, clear, end, crop.bottom}, shift);
+            const Rect visible{left, std::max(clear, crop.top), end, crop.bottom};
+            if (shift >= step || shift > visible.height() || crop.bottom + shift > limit) return false;
+            const auto paper = sliding_menu(upper, lower, visible, shift);
             if (!paper) return false;
             if (pending) {
                 travel.background[right ? 1 : 0] = paper;
-                travel.header = {clear, shift, clear - crop.top, shift};
+                travel.header = {clear, shift, std::max(0, clear - crop.top), shift};
             } else {
                 // Scrolling back above the point where the menu stuck.
                 // The prepended strip must include its whole original
@@ -272,7 +319,7 @@ struct ArticleBand {
         }
         // At the bottom the directory may be leaving the screen with
         // the article. Suppress only the rows already represented.
-        if (shift < step && step > crop.bottom - top) return false;
+        if (shift < step && step > crop.bottom - std::max(crop.top, top)) return false;
         for (int y = top; y < limit - shift; ++y) {
             const auto* row = upper.row(y + shift);
             if (!std::equal(row + left, row + end, lower.row(y) + left)) return false;
@@ -290,16 +337,21 @@ std::optional<ContextTravel> shadowed_window_travel(const ContextView& previous,
     const int w = prior.width(), h = prior.height();
     const auto crop = previous.selection;
     if (next.bounds() != prior.bounds() || w < 192 || h > ContextKeyCache::max_rows || dy <= -h || dy >= h ||
-        crop.left || crop.right != w || crop.height() < 96 || crop.top <= 0 || crop.bottom > h / 2 ||
+        crop.left || crop.right != w || crop.height() < 96 || crop.top <= 0 || crop.bottom > h * 3 / 4 ||
         (known.left && known.right)) return {};
-    const int step = std::abs(dy), top = crop.top + crop.height() / 4;
-    if (step < 16 || step > h - crop.bottom - 48 || top > h / 4) return {};
+    // A large step can leave only the start of a centered crop in the
+    // overlap. Verify the moving article above it, all the way up to the
+    // shadow, and keep at least 48 shared rows from the selection.
+    const bool central = crop.top >= h / 4;
+    const int required = (central ? crop.top : crop.bottom) + 48;
+    const int step = std::abs(dy), top = central ? h / 4 : crop.top + crop.height() / 4;
+    if (step < 16 || step > h - required || top > h / 4) return {};
     // A separate footer cannot supply article pixels. Strip only full
     // rows that are identical at the same position on screen.
     int limit = h;
     while (limit > crop.bottom && std::equal(prior.row(limit - 1), prior.row(limit - 1) + w,
                                               next.row(limit - 1))) --limit;
-    if (limit - step < crop.bottom + 48) return {};
+    if (limit - step < required) return {};
 
     const auto& upper = dy > 0 ? prior : next;
     const auto& lower = dy > 0 ? next : prior;
@@ -310,13 +362,15 @@ std::optional<ContextTravel> shadowed_window_travel(const ContextView& previous,
         result.panels = moving_boundary(upper, lower, top, limit, step);
     const bool arriving = !established && (result.panels.left || result.panels.right);
     if (!established && !arriving) {
-        const auto left = band.directory(false, result.background), right = band.directory(true, result.background);
+        const int first = band.directory_top();
+        const auto left = band.directory(first, false, result.background);
+        const auto right = band.directory(first, true, result.background);
         if (!left || !right || (*left && *right)) return {};
         result.panels = {*left, *right};
     }
     const int side = result.panels.left + result.panels.right;
     if (side && (side < w / 12 || side > w * 2 / 5)) return {};
-    const Rect rim{result.panels.left, crop.top, w - result.panels.right, top};
+    const Rect rim{result.panels.left, central ? 0 : crop.top, w - result.panels.right, top};
     int clear = shadow_end(upper, lower, rim, step);
     if (!clear) clear = dark_shadow_end(upper, lower, rim, step);
     if (!clear || !band.confirms_article(rim.left, rim.right, clear)) return {};
@@ -324,15 +378,17 @@ std::optional<ContextTravel> shadowed_window_travel(const ContextView& previous,
         return {};
     if (!extends) return result;
     if (dy > 0) {
-        result.visible_suffix = established && !result.header.travel && step <= crop.bottom - clear;
+        result.visible_suffix = established && !result.header.travel && step <= crop.bottom - std::max(clear, crop.top);
         result.extension = Image(w, step);
         append_below_header(result.extension, 0, upper, lower, crop, clear, step);
     } else {
         // Keep one leading header. The new frame also provides a clean
         // replacement for the shadow at the old top of the canvas.
         result.extension = upper.crop({0, crop.top, w, crop.top + step});
-        result.illustration = {rim.left, step, rim.right, step + clear - crop.top};
-        result.header.covered = clear - crop.top;
+        if (clear > crop.top) {
+            result.illustration = {rim.left, step, rim.right, step + clear - crop.top};
+            result.header.covered = clear - crop.top;
+        }
     }
     return result;
 }

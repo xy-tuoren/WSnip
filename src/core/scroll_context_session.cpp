@@ -636,8 +636,14 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
     const auto shaded = [&]() -> std::optional<scroll_detail::ContextBarTravel> {
         // A prepend may only repaint the old top when it is the current
         // viewport. Returning through the verified canvas needs no repair.
-        if (fixed_.top || fixed_.bottom || previous_is_reconstructed_ || fragment_ ||
-            !floating_overlays_.empty() || !obscured_.empty() || (proposed && proposed != motion.dy)) return {};
+        if (fixed_.top || fixed_.bottom || fragment_ || !floating_overlays_.empty() || !obscured_.empty() ||
+            (proposed && proposed != motion.dy)) return {};
+        // Undo can leave the original selection and its full capture
+        // intact. Only use that reference if the restored pixels match
+        // exactly, including the directory and the header.
+        if (previous_is_reconstructed_ && (!initial ||
+            !std::equal(previous_->image.pixels().begin(), previous_->image.pixels().end(),
+                        anchor.image.row(anchor.selection.top)))) return {};
         auto step = motion.dy;
         // A departing directory may outvote the article. Ask only the
         // previously verified article for a candidate, then check both
