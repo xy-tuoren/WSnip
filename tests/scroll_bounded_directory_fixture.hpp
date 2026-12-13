@@ -38,6 +38,41 @@ struct ExpandingDirectoryPage {
     }
 };
 
+// The toolbar hides on the first gesture, then returns before the menu
+// stops moving. Its logo must not replace the rows under the second copy.
+struct ToolbarMenuPage {
+    static constexpr int width = 360, height = 264, start = 0, first = 66, stop = 140, bar = 24, end = 401;
+    static constexpr uint32_t paper = 0xfff7f4e8u;
+    static constexpr std::array offsets{start, first, stop, 195, 266, 317, end};
+    bool mirrored;
+    bool hides;
+    wsnip::Image text = article(width, height + end, 1163);
+
+    wsnip::Image frame(int pos) const { return draw(pos, height); }
+    wsnip::Image expected(int, int last) const { return draw(0, height + last); }
+
+private:
+    wsnip::Image draw(int pos, int size) const {
+        auto result = text.crop({0, pos, width, pos + size});
+        const int menu = std::min(pos, stop);
+        for (int y = 0; y < size; ++y) {
+            auto* row = result.row(y);
+            if (y + menu >= height + stop) std::fill_n(row, 60, paper);
+            else std::copy_n(text.row(y + menu), 60, row);
+            std::fill_n(row + 60, 20, paper);
+            if (y >= bar || (hides && pos == first)) continue;
+            std::fill_n(row, width, paper);
+            if (y >= 2 && y < 13) {
+                std::fill_n(row + 14 + y % 3, 24, 0xffda202fu);
+                std::fill_n(row + 141, 55 + y % 3, 0xff253045u);
+            }
+            if (y + 1 == bar) std::fill_n(row, width, 0xff131313u);
+        }
+        if (mirrored) result.flip_horizontal();
+        return result;
+    }
+};
+
 // A horizontal gradient scrolls behind an otherwise stationary toolbar.
 // The left and right blank gaps expose its original raster on every row.
 struct ShadedDirectoryPage {

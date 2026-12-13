@@ -96,6 +96,31 @@ int color_distance(uint32_t a, uint32_t b) {
     return distance;
 }
 
+// The toolbar can hide on the first scroll, then reappear when a later
+// directory sticks. Preserve the article beneath it, up to a clear divider.
+int repeated_toolbar(const Image& first, const Image& previous, const Image& current,
+                     const Image& menu, int x) {
+    const int w = current.width(), limit = current.height() / 4;
+    if (first.width() != w || first.height() <= limit || menu.height() <= limit) return 0;
+    int y = 0, side = 0, title = 0;
+    for (; y <= limit; ++y) {
+        const auto* row = first.row(y);
+        if (!std::equal(row, row + w, previous.row(y)) || !std::equal(row, row + w, current.row(y)) ||
+            !std::equal(row + x, row + x + menu.width(), menu.row(y))) break;
+        const auto detail = [&](int left, int right) {
+            return std::any_of(row + left, row + right, [&](uint32_t p) { return color_distance(p, row[left]) > 72; });
+        };
+        side += detail(x, x + menu.width());
+        title += detail(w * 2 / 5, w * 3 / 5);
+    }
+    if (y < 12 || y > limit || side < 4 || title < 4) return 0;
+    for (int line : {y - 1, y}) {
+        const auto* row = current.row(line);
+        if (std::equal(row, row + w - 1, row + 1) && std::equal(row, row + w, previous.row(line))) return y;
+    }
+    return 0;
+}
+
 // Check the excluded columns in viewport coordinates before treating them as a fixed directory.
 bool panel_stays_put(const Image& previous, const Image& current, Rect area) {
     const int row_step = std::max(1, area.height() / 96);
@@ -606,6 +631,10 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
             panel = {std::make_shared<const Anchor>(std::move(anchor)),
                      std::max(body.top, std::min(range.top, candidate->region.top)),
                      std::min(body.bottom, std::max(range.bottom, candidate->region.bottom)), {}, 0};
+            if (dy > 0 && !fixed.top && !body.top && panel.first == candidate->anchor_top &&
+                panel.first >= bottom / 4 && !strips.empty() && strips.begin()->first == 0)
+                panel.first += repeated_toolbar(strips.begin()->second, previous.image, current.image,
+                                                panel.anchor->pixels, start_x);
             update_head();
         }
         candidate.reset();

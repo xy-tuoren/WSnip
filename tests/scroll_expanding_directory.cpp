@@ -108,6 +108,28 @@ void moving_background(bool mirrored, ScrollAxis axis, int period) {
     compare(stitch.take_output(), orient(page.expected(0, page.end)), page.end, "background export");
 }
 
+void returning_toolbar(bool mirrored, bool hides, ScrollAxis axis) {
+    const scroll_fixture::ToolbarMenuPage page{mirrored, hides};
+    const auto orient = [axis](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+    ScrollStitcher stitch(axis);
+    const auto shot = [&](int pos) {
+        auto frame = orient(page.frame(pos));
+        const auto bounds = frame.bounds();
+        if (stitch.ingest_capture(std::move(frame), bounds) == ScrollStep::LostOverlap)
+            throw std::runtime_error("Lost menu after the toolbar came back");
+    };
+    for (int pos : page.offsets) {
+        shot(pos);
+        if (pos >= 266) compare(stitch.finish(), orient(page.expected(0, pos)), pos, "returning toolbar");
+    }
+    if (!stitch.undo()) throw std::runtime_error("Toolbar cannot undo");
+    compare(stitch.finish(), orient(page.expected(0, 317)), 317, "toolbar undo");
+    shot(page.end);
+    const auto result = orient(page.expected(0, page.end));
+    compare(stitch.preview(page.width, 2000).image, result, page.end, "toolbar preview");
+    compare(stitch.take_output(), result, page.end, "toolbar export");
+}
+
 void reject_disputed_background() {
     using namespace scroll_detail;
     const scroll_fixture::ShadedDirectoryPage page{false, 8};
@@ -173,4 +195,6 @@ void verify_expanding_directory() {
         for (bool mirrored : {false, true}) for (bool prepend : {false, true}) run(mirrored, axis, prepend);
     for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
         for (bool mirrored : {false, true}) for (int period : {1, 8}) moving_background(mirrored, axis, period);
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
+        for (bool mirrored : {false, true}) for (bool hides : {false, true}) returning_toolbar(mirrored, hides, axis);
 }

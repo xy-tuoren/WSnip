@@ -1815,6 +1815,9 @@ int main(int argc, char** argv) {
                 const scroll_fixture::ShadedDirectoryPage shaded{mirrored, 8, mirrored};
                 run_directory_steps(window, article, {x, y + 96}, shaded,
                     mirrored ? "Shaded directory after undo" : "Shaded directory");
+                const scroll_fixture::ToolbarMenuPage toolbar{mirrored, true};
+                run_directory_steps(window, article, {x, y + 96}, toolbar,
+                    mirrored ? "Returning toolbar on the right" : "Returning toolbar on the left");
             }
         } else if (argc == 2 && std::string_view(argv[1]) == "--bounded-directory") {
             for (bool card : {false, true}) for (bool mirrored : {false, true}) {
