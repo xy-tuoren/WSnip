@@ -213,7 +213,17 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
     }
     bool conflicting = false;
     if (narrow) {
-        if (auto verified = check_context(current, *probe, next, insets, conflicting)) {
+        auto verified = check_context(current, *probe, next, insets, conflicting);
+        // Search a clipped article only after the normal selection and
+        // window checks fail. A valid step never pays for a second search.
+        if (!verified && (!next || conflicting) && (insets.left || insets.right) && !fixed_.top && !fixed_.bottom &&
+            edge_aligned_ && !fragment_ && !previous_is_reconstructed_ && !lost_ &&
+            floating_overlays_.empty() && obscured_.empty() &&
+            panels_.context_insets(context_->image, context_->selection, position_)) {
+            if (auto travel = panels_.beside_fixed_pane(*context_, *band, insets))
+                verified = scroll_detail::ContextBarTravel{{}, std::move(*travel)};
+        }
+        if (verified) {
             const int offset = position_ + verified->travel.dy;
             if (exceeds_limit(offset)) return ScrollStep::Limit;
             if (initial_span && (verified->fixed.top || verified->fixed.bottom)) configure_margins(verified->fixed);

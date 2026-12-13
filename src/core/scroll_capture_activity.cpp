@@ -69,6 +69,7 @@ bool split_scan(const Image& prior, const Image& live, Rect article, ScrollAxis 
     const Rect tail{scan.left, scan.bottom - depth, scan.right, scan.bottom};
     // One stationary region can be a real sticky header or split
     // pane. Only two independently moving views can veto a frame.
+    if (aligned(head, 0) || aligned(tail, 0)) return false;
     const auto first = candidate_offset(head, reach, aligned);
     if (!first || !*first) return false;
     const auto last = candidate_offset(tail, reach, aligned);
@@ -146,6 +147,68 @@ bool split_crop(const scroll_detail::ContextSample& previous, const scroll_detai
     return false;
 }
 
+// During a long vertical repaint, one end of a short crop can still
+// belong to the old viewport. Only a previously moving area can rule
+// out a fixed bar. On the first read, also recheck a possible new bar.
+bool delayed_scan(const scroll_detail::ContextSample& previous, const scroll_detail::ContextSample* earlier,
+                  const Image& live, bool first_read = false) {
+    const auto& prior = previous.image;
+    const auto box = previous.selection;
+    const int w = box.width(), h = prior.height();
+    if (w < 96 || h < box.height() * 3 || box.height() < 48 ||
+        (earlier && (earlier->selection != box || earlier->image.bounds() != prior.bounds() ||
+                     earlier->position == previous.position))) return false;
+
+    // Probe away from side panels. Real scrolls usually reject both
+    // stationary ends on their first row.
+    constexpr int depth = 24;
+    const int radius = box.height() * 2;
+    const int low = std::max(0, box.top - radius), high = std::min(h, box.bottom + radius);
+    const auto band = [&](int first, int end) { return Rect{w * 2 / 5, first, w - w * 2 / 5, end}; };
+    const bool upper = matches(prior, live, band(low, low + depth), {});
+    const bool lower = matches(prior, live, band(high - depth, high), {});
+    if (upper == lower) return false;
+    int cut = lower ? high - depth : low + depth;
+    if (lower) while (cut > low && matches(prior, live, band(cut - 1, cut), {})) --cut;
+    else while (cut < high && matches(prior, live, band(cut, cut + 1), {})) ++cut;
+    // On the first gesture a fixed pane is plausible. Defer only a
+    // sliver at the edge of the selection. Blank lines may put the
+    // last change in the central columns just outside the selection.
+    const int overlap = lower ? cut - box.top : box.bottom - cut;
+    if (!earlier && !first_read && (std::abs(overlap) > depth / 2 || matches(prior, live, box, {}))) return false;
+    // One split scan line may be mixed. All other lines on the moving
+    // side must agree on the same non-zero displacement.
+    const int first = lower ? low : cut + 1, end = upper ? high : cut - 1;
+    if (end - first < depth * 2) return false;
+    const int center = std::clamp(box.top + box.height() / 2, first + depth, end - depth);
+    const auto probe = band(center - depth, center + depth);
+    const auto still = lower ? band(cut, cut + depth) : band(cut - depth, cut);
+    // Empty margins stay identical while text scrolls. Collect actual
+    // strokes first, before searching the moving side for a translation.
+    int rows[depth]{}, count = 0;
+    for (int y = still.top; y < still.bottom; ++y) {
+        const auto* row = prior.row(y) + still.left;
+        if (!std::equal(row + 1, row + still.width(), row)) rows[count++] = y;
+    }
+    if (count < 6 || matches(prior, live, probe, {})) return false;
+    if (earlier) {
+        const int step = previous.position - earlier->position;
+        const auto shared = unite(still, probe);
+        if (intersect(shared, previous.edge_body) != shared || shared.top + step < 0 || shared.bottom + step > h ||
+            !matches(earlier->image, prior, shared, {0, step}) || matches(earlier->image, prior, still, {})) return false;
+    }
+    const auto aligned = [&](Rect area, int dy) { return matches(prior, live, area, {0, dy}); };
+    const int reach = std::min({512, h / 2, probe.top, h - probe.bottom});
+    const auto dy = candidate_offset(probe, reach, aligned);
+    if (!dy || !*dy || !aligned(band(std::max(first, -*dy), std::min(end, h - *dy)), *dy)) return false;
+    int conflicts = 0;
+    for (int i = 0; i < count; ++i) {
+        const int y = rows[i];
+        if (y + *dy >= 0 && y + *dy < h && !aligned(band(y, y + 1), *dy) && ++conflicts >= 6) return true;
+    }
+    return false;
+}
+
 // Fixed browser chrome and sidebars can surround a short selection. Exclude only edges that stayed
 // pixel-identical on screen. A popup or animation inside the moving article must still match the scroll.
 Rect changed_bounds(const Image& a, const Image& b) {
@@ -188,6 +251,8 @@ bool ScrollStitcher::mixed_scroll_positions(const Image& frame, Rect selected) c
         article.bottom = std::min(context_->edge_body.bottom, article.bottom + 96);
     }
     if (split_scan(*prior, frame, article, axis_)) return true;
+    if (axis_ == ScrollAxis::Vertical && context_ &&
+        delayed_scan(*context_, undo_context_ ? &*undo_context_ : nullptr, frame)) return true;
     if (!context_ || !undo_context_ || fixed_.top || fixed_.bottom || undo_context_->position == position_ ||
         box != undo_context_->selection || undo_context_->image.bounds() != prior->bounds()) return false;
     if (!sides.left && !sides.right && obscured_.empty() && floating_overlays_.empty() &&
@@ -349,6 +414,7 @@ bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected) co
         return false;
 
     const auto& prior = *source;
+    if (!horizontal && context_ && !undo_context_ && delayed_scan(*context_, nullptr, frame, true)) return true;
     const int w = box.width(), h = box.height();
     const auto pixel = [&](int x, int y) {
         return horizontal ? frame.row(x)[box.top + y] : frame.row(box.top + y)[x];
@@ -444,7 +510,10 @@ bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected) co
                (b == Edge::Still && a == Edge::Changed && !stationary(columns, true));
     };
     const bool rows_split = split(false), columns_split = split(true);
-    if (!changed) return edge_push_ && mixed_scroll_positions(frame, selected);
+    if (!changed) {
+        if (edge_push_) return mixed_scroll_positions(frame, selected);
+        return !horizontal && context_ && undo_context_ && delayed_scan(*context_, &*undo_context_, frame);
+    }
     const Rect middle{w / 4, box.top + rim, w - w / 4, box.bottom - rim};
     if (matches(prior, frame, scroll_axes(middle, axis_), {}, horizontal)) return true;
     if (!rows_split && !columns_split) return mixed_scroll_positions(frame, selected);

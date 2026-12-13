@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <dwmapi.h>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -1185,9 +1186,12 @@ void run_sticky_directory(HWND window, Article& article, Point corner, bool butt
 
 template<class Page>
 void run_directory_steps(HWND window, Article& article, Point corner, const Page& page, const char* label,
-                            Rect crop = {0, 0, Page::width, Page::height}) {
+                         Rect crop = {0, 0, Page::width, Page::height},
+                         std::optional<scroll_fixture::SplitRefresh> split = {}) {
     article = {};
-    article.custom_frame = [&page](int offset) { return page.frame(offset); };
+    article.custom_frame = [&page, &split](int offset) {
+        return split && offset == split->position ? split->frame(page) : page.frame(offset);
+    };
     article.custom_scroll_end = page.end;
     struct Reset { Article& article; ~Reset() { article.custom_frame = {}; } } reset{article};
     article.position = page.start;
@@ -1209,6 +1213,15 @@ void run_directory_steps(HWND window, Article& article, Point corner, const Page
             }
         }
         move_to(window, article, offset, selected);
+        if (split && offset == split->position) {
+            // Keep the partial frame through several composition cycles.
+            // Complete it without another wheel event.
+            pump(300);
+            require(shot.viewport_position() == split->previous - page.start,
+                    "a partially updated article must retain the confirmed position");
+            split.reset();
+            repaint(window);
+        }
         if constexpr (requires { page.expects_pause(offset); }) {
             if (page.expects_pause(offset)) {
                 require(await([&] { return status_starts_with(shot.window(), L"Paused."); }, 2500) &&
@@ -1805,6 +1818,12 @@ int main(int argc, char** argv) {
                 const scroll_fixture::WideningArticle page{right};
                 run_directory_steps(window, article, {x, y}, page,
                     right ? "Wider text by a right directory" : "Wider text by a left directory", page.crop);
+                const auto split = right ? scroll_fixture::SplitRefresh{184, 264, 336, true}
+                                         : scroll_fixture::SplitRefresh{424, 596, 390, false};
+                run_directory_steps(window, article, {x, y}, page,
+                    right ? "Late rows below a right directory" : "Early rows below a left directory", page.crop, split);
+                run_directory_steps(window, article, {x, y}, scroll_fixture::ArticleAbovePane{{right}, 384},
+                    right ? "Fixed pane and right directory" : "Fixed pane and left directory", page.crop);
                 run_directory_steps(window, article, {x, y}, scroll_fixture::RoundedArticle{right},
                     right ? "Rounded text by a right directory" : "Rounded text by a left directory", page.crop);
                 run_directory_steps(window, article, {x, y}, scroll_fixture::CardEdgeArticle{right},

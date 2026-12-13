@@ -45,6 +45,53 @@ bool outside_motion_possible(const Image& first, const Image& next, Rect band, R
     return false;
 }
 
+// When exactly one side of a stationary crop changes, the desktop may
+// be presenting the next view early or completing the last one late.
+// Only the last verified displacement can distinguish those two cases.
+// Neither changes the position or any pixel in the exported strips.
+bool resolve_partial_context(const scroll_detail::ContextSample& before, scroll_detail::ContextSample& reference,
+                             Image& live, Rect band, Rect unchanged) {
+    const auto box = reference.selection, body = reference.edge_body;
+    const int step = reference.position - before.position;
+    if (!step || band.height() < box.height() * 3 || before.selection != box ||
+        before.image.bounds() != live.bounds() || body.width() < box.width() / 3 ||
+        intersect(body, live.bounds()) != body || intersect(body, box).height() != box.height() ||
+        (unchanged.top > band.top) == (unchanged.bottom < band.bottom)) return false;
+    const int first = std::max(band.top, -step), last = std::min(band.bottom, live.height() - step);
+    if (first > box.top || last < box.bottom) return false;
+
+    bool stored = true, incoming = true;
+    int corrected = 0;
+    for (int y = first; y < last; ++y) {
+        const auto* shifted = before.image.row(y + step) + body.left;
+        const auto* prior = reference.image.row(y) + body.left;
+        const auto* current = live.row(y) + body.left;
+        if (!std::equal(shifted, shifted + body.width(), current)) incoming = false;
+        if (!std::equal(shifted, shifted + body.width(), prior)) {
+            if (!std::equal(prior, prior + body.width(), before.image.row(y) + body.left)) return false;
+            stored = false;
+            ++corrected;
+        }
+        if (!stored && !incoming) return false;
+    }
+    if (stored == incoming) return false;
+    if (stored) {
+        // Only the rows still on screen can complete an edge.
+        reference.moving_rows = intersect(reference.moving_rows, unchanged);
+    } else {
+        if (corrected < 8) return false;
+        const scroll_detail::PanelInsets sides{body.left, live.width() - body.right};
+        const auto rows = scroll_detail::moving_context_rows(before.view(), live, step, sides);
+        if (intersect(rows, box) != box) return false;
+        reference.image = std::move(live);
+        reference.keys = {};
+        reference.moving_rows = rows;
+        reference.edge_body = {body.left, rows.top, body.right, rows.bottom};
+    }
+    reference.blank = {};
+    return true;
+}
+
 // A lost frame never replaces the last confirmed capture. A new short
 // step can restore edge coverage if its whole selected overlap agrees
 // and both sides of the surrounding article confirm that same movement.
@@ -432,6 +479,13 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
         return outside_motion_possible(context_->image, capture, alignment, identical);
     };
     if (same_geometry && alignment != selected && step == ScrollStep::Unchanged && has_scrolled_ && may_have_moved()) {
+        if (same_selection && prior_aligned && at_edge && !fragment_ && !previous_is_reconstructed_ &&
+            undo_context_ && motion_ == position_ - undo_context_->position &&
+            resolve_partial_context(*undo_context_, *context_, capture, alignment, identical)) {
+            ++edge_revision_;
+            cancel_edge_push();
+            return step;
+        }
         const auto view = context_->view(alignment);
         const auto motion = scroll_detail::measure_motion(view.image, incoming, view.selection);
         // A small animation above or below a stationary crop can have a

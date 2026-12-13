@@ -1,4 +1,5 @@
 #include "core/scroll_panels.hpp"
+#include "core/scroll_motion.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -331,6 +332,45 @@ bool visible_panel_background(const Image& image, Rect area, std::span<const uin
     return true;
 }
 
+// The selected article has a known side directory. The last step also
+// identified where the article stopped at a pane outside the selection.
+// Clip only when every pixel beyond that boundary still agrees.
+static Rect fixed_pane_body(const ContextView& view, const ContextRows& next, PanelInsets sides) {
+    const auto& prior = view.image;
+    const auto crop = view.selection;
+    const auto body = view.edge_body;
+    if ((!sides.left && !sides.right) || next.bounds() != prior.bounds() ||
+        body.left != sides.left || body.right != prior.width() - sides.right ||
+        intersect(body, view.moving_rows) != body || intersect(body, prior.bounds()) != body ||
+        body.top > crop.top || body.bottom < crop.bottom ||
+        body.height() < crop.height() + 96 || prior.height() - body.height() < 16) return {};
+    const auto fixed = [&](int start, int end) {
+        if (start == end) return true;
+        const auto* first = prior.row(start);
+        return std::equal(first, first + static_cast<size_t>(end - start) * prior.width(), next.row(start));
+    };
+    if (!fixed(0, body.top) || !fixed(body.bottom, prior.height())) return {};
+    return {0, body.top, prior.width(), body.bottom};
+}
+
+std::optional<ContextTravel> ScrollPanels::beside_fixed_pane(const ContextSample& previous, const ContextRows& incoming,
+                                                             PanelInsets sides) const {
+    const auto reference = previous.view(incoming.source_band());
+    const auto pane = fixed_pane_body(reference, incoming, sides);
+    if (pane.empty()) return {};
+    const auto area = pane.offset(0, incoming.top);
+    const auto local = previous.view(area);
+    const ContextRows next(incoming.source, area);
+    if (auto travel = context_travel(local, next, sides, false)) return travel;
+
+    // The incoming text may also enter the old directory gutter. Apply
+    // the same width check used when committing the original capture.
+    const auto motion = measure_motion(local.image, next, local.selection);
+    if (!motion.dy || !motion.spans_article || !motion.spans_overlap) return {};
+    const auto revised = wider_article(reference, incoming, *motion.dy);
+    return measured_travel(local, next, motion, revised.value_or(sides), {});
+}
+
 // A directory measured in a short selection can include the empty
 // gutter beside the first paragraph. If later lines actually enter that
 // gutter, expose their pixels already stored in the unmodified strips.
@@ -342,9 +382,15 @@ std::optional<PanelInsets> ScrollPanels::wider_article(const ContextView& prior,
     if (step < 4 || current.bounds() != previous.bounds() || step > crop.height() ||
         crop.height() < 48 || h <= crop.height() || crop.left || crop.right != width ||
         intersect(crop, current.bounds()) != crop) return {};
-    const int top = std::min(crop.top, h / 4), bottom = std::max(crop.bottom, h - h / 4);
-    if (bottom - top - step < 64) return {};
+    int top = std::min(crop.top, h / 4), bottom = std::max(crop.bottom, h - h / 4);
     auto proposed = insets(width, origin, origin + crop.height());
+    const auto pane = prior.edge_body.top > top || prior.edge_body.bottom < bottom
+        ? fixed_pane_body(prior, current, proposed) : Rect{};
+    if (!pane.empty()) {
+        top = std::max(top, pane.top);
+        bottom = std::min(bottom, pane.bottom);
+    }
+    if (bottom - top - step < 64) return {};
     bool revised = false;
     const auto& upper = dy > 0 ? previous : current;
     const auto& lower = dy > 0 ? current : previous;

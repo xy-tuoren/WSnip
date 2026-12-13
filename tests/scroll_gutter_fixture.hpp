@@ -3,7 +3,22 @@
 #include "core/image.hpp"
 #include "scroll_article_fixture.hpp"
 
+#include <algorithm>
+
 namespace scroll_fixture {
+struct SplitRefresh {
+    int previous, position, cut;
+    bool old_below;
+
+    template<class Page> wsnip::Image frame(const Page& page) const {
+        auto image = page.frame(position);
+        const auto old = page.frame(previous);
+        const int first = old_below ? cut : 0, end = old_below ? image.height() : cut;
+        for (int y = first; y < end; ++y) std::copy_n(old.row(y), image.width(), image.row(y));
+        return image;
+    }
+};
+
 struct WideningArticle {
     static constexpr int width = 320, height = 560, edge = 80, outer = 72, first = 715, last = 744;
     static constexpr int start = 0, end = 596;
@@ -36,6 +51,15 @@ private:
         }
         if (right) image.flip_horizontal();
         return image;
+    }
+};
+
+struct ArticleAbovePane : WideningArticle {
+    int boundary;
+
+    wsnip::Image frame(int offset) const {
+        const WideningArticle& source = *this;
+        return SplitRefresh{0, offset, boundary, true}.frame(source);
     }
 };
 

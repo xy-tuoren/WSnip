@@ -465,6 +465,87 @@ auto repaint_orientation(ScrollAxis axis, bool up) {
     };
 }
 
+void staggered_article_refresh() {
+    using scroll_fixture::SplitRefresh;
+    // The extra read can still contain the same two screen positions.
+    // Include both orders, an edge hidden by a blank line and a change
+    // too far below the selection to match the new position yet.
+    constexpr std::array cases{SplitRefresh{0, 104, 319, false}, SplitRefresh{0, 104, 329, true},
+                               SplitRefresh{104, 184, 240, true}, SplitRefresh{184, 264, 336, true},
+                               SplitRefresh{264, 344, 380, true}, SplitRefresh{344, 424, 165, false},
+                               SplitRefresh{344, 424, 280, true}, SplitRefresh{424, 596, 390, false}};
+    for (bool right : {false, true}) for (bool up : {false, true}) {
+        const scroll_fixture::WideningArticle page{right};
+        const auto orient = repaint_orientation(ScrollAxis::Vertical, up);
+        const auto crop = page.crop;
+        auto expected = orient(page.expected(0, page.end));
+        if (up) {
+            // A fixed directory belongs at the top of the final page.
+            const auto head = orient(page.frame(page.end)).crop(crop);
+            const int x = right ? page.width - page.outer : 0;
+            for (int y = 0; y < expected.height(); ++y) {
+                auto* column = expected.row(y) + x;
+                if (y < head.height()) std::copy_n(head.row(y) + x, page.outer, column);
+                else std::fill_n(column, page.outer, page.paper);
+            }
+        }
+        for (auto split : cases) {
+            ScrollStitcher stitch;
+            for (int pos : page.offsets) {
+                if (pos == split.position) {
+                    auto partial = orient(split.frame(page));
+                    const bool retry = stitch.needs_border_resample(partial, crop);
+                    const bool mixed = stitch.mixed_scroll_positions(partial, crop);
+                    if (pos == 264 || (pos == 424 && split.old_below))
+                        check(retry && mixed, "recognize two positions across or just beyond the short crop");
+                    if (!retry || !mixed) stitch.observe_capture(std::move(partial), crop, true);
+                }
+                auto frame = orient(page.frame(pos));
+                check(!stitch.mixed_scroll_positions(frame, crop), "accept the completed refresh without another gesture");
+                stitch.observe_capture(std::move(frame), crop, true);
+                check(stitch.position() == (up ? -pos : pos), "follow the next turn after a split desktop read");
+            }
+            const auto result = stitch.finish();
+            check(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
+                  "the directory and the widening article must both survive delayed rows");
+        }
+        for (int boundary : {375, 384, 416}) {
+            const scroll_fixture::ArticleAbovePane article{{right}, boundary};
+            ScrollStitcher pane;
+            for (int pos : page.offsets) {
+                auto fixed = orient(article.frame(pos));
+                check(!pane.mixed_scroll_positions(fixed, crop), "a real stationary pane is not a partial refresh");
+                pane.observe_capture(std::move(fixed), crop, true);
+                check(pane.position() == (up ? -pos : pos), "only the moving article may determine the step");
+            }
+            check(std::ranges::equal(pane.finish().pixels(), expected.pixels()),
+                  "a stationary pane cannot replace a row of the gap or hide an emerging line of text");
+        }
+        const scroll_fixture::ArticleAbovePane hidden{{right}, 364};
+        ScrollStitcher uncertain;
+        for (int pos : {0, 104, 184, 264, 344, 424}) uncertain.observe_capture(orient(hidden.frame(pos)), crop, true);
+        check(uncertain.position() == (up ? -344 : 344), "keep the last verified strip when the pane hides new text");
+    }
+}
+
+void fixed_pane_witnesses() {
+    const scroll_fixture::ArticleAbovePane article{{false}, 384};
+    const auto box = article.crop;
+    const Rect visible{0, 0, article.width, article.boundary};
+    const Rect body{article.edge, 0, article.width, article.boundary};
+    ContextSample prior{article.frame(104), box, 104, {}, {}, visible, body};
+    auto incoming = article.frame(184);
+    const ScrollPanels panels;
+    const auto retry = [&] { return panels.beside_fixed_pane(prior, incoming, {article.edge, 0}); };
+    const auto travel = retry();
+    check(travel && travel->dy == 80, "recover a short selection above a previously observed fixed pane");
+    incoming.row(article.boundary + 73)[148] ^= 1;
+    check(!retry(), "an edit below the previously visible edge disqualifies that boundary");
+    incoming.row(article.boundary + 73)[148] ^= 1;
+    prior.moving_rows = box;
+    check(!retry(), "an unverified area outside the selected rows cannot justify trimming the window");
+}
+
 void repaint_near_selection() {
     const scroll_fixture::RepaintPage page;
     for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool up : {false, true}) {
@@ -625,6 +706,8 @@ void verify_article_edges() {
     mirrored_edges();
     shadow_fling();
     repaint_near_selection();
+    staggered_article_refresh();
+    fixed_pane_witnesses();
     paired_rim_repaint();
     scan_during_rebound();
     repaint_before_fixed_bar();

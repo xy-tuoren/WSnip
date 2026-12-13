@@ -79,6 +79,8 @@ public:
     void clear_candidates() { pending_ = {}; }
     void expose_footer_rows(int first, int end);
     std::optional<PanelInsets> wider_article(const ContextView& prior, const ContextRows& current, int dy) const;
+    std::optional<ContextTravel> beside_fixed_pane(const ContextSample& previous, const ContextRows& incoming,
+                                                   PanelInsets sides) const;
     void reveal_article(const ContextView& prior, const ContextRows& current, int dy);
     void before_footer(const Image& previous, const Image& current, Rect body, const PanelGaps& gaps,
                        int origin, int travel, const std::map<int, Image>& strips);
