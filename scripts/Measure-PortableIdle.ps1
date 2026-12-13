@@ -82,26 +82,49 @@ public static class TrayProbe {
 }
 '@
 $app = Start-Process $exe -ArgumentList '--tray' -PassThru
-function Snapshot([string]$stage) {
+$sampleClock = [Diagnostics.Stopwatch]::StartNew()
+function Get-PortableSnapshot([string]$stage) {
     $app.Refresh()
     if ($app.HasExited) { throw "The portable exited at $stage." }
     $counter = Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($app.Id)"
     if (-not $counter -or $counter.WorkingSetPrivate -le 0) { throw 'Missing private working set.' }
-    $row = [ordered]@{stage=$stage; privateWorkingSetBytes=[long]$counter.WorkingSetPrivate; workingSetBytes=$app.WorkingSet64; privateCommitBytes=$app.PrivateMemorySize64; cpuMs=$app.TotalProcessorTime.TotalMilliseconds; handles=$app.HandleCount; userObjects=[TrayProbe]::GetGuiResources($app.Handle,1); gdiObjects=[TrayProbe]::GetGuiResources($app.Handle,0)}
+    $row = [ordered]@{
+        stage = $stage
+        privateWorkingSetBytes = [long]$counter.WorkingSetPrivate
+        workingSetBytes = $app.WorkingSet64
+        privateCommitBytes = $app.PrivateMemorySize64
+        cpuMs = $app.TotalProcessorTime.TotalMilliseconds
+        atMs = $sampleClock.ElapsedMilliseconds
+        handles = $app.HandleCount
+        userObjects = [TrayProbe]::GetGuiResources($app.Handle,1)
+        gdiObjects = [TrayProbe]::GetGuiResources($app.Handle,0)
+    }
     Write-Host ('WSnip sample=' + ($row | ConvertTo-Json -Compress))
+    return $row
+}
+function Write-PortableInterval([string]$name, $before, $after) {
+    $interval = [ordered]@{
+        stage = $name
+        elapsedMs = $after.atMs - $before.atMs
+        cpuMs = $after.cpuMs - $before.cpuMs
+        privateWorkingSetDeltaBytes = $after.privateWorkingSetBytes - $before.privateWorkingSetBytes
+        privateCommitDeltaBytes = $after.privateCommitBytes - $before.privateCommitBytes
+    }
+    Write-Host ('WSnip interval=' + ($interval | ConvertTo-Json -Compress))
 }
 try {
     Start-Sleep -Seconds 2
     if ([TrayProbe]::Window('WSnip.TrayHost',$app.Id,$false) -eq [IntPtr]::Zero) { throw 'Missing tray host.' }
-    Snapshot 'before-idle'
+    $before = Get-PortableSnapshot 'before-idle'
     $clock = [Diagnostics.Stopwatch]::StartNew()
     Start-Sleep -Seconds 24
     $clock.Stop()
-    Snapshot 'after-idle'
+    $initial = Get-PortableSnapshot 'after-idle'
+    Write-PortableInterval 'fresh-tray' $before $initial
     Write-Host "WSnip idleMs=$($clock.ElapsedMilliseconds)"
     if ($MeasureActivation) {
         $first = [TrayProbe]::Capture($app.Id)
-        Snapshot 'after-first-hotkey'
+        $null = Get-PortableSnapshot 'after-first-hotkey'
         $repeats = @(for ($i=0; $i -lt 20; ++$i) { [TrayProbe]::Capture($app.Id) })
         [array]::Sort($repeats)
         $timing = [ordered]@{
@@ -112,7 +135,7 @@ try {
             p95Ms = [Math]::Round($repeats[18], 1)
         }
         Write-Host ('WSnip hotkeyMessageToDwmFlush=' + ($timing | ConvertTo-Json -Compress))
-        Snapshot 'after-repeated-hotkeys'
+        $null = Get-PortableSnapshot 'after-repeated-hotkeys'
     }
     for ($i=0; $i -lt 5; ++$i) {
         $client = Start-Process $exe -ArgumentList '--scroll' -PassThru
@@ -127,9 +150,15 @@ try {
             Start-Sleep -Milliseconds 25
         }
     }
-    Snapshot 'after-five-scroll-selections'
+    # Keep the existing 30-second sample comparable to earlier builds.
+    # Time spent releasing graphics resources belongs to the cooldown.
+    $closed = Get-PortableSnapshot 'after-five-scroll-selections'
     Start-Sleep -Seconds 30
-    Snapshot 'after-use-idle'
+    $settled = Get-PortableSnapshot 'after-use-idle'
+    Write-PortableInterval 'cooldown' $closed $settled
+    Start-Sleep -Seconds 24
+    $rested = Get-PortableSnapshot 'after-use-rest'
+    Write-PortableInterval 'used-tray' $settled $rested
     Write-Host 'WSnip command-line scrolling selection rounds=5'
 } finally {
     $tray=[TrayProbe]::Window('WSnip.TrayHost',$app.Id,$false)

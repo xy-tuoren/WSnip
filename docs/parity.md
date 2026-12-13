@@ -158,6 +158,17 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
 
 ## 便携版实测
 
+### 区分关闭选区后的资源释放与待机
+
+`e1d200e` 的 [Windows 双架构构建](https://github.com/xy-tuoren/WSnip/actions/runs/49076843832)各通过 23 项常规测试，另有 [Windows 11 ARM64 前台测试 38 / 38](https://github.com/xy-tuoren/WSnip/actions/runs/49076843501)和[双架构离线翻译](https://github.com/xy-tuoren/WSnip/actions/runs/49076843884)。已核对两个便携 ZIP 的架构、许可证和 SHA-256。
+
+| 运行环境 | 启动后待机私有工作集 | 关闭选区 30 秒后 | 重复截图中位数 / P95 |
+| --- | --- | --- | --- |
+| [Windows 11 ARM64](https://github.com/xy-tuoren/WSnip/actions/runs/49077839877) 1024 × 768 | 1.82 MiB | 2.57 MiB | 48.2 / 63.7 ms |
+| Windows 10 x64 1920 × 1080 | 1.41 MiB | 3.70 MiB | 83.0 / 100.4 ms |
+
+两边启动后的 24 秒内进程 CPU 时间均未增加。关闭后 30 秒的 x64 首轮读数增加了 31.25 毫秒，复测为 0。再用同一份 x64 包分段采样，私有工作集在第 6 到第 10 秒之间从 30.20 MiB 降至 3.66 MiB。新脚本单独记录这段释放期和随后的 24 秒，在 x64 上实测释放期私有工作集减少 26.55 MiB，随后 24 秒私有工作集、私有提交量及进程 CPU 时间均无增量。测试计时和采样只在外部脚本中进行。
+
 ### 先收起又出现的网页顶栏
 
 第一次滚动时网页顶栏短暂消失，等目录固定后又回到顶部。以前目录的首份副本会把网站标志再画一次。现在保留原来拍到的正文，前提是从页顶开始连续的像素在首帧与两张停稳画面里全宽相同，目录副本也一致，目录与正文中间各有独立笔画，边界处有完整分隔行。
@@ -1482,7 +1493,7 @@ Windows 10 x64（19045）交互桌面的 `WSnipScrollDesktopTests --wheel-direct
 
 加上 `-MeasureActivation` 可测默认区域热键的处理耗时。脚本只向本次启动的托盘窗口发 `WM_HOTKEY`，等待选区可见、窗口响应和 `DwmFlush` 返回，没有系统键盘输入。先记录首次，再测 20 次的中位数和 P95，另记虚拟桌面物理尺寸、进程句柄、GDI 和 USER 对象。需要启用默认 Ctrl+Alt+A。这个数字不包含实体键盘的输入延迟，不能直接与系统按键计时混用。ARM64 便携包占用工作流默认开启这项检查。
 
-在 Windows 11 上复测便携包的待机占用，可在 PowerShell 中运行 `./scripts/Measure-PortableIdle.ps1 -Executable ./WSnip.exe`。脚本从托盘启动程序，记录 24 秒内的进程 CPU 时间和工作集，连续打开并关闭五次长截图选区，再测使用后的待机占用。仓库 Actions 的 **Windows 11 portable footprint** 可在原生 ARM64 运行器上执行同一测试，输入 `main` 上一次成功的 **Windows** 构建编号即可。
+在 Windows 11 上复测便携包的待机占用，可在 PowerShell 中运行 `./scripts/Measure-PortableIdle.ps1 -Executable ./WSnip.exe`。脚本从托盘启动程序，记录 24 秒内的进程 CPU 时间和工作集，连续打开并关闭五次长截图选区。关闭后先保留 30 秒释放资源的观察期，再记录 24 秒纯待机。输出中的 `WSnip interval` 分别给出三段的实际时长、进程 CPU 时间增量、私有工作集和私有提交量变化。加上 `-MeasureActivation` 可在首次待机后测量一次首次截图和 20 次重复截图从热键消息到 DwmFlush 返回的耗时。仓库 Actions 的 **Windows 11 portable footprint** 可在原生 ARM64 运行器上执行同一测试，输入 `main` 上一次成功的 **Windows** 构建编号即可。
 
 [Windows 11 ARM64 前台复测](https://github.com/xy-tuoren/WSnip/actions/runs/48969903757) 在 `d26b9e4` 上通过 26/26 项。纵横接管分别导出 288 × 700 和 768 × 220，均逐像素一致。
 
