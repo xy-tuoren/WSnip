@@ -196,7 +196,7 @@ std::vector<Rect> panel_overlays(const Image& early, const Image& settled, Point
 
 // A directory can travel part of a wheel step before it sticks. Keep the early pixels and
 // complete the missing lines from the settled panel only after proving a unique shift.
-void complete_sticking_panel(Image& early, const Image& settled, const Image& next, Point origin, int travel, int verified,
+void complete_sticking_panel(Image& early, const Image& settled, const Image& next, Point origin, int travel, int verified, int hidden,
                              std::span<const uint32_t> fill, int anchor_top, const std::map<int, Image>* history) {
     const int height = early.height(), width = early.width();
     const int limit = std::min(travel, height - std::max(48, height / 2));
@@ -210,25 +210,25 @@ void complete_sticking_panel(Image& early, const Image& settled, const Image& ne
             std::copy_n(stable(y), width, completed.row(y + offset));
         return completed;
     };
-    // A confirmed boundary can carry an independently verified partial
-    // shift. Preserve the original link state and only add the exposed tail.
+    // Only append the newly exposed tail of an independently confirmed shift.
     if (verified > 0 && verified <= limit) {
         early = extend(verified);
         return;
     }
     const size_t bytes = static_cast<size_t>(width) * sizeof(uint32_t);
     int witness = -1, changed = 0;
-    for (int y = 1; y < height - limit; ++y) {
+    // A newly pinned toolbar covers the same prefix in both settled views. Preserve the early pixels there.
+    for (int y = hidden + 1; y < height - limit; ++y) {
         if (std::memcmp(stable(y), stable(y - 1), bytes) && std::memcmp(stable(y), early.row(y), bytes) && ++changed >= 3) {
             witness = y;
             break;
         }
     }
     if (witness < 0) return;
-    for (int y = 0; y < height; ++y)
+    for (int y = hidden; y < height; ++y)
         if (std::memcmp(stable(y), next.row(origin.y + y) + origin.x, bytes)) return;
 
-    auto overlays = panel_overlays(early, settled, origin, fill);
+    auto overlays = hidden ? std::vector<Rect>{} : panel_overlays(early, settled, origin, fill);
     const auto covered = [&](int x, int y) {
         return early.row(y)[x] == stable(y)[x] && std::any_of(overlays.begin(), overlays.end(),
             [=](Rect box) { return box.contains({x, y}); });
@@ -245,7 +245,7 @@ void complete_sticking_panel(Image& early, const Image& settled, const Image& ne
     int offset = 0;
     for (int dy = 1; dy <= limit; ++dy) {
         if (!matches(witness, witness + dy)) continue;
-        int y = 0;
+        int y = hidden;
         while (y < height - dy && matches(y, y + dy)) ++y;
         if (y != height - dy) continue;
         if (offset) return; // Repeated rows support more than one location.
@@ -485,7 +485,7 @@ void ScrollPanels::restore(Snapshot snapshot) {
 
 void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins fixed, const PanelGaps& gaps,
                            int previous_position, int position, Rect old_body, Rect body, const std::map<int, Image>& strips,
-                           BoundaryRows boundary) {
+                           BoundaryRows boundary, int hidden_top) {
     const int dy = position - previous_position;
     if (std::abs(dy) < 2 && old_body == body) return;
     const int width = current.image.width(), bottom = current.image.height() - fixed.bottom;
@@ -579,7 +579,7 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
                 const bool appending = old_body.top == fixed.top && old_body.bottom == previous_position + bottom;
                 const int travel = previous_position + fixed.top - candidate->anchor_top;
                 complete_sticking_panel(image, previous.image, current.image, {start_x, fixed.top}, travel,
-                                        candidate->gap.verified_travel, fill, candidate->anchor_top, appending ? &strips : nullptr);
+                                        candidate->gap.verified_travel, hidden_top, fill, candidate->anchor_top, appending ? &strips : nullptr);
             }
             const bool same_height = image.height() == captured_height;
             if (!same_height) {

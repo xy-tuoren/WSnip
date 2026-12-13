@@ -11,6 +11,7 @@
 #include "scroll_rebound_fixture.hpp"
 #include "scroll_repaint_fixture.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
+#include "scroll_stopping_sidebar_fixture.hpp"
 
 #include <array>
 #include <atomic>
@@ -1183,10 +1184,24 @@ void run_directory_steps(HWND window, Article& article, Point corner, const Page
     Preferences prefs;
     prefs.language = Language::English;
     LongShot shot(window, selected, prefs);
-    open_capture(shot);
+    const auto undo = open_capture(shot).second;
     for (int offset : page.offsets) {
         if (offset == article.position) continue;
+        if constexpr (requires { page.undo_before_last; }) {
+            if (offset == page.end && page.undo_before_last) {
+                SendMessageW(undo, BM_CLICK, 0, 0);
+                require(await([&] { return shot.viewport_position() == page.settled && shot.waiting_for_input(); }, 3500),
+                        "restore the confirmed directory and wait for a new wheel gesture");
+            }
+        }
         move_to(window, article, offset, selected);
+        if constexpr (requires { page.expects_pause(offset); }) {
+            if (page.expects_pause(offset)) {
+                require(await([&] { return status_starts_with(shot.window(), L"Paused."); }, 2500) &&
+                        shot.viewport_position() == page.before, "defer a sidebar through its first partial step");
+                continue;
+            }
+        }
         // The source painting is independent of capture and the preview.
         // Fast turns and short selections leave too little overlap to skip a frame.
         if (!await([&] { return shot.viewport_position() == offset - page.start; }, 2500)) {
@@ -1690,6 +1705,11 @@ int main(int argc, char** argv) {
             run_directory_flings(window, article, {x, y}, scroll_fixture::HighlightDirectory{}, true);
             run_directory_steps(window, article, {x, y}, scroll_fixture::StickyHeaderPage{true},
                                    "Toolbar and both directories stopping with a new link highlight");
+        } else if (argc == 2 && std::string_view(argv[1]) == "--stopping-sidebar") {
+            run_directory_steps(window, article, {x, y}, scroll_fixture::StoppingSidebar{true, false},
+                                "Translucent toolbar, right directory and fixed footer");
+            run_directory_steps(window, article, {x, y}, scroll_fixture::StoppingSidebar{false, true},
+                                "Divided toolbar, left directory and fixed footer");
         } else if (argc == 2 && std::string_view(argv[1]) == "--scrollbar-edge") {
             for (bool down : {true, false}) for (int mode : {0, 1, 2})
                 run_scrollbar_rebound(window, article, {x, y}, down, mode);

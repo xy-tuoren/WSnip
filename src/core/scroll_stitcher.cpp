@@ -21,6 +21,19 @@ bool equal_rows(const uint32_t* a, const uint32_t* b, int count) {
     return std::memcmp(a, b, static_cast<size_t>(count) * sizeof(uint32_t)) == 0;
 }
 
+// A divider may be counted with the toolbar on its first appearance
+// and with the article once it stops. Never skip a disputed text row.
+int shared_header_rows(const Image& previous, const Image& current, int body_start, int before, int after) {
+    const auto [first, last] = std::minmax(before, after);
+    if (first <= body_start || last - first > 8 || last >= current.height()) return 0;
+    for (int y = first; y < last; ++y) {
+        const auto* row = current.row(y);
+        if (!std::all_of(row, row + current.width(), [=](uint32_t pixel) { return pixel == row[0]; }) ||
+            !equal_rows(row, previous.row(y), current.width())) return 0;
+    }
+    return last - body_start;
+}
+
 void include_overlay(std::vector<Rect>& overlays, Rect area) {
     if (area.empty()) return;
     for (auto it = overlays.begin(); it != overlays.end();) {
@@ -128,6 +141,9 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
     const bool initial_span = span_.first == span_.last;
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
+    if (!next && previous_is_reconstructed_ && whole_view_ && !narrow && position_ == span_.last &&
+        !fragment_ && previous_visible_top_ > fixed_.top && (insets.left || insets.right))
+        next = panels_.resume_sidebar(previous_->image, current.image, position_, fixed_, previous_visible_top_);
     if (whole_view_ && next && next->incoming_top && !initial_span && clipped_by_scrollbar(current, *next))
         next->incoming_top = next->overlap_top = 0;
     if ((!next || !next->displacement || previous_->reflowed) && edge_aligned_ && !initial_span &&
@@ -248,6 +264,15 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
             return last == ScrollStep::Revisited && first == ScrollStep::Extended ? first : last;
         };
         const auto stable = scroll_detail::match(lost_->frame, current, fixed_, motion_, false);
+        if (stable && !narrow && !fragment_ && !fixed_.top && !previous_is_reconstructed_ && !initial_span &&
+            position_ == span_.last && motion_ > 0 && !insets.left && !insets.right &&
+            floating_overlays_.empty() && obscured_.empty()) {
+            if (auto first = scroll_detail::stopping_sidebar(previous_->image, lost_->frame.image, current.image, *stable)) {
+                const int top = first->header.covered;
+                const scroll_detail::Match joined{first->dy, fixed_, {}, top, top};
+                return reconnect(first->dy, &joined, *stable, &*first);
+            }
+        }
         if (initial_span && !narrow && !fragment_ && !fixed_.top && !fixed_.bottom && stable && stable->displacement > 0) {
             const auto first = scroll_detail::sticking_header_match(previous_->image, lost_->frame.image, current.image.bounds());
             if (first) {
@@ -339,7 +364,10 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     const bool extends = first != span_.first || last != span_.last;
     if (extends) {
         has_scrolled_ = true;
-        undo_.push_back({span_, panels_.snapshot(), last_extension_});
+        // The reconstructed viewport ends at the restored boundary. Only
+        // reuse a heading measured at precisely that previous position.
+        const int prior_top = position_ == span_.last && last > span_.last ? previous_visible_top_ : body_start;
+        undo_.push_back({span_, panels_.snapshot(), last_extension_, prior_top});
         last_extension_ = first < span_.first ? ScrollEdge::Start : ScrollEdge::End;
     }
     const bool assembled = travel && !travel->extension.empty();
@@ -392,9 +420,11 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         panels_.observe_context(*previous_, frame, fixed_, position_, offset, first < span_.first ? std::optional(first) : std::nullopt,
                                 *travel, boundary);
     } else {
+        const int hidden = alignment && alignment->incoming_top == alignment->overlap_top && !previous_is_reconstructed_
+            ? shared_header_rows(previous_->image, frame.image, body_start, previous_visible_top_, visible_top) : 0;
         panels_.observe(*previous_, frame, fixed_, alignment ? alignment->panels : scroll_detail::PanelGaps{}, position_, offset,
                         {0, span_.first + body_start, width_, span_.last + old_body_end}, {0, first + body_start, width_, last + height_ - fixed_.bottom},
-                        strips_, boundary);
+                        strips_, boundary, hidden);
     }
     if (extends) {
         // Save only the overwritten pixels. Directory and animation repairs
@@ -623,13 +653,13 @@ bool ScrollStitcher::undo() {
     last_extension_ = undo_.back().edge;
     restore_illustration(undo_.back());
     restore_bars(undo_.back());
+    previous_visible_top_ = std::max(fixed_.top, undo_.back().previous_visible_top);
     panels_.restore(std::move(undo_.back().panels));
     undo_pixel_bytes_ -= undo_.back().retained_bytes;
     undo_.pop_back();
     retain_body_span();
     floating_overlays_.clear();
     position_ = std::clamp(position_, span_.first, span_.last);
-    previous_visible_top_ = fixed_.top;
     previous_is_reconstructed_ = true;
     previous_.emplace(known_frame(position_));
     context_.reset();

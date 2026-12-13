@@ -358,8 +358,18 @@ std::optional<Match> match_bands(const Frame& a, const Frame& b, Margins locked,
             }
         }
         const int overlap = std::max(min_displacement_overlap, (bottom - clipped) * 12 / 100);
-        const auto checked = verify(past, now, clipped, bottom, dy, overlap, predicted, a, b, active, !stationary);
-        if (!std::isfinite(checked.score)) return {};
+        auto checked = verify(past, now, clipped, bottom, dy, overlap, predicted, a, b, active, !stationary);
+        if (!std::isfinite(checked.score)) {
+            // A button inside a pinned toolbar can look like its lower rule.
+            // Only look farther if the entire prefix is stationary and the
+            // remaining article agrees without any mismatched detail rows.
+            if (!stationary || detect_fixed || !dy) return {};
+            const int boundary = leading_occlusion(past, now, top, bottom, dy);
+            if (boundary <= clipped || !std::equal(a.image.row(top), a.image.row(boundary), b.image.row(top))) return {};
+            checked = verify(past, now, boundary, bottom, dy, overlap, predicted, a, b, active, true);
+            if (!std::isfinite(checked.score)) return {};
+            clipped = incoming_top = boundary;
+        }
         return ClippedMatch{checked, clipped, incoming_top, stationary};
     };
     const auto accepted = [&](const ClippedMatch& trimmed) {

@@ -16,6 +16,7 @@ std::optional<Match> stopped_header_match(const ContextRows& previous, const Con
                                          PanelInsets panels, std::optional<int> proposed = {}, bool cropped = false);
 std::optional<ContextTravel> stopping_directories(const ContextRows& previous, const ContextRows& middle,
                                                    const ContextRows& current, const Match& settled);
+std::optional<ContextTravel> stopping_sidebar(const Image& anchor, const Image& pending, const Image& current, const Match& settled);
 PanelGaps detect_panels(const Frame& previous, const Frame& current, Margins fixed, int displacement);
 bool body_matches(const Frame& previous, const Frame& current, Margins fixed, int displacement, PanelInsets insets);
 
@@ -71,7 +72,7 @@ public:
                        int origin, int travel, const std::map<int, Image>& strips);
     void observe(const Frame& previous, const Frame& current, Margins fixed, const PanelGaps& gaps,
                  int previous_position, int position, Rect old_body, Rect body, const std::map<int, Image>& strips,
-                 BoundaryRows boundary);
+                 BoundaryRows boundary, int hidden_top = 0);
     std::optional<PanelInsets> context_insets(const Image& capture, Rect selection, int first) const;
     void observe_context(const Frame& previous, const Frame& current, Margins fixed, int previous_position, int position,
                          std::optional<int> new_head, const ContextTravel& travel, BoundaryRows boundary);
@@ -84,6 +85,8 @@ public:
     std::optional<ContextTravel> fixed_menu_footer(const ContextView& previous, const ContextRows& incoming, int dy) const;
     PanelInsets insets(int width, int first, int end) const;
     PanelInsets repair_insets(int width, int first, int end) const;
+    std::optional<Match> resume_sidebar(const Image& restored, const Image& current, int position,
+                                        Margins fixed, int visible_top) const;
     std::array<Row, 2> rows(int y, int body_top) const;
     std::array<Row, 2> tail_fill(int last) const;
     size_t replaced_bytes(const Snapshot& old) const;

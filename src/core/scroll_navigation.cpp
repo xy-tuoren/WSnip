@@ -150,6 +150,92 @@ std::optional<Rect> first_footer(const ContextRows& a, const ContextRows& b, Rec
 // Without a divider, require both outer columns to move by one shorter
 // distance and then stop. Only reconnect after the third frame confirms
 // the article independently and both full-height margins are unchanged.
+// A translucent toolbar can appear as a single directory finishes its
+// shorter movement. Require a second advance with the directory stationary.
+// Only the pending strip's new bottom rows will enter the canvas. The last
+// frame must agree with those rows and the old article, pixel for pixel.
+std::optional<scroll_detail::ContextTravel> scroll_detail::stopping_sidebar(
+    const Image& anchor, const Image& pending, const Image& current, const Match& settled) {
+    const int w = anchor.width(), end = anchor.height() - settled.fixed.bottom;
+    const int top = settled.overlap_top, second = settled.displacement;
+    const auto& panels = settled.panels;
+    if (second < 6 || top < 12 || top > end / 4 || settled.incoming_top != top ||
+        settled.fixed.top || end < 240 || end > ContextKeyCache::max_rows || w < 256 ||
+        panels[0].has_value() == panels[1].has_value() || pending.bounds() != anchor.bounds() ||
+        current.bounds() != anchor.bounds()) return {};
+    const bool right = panels[1].has_value();
+    const size_t side = right ? 1 : 0;
+    const auto& gap = *panels[side];
+    if (gap.tentative || gap.first < 1 || gap.last < gap.first || gap.last >= w) return {};
+    const int cut = panel_separator(anchor, gap.first, gap.last, top, end).value_or((gap.first + gap.last) / 2);
+    const int left = right ? 0 : cut, limit = right ? cut : w;
+    const int edge = right ? cut : 0, bound = right ? w : cut;
+    if (limit - left < w / 2 || bound - edge < 48) return {};
+    if (settled.fixed.bottom) {
+        const auto* footer = anchor.row(end);
+        const auto* stop = footer + static_cast<size_t>(settled.fixed.bottom) * w;
+        if (!std::equal(footer, stop, pending.row(end)) || !std::equal(footer, stop, current.row(end))) return {};
+    }
+    const Rect body{0, 0, w, end};
+    const ContextRows a(anchor, body), b(pending, body), c(current, body);
+    // Independent landmarks on both sides of the article rule out a scroll inside one pane.
+    const auto first = column_displacement(a, b, left, limit, top);
+    if (!first || *first < 8 || *first + second > (end - top) * 2 / 3) return {};
+    const int total = *first + second;
+    if (!moving_article_sides(a, c, left, limit, top, total) ||
+        !moving_article_sides(b, c, left, limit, top, second)) return {};
+    const auto rail = column_displacement(a, b, edge, bound, top);
+    if (!rail || *rail < 4 || *rail + 8 > *first) return {};
+    bool shifted = true;
+    for (int y = top; y < end; ++y) {
+        if (!std::equal(b.row(y) + edge, b.row(y) + bound, c.row(y) + edge)) return {};
+        if (y + second < end && !std::equal(c.row(y) + left, c.row(y) + limit, b.row(y + second) + left)) return {};
+        if (y + total < end && !std::equal(c.row(y) + left, c.row(y) + limit, a.row(y + total) + left)) return {};
+        if (shifted && y + *rail < end)
+            shifted = std::equal(b.row(y) + edge, b.row(y) + bound, a.row(y + *rail) + edge);
+    }
+    // Both strips are known now. Install the directory on the first so
+    // undoing the second cannot expose duplicates. A changed advertisement
+    // in the rail must not supply extra pixels below the original copy.
+    ContextTravel result{*first, {left, w - limit}, {}, {}};
+    result.header.covered = top;
+    if (shifted) result.header.travel = *rail;
+    return result;
+}
+
+// Undo reconstructs article rows, not the toolbar that was covering them.
+// Reuse the confirmed directory without retaining another full viewport.
+std::optional<scroll_detail::Match> scroll_detail::ScrollPanels::resume_sidebar(
+    const Image& restored, const Image& current, int position, Margins fixed, int visible_top) const {
+    const int w = restored.width(), end = restored.height() - fixed.bottom;
+    if (fixed.top || visible_top < 12 || visible_top > end / 4 || end < 240 || end > ContextKeyCache::max_rows ||
+        current.bounds() != restored.bounds()) return {};
+    const auto sides = insets(w, position, position + end);
+    if ((sides.left > 0) == (sides.right > 0)) return {};
+    const auto& panel = panels_[sides.left ? 0 : 1];
+    if (!panel.anchor || panel.end < position + end || panel.first > position || panel.document_top) return {};
+    const auto& copy = panel.anchor->pixels;
+    const int shift = copy.height() - end;
+    if (shift < 0 || shift >= end / 2 || panel.anchor->x + copy.width() > w) return {};
+    // A narrow solid divider may have been included with the article.
+    int top = visible_top;
+    while (top - visible_top < 8 && std::all_of(current.row(top), current.row(top) + w,
+            [color = current.row(top)[0]](uint32_t pixel) { return pixel == color; })) ++top;
+    for (int y = top; y < end; ++y) {
+        const auto* row = copy.row(y + shift);
+        if (!std::equal(row, row + copy.width(), current.row(y) + panel.anchor->x)) return {};
+    }
+    const int left = sides.left, right = w - sides.right;
+    const Rect body{0, 0, w, end};
+    const ContextRows a(restored, body), b(current, body);
+    const auto dy = column_displacement(a, b, left, right, top);
+    if (!dy || *dy < 6 || *dy > (end - top) * 2 / 3 ||
+        !moving_article_sides(a, b, left, right, top, *dy)) return {};
+    for (int y = top; y + *dy < end; ++y)
+        if (!std::equal(b.row(y) + left, b.row(y) + right, a.row(y + *dy) + left)) return {};
+    return Match{*dy, fixed, {}, top, top};
+}
+
 std::optional<scroll_detail::ContextTravel> scroll_detail::stopping_directories(
     const ContextRows& a, const ContextRows& b, const ContextRows& c, const Match& settled) {
     const int w = a.width(), h = a.height();

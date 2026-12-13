@@ -91,6 +91,7 @@ private:
         Span span;
         scroll_detail::ScrollPanels::Snapshot panels;
         ScrollEdge edge;
+        int previous_visible_top{};
         size_t retained_bytes{};
         Point picture_origin{};
         Image previous_picture{};

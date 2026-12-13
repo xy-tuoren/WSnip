@@ -5,6 +5,7 @@
 #include "scroll_gutter_fixture.hpp"
 #include "scroll_repaint_fixture.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
+#include "scroll_stopping_sidebar_fixture.hpp"
 
 #include <algorithm>
 #include <array>
@@ -18,6 +19,88 @@ using namespace wsnip::scroll_detail;
 
 void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
+}
+
+void stopping_sidebar_with_footer() {
+    using Page = scroll_fixture::StoppingSidebar;
+    for (bool glass : {false, true}) for (bool left : {false, true}) {
+        const Page page(glass, left);
+        for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+            ScrollStitcher stitch(axis);
+            const auto orient = [=](Image image) { return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image); };
+            const auto feed = [&](int position) {
+                auto frame = orient(page.frame(position));
+                const auto box = frame.bounds();
+                return stitch.ingest_capture(std::move(frame), box);
+            };
+            const auto verify = [&](int last) {
+                const auto original = orient(page.expected(0, last));
+                const auto preview = stitch.preview(Page::width, Page::height + last);
+                check(!preview.has_gap && preview.image.bounds() == original.bounds() &&
+                      std::ranges::equal(preview.image.pixels(), original.pixels()), "keep the complete last menu label in preview");
+                const auto output = stitch.finish();
+                check(output.bounds() == original.bounds() && std::ranges::equal(output.pixels(), original.pixels()),
+                      "export a single directory above the original footer without repeating the toolbar");
+            };
+            check(feed(0) == ScrollStep::Started && feed(page.before) == ScrollStep::Extended, "establish the footer");
+            verify(page.before);
+            const auto transition = feed(page.crossing);
+            if (glass) {
+                check(transition == ScrollStep::LostOverlap && stitch.position() == page.before,
+                      "do not use the first translucent header as a position");
+                verify(page.before);
+            } else {
+                check(transition == ScrollStep::Extended && stitch.position() == page.crossing, "use the opaque divider");
+            }
+            check(feed(page.settled) == ScrollStep::Extended && stitch.position() == page.settled, "resolve the partial step");
+            verify(page.settled);
+            check(feed(320) == ScrollStep::Extended && feed(page.end) == ScrollStep::Extended, "continue below the menu");
+            for (int pos : {page.settled, page.crossing, page.settled, page.end}) {
+                check(feed(pos) == ScrollStep::Revisited && stitch.position() == pos, "revisit through the pinned navigation");
+                verify(page.end);
+            }
+            for (int pos : {320, page.settled}) {
+                check(stitch.undo() && stitch.position() == pos, "restore the last visible strip");
+                verify(pos);
+            }
+            check(feed(320) == ScrollStep::Extended && stitch.position() == 320, "resume below the toolbar after undo");
+            verify(320);
+            if (glass) {
+                check(stitch.undo() && stitch.undo() && stitch.position() == page.crossing, "undo back to the recovered frame");
+                verify(page.crossing);
+                check(stitch.undo() && stitch.position() == page.before, "undo before the directory stopped");
+                verify(page.before);
+            }
+        }
+    }
+}
+
+void disputed_sidebar() {
+    const scroll_fixture::StoppingSidebar page(true, false);
+    auto before = page.frame(page.before);
+    auto pending = page.frame(page.crossing);
+    auto current = page.frame(page.settled);
+    const auto stable = match(Frame(pending), Frame(current), {0, page.footer}, page.before, false);
+    check(stable && stopping_sidebar(before, pending, current, *stable), "verify a stopped directory");
+    const auto reject = [&](Image& image, int x, int y) {
+        image.row(y)[x] ^= 0x40u;
+        check(!stopping_sidebar(before, pending, current, *stable), "refuse a disputed pixel in a confirmed join");
+        image.row(y)[x] ^= 0x40u;
+    };
+    reject(current, page.rail + 3, page.bar + 1);
+    reject(current, 0, page.height - page.footer);
+    reject(pending, 35, page.height - page.footer - 1);
+    reject(before, 185, page.height - page.footer - 1);
+    auto stationary = pending;
+    for (int y = page.bar; y < page.height - page.footer; ++y)
+        std::copy_n(before.row(y), page.rail, stationary.row(y));
+    check(!stopping_sidebar(before, stationary, current, *stable), "a moving sidebar alone cannot advance the article");
+
+    ScrollStitcher limited(ScrollAxis::Vertical, page.height + page.settled - 1);
+    for (int pos : {0, page.before, page.crossing}) limited.ingest(page.frame(pos));
+    const auto saved = limited.finish();
+    check(limited.ingest(page.frame(page.settled)) == ScrollStep::Limit && limited.position() == page.before &&
+          std::ranges::equal(limited.finish().pixels(), saved.pixels()), "enforce the length limit before either strip is written");
 }
 
 void shadow_below_fixed_header() {
@@ -532,6 +615,8 @@ void clipped_header_conflicts() {
 } // namespace
 
 void verify_article_edges() {
+    stopping_sidebar_with_footer();
+    disputed_sidebar();
     shadow_below_fixed_header();
     shadow_outside_selection();
     article_rounding();
