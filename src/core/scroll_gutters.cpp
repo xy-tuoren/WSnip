@@ -1,4 +1,5 @@
 #include "core/scroll_gutters.hpp"
+#include "core/scroll_motion.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -125,7 +126,7 @@ uint64_t texture_hash(const uint32_t* pixels, int count) {
 // repeats exactly. At each border pixel use only a colour witnessed over the
 // same tile colour on that kind of rule. Conflicting observations reject it.
 bool complete_scanline(const std::map<Tile, const uint32_t*>& samples, const Tile& target,
-                       int period, int width, int cap, uint32_t* output) {
+                       int period, int width, int cap, uint32_t* output, const uint32_t* original) {
     using Palette = std::map<uint32_t, uint32_t>;
     std::array<Palette, 8> borders;
     std::array<bool, 8> plain{};
@@ -159,6 +160,19 @@ bool complete_scanline(const std::map<Tile, const uint32_t*>& samples, const Til
             if (color && *color != it->second) return false;
             color = it->second;
         }
+        // A thin rule may expose just one underlying shade in this
+        // column. On a verified full rail the other rim can supply the
+        // missing shade, but must reproduce the source pixel as well.
+        if (!color && original) {
+            const auto before = original[cap + phase(x - cap, period)];
+            for (int j = 0; j < 2 * cap; ++j) {
+                const auto a = borders[j].find(before), b = borders[j].find(base);
+                if (a == borders[j].end() || a->second != original[x] || b == borders[j].end()) continue;
+                if (!std::includes(borders[j].begin(), borders[j].end(), borders[i].begin(), borders[i].end())) continue;
+                if (color && *color != b->second) return false;
+                color = b->second;
+            }
+        }
         // The output already contains the real source pixel. Keep that border
         // pixel if this shade never appeared in the reference phase.
         if (color) output[x] = *color;
@@ -167,14 +181,21 @@ bool complete_scanline(const std::map<Tile, const uint32_t*>& samples, const Til
     return true;
 }
 
+struct GutterPositions {
+    int upper, lower;
+    bool allow_border_variants{};
+};
+
 // A CSS background can stay fixed on screen while horizontal rules scroll
 // across it. Compare the actual repeating tile at both phases, including the
 // colour of a rule. The narrow outside border comes from an observed scanline.
-bool copy_gutter(const ContextRows& upper, const ContextRows& lower, int upper_position, int distance, Edge edge,
+bool copy_gutter(const ContextRows& upper, const ContextRows& lower, GutterPositions positions, int distance, Edge edge,
                  int start, int end, int output_top, Image& output, const GutterSeed* seed, size_t side,
                  int incoming_position, bool& original_phase) {
     const int width = edge.right - edge.left;
     if (!width) return true;
+    const auto [upper_position, lower_position, allow_border_variants] = positions;
+    const int texture_step = lower_position - upper_position;
     const int cap = std::min(4, width / 8), inner = width - 2 * cap;
     int period = 0;
     for (int y = start; y < end && !period; ++y) period = period_of(upper.row(y) + edge.left + cap, inner);
@@ -183,7 +204,9 @@ bool copy_gutter(const ContextRows& upper, const ContextRows& lower, int upper_p
     // Either diagonal orientation is possible. Every row must agree on the
     // orientation, even when the selection contains long stretches of fill.
     bool forward = true, backward = true;
-    std::map<Tile, const uint32_t*> sources;
+    using Samples = std::map<Tile, const uint32_t*>;
+    Samples sources;
+    bool variants = false;
     const auto key = [&](const uint32_t* row) {
         Tile tile{};
         std::copy_n(row + cap, period, tile.begin());
@@ -191,7 +214,8 @@ bool copy_gutter(const ContextRows& upper, const ContextRows& lower, int upper_p
     };
     const auto remember = [&](const uint32_t* row) {
         const auto [it, fresh] = sources.emplace(key(row), row);
-        return (fresh || same(row, it->second, width)) && sources.size() <= 256;
+        if (!fresh && !same(row, it->second, width)) variants = true;
+        return (!variants || allow_border_variants) && sources.size() <= 256;
     };
     const auto observed = [&](const uint32_t* row) {
         const auto it = sources.find(key(row));
@@ -200,12 +224,38 @@ bool copy_gutter(const ContextRows& upper, const ContextRows& lower, int upper_p
     const auto verify_row = [&](int y, bool learn) {
         const auto a = upper.row(y) + edge.left, b = lower.row(y - distance) + edge.left;
         if (!same(a + cap, a + cap + period, inner - period) || !same(b + cap, b + cap + period, inner - period)) return false;
-        forward &= same(a + cap, b + cap + phase(distance, period), period);
-        backward &= same(a + cap, b + cap + phase(-distance, period), period);
+        forward &= same(a + cap, b + cap + phase(texture_step, period), period);
+        backward &= same(a + cap, b + cap + phase(-texture_step, period), period);
         return (forward || backward) && (!learn || (remember(a) && remember(b)));
     };
     for (int y = start; y < end; ++y) if (!verify_row(y, true)) return false;
-    const int lower_position = upper_position + distance;
+    const auto incoming_row = [&](int line) {
+        return (output_top ? lower.row(output_top + line - distance) : upper.row(line)) + edge.left;
+    };
+    if (allow_border_variants) {
+        // A whole-window extension is visible in the incoming frame.
+        // Include each periodic row before looking up a different phase.
+        for (int line = 0; line < output.height(); ++line) {
+            const auto* row = incoming_row(line);
+            if (!same(row + cap, row + cap + period, inner - period) || !remember(row)) return false;
+        }
+    }
+    // A rule can continue over the inner border without changing the tile.
+    // Only split its palette if the adjacent article pixel distinguishes
+    // every conflicting observation in both views.
+    std::map<uint32_t, Samples> borders;
+    const auto neighbor = [&](const uint32_t* row) { return edge.left ? row[-1] : row[width]; };
+    if (variants) {
+        size_t total = 0;
+        const auto remember_border = [&](const uint32_t* row) {
+            const auto [it, fresh] = borders[neighbor(row)].emplace(key(row), row);
+            return fresh ? ++total <= 256 : same(row, it->second, width);
+        };
+        for (int y = start; y < end; ++y)
+            if (!remember_border(upper.row(y) + edge.left) || !remember_border(lower.row(y - distance) + edge.left)) return false;
+        for (int line = 0; line < output.height(); ++line)
+            if (!remember_border(incoming_row(line))) return false;
+    }
     const bool from_upper = !phase(upper_position, period), from_lower = !phase(lower_position, period);
     if (forward && backward && phase(upper_position, period) != phase(-upper_position, period)) {
         // A movement by whole tiles hides the slope. Adjacent scanlines of
@@ -244,7 +294,7 @@ bool copy_gutter(const ContextRows& upper, const ContextRows& lower, int upper_p
             const int position = a ? upper_position : lower_position;
             const int shift = phase(forward ? position : -position, period);
             const auto target = key(row + shift);
-            if (!sources.contains(target) && !supplemented) {
+            if (!variants && !sources.contains(target) && !supplemented) {
                 // Elsewhere in the two captures the same printed rule may
                 // expose another phase. Require its partner to be an exact
                 // scanline already seen at the join before borrowing a row.
@@ -252,16 +302,19 @@ bool copy_gutter(const ContextRows& upper, const ContextRows& lower, int upper_p
                     if (probe >= start && probe < end) continue;
                     const auto u = upper.row(probe) + edge.left, l = lower.row(probe - distance) + edge.left;
                     if (!same(u + cap, u + cap + period, inner - period) || !same(l + cap, l + cap + period, inner - period) ||
-                        !same(u + cap, l + cap + phase(forward ? distance : -distance, period), period)) continue;
+                        !same(u + cap, l + cap + phase(forward ? texture_step : -texture_step, period), period)) continue;
                     if (observed(u)) sources.emplace(key(l), l);
                     else if (observed(l)) sources.emplace(key(u), u);
                 }
                 supplemented = true;
             }
-            const auto it = sources.find(target);
-            if (it == sources.end()) {
+            const auto& palette = variants ? borders[neighbor(row)] : sources;
+            if (palette.empty()) return false;
+            const auto it = palette.find(target);
+            if (it == palette.end()) {
                 auto dest = output.row(line) + edge.left;
-                if (!complete_scanline(sources, target, period, width, cap, dest)) return false;
+                if (!complete_scanline(palette, target, period, width, cap, dest, allow_border_variants ? row : nullptr))
+                    return false;
                 continue;
             }
             donor = it->second;
@@ -282,7 +335,217 @@ bool copy_gutter(const ContextRows& upper, const ContextRows& lower, int upper_p
     }
     return true;
 }
+// An outer rail must repeat for its entire height. The last few pixels
+// can carry a vertical rule over the pattern. Stop before plain padding
+// or text and check the precise tile shift in copy_gutter.
+struct Rail { int width{}, period{}; };
+Rail patterned_edge(const ContextRows& image, bool right) {
+    const int limit = image.width() / 8, h = image.height();
+    constexpr int cap = 4;
+    int period = 0;
+    for (int y = 0; y < h && !period; y += std::max(1, h / 5)) {
+        for (int p = 2; p <= max_period && cap + p * 3 <= limit; ++p) {
+            const auto* row = image.row(y) + (right ? image.width() - cap - p * 3 : cap);
+            if (same(row, row + p, 2 * p) && !same(row, row + 1, p - 1)) {
+                period = p;
+                break;
+            }
+        }
+    }
+    if (!period) return {};
+    const auto pixel = [&](int y, int x) { return image.row(y)[right ? image.width() - 1 - x : x]; };
+    int inner = limit;
+    for (int y = 0; y < h; ++y) {
+        for (int x = cap + period; x < inner; ++x) {
+            if (pixel(y, x) == pixel(y, x - period)) continue;
+            inner = x;
+            break;
+        }
+        if (inner < cap + period * 3) return {};
+    }
+    int width = inner;
+    while (width < std::min(inner + cap, limit)) {
+        int edges = 0, covered = 0;
+        for (int y = 1; y < h; ++y) {
+            edges += pixel(y, width) != pixel(y - 1, width);
+            covered += pixel(y, width) != pixel(y, width - period);
+        }
+        if (edges * period < h || covered * 4 < h * 3) break;
+        ++width;
+    }
+    return width >= 2 * cap + period * 3 && width < limit ? Rail{width, period} : Rail{};
+}
+
+// An opaque toolbar may include a one- or two-pixel translucent divider.
+// Count only a shared line which does not follow the article as it moves.
+int divider_end(const Image& upper, const Image& lower, int top, int distance) {
+    const int w = upper.width();
+    int y = top;
+    for (; y < top + 4 && y + distance < upper.height(); ++y) {
+        const auto* a = upper.row(y);
+        const auto* b = lower.row(y);
+        const auto* shifted = upper.row(y + distance);
+        if (!same(a, a + 1, w - 1) && !same(b, b + 1, w - 1)) break;
+        int stationary = 0, moves = 0;
+        for (int x = 0; x < w; ++x) {
+            stationary += a[x] == b[x];
+            moves += shifted[x] == b[x];
+        }
+        if (stationary * 10 < w * 9 || moves * 4 > w) break;
+    }
+    return y;
+}
+
+int color_delta(uint32_t a, uint32_t b) {
+    int delta = 0;
+    for (int shift = 0; shift < 24; shift += 8)
+        delta = std::max(delta, std::abs(int((a >> shift) & 255) - int((b >> shift) & 255)));
+    return delta;
+}
+
+// A title in an animated card may straddle the cut. The new frame must
+// show the entire changed run. Require multiple glyph edges in each view
+// so a caret or a rectangular overlay cannot trigger a replacement.
+bool label_crossing_cut(const ContextRows& upper, const ContextRows& lower, Rect box, int dy) {
+    const int distance = std::abs(dy);
+    if (box.width() < 24 || box.width() > upper.width() / 6 || box.height() > upper.height() / 12 ||
+        box.height() > distance / 2 || box.top < 0 || box.bottom > upper.height() - distance ||
+        (dy > 0 ? box.bottom != upper.height() - distance : box.top != 0)) return false;
+    int shared = 0;
+    for (int y = box.top; y < box.bottom; ++y) {
+        const auto* a = upper.row(y + distance);
+        const auto* b = lower.row(y);
+        int old_edges = 0, new_edges = 0;
+        for (int x = box.left + 1; x < box.right; ++x) {
+            old_edges += color_delta(a[x - 1], a[x]) > 48;
+            new_edges += color_delta(b[x - 1], b[x]) > 48;
+        }
+        shared += old_edges >= 4 && new_edges >= 4;
+    }
+    return shared >= 4;
+}
+
+// Fixed decoration can also be visible through gaps between panels.
+// Require independent strokes across the article before this pixel check.
+// A small repaint of one or two lines is only safe away from either cut.
+bool article_over_texture(const ContextRows& upper, const ContextRows& lower, int dy, bool first,
+                          Rail leading, Rail trailing, Rect& label) {
+    const int left = leading.width, right = upper.width() - trailing.width;
+    const int period = leading.period == trailing.period ? leading.period : 0;
+    const int distance = std::abs(dy);
+    const int overlap = upper.height() - distance, width = right - left;
+    const int area = width * overlap;
+    int changed = 0, background = 0, stationary = 0;
+    int ink = 0, lines = 0, blocks = 0, last = -1;
+    Rect box{right, overlap, left, 0};
+    for (int y = 0; y < overlap; ++y) {
+        const auto* a = upper.row(y + distance);
+        const auto* b = lower.row(y);
+        if (same(a + left, b + left, width)) continue;
+        const auto* earlier = upper.row(y);
+        const auto* later = lower.row(y + distance);
+        for (int x = left; x < right; ++x) {
+            if (a[x] == b[x]) continue;
+            if ((a[x] ^ b[x]) & 0xff000000u) return false;
+            if (++changed > area / 8) return false;
+            const int delta = color_delta(a[x], b[x]);
+            if (delta <= 1) continue;
+            if (delta <= 32) {
+                ++background;
+                const auto repeats = [&](int step) {
+                    const int end = x + 2 * step;
+                    return step && end >= left && end < right && a[x] == a[x + step] && a[x] == a[end] &&
+                           b[x] == b[x + step] && b[x] == b[end];
+                };
+                stationary += earlier[x] == b[x] || later[x] == a[x] || repeats(period) || repeats(-period);
+                continue;
+            }
+            if (first || ++ink > area / 128) return false;
+            box.left = std::min(box.left, x);
+            box.right = std::max(box.right, x + 1);
+            box.top = std::min(box.top, y);
+            box.bottom = y + 1;
+            if (last == y) continue;
+            if (last + 1 < y && ++blocks > 2) return false;
+            if (++lines > overlap / 8) return false;
+            last = y;
+        }
+    }
+    if ((changed && changed < 32) || stationary * 5 < background * 4 || (ink && (ink < 24 || lines < 8))) return false;
+    if (ink && (box.top < 8 || box.bottom > overlap - 8)) {
+        if (!label_crossing_cut(upper, lower, box, dy)) return false;
+        label = box.offset(0, std::max(0, -dy));
+    }
+    return true;
+}
 } // namespace
+
+std::optional<TiledWindow> tiled_window_travel(const Frame& previous, const Frame& incoming,
+                                               std::optional<Margins> fixed, int position, int predicted,
+                                               bool reconstructed, const Match* accepted) {
+    const auto& a = previous.image;
+    const auto& b = incoming.image;
+    const int w = a.width(), h = a.height();
+    if (a.bounds() != b.bounds() || w < 240 || h < 180 || h > ContextKeyCache::max_rows ||
+        !has_edge_texture(a, a.bounds()) || !has_edge_texture(b, b.bounds())) return {};
+    int dy = accepted ? accepted->displacement : 0;
+    if (!accepted) {
+        const auto motion = measure_motion(a, b, a.bounds());
+        if (!motion.dy || !motion.spans_overlap || (!motion.spans_article && *motion.dy != predicted)) return {};
+        dy = *motion.dy;
+    }
+    const int distance = std::abs(dy);
+    // The verified article match can exclude blank bands that happen to
+    // line up at both ends of the first pair. A raw stationary-row count
+    // would otherwise mistake them for the toolbar and a fixed footer.
+    auto bars = fixed ? *fixed : (accepted ? accepted->fixed : stationary_margins(previous, incoming));
+    if (bars.top > h / 5 || bars.bottom || distance < 4 || distance * 3 > (h - bars.top) * 2) return {};
+    const bool down = dy > 0;
+    if (!fixed && bars.top) {
+        if (!same(a.row(0), b.row(0), w * bars.top)) return {};
+        bars.top = divider_end(down ? a : b, down ? b : a, bars.top, distance);
+    }
+    const Rect body{0, bars.top, w, h};
+    const ContextRows upper(down ? a : b, body), lower(down ? b : a, body);
+    const auto leading = patterned_edge(upper, false);
+    const int left = leading.width;
+    if (!left) return {};
+    const auto trailing = patterned_edge(upper, true);
+    const int right = trailing.width;
+    if (!right) return {};
+    bool verify_body = !accepted;
+    if (accepted) {
+        // A normal match already verified the article. Only replace panel
+        // guesses inside a confirmed rail. Preserve real menus and headings.
+        const auto& panels = accepted->panels;
+        if (accepted->incoming_top > bars.top || accepted->fixed.bottom) return {};
+        if ((panels[0] && panels[0]->first > left) || (panels[1] && panels[1]->last < w - right)) {
+            const auto check = measure_motion(a, b, a.bounds());
+            if (check.dy != dy || !check.spans_overlap) return {};
+            verify_body = true;
+        }
+    }
+    // An ordinary article match can still cut a label in two. Check the
+    // shared strip before deciding whether its old pixels can be replaced.
+    Rect label{};
+    if (!article_over_texture(upper, lower, dy, !fixed, leading, trailing, label) && verify_body) return {};
+    const int top = down ? body.height() : 0;
+    const int start = down ? h - distance : bars.top;
+    Image extension = b.crop({0, start, w, start + distance});
+    // Undo reconstructs from aligned strips. Its tile is in the original
+    // phase even when the article itself is far from the starting position.
+    const int anchor = reconstructed ? 0 : position;
+    const GutterPositions positions{down ? anchor : position + dy, down ? position + dy : anchor, true};
+    bool original = true;
+    const std::array<Edge, 2> edges{{{0, left}, {w - right, w}}};
+    for (size_t i = 0; i < edges.size(); ++i)
+        if (!copy_gutter(upper, lower, positions, distance, edges[i], distance, body.height(), top,
+                         extension, nullptr, i, position + dy, original)) return {};
+    ContextTravel travel{dy, {}, {}, std::move(extension), {left, right}, original};
+    if (!down) travel.extension_top = bars.top;
+    if (!label.empty()) travel.illustration = label.offset(0, bars.top);
+    return TiledWindow{bars, std::move(travel)};
+}
 
 // Keep only a texture fingerprint and the narrow border pixels from each
 // starting row. Successive captures and undo share it for this scroll session.
@@ -338,7 +601,7 @@ std::optional<ContextTravel> tiled_gutter_travel(const ContextView& previous, co
     }
     bool original_phase = true;
     for (size_t side = 0; side < edges->size(); ++side) {
-        if (copy_gutter(upper, lower, upper_position, distance, (*edges)[side], start, end, top, extension,
+        if (copy_gutter(upper, lower, {upper_position, upper_position + distance}, distance, (*edges)[side], start, end, top, extension,
                         previous.seed, side, previous.position + *dy, original_phase)) continue;
         // A verified fling contradicts short, repeated lines in the selection.
         // Keep the original until a clear frame supplies the missing pixels.

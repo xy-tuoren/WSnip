@@ -193,6 +193,45 @@ struct AlternatingHatch {
     }
 };
 
+// The diagonal hatch is fixed to the window. Vertical borders change shade
+// where an article panel starts, even when the tile underneath is identical.
+struct PatternedWindow {
+    static constexpr int width = 320, height = 560, columns = 36, period = 7;
+    static constexpr int origin = 600, start = 0, settled = 166, end = 313;
+    static constexpr std::array offsets{start, 82, settled, 250, end};
+    wsnip::Image text = article(width, 1800, 9487);
+    int header{0};
+    bool reverse{};
+    bool undo_before_last{};
+
+    wsnip::Image frame(int position) const { return render(position, height, 0); }
+    wsnip::Image expected(int first, int last) const { return render(first, height + last - first, first); }
+
+private:
+    wsnip::Image render(int position, int length, int phase) const {
+        auto image = text.crop({0, origin + position, width, origin + position + length});
+        for (int y = 0; y < length; ++y) {
+            auto* row = image.row(y);
+            if (y < header) {
+                std::copy_n(text.row(y + 33), width, row);
+                if (y >= header - 2) std::fill_n(row, width, 0xff221c1cu);
+                continue;
+            }
+            const bool shaded = (origin + position + y) % 127 < 52;
+            row[columns] = row[width - 1 - columns] = shaded ? 0xff222a29u : 0xff131b1au;
+            for (int x = 0; x < columns; ++x) {
+                const int delta = reverse ? -(phase + y) : phase + y;
+                const bool stroke = ((x + delta) % period + period) % period < 2;
+                auto color = 0xff131b1au + (stroke ? 0x00171614u : 0u);
+                if (x < 2) color += 0x00040404u;
+                if (x >= columns - 2) color += shaded ? 0x00111111u : 0x00070707u;
+                row[x] = row[width - 1 - x] = color;
+            }
+        }
+        return image;
+    }
+};
+
 // The hatch is fixed in window coordinates. Printed rules travel with the page.
 inline void gutters(wsnip::Image& frame, int page_top, int screen_top, bool left = true, bool right = true) {
     constexpr int columns = 36, period = 7;

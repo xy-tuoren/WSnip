@@ -1759,6 +1759,15 @@ int main(int argc, char** argv) {
                 const scroll_fixture::ClippedHeaderPage page(true, mirrored, mirrored ? 38 : 60);
                 run_directory_steps(window, article, {x, y}, page, "Header inside the selection unpins", page.selection);
             }
+        } else if (argc == 2 && std::string_view(argv[1]) == "--patterned-window") {
+            for (bool reverse : {false, true}) for (bool fixed : {false, true}) {
+                scroll_fixture::PatternedWindow page;
+                page.reverse = reverse;
+                page.header = fixed ? 41 : 0;
+                page.undo_before_last = fixed;
+                run_directory_steps(window, article, {x, y}, page,
+                    fixed ? "Tiled rails below a toolbar after undo" : "Tiled rails with a changing border");
+            }
         } else if (argc == 2 && std::string_view(argv[1]) == "--wider-article") {
             for (bool right : {false, true}) {
                 const scroll_fixture::WideningArticle page{right};

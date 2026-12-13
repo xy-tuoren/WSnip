@@ -1,5 +1,6 @@
 #include "core/scroll_stitcher.hpp"
 
+#include "core/scroll_gutters.hpp"
 #include "core/scroll_motion.hpp"
 #include "core/scroll_overlays.hpp"
 
@@ -85,7 +86,10 @@ std::optional<int> ScrollStitcher::continued_motion(const Image& pixels, const I
         previous_->image.bounds() != pixels.bounds()) return {};
     const auto panels = panels_.repair_insets(width_, position_, position_ + height_);
     if (panels.left || panels.right) return {};
-    if (!capture) return scroll_detail::continued_translation(previous_->image, pixels, pixels.bounds(), motion_);
+    if (!capture) {
+        if (patterned_window_) return {};
+        return scroll_detail::continued_translation(previous_->image, pixels, pixels.bounds(), motion_);
+    }
     if (context_->gutters.left || context_->gutters.right) return {};
     const auto anchor = context_->view(alignment);
     const auto step = scroll_detail::continued_translation(anchor.image, {*capture, alignment}, anchor.selection, motion_);
@@ -222,6 +226,22 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
         if (header && (!next || conflicting || next->displacement == header->displacement)) {
             next = header;
             conflicting = false;
+        }
+    }
+    if ((!next || next->displacement) && !conflicting && !narrow && !fragment_ &&
+        !insets.left && !insets.right && floating_overlays_.empty() && obscured_.empty() &&
+        (patterned_window_ || position_ == span_.first || position_ == span_.last)) {
+        const auto bars = initial_span ? std::nullopt : std::optional(fixed_);
+        if (auto tiled = scroll_detail::tiled_window_travel(*previous_, current, bars, position_, motion_,
+                                                            previous_is_reconstructed_, next ? &*next : nullptr)) {
+            const int offset = position_ + tiled->travel.dy;
+            if (patterned_window_ || (tiled->travel.dy > 0 ? position_ == span_.last : position_ == span_.first)) {
+                if (exceeds_limit(offset)) return ScrollStep::Limit;
+                if (initial_span && tiled->fixed.top) configure_margins(tiled->fixed);
+                lost_.reset();
+                patterned_window_ = true;
+                return commit(std::move(current), offset, nullptr, &tiled->travel, band);
+            }
         }
     }
     if (fragment_length() && !conflicting) {
@@ -371,8 +391,8 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     const bool assembled = travel && !travel->extension.empty();
     const auto new_rows = [&](int from, int end) {
         if (assembled) {
-            const int start = offset < position_ ? offset : position_ + height_;
-            if (from == start && end - from == travel->extension.height()) return std::move(travel->extension);
+            const int start = offset < position_ ? offset + travel->extension_top : position_ + height_;
+            if (end - from == travel->extension.height() && from == start) return std::move(travel->extension);
             return travel->extension.crop({0, from - start, width_, end - start});
         }
         if (!gap || (from >= offset + body_start && end <= offset + body_end))

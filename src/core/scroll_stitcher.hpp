@@ -238,6 +238,7 @@ private:
     std::optional<FragmentChain> fragment_;
     std::optional<scroll_detail::ContextSample> context_, undo_context_;
     bool whole_view_{}; // The selected viewport is the capture itself. No second image is retained.
+    bool patterned_window_{}; // A whole-tile step can still need alignment to the first frame.
     struct ScrollbarEdge {
         ScrollEdge edge;
         int prior, peak;
