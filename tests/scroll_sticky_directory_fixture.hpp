@@ -2,7 +2,9 @@
 
 #include "scroll_article_fixture.hpp"
 
+#include <algorithm>
 #include <array>
+#include <utility>
 
 namespace scroll_fixture {
 // A documentation page scrolls normally until its breadcrumb bar and
@@ -56,6 +58,38 @@ struct StickyHeaderPage {
     }
 
     wsnip::Image expected(int first, int last) const { return article.crop({0, first, width, height + last}); }
+};
+
+// Start with the selection cutting through the breadcrumb bar.
+// The page unpins both directories, then crosses the same rows again.
+struct ClippedHeaderPage : StickyHeaderPage {
+    static constexpr int start = end;
+    const wsnip::Rect selection;
+    static constexpr std::array offsets{start, 276, 244, 214, 110, before, 0, before, 110, 214, end};
+    bool mirror{};
+    explicit ClippedHeaderPage(bool active, bool mirrored = false, int top = 60)
+        : StickyHeaderPage(active), selection{0, top, width, top + 120}, mirror(mirrored) {}
+
+    wsnip::Image frame(int offset) const {
+        auto result = StickyHeaderPage::frame(offset);
+        if (mirror) result.flip_horizontal();
+        return result;
+    }
+
+    wsnip::Image expected(int first, int last) const {
+        auto result = article.crop({0, selection.top + first, width, selection.bottom + last});
+        // Both columns retain one copy of the first pinned view.
+        const auto pinned = StickyHeaderPage::frame(start);
+        for (int y = std::max(stop + bar, selection.top + first); y < selection.bottom + last; ++y) {
+            auto* row = result.row(y - first - selection.top);
+            for (const auto& [l, r] : {std::pair{0, left}, std::pair{right, width}}) {
+                if (y < stop + selection.bottom) std::copy_n(pinned.row(y - stop) + l, r - l, row + l);
+                else std::fill(row + l, row + r, paper);
+            }
+        }
+        if (mirror) result.flip_horizontal();
+        return result;
+    }
 };
 
 // Both directories are already pinned when the capture starts mid-page.

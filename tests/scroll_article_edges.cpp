@@ -4,11 +4,13 @@
 #include "scroll_footer_fixture.hpp"
 #include "scroll_gutter_fixture.hpp"
 #include "scroll_repaint_fixture.hpp"
+#include "scroll_sticky_directory_fixture.hpp"
 
 #include <algorithm>
 #include <array>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace wsnip;
@@ -354,6 +356,88 @@ void repaint_before_fixed_bar() {
         }
     }
 }
+
+void cropped_header_round_trip() {
+    using Page = scroll_fixture::ClippedHeaderPage;
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
+    for (bool highlight : {false, true}) for (bool mirror : {false, true}) for (int top : {38, 60}) {
+        const Page page(highlight, mirror, top);
+        const auto selected = scroll_axes(page.selection, axis);
+        const auto orient = [=](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+        ScrollStitcher stitch(axis);
+        std::vector<Image> undo;
+        const auto expected = orient(page.expected(0, page.end));
+        for (int pos : page.offsets) {
+            auto prior = stitch.finish();
+            const auto step = stitch.observe_capture(orient(page.frame(pos)), selected, true);
+            check(stitch.position() == pos - page.start, "follow the article as its breadcrumb bar unpins");
+            if (step == ScrollStep::Extended) undo.push_back(std::move(prior));
+            if (pos == 0 || step == ScrollStep::Revisited) {
+                check(std::ranges::equal(stitch.finish().pixels(), expected.pixels()),
+                      "show the original upper rows and only one copy of each pinned directory");
+                const auto preview = stitch.preview(page.width, page.selection.height() + page.end);
+                check(std::ranges::equal(preview.image.pixels(), expected.pixels()), "preview the unpinned header at native size");
+            }
+        }
+        check(undo.size() == 6, "only extensions of the article add undo steps");
+        for (auto it = undo.rbegin(); it != undo.rend(); ++it) {
+            check(stitch.undo() && std::ranges::equal(stitch.finish().pixels(), it->pixels()),
+                  "undo restores every clipped header, column and article pixel");
+        }
+        check(!stitch.can_undo(), "revisiting a pinned column adds no phantom step");
+    }
+}
+
+void highlighted_directory_evidence() {
+    const scroll_fixture::ClippedHeaderPage page(true, false, 38);
+    const auto old = page.frame(page.start), next = page.frame(276);
+    const int top = page.bar - page.selection.top, dy = 276 - page.start;
+    const auto verify = [&](const Image& a, const Image& b, int step, int header) {
+        return highlighted_directories({a, page.selection}, b, step, header);
+    };
+    const auto move = verify(old, next, dy, top);
+    check(move && move->background[0] == page.paper && move->background[1] == page.paper,
+          "use the measured margin color beyond a selected chapter");
+    check(!verify(old, next, dy - 1, top) && !verify(old, next, dy, top - 1), "require the same divider and motion");
+    for (int fault : {0, 1, 2}) {
+        auto first = old, second = next;
+        if (fault == 0) second.row(255)[26] ^= 1u;
+        if (fault == 1) second.row(284)[245] ^= 1u;
+        if (fault == 2) {
+            for (int y = page.bar; y < page.selection.bottom; ++y)
+                for (auto* frame : {&first, &second}) std::fill_n(frame->row(y), page.left, 0xff665544u);
+        }
+        check(!verify(first, second, dy, top), "do not synthesize a hidden or disputed column background");
+    }
+}
+
+void clipped_header_conflicts() {
+    using Page = scroll_fixture::ClippedHeaderPage;
+    const Page page(false);
+    for (int fault : {0, 1, 2, 3, 4, 5}) {
+        ScrollStitcher stitch;
+        for (int pos : {page.start, 276, 244, 214, 110}) stitch.ingest_capture(page.frame(pos), page.selection);
+        const bool above = fault >= 4;
+        if (above) stitch.ingest_capture(page.frame(page.before), page.selection);
+        const auto saved = stitch.finish();
+        const auto position = stitch.position();
+        auto split = page.frame(above ? 0 : page.before);
+        if (fault == 0) split.row(page.bar + page.stop - page.before - 1)[124] ^= 1u;
+        if (fault == 1) split.row(210)[130] ^= 1u;
+        if (fault == 2) split.row(210)[30] ^= 1u;
+        if (fault == 3) split.row(210)[276] ^= 1u;
+        if (fault == 4) split.row(page.selection.top + page.before + 1)[100] ^= 1u;
+        if (fault == 5) split.row(page.selection.bottom + page.before - 2)[230] ^= 1u;
+        stitch.ingest_capture(std::move(split), page.selection);
+        if (stitch.position() != position || !std::ranges::equal(stitch.finish().pixels(), saved.pixels()))
+            throw std::runtime_error("a disputed header release changed the canvas at fault " + std::to_string(fault));
+        const int next = above ? 0 : page.before;
+        check(stitch.ingest_capture(page.frame(next), page.selection) == ScrollStep::Extended &&
+              stitch.position() == next - page.start, "confirm the same movement after the disputed area repaints");
+        check(stitch.undo() && std::ranges::equal(stitch.finish().pixels(), saved.pixels()),
+              "undo the clean movement without reintroducing a disputed header");
+    }
+}
 } // namespace
 
 void verify_article_edges() {
@@ -367,4 +451,7 @@ void verify_article_edges() {
     paired_rim_repaint();
     scan_during_rebound();
     repaint_before_fixed_bar();
+    cropped_header_round_trip();
+    highlighted_directory_evidence();
+    clipped_header_conflicts();
 }

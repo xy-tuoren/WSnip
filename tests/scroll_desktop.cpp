@@ -1657,6 +1657,10 @@ int main(int argc, char** argv) {
                                        mirrored ? "Foldback with right directory" : "Foldback with left directory");
             const scroll_fixture::ReleasedDirectories narrow;
             run_directory_steps(window, article, {x, y}, narrow, "Two directories unpin above a short crop", narrow.selection);
+            for (bool mirrored : {false, true}) {
+                const scroll_fixture::ClippedHeaderPage page(true, mirrored, mirrored ? 38 : 60);
+                run_directory_steps(window, article, {x, y}, page, "Header inside the selection unpins", page.selection);
+            }
         } else if (argc == 2 && std::string_view(argv[1]) == "--wider-article") {
             for (bool right : {false, true}) {
                 const scroll_fixture::WideningArticle page{right};

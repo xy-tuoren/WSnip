@@ -523,6 +523,15 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
         if (auto travel = panels_.fixed_menu_footer(anchor, band, *motion.dy))
             return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
     }
+    if (motion.dy && (!proposed || (fixed_.top && *motion.dy < 0 && proposed == motion.dy)) &&
+        !initial && !fixed_.bottom && !fragment_ && !previous_is_reconstructed_ && !conflicting &&
+        floating_overlays_.empty() && obscured_.empty() && (edge_aligned_ || (fixed_.top && lost_ && lost_->ambiguous)) &&
+        motion.spans_overlap && motion.spans_article && motion.touches_selection &&
+        position_ == (*motion.dy > 0 ? span_.last : span_.first)) {
+        if (auto travel = panels_.clipped_header(anchor, band, *motion.dy, fixed_.top, conflicting))
+            return scroll_detail::ContextBarTravel{fixed_, std::move(*travel)};
+        if (conflicting) return {};
+    }
     if (proposed) {
         if (motion.dy && *motion.dy != *proposed && (motion.touches_selection || !motion.proposed_supported))
             conflicting = true;
@@ -593,7 +602,14 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
     }
     if (initial) {
         const auto fixed = context_bar(anchor, band);
-        if (fixed.top || fixed.bottom) return verify(fixed);
+        if (fixed.top || fixed.bottom) {
+            if (auto travel = verify(fixed)) return travel;
+        }
+        if (fixed.top && !fixed.bottom && !proposed && !conflicting && motion.spans_overlap && motion.spans_article &&
+            motion.touches_selection && !previous_is_reconstructed_ && !lost_) {
+            if (auto travel = scroll_detail::highlighted_directories(anchor, band, *motion.dy, fixed.top))
+                return scroll_detail::ContextBarTravel{fixed, std::move(*travel)};
+        }
     }
     return {};
 }

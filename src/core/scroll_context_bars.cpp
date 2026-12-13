@@ -517,6 +517,132 @@ std::optional<ContextTravel> past_outer_bar(const ContextView& previous, const C
     return ContextTravel{dy, panels, context_gap(prior, next, crop, dy, end), {}};
 }
 
+// The active chapter can cover more than half of a short selection.
+// Recover the paper from the stationary columns below that selection
+// only after the header, both columns and the article agree.
+std::optional<ContextTravel> highlighted_directories(const ContextView& previous, const ContextRows& incoming,
+                                                      int dy, int fixed_top) {
+    const auto& anchor = previous.image;
+    const int h = anchor.height(), w = anchor.width(), step = std::abs(dy);
+    const int top = previous.selection.top + fixed_top, last = previous.selection.bottom;
+    if (fixed_top <= 0 || !step || step >= last - top || last - top < 48 || last > h ||
+        previous.selection.left || previous.selection.right != w || previous.selection.top < 0 ||
+        anchor.bounds() != incoming.bounds() || top < 8 || top > h / 4) return {};
+    const Rect all{0, top, w, h};
+    const auto left = fixed_directory(anchor, incoming, all, top, h, 0, false);
+    const auto right = fixed_directory(anchor, incoming, all, top, h, 0, true);
+    if (!left || !right || !*left || !*right) return {};
+    const auto& upper = dy > 0 ? anchor : incoming;
+    const auto& lower = dy > 0 ? incoming : anchor;
+    const auto pinned = stopped_header_match(upper, lower, {*left, *right}, step, true);
+    if (!pinned || pinned->overlap_top != top) return {};
+    ContextTravel travel{dy, {*left, *right}, {}, {}};
+    for (int side : {0, 1}) {
+        const int x = side ? w - *right : 0;
+        const int columns = side ? *right : *left;
+        const Rect area{x, top, x + columns, h};
+        const auto fill = panel_background(anchor.source, area.offset(0, anchor.top));
+        if (fill.empty() || !std::equal(fill.begin() + 1, fill.end(), fill.begin())) return {};
+        int blanks = 0, first = last, end = top;
+        for (int y = top; y < last; ++y) {
+            if (!std::equal(fill.begin(), fill.end(), anchor.row(y) + x)) continue;
+            ++blanks;
+            first = std::min(first, y);
+            end = y;
+        }
+        if (blanks * 8 < last - top || (end - first) * 2 < last - top) return {};
+        travel.background[side] = fill.front();
+    }
+    return travel;
+}
+
+// A short selection can start inside the sticky heading. If the
+// captured header is already part of the fixed margins, the gap
+// starts below it. If the header appeared later on, borrow the
+// rows it obscures from the last verified view.
+std::optional<ContextTravel> ScrollPanels::clipped_header(const ContextView& previous, const ContextRows& incoming,
+                                                          int dy, int fixed_top, bool& disputed) const {
+    const auto& anchor = previous.image;
+    const auto crop = previous.selection;
+    const auto& left = panels_[0];
+    const auto& right = panels_[1];
+    const int h = anchor.height(), w = anchor.width(), step = std::abs(dy);
+    if (!left.anchor || !right.anchor || left.footer || right.footer || !step || fixed_top < 0 ||
+        crop.left || crop.right != w || crop.top < 0 || crop.bottom > h ||
+        anchor.bounds() != incoming.bounds() || step > h / 2 || (dy < 0 && !fixed_top)) return {};
+    const int cut = fixed_top ? crop.top + fixed_top : left.anchor->confirmed_header;
+    if (cut <= crop.top || cut + 48 > crop.bottom || cut + step > h ||
+        (!fixed_top && cut != right.anchor->confirmed_header)) return {};
+    const Rect body{0, cut, w, crop.bottom};
+    const int first = previous.position + fixed_top;
+    const int end = previous.position + crop.height();
+    const PanelInsets columns{left.anchor->pixels.width(), w - right.anchor->x};
+    const auto travel = [&](std::optional<int> head = {}) {
+        ContextTravel result{dy, columns, context_gap(anchor, incoming, body, dy, h), {}};
+        result.directory_heads = {head, head};
+        return result;
+    };
+
+    // Past the heading, the entire selection (including its former
+    // fixed portion) must translate with the document.
+    if (left.document_top != right.document_top) return {};
+    if (left.document_top && *left.document_top > first) {
+        if (dy > 0) return {};
+        if (crop.bottom + step > h) { disputed = true; return {}; }
+        for (int y = crop.top; y < crop.bottom; ++y) {
+            const auto* row = anchor.row(y);
+            if (!std::equal(row, row + w, incoming.row(y + step))) {
+                disputed = true;
+                return {};
+            }
+        }
+        return travel(*left.document_top);
+    }
+    for (const auto& side : panels_)
+        if (side.first > first || side.end < end || side.keep_card_at_end) return {};
+
+    const auto& upper = dy > 0 ? anchor : incoming;
+    const auto& lower = dy > 0 ? incoming : anchor;
+    auto pinned = stopped_header_match(upper, lower, columns, step, true);
+    if (!pinned) {
+        // A distant code sample or link may change independently.
+        // Keep the divider, both crops and the adjoining overlap in
+        // the check. Reconfirm motion in the full article as well.
+        const int extent = std::max({h / 2, 4 * cut, crop.bottom + step + 48});
+        const auto near = [extent](const ContextRows& image) {
+            return ContextRows(image.source, {0, image.top, image.width(), image.top + extent});
+        };
+        if (extent < h && moving_article_sides(upper, lower, columns.left, w - columns.right, cut, step))
+            pinned = stopped_header_match(near(upper), near(lower), columns, step, true);
+    }
+    if (pinned && pinned->overlap_top == cut) {
+        if (fixed_top) return travel();
+        ContextTravel result{dy, columns, {}, Image(w, dy)};
+        append_below_header(result.extension, 0, anchor, incoming, crop, cut, dy);
+        return result;
+    }
+
+    // Scrolling toward the page top can unpin the heading. Its
+    // divider and both directories must retreat together, and the
+    // wider article has to verify the larger step independently.
+    if (dy > 0 || left.document_top) return {};
+    const auto released = sticking_header_match(upper, lower, upper.bounds());
+    if (!released || released->displacement != step || released->overlap_top != cut ||
+        !released->panels[0] || !released->panels[1] ||
+        released->panels[0]->first > columns.left || w - released->panels[1]->first > columns.right) {
+        // A plain crop match would keep the old fixed bar even after
+        // its full-width divider has disappeared. Wait for a clean
+        // observation of the crossing before replacing the prefix.
+        const auto* rule = anchor.row(cut - 1);
+        const auto* now = incoming.row(cut - 1);
+        const int usable = scrollbar_start(w);
+        if (std::equal(rule + 1, rule + usable, rule))
+            disputed = std::count(now, now + usable, rule[0]) < usable / 4;
+        return {};
+    }
+    return travel(first - step + released->panels[0]->verified_travel);
+}
+
 // A highlighted chapter can cover most of a short crop. Both previously
 // verified directories must still span the last selection. Look for their
 // original background over the full window before filling a missed strip.

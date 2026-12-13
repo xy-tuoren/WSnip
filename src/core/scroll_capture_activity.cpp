@@ -241,8 +241,8 @@ bool ScrollStitcher::mixed_scroll_positions(const Image& frame, Rect selected) c
         const int inner = right ? outer - rim : rim;
         const auto edge = shift(outer);
         if (!edge) continue;
-        const auto article = shift(inner);
-        if (!article || *article == *edge || shift(width_ / 2) != article) continue;
+        const auto article_shift = shift(inner);
+        if (!article_shift || *article_shift == *edge || shift(width_ / 2) != article_shift) continue;
         const int start = rim + std::max(0, -last_step), end = height_ - rim - std::max(0, last_step);
         bool moved = true;
         for (int y = start; y < end && moved; ++y) {

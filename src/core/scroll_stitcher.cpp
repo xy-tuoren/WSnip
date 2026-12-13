@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace wsnip {
 namespace {
@@ -366,6 +367,10 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         return strip;
     };
     if (first < span_.first) {
+        // The former fixed prefix now shows the start of the document.
+        if (travel && fixed_.top && travel->directory_heads[0] && travel->directory_heads[1]) {
+            undo_.back().previous_header = std::exchange(header_, frame.image.crop({0, 0, width_, fixed_.top}));
+        }
         strips_.emplace(first + body_start, new_rows(first + body_start, span_.first + body_start));
         remember_strip(offset, first + body_start, span_.first + body_start);
     }

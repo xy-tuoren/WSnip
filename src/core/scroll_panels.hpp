@@ -75,6 +75,8 @@ public:
     std::optional<PanelInsets> context_insets(const Image& capture, Rect selection, int first) const;
     void observe_context(const Frame& previous, const Frame& current, Margins fixed, int previous_position, int position,
                          std::optional<int> new_head, const ContextTravel& travel, BoundaryRows boundary);
+    std::optional<ContextTravel> clipped_header(const ContextView& previous, const ContextRows& incoming,
+                                                 int dy, int fixed_top, bool& disputed) const;
     std::optional<ContextTravel> pinned_fling(const ContextView& previous, const ContextRows& incoming,
                                               const MotionEvidence& motion) const;
     std::optional<ContextTravel> released_directories(const ContextView& previous, const ContextRows& incoming,

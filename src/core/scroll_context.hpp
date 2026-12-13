@@ -125,6 +125,8 @@ std::optional<int> column_displacement(const ContextRows& a, const ContextRows& 
 bool moving_article_sides(const ContextRows& a, const ContextRows& b, int left, int right, int top, int dy,
                           int minimum = 12);
 bool rounded_article(const ContextRows& upper, const ContextRows& lower, Rect overlap, int step);
+std::optional<ContextTravel> highlighted_directories(const ContextView& previous, const ContextRows& incoming,
+                                                      int dy, int fixed_top);
 std::optional<ContextTravel> shaded_panel_travel(const ContextView& prior, const ContextRows& next,
                                                   const MotionEvidence& motion, PanelInsets known, bool extends);
 int stationary_label_extent(const ContextRows& first, const ContextRows& next, Rect selected, int top, int bottom,
