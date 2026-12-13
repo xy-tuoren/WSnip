@@ -64,7 +64,7 @@ struct Article {
     bool finished{}, directories{}, borderless{}, tiled{}, dismiss_on_click{}, page_ends{};
     int page_keys{};
     bool rebound_enabled{};
-    size_t rebound_frame{}, repeat_frame{};
+    size_t rebound_frame{}, repeat_frame{}, repeat_ticks{};
 
     WheelPage wheel{WheelPage::Off};
     bool horizontal{}, jumped{}, awaiting_reverse{};
@@ -139,8 +139,8 @@ struct Article {
         if (article && msg == long_shot_done) { article->finished = true; return 0; }
         if (article && msg == WM_TIMER && wp == rebound_timer) {
             if (article->rebound_frame >= rebound_offsets.size()) return 0;
-            if (article->repeat_frame && article->repeat_frame == article->rebound_frame) {
-                article->repeat_frame = 0;
+            if (article->repeat_ticks && article->repeat_frame == article->rebound_frame) {
+                --article->repeat_ticks;
                 return 0;
             }
             const auto offset = rebound_offsets[article->rebound_frame++];
@@ -220,10 +220,12 @@ std::pair<HWND, HWND> open_capture(LongShot& shot, bool chinese = false) {
     return {automatic, undo};
 }
 
-void repaint(HWND window) {
+ULONGLONG repaint(HWND window) {
     RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
     DwmFlush();
+    const auto rendered = GetTickCount64();
     pump(240);
+    return rendered;
 }
 
 void user_wheel(bool horizontal, int forward) {
@@ -831,7 +833,9 @@ void run_idle(HWND window, Article& article, Point corner, bool short_band, Idle
     if (change == IdleChange::PersistentAd) pump(1100); // Allow the pre-scroll refresh rate to settle.
     if (change == IdleChange::Modal) { article.playback = {65, 150, 250, 360}; article.dismiss_on_click = true; }
     else article.pixels = scroll_fixture::insert_ad(original, 145, 36);
-    repaint(window);
+    const auto rendered = repaint(window);
+    if (change == IdleChange::PersistentAd)
+        require(await([&] { return shot.sampled_after(rendered); }, 1800), "sample the persistent ad before scrolling");
     require(IsWindowEnabled(automatic) && !IsWindowEnabled(undo), "the idle popup or advertisement leaves the first viewport aligned");
     if (change == IdleChange::TransientAd) article.pixels = original; // Collapses in the same paint as the first wheel.
     if (change == IdleChange::Modal) {
@@ -843,8 +847,12 @@ void run_idle(HWND window, Article& article, Point corner, bool short_band, Idle
     for (int offset : {40, 80, 120, 160, 200}) move_to(window, article, offset);
     const auto actual = pin(shot, article, region);
     const auto expected = article.pixels.crop({local.left, local.top, local.right, local.bottom + 200});
-    require(actual.bounds() == expected.bounds() && std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
-            "first manual scroll and export match the expected page after the idle change");
+    if (actual.bounds() != expected.bounds() || !std::ranges::equal(expected.pixels(), actual.pixels())) {
+        std::printf("Idle %d, crop %d, source %d, aligned %d, got %d x %d, expected %d x %d\n",
+                    static_cast<int>(change), local.height(), article.position, shot.viewport_position(),
+                    actual.width(), actual.height(), expected.width(), expected.height());
+        require(false, "first manual scroll and export match the expected page after the idle change");
+    }
     std::printf("%s, %s: %d x %d, zero differing pixels\n", short_band ? "Short selection" : "Whole viewport",
                 change == IdleChange::Modal ? "dismissed popup" : change == IdleChange::TransientAd ? "transient ad" : "persistent ad",
                 actual.width(), actual.height());
@@ -901,7 +909,10 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     article.position = 0;
     article.wheel = WheelPage::Smooth;
     article.scroll_end = end;
-    if (split) article.repeat_frame = early ? 1 : 3; // Hold a partial refresh through a second compositor read.
+    if (split) {
+        article.repeat_frame = early ? 1 : 3;
+        article.repeat_ticks = early ? 4 : 1; // Cover a partial refresh lasting beyond the first edge check.
+    }
     article.custom_frame = [&](int pos) {
         auto current = page.frame(pos, pos >= page.first);
         if (split && pos == (early ? 520 : 544)) {
@@ -927,15 +938,21 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     const auto reached = [&] { return status_starts_with(shot.window(), L"End of page · "); };
     require(!reached(), "reaching the last position alone does not confirm a whole-window edge");
     article.rebound_enabled = true;
+    const auto pushed_at = GetTickCount64();
     user_wheel(false, WHEEL_DELTA);
     require(await([&] { return article.position > end; }, 800), "the source stretches past the last paragraph");
     if (early) pump(145);
     else require(await(reached, 2200), "show the whole-window page edge after the viewport returns");
+    const auto finish_at = GetTickCount64();
     const auto result = pin(shot, article, selection);
     article.custom_frame = {};
     const auto expected = page.expected(end, true);
-    require(article.position == end && article.rebound_frame == rebound_offsets.size(),
-            "the whole-window export waits for the last rebound frame");
+    if (article.position != end || article.rebound_frame != rebound_offsets.size()) {
+        std::printf("Whole rebound split=%d early=%d, source=%d frame=%zu aligned=%d height=%d request=%llu wait=%llu ms\n",
+                    split, early, article.position, article.rebound_frame, shot.viewport_position(), result.height(),
+                    finish_at - pushed_at, GetTickCount64() - finish_at);
+        require(false, "the whole-window export waits for the last rebound frame");
+    }
     require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
             "no pull-past rows or duplicate menus in a whole-window export");
     std::printf("Whole rebound %s%s %s: %d x %d, zero differing pixels\n", split ? "split scan " : "", menus ? "with directories" : "alone",
@@ -1137,7 +1154,7 @@ void run_directory_steps(HWND window, Article& article, Point corner, const Page
     open_capture(shot);
     for (int offset : page.offsets) {
         if (offset == article.position) continue;
-        move_to(window, article, offset);
+        move_to(window, article, offset, selected);
         // The source painting is independent of capture and the preview.
         // Fast turns and short selections leave too little overlap to skip a frame.
         if (!await([&] { return shot.viewport_position() == offset - page.start; }, 2500)) {

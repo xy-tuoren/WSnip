@@ -311,8 +311,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         auto sample = !export_now || !has_frame || verify_export_edge || retry
             ? source->sample(frame, recheck || resized || !has_frame || verify_export_edge || (wait_for_scroll && undo_frame.empty()))
             : FrameState::Unchanged;
-        if (sample == FrameState::Changed && has_frame && !wait_for_scroll &&
-            (active_at_start || activity_.active() || push || verify_export_edge || retry) &&
+        // Include gestures during readback. Input queued after this point
+        // belongs to the next image, even when draining the hook below.
+        const bool active = active_at_start || activity_.active() || push || verify_export_edge || retry;
+        if (sample == FrameState::Changed && has_frame && !wait_for_scroll && active &&
             stitch.needs_border_resample(frame, selected)) {
             // Both DXGI and a GDI fallback can see the outline and
             // the article in different compositions. A forced read
@@ -321,17 +323,18 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             DwmFlush();
             sample = source->sample(frame, true);
             if (sample == FrameState::Changed && stitch.mixed_scroll_positions(frame, selected)) {
-                // Even a second desktop read can predate the repaint.
-                // Give a pending rebound at most one check interval to
-                // settle, within the original export deadline. Outside a
-                // page-edge check a single extra read is sufficient.
+                // A partial refresh cannot confirm a stationary page.
+                // A slow compositor can hold it across several checks.
+                // Keep an outward push within its original rebound and
+                // export deadlines. A plain resample still gets one retry.
                 const auto now = GetTickCount64();
                 const auto until = retry.value_or(now + edge_recheck_ms);
-                const bool waiting_for_edge = (qualifying_push() || auto_request) && now < until &&
+                const bool rebound = qualifying_push() && now - push->last < edge_rebound_timeout_ms;
+                const bool waiting_for_edge = (rebound || (auto_request && now < until)) &&
                     (!export_deadline || now < *export_deadline);
                 if ((!retry && !finishing) || waiting_for_edge) {
                     pending_repaint = until;
-                    next_sample = Clock::now() + 16ms;
+                    next_sample = Clock::now() + (now < until ? 16ms : 32ms);
                     continue;
                 }
                 sample = FrameState::Unchanged;
@@ -349,8 +352,6 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         const auto previous_size = stitch.output_size();
         const int previous_position = stitch.position();
         if (sample == FrameState::Changed) {
-            // Input can arrive while the desktop texture is being read back.
-            const bool active = active_at_start || activity_.active() || push.has_value() || verify_export_edge || retry;
             if (wait_for_scroll && (active || undo_frame.empty())) {
                 auto view = frame.crop(selected);
                 if (undo_frame.empty()) undo_frame = std::move(view);

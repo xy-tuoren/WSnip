@@ -19,6 +19,7 @@ public:
     std::optional<SelectionResult> take_result() { return std::move(result_); }
     bool capture_failed() const { return capture_failed_; }
     int viewport_position() const { return viewport_position_; }
+    bool sampled_after(ULONGLONG time) { return sampler_.sampled_after(time); }
     bool waiting_for_input() const { return sampler_.waiting_for_input(); }
 
 private:
