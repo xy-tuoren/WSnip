@@ -1,3 +1,4 @@
+#include "core/scroll_motion.hpp"
 #include "core/scroll_panels.hpp"
 
 #include <bit>
@@ -531,6 +532,69 @@ std::optional<Match> match_local_changes(const Frame& a, const Frame& b, Margins
     return {};
 }
 } // namespace
+
+// A shadow at the bottom of a pinned bar can tint the old leading
+// lines. On a prepend the new frame sees those lines farther from
+// the bar. Verify the old edge against that view before copying it.
+Rect revealed_header_rows(const Frame& old, const Frame& incoming, const Match& match, PanelInsets panels) {
+    const int top = match.fixed.top, distance = -match.displacement;
+    const int end = old.image.height() - match.fixed.bottom - distance;
+    const int limit = top + std::clamp(top / 4, 8, 40);
+    // A newly observed directory may be excluded from an optional
+    // repair. For a blocked join trust only previously confirmed sides.
+    if (match.incoming_top <= top) {
+        if (const auto& menu = match.panels[0]; menu && !menu->tentative)
+            panels.left = std::max(panels.left, menu->first);
+        if (const auto& menu = match.panels[1]; menu && !menu->tentative)
+            panels.right = std::max(panels.right, old.image.width() - menu->last);
+    }
+    const int left = panels.left, right = old.image.width() - panels.right;
+    if (top < 16 || distance <= 0 || end < limit + 48 || left < 0 || right > old.image.width() ||
+        right - left < 128 || old.image.bounds() != incoming.image.bounds() ||
+        match.incoming_top > limit || match.incoming_top != match.overlap_top) return {};
+
+    int polarity = 0, last = top, broad_rows = 0, low = 1020, high = 0;
+    int run = 0, longest = 0, strength = 0;
+    const auto mask = document_bands(old.image.width(), panels);
+    for (int y = top; y < limit + 6; ++y) {
+        const auto* before = old.image.row(y);
+        const auto* after = incoming.image.row(y + distance);
+        if (std::equal(before + left, before + right, after + left)) continue;
+        if (y >= limit) return {};
+        int changed = 0;
+        for (int x = left; x < right; ++x) {
+            if (before[x] == after[x]) continue;
+            if ((before[x] ^ after[x]) & 0xff000000u) return {};
+            for (int bit : {0, 8, 16}) {
+                const int diff = static_cast<int>((before[x] >> bit) & 255u) -
+                                 static_cast<int>((after[x] >> bit) & 255u);
+                if (!diff) continue;
+                if (!polarity) polarity = diff < 0 ? -1 : 1;
+                strength = std::max(strength, polarity * diff);
+                if (polarity * diff < 0 || polarity * diff > (y < (top + limit) / 2 ? 2 : 1)) return {};
+            }
+            low = std::min(low, luma(after[x]));
+            high = std::max(high, luma(after[x]));
+            ++changed;
+        }
+        broad_rows += changed >= std::clamp((right - left) / 40, 4, 24);
+        run = last == y ? run + 1 : 1;
+        longest = std::max(longest, run);
+        last = y + 1;
+    }
+    // Very short traces of a one-level tint can be cleaned on a
+    // normal match. They never authorize an otherwise blocked join.
+    const bool small = match.incoming_top <= top && strength == 1 && longest >= 3;
+    if (broad_rows < (small ? 2 : 4) || high - low < 4 * 24 || last < match.incoming_top ||
+        !stationary_header(old, incoming, mask, top)) return {};
+    // An actual new divider on the incoming side may cover rows that
+    // have never been visible in the old frame.
+    for (int y = top + 1; y <= limit; ++y)
+        if (header_divider(incoming, mask, y)) return {};
+    const auto proof = measure_motion(old.image, incoming.image, incoming.image.bounds(), match.displacement);
+    if (proof.dy != match.displacement || !proof.spans_article || !proof.spans_overlap) return {};
+    return {left, top + distance, right, last + distance};
+}
 
 Margins stationary_margins(const Frame& a, const Frame& b) {
     const auto active = active_bands(a, b);

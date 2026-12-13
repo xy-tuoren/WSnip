@@ -90,6 +90,45 @@ inline wsnip::Image test_texture(int width, int height) {
     return page;
 }
 
+// Scroll toward the top of a page. Only the first viewport is free
+// of the faint shadow below the translucent toolbar.
+struct FadingHeaderPage {
+    static constexpr int width = 336, height = 384, bar = 64, shade = 14, start = 272, end = start;
+    static constexpr int offsets[] = {180, 110, 101, 14, 0};
+
+    explicit FadingHeaderPage(int sign) : sign_(sign) {
+        for (auto& pixel : page_.pixels()) pixel = (pixel & 0x007f7f7fu) + 0xff303030u;
+    }
+
+    wsnip::Image frame(int offset) const {
+        auto image = page_.crop({0, offset, width, offset + height});
+        for (int y = 0; y < bar; ++y) {
+            for (int x = 0; x < width; ++x) {
+                auto& pixel = image.row(y)[x];
+                pixel = y == bar - 1 ? 0xfffafafau : 0xffc0c0c0u + ((pixel >> 3) & 0x001f1f1fu);
+            }
+            if (y >= 6 && y < 35)
+                for (int x : {8, 82, 166, 260}) std::fill_n(image.row(y) + x + y % 9, 32, 0xff234567u);
+        }
+        if (offset != start) for (int y = 0; y < shade; ++y)
+            for (int x = 0; x < width; ++x)
+                image.row(bar + y)[x] += sign_ * (y < 5 ? 0x020202 : 0x010101);
+        return image;
+    }
+
+    wsnip::Image expected(int first, int last) const {
+        auto whole = page_.crop({0, first, width, last + height});
+        const auto leading = frame(first), initial = frame(start);
+        for (int y = 0; y < bar; ++y) std::copy_n(initial.row(y), width, whole.row(y));
+        for (int y = bar; y < bar + shade; ++y) std::copy_n(leading.row(y), width, whole.row(y));
+        return whole;
+    }
+
+private:
+    const int sign_;
+    wsnip::Image page_ = test_texture(width, start + height);
+};
+
 // The stationary bar ends just outside the selection and has no divider.
 // None of these controls belong in the exported pixels.
 struct BorderlessBarPage {

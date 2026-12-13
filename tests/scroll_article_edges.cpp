@@ -20,6 +20,94 @@ void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+void shadow_below_fixed_header() {
+    using Page = scroll_fixture::FadingHeaderPage;
+    constexpr int w = Page::width, h = Page::height, bar = Page::bar, shade = Page::shade, start = Page::start;
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (const int sign : {-1, 1}) {
+        const Page page(sign);
+        const auto orient = [=](Image image) { return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image); };
+        const auto view = [&](int offset) { return page.frame(offset); };
+        const auto expected = [&](int offset) { return orient(page.expected(offset, start)); };
+        ScrollStitcher stitch(axis);
+        const auto add = [&](int offset) {
+            auto image = orient(view(offset));
+            const auto region = image.bounds();
+            return stitch.ingest_capture(std::move(image), region);
+        };
+        const auto verify = [&](int offset) {
+            const auto original = expected(offset);
+            check(stitch.position() == offset - start, "exact position through a fading header edge");
+            check(std::ranges::equal(stitch.finish().pixels(), original.pixels()),
+                  "only the first visible header casts a shadow on the exported article");
+            check(std::ranges::equal(stitch.preview(w, h + start - offset).image.pixels(), original.pixels()),
+                  "the shadow is removed from the same page rows in preview");
+        };
+        const Frame lower(view(180)), upper(view(110));
+        const auto step = match(lower, upper, {bar, 0}, -92, false);
+        check(step && step->displacement == -70 && step->incoming_top == bar + shade,
+              "the body alone would discard the shaded rows");
+        const auto patch = revealed_header_rows(lower, upper, *step, {});
+        check(patch == Rect{0, bar + 70, w, bar + 70 + shade}, "repair the old bar in incoming coordinates");
+        // A tiny residual tint may be restored after a normal body
+        // match, but it cannot resolve an uncertain first visible row.
+        auto faint = view(180);
+        for (int y = bar; y < bar + shade; ++y) {
+            std::copy_n(upper.image.row(70 + y), w, faint.row(y));
+            if (y >= bar + shade - 3)
+                for (int x = 0; x < (y == bar + shade - 3 ? 1 : w / 2); ++x)
+                    faint.row(y)[x] += sign * 0x010101;
+        }
+        const Frame residual(std::move(faint));
+        auto visible = *step;
+        visible.incoming_top = visible.overlap_top = 0;
+        check(revealed_header_rows(residual, upper, *step, {}).empty() &&
+              revealed_header_rows(residual, upper, visible, {}) == patch,
+              "two broad tinted rows need an independently verified join");
+        for (int error = 0; error < 6; ++error) {
+            auto damaged = view(110);
+            auto& pixel = damaged.row(bar + 70 + 2)[w / 2];
+            switch (error) {
+            case 0: pixel ^= 0x40u; break;
+            case 1: pixel ^= 0x01000000u; break;
+            case 2: pixel = lower.image.row(bar + 2)[w / 2] + sign; break;
+            case 3: damaged.row(bar + 70 + 11)[w / 2] -= sign; break;
+            case 4:
+                for (int y = bar; y < bar + 7; ++y) std::fill_n(damaged.row(y), w, 0xfffafafau);
+                break;
+            case 5:
+                for (int y = bar + 70 + 28; y < h; ++y) std::fill_n(damaged.row(y), w, 0xfffefefeu);
+                break;
+            }
+            check(revealed_header_rows(lower, Frame(damaged), *step, {}).empty(),
+                  "reject changed text, alpha, reversed tint, a solid bar or a missing article");
+            if (error != 0 && error != 4) continue;
+            ScrollStitcher rejected(axis);
+            const auto ingest = [&](Image pixels) {
+                auto source = orient(std::move(pixels));
+                const auto region = source.bounds();
+                return rejected.ingest_capture(std::move(source), region);
+            };
+            ingest(view(start));
+            check(ingest(view(180)) == ScrollStep::Extended, "lock the old toolbar");
+            const auto prior = rejected.finish();
+            check(ingest(std::move(damaged)) == ScrollStep::LostOverlap &&
+                  std::ranges::equal(rejected.finish().pixels(), prior.pixels()), "a real obstruction keeps the old image intact");
+            check(ingest(view(180)) == ScrollStep::Revisited && ingest(view(110)) == ScrollStep::Extended &&
+                  std::ranges::equal(rejected.finish().pixels(), expected(110).pixels()),
+                  "a verified return to the article restores normal prepending");
+        }
+        check(add(start) == ScrollStep::Started, "start below an unshaded bar");
+        for (int offset : Page::offsets) {
+            check(add(offset) == ScrollStep::Extended, "prepend a viewport past the faint toolbar shadow");
+            verify(offset);
+        }
+        for (int offset : {14, 101, 110, 180, start}) {
+            check(stitch.undo(), "undo a full viewport prepend");
+            verify(offset);
+        }
+    }
+}
+
 void shadow_outside_selection() {
     constexpr int w = 320, h = 520, step = 244, bar = 46;
     for (bool bottom : {false, true}) for (int length : {5, 7, 8, 9}) {
@@ -441,6 +529,7 @@ void clipped_header_conflicts() {
 } // namespace
 
 void verify_article_edges() {
+    shadow_below_fixed_header();
     shadow_outside_selection();
     article_rounding();
     rounded_gap();

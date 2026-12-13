@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 
 namespace wsnip {
 namespace {
@@ -44,6 +45,25 @@ std::optional<Thumb> find_thumb(const Image& image, bool above, int rail, bool t
     return Thumb{start, end - start};
 }
 } // namespace
+
+void ScrollStitcher::repair_overlap(const Frame& frame, int offset, int visible_top) {
+    const int top = offset + visible_top;
+    const int bottom = offset + height_ - fixed_.bottom;
+    // A pinned menu covers the right edge of earlier document rows.
+    // Treating its letters as a fading thumb corrupts the pixels needed
+    // when the user undoes the step that first pinned this directory.
+    const int rail = width_ - scroll_detail::scrollbar_start(width_);
+    const bool has_menu = panels_.repair_insets(width_, top, bottom).right >= rail;
+    const auto start = strips_.upper_bound(top);
+    for (auto it = start == strips_.begin() ? start : std::prev(start); it != strips_.end() && it->first < bottom; ++it) {
+        const auto section_top = std::max(top, it->first);
+        const auto section_end = std::min(bottom, it->first + it->second.height());
+        for (int y = section_top; y < section_end; ++y) {
+            if (has_menu && panels_.repair_insets(width_, y, y + 1).right >= rail) continue;
+            scroll_detail::clean_scrollbar(it->second.row(y - it->first), frame.image.row(y - offset), width_, polarity_);
+        }
+    }
+}
 
 // An unusually wide thumb can extend past the matcher's normal right
 // margin. Only overrule a supposed header ending exactly at that thumb

@@ -333,7 +333,16 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     if (exceeds_limit(offset)) return ScrollStep::Limit;
     const int body_start = fixed_.top, body_end = height_ - fixed_.bottom;
     const int old_body_end = body_end + previous_extra;
-    const int visible_top = alignment ? std::max(body_start, alignment->incoming_top) : body_start;
+    int visible_top = alignment ? std::max(body_start, alignment->incoming_top) : body_start;
+    Rect revealed{};
+    if (whole_view_ && body_start && first < span_.first && position_ == span_.first && has_scrolled_ &&
+        alignment && alignment->displacement == offset - position_ && alignment->fixed.top == body_start &&
+        !travel && !previous_is_reconstructed_ && !fragment_ && (edge_aligned_ || visible_top == body_start) &&
+        floating_overlays_.empty() && obscured_.empty()) {
+        const auto insets = panels_.insets(width_, position_ + body_start, position_ + body_end);
+        revealed = scroll_detail::revealed_header_rows(*previous_, frame, *alignment, insets);
+        if (!revealed.empty()) visible_top = body_start;
+    }
     if (!travel && (offset + body_end <= span_.first + body_start || offset + visible_top >= span_.last + old_body_end))
         return ScrollStep::LostOverlap;
     // A bar that only appeared later can hide new rows during a prepend.
@@ -405,7 +414,8 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     if (extends) {
         // Save only the overwritten pixels. Directory and animation repairs
         // share one undo budget, independent of the number of captured rows.
-        repair_illustration(frame, offset, travel, capture, alignment && visible_top == body_start);
+        if (!revealed.empty()) repaint_illustration(revealed, frame.image, 0, offset, false);
+        else repair_illustration(frame, offset, travel, capture, alignment && visible_top == body_start);
         remember_scrollbar(frame, offset);
         account_latest_undo();
     }
@@ -450,25 +460,6 @@ void ScrollStitcher::limit_undo() {
     while (undo_.size() > limit || (undo_.size() > 1 && undo_pixel_bytes_ > undo_pixel_budget)) {
         undo_pixel_bytes_ -= undo_.front().retained_bytes;
         undo_.pop_front();
-    }
-}
-
-void ScrollStitcher::repair_overlap(const Frame& frame, int offset, int visible_top) {
-    const int top = offset + visible_top;
-    const int bottom = offset + height_ - fixed_.bottom;
-    // A pinned menu covers the right edge of earlier document rows.
-    // Treating its letters as a fading thumb corrupts the pixels needed
-    // when the user undoes the step that first pinned this directory.
-    const int rail = width_ - scroll_detail::scrollbar_start(width_);
-    const bool has_menu = panels_.repair_insets(width_, top, bottom).right >= rail;
-    const auto start = strips_.upper_bound(top);
-    for (auto it = start == strips_.begin() ? start : std::prev(start); it != strips_.end() && it->first < bottom; ++it) {
-        const auto section_top = std::max(top, it->first);
-        const auto section_end = std::min(bottom, it->first + it->second.height());
-        for (int y = section_top; y < section_end; ++y) {
-            if (has_menu && panels_.repair_insets(width_, y, y + 1).right >= rail) continue;
-            scroll_detail::clean_scrollbar(it->second.row(y - it->first), frame.image.row(y - offset), width_, polarity_);
-        }
     }
 }
 

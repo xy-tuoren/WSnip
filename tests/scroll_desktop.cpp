@@ -197,12 +197,12 @@ struct Article {
             const auto dc = BeginPaint(hwnd, &paint);
             BITMAPINFO info{};
             info.bmiHeader.biSize = sizeof(info.bmiHeader);
-            info.bmiHeader.biWidth = width;
             const auto frame = article->view();
+            info.bmiHeader.biWidth = frame.width();
             info.bmiHeader.biHeight = -frame.height();
             info.bmiHeader.biPlanes = 1;
             info.bmiHeader.biBitCount = 32;
-            SetDIBitsToDevice(dc, 0, 0, width, frame.height(), 0, 0, 0, frame.height(), frame.row(0), &info, DIB_RGB_COLORS);
+            SetDIBitsToDevice(dc, 0, 0, frame.width(), frame.height(), 0, 0, 0, frame.height(), frame.row(0), &info, DIB_RGB_COLORS);
             EndPaint(hwnd, &paint);
             return 0;
         }
@@ -1655,6 +1655,9 @@ int main(int argc, char** argv) {
             for (bool mirrored : {false, true})
                 run_directory_steps(window, article, {x, y + 160}, scroll_fixture::FoldbackDirectoryPage(mirrored),
                                        mirrored ? "Foldback with right directory" : "Foldback with left directory");
+            for (const int sign : {-1, 1})
+                run_directory_steps(window, article, {x, y}, scroll_fixture::FadingHeaderPage(sign),
+                                    sign < 0 ? "Dark shadow under the header" : "Light glow under the header");
             const scroll_fixture::ReleasedDirectories narrow;
             run_directory_steps(window, article, {x, y}, narrow, "Two directories unpin above a short crop", narrow.selection);
             for (bool mirrored : {false, true}) {
