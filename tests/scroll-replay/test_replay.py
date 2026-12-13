@@ -35,6 +35,20 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(test.returncode, 1)
             self.assertTrue(test.stderr)
 
+    def test_split_repaint(self):
+        # Two different moving positions appear together during one scan.
+        # Only the next coherent frame may contribute pixels or advance.
+        cut = WIDTH * 4 * (HEIGHT // 2)
+        split = frame(112)[:cut] + frame(124)[cut:]
+        frames = (frame(30), frame(90), split, frame(124))
+        data = struct.pack("<7I", WIDTH, HEIGHT, 96, len(frames), 1, 0, HEIGHT)
+        data += b"".join(b"\x01" + pixels for pixels in frames)
+        result = subprocess.run([RUNNER], input=data, capture_output=True, timeout=15, check=True)
+        rows = [list(map(int, row.split())) for row in result.stdout.splitlines()]
+        self.assertEqual(rows[2][:4], [-2, 60, HEIGHT + 60, 0])
+        self.assertEqual(rows[3][:4], [3, 94, HEIGHT + 94, 0])
+        self.assertEqual(rows[-1], [HEIGHT + 94, 0])
+
     def test_bidirectional(self):
         moves = (65, 135, 65, 0, 65)
         data = struct.pack("<5I", WIDTH, HEIGHT, 96, len(moves), len(MODES))

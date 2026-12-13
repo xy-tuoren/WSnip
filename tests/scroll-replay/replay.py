@@ -99,6 +99,7 @@ def replay(executable, path, modes):
         result.append(dict(site=directory.parent.name, trajectory=directory.name, mode=mode,
                            crop=crops[j], frames=len(trace), moves=len(moves), wrong=wrong,
                            exact=sum(a == b for a, b in zip(expected, actual)),
+                           mixed_frames=sum(row[0] == -2 for row in trace),
                            extent_error=ends, final_error=abs(actual[-1] - expected[-1]),
                            gap=gap, checked_rows=checked, changed_rows=changed,
                            covered=not wrong and not gap and max(ends) <= 2 and len(set(expected)) > 1,
@@ -139,6 +140,7 @@ def main():
         print(mode, "covered", sum(r["covered"] for r in cases), "/", len(cases),
               "exact frames", sum(r["exact"] for r in cases), "/", sum(r["frames"] for r in cases),
               "off-reference moves", sum(len(r["wrong"]) for r in cases),
+              "mixed frames", sum(r["mixed_frames"] for r in cases),
               "changed rows", sum(r["changed_rows"] for r in cases), "/", sum(r["checked_rows"] for r in cases))
 
 

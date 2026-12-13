@@ -56,7 +56,11 @@ struct Trial {
     void sample(const Image& source, bool active) {
         auto frame = source.crop(plan.extent);
         const auto start = std::chrono::steady_clock::now();
-        const auto step = stitch.observe_capture(std::move(frame), selected, active, alignment);
+        // A recording cannot force a new DWM read. Treat a mixed scan as
+        // persisting through the resample and wait for the next frame.
+        const bool mixed = active && stitch.needs_border_resample(frame, selected) &&
+                           stitch.mixed_scroll_positions(frame, selected);
+        const auto step = mixed ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active, alignment);
         const auto duration = std::chrono::steady_clock::now() - start;
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
         const auto preview = stitch.preview(0, 0);
@@ -71,7 +75,8 @@ struct Trial {
             low = std::min(low, pos);
             high = std::max(high, pos);
         }
-        std::printf("%d %d %d %d %lld ", step ? static_cast<int>(*step) : -1, pos, preview.output_size.y,
+        const int state = step ? static_cast<int>(*step) : (mixed ? -2 : -1);
+        std::printf("%d %d %d %d %lld ", state, pos, preview.output_size.y,
                     preview.has_gap ? 1 : 0, static_cast<long long>(us));
     }
     void verify() {
