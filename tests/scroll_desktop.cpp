@@ -1812,6 +1812,9 @@ int main(int argc, char** argv) {
                 const scroll_fixture::ExpandingDirectoryPage page{mirrored};
                 run_directory_steps(window, article, {x, y + 96}, page,
                     mirrored ? "Wider fixed area on the left" : "Wider fixed area on the right");
+                const scroll_fixture::ShadedDirectoryPage shaded{mirrored, 8, mirrored};
+                run_directory_steps(window, article, {x, y + 96}, shaded,
+                    mirrored ? "Shaded directory after undo" : "Shaded directory");
             }
         } else if (argc == 2 && std::string_view(argv[1]) == "--bounded-directory") {
             for (bool card : {false, true}) for (bool mirrored : {false, true}) {

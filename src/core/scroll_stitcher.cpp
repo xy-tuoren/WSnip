@@ -116,6 +116,7 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
     if (pixels.width() != width_ || pixels.height() != height_) return ScrollStep::LostOverlap;
     if (equal_rows(pixels.pixels().data(), previous_->image.pixels().data(), width_ * height_)) {
         previous_is_reconstructed_ = false;
+        restored_sides_ = {};
         if (lost_) { lost_.reset(); return ScrollStep::Revisited; }
         return ScrollStep::Unchanged;
     }
@@ -145,6 +146,17 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
     const bool initial_span = span_.first == span_.last;
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
+    if (whole_view_ && !narrow && !fragment_ && !fixed_.bottom && position_ == span_.last &&
+        (previous_is_reconstructed_ ? !restored_sides_.empty() : motion_ > 0) &&
+        insets.left && insets.right && (!next || next->displacement > 0)) {
+        const auto proposed = next ? std::optional(next->displacement) : std::nullopt;
+        const auto* sides = previous_is_reconstructed_ ? &restored_sides_ : nullptr;
+        if (auto paper = panels_.moving_background(previous_->image, current.image, position_, fixed_, proposed, sides)) {
+            if (exceeds_limit(position_ + paper->dy)) return ScrollStep::Limit;
+            lost_.reset();
+            return commit(std::move(current), position_ + paper->dy, nullptr, &*paper, band);
+        }
+    }
     if (!next && previous_is_reconstructed_ && whole_view_ && !narrow && position_ == span_.last &&
         !fragment_ && previous_visible_top_ > fixed_.top && (insets.left || insets.right))
         next = panels_.resume_sidebar(previous_->image, current.image, position_, fixed_, previous_visible_top_);
@@ -438,7 +450,9 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
                 boundary.original = {context_->image.row(row), width * travel->header.original_rows};
         }
     }
-    if (travel && (travel->panels.left || travel->panels.right)) {
+    if (travel && travel->moving_background) {
+        panels_.extend_background(span_.last + body_end, last + body_end);
+    } else if (travel && (travel->panels.left || travel->panels.right)) {
         panels_.observe_context(*previous_, frame, fixed_, position_, offset, first < span_.first ? std::optional(first) : std::nullopt,
                                 *travel, boundary);
     } else {
@@ -476,6 +490,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     position_ = offset;
     previous_visible_top_ = visible_top;
     previous_is_reconstructed_ = false;
+    restored_sides_ = {};
     previous_.emplace(std::move(frame));
     return extends ? ScrollStep::Extended : ScrollStep::Revisited;
 }
@@ -669,6 +684,12 @@ bool ScrollStitcher::undo() {
     }
     fragment_.reset();
     const auto retained_span = undo_.back().span;
+    if (whole_view_ && !previous_is_reconstructed_ && previous_ && position_ == span_.last &&
+        retained_span.last < span_.last && motion_ > 0) {
+        const size_t retained = undo_pixel_bytes_ - undo_.back().retained_bytes;
+        const size_t available = undo_pixel_budget - std::min(retained, undo_pixel_budget);
+        restored_sides_ = panels_.background_sides(previous_->image, position_, available);
+    }
     if (retained_span.first != span_.first) reached_start_ = {};
     if (retained_span.last != span_.last) reached_end_ = {};
     span_ = retained_span;

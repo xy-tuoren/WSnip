@@ -74,10 +74,103 @@ void repeating_article(bool mirrored) {
         if (pos >= Page::sticky) compare(stitch.finish(), page.expected(0, pos), pos, "repeating article");
     }
 }
+
+void moving_background(bool mirrored, ScrollAxis axis, int period) {
+    const scroll_fixture::ShadedDirectoryPage page{mirrored, period};
+    const auto orient = [axis](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+    ScrollStitcher stitch(axis);
+    for (int pos : page.offsets) {
+        auto frame = orient(page.frame(pos));
+        const auto bounds = frame.bounds();
+        stitch.ingest_capture(std::move(frame), bounds);
+        if (pos < 266) continue;
+        const auto expected = orient(page.expected(0, pos));
+        compare(stitch.finish(), expected, pos, "background");
+        compare(stitch.preview(Page::width, 2000).image, expected, pos, "background preview");
+    }
+    if (!stitch.undo()) throw std::runtime_error("Moving paper cannot undo");
+    compare(stitch.finish(), orient(page.expected(0, 510)), 510, "background undo");
+    if (period == 8) {
+        if (!stitch.undo()) throw std::runtime_error("Moving paper cannot undo twice");
+        compare(stitch.finish(), orient(page.expected(0, page.settled)), page.settled, "background second undo");
+    }
+    const auto append = [&](int pos) {
+        auto frame = orient(page.frame(pos));
+        const auto bounds = frame.bounds();
+        stitch.ingest_capture(std::move(frame), bounds);
+    };
+    append(page.end);
+    compare(stitch.finish(), orient(page.expected(0, page.end)), page.end, "background after undo");
+    if (!stitch.undo()) throw std::runtime_error("Moving paper cannot undo a new step");
+    append(566);
+    compare(stitch.finish(), orient(page.expected(0, 566)), 566, "background different step after undo");
+    append(page.end);
+    compare(stitch.take_output(), orient(page.expected(0, page.end)), page.end, "background export");
+}
+
+void reject_disputed_background() {
+    using namespace scroll_detail;
+    const scroll_fixture::ShadedDirectoryPage page{false, 8};
+    ScrollPanels panels;
+    std::map<int, Image> strips{{0, page.frame(0)}};
+    int pos = 0;
+    for (const int next : {69, 146, 210, 266}) {
+        const Frame before(page.frame(pos)), after(page.frame(next));
+        const auto gaps = detect_panels(before, after, {}, next - pos);
+        panels.observe(before, after, {}, gaps, pos, next,
+                       {0, 0, page.width, pos + page.height}, {0, 0, page.width, next + page.height}, strips, {});
+        pos = next;
+    }
+    const auto previous = page.frame(pos), current = page.frame(341);
+    const auto accepted = panels.moving_background(previous, current, pos, {}, {});
+    if (!accepted || accepted->dy != 75 || !accepted->moving_background)
+        throw std::runtime_error("A moving backdrop needs an independent article displacement");
+    if (panels.moving_background(previous, current, pos, {}, 74))
+        throw std::runtime_error("A moving backdrop cannot contradict the article");
+    const auto before = panels.snapshot();
+    panels.extend_background(pos + page.height, 341 + page.height);
+    if (!panels.background_sides(current, 341, 4096).empty() ||
+        !panels.background_sides(current, 340, current.pixels().size_bytes()).empty())
+        throw std::runtime_error("Restored columns must fit their budget and match the last verified position");
+    const auto saved = panels.background_sides(current, 341, current.pixels().size_bytes());
+    if (saved.empty() || saved.width() >= page.width)
+        throw std::runtime_error("Keep the verified columns alone when undo reconstructs a viewport");
+    const auto after = page.frame(380);
+    if (!panels.moving_background(current, after, 341, {}, 39, &saved))
+        throw std::runtime_error("Restored columns allow checking a different step");
+    auto modified_footer = after;
+    std::fill_n(modified_footer.row(249) + 271, 36, 0xff101010u);
+    if (panels.moving_background(current, modified_footer, 341, {}, {}, &saved))
+        throw std::runtime_error("Do not paint over new text in the footer after undo");
+    const auto stale = panels.moving_background(previous, current, pos, {}, {});
+    if (stale) throw std::runtime_error("The previous edge must still be active");
+    panels.restore(before);
+    if (!panels.moving_background(previous, current, pos, {}, 75, &saved))
+        throw std::runtime_error("A first shaded step can also resume after undo");
+    auto faint = current;
+    // This line is lighter than the new background, but darker than the
+    // previous one. A check based on the direction of change alone misses it.
+    for (int x = 16; x < 20; ++x) faint.row(254)[x] += 0x00040404u;
+    if (panels.moving_background(previous, faint, pos, {}, {}))
+        throw std::runtime_error("Reject an emerging glyph within the background color range");
+    auto alpha = current;
+    for (int x = 0; x < page.width; ++x) alpha.row(252)[x] ^= 0x10000000u;
+    if (panels.moving_background(previous, alpha, pos, {}, {}))
+        throw std::runtime_error("A change in opacity is not a shaded extension");
+    for (const Point point : {Point{168, 84}, {286, 247}, {17, 233}, {355, 227}, {5, 230}}) {
+        auto modified = current;
+        modified.row(point.y)[point.x] ^= 0x00404040u;
+        if (panels.moving_background(previous, modified, pos, {}, {}))
+            throw std::runtime_error("Reject unrelated text changes, moving controls and damaged margins");
+    }
+}
 }
 
 void verify_expanding_directory() {
+    reject_disputed_background();
     for (bool mirrored : {false, true}) repeating_article(mirrored);
     for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
         for (bool mirrored : {false, true}) for (bool prepend : {false, true}) run(mirrored, axis, prepend);
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
+        for (bool mirrored : {false, true}) for (int period : {1, 8}) moving_background(mirrored, axis, period);
 }

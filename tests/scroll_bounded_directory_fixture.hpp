@@ -38,6 +38,46 @@ struct ExpandingDirectoryPage {
     }
 };
 
+// A horizontal gradient scrolls behind an otherwise stationary toolbar.
+// The left and right blank gaps expose its original raster on every row.
+struct ShadedDirectoryPage {
+    static constexpr int width = 360, height = 264, start = 0, end = 602;
+    static constexpr int left = 64, right = 238, settled = 453;
+    static constexpr std::array offsets{start, 69, 146, 210, 266, 341, 380, 453, 510, end};
+    bool mirrored;
+    int period;
+    bool undo_before_last{};
+    ExpandingDirectoryPage base{};
+
+    wsnip::Image frame(int offset) const { return render(base.frame(offset), offset, true); }
+    wsnip::Image expected(int first, int last) const { return render(base.expected(first, last), first, false); }
+    uint32_t backdrop(int x, int y) const {
+        if (y < 542 || y >= 747) return base.paper;
+        const auto shade = 1 + (y - 542) / 14 + ((x % period) * 3 + y) % period;
+        return base.paper - static_cast<uint32_t>(shade) * 0x010101u;
+    }
+private:
+    wsnip::Image render(wsnip::Image image, int offset, bool live) const {
+        for (int y = 0; y < image.height(); ++y) {
+            auto* row = image.row(y);
+            if (live || y < height) std::copy_n(base.text.row(y), left, row);
+            else std::fill_n(row, left, base.paper);
+            for (int x = 0; x < width; ++x) {
+                if (x < 16 || x >= width - 16 || (x >= left - 12 && x < left + 12) ||
+                    (x >= right - 8 && x < right + 8)) row[x] = base.paper;
+                const auto paper = backdrop(x, offset + y);
+                if (row[x] == base.paper) row[x] = paper;
+                else if (x < left && x >= 20 && x < 44) {
+                    const auto delta = (base.paper & 255u) - (paper & 255u);
+                    row[x] -= (delta / 2) * 0x010101u;
+                }
+            }
+        }
+        if (mirrored) image.flip_horizontal();
+        return image;
+    }
+};
+
 // The main article and both directories share a background. One directory moves
 // with its container at both ends, while the other stays fixed at every offset.
 struct BoundedDirectoryPage {

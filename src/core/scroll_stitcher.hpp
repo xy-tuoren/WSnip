@@ -192,7 +192,7 @@ private:
     const uint32_t* body_row(int y) const;
     const uint32_t* output_row(int y) const;
     template<class Copied> Image render(Copied copied, ScrollOutputBuffer* buffer) const;
-    scroll_detail::ScrollPanels::Rows output_panels(int y) const;
+    scroll_detail::ScrollPanels::Rows output_panels(int y, const uint32_t* source) const;
     void crop_body(int first, int end);
     static constexpr size_t undo_pixel_budget = 16 * 1024 * 1024;
     void repair_illustration(const Frame& frame, int offset, const scroll_detail::ContextTravel* travel,
@@ -233,6 +233,7 @@ private:
     std::vector<Rect> obscured_;
     int previous_visible_top_{};
     bool previous_is_reconstructed_{};
+    Image restored_sides_; // Last verified screen columns while undo reassembles the document.
     std::optional<Frame> previous_;
     std::optional<UnplacedFrame> lost_;
     std::optional<FragmentChain> fragment_;

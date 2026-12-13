@@ -288,7 +288,7 @@ ScrollPanels::Rows ScrollPanels::tail_fill(int last) const {
     return result;
 }
 
-ScrollPanels::Rows ScrollPanels::rows(int y, int body_top) const {
+ScrollPanels::Rows ScrollPanels::rows(int y, int body_top, const uint32_t* source) const {
     Rows result{};
     // If either directory starts below the leading viewport, keep the copies in place.
     const bool use_head = std::all_of(panels_.begin(), panels_.end(), [&](const Panel& panel) {
@@ -298,6 +298,10 @@ ScrollPanels::Rows ScrollPanels::rows(int y, int body_top) const {
     for (size_t side = 0; side < panels_.size(); ++side) {
         const auto& panel = panels_[side];
         if (!panel.anchor || y < panel.first || y >= panel.end) continue;
+        if (source && y >= panel.backdrop.top && y < panel.backdrop.bottom) {
+            result[side] = {panel.backdrop.left, {source, Row::repeat}, panel.backdrop.width()};
+            continue;
+        }
         const auto& extra = panel.extra;
         if (extra.fill && !extra.step && y >= extra.area.top && y < extra.area.bottom)
             result[side + 2] = {extra.area.left, *extra.fill};

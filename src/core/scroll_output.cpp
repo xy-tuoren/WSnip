@@ -95,7 +95,7 @@ const uint32_t* ScrollStitcher::output_row(int y) const {
     return body_row(y + span_.first);
 }
 
-scroll_detail::ScrollPanels::Rows ScrollStitcher::output_panels(int y) const {
+scroll_detail::ScrollPanels::Rows ScrollStitcher::output_panels(int y, const uint32_t* source) const {
     if (fragment_) {
         y = main_row_index(y);
         if (y < 0) return {};
@@ -103,7 +103,7 @@ scroll_detail::ScrollPanels::Rows ScrollStitcher::output_panels(int y) const {
     y -= reached_start_.extra.height();
     const int body_end = span_.last - span_.first + height_ - fixed_.bottom;
     if (y < fixed_.top || y >= body_end) return {};
-    return panels_.rows(y + span_.first, fixed_.top + span_.first);
+    return panels_.rows(y + span_.first, fixed_.top + span_.first, source);
 }
 
 Point ScrollStitcher::output_size() const {
@@ -146,11 +146,11 @@ ScrollPreview ScrollStitcher::preview(int cross_pixels, int along_pixels) const 
         auto* write = sampled.row(y);
         const auto sample_x = [&](int x) { return static_cast<int>(static_cast<int64_t>(x) * width_ / cross); };
         for (int x = 0; x < cross; ++x) write[x] = read[sample_x(x)];
-        for (const auto& panel : output_panels(source_y)) {
+        for (const auto& panel : output_panels(source_y, read)) {
             if (panel.pixels.empty()) continue;
             const auto left = (static_cast<int64_t>(panel.x) * cross + width_ - 1) / width_;
-            const auto right = (static_cast<int64_t>(panel.x + panel.pixels.size()) * cross + width_ - 1) / width_;
-            for (int x = static_cast<int>(left); x < right; ++x) write[x] = panel.pixels[sample_x(x) - panel.x];
+            const auto right = (static_cast<int64_t>(panel.x + panel.width()) * cross + width_ - 1) / width_;
+            for (int x = static_cast<int>(left); x < right; ++x) write[x] = panel[sample_x(x) - panel.x];
         }
     }
     const int top = std::clamp(static_cast<int>(std::lround((view.top - start) * scale)), 0, along - 1);
@@ -187,8 +187,11 @@ Image ScrollStitcher::render(Copied copied, ScrollOutputBuffer* buffer) const {
                     else pixels.insert(pixels.end(), width_, 0xff000000u);
                 }
                 auto* line = (batch ? data : pixels.data()) + offset;
-                for (const auto& panel : output_panels(y))
-                    if (!panel.pixels.empty()) std::copy(panel.pixels.begin(), panel.pixels.end(), line + panel.x);
+                for (const auto& panel : output_panels(y, row)) {
+                    if (panel.pattern_width) {
+                        for (size_t x = 0; x < panel.width(); ++x) line[panel.x + x] = panel[x];
+                    } else if (!panel.pixels.empty()) std::copy(panel.pixels.begin(), panel.pixels.end(), line + panel.x);
+                }
                 if (row) copied(y, row);
             }
             start = end;
@@ -214,9 +217,9 @@ Image ScrollStitcher::render(Copied copied, ScrollOutputBuffer* buffer) const {
                 for (int i = 0; i < count; ++i) destination[i] = rows[i] ? rows[i][x] : 0xff000000u;
             }
             for (int i = 0; i < count; ++i) {
-                for (const auto& panel : output_panels(y + i))
-                    for (size_t x = 0; x < panel.pixels.size(); ++x)
-                        data[(panel.x + x) * length + y + i] = panel.pixels[x];
+                for (const auto& panel : output_panels(y + i, rows[i]))
+                    for (size_t x = 0; x < panel.width(); ++x)
+                        data[(panel.x + x) * length + y + i] = panel[x];
                 if (rows[i]) copied(y + i, rows[i]);
             }
         }

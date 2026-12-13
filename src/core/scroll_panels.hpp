@@ -47,6 +47,7 @@ class ScrollPanels {
             std::shared_ptr<const std::vector<uint32_t>> fill{};
             uint64_t signature{}; // The stationary pixels before they were distributed across multiple strips.
         } extra{};
+        Rect backdrop{}; // Document rows where the background moved with the article.
     };
     struct Candidate {
         PanelGap gap;
@@ -64,8 +65,12 @@ public:
         std::span<const uint32_t> original{}; // Extra verified directory rows below the previous selection.
     };
     struct Row {
+        static constexpr int repeat = 8;
         int x{};
         std::span<const uint32_t> pixels;
+        int pattern_width{};
+        size_t width() const { return pattern_width ? static_cast<size_t>(pattern_width) : pixels.size(); }
+        uint32_t operator[](size_t i) const { return pixels[pattern_width ? (x + i) % repeat : i]; }
     };
     using Rows = std::array<Row, 4>; // Original sidebars and the independently verified columns beside each one.
 
@@ -94,7 +99,12 @@ public:
     PanelInsets repair_insets(int width, int first, int end) const;
     std::optional<Match> resume_sidebar(const Image& restored, const Image& current, int position,
                                         Margins fixed, int visible_top) const;
-    Rows rows(int y, int body_top) const;
+    Rows rows(int y, int body_top, const uint32_t* source = nullptr) const;
+    std::optional<ContextTravel> moving_background(const Image& previous, const Image& current,
+                                                   int position, Margins fixed, std::optional<int> proposed,
+                                                   const Image* restored_sides = nullptr) const;
+    Image background_sides(const Image& frame, int position, size_t budget) const;
+    void extend_background(int old_end, int new_end);
     Rows tail_fill(int last) const;
     size_t replaced_bytes(const Snapshot& old) const;
 
