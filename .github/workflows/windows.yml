@@ -51,6 +51,21 @@ jobs:
             & $program --benchmark $case
             if ($LASTEXITCODE -ne 0) { throw "Invalid final scroll export ($case)" }
           }
+      - name: Compare peak memory and PNG contents for large images
+        shell: pwsh
+        run: |
+          $program = '.\build\Release\WSnipImageExportTests.exe'
+          foreach ($case in 'opaque','alpha') {
+            $reference = $null
+            foreach ($mode in 'bitmap','direct') {
+              $line = & $program --benchmark $case $mode
+              Write-Host $line
+              $result = [regex]::Match($line, 'bytes=\d+ hash=[0-9a-f]{16}$')
+              if ($LASTEXITCODE -ne 0 -or !$result.Success) { throw "Could not verify PNG ($case, $mode)" }
+              if ($mode -eq 'bitmap') { $reference = $result.Value }
+              elseif ($result.Value -ne $reference) { throw "PNG output changed ($case)" }
+            }
+          }
       - name: Stage portable app
         run: |
           New-Item -ItemType Directory -Path dist

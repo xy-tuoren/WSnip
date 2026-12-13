@@ -1,4 +1,5 @@
 #include "win/image_io.hpp"
+#include "win/wic_image_source.hpp"
 
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -229,10 +230,20 @@ bool encode_at_display_scale(const Image& image, ImageFormat format, IStream& st
         (resizing && FAILED(frame->SetResolution(96, 96)))) return false;
     auto pixel_format = format == ImageFormat::JPEG ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
     if (FAILED(frame->SetPixelFormat(&pixel_format))) return false;
-    ComPtr<IWICBitmap> source;
-    if (FAILED(wic->CreateBitmapFromMemory(w, h, GUID_WICPixelFormat32bppPBGRA, w * 4,
-                                         static_cast<UINT>(image.pixels().size_bytes()),
-                                         reinterpret_cast<BYTE*>(const_cast<uint32_t*>(image.pixels().data())), &source))) return false;
+    // An opaque, native-size BGRA image is already in the encoder's
+    // requested format. Avoid both an intermediate bitmap and a conversion.
+    if (!resizing && pixel_format == GUID_WICPixelFormat32bppBGRA && !heif_format(format)) {
+        const auto data = image.pixels();
+        uint32_t alpha = 0xffffffffu;
+        for (const auto pixel : data) alpha &= pixel;
+        if ((alpha >> 24) == 255) {
+            auto* bytes = reinterpret_cast<BYTE*>(const_cast<uint32_t*>(data.data()));
+            return SUCCEEDED(frame->WritePixels(h, w * 4, static_cast<UINT>(data.size_bytes()), bytes)) &&
+                   SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+        }
+    }
+    const auto source = WicImageSource::borrow(image);
+    if (!source) return false;
     IWICBitmapSource* pixels = source.Get();
     ComPtr<IWICBitmapScaler> scaler;
     if (resizing) {

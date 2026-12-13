@@ -158,6 +158,19 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
 
 ## 便携版实测
 
+### 大图保存与剪贴板 PNG
+
+未缩放、完全不透明且编码器接受 BGRA 的图像用 [WritePixels](https://learn.microsoft.com/en-us/windows/win32/api/wincodec/nf-wincodec-iwicbitmapframeencode-writepixels) 直接写入。透明图、JPEG、按 100% 保存的高 DPI 图和需要转换格式的图像由 WIC 在同步编码期间按需读取原始像素，省去一张全尺寸位图。仍先缩放预乘透明度像素再转换格式。原尺寸导出沿用系统内存位图的未指定分辨率，缩放后为 96 DPI。行跨度、矩形和容量检查遵守 [CopyPixels 的输入与缓冲区要求](https://learn.microsoft.com/en-us/windows/win32/api/wincodec/nf-wincodec-iwicbitmapsource-copypixels)。
+
+`WSnipImageExportTests` 对照同一系统的旧路径，检查越界、行填充、单行单列、奇数尺寸、透明和不透明内容。10 张 PNG 逐字节比对，含元数据。另有 150% 与 200% 下共 20 次逐像素比对。Windows 10 x64（19045）隔离桌面两轮均通过，普通截图、贴图、拼图和长图另做回归。临时对照另测 PNG、JPEG、BMP、TIFF 的原尺寸和 150% 缩放导出，两组各 12 个样例的输出长度和校验值均与旧路径一致。
+
+使用独立进程将 2560 × 21600 合成图写入内存 PNG。表中是整个测试进程的峰值工作集，计时只含编码。新旧实现的两份 PNG 均得到相同的长度和校验值。可用 `WSnipImageExportTests.exe --benchmark opaque direct` 复测，`opaque` 换为 `alpha` 测试混合透明度，`direct` 换为 `bitmap` 运行旧路径。
+
+| Windows 10 x64 | 整图副本 / 直接读取的峰值（MiB） | 整图副本 / 直接读取时间（毫秒） | PNG 字节 |
+| --- | ---: | ---: | ---: |
+| 不透明 | 432.84 / 221.82 | 924.47 / 786.08 | 1,186,273 |
+| 混合透明度 | 447.19 / 236.25 | 1235.12 / 1187.41 | 9,165,290 |
+
 ### 单次截图的原生位图
 
 单次 GDI 截图在 [GdiFlush 完成后解除位图和设备上下文的关联](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection)。原位将每个像素的透明度设为 255，然后把位图所有权交给截图。读屏线程退出后，界面、历史写入或延迟剪贴板仍可读原图。最后一个使用者释放它时调用 DeleteObject。解除关联失败时回退到独立副本。录屏和连续滚动仍会复用采样器。普通 `Image` 拷贝互相独立。
