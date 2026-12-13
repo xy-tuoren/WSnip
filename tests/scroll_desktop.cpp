@@ -2,6 +2,7 @@
 #include "win/messages.hpp"
 #include "scroll_article_fixture.hpp"
 #include "scroll_bounded_directory_fixture.hpp"
+#include "scroll_centered_fixture.hpp"
 #include "scroll_corner_fixture.hpp"
 #include "scroll_directory_fixture.hpp"
 #include "scroll_edge_fixture.hpp"
@@ -1782,6 +1783,14 @@ int main(int argc, char** argv) {
             run_directory_flings(window, article, {x, y}, scroll_fixture::HighlightDirectory{}, true);
             run_directory_steps(window, article, {x, y}, scroll_fixture::StickyHeaderPage{true},
                                    "Toolbar and both directories stopping with a new link highlight");
+        } else if (argc == 2 && std::string_view(argv[1]) == "--centered-menus") {
+            using Page = scroll_fixture::CenteredMenus;
+            const Point center{work.left + (work.width() - Page::width) / 2,
+                               work.top + (work.height() - Page::height) / 2};
+            for (bool mirror : {false, true})
+                run_directory_steps(window, article, center, Page{mirror, mirror ? 1 : 8},
+                                    mirror ? "Left picture and shaded article" : "Right picture and shaded article",
+                                    Page::crop);
         } else if (argc == 2 && std::string_view(argv[1]) == "--stopping-sidebar") {
             run_directory_steps(window, article, {x, y}, scroll_fixture::StoppingSidebar{true, false},
                                 "Translucent toolbar, right directory and fixed footer");

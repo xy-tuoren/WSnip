@@ -165,12 +165,20 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
         (initial_span || !corner_notice_.empty())) {
         if (auto result = follow_cropped_notice(current, *band, next)) return *result;
     }
-    if (whole_view_ && !narrow && !fragment_ && !fixed_.bottom && position_ == span_.last &&
-        (previous_is_reconstructed_ ? !restored_sides_.empty() : motion_ > 0) &&
+    // Undo can restore the original complete capture even when the
+    // selected strip has been rebuilt from several earlier viewports.
+    const bool centered = narrow && !fixed_.top && context_->position == position_ &&
+        corner_notice_.empty() && floating_overlays_.empty() && obscured_.empty();
+    if (((whole_view_ && !narrow) || centered) && !fragment_ && !fixed_.bottom && position_ == span_.last &&
+        (previous_is_reconstructed_ ? centered || !restored_sides_.empty() : motion_ > 0) &&
         insets.left && insets.right && (!next || next->displacement > 0)) {
         const auto proposed = next ? std::optional(next->displacement) : std::nullopt;
         const auto* sides = previous_is_reconstructed_ ? &restored_sides_ : nullptr;
-        if (auto paper = panels_.moving_background(previous_->image, current.image, position_, fixed_, proposed, sides)) {
+        auto paper = centered
+            ? panels_.moving_background({context_->image, band->source_band()}, *band, position_, fixed_, proposed,
+                                        nullptr, context_->selection.offset(0, -band->top))
+            : panels_.moving_background(previous_->image, current.image, position_, fixed_, proposed, sides);
+        if (paper) {
             if (exceeds_limit(position_ + paper->dy)) return ScrollStep::Limit;
             lost_.reset();
             return commit(std::move(current), position_ + paper->dy, nullptr, &*paper, band);
@@ -486,6 +494,10 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         if (row < capture->height()) {
             const auto width = static_cast<size_t>(width_);
             boundary = {{context_->image.row(row), width}, {capture->row(row), width}};
+            if (!fixed_.top && context_->position == position_ && edge_aligned_ && !fragment_) {
+                boundary.prior = &*context_;
+                boundary.next = band;
+            }
             if (travel && travel->header.original_rows > 0 && travel->header.original_rows <= context_->image.height() - row)
                 boundary.original = {context_->image.row(row), width * travel->header.original_rows};
         }

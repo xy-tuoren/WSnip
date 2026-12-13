@@ -126,6 +126,7 @@ struct DirectoryProbe {
     bool trim_blank{};
     bool clipped_by_banner{};
 };
+int stationary_width(const ContextRows& anchor, const ContextRows& incoming, int top, int end, int limit, bool right);
 std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows& incoming, Rect selected,
                                    int top, int end, int known, bool right, DirectoryProbe options = {});
 std::optional<int> column_displacement(const ContextRows& a, const ContextRows& b, int left, int right,

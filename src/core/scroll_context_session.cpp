@@ -640,17 +640,19 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
                                                         motion_, insets);
         motion.tracked_margin = motion.dy.has_value();
     }
+    // Undoing the first step can preserve its original full capture.
+    // Reuse it only when the entire restored selection still matches.
+    const auto original_view = [&] {
+        return !previous_is_reconstructed_ || (initial &&
+            std::equal(previous_->image.pixels().begin(), previous_->image.pixels().end(),
+                       anchor.image.row(anchor.selection.top)));
+    };
     const auto shaded = [&]() -> std::optional<scroll_detail::ContextBarTravel> {
         // A prepend may only repaint the old top when it is the current
         // viewport. Returning through the verified canvas needs no repair.
         if (fixed_.top || fixed_.bottom || fragment_ || !floating_overlays_.empty() || !obscured_.empty() ||
             (proposed && proposed != motion.dy)) return {};
-        // Undo can leave the original selection and its full capture
-        // intact. Only use that reference if the restored pixels match
-        // exactly, including the directory and the header.
-        if (previous_is_reconstructed_ && (!initial ||
-            !std::equal(previous_->image.pixels().begin(), previous_->image.pixels().end(),
-                        anchor.image.row(anchor.selection.top)))) return {};
+        if (!original_view()) return {};
         auto step = motion.dy;
         // A departing directory may outvote the article. Ask only the
         // previously verified article for a candidate, then check both
@@ -719,6 +721,11 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
         return {};
     };
     if (auto travel = verify(fixed_)) return travel;
+    if (!proposed && !conflicting && !fixed_.top && !fixed_.bottom && !fragment_ &&
+        obscured_.empty() && corner_notice_.empty() && original_view()) {
+        if (auto travel = panels_.between_directories(anchor, band, motion, insets))
+            return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
+    }
     // On a short selection the first wider line can enter in a single
     // step. Validate the new estimate without altering the saved menu.
     if (!proposed && !fixed_.top && !fixed_.bottom && (insets.left || insets.right) &&
@@ -733,7 +740,7 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
     }
     if (auto travel = shaded()) return travel;
     if (!proposed && !fixed_.top && !fixed_.bottom && !insets.left && !insets.right &&
-        !previous_is_reconstructed_ && !fragment_ && obscured_.empty() &&
+        !fragment_ && obscured_.empty() && original_view() &&
         position_ == (*motion.dy > 0 ? span_.last : span_.first)) {
         if (auto travel = scroll_detail::rasterized_margin_travel(anchor, band, motion))
             return scroll_detail::ContextBarTravel{{}, std::move(*travel)};

@@ -63,6 +63,9 @@ public:
     struct BoundaryRows {
         std::span<const uint32_t> previous, current;
         std::span<const uint32_t> original{}; // Extra verified directory rows below the previous selection.
+        const ContextSample* prior{};
+        const ContextRows* next{};
+        std::optional<uint32_t> exposed_paper(int x, int columns) const;
     };
     struct Row {
         static constexpr int repeat = 8;
@@ -88,6 +91,8 @@ public:
                  int previous_position, int position, Rect old_body, Rect body, const std::map<int, Image>& strips,
                  BoundaryRows boundary, int hidden_top = 0);
     std::optional<PanelInsets> context_insets(const Image& capture, Rect selection, int first) const;
+    std::optional<ContextTravel> between_directories(const ContextView& previous, const ContextRows& current,
+                                                      const MotionEvidence& motion, PanelInsets known) const;
     void observe_context(const Frame& previous, const Frame& current, Margins fixed, int previous_position, int position,
                          std::optional<int> new_head, const ContextTravel& travel, BoundaryRows boundary);
     std::optional<ContextTravel> clipped_header(const ContextView& previous, const ContextRows& incoming,
@@ -107,9 +112,9 @@ public:
     std::optional<Match> resume_sidebar(const Image& restored, const Image& current, int position,
                                         Margins fixed, int visible_top) const;
     Rows rows(int y, int body_top, const uint32_t* source = nullptr) const;
-    std::optional<ContextTravel> moving_background(const Image& previous, const Image& current,
+    std::optional<ContextTravel> moving_background(const ContextRows& previous, const ContextRows& current,
                                                    int position, Margins fixed, std::optional<int> proposed,
-                                                   const Image* restored_sides = nullptr) const;
+                                                   const Image* restored_sides = nullptr, Rect crop = {}) const;
     Image background_sides(const Image& frame, int position, size_t budget) const;
     void extend_background(int old_end, int new_end);
     Rows tail_fill(int last) const;

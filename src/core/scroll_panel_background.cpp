@@ -73,6 +73,29 @@ std::optional<uint32_t> common_paper(const Image& image, Rect area) {
     return paper;
 }
 
+// A picture may fill most of a short crop. Look for the surrounding
+// paper in the same menu above and below the selection. Require both
+// borders to stay clear, and a visible gap outside the cropped rows.
+std::optional<uint32_t> menu_paper(const ContextRows& frame, Rect crop, int x, int end) {
+    const int h = frame.height();
+    if (x < 0 || end > frame.width() || end - x < 16 || crop.height() < 64 ||
+        crop.top < h / 4 || crop.bottom > h - h / 4) return {};
+    const Rect area{x, crop.top / 4, end, h - (h - crop.bottom) / 4};
+    const auto color = common_paper(frame.source, area.offset(0, frame.top));
+    if (!color) return {};
+    int longest = 0, run = 0, marked = 0;
+    for (int y = area.top; y < area.bottom; ++y) {
+        const auto* row = frame.row(y);
+        if (row[x] != *color || row[end - 1] != *color) return {};
+        const bool blank = std::all_of(row + x, row + end, [&](uint32_t p) { return p == *color; });
+        if (!blank) ++marked;
+        if (blank && (y < crop.top || y >= crop.bottom)) longest = std::max(longest, ++run);
+        else run = 0;
+    }
+    if (longest < crop.height() / 4 || marked < 12) return {};
+    return color;
+}
+
 // A button can extend a little past the fixed toolbar into the new
 // column. Its opaque pixels must still be in the first viewport and its
 // antialiased rim can only combine those colors with earlier text.
@@ -330,6 +353,68 @@ bool visible_panel_background(const Image& image, Rect area, std::span<const uin
             stroke_background(image, area, x, fill, votes) != fill[x]) return false;
     }
     return true;
+}
+
+std::optional<uint32_t> ScrollPanels::BoundaryRows::exposed_paper(int x, int columns) const {
+    if (!prior || !next || prior->image.bounds() != next->source.bounds() || x < 0 ||
+        columns < 16 || x > next->width() - columns) return {};
+    const auto before = prior->view(next->source_band());
+    if (before.selection.height() != prior->selection.height()) return {};
+    for (int y = 0; y < next->height(); ++y) {
+        const auto* row = before.image.row(y) + x;
+        if (!std::equal(row, row + columns, next->row(y) + x)) return {};
+    }
+    return menu_paper(before.image, before.selection, x, x + columns);
+}
+
+// When the article is narrower than the two menus together, a small
+// moving region alone could be a video. Check both entire menus, the
+// complete article overlap, and independent motion in both text columns.
+std::optional<ContextTravel> ScrollPanels::between_directories(const ContextView& previous, const ContextRows& current,
+                                                               const MotionEvidence& motion, PanelInsets known) const {
+    const auto& base = previous.image;
+    const auto crop = previous.selection;
+    const int w = base.width(), h = base.height();
+    if (!motion.dy || !motion.spans_article || !motion.spans_overlap || !motion.touches_selection ||
+        w < 256 || h < 240 || h > ContextKeyCache::max_rows || base.bounds() != current.bounds() ||
+        crop.left || crop.right != w || crop.height() < 64 || crop.top < h / 4 || crop.bottom > h - h / 4) return {};
+    const int dy = *motion.dy;
+    if (!dy || dy < -h / 2 || dy > h / 2) return {};
+    const auto side = [&](int saved, bool right) {
+        const int limit = saved ? saved : w * 2 / 5;
+        if (limit < w / 8 || limit > w * 2 / 5) return 0;
+        const int width = stationary_width(base, current, 0, h, limit, right);
+        return saved && width != saved ? 0 : width;
+    };
+    const int left = side(known.left, false), right = side(known.right, true);
+    if (left < w / 8 || right < w / 8 || (w - left - right) * 3 < w) return {};
+    const auto still = [&](int y) {
+        return std::equal(base.row(y) + left, base.row(y) + w - right, current.row(y) + left);
+    };
+    const int distance = std::abs(dy);
+    int top = 0, bottom = h;
+    while (top < h && still(top)) ++top;
+    while (bottom > top && still(bottom - 1)) --bottom;
+    if (top > h / 8 || h - bottom > h / 8 || bottom - top - distance < h / 3) return {};
+    const auto& upper = dy > 0 ? base : current;
+    const auto& lower = dy > 0 ? current : base;
+    for (int y = top + distance; y < bottom; ++y) {
+        const auto* row = upper.row(y);
+        if (!std::equal(row + left, row + w - right, lower.row(y - distance) + left)) return {};
+    }
+    const auto paper = menu_paper(base, crop, 0, left);
+    if (!paper || menu_paper(base, crop, w - right, w) != paper) return {};
+    for (const auto& panel : panels_) {
+        if (!panel.anchor) continue;
+        const auto& fill = panel.anchor->fill;
+        if (panel.first > previous.position || panel.end < previous.position + crop.height() ||
+            panel.footer || panel.extra.step || panel.extra.fill || !panel.backdrop.empty() ||
+            !std::all_of(fill.begin(), fill.end(), [&](uint32_t pixel) { return pixel == *paper; })) return {};
+    }
+    if (!moving_article_sides(upper, lower, left, w - right, top, distance)) return {};
+    ContextTravel result{dy, {left, right}, context_gap(base, current, crop, dy, bottom), {}};
+    result.background = {paper, paper};
+    return result;
 }
 
 // The selected article has a known side directory. The last step also

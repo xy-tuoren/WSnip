@@ -622,6 +622,10 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
             auto fill = panel_background(image, image.bounds());
             const int card = panel_card_top(image, fill);
             if (card) fill = panel_background(image, {0, 0, columns, card});
+            else if (boundary.next && !visible_panel_background(image, image.bounds(), fill)) {
+                if (const auto paper = boundary.exposed_paper(start_x, columns))
+                    std::fill(fill.begin(), fill.end(), *paper);
+            }
             const int captured_height = image.height();
             if (dy > 0) {
                 const bool appending = old_body.top == fixed.top && old_body.bottom == previous_position + bottom;

@@ -44,7 +44,6 @@ ScrollCapturePlan scroll_capture_plan(Rect selection, Rect client, int dpi, Scro
 }
 
 namespace scroll_detail {
-namespace {
 // Contiguous screen-fixed columns from one edge. Never sample the opposite edge
 // or include the scrolling article past the first changed pixel.
 int stationary_width(const ContextRows& anchor, const ContextRows& incoming, int top, int end, int limit, bool right) {
@@ -62,6 +61,7 @@ int stationary_width(const ContextRows& anchor, const ContextRows& incoming, int
     return limit;
 }
 
+namespace {
 // A wide fling can expose a stroke on what looked like the inner padding
 // of a directory. Narrow only the first estimate. The entire band beside
 // the selected rows must be plain, and the new edge must continue into

@@ -44,8 +44,8 @@ std::optional<int> continued_margin_step(const ContextRows& prior, const Context
 // Require moving text beside the illustration, in addition to window-wide evidence.
 Rect moving_illustration(const ContextRows& upper, const ContextRows& lower, Rect overlap, int distance);
 
-// Find a completely unchanged cut between two disjoint selections, when
-// sparse rasterization changes affect one outer column of the page.
+// Find a pixel-exact join between crops when only the outer context
+// changes, or a margin is rasterized differently in two frames.
 std::optional<ContextTravel> rasterized_margin_travel(const ContextView& previous, const ContextRows& incoming,
                                                        const MotionEvidence& motion);
 

@@ -16,6 +16,7 @@ void verify_scroll_gutters();
 void verify_patterned_window();
 void verify_scroll_capture_activity();
 void verify_scroll_readback();
+void verify_centered_menus();
 void verify_window_edge_coverage();
 void verify_sticky_directory();
 void verify_scroll_navigation();
@@ -1408,7 +1409,7 @@ int main() {
                             short_selection_context, edge_selection_first_fling, edge_selection_later_fling, fast_scroll_with_fixed_bar_in_selection,
                             repeated_rows_beside_fixed_bar, short_selection_page_ends,
                             animation_during_page_end_probe, touchpad_rebound_at_page_ends, verify_scroll_capture_activity,
-                            verify_scroll_readback, verify_window_edge_coverage,
+                            verify_scroll_readback, verify_centered_menus, verify_window_edge_coverage,
                             verify_sticky_directory, verify_scroll_navigation, verify_foldback_directory, verify_bounded_directory,
                             fast_scroll_beside_directories, cropped_directory_label, borderless_navigation, verify_scroll_gutters,
                             verify_patterned_window, verify_expanding_directory, verify_scroll_corner, verify_scroll_banner,

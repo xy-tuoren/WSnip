@@ -167,6 +167,33 @@ int step_limit(int height) {
     return std::min(height - min_displacement_overlap, height * 2 / 3);
 }
 
+// For a centered selection the far ends of the overlap can touch a
+// toolbar or a floating button. Verify the complete join in document
+// coordinates, including part of each crop beyond the join. Both halves
+// must move at both ends, with evidence in both outer quarters overall.
+bool centered_join(const ContextRows& upper, const ContextRows& lower, Rect crop, int step) {
+    const int w = upper.width(), h = upper.height();
+    if (step < crop.height() * 3 / 4 || crop.top < h / 4 || crop.bottom > h - h / 4) return false;
+    const int depth = std::max(48, crop.height() / 4);
+    const int start = std::min(crop.bottom, crop.top + step) - depth;
+    const int end = std::max(crop.bottom, crop.top + step) + depth;
+    if (start < step || end > h) return false;
+    const auto count = static_cast<size_t>(end - start) * w;
+    if (std::memcmp(upper.row(start), lower.row(start - step), count * sizeof(uint32_t))) return false;
+    bool outer[2]{};
+    for (const int y : {start, end - depth}) {
+        const auto moves = [&](int lane) {
+            const Rect area{w * lane / 4, y, w * (lane + 1) / 4, y + depth};
+            return moving_strip(upper, lower, area, area, step);
+        };
+        for (int side : {0, 1}) {
+            if (moves(side ? 3 : 0)) outer[side] = true;
+            else if (!moves(1 + side)) return false;
+        }
+    }
+    return outer[0] && outer[1];
+}
+
 bool track_changed(const ContextRows& a, const ContextRows& b) {
     const int x = a.width() - 4;
     int same = 0;
@@ -451,9 +478,11 @@ std::optional<ContextTravel> rasterized_margin_travel(const ContextView& previou
         crop.left || crop.right != w || crop.height() < 48 || intersect(incoming.bounds(), crop) != crop ||
         dy > step_limit(h) || dy < -step_limit(h)) return {};
     const int step = std::abs(dy);
-    if (step < crop.height()) return {};
     const auto& upper = dy > 0 ? previous.image : incoming;
     const auto& lower = dy > 0 ? incoming : previous.image;
+    if (centered_join(upper, lower, crop, step))
+        return ContextTravel{dy, {}, context_gap(previous.image, incoming, crop, dy, h), {}};
+    if (step < crop.height()) return {};
     const int overlap = h - step;
     const int limit = std::min(4096, w * overlap / 1024);
     int left = w, right = 0, changes = 0, rows = 0;
