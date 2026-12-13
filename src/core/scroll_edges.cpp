@@ -10,6 +10,7 @@ void ScrollStitcher::reset_context() {
     removed_view_.reset();
     scrollbar_edge_.reset();
     sticky_context_.reset();
+    sidebar_fling_.reset();
     initial_edge_.reset();
     cancel_edge_push();
     if (!whole_view_ && !context_ && !undo_context_) return;
@@ -30,7 +31,15 @@ ScrollStep ScrollStitcher::ingest_view(Image pixels, bool whole) {
     const bool changed = whole && edge_aligned_ && previous_ && has_scrolled_ && (edge_push_ || at_edge) &&
         previous_->image.bounds() == pixels.bounds() && scroll_detail::context_body_changed(
             previous_->image, pixels, {0, fixed_.top, width_, height_ - fixed_.bottom});
-    const auto step = ingest_selection(std::move(pixels));
+    const auto step = [&] {
+        if (whole && sidebar_fling_) {
+            if (auto travel = join_sidebar_fling(pixels))
+                return commit(Frame(std::move(pixels)), position_ + travel->dy, nullptr, &*travel);
+        }
+        return ingest_selection(std::move(pixels));
+    }();
+    if (whole && step == ScrollStep::LostOverlap && lost_)
+        retain_sidebar_fling(nullptr, lost_->frame.image.bounds());
     note_edge_alignment(step);
     if (changed && position_ == old_position && edge_aligned_) {
         ++edge_revision_;

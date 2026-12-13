@@ -117,6 +117,79 @@ void centered_directory() {
     check(!change(110, crop.top + page.end + 2, 1), "a disputed article pixel blocks the entire step");
 }
 
+using Fling = scroll_fixture::FlingPage;
+
+void follow_fling(ScrollAxis axis, bool left, Rect crop) {
+    const Fling page{left, crop};
+    const auto orient = [=](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+    const auto selected = scroll_axes(crop, axis);
+    ScrollStitcher stitch(axis);
+    for (int pos : page.offsets) {
+        const auto step = stitch.observe_capture(orient(page.frame(pos)), selected, true);
+        if (page.expects_pause(pos)) {
+            check(step == ScrollStep::LostOverlap, "wait for the menu to stop before writing");
+            stitch.observe_capture(orient(page.frame(pos)), selected, true);
+            check(!stitch.can_undo(), "repeat reads of the moving directory do not confirm the step");
+        }
+        const int confirmed = page.expects_pause(pos) ? 0 : pos;
+        check(stitch.position() == confirmed, "the article must not follow the overshooting menu");
+        compare(stitch.finish(), orient(page.expected(0, confirmed)), pos);
+    }
+    compare(stitch.preview(2048, 2048).image, orient(page.expected(0, page.end)), page.end);
+    for (int pos : {page.last, page.settled, page.start}) {
+        check(stitch.undo(), "undo through the first fast scroll");
+        compare(stitch.finish(), orient(page.expected(0, pos)), pos);
+    }
+    check(!stitch.can_undo(), "the two provisional images are not separate canvas edits");
+    // After returning the source to its original position, the old
+    // footer and a fresh sequence must agree again.
+    for (int pos : page.offsets) stitch.observe_capture(orient(page.frame(pos)), selected, true);
+    compare(stitch.take_output(), orient(page.expected(0, page.end)), page.end);
+}
+
+void disputed_fling() {
+    const Fling page{false, scroll_fixture::CenteredArticle::crop};
+    const auto before = page.frame(0).crop(page.crop);
+    auto stationary = page.frame(0), blinking = page.frame(page.first);
+    for (Image* view : {&stationary, &blinking})
+        for (int y = page.crop.top; y < page.crop.bottom; ++y)
+            std::fill_n(view->row(y), page.text, Page::paper);
+    for (int y = page.crop.top + 20; y < page.crop.top + 42; ++y) blinking.row(y)[48] = Page::ink;
+    check(!sidebar_motion(stationary, blinking, page.crop),
+          "motion outside the crop and a blinking caret cannot establish an article step");
+    auto initial = page.frame(0), after = page.frame(page.first);
+    std::fill_n(initial.row(page.footer), page.menu, Page::paper);
+    std::fill_n(after.row(page.footer), page.menu, Page::paper);
+    check(!sidebar_motion(initial, after, page.crop),
+          "a stationary card along one side cannot establish a full-width banner");
+    for (int bad : {page.first, page.second, page.settled, -1, -2}) {
+        ScrollStitcher stitch;
+        for (int pos : {0, page.first, page.second, page.settled}) {
+            auto view = page.frame(pos);
+            if (pos == bad) view.row(124)[172] ^= 1;
+            if (bad == -1 && pos >= page.second) view.row(194)[page.text + 90] ^= 1;
+            if (bad == -2 && pos == page.settled)
+                for (int y = page.header + 16; y < page.footer; ++y)
+                    std::copy_n(page.directory.row(y + 80), page.menu, view.row(y) + page.text);
+            stitch.ingest_capture(std::move(view), page.crop);
+        }
+        check(stitch.position() == 0 && !stitch.can_undo(), "reject a disputed gap or a menu still scrolling");
+        compare(stitch.finish(), before, bad);
+    }
+    for (const auto crop : {page.crop, page.whole, page.bottom}) {
+        const int length = crop.height() + page.settled;
+        for (bool pixels : {false, true}) {
+            const int rows = pixels ? length : length - 1;
+            const int budget = pixels ? page.width * length - 1 : page.width * length;
+            ScrollStitcher limited(ScrollAxis::Vertical, rows, budget);
+            for (int pos : {0, page.first, page.second}) limited.ingest_capture(page.frame(pos), crop);
+            check(limited.ingest_capture(page.frame(page.settled), crop) == ScrollStep::Limit,
+                  "check the total extension before allocating or moving the footer");
+            compare(limited.finish(), page.frame(0).crop(crop), 0);
+        }
+    }
+}
+
 void changed_after_undo() {
     const Page page{false, true};
     for (const Point edit : {Point{114, 148}, Point{409, 109}, Point{27, 521}}) {
@@ -206,6 +279,11 @@ void verify_header_shadow() {
         }
     require_independent_views();
     centered_directory();
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
+        for (bool left : {false, true})
+            for (auto crop : {Fling::whole, Page::crop, scroll_fixture::CenteredArticle::crop, Fling::bottom})
+                follow_fling(axis, left, crop);
+    disputed_fling();
     changed_after_undo();
     dark_article();
 }

@@ -204,12 +204,14 @@ bool rounded_label_edge(const ContextRows& upper, const ContextRows& lower, Rect
     return false;
 }
 
-// A single active-link highlight at the inner edge can change when
-// the menu sticks. The remaining text and blank paper must be exact.
-std::optional<uint32_t> sliding_menu(const ContextRows& upper, const ContextRows& lower, Rect visible, int shift) {
+// Normally only one inner highlight or a few rounded ends may change.
+// With two separately verified movements and a matching net shift we
+// can check the highlight and rounded ends independently.
+std::optional<uint32_t> sliding_menu(const ContextRows& upper, const ContextRows& lower, Rect visible, int shift,
+                                      bool corroborated = false) {
     const int width = visible.width();
     const int inner = visible.left ? visible.left : visible.right - width / 3;
-    int differences = 0;
+    int rounded = 0;
     bool only_edges = true;
     int first = visible.bottom, end = visible.top, marks = 0, blank = 0;
     std::optional<uint32_t> paper;
@@ -223,13 +225,16 @@ std::optional<uint32_t> sliding_menu(const ContextRows& upper, const ContextRows
                 blank += a[visible.left] == *paper;
             }
         } else {
-            first = std::min(first, y);
-            end = y + 1;
             for (int x = visible.left; x < visible.right; ++x) {
                 if (a[x] == b[x]) continue;
+                if ((corroborated || only_edges) && rounded < 48 &&
+                    rounded_label_edge(upper, lower, visible, {x, y}, shift)) {
+                    ++rounded;
+                    if (corroborated) continue;
+                } else only_edges = false;
                 if (x < inner || x >= inner + width / 3) return {};
-                if (only_edges && (++differences > 48 || !rounded_label_edge(upper, lower, visible, {x, y}, shift)))
-                    only_edges = false;
+                first = std::min(first, y);
+                end = y + 1;
             }
         }
     }
@@ -237,8 +242,38 @@ std::optional<uint32_t> sliding_menu(const ContextRows& upper, const ContextRows
     return paper;
 }
 
-// Coordinates are local to the capture's alignment band. The two images
-// are ordered by page position, including when scrolling upwards.
+// Work back through matching rows in the middle fifth of the window.
+// The two images are in page order, including when scrolling upwards.
+int moving_top(const ContextRows& upper, const ContextRows& lower, int top, int step) {
+    const int inset = upper.width() * 2 / 5;
+    while (top > 0) {
+        const auto* line = upper.row(top - 1 + step);
+        if (!std::equal(line + inset, line + upper.width() - inset, lower.row(top - 1) + inset)) break;
+        --top;
+    }
+    return top;
+}
+
+// Regular link separators can repeat at exactly the article step.
+// Cross only consecutive columns aligned to the menu itself, and
+// include a wider boundary only as far as the last measured stroke.
+int repeated_menu_edge(const ContextRows& a, const ContextRows& b, int top, int width, bool right, int shift) {
+    const int start = top + std::max(0, -shift), end = a.height() - std::max(0, shift);
+    const int limit = std::min(a.width() * 2 / 5, width + a.width() / 16);
+    int edge = width;
+    for (int i = width; i < limit; ++i) {
+        const int x = right ? a.width() - 1 - i : i;
+        int strokes = 0;
+        for (int y = start; y < end; ++y) {
+            const auto pixel = b.row(y)[x];
+            if (a.row(y + shift)[x] != pixel) return edge;
+            strokes += y > start && b.row(y - 1)[x] != pixel;
+        }
+        if (strokes >= 4) edge = i + 1;
+    }
+    return edge;
+}
+
 struct ArticleBand {
     const ContextRows& upper;
     const ContextRows& lower;
@@ -252,14 +287,7 @@ struct ArticleBand {
     // Above a centered crop, extend the search for fixed strokes up to
     // the first tinted row. The middle fifth excludes both possible menus.
     int directory_top() const {
-        int first = top;
-        const int inset = upper.width() * 2 / 5;
-        while (top < crop.top && first > 0) {
-            const auto* line = upper.row(first - 1 + step);
-            if (!std::equal(line + inset, line + upper.width() - inset, lower.row(first - 1) + inset)) break;
-            --first;
-        }
-        return first;
+        return top < crop.top ? moving_top(upper, lower, top, step) : top;
     }
 
     std::optional<int> directory(int first, bool right, PanelColors& paper) const {
@@ -391,6 +419,94 @@ std::optional<ContextTravel> shadowed_window_travel(const ContextView& previous,
         }
     }
     return result;
+}
+
+std::optional<SidebarMotion> sidebar_motion(const ContextRows& before, const ContextRows& after, Rect crop,
+                                            const SidebarMotion* first) {
+    const int w = before.width(), h = before.height();
+    if (w < 192 || h < 320 || h > ContextKeyCache::max_rows || before.bounds() != after.bounds() ||
+        crop.left || crop.right != w || crop.height() < 96 || intersect(crop, before.bounds()) != crop) return {};
+    // The stationary footer is a hard boundary. Neither a blank gutter
+    // nor a single horizontal line can establish it.
+    int bottom = h;
+    while (bottom >= h * 2 / 3 && std::equal(before.row(bottom - 1), before.row(bottom - 1) + w, after.row(bottom - 1))) --bottom;
+    if (bottom > h - 16 || bottom < h * 2 / 3 || bottom < crop.top + 48 ||
+        (first && first->bottom && first->bottom != bottom) || !banner_boundary(before, after, bottom)) return {};
+    int marks = 0;
+    for (int y = bottom; y < h && marks < 6; ++y) {
+        const auto* row = before.row(y);
+        if (!std::equal(row + 1, row + w, row) && !std::equal(row, row + w, before.row(y - 1))) ++marks;
+    }
+    if (marks < 6) return {};
+    const auto above = [w, bottom](const ContextRows& rows) {
+        return ContextRows(rows.source, {0, rows.top, w, rows.top + bottom});
+    };
+    const auto a = above(before), b = above(after);
+    const int probe = h / 8;
+    // A quarter can straddle the menu boundary. Propose a step from
+    // the outer text, then measure the actual directory separately.
+    const auto left = column_displacement(a, b, 0, w / 4, probe);
+    const auto right = column_displacement(a, b, w - w / 4, w, probe);
+    if (left == right) return {};
+    const int step = std::max(left.value_or(0), right.value_or(0));
+    if (step < h / (first ? 5 : 2) || step > bottom - probe - 64) return {};
+    const int top = moving_top(a, b, probe, step);
+    if (!top || top + 96 > bottom - step || std::min(crop.bottom, bottom) - std::max(crop.top, top) < 48 ||
+        (first && first->top != top)) return {};
+    auto sides = moving_boundary(a, b, top, bottom, step);
+    const int span = sides.left + sides.right;
+    const bool on_right = sides.right > 0;
+    if (span < w / 12 || span > w * 2 / 5 || (on_right ? left : right) != step) return {};
+    const auto menu_step = [&](int size) {
+        return column_displacement(a, b, on_right ? w - size : 0, on_right ? w : size, top);
+    };
+    const auto shift = menu_step(span);
+    if (!shift || (!first && (*shift < h / 8 || *shift + 16 >= step))) return {};
+    if (!first || sides.left != first->panels.left || sides.right != first->panels.right) {
+        const int edge = repeated_menu_edge(a, b, top, span, on_right, *shift);
+        if (edge != span && menu_step(edge) != shift) return {};
+        (on_right ? sides.right : sides.left) = edge;
+        if (first && (sides.left != first->panels.left || sides.right != first->panels.right)) return {};
+    }
+    const int x = sides.left, end = w - sides.right;
+    if (shadow_end(a, b, {x, 0, end, probe}, step) != top) return {};
+    const int third = (end - x) / 3;
+    int confirmed = 0;
+    for (int i = 0; i < 3; ++i) {
+        const auto d = column_displacement(a, b, x + i * third, i == 2 ? end : x + (i + 1) * third, top, 8);
+        if (d && *d != step) return {};
+        if (d) ++confirmed;
+    }
+    if (confirmed < 2 || !distinct_moving_rows(a, b, {x, top + step, end, bottom}, step)) return {};
+    // On a large jump the shared text can fall outside the selection.
+    // A caret or a thumb moving in that selection is insufficient.
+    int changed = 0;
+    for (int y = std::max(top, crop.top); y < std::min(bottom, crop.bottom); ++y) {
+        const auto* old = a.row(y);
+        const auto* row = b.row(y);
+        const auto first_change = std::mismatch(row + x, row + end, old + x).first - row;
+        const auto second = first_change + (end - x) / 6;
+        if (second >= end || std::equal(row + second, row + end, old + second) ||
+            std::equal(row + x + 1, row + end, row + x)) continue;
+        if (++changed == 8) break;
+    }
+    if (changed < 8) return {};
+    const Rect menu{x ? 0 : end, top, x ? x : w, bottom};
+    if (!*shift && !anchored_menu(a, b, menu)) return {};
+    return SidebarMotion{step, *shift, top, bottom, sides};
+}
+
+std::optional<uint32_t> sidebar_origin(const ContextRows& first, const ContextRows& settled,
+                                       const SidebarMotion& motion, int shift) {
+    const int w = first.width();
+    const int x = motion.panels.left;
+    const Rect menu{x ? 0 : w - motion.panels.right, motion.top, x ? x : w, motion.bottom - shift};
+    if (shift <= 0 || shift >= motion.menu || menu.height() < 96 || first.bounds() != settled.bounds()) return {};
+    const auto trim = [&](const ContextRows& rows) {
+        return ContextRows(rows.source, {0, rows.top, w, rows.top + motion.bottom});
+    };
+    if (column_displacement(trim(first), trim(settled), menu.left, menu.right, menu.top) != shift) return {};
+    return sliding_menu(first, settled, menu, shift, true);
 }
 
 } // namespace wsnip::scroll_detail

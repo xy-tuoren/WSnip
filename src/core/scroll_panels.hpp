@@ -97,6 +97,10 @@ public:
     std::optional<ContextTravel> released_directories(const ContextView& previous, const ContextRows& incoming,
                                                       int dy, bool leading) const;
     std::optional<ContextTravel> fixed_menu_footer(const ContextView& previous, const ContextRows& incoming, int dy) const;
+    int confirmed_header(bool right) const {
+        const auto& anchor = panels_[right ? 1 : 0].anchor;
+        return anchor ? anchor->confirmed_header : 0;
+    }
     PanelInsets insets(int width, int first, int end) const;
     PanelInsets repair_insets(int width, int first, int end) const;
     bool retains_button(const Image& previous, const Image& current, int strip_top, Rect body, Rect area) const;

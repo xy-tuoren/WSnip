@@ -470,6 +470,10 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     const bool at_edge = position_ == span_.first || position_ == span_.last;
     const bool may_stick = at_edge && can_measure && !continued && !fragment_;
     if (may_stick && !travel) travel = join_sticky_context(incoming);
+    // Undo keeps a previously verified footer in the first view.
+    const bool first_step = same_geometry && alignment != selected && span_.first == span_.last &&
+                            !fixed_.top && !fragment_ && !previous_is_reconstructed_;
+    if (first_step && !travel && sidebar_fling_) travel = join_sidebar_fling(incoming);
     ContextProbe probe{incoming};
     const auto step = [&] {
         if (continued)
@@ -483,7 +487,10 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     }();
     note_edge_alignment(step);
     sticky_context_.reset();
-    if (may_stick && step == ScrollStep::LostOverlap) remember_sticky_context(capture, probe);
+    if (step == ScrollStep::LostOverlap) {
+        const bool held = first_step && retain_sidebar_fling(&capture, alignment);
+        if (!held && may_stick) remember_sticky_context(capture, probe);
+    }
     // On the first wheel, rows outside the selection may repaint first. Keep
     // the starting context until the selected rows confirm an actual move.
     if (same_selection && !has_scrolled_ && (step == ScrollStep::Unchanged || step == ScrollStep::Revisited)) {

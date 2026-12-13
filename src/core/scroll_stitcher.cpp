@@ -146,6 +146,13 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
     const bool initial_span = span_.first == span_.last;
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
+    if (narrow && !next && !fixed_.top && !previous_is_reconstructed_ && !fragment_ && !initial_span &&
+        position_ == span_.last && edge_aligned_ && !lost_ && motion_ > 0 && (insets.left > 0) != (insets.right > 0) &&
+        floating_overlays_.empty() && obscured_.empty() && corner_notice_.empty()) {
+        const auto prior = context_->view(band->source_band());
+        if (auto jump = past_sidebar(prior, *band, insets))
+            return commit(std::move(current), position_ + jump->dy, nullptr, &*jump, band);
+    }
     if (narrow && !fixed_.top && !fragment_ && (initial_span || fixed_.bottom * 2 >= height_) &&
         floating_overlays_.empty() && obscured_.empty() && corner_notice_.empty()) {
         if (auto result = follow_banner(current, *band, next, insets)) return *result;
@@ -380,6 +387,7 @@ bool ScrollStitcher::fits_output(int length) const {
 }
 
 void ScrollStitcher::note_edge_alignment(ScrollStep step) {
+    if (step != ScrollStep::LostOverlap) sidebar_fling_.reset();
     const bool aligned = step != ScrollStep::LostOverlap && step != ScrollStep::Limit;
     if (aligned && fragment_) leave_fragment(false);
     if (aligned != edge_aligned_) ++edge_revision_;
@@ -400,6 +408,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     const int body_start = fixed_.top, body_end = height_ - fixed_.bottom;
     const int old_body_end = body_end + previous_extra;
     int visible_top = alignment ? std::max(body_start, alignment->incoming_top) : body_start;
+    if (whole_view_ && travel) visible_top = std::max(visible_top, travel->header.covered);
     Rect revealed{};
     if (whole_view_ && body_start && first < span_.first && position_ == span_.first && has_scrolled_ &&
         alignment && alignment->displacement == offset - position_ && alignment->fixed.top == body_start &&
@@ -432,7 +441,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     const bool assembled = travel && !travel->extension.empty();
     const auto new_rows = [&](int from, int end) {
         if (assembled) {
-            const int start = offset < position_ ? offset + travel->extension_top : position_ + height_;
+            const int start = offset < position_ ? offset + travel->extension_top : position_ + body_end;
             if (end - from == travel->extension.height() && from == start) return std::move(travel->extension);
             return travel->extension.crop({0, from - start, width_, end - start});
         }
@@ -463,6 +472,12 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         remember_strip(offset, old_end, new_end);
     }
     scroll_detail::ScrollPanels::BoundaryRows boundary{};
+    if (capture && context_ && fixed_.bottom && travel && travel->header.travel > body_end) {
+        // The footer leaves a shorter piece of the menu than its travel.
+        // The aligned window above it still contains the whole prefix.
+        const int row = context_->selection.top + body_end - travel->header.travel;
+        if (row >= 0) boundary.original = {capture->row(row), static_cast<size_t>(width_) * travel->header.travel};
+    }
     if (capture && context_ && !fixed_.bottom && !previous_is_reconstructed_) {
         if (extends && !fixed_.top && !fragment_ && !lost_ && context_->position == position_ &&
             edge_aligned_ && obscured_.empty() && floating_overlays_.empty())
@@ -712,6 +727,7 @@ bool ScrollStitcher::undo() {
     if (undo_.empty()) return false;
     removed_view_.reset();
     sticky_context_.reset();
+    sidebar_fling_.reset();
     scrollbar_edge_.reset();
     cancel_edge_push();
     if (fragment_length()) {

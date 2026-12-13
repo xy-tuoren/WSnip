@@ -269,6 +269,18 @@ private:
         int rail, inset, length, movement;
     };
     std::optional<ScrollbarEdge> scrollbar_edge_;
+    struct SidebarFling {
+        scroll_detail::SidebarMotion first;
+        Rect alignment;
+        Image previous, gap;
+        int distance{}, shift{};
+        uint32_t paper{};
+    };
+    std::optional<SidebarFling> sidebar_fling_;
+    std::optional<scroll_detail::ContextTravel> past_sidebar(const scroll_detail::ContextView& prior,
+        const scroll_detail::ContextRows& next, scroll_detail::PanelInsets sides) const;
+    bool retain_sidebar_fling(Image* capture, Rect alignment);
+    std::optional<scroll_detail::ContextTravel> join_sidebar_fling(const scroll_detail::ContextRows& next);
     struct StickyContext {
         Image image;
         Rect alignment;

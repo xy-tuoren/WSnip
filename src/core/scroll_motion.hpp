@@ -15,6 +15,20 @@ struct MotionEvidence {
     bool tracked_margin{}; // Three views, same moving strokes. Requires an exact overlap.
 };
 
+// Both frames already agree from row y through the end of the window.
+bool banner_boundary(const ContextRows& a, const ContextRows& b, int y);
+
+// A fast first step can carry a directory past its resting position.
+// The article and the links then travel in opposite directions.
+struct SidebarMotion {
+    int article, menu, top, bottom;
+    PanelInsets panels;
+};
+std::optional<SidebarMotion> sidebar_motion(const ContextRows& before, const ContextRows& after, Rect crop,
+                                            const SidebarMotion* first = nullptr);
+std::optional<uint32_t> sidebar_origin(const ContextRows& first, const ContextRows& settled,
+                                       const SidebarMotion& motion, int shift);
+
 // The same article may still be on screen after a scrollbar changes
 // the available text width. Zero means hold the current, unmodified image.
 struct LayoutMotion {

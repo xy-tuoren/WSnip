@@ -11,6 +11,7 @@ namespace {
 using scroll_detail::ContextRows;
 using scroll_detail::PanelInsets;
 using scroll_detail::column_displacement;
+constexpr size_t sidebar_budget = 8 * 1024 * 1024; // Pixels shared by pending directory views and their gap.
 
 bool directory(const ContextRows& image, Rect selected, int left, int right) {
     const Rect area{left, selected.top + image.top, right, selected.bottom + image.top};
@@ -370,10 +371,127 @@ std::optional<scroll_detail::ContextTravel> scroll_detail::ScrollPanels::fixed_m
     return result;
 }
 
+// Once the directory is anchored, a second fling can cross the entire
+// selection. Require the same header and directory boundaries, and a
+// second, independent measurement of the exact article displacement.
+std::optional<scroll_detail::ContextTravel> ScrollStitcher::past_sidebar(
+    const scroll_detail::ContextView& prior, const ContextRows& next, PanelInsets sides) const {
+    const int header = panels_.confirmed_header(sides.right != 0);
+    if (!header) return {};
+    auto crop = prior.selection;
+    const auto motion = measure_motion(prior.image, next, crop);
+    if (!motion.dy || !motion.spans_article || !motion.spans_overlap || *motion.dy <= crop.height()) return {};
+    crop.bottom -= fixed_.bottom;
+    const scroll_detail::SidebarMotion known{0, 0, header, fixed_.bottom ? crop.bottom : 0, sides};
+    const auto move = sidebar_motion(prior.image, next, prior.selection, &known);
+    if (!move || move->article != *motion.dy || move->menu || move->bottom < crop.bottom) return {};
+    scroll_detail::ContextTravel travel{move->article, sides, {}, {}};
+    if (exceeds_limit(position_ + move->article)) return travel;
+    travel.extension = Image(crop.width(), move->article);
+    const ContextRows source(prior.image.source,
+                             {0, prior.image.top, crop.width(), prior.image.top + move->bottom});
+    append_below_header(travel.extension, 0, source, next, crop, move->top, move->article);
+    return travel;
+}
+
+// A fast first movement can expose the toolbar and carry the directory
+// past its resting point. Hold the capture only after verifying that the
+// article and the menu independently moved through the same window.
+bool ScrollStitcher::retain_sidebar_fling(Image* capture, Rect alignment) {
+    if (!previous_ || !lost_ || (capture && !context_) || previous_is_reconstructed_ || fixed_.top ||
+        span_.first != span_.last || fragment_ || !floating_overlays_.empty() || !obscured_.empty()) return false;
+    const auto& first = capture ? context_->image : previous_->image;
+    const auto& last = capture ? *capture : lost_->frame.image;
+    if (first.bounds() != last.bounds() || alignment.empty() || intersect(first.bounds(), alignment) != alignment ||
+        alignment.width() != width_ || last.pixels().size() > sidebar_budget) return false;
+    if (!sidebar_fling_) {
+        const auto crop = capture ? context_->view(alignment).selection : alignment;
+        const auto motion = scroll_detail::sidebar_motion({first, alignment}, {last, alignment}, crop);
+        // A full undo may have restored the original window and footer.
+        // Recheck their geometry against the new pair before starting over.
+        if (!motion || (fixed_.bottom && fixed_.bottom != crop.bottom - motion->bottom)) return false;
+        if (has_scrolled_ && capture) {
+            const auto reference = previous_->image.pixels();
+            if (!std::equal(reference.begin(), reference.end(), first.row(context_->selection.top))) return false;
+        }
+        sidebar_fling_.emplace(SidebarFling{*motion, alignment, {}, {}});
+    }
+    // A whole-view capture is already in lost_. Never duplicate it.
+    if (capture) sidebar_fling_->previous = std::move(*capture);
+    return true;
+}
+
+std::optional<scroll_detail::ContextTravel> ScrollStitcher::join_sidebar_fling(const ContextRows& next) {
+    auto& saved = *sidebar_fling_;
+    const auto discard = [&]() -> std::optional<scroll_detail::ContextTravel> {
+        sidebar_fling_.reset();
+        return {};
+    };
+    if (!lost_ || saved.alignment != next.source_band() || (!whole_view_ && !context_) ||
+        previous_is_reconstructed_ || span_.first != span_.last || fragment_ || fixed_.top) return discard();
+    const auto& origin = whole_view_ ? previous_->image : context_->image;
+    const auto& last = whole_view_ ? lost_->frame.image : saved.previous;
+    if (last.bounds() != next.source.bounds() || origin.bounds() != last.bounds()) return discard();
+    const ContextRows initial(origin, saved.alignment), prior(last, saved.alignment);
+    const auto area = whole_view_ ? next.bounds() : context_->view(saved.alignment).selection;
+    const auto count = static_cast<size_t>(width_) * prior.height();
+    if (std::equal(prior.row(0), prior.row(0) + count, next.row(0))) return {};
+    const auto& start = saved.first;
+    const auto movement = scroll_detail::sidebar_motion(prior, next, area, &start);
+    if (!movement || movement->article >= start.article) return discard();
+    const int bottom = start.bottom, top = start.top;
+    if (saved.gap.empty()) {
+        // The menu must have retreated while the article kept advancing.
+        // Reconcile its net travel directly against the original labels.
+        const int shift = start.menu + movement->menu;
+        if (movement->menu >= 0 || shift <= 0) return discard();
+        const auto paper = scroll_detail::sidebar_origin(initial, next, start, shift);
+        if (!paper) return discard();
+        const int from = bottom - start.article, end = movement->article + top;
+        if (from >= end || next.source.pixels().size() + static_cast<size_t>(width_) * (end - from) > sidebar_budget)
+            return discard();
+        // Only these rows occur in neither of the other unobscured
+        // views. The previous capture is released after this step.
+        saved.gap = prior.crop({0, from, width_, end});
+        saved.distance = start.article + movement->article;
+        saved.shift = shift;
+        saved.paper = *paper;
+        return {};
+    }
+    // Wait for a third independent article displacement. Only now is
+    // there evidence that the directory has actually stopped.
+    if (movement->menu) return discard();
+    const int distance = saved.distance + movement->article;
+    scroll_detail::ContextTravel result{distance, start.panels, {}, {}};
+    if (exceeds_limit(position_ + distance)) return result;
+    const int stop = std::min(area.bottom, bottom);
+    const int leading = std::max(area.top, top);
+    const int original = std::min(saved.shift, bottom - stop);
+    if (stop - area.top + original < saved.shift && area.bottom <= bottom) return discard();
+    result.header = {top, saved.shift, leading - area.top, original};
+    result.background[start.panels.right ? 1 : 0] = saved.paper;
+    result.extension = Image(width_, distance);
+    const int seam = saved.distance + std::min(bottom, leading + movement->article);
+    for (int i = 0; i < distance; ++i) {
+        const int y = stop + i;
+        const auto* row = y < bottom ? initial.row(y)
+                        : y < saved.distance + top ? saved.gap.row(y - bottom)
+                        : y < seam ? prior.row(y - saved.distance)
+                        : next.row(y - distance);
+        std::copy_n(row, width_, result.extension.row(i));
+    }
+    if (area.bottom > bottom) {
+        configure_margins({0, area.bottom - bottom});
+        if (!whole_view_) footer_rule_ = fixed_.bottom;
+    }
+    lost_.reset();
+    return result;
+}
+
 void ScrollStitcher::remember_sticky_context(Image& capture, const ContextProbe& probe) {
     const auto& band = probe.band;
     const auto alignment = band.source_band();
-    if (capture.pixels().size() > 8 * 1024 * 1024) return;
+    if (capture.pixels().size() > sidebar_budget) return;
     // A directory can scroll with the page for a while and then stick.
     // Only begin a new observation at an outward edge with no prior rail.
     const auto insets = panels_.insets(width_, position_, position_ + height_);

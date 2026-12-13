@@ -4,6 +4,16 @@
 #include <cstdlib>
 
 namespace wsnip {
+bool scroll_detail::banner_boundary(const ContextRows& a, const ContextRows& b, int y) {
+    const int w = a.width();
+    const auto* row = a.row(y);
+    if (!std::equal(row, row + w - 1, row + 1)) return false;
+    int boundary = 0;
+    for (int x = 0; x < w; ++x)
+        boundary += a.row(y - 1)[x] != row[x] && b.row(y - 1)[x] != row[x];
+    return boundary * 4 >= w * 3;
+}
+
 namespace {
 // A flat stretch of whitespace or a repeated horizontal rule cannot
 // establish a fixed footer. Look for a stable block of detail below it.
@@ -32,11 +42,8 @@ int banner_edge(const scroll_detail::ContextView& prior, const scroll_detail::Co
     for (int y = a.height() - 1; y >= crop.top + 48; --y) {
         const auto* row = a.row(y);
         if (!std::equal(row, row + w, next.row(y))) break;
-        if (y > crop.bottom - crop.height() / 2 || !std::equal(row, row + w - 1, row + 1)) continue;
-        int boundary = 0;
-        for (int x = 0; x < w; ++x)
-            boundary += a.row(y - 1)[x] != row[x] && next.row(y - 1)[x] != row[x];
-        if (boundary * 4 >= w * 3 && fixed_content(before, after, y - crop.top)) return y;
+        if (y <= crop.bottom - crop.height() / 2 && banner_boundary(a, next, y) &&
+            fixed_content(before, after, y - crop.top)) return y;
     }
     return 0;
 }

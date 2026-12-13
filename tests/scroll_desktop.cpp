@@ -1225,7 +1225,10 @@ void run_directory_steps(HWND window, Article& article, Point corner, const Page
         }
         if constexpr (requires { page.expects_pause(offset); }) {
             if (page.expects_pause(offset)) {
-                require(await([&] { return status_starts_with(shot.window(), L"Paused."); }, 2500) &&
+                // Two successive unresolved views can show the same label.
+                // Wait until this specific repaint has reached the sampler.
+                const auto painted = GetTickCount64();
+                require(await([&] { return shot.sampled_after(painted) && status_starts_with(shot.window(), L"Paused."); }, 2500) &&
                         shot.viewport_position() == page.before, "defer a sidebar through its first partial step");
                 continue;
             }
@@ -1794,6 +1797,11 @@ int main(int argc, char** argv) {
                 const scroll_fixture::CenteredArticle middle{{left}};
                 run_directory_steps(window, article, center, middle,
                                     left ? "Centered crop with left menu" : "Centered crop with right menu", middle.crop);
+            }
+            for (const auto crop : {scroll_fixture::FlingPage::whole, scroll_fixture::CenteredArticle::crop,
+                                    scroll_fixture::FlingPage::bottom}) {
+                const scroll_fixture::FlingPage page{crop == scroll_fixture::CenteredArticle::crop, crop};
+                run_directory_steps(window, article, center, page, "Fast start with an overshooting directory", crop);
             }
         } else if (argc == 2 && std::string_view(argv[1]) == "--scrollbar-edge") {
             for (bool down : {true, false}) for (int mode : {0, 1, 2})

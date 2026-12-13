@@ -96,6 +96,23 @@ int color_distance(uint32_t a, uint32_t b) {
     return distance;
 }
 
+// A toolbar and its shadow can be the only fixed detail in an empty
+// page margin. Require shared strokes in the side below the toolbar
+// before letting the panel cover any previously captured rows.
+bool visible_side_strokes(const Image& before, const Image& after, Rect side) {
+    int marked = 0;
+    for (int y = side.top; y < side.bottom; ++y) {
+        const auto* a = before.row(y);
+        const auto* b = after.row(y);
+        for (int x = side.left + 1; x < side.right; ++x) {
+            if (a[x] == a[x - 1] || a[x] != b[x] || a[x - 1] != b[x - 1]) continue;
+            if (++marked >= 4) return true;
+            break;
+        }
+    }
+    return false;
+}
+
 // The toolbar can hide on the first scroll, then reappear when a later
 // directory sticks. Preserve the article beneath it, up to a clear divider.
 int repeated_toolbar(const Image& first, const Image& previous, const Image& current,
@@ -595,6 +612,11 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
         const int start_x = side == 0 ? 0 : border;
         const int offset_x = start_x - origin;
         const int columns = side == 0 ? border : width - border;
+        if (hidden_top > fixed.top && !visible_side_strokes(previous.image, current.image,
+                                                            {start_x, hidden_top, start_x + columns, bottom})) {
+            candidate.reset();
+            continue;
+        }
         auto image = candidate->pixels.crop({offset_x, 0, offset_x + columns, candidate->pixels.height()});
         if (!image.empty()) {
             auto fill = panel_background(image, image.bounds());
