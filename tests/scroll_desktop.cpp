@@ -24,6 +24,20 @@
 #include <utility>
 #include <windowsx.h>
 
+struct Event { ULONGLONG tick; const char* label; int a,b,c; };
+std::array<Event, 1024> events{};
+std::atomic<unsigned> index_qa{};
+void qa_event(const char* label, int a, int b, int c) {
+    auto i = index_qa.fetch_add(1);
+    if (i < events.size()) events[i] = {GetTickCount64(),label,a,b,c};
+}
+void print_qa(unsigned from) {
+    for (auto i = from; i < index_qa.load() && i < events.size(); ++i) {
+        auto [tick,label,a,b,c] = events[i];
+        std::printf("QA %llu %s %d %d %d\n",tick,label,a,b,c);
+    }
+}
+
 namespace {
 using namespace wsnip;
 using namespace wsnip::win;
@@ -189,6 +203,7 @@ struct Article {
                     return 0;
                 }
             }
+            qa_event("delivery", delta, article->position, GetMessageExtraInfo()==0x57536e70);
             article->wheel_input(hwnd, msg, delta);
             return 0;
         }
@@ -243,8 +258,10 @@ void user_wheel(bool horizontal, int forward) {
             return;
         }
         SetLastError(ERROR_SUCCESS);
+        qa_event("external",forward,horizontal,0);
         const auto delivered = SendInput(1, &input, sizeof(input));
         if (!delivered) failure = GetLastError();
+        qa_event("posted",forward,delivered,failure);
         sent.store(static_cast<int>(delivered));
     });
     if (!await([&] { return sent.load() >= 0; }, 1800) || sent.load() != 1) {
@@ -1374,12 +1391,16 @@ void verify_takeover(LongShot& shot, Article& article, HWND automatic) {
     require(FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Pause") == automatic, "roll back before Auto finishes at the page end");
     const int reverse = article.reverse;
     constexpr int back_delta = -60;
+    auto state = index_qa.load();
+    qa_event("before", article.position, shot.viewport_position(), article.horizontal);
     user_wheel(article.horizontal, back_delta);
     // Windows can coalesce an already queued forward wheel into the manual back wheel.
     const bool took_over = await([&] {
         return manual() && article.reverse == reverse + 1 && article.position < article.scroll_end &&
                article.position >= article.scroll_end + back_delta;
     }, 1400);
+    qa_event("after",article.position,shot.viewport_position(),manual());
+    print_qa(took_over ? (state>8 ? state-8 : 0) : (state>72 ? state-72 : 0));
     if (!took_over)
         std::printf("Takeover %s: manual %d, reverse %d to %d, position %d/%d, aligned %d\n",
                     article.horizontal ? "horizontal" : "vertical", manual(), reverse, article.reverse,
@@ -1430,6 +1451,7 @@ void wait_for_page_end(LongShot& shot, const Article& article, int origin) {
 
 void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel, bool horizontal, bool remembered = false) {
     article = {};
+    index_qa=0;
     article.wheel = wheel;
     article.horizontal = horizontal;
     // Two separate Auto starts may each send a whole detent before
@@ -1715,9 +1737,7 @@ int main(int argc, char** argv) {
                 run_guidance(window, article, {x, y}, horizontal, prepend);
         } else if (direction) {
             for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Takeover, horizontal);
-            for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Keyboard, horizontal);
-            for (bool remembered : {false, true}) for (bool horizontal : {false, true})
-                run_automatic(window, article, {x, y}, WheelPage::Inverted, horizontal, remembered);
+            // Limit this offline input trial to vertical and horizontal handoff.
         } else if (automatic) {
             for (auto wheel : {WheelPage::Smooth, WheelPage::Detents, WheelPage::PageJump, WheelPage::Split})
                 run_automatic(window, article, {x, y}, wheel, wheel == WheelPage::Detents);

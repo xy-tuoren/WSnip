@@ -3,6 +3,12 @@
 
 #include <dwmapi.h>
 
+#if defined(WSNIP_TAKEOVER_TIMINGS)
+void qa_event(const char*, int, int, int);
+#else
+static void qa_event(const char*, int, int, int) {}
+#endif
+
 namespace wsnip::win {
 namespace {
 constexpr auto window_class = L"WSnip.LongShot";
@@ -574,6 +580,7 @@ LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
         const auto& mouse = *reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
         const bool horizontal = event == WM_MOUSEHWHEEL;
         const int delta = GET_WHEEL_DELTA_WPARAM(mouse.mouseData);
+        qa_event("hook", delta, horizontal, mouse.dwExtraInfo == automatic_wheel_tag);
         if (mouse.dwExtraInfo == automatic_wheel_tag && owner->auto_pilot_ &&
             horizontal == (owner->axis_ == ScrollAxis::Horizontal))
             owner->auto_pilot_->observed_wheel(horizontal ? delta : -delta);
@@ -582,6 +589,7 @@ LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
             if (GetAncestor(target, GA_ROOT) == owner->source_window_ || GetAncestor(target, GA_ROOTOWNER) == owner->source_window_) {
                 // Stop before the next timer tick. The original event still goes to the source.
                 const auto now = GetTickCount64();
+                qa_event("original", delta, owner->viewport_position_, owner->auto_pilot_.has_value());
                 owner->take_over(now);
                 if (horizontal == (owner->axis_ == ScrollAxis::Horizontal)) {
                     const bool unmodified = GetAsyncKeyState(VK_CONTROL) >= 0 && GetAsyncKeyState(VK_SHIFT) >= 0 &&
@@ -616,6 +624,7 @@ void LongShot::observe_auto(std::optional<ScrollEdge> growth) {
 void LongShot::stop_auto() {
     if (auto_pilot_ && !manual_takeover_)
         direction_.stopped(GetTickCount64(), auto_pilot_->reversed());
+    qa_event("stop", viewport_position_, manual_takeover_, static_cast<int>(auto_end_));
     sampler_.automatic(false);
     restore_auto_cursor();
     manual_takeover_ = false;
@@ -678,9 +687,11 @@ void LongShot::auto_scroll() {
     input.mi.dwFlags = vertical ? MOUSEEVENTF_WHEEL : MOUSEEVENTF_HWHEEL;
     input.mi.dwExtraInfo = automatic_wheel_tag;
     input.mi.mouseData = static_cast<DWORD>(vertical ? -delta : delta);
+    qa_event("inject", delta, viewport_position_, static_cast<int>(auto_time_));
     auto_pilot_->expect_wheel(delta);
     if (SendInput(1, &input, sizeof(input)) == 1) {
         last_auto_wheel_ = GetTickCount64();
+        qa_event("sent", delta, viewport_position_, manual_takeover_);
     } else {
         stop_auto();
         auto_end_ = AutoScrollEnd::InputUnavailable;
