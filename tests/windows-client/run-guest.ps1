@@ -225,6 +225,8 @@ try {
         $results[$test.name] = Invoke-GuestProcess $exe $arguments
         Write-Report "Exit $($test.name) $($results[$test.name])"
     }
+    if ($results.Count -ne $ordered.Count) { throw 'Incomplete desktop or export results' }
+    $expected = $ordered.Count
     # This runs only on the offline evaluation image, with the local test
     # account provisioned by this ISO and no interactive user session.
     if ($env:COMPUTERNAME -ne 'WSnip-QA' -or $env:USERNAME -ne 'WSnipQA' -or !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'boot-baseline'))) {
@@ -261,7 +263,9 @@ try {
         Write-Colors 'Restored'
         if ([TestInput]::Enabled() -ne $restore) { throw 'Failed to restore guest accessibility state' }
     }
-    if ($results.Count -ne ($cases.Count + 19)) { throw 'Incomplete desktop and contrast test run' }
+    $expected += $ordered.Count
+    Write-Report "Results received=$($results.Count) expected=$expected"
+    if ($results.Count -ne $expected) { throw 'Incomplete desktop and contrast test run' }
     Write-Report (ConvertTo-Json $results -Compress)
     if ($measured -ne 144) { throw "Expected a 150 percent desktop. Measured DPI $measured" }
     if ($results.Values -ne 0) { throw 'A Windows 11 x64 desktop test failed or skipped' }

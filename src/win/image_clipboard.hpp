@@ -15,6 +15,8 @@ public:
     void open(HWND owner, bool adaptive = true);
     bool copy(HWND owner, std::shared_ptr<const Image> image, uint64_t* ticket = nullptr,
               Copy mode = Copy::Adaptive);
+    // Paste follows the current clipboard. A snapshot must still match its receipt.
+    std::shared_ptr<const Image> paste(HWND owner) const;
     std::shared_ptr<const Image> snapshot(HWND owner, uint64_t ticket) const;
     bool message(UINT message, WPARAM parameter, LPARAM value);
     void set_adaptive(bool enabled);
@@ -22,6 +24,7 @@ public:
 
 private:
     static void CALLBACK focus_event(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
+    std::shared_ptr<const Image> owned_image() const;
     void changed();
     void refresh_focus();
     void post_refresh();

@@ -260,10 +260,24 @@ bool CaptureClipboard::copy(HWND owner, std::shared_ptr<const Image> image, uint
     return true;
 }
 
+std::shared_ptr<const Image> CaptureClipboard::owned_image() const {
+    // A paste can precede WM_CLIPBOARDUPDATE. Ask OLE about the exact offer
+    // before reusing its pixels, including after a terminal format change.
+    const auto offer = current_;
+    if (!offer || OleIsCurrentClipboard(offer.Get()) != S_OK || current_.Get() != offer.Get()) return {};
+    return static_cast<const ClipboardImageData*>(offer.Get())->backing()->image;
+}
+
+std::shared_ptr<const Image> CaptureClipboard::paste(HWND owner) const {
+    if (auto image = owned_image()) return image;
+    auto image = paste_image(owner);
+    if (image.empty()) return {};
+    return std::make_shared<const Image>(std::move(image));
+}
+
 std::shared_ptr<const Image> CaptureClipboard::snapshot(HWND owner, uint64_t ticket) const {
     if (!ticket || ticket_ != ticket) return {};
-    if (current_ && OleIsCurrentClipboard(current_.Get()) == S_OK)
-        return static_cast<const ClipboardImageData*>(current_.Get())->backing()->image;
+    if (current_) return owned_image();
     if (!eager_sequence_ || GetClipboardSequenceNumber() != eager_sequence_) return {};
     auto image = paste_image(owner);
     if (image.empty() || GetClipboardSequenceNumber() != eager_sequence_) return {};

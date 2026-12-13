@@ -1,6 +1,7 @@
 #include "win/image_clipboard.hpp"
 #include "win/shelf_items.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <string_view>
 #include <shlobj.h>
@@ -170,17 +171,46 @@ private:
 
 bool has_path() { return IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE; }
 
+void same_process_paste(HWND host) {
+    Image pixels(3840, 2160);
+    for (int y = 0; y < pixels.height(); ++y) {
+        auto* row = pixels.row(y);
+        for (int x = 0; x < pixels.width(); ++x)
+            row[x] = (x / 11 + 3 * y) % 17 < 6 ? 0xff31476cu : 0xfff7f3d9u;
+    }
+    const auto original = std::make_shared<const Image>(std::move(pixels));
+    require(clipboard.copy(host, original), "Offer a full-size screenshot");
+    using Clock = std::chrono::steady_clock;
+    using Millis = std::chrono::duration<double, std::milli>;
+    const auto start = Clock::now();
+    const auto shared = clipboard.paste(host);
+    const auto obtained = Clock::now();
+    require(shared == original, "A full-size paste shares the original allocation");
+    // Force the external path through the same delayed Windows clipboard.
+    // Measure just retrieving pixels, without creating a pin or drawing it.
+    const auto from_windows = paste_image(host);
+    const auto decoded = Clock::now();
+    require(from_windows.bounds() == shared->bounds() &&
+            std::ranges::equal(from_windows.pixels(), shared->pixels()), "Windows and local paste agree at 4K");
+    std::printf("Paste 3840x2160 shared %.3f ms, Windows %.3f ms, exact\n",
+                Millis(obtained - start).count(), Millis(decoded - obtained).count());
+}
+
 void verify(HWND host) {
     focus(host);
+    same_process_paste(host);
     Image frame(47, 32, 0xff4477aau);
     frame.row(0)[0] = 0;
     const auto source = std::make_shared<const Image>(std::move(frame));
     uint64_t ticket{};
     require(clipboard.copy(host, source, &ticket) && !has_path(), "Ordinary windows get an image without text");
+    const auto pinned = clipboard.paste(host);
+    require(pinned == source && clipboard.paste(host) == pinned, "Paste the original pixels without a PNG round trip");
     TestConsole console;
     const auto terminal = console.start();
     focus(terminal);
     require(await(has_path), "Focus on a console offers a path");
+    require(clipboard.paste(host) == source, "A projected terminal path still pastes the original image");
     // Conhost must request the delayed text before this process reads it.
     const auto path = console.paste_path();
     require(path.is_absolute() && path.filename() == L"WSnip.png" && std::filesystem::exists(path),
@@ -196,6 +226,8 @@ void verify(HWND host) {
     require(await([] { return !has_path(); }), "Leaving the console removes path text");
     require(clipboard.snapshot(host, ticket) == source && std::filesystem::exists(path), "Keep the original receipt and previously delivered path");
     require(copy_text(host, L"replacement clipboard content"), "Copy new content from outside the screenshot clipboard");
+    require(!clipboard.paste(host) && !clipboard.snapshot(host, ticket),
+            "A text replacement wins even before the clipboard listener is pumped");
     require(await([&] { return !std::filesystem::exists(path); }), "Delete the PNG when clipboard ownership changes");
     focus(terminal);
     pump();
@@ -209,7 +241,13 @@ void verify(HWND host) {
     clipboard.set_adaptive(false);
     CloseClipboard();
     require(await([] { return !has_path(); }), "Retry a format change after another window releases the clipboard");
-    require(clipboard.copy(host, source) && !has_path(), "Respect the disabled setting in a terminal");
+    require(clipboard.copy(host, source, &ticket) && !has_path(), "Respect the disabled setting in a terminal");
+    require(clipboard.paste(host) == pinned, "The existing pin outlives a clipboard change");
+    require(copy_image(host, Image(31, 17, 0xff7acc33u)), "Replace a pending offer with a new image");
+    const auto replacement = clipboard.paste(host);
+    require(replacement && replacement != source && replacement->bounds() == Rect{0, 0, 31, 17} &&
+            replacement->row(0)[0] == 0xff7acc33u && !clipboard.snapshot(host, ticket),
+            "Read a replacement from Windows while the previous receipt expires");
     focus(host);
     require(clipboard.copy(host, source, nullptr, CaptureClipboard::Copy::WithPath) && has_path(),
             "Explicit path copy works outside a terminal even when adaptation is off");
@@ -232,6 +270,9 @@ void verify(HWND host) {
             "Decode the current eager image by its receipt");
     require(copy_image(host, *source) && !eager.snapshot(host, first) && decoded->row(0)[0] == 0xffaa3388u,
             "A replacement invalidates the receipt and leaves the prior snapshot intact");
+    const auto pasted = eager.paste(host);
+    require(pasted && pasted != source && std::ranges::equal(pasted->pixels(), source->pixels()),
+            "Paste reads the latest external PNG without a live offer");
     eager.close(host);
 }
 } // namespace

@@ -13,11 +13,14 @@ namespace wsnip::win {
 
 inline constexpr UINT collage_closed = WM_APP + 42;
 
+class CaptureClipboard;
+
 class CollageStudio {
 public:
     using Pin = std::function<bool(Image)>;
 
-    CollageStudio(HWND host, Preferences& preferences, std::vector<CollageSource> sources, Pin pin);
+    CollageStudio(HWND host, Preferences& preferences, CaptureClipboard& clipboard,
+                  std::vector<CollageSource> sources, Pin pin);
     ~CollageStudio();
     bool open();
     void focus();
@@ -91,6 +94,7 @@ private:
 
     HWND host_;
     Preferences& preferences_;
+    CaptureClipboard& clipboard_;
     Pin pin_;
     HWND window_{};
     HWND canvas_{};

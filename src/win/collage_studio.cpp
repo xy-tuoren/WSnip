@@ -1,4 +1,5 @@
 #include "win/collage_studio.hpp"
+#include "win/image_clipboard.hpp"
 #include "win/messages.hpp"
 
 #include "win/screen.hpp"
@@ -28,8 +29,9 @@ void place(HWND window, int x, int y, int width, int height) {
 }
 } // namespace
 
-CollageStudio::CollageStudio(HWND host, Preferences& preferences, std::vector<CollageSource> sources, Pin pin)
-    : host_(host), preferences_(preferences), pin_(std::move(pin)), sources_(std::move(sources)) {
+CollageStudio::CollageStudio(HWND host, Preferences& preferences, CaptureClipboard& clipboard,
+                             std::vector<CollageSource> sources, Pin pin)
+    : host_(host), preferences_(preferences), clipboard_(clipboard), pin_(std::move(pin)), sources_(std::move(sources)) {
     decoration_.chinese = preferences_.chinese();
     custom_colors_.fill(RGB(255, 255, 255));
 }
@@ -414,9 +416,9 @@ void CollageStudio::paste_sources() {
     if (!can_add_sources()) return;
     const auto files = clipboard_files(window_, max_collage_items + 1);
     if (!files.empty()) { add_files(files); return; }
-    auto image = paste_image(window_);
-    if (image.empty()) { status(L"剪贴板中没有图片", L"There is no image on the clipboard"); return; }
-    append_sources({CollageSource{preferences_.label(L"剪贴板图片", L"Clipboard image"), {}, std::make_shared<const Image>(std::move(image))}});
+    auto image = clipboard_.paste(window_);
+    if (!image) { status(L"剪贴板中没有图片", L"There is no image on the clipboard"); return; }
+    append_sources({CollageSource{preferences_.label(L"剪贴板图片", L"Clipboard image"), {}, std::move(image)}});
 }
 
 void CollageStudio::read_options(Control changed) {

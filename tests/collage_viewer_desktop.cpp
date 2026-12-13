@@ -182,11 +182,12 @@ void through_shelf(Preferences& prefs, const std::filesystem::path& folder, std:
     const auto host = CreateWindowW(L"STATIC", L"WSnip test host", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     check(host != nullptr, "Create test host");
     struct Destroy { HWND w; ~Destroy(){ DestroyWindow(w); } } destroy{host};
-    Fixture f;
     CaptureClipboard clipboard;
+    Fixture f;
     Shelf shelf(host, history, clipboard, prefs, {}, [&](std::vector<CollageSource> sources) {
         for (const auto& source : sources) order.push_back(source.file.filename().wstring());
-        f.studio = std::make_unique<CollageStudio>(host, prefs, std::move(sources), [&](Image value) { f.pinned = std::move(value); return true; });
+        f.studio = std::make_unique<CollageStudio>(host, prefs, clipboard, std::move(sources),
+            [&](Image value) { f.pinned = std::move(value); return true; });
         return f.studio->open();
     }, {});
     check(shelf.open(true, false), "Open capture shelf");

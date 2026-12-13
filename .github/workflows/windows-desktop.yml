@@ -1,4 +1,4 @@
-name: Windows 11 x64 150 percent detached bitmaps and PNG export
+name: Windows 11 x64 150 percent detached bitmaps, PNG export and local paste
 on:
   workflow_dispatch:
     inputs:
