@@ -1,4 +1,5 @@
 #include "win/shelf_items.hpp"
+#include "win/clipboard_memory.hpp"
 #include "win/file_clipboard.hpp"
 
 #include <shlobj.h>
@@ -76,23 +77,11 @@ void prepend(std::vector<ShelfAttachment>& items, ShelfAttachment item) {
     if (items.size() > ShelfItems::capacity) items.pop_back();
 }
 
-struct Clipboard {
-    explicit Clipboard(HWND owner) : open(OpenClipboard(owner) != FALSE) {}
-    ~Clipboard() { if (open) CloseClipboard(); }
-    bool open;
-};
-
 bool copy_bytes(HWND owner, UINT format, std::span<const std::byte> bytes) {
-    const auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes.size());
+    auto memory = clipboard_memory(bytes.data(), bytes.size());
     if (!memory) return false;
-    const auto data = GlobalLock(memory);
-    if (!data) { GlobalFree(memory); return false; }
-    std::memcpy(data, bytes.data(), bytes.size());
-    GlobalUnlock(memory);
-    const Clipboard clipboard(owner);
-    if (clipboard.open && EmptyClipboard() && SetClipboardData(format, memory)) return true;
-    GlobalFree(memory);
-    return false;
+    const OpenedClipboard clipboard(owner, OpenedClipboard::Access::Write);
+    return clipboard.open && EmptyClipboard() && publish_clipboard_format(format, memory);
 }
 
 } // namespace
@@ -264,14 +253,14 @@ std::vector<std::filesystem::path> dropped_files(HDROP drop, size_t maximum) {
 }
 
 std::vector<std::filesystem::path> clipboard_files(HWND owner, size_t maximum) {
-    const Clipboard clipboard(owner);
+    const OpenedClipboard clipboard(owner, OpenedClipboard::Access::Read);
     if (!clipboard.open) return {};
     const auto drop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
     return drop ? dropped_files(drop, maximum) : std::vector<std::filesystem::path>{};
 }
 
 std::wstring clipboard_text(HWND owner) {
-    const Clipboard clipboard(owner);
+    const OpenedClipboard clipboard(owner, OpenedClipboard::Access::Read);
     if (!clipboard.open) return {};
     const auto handle = GetClipboardData(CF_UNICODETEXT);
     if (!handle) return {};

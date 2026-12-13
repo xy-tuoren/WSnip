@@ -540,14 +540,14 @@ bool copy_image(HWND owner, const Image& image) {
     if (!dib) return false;
     const auto png_format = RegisterClipboardFormatW(L"PNG");
     auto png = png_format ? render_clipboard_png(image) : ClipboardPng{};
-    OpenedClipboard clipboard(owner);
+    OpenedClipboard clipboard(owner, OpenedClipboard::Access::Write);
     if (!clipboard.open || !EmptyClipboard() || !publish_clipboard_format(CF_DIBV5, dib)) return false;
     if (png.memory) publish_clipboard_format(png_format, png.memory);
     return true;
 }
 
 Image paste_image(HWND owner) {
-    OpenedClipboard clipboard(owner);
+    OpenedClipboard clipboard(owner, OpenedClipboard::Access::Read);
     if (!clipboard.open) return {};
     const auto format = RegisterClipboardFormatW(L"PNG");
     auto image = format ? decode_clipboard_png(format) : Image{};

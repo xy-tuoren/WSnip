@@ -257,7 +257,19 @@ bool CaptureClipboard::copy(HWND owner, std::shared_ptr<const Image> image, uint
     GetWindowThreadProcessId(foreground, &process);
     const bool with_path = forced || (adaptive_ && clipboard_target(foreground, process) == ClipboardTarget::Terminal);
     ComPtr<IDataObject> offer;
-    if (listening_ && SUCCEEDED(make_offer(image, with_path, offer)) && SUCCEEDED(OleSetClipboard(offer.Get()))) {
+    HRESULT status = E_FAIL;
+    if (listening_ && SUCCEEDED(make_offer(image, with_path, offer))) {
+        const auto revision = GetClipboardSequenceNumber();
+        status = OleSetClipboard(offer.Get());
+        if (status == CLIPBRD_E_CANT_OPEN) {
+            const ClipboardRetry retry;
+            do {
+                if (!retry.pause() || !ClipboardRetry::unchanged(revision)) return false;
+                status = OleSetClipboard(offer.Get());
+            } while (status == CLIPBRD_E_CANT_OPEN);
+        }
+    }
+    if (SUCCEEDED(status)) {
         stop_watching();
         retire_offer(current_.Get());
         current_ = std::move(offer);

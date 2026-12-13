@@ -3,9 +3,11 @@
 
 #include <chrono>
 #include <cstdio>
+#include <semaphore>
 #include <string_view>
 #include <shlobj.h>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 using namespace wsnip;
@@ -196,8 +198,46 @@ void same_process_paste(HWND host) {
                 Millis(obtained - start).count(), Millis(decoded - obtained).count());
 }
 
+void clipboard_contention(HWND host) {
+    require(copy_text(host, L"initial"), "Prepare a clipboard contention test");
+    const auto contend = [&](bool release_early, auto action) {
+        std::binary_semaphore ready{0}, begin{0}, done{0};
+        bool locked = false;
+        std::jthread reader([&] {
+            const auto deadline = GetTickCount64() + 300;
+            do {
+                if (OpenClipboard(nullptr)) { locked = true; break; }
+                Sleep(5);
+            } while (GetTickCount64() < deadline);
+            ready.release();
+            if (!locked) return;
+            begin.acquire();
+            if (release_early) Sleep(10);
+            else (void)done.try_acquire_for(std::chrono::seconds(2));
+            CloseClipboard();
+        });
+        ready.acquire();
+        require(locked, "Lock the clipboard from a separate reader");
+        begin.release();
+        const bool ok = action();
+        done.release();
+        return ok;
+    };
+    require(contend(true, [&] { return copy_text(host, L"after reader"); }),
+            "Publish when the other reader releases its brief lock");
+    require(contend(true, [&] { return clipboard_text(host) == L"after reader"; }),
+            "Read the clipboard after a short lock");
+    require(!contend(false, [&] { return copy_text(host, L"blocked"); }) && clipboard_text(host) == L"after reader",
+            "A busy clipboard fails without emptying existing data");
+    const auto pixels = std::make_shared<const Image>(31, 23, 0xff315f81u);
+    require(contend(true, [&] { return clipboard.copy(host, pixels); }) && clipboard.paste(host) == pixels,
+            "A short read lock must not force an eager copy of the screenshot");
+    std::puts("Clipboard contention: brief read/write locks, retained lock and delayed image passed");
+}
+
 void verify(HWND host) {
     focus(host);
+    clipboard_contention(host);
     same_process_paste(host);
     Image frame(47, 32, 0xff4477aau);
     frame.row(0)[0] = 0;
