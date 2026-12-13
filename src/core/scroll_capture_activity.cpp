@@ -255,6 +255,85 @@ bool ScrollStitcher::mixed_scroll_positions(const Image& frame, Rect selected) c
     return false;
 }
 
+// A small tile can refresh before its neighbours without splitting an
+// entire edge. Only revisit the strip exposed two steps ago, while the
+// original read and two independent overlapping views are still available.
+void ScrollStitcher::repair_shifted_tile(const Image& latest, Rect crop) {
+    if (!undo_context_ || undo_.size() < 3 || fixed_.top || fixed_.bottom || fragment_ ||
+        !corner_notice_.empty() || !floating_overlays_.empty() || !obscured_.empty() ||
+        width_ < 96 || height_ < 96 || !context_) return;
+    const auto& a = *undo_context_;
+    const auto& b = *context_;
+    const int first = b.position - a.position, total = position_ - a.position;
+    const bool down = first > 0;
+    if (!first || (down ? total <= first : total >= first) || crop != a.selection || crop != b.selection ||
+        a.image.bounds() != latest.bounds() || b.image.bounds() != latest.bounds()) return;
+    const auto endpoint = [down](Span span) { return down ? span.last : span.first; };
+    const size_t n = undo_.size();
+    if (endpoint(span_) != position_ || endpoint(undo_[n - 1].span) != b.position ||
+        endpoint(undo_[n - 2].span) != a.position) return;
+    const int before = endpoint(undo_[n - 3].span);
+    const int length = down ? a.position - before : before - a.position;
+    if (length < 4 || length + std::abs(total) > height_ - 48) return;
+    const int start = down ? height_ - length : 0;
+    const auto line = [&](const Image& frame, int y) { return frame.row(crop.top + y); };
+    const auto old = [&](int y) { return line(a.image, y); };
+    const auto clean = [&](int y) { return line(b.image, y - first); };
+    const auto bytes = static_cast<size_t>(width_) * sizeof(uint32_t);
+    const int edge = down ? height_ - std::min(length, 3) : 0;
+    if (!std::memcmp(old(edge), clean(edge), 3 * bytes)) return;
+
+    // Exclude any saved illustration, menu, or scrollbar repairs. Both
+    // later views must independently agree on every shared pixel.
+    const auto strip = strips_.find(a.position + start);
+    if (strip == strips_.end() || strip->second.height() != length ||
+        !std::equal(strip->second.pixels().begin(), strip->second.pixels().end(), old(start))) return;
+    const auto insets = panels_.repair_insets(width_, a.position, a.position + height_);
+    if (insets.left || insets.right) return;
+    const int top = std::max(0, total), bottom = height_ + std::min(0, total);
+    const int unchanged = down ? top : length;
+    if (std::memcmp(clean(top), line(latest, top - total), (bottom - top) * bytes) ||
+        std::memcmp(old(unchanged), clean(unchanged), (bottom - top - length) * bytes)) return;
+
+    Rect tile{width_, height_, 0, 0};
+    int changed = 0;
+    for (int y = start; y < start + length; ++y) {
+        const auto* original = old(y);
+        const auto* newer = clean(y);
+        if (!std::memcmp(original, newer, bytes)) continue;
+        for (int x = 0; x < width_; ++x) if (original[x] != newer[x]) {
+            tile.left = std::min(tile.left, x);
+            tile.right = std::max(tile.right, x + 1);
+            tile.top = std::min(tile.top, y);
+            tile.bottom = y + 1;
+            ++changed;
+        }
+    }
+    if (changed < 12 || tile.left < 4 || tile.right > scroll_detail::scrollbar_start(width_) ||
+        tile.width() < 4 || tile.height() < 4 || tile.width() > std::min(96, width_ / 4) ||
+        tile.height() > std::min(64, height_ / 4)) return;
+    // A blinking caret or a new graphic is insufficient. Require exactly
+    // one other translation of the entire rectangle, including its paper.
+    bool found = false;
+    for (int dy = -32; dy <= 32; ++dy) {
+        if (!dy || tile.top + dy < std::max(first, total) ||
+            tile.bottom + dy > height_ + std::min(first, total)) continue;
+        int y = tile.top;
+        for (; y < tile.bottom; ++y) {
+            const auto* drawn = old(y) + tile.left;
+            const auto* source = clean(y + dy) + tile.left;
+            if (!std::equal(drawn, drawn + tile.width(), source) ||
+                !std::equal(drawn, drawn + tile.width(), line(latest, y + dy - total) + tile.left)) break;
+        }
+        if (y != tile.bottom) continue;
+        if (found) return;
+        found = true;
+    }
+    if (!found) return;
+    for (int y = tile.top; y < tile.bottom; ++y)
+        std::copy_n(clean(y) + tile.left, tile.width(), strip->second.row(y - start) + tile.left);
+}
+
 // A desktop read can present an excluded outline or one side of
 // the viewport before the rest. Request a fresh read before committing.
 bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected) const {

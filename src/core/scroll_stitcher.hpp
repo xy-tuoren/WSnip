@@ -155,6 +155,7 @@ private:
                                                   const std::optional<scroll_detail::Match>& normal);
     ScrollStep ingest_view(Image pixels, bool whole);
     bool repair_delayed_edge(Image& capture, Image& pixels, Rect selected);
+    void repair_shifted_tile(const Image& latest, Rect crop);
     std::optional<int> continued_motion(const Image& pixels, const Image* capture, Rect alignment) const;
     std::optional<scroll_detail::ContextBarTravel> check_context(
         const Frame& current, ContextProbe& probe, const std::optional<scroll_detail::Match>& next,

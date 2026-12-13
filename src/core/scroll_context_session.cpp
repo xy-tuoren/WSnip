@@ -504,6 +504,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
             initial_edge_.reset();
         }
         if (step == ScrollStep::Extended) {
+            if (same_geometry && prior_aligned && !travel) repair_shifted_tile(capture, selected);
             // The next overshoot strip would replace the undo viewport at the original edge.
             // Keep it until this gesture settles so a clean return can verify the same rows.
             if (edge_push_ && !edge_push_->return_context && undo_context_ && undo_context_->position == edge_push_->extent)

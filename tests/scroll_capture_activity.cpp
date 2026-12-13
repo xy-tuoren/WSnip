@@ -397,6 +397,55 @@ void delayed_side_after_takeover() {
     }
 }
 
+void shifted_edge_tile() {
+    const auto page = scroll_fixture::article(560, 711, 9876);
+    constexpr Rect crop{0, 16, 220, 304};
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool reverse : {false, true}) {
+        const auto orient = [=](Image image) {
+            if (reverse) {
+                for (int y = 0; y < image.height() / 2; ++y)
+                    std::swap_ranges(image.row(y), image.row(y) + image.width(), image.row(image.height() - 1 - y));
+            }
+            return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+        };
+        const auto selection = scroll_axes(crop, axis);
+        const auto view = [&](int pos) { return page.crop({150, pos, 370, pos + 320}); };
+        for (int prior : {220, 245, 251}) for (int shift : {1, -16, 0}) {
+            ScrollStitcher stitch(axis);
+            const auto feed = [&](Image image) { stitch.observe_capture(orient(std::move(image)), selection, true); };
+            for (int pos : {0, 84, 164, 202, prior}) feed(view(pos));
+            // The rest of the desktop has refreshed, including the entire
+            // outline. Only this small block is one composition away.
+            auto partial = view(260);
+            auto alt = view(260 + shift);
+            if (!shift) std::fill(alt.pixels().begin(), alt.pixels().end(), 0xff3069a4);
+            const auto copy_tile = [&](Image& out, int top) {
+                for (int y = 295; y < 304; ++y) std::copy_n(alt.row(y) + 180, 18, out.row(y + top) + 180);
+            };
+            copy_tile(partial, 0);
+            feed(std::move(partial));
+            feed(view(275));
+            auto pending = page.crop({150, 16, 370, 275 + crop.bottom});
+            copy_tile(pending, 260 - crop.top);
+            check(same(stitch.finish(), orient(std::move(pending))), "a single later view cannot replace a block");
+            feed(view(311));
+            if (shift) {
+                check(stitch.undo() && stitch.undo() && same(stitch.finish(),
+                      orient(page.crop({150, 16, 370, 260 + crop.bottom}))),
+                      "undo restores the confirmed article without resurrecting the shifted block");
+                for (int pos : {275, 311}) feed(view(pos));
+            }
+            for (int pos : {341, 371, 391, 211, 223}) feed(view(pos));
+            auto expected = page.crop({150, 16, 370, 391 + crop.bottom});
+            if (!shift) copy_tile(expected, 260 - crop.top);
+            const auto result = orient(std::move(expected));
+            check(stitch.position() == (reverse ? -223 : 223) && same(stitch.finish(), result),
+                  shift ? "restore a shifted edge block before keyboard takeover" : "preserve an unrelated graphic");
+            check(same(stitch.preview(900, 900).image, result), "preview and export agree after a partial refresh");
+        }
+    }
+}
+
 void delayed_outline() {
     // A scrolling capture must not clip new rows to a stale
     // rectangle. Give the sampler a fresh read only when it asks for one.
@@ -565,6 +614,7 @@ void verify_scroll_capture_activity() {
     partial_composition();
     delayed_outline();
     delayed_side_after_takeover();
+    shifted_edge_tile();
     recovered_page_edge();
     stationary_reflow();
     whole_view_edge_animation();
