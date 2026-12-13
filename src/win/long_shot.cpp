@@ -574,6 +574,9 @@ LRESULT CALLBACK LongShot::watch_wheel(int code, WPARAM event, LPARAM data) {
         const auto& mouse = *reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
         const bool horizontal = event == WM_MOUSEHWHEEL;
         const int delta = GET_WHEEL_DELTA_WPARAM(mouse.mouseData);
+        if (mouse.dwExtraInfo == automatic_wheel_tag && owner->auto_pilot_ &&
+            horizontal == (owner->axis_ == ScrollAxis::Horizontal))
+            owner->auto_pilot_->observed_wheel(horizontal ? delta : -delta);
         if (delta && mouse.dwExtraInfo != automatic_wheel_tag && owner->source_window_) {
             const auto target = WindowFromPoint(mouse.pt);
             if (GetAncestor(target, GA_ROOT) == owner->source_window_ || GetAncestor(target, GA_ROOTOWNER) == owner->source_window_) {
@@ -675,6 +678,7 @@ void LongShot::auto_scroll() {
     input.mi.dwFlags = vertical ? MOUSEEVENTF_WHEEL : MOUSEEVENTF_HWHEEL;
     input.mi.dwExtraInfo = automatic_wheel_tag;
     input.mi.mouseData = static_cast<DWORD>(vertical ? -delta : delta);
+    auto_pilot_->expect_wheel(delta);
     if (SendInput(1, &input, sizeof(input)) == 1) {
         last_auto_wheel_ = GetTickCount64();
     } else {

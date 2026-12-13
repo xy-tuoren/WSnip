@@ -73,6 +73,8 @@ void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::option
     if (end_ != AutoScrollEnd::None) return;
     if (lost) {
         reverse_.reset();
+        pending_wheel_ = 0;
+        unobserved_reverse_ = false;
         if (!lost_) { lost_ = true; settle(now); }
         return;
     }
@@ -82,8 +84,16 @@ void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::option
             forward_edge_ = position > position_ ? ScrollEdge::End : ScrollEdge::Start;
             // Arm only on a proven step in the requested direction. The
             // initial inverted probe and deliberate recovery are exempt.
-            if (*forward_edge_ == target_) reverse_ = 0;
-            else if (reverse_) *reverse_ += static_cast<int64_t>(position) - position_;
+            if (*forward_edge_ == target_) {
+                reverse_ = 0;
+                unobserved_reverse_ = false;
+            } else if (reverse_) {
+                *reverse_ += static_cast<int64_t>(position) - position_;
+                // A missing hook can mean an external back wheel was
+                // combined with our forward command. The confirmed
+                // reversal then takes precedence over rebound tolerance.
+                unobserved_reverse_ |= pending_wheel_ != 0;
+            }
             // Continuing through captured pixels may not extend the image for several steps.
             if (!direction_confirmed_) {
                 direction_confirmed_ = true;
@@ -93,6 +103,7 @@ void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::option
                 }
             }
         }
+        pending_wheel_ = 0;
         position_ = position;
         last_motion_ = now;
         moved_ = ever_moved_ = true;
@@ -111,7 +122,7 @@ void ScrollAutoPilot::observe(uint64_t now, int position, bool lost, std::option
 }
 
 int64_t ScrollAutoPilot::yield_movement() const {
-    return reverse_ && std::abs(*reverse_) > viewport_ / 3 ? *reverse_ : 0;
+    return reverse_ && (unobserved_reverse_ || std::abs(*reverse_) > viewport_ / 3) ? *reverse_ : 0;
 }
 
 int ScrollAutoPilot::next(uint64_t now, bool sampled) {
@@ -119,7 +130,7 @@ int ScrollAutoPilot::next(uint64_t now, bool sampled) {
     // The preview may be delayed by capture or rendering. Elapsed time alone
     // must not turn a fractional probe into a whole detent or mark an edge.
     // Let a calibrated forward burst keep its normal wheel cadence.
-    if (!sampled && phase_ != Phase::Forward) return 0;
+    if (!sampled && (pending_wheel_ || phase_ != Phase::Forward)) return 0;
     switch (phase_) {
     case Phase::Settle: {
         const auto elapsed = now - since_;

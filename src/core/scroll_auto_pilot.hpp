@@ -41,6 +41,10 @@ public:
     // Only a frame sampled after the latest wheel can close a step.
     // A checked, stationary frame counts even when it needs no new preview.
     int next(uint64_t now, bool sampled = true);
+    // Bracket a tagged injection. Windows can deliver its hook inside
+    // SendInput, later, or omit it when two wheel commands coalesce.
+    void expect_wheel(int units) { pending_wheel_ = units; }
+    void observed_wheel(int units) { if (units == pending_wheel_) pending_wheel_ = 0; }
     // Signed travel of a sustained manual reversal, or zero while Auto
     // can still account for the movement itself.
     int64_t yield_movement() const;
@@ -67,6 +71,8 @@ private:
     uint64_t since_{}, last_motion_{};
     std::optional<ScrollEdge> forward_edge_;
     std::optional<int64_t> reverse_;
+    int pending_wheel_{};
+    bool unobserved_reverse_{};
     bool reversed_{}, direction_confirmed_{};
     bool moved_{}, ever_moved_{}, lost_{}, whole_detents_{}, quiet_observed_{};
 };

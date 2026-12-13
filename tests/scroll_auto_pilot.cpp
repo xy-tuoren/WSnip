@@ -75,6 +75,45 @@ void yield_on_reverse() {
     }
 }
 
+void coalesced_wheels() {
+    for (int sign : {1, -1}) for (bool inverted : {false, true}) {
+        const auto target = sign > 0 ? ScrollEdge::End : ScrollEdge::Start;
+        ScrollAutoPilot pilot(288, 96, 460 * sign, inverted, 1, target);
+        const int probe = pilot.next(0);
+        pilot.expect_wheel(probe);
+        pilot.observed_wheel(probe);
+        pilot.observe(32, 480 * sign, false);
+        expect(!pilot.next(400), "allow an initial stationary sample");
+        const int forward = pilot.next(432);
+        expect(forward * sign * (inverted ? -1 : 1) > 0, "continue in the calibrated direction");
+        pilot.expect_wheel(forward);
+        auto normal = pilot, delayed = pilot, still = pilot;
+        normal.observed_wheel(forward);
+        normal.observe(480, 433 * sign, false);
+        expect(!normal.yield_movement(), "an observed small rebound is still permitted");
+
+        // An untagged -60 and a tagged +13 reached the original window
+        // as one tagged -47. Neither low-level callback was delivered.
+        expect(!pilot.next(464, false), "wait for a sample after a missing wheel notification");
+        pilot.observe(480, 433 * sign, false);
+        expect(pilot.yield_movement() == -47 * sign && !pilot.next(512),
+               "a verified reverse displacement takes priority when the hook was missed");
+        auto merged = delayed;
+        merged.observed_wheel(-47 * sign);
+        merged.observe(480, 433 * sign, false);
+        expect(merged.yield_movement() == -47 * sign, "a different delta cannot acknowledge the command");
+        expect(!delayed.next(464, false), "no second pending injection");
+        delayed.observed_wheel(forward);
+        expect(delayed.next(496, false) != 0, "normal cadence resumes after a delayed callback");
+        still.observe(464, 480 * sign, false);
+        expect(!still.yield_movement() && still.next(496, true) != 0, "a sampled stationary page can still advance");
+        auto first = ScrollAutoPilot(288, 96, 0, false, 1, target);
+        first.expect_wheel(first.next(0));
+        first.observe(32, -47 * sign, false);
+        expect(first.reversed() && !first.yield_movement(), "calibrate a missed first probe without handing off");
+    }
+}
+
 enum class Page { Smooth, Detents, Delayed, Still };
 void replay(Page page) {
     constexpr int viewport = 224, bottom = 1537;
@@ -346,6 +385,7 @@ void verify_scroll_auto_pilot() {
     wheel_direction();
     manual_direction();
     yield_on_reverse();
+    coalesced_wheels();
     delayed_captures();
     late_settling_frames();
     bounded_recovery();
