@@ -9,6 +9,7 @@
 #include "scroll_gutter_fixture.hpp"
 #include "scroll_reflow_fixture.hpp"
 #include "scroll_rebound_fixture.hpp"
+#include "scroll_repaint_fixture.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
 
 #include <array>
@@ -63,7 +64,7 @@ struct Article {
     bool finished{}, directories{}, borderless{}, tiled{}, dismiss_on_click{}, page_ends{};
     int page_keys{};
     bool rebound_enabled{};
-    size_t rebound_frame{};
+    size_t rebound_frame{}, repeat_frame{};
 
     WheelPage wheel{WheelPage::Off};
     bool horizontal{}, jumped{}, awaiting_reverse{};
@@ -138,6 +139,10 @@ struct Article {
         if (article && msg == long_shot_done) { article->finished = true; return 0; }
         if (article && msg == WM_TIMER && wp == rebound_timer) {
             if (article->rebound_frame >= rebound_offsets.size()) return 0;
+            if (article->repeat_frame && article->repeat_frame == article->rebound_frame) {
+                article->repeat_frame = 0;
+                return 0;
+            }
             const auto offset = rebound_offsets[article->rebound_frame++];
             article->position = article->scroll_end + offset;
             if (!offset) KillTimer(hwnd, rebound_timer);
@@ -684,6 +689,68 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     std::printf("page edge %d: %d x %d, zero differing pixels\n", static_cast<int>(mode), width, result.height());
 }
 
+void run_short_repaint(HWND window, Article& article, Point origin, bool on_last) {
+    const scroll_fixture::RepaintPage page;
+    const auto crop = page.crop, selected = crop.offset(origin.x, origin.y);
+    bool late = true;
+    article = {};
+    article.position = 0;
+    article.wheel = WheelPage::Smooth;
+    article.scroll_end = page.end;
+    article.custom_frame = [&](int pos) {
+        if (late && pos == 255) {
+            const Rect patch = on_last ? Rect{0, crop.bottom - 1, width, crop.bottom} : Rect{0, crop.top, 12, crop.bottom};
+            return page.delayed(pos, on_last ? 5 : 15, patch);
+        }
+        if (late && pos == 260) return page.outline(pos, pos + 5, on_last ? 6 : 0);
+        if (late && pos == (on_last ? page.end : page.end - 15))
+            return page.delayed(pos, 15, {0, page.bottom - 8, width, page.bottom});
+        return page.frame(pos);
+    };
+    struct Reset { Article& article; ~Reset() { article.custom_frame = {}; } } reset{article};
+    point_at_article(window, selected);
+    repaint(window);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, selected, prefs);
+    open_capture(shot);
+    const auto aligned = [&](int target) {
+        require(await([&] { return shot.viewport_position() == target; }, 2200),
+                "the preview reaches the clean position before the next short scroll");
+    };
+    for (int pos : {60, 120, 180, 225, 240}) {
+        move_to(window, article, pos, selected);
+        aligned(pos);
+    }
+    move_to(window, article, 255, selected);
+    require(shot.viewport_position() == 240, "the mixed crop keeps the preceding verified position");
+    late = false;
+    repaint(window);
+    aligned(255);
+    late = true;
+    move_to(window, article, 260, selected);
+    require(shot.viewport_position() == 255, "a newer outline cannot replace the last coherent view");
+    late = false;
+    repaint(window);
+    aligned(260);
+    late = true;
+    for (int pos : {270, 285, page.end}) {
+        move_to(window, article, pos, selected);
+        aligned(pos);
+    }
+    late = false;
+    repaint(window);
+    user_wheel(false, WHEEL_DELTA);
+    require(await([&] { return status_starts_with(shot.window(), L"End of page · "); }, 2200),
+            "confirm the physical end after the last repaint");
+    const auto result = pin(shot, article, selected);
+    const auto expected = page.expected();
+    require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
+            "neither the delayed edge nor the fixed footer appears in the short crop");
+    std::printf("84 px crop, delayed %s and footer: %d x %d, zero differing pixels\n",
+                on_last ? "last row" : "left columns", result.width(), result.height());
+}
+
 bool frame_contains_center(HWND frame, Point center) {
     const auto mask = CreateRectRgn(0, 0, 0, 0);
     POINT point{center.x, center.y};
@@ -826,7 +893,7 @@ void run_late_footer(HWND window, Article& article, Point corner, bool menus, Fo
                 undo_dismissal ? "restored" : closed ? "closed" : "dismissed", result.width(), result.height());
 }
 
-void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, bool early) {
+void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, bool early, bool split = false) {
     constexpr int end = 512;
     scroll_fixture::LateFooterPage page{true, menus};
     std::fill(page.page.row(end + page.edge), page.page.row(end + page.h + 32), page.paper);
@@ -834,7 +901,15 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     article.position = 0;
     article.wheel = WheelPage::Smooth;
     article.scroll_end = end;
-    article.custom_frame = [&](int pos) { return page.frame(pos, pos >= page.first); };
+    if (split) article.repeat_frame = early ? 1 : 3; // Hold a partial refresh through a second compositor read.
+    article.custom_frame = [&](int pos) {
+        auto current = page.frame(pos, pos >= page.first);
+        if (split && pos == (early ? 520 : 544)) {
+            const auto next = page.frame(early ? 532 : 538, true);
+            std::copy_n(next.row(0), (early ? 219 : 200) * width + 57, current.row(0));
+        }
+        return current;
+    };
     const auto selection = Rect{0, 0, width, height}.offset(corner.x, corner.y);
     point_at_article(window, selection);
     repaint(window);
@@ -863,7 +938,7 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
             "the whole-window export waits for the last rebound frame");
     require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
             "no pull-past rows or duplicate menus in a whole-window export");
-    std::printf("Whole rebound %s %s: %d x %d, zero differing pixels\n", menus ? "with directories" : "alone",
+    std::printf("Whole rebound %s%s %s: %d x %d, zero differing pixels\n", split ? "split scan " : "", menus ? "with directories" : "alone",
                 early ? "early export" : "settled", result.width(), result.height());
 }
 
@@ -1622,6 +1697,9 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--initial-edge") {
             for (bool top : {true, false}) for (bool short_band : {true, false})
                 run_initial_edge(window, article, {x, y}, top, short_band);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--short-repaint") {
+            for (bool on_last : {false, true}) run_short_repaint(window, article, {x, y}, on_last);
+            for (bool early : {false, true}) run_whole_rebound(window, article, {x, y}, false, early, true);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
             for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted,
                                     PageEnd::Rebound, PageEnd::EarlyRebound, PageEnd::Continuous})

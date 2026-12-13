@@ -1,7 +1,9 @@
 #include "core/scroll_stitcher.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <utility>
 
 namespace wsnip {
@@ -24,6 +26,124 @@ bool matches(const Image& reference, const Image& live, Rect area, Point shift, 
                                static_cast<size_t>(area.width()) * sizeof(uint32_t))) return false;
     }
     return true;
+}
+
+// A unique translation of a narrow probe rules out all other
+// translations of the band. When the probe is ambiguous, widen it.
+// Callers verify the entire band before rejecting a capture.
+template<class Align>
+std::optional<int> candidate_offset(Rect band, int reach, const Align& aligned) {
+    const int x = band.left + band.width() / 2;
+    const Rect seed{x - 8, band.top, x + 8, band.bottom};
+    for (const Rect area : {seed, band}) {
+        std::optional<int> distance;
+        bool ambiguous = false;
+        for (int dy = -reach; dy <= reach; ++dy) {
+            if (!aligned(area, dy)) continue;
+            if (distance) { ambiguous = true; break; }
+            distance = dy;
+        }
+        if (!ambiguous) return distance;
+    }
+    return {};
+}
+
+// While the desktop is repainting, the top of a scan can already
+// show the next view. A single discontinuity can look like a failed
+// rebound, even when both positions are still close to the last one.
+// Work in screen rows here, including for horizontal scrolling.
+bool split_scan(const Image& prior, const Image& live, Rect article, ScrollAxis axis) {
+    if (article.width() < 96 || article.height() < 144 || intersect(prior.bounds(), article) != article) return false;
+    const bool horizontal = axis == ScrollAxis::Horizontal;
+    const int reach = std::min(64, article.height() / 5);
+    article.top += reach;
+    article.bottom -= reach;
+    auto scan = scroll_axes(article, axis);
+    const int side = scan.width() / 5, depth = std::min(40, scan.height() / 4);
+    scan.left += side;
+    scan.right -= side;
+    const auto aligned = [&](Rect area, int dy) {
+        return matches(prior, live, area, horizontal ? Point{dy, 0} : Point{0, dy}, horizontal);
+    };
+    const Rect head{scan.left, scan.top, scan.right, scan.top + depth};
+    const Rect tail{scan.left, scan.bottom - depth, scan.right, scan.bottom};
+    // One stationary region can be a real sticky header or split
+    // pane. Only two independently moving views can veto a frame.
+    const auto first = candidate_offset(head, reach, aligned);
+    if (!first || !*first) return false;
+    const auto last = candidate_offset(tail, reach, aligned);
+    if (!last || !*last || *last == *first || !aligned(head, *first) || !aligned(tail, *last)) return false;
+    // Require both translations to explain the entire shared strip.
+    // The scan can change mid-row, but a second transition or a
+    // conflicting block is not evidence of a partial presentation.
+    int y = head.bottom;
+    while (y < tail.top && aligned({scan.left, y, scan.right, y + 1}, *first)) ++y;
+    return y + 1 >= tail.top || aligned({scan.left, y + 1, scan.right, tail.top}, *last);
+}
+
+// A shallow selection can contain fewer moving rows than a vertical
+// probe needs. Look for an exact translation of the center, then test
+// whether the outer strips belong to a different view.
+// The search stays inside the previously verified moving article.
+bool split_crop(const scroll_detail::ContextSample& previous, const scroll_detail::ContextSample& earlier,
+                const Image& live, ScrollAxis axis) {
+    const Rect box = previous.selection, body = previous.edge_body;
+    const int w = box.width(), h = box.height(), step = previous.position - earlier.position;
+    if (h < 48 || w < 64 || !step || body.left || body.right != w ||
+        intersect(body, previous.image.bounds()) != body ||
+        intersect(box.offset(0, step), earlier.image.bounds()) != box.offset(0, step)) return false;
+    const int reach = std::min({64, h / 2, box.top - body.top, body.bottom - box.bottom});
+    if (reach < 4) return false;
+    const bool horizontal = axis == ScrollAxis::Horizontal;
+    const auto aligned = [&](Rect area, int dy) {
+        return matches(previous.image, live, scroll_axes(area, axis), horizontal ? Point{dy, 0} : Point{0, dy}, horizontal);
+    };
+    const int rim = std::min(16, h / 4);
+    const Rect center{rim, box.top + rim, w - rim, box.bottom - rim};
+    const auto distance = candidate_offset(center, reach, aligned);
+    if (!distance) return false;
+    const int dy = *distance;
+    // Inspect only the perimeter until another displacement can
+    // explain every changed rim. A caret or a one-pixel edit must
+    // not trigger a full-crop comparison at every possible offset.
+    const auto conflict = [&](Rect area) -> std::optional<Point> {
+        for (Rect strip : {Rect{area.left, area.top, area.right, center.top},
+                           Rect{area.left, center.bottom, area.right, area.bottom},
+                           Rect{area.left, center.top, center.left, center.bottom},
+                           Rect{center.right, center.top, area.right, center.bottom}}) {
+            if (strip.empty() || aligned(strip, dy)) continue;
+            for (int y = strip.top; y < strip.bottom; ++y) {
+                const auto* ref = previous.image.row(y + dy);
+                for (int x = strip.left; x < strip.right; ++x)
+                    if (ref[x] != (horizontal ? live.row(x)[y] : live.row(y)[x])) return Point{x, y};
+            }
+        }
+        return {};
+    };
+    auto pixel = conflict(box);
+    if (!pixel) return false;
+
+    // The outline may span two or four sides in a single update.
+    // Peel only complete strips which match a single other position.
+    // Any unaccounted pixel in the remaining crop vetoes the split.
+    for (int other = -reach; other <= reach; ++other) {
+        if (other == dy) continue;
+        const auto [x, y] = *pixel;
+        if (!aligned({x, y, x + 1, y + 1}, other)) continue;
+        // Away from the corners the differing pixel can belong to
+        // only one strip. Reject a coincidental color match first.
+        if (x >= center.left && x < center.right && !aligned({0, y, w, y + 1}, other)) continue;
+        if (y >= center.top && y < center.bottom && !aligned({x, center.top, x + 1, center.bottom}, other)) continue;
+        Rect inside = box;
+        while (inside.top < center.top && aligned({0, inside.top, w, inside.top + 1}, other)) ++inside.top;
+        while (inside.bottom > center.bottom && aligned({0, inside.bottom - 1, w, inside.bottom}, other)) --inside.bottom;
+        while (inside.left < center.left && aligned({inside.left, inside.top, inside.left + 1, inside.bottom}, other)) ++inside.left;
+        while (inside.right > center.right && aligned({inside.right - 1, inside.top, inside.right, inside.bottom}, other)) --inside.right;
+        if (inside.contains(*pixel)) continue;
+        pixel = conflict(inside);
+        if (!pixel) return aligned(center, dy) && matches(earlier.image, previous.image, box, {0, step});
+    }
+    return false;
 }
 
 // Fixed browser chrome and sidebars can surround a short selection. Exclude only edges that stayed
@@ -50,16 +170,30 @@ Rect changed_bounds(const Image& a, const Image& b) {
 // as a fading scrollbar if it now shows a different scroll position.
 bool ScrollStitcher::mixed_scroll_positions(const Image& frame, Rect selected) const {
     constexpr int rim = 8;
-    if (!edge_aligned_ || !previous_ || previous_is_reconstructed_ || !context_ || !undo_context_ ||
-        fixed_.top || fixed_.bottom || fragment_ || width_ < 64 || height_ < 96 ||
-        context_->position != position_ || undo_context_->position == position_) return false;
+    if (!edge_aligned_ || !previous_ || previous_is_reconstructed_ || fragment_ || width_ < 64 || height_ < 48) return false;
     const auto box = scroll_axes(selected, axis_);
-    if (box != context_->selection || box != undo_context_->selection || box.left || box.width() != width_ ||
-        box.height() != height_ || scroll_axes(frame.bounds(), axis_) != context_->image.bounds() ||
-        undo_context_->image.bounds() != context_->image.bounds()) return false;
-    const int last_step = position_ - undo_context_->position;
-    if (height_ - std::abs(last_step) < 48) return false;
+    const Image* prior = nullptr;
+    if (context_ && context_->position == position_ && context_->selection == box) prior = &context_->image;
+    else if (!context_ && frame.bounds() == selected) prior = &previous_->image;
+    if (!prior || box.left || box.width() != width_ || box.height() != height_ ||
+        prior->bounds() != scroll_axes(frame.bounds(), axis_) || intersect(prior->bounds(), box) != box) return false;
     const auto sides = panels_.repair_insets(width_, position_, position_ + height_);
+    Rect article{sides.left, box.top + std::max(fixed_.top, previous_visible_top_),
+                 width_ - sides.right, box.bottom - fixed_.bottom};
+    if (context_ && height_ >= 144 && !fixed_.top && !fixed_.bottom &&
+        intersect(context_->edge_body, article) == article) {
+        // Look beyond a shallow crop only through previously confirmed
+        // article rows. This leaves room to check a scan near either edge.
+        article.top = std::max(context_->edge_body.top, article.top - 96);
+        article.bottom = std::min(context_->edge_body.bottom, article.bottom + 96);
+    }
+    if (split_scan(*prior, frame, article, axis_)) return true;
+    if (!context_ || !undo_context_ || fixed_.top || fixed_.bottom || undo_context_->position == position_ ||
+        box != undo_context_->selection || undo_context_->image.bounds() != prior->bounds()) return false;
+    if (!sides.left && !sides.right && obscured_.empty() && floating_overlays_.empty() &&
+        split_crop(*context_, *undo_context_, frame, axis_)) return true;
+    const int last_step = position_ - undo_context_->position;
+    if (height_ < 96 || height_ - std::abs(last_step) < 48) return false;
     const auto& old = previous_->image;
     const auto pair = [](uint32_t a, uint32_t b) { return static_cast<uint64_t>(a) << 32 | b; };
     const auto stored = [&](int x, int y) { return pair(old.row(y)[x], old.row(y)[x + 1]); };
@@ -231,7 +365,7 @@ bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected) co
                (b == Edge::Still && a == Edge::Changed && !stationary(columns, true));
     };
     const bool rows_split = split(false), columns_split = split(true);
-    if (!changed) return false;
+    if (!changed) return edge_push_ && mixed_scroll_positions(frame, selected);
     const Rect middle{w / 4, box.top + rim, w - w / 4, box.bottom - rim};
     if (matches(prior, frame, scroll_axes(middle, axis_), {}, horizontal)) return true;
     if (!rows_split && !columns_split) return mixed_scroll_positions(frame, selected);
@@ -242,7 +376,8 @@ bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected) co
     };
     // A tiny real movement can leave part of a glyph identical. Its
     // translation must also account for the suspect edge.
-    for (int d = 1; d <= rim; ++d) if (aligned(d) || aligned(-d)) return false;
+    for (int d = 1; d <= rim; ++d)
+        if (aligned(d) || aligned(-d)) return mixed_scroll_positions(frame, selected);
     return true;
 }
 

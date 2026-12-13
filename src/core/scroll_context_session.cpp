@@ -40,6 +40,70 @@ bool recovered_movement(const scroll_detail::ContextRows& before, const scroll_d
            scroll_detail::moving_article_sides(before, after, 0, before.width(), 0, dy);
 }
 
+// A thin band immediately next to a fixed bar can be one composition
+// behind. The middle frame may only lose its vote there if all of those
+// rows are found at one different, older position in the latest frame.
+// Recompute coverage from the two clean views without changing motion.
+bool recover_bar_margin(const scroll_detail::ContextSample& before, const scroll_detail::ContextSample& partial,
+                        const Image& latest, int position, Rect& rows) {
+    const int motion = partial.position - before.position, dy = position - partial.position;
+    const int total = motion + dy;
+    const auto box = partial.selection;
+    const auto body = before.edge_body;
+    const int h = latest.height(), w = latest.width();
+    if (!motion || (dy && (motion > 0) != (dy > 0)) || std::abs(total) + 32 > box.height() ||
+        rows.empty() || box != before.selection || before.image.bounds() != latest.bounds() ||
+        (!partial.edge_body.empty() && (partial.edge_body.left || partial.edge_body.right != w)) ||
+        body.left || body.right != w || intersect(body, box) != box ||
+        intersect(body, latest.bounds()) != body) return false;
+    const bool down = motion > 0;
+    const int edge = down ? body.bottom : body.top;
+    const int missing = down ? edge - rows.bottom : rows.top - edge;
+    constexpr int rim = 16;
+    if (missing <= 0 || missing > rim + std::abs(dy) ||
+        (down ? h - edge : edge) < 8 || (down ? edge - box.bottom : box.top - edge) < rim + std::abs(total))
+        return false;
+    const auto same = [w](const Image& a, int y, const Image& b, int z) {
+        return std::equal(a.row(y), a.row(y) + w, b.row(z));
+    };
+    const int sign = down ? -1 : 1, outer = down ? edge - 1 : edge;
+    for (int i = 1; i <= 8; ++i) {
+        const int y = outer - sign * i;
+        if (!same(before.image, y, latest, y) || !same(partial.image, y, latest, y)) return false;
+    }
+    int depth = rim;
+    while (depth > 0) {
+        const int y = outer + sign * (depth - 1);
+        if (!same(partial.image, y, latest, y - dy)) break;
+        --depth;
+    }
+    if (!depth) return false;
+    int matches = 0;
+    for (int lag = 1; lag <= std::min(64, box.height() / 2); ++lag) {
+        const int at = outer - dy + sign * lag;
+        if (at < body.top || at >= body.bottom) break;
+        int i = 0;
+        while (i < depth && same(partial.image, outer + sign * i, latest, at + sign * i)) ++i;
+        if (i == depth && ++matches > 1) return false;
+    }
+    if (matches != 1) return false;
+    // A shifting footer, a popup or any conflict in the shared article
+    // leaves the shorter, already confirmed coverage intact.
+    for (int y = down ? box.top : edge; y < (down ? edge : box.bottom); ++y) {
+        const int a = y + total;
+        if (a >= body.top && a < body.bottom && !same(before.image, a, latest, y)) return false;
+        const int b = y + dy;
+        if (b >= body.top && b < body.bottom && std::abs(b - outer) >= depth &&
+            !same(partial.image, b, latest, y)) return false;
+    }
+    if (!recovered_movement({before.image, body}, {latest, body}, box.offset(0, -body.top), total)) return false;
+    const auto refreshed = scroll_detail::moving_context_rows(before.view(), latest, total, {});
+    if ((down ? refreshed.bottom : refreshed.top) != edge) return false;
+    if (down) rows.bottom = edge;
+    else rows.top = edge;
+    return true;
+}
+
 // A uniform crop cannot establish motion. Remember only distances verified
 // by two different positions of the surrounding article, never image data.
 bool blank_rows(const scroll_detail::ContextRows& image, int begin, int end, uint32_t color) {
@@ -374,6 +438,13 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
                     edge_body = {excluded.left, moving_rows.top, width_ - excluded.right, moving_rows.bottom};
                 }
             }
+        }
+        if (same_geometry && at_edge && can_verify_context && !fragment_ && !previous_is_reconstructed_ &&
+            undo_context_ && !moving_rows.empty() && !edge_body.left && edge_body.right == width_ &&
+            !gutters.left && !gutters.right && obscured_.empty() &&
+            (step == ScrollStep::Extended || (step == ScrollStep::Unchanged && same_selection)) &&
+            recover_bar_margin(*undo_context_, *context_, capture, position_, moving_rows)) {
+            edge_body = moving_rows;
         }
         if (initial_edge_ && position_ != prior_position) {
             const bool start = *initial_edge_ == ScrollEdge::Start;

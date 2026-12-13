@@ -192,7 +192,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     bool has_frame = false;
     bool awaiting_confirmation = false;
     bool was_active = false;
-    bool pending_repaint = false;
+    std::optional<ULONGLONG> pending_repaint;
     bool finishing = false;
     auto step = ScrollStep::Unchanged;
     auto next_sample = Clock::now();
@@ -289,7 +289,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             next_preview = Clock::now();
         }
         if (change || resized || undo) {
-            pending_repaint = false;
+            pending_repaint.reset();
             cancel_push();
             auto_request.reset();
         } else note_wheel(wheel);
@@ -304,7 +304,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         Image frame;
         const bool active_at_start = activity_.active();
         // DXGI may already have delivered the restored pixels while idle. Recheck once on the next gesture.
-        const bool retry = std::exchange(pending_repaint, false);
+        const auto retry = std::exchange(pending_repaint, std::nullopt);
         const bool recheck = resumed || retry || (active_at_start && !was_active && step == ScrollStep::LostOverlap);
         was_active = active_at_start;
         auto sample = !export_now || !has_frame || verify_export_edge || retry
@@ -320,11 +320,16 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             DwmFlush();
             sample = source->sample(frame, true);
             if (sample == FrameState::Changed && stitch.mixed_scroll_positions(frame, selected)) {
-                // Preserve the last verified canvas and the pending gesture
-                // for one more read. A persistent split cannot supply pixels
-                // or confirm that a page has ended.
-                if (!retry && !finishing) {
-                    pending_repaint = true;
+                // Even a second desktop read can predate the repaint.
+                // Give a pending rebound at most one check interval to
+                // settle, within the original export deadline. Outside a
+                // page-edge check a single extra read is sufficient.
+                const auto now = GetTickCount64();
+                const auto until = retry.value_or(now + edge_recheck_ms);
+                const bool waiting_for_edge = (qualifying_push() || auto_request) && now < until &&
+                    (!export_deadline || now < *export_deadline);
+                if ((!retry && !finishing) || waiting_for_edge) {
+                    pending_repaint = until;
                     next_sample = Clock::now() + 16ms;
                     continue;
                 }
