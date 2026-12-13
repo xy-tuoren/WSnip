@@ -146,6 +146,10 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
     const bool initial_span = span_.first == span_.last;
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
+    if (narrow && !fixed_.top && !fragment_ && (initial_span || fixed_.bottom * 2 >= height_) &&
+        floating_overlays_.empty() && obscured_.empty() && corner_notice_.empty()) {
+        if (auto result = follow_banner(current, *band, next, insets)) return *result;
+    }
     if (whole_view_ && !narrow && !fixed_.bottom && !fragment_ && !insets.left && !insets.right &&
         (!corner_notice_.empty() || (initial_span && (!next || next->displacement)))) {
         if (auto result = follow_notice(current, next)) return *result;

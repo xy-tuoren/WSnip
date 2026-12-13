@@ -674,6 +674,10 @@ void ScrollPanels::observe_context(const Frame& previous, const Frame& current, 
         const int columns = side == 0 ? verified.left : verified.right;
         if (!columns) continue;
         auto& panel = panels_[side];
+        if (panel.anchor && travel.directory_end) {
+            panel.end = *travel.directory_end;
+            continue;
+        }
         if (panel.anchor && travel.directory_heads[side]) {
             // The unpinned prefix belongs to the document. Its rows have
             // already been captured, including any gap before the selection.
@@ -706,7 +710,7 @@ void ScrollPanels::observe_context(const Frame& previous, const Frame& current, 
             const auto below = travel.header.travel ? boundary.current : boundary.previous;
             const auto paint_height = directory_paint_height(pixels, fill, x, width, panel_row(below, x));
             panel = {std::make_shared<const Anchor>(Anchor{x, top, std::move(pixels), std::move(fill), 0, travel.header.top, paint_height}),
-                     top, previous_position + bottom, {}, 0};
+                     top - travel.directory_prefix, previous_position + bottom, {}, 0};
         }
         panel.first = std::min(panel.first, position + fixed.top);
         panel.end = std::max(panel.end, position + bottom);

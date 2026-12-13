@@ -1768,6 +1768,11 @@ int main(int argc, char** argv) {
             for (bool menus : {false, true})
                 for (auto action : {FooterAction::ScrollPast, FooterAction::Undo, FooterAction::Close})
                     run_late_footer(window, article, {x, y}, menus, action);
+            for (bool left : {false, true}) {
+                const scroll_fixture::BannerPage page(left, true, true);
+                run_directory_steps(window, article, {x, y}, page,
+                                    left ? "Tall banner and left menu" : "Tall banner and right menu", page.crop);
+            }
         } else if (argc == 2 && std::string_view(argv[1]) == "--foldback-directory") {
             for (bool mirrored : {false, true})
                 run_directory_steps(window, article, {x, y + 160}, scroll_fixture::FoldbackDirectoryPage(mirrored),

@@ -146,6 +146,20 @@ std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows&
     const int x = right ? w - still : 0;
     const Rect area{x, selected.top + anchor.top, x + still, selected.bottom + anchor.top};
     if (auto* background = options.background) {
+        // A banner can leave only the middle of a menu label in the
+        // selection. Use actual clear rows in the stationary part above
+        // it instead of stretching the most frequent color of each column.
+        if (options.clipped_by_banner && marked >= 16 && still >= w / 12) {
+            const auto paper = anchor.row(selected.top)[right ? w - 1 : 0];
+            int blank = 0;
+            for (int y = top; y < selected.top; ++y) {
+                const auto* row = anchor.row(y) + x;
+                if (std::all_of(row, row + still, [paper](auto c) { return c == paper; }) && ++blank >= 8) {
+                    *background = paper;
+                    return still;
+                }
+            }
+        }
         *background = exposed_background(anchor, area.offset(0, -anchor.top), top, end);
         if (*background) return still;
     }

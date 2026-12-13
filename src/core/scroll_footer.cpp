@@ -1,6 +1,7 @@
 #include "core/scroll_stitcher.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace wsnip {
 namespace {
@@ -18,6 +19,94 @@ bool fixed_content(const scroll_detail::Frame& a, const scroll_detail::Frame& b,
         if (letters >= 2 && ++marked >= 6) return true;
     }
     return false;
+}
+
+// A large solid banner can win the ordinary vote for zero movement.
+// Keep at least 48 article rows. The banner must have its own lettering,
+// a full-width boundary and identical pixels all the way to the window edge.
+int banner_edge(const scroll_detail::ContextView& prior, const scroll_detail::ContextRows& next,
+                const scroll_detail::Frame& before, const scroll_detail::Frame& after) {
+    const auto& a = prior.image;
+    const auto crop = prior.selection;
+    const int w = a.width();
+    for (int y = a.height() - 1; y >= crop.top + 48; --y) {
+        const auto* row = a.row(y);
+        if (!std::equal(row, row + w, next.row(y))) break;
+        if (y > crop.bottom - crop.height() / 2 || !std::equal(row, row + w - 1, row + 1)) continue;
+        int boundary = 0;
+        for (int x = 0; x < w; ++x)
+            boundary += a.row(y - 1)[x] != row[x] && next.row(y - 1)[x] != row[x];
+        if (boundary * 4 >= w * 3 && fixed_content(before, after, y - crop.top)) return y;
+    }
+    return 0;
+}
+
+// Even a strong measurement outside a very short selection is insufficient
+// if the user has selected a stationary pane or a single blinking caret.
+bool moving_above_banner(const scroll_detail::ContextRows& a, const scroll_detail::ContextRows& b, Rect body) {
+    int changed = 0;
+    const int spread = std::max(16, body.width() / 16);
+    for (int y = body.top; y < body.bottom; ++y) {
+        const auto* old = a.row(y);
+        const auto* now = b.row(y);
+        int first = body.right, count = 0;
+        for (int x = body.left; x < body.right; ++x) {
+            if (old[x] == now[x]) continue;
+            first = std::min(first, x);
+            if (++count >= 4 && x - first >= spread) {
+                if (++changed >= 4) return true;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+// When a menu reaches the end of its sticky range it first moves only
+// a fraction of the page step. Only the rows still covered by that
+// menu should be suppressed. Verify the sidebar separately from the
+// article, including the part between two disjoint selections.
+bool follow_banner_menu(const scroll_detail::ContextRows& a, const scroll_detail::ContextRows& b,
+                        Rect body, int first, int from, int position, scroll_detail::ContextTravel& travel) {
+    const bool right = travel.panels.right > 0;
+    const int x = right ? body.right : 0, end = right ? a.width() : body.left;
+    const int dy = travel.dy, distance = std::abs(dy);
+    const auto agrees = [&](int shift, int begin, int stop) {
+        const auto& upper = dy > 0 ? a : b;
+        const auto& lower = dy > 0 ? b : a;
+        for (int y = begin; y < stop; ++y)
+            if (!std::equal(upper.row(y) + x, upper.row(y) + end, lower.row(y - shift) + x)) return false;
+        return true;
+    };
+    if (agrees(0, std::min(from - distance, body.top), body.bottom)) return true;
+    if (agrees(distance, from, body.bottom)) {
+        travel.panels = {};
+        return true;
+    }
+    const auto shift = scroll_detail::column_displacement(a, b, x, end, first);
+    if (!shift || !*shift || (*shift > 0) != (dy > 0) || std::abs(*shift) >= distance) return false;
+    if (dy > 0) {
+        if (!agrees(*shift, from, body.bottom)) return false;
+        travel.directory_end = position + dy + body.height() - *shift;
+    } else {
+        // At the top a card may disappear as the directory unpins.
+        // Leave the selected rows untouched and never use that card
+        // to supply unobserved text in the gap.
+        if (distance <= body.height()) return false;
+        int matched = 0, earliest = body.bottom, latest = first;
+        for (int y = first - *shift; y < body.bottom; ++y) {
+            const auto* row = b.row(y);
+            if (!std::equal(row + x, row + end, a.row(y + *shift) + x) ||
+                std::equal(row + x, row + end, b.row(y - 1) + x) ||
+                std::equal(row + x, row + end, a.row(y) + x)) continue;
+            ++matched;
+            earliest = std::min(earliest, y);
+            latest = y;
+        }
+        if (matched < 16 || latest - earliest < 64) return false;
+        travel.directory_heads[right] = position + dy + body.height();
+    }
+    return true;
 }
 
 // Save the original prefix only once, even if a moving shadow is refreshed
@@ -83,6 +172,140 @@ void ScrollPanels::expose_footer_rows(int first, int end) {
     }
 }
 } // namespace scroll_detail
+
+// When a card appears in a blank margin, a disjoint step may have
+// borrowed the top of that card along with the missing article rows.
+// Mask just those borrowed pixels once two views prove it stayed put.
+int ScrollStitcher::banner_card_prefix(const scroll_detail::ContextRows& a, const scroll_detail::ContextRows& b,
+                                        Rect side, uint32_t paper) const {
+    const int gap = motion_ - side.height();
+    if (gap < 4 || motion_ > side.top || position_ != span_.last || !undo_context_ || undo_.empty() ||
+        undo_context_->position != undo_.back().span.last || position_ - motion_ != undo_context_->position ||
+        undo_context_->selection != context_->selection || undo_context_->image.bounds() != a.source.bounds()) return 0;
+    const auto& earlier = undo_context_->image;
+    for (int y = side.top; y < side.bottom; ++y) {
+        const auto* old = earlier.row(y + a.top);
+        if (!std::all_of(old + side.left, old + side.right, [paper](auto c) { return c == paper; })) return 0;
+    }
+    for (int y = side.top - motion_; y < side.bottom; ++y) {
+        const auto* row = a.row(y) + side.left;
+        if (!std::equal(row, row + side.width(), b.row(y) + side.left) ||
+            std::count(row, row + side.width(), paper) * 4 > side.width()) return 0;
+        if (y >= side.top - gap && y < side.top) {
+            const auto* saved = body_row(position_ + y - side.top);
+            if (!saved || !std::equal(row, row + side.width(), saved + side.left)) return 0;
+        }
+    }
+    return gap;
+}
+
+// The alignment band above the selection can connect consecutive slivers
+// of text. Pixels behind the banner are never used to establish movement.
+std::optional<ScrollStep> ScrollStitcher::follow_banner(Frame& frame, const scroll_detail::ContextRows& band,
+                                                        const std::optional<scroll_detail::Match>& candidate,
+                                                        scroll_detail::PanelInsets panels) {
+    using namespace scroll_detail;
+    if (height_ < 96 || width_ < 160 || band.height() > ContextKeyCache::max_rows ||
+        band.top + band.height() != band.source.height() || (panels.left && panels.right)) return {};
+    const auto prior = context_->view(band.source_band());
+    auto crop = prior.selection;
+    if (crop.top <= height_ || crop.bottom < band.height() * 3 / 4) return {};
+    const int edge = banner_edge(prior, band, *previous_, frame);
+    const auto pause = [&]() -> std::optional<ScrollStep> {
+        lost_.emplace(UnplacedFrame{std::move(frame), true});
+        return ScrollStep::LostOverlap;
+    };
+    if (!edge) {
+        if (fixed_.bottom && footer_rule_ && fixed_.bottom * 2 >= height_) return pause();
+        return {};
+    }
+    const Margins margins{0, crop.bottom - edge};
+    if (fixed_.bottom && margins.bottom != fixed_.bottom) return pause();
+    const bool initial = span_.first == span_.last;
+    const auto& anchor = prior.image;
+    const int first = anchor.height() / 3;
+    crop.bottom = edge;
+    if (edge - first < 64) return {};
+    const auto motion = measure_motion(anchor, band, prior.selection);
+    // A return through the captured article can cross the point where
+    // a menu stopped scrolling. Ignore only previously observed columns.
+    if (motion.dy && motion.spans_article) {
+        const int target = position_ + *motion.dy;
+        if (target >= span_.first && target <= span_.last) {
+            const auto stored = panels_.insets(width_, target, target + crop.height());
+            panels.left = std::max(panels.left, stored.left);
+            panels.right = std::max(panels.right, stored.right);
+        }
+    }
+    PanelColors background{};
+    if (!panels.left && !panels.right) {
+        for (bool right : {false, true}) {
+            auto& side = right ? panels.right : panels.left;
+            const auto found = fixed_directory(anchor, band, crop, first, edge, 0, right,
+                {.background = &background[right], .trim_blank = true, .clipped_by_banner = true});
+            if (found && *found >= width_ / 12) side = *found;
+        }
+    }
+    if (panels.left && panels.right) return pause();
+    const Rect body{panels.left, crop.top, width_ - panels.right, edge};
+    if (body.width() <= width_ / 2 || !moving_above_banner(anchor, band, body)) return pause();
+    const auto trim = [&](const ContextRows& image) {
+        return ContextRows(image.source, {0, image.top, width_, image.top + edge});
+    };
+    const auto a = trim(anchor), b = trim(band);
+    auto step = motion.dy;
+    const bool has_menu = panels.left || panels.right;
+    if (!step || !motion.spans_article) {
+        // The pane and the article can move by two different amounts.
+        // An established panel permits measuring three separate article
+        // columns, with no votes at all from the competing side.
+        if (!has_menu || initial) return pause();
+        const int third = body.width() / 3;
+        step = column_displacement(a, b, body.left + third, body.right - third, first);
+    }
+    if (!step || !*step) return pause();
+    const int dy = *step, offset = position_ + dy;
+    const int distance = std::abs(dy);
+    if (first + distance > edge - 64) return pause();
+    if (exceeds_limit(offset)) return ScrollStep::Limit;
+    std::optional<ContextTravel> travel;
+    if (!has_menu && motion.spans_overlap && motion.touches_selection &&
+        (!candidate || !candidate->displacement || candidate->displacement == dy))
+        travel = measured_travel(prior, band, motion, {}, margins);
+    if (!travel) {
+        const int from = std::max(first + distance, edge - std::max(192, 2 * body.height()));
+        const auto& upper = dy > 0 ? a : b;
+        const auto& lower = dy > 0 ? b : a;
+        for (int y = from; y < edge; ++y)
+            if (!std::equal(upper.row(y) + body.left, upper.row(y) + body.right, lower.row(y - distance) + body.left))
+                return pause();
+        if (!moving_article_sides(a, b, body.left, body.right, first, dy)) return pause();
+        travel = ContextTravel{dy, panels, {}, {}};
+        travel->background = background;
+        if (offset >= span_.first && offset <= span_.last) {
+            for (int y = 0; y < crop.height(); ++y) {
+                const auto* stored = body_row(offset + y);
+                if (!stored || !std::equal(stored + body.left, stored + body.right, frame.image.row(y) + body.left))
+                    return pause();
+            }
+            travel->panels = {};
+        } else if (has_menu) {
+            if (!follow_banner_menu(a, b, body, first, from, position_, *travel)) return pause();
+            const bool right = panels.right > 0;
+            if (dy > 0 && background[right] && !travel->directory_end) {
+                const Rect menu{right ? body.right : 0, body.top, right ? width_ : body.left, body.bottom};
+                travel->directory_prefix = banner_card_prefix(a, b, menu, *background[right]);
+            }
+        }
+        travel->gap = context_gap(a, b, crop, dy, edge);
+    }
+    if (initial) {
+        configure_margins(margins);
+        footer_rule_ = margins.bottom;
+    }
+    lost_.reset();
+    return commit(std::move(frame), offset, nullptr, &*travel, &band);
+}
 
 // When a footer appears during a capture, the preceding extension can
 // already contain its first copy. Promote it only when both frames show

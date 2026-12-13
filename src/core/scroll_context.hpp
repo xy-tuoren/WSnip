@@ -110,6 +110,8 @@ struct ContextTravel {
     int extension_top{}; // First row in the incoming selection represented by a prepended extension.
     bool moving_background{}; // A verified page raster shows through both stationary directories.
     Rect corner_patch{}; // Newly visible article and the single terminal copy of a corner notice.
+    std::optional<int> directory_end{}; // First uncovered page row when a single menu scrolls off a banner.
+    int directory_prefix{}; // Preceding gap covered by a newly confirmed stationary card.
 };
 
 Image context_gap(const ContextRows& anchor, const ContextRows& incoming, Rect body, int dy, int earlier_end);
@@ -120,6 +122,7 @@ Margins label_search_insets(const ContextRows& first, const ContextRows& next, R
 struct DirectoryProbe {
     std::optional<uint32_t>* background{};
     bool trim_blank{};
+    bool clipped_by_banner{};
 };
 std::optional<int> fixed_directory(const ContextRows& anchor, const ContextRows& incoming, Rect selected,
                                    int top, int end, int known, bool right, DirectoryProbe options = {});

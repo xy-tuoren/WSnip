@@ -161,6 +161,11 @@ private:
         const Frame& current, ContextProbe& probe, const std::optional<scroll_detail::Match>& next,
         scroll_detail::PanelInsets insets, bool& conflicting) const;
     void configure_margins(Margins fixed);
+    std::optional<ScrollStep> follow_banner(Frame& frame, const scroll_detail::ContextRows& band,
+                                            const std::optional<scroll_detail::Match>& candidate,
+                                            scroll_detail::PanelInsets panels);
+    int banner_card_prefix(const scroll_detail::ContextRows& a, const scroll_detail::ContextRows& b,
+                           Rect side, uint32_t paper) const;
     std::optional<ScrollStep> attach_footer(Frame& frame, const scroll_detail::ContextRows* band,
                                             const std::optional<scroll_detail::Match>& candidate);
     bool settle_footer(Image& frame);
