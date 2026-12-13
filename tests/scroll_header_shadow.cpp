@@ -1,0 +1,144 @@
+#include "core/scroll_stitcher.hpp"
+#include "scroll_shadow_fixture.hpp"
+
+#include <algorithm>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using namespace wsnip;
+using namespace wsnip::scroll_detail;
+using Page = scroll_fixture::ShadowPage;
+
+void check(bool success, const char* message) {
+    if (!success) throw std::runtime_error(message);
+}
+
+void compare(const Image& actual, const Image& expected, int position) {
+    check(actual.bounds() == expected.bounds(), "the shadow must not change the length of the article");
+    if (!std::ranges::equal(actual.pixels(), expected.pixels()))
+        throw std::runtime_error("A header, menu or article pixel changed at position " + std::to_string(position));
+}
+
+void follow(ScrollAxis axis, bool left, bool reverse) {
+    const Page page{left, !reverse};
+    const int origin = reverse ? 240 : 0;
+    const auto selected = scroll_axes(page.crop, axis);
+    const auto orient = [=](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+    ScrollStitcher stitch(axis);
+    int first = origin, last = origin;
+    const auto send = [&](int offset) {
+        auto image = orient(page.frame(offset));
+        check(!stitch.mixed_scroll_positions(image, selected), "the completed menu transition is a coherent view");
+        stitch.observe_capture(std::move(image), selected, true);
+        // One frame cannot say whether the directory has stopped yet.
+        const int confirmed = page.expects_pause(offset) ? page.before : offset;
+        if (stitch.position() != confirmed - origin)
+            throw std::runtime_error("Shadowed article at " + std::to_string(offset) + " from " +
+                                     std::to_string(origin) + " stopped at " + std::to_string(stitch.position() + origin));
+        first = std::min(first, confirmed);
+        last = std::max(last, confirmed);
+        compare(stitch.finish(), orient(page.expected(first, last)), offset);
+    };
+    if (reverse) for (int pos : {240, 160}) send(pos);
+    for (int pos : page.offsets) send(pos);
+    const auto result = orient(page.expected(0, page.end));
+    compare(stitch.preview(900, 900).image, result, page.end);
+    check(stitch.undo(), "undo the last unobstructed view");
+    last = 320;
+    send(page.end);
+    check(stitch.undo() && stitch.undo(), "undo the two steps that released the menu");
+    compare(stitch.finish(), orient(page.expected(0, 240)), 240);
+    last = 240;
+    for (int pos : {320, 400}) send(pos);
+    compare(stitch.take_output(), result, page.end);
+}
+
+void changed_after_undo() {
+    const Page page{false, true};
+    for (const Point edit : {Point{114, 148}, Point{409, 109}, Point{27, 521}}) {
+        ScrollStitcher stitch;
+        for (int pos : page.offsets) stitch.ingest_capture(page.frame(pos), page.crop);
+        check(stitch.position() == page.end && stitch.undo() && stitch.undo(), "restore the earlier fixed directory");
+        auto changed = page.frame(320);
+        changed.row(edit.y)[edit.x] ^= 1;
+        stitch.ingest_capture(std::move(changed), page.crop);
+        check(stitch.position() == 240, "a different article, menu or outer row cannot restore the removed step");
+        compare(stitch.finish(), page.expected(0, 240), 240);
+    }
+}
+
+void require_independent_views() {
+    const Page page{false};
+    const auto crop = page.crop;
+    const ContextSample anchor{page.frame(0), crop};
+    auto settled = page.frame(160);
+    const auto pending = page.frame(112).crop(crop);
+    const auto join = [&](const Image* prior) {
+        return shadowed_window_travel(anchor.view(), settled, 160, {}, true, prior);
+    };
+    const auto confirmed = join(&pending);
+    check(confirmed && confirmed->header.travel == page.sticky && confirmed->header.original_rows == page.sticky,
+          "preserve every line of the directory on its way to the toolbar");
+    check(!join(nullptr), "a menu scrolling at a different speed needs a second observation");
+    auto changed = pending;
+    changed.row(32)[page.text + 8] ^= 1;
+    check(!join(&changed), "a moving panel cannot qualify as a settled directory");
+    const auto duplicate = settled.crop(crop);
+    check(!join(&duplicate), "identical desktop reads are not independent evidence of travel");
+    settled.row(280)[100] ^= 1;
+    check(!join(&pending), "a disputed article row cannot be used to bridge a gap");
+    settled = page.frame(160);
+    for (int y = page.header; y < page.header + 16; ++y)
+        std::fill_n(settled.row(y), page.text, 0xffaaaaaau);
+    check(!join(&pending), "a solid overlay does not confirm a header shadow");
+
+    ScrollStitcher limited(ScrollAxis::Vertical, crop.height() + 159);
+    for (int pos : {0, 112}) limited.ingest_capture(page.frame(pos), crop);
+    check(limited.ingest_capture(page.frame(160), crop) == ScrollStep::Limit,
+          "recovering across the pending selection respects the output budget");
+    compare(limited.finish(), page.frame(0).crop(crop), 0);
+}
+
+void dark_article() {
+    constexpr int width = Page::width, height = Page::height, step = 96;
+    const auto crop = Page::crop;
+    auto paper = Page::make_article();
+    for (auto& pixel : paper.pixels()) pixel = pixel == Page::paper ? 0xff092844 : (pixel ^ 0x00808080u);
+    const auto frame = [&](int pos) {
+        auto image = paper.crop({0, pos, width, height + pos});
+        for (int y = 0; y < Page::header; ++y) {
+            auto* row = image.row(y);
+            std::fill_n(row, width, 0xffeeeeeeu);
+            if (y >= 10 && y < 40) for (int x = 10; x < 120; x += 6) row[x] = Page::ink;
+        }
+        // Compositing over a dark background can lighten a channel.
+        for (int y = Page::header; y < Page::header + 10; ++y)
+            for (int x = 0; x < width; ++x) image.row(y)[x] += 1;
+        return image;
+    };
+    const ContextSample prior{frame(0), crop};
+    auto after = frame(step);
+    const auto travel = [&] { return shadowed_window_travel(prior.view(), after, step, {}, true, nullptr); };
+    check(travel().has_value(), "shared title strokes and a common edge identify a faint shadow over dark paper");
+    ScrollStitcher stitch;
+    stitch.observe_capture(prior.image, crop, true);
+    stitch.observe_capture(after, crop, true);
+    auto expected = paper.crop({0, crop.top, width, crop.bottom + step});
+    std::copy_n(prior.image.row(crop.top), width * crop.height(), expected.row(0));
+    compare(stitch.finish(), expected, step);
+    after.row(Page::header + 7)[100] ^= 0x00800000u;
+    check(!travel(), "a changed graphic is not a slight shadow over dark paper");
+    after = frame(step);
+    for (int y = 0; y < crop.top; ++y) std::fill_n(after.row(y), width, 0xffeeeeeeu);
+    check(!travel(), "a horizontal rule without fixed title text must not hide the changed rows");
+}
+} // namespace
+
+void verify_header_shadow() {
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
+        for (bool left : {false, true}) for (bool reverse : {false, true}) follow(axis, left, reverse);
+    require_independent_views();
+    changed_after_undo();
+    dark_article();
+}

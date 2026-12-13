@@ -424,6 +424,8 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         // reuse a heading measured at precisely that previous position.
         const int prior_top = position_ == span_.last && last > span_.last ? previous_visible_top_ : body_start;
         undo_.push_back({span_, panels_.snapshot(), last_extension_, prior_top});
+        if (travel && travel->visible_suffix && position_ == span_.last && offset > position_)
+            undo_.back().suffix = {offset - position_, travel->panels, travel->directory_end};
         undo_.back().corner_notice = corner_notice_;
         last_extension_ = first < span_.first ? ScrollEdge::Start : ScrollEdge::End;
     }
@@ -708,6 +710,8 @@ void ScrollStitcher::retain_body_span() {
 
 bool ScrollStitcher::undo() {
     if (undo_.empty()) return false;
+    removed_view_.reset();
+    sticky_context_.reset();
     scrollbar_edge_.reset();
     cancel_edge_push();
     if (fragment_length()) {
@@ -717,6 +721,7 @@ bool ScrollStitcher::undo() {
     }
     fragment_.reset();
     const auto retained_span = undo_.back().span;
+    retain_removed_view(undo_.back());
     if (whole_view_ && !previous_is_reconstructed_ && previous_ && position_ == span_.last &&
         retained_span.last < span_.last && motion_ > 0) {
         const size_t retained = undo_pixel_bytes_ - undo_.back().retained_bytes;

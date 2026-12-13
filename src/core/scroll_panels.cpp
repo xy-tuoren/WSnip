@@ -681,8 +681,8 @@ void ScrollPanels::observe_context(const Frame& previous, const Frame& current, 
         if (panel.anchor && travel.directory_heads[side]) {
             // The unpinned prefix belongs to the document. Its rows have
             // already been captured, including any gap before the selection.
-            panel.first = *travel.directory_heads[side];
-            panel.document_top = panel.first;
+            panel.document_top = *travel.directory_heads[side];
+            panel.first = travel.directory_start.value_or(*panel.document_top);
             panel.head_pixels.reset();
             panel.head_paint_height.reset();
             panel.end = std::max(panel.end, position + bottom);

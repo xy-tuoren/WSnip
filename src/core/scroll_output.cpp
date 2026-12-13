@@ -246,6 +246,7 @@ Image ScrollStitcher::take_output(ScrollOutputBuffer* buffer) {
     page.previous_.reset();
     page.context_.reset();
     page.undo_context_.reset();
+    page.removed_view_.reset();
     page.sticky_context_.reset();
     page.lost_.reset();
     page.idle_capture_.reset();

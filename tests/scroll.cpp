@@ -30,6 +30,7 @@ void verify_ambiguous_revisit();
 void verify_sparse_fling();
 void verify_scroll_motion();
 void verify_article_edges();
+void verify_header_shadow();
 void verify_split_pages();
 void verify_multiple_gaps();
 void verify_split_boundaries();
@@ -1411,7 +1412,8 @@ int main() {
                             verify_patterned_window, verify_expanding_directory, verify_scroll_corner, verify_scroll_banner,
                             small_scroll_between_fixed_panels, isolated_directory_fill, independent_side_labels,
                             side_panels, panels_at_document_end, revisit_with_side_panels, verify_distant_revisit, verify_ambiguous_revisit,
-                            verify_sparse_fling, verify_scroll_motion, verify_article_edges, verify_split_pages, verify_multiple_gaps,
+                            verify_sparse_fling, verify_scroll_motion, verify_article_edges, verify_header_shadow,
+                            verify_split_pages, verify_multiple_gaps,
                             verify_split_boundaries, verify_scroll_auto_pilot, verify_scroll_guidance, long_shot_layout,
                             annotation_viewport, session_state, frosted_header_scroll, stationary_fixed_bars, floating_overlay_scroll}) {
         try { test(); }

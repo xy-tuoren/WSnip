@@ -11,6 +11,7 @@
 #include "scroll_reflow_fixture.hpp"
 #include "scroll_rebound_fixture.hpp"
 #include "scroll_repaint_fixture.hpp"
+#include "scroll_shadow_fixture.hpp"
 #include "scroll_sticky_directory_fixture.hpp"
 #include "scroll_stopping_sidebar_fixture.hpp"
 
@@ -1237,6 +1238,18 @@ void run_directory_steps(HWND window, Article& article, Point corner, const Page
             require(false, "each directory step must reach the preview before the next wheel input");
         }
     }
+    if constexpr (requires { page.undo_positions; }) {
+        for (int previous : page.undo_positions) {
+            SendMessageW(undo, BM_CLICK, 0, 0);
+            require(await([&] { return shot.viewport_position() == previous && shot.waiting_for_input(); }, 3500),
+                    "restore the fixed menu without scrolling the source window");
+        }
+        for (int next : {page.undo_positions.front(), page.end}) {
+            move_to(window, article, next, selected);
+            require(await([&] { return shot.viewport_position() == next; }, 2500),
+                    "continue after two undos across a fading toolbar");
+        }
+    }
     const auto actual = pin(shot, article, selected);
     const auto expected = page.expected(0, page.end);
     require(actual.bounds() == expected.bounds(), "the pinned result spans the entire document");
@@ -1771,6 +1784,14 @@ int main(int argc, char** argv) {
                                 "Translucent toolbar, right directory and fixed footer");
             run_directory_steps(window, article, {x, y}, scroll_fixture::StoppingSidebar{false, true},
                                 "Divided toolbar, left directory and fixed footer");
+            const Point center{work.left + (work.width() - scroll_fixture::ShadowPage::width) / 2,
+                               work.top + (work.height() - scroll_fixture::ShadowPage::height) / 2};
+            for (bool left : {false, true}) {
+                const scroll_fixture::ShadowPage page{left, true};
+                run_directory_steps(window, article, center, page,
+                                    left ? "Fading toolbar and left directory" : "Fading toolbar and right directory",
+                                    page.crop);
+            }
         } else if (argc == 2 && std::string_view(argv[1]) == "--scrollbar-edge") {
             for (bool down : {true, false}) for (int mode : {0, 1, 2})
                 run_scrollbar_rebound(window, article, {x, y}, down, mode);

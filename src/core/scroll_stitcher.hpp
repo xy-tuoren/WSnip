@@ -117,6 +117,11 @@ private:
         FragmentSide& side(bool above) { return above ? upper : lower; }
         const FragmentSide& side(bool above) const { return above ? upper : lower; }
     };
+    struct VisibleSuffix {
+        int rows{};
+        scroll_detail::PanelInsets panels{};
+        std::optional<int> directory_end{};
+    };
     struct UndoStep {
         Span span;
         scroll_detail::ScrollPanels::Snapshot panels;
@@ -129,6 +134,7 @@ private:
         int detached_rule{};
         enum class Footer { None, AlreadyVisible, NewlyVisible } footer{};
         Rect corner_notice{};
+        VisibleSuffix suffix{};
     };
     struct CapturedStrip { int offset; Rect added; };
     struct RepairFrame {
@@ -250,6 +256,10 @@ private:
     std::optional<UnplacedFrame> lost_;
     std::optional<FragmentChain> fragment_;
     std::optional<scroll_detail::ContextSample> context_, undo_context_;
+    struct RemovedView { Image image; Rect selection; VisibleSuffix suffix; };
+    std::optional<RemovedView> removed_view_;
+    void retain_removed_view(const UndoStep& step);
+    std::optional<scroll_detail::ContextTravel> repeated_view(const Image& capture, Rect selected);
     bool whole_view_{}; // The selected viewport is the capture itself. No second image is retained.
     bool patterned_window_{}; // A whole-tile step can still need alignment to the first frame.
     Rect corner_notice_{}; // Stable screen area rechecked on every new frame.

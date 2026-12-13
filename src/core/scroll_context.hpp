@@ -109,7 +109,9 @@ struct ContextTravel {
     int panel_footer{}; // First stationary row of a menu footer relative to the selection.
     int extension_top{}; // First row in the incoming selection represented by a prepended extension.
     bool moving_background{}; // A verified page raster shows through both stationary directories.
+    bool visible_suffix{}; // The selection alone contains all new rows below a verified shadow.
     Rect corner_patch{}; // Newly visible article and the single terminal copy of a corner notice.
+    std::optional<int> directory_start{}; // Retain the full original menu above this point on a prepend.
     std::optional<int> directory_end{}; // First uncovered page row when a single menu scrolls off a banner.
     int directory_prefix{}; // Preceding gap covered by a newly confirmed stationary card.
 };
@@ -133,6 +135,8 @@ bool moving_article_sides(const ContextRows& a, const ContextRows& b, int left, 
 bool rounded_article(const ContextRows& upper, const ContextRows& lower, Rect overlap, int step);
 std::optional<ContextTravel> highlighted_directories(const ContextView& previous, const ContextRows& incoming,
                                                       int dy, int fixed_top);
+std::optional<ContextTravel> shadowed_window_travel(const ContextView& prior, const ContextRows& next, int dy,
+                                                     PanelInsets known, bool extends, const Image* pending);
 std::optional<ContextTravel> shaded_panel_travel(const ContextView& prior, const ContextRows& next,
                                                   const MotionEvidence& motion, PanelInsets known, bool extends);
 int stationary_label_extent(const ContextRows& first, const ContextRows& next, Rect selected, int top, int bottom,

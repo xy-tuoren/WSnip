@@ -370,6 +370,36 @@ bool ScrollStitcher::repair_delayed_edge(Image& capture, Image& pixels, Rect sel
     return true;
 }
 
+// A reconstructed crop has no repeated toolbar, so a short overlap
+// after undo can be ambiguous. Reuse the view about to be discarded
+// only if its selected tail still equals the entire removed strip.
+// The undo stack itself keeps no additional image data.
+void ScrollStitcher::retain_removed_view(const UndoStep& step) {
+    const int rows = step.suffix.rows;
+    if (!rows || !context_ || context_->position != position_ || position_ != span_.last ||
+        step.span.last + rows != position_ || rows > height_ || fixed_.top || fixed_.bottom) return;
+    const auto strip = strips_.find(step.span.last + height_);
+    if (strip == strips_.end() || strip->second.height() != rows) return;
+    const auto pixels = strip->second.pixels();
+    const auto crop = context_->selection;
+    if (!std::equal(pixels.begin(), pixels.end(), context_->image.row(crop.bottom - rows))) return;
+    removed_view_.emplace(RemovedView{std::move(context_->image), crop, step.suffix});
+}
+
+std::optional<scroll_detail::ContextTravel> ScrollStitcher::repeated_view(const Image& capture, Rect selected) {
+    if (!removed_view_) return {};
+    const auto removed = std::move(*removed_view_);
+    removed_view_.reset();
+    if (selected != removed.selection || capture.bounds() != removed.image.bounds() ||
+        !std::ranges::equal(capture.pixels(), removed.image.pixels())) return {};
+    const auto& suffix = removed.suffix;
+    scroll_detail::ContextTravel result{suffix.rows, suffix.panels, {}, {}};
+    result.directory_end = suffix.directory_end;
+    result.visible_suffix = true;
+    result.extension = capture.crop({0, selected.bottom - suffix.rows, width_, selected.bottom});
+    return result;
+}
+
 ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect alignment) {
     if (alignment.empty()) alignment = capture.bounds();
     if (intersect(alignment, selected) != selected || intersect(capture.bounds(), alignment) != alignment) {
@@ -407,7 +437,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
         partial_border_update(context_->image, capture, selected))
         return ScrollStep::Unchanged;
     // Extra rows can complete a confirmed edge but cannot vote for a displacement.
-    std::optional<scroll_detail::ContextTravel> travel;
+    auto travel = repeated_view(capture, selected);
     scroll_detail::ContextKeyCache keys;
     const scroll_detail::ContextRows incoming(capture, alignment, &keys);
     // After losing alignment, a blank or periodic selection may recur
@@ -420,7 +450,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
             return ScrollStep::LostOverlap;
         }
     }
-    const bool can_measure = alignment != selected && can_verify_context && !same_selection;
+    const bool can_measure = !travel && alignment != selected && can_verify_context && !same_selection;
     const auto continued = can_measure ? continued_motion(pixels, &capture, alignment) : std::nullopt;
     if (can_measure && !continued) {
         if (const auto insets = panels_.context_insets(context_->image, selected, position_)) {
@@ -606,13 +636,25 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
     const auto shaded = [&]() -> std::optional<scroll_detail::ContextBarTravel> {
         // A prepend may only repaint the old top when it is the current
         // viewport. Returning through the verified canvas needs no repair.
-        if (!motion.dy || (position_ + *motion.dy < span_.first && position_ != span_.first) ||
-            fixed_.top || fixed_.bottom || previous_is_reconstructed_ || fragment_ ||
-            !floating_overlays_.empty() || !obscured_.empty() || (proposed && proposed != motion.dy) ||
-            (!initial && !insets.left && !insets.right)) return {};
-        const int offset = position_ + *motion.dy;
+        if (fixed_.top || fixed_.bottom || previous_is_reconstructed_ || fragment_ ||
+            !floating_overlays_.empty() || !obscured_.empty() || (proposed && proposed != motion.dy)) return {};
+        auto step = motion.dy;
+        // A departing directory may outvote the article. Ask only the
+        // previously verified article for a candidate, then check both
+        // sides and all the shared pixels before committing.
+        if (!step && (insets.left || insets.right) && !initial && !lost_ && edge_aligned_ &&
+            anchor.selection.top > 0 && anchor.selection.bottom <= band.height() / 2)
+            step = scroll_detail::column_displacement(anchor.image, band, insets.left, width_ - insets.right,
+                                                       anchor.selection.bottom);
+        if (!step || !*step || (position_ + *step < span_.first && position_ != span_.first)) return {};
+        const int offset = position_ + *step;
         const bool extends = offset < span_.first || offset > span_.last;
-        if (auto travel = scroll_detail::shaded_panel_travel(anchor, band, motion, insets, extends))
+        if (motion.dy && (initial || insets.left || insets.right)) {
+            if (auto travel = scroll_detail::shaded_panel_travel(anchor, band, motion, insets, extends))
+                return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
+        }
+        const Image* pending = lost_ ? &lost_->frame.image : nullptr;
+        if (auto travel = scroll_detail::shadowed_window_travel(anchor, band, *step, insets, extends, pending))
             return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
         return {};
     };
@@ -647,7 +689,8 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
             return {};
         }
     }
-    if (!motion.dy || !floating_overlays_.empty() || fragment_length()) return {};
+    if (!motion.dy) return shaded();
+    if (!floating_overlays_.empty() || fragment_length()) return {};
     if (!initial && !fixed_.top && !fixed_.bottom && motion.spans_article && motion.spans_overlap && !fragment_) {
         if (auto travel = panels_.released_directories(anchor, band, *motion.dy, position_ == span_.first))
             return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
