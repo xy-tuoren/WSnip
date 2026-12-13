@@ -8,6 +8,70 @@
 #include <cstdlib>
 #include <cstring>
 #include <utility>
+#ifdef WSNIP_QA_HORIZONTAL
+#include "../../tests/scroll_article_fixture.hpp"
+#include <cstdio>
+#include <limits>
+
+extern bool wsnip_horizontal_fixture;
+namespace {
+using namespace wsnip;
+// Only the generated 288x220 keyboard test page on the isolated guest.
+// Record positions and mismatch counts. No pixels or sampled colors.
+void compare_synthetic_view(const Image& image, Rect selected, int prior, bool gdi, bool fresh) {
+    if (!wsnip_horizontal_fixture || image.empty() || selected.width() != 288 || selected.height() != 220 || image.height() != 220 ||
+        selected.top || selected.left < 0 || selected.left > 16 || selected.right > image.width()) return;
+    static const auto article = transpose(scroll_fixture::article(560, 711, 9876));
+    const int first = 16 - selected.left;
+    if (first + 391 + image.width() > article.width()) return;
+    int best = 10000, pos = -1;
+    for (int i = 0; i <= 391; ++i) {
+        int count = 0;
+        for (int y = 25; y < 197 && count < best; y += 26) {
+            const auto* reference = article.row(y + 150) + first + i;
+            for (int x = 32; x < 258; x += 7) count += reference[x] != image.row(y)[x];
+        }
+        if (count < best) { best = count; pos = i; }
+        if (!best) break;
+    }
+    int n = 0, outside = 0, xmin = 288, ymin = 220, xmax = -1, ymax = -1;
+    for (int y = 0; y < 220; ++y) {
+        const auto* reference = article.row(y + 150) + first + pos;
+        for (int x = 0; x < image.width(); ++x) if (image.row(y)[x] != reference[x]) {
+            const int q = x - selected.left;
+            if (q < 0 || q >= 288) { ++outside; continue; }
+            ++n;
+            xmin = std::min(xmin, q); xmax = std::max(xmax, q);
+            ymin = std::min(ymin, y); ymax = std::max(ymax, y);
+        }
+    }
+    if (!n && !outside && pos == prior && !fresh) return;
+    int edge = -1, edge_errors = 10000;
+    if (n) for (int i = 0; i <= 391; ++i) {
+        int errors = 0;
+        for (int y = 216; y < 220 && errors < edge_errors; ++y) {
+            const auto* reference = article.row(y + 150) + first + i;
+            for (int x = selected.left + 5; x < selected.right - 5; ++x) errors += reference[x] != image.row(y)[x];
+        }
+        if (errors < edge_errors) { edge_errors = errors; edge = i; }
+    }
+    int alternative = -1, remaining = n;
+    // A partial presentation can be a small rectangle within a
+    // completely repainted article. Compare only with generated views.
+    if (n && n < 20000) for (int i = std::max(0,pos-64); i <= std::min(391,pos+64); ++i) {
+        if (i == pos) continue;
+        int different = 0;
+        for (int y = ymin; y <= ymax && different < remaining; ++y) {
+            const auto* src = article.row(y + 150) + first + selected.left + i;
+            for (int x = xmin; x <= xmax; ++x) different += src[x] != image.row(y)[x+selected.left];
+        }
+        if (different < remaining) { remaining = different; alternative = i; }
+    }
+    std::printf("Synth %d->%d gdi%d fresh%d n%d out%d [%d,%d,%d,%d] rim%d rem%d patch%d diff%d\n",
+        prior, pos, gdi, fresh, n, outside, xmin, ymin, xmax, ymax, edge, edge_errors, alternative, remaining);
+}
+}
+#endif
 
 namespace wsnip::win {
 namespace {
@@ -318,6 +382,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         auto sample = !export_now || !has_frame || verify_export_edge || retry
             ? source->sample(frame, recheck || resized || !has_frame || verify_export_edge || (wait_for_scroll && undo_frame.empty()))
             : FrameState::Unchanged;
+#ifdef WSNIP_QA_HORIZONTAL
+        if (sample == FrameState::Changed)
+            compare_synthetic_view(frame, selected, stitch.position(), source->last_from_gdi(), false);
+#endif
         // Include gestures during readback. Input queued after this point
         // belongs to the next image, even when draining the hook below.
         const bool active = active_at_start || activity_.active() || push || verify_export_edge || retry;
@@ -329,6 +397,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             frame = {};
             DwmFlush();
             sample = source->sample(frame, true);
+#ifdef WSNIP_QA_HORIZONTAL
+            if (sample == FrameState::Changed)
+                compare_synthetic_view(frame, selected, stitch.position(), source->last_from_gdi(), true);
+#endif
             if (sample == FrameState::Changed && stitch.mixed_scroll_positions(frame, selected)) {
                 // A partial refresh cannot confirm a stationary page.
                 // A slow compositor can hold it across several checks.
