@@ -89,12 +89,12 @@ void preview_handoff() {
         pilot.expect_wheel(first);
         pilot.observed_wheel(first);
         pilot.observe(464, probe + first, false);
-        auto regular = pilot;
+        auto regular = pilot, late = pilot, unsampled = pilot;
         expect(!pilot.next(464) && !pilot.next(480), "leave the newly presented frame free for user input");
-        const auto quota = [sign](ScrollAutoPilot& state) {
+        const auto quota = [sign](ScrollAutoPilot& state, int interval, bool sampled) {
             int sum = 0, count = 0;
-            for (int tick = 496; tick < 2000; tick += 32) {
-                const int amount = sign * state.next(tick);
+            for (int tick = 432 + interval; count < 47; tick += interval) {
+                const int amount = sign * state.next(tick, sampled);
                 if (!amount) break;
                 expect(amount > 0 && amount <= 30, "the first delayed pulse still respects the fractional limit");
                 sum += amount;
@@ -103,10 +103,44 @@ void preview_handoff() {
             expect(sum > 0 && count < 47, "the burst must resume and settle");
             return std::pair{sum, count};
         };
-        const auto normal = quota(regular), delayed = quota(pilot);
-        expect(delayed.first == normal.first && delayed.second <= normal.second,
+        const auto normal = quota(regular, 64, true), delayed = quota(pilot, 64, true);
+        const auto slow = quota(late, 320, true);
+        expect(quota(unsampled, 320, false) == normal, "a late timer without a fresh frame cannot increase the pulse");
+        expect(delayed.first == normal.first && delayed.second <= normal.second && slow.first == normal.first &&
+               slow.second <= normal.second,
                "a handoff opportunity cannot increase or drop the remaining movement");
-        if (viewport == 120) expect(delayed.second < normal.second, "combine small delayed inputs within the same budget");
+        if (viewport == 120)
+            expect(delayed.second < normal.second && slow.second < normal.second, "combine small delayed inputs within the same budget");
+    }
+}
+
+void slow_wheel_delivery() {
+    // The page paints each wheel immediately, then keeps the UI thread busy.
+    // Include the short horizontal crop and the smooth vertical desktop case.
+    for (int sign : {1, -1}) for (bool inverted : {false, true}) for (int length : {84, 220}) {
+        const auto target = sign > 0 ? ScrollEdge::End : ScrollEdge::Start;
+        const int limit = length == 84 ? 48 : 391;
+        const uint64_t deadline = length == 84 ? 10000 : 16000;
+        ScrollAutoPilot pilot(length, 192, 0, inverted, 1, target);
+        int position = 0;
+        uint64_t now = 0, arrived = 0;
+        for (; now < deadline; now += 32) {
+            const int delta = pilot.next(now);
+            if (pilot.end() != AutoScrollEnd::None) break;
+            if (!delta) continue;
+            const int travel = sign * (inverted ? -delta : delta);
+            expect(travel > 0 && travel <= 30, "slow smooth wheels must stay fractional and keep their direction");
+            pilot.expect_wheel(delta);
+            expect(!pilot.next(now + 160, false), "do not combine with an outstanding unsampled wheel");
+            pilot.observed_wheel(delta);
+            now += 335;
+            if (position == limit) continue;
+            position = std::min(limit, position + travel);
+            pilot.observe(now, sign * position, false, target);
+            if (position == limit) arrived = now;
+        }
+        expect(arrived && now - arrived >= 1500 && now < deadline && pilot.end() == AutoScrollEnd::Edge,
+               "a busy UI must reach and verify the exact edge inside the original time limit");
     }
 }
 
@@ -422,6 +456,7 @@ void verify_scroll_auto_pilot() {
     yield_on_reverse();
     coalesced_wheels();
     preview_handoff();
+    slow_wheel_delivery();
     delayed_captures();
     late_settling_frames();
     bounded_recovery();

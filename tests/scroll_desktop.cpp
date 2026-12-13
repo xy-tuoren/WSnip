@@ -1388,6 +1388,7 @@ void run_column_end(HWND window, Article& article, Point origin, bool left, bool
     const auto reached = [&] { return status_starts_with(shot.window(), left ? L"已滚动到最左侧 · " : L"Right edge · "); };
     move_to(window, article, left ? travel - 112 : 112);
     require(await([&] { return IsWindowEnabled(undo); }, 1500), "bridge a jump wider than the 84-pixel crop");
+    const auto started = GetTickCount64();
     if (automatic) {
         SendMessageW(auto_button, BM_CLICK, 0, 0);
     } else {
@@ -1396,8 +1397,14 @@ void run_column_end(HWND window, Article& article, Point origin, bool left, bool
         require(!reached(), "reaching the last column alone keeps the crop");
         user_wheel(true, left ? -WHEEL_DELTA : WHEEL_DELTA);
     }
-    require(await(reached, automatic ? 10000 : 2000) && article.position == (left ? 0 : travel),
-            "confirm the correct horizontal page edge");
+    const bool confirmed = await(reached, automatic ? 10000 : 2000);
+    const int goal = left ? 0 : travel;
+    if (automatic || !confirmed || article.position != goal) {
+        std::printf("Column %s: source %d/%d, aligned %d, reverse %d, partial %d, whole %d, confirmed %d, %llu ms\n",
+                    left ? "left" : "right", article.position, goal, shot.viewport_position(), article.reverse,
+                    article.partial, article.full, confirmed, GetTickCount64() - started);
+    }
+    require(confirmed && article.position == goal, "confirm the correct horizontal page edge");
     const auto result = pin(shot, article, selected);
     const auto expected = article.pixels.crop({left ? 0 : strip.left - rail, strip.top,
         left ? travel + strip.right - rail : body + travel, strip.bottom});
@@ -1494,9 +1501,11 @@ void wait_for_page_end(LongShot& shot, const Article& article, int origin) {
     auto progressed = start;
     ULONGLONG aligned_at = 0;
     int furthest = shot.viewport_position();
+    bool confirmed = false;
     for (;;) {
-        if (status_starts_with(shot.window(), L"End of page") ||
-            (article.horizontal && status_starts_with(shot.window(), L"Right edge"))) return;
+        confirmed = status_starts_with(shot.window(), L"End of page") ||
+            (article.horizontal && status_starts_with(shot.window(), L"Right edge"));
+        if (confirmed) break;
         const auto now = GetTickCount64();
         if (shot.viewport_position() > furthest) {
             furthest = shot.viewport_position();
@@ -1512,10 +1521,12 @@ void wait_for_page_end(LongShot& shot, const Article& article, int origin) {
         if (!advancing && !(aligned && aligned_at && now - aligned_at < 7000)) break;
         pump(12);
     }
-    std::printf("Page wait: position %d/%d, aligned %d, reverse %d, partial %d, whole %d, awaiting return %d\n",
+    const auto finished = GetTickCount64();
+    std::printf("Page wait: position %d/%d, aligned %d, reverse %d, partial %d, whole %d, awaiting return %d, "
+                "confirmed %d, aligned at %llu ms, total %llu ms\n",
                 article.position, article.scroll_end, shot.viewport_position(), article.reverse, article.partial,
-                article.full, article.awaiting_reverse);
-    throw std::runtime_error("stop at the end of the test page");
+                article.full, article.awaiting_reverse, confirmed, aligned_at ? aligned_at - start : 0, finished - start);
+    require(confirmed, "stop at the end of the test page");
 }
 
 void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel, bool horizontal, bool remembered = false) {

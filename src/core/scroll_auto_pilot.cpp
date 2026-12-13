@@ -6,7 +6,7 @@
 namespace wsnip {
 namespace {
 constexpr int detent = 120, max_fraction = detent / 4;
-constexpr uint64_t handoff_ms = 16;
+constexpr uint64_t handoff_ms = 16, late_wheel_ms = 3 * 32;
 constexpr uint64_t settle_ms = 250, quiet_ms = 180, max_settle_ms = 1200;
 constexpr uint64_t loss_settle_ms = 800, recovery_ms = 1500, idle_ms = 1500;
 }
@@ -193,10 +193,13 @@ int ScrollAutoPilot::next(uint64_t now, bool sampled) {
             delayed_fraction_ = !whole_detents_;
             return 0;
         }
-        // Carry at most one fraction within this step's original
-        // budget. Whole detents and recovery keep their own cadence.
-        const int amount = delayed_fraction_ ? std::min(max_fraction, 2 * chunk()) : chunk();
+        // A busy UI can miss several wheel ticks. Only catch up after a
+        // fresh sample within the same calibrated burst. Carry at most one
+        // fraction, never a backlog or extra travel past the step budget.
+        const bool late = sampled && sent_ && direction_confirmed_ && !whole_detents_ && now - since_ >= late_wheel_ms;
+        const int amount = delayed_fraction_ || late ? std::min(max_fraction, 2 * chunk()) : chunk();
         delayed_fraction_ = false;
+        since_ = now; // Last dispatch during Forward, phase start during Settle and Await.
         const int delta = std::min(remaining_, amount);
         remaining_ -= delta;
         sent_ += delta;
