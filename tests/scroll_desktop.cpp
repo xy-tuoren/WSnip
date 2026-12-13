@@ -96,6 +96,8 @@ struct Article {
             first_positive_at = partial + full;
             positive_position = position;
         }
+        if (wheel == WheelPage::Detents)
+            std::printf("Received %llu at %d delta %d\n", GetTickCount64(), position, requested);
         if (requested < 0) ++reverse;
         const int forward = wheel == WheelPage::Inverted ? -requested : requested;
         if (std::abs(delta) < WHEEL_DELTA) ++partial;
@@ -1764,7 +1766,8 @@ int main(int argc, char** argv) {
     Article article;
     const int x = work.left + (work.width() - width) / 2, y = work.top + (work.height() - height) / 2;
     const bool direction = argc == 2 && std::string_view(argv[1]) == "--wheel-direction";
-    const bool automatic = direction || (argc == 2 && std::string_view(argv[1]) == "--auto-scroll");
+    const bool detents = argc == 2 && std::string_view(argv[1]) == "--test-detents";
+    const bool automatic = direction || detents || (argc == 2 && std::string_view(argv[1]) == "--auto-scroll");
     const bool guidance = argc == 2 && std::string_view(argv[1]) == "--pause-guidance";
     const bool idle = argc == 2 && std::string_view(argv[1]) == "--idle-refresh";
     const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
@@ -1948,6 +1951,8 @@ int main(int argc, char** argv) {
             for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Keyboard, horizontal);
             for (bool remembered : {false, true}) for (bool horizontal : {false, true})
                 run_automatic(window, article, {x, y}, WheelPage::Inverted, horizontal, remembered);
+        } else if (detents) {
+            for (int i = 0; i < 6; ++i) run_automatic(window, article, {x, y}, WheelPage::Detents, true);
         } else if (automatic) {
             for (auto wheel : {WheelPage::Smooth, WheelPage::Detents, WheelPage::PageJump, WheelPage::Split})
                 run_automatic(window, article, {x, y}, wheel, wheel == WheelPage::Detents);
