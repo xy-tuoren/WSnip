@@ -36,7 +36,7 @@ void stopping_sidebar_with_footer() {
             const auto verify = [&](int last) {
                 const auto original = orient(page.expected(0, last));
                 const auto preview = stitch.preview(Page::width, Page::height + last);
-                check(!preview.has_gap && preview.image.bounds() == original.bounds() &&
+                check(!preview.gap_count && preview.image.bounds() == original.bounds() &&
                       std::ranges::equal(preview.image.pixels(), original.pixels()), "keep the complete last menu label in preview");
                 const auto output = stitch.finish();
                 check(output.bounds() == original.bounds() && std::ranges::equal(output.pixels(), original.pixels()),

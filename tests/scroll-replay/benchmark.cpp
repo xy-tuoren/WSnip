@@ -49,7 +49,7 @@ void measure(const Image& original, Rect window, Rect selection, bool steady) {
             const auto start = Clock::now();
             const auto image = stitch.preview(220, 500);
             preview.push_back(elapsed_ms(start));
-            if (image.image.empty() || image.has_gap || image.output_size.y != offset + selection.height())
+            if (image.image.empty() || image.gap_count || image.output_size.y != offset + selection.height())
                 throw std::runtime_error("Unexpected preview size or gap");
         }
     }

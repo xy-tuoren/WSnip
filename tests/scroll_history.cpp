@@ -335,7 +335,7 @@ void verify_split_pages() {
             else require(std::equal(row, row + width, source.row(y < line ? y : y + 198)), "preserve each disconnected pixel");
         }
         const auto preview = st.preview(width, 1500);
-        require(preview.has_gap && equal(turn(preview.image), split) && scroll_axes(preview.viewport, axis).top == (above ? 0 : 702),
+        require(preview.gap_count && equal(turn(preview.image), split) && scroll_axes(preview.viewport, axis).top == (above ? 0 : 702),
                 "preview follows the detached tip and shows the exact output");
         auto separate = st;
         CheckedOutput batches;
@@ -352,7 +352,7 @@ void verify_split_pages() {
         damaged.row(above ? 32 : 220)[104] ^= 0x00808080;
         bridge.ingest(turn(std::move(damaged)));
         require(equal(bridge.finish(), saved), "a bridge touching a changed row must not merge either side");
-        require(bridge.ingest(frame(780, 330)) == ScrollStep::Extended && !bridge.preview(0, 0).has_gap,
+        require(bridge.ingest(frame(780, 330)) == ScrollStep::Extended && !bridge.preview(0, 0).gap_count,
                 "bridge both sides without scrolling all the way to the far tip");
         require(equal(turn(bridge.finish()), source.crop({0, 0, width, 1040})), "bridge removes divider and all duplicate rows");
         require(bridge.ingest(frame(780, 780)) == ScrollStep::Revisited &&
@@ -370,6 +370,127 @@ void verify_split_pages() {
                 "the pixel limit must not disturb the final transfer");
         require(limited.ingest(frame(900, 0)) == ScrollStep::Started && equal(limited.take_output(), frame(900, 0)),
                 "a consumed stitcher can capture another frame on the same axis");
+    }
+}
+
+void verify_multiple_gaps() {
+    constexpr int h = 260, base = 1600;
+    Image source(width, 3500);
+    for (int y = 0; y < source.height(); ++y)
+        for (int x = 0; x < width; ++x)
+            source.row(y)[x] = 0xff000000u | ((y * 15331u + x * 811u + x * y * 73u) & 0xffffffu);
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool above : {false, true}) {
+        const auto turn = [axis](Image image) { return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image); };
+        const auto frame = [&](int offset) {
+            const int top = base + (above ? -offset : offset);
+            return turn(source.crop({0, top, width, top + h}));
+        };
+        // Coordinates are viewport starts relative to the initial frame, increasing outwards.
+        const auto expected = [&](std::initializer_list<std::pair<int, int>> ranges) {
+            int length = -2;
+            for (const auto& [start, last] : ranges) length += last - start + h + 2;
+            Image result(width, length, 0xff808080u);
+            int at = 0;
+            for (const auto& [start, last] : ranges) {
+                const int count = last - start + h;
+                const int first = base + (above ? -last : start);
+                const int dest = above ? length - at - count : at;
+                for (int i = 0; i < count; ++i) std::copy_n(source.row(first + i), width, result.row(dest + i));
+                at += count + 2;
+            }
+            return turn(std::move(result));
+        };
+        const auto populate = [&](ScrollStitcher& st) {
+            for (int x : {0, 80, 160, 500, 570, 670, 780, 1120, 1190, 1190, 1290, 1400}) st.ingest(frame(x));
+        };
+        ScrollStitcher st(axis);
+        populate(st);
+        const auto split = expected({{0, 160}, {500, 780}, {1120, 1400}});
+        const auto first = expected({{0, 160}, {500, 780}});
+        const auto whole = expected({{0, 1400}});
+        const auto preview = st.preview(width, 2500);
+        require(equal(st.finish(), split) && equal(preview.image, split) && preview.gap_count == 2 &&
+                scroll_axes(preview.viewport, axis).top == (above ? 0 : 1244),
+                "two jumps preserve all three sections and locate the outermost viewport");
+        auto back = st;
+        require(back.undo() && equal(back.finish(), first) && back.undo() && equal(back.finish(), expected({{0, 160}})),
+                "undo drops one confirmed part at a time");
+        for (int y : {18, 232}) {
+            auto damaged = turn(frame(950));
+            damaged.row(y)[width - 1] ^= 1u;
+            st.ingest(turn(std::move(damaged)));
+            require(equal(st.finish(), split), "a single different pixel on either side blocks an outer bridge");
+        }
+        auto inside = st;
+        inside.ingest(frame(330));
+        require(equal(inside.finish(), expected({{0, 780}, {1120, 1400}})) && inside.preview(0, 0).gap_count,
+                "closing the first gap preserves the far section");
+        inside.ingest(frame(950));
+        require(equal(inside.finish(), whole) && !inside.preview(0, 0).gap_count, "fill both gaps from the inside out");
+
+        st.ingest(frame(950));
+        const auto joined = expected({{0, 160}, {500, 1400}});
+        const auto focused = st.preview(width, 2500);
+        require(equal(st.finish(), joined) && equal(focused.image, joined) && focused.gap_count == 1 &&
+                scroll_axes(focused.viewport, axis).top == (above ? 450 : 872), "close just the outer gap and show its bridge");
+        auto transfer = st;
+        CheckedOutput batches;
+        require(equal(transfer.take_output(&batches), joined), "release disconnected and joined strips during export");
+        auto removed = st;
+        require(removed.undo() && equal(removed.finish(), first), "undo after an outer bridge leaves the inner part intact");
+        st.ingest(frame(330));
+        require(equal(st.finish(), whole) && !st.preview(0, 0).gap_count, "fill both gaps from the outside in");
+        require(st.undo() && equal(st.finish(), expected({{0, 160}})), "undo a single connection with multiple followers");
+
+        ScrollStitcher capped(axis, 24000, 1504ull * width);
+        populate(capped);
+        require(capped.ingest(frame(950)) == ScrollStep::Limit && equal(capped.finish(), split),
+                "all fragments and bridges share one pixel limit");
+        ScrollStitcher resumed(axis);
+        populate(resumed);
+        for (int x : {500, 570, 670, 780, 1120, 1190, 1290, 1400, 160, 1400, 1490}) resumed.ingest(frame(x));
+        require(equal(resumed.finish(), expected({{0, 160}, {500, 780}, {1120, 1490}})),
+                "backtracking cannot duplicate fragments and an exact tip can resume");
+        ScrollStitcher wide(axis);
+        for (int x : {0, 80, 160, 500, 570, 670, 780, 1300, 1370, 1470, 1580, 911}) wide.ingest(frame(x));
+        require(equal(wide.finish(), expected({{0, 160}, {500, 911}, {1300, 1580}})),
+                "a partial step from a middle section cannot erase the gap");
+        for (int x : {1100, 330}) wide.ingest(frame(x));
+        require(equal(wide.take_output(), expected({{0, 1580}})), "several steps fill a gap wider than a bridge viewport");
+
+        for (int jump : {262, 248}) {
+            // A narrow overlap consisting only of blank rows cannot establish a
+            // position. A later bridge provides distinctive rows on each side.
+            if (jump < h) {
+                const int start = base + (above ? -780 : 780 + jump);
+                for (int y = start; y < start + h - jump; ++y) std::fill_n(source.row(y), width, paper);
+            }
+            ScrollStitcher short_gap(axis);
+            for (int x : {0, 80, 160, 500, 570, 670, 780, 780 + jump, 850 + jump, 950 + jump, 1060 + jump})
+                short_gap.ingest(frame(x));
+            const auto revision = short_gap.fragment_revision();
+            const auto before = short_gap.output_size();
+            require(short_gap.preview(0, 0).gap_count == 2, "both barriers are visible before the short bridge");
+            short_gap.ingest(frame(780 + jump / 2));
+            require(short_gap.fragment_revision() != revision && short_gap.preview(0, 0).gap_count == 1 &&
+                    (jump != 262 || before == short_gap.output_size()), "replacing a divider by two real rows must refresh the preview");
+            auto copy = short_gap;
+            CheckedOutput tiles;
+            require(equal(copy.take_output(&tiles), expected({{0, 160}, {500, 1060 + jump}})),
+                    "trim only shared blank pixels during batched export");
+            short_gap.ingest(frame(330));
+            require(equal(short_gap.take_output(), expected({{0, 1060 + jump}})), "move correctly trimmed strips into the main page");
+        }
+        ScrollStitcher both(axis);
+        for (int x : {0, 80, 160, 500, 570, 670, 780, 160, 80, 0, -80, -160, -500, -570, -670, -780}) both.ingest(frame(x));
+        require(equal(both.finish(), expected({{-780, -500}, {-160, 160}, {500, 780}})), "separate gaps at both ends");
+        auto undo = both;
+        require(undo.undo() && equal(undo.finish(), expected({{-160, 160}, {500, 780}})) &&
+                undo.undo() && equal(undo.finish(), expected({{-160, 160}})), "undo in confirmation order across both ends");
+        both.ingest(frame(330));
+        require(equal(both.finish(), expected({{-780, -500}, {-160, 780}})), "connect the end away from the main viewport");
+        both.ingest(frame(-330));
+        require(equal(both.take_output(), expected({{-780, 780}})), "reconnect opposite ends without duplicating any rows");
     }
 }
 
@@ -408,7 +529,7 @@ void verify_split_boundaries() {
             sparse.ingest(list.crop({0, start, width, start + 320}));
         }
         const auto before = sparse.finish();
-        require(sparse.preview(0, 0).has_gap && before.height() == 1202, "retain both parts of a sparse list");
+        require(sparse.preview(0, 0).gap_count && before.height() == 1202, "retain both parts of a sparse list");
         const int pos = above ? 520 : 440;
         auto bridge = list.crop({0, pos, width, pos + 320});
         auto conflict = bridge;
@@ -427,5 +548,5 @@ void verify_split_boundaries() {
         for (int y = 0; y < 260; ++y) std::copy_n(page.row(820 + (y + shift) % 40), width, repeated.row(y));
         periodic.ingest(std::move(repeated));
     }
-    require(!periodic.preview(0, 0).has_gap && equal(known, periodic.finish()), "repeating rows cannot create a second section");
+    require(!periodic.preview(0, 0).gap_count && equal(known, periodic.finish()), "repeating rows cannot create a second section");
 }

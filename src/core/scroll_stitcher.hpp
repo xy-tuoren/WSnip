@@ -4,6 +4,7 @@
 #include "core/scroll_panels.hpp"
 #include "core/scroll_types.hpp"
 
+#include <algorithm>
 #include <deque>
 #include <map>
 
@@ -15,7 +16,7 @@ struct ScrollPreview {
     Point output_size;
     ScrollEdge last_extension{ScrollEdge::End};
     bool shows_extended_edge{};
-    bool has_gap{};
+    int gap_count{};
 };
 
 // Optional storage for one large export. A positive batch size opts in.
@@ -55,6 +56,8 @@ public:
     int position() const { return position_; }
     int viewport_length() const { return height_ - fixed_.top - fixed_.bottom; }
     int content_length() const { return height_ + span_.last - span_.first; }
+    // A two-row bridge can replace a divider without changing either size or position.
+    uint64_t fragment_revision() const { return fragment_ ? fragment_->revision : 0; }
     std::optional<EdgeMark> edge_mark(ScrollEdge edge) const;
     bool confirm_edge(EdgeMark mark);
     enum class EdgeCheck { Waiting, Reached, Stale };
@@ -80,12 +83,38 @@ private:
     // Body rows are local to the first detached frame. Their unknown page offset
     // never enters the position history or the automatic scroll controller.
     struct Fragment {
-        Frame first;
-        bool above;
         std::map<int, Image> strips;
-        int tip{}, steps{};
-        bool active{};
+        std::vector<uint64_t> marks;
+        int tip{}, steps{}, start{};
+        uint64_t order{};
+        // A verified connection replaces the divider with either previously
+        // unseen rows (positive) or a shared overlap (negative).
+        std::optional<int> joined;
+        Image bridge;
+        int link() const { return joined ? std::max(0, *joined) : 2; }
+        int trim() const { return joined ? std::max(0, -*joined) : 0; }
+        int length() const { return link() + static_cast<int>(marks.size()) - trim(); }
+        const uint32_t* row(int y) const;
+        std::span<const uint64_t> viewport(int y, int body) const;
+        bool matches(int from, const Image& image, Rect band, int dy) const;
+        void append(const Image& image, Rect band, int dy, std::span<const uint64_t> keys);
+    };
+    struct FragmentSide {
+        std::deque<Fragment> parts; // closest to farthest, independent of scroll direction
+        int length{};
+        void layout();
+        size_t locate(int distance) const;
+    };
+    struct FragmentChain {
+        struct Focus { bool above; int distance; };
+        FragmentSide upper, lower;
+        std::optional<Fragment> candidate;
+        std::optional<Focus> focus;
+        std::optional<bool> following;
+        uint64_t sequence{}, revision{};
         Image separator;
+        FragmentSide& side(bool above) { return above ? upper : lower; }
+        const FragmentSide& side(bool above) const { return above ? upper : lower; }
     };
     struct UndoStep {
         Span span;
@@ -136,11 +165,18 @@ private:
     bool fits_output(int length) const;
     int main_length() const { return content_length() + reached_start_.extra.height() + reached_end_.extra.height(); }
     int output_length() const { return main_length() + fragment_length(); }
-    int fragment_length() const;
-    int fragment_begin() const;
+    int fragment_length() const { return fragment_ ? fragment_->upper.length + fragment_->lower.length : 0; }
+    int fragment_length(bool above) const { return fragment_ ? fragment_->side(above).length : 0; }
+    int main_row_index(int y) const;
+    FragmentChain::Focus fragment_location(int y) const;
     const uint32_t* fragment_row(int y) const;
-    bool extend_fragment(const Frame& next, int dy);
+    void retire_fragment(int y, const uint32_t* row);
+    void leave_fragment(bool following);
+    void undo_fragment();
+    std::optional<ScrollStep> extend_fragment(const Frame& next, int dy);
     std::optional<ScrollStep> bridge_fragment(Frame& current);
+    ScrollStep connect_fragments(Frame& current, bool above, size_t index, int inner_step, int outer_step);
+    void attach_fragment(Fragment& part, bool above);
     void note_edge_alignment(ScrollStep step);
     int edge_allowance() const;
     bool push_body_changed() const;
@@ -198,7 +234,7 @@ private:
     bool previous_is_reconstructed_{};
     std::optional<Frame> previous_;
     std::optional<UnplacedFrame> lost_;
-    std::optional<Fragment> fragment_;
+    std::optional<FragmentChain> fragment_;
     std::optional<scroll_detail::ContextSample> context_, undo_context_;
     bool whole_view_{}; // The selected viewport is the capture itself. No second image is retained.
     struct ScrollbarEdge {

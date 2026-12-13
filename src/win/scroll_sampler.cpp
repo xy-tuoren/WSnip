@@ -350,6 +350,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         }
         const auto previously_reached = stitch.reached_edge();
         const auto previous_size = stitch.output_size();
+        const auto previous_fragments = stitch.fragment_revision();
         const int previous_position = stitch.position();
         if (sample == FrameState::Changed) {
             if (wait_for_scroll && (active || undo_frame.empty())) {
@@ -418,7 +419,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             }
             auto_request.reset();
         }
-        preview_dirty |= stitch.reached_edge() != previously_reached || previous_size != stitch.output_size();
+        preview_dirty |= stitch.reached_edge() != previously_reached || previous_size != stitch.output_size() ||
+                         previous_fragments != stitch.fragment_revision();
         if (finishing && !qualifying_push()) {
             ScrollUpdate result;
             result.finished = true;

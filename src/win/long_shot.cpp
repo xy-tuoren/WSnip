@@ -319,14 +319,17 @@ const wchar_t* LongShot::caption(Action action) const {
     return L"";
 }
 
-const wchar_t* LongShot::status() const {
+std::wstring LongShot::status() const {
     if (exporting_) return prefs_.label(L"正在生成长图…", L"Preparing image…");
     if (capture_failed_) return prefs_.label(L"暂时无法读取屏幕。", L"Couldn't read the screen.");
     if (step_ == ScrollStep::Limit) return prefs_.label(L"已达到长图上限，请完成截图。", L"Image limit reached. Finish the capture.");
     if (auto_waiting_) return prefs_.label(L"激活原窗口并将指针移入取景框，继续自动滚动。", L"Activate the original window and move the pointer inside the frame.");
     if (auto_pilot_ && auto_pilot_->finding_overlap())
         return prefs_.label(L"自动滚动正在找回重叠区域…", L"Finding the last aligned area…");
-    if (preview_.has_gap)
+    if (preview_.gap_count > 1)
+        return prefs_.label(L"中间缺 ", L"") + std::to_wstring(preview_.gap_count) +
+               prefs_.label(L" 段。回滚补齐，或保留分隔线。", L" gaps in capture. Scroll back or keep the dividers.");
+    if (preview_.gap_count == 1)
         return prefs_.label(L"中间缺一段。回滚补齐，或保留分隔线。", L"Gap in capture. Scroll back to fill it or keep the divider.");
     if (step_ == ScrollStep::LostOverlap) return pause_direction();
     if (recently_aligned_)

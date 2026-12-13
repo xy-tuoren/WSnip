@@ -247,7 +247,6 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
         motion_ = 0;
         return step;
     }
-    bool advanced = false;
     if (!conflicting && !known.unresolved && lost_ && !lost_->ambiguous) {
         // One delayed frame can bridge two known movements. Check the
         // combined output size before adding either strip to the undo stack.
@@ -300,14 +299,16 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
             const auto blank = !narrow && !fragment_ ? scroll_detail::infer_blank_displacement(
                 *previous_, lost_->frame, fixed_, prediction, insets, continuing) : std::nullopt;
             if (blank) return reconnect(*blank, nullptr, *stable);
-            if (continuing && !insets.left && !insets.right && !stable->stationary_page && !stable->panels[0] && !stable->panels[1])
-                advanced = extend_fragment(current, stable->displacement);
+            if ((continuing || (fragment_ && (fragment_->following || fragment_->candidate))) &&
+                !insets.left && !insets.right && !stable->stationary_page && !stable->panels[0] && !stable->panels[1]) {
+                if (const auto detached = extend_fragment(current, stable->displacement)) {
+                    if (*detached != ScrollStep::Limit) lost_.emplace(UnplacedFrame{std::move(current)});
+                    return *detached;
+                }
+            }
         }
     }
-    if (!advanced && fragment_) {
-        if (fragment_length()) fragment_->active = false;
-        else fragment_.reset();
-    }
+    if (fragment_) leave_fragment(!known.unresolved && !conflicting);
     lost_.emplace(UnplacedFrame{std::move(current), known.unresolved || conflicting});
     return ScrollStep::LostOverlap;
 }
@@ -322,10 +323,7 @@ bool ScrollStitcher::fits_output(int length) const {
 
 void ScrollStitcher::note_edge_alignment(ScrollStep step) {
     const bool aligned = step != ScrollStep::LostOverlap && step != ScrollStep::Limit;
-    if (aligned && fragment_) {
-        if (fragment_length()) fragment_->active = false;
-        else fragment_.reset();
-    }
+    if (aligned && fragment_) leave_fragment(false);
     if (aligned != edge_aligned_) ++edge_revision_;
     if (!aligned) {
         scrollbar_edge_.reset();
@@ -640,12 +638,12 @@ bool ScrollStitcher::undo() {
     if (undo_.empty()) return false;
     scrollbar_edge_.reset();
     cancel_edge_push();
-    const bool detached = fragment_length() != 0;
-    fragment_.reset();
-    if (detached) {
+    if (fragment_length()) {
+        undo_fragment();
         lost_.reset();
         return true;
     }
+    fragment_.reset();
     const auto retained_span = undo_.back().span;
     if (retained_span.first != span_.first) reached_start_ = {};
     if (retained_span.last != span_.last) reached_end_ = {};

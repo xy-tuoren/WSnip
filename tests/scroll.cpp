@@ -27,6 +27,7 @@ void verify_sparse_fling();
 void verify_scroll_motion();
 void verify_article_edges();
 void verify_split_pages();
+void verify_multiple_gaps();
 void verify_split_boundaries();
 
 namespace {
@@ -1405,7 +1406,8 @@ int main() {
                             fast_scroll_beside_directories, cropped_directory_label, borderless_navigation, verify_scroll_gutters,
                             small_scroll_between_fixed_panels, isolated_directory_fill, independent_side_labels,
                             side_panels, panels_at_document_end, revisit_with_side_panels, verify_distant_revisit, verify_ambiguous_revisit,
-                            verify_sparse_fling, verify_scroll_motion, verify_article_edges, verify_split_pages, verify_split_boundaries, verify_scroll_auto_pilot, verify_scroll_guidance, long_shot_layout,
+                            verify_sparse_fling, verify_scroll_motion, verify_article_edges, verify_split_pages, verify_multiple_gaps,
+                            verify_split_boundaries, verify_scroll_auto_pilot, verify_scroll_guidance, long_shot_layout,
                             annotation_viewport, session_state, frosted_header_scroll, stationary_fixed_bars, floating_overlay_scroll}) {
         try { test(); }
         catch (const std::exception& error) { ++failures; std::cerr << error.what() << '\n'; }

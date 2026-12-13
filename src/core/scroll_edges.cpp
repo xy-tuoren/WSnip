@@ -49,7 +49,7 @@ std::optional<ScrollStitcher::EdgeMark> ScrollStitcher::edge_mark(ScrollEdge edg
     const bool start = edge == ScrollEdge::Start;
     const auto& reached = start ? reached_start_ : reached_end_;
     const int retreat = start ? position_ - span_.first : span_.last - position_;
-    if (fragment_length() && fragment_->above == start) return {};
+    if (fragment_length(start)) return {};
     if (!edge_aligned_ || span_.first == span_.last || reached.confirmed || retreat < 0 || retreat > slack) return {};
     if (whole_view_) {
         if (!previous_ || previous_is_reconstructed_) return {};

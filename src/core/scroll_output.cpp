@@ -29,15 +29,62 @@ const uint32_t* ScrollStitcher::body_row(int y) const {
     return y - first < strip.height() ? strip.row(y - first) : nullptr;
 }
 
+// Fixed bars and any extra rows at the page ends surround the entire chain.
+// Directories and other main-page repairs only apply inside the original body.
+int ScrollStitcher::main_row_index(int y) const {
+    const int top = reached_start_.extra.height() + fixed_.top;
+    if (y < top) return y;
+    y -= fragment_->upper.length;
+    if (y < top) return -1;
+    const int bottom = reached_start_.extra.height() + content_length() - fixed_.bottom;
+    if (y < bottom) return y;
+    y -= fragment_->lower.length;
+    return y < bottom ? -1 : y;
+}
+
+ScrollStitcher::FragmentChain::Focus ScrollStitcher::fragment_location(int y) const {
+    const int origin = reached_start_.extra.height() + fragment_->upper.length;
+    if (y < origin + fixed_.top) return {true, origin + fixed_.top - 1 - y};
+    return {false, y - (origin + content_length() - fixed_.bottom)};
+}
+
+size_t ScrollStitcher::FragmentSide::locate(int distance) const {
+    const auto next = std::upper_bound(parts.begin(), parts.end(), distance,
+        [](int d, const Fragment& part) { return d < part.start; });
+    return static_cast<size_t>(std::prev(next) - parts.begin());
+}
+
+const uint32_t* ScrollStitcher::fragment_row(int y) const {
+    const auto [above, distance] = fragment_location(y);
+    const auto& side = fragment_->side(above);
+    const auto& part = side.parts[side.locate(distance)];
+    const int local = distance - part.start;
+    if (local < part.link()) {
+        if (!part.joined) return fragment_->separator.row(0);
+        return part.bridge.row(above ? part.link() - 1 - local : local);
+    }
+    const int row = local - part.link() + part.trim();
+    return part.row(above ? viewport_length() - 1 - row : row);
+}
+
+void ScrollStitcher::retire_fragment(int y, const uint32_t* row) {
+    const auto [above, distance] = fragment_location(y);
+    auto& side = fragment_->side(above);
+    auto& part = side.parts[side.locate(distance)];
+    if (distance - part.start < part.link()) {
+        if (!part.bridge.empty() && row == part.bridge.row(part.bridge.height() - 1)) part.bridge = {};
+        return;
+    }
+    const auto first = part.strips.begin();
+    const int skip = above && !first->first ? part.trim() : 0;
+    if (row == first->second.row(first->second.height() - skip - 1)) part.strips.erase(first);
+}
+
 const uint32_t* ScrollStitcher::output_row(int y) const {
-    if (const int length = fragment_length(); length && y >= fragment_begin()) {
-        const int local = y - fragment_begin();
-        if (local < length) {
-            const int row = fragment_->above ? local : local - 2;
-            if (row < 0 || row >= length - 2) return fragment_->separator.row(0);
-            return fragment_row(row + std::min(0, fragment_->tip));
-        }
-        y -= length;
+    if (fragment_) {
+        const int index = main_row_index(y);
+        if (index < 0) return fragment_row(y);
+        y = index;
     }
     if (y < reached_start_.extra.height()) return reached_start_.extra.row(y);
     y -= reached_start_.extra.height();
@@ -49,9 +96,9 @@ const uint32_t* ScrollStitcher::output_row(int y) const {
 }
 
 std::array<scroll_detail::ScrollPanels::Row, 2> ScrollStitcher::output_panels(int y) const {
-    if (const int length = fragment_length(); length && y >= fragment_begin()) {
-        if (y < fragment_begin() + length) return {};
-        y -= length;
+    if (fragment_) {
+        y = main_row_index(y);
+        if (y < 0) return {};
     }
     y -= reached_start_.extra.height();
     const int body_end = span_.last - span_.first + height_ - fixed_.bottom;
@@ -65,10 +112,11 @@ Point ScrollStitcher::output_size() const {
 }
 
 Rect ScrollStitcher::viewport_in_output() const {
-    int offset = position_ - span_.first + reached_start_.extra.height();
-    if (const int extra = fragment_length()) {
-        if (fragment_->active) offset = fragment_->above ? 0 : output_length() - height_;
-        else if (fragment_->above) offset += extra;
+    const int leading = fragment_length(true) + reached_start_.extra.height();
+    int offset = position_ - span_.first + leading;
+    if (fragment_ && fragment_->focus) {
+        const auto [above, distance] = *fragment_->focus;
+        offset = leading + (above ? -distance : content_length() - height_ + distance);
     }
     return {0, offset, width_, offset + height_};
 }
@@ -77,7 +125,10 @@ ScrollPreview ScrollStitcher::preview(int cross_pixels, int along_pixels) const 
     ScrollPreview result;
     result.output_size = output_size();
     result.last_extension = last_extension_;
-    result.has_gap = fragment_length() != 0;
+    if (fragment_) {
+        for (const auto* side : {&fragment_->upper, &fragment_->lower})
+            for (const auto& part : side->parts) if (!part.joined) ++result.gap_count;
+    }
     if (!previous_ || cross_pixels <= 0 || along_pixels <= 0) return result;
     const auto length = output_length();
     const int cross = std::min(width_, cross_pixels);
@@ -138,7 +189,7 @@ Image ScrollStitcher::render(Copied copied, ScrollOutputBuffer* buffer) const {
                 auto* line = (batch ? data : pixels.data()) + offset;
                 for (const auto& panel : output_panels(y))
                     if (!panel.pixels.empty()) std::copy(panel.pixels.begin(), panel.pixels.end(), line + panel.x);
-                if (row) copied(row);
+                if (row) copied(y, row);
             }
             start = end;
         }
@@ -166,7 +217,7 @@ Image ScrollStitcher::render(Copied copied, ScrollOutputBuffer* buffer) const {
                 for (const auto& panel : output_panels(y + i))
                     for (size_t x = 0; x < panel.pixels.size(); ++x)
                         data[(panel.x + x) * length + y + i] = panel.pixels[x];
-                if (rows[i]) copied(rows[i]);
+                if (rows[i]) copied(y + i, rows[i]);
             }
         }
         start = end;
@@ -176,7 +227,7 @@ Image ScrollStitcher::render(Copied copied, ScrollOutputBuffer* buffer) const {
 
 Image ScrollStitcher::finish() const {
     if (!previous_) return {};
-    return render([](const uint32_t*) {}, nullptr);
+    return render([](int, const uint32_t*) {}, nullptr);
 }
 
 Image ScrollStitcher::take_output(ScrollOutputBuffer* buffer) {
@@ -199,21 +250,18 @@ Image ScrollStitcher::take_output(ScrollOutputBuffer* buffer) {
     page.undo_.clear();
     page.panels_.clear_candidates();
     if (!page.fragment_length()) page.fragment_.reset();
+    else page.fragment_->candidate.reset();
 
     // Each strip is visited in page order, including a detached fragment
     // above or below the main document. Only release it after the final
     // row and its restored side panels have been copied.
-    return page.render([&](const uint32_t* row) {
-        const auto retire = [row](auto& strips) {
-            if (strips.empty()) return false;
-            const auto& strip = strips.begin()->second;
-            if (row != strip.row(strip.height() - 1)) return false;
-            strips.erase(strips.begin());
-            return true;
-        };
-        if (retire(page.strips_) || !page.fragment_ || retire(page.fragment_->strips)) return;
-        auto& first = page.fragment_->first.image;
-        if (!first.empty() && row == first.row(first.height() - page.fixed_.bottom - 1)) first = {};
+    return page.render([&](int y, const uint32_t* row) {
+        if (page.fragment_ && page.main_row_index(y) < 0) {
+            page.retire_fragment(y, row);
+        } else if (!page.strips_.empty()) {
+            const auto& strip = page.strips_.begin()->second;
+            if (row == strip.row(strip.height() - 1)) page.strips_.erase(page.strips_.begin());
+        }
     }, buffer);
 }
 

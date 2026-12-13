@@ -1218,8 +1218,9 @@ void run_directory_steps(HWND window, Article& article, Point corner, const Page
     std::printf("%s: %d x %d pin, zero differing pixels\n", label, actual.width(), actual.height());
 }
 
-void run_split_page(HWND window, Article& article, Point origin, bool horizontal, bool reconnect) {
-    constexpr int cross = 220, along = 260, end = 780;
+void run_split_page(HWND window, Article& article, Point origin, bool horizontal, bool reconnect, bool multiple) {
+    constexpr int cross = 220, along = 260;
+    const int end = multiple ? 1400 : 780;
     const Rect box = horizontal ? Rect{30, 170, 290, 390} : Rect{50, 150, 270, 410};
     const auto selected = box.offset(origin.x, origin.y);
     article = {};
@@ -1252,21 +1253,33 @@ void run_split_page(HWND window, Article& article, Point origin, bool horizontal
     require(!split(), "one unplaced movement does not split the page");
     for (int pos : {670, 780}) move_to(window, article, pos);
     require(await(split, 1800) && IsWindowEnabled(undo), "report a verified gap and allow undo");
+    const auto two = [&] { return status_starts_with(shot.window(), horizontal ? L"中间缺 2 段" : L"2 gaps in capture"); };
+    if (multiple) {
+        for (int pos : {1120, 1190, 1290, 1400}) move_to(window, article, pos);
+        require(await(two, 1800), "announce both gaps through the native status label");
+    }
     if (reconnect) {
-        move_to(window, article, 160);
-        require(split(), "keep the far section after a revisit");
-        move_to(window, article, 330);
-        require(await([&] { return !split() && IsWindowEnabled(automatic); }, 1800), "one viewport fills the entire gap");
+        if (multiple) {
+            move_to(window, article, horizontal ? 330 : 950);
+            require(await(split, 1800), "filling one gap leaves the other one visible");
+        } else {
+            move_to(window, article, 160);
+            require(split(), "keep the far section after a revisit");
+        }
+        move_to(window, article, multiple && horizontal ? 950 : 330);
+        require(await([&] { return !two() && !split() && IsWindowEnabled(automatic); }, 1800), "fill the remaining gap");
     }
     auto actual = pin(shot, article, selected);
     if (horizontal) actual = transpose(actual);
-    require(actual.height() == (reconnect ? 1040 : 962) && actual.width() == cross, "pin the correct length including the divider");
+    const int missing = reconnect ? 0 : (multiple ? 156 : 78);
+    require(actual.height() == end + along - missing && actual.width() == cross, "pin the correct length including all dividers");
     for (int y = 0; y < actual.height(); ++y) {
         const auto row = actual.row(y);
-        if (!reconnect && (y == 420 || y == 421)) {
+        if (!reconnect && (y == 420 || y == 421 || y == 962 || y == 963)) {
             require(std::all_of(row, row + cross, [](auto p) { return p == 0xff808080u; }), "pin two separator pixels");
         } else {
-            const auto expected = article.pixels.row(y + (!reconnect && y > 421 ? 78 : 0));
+            const int skipped = y > 963 ? 156 : y > 421 ? 78 : 0;
+            const auto expected = article.pixels.row(y + (reconnect ? 0 : skipped));
             require(std::equal(row, row + cross, expected), "pin the original article without a repeated row or capture hint");
         }
     }
@@ -1766,9 +1779,10 @@ int main(int argc, char** argv) {
             for (bool near_bottom : {true, false}) run_edge_fling(window, article, {x, y}, near_bottom);
             run_fixed_bar_flings(window, article, {x, y});
             run_animated_fling(window, article, {x, y});
-        } else if (argc == 2 && std::string_view(argv[1]) == "--split-page") {
+        } else if (argc == 2 && (std::string_view(argv[1]) == "--split-page" || std::string_view(argv[1]) == "--multiple-gaps")) {
+            const bool multiple = std::string_view(argv[1]) == "--multiple-gaps";
             for (bool horizontal : {false, true}) for (bool reconnect : {false, true})
-                run_split_page(window, article, {x, y}, horizontal, reconnect);
+                run_split_page(window, article, {x, y}, horizontal, reconnect, multiple);
         } else if (argc == 2 && std::string_view(argv[1]) == "--late-side") {
             for (int prior : {296, 280}) run_late_side(window, article, {x, y}, prior);
         } else if (argc == 2 && std::string_view(argv[1]) == "--column-ends") {

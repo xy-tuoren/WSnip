@@ -65,7 +65,7 @@ struct Trial {
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
         const auto preview = stitch.preview(0, 0);
         const int pos = stitch.position();
-        gap |= preview.has_gap;
+        gap |= preview.gap_count != 0;
         if (step == ScrollStep::Started || step == ScrollStep::Extended) {
             for (int y = 0; y < selected.height(); ++y) {
                 const int target = pos + y;
@@ -77,7 +77,7 @@ struct Trial {
         }
         const int state = step ? static_cast<int>(*step) : (mixed ? -2 : -1);
         std::printf("%d %d %d %d %lld ", state, pos, preview.output_size.y,
-                    preview.has_gap ? 1 : 0, static_cast<long long>(us));
+                    preview.gap_count ? 1 : 0, static_cast<long long>(us));
     }
     void verify() {
         const auto size = stitch.output_size();

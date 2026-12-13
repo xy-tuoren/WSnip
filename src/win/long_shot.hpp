@@ -58,7 +58,7 @@ private:
     void hide_panels();
     Point preview_budget() const;
     const wchar_t* caption(Action action) const;
-    const wchar_t* status() const;
+    std::wstring status() const;
 
     HWND host_{};
     Rect region_;
