@@ -566,7 +566,7 @@ void Pin::refresh_bitmap() {
 
 void Pin::begin_png_drag() {
     ComPtr<IDataObject> image;
-    const auto prepared = make_image_clipboard_data(this->image(), image);
+    const auto prepared = make_image_clipboard_data(image_, image);
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();
     // A target may pump messages during the drop. The offer owns the source pixels.
@@ -651,7 +651,7 @@ void Pin::invoke(Action selected) {
     case SelectText: start_text_scan(true); break;
     case CopyText: copy_selected_text(); break;
     case Copy: case CopyPath:
-        if (!(copy_image_ ? copy_image_(image(), selected == CopyPath) : copy_image(hwnd_, image())))
+        if (!(copy_image_ ? copy_image_(image_, selected == CopyPath) : copy_image(hwnd_, image())))
             notify_failure(L"复制图片失败。", L"Couldn't copy the image.");
         break;
     case Save: case SaveAs: {

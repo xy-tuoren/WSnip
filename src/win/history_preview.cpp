@@ -15,8 +15,9 @@ constexpr int button_base = 740;
 constexpr Point preview_limit{1920, 1440};
 } // namespace
 
-HistoryPreview::HistoryPreview(HWND host, CaptureHistory& history, const Preferences& prefs, Recognize recognize)
-    : host_(host), history_(history), prefs_(prefs), recognize_(std::move(recognize)) {}
+HistoryPreview::HistoryPreview(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, const Preferences& prefs,
+                               Recognize recognize)
+    : host_(host), history_(history), clipboard_(clipboard), prefs_(prefs), recognize_(std::move(recognize)) {}
 
 HistoryPreview::~HistoryPreview() {
     clear_text();
@@ -154,7 +155,7 @@ void HistoryPreview::start_pending() {
             if (SUCCEEDED(com)) {
                 try {
                     if (!stop.stop_requested()) {
-                        auto image = job == Job::Preview ? history_.preview(entry, preview_limit) : history_.load(entry);
+                        auto image = history_.snapshot(entry, job == Job::Preview ? preview_limit : Point{});
                         if (!stop.stop_requested()) decoded_ = std::move(image);
                     }
                 } catch (...) {}
@@ -178,8 +179,8 @@ void HistoryPreview::settle() {
         return;
     }
     if (running_id_ == request_id_) {
-        if (image.empty()) status_message_ = prefs_.label(L"无法读取截图。", L"Couldn't load the capture.");
-        else if (job == Job::Copy) status_message_ = copy_image(window_, image)
+        if (!image) status_message_ = prefs_.label(L"无法读取截图。", L"Couldn't load the capture.");
+        else if (job == Job::Copy) status_message_ = clipboard_.copy(host_, std::move(image))
             ? prefs_.label(L"已复制原图", L"Original image copied")
             : prefs_.label(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
         else if (job == Job::Ocr) {
@@ -191,7 +192,7 @@ void HistoryPreview::settle() {
             }
             status_message_ = prefs_.label(L"无法打开识字窗口。", L"Couldn't open the OCR window.");
         } else {
-            preview_ = std::make_shared<const Image>(std::move(image));
+            preview_ = std::move(image);
             status_message_ = L"";
             start_text_scan(false);
         }

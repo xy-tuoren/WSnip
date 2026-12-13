@@ -49,9 +49,10 @@ std::wstring card_title(const ShelfAttachment& item) {
 }
 } // namespace
 
-Shelf::Shelf(HWND host, CaptureHistory& history, const Preferences& prefs, Pin pin, OpenCollage collage, Recognize recognize)
-    : host_(host), history_(history), prefs_(prefs), attachments_(shelf_items_path(history.directory())), pin_(std::move(pin)),
-      collage_(std::move(collage)), recognize_(std::move(recognize)) {}
+Shelf::Shelf(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, const Preferences& prefs,
+             Pin pin, OpenCollage collage, Recognize recognize)
+    : host_(host), history_(history), clipboard_(clipboard), prefs_(prefs), attachments_(shelf_items_path(history.directory())),
+      pin_(std::move(pin)), collage_(std::move(collage)), recognize_(std::move(recognize)) {}
 
 Shelf::~Shelf() {
     closing_ = true;
@@ -407,18 +408,18 @@ void Shelf::command(Button button) {
         else status(L"无法复制这项内容", L"Couldn't copy this item");
         return;
     }
-    Image image;
+    std::shared_ptr<const Image> image;
     int source_dpi = 0;
-    if (capture) image = history_.load(*capture);
+    if (capture) image = history_.snapshot(*capture);
     else if (file->kind == AttachmentKind::Text) {
         source_dpi = monitor_dpi(screen_cursor());
-        image = render_text_note(file->value, prefs_.chinese(), source_dpi);
-    } else if (image_path(*file)) image = load_image(file->value);
-    if (image.empty()) status(L"无法读取图片", L"Couldn't read this image");
+        image = std::make_shared<const Image>(render_text_note(file->value, prefs_.chinese(), source_dpi));
+    } else if (image_path(*file)) image = std::make_shared<const Image>(load_image(file->value));
+    if (!image || image->empty()) status(L"无法读取图片", L"Couldn't read this image");
     else if (button == PinImage) {
         if (pin_) pin_(std::move(image), source_dpi);
     } else if (button == Copy) {
-        if (copy_image(window_, image)) status(L"已复制原图", L"Copied original image");
+        if (clipboard_.copy(host_, std::move(image))) status(L"已复制原图", L"Copied original image");
         else status(L"无法写入剪贴板", L"Couldn't write to the clipboard");
     }
 }
@@ -426,11 +427,12 @@ void Shelf::command(Button button) {
 void Shelf::recognize_selected() {
     const auto* selected = selected_item();
     if (!selected || !recognize_ || interacting_ || closing_) return;
-    Image image;
-    if (const auto* capture = std::get_if<CaptureEntry>(selected)) image = history_.load(*capture);
-    else if (const auto& attachment = std::get<ShelfAttachment>(*selected); image_path(attachment)) image = load_image(attachment.value);
+    std::shared_ptr<const Image> image;
+    if (const auto* capture = std::get_if<CaptureEntry>(selected)) image = history_.snapshot(*capture);
+    else if (const auto& attachment = std::get<ShelfAttachment>(*selected); image_path(attachment))
+        image = std::make_shared<const Image>(load_image(attachment.value));
     else return;
-    if (image.empty()) {
+    if (!image || image->empty()) {
         status(L"无法读取图片", L"Couldn't read this image");
         return;
     }

@@ -20,13 +20,11 @@ public:
 
     explicit CaptureHistory(std::filesystem::path location = {});
     ~CaptureHistory();
-    bool record(Image&& image) noexcept { return enqueue(image, &image, nullptr); }
-    bool record_copy(const Image& image) noexcept { return enqueue(image, nullptr, nullptr); }
-    std::optional<CaptureEntry> record_with_entry(Image&& image) noexcept;
+    bool record(Image&& image) noexcept;
+    std::optional<CaptureEntry> record_shared(std::shared_ptr<const Image> image) noexcept;
     std::vector<CaptureEntry> recent();
-    Image load(const CaptureEntry& entry);
+    std::shared_ptr<const Image> snapshot(const CaptureEntry& entry, Point limit = {});
     Image thumbnail(const CaptureEntry& entry);
-    Image preview(const CaptureEntry& entry, Point limit);
     std::shared_ptr<const Image> pending_image(const CaptureEntry& entry);
     const std::filesystem::path& directory();
     bool remove(const CaptureEntry& entry);
@@ -41,7 +39,6 @@ private:
         bool discarded{};
     };
     static void CALLBACK on_work(PTP_CALLBACK_INSTANCE, void*, PTP_WORK);
-    bool enqueue(const Image& image, Image* movable, CaptureEntry* receipt) noexcept;
     void run();
     void store(const Job& job);
     void discard_pending();

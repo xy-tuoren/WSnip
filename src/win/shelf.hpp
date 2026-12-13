@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win/capture_history.hpp"
+#include "win/image_clipboard.hpp"
 #include "win/collage_sources.hpp"
 #include "win/preferences.hpp"
 #include "win/shelf_items.hpp"
@@ -15,11 +16,12 @@ inline constexpr UINT shelf_closed = WM_APP + 40;
 
 class Shelf {
 public:
-    using Pin = std::function<void(Image, int source_dpi)>;
-    using Recognize = std::function<bool(Image, Point, bool)>;
+    using Pin = std::function<void(std::shared_ptr<const Image>, int source_dpi)>;
+    using Recognize = std::function<bool(std::shared_ptr<const Image>, Point, bool)>;
     using OpenCollage = std::function<bool(std::vector<CollageSource>)>;
 
-    Shelf(HWND host, CaptureHistory& history, const Preferences& prefs, Pin pin, OpenCollage collage, Recognize recognize);
+    Shelf(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, const Preferences& prefs,
+          Pin pin, OpenCollage collage, Recognize recognize);
     ~Shelf();
     bool open(bool activate, bool persistent);
     void set_persistent(bool persistent);
@@ -58,6 +60,7 @@ private:
 
     HWND host_;
     CaptureHistory& history_;
+    CaptureClipboard& clipboard_;
     const Preferences& prefs_;
     ShelfItems attachments_;
     Pin pin_;

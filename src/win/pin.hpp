@@ -13,7 +13,7 @@ namespace wsnip::win {
 class Pin {
 public:
     using Saved = std::function<void(const Pin&, std::filesystem::path)>;
-    using CopyImage = std::function<bool(const Image&, bool with_path)>;
+    using CopyImage = std::function<bool(std::shared_ptr<const Image>, bool with_path)>;
     using GlowChanged = std::function<void(int)>;
     Pin(HWND host, Image image, const Preferences& preferences, Saved saved = {}, CopyImage copy_image = {}, GlowChanged glow_changed = {});
     Pin(HWND host, std::shared_ptr<const Image> image, const Preferences& preferences,

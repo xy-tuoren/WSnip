@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win/capture_history.hpp"
+#include "win/image_clipboard.hpp"
 #include "win/image_text_scan.hpp"
 
 #include <functional>
@@ -12,9 +13,10 @@ inline constexpr UINT history_preview_closed = WM_APP + 44;
 
 class HistoryPreview {
 public:
-    using Recognize = std::function<bool(Image, Point, bool)>;
+    using Recognize = std::function<bool(std::shared_ptr<const Image>, Point, bool)>;
 
-    HistoryPreview(HWND host, CaptureHistory& history, const Preferences& prefs, Recognize recognize);
+    HistoryPreview(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, const Preferences& prefs,
+                   Recognize recognize);
     ~HistoryPreview();
     bool present(std::vector<CaptureEntry> entries, size_t index);
     bool route(MSG& message);
@@ -46,6 +48,7 @@ private:
 
     HWND host_;
     CaptureHistory& history_;
+    CaptureClipboard& clipboard_;
     const Preferences& prefs_;
     Recognize recognize_;
     HWND window_{};
@@ -63,7 +66,7 @@ private:
     uint64_t running_id_{};
     Job pending_{Job::Idle};
     Job running_{Job::Idle};
-    Image decoded_;
+    std::shared_ptr<const Image> decoded_;
     std::shared_ptr<const Image> preview_;
     std::shared_ptr<ImageTextScan> text_scan_;
     ImageText text_;

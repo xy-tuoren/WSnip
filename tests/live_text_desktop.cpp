@@ -4,10 +4,13 @@
 #include "win/annotation_view.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/history_preview.hpp"
+#include "win/shelf.hpp"
+#include <shlobj.h>
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/pin.hpp"
 #include <dwmapi.h>
+#include <algorithm>
 #include <cmath>
 #include <future>
 #include <iostream>
@@ -478,8 +481,15 @@ void history_round(HWND host, const Image& input, const OcrResult& ocr, const Pr
     CaptureHistory history(scratch.path);
     require(history.record(Image(412, 227, 0xff98562fu)), "Store different second capture");
     pump(30);
-    require(history.record_copy(input), "Store fixture screenshot");
-    HistoryPreview dialog(host, history, prefs, {});
+    require(history.record(Image(input)), "Store fixture screenshot");
+    CaptureClipboard captures;
+    captures.open(host, false);
+    struct CloseClipboardOwner {
+        CaptureClipboard& clipboard;
+        HWND host;
+        ~CloseClipboardOwner() { clipboard.close(host); }
+    } close{captures, host};
+    HistoryPreview dialog(host, history, captures, prefs, {});
     history_preview = &dialog;
     struct Unroute { ~Unroute() { history_preview = nullptr; } } unroute;
     move({210, 105});
@@ -518,8 +528,12 @@ void history_round(HWND host, const Image& input, const OcrResult& ocr, const Pr
     pump(300);
     copy();
     pump(300);
-    require(IsClipboardFormatAvailable(CF_DIBV5) && !IsClipboardFormatAvailable(CF_UNICODETEXT),
-            "Changing history entries discards words and copies the new image");
+    require(IsClipboardFormatAvailable(CF_DIBV5) && !IsClipboardFormatAvailable(CF_UNICODETEXT) &&
+            IsClipboardFormatAvailable(RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW)),
+            "Changing history entries discards words and offers the image to editors and Explorer");
+    const auto pasted = paste_image(host);
+    require(pasted.bounds() == Rect{0, 0, 412, 227} && pasted.row(0)[0] == 0xff98562fu,
+            "Preview copy retains the original pixels after switching entries");
     key(VK_LEFT, true);
     key(VK_LEFT, false);
     pump(300);
@@ -533,6 +547,25 @@ void history_round(HWND host, const Image& input, const OcrResult& ocr, const Pr
     SendMessageW(dialog.window(), WM_CLOSE, 0, 0);
     pump(100);
     std::cout << "History preview passes fit mapping, range copy, accessibility, entry reset, and keyboard select all\n";
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};
+    require(InitCommonControlsEx(&controls), "Load shelf controls");
+    {
+        Shelf shelf(host, history, captures, prefs, {}, {}, {});
+        require(shelf.open(true, true), "Open the shelf with recent captures");
+        const auto list = FindWindowExW(shelf.window(), nullptr, WC_LISTVIEWW, nullptr);
+        const auto button = FindWindowExW(shelf.window(), nullptr, L"BUTTON", L"Copy");
+        require(list && ListView_GetItemCount(list) == 2 && button, "Locate the recent images and copy command");
+        ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_SetItemState(list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        SendMessageW(button, BM_CLICK, 0, 0);
+        require(IsClipboardFormatAvailable(RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW)) &&
+                !IsClipboardFormatAvailable(CF_UNICODETEXT), "Shelf copy offers a virtual PNG to Explorer");
+    }
+    require(history.clear(), "Clear history after closing the shelf");
+    const auto original = paste_image(host);
+    require(original.bounds() == input.bounds() && std::ranges::equal(original.pixels(), input.pixels()),
+            "A delayed shelf copy survives closing the shelf and deleting the original history record");
+    std::cout << "History preview and shelf offer full-size images and virtual PNG files\n";
 }
 
 } // namespace

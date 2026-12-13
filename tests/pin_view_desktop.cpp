@@ -97,9 +97,10 @@ void shelf_note(HWND owner) {
     prefs.language = Language::English;
     Point pixels{};
     int source_dpi = 0;
-    Shelf shelf(owner, history, prefs, [&](Image image, int dpi) {
+    CaptureClipboard clipboard;
+    Shelf shelf(owner, history, clipboard, prefs, [&](std::shared_ptr<const Image> image, int dpi) {
         source_dpi = dpi;
-        pixels = {image.width(), image.height()};
+        pixels = {image->width(), image->height()};
     }, {}, {});
     expect(shelf.open(true, false), "Open the shelf containing the fixture note");
     const auto list = FindWindowExW(shelf.window(), nullptr, WC_LISTVIEWW, nullptr);
@@ -124,8 +125,10 @@ void exercise(HWND owner, bool chinese) {
     Image source(size.x, size.y, 0xff2b829au);
     if (chinese) source.row(0)[0] = 0;
     bool copied = false;
-    Pin pin(owner, source, prefs, {}, [&](const Image& result, bool) {
-        copied = result.bounds() == source.bounds() && std::ranges::equal(source.pixels(), result.pixels());
+    const auto original_pixels = std::make_shared<const Image>(source);
+    Pin pin(owner, original_pixels, prefs, {}, [&](std::shared_ptr<const Image> result, bool) {
+        copied = result == original_pixels && result->bounds() == source.bounds() &&
+                 std::ranges::equal(source.pixels(), result->pixels());
         return copied;
     });
     expect(pin.open({}, source_dpi, Pin::CenterOnMonitor{center, 0}), "Open the test pin");
@@ -201,7 +204,10 @@ void dpi_transitions(HWND owner, bool capture, bool delayed_input) {
     Preferences prefs;
     prefs.language = Language::English;
     Image copied;
-    Pin pin(owner, source, prefs, {}, [&](const Image& result, bool) { copied = result; return true; });
+    Pin pin(owner, source, prefs, {}, [&](std::shared_ptr<const Image> result, bool) {
+        copied = *result;
+        return true;
+    });
     expect(pin.open({}, capture ? dpi : 0, Pin::CenterOnMonitor{center, 0}), "Open a pin for a display scale change");
     const auto window = pin.window();
     const auto scale = [&](Point size, int from, int to) {

@@ -172,8 +172,9 @@ bool has_path() { return IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE; }
 
 void verify(HWND host) {
     focus(host);
-    Image source(47, 32, 0xff4477aau);
-    source.row(0)[0] = 0;
+    Image frame(47, 32, 0xff4477aau);
+    frame.row(0)[0] = 0;
+    const auto source = std::make_shared<const Image>(std::move(frame));
     uint64_t ticket{};
     require(clipboard.copy(host, source, &ticket) && !has_path(), "Ordinary windows get an image without text");
     TestConsole console;
@@ -187,18 +188,18 @@ void verify(HWND host) {
     require(clipboard_text(host) == path.native(), "Console text matches the clipboard path exactly");
     std::puts("Classic console Ctrl+V delivered the exact delayed PNG path");
     const auto loaded = load_image(path);
-    require(loaded.bounds() == source.bounds() && std::ranges::equal(loaded.pixels(), source.pixels()),
+    require(loaded.bounds() == source->bounds() && std::ranges::equal(loaded.pixels(), source->pixels()),
             "Temporary PNG preserves the exact source pixels and alpha");
     require(IsClipboardFormatAvailable(CF_DIBV5) && IsClipboardFormatAvailable(RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW)),
             "The path offer still supports image and Explorer paste");
     focus(host);
     require(await([] { return !has_path(); }), "Leaving the console removes path text");
-    require(!clipboard.snapshot(host, ticket).empty() && std::filesystem::exists(path), "Keep the original receipt and previously delivered path");
+    require(clipboard.snapshot(host, ticket) == source && std::filesystem::exists(path), "Keep the original receipt and previously delivered path");
     require(copy_text(host, L"replacement clipboard content"), "Copy new content from outside the screenshot clipboard");
     require(await([&] { return !std::filesystem::exists(path); }), "Delete the PNG when clipboard ownership changes");
     focus(terminal);
     pump();
-    require(clipboard_text(host) == L"replacement clipboard content" && clipboard.snapshot(host, ticket).empty(),
+    require(clipboard_text(host) == L"replacement clipboard content" && !clipboard.snapshot(host, ticket),
             "New clipboard content survives later focus changes");
 
     require(clipboard.copy(host, source) && has_path(), "Copy while a terminal is already active");
@@ -217,6 +218,21 @@ void verify(HWND host) {
     clipboard.close(host);
     require(!has_path() && IsClipboardFormatAvailable(CF_DIBV5) && !std::filesystem::exists(explicit_path),
             "Exit preserves the image and clears the ephemeral path");
+
+    // A host without a clipboard listener writes eager formats. A receipt
+    // must never resolve to an unrelated image after clipboard replacement.
+    CaptureClipboard eager;
+    auto pixels = std::make_shared<const Image>(64, 37, 0xffaa3388u);
+    std::weak_ptr<const Image> old_pixels = pixels;
+    uint64_t first{};
+    require(eager.copy(host, std::move(pixels), &first), "Copy without a listener");
+    require(old_pixels.expired(), "An eager copy does not retain the original");
+    const auto decoded = eager.snapshot(host, first);
+    require(decoded && decoded->bounds() == Rect{0, 0, 64, 37} && decoded->row(0)[0] == 0xffaa3388u,
+            "Decode the current eager image by its receipt");
+    require(copy_image(host, *source) && !eager.snapshot(host, first) && decoded->row(0)[0] == 0xffaa3388u,
+            "A replacement invalidates the receipt and leaves the prior snapshot intact");
+    eager.close(host);
 }
 } // namespace
 

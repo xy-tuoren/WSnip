@@ -124,34 +124,32 @@ const std::filesystem::path& CaptureHistory::directory() {
     return location_;
 }
 
-std::optional<CaptureEntry> CaptureHistory::record_with_entry(Image&& image) noexcept {
-    CaptureEntry receipt;
-    if (!enqueue(image, &image, &receipt)) return {};
-    return receipt;
+bool CaptureHistory::record(Image&& image) noexcept {
+    try { return record_shared(std::make_shared<const Image>(std::move(image))).has_value(); }
+    catch (const std::bad_alloc&) { return false; }
 }
 
-bool CaptureHistory::enqueue(const Image& image, Image* movable, CaptureEntry* receipt) noexcept {
-    if (image.empty()) return false;
+std::optional<CaptureEntry> CaptureHistory::record_shared(std::shared_ptr<const Image> image) noexcept {
+    if (!image || image->empty()) return {};
     try {
         std::lock_guard lock(state_);
-        const auto bytes = image.pixels().size_bytes();
-        if (!limit_ || jobs_.size() + active_.has_value() >= pending_jobs || bytes > pending_bytes - bytes_) return false;
+        // Charge the full frame even when a pin or the clipboard also owns it.
+        const auto bytes = image->pixels().size_bytes();
+        if (!limit_ || jobs_.size() + active_.has_value() >= pending_jobs || bytes > pending_bytes - bytes_) return {};
         if (!work_) work_ = CreateThreadpoolWork(on_work, this, nullptr);
-        if (!work_) return false;
-        auto entry = entry_for({image.width(), image.height()});
-        if (entry.name.empty()) return false;
-        if (receipt) *receipt = entry;
-        auto pixels = movable ? std::make_shared<Image>(std::move(*movable)) : std::make_shared<Image>(image);
-        jobs_.push_back({std::move(entry), std::move(pixels), generation_});
+        if (!work_) return {};
+        auto entry = entry_for({image->width(), image->height()});
+        if (entry.name.empty()) return {};
+        jobs_.push_back({entry, std::move(image), generation_});
         bytes_ += bytes;
         if (!submitted_) {
             submitted_ = true;
             SubmitThreadpoolWork(work_);
         }
-        return true;
+        return entry;
     } catch (...) {
         // History is optional. The clipboard, pin and export still work.
-        return false;
+        return {};
     }
 }
 
@@ -237,21 +235,20 @@ std::shared_ptr<const Image> CaptureHistory::pending_image(const CaptureEntry& e
     return {};
 }
 
-Image CaptureHistory::load(const CaptureEntry& entry) {
-    if (const auto pending = pending_image(entry)) return *pending;
-    const auto& folder = directory();
-    return folder.empty() ? Image{} : load_image(folder / entry.name);
-}
-
-Image CaptureHistory::preview(const CaptureEntry& entry, Point limit) {
-    if (limit.x <= 0 || limit.y <= 0) return {};
-    if (const auto pending = pending_image(entry)) {
-        if (pending->width() <= limit.x && pending->height() <= limit.y) return *pending;
+std::shared_ptr<const Image> CaptureHistory::snapshot(const CaptureEntry& entry, Point limit) {
+    if (limit != Point{} && (limit.x <= 0 || limit.y <= 0)) return {};
+    Image image;
+    if (auto pending = pending_image(entry)) {
+        if (limit == Point{} || (pending->width() <= limit.x && pending->height() <= limit.y)) return pending;
         const auto fit = aspect_fit_rect({0, 0, limit.x, limit.y}, {pending->width(), pending->height()});
-        return scale_recording_frame(*pending, {fit.width(), fit.height()});
+        image = scale_recording_frame(*pending, {fit.width(), fit.height()});
+    } else {
+        const auto& folder = directory();
+        if (folder.empty()) return {};
+        image = load_image(folder / entry.name, limit);
     }
-    const auto& folder = directory();
-    return folder.empty() ? Image{} : load_image(folder / entry.name, limit);
+    if (image.empty()) return {};
+    return std::make_shared<const Image>(std::move(image));
 }
 
 Image CaptureHistory::thumbnail(const CaptureEntry& entry) {

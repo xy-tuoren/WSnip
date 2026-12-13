@@ -193,7 +193,10 @@ void capture_clipboard_formats() {
     Image source(38, 26, 0xff123456u);
     source.row(0)[0] = 0;
     ComPtr<IDataObject> offer;
-    check(SUCCEEDED(make_image_clipboard_data(source, offer)), "Build screenshot clipboard offer");
+    auto image = std::make_shared<const Image>(std::move(source));
+    const std::weak_ptr<const Image> retained = image;
+    check(SUCCEEDED(make_image_clipboard_data(std::move(image), offer)), "Build screenshot clipboard offer");
+    check(!retained.expired(), "A delayed offer holds the original immutable pixels");
     const auto format = [](const wchar_t* name, LONG index = -1, DWORD medium = TYMED_HGLOBAL) {
         return FORMATETC{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(name)), nullptr, DVASPECT_CONTENT, index, medium};
     };
@@ -236,6 +239,8 @@ void capture_clipboard_formats() {
     const bool dib_matches = header->bV5Width == 38 && header->bV5Height == -26 && pixels[0] == 0 && pixels[1] == 0xff123456u;
     GlobalUnlock(bitmap.value.hGlobal);
     check(dib_matches, "DIBV5 preserves source sizes, alpha and color");
+    offer.Reset();
+    check(retained.expired(), "Releasing an offer frees its source even when encoded data is still in use");
 }
 
 void screenshot_filename() {
@@ -471,14 +476,20 @@ void capture_history() {
     } scratch{std::filesystem::temp_directory_path() / (std::wstring(L"WSnip-history-") + key)};
     {
         CaptureHistory history(scratch.directory);
-        const auto entry = history.record_with_entry(Image(256, 144, 0x80800000));
+        check(!history.record_shared({}) && !history.record_shared(std::make_shared<const Image>()),
+              "Missing and empty snapshots do not create history jobs");
+        auto captured = std::make_shared<const Image>(256, 144, 0x80800000);
+        const auto entry = history.record_shared(captured);
         const auto items = history.recent();
         check(entry && items.size() == 1 && items.front().size == Point{256, 144} && items.front().name == entry->name,
               "The capture receipt identifies the newly captured image before or after writing");
-        const auto original = history.load(*entry);
-        check(!original.empty() && original.row(0)[0] == 0x80800000, "The available original retains transparency");
-        const auto preview = history.preview(items.front(), {128, 100});
-        check(preview.bounds() == Rect{0, 0, 128, 72} && preview.row(0)[0] == 0x80800000,
+        if (auto pending = history.pending_image(*entry))
+            check(pending == captured, "The history writer reads the same frozen snapshot as a pin");
+        captured = std::make_shared<const Image>(256, 144, 0xff112233);
+        auto snapshot = history.snapshot(*entry);
+        check(snapshot && snapshot->row(0)[0] == 0x80800000, "Replacing the pin cannot change its old history entry");
+        const auto preview = history.snapshot(items.front(), {128, 100});
+        check(preview && preview->bounds() == Rect{0, 0, 128, 72} && preview->row(0)[0] == 0x80800000,
               "Pending history previews are scaled in premultiplied pixels");
     }
     {
@@ -488,16 +499,16 @@ void capture_history() {
         const auto thumb = reopened.thumbnail(items.front());
         check(thumb.width() == 212 && thumb.height() == 119 && thumb.row(12)[12] == 0x80800000,
               "The persisted thumbnail preserves aspect ratio and transparency");
-        const auto preview = reopened.preview(items.front(), {128, 90});
-        check(preview.bounds() == Rect{0, 0, 128, 72} && preview.row(0)[0] == 0x80800000 &&
-              reopened.load(items.front()).bounds() == Rect{0, 0, 256, 144},
+        const auto preview = reopened.snapshot(items.front(), {128, 90});
+        const auto original = reopened.snapshot(items.front());
+        check(preview && preview->bounds() == Rect{0, 0, 128, 72} && preview->row(0)[0] == 0x80800000 &&
+              original && original->bounds() == Rect{0, 0, 256, 144} && original->row(0)[0] == 0x80800000,
               "The preview decoder scales only the preview, leaving the original available for copying");
     }
     for (size_t i = 0; i < CaptureHistory::capacity; ++i) {
         CaptureHistory recorder(scratch.directory);
-        const Image original(16, 9, 0xff000000u + static_cast<uint32_t>(i));
-        recorder.record_copy(original);
-        check(!original.empty(), "A pinned frame remains available after creating a history copy");
+        const auto original = std::make_shared<const Image>(16, 9, 0xff000000u + static_cast<uint32_t>(i));
+        check(recorder.record_shared(original) && !original->empty(), "A pinned frame remains available after recording");
     }
     CaptureHistory history(scratch.directory);
     const auto items = history.recent();
@@ -506,7 +517,7 @@ void capture_history() {
           2 * static_cast<ptrdiff_t>(CaptureHistory::capacity), "A pruned original leaves no orphaned thumbnail");
     check(history.set_limit(3), "Shrink the history retention limit");
     const auto trimmed = history.recent();
-    check(trimmed.size() == 3 && trimmed.front().name == items.front().name && history.load(items.back()).empty(),
+    check(trimmed.size() == 3 && trimmed.front().name == items.front().name && !history.snapshot(items.back()),
           "Lowering the limit keeps the newest captures and removes old originals");
     check(std::distance(std::filesystem::directory_iterator(scratch.directory), std::filesystem::directory_iterator{}) == 6,
           "Lowering the limit removes old thumbnails as well as originals");

@@ -2,17 +2,20 @@
 
 #include "win/image_io.hpp"
 
+#include <memory>
+
 namespace wsnip::win {
 
-HRESULT make_image_clipboard_data(const Image& image, ComPtr<IDataObject>& object);
+HRESULT make_image_clipboard_data(std::shared_ptr<const Image> image, ComPtr<IDataObject>& object);
 
 class CaptureClipboard {
 public:
     enum class Copy { Adaptive, WithPath };
 
     void open(HWND owner, bool adaptive = true);
-    bool copy(HWND owner, const Image& image, uint64_t* ticket = nullptr, Copy mode = Copy::Adaptive);
-    Image snapshot(HWND owner, uint64_t ticket) const;
+    bool copy(HWND owner, std::shared_ptr<const Image> image, uint64_t* ticket = nullptr,
+              Copy mode = Copy::Adaptive);
+    std::shared_ptr<const Image> snapshot(HWND owner, uint64_t ticket) const;
     bool message(UINT message, WPARAM parameter, LPARAM value);
     void set_adaptive(bool enabled);
     void close(HWND owner);

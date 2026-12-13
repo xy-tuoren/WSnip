@@ -19,7 +19,7 @@ thread_local CaptureClipboard* active_watcher{};
 std::atomic<WPARAM> next_probe{};
 
 struct ClipboardBacking {
-    explicit ClipboardBacking(const Image& pixels) : image(pixels) {}
+    explicit ClipboardBacking(std::shared_ptr<const Image> pixels) : image(std::move(pixels)) {}
 
     ~ClipboardBacking() { remove_path(); }
 
@@ -48,10 +48,10 @@ struct ClipboardBacking {
             directory = std::move(candidate);
         }
         file = directory / L"WSnip.png";
-        return save_image(image, ImageFormat::PNG, file, ExistingImage::Replace);
+        return save_image(*image, ImageFormat::PNG, file, ExistingImage::Replace);
     }
 
-    Image image;
+    std::shared_ptr<const Image> image;
     ComPtr<IStream> png;
     std::filesystem::path directory;
     std::filesystem::path file;
@@ -75,7 +75,7 @@ class ClipboardImageData final : public IDataObject {
 public:
     ClipboardImageData(std::shared_ptr<ClipboardBacking> backing, std::array<FORMATETC, FormatCount> formats, bool with_path)
         : backing_(std::move(backing)), formats_(formats), count_(with_path ? FormatCount : ImageFormatCount) {
-        const auto name = default_image_path({}, backing_->image, ImageFormat::PNG).filename().wstring();
+        const auto name = default_image_path({}, *backing_->image, ImageFormat::PNG).filename().wstring();
         wcscpy_s(file_.cFileName, name.c_str());
         file_.dwFlags = static_cast<DWORD>(FD_UNICODE | FD_ATTRIBUTES | FD_WRITESTIME);
         file_.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
@@ -116,7 +116,7 @@ public:
         if (FAILED(validation)) return validation;
         const auto format = request->cfFormat;
         HGLOBAL storage{};
-        if (format == formats_[Dib].cfFormat) storage = encode_clipboard_dib(backing_->image);
+        if (format == formats_[Dib].cfFormat) storage = encode_clipboard_dib(*backing_->image);
         else if (format == formats_[FileDescriptor].cfFormat) {
             FILEGROUPDESCRIPTORW group{};
             group.cItems = 1;
@@ -135,7 +135,7 @@ public:
             const DWORD disabled{};
             storage = copy_storage(&disabled, sizeof(disabled));
         } else {
-            if (!backing_->png) backing_->png = encode_clipboard_png(backing_->image);
+            if (!backing_->png) backing_->png = encode_clipboard_png(*backing_->image);
             if (!backing_->png) return E_FAIL;
             storage = duplicate_clipboard_stream(*backing_->png.Get());
             if (storage && format == formats_[FileContents].cfFormat && (request->tymed & TYMED_ISTREAM)) {
@@ -210,10 +210,10 @@ HRESULT make_offer(std::shared_ptr<ClipboardBacking> backing, bool with_path, Co
     return S_OK;
 }
 
-HRESULT make_offer(const Image& image, bool with_path, ComPtr<IDataObject>& object) {
-    if (image.empty()) return E_INVALIDARG;
+HRESULT make_offer(std::shared_ptr<const Image> image, bool with_path, ComPtr<IDataObject>& object) {
+    if (!image || image->empty()) return E_INVALIDARG;
     try {
-        return make_offer(std::make_shared<ClipboardBacking>(image), with_path, object);
+        return make_offer(std::make_shared<ClipboardBacking>(std::move(image)), with_path, object);
     } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
 }
 
@@ -223,8 +223,8 @@ void retire_offer(IDataObject* offer) {
 
 } // namespace
 
-HRESULT make_image_clipboard_data(const Image& image, ComPtr<IDataObject>& object) {
-    return make_offer(image, false, object);
+HRESULT make_image_clipboard_data(std::shared_ptr<const Image> image, ComPtr<IDataObject>& object) {
+    return make_offer(std::move(image), false, object);
 }
 
 void CaptureClipboard::open(HWND owner, bool adaptive) {
@@ -233,7 +233,8 @@ void CaptureClipboard::open(HWND owner, bool adaptive) {
     listening_ = AddClipboardFormatListener(owner) != FALSE;
 }
 
-bool CaptureClipboard::copy(HWND owner, const Image& image, uint64_t* ticket, Copy mode) {
+bool CaptureClipboard::copy(HWND owner, std::shared_ptr<const Image> image, uint64_t* ticket, Copy mode) {
+    if (!image || image->empty()) return false;
     const bool forced = mode == Copy::WithPath;
     const auto foreground = GetForegroundWindow();
     DWORD process{};
@@ -248,7 +249,7 @@ bool CaptureClipboard::copy(HWND owner, const Image& image, uint64_t* ticket, Co
         forced_path_ = forced;
         watch_foreground();
     } else {
-        if (forced || !copy_image(owner, image)) return false;
+        if (forced || !copy_image(owner, *image)) return false;
         stop_watching();
         retire_offer(current_.Get());
         current_.Reset();
@@ -259,14 +260,14 @@ bool CaptureClipboard::copy(HWND owner, const Image& image, uint64_t* ticket, Co
     return true;
 }
 
-Image CaptureClipboard::snapshot(HWND owner, uint64_t ticket) const {
+std::shared_ptr<const Image> CaptureClipboard::snapshot(HWND owner, uint64_t ticket) const {
     if (!ticket || ticket_ != ticket) return {};
     if (current_ && OleIsCurrentClipboard(current_.Get()) == S_OK)
         return static_cast<const ClipboardImageData*>(current_.Get())->backing()->image;
     if (!eager_sequence_ || GetClipboardSequenceNumber() != eager_sequence_) return {};
     auto image = paste_image(owner);
-    if (GetClipboardSequenceNumber() != eager_sequence_) return {};
-    return image;
+    if (image.empty() || GetClipboardSequenceNumber() != eager_sequence_) return {};
+    return std::make_shared<const Image>(std::move(image));
 }
 
 void CaptureClipboard::changed() {

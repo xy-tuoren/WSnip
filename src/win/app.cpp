@@ -176,12 +176,12 @@ private:
     void track_recording_file(const std::filesystem::path& file, bool copied = false, bool gif = false);
     HRESULT copy_recording_file(const std::filesystem::path& file, bool gif);
     void output_selection(SelectionResult result, Pin* pin = nullptr);
-    void finish_image_output(Image image, Rect region, int dpi, uint64_t clipboard_ticket,
+    void finish_image_output(std::shared_ptr<const Image> image, Rect region, int dpi, uint64_t clipboard_ticket,
                              std::filesystem::path saved, bool display);
     void act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item);
     bool add_pin(Image image, Rect region = {}, std::optional<int> source_dpi = {}, std::optional<Pin::CenterOnMonitor> centered = {});
-    bool add_pin(std::shared_ptr<const Image> image, Rect region, std::optional<int> source_dpi,
-                 std::optional<Pin::CenterOnMonitor> centered);
+    bool add_pin(std::shared_ptr<const Image> image, Rect region = {}, std::optional<int> source_dpi = {},
+                 std::optional<Pin::CenterOnMonitor> centered = {});
     void open_image();
     void edit_pin(HWND window, bool crop);
     bool pin_pixels_fit(size_t bytes, const Pin* replacing = nullptr) const;
@@ -614,8 +614,10 @@ void App::menu(Point location) {
 
 void App::preview_history(const std::vector<CaptureEntry>& entries, size_t index) {
     if (entries.empty() || (history_preview_ && history_preview_->closing())) return;
-    if (!history_preview_) history_preview_ = std::make_unique<HistoryPreview>(host_, history_, prefs_,
-        [this](Image image, Point where, bool alternate) { return open_ocr(std::move(image), where, alternate); });
+    if (!history_preview_) history_preview_ = std::make_unique<HistoryPreview>(host_, history_, clipboard_, prefs_,
+        [this](std::shared_ptr<const Image> image, Point where, bool alternate) {
+            return open_ocr(std::move(image), where, alternate, OcrMode::Text, 0);
+        });
     if (!history_preview_->present(entries, index)) {
         history_preview_.reset();
         report(L"无法打开截图预览。", L"Couldn't open the capture preview.");
@@ -629,8 +631,8 @@ bool App::act_history(UINT command, const HistoryMenu& menu, bool pin, bool prev
             preview_history(menu.entries(), static_cast<size_t>(entry - menu.entries().data()));
             return true;
         }
-        auto image = history_.load(*entry);
-        if (image.empty()) report(L"无法读取这张截图。", L"Couldn't read this capture.");
+        auto image = history_.snapshot(*entry);
+        if (!image) report(L"无法读取这张截图。", L"Couldn't read this capture.");
         else if (pin) add_pin(std::move(image));
         else if (!clipboard_.copy(host_, image)) report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
         else notice(L"已复制历史截图", L"Recent capture copied", screen_cursor());
@@ -765,8 +767,8 @@ void App::repeat_capture() {
     if (dismiss_shelf) shelf_->close();
     dismiss_capture_feedback();
     if (dismiss_shelf) DwmFlush();
-    auto image = capture_screen(region);
-    if (image.empty()) {
+    auto image = std::make_shared<const Image>(capture_screen(region));
+    if (image->empty()) {
         log_diagnostic_event(DiagnosticEvent::CaptureFailed);
         report(L"无法重截上次选区。", L"Couldn't capture the last region.");
         return;
@@ -785,8 +787,8 @@ void App::full_screen() {
     if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return;
     dismiss_capture_feedback();
     const auto region = monitor_bounds(screen_cursor());
-    auto image = capture_screen(region);
-    if (image.empty()) {
+    auto image = std::make_shared<const Image>(capture_screen(region));
+    if (image->empty()) {
         log_diagnostic_event(DiagnosticEvent::CaptureFailed);
         report(L"无法截取当前显示器。", L"Couldn't capture the current display.");
         return;
@@ -800,7 +802,7 @@ void App::full_screen() {
     const bool copied = copy && clipboard_.copy(host_, image, &ticket);
     const int dpi = capture_dpi(region);
     const int resize_from_dpi = prefs_.save_at_100_percent ? dpi : 96;
-    const bool saved = save && quick_save_image(image, prefs_.format, prefs_.folder, prefs_.image_template, resize_from_dpi, &path);
+    const bool saved = save && quick_save_image(*image, prefs_.format, prefs_.folder, prefs_.image_template, resize_from_dpi, &path);
     finish_image_output(std::move(image), region, dpi, ticket, std::move(path), true);
     if (copied || saved) last_region_ = region;
 
@@ -824,9 +826,12 @@ void App::toggle_shelf() {
 
 void App::open_shelf(bool activate) {
     if (shelf_ || !can_open_shelf()) return;
-    shelf_ = std::make_unique<Shelf>(host_, history_, prefs_, [this](Image image, int dpi) { add_pin(std::move(image), {}, dpi); },
+    shelf_ = std::make_unique<Shelf>(host_, history_, clipboard_, prefs_,
+        [this](std::shared_ptr<const Image> image, int dpi) { add_pin(std::move(image), {}, dpi); },
         [this](std::vector<CollageSource> sources) { return open_collage(std::move(sources)); },
-        [this](Image image, Point where, bool alternate) { return open_ocr(std::move(image), where, alternate); });
+        [this](std::shared_ptr<const Image> image, Point where, bool alternate) {
+            return open_ocr(std::move(image), where, alternate, OcrMode::Text, 0);
+        });
     if (!shelf_->open(activate, shelf_trigger_ == ShelfTrigger::Always)) {
         shelf_.reset();
         if (activate) report(L"无法打开暂存架。", L"Couldn't open the capture shelf.");
@@ -1045,8 +1050,6 @@ void App::output_selection(SelectionResult result, Pin* pin) {
         return;
     }
     if (image.empty()) { report(L"无法生成图片。", L"Couldn't render the image."); return; }
-    uint64_t ticket{};
-    std::filesystem::path path;
     const int dpi = pin ? pin->source_dpi() : capture_dpi(region);
     switch (action) {
     case Output::Apply: if (pin && !pin_crop.empty()) pin->apply_crop(std::move(image), pin_crop); return;
@@ -1060,20 +1063,27 @@ void App::output_selection(SelectionResult result, Pin* pin) {
                                          std::move(translation), dpi))
             report(L"无法打开截图翻译。", L"Couldn't open screenshot translation.");
         return;
-    case Output::Copy: case Output::CopyWithPath:
-        if (!clipboard_.copy(host_, image, &ticket, action == Output::CopyWithPath ? CaptureClipboard::Copy::WithPath
-                                                                                   : CaptureClipboard::Copy::Adaptive)) {
+    case Output::Copy: case Output::CopyWithPath: {
+        auto pixels = std::make_shared<const Image>(std::move(image));
+        uint64_t ticket{};
+        const auto mode = action == Output::CopyWithPath ? CaptureClipboard::Copy::WithPath : CaptureClipboard::Copy::Adaptive;
+        if (!clipboard_.copy(host_, pixels, &ticket, mode)) {
             log_diagnostic_event(DiagnosticEvent::ClipboardWriteFailed);
             report(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
         } else if (action == Output::CopyWithPath && prefs_.quick_preview != QuickPreviewMode::All)
             notice(L"已复制截图与临时 PNG 路径", L"Capture and temporary PNG path copied", handle_point(region, Handle::None));
-        break;
-    case Output::Pin: case Output::PinAndEdit:
-        if (prefs_.capture_history && history_.record_copy(image) && shelf_) shelf_->history_changed();
-        if (add_pin(std::move(image), region) && action == Output::PinAndEdit)
+        finish_image_output(std::move(pixels), region, dpi, ticket, {}, false);
+        return;
+    }
+    case Output::Pin: case Output::PinAndEdit: {
+        auto pixels = std::make_shared<const Image>(std::move(image));
+        if (prefs_.capture_history && history_.record_shared(pixels) && shelf_) shelf_->history_changed();
+        if (add_pin(std::move(pixels), region) && action == Output::PinAndEdit)
             edit_pin(pins_.back()->window(), false);
         return;
+    }
     case Output::Save: case Output::SaveAs: {
+        std::filesystem::path path;
         const int resize_from_dpi = prefs_.save_at_100_percent ? dpi : 96;
         const bool saved = action == Output::Save
             ? quick_save_image(image, prefs_.format, prefs_.folder, prefs_.image_template, resize_from_dpi, &path)
@@ -1082,34 +1092,32 @@ void App::output_selection(SelectionResult result, Pin* pin) {
             log_diagnostic_event(DiagnosticEvent::ImageSaveFailed);
             report(L"无法保存截图。", L"Couldn't save the screenshot.");
         }
-        break;
+        finish_image_output(std::make_shared<const Image>(std::move(image)), region, dpi, 0, std::move(path), false);
+        return;
     }
     case Output::Scroll: case Output::Record: case Output::Rotate: case Output::Flip: return;
     }
-    finish_image_output(std::move(image), region, dpi, ticket, std::move(path), false);
 }
 
-void App::finish_image_output(Image image, Rect region, int dpi, uint64_t clipboard_ticket,
+void App::finish_image_output(std::shared_ptr<const Image> image, Rect region, int dpi, uint64_t clipboard_ticket,
                               std::filesystem::path saved, bool display) {
+    const auto entry = prefs_.capture_history ? history_.record_shared(image) : std::nullopt;
+    if (entry && shelf_) shelf_->history_changed();
     const bool show = prefs_.quick_preview != QuickPreviewMode::Off &&
         (!saved.empty() || (clipboard_ticket && (display || prefs_.quick_preview == QuickPreviewMode::All)));
     if (!show) {
-        if (prefs_.capture_history && history_.record(std::move(image)) && shelf_) shelf_->history_changed();
         if (!saved.empty()) notice(L"已保存截图", L"Screenshot saved", handle_point(region, Handle::None));
         return;
     }
     QuickPreviewItem item;
     item.region = region;
-    item.pixels = {image.width(), image.height()};
+    item.pixels = {image->width(), image->height()};
     item.dpi = dpi;
     item.file = std::move(saved);
     item.copied = clipboard_ticket != 0;
     item.clipboard_ticket = clipboard_ticket;
-    auto thumb = quick_preview_thumbnail(image);
-    if (prefs_.capture_history) {
-        item.entry = history_.record_with_entry(std::move(image));
-        if (item.entry && shelf_) shelf_->history_changed();
-    }
+    item.entry = entry;
+    auto thumb = quick_preview_thumbnail(*image);
     quick_preview_.present(std::move(item), std::move(thumb), handle_point(region, Handle::None));
 }
 
@@ -1133,16 +1141,14 @@ void App::act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item)
         if (FAILED(drag_shelf_file(host_, item.file))) failed();
         return;
     }
-    auto image = item.entry ? history_.load(*item.entry) : Image{};
-    if (image.empty()) {
-        if (const auto pin = item.pin_image.lock()) image = *pin;
-    }
-    if (image.empty()) image = clipboard_.snapshot(host_, item.clipboard_ticket);
-    if (image.empty() && !item.file.empty()) {
-        image = load_image(item.file);
+    auto image = item.pin_image.lock();
+    if (!image) image = clipboard_.snapshot(host_, item.clipboard_ticket);
+    if (!image && item.entry) image = history_.snapshot(*item.entry);
+    if (!image && !item.file.empty()) {
+        image = std::make_shared<const Image>(load_image(item.file));
         item.dpi = 0;
     }
-    if (image.empty()) { failed(); return; }
+    if (!image || image->empty()) { failed(); return; }
     switch (action) {
     case Action::Copy:
         if (!clipboard_.copy(host_, image, &item.clipboard_ticket)) failed();
@@ -1156,8 +1162,8 @@ void App::act_quick_preview(QuickPreview::Action action, QuickPreviewItem& item)
         break;
     case Action::SaveOrReveal: {
         const int dpi = prefs_.save_at_100_percent ? item.dpi : 96;
-        if (!quick_save_image(image, prefs_.format, prefs_.folder, prefs_.image_template, dpi, &item.file)) { failed(); break; }
-        quick_preview_.present(std::move(item), quick_preview_thumbnail(image), screen_cursor());
+        if (!quick_save_image(*image, prefs_.format, prefs_.folder, prefs_.image_template, dpi, &item.file)) { failed(); break; }
+        quick_preview_.present(std::move(item), quick_preview_thumbnail(*image), screen_cursor());
         break;
     }
     case Action::Drag: {
@@ -1249,8 +1255,9 @@ bool App::add_pin(std::shared_ptr<const Image> image, Rect region, std::optional
         item.pin_image = saved.image_snapshot();
         item.file = std::move(path);
         quick_preview_.present(std::move(item), quick_preview_thumbnail(saved.image()), screen_cursor());
-    }, [this](const Image& pixels, bool with_path) {
-        return clipboard_.copy(host_, pixels, nullptr, with_path ? CaptureClipboard::Copy::WithPath : CaptureClipboard::Copy::Adaptive);
+    }, [this](std::shared_ptr<const Image> pixels, bool with_path) {
+        const auto mode = with_path ? CaptureClipboard::Copy::WithPath : CaptureClipboard::Copy::Adaptive;
+        return clipboard_.copy(host_, std::move(pixels), nullptr, mode);
     }, [this](int percent) {
         if (prefs_.pin_glow_percent == percent) return;
         const auto previous = std::exchange(prefs_.pin_glow_percent, percent);
