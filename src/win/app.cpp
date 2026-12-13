@@ -698,15 +698,17 @@ void App::act(Command command) {
     case Command::PastePin: {
         const auto anchor = screen_cursor();
         const int dpi = monitor_dpi(anchor);
-        auto image = paste_image(host_);
+        auto image = clipboard_.paste(host_);
         int source_dpi = 0;
-        if (image.empty()) {
+        if (!image) {
             const auto text = clipboard_text(host_);
-            if (const auto pixel = parse_clipboard_color(text)) image = render_color_card(*pixel, dpi);
-            if (image.empty()) image = render_text_note(text, prefs_.chinese(), dpi);
+            Image card;
+            if (const auto pixel = parse_clipboard_color(text)) card = render_color_card(*pixel, dpi);
+            if (card.empty()) card = render_text_note(text, prefs_.chinese(), dpi);
+            if (!card.empty()) image = std::make_shared<const Image>(std::move(card));
             source_dpi = dpi;
         }
-        if (!image.empty()) {
+        if (image) {
             const int offset = dip(22 * static_cast<int>(pins_.size() % 6), dpi);
             add_pin(std::move(image), {}, source_dpi, Pin::CenterOnMonitor{anchor, offset});
         } else {
@@ -878,7 +880,8 @@ bool App::open_collage(std::vector<CollageSource> sources) {
         if (added) collage_->focus();
         return added;
     }
-    auto studio = std::make_unique<CollageStudio>(host_, prefs_, std::move(sources), [this](Image image) { return add_pin(std::move(image)); });
+    auto studio = std::make_unique<CollageStudio>(host_, prefs_, clipboard_, std::move(sources),
+        [this](Image image) { return add_pin(std::move(image)); });
     if (!studio->open()) return false;
     collage_ = std::move(studio);
     return true;
