@@ -2,6 +2,7 @@
 #include "win/messages.hpp"
 #include "scroll_article_fixture.hpp"
 #include "scroll_bounded_directory_fixture.hpp"
+#include "scroll_corner_fixture.hpp"
 #include "scroll_directory_fixture.hpp"
 #include "scroll_edge_fixture.hpp"
 #include "scroll_foldback_directory_fixture.hpp"
@@ -1806,6 +1807,12 @@ int main(int argc, char** argv) {
                 const scroll_fixture::CardEdgeArticle corners{right, true};
                 run_directory_steps(window, article, {x, y}, corners,
                     right ? "Mirrored corners by a right directory" : "Mirrored corners by a left directory", corners.crop);
+            }
+        } else if (argc == 2 && std::string_view(argv[1]) == "--corner-notice") {
+            for (bool mirrored : {false, true}) {
+                const scroll_fixture::CornerNoticePage page{mirrored};
+                run_directory_steps(window, article, {x, y}, page,
+                    mirrored ? "Lower left notice appears once" : "Lower right notice appears once");
             }
         } else if (argc == 2 && std::string_view(argv[1]) == "--expanding-directory") {
             for (bool mirrored : {false, true}) {

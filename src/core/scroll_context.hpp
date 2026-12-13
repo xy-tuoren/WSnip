@@ -109,6 +109,7 @@ struct ContextTravel {
     int panel_footer{}; // First stationary row of a menu footer relative to the selection.
     int extension_top{}; // First row in the incoming selection represented by a prepended extension.
     bool moving_background{}; // A verified page raster shows through both stationary directories.
+    Rect corner_patch{}; // Newly visible article and the single terminal copy of a corner notice.
 };
 
 Image context_gap(const ContextRows& anchor, const ContextRows& incoming, Rect body, int dy, int earlier_end);

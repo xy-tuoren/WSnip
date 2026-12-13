@@ -6,6 +6,7 @@
 
 namespace wsnip {
 void ScrollStitcher::reset_context() {
+    corner_notice_ = {};
     scrollbar_edge_.reset();
     sticky_context_.reset();
     initial_edge_.reset();

@@ -128,6 +128,7 @@ private:
         Image previous_header{}, previous_footer{};
         int detached_rule{};
         enum class Footer { None, AlreadyVisible, NewlyVisible } footer{};
+        Rect corner_notice{};
     };
     struct CapturedStrip { int offset; Rect added; };
     struct RepairFrame {
@@ -147,6 +148,8 @@ private:
         scroll_detail::MotionEvidence motion{};
     };
     ScrollStep ingest_selection(Image pixels, ContextProbe* probe = nullptr);
+    std::optional<ScrollStep> follow_notice(Frame& current, const std::optional<scroll_detail::Match>& normal);
+    std::optional<Rect> notice_patch(const Image& next, Rect box, int top, int advance) const;
     ScrollStep ingest_view(Image pixels, bool whole);
     bool repair_delayed_edge(Image& capture, Image& pixels, Rect selected);
     std::optional<int> continued_motion(const Image& pixels, const Image* capture, Rect alignment) const;
@@ -240,6 +243,7 @@ private:
     std::optional<scroll_detail::ContextSample> context_, undo_context_;
     bool whole_view_{}; // The selected viewport is the capture itself. No second image is retained.
     bool patterned_window_{}; // A whole-tile step can still need alignment to the first frame.
+    Rect corner_notice_{}; // Stable screen area rechecked on every new frame.
     struct ScrollbarEdge {
         ScrollEdge edge;
         int prior, peak;

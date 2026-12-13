@@ -51,6 +51,7 @@ add_library(wsnip_core STATIC
     src/core/scroll_context.cpp
     src/core/scroll_context_bars.cpp
     src/core/scroll_context_session.cpp
+    src/core/scroll_corner.cpp
     src/core/scroll_edges.cpp
     src/core/scroll_rebound.cpp
     src/core/scroll_footer.cpp
@@ -285,7 +286,7 @@ if(BUILD_TESTING)
     add_test(NAME WSnipTests COMMAND WSnipTests)
     add_test(NAME WSnipControlProbeDesktopTests COMMAND WSnipTests --control-probe-desktop)
     set_tests_properties(WSnipControlProbeDesktopTests PROPERTIES TIMEOUT 12 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipScrollTests tests/scroll.cpp tests/scroll_capture_activity.cpp tests/scroll_sticky_directory.cpp tests/scroll_navigation.cpp tests/scroll_auto_pilot.cpp tests/scroll_guidance.cpp tests/scroll_gutters.cpp tests/scroll_patterned_window.cpp tests/scroll_expanding_directory.cpp tests/scroll_history.cpp tests/scroll_article_edges.cpp tests/scroll_motion.cpp src/win/long_shot_layout.cpp)
+    add_executable(WSnipScrollTests tests/scroll.cpp tests/scroll_capture_activity.cpp tests/scroll_sticky_directory.cpp tests/scroll_navigation.cpp tests/scroll_auto_pilot.cpp tests/scroll_guidance.cpp tests/scroll_gutters.cpp tests/scroll_patterned_window.cpp tests/scroll_expanding_directory.cpp tests/scroll_corner.cpp tests/scroll_history.cpp tests/scroll_article_edges.cpp tests/scroll_motion.cpp src/win/long_shot_layout.cpp)
     target_link_libraries(WSnipScrollTests PRIVATE wsnip_core)
     if(MINGW)
         target_link_options(WSnipScrollTests PRIVATE -static)
@@ -327,6 +328,8 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipBoundedDirectoryDesktopTests PROPERTIES TIMEOUT 65 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipExpandingDirectoryDesktopTests COMMAND WSnipScrollDesktopTests --expanding-directory)
     set_tests_properties(WSnipExpandingDirectoryDesktopTests PROPERTIES TIMEOUT 55 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
+    add_test(NAME WSnipCornerNoticeDesktopTests COMMAND WSnipScrollDesktopTests --corner-notice)
+    set_tests_properties(WSnipCornerNoticeDesktopTests PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipAutoScrollDesktopTests COMMAND WSnipScrollDesktopTests --auto-scroll)
     set_tests_properties(WSnipAutoScrollDesktopTests PROPERTIES TIMEOUT 75 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipWheelDirectionDesktopTests COMMAND WSnipScrollDesktopTests --wheel-direction)

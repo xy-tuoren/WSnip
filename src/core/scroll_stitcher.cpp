@@ -81,7 +81,7 @@ ScrollStep ScrollStitcher::ingest(Image pixels) {
 }
 
 std::optional<int> ScrollStitcher::continued_motion(const Image& pixels, const Image* capture, Rect alignment) const {
-    if (!motion_ || !edge_aligned_ || !previous_ || previous_is_reconstructed_ || fixed_.top || fixed_.bottom ||
+    if (!motion_ || !edge_aligned_ || !previous_ || previous_is_reconstructed_ || fixed_.top || fixed_.bottom || !corner_notice_.empty() ||
         lost_ || fragment_ || sticky_context_ || !floating_overlays_.empty() || !obscured_.empty() ||
         previous_->image.bounds() != pixels.bounds()) return {};
     const auto panels = panels_.repair_insets(width_, position_, position_ + height_);
@@ -146,6 +146,10 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
     const bool initial_span = span_.first == span_.last;
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);
+    if (whole_view_ && !narrow && !fixed_.bottom && !fragment_ && !insets.left && !insets.right &&
+        (!corner_notice_.empty() || (initial_span && (!next || next->displacement)))) {
+        if (auto result = follow_notice(current, next)) return *result;
+    }
     if (whole_view_ && !narrow && !fragment_ && !fixed_.bottom && position_ == span_.last &&
         (previous_is_reconstructed_ ? !restored_sides_.empty() : motion_ > 0) &&
         insets.left && insets.right && (!next || next->displacement > 0)) {
@@ -402,6 +406,7 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         // reuse a heading measured at precisely that previous position.
         const int prior_top = position_ == span_.last && last > span_.last ? previous_visible_top_ : body_start;
         undo_.push_back({span_, panels_.snapshot(), last_extension_, prior_top});
+        undo_.back().corner_notice = corner_notice_;
         last_extension_ = first < span_.first ? ScrollEdge::Start : ScrollEdge::End;
     }
     const bool assembled = travel && !travel->extension.empty();
@@ -465,7 +470,9 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
     if (extends) {
         // Save only the overwritten pixels. Directory and animation repairs
         // share one undo budget, independent of the number of captured rows.
-        if (!revealed.empty()) repaint_illustration(revealed, frame.image, 0, offset, false);
+        if (travel && !travel->corner_patch.empty())
+            repaint_illustration(travel->corner_patch, frame.image, 0, offset, false);
+        else if (!revealed.empty()) repaint_illustration(revealed, frame.image, 0, offset, false);
         else repair_illustration(frame, offset, travel, capture, alignment && visible_top == body_start);
         remember_scrollbar(frame, offset);
         account_latest_undo();
@@ -661,6 +668,12 @@ Image ScrollStitcher::known_frame(int offset) const {
         else if (y >= height_ - fixed_.bottom) source = footer_.row(y - (height_ - fixed_.bottom));
         else source = body_row(y + offset);
         if (source) std::copy_n(source, width_, output.row(y));
+        // The composite holds one notice in the bottom viewport. At a
+        // restored earlier position the real window still shows it too.
+        if (offset != span_.last && y >= corner_notice_.top && y < corner_notice_.bottom) {
+            if (const auto* tail = body_row(y + span_.last))
+                std::copy_n(tail + corner_notice_.left, corner_notice_.width(), output.row(y) + corner_notice_.left);
+        }
     }
     return output;
 }
@@ -695,6 +708,7 @@ bool ScrollStitcher::undo() {
     if (retained_span.last != span_.last) reached_end_ = {};
     span_ = retained_span;
     last_extension_ = undo_.back().edge;
+    corner_notice_ = undo_.back().corner_notice;
     restore_illustration(undo_.back());
     restore_bars(undo_.back());
     previous_visible_top_ = std::max(fixed_.top, undo_.back().previous_visible_top);
