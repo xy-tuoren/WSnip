@@ -673,9 +673,33 @@ void verify_widening_article() {
         }
     }
 }
+
+// An alternating shade on anti-aliased strokes makes adjacent rows
+// incomparable. At half a period the two diagonal directions look alike.
+void verify_alternating_hatch() {
+    using namespace wsnip;
+    constexpr int width = 640, height = 512, origin = 500, step = 112, last = 222;
+    constexpr Rect crop{0, 208, width, 304};
+    const auto page = scroll_fixture::article(width, height + 2 * origin, 7451);
+    for (int sign : {-1, 1}) for (int slope : {-1, 1})
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        const auto frame = [&](int position, int top, int bottom) {
+            auto image = page.crop({0, origin + position + top, width, origin + position + bottom});
+            scroll_fixture::AlternatingHatch::draw(image, top, slope, 76, 20);
+            return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image);
+        };
+        ScrollStitcher stitch(axis);
+        for (int offset : {0, step, last})
+            stitch.ingest_capture(frame(sign * offset, 0, height), scroll_axes(crop, axis));
+        const auto expected = frame(0, crop.top + std::min(0, sign * last), crop.bottom + std::max(0, sign * last));
+        if (stitch.position() != sign * last || !std::ranges::equal(stitch.finish().pixels(), expected.pixels()))
+            throw std::runtime_error("preserve both slants and alternating shades through a half-period step");
+    }
+}
 } // namespace
 
 void verify_scroll_gutters() {
+    verify_alternating_hatch();
     verify_widening_article();
     verify_stopping_directories();
     verify_shaded_navigation();

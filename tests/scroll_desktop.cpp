@@ -1077,6 +1077,38 @@ void run_idle_recovery(HWND window, Article& article, Point corner) {
     std::puts("Page Down, lost overlap, idle return, hover and Home with no repaint: zero differing pixels");
 }
 
+void run_repeated_band(HWND window, Article& article, Point corner) {
+    article = {};
+    article.position = 0;
+    constexpr Rect crop{12, 238, width - 12, 322};
+    constexpr int first = 88, drift = 32, last = 184;
+    // Return from a jump to a visually identical band, 32 pixels farther down.
+    std::fill(article.pixels.row(crop.top + first), article.pixels.row(crop.bottom + first + drift), 0xfff7f4e8u);
+    const auto region = crop.offset(corner.x, corner.y);
+    point_at_article(window, region);
+    repaint(window);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, region, prefs);
+    const auto automatic = open_capture(shot).first;
+    move_to(window, article, first, region);
+    require(await([&] { return shot.viewport_position() == first; }, 1800), "align before a jump across whitespace");
+    move_to(window, article, 950, region);
+    require(await([&] { return !IsWindowEnabled(automatic); }, 1800), "lose the narrow band after a jump");
+    move_to(window, article, first + drift, region);
+    const auto returned = GetTickCount64();
+    require(await([&] { return shot.sampled_after(returned); }, 1800) && !IsWindowEnabled(automatic),
+            "an identical blank band alone does not confirm a return");
+    move_to(window, article, last, region);
+    require(await([&] { return shot.viewport_position() == last && IsWindowEnabled(automatic); }, 1800),
+            "use the last verified article to recover the displacement");
+    const auto result = pin(shot, article, region);
+    const auto expected = article.pixels.crop({crop.left, crop.top, crop.right, crop.bottom + last});
+    require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
+            "keep the entire blank band in the exported page");
+    std::printf("Return through whitespace: %d x %d, zero differing pixels\n", result.width(), result.height());
+}
+
 void run_idle_resume(HWND window, Article& article, Point corner) {
     article = {};
     article.position = 0;
@@ -1691,6 +1723,10 @@ int main(int argc, char** argv) {
                 run_directory_steps(window, article, {x, y}, scroll_fixture::CardEdgeArticle{right},
                     right ? "Card corners by a right directory" : "Card corners by a left directory", page.crop);
             }
+            for (int slope : {-1, 1}) {
+                const scroll_fixture::AlternatingHatch hatch{slope};
+                run_directory_steps(window, article, {x, y}, hatch, "Alternating diagonal margins", hatch.crop);
+            }
         } else if (argc == 2 && std::string_view(argv[1]) == "--shaded-article") {
             for (bool right : {false, true}) {
                 const scroll_fixture::ShadowFlingPage shade{right};
@@ -1732,6 +1768,7 @@ int main(int argc, char** argv) {
             for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})
                 run_idle(window, article, {x, y}, short_band, change);
             run_idle_recovery(window, article, {x, y});
+            run_repeated_band(window, article, {x, y});
             run_idle_resume(window, article, {x, y});
             for (bool short_band : {false, true}) run_reflow(window, article, {x, y}, short_band);
         } else if (guidance) {

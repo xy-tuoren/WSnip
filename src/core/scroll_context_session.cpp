@@ -24,6 +24,27 @@ bool partial_border_update(const Image& prior, const Image& incoming, Rect selec
            same(selection.top + radius, selection.bottom - radius) && same(0, first) && same(last, h);
 }
 
+// Sparse text outside a blank crop can shift without changing many rows.
+// A measured displacement requires landmarks in two central columns.
+// Ignore a caret or a scrollbar confined to a single column.
+bool outside_motion_possible(const Image& first, const Image& next, Rect band, Rect unchanged) {
+    if (unchanged.top <= band.top && unchanged.bottom >= band.bottom) return false;
+    constexpr int columns = scroll_detail::bands;
+    int changed = -1;
+    for (int y = band.top; y < band.bottom; ++y) {
+        if (y >= unchanged.top && y < unchanged.bottom) continue;
+        for (int i = columns / 4; i < columns * 3 / 4; ++i) {
+            if (i == changed) continue;
+            const int left = first.width() * i / columns;
+            const int right = (first.width() * (i + 1) + columns - 1) / columns;
+            if (std::equal(first.row(y) + left, first.row(y) + right, next.row(y) + left)) continue;
+            if (changed >= 0) return true;
+            changed = i;
+        }
+    }
+    return false;
+}
+
 // A lost frame never replaces the last confirmed capture. A new short
 // step can restore edge coverage if its whole selected overlap agrees
 // and both sides of the surrounding article confirm that same movement.
@@ -342,6 +363,16 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     std::optional<scroll_detail::ContextTravel> travel;
     scroll_detail::ContextKeyCache keys;
     const scroll_detail::ContextRows incoming(capture, alignment, &keys);
+    // After losing alignment, a blank or periodic selection may recur
+    // at a different position. Do not attach that frame's surroundings
+    // to the old coordinate, even if the crop itself is byte-identical.
+    if (same_selection && !prior_aligned && has_scrolled_ && alignment != selected) {
+        const auto view = context_->view(alignment);
+        if (scroll_detail::measure_motion(view.image, incoming, view.selection).dy) {
+            note_edge_alignment(ScrollStep::LostOverlap);
+            return ScrollStep::LostOverlap;
+        }
+    }
     const bool can_measure = alignment != selected && can_verify_context && !same_selection;
     const auto continued = can_measure ? continued_motion(pixels, &capture, alignment) : std::nullopt;
     if (can_measure && !continued) {
@@ -385,11 +416,29 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
         }
         return step;
     }
-    if (same_geometry && alignment != selected && step == ScrollStep::Unchanged && has_scrolled_ &&
-        scroll_detail::context_body_changed(context_->image, capture, alignment)) {
+    // The unchanged part of the original crop also bounds the pixels
+    // available for edge completion. Scan them only once per sample.
+    const auto unchanged_band = [&](Rect extent) {
+        auto rows = selected;
+        const auto unchanged = [&](int y) { return std::equal(capture.row(y), capture.row(y) + width_, context_->image.row(y)); };
+        while (rows.top > extent.top && unchanged(rows.top - 1)) --rows.top;
+        while (rows.bottom < extent.bottom && unchanged(rows.bottom)) ++rows.bottom;
+        return rows;
+    };
+    Rect identical{};
+    const auto may_have_moved = [&] {
+        if (!same_selection) return scroll_detail::context_body_changed(context_->image, capture, alignment);
+        identical = unchanged_band(unite(context_->moving_rows, alignment));
+        return outside_motion_possible(context_->image, capture, alignment, identical);
+    };
+    if (same_geometry && alignment != selected && step == ScrollStep::Unchanged && has_scrolled_ && may_have_moved()) {
         const auto view = context_->view(alignment);
         const auto motion = scroll_detail::measure_motion(view.image, incoming, view.selection);
-        if (motion.dy) {
+        // A small animation above or below a stationary crop can have a
+        // measurable displacement of its own. In a sparse frame require
+        // movement across the overlap before retaining the old context.
+        if (motion.dy && (!same_selection || motion.spans_overlap ||
+                          scroll_detail::context_body_changed(context_->image, capture, alignment))) {
             // The body can cross a blank crop or repeat exactly while the
             // surrounding article scrolls. Keep the last aligned reference.
             if (same_selection && at_edge && !fragment_ && undo_context_ &&
@@ -423,10 +472,7 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
                 }
                 // The strip can stay put while a menu or a loading indicator changes
                 // the pixels outside it. Keep only the extension still visible.
-                moving_rows = selected;
-                const auto unchanged = [&](int y) { return std::equal(capture.row(y), capture.row(y) + width_, context_->image.row(y)); };
-                while (moving_rows.top > context_->moving_rows.top && unchanged(moving_rows.top - 1)) --moving_rows.top;
-                while (moving_rows.bottom < context_->moving_rows.bottom && unchanged(moving_rows.bottom)) ++moving_rows.bottom;
+                moving_rows = identical.empty() ? unchanged_band(context_->moving_rows) : intersect(identical, context_->moving_rows);
             } else if (position_ != prior_position && floating_overlays_.empty() &&
                        (prior_aligned || travel || (can_recover && step == ScrollStep::Extended &&
                         recovered_movement(context_->image, capture, selected, position_ - prior_position)))) {

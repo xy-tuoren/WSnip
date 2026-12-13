@@ -1,5 +1,6 @@
 #include "core/scroll_stitcher.hpp"
 #include "scroll_article_fixture.hpp"
+#include "scroll_edge_fixture.hpp"
 
 #include <cstdlib>
 #include <stdexcept>
@@ -58,6 +59,52 @@ void capture_history(ScrollStitcher& stitch, const Image& page, ScrollAxis axis 
         require(view(stitch, page, origin + offset, axis) == ScrollStep::Extended && stitch.position() == offset,
                 "each forward step adds exactly the newly exposed rows");
 }
+
+// An identical crop can occur one period farther down the page. This
+// matters after losing alignment, when a false revisit would replace the
+// reference used to measure every subsequent step.
+void repeated_crop(bool popup) {
+    constexpr int h = 440, step = 98, drift = 32, last = 206;
+    constexpr Rect crop{0, 160, width, 280};
+    for (int sign : {-1, 1}) for (int period : {0, drift}) {
+        auto page = popup ? scroll_fixture::article(width, h + 2 * origin, 903)
+                          : scroll_fixture::test_texture(width, h + 2 * origin);
+        if (!popup) {
+            // Only four consecutive lines in each paragraph carry ink.
+            for (int y = 0; y < page.height(); ++y)
+                if (y % 53 >= 4) std::fill_n(page.row(y), width, paper);
+        }
+        const int first = origin + crop.top + sign * step + std::min(0, sign * drift);
+        for (int i = period; i < crop.height() + drift; ++i) {
+            auto row = page.row(first + i);
+            if (period) std::copy_n(page.row(first + i - period), width, row);
+            else std::fill_n(row, width, paper);
+        }
+        for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+            ScrollStitcher stitch(axis);
+            const auto selection = scroll_axes(crop, axis);
+            const auto orient = [axis](Image frame) { return axis == ScrollAxis::Vertical ? std::move(frame) : transpose(frame); };
+            const auto feed = [&](int offset) {
+                const int y = origin + sign * offset;
+                return stitch.ingest_capture(orient(page.crop({0, y, width, y + h})), selection);
+            };
+            require(feed(0) == ScrollStep::Started && feed(step) == ScrollStep::Extended,
+                    "start next to a repeated or blank band");
+            const auto before = stitch.finish();
+            if (popup)
+                require(stitch.ingest_capture(orient(scroll_fixture::article(width, h, 293)), selection) == ScrollStep::LostOverlap,
+                        "a popup hides the article");
+            const auto held = popup ? ScrollStep::LostOverlap : ScrollStep::Unchanged;
+            require(feed(step + drift) == held && stitch.position() == sign * step && equal(before, stitch.finish()),
+                    "a repeated crop cannot realign while the surrounding labels disagree");
+            const int top = origin + crop.top + std::min(0, sign * last);
+            const auto expected = orient(page.crop({0, top, width, top + crop.height() + last}));
+            require(feed(last) == ScrollStep::Extended && stitch.position() == sign * last && equal(stitch.finish(), expected),
+                    "the next distinct paragraph includes movement across the repeated crop");
+            require(stitch.undo() && equal(stitch.finish(), before), "the disputed crop adds no undo step");
+        }
+    }
+}
 } // namespace
 
 void verify_distant_revisit() {
@@ -82,6 +129,8 @@ void verify_distant_revisit() {
 }
 
 void verify_ambiguous_revisit() {
+    repeated_crop(true);
+    repeated_crop(false);
     auto page = scroll_fixture::article(width, 1800, 795);
     constexpr int copy = 850, first = 65;
     for (int y = 0; y < height; ++y) std::copy_n(page.row(origin + first + y), width, page.row(origin + copy + y));

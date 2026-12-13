@@ -211,10 +211,21 @@ bool copy_gutter(const ContextRows& upper, const ContextRows& lower, int upper_p
         // A movement by whole tiles hides the slope. Adjacent scanlines of
         // the same stripe still show which way the raster runs.
         int positive = 0, negative = 0;
-        for (int y = start + 1; y < end; ++y) {
-            const auto now = upper.row(y) + edge.left + cap, prior = upper.row(y - 1) + edge.left + cap;
-            const bool plus = same(now, prior + 1, period), minus = same(now + 1, prior, period);
-            positive += plus && !minus; negative += minus && !plus;
+        const auto compare = [&](int stride) {
+            for (int y = start + stride; y < end; ++y) {
+                const auto now = upper.row(y) + edge.left + cap, prior = upper.row(y - stride) + edge.left + cap;
+                const bool plus = same(now, prior + stride, period), minus = same(now + stride, prior, period);
+                positive += plus && !minus;
+                negative += minus && !plus;
+            }
+        };
+        compare(1);
+        // Alternating coverage can make adjacent scanlines incomparable.
+        // Check the exact phase required for the output instead.
+        if (!positive && !negative) {
+            const int shift = phase(upper_position, period);
+            const int stride = std::min(shift, period - shift);
+            if (stride > 1) compare(stride);
         }
         if (std::max(positive, negative) < 2 || (positive && negative)) return false;
         forward = positive > 0;

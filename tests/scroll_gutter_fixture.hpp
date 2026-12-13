@@ -164,6 +164,35 @@ struct ShadowFlingPage {
     }
 };
 
+struct AlternatingHatch {
+    static constexpr int width = 320, height = 560, start = 0, end = 218;
+    static constexpr std::array offsets{start, 110, end};
+    static constexpr wsnip::Rect crop{0, 238, width, 322};
+    int slope;
+    wsnip::Image page = article(width, height + end, 7451);
+
+    static void draw(wsnip::Image& image, int screen_top, int direction, int columns, int period) {
+        for (int y = 0; y < image.height(); ++y) for (int x = 0; x < columns; ++x) {
+            const int row = screen_top + y;
+            const bool stroke = ((x + direction * row) % period + period) % period < 3;
+            const auto color = stroke ? (row & 1 ? 0xff8090a0u : 0xff8294a5u) : 0xffd2dae1u;
+            image.row(y)[x] = image.row(y)[image.width() - 1 - x] = color;
+        }
+    }
+
+    wsnip::Image frame(int offset) const {
+        auto image = page.crop({0, offset, width, offset + height});
+        draw(image, 0, slope, 36, 8);
+        return image;
+    }
+
+    wsnip::Image expected(int first, int last) const {
+        auto image = page.crop({0, first + crop.top, width, last + crop.bottom});
+        draw(image, first + crop.top, slope, 36, 8);
+        return image;
+    }
+};
+
 // The hatch is fixed in window coordinates. Printed rules travel with the page.
 inline void gutters(wsnip::Image& frame, int page_top, int screen_top, bool left = true, bool right = true) {
     constexpr int columns = 36, period = 7;
