@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <deque>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -73,11 +74,15 @@ struct Trial {
     void sample(const Image& source, bool active) {
         auto frame = source.crop(plan.extent);
         const auto start = std::chrono::steady_clock::now();
+        const auto ref = stitch.capture_reference(selected);
+        const bool repeat = ref.image && ref.image->matches_bgrx(frame.width(), frame.height(), frame.pixels(), 0, ref.transposed);
         // A recording cannot force a new DWM read. Treat a mixed scan as
         // persisting through the resample and wait for the next frame.
-        const bool mixed = active && stitch.needs_border_resample(frame, selected) &&
+        const bool mixed = !repeat && active && stitch.needs_border_resample(frame, selected) &&
                            stitch.mixed_scroll_positions(frame, selected);
-        const auto step = mixed ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active, alignment);
+        std::optional<ScrollStep> step;
+        if (repeat && active) step = ScrollStep::Unchanged;
+        if (!repeat && !mixed) step = stitch.observe_capture(std::move(frame), selected, active, alignment);
         const auto duration = std::chrono::steady_clock::now() - start;
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
         const auto preview = stitch.preview(0, 0);

@@ -51,6 +51,14 @@ Image Image::from_pixels(int width, int height, std::vector<uint32_t>&& pixels) 
 }
 
 namespace {
+size_t bgrx_stride(size_t w, size_t h, size_t count, size_t stride) {
+    if (!stride) stride = w;
+    // No padding is required after the final row. Avoid overflowing
+    // (h - 1) * stride on an invalid source pitch.
+    if (!w || !h || stride < w || count < w || h - 1 > (count - w) / stride) return 0;
+    return stride;
+}
+
 // Reserve the destination once. Initialize and write one batch at a time
 // to avoid a separate full-frame pass over a large destination.
 template<bool opaque>
@@ -82,10 +90,55 @@ Image copy_rows(int width, int height, const uint32_t* pixels, size_t stride) {
 
 Image Image::from_bgrx(int width, int height, std::span<const uint32_t> pixels, size_t stride) {
     if (width <= 0 || height <= 0 || static_cast<uint64_t>(width) * height > max_pixels) return {};
-    const auto w = static_cast<size_t>(width), h = static_cast<size_t>(height);
-    if (!stride) stride = w;
-    if (stride < w || pixels.size() < w || h - 1 > (pixels.size() - w) / stride) return {};
+    stride = bgrx_stride(width, height, pixels.size(), stride);
+    if (!stride) return {};
     return copy_rows<true>(width, height, pixels.data(), stride);
+}
+
+bool Image::matches_bgrx(int width, int height, std::span<const uint32_t> pixels, size_t stride, bool transposed) const {
+    if (empty() || width != (transposed ? height_ : width_) || height != (transposed ? width_ : height_)) return false;
+    stride = bgrx_stride(width, height, pixels.size(), stride);
+    if (!stride) return false;
+    // Reject an ordinary scroll quickly even when a large header is
+    // stationary. Equality still requires every visible pixel.
+    constexpr uint32_t rgb = 0x00ffffffu;
+    const int cx = width / 2, cy = height / 2;
+    const auto middle = transposed ? row(cx)[cy] : row(cy)[cx];
+    if ((middle ^ pixels[cy * stride + cx]) & rgb) return false;
+    if (!transposed) {
+        for (int y = 0; y < height; ++y) {
+            const auto* live = pixels.data() + static_cast<size_t>(y) * stride;
+            const auto* old = row(y);
+            uint32_t diff = 0;
+            for (int x = 0; x < width; ++x) diff |= live[x] ^ old[x];
+            if (diff & rgb) return false;
+        }
+        return true;
+    }
+    // Compare a fixed block in screen order against four consecutive
+    // rows in the reference. No temporary transpose or padded loads.
+    constexpr int rows = 16, columns = 4;
+    for (int top = 0; top < height; top += rows) {
+        int x = 0;
+        if (top + rows <= height) {
+            for (; x + columns <= width; x += columns) {
+                uint32_t diff = 0;
+                for (int i = 0; i < columns; ++i) {
+                    const auto* old = row(x + i) + top;
+                    for (int j = 0; j < rows; ++j) diff |= pixels[(top + j) * stride + x + i] ^ old[j];
+                }
+                if (diff & rgb) return false;
+            }
+        }
+        const int end = std::min(top + rows, height);
+        for (; x < width; ++x) {
+            const auto* old = row(x);
+            uint32_t diff = 0;
+            for (int y = top; y < end; ++y) diff |= pixels[static_cast<size_t>(y) * stride + x] ^ old[y];
+            if (diff & rgb) return false;
+        }
+    }
+    return true;
 }
 
 Image Image::crop(Rect region) const {

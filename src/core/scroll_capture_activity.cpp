@@ -529,6 +529,23 @@ bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected) co
     return true;
 }
 
+ScrollStitcher::CaptureReference ScrollStitcher::capture_reference(Rect selected) const {
+    if (!previous_ || !edge_aligned_ || previous_is_reconstructed_ || lost_ || fragment_ ||
+        edge_push_ || (!whole_view_ && !context_)) return {};
+    // An idle candidate must still be cleared if the screen returns to
+    // the original window. Use the most recent candidate as the reference.
+    if (idle_capture_) {
+        if (needs_idle_capture() && idle_capture_->selection == selected) return {&idle_capture_->image, false};
+        return {};
+    }
+    const bool horizontal = axis_ == ScrollAxis::Horizontal;
+    const auto area = scroll_axes(selected, axis_);
+    if (context_ && context_->position == position_ && context_->selection == area)
+        return {&context_->image, horizontal};
+    if (whole_view_ && area == previous_->image.bounds()) return {&previous_->image, horizontal};
+    return {};
+}
+
 std::optional<ScrollStep> ScrollStitcher::observe_capture(Image frame, Rect selected, bool active, Rect alignment) {
     if (!previous_ || !needs_idle_capture()) {
         if (previous_ && !active) return {};

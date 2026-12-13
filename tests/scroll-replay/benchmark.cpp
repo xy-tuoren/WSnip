@@ -27,6 +27,45 @@ void report(const char* label, std::vector<double>& samples) {
     std::printf(" %s=%.3f/%.3f", label, median, samples[(n * 95 - 1) / 100]);
 }
 
+// The native capture is already mapped. Alternate the old copy and
+// ingestion path with the direct comparison against the frozen view.
+void measure_stationary(ScrollAxis axis, bool whole) {
+    constexpr int w = 1920, h = 1080;
+    const auto source = scroll_fixture::article(w, h, 24918);
+    const auto selected = whole ? source.bounds() :
+        axis == ScrollAxis::Vertical ? Rect{0, 480, w, 600} : Rect{900, 0, 1020, h};
+    ScrollStitcher stitch(axis);
+    if (stitch.observe_capture(source, selected, true) != ScrollStep::Started)
+        throw std::runtime_error("Missing stationary reference");
+    std::vector<double> copy, compare;
+    const auto sample = [&](bool direct, bool measure) {
+        const auto start = Clock::now();
+        if (direct) {
+            const auto ref = stitch.capture_reference(selected);
+            if (!ref.image || !ref.image->matches_bgrx(w, h, source.pixels(), w, ref.transposed))
+                throw std::runtime_error("Stationary image was not recognized");
+        } else {
+            auto frame = Image::from_bgrx(w, h, source.pixels());
+            if (stitch.observe_capture(std::move(frame), selected, true) != ScrollStep::Unchanged)
+                throw std::runtime_error("Stationary image changed the scroll position");
+        }
+        const auto ms = elapsed_ms(start);
+        if (measure) (direct ? compare : copy).push_back(ms);
+    };
+    for (int pass = 0; pass < 44; ++pass) {
+        sample(pass % 2 == 0, pass >= 4);
+        sample(pass % 2 == 1, pass >= 4);
+    }
+    const auto result = stitch.take_output();
+    const auto expected = source.crop(selected);
+    if (result.bounds() != expected.bounds() || !std::ranges::equal(result.pixels(), expected.pixels()))
+        throw std::runtime_error("Stationary benchmark changed the exported pixels");
+    std::printf("stationary %s %s", axis == ScrollAxis::Vertical ? "vertical" : "horizontal", whole ? "whole" : "strip");
+    report("copy+ingest", copy);
+    report("compare", compare);
+    std::putchar('\n');
+}
+
 void measure(const Image& original, Rect window, Rect selection, bool steady) {
     constexpr std::array varied{27, 43, 62, 60};
     constexpr int steps = 100;
@@ -138,6 +177,9 @@ void benchmark_scroll() {
     std::puts("140 repeated searches from one anchor, median/P95 in ms.");
     measure_repeated_search(1200, 800);
     measure_repeated_search(2560, 1440);
+    std::puts("1920x1080, 40 stationary readbacks per path, median/P95 in ms.");
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
+        for (bool whole : {false, true}) measure_stationary(axis, whole);
     std::puts("Five repeated exports, median/maximum in ms.");
     measure_export(original, ScrollAxis::Vertical);
     measure_export(original, ScrollAxis::Horizontal);

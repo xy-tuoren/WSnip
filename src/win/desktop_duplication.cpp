@@ -49,7 +49,13 @@ bool visible_cursor_near(Rect region) {
 }
 } // namespace
 
-std::optional<Image> RecordingTarget::read_texture(const D3D11_MAPPED_SUBRESOURCE& mapped, Point source) const {
+std::optional<Image> FrameReadback::read_pixels(std::span<const uint32_t> pixels, Point source, size_t stride) const {
+    if (size != Point{}) return recording_from_bgrx({pixels, source, stride}, size, previous);
+    if (previous && previous->matches_bgrx(source.x, source.y, pixels, stride, transposed)) return std::nullopt;
+    return Image::from_bgrx(source.x, source.y, pixels, stride);
+}
+
+std::optional<Image> FrameReadback::read_texture(const D3D11_MAPPED_SUBRESOURCE& mapped, Point source) const {
     // RowPitch can include padding. Do not read past the last visible pixel
     // or retain any mapped pointer beyond the read lease.
     if (!mapped.pData || source.x <= 0 || source.y <= 0 || mapped.RowPitch % sizeof(uint32_t) ||
@@ -58,8 +64,7 @@ std::optional<Image> RecordingTarget::read_texture(const D3D11_MAPPED_SUBRESOURC
     if (stride < static_cast<size_t>(source.x)) return Image{};
     const size_t count = (source.y - 1) * stride + source.x;
     const std::span<const uint32_t> pixels{static_cast<const uint32_t*>(mapped.pData), count};
-    if (size == Point{}) return Image::from_bgrx(source.x, source.y, pixels, stride);
-    return recording_from_bgrx({pixels, source, stride}, size, previous);
+    return read_pixels(pixels, source, stride);
 }
 
 bool DesktopDuplication::open(Rect region, bool without_cursor) {
@@ -132,7 +137,7 @@ void DesktopDuplication::update_pointer(DuplicationPointer& pointer, const DXGI_
 }
 
 DesktopDuplication::State DesktopDuplication::read(Image& image, bool force, DuplicationPointer* pointer,
-                                                  RecordingTarget recording) {
+                                                  FrameReadback request) {
     if (!duplication_) return State::Unavailable;
     DXGI_OUTDUPL_FRAME_INFO info{};
     ComPtr<IDXGIResource> resource;
@@ -172,8 +177,8 @@ DesktopDuplication::State DesktopDuplication::read(Image& image, bool force, Dup
     const size_t row_size = static_cast<size_t>(crop_.width()) * sizeof(uint32_t);
     if (!mapped.pData || mapped.RowPitch < row_size) return State::Unavailable;
     if (mapped.RowPitch % sizeof(uint32_t) == 0) {
-        if (!has_image_ || force) recording.previous = nullptr;
-        auto next = recording.read_texture(mapped, {crop_.width(), crop_.height()});
+        if (!has_image_ || force) request.previous = nullptr;
+        auto next = request.read_texture(mapped, {crop_.width(), crop_.height()});
         if (!next) return State::Unchanged;
         if (next->empty()) return State::Unavailable;
         image = std::move(*next);
@@ -202,11 +207,11 @@ RegionCaptureSource::RegionCaptureSource(Rect region, Mode mode)
     : region_(region), use_duplication_(mode != Mode::Gdi && duplication_.open(region, mode == Mode::WithoutCursor)) {}
 
 DesktopDuplication::State RegionCaptureSource::sample(Image& frame, bool force, DuplicationPointer* pointer,
-                                                      RecordingTarget recording) {
+                                                      FrameReadback request) {
     using State = DesktopDuplication::State;
     if (use_duplication_) {
         // A frame from a different backend must refresh cursor handling.
-        auto target = recording;
+        auto target = request;
         if (last_from_gdi_) target.previous = nullptr;
         const auto result = duplication_.read(frame, force, pointer, target);
         if (result == State::Changed) {
@@ -221,15 +226,13 @@ DesktopDuplication::State RegionCaptureSource::sample(Image& frame, bool force, 
     }
     if (!gdi_) gdi_.emplace(region_);
     if (!gdi_->sample()) return State::Unavailable;
-    if (recording.size != Point{}) {
-        // Resuming and switching backends must refresh the cached source,
-        // even if a pointer or overlay is the only visible change.
-        const auto* previous = !force && last_from_gdi_ ? recording.previous : nullptr;
-        auto next = recording_from_bgrx({gdi_->bgrx(), {region_.width(), region_.height()}}, recording.size, previous);
-        if (!next) return State::Unchanged;
-        if (next->empty()) return State::Unavailable;
-        frame = std::move(*next);
-    } else frame = gdi_->image();
+    // Resuming and switching backends must refresh the cached source,
+    // even if a pointer or overlay is the only visible change.
+    if (force || !last_from_gdi_) request.previous = nullptr;
+    auto next = request.read_pixels(gdi_->bgrx(), {region_.width(), region_.height()});
+    if (!next) return State::Unchanged;
+    if (next->empty()) return State::Unavailable;
+    frame = std::move(*next);
     last_from_gdi_ = true;
     if (use_duplication_) gdi_.reset();
     return State::Changed;

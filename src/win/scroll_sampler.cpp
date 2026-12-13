@@ -315,8 +315,15 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         const auto retry = std::exchange(pending_repaint, std::nullopt);
         const bool recheck = resumed || retry || (active_at_start && !was_active && step == ScrollStep::LostOverlap);
         was_active = active_at_start;
+        const bool force = recheck || resized || !has_frame || verify_export_edge || (wait_for_scroll && undo_frame.empty());
+        FrameReadback request;
+        if (!force && !wait_for_scroll && !failures && !push && !auto_request && !awaiting_confirmation) {
+            const auto reference = stitch.capture_reference(selected);
+            request.previous = reference.image;
+            request.transposed = reference.transposed;
+        }
         auto sample = !export_now || !has_frame || verify_export_edge || retry
-            ? source->sample(frame, recheck || resized || !has_frame || verify_export_edge || (wait_for_scroll && undo_frame.empty()))
+            ? source->sample(frame, force, nullptr, request)
             : FrameState::Unchanged;
         // Include gestures during readback. Input queued after this point
         // belongs to the next image, even when draining the hook below.

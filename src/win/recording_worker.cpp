@@ -96,7 +96,7 @@ public:
         : region_(region), source_(recording_pixel_extent({region.width(), region.height()}, output)), size_(output), dpi_(dpi),
           show_cursor_(show_cursor) {}
 
-    RecordingTarget sdr_target() const { return {size_, clean_.empty() ? nullptr : &clean_}; }
+    FrameReadback sdr_target() const { return {size_, clean_.empty() ? nullptr : &clean_}; }
 
     HRESULT send(Encoder& encoder, Image captured, FrameSource source, const DuplicationPointer& pointer,
                  std::shared_ptr<const RecordingOverlay> overlay, int64_t time) {

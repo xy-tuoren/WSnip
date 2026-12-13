@@ -16,10 +16,12 @@ struct DuplicationPointer {
     uint64_t revision{};
 };
 
-struct RecordingTarget {
-    Point size{};
+struct FrameReadback {
+    Point size{}; // Empty for a native, unscaled scroll frame.
     const Image* previous{}; // Clean output, borrowed for this call only.
+    bool transposed{}; // Only the reference can be transposed.
 
+    std::optional<Image> read_pixels(std::span<const uint32_t> pixels, Point source, size_t stride = 0) const;
     std::optional<Image> read_texture(const D3D11_MAPPED_SUBRESOURCE& mapped, Point source) const;
 };
 
@@ -29,7 +31,7 @@ class DesktopDuplication {
 public:
     bool open(Rect region, bool without_cursor = false);
     enum class State { Changed, Unchanged, Unavailable };
-    State read(Image& image, bool force, DuplicationPointer* pointer = nullptr, RecordingTarget recording = {});
+    State read(Image& image, bool force, DuplicationPointer* pointer = nullptr, FrameReadback request = {});
     void close();
 
 private:
@@ -52,7 +54,7 @@ public:
     enum class Mode { Automatic, WithoutCursor, Gdi };
     explicit RegionCaptureSource(Rect region, Mode mode = Mode::Automatic);
     DesktopDuplication::State sample(Image& frame, bool force = false, DuplicationPointer* pointer = nullptr,
-                                     RecordingTarget recording = {});
+                                     FrameReadback request = {});
     bool last_from_gdi() const { return last_from_gdi_; }
 
 private:

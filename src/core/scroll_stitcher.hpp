@@ -50,6 +50,10 @@ public:
                                               Rect alignment = {});
     bool needs_border_resample(const Image& frame, Rect selected) const;
     bool mixed_scroll_positions(const Image& frame, Rect selected) const;
+    struct CaptureReference { const Image* image{}; bool transposed{}; };
+    // Borrow until the next mutation. A match can skip processing this
+    // sample, including allocation of a full-sized copy of the desktop.
+    CaptureReference capture_reference(Rect selected) const;
     bool undo();
     bool can_undo() const { return !undo_.empty(); }
     bool needs_idle_capture() const { return !has_scrolled_; }

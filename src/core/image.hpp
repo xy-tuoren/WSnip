@@ -36,6 +36,10 @@ public:
     static Image from_buffer(int width, int height, size_t count, Buffer pixels);
     // Copy the visible BGRX rows as opaque pixels. Stride is in pixels, zero means tightly packed.
     static Image from_bgrx(int width, int height, std::span<const uint32_t> pixels, size_t stride = 0);
+    // Compare visible RGB bits in a borrowed frame. A horizontal scroll
+    // reference has exchanged axes while the input stays in screen order.
+    bool matches_bgrx(int width, int height, std::span<const uint32_t> pixels, size_t stride = 0,
+                      bool transposed = false) const;
 
     int width() const { return width_; }
     int height() const { return height_; }

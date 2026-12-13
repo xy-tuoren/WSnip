@@ -8,18 +8,21 @@
 
 namespace wsnip {
 Image transpose(const Image& pixels) {
-    Image result(pixels.height(), pixels.width());
-    if (result.empty()) return result;
+    if (pixels.empty()) return {};
+    // The source already satisfies the image budget. Each destination
+    // pixel is written once, so a separate full-size fill is unnecessary.
+    const auto count = pixels.pixels().size();
+    Image::Buffer output{new uint32_t[count]};
     constexpr int tile = 32;
     for (int top = 0; top < pixels.height(); top += tile) {
         for (int left = 0; left < pixels.width(); left += tile) {
             for (int x = left; x < std::min(pixels.width(), left + tile); ++x) {
-                auto target = result.row(x);
+                auto* target = output.get() + static_cast<size_t>(x) * pixels.height();
                 for (int y = top; y < std::min(pixels.height(), top + tile); ++y) target[y] = pixels.row(y)[x];
             }
         }
     }
-    return result;
+    return Image::from_buffer(pixels.height(), pixels.width(), count, std::move(output));
 }
 
 const uint32_t* ScrollStitcher::body_row(int y) const {

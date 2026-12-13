@@ -100,19 +100,6 @@ Image resample(RecordingRows rows, Point size, uint32_t alpha) {
     }
     return scaled;
 }
-
-bool same_bgrx(RecordingRows rows, const Image& previous) {
-    // Compare all RGB bits. A row at a time allows a vectorized comparison
-    // on still pages and an early exit when the page starts moving.
-    for (int y = 0; y < previous.height(); ++y) {
-        const auto* row = rows.pixels.data() + static_cast<size_t>(y) * rows.stride;
-        const auto* old = previous.row(y);
-        uint32_t diff = 0;
-        for (int x = 0; x < previous.width(); ++x) diff |= row[x] ^ old[x];
-        if (diff & 0x00ffffffu) return false;
-    }
-    return true;
-}
 } // namespace
 
 Image scale_recording_frame(const Image& source, Point size) {
@@ -139,7 +126,7 @@ std::optional<Image> recording_from_bgrx(RecordingRows rows, Point size, const I
         if (previous && std::ranges::equal(reduced.pixels(), previous->pixels())) return std::nullopt;
         return reduced;
     }
-    if (previous && same_bgrx(rows, *previous)) return std::nullopt;
+    if (previous && previous->matches_bgrx(size.x, size.y, rows.pixels, rows.stride)) return std::nullopt;
     return Image::from_bgrx(size.x, size.y, rows.pixels, rows.stride);
 }
 

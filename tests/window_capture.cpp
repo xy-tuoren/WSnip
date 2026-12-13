@@ -1,4 +1,5 @@
 #include "core/recording.hpp"
+#include "core/scroll_stitcher.hpp"
 #include "win/capture_worker.hpp"
 #include "win/desktop_duplication.hpp"
 #include "win/window_capture_frame.hpp"
@@ -167,13 +168,21 @@ bool verify_recording_texture() {
     original.make_opaque();
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context->Map(texture.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
-    const auto snapshot = RecordingTarget{}.read_texture(mapped, source);
+    const auto snapshot = FrameReadback{}.read_texture(mapped, source);
     bool valid = snapshot && snapshot->bounds() == original.bounds() &&
                  std::ranges::equal(snapshot->pixels(), original.pixels());
+    for (bool horizontal : {false, true}) {
+        auto reference = horizontal ? transpose(original) : original;
+        const FrameReadback native{{}, &reference, horizontal};
+        valid &= !native.read_texture(mapped, source);
+        reference.pixels().back() ^= 1;
+        const auto refreshed = native.read_texture(mapped, source);
+        valid &= refreshed && std::ranges::equal(refreshed->pixels(), original.pixels());
+    }
     for (const Point size : {source, Point{122, 88}, Point{71, 49}}) {
         const auto expected = scale_recording_frame(original, size);
-        const auto fresh = RecordingTarget{size}.read_texture(mapped, source);
-        const auto repeat = RecordingTarget{size, &expected}.read_texture(mapped, source);
+        const auto fresh = FrameReadback{size}.read_texture(mapped, source);
+        const auto repeat = FrameReadback{size, &expected}.read_texture(mapped, source);
         valid &= fresh && fresh->bounds() == expected.bounds() &&
                  std::ranges::equal(fresh->pixels(), expected.pixels()) && !repeat;
     }
@@ -247,6 +256,22 @@ bool capture_region_without_pointer(HWND target) {
     if (!exact) return false;
 
     using State = DesktopDuplication::State;
+    for (bool horizontal : {false, true}) {
+        RegionCaptureSource scroll(region, RegionCaptureSource::Mode::Gdi);
+        auto saved = horizontal ? transpose(expected) : expected;
+        const FrameReadback native{{}, &saved, horizontal};
+        Image initial, repeat, resumed;
+        if (scroll.sample(initial, false, nullptr, native) != State::Changed ||
+            !std::ranges::equal(initial.pixels(), expected.pixels())) return fail("read the first native frame");
+        if (scroll.sample(repeat, false, nullptr, native) != State::Unchanged || !repeat.empty())
+            return fail("skip the unmodified scrolling frame");
+        if (scroll.sample(resumed, true, nullptr, native) != State::Changed ||
+            !std::ranges::equal(resumed.pixels(), expected.pixels())) return fail("force a scroll resample");
+        saved.pixels().back() ^= 1;
+        if (scroll.sample(repeat, false, nullptr, native) != State::Changed ||
+            !std::ranges::equal(repeat.pixels(), expected.pixels())) return fail("read a one-bit scroll change");
+    }
+    std::puts("Native GDI readback on both axes: first, repeat, forced resample and one-bit change passed");
     RegionCaptureSource recording(region, RegionCaptureSource::Mode::Gdi);
     for (const Point size : {Point{128, 96}, Point{73, 59}}) {
         const auto clean = scale_recording_frame(expected, size);
