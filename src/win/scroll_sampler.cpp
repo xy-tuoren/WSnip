@@ -220,12 +220,19 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         if (wait_for_scroll || failures) { cancel_push(); return; }
         if (!push || push->visual || push->edge != wheel->edge || wheel->restarted || wheel->first - push->last >= edge_burst_ms) {
             if (stitch.begin_edge_push(wheel->edge)) {
-                push = EdgePush{wheel->edge, wheel->first + edge_settle_ms, wheel->last, wheel->units};
+                push = EdgePush{wheel->edge, wheel->last + edge_settle_ms, wheel->last, wheel->units};
             } else push.reset();
         } else {
-            push->units = std::min(WHEEL_DELTA, push->units + wheel->units);
-            if (push->after_movement)
-                *push->after_movement = std::min(WHEEL_DELTA, *push->after_movement + wheel->units);
+            // Inertial ticks can precede the actual push by almost a whole
+            // burst. Allow the target to start repainting from the moment
+            // the gesture qualifies, including after a confirmed move.
+            const auto accumulate = [&](int& units) {
+                const bool crossed = units < edge_wheel_units && units + wheel->units >= edge_wheel_units;
+                units = std::min(WHEEL_DELTA, units + wheel->units);
+                if (crossed) push->next_check = wheel->last + edge_settle_ms;
+            };
+            accumulate(push->units);
+            if (push->after_movement) accumulate(*push->after_movement);
             push->last = wheel->last;
         }
     };

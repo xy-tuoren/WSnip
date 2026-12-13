@@ -73,6 +73,18 @@ struct Article {
     std::array<bool, 2> still_pane_detents{};
     int first_request{}, first_positive_at{-1}, positive_position{-1};
 
+    void advance_rebound(HWND window) {
+        if (rebound_frame >= rebound_offsets.size()) return;
+        if (repeat_ticks && repeat_frame == rebound_frame) {
+            --repeat_ticks;
+            return;
+        }
+        const auto offset = rebound_offsets[rebound_frame++];
+        position = scroll_end + offset;
+        if (!offset) KillTimer(window, rebound_timer);
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+
     void wheel_input(HWND window, UINT message, int delta) {
         if (horizontal != (message == WM_MOUSEHWHEEL)) { ++wrong_axis; return; }
         const int requested = horizontal ? delta : -delta;
@@ -87,10 +99,7 @@ struct Article {
         else ++full;
         if (wheel == WheelPage::Detents && std::abs(delta) < WHEEL_DELTA) return;
         if (rebound_enabled && forward > 0 && position >= scroll_end) {
-            if (!rebound_frame && SetTimer(window, rebound_timer, 55, nullptr)) {
-                position = scroll_end + rebound_offsets[rebound_frame++];
-                RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
-            }
+            if (!rebound_frame && SetTimer(window, rebound_timer, 55, nullptr)) advance_rebound(window);
             return;
         }
         if (wheel == WheelPage::PageJump && !jumped && position >= 28 && forward > 0) {
@@ -139,15 +148,7 @@ struct Article {
         auto* article = reinterpret_cast<Article*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (article && msg == long_shot_done) { article->finished = true; return 0; }
         if (article && msg == WM_TIMER && wp == rebound_timer) {
-            if (article->rebound_frame >= rebound_offsets.size()) return 0;
-            if (article->repeat_ticks && article->repeat_frame == article->rebound_frame) {
-                --article->repeat_ticks;
-                return 0;
-            }
-            const auto offset = rebound_offsets[article->rebound_frame++];
-            article->position = article->scroll_end + offset;
-            if (!offset) KillTimer(hwnd, rebound_timer);
-            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+            article->advance_rebound(hwnd);
             return 0;
         }
         if (article && msg == WM_LBUTTONDOWN && article->dismiss_on_click) {
@@ -599,14 +600,18 @@ void run_initial_edge(HWND window, Article& article, Point origin, bool top, boo
             "the initial edge includes only verified article rows and excludes both fixed bars");
 }
 
-enum class PageEnd { Top, Bottom, EarlyExport, Automatic, Inverted, Rebound, EarlyRebound, Continuous };
+enum class PageEnd { Top, Bottom, EarlyExport, Automatic, Inverted, Rebound, EarlyRebound, Continuous, DelayedRebound };
 
 void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     const bool top = mode == PageEnd::Top;
     const bool automatic = mode == PageEnd::Automatic || mode == PageEnd::Inverted;
-    const bool rebound = mode == PageEnd::Rebound || mode == PageEnd::EarlyRebound;
+    const bool rebound = mode == PageEnd::Rebound || mode == PageEnd::EarlyRebound || mode == PageEnd::DelayedRebound;
     article.rebound_enabled = false;
     article.rebound_frame = 0;
+    // Deliver the push immediately, but on a busy page the first stretch
+    // can appear only after several unchanged samples.
+    article.repeat_frame = 0;
+    article.repeat_ticks = mode == PageEnd::DelayedRebound ? 4 : 0;
     article.page_ends = true;
     article.scroll_end = article.pixels.height() - (height - edge_header - edge_footer);
     article.wheel = mode == PageEnd::Inverted ? WheelPage::Inverted : WheelPage::Smooth;
@@ -669,7 +674,7 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
         if (mode == PageEnd::EarlyExport) pump(90);
         else if (rebound) {
             require(await([&] { return article.position > edge; }, 600), "the viewport stretches past its natural end");
-            if (mode == PageEnd::EarlyRebound) pump(145);
+            if (mode != PageEnd::Rebound) pump(145);
             else require(await(reached, 1800), "the outward wheel confirms the edge after the rebound");
         } else {
             pump(80);
@@ -682,13 +687,16 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     // An export requested during the final outward gesture keeps the confirmed end rows.
     const int end = top ? start + crop_end : article.pixels.height();
     const auto expected = article.pixels.crop({0, first, width, end});
+    const auto finish_at = GetTickCount64();
     const auto result = pin(shot, article, selected);
-    require(!rebound || (article.position == article.scroll_end && article.rebound_frame == rebound_offsets.size()),
-            "export after the complete touchpad animation");
-    if (result.bounds() != expected.bounds())
-        std::printf("page edge %d: got %d x %d, wanted %d x %d\n", static_cast<int>(mode), result.width(), result.height(), width, expected.height());
-    require(result.bounds() == expected.bounds() && std::equal(result.pixels().begin(), result.pixels().end(), expected.pixels().begin()),
-            "the pin command exports exactly the eligible page rows, without the toolbar or composer");
+    const bool settled = !rebound || (article.position == article.scroll_end && article.rebound_frame == rebound_offsets.size());
+    const bool exact = result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels());
+    if (!settled || !exact)
+        std::printf("page edge %d: source=%d/%d frame=%zu got %d x %d, wanted %d x %d, wait=%llu ms\n",
+                    static_cast<int>(mode), article.position, article.scroll_end, article.rebound_frame,
+                    result.width(), result.height(), width, expected.height(), GetTickCount64() - finish_at);
+    require(settled, "export after the complete touchpad animation");
+    require(exact, "the pin command exports exactly the eligible page rows, without the toolbar or composer");
     std::printf("page edge %d: %d x %d, zero differing pixels\n", static_cast<int>(mode), width, result.height());
 }
 
@@ -1801,7 +1809,7 @@ int main(int argc, char** argv) {
             for (bool early : {false, true}) run_whole_rebound(window, article, {x, y}, false, early, true);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
             for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted,
-                                    PageEnd::Rebound, PageEnd::EarlyRebound, PageEnd::Continuous})
+                                    PageEnd::Rebound, PageEnd::EarlyRebound, PageEnd::Continuous, PageEnd::DelayedRebound})
                 run_page_end(window, article, {x, y}, mode);
         } else if (idle) {
             for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})
