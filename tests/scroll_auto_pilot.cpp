@@ -359,6 +359,72 @@ void late_settling_frames() {
     }
 }
 
+// A delayed animation covers an already verified step. Backing out the
+// whole burst would scroll the user away from the last known position.
+void after_verified_motion(bool reversed, ScrollEdge target, bool detents) {
+    const int direction = target == ScrollEdge::End ? 1 : -1;
+    const int sign = reversed ? -direction : direction;
+    const int viewport = detents ? 240 : 300;
+    ScrollAutoPilot pilot(viewport, detents ? 96 : 240, 0, reversed, 1, target);
+    uint64_t time = 0;
+    int position = 0;
+    const auto apply = [&](int units) {
+        position += direction * (detents ? units / 120 * 48 : units);
+        pilot.observe(time + 8, position, false, target);
+    };
+    const int trial = sign * pilot.next(time);
+    expect(trial > 0 && trial < 120, "start with the fractional trial");
+    if (detents) {
+        expect(!pilot.next(288) && sign * pilot.next(320) == 120, "a whole detent is needed");
+        time = 320;
+        apply(120);
+    } else apply(trial);
+    const int start = position;
+    time += 288;
+    expect(!pilot.next(time), "allow the last preview to settle");
+    const int step = detents ? 240 : 120;
+    for (int sent = 0; sent < step;) {
+        time += 32;
+        const int units = sign * pilot.next(time);
+        expect(units > 0 && sent + units <= step, "calibrated burst");
+        sent += units;
+        if (sent < step) apply(units);
+    }
+    // A lost last wheel has no confirmed destination. Recover normally.
+    auto partial = pilot;
+    partial.observe(time + 8, position, true);
+    expect(!partial.next(time + 832) && sign * partial.next(time + 864) < 0, "back out an unconfirmed step");
+    apply(detents ? 120 : 15);
+    expect(direction * (position - start) == viewport * 2 / 5, "a complete step was captured");
+    const int verified = position;
+    const auto lost = time + 232;
+    auto inaccurate = pilot;
+    inaccurate.observe(time + 64, verified + direction * 4, false, target);
+    inaccurate.observe(lost, verified + direction * 4, true);
+    expect(!inaccurate.next(lost + 832) && sign * inaccurate.next(lost + 864) < 0,
+           "do not probe when the motion exceeded the calibrated distance");
+    pilot.observe(lost, verified, true);
+    expect(!pilot.next(lost + 799) && !pilot.next(lost + 800), "allow an overlay to clear");
+    expect(pilot.finding_overlap() && !pilot.next(lost + 832, false), "a stale capture cannot authorize a probe");
+    auto waiting = pilot;
+    const int probe = sign * waiting.next(lost + 864);
+    expect(probe > 0 && probe <= (detents ? 120 : 30), "a verified step gets a short forward probe");
+    waiting.observe(lost + 880, verified, false);
+    expect(!waiting.finding_overlap() && !waiting.yield_movement() && waiting.reversed() == reversed,
+           "a delayed clean frame resolves the loss without changing direction");
+    int forward = 0, back = 0;
+    for (uint64_t now = lost + 864; now <= lost + 7000 && pilot.end() == AutoScrollEnd::None; now += 32) {
+        const int units = sign * pilot.next(now);
+        if (units > 0) {
+            expect(!back, "a single probe cannot bounce forever");
+            forward += units;
+        } else back -= units;
+        expect(back <= forward, "never back up into the previously verified step");
+    }
+    expect(pilot.end() == AutoScrollEnd::Lost && forward == (detents ? 120 : 38) && back == forward,
+           "undo only the short probe, then return control");
+}
+
 void bounded_recovery() {
     for (const auto target : {ScrollEdge::Start, ScrollEdge::End}) {
         const int sign = target == ScrollEdge::Start ? -1 : 1;
@@ -459,6 +525,9 @@ void verify_scroll_auto_pilot() {
     slow_wheel_delivery();
     delayed_captures();
     late_settling_frames();
+    for (const auto target : {ScrollEdge::Start, ScrollEdge::End})
+        for (bool reversed : {false, true}) for (bool detents : {false, true})
+            after_verified_motion(reversed, target, detents);
     bounded_recovery();
     toward_start();
     recover(true, false);

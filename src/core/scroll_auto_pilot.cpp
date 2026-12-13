@@ -132,15 +132,29 @@ int ScrollAutoPilot::next(uint64_t now, bool sampled) {
     // The preview may be delayed by capture or rendering. Elapsed time alone
     // must not turn a fractional probe into a whole detent or mark an edge.
     // Let a calibrated forward burst keep its normal wheel cadence.
-    if (!sampled && (pending_wheel_ || phase_ != Phase::Forward)) return 0;
+    if (!sampled && (lost_ || pending_wheel_ || phase_ != Phase::Forward)) return 0;
     switch (phase_) {
     case Phase::Settle: {
         const auto elapsed = now - since_;
         if (lost_) {
             if (elapsed < loss_settle_ms) return 0; // A lazy-loaded page may align once its animation settles.
-            // Don't oscillate indefinitely at a snap point. Only new content in
-            // the intended direction earns another pair of recovery attempts.
+            // Only new content in the intended direction earns another pair of attempts.
             if (!sent_ || recoveries_ >= 2) { end_ = AutoScrollEnd::Lost; return 0; }
+            // A late overlay can obscure a fully measured step. If all
+            // the input is accounted for, try a short forward step. Start
+            // its own budget so recovery can only undo that probe. Keep
+            // lost_ set until a real view confirms the position.
+            if (moved_ && !remaining_ && direction_confirmed_) {
+                const auto distance = (static_cast<double>(position_) - step_start_) *
+                                      (target_ == ScrollEdge::Start ? -1 : 1);
+                const double expected = sent_ * pixels_per_unit_;
+                const int probe = units(0.125);
+                if (probe < sent_ && distance >= viewport_ * 0.2 && distance <= viewport_ * 0.5 &&
+                    std::abs(distance - expected) <= expected * 0.02) {
+                    begin_forward(probe);
+                    return 0;
+                }
+            }
             ++recoveries_;
             const int unit = whole_detents_ ? detent : 1;
             const int count = sent_ / unit;
