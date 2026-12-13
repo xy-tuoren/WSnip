@@ -912,7 +912,7 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     article.scroll_end = end;
     if (split) {
         article.repeat_frame = early ? 1 : 3;
-        article.repeat_ticks = early ? 4 : 1; // Cover a partial refresh lasting beyond the first edge check.
+        article.repeat_ticks = early ? 6 : 1; // Cover a partial refresh lasting beyond the first edge check.
     }
     article.custom_frame = [&](int pos) {
         auto current = page.frame(pos, pos >= page.first);
@@ -948,14 +948,19 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     const auto result = pin(shot, article, selection);
     article.custom_frame = {};
     const auto expected = page.expected(end, true);
-    if (article.position != end || article.rebound_frame != rebound_offsets.size()) {
-        std::printf("Whole rebound split=%d early=%d, source=%d frame=%zu aligned=%d height=%d request=%llu wait=%llu ms\n",
+    const bool settled = article.position == end && article.rebound_frame == rebound_offsets.size();
+    const bool exact = result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels());
+    if (!settled || !exact) {
+        int first = 0;
+        while (first < std::min(result.height(), expected.height()) && result.width() == expected.width() &&
+               std::equal(result.row(first), result.row(first) + result.width(), expected.row(first))) ++first;
+        std::printf("Whole rebound split=%d early=%d, source=%d frame=%zu aligned=%d height=%d expected=%d "
+                    "first differing row=%d request=%llu wait=%llu ms\n",
                     split, early, article.position, article.rebound_frame, shot.viewport_position(), result.height(),
-                    finish_at - pushed_at, GetTickCount64() - finish_at);
-        require(false, "the whole-window export waits for the last rebound frame");
+                    expected.height(), first, finish_at - pushed_at, GetTickCount64() - finish_at);
     }
-    require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
-            "no pull-past rows or duplicate menus in a whole-window export");
+    require(settled, "the whole-window export waits for the last rebound frame");
+    require(exact, "no pull-past rows or duplicate menus in a whole-window export");
     std::printf("Whole rebound %s%s %s: %d x %d, zero differing pixels\n", split ? "split scan " : "", menus ? "with directories" : "alone",
                 early ? "early export" : "settled", result.width(), result.height());
 }

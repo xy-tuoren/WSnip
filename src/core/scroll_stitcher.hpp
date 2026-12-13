@@ -64,6 +64,7 @@ public:
     bool begin_edge_push(ScrollEdge edge);
     std::optional<ScrollEdge> begin_visual_rebound();
     EdgeCheck check_edge_push();
+    bool edge_return_pending() const;
     bool edge_push_pending() const { return edge_push_.has_value(); }
     void cancel_edge_push();
     std::optional<ScrollEdge> reached_edge() const;

@@ -593,10 +593,13 @@ void verify_full_window_edges() {
             ScrollStitcher stitch(axis);
             warm(stitch);
             for (int pos : {512, 537, 552}) feed(stitch, pos);
-            insist(stitch.check_edge_push() == Check::Waiting && stitch.check_edge_push() == Check::Waiting,
+            insist(!stitch.edge_return_pending() && stitch.check_edge_push() == Check::Waiting && stitch.check_edge_push() == Check::Waiting,
                    "a pause after real scroll progress is not a rebound");
             feed(stitch, settled);
-            if (stitch.check_edge_push() != Check::Waiting || stitch.check_edge_push() != Check::Reached)
+            insist(stitch.edge_return_pending() == (settled == 451),
+                   "only a full return to the pre-gesture edge can start the export check immediately");
+            if (stitch.check_edge_push() != Check::Waiting || stitch.edge_return_pending() ||
+                stitch.check_edge_push() != Check::Reached)
                 throw std::runtime_error("settle at " + std::to_string(settled) + " after returning to " +
                     std::to_string(stitch.position()) + " with menus " + std::to_string(menus));
             const auto expected = orient(page.expected(settled, true));
@@ -616,6 +619,18 @@ void verify_full_window_edges() {
             insist(stitch.undo() && same(stitch.finish(), orient(page.expected(prior, true))),
                    "undo skips every fully discarded stretch");
         }
+        ScrollStitcher moving(axis);
+        warm(moving);
+        for (int pos : {476, 512, 451}) feed(moving, pos);
+        insist(moving.edge_return_pending() && moving.check_edge_push() == Check::Waiting,
+               "returning once does not trim the captured stretch");
+        feed(moving, 463);
+        insist(!moving.edge_return_pending() && moving.check_edge_push() == Check::Waiting && !moving.reached_edge(),
+               "a fresh movement invalidates the first export observation");
+        feed(moving, 451);
+        insist(moving.edge_return_pending() && moving.check_edge_push() == Check::Waiting &&
+               moving.check_edge_push() == Check::Reached && same(moving.finish(), orient(page.expected(451, true))),
+               "a second full return must settle again before the footer can be trimmed");
         ScrollStitcher automatic(axis);
         warm(automatic);
         automatic.cancel_edge_push();

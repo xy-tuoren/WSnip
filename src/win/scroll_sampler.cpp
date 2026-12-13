@@ -405,7 +405,11 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             if (auto_request && stitch.position() == auto_request->position) {
                 if (const auto mark = stitch.edge_mark(auto_request->edge)) stitch.confirm_edge(*mark);
             }
-            if (push_ready()) {
+            // A split repaint can consume most of the export window. Count
+            // the actual return frame now, instead of waiting for a timer
+            // to start the two checks after the viewport is already back.
+            const bool returned = finishing && qualifying_push() && stitch.edge_return_pending();
+            if (push_ready() || returned) {
                 const auto now = GetTickCount64();
                 if (push->after_movement.value_or(0) >= edge_wheel_units && now - push->last >= edge_quiet_ms &&
                     stitch.edge_mark(push->edge) && stitch.begin_edge_push(push->edge))
@@ -413,9 +417,15 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 const auto check = stitch.check_edge_push();
                 const bool continue_burst = check == ScrollStitcher::EdgeCheck::Stale && push->after_movement &&
                     now - push->last < edge_burst_ms && stitch.edge_mark(push->edge);
-                if (check == ScrollStitcher::EdgeCheck::Waiting || continue_burst)
-                    push->next_check = now + edge_recheck_ms;
-                else push.reset();
+                if (check == ScrollStitcher::EdgeCheck::Waiting || continue_burst) {
+                    auto delay = edge_recheck_ms;
+                    if (returned && export_deadline && *export_deadline > now) {
+                        // Leave time for a separate forced read and its DWM
+                        // resample. Never extend the original export deadline.
+                        delay = std::clamp<ULONGLONG>((*export_deadline - now) / 2, 32, edge_recheck_ms);
+                    }
+                    push->next_check = now + delay;
+                } else push.reset();
             }
             auto_request.reset();
         }

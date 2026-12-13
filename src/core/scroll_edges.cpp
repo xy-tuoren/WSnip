@@ -111,6 +111,16 @@ bool ScrollStitcher::push_body_changed() const {
     return false;
 }
 
+// A fully returned viewport can be the first stability observation. A
+// partial retreat, or an ordinary reversal inside the page, cannot.
+bool ScrollStitcher::edge_return_pending() const {
+    if (!edge_aligned_ || !edge_push_ || edge_push_->visual) return false;
+    const auto& push = *edge_push_;
+    if (push.start.position != push.extent || position_ != push.extent || push.settled_revision == edge_revision_)
+        return false;
+    return push.start.edge == ScrollEdge::Start ? span_.first < push.extent : span_.last > push.extent;
+}
+
 ScrollStitcher::EdgeCheck ScrollStitcher::check_edge_push() {
     if (!edge_push_) return EdgeCheck::Stale;
     auto& push = *edge_push_;

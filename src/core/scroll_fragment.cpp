@@ -88,8 +88,8 @@ bool exact_overlap(const Image& a, const Image& b, Rect band, int dy) {
 const uint32_t* ScrollStitcher::Fragment::row(int y) const {
     const auto next = strips.upper_bound(y);
     if (next == strips.begin()) return nullptr;
-    const auto& [start, image] = *std::prev(next);
-    return y - start < image.height() ? image.row(y - start) : nullptr;
+    const auto& [origin, image] = *std::prev(next);
+    return y - origin < image.height() ? image.row(y - origin) : nullptr;
 }
 
 Keys ScrollStitcher::Fragment::viewport(int y, int body) const {
@@ -109,16 +109,16 @@ bool ScrollStitcher::Fragment::matches(int from, const Image& image, Rect band, 
 
 void ScrollStitcher::Fragment::append(const Image& image, Rect band, int dy, Keys keys) {
     const int distance = std::abs(dy);
-    const int start = dy < 0 ? 0 : band.height() - distance;
-    const int top = band.top + start;
+    const int first = dy < 0 ? 0 : band.height() - distance;
+    const int top = band.top + first;
     tip += dy;
-    strips.emplace(tip + start, image.crop({0, top, band.width(), top + distance}));
+    strips.emplace(tip + first, image.crop({0, top, band.width(), top + distance}));
     if (dy < 0) {
         marks.insert(marks.begin(), keys.begin(), keys.begin() + distance);
         // The old first row now has a visible predecessor.
         marks[distance] = keys[distance];
     } else {
-        marks.insert(marks.end(), keys.begin() + start, keys.end());
+        marks.insert(marks.end(), keys.begin() + first, keys.end());
     }
     ++steps;
 }
