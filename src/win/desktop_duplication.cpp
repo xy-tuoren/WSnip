@@ -57,7 +57,9 @@ std::optional<Image> RecordingTarget::read_texture(const D3D11_MAPPED_SUBRESOURC
     const size_t stride = mapped.RowPitch / sizeof(uint32_t);
     if (stride < static_cast<size_t>(source.x)) return Image{};
     const size_t count = (source.y - 1) * stride + source.x;
-    return recording_from_bgrx({{static_cast<const uint32_t*>(mapped.pData), count}, source, stride}, size, previous);
+    const std::span<const uint32_t> pixels{static_cast<const uint32_t*>(mapped.pData), count};
+    if (size == Point{}) return Image::from_bgrx(source.x, source.y, pixels, stride);
+    return recording_from_bgrx({pixels, source, stride}, size, previous);
 }
 
 bool DesktopDuplication::open(Rect region, bool without_cursor) {
@@ -169,7 +171,7 @@ DesktopDuplication::State DesktopDuplication::read(Image& image, bool force, Dup
     } readback{*context_.Get(), *staging_.Get()};
     const size_t row_size = static_cast<size_t>(crop_.width()) * sizeof(uint32_t);
     if (!mapped.pData || mapped.RowPitch < row_size) return State::Unavailable;
-    if (recording.size != Point{} && mapped.RowPitch % sizeof(uint32_t) == 0) {
+    if (mapped.RowPitch % sizeof(uint32_t) == 0) {
         if (!has_image_ || force) recording.previous = nullptr;
         auto next = recording.read_texture(mapped, {crop_.width(), crop_.height()});
         if (!next) return State::Unchanged;

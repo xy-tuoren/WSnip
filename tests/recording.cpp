@@ -191,6 +191,34 @@ void recording_source_pixels() {
     const auto overflow = recording_from_bgrx({small, {3, 2}, SIZE_MAX}, {3, 2});
     check(narrow && narrow->empty() && overflow && overflow->empty(),
           "Reject a short or overflowing mapped row pitch");
+    check(Image::from_bgrx(3, 2, small, 2).empty() && Image::from_bgrx(3, 2, small, SIZE_MAX).empty() &&
+          Image::from_bgrx(0, 1, small).empty() && Image::from_bgrx(-1, 3, small).empty() &&
+          Image::from_bgrx(3, 0, small).empty() && Image::from_bgrx(65536, 65536, small).empty() &&
+          Image::from_bgrx(1, 1, small, SIZE_MAX).row(0)[0] == 0xff000000u, "Validate BGRX extent before allocation");
+    for (const Point size : {Point{1, 16385}, Point{257, 129}, Point{16383, 3}, Point{16384, 3}, Point{16385, 3}}) {
+        for (int padding : {0, 13}) {
+            const size_t pitch = size.x + padding;
+            std::vector<uint32_t> bytes(pitch * (size.y - 1) + size.x);
+            uint32_t seed = 187;
+            for (auto& pixel : bytes) pixel = seed = seed * 1664525u + 1013904223u;
+            const auto original = bytes;
+            auto source = Image(size.x + 2, size.y + 2, 0);
+            for (int y = 0; y < size.y; ++y)
+                std::copy_n(original.data() + pitch * y, size.x, source.row(y + 1) + 1);
+            const auto region = source.crop({1, 1, size.x + 1, size.y + 1});
+            source = {};
+            for (int y = 0; y < size.y; ++y)
+                check(std::equal(region.row(y), region.row(y) + size.x, original.data() + pitch * y),
+                      "Strided crops own the selected rows and preserve their alpha");
+            const auto out = Image::from_bgrx(size.x, size.y, bytes, padding ? pitch : 0);
+            check(out.bounds() == Rect{0, 0, size.x, size.y} && bytes == original, "BGRX mapping is read-only");
+            bytes.pop_back();
+            check(Image::from_bgrx(size.x, size.y, bytes, pitch).empty(), "Reject the last missing BGRX pixel");
+            std::fill(bytes.begin(), bytes.end(), 0);
+            for (int y = 0; y < size.y; ++y) for (int x = 0; x < size.x; ++x)
+                check(out.row(y)[x] == (original[pitch * y + x] | 0xff000000u), "Batch and tail own only visible pixels");
+        }
+    }
     // Compare the direct DIB path with the old opaque copy, crop and scale.
     for (const Point source : {Point{65, 35}, Point{64, 34}, Point{127, 73}, Point{519, 137}}) {
         Image raw(source.x, source.y);

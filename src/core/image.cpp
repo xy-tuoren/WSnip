@@ -25,6 +25,44 @@ Image Image::from_pixels(int width, int height, std::vector<uint32_t>&& pixels) 
     return result;
 }
 
+namespace {
+// Reserve the destination once. Initialize and write one batch at a time
+// to avoid a separate full-frame pass over a large destination.
+template<bool opaque>
+Image copy_rows(int width, int height, const uint32_t* pixels, size_t stride) {
+    const auto w = static_cast<size_t>(width), h = static_cast<size_t>(height);
+    std::vector<uint32_t> result;
+    result.reserve(w * h);
+    constexpr size_t batch_pixels = 64 * 1024 / sizeof(uint32_t);
+    const auto batch = std::max<size_t>(1, batch_pixels / w);
+    const auto copy = [](const uint32_t* input, uint32_t* out, size_t count) {
+        if constexpr (opaque) {
+            for (size_t x = 0; x < count; ++x) out[x] = input[x] | 0xff000000u;
+        } else {
+            std::copy_n(input, count, out);
+        }
+    };
+    for (size_t y = 0; y < h; y += batch) {
+        const auto rows = std::min(batch, h - y);
+        result.resize((y + rows) * w);
+        if (stride == w) {
+            copy(pixels + y * w, result.data() + y * w, rows * w);
+        } else {
+            for (size_t i = y; i < y + rows; ++i) copy(pixels + i * stride, result.data() + i * w, w);
+        }
+    }
+    return Image::from_pixels(width, height, std::move(result));
+}
+} // namespace
+
+Image Image::from_bgrx(int width, int height, std::span<const uint32_t> pixels, size_t stride) {
+    if (width <= 0 || height <= 0 || static_cast<uint64_t>(width) * height > max_pixels) return {};
+    const auto w = static_cast<size_t>(width), h = static_cast<size_t>(height);
+    if (!stride) stride = w;
+    if (stride < w || pixels.size() < w || h - 1 > (pixels.size() - w) / stride) return {};
+    return copy_rows<true>(width, height, pixels.data(), stride);
+}
+
 Image Image::crop(Rect region) const {
     region = intersect(region, bounds());
     if (region.empty()) return {};
@@ -38,10 +76,7 @@ Image Image::crop(Rect region) const {
         result.pixels_.assign(begin, begin + static_cast<size_t>(width_) * result.height_);
         return result;
     }
-    Image result(region.width(), region.height());
-    for (int y = 0; y < result.height(); ++y)
-        std::copy_n(row(region.top + y) + region.left, result.width(), result.row(y));
-    return result;
+    return copy_rows<false>(region.width(), region.height(), row(region.top) + region.left, width_);
 }
 
 Image Image::rotated_right(std::stop_token stop) const {

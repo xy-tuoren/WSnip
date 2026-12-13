@@ -167,7 +167,9 @@ bool verify_recording_texture() {
     original.make_opaque();
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context->Map(texture.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
-    bool valid = true;
+    const auto snapshot = RecordingTarget{}.read_texture(mapped, source);
+    bool valid = snapshot && snapshot->bounds() == original.bounds() &&
+                 std::ranges::equal(snapshot->pixels(), original.pixels());
     for (const Point size : {source, Point{122, 88}, Point{71, 49}}) {
         const auto expected = scale_recording_frame(original, size);
         const auto fresh = RecordingTarget{size}.read_texture(mapped, source);
@@ -176,7 +178,8 @@ bool verify_recording_texture() {
                  std::ranges::equal(fresh->pixels(), expected.pixels()) && !repeat;
     }
     context->Unmap(texture.Get(), 0);
-    std::printf("D3D11 staging texture: 492 visible bytes, pitch %u, native/cropped/scaled %s\n",
+    valid &= snapshot && std::ranges::equal(snapshot->pixels(), original.pixels());
+    std::printf("D3D11 staging texture: 492 visible bytes, pitch %u, screenshot/native/cropped/scaled %s\n",
                 mapped.RowPitch, valid ? "matched" : "failed");
     return valid;
 }

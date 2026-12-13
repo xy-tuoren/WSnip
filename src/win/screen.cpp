@@ -159,11 +159,7 @@ std::span<const uint32_t> ScreenGrabber::bgrx() const {
 }
 
 Image ScreenGrabber::image() const {
-    const auto pixels = bgrx();
-    if (pixels.empty()) return {};
-    auto result = Image::from_pixels(region_.width(), region_.height(), {pixels.begin(), pixels.end()});
-    result.make_opaque();
-    return result;
+    return Image::from_bgrx(region_.width(), region_.height(), bgrx());
 }
 
 Image capture_screen(Rect screen) {

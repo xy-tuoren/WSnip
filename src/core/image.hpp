@@ -15,6 +15,8 @@ public:
     Image(int width, int height, uint32_t color = 0xff000000);
     // Adopt a complete, tightly packed BGRA8 buffer without allocating another one.
     static Image from_pixels(int width, int height, std::vector<uint32_t>&& pixels);
+    // Copy the visible BGRX rows as opaque pixels. Stride is in pixels, zero means tightly packed.
+    static Image from_bgrx(int width, int height, std::span<const uint32_t> pixels, size_t stride = 0);
 
     int width() const { return width_; }
     int height() const { return height_; }

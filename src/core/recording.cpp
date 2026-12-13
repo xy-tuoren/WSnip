@@ -140,19 +140,7 @@ std::optional<Image> recording_from_bgrx(RecordingRows rows, Point size, const I
         return reduced;
     }
     if (previous && same_bgrx(rows, *previous)) return std::nullopt;
-    if (source == size && rows.stride == width) {
-        const auto pixels = rows.pixels.first(width * source.y);
-        auto frame = Image::from_pixels(size.x, size.y, {pixels.begin(), pixels.end()});
-        frame.make_opaque();
-        return frame;
-    }
-    Image cropped(size.x, size.y);
-    for (int y = 0; y < size.y; ++y) {
-        const auto* row = rows.pixels.data() + static_cast<size_t>(y) * rows.stride;
-        auto* out = cropped.row(y);
-        for (int x = 0; x < size.x; ++x) out[x] = row[x] | 0xff000000u;
-    }
-    return cropped;
+    return Image::from_bgrx(size.x, size.y, rows.pixels, rows.stride);
 }
 
 size_t nv12_bytes(Point size) {
