@@ -37,6 +37,17 @@ uint64_t fingerprint(const Image& image, int y) {
     return hash;
 }
 
+// A regression outside the center third leaves every row audit unchanged.
+// Include the shape and all BGRA pixels, even for a capture containing gaps.
+uint64_t image_fingerprint(const Image& image) {
+    uint64_t hash = 14695981039346656037ull;
+    const auto mix = [&](uint32_t word) { hash = (hash ^ word) * 1099511628211ull; };
+    mix(static_cast<uint32_t>(image.width()));
+    mix(static_cast<uint32_t>(image.height()));
+    for (uint32_t pixel : image.pixels()) mix(pixel);
+    return hash;
+}
+
 struct Trial {
     ScrollStitcher stitch;
     ScrollCapturePlan plan;
@@ -102,7 +113,7 @@ struct Trial {
         std::printf("%d %d %d %d %lld ", state, pos, preview.output_size.y,
                     preview.gap_count ? 1 : 0, static_cast<long long>(us));
     }
-    void verify() {
+    void verify(bool hash_image) {
         const auto size = stitch.output_size();
         const auto image = stitch.take_output();
         if (image.empty() || image.height() != size.y || image.width() != size.x)
@@ -141,10 +152,11 @@ struct Trial {
             }
             std::printf("%d ", unseen);
         }
+        if (hash_image) std::printf("%llu ", static_cast<unsigned long long>(image_fingerprint(image)));
     }
 };
 
-int replay(bool row_audit) {
+int replay(bool row_audit, bool hash_image) {
     const int width = read_number(), height = read_number(), dpi = read_number();
     const int frames = read_number(), modes = read_number();
     if (width < 32 || height < 48 || dpi < 48 || dpi > 768 || !modes || modes > 4 || !frames ||
@@ -160,7 +172,7 @@ int replay(bool row_audit) {
         std::putchar('\n');
         std::fflush(stdout);
     }
-    for (auto& trial : trials) trial.verify();
+    for (auto& trial : trials) trial.verify(hash_image);
     std::putchar('\n');
     return 0;
 }
@@ -174,11 +186,18 @@ int main(int argc, char** argv) {
     if (_setmode(_fileno(stdin), _O_BINARY) == -1) return 2;
 #endif
     try {
-        if (argc == 1) return replay(false);
-        if (argc == 2 && std::string_view(argv[1]) == "--row-audit") return replay(true);
         if (argc == 2 && std::string_view(argv[1]) == "--benchmark") benchmark_scroll();
         else if (argc == 2 && std::string_view(argv[1]) == "--check-wheel") check_wheel_delivery();
-        else throw std::runtime_error("Expected a frame stream on stdin, --row-audit, --benchmark or --check-wheel");
+        else {
+            bool audit = false, hash_image = false;
+            for (int i = 1; i < argc; ++i) {
+                const std::string_view option(argv[i]);
+                if (option == "--row-audit" && !audit) audit = true;
+                else if (option == "--image-hash" && !hash_image) hash_image = true;
+                else throw std::runtime_error("Expected replay options --row-audit and/or --image-hash");
+            }
+            return replay(audit, hash_image);
+        }
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

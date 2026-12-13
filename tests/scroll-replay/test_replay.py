@@ -69,6 +69,26 @@ class ReplayTest(unittest.TestCase):
                 self.assertGreaterEqual(micros, 0)
             self.assertEqual(values[-1][i * 2:i * 2 + 2], [height + 135, 0])
 
+    def test_image_hash_covers_outer_pixels(self):
+        def verify(pixels, *options):
+            data = struct.pack("<7I", WIDTH, HEIGHT, 96, 1, 1, 0, HEIGHT) + b"\x01" + pixels
+            result = subprocess.run([RUNNER, *options], input=data, capture_output=True, timeout=15, check=True)
+            return list(map(int, result.stdout.splitlines()[-1].split()))
+
+        original = frame(15)
+        expected = 14695981039346656037
+        for word in (WIDTH, HEIGHT, *struct.unpack(f"<{WIDTH * HEIGHT}I", original)):
+            expected = ((expected ^ word) * 1099511628211) & ((1 << 64) - 1)
+        self.assertEqual(verify(original, "--image-hash"), [HEIGHT, 0, expected])
+        both = verify(original, "--image-hash", "--row-audit")
+        self.assertEqual(both, [HEIGHT, 0, 0, expected])
+        for offset in (0, len(original) - 4):
+            changed = bytearray(original)
+            changed[offset] ^= 1
+            actual = verify(changed, "--row-audit", "--image-hash")
+            self.assertEqual(actual[:-1], both[:-1])
+            self.assertNotEqual(actual[-1], both[-1])
+
     def test_row_audit_prepend(self):
         # The toolbar should appear only once at the new top. Article rows
         # replacing the earlier copies were visible at the same page offset.
@@ -129,18 +149,21 @@ class ReplayTest(unittest.TestCase):
                 pictures.append(dict(file=name, offsetPx=offset))
             metadata = dict(viewport=dict(w=WIDTH, h=HEIGHT), dpr=1, region=REGION, traj="auto", frames=pictures)
 
-            def run(audit=False):
+            def run(audit=False, image_hash=False):
                 path.write_text(json.dumps(metadata), encoding="utf-8")
-                return replay(RUNNER, path, MODES, row_audit=audit)
+                return replay(RUNNER, path, MODES, row_audit=audit, image_hash=image_hash)
 
             for item in run():
                 self.assertTrue(item["covered"])
                 self.assertEqual(item["exact"], 3)
                 self.assertEqual(item["changed_rows"], 0)
                 self.assertNotIn("unseen_rows", item)
-            for item in run(True):
+                self.assertNotIn("image_hash", item)
+            for first, item in zip(run(image_hash=True), run(True, True)):
                 self.assertTrue(item["covered"])
                 self.assertEqual(item["unseen_rows"], 0)
+                self.assertRegex(item["image_hash"], "^[0-9a-f]{16}$")
+                self.assertEqual(item["image_hash"], first["image_hash"])
             # The reported reference cannot steer the measured displacement.
             pictures[-1]["offsetPx"] += 20
             for item in run():

@@ -29,7 +29,7 @@ def receive(pipe, count):
     return [int(x) for x in fields]
 
 
-def replay(executable, path, modes, row_audit=False):
+def replay(executable, path, modes, row_audit=False, image_hash=False):
     from PIL import Image
 
     directory = path.parent
@@ -65,9 +65,11 @@ def replay(executable, path, modes, row_audit=False):
     last_move = -5
     traces = [[] for _ in modes]
     command = [str(executable)]
-    fields = 3 if row_audit else 2
+    fields = 2 + int(row_audit) + int(image_hash)
     if row_audit:
         command.append("--row-audit")
+    if image_hash:
+        command.append("--image-hash")
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         child.stdin.write(struct.pack("<5I", width, height, 96 * scale, len(frames), len(modes)))
         for crop in crops:
@@ -111,6 +113,8 @@ def replay(executable, path, modes, row_audit=False):
         if row_audit:
             unmatched = verify[fields * j + 2]
             result[-1]["unseen_rows"] = unmatched if unmatched >= 0 else None
+        if image_hash:
+            result[-1]["image_hash"] = f"{verify[fields * (j + 1) - 1]:016x}"
     return result
 
 
@@ -124,6 +128,7 @@ def main():
     parser.add_argument("--modes", nargs="+", default=MODES, choices=MODES)
     parser.add_argument("--jobs", type=int, default=1, choices=range(1, 5))
     parser.add_argument("--row-audit", action="store_true", help="check changed center rows against other aligned frames")
+    parser.add_argument("--image-hash", action="store_true", help="fingerprint each complete exported raster including its edges")
     options = parser.parse_args()
     if len(set(options.modes)) != len(options.modes):
         parser.error("duplicate modes")
@@ -134,7 +139,8 @@ def main():
         parser.error("no matching recordings")
     results = []
     with ThreadPoolExecutor(max_workers=options.jobs) as pool:
-        queued = {pool.submit(replay, options.runner.resolve(), path, options.modes, options.row_audit): path for path in paths}
+        queued = {pool.submit(replay, options.runner.resolve(), path, options.modes, options.row_audit,
+                              options.image_hash): path for path in paths}
         for finished in as_completed(queued):
             path = queued[finished]
             results.extend(finished.result())

@@ -158,6 +158,10 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
 
 ## 便携版实测
 
+### 整图回放比对
+
+[长图回放工具](../tests/scroll-replay/README.md#检查整张图的变化)增加可选的 `--image-hash`，覆盖最终图像的宽高和每个 BGRA 像素，可单独使用或与 `--row-audit` 合用。只改第一个或最后一个像素时，原有中央行检查不变，整图指纹会改变。该工具只用于测试，不增加便携程序的运行开销。两项 CTest 与含 PNG 输入的七项协议测试通过。
+
 ### 区分关闭选区后的资源释放与待机
 
 `e1d200e` 的 [Windows 双架构构建](https://github.com/xy-tuoren/WSnip/actions/runs/49076843832)各通过 23 项常规测试，另有 [Windows 11 ARM64 前台测试 38 / 38](https://github.com/xy-tuoren/WSnip/actions/runs/49076843501)和[双架构离线翻译](https://github.com/xy-tuoren/WSnip/actions/runs/49076843884)。已核对两个便携 ZIP 的架构、许可证和 SHA-256。
