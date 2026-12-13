@@ -41,6 +41,12 @@ class ScrollPanels {
         bool keep_card_at_end{};
         std::optional<int> head_paint_height{};
         int footer{}; // First row of a previously verified stationary menu footer.
+        struct Extension {
+            Rect area{}; // Extra columns and the document rows beyond their first visible copy.
+            int step{}; // A different displacement must confirm the first observation.
+            std::shared_ptr<const std::vector<uint32_t>> fill{};
+            uint64_t signature{}; // The stationary pixels before they were distributed across multiple strips.
+        } extra{};
     };
     struct Candidate {
         PanelGap gap;
@@ -61,6 +67,7 @@ public:
         int x{};
         std::span<const uint32_t> pixels;
     };
+    using Rows = std::array<Row, 4>; // Original sidebars and the independently verified columns beside each one.
 
     Snapshot snapshot() const { return panels_; }
     void restore(Snapshot snapshot);
@@ -87,11 +94,14 @@ public:
     PanelInsets repair_insets(int width, int first, int end) const;
     std::optional<Match> resume_sidebar(const Image& restored, const Image& current, int position,
                                         Margins fixed, int visible_top) const;
-    std::array<Row, 2> rows(int y, int body_top) const;
-    std::array<Row, 2> tail_fill(int last) const;
+    Rows rows(int y, int body_top) const;
+    Rows tail_fill(int last) const;
     size_t replaced_bytes(const Snapshot& old) const;
 
 private:
+    static void extend_side(Panel& panel, const Image& previous, const Image& current, Margins fixed,
+                            const std::optional<PanelGap>& gap, int previous_position, int position,
+                            Rect old_body, Rect body);
     static void remember_head(Panel& panel, const Image& previous, const Image& current, Rect area, int top,
                               std::span<const uint32_t> below, int covered = 0);
 

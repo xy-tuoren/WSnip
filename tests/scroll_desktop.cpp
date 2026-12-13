@@ -1796,6 +1796,12 @@ int main(int argc, char** argv) {
                 run_directory_steps(window, article, {x, y}, corners,
                     right ? "Mirrored corners by a right directory" : "Mirrored corners by a left directory", corners.crop);
             }
+        } else if (argc == 2 && std::string_view(argv[1]) == "--expanding-directory") {
+            for (bool mirrored : {false, true}) {
+                const scroll_fixture::ExpandingDirectoryPage page{mirrored};
+                run_directory_steps(window, article, {x, y + 96}, page,
+                    mirrored ? "Wider fixed area on the left" : "Wider fixed area on the right");
+            }
         } else if (argc == 2 && std::string_view(argv[1]) == "--bounded-directory") {
             for (bool card : {false, true}) for (bool mirrored : {false, true}) {
                 const char* label = mirrored ? (card ? "Right boundary and left card" : "Right boundary")

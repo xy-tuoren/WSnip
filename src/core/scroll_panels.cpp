@@ -505,6 +505,7 @@ void ScrollPanels::observe(const Frame& previous, const Frame& current, Margins 
             const bool before = prepended && panel.first <= old_body.top;
             const bool after = body.bottom > old_body.bottom && panel.end >= old_body.bottom;
             if (!before && !after) continue;
+            extend_side(panel, previous.image, current.image, fixed, gaps[side], previous_position, position, old_body, body);
             const int old_edge = before ? old_body.top : old_body.bottom;
             const int new_edge = before ? body.top : body.bottom;
             const auto& anchor = *panel.anchor;
@@ -705,6 +706,14 @@ PanelInsets ScrollPanels::repair_insets(int width, int first, int end) const {
     // matching article row behind a button changed. Keep the existing strip in that area.
     if (pending_[0] && !pending_[0]->gap.tentative) result.left = std::max(result.left, pending_[0]->gap.first);
     if (pending_[1] && !pending_[1]->gap.tentative) result.right = std::max(result.right, width - pending_[1]->gap.last);
+    // Protect a newly stationary label from floating-button repair even
+    // before a second step authorizes filling the repeated columns.
+    for (const auto& panel : panels_) {
+        const auto area = panel.extra.area;
+        if (area.empty() || area.top >= end || area.bottom <= first) continue;
+        if (panel.anchor->x) result.right = std::max(result.right, width - area.left);
+        else result.left = std::max(result.left, area.right);
+    }
     return result;
 }
 
@@ -746,54 +755,10 @@ size_t ScrollPanels::replaced_bytes(const Snapshot& old) const {
             bytes += panel.anchor->pixels.pixels().size_bytes() + panel.anchor->fill.size() * sizeof(uint32_t);
         if (panel.head_pixels && panel.head_pixels != panels_[side].head_pixels &&
             panel.head_pixels.get() != &panel.anchor->pixels) bytes += panel.head_pixels->pixels().size_bytes();
+        if (panel.extra.fill && panel.extra.fill != panels_[side].extra.fill)
+            bytes += panel.extra.fill->size() * sizeof(uint32_t);
     }
     return bytes;
-}
-
-std::array<ScrollPanels::Row, 2> ScrollPanels::tail_fill(int last) const {
-    std::array<Row, 2> result{};
-    for (size_t side = 0; side < panels_.size(); ++side) {
-        const auto& panel = panels_[side];
-        if (panel.anchor && panel.first < last && panel.end >= last)
-            result[side] = {panel.anchor->x, panel.anchor->fill};
-    }
-    return result;
-}
-
-std::array<ScrollPanels::Row, 2> ScrollPanels::rows(int y, int body_top) const {
-    std::array<Row, 2> result{};
-    // If either directory starts below the leading viewport, keep the copies in place.
-    const bool use_head = std::all_of(panels_.begin(), panels_.end(), [&](const Panel& panel) {
-        return !panel.anchor || (panel.head_pixels && panel.head_top == body_top) ||
-               panel.document_top.value_or(panel.anchor->top) == body_top;
-    });
-    for (size_t side = 0; side < panels_.size(); ++side) {
-        const auto& panel = panels_[side];
-        if (!panel.anchor || y < panel.first || y >= panel.end) continue;
-        const auto& anchor = *panel.anchor;
-        const bool use_leading_copy = use_head && panel.head_pixels && panel.head_top == body_top;
-        const auto& copy = use_leading_copy ? *panel.head_pixels : anchor.pixels;
-        const int copy_top = use_leading_copy ? panel.head_top : panel.document_top.value_or(anchor.top);
-        const auto paint_height = use_leading_copy ? panel.head_paint_height : anchor.paint_height;
-        const int copy_end = copy_top + copy.height();
-        // Trim only where the directory copy meets the synthesized fill below it.
-        const int copy_height = panel.end > copy_end ? paint_height.value_or(copy.height()) : copy.height();
-        const int relative = y - copy_top;
-        const int tail = anchor.pixels.height() - (panel.end - y);
-        if (relative >= 0 && relative < copy_height)
-            result[side] = {anchor.x, std::span(copy.row(relative), static_cast<size_t>(copy.width()))};
-        else if (panel.keep_card_at_end && tail >= anchor.card_top)
-            result[side] = {anchor.x, std::span(anchor.pixels.row(tail), static_cast<size_t>(anchor.pixels.width()))};
-        else {
-            // Use the full document interval so a narrow slice of a longer fill
-            // still renders. Keep the captured pixels in isolated 1–3 row bands.
-            constexpr int minimum_fill_rows = 4;
-            if (y < copy_top && std::min(copy_top, panel.end) - panel.first < minimum_fill_rows) continue;
-            if (y >= copy_end && panel.end - std::max(copy_end, panel.first) < minimum_fill_rows) continue;
-            result[side] = {anchor.x, anchor.fill};
-        }
-    }
-    return result;
 }
 
 } // namespace wsnip::scroll_detail

@@ -95,15 +95,15 @@ const uint32_t* ScrollStitcher::output_row(int y) const {
     return body_row(y + span_.first);
 }
 
-std::array<scroll_detail::ScrollPanels::Row, 2> ScrollStitcher::output_panels(int y) const {
+scroll_detail::ScrollPanels::Rows ScrollStitcher::output_panels(int y) const {
     if (fragment_) {
         y = main_row_index(y);
         if (y < 0) return {};
     }
     y -= reached_start_.extra.height();
     const int body_end = span_.last - span_.first + height_ - fixed_.bottom;
-    return y >= fixed_.top && y < body_end ? panels_.rows(y + span_.first, fixed_.top + span_.first)
-                                           : std::array<scroll_detail::ScrollPanels::Row, 2>{};
+    if (y < fixed_.top || y >= body_end) return {};
+    return panels_.rows(y + span_.first, fixed_.top + span_.first);
 }
 
 Point ScrollStitcher::output_size() const {

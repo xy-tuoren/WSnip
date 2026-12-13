@@ -192,7 +192,7 @@ private:
     const uint32_t* body_row(int y) const;
     const uint32_t* output_row(int y) const;
     template<class Copied> Image render(Copied copied, ScrollOutputBuffer* buffer) const;
-    std::array<scroll_detail::ScrollPanels::Row, 2> output_panels(int y) const;
+    scroll_detail::ScrollPanels::Rows output_panels(int y) const;
     void crop_body(int first, int end);
     static constexpr size_t undo_pixel_budget = 16 * 1024 * 1024;
     void repair_illustration(const Frame& frame, int offset, const scroll_detail::ContextTravel* travel,

@@ -5,6 +5,39 @@
 #include <array>
 
 namespace scroll_fixture {
+// The outside controls are fixed from the beginning. After the introduction
+// scrolls away an adjacent column of links sticks beside them.
+struct ExpandingDirectoryPage {
+    static constexpr int width = 360, height = 264, start = 0, sticky = 146, end = 602;
+    static constexpr int outer = 301, inner = 238;
+    static constexpr uint32_t paper = 0xfff7f4e8u;
+    static constexpr std::array offsets{start, 69, sticky, 210, 266, 341, 380, 453, 510, end};
+    bool mirrored{};
+    bool repeated{};
+    wsnip::Image text = article(width, height + end, 843);
+
+    wsnip::Image frame(int offset) const {
+        auto result = text.crop({0, offset, width, offset + height});
+        for (int y = 0; y < height; ++y) {
+            std::copy_n(text.row(y) + outer, width - outer, result.row(y) + outer);
+            if (offset > sticky && !repeated)
+                std::copy_n(text.row(y + sticky) + inner, outer - inner, result.row(y) + inner);
+        }
+        if (mirrored) result.flip_horizontal();
+        return result;
+    }
+
+    wsnip::Image expected(int first, int last) const {
+        auto result = text.crop({0, first, width, last + height});
+        for (int y = height; y < result.height(); ++y) {
+            const int x = y >= height + sticky && !repeated ? inner : outer;
+            std::fill(result.row(y) + x, result.row(y) + width, paper);
+        }
+        if (mirrored) result.flip_horizontal();
+        return result;
+    }
+};
+
 // The main article and both directories share a background. One directory moves
 // with its container at both ends, while the other stays fixed at every offset.
 struct BoundedDirectoryPage {
