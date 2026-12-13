@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <dwmapi.h>
+#include <future>
 #include <stdexcept>
 #include <string_view>
 
@@ -62,6 +63,46 @@ void drain() {
     DwmFlush();
 }
 
+void verify_detached_frame(Rect crop) {
+    ScreenGrabber invalid({});
+    require(!invalid.sample() && std::move(invalid).take_image().empty(), "An unsampled DIB cannot produce an image");
+    const auto take = [crop] {
+        ScreenGrabber grabber(crop);
+        require(grabber.sample(), "Capture an odd-width desktop section");
+        const auto data = grabber.bgrx().data();
+        auto reference = grabber.image();
+        auto adopted = std::move(grabber).take_image();
+        require(adopted.pixels().data() == data && !grabber.ready() && !grabber.sample() &&
+                grabber.bgrx().empty() && std::move(grabber).take_image().empty(),
+                "The image takes sole ownership of the original DIB pixels");
+        return std::pair{std::move(reference), std::move(adopted)};
+    };
+
+    // The overlay joins its reader before painting. Release the last
+    // reference on the UI thread or on a background writer after it exits.
+    DWORD baseline{};
+    for (int pass = 0; pass < 8; ++pass) {
+        auto [reference, image] = std::async(std::launch::async, take).get();
+        require(image.bounds() == reference.bounds() && std::ranges::equal(image.pixels(), reference.pixels()) &&
+                std::ranges::all_of(image.pixels(), [](uint32_t pixel) { return (pixel >> 24) == 255; }),
+                "Detached pixels match the independent opaque copy after reader exit");
+        const DWORD held = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        Image copy = image;
+        image.row(0)[0] ^= 0xffffffu;
+        if (pass % 2)
+            std::async(std::launch::async, [last = std::move(image)]() mutable { last = {}; }).get();
+        else image = {};
+        require(copy.row(0)[0] == reference.row(0)[0], "A deep copy survives releasing its native bitmap");
+        const DWORD objects = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        if (!pass) baseline = objects;
+        if (held != objects + 1 || objects != baseline)
+            std::printf("Detached DIB round %d, held %lu, released %lu, baseline %lu\n", pass, held, objects, baseline);
+        require(held == objects + 1 && objects == baseline, "Close every detached bitmap after use");
+    }
+    std::printf("8 detached DIB captures, %d x %d, exact after reader exit, GDI %lu -> %lu\n",
+                crop.width(), crop.height(), baseline, GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS));
+}
+
 void drag(HWND window, Rect crop, bool delayed) {
     const auto location = [window](int x, int y) {
         POINT p{x, y};
@@ -98,15 +139,17 @@ void verify_capture_startup_desktop() {
                 "An empty desktop must not show a blank capture window");
     }
 
+    drain();
+    verify_detached_frame(crop);
     DWORD gdi{}, user{};
     for (int i = 0; i < 12; ++i) {
         drain();
-        const auto expected = capture_screen(crop);
-        require(!expected.empty() && expected.row(6)[6] != expected.row(98)[192],
-                "The composed reference must include both the background and the floating panel");
         prefs.language = i % 2 ? Language::English : Language::Chinese;
         HWND handle{};
         {
+            const auto expected = capture_screen(crop);
+            require(!expected.empty() && expected.row(6)[6] != expected.row(98)[192],
+                    "The composed reference must include both the background and the floating panel");
             Overlay overlay(source.window, screen, capture_candidates(screen), prefs, true);
             require(overlay.open_capture() == Overlay::CaptureResult::Ready, "Open a real desktop selection");
             handle = overlay.window();

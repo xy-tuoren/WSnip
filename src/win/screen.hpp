@@ -39,6 +39,8 @@ public:
     // Borrowed until the next sample. The DIB's fourth byte is unspecified.
     std::span<const uint32_t> bgrx() const;
     Image image() const;
+    // For one-shot captures. A successful transfer detaches the DIB from its DC.
+    Image take_image() &&;
 
 private:
     Rect region_;

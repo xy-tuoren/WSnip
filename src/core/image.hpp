@@ -12,7 +12,17 @@ namespace wsnip {
 // Top-down BGRA8; ordinary screen captures have 255 alpha in every pixel.
 class Image {
 public:
-    using Buffer = std::unique_ptr<uint32_t[], void (*)(uint32_t*) noexcept>;
+    // Native pixels may be owned by an opaque resource, such as a bitmap.
+    // For an ordinary allocation the pixel address itself is the owner.
+    struct Release {
+        void (*dispose)(void*) noexcept{};
+        void* owner{};
+        void operator()(uint32_t* pixels) const noexcept {
+            if (dispose) dispose(owner ? owner : pixels);
+            else delete[] pixels;
+        }
+    };
+    using Buffer = std::unique_ptr<uint32_t[], Release>;
 
     Image() = default;
     Image(const Image& other);
@@ -48,7 +58,7 @@ private:
     int width_{};
     int height_{};
     std::vector<uint32_t> pixels_;
-    Buffer buffer_{nullptr, nullptr};
+    Buffer buffer_{};
     uint32_t* data() { return buffer_ ? buffer_.get() : pixels_.data(); }
     const uint32_t* data() const { return buffer_ ? buffer_.get() : pixels_.data(); }
     size_t count() const { return buffer_ ? static_cast<size_t>(width_) * height_ : pixels_.size(); }

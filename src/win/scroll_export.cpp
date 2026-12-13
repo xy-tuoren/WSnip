@@ -11,7 +11,7 @@
 
 namespace wsnip::win {
 namespace {
-void release_pages(uint32_t* base) noexcept {
+void release_pages(void* base) noexcept {
     VirtualFree(base, 0, MEM_RELEASE);
 }
 
@@ -121,7 +121,7 @@ private:
         worker_.join();
     }
 
-    Image::Buffer memory_{nullptr, release_pages};
+    Image::Buffer memory_{nullptr, {release_pages}};
     Point size_{};
     bool vertical_{};
     size_t page_size_{};

@@ -162,6 +162,22 @@ Image ScreenGrabber::image() const {
     return Image::from_bgrx(region_.width(), region_.height(), bgrx());
 }
 
+Image ScreenGrabber::take_image() && {
+    if (!sampled_) return {};
+    // sample() has flushed pending GDI drawing. Deselect the DIB on the
+    // capture thread before handing its pixels to another thread.
+    if (SelectObject(context_, old_) != bitmap_) return image();
+    old_ = nullptr;
+    sampled_ = false;
+    const auto dispose = [](void* bitmap) noexcept { DeleteObject(static_cast<HBITMAP>(bitmap)); };
+    auto* data = static_cast<uint32_t*>(std::exchange(bits_, nullptr));
+    Image::Buffer pixels{data, {dispose, std::exchange(bitmap_, nullptr)}};
+    auto result = Image::from_buffer(region_.width(), region_.height(),
+                                     static_cast<size_t>(region_.width()) * region_.height(), std::move(pixels));
+    result.make_opaque();
+    return result;
+}
+
 Image capture_screen(Rect screen) {
     if (screen.empty() || static_cast<uint64_t>(screen.width()) * screen.height() > Image::max_pixels) return {};
     const auto hdr = find_hdr_displays(screen);
@@ -172,7 +188,7 @@ Image capture_screen_on_displays(Rect screen, std::span<const HdrDisplay> hdr, U
     if (screen.empty() || static_cast<uint64_t>(screen.width()) * screen.height() > Image::max_pixels) return {};
     const auto capture_gdi = [screen] {
         ScreenGrabber grabber(screen);
-        return grabber.sample() ? grabber.image() : Image{};
+        return grabber.sample() ? std::move(grabber).take_image() : Image{};
     };
     if (hdr.empty() || GetTickCount64() >= deadline) return capture_gdi();
 

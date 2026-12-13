@@ -18,14 +18,14 @@ void check(bool ok, const char* message) {
 }
 
 int releases{};
-void release(uint32_t* data) noexcept {
+void release(void* data) noexcept {
     ++releases;
-    delete[] data;
+    delete[] static_cast<uint32_t*>(data);
 }
 
 void external_pixels() {
     {
-        Image::Buffer buffer{new uint32_t[4]{0x12345678u, 2, 3, 4}, release};
+        Image::Buffer buffer{new uint32_t[4]{0x12345678u, 2, 3, 4}, {release}};
         const auto* source = buffer.get();
         auto adopted = Image::from_buffer(2, 2, 4, std::move(buffer));
         check(adopted.row(0) == source && adopted.row(1)[1] == 4, "reuse the original storage");
@@ -42,8 +42,10 @@ void external_pixels() {
         moved = assigned;
         check(releases == 1 && moved.pixels()[0] == 0x12345678u, "assignment releases the former allocation");
     }
+    auto simple = Image::from_buffer(1, 1, 1, Image::Buffer{new uint32_t[1]{0xff123456u}});
+    check(simple.row(0)[0] == 0xff123456u, "default buffer owns an ordinary pixel array");
     bool rejected = false;
-    try { (void)Image::from_buffer(2, 2, 3, Image::Buffer{new uint32_t[3], release}); }
+    try { (void)Image::from_buffer(2, 2, 3, Image::Buffer{new uint32_t[3], {release}}); }
     catch (const std::invalid_argument&) { rejected = true; }
     check(rejected && releases == 2, "reject and free an incomplete buffer");
 }
