@@ -150,6 +150,10 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
         (!corner_notice_.empty() || (initial_span && (!next || next->displacement)))) {
         if (auto result = follow_notice(current, next)) return *result;
     }
+    if (narrow && !fixed_.bottom && !fragment_ && !insets.left && !insets.right &&
+        (initial_span || !corner_notice_.empty())) {
+        if (auto result = follow_cropped_notice(current, *band, next)) return *result;
+    }
     if (whole_view_ && !narrow && !fragment_ && !fixed_.bottom && position_ == span_.last &&
         (previous_is_reconstructed_ ? !restored_sides_.empty() : motion_ > 0) &&
         insets.left && insets.right && (!next || next->displacement > 0)) {
@@ -471,7 +475,8 @@ ScrollStep ScrollStitcher::commit(Frame frame, int offset, const scroll_detail::
         // Save only the overwritten pixels. Directory and animation repairs
         // share one undo budget, independent of the number of captured rows.
         if (travel && !travel->corner_patch.empty())
-            repaint_illustration(travel->corner_patch, frame.image, 0, offset, false);
+            repaint_illustration(travel->corner_patch, capture ? *capture : frame.image,
+                                 capture ? context_->selection.top : 0, offset, false);
         else if (!revealed.empty()) repaint_illustration(revealed, frame.image, 0, offset, false);
         else repair_illustration(frame, offset, travel, capture, alignment && visible_top == body_start);
         remember_scrollbar(frame, offset);
@@ -670,7 +675,7 @@ Image ScrollStitcher::known_frame(int offset) const {
         if (source) std::copy_n(source, width_, output.row(y));
         // The composite holds one notice in the bottom viewport. At a
         // restored earlier position the real window still shows it too.
-        if (offset != span_.last && y >= corner_notice_.top && y < corner_notice_.bottom) {
+        if (whole_view_ && offset != span_.last && y >= corner_notice_.top && y < corner_notice_.bottom) {
             if (const auto* tail = body_row(y + span_.last))
                 std::copy_n(tail + corner_notice_.left, corner_notice_.width(), output.row(y) + corner_notice_.left);
         }

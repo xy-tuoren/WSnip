@@ -105,28 +105,29 @@ bool unchanged_outside(const Image& a, const Image& b, Rect box) {
 // Check article strokes that are visible in both views. A competing
 // scroll inside the card, or a moving demo confined to a few rows, is
 // insufficient. Never count the card's stationary text as page evidence.
-bool supports_step(const Frame& a, const Frame& b, Rect box, int top, int step, int previous) {
-    const Frame& upper = step > 0 ? a : b;
-    const Frame& lower = step > 0 ? b : a;
-    const int h = a.image.height(), w = scrollbar_start(a.image.width());
+template<class Key>
+bool supports_step(Rect view, Rect selection, Rect box, int top, int step, int previous, Key key) {
+    const int h = view.height(), w = scrollbar_start(view.width());
     const int distance = std::abs(step), bottom = h - distance, height = bottom - top;
     if (!distance || distance > box.top - top || height < 80) return false;
     std::array<int, bands> hits{}, above{}, still{};
-    int first = bottom, last = top, count = 0, high = 0, unmatched = 0;
+    int first = bottom, last = top, count = 0, high = 0, unmatched = 0, inside = 0;
     for (int lane = 0; lane < bands; ++lane) {
         const bool covered = lane * w / bands < box.right && (lane + 1) * w / bands > box.left;
         const int end = covered ? box.top - distance : bottom;
         for (int y = top + 1; y < end; ++y) {
-            const auto& now = lower.rows[y][lane];
-            if (now.range < 24 || now.hash == lower.rows[y - 1][lane].hash) continue;
-            const bool aligned = now.hash == upper.rows[y + distance][lane].hash;
-            if (now.hash == upper.rows[y][lane].hash) {
+            const auto now = key(step > 0, y, lane, true);
+            if (!now) continue;
+            const bool aligned = now == key(step < 0, y + distance, lane, false);
+            if (now == key(step < 0, y, lane, false)) {
                 still[lane] += !aligned;
                 continue;
             }
             if (!aligned) { ++unmatched; continue; }
             ++hits[lane];
             ++count;
+            inside += (y >= selection.top && y < selection.bottom) ||
+                      (y + distance >= selection.top && y + distance < selection.bottom);
             if (y + distance < box.top) { ++above[lane]; ++high; }
             first = std::min(first, y);
             last = std::max(last, y);
@@ -140,20 +141,22 @@ bool supports_step(const Frame& a, const Frame& b, Rect box, int top, int step, 
         const bool over_card = box.left > w / 2 ? lane >= bands * 5 / 8 : lane < bands * 3 / 8;
         across += over_card && above[lane] >= 5;
     }
-    if (count < 80 || high < 32 || !middle || moving < 5 || stationary >= 2 ||
+    if (count < 80 || high < 32 || inside < 8 || !middle || moving < 5 || stationary >= 2 ||
         unmatched > (step == previous ? 3 : 2) * count) return false;
     return last - first >= height / 3 || (across >= 2 && moving >= 7 && last - first >= height / 6);
 }
 
-std::optional<int> article_step(const Frame& a, const Frame& b, Rect box, int top, int previous) {
-    const int w = a.image.width();
+template<class Key>
+std::optional<int> article_step(ContextRows a, ContextRows b, Rect selection, Rect box, int top, int previous, Key key) {
+    const int w = a.width();
+    if (box.top <= top + 8 || box.top > a.height() || a.bounds() != b.bounds()) return {};
     const int left = box.left > w / 2 ? 0 : box.right;
     const int right = box.left > w / 2 ? box.left : w;
     const Rect strip{0, 0, w, box.top};
-    const ContextRows u{a.image, strip}, v{b.image, strip};
+    const ContextRows u{a.source, strip.offset(0, a.top)}, v{b.source, strip.offset(0, b.top)};
     const std::array candidates{
-        measure_motion(a.image, b.image, b.image.bounds()).dy,
-        column_displacement(a.image, b.image, left, right, top, 8, 0),
+        measure_motion(a, b, selection).dy,
+        column_displacement(a, b, left, right, top, 8, 0),
         column_displacement(u, v, 0, w, top, 8, 0),
         column_displacement(u, v, box.left, box.right, top, 8, 0),
         column_displacement(u, v, left, right, top, 8, 0)
@@ -162,7 +165,7 @@ std::optional<int> article_step(const Frame& a, const Frame& b, Rect box, int to
     for (auto it = candidates.begin(); it != candidates.end(); ++it) {
         const int step = it->value_or(0);
         if (!step || std::find(candidates.begin(), it, *it) != it) continue;
-        if (!supports_step(a, b, box, top, step, previous)) continue;
+        if (!supports_step(a.bounds(), selection, box, top, step, previous, key)) continue;
         if (result) return {}; // Two independently plausible motions.
         result = step;
     }
@@ -173,13 +176,13 @@ std::optional<int> article_step(const Frame& a, const Frame& b, Rect box, int to
 
 // Locate a seam shared with the actual canvas above the occluded area.
 // Patching only the card can split a changing title at its vertical edge.
-std::optional<Rect> ScrollStitcher::notice_patch(const Image& next, Rect box, int top, int advance) const {
-    const int earliest = top + advance;
+std::optional<Rect> ScrollStitcher::notice_patch(const Image& next, Rect box, int top, int advance, int crop_top) const {
+    const int earliest = std::max(fixed_.top, top + advance - crop_top);
     const int threshold = std::clamp(height_ / 100, 3, 16);
     int start = box.top, run = 0;
     for (int y = box.top - 1; y >= earliest; --y) {
         const auto* previous = body_row(span_.last + y);
-        const auto* now = next.row(y - advance);
+        const auto* now = next.row(crop_top + y - advance);
         if (!previous) return {};
         if (std::equal(previous, previous + width_, now)) {
             if (++run >= threshold) break;
@@ -188,17 +191,49 @@ std::optional<Rect> ScrollStitcher::notice_patch(const Image& next, Rect box, in
             start = y;
         }
     }
+    // The selection can start right at the notice. Complete the seam
+    // check in the previous alignment band, without expanding the output.
+    if (run < threshold && !earliest && run == box.top && crop_top && context_ &&
+        position_ == span_.last && context_->position == position_) {
+        const int from = crop_top - (threshold - run);
+        if (from - advance < top) return {};
+        const auto* prior = context_->image.row(from);
+        if (!std::equal(prior, prior + static_cast<size_t>(threshold - run) * width_, next.row(from - advance))) return {};
+        run = threshold;
+    }
     if (run < threshold) return {};
     int left = box.left, right = box.right;
     for (int y = start; y < height_; ++y) {
         const auto* previous = body_row(span_.last + y);
-        const auto* now = next.row(y - advance);
+        const auto* now = next.row(crop_top + y - advance);
         if (!previous) return {};
         for (int x = 0; x < left; ++x) if (now[x] != previous[x]) { left = x; break; }
         for (int x = width_ - 1; x >= right; --x) if (now[x] != previous[x]) { right = x + 1; break; }
     }
     if (static_cast<size_t>(right - left) * (height_ - start) > undo_pixel_budget / sizeof(uint32_t)) return {};
     return Rect{left, start - advance, right, height_};
+}
+
+// Closing the notice exposes actual article pixels without moving it.
+// The last extension already saved its old endpoint for undo.
+std::optional<ScrollStep> ScrollStitcher::dismiss_notice(Frame& current, const Image& prior,
+                                                        const Image& next, Rect selected) {
+    const auto box = intersect(corner_notice_, selected).offset(0, -selected.top);
+    if (position_ != span_.last || box.empty() || fixed_.top > box.top ||
+        !unchanged_outside(prior, next, corner_notice_) || notice_face(next, next, corner_notice_)) return {};
+    for (int y = box.top; y < box.bottom; ++y)
+        if (!body_row(position_ + y)) return {};
+    for (int y = box.top; y < box.bottom; ++y) {
+        const int doc = position_ + y;
+        auto& [first, strip] = *std::prev(strips_.upper_bound(doc));
+        std::copy_n(current.image.row(y) + box.left, box.width(), strip.row(doc - first) + box.left);
+    }
+    corner_notice_ = {};
+    previous_is_reconstructed_ = false;
+    previous_.emplace(std::move(current));
+    lost_.reset();
+    ++edge_revision_;
+    return ScrollStep::Revisited;
 }
 
 std::optional<ScrollStep> ScrollStitcher::follow_notice(Frame& current, const std::optional<scroll_detail::Match>& normal) {
@@ -211,27 +246,16 @@ std::optional<ScrollStep> ScrollStitcher::follow_notice(Frame& current, const st
         box = notice_box(a.image, b.image);
         if (box.empty()) return {};
     } else if (!notice_face(a.image, b.image, box)) {
-        // Closing the notice exposes real content without moving the page.
-        // The overwritten part of the previous endpoint is already saved
-        // by the last extension. A dismissal needs no new undo step.
-        if (position_ != span_.last || fixed_.top > box.top || !unchanged_outside(a.image, b.image, box) ||
-            notice_face(b.image, b.image, box)) return {};
-        for (int y = box.top; y < box.bottom; ++y)
-            if (!body_row(position_ + y)) return {};
-        for (int y = box.top; y < box.bottom; ++y) {
-            const int doc = position_ + y;
-            auto& [first, strip] = *std::prev(strips_.upper_bound(doc));
-            std::copy_n(b.image.row(y) + box.left, box.width(), strip.row(doc - first) + box.left);
-        }
-        corner_notice_ = {};
-        previous_is_reconstructed_ = false;
-        previous_.emplace(std::move(current));
-        lost_.reset();
-        ++edge_revision_;
-        return ScrollStep::Revisited;
+        return dismiss_notice(current, a.image, b.image, b.image.bounds());
     }
     const int top = initial ? scroll_detail::stationary_margins(a, b).top : fixed_.top;
-    const auto step = article_step(a, b, box, top, motion_);
+    const auto key = [&](bool incoming, int y, int lane, bool require_detail) {
+        const auto& rows = incoming ? b.rows : a.rows;
+        const auto& mark = rows[y][lane];
+        if (require_detail && (mark.range < 24 || mark.hash == rows[y - 1][lane].hash)) return 0u;
+        return mark.hash;
+    };
+    const auto step = article_step(a.image, b.image, a.image.bounds(), box, top, motion_, key);
     if (!step || (normal && normal->displacement && normal->displacement != *step)) {
         if (normal && !normal->displacement) return {};
         lost_.emplace(UnplacedFrame{std::move(current)});
@@ -255,6 +279,80 @@ std::optional<ScrollStep> ScrollStitcher::follow_notice(Frame& current, const st
     corner_notice_ = box;
     lost_.reset();
     return commit(std::move(current), offset, nullptr, &travel);
+}
+
+// For a short selection use the existing three-line landmarks from the
+// alignment band. Outside pixels may locate the card but they cannot
+// establish movement without support inside the selected article.
+std::optional<ScrollStep> ScrollStitcher::follow_cropped_notice(
+    Frame& current, const scroll_detail::ContextRows& incoming, const std::optional<scroll_detail::Match>& normal) {
+    const auto view = context_->view(incoming.source_band());
+    const auto& prior = view.image;
+    const Rect selected = context_->selection;
+    if (!prior.cache || !incoming.cache || prior.cache == incoming.cache || prior.height() > ContextKeyCache::max_rows ||
+        prior.height() < 180 || prior.width() < 240 || prior.source.bounds() != incoming.source.bounds() ||
+        prior.height() < selected.height() * 2) return {};
+    Rect box = corner_notice_;
+    if (box.empty()) {
+        box = notice_box(prior.source, incoming.source);
+        if (box.empty()) return {};
+    } else if (intersect(prior.source.bounds(), box) != box) {
+        return {};
+    } else if (!notice_face(prior.source, incoming.source, box)) {
+        return dismiss_notice(current, prior.source, incoming.source, selected);
+    }
+    if (selected.top > box.top || box.top >= incoming.top + incoming.height()) return {};
+    int top = 0;
+    while (top < prior.height() / 4 &&
+           std::equal(prior.row(top), prior.row(top) + width_, incoming.row(top))) ++top;
+    const int hidden = std::max(0, top - view.selection.top);
+    if (hidden > height_ / 4) return {};
+    const auto key = [&](bool newer, int y, int lane, bool) -> uint64_t {
+        const auto& cache = (newer ? incoming : prior).cache->motion;
+        if (cache.band != incoming.source_band() || cache.marks.size() != static_cast<size_t>(prior.height())) return 0;
+        return cache.marks[y][lane];
+    };
+    const auto pause = [&]() -> std::optional<ScrollStep> {
+        // An incomplete view must not become a bridge on a later frame.
+        lost_.emplace(UnplacedFrame{std::move(current), true});
+        return ScrollStep::LostOverlap;
+    };
+    const auto step = article_step(prior, incoming, view.selection, box.offset(0, -incoming.top), top, motion_, key);
+    if (!step || std::abs(*step) >= height_ - std::max(hidden, fixed_.top) ||
+        (normal && normal->displacement && *step != normal->displacement)) return {};
+    const int offset = position_ + *step;
+    if (exceeds_limit(offset)) return ScrollStep::Limit;
+    scroll_detail::ContextTravel travel{*step, {}, {}, {}};
+    if (offset > span_.last && box.top < selected.bottom) {
+        const auto local = intersect(selected, box).offset(0, -selected.top);
+        const auto patch = notice_patch(incoming.source, local, incoming.top + top, offset - span_.last, selected.top);
+        if (!patch) return pause();
+        travel.corner_patch = *patch;
+    } else if (offset < span_.first) {
+        // A prepend can pass the top of the card before it passes the
+        // selection's bottom. The previous capture saw those pixels above
+        // the crop. Use them only when both visible sides agree exactly.
+        const int header = span_.first == span_.last ? hidden : fixed_.top;
+        const int start = selected.top + header;
+        const Rect added{0, start, width_, start + span_.first - offset};
+        const auto covered = intersect(added, box);
+        if (!covered.empty()) {
+            if (covered.top + *step < incoming.top + top || covered.bottom + *step > box.top) return pause();
+            travel.extension = incoming.source.crop(added);
+            travel.extension_top = header;
+            for (int y = covered.top; y < covered.bottom; ++y) {
+                const auto* clean = prior.source.row(y + *step);
+                auto* line = travel.extension.row(y - start);
+                if (!std::equal(line, line + box.left, clean) ||
+                    !std::equal(line + box.right, line + width_, clean + box.right)) return pause();
+                std::copy(clean + box.left, clean + box.right, line + box.left);
+            }
+        }
+    }
+    if (span_.first == span_.last && hidden) configure_margins({hidden, 0});
+    corner_notice_ = box;
+    lost_.reset();
+    return commit(std::move(current), offset, nullptr, &travel, &incoming);
 }
 
 } // namespace wsnip

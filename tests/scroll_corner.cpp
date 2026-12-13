@@ -39,6 +39,80 @@ void scroll_notice(bool mirror, bool prepend, ScrollAxis axis) {
     check(stitch.take_output(), expected(page.end), page.end);
 }
 
+void cropped_notice(bool mirror, bool prepend, ScrollAxis axis, int top) {
+    const scroll_fixture::CornerCrop page{mirror, top};
+    const auto orient = [axis](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+    ScrollStitcher stitch(axis);
+    const auto region = scroll_axes(page.crop, axis);
+    const auto shot = [&](int distance) {
+        stitch.ingest_capture(orient(page.frame(prepend ? page.end - distance : distance)), region);
+    };
+    const auto expected = [&](int distance) {
+        return orient(prepend ? page.expected(page.end - distance, page.end) : page.expected(0, distance));
+    };
+    for (int travel : page.offsets) {
+        shot(travel);
+        check(stitch.finish(), expected(travel), travel);
+    }
+    if (!stitch.undo()) throw std::runtime_error("Cannot undo a short selection with a notice");
+    check(stitch.finish(), expected(458), 458);
+    shot(page.end);
+    check(stitch.preview(page.width, 1800).image, expected(page.end), page.end);
+    check(stitch.take_output(), expected(page.end), page.end);
+}
+
+void stationary_crop() {
+    const scroll_fixture::CornerCrop page{false, 78};
+    ScrollStitcher stitch;
+    stitch.ingest_capture(page.frame(0), page.crop);
+    const auto original = page.frame(69);
+    stitch.ingest_capture(original, page.crop);
+    auto other = page.frame(151);
+    // Panes outside the selection scroll. The selected article is
+    // stationary apart from one blinking pixel.
+    for (int y = page.crop.top; y < page.crop.bottom; ++y)
+        std::copy_n(original.row(y), page.width, other.row(y));
+    other.row(142)[43] ^= 0xff;
+    stitch.ingest_capture(std::move(other), page.crop);
+    check(stitch.finish(), page.expected(0, 69), 69);
+}
+
+void exposed_corner(bool mirror) {
+    const scroll_fixture::CornerCrop page{mirror, 114};
+    ScrollStitcher stitch;
+    for (int pos : {0, 69, 151, 227}) stitch.ingest_capture(page.frame(pos), page.crop);
+    auto clear = page.frame(227);
+    for (int y = page.notice.top; y < page.notice.bottom; ++y) {
+        auto* line = clear.row(y);
+        std::copy_n(page.text.row(227 + y), page.width, line);
+        if (mirror) std::reverse(line, line + page.width);
+    }
+    auto expected = page.text.crop({0, page.crop.top, page.width, page.crop.bottom + 227});
+    if (mirror) expected.flip_horizontal();
+    stitch.ingest_capture(std::move(clear), page.crop);
+    check(stitch.finish(), expected, 227);
+    if (!stitch.undo()) throw std::runtime_error("Closing the card must preserve the last accepted scroll");
+    check(stitch.finish(), page.expected(0, 151), 151);
+    stitch.ingest_capture(page.frame(227), page.crop);
+    check(stitch.finish(), page.expected(0, 227), 227);
+}
+
+void covered_prepend(bool mirror) {
+    const scroll_fixture::CornerCrop page{mirror, 114};
+    for (int x : {3, page.width - 3}) {
+        ScrollStitcher stitch;
+        stitch.ingest_capture(page.frame(151), page.crop);
+        stitch.ingest_capture(page.frame(82), page.crop);
+        auto changed = page.frame(0);
+        changed.row(page.notice.top + 1)[x] ^= 0xff;
+        if (stitch.ingest_capture(std::move(changed), page.crop) != ScrollStep::LostOverlap)
+            throw std::runtime_error("Mismatched article pixels cannot fill a region hidden by the card");
+        check(stitch.finish(), page.expected(82, 151), 82);
+        stitch.ingest_capture(page.frame(0), page.crop);
+        check(stitch.finish(), page.expected(0, 151), 0);
+    }
+}
+
 void changes_and_revisits() {
     const Page page{};
     ScrollStitcher stitch;
@@ -111,9 +185,17 @@ void changing_title() {
 }
 
 void verify_scroll_corner() {
+    stationary_crop();
+    for (bool mirror : {false, true}) {
+        exposed_corner(mirror);
+        covered_prepend(mirror);
+    }
     limited_or_hidden();
     changing_title();
     changes_and_revisits();
     for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
-        for (bool mirrored : {false, true}) for (bool prepend : {false, true}) scroll_notice(mirrored, prepend, axis);
+        for (bool mirrored : {false, true}) for (bool prepend : {false, true}) {
+            scroll_notice(mirrored, prepend, axis);
+            for (int top : {0, 34, 78, 114, 176}) cropped_notice(mirrored, prepend, axis, top);
+        }
 }

@@ -1813,6 +1813,9 @@ int main(int argc, char** argv) {
                 const scroll_fixture::CornerNoticePage page{mirrored};
                 run_directory_steps(window, article, {x, y}, page,
                     mirrored ? "Lower left notice appears once" : "Lower right notice appears once");
+                const scroll_fixture::CornerCrop cropped{mirrored, mirrored ? 114 : 78};
+                run_directory_steps(window, article, {x, y}, cropped,
+                    mirrored ? "Short left notice crop" : "Short right notice crop", cropped.crop);
             }
         } else if (argc == 2 && std::string_view(argv[1]) == "--expanding-directory") {
             for (bool mirrored : {false, true}) {

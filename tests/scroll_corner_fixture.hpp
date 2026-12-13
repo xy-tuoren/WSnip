@@ -30,4 +30,13 @@ struct CornerNoticePage {
         return result;
     }
 };
+
+struct CornerCrop : CornerNoticePage {
+    wsnip::Rect crop;
+    CornerCrop(bool mirror, int top)
+        : CornerNoticePage{mirror}, crop{0, top, width, top + 144} {}
+    wsnip::Image expected(int first, int last) const {
+        return CornerNoticePage::expected(first, last).crop({0, crop.top, width, crop.bottom + last - first});
+    }
+};
 } // namespace scroll_fixture

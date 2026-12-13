@@ -148,8 +148,11 @@ private:
         scroll_detail::MotionEvidence motion{};
     };
     ScrollStep ingest_selection(Image pixels, ContextProbe* probe = nullptr);
+    std::optional<ScrollStep> dismiss_notice(Frame& current, const Image& prior, const Image& next, Rect selected);
     std::optional<ScrollStep> follow_notice(Frame& current, const std::optional<scroll_detail::Match>& normal);
-    std::optional<Rect> notice_patch(const Image& next, Rect box, int top, int advance) const;
+    std::optional<Rect> notice_patch(const Image& next, Rect box, int top, int advance, int crop_top = 0) const;
+    std::optional<ScrollStep> follow_cropped_notice(Frame& current, const scroll_detail::ContextRows& incoming,
+                                                  const std::optional<scroll_detail::Match>& normal);
     ScrollStep ingest_view(Image pixels, bool whole);
     bool repair_delayed_edge(Image& capture, Image& pixels, Rect selected);
     std::optional<int> continued_motion(const Image& pixels, const Image* capture, Rect alignment) const;
