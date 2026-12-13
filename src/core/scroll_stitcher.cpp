@@ -49,21 +49,6 @@ bool visible_pixels_agree(const uint32_t* a, const uint32_t* b, int left, int ri
 }
 } // namespace
 
-Image transpose(const Image& pixels) {
-    Image result(pixels.height(), pixels.width());
-    if (result.empty()) return result;
-    constexpr int tile = 32;
-    for (int top = 0; top < pixels.height(); top += tile) {
-        for (int left = 0; left < pixels.width(); left += tile) {
-            for (int x = left; x < std::min(pixels.width(), left + tile); ++x) {
-                auto target = result.row(x);
-                for (int y = top; y < std::min(pixels.height(), top + tile); ++y) target[y] = pixels.row(y)[x];
-            }
-        }
-    }
-    return result;
-}
-
 ScrollStitcher::ScrollStitcher(ScrollAxis axis, int max_length, uint64_t max_pixels)
     : axis_(axis), max_length_(std::max(48, max_length)), max_pixels_(std::min(max_pixels, Image::max_pixels)) {}
 
@@ -587,43 +572,6 @@ void ScrollStitcher::fill_obscured(const RepairFrame& source, const RepairFrame&
     obscured_ = std::move(unresolved);
 }
 
-const uint32_t* ScrollStitcher::body_row(int y) const {
-    const auto next = strips_.upper_bound(y);
-    if (next == strips_.begin()) return nullptr;
-    const auto& [first, strip] = *std::prev(next);
-    return y - first < strip.height() ? strip.row(y - first) : nullptr;
-}
-
-const uint32_t* ScrollStitcher::output_row(int y) const {
-    if (const int length = fragment_length(); length && y >= fragment_begin()) {
-        const int local = y - fragment_begin();
-        if (local < length) {
-            const int row = fragment_->above ? local : local - 2;
-            if (row < 0 || row >= length - 2) return fragment_->separator.row(0);
-            return fragment_row(row + std::min(0, fragment_->tip));
-        }
-        y -= length;
-    }
-    if (y < reached_start_.extra.height()) return reached_start_.extra.row(y);
-    y -= reached_start_.extra.height();
-    if (y >= content_length()) return reached_end_.extra.row(y - content_length());
-    if (y < fixed_.top) return header_.row(y);
-    const int body_end = span_.last - span_.first + height_ - fixed_.bottom;
-    if (y >= body_end) return footer_.row(y - body_end);
-    return body_row(y + span_.first);
-}
-
-std::array<scroll_detail::ScrollPanels::Row, 2> ScrollStitcher::output_panels(int y) const {
-    if (const int length = fragment_length(); length && y >= fragment_begin()) {
-        if (y < fragment_begin() + length) return {};
-        y -= length;
-    }
-    y -= reached_start_.extra.height();
-    const int body_end = span_.last - span_.first + height_ - fixed_.bottom;
-    return y >= fixed_.top && y < body_end ? panels_.rows(y + span_.first, fixed_.top + span_.first)
-                                           : std::array<scroll_detail::ScrollPanels::Row, 2>{};
-}
-
 void ScrollStitcher::crop_body(int first, int end) {
     for (auto it = strips_.begin(); it != strips_.end();) {
         const int y = it->first, stop = y + it->second.height();
@@ -692,99 +640,6 @@ bool ScrollStitcher::undo() {
     lost_.reset();
     motion_ = 0;
     return true;
-}
-
-Point ScrollStitcher::output_size() const {
-    const int length = output_length();
-    return axis_ == ScrollAxis::Vertical ? Point{width_, length} : Point{length, width_};
-}
-
-Rect ScrollStitcher::viewport_in_output() const {
-    int offset = position_ - span_.first + reached_start_.extra.height();
-    if (const int extra = fragment_length()) {
-        if (fragment_->active) offset = fragment_->above ? 0 : output_length() - height_;
-        else if (fragment_->above) offset += extra;
-    }
-    return {0, offset, width_, offset + height_};
-}
-
-ScrollPreview ScrollStitcher::preview(int cross_pixels, int along_pixels) const {
-    ScrollPreview result;
-    result.output_size = output_size();
-    result.last_extension = last_extension_;
-    result.has_gap = fragment_length() != 0;
-    if (!previous_ || cross_pixels <= 0 || along_pixels <= 0) return result;
-    const auto length = output_length();
-    const int cross = std::min(width_, cross_pixels);
-    const double scale = static_cast<double>(cross) / width_;
-    const int rows = std::min(length, std::max(1, static_cast<int>(along_pixels / scale)));
-    const Rect view = viewport_in_output();
-    const int start = std::clamp(view.top + height_ / 2 - rows / 2, 0, length - rows);
-    result.shows_extended_edge = last_extension_ == ScrollEdge::Start ? start == 0 : start + rows == length;
-    const int along = std::max(1, std::min(along_pixels, static_cast<int>(std::lround(rows * scale))));
-    Image sampled(cross, along);
-    for (int y = 0; y < along; ++y) {
-        const int source_y = start + static_cast<int>(static_cast<int64_t>(y) * rows / along);
-        const auto* read = output_row(source_y);
-        if (!read) continue;
-        auto* write = sampled.row(y);
-        const auto sample_x = [&](int x) { return static_cast<int>(static_cast<int64_t>(x) * width_ / cross); };
-        for (int x = 0; x < cross; ++x) write[x] = read[sample_x(x)];
-        for (const auto& panel : output_panels(source_y)) {
-            if (panel.pixels.empty()) continue;
-            const auto left = (static_cast<int64_t>(panel.x) * cross + width_ - 1) / width_;
-            const auto right = (static_cast<int64_t>(panel.x + panel.pixels.size()) * cross + width_ - 1) / width_;
-            for (int x = static_cast<int>(left); x < right; ++x) write[x] = panel.pixels[sample_x(x) - panel.x];
-        }
-    }
-    const int top = std::clamp(static_cast<int>(std::lround((view.top - start) * scale)), 0, along - 1);
-    const int bottom = std::clamp(static_cast<int>(std::lround((view.bottom - start) * scale)), top + 1, along);
-    if (axis_ == ScrollAxis::Vertical) {
-        result.image = std::move(sampled);
-        result.viewport = {0, top, cross, bottom};
-    } else {
-        result.image = transpose(sampled);
-        result.viewport = {top, 0, bottom, cross};
-    }
-    return result;
-}
-
-Image ScrollStitcher::finish() const {
-    if (!previous_) return {};
-    const int length = output_length();
-    if (axis_ == ScrollAxis::Vertical) {
-        std::vector<uint32_t> pixels;
-        pixels.reserve(static_cast<size_t>(width_) * length);
-        for (int y = 0; y < length; ++y) {
-            const auto start = pixels.size();
-            if (const auto* row = output_row(y)) pixels.insert(pixels.end(), row, row + width_);
-            else pixels.insert(pixels.end(), width_, 0xff000000u);
-            for (const auto& panel : output_panels(y))
-                if (!panel.pixels.empty()) std::copy(panel.pixels.begin(), panel.pixels.end(), pixels.data() + start + panel.x);
-        }
-        return Image::from_pixels(width_, length, std::move(pixels));
-    }
-
-    // Transpose directly into the final image. Write adjacent output pixels
-    // together instead of walking the entire destination column by column.
-    Image result(length, width_);
-    constexpr int tile = 32;
-    std::array<const uint32_t*, tile> rows{};
-    for (int y = 0; y < length; y += tile) {
-        const int count = std::min(length - y, tile);
-        for (int i = 0; i < count; ++i) rows[i] = output_row(y + i);
-        for (int x = 0; x < width_; ++x) {
-            auto* destination = result.row(x) + y;
-            for (int i = 0; i < count; ++i)
-                if (rows[i]) destination[i] = rows[i][x];
-        }
-        for (int i = 0; i < count; ++i) {
-            for (const auto& panel : output_panels(y + i))
-                for (size_t x = 0; x < panel.pixels.size(); ++x)
-                    result.row(panel.x + static_cast<int>(x))[y + i] = panel.pixels[x];
-        }
-    }
-    return result;
 }
 
 } // namespace wsnip

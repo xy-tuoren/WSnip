@@ -13,6 +13,35 @@ void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+// Deliberately stop between transpose tiles and between captured strips.
+// A batch must not touch the next row or column before it is requested.
+struct CheckedOutput final : ScrollOutputBuffer {
+    Image image;
+    ScrollAxis axis{};
+    int written{};
+    static constexpr uint32_t unwritten = 0x01ab2345u;
+
+    int begin(Point size, ScrollAxis direction) override {
+        axis = direction;
+        image = Image(size.x, size.y, unwritten);
+        return 37;
+    }
+    uint32_t* prepare(int first, int last) override {
+        require(first == written && first < last && last - first <= 37, "prepare each batch once and in order");
+        const int cross = axis == ScrollAxis::Vertical ? image.width() : image.height();
+        for (int y = first; y < last; ++y)
+            for (int x = 0; x < cross; ++x)
+                require((axis == ScrollAxis::Vertical ? image.row(y)[x] : image.row(x)[y]) == unwritten,
+                        "future batch has not been written");
+        written = last;
+        return image.row(0);
+    }
+    Image finish() override {
+        require(written == (axis == ScrollAxis::Vertical ? image.height() : image.width()), "complete the final batch");
+        return std::move(image);
+    }
+};
+
 bool equal(const Image& a, const Image& b) {
     return a.bounds() == b.bounds() && std::equal(a.pixels().begin(), a.pixels().end(), b.pixels().begin());
 }
@@ -259,7 +288,12 @@ void verify_split_pages() {
         const auto preview = st.preview(width, 1500);
         require(preview.has_gap && equal(turn(preview.image), split) && scroll_axes(preview.viewport, axis).top == (above ? 0 : 702),
                 "preview follows the detached tip and shows the exact output");
+        auto separate = st;
+        CheckedOutput batches;
+        require(equal(turn(separate.take_output(&batches)), split) && separate.finish().empty() && !separate.can_undo(),
+                "release disconnected strips only after copying their last row");
         require(st.undo() && equal(st.finish(), before), "undo the entire disconnected section in one step");
+        require(equal(st.take_output(), before), "consume the restored page after undo");
 
         ScrollStitcher bridge(axis);
         for (int x : {0, 80, 160, 500, 570, 670, 780, 160}) bridge.ingest(frame(780, x));
@@ -283,6 +317,10 @@ void verify_split_pages() {
         const auto bounded = limited.finish();
         require(turn(bounded).height() == 962 && limited.ingest(frame(900, above ? -70 : 130)) == ScrollStep::Limit &&
                 equal(limited.finish(), bounded), "shared pixel cap protects both ends of an interrupted capture");
+        require(equal(limited.take_output(), bounded) && limited.take_output().empty(),
+                "the pixel limit must not disturb the final transfer");
+        require(limited.ingest(frame(900, 0)) == ScrollStep::Started && equal(limited.take_output(), frame(900, 0)),
+                "a consumed stitcher can capture another frame on the same axis");
     }
 }
 

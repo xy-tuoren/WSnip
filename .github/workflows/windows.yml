@@ -41,6 +41,16 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test native code
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Compare peak memory and verify large scroll exports
+        shell: pwsh
+        run: |
+          $program = '.\build\Release\WSnipScrollExportTests.exe'
+          foreach ($case in 'down','across') {
+            & $program --benchmark $case --snapshot
+            if ($LASTEXITCODE -ne 0) { throw "Invalid scroll snapshot ($case)" }
+            & $program --benchmark $case
+            if ($LASTEXITCODE -ne 0) { throw "Invalid final scroll export ($case)" }
+          }
       - name: Stage portable app
         run: |
           New-Item -ItemType Directory -Path dist

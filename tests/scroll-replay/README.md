@@ -28,6 +28,28 @@ python3 tests/scroll-replay/replay.py out/replay/WSnipScrollReplay /path/to/reco
 
 基准测试最后分别生成一张 1600 × 5700 的纵向长图和一张 5700 × 1600 的横向长图。在已完成拼接的同一张画布上各导出五次，报告中位数和最大值。每次都用完整原图逐像素核对。
 
+## 在 Windows 上测量最终导出
+
+用仓库根目录的 Windows Release 构建生成 `WSnipScrollExportTests.exe`。不带参数会运行大图、缓冲区生命周期与错误恢复测试。传入 `--benchmark` 时，每个进程只测一次，避免前一轮进程峰值影响下一轮。以下 PowerShell 命令交替测量保留拼接状态的快照和完成会话的成图。
+
+```powershell
+$program = ".\build\Release\WSnipScrollExportTests.exe"
+foreach ($round in 1..4) {
+    foreach ($case in "single","down","up","short","fold","across") {
+        foreach ($order in 0,1) {
+            $options = @("--benchmark", $case)
+            if (($round + $order) % 2) { $options += "--snapshot" }
+            & $program @options
+            if ($LASTEXITCODE -ne 0) { throw "Export failed ($case)" }
+        }
+    }
+}
+```
+
+Windows 的 x64 和 ARM64 构建各自对向下与横向长图运行一次快照和最终导出。像素不一致时构建会失败。内存与耗时会随机器状态变化，单次测量仅供排查。
+
+每次输出导出前后两个时点的进程历史峰值，分别为工作集和提交量，单位为 MiB。时间只计输出图像生成。每帧按坐标生成，核对导出时再次按坐标计算，无需同时保存同尺寸的完整对照图。默认视口为 2560 × 1440，每次移动 360 像素。横向按 1440 像素的高度滚动。测试不会读取本机屏幕。
+
 ## 自动滚动延迟回放
 
 运行 `out/replay/WSnipScrollReplay --check-wheel`，或使用上面的 CTest 命令。不需打开窗口、模拟系统输入或等候真实的延迟。测试让控制器、拼接器与预览通知按同一虚拟时钟运行。取帧间隔为 32–960 毫秒，送达预览的延迟为 0–512 毫秒，首次取帧时刻也会变化。

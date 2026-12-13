@@ -5,6 +5,31 @@
 
 namespace wsnip {
 
+Image::Image(const Image& other) {
+    *this = other;
+}
+
+Image& Image::operator=(const Image& other) {
+    if (this == &other) return *this;
+    const auto source = other.pixels();
+    pixels_.assign(source.begin(), source.end());
+    buffer_.reset();
+    width_ = other.width_;
+    height_ = other.height_;
+    return *this;
+}
+
+Image Image::from_buffer(int width, int height, size_t count, Buffer pixels) {
+    if (!pixels || width <= 0 || height <= 0 || static_cast<uint64_t>(width) * height != count)
+        throw std::invalid_argument("inconsistent image buffer");
+    if (count > max_pixels) throw std::length_error("image pixel budget exceeded");
+    Image image;
+    image.width_ = width;
+    image.height_ = height;
+    image.buffer_ = std::move(pixels);
+    return image;
+}
+
 Image::Image(int width, int height, uint32_t color) {
     if (width <= 0 || height <= 0) return;
     const auto count = static_cast<uint64_t>(width) * height;
@@ -96,7 +121,7 @@ void Image::flip_horizontal(std::stop_token stop) {
 }
 
 void Image::make_opaque() {
-    for (auto& pixel : pixels_) pixel |= 0xff000000;
+    for (auto& pixel : pixels()) pixel |= 0xff000000;
 }
 
 namespace {

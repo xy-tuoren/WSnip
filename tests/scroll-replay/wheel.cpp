@@ -63,7 +63,7 @@ void scroll(const Article& page, Delivery delivery, int end, bool detents) {
     }
     if (pilot.end() != AutoScrollEnd::Edge || source != end || displayed != end || confirmed <= last_input)
         throw std::runtime_error("End was not confirmed at the last visible position");
-    const auto output = stitch.finish();
+    const auto output = stitch.take_output();
     if (output.width() != page.crop.width() || output.height() != end + page.crop.height())
         throw std::runtime_error("Unexpected export dimensions");
     for (int y = 0; y < output.height(); ++y) {

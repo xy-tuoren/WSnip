@@ -74,9 +74,9 @@ struct Trial {
         std::printf("%d %d %d %d %lld ", step ? static_cast<int>(*step) : -1, pos, preview.output_size.y,
                     preview.has_gap ? 1 : 0, static_cast<long long>(us));
     }
-    void verify() const {
-        const auto image = stitch.finish();
+    void verify() {
         const auto size = stitch.output_size();
+        const auto image = stitch.take_output();
         if (image.empty() || image.height() != size.y || image.width() != size.x)
             throw std::runtime_error("Export and preview disagree");
         int checked = 0, changed = 0;
@@ -107,7 +107,7 @@ int replay() {
         std::putchar('\n');
         std::fflush(stdout);
     }
-    for (const auto& trial : trials) trial.verify();
+    for (auto& trial : trials) trial.verify();
     std::putchar('\n');
     return 0;
 }

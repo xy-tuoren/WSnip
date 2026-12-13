@@ -101,6 +101,9 @@ void shadow_below_fixed_header() {
             check(add(offset) == ScrollStep::Extended, "prepend a viewport past the faint toolbar shadow");
             verify(offset);
         }
+        auto consuming = stitch;
+        check(std::ranges::equal(consuming.take_output().pixels(), expected(0).pixels()),
+              "dropping reverse history leaves the repaired article intact");
         for (int offset : {14, 101, 110, 180, start}) {
             check(stitch.undo(), "undo a full viewport prepend");
             verify(offset);

@@ -59,6 +59,7 @@ add_library(wsnip_core STATIC
     src/core/scroll_illustration.cpp
     src/core/scroll_match.cpp
     src/core/scroll_motion.cpp
+    src/core/scroll_output.cpp
     src/core/scroll_overlays.cpp
     src/core/scroll_panels.cpp
     src/core/scroll_panel_background.cpp
@@ -111,6 +112,7 @@ add_library(wsnip_win STATIC
     src/win/launch_command.cpp
     src/win/local_dictionary.cpp
     src/win/long_shot_layout.cpp
+    src/win/scroll_export.cpp
     src/win/scroll_input_activity.cpp
     src/win/ocr_engine.cpp
     src/win/ocr_engine_options.cpp
@@ -282,6 +284,12 @@ if(BUILD_TESTING)
         target_link_options(WSnipScrollTests PRIVATE -static)
     endif()
     add_test(NAME WSnipScrollTests COMMAND WSnipScrollTests)
+    add_executable(WSnipScrollExportTests tests/scroll_export.cpp)
+    target_link_libraries(WSnipScrollExportTests PRIVATE wsnip_win psapi)
+    if(MINGW)
+        target_link_options(WSnipScrollExportTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipScrollExportTests COMMAND WSnipScrollExportTests)
     add_executable(WSnipScrollDesktopTests tests/scroll_desktop.cpp src/win/long_shot.cpp src/win/long_shot_guidance.cpp src/win/scroll_sampler.cpp)
     target_link_libraries(WSnipScrollDesktopTests PRIVATE wsnip_win)
     if(MINGW)
@@ -496,7 +504,7 @@ if(BUILD_TESTING)
     endforeach()
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipScrollDesktopTests WSnipRecordingTests WSnipRecordingAreaDesktopTests WSnipAudioCaptureTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipDiagnosticTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipScrollTests WSnipScrollExportTests WSnipScrollDesktopTests WSnipRecordingTests WSnipRecordingAreaDesktopTests WSnipAudioCaptureTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipDiagnosticTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

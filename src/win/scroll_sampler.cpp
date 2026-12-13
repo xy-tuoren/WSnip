@@ -1,4 +1,5 @@
 #include "win/scroll_sampler.hpp"
+#include "win/scroll_export.hpp"
 #include "win/desktop_duplication.hpp"
 
 #include <dwmapi.h>
@@ -420,7 +421,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         if (finishing && !qualifying_push()) {
             ScrollUpdate result;
             result.finished = true;
-            result.export_image = stitch.finish();
+            source.reset();
+            frame = {};
+            undo_frame = {};
+            result.export_image = export_scroll(stitch);
             publish(recipient, std::move(result));
             return;
         }

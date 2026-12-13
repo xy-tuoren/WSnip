@@ -18,6 +18,17 @@ struct ScrollPreview {
     bool has_gap{};
 };
 
+// Optional storage for one large export. A positive batch size opts in.
+// prepare() makes [first, end) rows (horizontal: columns) writable and
+// returns the base of the whole image. Only finish() transfers ownership.
+class ScrollOutputBuffer {
+public:
+    virtual ~ScrollOutputBuffer() = default;
+    virtual int begin(Point size, ScrollAxis axis) = 0;
+    virtual uint32_t* prepare(int first, int end) = 0;
+    virtual Image finish() = 0;
+};
+
 // A viewport coordinate system anchored at the first frame. Rows can be added at either end.
 // The caller serializes capture, ingest, and export. All dimensions use physical pixels.
 class ScrollStitcher {
@@ -57,6 +68,8 @@ public:
     Point output_size() const;
     ScrollPreview preview(int cross_pixels, int along_pixels) const;
     Image finish() const;
+    // Finish a session, releasing the original pixels as the output is assembled.
+    Image take_output(ScrollOutputBuffer* buffer = nullptr);
 
 private:
     using Frame = scroll_detail::Frame;
@@ -140,6 +153,7 @@ private:
     void retain_body_span();
     const uint32_t* body_row(int y) const;
     const uint32_t* output_row(int y) const;
+    template<class Copied> Image render(Copied copied, ScrollOutputBuffer* buffer) const;
     std::array<scroll_detail::ScrollPanels::Row, 2> output_panels(int y) const;
     void crop_body(int first, int end);
     static constexpr size_t undo_pixel_budget = 16 * 1024 * 1024;
