@@ -43,16 +43,14 @@ bool OcrWindow::create_translation() {
     result_label_ = create_child(L"STATIC", prefs_.label(L"译文服务", L"Result service"), label);
     result_services_ = create_child(L"COMBOBOX", L"", combo, Button::ResultService);
     translation_label_ = create_child(L"STATIC", prefs_.label(L"译文", L"Translation"), label);
-    translation_edit_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-                                     0, WS_EX_CLIENTEDGE);
+    translation_edit_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_BORDER);
     read_translation_ = create_child(L"BUTTON", prefs_.label(L"朗读译文", L"Read result"), WS_TABSTOP, Button::ReadTranslation);
     copy_translation_ = create_child(L"BUTTON", prefs_.label(L"复制译文", L"Copy translation"), WS_TABSTOP, Button::CopyTranslation);
     const auto comparison_service = prefs_.label(L"对照服务", L"Comparison service");
     comparison_label_ = create_child(L"STATIC", comparison_service, label);
     comparison_services_ = create_child(L"COMBOBOX", L"", combo, Button::ComparisonService);
     comparison_text_label_ = create_child(L"STATIC", prefs_.label(L"对照译文", L"Comparison text"), label);
-    comparison_edit_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-                                     0, WS_EX_CLIENTEDGE);
+    comparison_edit_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_BORDER);
     const auto controls = {&from_label_, &from_, &swap_languages_, &to_label_, &to_, &service_label_, &services_, &translate_,
                            &read_source_, &translation_settings_, &result_label_, &result_services_, &translation_label_,
                            &translation_edit_, &read_translation_, &copy_translation_, &comparison_label_,

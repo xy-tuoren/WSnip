@@ -38,6 +38,16 @@ private:
         GUID profile{};
         bool used_backup{};
     };
+    struct SessionCacheEntry {
+        GUID profile{};
+        TextTask task{TextTask::Translate};
+        PolishTone tone{PolishTone::Natural};
+        int from{};
+        int to{};
+        std::wstring style;
+        std::wstring source;
+        Response response;
+    };
     static constexpr UINT worker_done = WM_APP + 53;
     static constexpr UINT new_text = WM_APP + 54;
     static constexpr UINT speech_event = WM_APP + 66;
@@ -77,6 +87,8 @@ private:
     void rebuild_result_picker();
     void show_result(size_t index);
     void show_comparison(size_t index);
+    void render_visible_results();
+    bool restore_cached_service(GUID profile);
     void refresh_result_status();
     void start();
     void copy();
@@ -133,6 +145,7 @@ private:
     std::optional<DictionaryEntry> pending_dictionary_;
     bool pending_notified_{};
     std::vector<Response> responses_;
+    std::vector<SessionCacheEntry> session_cache_;
     size_t shown_response_{}, shown_comparison_{1};
     std::wstring selection_;
     std::optional<EditableSelection> pending_edit_, edit_target_;

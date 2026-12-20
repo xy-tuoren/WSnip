@@ -2,6 +2,7 @@
 #include "win/language_picker.hpp"
 
 #include "win/messages.hpp"
+#include "win/markdown_richedit.hpp"
 #include "win/translation_direction.hpp"
 #include "win/result_window_frame.hpp"
 #include "win/screen.hpp"
@@ -11,6 +12,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <oleacc.h>
+#include <richedit.h>
 
 namespace wsnip::win {
 namespace {
@@ -28,10 +30,6 @@ constexpr std::pair<const wchar_t*, const wchar_t*> task_labels[] = {
 
 void place(HWND window, int x, int y, int width, int height) {
     SetWindowPos(window, nullptr, x, y, std::max(1, width), std::max(1, height), SWP_NOACTIVATE | SWP_NOZORDER);
-}
-
-COLORREF rgb(D2D1_COLOR_F color) {
-    return RGB(static_cast<int>(color.r * 255), static_cast<int>(color.g * 255), static_cast<int>(color.b * 255));
 }
 } // namespace
 
@@ -109,14 +107,14 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     service_label_ = child(L"STATIC", prefs_.label(L"翻译服务", L"Translation service"), SS_CENTERIMAGE);
     services_ = child(L"COMBOBOX", L"", combo, ServicePicker);
     original_label_ = child(L"STATIC", prefs_.label(L"原文", L"Source text"), SS_CENTERIMAGE);
-    source_ = child(L"EDIT", L"", edit, 0, WS_EX_CLIENTEDGE);
+    source_ = child(L"EDIT", L"", edit | WS_BORDER, 0);
     merge_lines_ = child(L"BUTTON", prefs_.label(L"合并断行", L"Merge lines"), WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE, MergeLines);
     split_names_ = child(L"BUTTON", prefs_.label(L"拆分标识符", L"Split identifiers"), WS_TABSTOP, SplitNames);
     if (!merge_lines_ || !split_names_) return false;
     SendMessageW(merge_lines_, BM_SETCHECK, prefs_.merge_translation_line_breaks ? BST_CHECKED : BST_UNCHECKED, 0);
     read_source_ = child(L"BUTTON", prefs_.label(L"朗读原文", L"Read source"), WS_TABSTOP | WS_DISABLED, ReadSource);
     definition_label_ = child(L"STATIC", prefs_.label(L"词典释义", L"Definition"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
-    definition_ = child(L"EDIT", L"", edit | ES_READONLY, 0, WS_EX_CLIENTEDGE);
+    definition_ = child(L"EDIT", L"", edit | ES_READONLY | WS_BORDER, 0);
     read_word_ = child(L"BUTTON", prefs_.label(L"朗读词条", L"Read word"), WS_TABSTOP, ReadWord);
     hide_definition_ = child(L"BUTTON", prefs_.label(L"收起释义", L"Hide definition"), WS_TABSTOP, HideDefinition);
     if (!definition_label_ || !definition_ || !read_word_ || !hide_definition_) return false;
@@ -126,12 +124,13 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     ShowWindow(result_service_label_, SW_HIDE);
     ShowWindow(result_services_, SW_HIDE);
     translated_label_ = child(L"STATIC", prefs_.label(L"译文", L"Translation"), SS_CENTERIMAGE);
-    translated_ = child(L"EDIT", L"", edit | ES_READONLY, 0, WS_EX_CLIENTEDGE);
+    const auto* rich_class = result_richedit_class();
+    translated_ = child(rich_class, L"", edit | ES_READONLY | WS_BORDER, 0);
     read_result_ = child(L"BUTTON", prefs_.label(L"朗读译文", L"Read translation"), WS_TABSTOP | WS_DISABLED, ReadResult);
     comparison_service_label_ = child(L"STATIC", prefs_.label(L"对照服务", L"Comparison service"), SS_CENTERIMAGE);
     comparison_services_ = child(L"COMBOBOX", L"", combo, ComparisonPicker);
     comparison_label_ = child(L"STATIC", prefs_.label(L"对照译文", L"Comparison text"), SS_CENTERIMAGE);
-    comparison_ = child(L"EDIT", L"", edit | ES_READONLY, 0, WS_EX_CLIENTEDGE);
+    comparison_ = child(rich_class, L"", edit | ES_READONLY | WS_BORDER, 0);
     for (const auto comparison : {comparison_service_label_, comparison_services_, comparison_label_, comparison_}) ShowWindow(comparison, SW_HIDE);
     status_ = child(L"STATIC", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS);
     replace_ = child(L"BUTTON", prefs_.label(L"回填选区", L"Replace selection"), WS_TABSTOP | WS_DISABLED, Replace);
@@ -150,8 +149,12 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
         !read_source_ || !read_result_ || !result_services_ || !result_service_label_ || !status_ || !paste_ || !settings_ ||
         !comparison_service_label_ || !comparison_services_ || !comparison_label_ || !comparison_ || !translate_ || !copy_ || !close_) return false;
     SendMessageW(source_, EM_SETLIMITTEXT, translation_text_limit, 0);
-    SendMessageW(translated_, EM_SETLIMITTEXT, result_edit_limit, 0);
-    SendMessageW(comparison_, EM_SETLIMITTEXT, result_edit_limit, 0);
+    SendMessageW(translated_, is_result_richedit(translated_) ? EM_EXLIMITTEXT : EM_SETLIMITTEXT,
+                 is_result_richedit(translated_) ? 0 : result_edit_limit,
+                 is_result_richedit(translated_) ? result_edit_limit : 0);
+    SendMessageW(comparison_, is_result_richedit(comparison_) ? EM_EXLIMITTEXT : EM_SETLIMITTEXT,
+                 is_result_richedit(comparison_) ? 0 : result_edit_limit,
+                 is_result_richedit(comparison_) ? result_edit_limit : 0);
     if (!initialize_language_combo(from_, prefs_.chinese(), LanguageMenu::Source, 0) ||
         !initialize_language_combo(to_, prefs_.chinese(), LanguageMenu::Target, prefs_.translation_target_choice(), prefs_.translation_style)) return false;
     appearance();
@@ -300,7 +303,10 @@ void TranslateWindow::layout() {
             if (!compare && (GetFocus() == comparison_ || GetFocus() == comparison_services_)) SetFocus(result_services_);
             for (const auto control : {comparison_service_label_, comparison_services_, comparison_label_, comparison_})
                 ShowWindow(control, compare ? SW_SHOWNA : SW_HIDE);
-            SetWindowTextW(comparison_, compare ? responses_[shown_comparison_].text.c_str() : L"");
+            if (compare && shown_comparison_ < responses_.size()) {
+                render_markdown_to_edit(comparison_, responses_[shown_comparison_].text,
+                                        UiTheme::load(prefs_.appearance, prefs_.surface_style), dpi_);
+            } else SetWindowTextW(comparison_, L"");
         }
         if (!compare) {
             place(translated_, second, top, column, available);
@@ -436,12 +442,12 @@ void TranslateWindow::task_hint() {
 
 void TranslateWindow::appearance() {
     if (!close_) return;
-    const auto palette = Palette::load(prefs_.appearance);
-    const bool contrast = palette.contrast;
-    const BOOL dark = !contrast && dark_appearance(prefs_.appearance);
-    ink_ = rgb(palette.ink);
-    panel_color_ = rgb(palette.panel);
-    field_color_ = contrast ? GetSysColor(COLOR_WINDOW) : dark ? RGB(27, 32, 42) : RGB(255, 255, 255);
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const bool contrast = theme.contrast;
+    const BOOL dark = theme.dark ? TRUE : FALSE;
+    ink_ = contrast ? GetSysColor(COLOR_WINDOWTEXT) : to_colorref(theme.ink_primary);
+    panel_color_ = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.canvas_bg);
+    field_color_ = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.input_bg);
     if (panel_) DeleteObject(panel_);
     if (field_) DeleteObject(field_);
     panel_ = CreateSolidBrush(panel_color_);
@@ -463,6 +469,9 @@ void TranslateWindow::appearance() {
     for (const auto control : tone_buttons_)
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     editor_font_.apply(dpi_, {source_, translated_, comparison_, definition_});
+    style_result_richedit(translated_, theme, dpi_);
+    style_result_richedit(comparison_, theme, dpi_);
+    if (job_ != Job::Translation) render_visible_results();
     if (font_) DeleteObject(font_);
     font_ = font;
     InvalidateRect(window_, nullptr, TRUE);
@@ -477,6 +486,7 @@ void TranslateWindow::close() {
     if (closing_) return;
     remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
     closing_ = true;
+    session_cache_.clear();
     pin_.await_activation();
     stop_speech();
     ShowWindow(window_, SW_HIDE);
@@ -493,6 +503,12 @@ bool TranslateWindow::route(MSG& message) {
     if (const auto zoom = result_font_zoom(message)) {
         if (!editor_font_.adjust(*zoom, dpi_, {source_, translated_, comparison_, definition_}))
             status(L"无法更改字号。", L"Couldn't change the text size.");
+        else if (job_ != Job::Translation) {
+            const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+            style_result_richedit(translated_, theme, dpi_);
+            style_result_richedit(comparison_, theme, dpi_);
+            render_visible_results();
+        }
         return true;
     }
     if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && GetKeyState(VK_CONTROL) >= 0 &&
@@ -602,6 +618,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
                 chosen_service_ = entries[static_cast<size_t>(chosen)].connection.credential_scope;
             } else chosen_service_.reset();
             invalidate_result();
+            if (!choose_all_services_ && chosen_service_ && restore_cached_service(*chosen_service_)) return 0;
             task_hint();
             return 0;
         }

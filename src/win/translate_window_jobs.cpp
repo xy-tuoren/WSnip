@@ -1,5 +1,6 @@
 #include "win/translate_window.hpp"
 #include "win/language_picker.hpp"
+#include "win/markdown_richedit.hpp"
 
 #include "win/shelf_items.hpp"
 #include "win/translation_direction.hpp"
@@ -65,6 +66,39 @@ void TranslateWindow::rebuild_result_picker() {
     layout();
 }
 
+void TranslateWindow::render_visible_results() {
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    if (shown_response_ < responses_.size()) {
+        render_markdown_to_edit(translated_, responses_[shown_response_].text, theme, dpi_);
+    } else if (translated_) {
+        SetWindowTextW(translated_, L"");
+    }
+    if (comparison_visible_ && shown_comparison_ < responses_.size()) {
+        render_markdown_to_edit(comparison_, responses_[shown_comparison_].text, theme, dpi_);
+    }
+}
+
+bool TranslateWindow::restore_cached_service(GUID profile) {
+    const auto current_source = read_edit(source_);
+    if (current_source.find_first_not_of(L" \r\n\t") == current_source.npos) return false;
+    const int from = language_choice(from_);
+    const int to = language_choice(to_);
+    const std::wstring style(language_style(to_));
+    const auto it = std::ranges::find_if(session_cache_, [&](const SessionCacheEntry& entry) {
+        return IsEqualGUID(entry.profile, profile) && entry.task == task_ && entry.tone == tone_ &&
+               entry.from == from && entry.to == to && entry.style == style && entry.source == current_source;
+    });
+    if (it == session_cache_.end()) return false;
+    responses_.clear();
+    responses_.push_back(it->response);
+    shown_response_ = 0;
+    shown_comparison_ = 1;
+    rebuild_result_picker();
+    render_visible_results();
+    refresh_result_status();
+    return true;
+}
+
 void TranslateWindow::show_result(size_t index) {
     if (index >= responses_.size() || shown_response_ == index) return;
     if (speaking_ == SpeechPart::Result) stop_speech();
@@ -72,7 +106,7 @@ void TranslateWindow::show_result(size_t index) {
     shown_response_ = index;
     if (shown_comparison_ == index) show_comparison(previous);
     SendMessageW(result_services_, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
-    SetWindowTextW(translated_, responses_[index].text.c_str());
+    render_markdown_to_edit(translated_, responses_[index].text, UiTheme::load(prefs_.appearance, prefs_.surface_style), dpi_);
     refresh_result_status();
 }
 
@@ -80,7 +114,8 @@ void TranslateWindow::show_comparison(size_t index) {
     if (index >= responses_.size() || shown_comparison_ == index) return;
     shown_comparison_ = index;
     SendMessageW(comparison_services_, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
-    if (comparison_visible_) SetWindowTextW(comparison_, responses_[index].text.c_str());
+    if (comparison_visible_)
+        render_markdown_to_edit(comparison_, responses_[index].text, UiTheme::load(prefs_.appearance, prefs_.surface_style), dpi_);
 }
 
 void TranslateWindow::start() {
@@ -263,7 +298,8 @@ void TranslateWindow::drain() {
                 response.previous_cr = ch == L'\r';
             }
             if (edit) {
-                SendMessageW(edit, EM_SETSEL, response.text.size(), response.text.size());
+                const auto end = GetWindowTextLengthW(edit);
+                SendMessageW(edit, EM_SETSEL, end, end);
                 SendMessageW(edit, EM_SETREADONLY, FALSE, 0);
                 SendMessageW(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(normalized.c_str()));
                 SendMessageW(edit, EM_SETREADONLY, TRUE, 0);
@@ -290,6 +326,23 @@ void TranslateWindow::finished() {
         drain();
         drain_dictionary();
         remember_history();
+        if (!closing_) {
+            render_visible_results();
+            // Cache completed responses within this window session so switching services avoids redundant requests.
+            const auto current_source = read_edit(source_);
+            const int from = language_choice(from_);
+            const int to = language_choice(to_);
+            const std::wstring style(language_style(to_));
+            for (const auto& r : responses_) {
+                if (!r.result || r.result->status != TranslateStatus::Complete || r.text.empty()) continue;
+                std::erase_if(session_cache_, [&](const SessionCacheEntry& e) {
+                    return IsEqualGUID(e.profile, r.profile) && e.task == task_ && e.tone == tone_ &&
+                           e.from == from && e.to == to && e.style == style && e.source == current_source;
+                });
+                if (session_cache_.size() >= 64) session_cache_.erase(session_cache_.begin());
+                session_cache_.push_back({r.profile, task_, tone_, from, to, style, current_source, r});
+            }
+        }
         if (task_ == TextTask::Translate && record_source_language_ && !source_app_key_.empty()) {
             const bool any_ok = std::ranges::any_of(responses_, [](const Response& r) {
                 return r.result && r.result->status == TranslateStatus::Complete &&

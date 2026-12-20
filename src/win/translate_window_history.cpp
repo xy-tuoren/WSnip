@@ -84,7 +84,7 @@ void TranslateWindow::restore_history(const TranslationHistoryEntry& entry) {
     }
     shown_comparison_ = shown_response_ == 0 ? 1 : 0;
     rebuild_result_picker();
-    SetWindowTextW(translated_, responses_[shown_response_].text.c_str());
+    render_visible_results();
     refresh_result_status();
     status(L"已载入翻译历史", L"Loaded from translation history");
 }

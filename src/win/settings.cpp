@@ -6,6 +6,7 @@
 #include "win/messages.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/ocr_service_settings.hpp"
+#include "win/quick_tips.hpp"
 #include "win/selection_action_settings.hpp"
 #include "win/preferences_file.hpp"
 #include "win/release_check.hpp"
@@ -461,12 +462,13 @@ void Settings::build(bool keep_draft) {
     }
     SecureZeroMemory(key, sizeof(key));
     if (selected_tab_ == 0) {
-        button(UpdateSettings, L"检查更新…", L"Check for updates…", {22, 497, 170, 526});
-        button(ImportSettings, L"导入设置…", L"Import settings…", {204, 497, 335, 526});
-        button(ExportSettings, L"导出设置…", L"Export settings…", {344, 497, 475, 526});
-        button(DiagnosticSettings, L"诊断报告…", L"Diagnostic report…", {484, 497, 627, 526});
+        button(QuickTipsId, L"使用提示", L"Quick tips", {22, 497, 114, 526});
+        button(UpdateSettings, L"检查更新…", L"Updates…", {122, 497, 232, 526});
+        button(ImportSettings, L"导入设置…", L"Import…", {240, 497, 352, 526});
+        button(ExportSettings, L"导出设置…", L"Export…", {360, 497, 472, 526});
+        button(DiagnosticSettings, L"诊断报告…", L"Diagnostics…", {480, 497, 616, 526});
     }
-    button(CloseId, L"关闭", L"Close", {638, 497, 727, 526});
+    button(CloseId, L"关闭", L"Close", {624, 497, 727, 526});
     building_ = false;
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -476,20 +478,33 @@ void Settings::paint() {
     BeginPaint(hwnd_, &state);
     if (surface_.open(graphics_, hwnd_, {}, false)) {
         auto& target = *surface_.target.Get();
-        const auto& palette = colors_;
+        const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+        const float scale = dpi_ / 96.0f;
         target.BeginDraw();
+        target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         target.SetTransform(D2D1::Matrix3x2F::Translation(-static_cast<float>(offset_.x), -static_cast<float>(offset_.y)));
-        target.Clear(palette.panel);
+        target.Clear(theme.canvas_bg);
         Painter pen(target, graphics_);
-        pen.text({units(22), units(19)}, L"WSnip", static_cast<float>(units(22)), palette.ink, true);
-        const Rect version{units(94), units(21), units(150), units(44)};
-        pen.round(version, static_cast<float>(units(6)), palette.hover);
-        pen.centered(version, L"v" + std::wstring(installed_release_version()), static_cast<float>(units(11)), palette.muted, true);
+
+        // Modern brand header with rounded icon mark, version pill, and auto-save badge.
+        const Rect logo{units(22), units(17), units(48), units(43)};
+        paint_primary_cta(pen, logo, 7.0f * scale, theme, false, false, scale);
+        pen.centered(logo, L"W", 14.0f * scale, theme.on_accent, true);
+        pen.text({units(56), units(17)}, L"WSnip", static_cast<float>(units(21)), theme.ink_primary, true);
+        const Rect version{units(126), units(20), units(186), units(42)};
+        paint_badge_pill(pen, version, L"v" + std::wstring(installed_release_version()), 11.0f * scale, theme, false, scale);
         if (selected_tab_ < 3) {
-            pen.centered({units(578), units(18), units(728), units(46)},
-                         prefs_.label(L"设置自动保存", L"Saves automatically"), static_cast<float>(units(13)), palette.muted);
+            const Rect auto_pill{units(574), units(19), units(728), units(43)};
+            paint_badge_pill(pen, auto_pill, prefs_.label(L"设置自动保存", L"Saves automatically"), 11.5f * scale, theme, false, scale);
         }
-        if (selected_tab_ != 2) pen.line({units(18), units(488)}, {units(728), units(488)}, palette.edge);
+
+        // Elevated rounded surface card wrapping the active settings page content.
+        const Rect card{units(18), units(98), units(732), units(486)};
+        paint_surface_card(pen, card, 10.0f * scale, theme, scale);
+        if (selected_tab_ == 0 && !theme.contrast) {
+            pen.line({units(34), units(219)}, {units(716), units(219)}, theme.divider, 1.0f);
+            pen.line({units(34), units(418)}, {units(716), units(418)}, theme.divider, 1.0f);
+        }
         if (FAILED(target.EndDraw())) surface_.reset();
     }
     EndPaint(hwnd_, &state);
@@ -560,6 +575,12 @@ void Settings::command(int id, WORD notice, HWND control) {
     }
     if (notice == BN_CLICKED && (id == ImportSettings || id == ExportSettings)) {
         transfer_preferences(id == ExportSettings);
+        return;
+    }
+    if (notice == BN_CLICKED && id == QuickTipsId) {
+        prefs_.has_seen_quick_tips = true;
+        prefs_.save();
+        show_quick_tips(hwnd_, prefs_);
         return;
     }
     if (notice == BN_CLICKED && id == UpdateSettings) {

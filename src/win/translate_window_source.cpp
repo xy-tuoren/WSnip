@@ -21,6 +21,7 @@ std::wstring edit_line_endings(std::wstring_view text) {
 } // namespace
 
 void TranslateWindow::source_changed() {
+    session_cache_.clear();
     stop_speech();
     hide_definition();
     invalidate_result();

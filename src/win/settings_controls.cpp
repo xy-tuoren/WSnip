@@ -51,8 +51,13 @@ struct ControlDC {
     }
 };
 
-D2D1_COLOR_F field_background(const Palette& palette) {
-    return palette.panel.r < 0.5f ? color(0xff323946) : color(0xffffffff);
+D2D1_COLOR_F field_background(const UiTheme& theme) {
+    return theme.input_bg;
+}
+
+bool is_footer_control(int id) {
+    return id == QuickTipsId || id == UpdateSettings || id == ImportSettings ||
+           id == ExportSettings || id == DiagnosticSettings || id == CloseId;
 }
 
 bool show_focus(HWND control) {
@@ -62,9 +67,11 @@ bool show_focus(HWND control) {
 } // namespace
 
 LRESULT Settings::control_colors(HWND control, HDC dc, bool input) const {
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     // Read-only edits ask for the static brush too.
-    const auto background = (input || class_is(control, WC_EDITW)) ? field_background(colors_) : colors_.panel;
-    SetTextColor(dc, rgb(IsWindowEnabled(control) ? colors_.ink : colors_.muted));
+    const bool is_edit = input || class_is(control, WC_EDITW);
+    const auto background = is_edit ? field_background(theme) : theme.card_bg;
+    SetTextColor(dc, rgb(IsWindowEnabled(control) ? theme.ink_primary : theme.ink_muted));
     SetBkColor(dc, rgb(background));
     SetDCBrushColor(dc, rgb(background));
     return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
@@ -75,28 +82,30 @@ bool Settings::draw_button(HWND control, HDC dc, UINT state) const {
     const auto type = GetWindowLongPtrW(control, GWL_STYLE) & BS_TYPEMASK;
     if (type != BS_AUTOCHECKBOX && type != BS_PUSHBUTTON && type != BS_DEFPUSHBUTTON) return false;
 
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     const bool disabled = (state & CDIS_DISABLED) || !IsWindowEnabled(control);
     const bool hot = !disabled && (state & CDIS_HOT);
     const bool pressed = !disabled && (state & CDIS_SELECTED);
     const bool focus = show_focus(control);
-    const auto& p = colors_;
-    const auto ink = disabled ? p.muted : p.ink;
+    const auto id = GetDlgCtrlID(control);
+    const auto surface_bg = is_footer_control(id) ? theme.canvas_bg : theme.card_bg;
+    const auto ink = disabled ? theme.ink_muted : theme.ink_primary;
     wchar_t label[256]{};
     GetWindowTextW(control, label, static_cast<int>(std::size(label)));
     RECT r{};
     GetClientRect(control, &r);
     ControlDC view(dc, font_);
-    view.fill(r, p.panel);
+    view.fill(r, surface_bg);
     if (type == BS_AUTOCHECKBOX) {
         const bool on = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
         const int size = units(16);
         const LONG top = (r.bottom - size) / 2;
         const RECT box{0, top, size, top + size};
-        view.box(box, units(4), on ? (disabled ? p.muted : p.blue_fill) :
-                 (pressed || hot ? p.selected : field_background(p)),
-                 on || hot || focus ? p.blue : p.muted);
+        view.box(box, units(5), on ? (disabled ? theme.ink_muted : theme.accent) :
+                 (pressed || hot ? theme.control_hover : theme.input_bg),
+                 on || hot || focus ? theme.accent : theme.border_strong);
         if (on) view.stroke({units(3), top + units(8)}, {units(7), top + units(12)}, {units(13), top + units(5)},
-                            units(2), p.on_blue);
+                            units(2), theme.on_accent);
         r.left = units(22);
         view.text(r, label, ink);
         if (focus) {
@@ -108,12 +117,12 @@ bool Settings::draw_button(HWND control, HDC dc, UINT state) const {
             DrawFocusRect(dc, &r);
         }
     } else {
-        const auto id = GetDlgCtrlID(control);
         const bool primary = !disabled && (id == CloseId || id == SaveTranslation);
-        const auto fill = primary ? (pressed ? p.blue : p.blue_fill) :
-                          disabled ? p.panel : pressed ? p.selected : hot ? p.hover : field_background(p);
-        const auto text = primary ? (pressed ? p.panel : p.on_blue) : ink;
-        view.box(r, units(5), fill, focus || hot ? p.blue : primary ? fill : p.edge);
+        const auto fill = primary ? (pressed ? theme.accent_bottom : theme.accent_top) :
+                          disabled ? surface_bg : pressed ? theme.active_soft_fill : hot ? theme.control_hover : theme.control_bg;
+        const auto text = primary ? theme.on_accent : ink;
+        const auto border = focus || hot ? theme.accent : primary ? fill : theme.border_strong;
+        view.box(r, units(6), fill, border);
         view.text(r, label, text, DT_CENTER);
         if (focus) {
             InflateRect(&r, -units(3), -units(3));
@@ -124,12 +133,14 @@ bool Settings::draw_button(HWND control, HDC dc, UINT state) const {
 }
 
 void Settings::draw_navigation(HWND control, HDC dc) const {
-    const auto& p = colors_;
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     RECT area{};
     GetClientRect(control, &area);
     ControlDC view(dc, font_);
-    view.fill(area, p.panel);
-    view.fill({0, area.bottom - 1, area.right, area.bottom}, p.edge);
+    view.fill(area, theme.canvas_bg);
+    // MSnip-inspired segmented pill track hosting the four native tabs.
+    RECT track{0, units(2), area.right, area.bottom - units(2)};
+    view.box(track, units(8), theme.seg_track_bg, theme.border_hairline);
     const int selected = TabCtrl_GetCurSel(control);
     for (int i = 0; i < TabCtrl_GetItemCount(control); ++i) {
         RECT r{};
@@ -139,44 +150,50 @@ void Settings::draw_navigation(HWND control, HDC dc) const {
         item.pszText = label;
         item.cchTextMax = static_cast<int>(std::size(label));
         if (!TabCtrl_GetItemRect(control, i, &r) || !TabCtrl_GetItem(control, i, &item)) continue;
-        r.top = 0;
-        r.bottom = area.bottom - units(4);
-        view.text(r, label, i == selected ? p.blue : p.ink, DT_CENTER);
-        if (i != selected) continue;
-        view.fill({r.left + units(10), area.bottom - units(3), r.right - units(10), area.bottom}, p.blue);
-        if (show_focus(control)) {
-            InflateRect(&r, -units(10), -units(3));
-            DrawFocusRect(dc, &r);
+        r.top = track.top + units(3);
+        r.bottom = track.bottom - units(3);
+        if (i == selected) {
+            RECT pill{r.left + units(3), r.top, r.right - units(3), r.bottom};
+            view.box(pill, units(6), theme.seg_active_bg, theme.border_strong);
+            view.text(pill, label, theme.accent, DT_CENTER);
+            if (show_focus(control)) {
+                InflateRect(&pill, -units(4), -units(3));
+                DrawFocusRect(dc, &pill);
+            }
+        } else {
+            view.text(r, label, theme.ink_secondary, DT_CENTER);
         }
     }
 }
 
 void Settings::draw_option(HWND control, HDC dc) const {
-    const auto& p = colors_;
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     RECT r{};
     GetClientRect(control, &r);
     ControlDC view(dc, font_);
-    view.fill(r, p.panel);
+    view.fill(r, theme.card_bg);
     const bool enabled = IsWindowEnabled(control) != FALSE;
     const bool open = SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0) != 0;
     const bool editable = (GetWindowLongPtrW(control, GWL_STYLE) & CBS_DROPDOWNLIST) == CBS_DROPDOWN;
     const bool focus = GetFocus() == control || (editable && IsChild(control, GetFocus()));
-    view.box(r, units(4), open ? p.selected : enabled ? field_background(p) : p.panel, focus ? p.blue : p.edge);
-    if (focus) view.fill({units(4), r.bottom - units(2), r.right - units(4), r.bottom}, p.blue);
+    view.box(r, units(6), open ? theme.active_soft_fill : enabled ? theme.input_bg : theme.card_bg,
+             focus ? theme.accent : theme.border_strong);
+    if (focus) view.fill({units(6), r.bottom - units(2), r.right - units(6), r.bottom}, theme.accent);
     const LONG x = r.right - units(12), y = r.bottom / 2;
-    view.stroke({x - units(4), y - units(2)}, {x, y + units(2)}, {x + units(4), y - units(2)}, units(1), p.muted);
+    view.stroke({x - units(4), y - units(2)}, {x, y + units(2)}, {x + units(4), y - units(2)}, units(1), theme.ink_muted);
     if (editable) return; // The combo's edit child paints its selection and caret.
     wchar_t label[512]{};
     GetWindowTextW(control, label, static_cast<int>(std::size(label)));
     r.left += units(8);
     r.right -= units(23);
-    view.text(r, label, enabled ? p.ink : p.muted);
+    view.text(r, label, enabled ? theme.ink_primary : theme.ink_muted);
 }
 
 void Settings::draw_field_frame(HWND control) const {
     const auto dc = GetWindowDC(control);
     if (!dc) return;
     {
+        const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
         RECT frame{}, client{};
         GetWindowRect(control, &frame);
         GetClientRect(control, &client);
@@ -185,10 +202,10 @@ void Settings::draw_field_frame(HWND control) const {
         OffsetRect(&frame, -frame.left, -frame.top);
         ControlDC view(dc, font_);
         ExcludeClipRect(dc, client.left, client.top, client.right, client.bottom);
-        view.fill(frame, colors_.panel);
-        view.box(frame, units(4), field_background(colors_), GetFocus() == control ? colors_.blue : colors_.edge);
+        view.fill(frame, theme.card_bg);
+        view.box(frame, units(6), theme.input_bg, GetFocus() == control ? theme.accent : theme.border_strong);
         if (GetFocus() == control)
-            view.fill({units(4), frame.bottom - units(2), frame.right - units(4), frame.bottom}, colors_.blue);
+            view.fill({units(6), frame.bottom - units(2), frame.right - units(6), frame.bottom}, theme.accent);
     }
     ReleaseDC(control, dc);
 }
@@ -219,12 +236,13 @@ LRESULT CALLBACK Settings::paint_control(HWND window, UINT msg, WPARAM wp, LPARA
     const auto dc = msg == WM_PAINT ? BeginPaint(window, &state) : reinterpret_cast<HDC>(wp);
     if (dc) {
         if (edit) {
+            const auto theme = UiTheme::load(owner.prefs_.appearance, owner.prefs_.surface_style);
             ControlDC view(dc, owner.font_);
             RECT r{};
             GetClientRect(window, &r);
-            view.fill(r, field_background(owner.colors_));
+            view.fill(r, field_background(theme));
             r.left += owner.units(5);
-            view.text(r, hint, owner.colors_.muted);
+            view.text(r, hint, theme.ink_muted);
         } else if (GetDlgCtrlID(window) == Tabs) {
             owner.draw_navigation(window, dc);
         } else if (class_is(window, HOTKEY_CLASSW)) {

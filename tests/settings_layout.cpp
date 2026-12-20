@@ -175,6 +175,7 @@ void settings_presentation(bool chinese) {
     check(settings.open(2), "Open OCR and translation page");
     check(GetDlgItem(window, CustomizeSelectionActionsId) != nullptr, "Expose the selection action bar customize button");
     check(settings.open(0), "Return to the general page");
+    check(GetDlgItem(window, QuickTipsId) != nullptr, "Expose the Quick tips button in General footer");
     const auto surface = GetDlgItem(window, SurfaceStyleId);
     check(surface && SendMessageW(surface, CB_GETCOUNT, 0, 0) == 3 && SendMessageW(surface, CB_GETCURSEL, 0, 0) == 0,
           "Expose Classic/Frosted/Glass surface styles in General settings");

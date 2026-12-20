@@ -96,6 +96,7 @@ add_library(wsnip_win STATIC
     src/win/control_probe.cpp
     src/win/graphics.cpp
     src/win/graphics_capture.cpp
+    src/win/markdown_richedit.cpp
     src/win/ui_theme.cpp
     src/win/hdr_screen.cpp
     src/win/hdr_recording_capture.cpp
@@ -198,6 +199,7 @@ set(wsnip_settings_sources
     src/win/formula_settings.cpp
     src/win/model_picker.cpp
     src/win/ocr_service_settings.cpp
+    src/win/quick_tips.cpp
     src/win/selection_action_settings.cpp
     src/win/settings.cpp
     src/win/settings_canvas_shortcuts.cpp

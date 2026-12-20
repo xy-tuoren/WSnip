@@ -159,7 +159,7 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
 
 ## 0.2.0 文本任务
 
-对照 MSnip 的 `TranslationTaskModels.swift` 和 `TextTranslateActions.swift`。WSnip 在润色时用风格按钮替换源语言和互换按钮，保留右侧输出语言。切换任务沿用底部按钮或 `Ctrl+Enter` 执行。有原文时更换风格会重新请求，回看历史不会发送原文。纠错先给原文语种的修订稿，再说明修改。解释按术语、复杂句和代码报错分别组织内容。结果仍用原生纯文本框，未引入麦截的 Markdown 富文本排版。
+对照 MSnip 的 `TranslationTaskModels.swift` 和 `TextTranslateActions.swift`。WSnip 在润色时用风格按钮替换源语言和互换按钮，保留右侧输出语言。切换任务沿用底部按钮或 `Ctrl+Enter` 执行。有原文时更换风格会重新请求，回看历史不会发送原文。纠错先给原文语种的修订稿，再说明修改。解释按术语、复杂句和代码报错分别组织内容。结果区已采用 `Msftedit.dll` RichEdit 渲染流式安全 Markdown 富文本（标题、粗体、项目符号与等宽代码），普通纯文本逐字保留。
 
 | 检查 | 当前结果 |
 | --- | --- |
@@ -186,6 +186,10 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
 - **Milestone 4（Pro 级暗房大图预览与现代暂存架升级）**：对照 MSnip `116c71a`、`68cc1dd`、`6a3e8e4`：
   - `HistoryPreview` 升级为暗房画布预览窗：支持透明棋盘格底纹、滚轮/快捷键/双击缩放与拖拽平移、右上角半透明缩放比例 HUD 胶囊、置顶切换、一键贴图（`P`）、一键进标注编辑（`E`）、快存/另存（`Ctrl+S` / `Shift+点击`）、OCR（`T`/`O`）与现代 Direct2D 胶囊按钮，并保留全部图上实况划词交互。
   - `Shelf` 移除旧边框并应用 Win11 浮层圆角与质感、Direct2D 胶囊操作栏、`NM_CUSTOMDRAW` 圆角卡片描边与多选顺序蓝底序号角标，支持 `Space` / 右键打开大图预览；`CollageViewer` 同步接入暗房画布与缩放 HUD 胶囊。
+- **Milestone 5（卡片化设置中心、使用提示欢迎窗与 Markdown 富文本译窗）**：对照 MSnip `f3e5358`、`68cc1dd`、`7ce844c`、`2de2864`：
+  - 新增零常驻「使用提示」卡片欢迎窗（`src/win/quick_tips.*`）：7 条中英双语核心技巧配独立色调矢量徽标与强调按钮，首次打开设置自动呈现一次（`hasSeenQuickTips` 本机持久化），并在「设置 › 通用」页脚提供「使用提示」按钮随时重看，关窗即释放全部图形资源。
+  - 设置中心升级为圆角卡片与分段胶囊导航栏（`Settings::paint()` 与 `settings_controls.cpp` 统一接入 `UiTheme` / `SurfaceStyle` 卡片表面、分段标签轨道与强调胶囊按钮），保留全部原生辅助功能与高对比度系统回退。
+  - 文本翻译结果区与对照区升级为 `MSFTEDIT_CLASS`（`Msftedit.dll` RichEdit）并接入流式安全 Markdown 解析器（`src/win/markdown_richedit.*`）：普通纯文本逐字保留，含标题、粗体、项目符号、行内代码或代码块的模型回答自动渲染富文本层级与等宽代码样式，联动 `Ctrl+=`/`-`/`0` 字号缩放及明暗/高对比度配色；新增会话内多引擎缓存（切换服务复用当前原文已完成结果，改字或关窗自动清空）；识字与翻译窗口移除旧式 3D 凹边改用扁平现代边框。
 
 ## 便携版实测
 

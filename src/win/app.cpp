@@ -16,6 +16,7 @@
 #include "win/overlay.hpp"
 #include "win/pin.hpp"
 #include "win/quick_preview.hpp"
+#include "win/quick_tips.hpp"
 #include "win/recording_process.hpp"
 #include "win/recording_status.hpp"
 #include "win/recording_thumbnail.hpp"
@@ -1067,7 +1068,12 @@ void App::open_settings(int tab, bool above_results) {
             [this](Preferences draft) { return apply_preferences(host_, shortcut_base, registered_, prefs_, std::move(draft)); },
             [this] { register_missing_hotkeys(host_, shortcut_base, prefs_.hotkeys, registered_); });
     }
-    if (!settings_->open(tab, above_results)) settings_.reset();
+    if (!settings_->open(tab, above_results)) { settings_.reset(); return; }
+    if (!prefs_.has_seen_quick_tips && !above_results && settings_->window()) {
+        prefs_.has_seen_quick_tips = true;
+        prefs_.save();
+        show_quick_tips(settings_->window(), prefs_);
+    }
 }
 
 void App::finish_overlay() {

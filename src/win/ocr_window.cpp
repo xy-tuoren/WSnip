@@ -140,7 +140,7 @@ bool OcrWindow::create(Point anchor) {
     if (formula) {
         formula_label_ = create_child(L"STATIC", prefs_.label(L"公式预览", L"Formula preview"), SS_CENTERIMAGE);
         formula_preview_ = create_child(L"STATIC", prefs_.label(L"公式预览 · 方向键滚动", L"Formula preview · arrow keys scroll"),
-            SS_NOTIFY | WS_TABSTOP | WS_HSCROLL | WS_VSCROLL, 0, WS_EX_CLIENTEDGE);
+            SS_NOTIFY | WS_TABSTOP | WS_HSCROLL | WS_VSCROLL | WS_BORDER);
     } else {
         recognize_formula_ = create_child(L"BUTTON", L"LaTeX…", WS_TABSTOP, Button::RecognizeFormula);
         merge_paragraphs_ = create_child(L"BUTTON", prefs_.label(L"合并段落", L"Merge paragraphs"),
@@ -150,8 +150,8 @@ bool OcrWindow::create(Point anchor) {
     }
     text_label_ = create_child(L"STATIC", formula ? prefs_.label(L"LaTeX 源码", L"LaTeX source")
                                          : prefs_.label(L"识字结果", L"Source text"), SS_CENTERIMAGE);
-    text_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
-                         (formula ? 0 : ES_WANTRETURN), 0, WS_EX_CLIENTEDGE);
+    text_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_BORDER |
+                         (formula ? 0 : ES_WANTRETURN));
     if (formula) {
         SendMessageW(text_, EM_SETLIMITTEXT, formula_character_limit, 0);
         formula_format_label_ = create_child(L"STATIC", prefs_.label(L"复制格式", L"Copy format"), SS_CENTERIMAGE);
@@ -280,12 +280,14 @@ void OcrWindow::review_from(OcrWindow& compact) {
 
 void OcrWindow::appearance() {
     palette_ = Palette::load(prefs_.appearance);
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     if (background_) DeleteObject(background_);
     if (field_) DeleteObject(field_);
-    background_ = CreateSolidBrush(rgb(palette_.panel));
-    const bool contrast = palette_.contrast;
-    const BOOL dark = !contrast && dark_appearance(prefs_.appearance);
-    const auto field = contrast ? GetSysColor(COLOR_WINDOW) : dark ? RGB(27, 32, 42) : RGB(255, 255, 255);
+    const bool contrast = theme.contrast;
+    const BOOL dark = theme.dark ? TRUE : FALSE;
+    const auto bg = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.canvas_bg);
+    const auto field = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.input_bg);
+    background_ = CreateSolidBrush(bg);
     field_ = CreateSolidBrush(field);
     apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
     SendMessageW(dark_appearance_, BM_SETCHECK, dark ? BST_CHECKED : BST_UNCHECKED, 0);
