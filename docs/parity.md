@@ -1,6 +1,6 @@
 # 麦截功能对照
 
-基准为 `MSnip` 的 `a7106178ef10c81ac31d1fa3a41fa30162b4fd95`、中文 README、各功能的源码和操作实录。WSnip 以相同的用户操作和输出为验收标准。平台专属的权限、热键和系统集成按 Windows 的交互实现。历史数量与轻提示设置另对照 `00d99a9`，逐段原位翻译对照 `843eda8`。0.2.0 的文本任务另对照 MSnip 1.5.1（`2006fab`），持续同步（Milestone 1–5）对照至 MSnip `72da49d`。
+基准为 `MSnip` 的 `a7106178ef10c81ac31d1fa3a41fa30162b4fd95`、中文 README、各功能的源码和操作实录。WSnip 以相同的用户操作和输出为验收标准。平台专属的权限、热键和系统集成按 Windows 的交互实现。历史数量与轻提示设置另对照 `00d99a9`，逐段原位翻译对照 `843eda8`。0.2.0 的文本任务另对照 MSnip 1.5.1（`2006fab`），持续同步（Milestone 1–6）对照至 MSnip `72da49d`。
 
 | 功能 | 当前实现与缺口 | 对照验收 |
 | --- | --- | --- |
@@ -163,9 +163,9 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
 
 | 检查 | 当前结果 |
 | --- | --- |
-| 核心自动测试 | macOS ARM64 用 Clang + ASan/UBSan 运行 `WSnipTextTaskTests`、`WSnipSelectionActionBarTests`、`WSnipMarkdownRunsTests` 全部通过；Windows x64 与 ARM64 CI 上 26/26 项非桌面 CTest 全部通过，覆盖文本任务三档风格、按应用反译记忆、9 项划词动作条解析与安全校验、流式安全 Markdown 解析与偏好迁移。 |
-| Windows 构建和 CI | 提交 `6c035d8` 的 GitHub Actions [Windows 双架构构建](https://github.com/xy-tuoren/WSnip/actions/runs/50619511772)（x64 便携包 2.18 MiB、ARM64 便携包 2.03 MiB，`/W4` 零警告，含大长图与大 PNG 峰值内存基准）与[离线翻译双架构验证](https://github.com/xy-tuoren/WSnip/actions/runs/50621769576)（x64 / ARM64 安装真实 Argos 模型）全部通过。 |
-| 交互与桌面实测 | 提交 `6c035d8` 在 GitHub Actions [Windows 11 ARM64 前台桌面矩阵](https://github.com/xy-tuoren/WSnip/actions/runs/50619512762)通过 40/41 项（含 `WSnipTextFormatDesktopTests`、`WSnipLiveTextTests`、`WSnipCaptureStartupDesktopTests`、`WSnipPinViewDesktopTests`、`WSnipCollageViewerDesktopTests`、`WSnipOcrReviewTests` 等本次同步覆盖的全部测试；另 1 项失败为同步前基线 `54924fa` 引入的 `WSnipDelayedScanDesktopTests`）。[Windows 11 ARM64 托盘占用实测](https://github.com/xy-tuoren/WSnip/actions/runs/50620828748)通过。物理多屏混合 DPI、原生 HDR 屏、Narrator 旁白与真实云服务账号待实体机验收。 |
+| 核心自动测试 | macOS ARM64 用 Clang + ASan/UBSan 运行 `WSnipTextTaskTests`、`WSnipSelectionActionBarTests`、`WSnipMarkdownRunsTests`、`WSnipParityCoreWaveTests` 全部通过；Windows x64 与 ARM64 CI 上 27/27 项非桌面 CTest 全部通过，覆盖文本任务三档风格、按应用反译记忆、9 项划词动作条与相对路径/行号跳转、流式安全 Markdown、截图美化衬底、吸附阻尼弹簧、双击热键与偏好迁移。 |
+| Windows 构建和 CI | 提交 `6e914c1` 的 GitHub Actions [Windows 双架构构建](https://github.com/xy-tuoren/WSnip/actions/runs/50636466999)（x64 便携包 2.21 MiB、ARM64 便携包 2.06 MiB，`/W4` 零警告，含大长图与大 PNG 峰值内存基准）与[离线翻译双架构验证](https://github.com/xy-tuoren/WSnip/actions/runs/50638010794)（x64 / ARM64 安装真实 Argos 模型）全部通过。 |
+| 交互与桌面实测 | 提交 `6e914c1` 在 GitHub Actions [Windows 11 ARM64 前台桌面矩阵](https://github.com/xy-tuoren/WSnip/actions/runs/50636468947) **41/41 项全部通过**（含本次修复的 `WSnipDelayedScanDesktopTests` 以及 `WSnipTextFormatDesktopTests`、`WSnipLiveTextTests`、`WSnipCaptureStartupDesktopTests`、`WSnipPinViewDesktopTests`、`WSnipCollageViewerDesktopTests`、`WSnipOcrReviewTests` 等全部桌面回归）。[Windows 11 ARM64 托盘占用实测](https://github.com/xy-tuoren/WSnip/actions/runs/50637976408)通过。物理多屏混合 DPI、原生 HDR 屏、Narrator 旁白与真实云服务账号待实体机验收。 |
 
 ## MSnip 1.5.1+ 持续同步记录
 
@@ -190,20 +190,27 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
   - 新增零常驻「使用提示」卡片欢迎窗（`src/win/quick_tips.*`）：7 条中英双语核心技巧配独立色调矢量徽标与强调按钮，首次打开设置自动呈现一次（`hasSeenQuickTips` 本机持久化），并在「设置 › 通用」页脚提供「使用提示」按钮随时重看，关窗即释放全部图形资源。
   - 设置中心升级为圆角卡片与分段胶囊导航栏（`Settings::paint()` 与 `settings_controls.cpp` 统一接入 `UiTheme` / `SurfaceStyle` 卡片表面、分段标签轨道与强调胶囊按钮），保留全部原生辅助功能与高对比度系统回退。
   - 文本翻译结果区与对照区升级为 `MSFTEDIT_CLASS`（`Msftedit.dll` RichEdit）并接入流式安全 Markdown 解析器（`src/win/markdown_richedit.*`）：普通纯文本逐字保留，含标题、粗体、项目符号、行内代码或代码块的模型回答自动渲染富文本层级与等宽代码样式，联动 `Ctrl+=`/`-`/`0` 字号缩放及明暗/高对比度配色；新增会话内多引擎缓存（切换服务复用当前原文已完成结果，改字或关窗自动清空）；识字与翻译窗口移除旧式 3D 凹边改用扁平现代边框。
+- **Milestone 6（全量补齐波次：截图美化衬底、吸附阻尼弹簧、内嵌原位预览编辑、相对路径跳行号、双击热键、多引擎排序、双音轨分轨与首选语音）**：对照 MSnip 剩余 7 项功能与样式差距全面收口：
+  - **截图一键美化衬底（Backdrop Beautifier）**：新增 `src/core/backdrop_beautifier.*`（6 种预设：无 / 极光海 / 暖日落 / 翡翠雾 / 净白影棚 / 暗夜碳纤维；4 种画幅：自动 / 16:9 / 4:3 / 1:1；对角渐变底布 + 双层柔影 + 圆角卡片 + 玻璃高光边缘）；在截图侧栏接入美化按钮（单击/滚轮循环、`Alt+单击` 复位、右键或 `Shift+F10` 切换预设与画幅），覆盖层实时呈现衬底光晕预览，普通复制/导出与独立窗口捕获均输出全分辨率美化图。
+  - **吸附选区临界阻尼弹簧（SnapGlide）**：新增 `src/core/snap_glide.*`（2 阶临界阻尼弹簧，零过冲、C¹ 连续速度、兼容负虚拟桌面坐标）并接入 `Overlay` 按需 8 ms 定时器（静止或退出即停，尊重系统关闭动画与高对比度设置，命中与尺寸标签始终使用精确目标矩形）。
+  - **暗房预览窗统一原位内嵌编辑**：在 `HistoryPreview` 内直接嵌入轻量标注编辑子窗（与 `CollageStudio` 共用 `InlineEditor`），保持同窗缩放/平移视口，区分「应用」与「复制」，支持旋转/翻转重入与 `Ctrl+Shift+C` 复制并关闭，暂存架菜单同步更新为「预览与标注…」。
+  - **划词动作条相对路径解析与编辑器跳行号**：扩展 `src/core/selection_action_bar.*` 支持 `:line`、`:line:col`、`:line-end`、`#L12-L20` 与 MSVC `(line, col)`，按前台编辑器（VS Code / Insiders / Cursor / Windsurf / VSCodium / JetBrains）自动生成安全单参数跳转 URL（拒绝 UNC）并在常见本地工作区做有界单层路径解析（零递归、零联网）。
+  - **双击修饰键与双击组合键全局热键**：新增 `src/core/hotkey_double_tap.*` 与向后兼容的 `Hotkey::double_tap` 打包存储，快捷键设置支持录制与展示 `Ctrl×2` / `Alt×2` / `Shift×2` 与 `Ctrl+C ×2`（自动过滤长按连发并校验剪贴板序号）；仅当用户配置了双击热键时按需挂载低级键盘钩子，无配置时托盘待机零额外钩子开销。
+  - **多引擎排序、双音轨独立 AAC 分轨录屏与首选朗读语音**：在「设置 › 识字与翻译」为多翻译服务提供「↑ 上移 / ↓ 下移」顺序调整（含中英文 MSAA 名称）；MP4 录屏在系统声音+麦克风模式下支持「单轨混音 / 双音轨分轨」独立 AAC 音轨写入（`MP4Writer` 双音轨 + `AudioCapture` 双时间线）；本机语音朗读新增枚举与选择首选 SAPI 桌面语音（`SpeechPlayback` + 本机持久化）。
+  - **Win11 自绘按钮收尾与基线回归修复**：为翻译窗与识字窗统一接入 `draw_themed_button_cd`（高对比度自动回退系统绘制），优化设置页分组与卡片分隔线；修复 `tests/scroll_desktop.cpp` 中同步前基线遗漏的 `article.position = 0` 初始化，使 Windows 11 ARM64 前台桌面测试矩阵达到 **41 / 41 全绿**。
 
-### 同步验证记录（提交 `6c035d8`）
+### 同步验证记录（提交 `6e914c1`）
 
-- **自动单测**：macOS ARM64 Clang（`-std=c++20 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined`）通过 `WSnipTextTaskTests`、`WSnipSelectionActionBarTests`、`WSnipMarkdownRunsTests`；Windows x64 与 ARM64 CI 上 26/26 项常规 CTest 全部通过（含 `WSnipTests`、`WSnipPreferencesTests`、`WSnipSettingsTests`、`WSnipSettingsLayoutTests`、`WSnipClipEditorTests` 等）。
+- **自动单测**：macOS ARM64 Clang（`-std=c++20 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined`）通过 `WSnipTextTaskTests`、`WSnipSelectionActionBarTests`、`WSnipMarkdownRunsTests`、`WSnipParityCoreWaveTests`；Windows x64 与 ARM64 CI 上 **27/27** 项常规 CTest 全部通过（含 `WSnipParityCoreWaveTests`、`WSnipTests`、`WSnipPreferencesTests`、`WSnipSettingsTests`、`WSnipSettingsLayoutTests`、`WSnipClipEditorTests` 等）。
 - **CI 双架构编译与离线翻译**：
-  - [Windows 双架构构建（`50619511772`）](https://github.com/xy-tuoren/WSnip/actions/runs/50619511772)：x64 与 ARM64 均通过配置、编译、常规单测、大长图与大 PNG 峰值内存基准及便携包打包（`WSnip-windows-x64` 2.18 MiB、`WSnip-windows-ARM64` 2.03 MiB）。
-  - [离线翻译双架构验证（`50621769576`）](https://github.com/xy-tuoren/WSnip/actions/runs/50621769576)：x64 与 ARM64 均安装真实 Argos 模型并通过离线翻译回归。
-- **Windows 11 ARM64 便携包托盘占用与响应实测（[`50620828748`](https://github.com/xy-tuoren/WSnip/actions/runs/50620828748)，测量 `50619511772` 产物，Windows 11 Enterprise build 26200）**：
-  - 初次托盘待机 24 秒：私有工作集 **1.23 MiB**（`1,294,336 B`）、总工作集 **12.90 MiB**、进程 CPU 增量 **0.0 ms**、句柄 `171`、USER `6`、GDI `10`。
-  - 区域截图热键唤起（`1024×768`，20 轮）：首次 **101.4 ms**、中位数 **48.1 ms**、P95 **63.8 ms**。
-  - 使用后回落（20 次热键 + 5 次长图选区 + 30 秒冷却 + 24 秒静置）：私有工作集 **1.55 MiB**（`1,622,016 B`）、进程 CPU 增量 **0.0 ms**、句柄 `217`、USER `11`、GDI `13`。
-- **Windows 11 ARM64 前台桌面矩阵（[`50619512762`](https://github.com/xy-tuoren/WSnip/actions/runs/50619512762)）**：
-  - **40 / 41 项通过**：本次同步涉及的全部前台桌面测试均返回 0，包括 `WSnipTextFormatDesktopTests`、`WSnipLiveTextTests`、`WSnipCaptureStartupDesktopTests`、`WSnipPinViewDesktopTests`、`WSnipCollageViewerDesktopTests`、`WSnipOcrReviewTests`、`WSnipDiagnosticDesktopTests`、`WSnipClipboardTests`、`WSnipSelectionCopyTests`、`WSnipHdrDesktopTests`、`WSnipWindowCaptureTests`、`WSnipRegionWithoutPointerTests`、`WSnipRecordingAreaDesktopTests`、`WSnipControlProbeDesktopTests` 以及 26 项长图桌面回归。
-  - **1 项既有基线失败**：`WSnipDelayedScanDesktopTests`（退出码 8，`measure the article before the next repaint`），为同步前基线 `54924fa` 引入且此前尚未在 Windows 桌面验收的既有问题，与本次同步改动无关。
+  - [Windows 双架构构建（`50636466999`）](https://github.com/xy-tuoren/WSnip/actions/runs/50636466999)：x64 与 ARM64 均通过配置、`/W4` 零警告编译、27/27 常规单测、大长图与大 PNG 峰值内存基准及便携包打包（`WSnip-windows-x64` 2.21 MiB、`WSnip-windows-ARM64` 2.06 MiB）。
+  - [离线翻译双架构验证（`50638010794`）](https://github.com/xy-tuoren/WSnip/actions/runs/50638010794)：x64 与 ARM64 均安装真实 Argos 模型并通过离线翻译回归。
+- **Windows 11 ARM64 便携包托盘占用与响应实测（[`50637976408`](https://github.com/xy-tuoren/WSnip/actions/runs/50637976408)，测量 `50636466999` 产物 `WSnip.exe` = `4,281,856 B`，Windows 11 Enterprise build 26200）**：
+  - 初次托盘待机 24 秒：私有工作集 **1.37 MiB**（`1,437,696 B`）、总工作集 **13.98 MiB**（`14,655,488 B`）、进程 CPU 增量 **0.0 ms**、句柄 `171`、USER `6`、GDI `10`（未配置双击热键时零钩子常驻开销）。
+  - 区域截图热键唤起（`1024×768`，20 轮）：首次 **132.5 ms**、中位数 **48.5 ms**、P95 **64.2 ms**。
+  - 使用后回落（20 次热键 + 5 次长图选区 + 30 秒冷却 + 24 秒静置）：私有工作集 **2.56 MiB**（`2,682,880 B`）、进程 CPU 增量 **0.0 ms**、句柄 `217`、USER `11`、GDI `13`。
+- **Windows 11 ARM64 前台桌面矩阵（[`50636468947`](https://github.com/xy-tuoren/WSnip/actions/runs/50636468947)）**：
+  - **41 / 41 项全部通过（100%）**：包含本次修复的 `WSnipDelayedScanDesktopTests`，以及 `WSnipTextFormatDesktopTests`、`WSnipLiveTextTests`、`WSnipCaptureStartupDesktopTests`、`WSnipPinViewDesktopTests`、`WSnipCollageViewerDesktopTests`、`WSnipOcrReviewTests`、`WSnipDiagnosticDesktopTests`、`WSnipClipboardTests`、`WSnipSelectionCopyTests`、`WSnipHdrDesktopTests`、`WSnipWindowCaptureTests`、`WSnipRegionWithoutPointerTests`、`WSnipRecordingAreaDesktopTests`、`WSnipControlProbeDesktopTests` 以及 26 项长图桌面回归。
 - **待实体机验收**：物理双屏混合 DPI 拖拽与跨屏缩放、原生 HDR 显示器色彩对照、Windows 11 Narrator 旁白全流程、以及真实云服务账号网络请求。
 
 ## 便携版实测
@@ -213,8 +220,8 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
 长截图遇到一侧停在旧位置时，等边缘追上正文，核对位移和重叠像素后再补回最近一两段。侧栏独立滚动或像素有冲突时保留已确认的画面。
 
 - 核心自动测试在 macOS ARM64 通过，覆盖纵横双向、两侧镜像、停稳与继续滚动、预览、导出和撤回。
-- Windows x64 和 ARM64 已在本机交叉编译。GitHub Actions 结果待核对。
-- 新增桌面回归 `WSnipDelayedScanDesktopTests`，待 Windows 交互桌面实测。
+- Windows x64 和 ARM64 已在 GitHub Actions（`50636466999`）通过编译与常规单测。
+- 桌面回归 `WSnipDelayedScanDesktopTests` 已修复 `run_delayed_scan` 中 `article.position = 0` 初始化遗漏，并在 Windows 11 ARM64 前台桌面矩阵（[`50636468947`](https://github.com/xy-tuoren/WSnip/actions/runs/50636468947)）实测通过。
 
 ### 居中矮选区跨过双侧固定菜单
 
