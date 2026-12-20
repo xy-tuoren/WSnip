@@ -77,8 +77,7 @@ bool LongShot::create_panel(Panel& panel, Rect bounds, const wchar_t* title) {
     if (!panel.hwnd) return false;
     set_excluded_from_capture(panel.hwnd);
     if (panel.kind != Part::Frame) {
-        const DWM_WINDOW_CORNER_PREFERENCE round = DWMWCP_ROUND;
-        DwmSetWindowAttribute(panel.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round, sizeof(round));
+        apply_window_chrome(panel.hwnd, prefs_.appearance, prefs_.surface_style, SurfaceRole::FloatingPanel);
     }
     return true;
 }

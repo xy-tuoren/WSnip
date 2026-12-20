@@ -163,9 +163,9 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
 
 | 检查 | 当前结果 |
 | --- | --- |
-| 核心自动测试 | macOS ARM64 用 Clang 运行 `WSnipTextTaskTests` 及地址和未定义行为检查通过，覆盖三档风格、自动和手动语种、纠错说明、任务隔离及「按上次译文反译」应用级记忆。 |
-| Windows 构建和 CI | 提交 `fac36da` 的 GitHub Actions [Windows 双架构构建](https://github.com/xy-tuoren/WSnip/actions/runs/50603274588)与[离线翻译构建](https://github.com/xy-tuoren/WSnip/actions/runs/50603274620)均通过（含 `WSnipTextTaskTests`、`WSnipTranslationTests` 与 `WSnipTextFormatTests`）。本轮同步（按上次译文反译、自动识别三档、译窗固定位置、隐藏托盘图标、MP4 转 GIF 60 秒限制、IME 候选窗定位与默认服务未就绪提示）待推送触发 CI 编译与测试。 |
-| 交互实测 | 待 Windows 11 双架构核对方向键、朗读、历史恢复、并行与备用模型、反向回填、三档吸附、混合 DPI、深色和高对比度。未向真实模型发送内容。 |
+| 核心自动测试 | macOS ARM64 用 Clang + ASan/UBSan 运行 `WSnipTextTaskTests`、`WSnipSelectionActionBarTests`、`WSnipMarkdownRunsTests` 全部通过，覆盖文本任务三档风格、按应用反译记忆、9 项划词动作条解析与安全校验、流式安全 Markdown 块/行内解析。 |
+| Windows 构建和 CI | 提交 `fac36da` 的 GitHub Actions [Windows 双架构构建](https://github.com/xy-tuoren/WSnip/actions/runs/50603274588)与[离线翻译构建](https://github.com/xy-tuoren/WSnip/actions/runs/50603274620)均通过。提交 `32cc395`（[run 50612765692](https://github.com/xy-tuoren/WSnip/actions/runs/50612765692)）在 `overlay_translation.cpp` 处因 `OcrResult` 字段名失败，已修正并连同 Milestone 2 推送触发双架构 CI 编译与测试。 |
+| 交互实测 | 待 Windows 11 双架构核对方向键、朗读、历史恢复、并行与备用模型、反向回填、三档吸附、三种界面质感、混合 DPI、深色和高对比度。未向真实模型发送内容。 |
 
 ## MSnip 1.5.1+ 持续同步记录
 
@@ -174,6 +174,11 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
   - 自动识别升级为三档（关闭 / 仅窗口 / 窗口与控件；仅窗口模式不探测子控件且空白处不选整屏；截图内 `U` 键临时开关保留原档位；旧偏好 `autoSnap` 平滑迁移）。
   - 文本翻译窗口新增「跟随光标 / 固定位置」独立位置选项；系统托盘新增「在系统托盘中显示」开关（隐藏后全局快捷键保持有效，再次启动或冷启动无参数自动打开设置）。
   - MP4 转 GIF 导出增加按剪辑与倍速后输出时长计算的 60 秒上限保护；文字标注编辑框同步设置 IME 组合/候选窗位置以防第三方输入法候选栏被遮挡；默认翻译服务未启用或配置不全时给出具体原因提示。
+- **Milestone 2（Windows 11 主题、三种界面质感与浮层面板视觉升级）**：对照 MSnip `7f692f7`、`f1767f5`、`68cc1dd`、`6a3e8e4`：
+  - 新增 `UiTheme` 与 `SurfaceStyle`（经典 / 磨砂 / 晶透），在通用设置页提供实时切换并随设置导入导出；高对比度或系统关闭透明效果时自动降级为经典纯色，保持清晰对比度。
+  - 为设置、翻译、识字、拼图工作室、预览、暂存架、长图面板、贴图工具栏、速览卡、圆角与水印弹窗统一应用 Windows 11 原生 DWM 圆角、边框色、标题栏色与 Mica/Acrylic 背景材质（`apply_window_chrome`）。
+  - 截图与贴图标注工具栏、尺寸标签与快捷键提示升级为 Daylight Porcelain / Carbon Dark 渐变陶瓷面板（顶部高光描边、双层柔影、主按钮强调渐变与高对比度回退）；轻提示 `BriefNotice` 升级为逐像素透明 Direct2D 胶囊浮层；圆角与水印弹窗接入深浅主题并自动避开主工具栏与样式栏。
+  - 同步完成 Milestone 3 划词 9 项动作条核心解析（`src/core/selection_action_bar.*`）与 Milestone 5 流式安全 Markdown 解析器（`src/core/markdown_runs.*`）及对应核心单测。
 
 ## 便携版实测
 

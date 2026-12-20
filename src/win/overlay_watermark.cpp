@@ -1,6 +1,7 @@
 #include "win/overlay.hpp"
 
 #include "win/screen.hpp"
+#include "win/ui_theme.hpp"
 #include "wsnip_ids.h"
 
 #include <commctrl.h>
@@ -9,14 +10,34 @@
 namespace wsnip::win {
 namespace {
 
+struct BrushGuard {
+    HBRUSH handle{};
+    ~BrushGuard() { if (handle) DeleteObject(handle); }
+    BrushGuard() = default;
+    BrushGuard(const BrushGuard&) = delete;
+    BrushGuard& operator=(const BrushGuard&) = delete;
+    void reset(HBRUSH next) {
+        if (handle) DeleteObject(handle);
+        handle = next;
+    }
+};
+
 struct WatermarkDialog {
     const Preferences& language;
     Point anchor;
+    Rect avoid_main{};
+    Rect avoid_style{};
     std::wstring text;
     WatermarkPreset preset;
     bool enabled;
     SYSTEMTIME date{};
     std::function<void(const WatermarkDialog&)> preview;
+    BrushGuard panel_brush{};
+    BrushGuard input_brush{};
+    COLORREF panel_color{};
+    COLORREF input_color{};
+    COLORREF ink_color{};
+    bool custom_theme{};
 
     void read(HWND dialog) {
         const auto chosen = SendDlgItemMessageW(dialog, IDC_WATERMARK_STYLE, CB_GETCURSEL, 0, 0);
@@ -58,18 +79,42 @@ struct WatermarkDialog {
         };
         setup_slider(IDC_WATERMARK_SIZE, 1, preset.size_level);
         setup_slider(IDC_WATERMARK_OPACITY, 15, preset.opacity);
-        if (const BOOL dark = language.appearance == Appearance::Dark || (language.appearance == Appearance::System && system_dark()))
-            DwmSetWindowAttribute(dialog, 20, &dark, sizeof(dark));
+        apply_window_chrome(dialog, language.appearance, language.surface_style, SurfaceRole::FloatingPanel, true);
+        const auto theme = UiTheme::load(language.appearance, language.surface_style);
+        if (!theme.contrast) {
+            custom_theme = true;
+            panel_color = to_colorref(theme.card_bg);
+            input_color = to_colorref(theme.input_bg);
+            ink_color = to_colorref(theme.ink_primary);
+            panel_brush.reset(CreateSolidBrush(panel_color));
+            input_brush.reset(CreateSolidBrush(input_color));
+        }
         set_excluded_from_capture(dialog);
         const auto work = work_area(anchor);
         RECT frame{};
         GetWindowRect(dialog, &frame);
         const int width = frame.right - frame.left, height = frame.bottom - frame.top;
         const int gap = dip(10, monitor_dpi(anchor));
-        const int left = anchor.x + gap + width <= work.right ? anchor.x + gap : anchor.x - width - gap;
-        const int x = std::clamp(left, work.left, std::max(work.left, work.right - width));
-        const int y = std::clamp(anchor.y - height / 2, work.top, std::max(work.top, work.bottom - height));
-        SetWindowPos(dialog, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        const auto clamp_rect = [&](int x, int y) {
+            const int cx = std::clamp(x, work.left, std::max(work.left, work.right - width));
+            const int cy = std::clamp(y, work.top, std::max(work.top, work.bottom - height));
+            return Rect{cx, cy, cx + width, cy + height};
+        };
+        const auto clear = [&](Rect r) {
+            return (avoid_main.empty() || intersect(r, avoid_main).empty()) &&
+                   (avoid_style.empty() || intersect(r, avoid_style).empty());
+        };
+        const Rect candidates[]{
+            clamp_rect(anchor.x + gap, anchor.y - height / 2),
+            clamp_rect(anchor.x - width - gap, anchor.y - height / 2),
+            clamp_rect(anchor.x - width / 2, (avoid_main.empty() ? anchor.y : avoid_main.top) - height - gap),
+            clamp_rect(anchor.x - width / 2, (avoid_style.empty() ? (avoid_main.empty() ? anchor.y : avoid_main.bottom) : avoid_style.bottom) + gap),
+        };
+        Rect chosen = candidates[0];
+        for (const auto& c : candidates) {
+            if (clear(c)) { chosen = c; break; }
+        }
+        SetWindowPos(dialog, nullptr, chosen.left, chosen.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 };
 
@@ -84,6 +129,25 @@ INT_PTR CALLBACK dialog_message(HWND dialog, UINT message, WPARAM wp, LPARAM lp)
     auto* draft = reinterpret_cast<WatermarkDialog*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (!draft) return FALSE;
     switch (message) {
+    case WM_CTLCOLORDLG:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+        if (draft->custom_theme && draft->panel_brush.handle) {
+            const auto dc = reinterpret_cast<HDC>(wp);
+            SetTextColor(dc, draft->ink_color);
+            SetBkColor(dc, draft->panel_color);
+            return reinterpret_cast<INT_PTR>(draft->panel_brush.handle);
+        }
+        break;
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        if (draft->custom_theme && draft->input_brush.handle) {
+            const auto dc = reinterpret_cast<HDC>(wp);
+            SetTextColor(dc, draft->ink_color);
+            SetBkColor(dc, draft->input_color);
+            return reinterpret_cast<INT_PTR>(draft->input_brush.handle);
+        }
+        break;
     case WM_CLOSE: EndDialog(dialog, IDCANCEL); return TRUE;
     case WM_HSCROLL:
         if (const int id = GetDlgCtrlID(reinterpret_cast<HWND>(lp)); id == IDC_WATERMARK_SIZE || id == IDC_WATERMARK_OPACITY) {
@@ -132,7 +196,11 @@ void Overlay::edit_watermark() {
         POINT location{center.x, center.y};
         if (ClientToScreen(hwnd_, &location)) anchor = point(location);
     }
-    WatermarkDialog draft{prefs_, anchor, prefs_.watermark, prefs_.watermark_preset, tools_.watermark, {},
+    POINT origin{0, 0};
+    ClientToScreen(hwnd_, &origin);
+    const auto to_screen = [&](Rect r) { return r.empty() ? r : r.offset(origin.x, origin.y); };
+    WatermarkDialog draft{prefs_, anchor, to_screen(layout_.main), to_screen(layout_.style), prefs_.watermark,
+        prefs_.watermark_preset, tools_.watermark, {},
         [this](const WatermarkDialog& value) { update_watermark(value.enabled, value.text, value.preset, value.date); }};
     GetLocalTime(&draft.date);
     const auto result = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_CAPTURE_WATERMARK),

@@ -75,7 +75,7 @@ void ResultWindowPin::notify_copy(BriefNotice& notice, const Preferences& prefs,
     RECT bounds{};
     if (GetWindowRect(window_, &bounds)) {
         const Point anchor{(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
-        notice.present(prefs.label(zh, en), anchor, prefs.appearance, prefs.notification_tenths);
+        notice.present(prefs.label(zh, en), anchor, prefs.appearance, prefs.notification_tenths, prefs.surface_style);
     }
 }
 

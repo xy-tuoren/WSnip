@@ -156,11 +156,11 @@ Palette Palette::load(Appearance appearance) {
         return {bg, fg, fg, fg, bg, bg, highlight, highlight, system_color(COLOR_HIGHLIGHTTEXT), true};
     }
     if (dark_appearance(appearance)) {
-        return {color(0xff262b35), color(0xff454e5e), color(0xfff5f7fb), color(0xffa6b2c5),
-                color(0xff3b4353), color(0xff2c4972), color(0xff77bbff), color(0xff1558ce), color(0xffffffff)};
+        return {color(0xff1b1f26), color(0xff303744), color(0xfff2f5fa), color(0xff9fabbf),
+                color(0xff2a303c), color(0xff254675), color(0xff4f90ff), color(0xff2664da), color(0xffffffff)};
     }
-    return {color(0xfff9fafc), color(0xffd5dbe5), color(0xff1a2333), color(0xff536074),
-            color(0xffe7edf6), color(0xffdceaff), color(0xff0964ef), color(0xff155bdb), color(0xffffffff)};
+    return {color(0xfffafbfd), color(0xffd6dce6), color(0xff141923), color(0xff515b6d),
+            color(0xffedf1f7), color(0xffdceaff), color(0xff0c6ef3), color(0xff185ad7), color(0xffffffff)};
 }
 
 Painter::Painter(ID2D1RenderTarget& target, const Graphics& graphics) : target_(target), graphics_(graphics) {

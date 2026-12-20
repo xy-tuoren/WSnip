@@ -642,7 +642,7 @@ void Overlay::invalidate(Rect area) {
 Rect Overlay::ui_bounds() const {
     auto bounds = unite(unite(layout_.main, layout_.style), unite(layout_.side, selection_label_bounds(selection_, available_, dpi(), false)));
     for (const auto& button : layout_.buttons) if (is_barcode_item(button.item)) bounds = unite(bounds, button.frame);
-    return bounds;
+    return bounds.empty() ? bounds : bounds.inflated(dip(8, dpi()));
 }
 
 bool Overlay::selecting_region() const {
@@ -687,8 +687,10 @@ void Overlay::position_toolbar(std::optional<Point> top_right) {
     if (toolbar_top_right_ == top_right) return;
     // During a mouse drag the hint is hidden. Damage only the panels and any relocated code badges.
     const bool dragging = drag_ == Drag::MoveToolbar && !scaled_canvas();
+    const int shadow_pad = dip(8, dpi());
     auto damage = [&] {
-        for (Rect panel : {layout_.main, layout_.style, layout_.side}) invalidate(panel);
+        for (Rect panel : {layout_.main, layout_.style, layout_.side})
+            if (!panel.empty()) invalidate(panel.inflated(shadow_pad));
         for (const auto& button : layout_.buttons) if (is_barcode_item(button.item)) invalidate(button.frame);
     };
     if (dragging) damage();
@@ -771,9 +773,9 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
     if (top < available_.top) top = (show_status && !layout_.style.empty() ? layout_.style.bottom : area.bottom) + dip(5, dpi());
     const Rect tip{left, top, left + width, top + height};
     if (!show_status && !selection_.empty() && tip.contains(cursor)) return;
-    pen.round(tip, 5 * scale, palette_.panel);
-    pen.round_border(tip, 5 * scale, palette_.edge);
-    pen.centered(tip, caption, 12 * scale, palette_.ink, true);
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    paint_porcelain_panel(pen, tip, 6.0f * scale, theme, scale, true);
+    pen.centered(tip, caption, 12 * scale, palette_.contrast ? palette_.ink : theme.ink_primary, true);
 }
 
 Rect Overlay::hit_mark_box() const {
@@ -862,13 +864,15 @@ void Overlay::paint() {
         target.PopAxisAlignedClip();
         if (cropping_pin_ || crop_before_) {
             paint_selection(pen, window_rect(active), available_, dpi(), palette_, selection_.empty() || drag_ == Drag::MakeSelection,
-                            prefs_.chinese(), {active.width(), active.height()}, cropping_pin_ ? L"" : nullptr);
+                            prefs_.chinese(), {active.width(), active.height()}, cropping_pin_ ? L"" : nullptr, 0,
+                            prefs_.appearance, prefs_.surface_style);
         }
     } else paint_selection(pen, active, available_, dpi(), palette_, selection_.empty() || drag_ == Drag::MakeSelection,
-                          prefs_.chinese(), {}, selection_.empty() ? snap_layer_label() : L"", rounding);
+                          prefs_.chinese(), {}, selection_.empty() ? snap_layer_label() : L"", rounding,
+                          prefs_.appearance, prefs_.surface_style);
     tools_.rounded = effective_radius() != 0 || radius_dialog_;
     tools_.cropping = crop_before_.has_value();
-    paint_toolbar(pen, layout_, tools_, palette_, prefs_.chinese(), editing_pin_);
+    paint_toolbar(pen, layout_, tools_, palette_, prefs_.chinese(), editing_pin_, prefs_.appearance, prefs_.surface_style);
     paint_barcodes(pen);
     paint_tip(pen, window_point(cursor_));
     paint_inspection(pen, clip);

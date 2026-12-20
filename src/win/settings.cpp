@@ -62,11 +62,13 @@ void Settings::refresh_shelf_trigger() {
 
 void Settings::refresh_appearance() {
     colors_ = Palette::load(prefs_.appearance);
-    const BOOL dark = !colors_.contrast && dark_appearance(prefs_.appearance);
-    DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    apply_window_chrome(hwnd_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
     if (const auto choice = GetDlgItem(hwnd_, AppearanceId); choice &&
         SendMessageW(choice, CB_GETCURSEL, 0, 0) != static_cast<LRESULT>(prefs_.appearance))
         SendMessageW(choice, CB_SETCURSEL, static_cast<WPARAM>(prefs_.appearance), 0);
+    if (const auto surface = GetDlgItem(hwnd_, SurfaceStyleId); surface &&
+        SendMessageW(surface, CB_GETCURSEL, 0, 0) != static_cast<LRESULT>(prefs_.surface_style))
+        SendMessageW(surface, CB_SETCURSEL, static_cast<WPARAM>(prefs_.surface_style), 0);
     RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
@@ -362,8 +364,11 @@ void Settings::build(bool keep_draft) {
         label(L"自动识别", L"Auto-detect", {383, 109, 515, 137});
         choice(SnapId, {518, 110, 708, 245}, {prefs_.label(L"关闭", L"Off"), prefs_.label(L"仅窗口", L"Windows only"),
                prefs_.label(L"窗口与控件", L"Windows & controls")}, static_cast<int>(prefs_.auto_snap_mode));
-        label(L"界面语言", L"Language", {38, 146, 260, 174});
-        choice(LanguageId, {287, 147, 535, 279}, {prefs_.label(L"跟随系统", L"System"), L"简体中文", L"English"}, static_cast<int>(prefs_.language));
+        label(L"界面语言", L"Language", {38, 146, 195, 174});
+        choice(LanguageId, {198, 147, 360, 279}, {prefs_.label(L"跟随系统", L"System"), L"简体中文", L"English"}, static_cast<int>(prefs_.language));
+        label(L"界面质感", L"Surface style", {383, 146, 515, 174});
+        choice(SurfaceStyleId, {518, 147, 708, 279}, {prefs_.label(L"经典", L"Classic"), prefs_.label(L"磨砂", L"Frosted"),
+               prefs_.label(L"晶透", L"Glass")}, static_cast<int>(prefs_.surface_style));
         check(ShowTrayIconId, L"在系统托盘中显示", L"Show in system tray", {38, 189, 262, 217}, prefs_.show_tray_icon);
         check(HintsId, L"显示快捷键提示", L"Show shortcut hints", {287, 189, 515, 217}, prefs_.hints);
         check(LaunchId, L"登录时启动", L"Start at sign-in", {539, 189, 702, 217}, launches_at_sign_in());
@@ -507,11 +512,12 @@ void Settings::transfer_preferences(bool exporting) try {
         return;
     }
     const auto previous_appearance = prefs_.appearance;
+    const auto previous_surface = prefs_.surface_style;
     const auto previous_tray = prefs_.show_tray_icon;
     const auto result = apply_settings_(std::move(draft));
     switch (result.outcome) {
     case ApplyPreferences::Saved:
-        if (prefs_.appearance != previous_appearance) PostMessageW(host_, appearance_changed, 0, 0);
+        if (prefs_.appearance != previous_appearance || prefs_.surface_style != previous_surface) PostMessageW(host_, appearance_changed, 0, 0);
         if (prefs_.show_tray_icon != previous_tray) PostMessageW(host_, tray_icon_preference_changed, 0, 0);
         PostMessageW(host_, capture_behavior_changed, TRUE, 0);
         PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
@@ -606,6 +612,14 @@ void Settings::command(int id, WORD notice, HWND control) {
             if (!apply_appearance(host_, prefs_, static_cast<Appearance>(selection))) {
                 refresh_appearance();
                 MessageBoxW(hwnd_, prefs_.label(L"无法保存外观。", L"Couldn't save the appearance."), L"WSnip", MB_OK | MB_ICONWARNING);
+            }
+            return;
+        } else if (id == SurfaceStyleId) {
+            if (selection <= static_cast<int>(SurfaceStyle::Glass)) {
+                prefs_.surface_style = static_cast<SurfaceStyle>(selection);
+                prefs_.save();
+                refresh_appearance();
+                PostMessageW(host_, appearance_changed, 0, 0);
             }
             return;
         } else if (id == SnapId) {

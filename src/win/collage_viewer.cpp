@@ -104,9 +104,7 @@ void CollageViewer::fonts() {
         font_ = font;
     }
     palette_ = Palette::load(prefs_->appearance);
-    const BOOL dark = !high_contrast() && (prefs_->appearance == Appearance::Dark ||
-        (prefs_->appearance == Appearance::System && system_dark()));
-    DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    apply_window_chrome(window_, prefs_->appearance, prefs_->surface_style, SurfaceRole::Window);
 }
 
 void CollageViewer::layout() {

@@ -173,6 +173,12 @@ void settings_presentation(bool chinese) {
         }
     }
     check(settings.open(0), "Return to the general page");
+    const auto surface = GetDlgItem(window, SurfaceStyleId);
+    check(surface && SendMessageW(surface, CB_GETCOUNT, 0, 0) == 3 && SendMessageW(surface, CB_GETCURSEL, 0, 0) == 0,
+          "Expose Classic/Frosted/Glass surface styles in General settings");
+    SendMessageW(surface, CB_SETCURSEL, static_cast<WPARAM>(SurfaceStyle::Frosted), 0);
+    SendMessageW(window, WM_COMMAND, MAKEWPARAM(SurfaceStyleId, CBN_SELCHANGE), reinterpret_cast<LPARAM>(surface));
+    check(prefs.surface_style == SurfaceStyle::Frosted, "Update surface style when selected");
     shrink_and_scroll(settings);
     scale_while_editing(settings, prefs);
     if (!high_contrast()) {

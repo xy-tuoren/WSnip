@@ -2,6 +2,7 @@
 
 #include "win/annotation_view.hpp"
 #include "win/canvas_shortcuts.hpp"
+#include "win/ui_theme.hpp"
 
 #include <span>
 
@@ -85,10 +86,11 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
                              std::optional<Point> manual_top_right = {});
 void draw_tool_icon(Painter& pen, Item item, Point center, int dpi, D2D1_COLOR_F ink);
 void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState& state,
-                   const Palette& palette, bool chinese, bool editing_pin = false);
+                   const Palette& palette, bool chinese, bool editing_pin = false,
+                   Appearance appearance = Appearance::System, SurfaceStyle surface = SurfaceStyle::Classic);
 Rect selection_label_bounds(Rect selection, Rect available, int dpi, bool tentative);
 void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, const Palette& palette,
                      bool tentative, bool chinese, Point native_size = {}, const wchar_t* snap_layer = nullptr,
-                     int radius = 0);
+                     int radius = 0, Appearance appearance = Appearance::System, SurfaceStyle surface = SurfaceStyle::Classic);
 
 } // namespace wsnip::win

@@ -16,11 +16,6 @@ void track_leave(HWND window) {
     TRACKMOUSEEVENT event{sizeof(event), TME_LEAVE, window, 0};
     TrackMouseEvent(&event);
 }
-
-COLORREF rgb(D2D1_COLOR_F c) {
-    return RGB(static_cast<int>(c.r * 255 + 0.5f), static_cast<int>(c.g * 255 + 0.5f),
-               static_cast<int>(c.b * 255 + 0.5f));
-}
 } // namespace
 
 void Pin::show_tools(bool keyboard) {
@@ -42,8 +37,7 @@ void Pin::show_tools(bool keyboard) {
             WS_POPUP | WS_CLIPCHILDREN, 0, 0, 0, 0, hwnd_, nullptr, cls.hInstance, this);
         if (!toolbar_) return;
         set_excluded_from_capture(toolbar_);
-        const auto corners = DWMWCP_ROUND;
-        DwmSetWindowAttribute(toolbar_, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+        apply_window_chrome(toolbar_, prefs_.appearance, prefs_.surface_style, SurfaceRole::FloatingPanel, true);
         tooltips_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
             WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
             toolbar_, nullptr, cls.hInstance, nullptr);
@@ -149,7 +143,8 @@ LRESULT Pin::tools_message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND: {
         RECT client{};
         GetClientRect(toolbar_, &client);
-        const auto background = CreateSolidBrush(rgb(Palette::load(prefs_.appearance).panel));
+        const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+        const auto background = CreateSolidBrush(to_colorref(theme.card_bg));
         if (background) {
             FillRect(reinterpret_cast<HDC>(wp), &client, background);
             DeleteObject(background);
@@ -239,18 +234,18 @@ void Pin::draw_tool(const DRAWITEMSTRUCT& button) {
         if (FAILED(graphics_.d2d->CreateDCRenderTarget(&props, &tool_renderer_))) return;
     }
     if (FAILED(tool_renderer_->BindDC(button.hDC, &button.rcItem))) return;
-    const auto palette = Palette::load(prefs_.appearance);
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     const Rect space{0, 0, button.rcItem.right - button.rcItem.left, button.rcItem.bottom - button.rcItem.top};
     const int dpi = display_dpi_;
     auto& target = *tool_renderer_.Get();
     target.BeginDraw();
-    target.Clear(palette.panel);
+    target.Clear(theme.card_bg);
     Painter pen(target, graphics_);
-    const bool pressed = button.itemState & ODS_SELECTED;
-    const auto fill = pressed ? palette.selected : palette.hover;
-    const auto radius = static_cast<float>(dip(4, dpi));
+    const bool pressed = (button.itemState & ODS_SELECTED) != 0;
+    const auto fill = pressed ? theme.active_soft_fill : theme.hover_fill;
+    const auto radius = static_cast<float>(dip(5, dpi));
     if (pressed || hovered_tool_ == button.hwndItem) pen.round(space.inflated(-1), radius, fill);
-    if (button.itemState & ODS_FOCUS) pen.round_border(space.inflated(-1), radius, palette.blue);
+    if (button.itemState & ODS_FOCUS) pen.round_border(space.inflated(-1), radius, theme.accent);
     const auto center = handle_point(space, Handle::None);
     auto item = Item::Pointer;
     switch (button.CtlID) {
@@ -258,9 +253,9 @@ void Pin::draw_tool(const DRAWITEMSTRUCT& button) {
         const int r = dip(6, dpi), a = dip(3, dpi);
         for (const auto dir : {Point{1, 0}, Point{-1, 0}, Point{0, 1}, Point{0, -1}}) {
             const Point end{center.x + r * dir.x, center.y + r * dir.y};
-            pen.line(center, end, palette.blue, 1.4f);
-            pen.line(end, {end.x - a * dir.x + a * dir.y, end.y - a * dir.y - a * dir.x}, palette.blue, 1.4f);
-            pen.line(end, {end.x - a * dir.x - a * dir.y, end.y - a * dir.y + a * dir.x}, palette.blue, 1.4f);
+            pen.line(center, end, theme.accent, 1.4f);
+            pen.line(end, {end.x - a * dir.x + a * dir.y, end.y - a * dir.y - a * dir.x}, theme.accent, 1.4f);
+            pen.line(end, {end.x - a * dir.x - a * dir.y, end.y - a * dir.y + a * dir.x}, theme.accent, 1.4f);
         }
         break;
     }
@@ -271,7 +266,7 @@ void Pin::draw_tool(const DRAWITEMSTRUCT& button) {
     case Save: item = Item::Save; break;
     case Close: item = Item::Cancel; break;
     }
-    if (item != Item::Pointer) draw_tool_icon(pen, item, center, dpi, palette.ink);
+    if (item != Item::Pointer) draw_tool_icon(pen, item, center, dpi, pressed ? theme.accent : theme.ink_primary);
     if (FAILED(target.EndDraw())) tool_renderer_.Reset();
 }
 

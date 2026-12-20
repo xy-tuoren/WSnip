@@ -158,12 +158,45 @@ bool read_hotkeys(json::IJsonObject& object, const wchar_t* field, std::span<Hot
     }
     return true;
 }
+
+void write_selection_actions(JsonWriter& output, std::span<const SelectionActionKind> actions) {
+    const auto clean = sanitize_selection_actions(actions);
+    output.field("selectionActions");
+    output.bytes += '[';
+    for (size_t i = 0; i < clean.size(); ++i) {
+        if (i) output.bytes += ", ";
+        output.bytes += std::to_string(static_cast<int>(clean[i]));
+    }
+    output.bytes += ']';
+}
+
+bool read_selection_actions(json::IJsonObject& object, std::vector<SelectionActionKind>& actions) {
+    const HString name(L"selectionActions");
+    ComPtr<json::IJsonArray> array;
+    ComPtr<ABI::Windows::Foundation::Collections::IVector<json::IJsonValue*>> values;
+    UINT32 length{};
+    if (FAILED(object.GetNamedArray(name.value, &array)) || !array || FAILED(array.As(&values)) ||
+        FAILED(values->get_Size(&length)) || length == 0 || length > static_cast<UINT32>(SelectionActionKind::Count))
+        return false;
+    std::vector<SelectionActionKind> parsed;
+    parsed.reserve(length);
+    for (UINT32 i = 0; i < length; ++i) {
+        double raw{};
+        if (FAILED(array->GetNumberAt(i, &raw)) || raw < 0 || raw >= static_cast<int>(SelectionActionKind::Count) ||
+            std::floor(raw) != raw) return false;
+        parsed.push_back(static_cast<SelectionActionKind>(static_cast<int>(raw)));
+    }
+    actions = sanitize_selection_actions(parsed);
+    return true;
+}
 } // namespace
 
 std::string encode_preferences(const Preferences& settings, PreferencesScope scope) {
     if (settings.formula_wrap < FormulaWrap::Raw || settings.formula_wrap > FormulaWrap::DisplayBrackets ||
+        settings.surface_style < SurfaceStyle::Classic || settings.surface_style > SurfaceStyle::Glass ||
         settings.auto_snap_mode < AutoSnapMode::Off || settings.auto_snap_mode > AutoSnapMode::WindowsAndControls ||
         settings.translate_window_position < TranslateWindowPosition::FollowCursor || settings.translate_window_position > TranslateWindowPosition::FixedPosition ||
+        settings.selection_search_engine < SelectionSearchEngine::Bing || settings.selection_search_engine >= SelectionSearchEngine::Count ||
         settings.input_translation_target < 0 || settings.input_translation_target > reverse_last_translation_target ||
         settings.inspection_color_format < ColorFormat::Hex || settings.inspection_color_format > ColorFormat::Hsv ||
         (settings.recording_format != RecordingFormat::Gif && settings.recording_format != RecordingFormat::Mp4) ||
@@ -178,6 +211,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
          !valid_recognition_engine_key(settings.default_formula_engine, OcrMode::Formula)))) return {};
     JsonWriter output;
     output.number("appearance", settings.appearance);
+    output.number("surfaceStyle", settings.surface_style);
     output.number("language", settings.language);
     output.boolean("autoSnap", settings.auto_snap_enabled());
     output.number("autoSnapMode", settings.auto_snap_mode);
@@ -206,6 +240,8 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     if (!settings.translation_style.empty()) output.string("translationStyle", settings.translation_style);
     if (!settings.input_translation_style.empty()) output.string("inputTranslationStyle", settings.input_translation_style);
     output.boolean("selectionBubble", settings.selection_bubble);
+    write_selection_actions(output, settings.selection_actions);
+    output.number("selectionSearchEngine", settings.selection_search_engine);
     output.number("shelfTrigger", settings.shelf_trigger);
     output.number("delaySeconds", settings.delay_seconds);
     output.number("fullscreenAction", settings.fullscreen_action);
@@ -223,6 +259,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
         output.string("folder", settings.folder.native());
         output.string("defaultOcrEngine", settings.default_ocr_engine);
         output.string("defaultFormulaEngine", settings.default_formula_engine);
+        output.boolean("hasSeenQuickTips", settings.has_seen_quick_tips);
     }
     const std::span keys(settings.hotkeys);
     // Keep the original array readable by earlier builds, including after an update rollback.
@@ -273,8 +310,11 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         !input.string(L"watermark", watermark_text_limit, draft.watermark) ||
         !read_hotkeys(*object.Get(), L"hotkeys", std::span(draft.hotkeys).first<legacy_hotkey_count>())) return false;
     draft.auto_snap_mode = legacy_auto_snap ? AutoSnapMode::WindowsAndControls : AutoSnapMode::Off;
+    draft.surface_style = SurfaceStyle::Classic;
     draft.show_tray_icon = true;
     draft.translate_window_position = TranslateWindowPosition::FollowCursor;
+    draft.selection_actions = default_selection_actions();
+    draft.selection_search_engine = SelectionSearchEngine::Bing;
     using JsonMap = ABI::Windows::Foundation::Collections::IMap<HSTRING, json::IJsonValue*>;
     ComPtr<JsonMap> fields;
     if (FAILED(object.As(&fields))) return false;
@@ -321,12 +361,19 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
             return input.string(L"translationStyle", translation_style_limit, draft.translation_style) &&
                 draft.translation_target > 0 && valid_translation_style(draft.translation_style);
         }) ||
+        !optional(L"surfaceStyle", [&] {
+            return input.number(L"surfaceStyle", 0, static_cast<int>(SurfaceStyle::Glass), draft.surface_style);
+        }) ||
         !optional(L"autoSnapMode", [&] {
             return input.number(L"autoSnapMode", 0, static_cast<int>(AutoSnapMode::WindowsAndControls), draft.auto_snap_mode);
         }) ||
         !optional(L"showTrayIcon", [&] { return input.boolean(L"showTrayIcon", draft.show_tray_icon); }) ||
         !optional(L"translateWindowPosition", [&] {
             return input.number(L"translateWindowPosition", 0, static_cast<int>(TranslateWindowPosition::FixedPosition), draft.translate_window_position);
+        }) ||
+        !optional(L"selectionActions", [&] { return read_selection_actions(*object.Get(), draft.selection_actions); }) ||
+        !optional(L"selectionSearchEngine", [&] {
+            return input.number(L"selectionSearchEngine", 0, static_cast<int>(SelectionSearchEngine::Count) - 1, draft.selection_search_engine);
         }) ||
         !optional(L"inputTranslationStyle", [&] {
             return input.string(L"inputTranslationStyle", translation_style_limit, draft.input_translation_style) &&
@@ -360,6 +407,8 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         }) || !optional(L"defaultFormulaEngine", [&] {
             return input.string(L"defaultFormulaEngine", ocr_engine_key_limit, draft.default_formula_engine) &&
                    valid_recognition_engine_key(draft.default_formula_engine, OcrMode::Formula);
+        }) || !optional(L"hasSeenQuickTips", [&] {
+            return input.boolean(L"hasSeenQuickTips", draft.has_seen_quick_tips);
         })) return false;
     }
     if (draft.image_template.empty()) draft.image_template = default_image_template;

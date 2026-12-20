@@ -58,6 +58,7 @@ bool HistoryPreview::present(std::vector<CaptureEntry> entries, size_t index) {
         }
         if (!status_) return false;
         fonts();
+        apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
         layout();
         set_excluded_from_capture(window_);
     }

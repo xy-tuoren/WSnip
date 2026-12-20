@@ -170,6 +170,7 @@ void Shelf::fonts() {
 
 void Shelf::appearance() {
     palette_ = Palette::load(prefs_.appearance);
+    apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::FloatingPanel);
     const auto next = CreateSolidBrush(rgb(palette_.panel));
     if (next) {
         if (panel_) DeleteObject(panel_);

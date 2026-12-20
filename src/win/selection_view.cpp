@@ -425,20 +425,21 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
 }
 
 void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState& state,
-                   const Palette& palette, bool chinese, bool editing_pin) {
+                   const Palette& palette, bool chinese, bool editing_pin,
+                   Appearance appearance, SurfaceStyle surface) {
     const auto scale = layout.dpi / 96.0f;
+    const auto theme = UiTheme::load(appearance, surface);
     for (const auto panel : {layout.main, layout.style, layout.side}) {
         if (panel.empty()) continue;
-        pen.round(panel.offset(0, dip(2, layout.dpi)), 8 * scale, color(0x52000000));
-        pen.round(panel, 8 * scale, palette.panel);
-        pen.round_border(panel, 8 * scale, palette.edge);
+        paint_porcelain_panel(pen, panel, 9.0f * scale, theme, scale, true);
     }
     if (layout.main.empty()) return;
     for (const auto item : {Item::Redo, Item::Eraser}) {
         const auto before_divider = layout.frame(item);
         if (before_divider.empty()) continue;
         const auto x = before_divider.right + dip(2, layout.dpi);
-        pen.line({x, layout.main.top + dip(7, layout.dpi)}, {x, layout.main.bottom - dip(7, layout.dpi)}, palette.edge);
+        pen.line({x, layout.main.top + dip(7, layout.dpi)}, {x, layout.main.bottom - dip(7, layout.dpi)},
+                 palette.contrast ? palette.edge : theme.divider);
     }
     for (const auto& [item, r] : layout.buttons) {
         if (is_barcode_item(item)) continue;
@@ -453,22 +454,31 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
         const auto swatch_color = swatch ? annotation_colors[static_cast<size_t>(item) - static_cast<size_t>(Item::Color0)] : 0u;
         const bool selected_swatch = swatch && swatch_color == state.selected_color;
         const bool filled = !disabled && (primary || (palette.contrast && (active || selected_swatch)));
-        if (filled) pen.round(r, 5 * scale, palette.blue_fill);
-        else if (!disabled && active) pen.round(r, 5 * scale, palette.selected);
-        else if (!disabled && !palette.contrast && state.hover == item) pen.round(r, 5 * scale, palette.hover);
-        auto ink = disabled ? palette.muted : filled ? palette.on_blue : active ? palette.blue : palette.ink;
+        if (filled && primary && !palette.contrast) {
+            paint_primary_cta(pen, r, 6.0f * scale, theme, state.hover == item, false, scale);
+        } else if (filled) {
+            pen.round(r, 5 * scale, palette.blue_fill);
+        } else if (!disabled && active) {
+            pen.round(r, 5.5f * scale, palette.contrast ? palette.selected : theme.active_soft_fill);
+        } else if (!disabled && !palette.contrast && state.hover == item) {
+            pen.round(r, 5.5f * scale, theme.hover_fill);
+        }
+        auto ink = disabled ? (palette.contrast ? palette.muted : theme.ink_muted)
+                 : filled ? (palette.contrast ? palette.on_blue : theme.on_accent)
+                 : active ? (palette.contrast ? palette.blue : theme.accent)
+                 : (palette.contrast ? palette.ink : theme.ink_primary);
         if (disabled) ink.a = 0.45f;
         if (palette.contrast && !disabled && state.hover == item)
             pen.round_border(r.inflated(-dip(2, layout.dpi)), 4 * scale, ink, 1.25f * scale);
         if (state.focus == item) {
             if (palette.contrast) pen.round_border(r.inflated(1), 5 * scale, palette.panel, 3 * scale);
-            pen.round_border(r.inflated(1), 5 * scale, palette.contrast ? palette.ink : palette.blue, 1.5f * scale);
+            pen.round_border(r.inflated(1), 5.5f * scale, palette.contrast ? palette.ink : theme.accent, 1.5f * scale);
         }
         const Point center{r.left + r.width() / 2, r.top + r.height() / 2};
         if (swatch) {
             pen.circle(center, 6 * scale, color(swatch_color));
-            pen.ring(center, 6 * scale, filled ? palette.on_blue : palette.edge);
-            if (selected_swatch) pen.ring(center, 8 * scale, filled ? palette.on_blue : palette.blue, 1.4f * scale);
+            pen.ring(center, 6 * scale, filled ? palette.on_blue : (palette.contrast ? palette.edge : theme.border_strong));
+            if (selected_swatch) pen.ring(center, 8 * scale, filled ? palette.on_blue : (palette.contrast ? palette.blue : theme.accent), 1.4f * scale);
         } else if (item == Item::Redact) {
             const auto caption = state.redacting ? (chinese ? L"取消扫描" : L"Cancel scan")
                                                  : (chinese ? L"一键隐码" : L"Auto-redact");
@@ -492,7 +502,8 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
     if (!layout.style.empty()) {
         const auto left = layout.frame(Item::Thinner);
         const auto right = layout.frame(Item::Thicker);
-        pen.centered({left.right, left.top, right.left, left.bottom}, std::to_wstring(state.thickness), 11 * scale, palette.muted);
+        pen.centered({left.right, left.top, right.left, left.bottom}, std::to_wstring(state.thickness), 11 * scale,
+                     palette.contrast ? palette.muted : theme.ink_secondary);
     }
 }
 
@@ -507,11 +518,13 @@ Rect selection_label_bounds(Rect selection, Rect available, int dpi, bool tentat
 }
 
 void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, const Palette& palette,
-                     bool tentative, bool chinese, Point native_size, const wchar_t* snap_layer, int radius) {
+                     bool tentative, bool chinese, Point native_size, const wchar_t* snap_layer, int radius,
+                     Appearance appearance, SurfaceStyle surface) {
     if (selection.empty()) return;
     const auto scale = dpi / 96.0f;
+    const auto theme = UiTheme::load(appearance, surface);
     const auto outline = palette.contrast ? palette.panel : color(0xaa14274e);
-    const auto accent = palette.contrast ? palette.ink : palette.blue;
+    const auto accent = palette.contrast ? palette.ink : theme.accent;
     const float outline_width = (palette.contrast ? 4.0f : 3.0f) * scale;
     if (radius > 0) {
         pen.round_border(selection, static_cast<float>(radius), outline, outline_width);
@@ -534,9 +547,8 @@ void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, cons
         dimensions += snap_layer ? snap_layer : (chinese ? L"吸附" : L"Snap");
     }
     const auto label = selection_label_bounds(selection, available, dpi, tentative);
-    pen.round(label, 5 * scale, palette.panel);
-    pen.round_border(label, 5 * scale, palette.edge);
-    pen.centered(label, dimensions, 11.5f * scale, palette.ink, true);
+    paint_porcelain_panel(pen, label, 6.0f * scale, theme, scale, true);
+    pen.centered(label, dimensions, 11.5f * scale, palette.contrast ? palette.ink : theme.ink_primary, true);
 }
 
 } // namespace wsnip::win

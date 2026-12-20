@@ -311,9 +311,7 @@ void CollageStudio::appearance() {
         if (panel_) DeleteObject(panel_);
         panel_ = brush;
     }
-    const BOOL dark_title = !high_contrast() && (preferences_.appearance == Appearance::Dark ||
-        (preferences_.appearance == Appearance::System && system_dark()));
-    DwmSetWindowAttribute(window_, 20, &dark_title, sizeof(dark_title));
+    apply_window_chrome(window_, preferences_.appearance, preferences_.surface_style, SurfaceRole::Window);
     ListView_SetBkColor(control(Sources), rgb(palette_.panel));
     ListView_SetTextBkColor(control(Sources), rgb(palette_.panel));
     ListView_SetTextColor(control(Sources), rgb(palette_.ink));

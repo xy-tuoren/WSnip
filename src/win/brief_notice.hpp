@@ -1,6 +1,6 @@
 #pragma once
 
-#include "win/graphics.hpp"
+#include "win/ui_theme.hpp"
 
 namespace wsnip::win {
 
@@ -10,17 +10,14 @@ public:
     ~BriefNotice() { close(); }
     BriefNotice(const BriefNotice&) = delete;
     BriefNotice& operator=(const BriefNotice&) = delete;
-    void present(const wchar_t* text, Point anchor, Appearance appearance, int tenths);
+    void present(const wchar_t* text, Point anchor, Appearance appearance, int tenths, SurfaceStyle surface = SurfaceStyle::Classic);
     void close();
     bool visible() const { return window_ != nullptr; }
 
 private:
     static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp);
-    void paint(HWND window);
 
     HWND window_{};
-    HFONT font_{};
-    Palette palette_{};
 };
 
 } // namespace wsnip::win

@@ -287,7 +287,7 @@ void OcrWindow::appearance() {
     const BOOL dark = !contrast && dark_appearance(prefs_.appearance);
     const auto field = contrast ? GetSysColor(COLOR_WINDOW) : dark ? RGB(27, 32, 42) : RGB(255, 255, 255);
     field_ = CreateSolidBrush(field);
-    DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
     SendMessageW(dark_appearance_, BM_SETCHECK, dark ? BST_CHECKED : BST_UNCHECKED, 0);
     const bool losing_focus = contrast && GetFocus() == dark_appearance_;
     EnableWindow(dark_appearance_, !contrast);

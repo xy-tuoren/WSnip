@@ -5,10 +5,12 @@
 #include "win/image_io.hpp"
 #include "win/capture_watermark.hpp"
 #include "win/translation_profiles.hpp"
+#include "win/ui_theme.hpp"
 #include "core/color_text.hpp"
 #include "core/formula.hpp"
 #include "core/ocr.hpp"
 #include "core/recording.hpp"
+#include "core/selection_action_bar.hpp"
 
 namespace wsnip::win {
 
@@ -48,9 +50,11 @@ inline constexpr int maximum_notification_tenths = 300;
 
 struct Preferences {
     Appearance appearance{Appearance::System};
+    SurfaceStyle surface_style{SurfaceStyle::Classic};
     Language language{Language::System};
     AutoSnapMode auto_snap_mode{AutoSnapMode::WindowsAndControls};
     bool show_tray_icon{true};
+    bool has_seen_quick_tips{};
     bool hints{true};
     bool capture_history{true};
     int capture_history_limit{CaptureHistory::capacity};
@@ -74,6 +78,8 @@ struct Preferences {
     int input_translation_target{}; // 0 = Auto, 1..N = explicit language, reverse_last_translation_target = Reverse last translation
     std::wstring translation_style, input_translation_style;
     bool selection_bubble{};
+    std::vector<SelectionActionKind> selection_actions{default_selection_actions()};
+    SelectionSearchEngine selection_search_engine{SelectionSearchEngine::Bing};
     ShelfTrigger shelf_trigger{ShelfTrigger::Manual};
     int delay_seconds{3};
     FullscreenAction fullscreen_action{FullscreenAction::Copy};

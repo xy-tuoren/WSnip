@@ -1,25 +1,55 @@
 #include "win/overlay.hpp"
 #include "win/msaa_properties.hpp"
+#include "win/ui_theme.hpp"
 #include "wsnip_ids.h"
 
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <initializer_list>
 #include <utility>
 
 namespace wsnip::win {
 namespace {
-void position_radius_dialog(HWND dialog, HWND anchor_window, Rect button) {
-    POINT anchor{button.right, button.top};
-    ClientToScreen(anchor_window, &anchor);
-    const auto work = work_area(point(anchor));
-    const int gap = dip(9, monitor_dpi(point(anchor)));
+constexpr auto radius_brush_prop = L"WSnip.RadiusBg";
+constexpr auto radius_ink_prop = L"WSnip.RadiusInk";
+constexpr auto radius_bg_color_prop = L"WSnip.RadiusBgColor";
+
+bool overlaps_any(Rect candidate, std::initializer_list<Rect> avoid) {
+    for (const auto& r : avoid) {
+        if (!r.empty() && !intersect(candidate, r).empty()) return true;
+    }
+    return false;
+}
+
+void position_radius_dialog(HWND dialog, HWND anchor_window, Rect button, Rect main_bar, Rect style_bar) {
+    POINT origin{0, 0};
+    ClientToScreen(anchor_window, &origin);
+    const auto to_screen = [&](Rect r) { return r.empty() ? r : r.offset(origin.x, origin.y); };
+    const auto btn = to_screen(button);
+    const auto main_s = to_screen(main_bar);
+    const auto style_s = to_screen(style_bar);
+    const Point anchor{btn.right, btn.top};
+    const auto work = work_area(anchor);
+    const int gap = dip(9, monitor_dpi(anchor));
     RECT frame{};
     GetWindowRect(dialog, &frame);
     const int width = frame.right - frame.left, height = frame.bottom - frame.top;
-    const int left = anchor.x + gap + width <= work.right ? anchor.x + gap : anchor.x - button.width() - gap - width;
-    const int x = std::clamp(left, work.left, std::max(work.left, work.right - width));
-    const int y = std::clamp(static_cast<int>(anchor.y), work.top, std::max(work.top, work.bottom - height));
-    SetWindowPos(dialog, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    const auto clamp_rect = [&](int x, int y) {
+        const int cx = std::clamp(x, work.left, std::max(work.left, work.right - width));
+        const int cy = std::clamp(y, work.top, std::max(work.top, work.bottom - height));
+        return Rect{cx, cy, cx + width, cy + height};
+    };
+    const Rect candidates[]{
+        clamp_rect(btn.right + gap, btn.top),
+        clamp_rect(btn.left - gap - width, btn.top),
+        clamp_rect(btn.left, btn.top - gap - height),
+        clamp_rect(btn.left, btn.bottom + gap),
+    };
+    Rect chosen = candidates[0];
+    for (const auto& c : candidates) {
+        if (!overlaps_any(c, {main_s, style_s})) { chosen = c; break; }
+    }
+    SetWindowPos(dialog, nullptr, chosen.left, chosen.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 void show_percent(HWND dialog, int value) {
@@ -130,15 +160,32 @@ INT_PTR CALLBACK Overlay::radius_dialog_message(HWND dialog, UINT message, WPARA
             overlay.accessibility_->SetHwndPropStr(slider, msaa::client_id, CHILDID_SELF,
                                                    msaa::name, description);
         show_percent(dialog, overlay.radius_percent_);
-        const BOOL dark = prefs.appearance == Appearance::Dark || (prefs.appearance == Appearance::System && system_dark());
-        DwmSetWindowAttribute(dialog, 20, &dark, sizeof(dark));
+        apply_window_chrome(dialog, prefs.appearance, prefs.surface_style, SurfaceRole::FloatingPanel, true);
+        const auto theme = UiTheme::load(prefs.appearance, prefs.surface_style);
+        if (!theme.contrast) {
+            const COLORREF bg = to_colorref(theme.card_bg);
+            const COLORREF ink = to_colorref(theme.ink_primary);
+            if (const auto brush = CreateSolidBrush(bg)) SetPropW(dialog, radius_brush_prop, brush);
+            SetPropW(dialog, radius_bg_color_prop, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(bg)));
+            SetPropW(dialog, radius_ink_prop, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(ink)));
+        }
         set_excluded_from_capture(dialog);
-        position_radius_dialog(dialog, overlay.hwnd_, overlay.layout_.frame(Item::Radius));
+        position_radius_dialog(dialog, overlay.hwnd_, overlay.layout_.frame(Item::Radius), overlay.layout_.main, overlay.layout_.style);
         return TRUE;
     }
     auto* overlay = reinterpret_cast<Overlay*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (!overlay) return FALSE;
     switch (message) {
+    case WM_CTLCOLORDLG:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+        if (const auto brush = static_cast<HBRUSH>(GetPropW(dialog, radius_brush_prop))) {
+            const auto dc = reinterpret_cast<HDC>(wp);
+            SetTextColor(dc, static_cast<COLORREF>(reinterpret_cast<uintptr_t>(GetPropW(dialog, radius_ink_prop))));
+            SetBkColor(dc, static_cast<COLORREF>(reinterpret_cast<uintptr_t>(GetPropW(dialog, radius_bg_color_prop))));
+            return reinterpret_cast<INT_PTR>(brush);
+        }
+        break;
     case WM_HSCROLL:
         if (reinterpret_cast<HWND>(lp) == GetDlgItem(dialog, IDC_RADIUS_SLIDER)) {
             overlay->set_radius_percent(static_cast<int>(SendMessageW(reinterpret_cast<HWND>(lp), TBM_GETPOS, 0, 0)));
@@ -155,6 +202,9 @@ INT_PTR CALLBACK Overlay::radius_dialog_message(HWND dialog, UINT message, WPARA
                                                     CHILDID_SELF, &msaa::name, 1);
         break;
     case WM_NCDESTROY:
+        if (const auto brush = static_cast<HBRUSH>(RemovePropW(dialog, radius_brush_prop))) DeleteObject(brush);
+        RemovePropW(dialog, radius_bg_color_prop);
+        RemovePropW(dialog, radius_ink_prop);
         if (overlay->radius_dialog_ == dialog) overlay->radius_dialog_ = nullptr;
         break;
     }

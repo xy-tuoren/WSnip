@@ -37,15 +37,17 @@ add_library(wsnip_core STATIC
     src/core/color_text.cpp
     src/core/document.cpp
     src/core/formula.cpp
+    src/core/hdr_tone_map.cpp
     src/core/image.cpp
     src/core/image_text.cpp
+    src/core/markdown_runs.cpp
     src/core/ocr.cpp
     src/core/ocr_table.cpp
     src/core/gif_writer.cpp
-    src/core/hdr_tone_map.cpp
     src/core/pixel_caliper.cpp
     src/core/recording.cpp
     src/core/recording_overlay.cpp
+    src/core/selection_action_bar.cpp
     src/core/scroll_auto_pilot.cpp
     src/core/scroll_capture_activity.cpp
     src/core/scroll_context.cpp
@@ -94,6 +96,7 @@ add_library(wsnip_win STATIC
     src/win/control_probe.cpp
     src/win/graphics.cpp
     src/win/graphics_capture.cpp
+    src/win/ui_theme.cpp
     src/win/hdr_screen.cpp
     src/win/hdr_recording_capture.cpp
     src/win/formula_preview.cpp
@@ -400,6 +403,18 @@ if(BUILD_TESTING)
         target_link_options(WSnipTextTaskTests PRIVATE -static)
     endif()
     add_test(NAME WSnipTextTaskTests COMMAND WSnipTextTaskTests)
+    add_executable(WSnipSelectionActionBarTests tests/selection_action_bar.cpp)
+    target_link_libraries(WSnipSelectionActionBarTests PRIVATE wsnip_core)
+    if(MINGW)
+        target_link_options(WSnipSelectionActionBarTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipSelectionActionBarTests COMMAND WSnipSelectionActionBarTests)
+    add_executable(WSnipMarkdownRunsTests tests/markdown_runs.cpp)
+    target_link_libraries(WSnipMarkdownRunsTests PRIVATE wsnip_core)
+    if(MINGW)
+        target_link_options(WSnipMarkdownRunsTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipMarkdownRunsTests COMMAND WSnipMarkdownRunsTests)
     add_executable(WSnipTranslationTests tests/translation.cpp tests/signed_translation.cpp tests/caiyun_translation.cpp
         tests/niutrans_translation.cpp tests/webhook_translation.cpp tests/web_translation.cpp tests/translation_models.cpp)
     target_link_libraries(WSnipTranslationTests PRIVATE wsnip_win ws2_32)
@@ -534,7 +549,7 @@ if(BUILD_TESTING)
     endforeach()
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipImageExportTests WSnipScrollTests WSnipScrollExportTests WSnipScrollDesktopTests WSnipRecordingTests WSnipRecordingAreaDesktopTests WSnipAudioCaptureTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTextTaskTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipDiagnosticTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipImageExportTests WSnipScrollTests WSnipScrollExportTests WSnipScrollDesktopTests WSnipRecordingTests WSnipRecordingAreaDesktopTests WSnipAudioCaptureTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTextTaskTests WSnipSelectionActionBarTests WSnipMarkdownRunsTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipDiagnosticTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

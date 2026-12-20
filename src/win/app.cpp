@@ -348,7 +348,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (!prefs_.show_tray_icon) {
             notice_.present(prefs_.label(L"托盘图标已隐藏，快捷键仍有效；再次运行 WSnip 可回到设置",
                                          L"Tray icon hidden. Shortcuts stay active; launch WSnip again to open Settings"),
-                            screen_cursor(), prefs_.appearance, std::max(prefs_.notification_tenths, 30));
+                            screen_cursor(), prefs_.appearance, std::max(prefs_.notification_tenths, 30), prefs_.surface_style);
         }
         return 0;
     case tray_event:
@@ -1393,7 +1393,7 @@ void App::report(const wchar_t* zh, const wchar_t* en) {
 }
 
 void App::notice(const wchar_t* zh, const wchar_t* en, Point anchor) {
-    notice_.present(prefs_.label(zh, en), anchor, prefs_.appearance, prefs_.notification_tenths);
+    notice_.present(prefs_.label(zh, en), anchor, prefs_.appearance, prefs_.notification_tenths, prefs_.surface_style);
 }
 
 void App::dismiss_capture_feedback() {

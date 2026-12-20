@@ -82,8 +82,7 @@ void QuickPreview::present(QuickPreviewItem item, Image thumbnail, Point where) 
     window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, preview_class, title.c_str(),
                              WS_POPUP | WS_CLIPCHILDREN, 0, 0, 0, 0, nullptr, nullptr, cls.hInstance, this);
     if (!window_) { close(); return; }
-    const auto corners = DWMWCP_ROUND;
-    DwmSetWindowAttribute(window_, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+    apply_window_chrome(window_, preferences_.appearance, preferences_.surface_style, SurfaceRole::FloatingPanel);
     set_excluded_from_capture(window_);
     const auto label = [&](const wchar_t* zh, const wchar_t* en) { return preferences_.label(zh, en); };
     if (!button(Action::Copy, item_.recording ? label(L"复制录屏文件", L"Copy recording file")
@@ -261,31 +260,35 @@ void QuickPreview::draw(HDC dc, RECT bounds, int id, UINT state) {
         if (FAILED(graphics_.d2d->CreateDCRenderTarget(&properties, &target_))) return;
     }
     if (FAILED(target_->BindDC(dc, &bounds))) return;
-    const auto palette = Palette::load(preferences_.appearance);
+    const auto theme = UiTheme::load(preferences_.appearance, preferences_.surface_style);
     const auto scale = [&](int n) { return wsnip::win::dip(n, dpi_); };
+    const float fscale = dpi_ / 96.0f;
     const Rect area{0, 0, static_cast<int>(bounds.right - bounds.left), static_cast<int>(bounds.bottom - bounds.top)};
     const auto action = static_cast<Action>(id);
     target_->BeginDraw();
     target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     Painter paint(*target_.Get(), graphics_);
     if (!id) {
-        target_->Clear(palette.panel);
-        paint.border({0, 0, area.right - 1, area.bottom - 1}, palette.edge);
-        paint.text({scale(10), scale(7)}, status(), static_cast<float>(scale(13)), palette.ink, true);
-        const int length = area.width() - scale(16);
-        const int left = scale(8), top = area.bottom - scale(6);
+        target_->Clear(theme.card_bg);
+        paint.border({0, 0, area.right - 1, area.bottom - 1}, theme.border_strong);
+        paint.text({scale(12), scale(8)}, status(), static_cast<float>(scale(12)), theme.ink_primary, true);
+        const int length = area.width() - scale(20);
+        const int left = scale(10), top = area.bottom - scale(6);
         const auto now = GetTickCount64();
         const int fill = deadline_ ? static_cast<int>(length * (deadline_ > now ? deadline_ - now : 0) / dwell_) : length;
-        paint.fill({left, top, left + length, top + scale(2)}, palette.edge);
-        paint.fill({left, top, left + fill, top + scale(2)}, palette.blue);
+        const int bar_h = std::max(2, scale(2));
+        paint.round({left, top, left + length, top + bar_h}, bar_h * 0.5f, theme.divider);
+        if (fill > 0) paint.round({left, top, left + fill, top + bar_h}, bar_h * 0.5f, theme.accent);
     } else {
-        target_->Clear(palette.panel);
+        target_->Clear(theme.card_bg);
         const auto control = GetDlgItem(window_, id);
         const bool focused = (state & ODS_FOCUS) != 0 || GetFocus() == control;
         const bool selected = (state & ODS_SELECTED) != 0;
         const bool hover = hovered_ == control;
-        const auto background = selected ? palette.selected : hover ? palette.hover : palette.panel;
-        paint.round(area.inflated(-1), static_cast<float>(scale(6)), background);
+        const auto background = selected ? theme.active_soft_fill
+                              : hover ? theme.hover_fill
+                              : (action == Action::Dismiss ? theme.card_bg : theme.control_bg);
+        paint.round(area.inflated(-1), 6.0f * fscale, background);
         if (action == Action::Copy && !thumbnail_.empty()) {
             if (!bitmap_) bitmap_ = make_bitmap(*target_.Get(), thumbnail_);
             const auto fit = aspect_fit_rect(area.inflated(-scale(4)), {thumbnail_.width(), thumbnail_.height()});
@@ -294,11 +297,13 @@ void QuickPreview::draw(HDC dc, RECT bounds, int id, UINT state) {
             wchar_t text[52]{};
             GetWindowTextW(control, text, static_cast<int>(std::size(text)));
             paint.centered(area, action == Action::Dismiss ? L"×" : text,
-                           static_cast<float>(scale(action == Action::Dismiss ? 19 : 12)), palette.ink, true);
+                           static_cast<float>(scale(action == Action::Dismiss ? 18 : 12)),
+                           selected ? theme.accent : theme.ink_primary, true);
         }
         if (action != Action::Dismiss || focused || hover) {
-            paint.round_border(area.inflated(-1), static_cast<float>(scale(6)), focused ? palette.blue : palette.edge,
-                               focused ? static_cast<float>(scale(2)) : 1.0f);
+            paint.round_border(area.inflated(-1), 6.0f * fscale,
+                               focused ? theme.accent : theme.border_hairline,
+                               focused ? std::max(1.5f, 1.5f * fscale) : 1.0f);
         }
     }
     if (FAILED(target_->EndDraw())) { bitmap_.Reset(); target_.Reset(); }
@@ -386,7 +391,10 @@ LRESULT QuickPreview::message(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void QuickPreview::refresh_appearance() {
-    if (window_) RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    if (window_) {
+        apply_window_chrome(window_, preferences_.appearance, preferences_.surface_style, SurfaceRole::FloatingPanel);
+        RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
 }
 
 LRESULT CALLBACK QuickPreview::button_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {

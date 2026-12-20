@@ -445,7 +445,7 @@ void TranslateWindow::appearance() {
     if (field_) DeleteObject(field_);
     panel_ = CreateSolidBrush(panel_color_);
     field_ = CreateSolidBrush(field_color_);
-    DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
     SendMessageW(dark_appearance_, BM_SETCHECK, dark ? BST_CHECKED : BST_UNCHECKED, 0);
     const bool losing_focus = contrast && GetFocus() == dark_appearance_;
     EnableWindow(dark_appearance_, !contrast);
