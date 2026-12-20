@@ -18,7 +18,7 @@ constexpr auto window_class = L"WSnip.Translate";
 enum Control {
     Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker,
     ResultPicker, ComparisonPicker, History, Replace, FirstTask, Dictionary = FirstTask + 4, ReadWord, HideDefinition, PinWindow,
-    MergeLines, SplitNames, SwapLanguages, DarkAppearance
+    MergeLines, SplitNames, SwapLanguages, DarkAppearance, FirstTone
 };
 constexpr int task_row_height = 34;
 constexpr int stacked_language_title = 20;
@@ -93,7 +93,15 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     from_ = child(L"COMBOBOX", L"", combo, SourceLanguage);
     swap_languages_ = child(L"BUTTON", prefs_.label(L"互换语种", L"Swap languages"), WS_TABSTOP, SwapLanguages);
     if (!swap_languages_) return false;
-    target_label_ = child(L"STATIC", prefs_.label(L"译文语言", L"Target language"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
+    for (size_t i = 0; i < tone_buttons_.size(); ++i) {
+        const DWORD style = BS_AUTORADIOBUTTON | BS_PUSHLIKE | (i == 0 ? WS_GROUP | WS_TABSTOP : 0);
+        const auto button = child(L"BUTTON", tone_caption(static_cast<PolishTone>(i)), style, FirstTone + static_cast<int>(i));
+        if (!button) return false;
+        tone_buttons_[i] = button;
+        ShowWindow(button, SW_HIDE);
+    }
+    select_tone(PolishTone::Natural);
+    target_label_ = child(L"STATIC", prefs_.label(L"译文语言", L"Target language"), WS_GROUP | SS_CENTERIMAGE | SS_ENDELLIPSIS);
     to_ = child(L"COMBOBOX", L"", combo, TargetLanguage);
     service_label_ = child(L"STATIC", prefs_.label(L"翻译服务", L"Translation service"), SS_CENTERIMAGE);
     services_ = child(L"COMBOBOX", L"", combo, ServicePicker);
@@ -239,8 +247,10 @@ void TranslateWindow::layout() {
         if (history_button_) place(history_button_, std::max(edge, w - edge - history_width), edge, history_width, height);
         language_row += unit(task_row_height);
     }
-    const bool stacked = w < unit(740);
-    const int swap_width = unit(114), group_width = (w - 2 * edge - 2 * gap - swap_width) / 2;
+    const bool polish = task_ == TextTask::Polish;
+    const bool stacked = !polish && w < unit(740);
+    const int swap_width = unit(114);
+    const int group_width = polish ? column : (w - 2 * edge - 2 * gap - swap_width) / 2;
     const int control_top = language_row + (stacked ? unit(stacked_language_title) : 0);
     const int label_width = stacked ? group_width : unit(116) - unit(4);
     const int indent = stacked ? 0 : unit(116);
@@ -248,8 +258,15 @@ void TranslateWindow::layout() {
         place(label, left, language_row, label_width, stacked ? unit(stacked_language_title) : height);
         place(picker, left + indent, control_top, group_width - indent, unit(252));
     };
-    language_group(source_label_, from_, edge);
-    place(swap_languages_, edge + group_width + gap, control_top, swap_width, height);
+    if (polish) {
+        const int spacing = unit(4);
+        const int width = std::max(1, (column - 2 * spacing) / 3);
+        for (int i = 0; i < static_cast<int>(tone_buttons_.size()); ++i)
+            place(tone_buttons_[i], edge + i * (width + spacing), control_top, width, height);
+    } else {
+        language_group(source_label_, from_, edge);
+        place(swap_languages_, edge + group_width + gap, control_top, swap_width, height);
+    }
     language_group(target_label_, to_, w - edge - group_width);
     const int next_row = control_top + height + gap;
     if (service_row_) {
@@ -357,12 +374,36 @@ const wchar_t* TranslateWindow::task_caption() const {
     return prefs_.label(zh, en);
 }
 
+const wchar_t* TranslateWindow::tone_caption(PolishTone tone) const {
+    switch (tone) {
+    case PolishTone::Concise: return prefs_.label(L"简洁", L"Concise");
+    case PolishTone::Professional: return prefs_.label(L"专业", L"Professional");
+    default: return prefs_.label(L"自然", L"Natural");
+    }
+}
+
+void TranslateWindow::select_tone(PolishTone tone) {
+    tone_ = tone;
+    CheckRadioButton(window_, FirstTone, FirstTone + static_cast<int>(tone_buttons_.size()) - 1, FirstTone + static_cast<int>(tone));
+}
+
 void TranslateWindow::select_task(TextTask task) {
     if (job_ != Job::Idle || closing_ || task == task_) return;
     task_ = task;
     CheckRadioButton(window_, FirstTask, FirstTask + static_cast<int>(task_buttons_.size()) - 1, FirstTask + static_cast<int>(task_));
     invalidate_result();
     const bool translation = task == TextTask::Translate;
+    const bool polish = task == TextTask::Polish;
+    for (auto control : {source_label_, from_, swap_languages_}) {
+        if (polish && GetFocus() == control) SetFocus(task_buttons_[static_cast<size_t>(task)]);
+        ShowWindow(control, polish ? SW_HIDE : SW_SHOWNA);
+    }
+    for (auto button : tone_buttons_) {
+        if (!polish && GetFocus() == button) SetFocus(task_buttons_[static_cast<size_t>(task)]);
+        ShowWindow(button, polish ? SW_SHOWNA : SW_HIDE);
+    }
+    set_automatic_target_label(to_, translation ? L"" : polish ? prefs_.label(L"原文语言", L"Same as source")
+                                                               : prefs_.label(L"界面语言", L"App language"));
     SetWindowTextW(translate_, task_caption());
     SetWindowTextW(target_label_, translation ? prefs_.label(L"译文语言", L"Target language") : prefs_.label(L"输出语言", L"Output language"));
     SetWindowTextW(translated_label_, translation ? prefs_.label(L"译文", L"Translation") : prefs_.label(L"结果", L"Result"));
@@ -379,7 +420,9 @@ void TranslateWindow::task_hint() {
         if (task_ == TextTask::Translate)
             status(L"执行时会将原文发送给所有已启用的服务。", L"Running this sends the source text to all enabled services.");
         else status(L"执行时会将原文发送给已启用的模型服务。", L"Running this sends the source text to the enabled model services.");
-    } else if (task_ == TextTask::Correct)
+    } else if (task_ == TextTask::Polish)
+        status(L"选择润色风格，有原文时切换风格会重新润色。", L"Changing the tone rewrites the current text.");
+    else if (task_ == TextTask::Correct)
         status(L"纠错保留原文语言，输出语言用于说明改动。", L"Corrections keep the original language. The output language is used for the summary.");
     else if (task_ == TextTask::Translate)
         status(L"输入或粘贴原文，再点击翻译。", L"Enter or paste source text, then choose Translate.");
@@ -412,6 +455,8 @@ void TranslateWindow::appearance() {
                          dictionary_menu_, definition_label_, read_word_, hide_definition_, dark_appearance_, pin_.control()})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     for (const auto control : task_buttons_)
+        if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    for (const auto control : tone_buttons_)
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     editor_font_.apply(dpi_, {source_, translated_, comparison_, definition_});
     if (font_) DeleteObject(font_);
@@ -572,6 +617,15 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (event != BN_CLICKED || !lp) break;
         if (task_buttons_.front() && id >= FirstTask && id - FirstTask < static_cast<int>(task_buttons_.size())) {
             select_task(static_cast<TextTask>(id - FirstTask));
+            return 0;
+        }
+        if (id >= FirstTone && id - FirstTone < static_cast<int>(tone_buttons_.size()) && task_ == TextTask::Polish) {
+            const auto tone = static_cast<PolishTone>(id - FirstTone);
+            if (tone != tone_ && (job_ == Job::Idle || job_ == Job::Translation)) {
+                select_tone(tone);
+                invalidate_result();
+                rerun_current_source();
+            }
             return 0;
         }
         switch (id) {

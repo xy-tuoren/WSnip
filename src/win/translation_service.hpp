@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/translation_text.hpp"
 #include "win/service_http.hpp"
 #include "win/translation_languages.hpp"
 
@@ -32,7 +33,8 @@ inline constexpr wchar_t niutrans_translation_endpoint[] = L"https://api.niutran
 enum class TranslationProtocol {
     ChatCompletions, Responses, Anthropic, Gemini, DeepL, Microsoft, Offline, Baidu, Youdao, Tencent, Caiyun, NiuTrans, Webhook, GoogleDirect, DeepLX, Count
 };
-enum class TextTask { Translate, Polish, Correct, Explain };
+using wsnip::TextTask;
+using wsnip::PolishTone;
 
 constexpr bool translation_uses_model(TranslationProtocol protocol) {
     return protocol >= TranslationProtocol::ChatCompletions && protocol <= TranslationProtocol::Gemini;
@@ -85,7 +87,8 @@ TranslateResult request_model_image(const TranslationProfile& profile, std::stri
                                     std::string_view png_base64, std::stop_token stop, const TranslationUpdate& update);
 TranslateResult translate_text(const TranslationProfile& profile, std::wstring_view text, std::wstring_view from,
                                std::wstring_view to, std::stop_token stop, const TranslationUpdate& update,
-                               TextTask task = TextTask::Translate, std::wstring_view unsaved_key = {});
+                               TextTask task = TextTask::Translate, std::wstring_view unsaved_key = {},
+                               PolishTone tone = PolishTone::Natural);
 
 struct BlockTranslation {
     TranslateResult result;

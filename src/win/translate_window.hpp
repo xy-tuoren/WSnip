@@ -48,6 +48,8 @@ private:
     void appearance();
     void select_task(TextTask task);
     const wchar_t* task_caption() const;
+    const wchar_t* tone_caption(PolishTone tone) const;
+    void select_tone(PolishTone tone);
     void task_hint();
     void remember_history();
     void show_history();
@@ -97,6 +99,8 @@ private:
     ResultWindowPin pin_;
     TextTask task_{TextTask::Translate};
     std::array<HWND, 4> task_buttons_{};
+    PolishTone tone_{PolishTone::Natural};
+    std::array<HWND, 3> tone_buttons_{};
     HWND history_button_{}, dark_appearance_{};
     HWND dictionary_menu_{}, definition_label_{}, definition_{}, read_word_{}, hide_definition_{};
     HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};

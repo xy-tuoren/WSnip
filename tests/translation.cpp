@@ -835,6 +835,16 @@ void translation_history() {
     history.record({L"Empty result", TextTask::Translate, 0, 1, {{service_a, L"A", L"\t"}}});
     history.record({L"\r\n", TextTask::Translate, 0, 1, {{service_a, L"A", L"Result"}}});
     check(history.entries().size() == 3, "Ineligible sources and results must not enter history");
+    history.record({source, TextTask::Polish, 2, 0, {{service_a, L"A", L"Brief"}}, {}, PolishTone::Concise});
+    history.record({source, TextTask::Polish, 2, 0, {{service_b, L"B", L"Formal"}}, {}, PolishTone::Professional});
+    history.record({source, TextTask::Polish, 2, 0, {{service_b, L"B", L"Short"}}, {}, PolishTone::Concise});
+    check(history.entries().size() == 5 && history.entries()[0].tone == PolishTone::Concise &&
+          history.entries()[0].results.size() == 2 && history.entries()[0].results[1].text == L"Brief" &&
+          history.entries()[1].tone == PolishTone::Professional && history.entries()[1].results.size() == 1 &&
+          history.entries()[2].tone == PolishTone::Natural, "Merge results across services only within a single polish tone");
+    history.record({source, TextTask::Explain, 2, 0, {{service_a, L"A", L"Again"}}, {}, PolishTone::Concise});
+    check(history.entries().size() == 5 && history.entries()[0].task == TextTask::Explain,
+          "A previously selected tone has no effect outside polishing");
 
     history.clear();
     for (size_t i = 0; i <= TranslationHistory::count_limit; ++i) {

@@ -258,6 +258,11 @@ void exercise(HWND owner, bool keyboard) {
     check(SendMessageW(merge, BM_GETCHECK, 0, 0) == BST_CHECKED, "Reload only the formatting preference in a new window");
     named_button(panel.window(), L"互换语种");
     named_button(panel.window(), L"深色外观");
+    SendMessageW(named_button(panel.window(), L"润色"), BM_CLICK, 0, 0);
+    named_button(panel.window(), L"自然");
+    named_button(panel.window(), L"简洁");
+    named_button(panel.window(), L"专业");
+    SendMessageW(named_button(panel.window(), L"翻译"), BM_CLICK, 0, 0);
     if (keyboard) {
         const auto source = FindWindowExW(panel.window(), nullptr, L"EDIT", nullptr);
         check(font_height(source) == MulDiv(default_result_editor_size + 1, static_cast<int>(GetDpiForWindow(panel.window())), 96),
@@ -444,6 +449,72 @@ void custom_style_in_window(HWND owner) {
     check(loaded.translation_style.empty() && loaded.translation_target == 2, "Selecting the base language clears the saved style");
 }
 
+void polish_in_window(HWND owner, bool keyboard) {
+    std::atomic<bool> release{};
+    const auto request = [&](std::string_view instruction, std::wstring_view answer, bool streaming = false) {
+        auto exchange = translation(L"Please check my note", streaming ? &release : nullptr, answer);
+        exchange.verify = [verify = std::move(exchange.verify), instruction](std::string_view body) {
+            return verify(body) && body.find(instruction) != body.npos;
+        };
+        return exchange;
+    };
+    LoopbackHttp server(std::vector{request("in the original language for clarity. Use fluent, natural", L"Natural result"),
+                                    request("in the original language for clarity. Be concise", L"", true),
+                                    request("in the original language for clarity. Use courteous, professional", L"Formal result"),
+                                    request("sentence or code in English.", L"Explanation")});
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.translation_profiles.entries.front().connection = {true, server.origin() + L"/v1/chat/completions", L"fixture"};
+    TranslationHistory history;
+    TranslateWindow panel(owner, prefs, &history);
+    check(panel.open(nullptr, {120, 120}), "Open the polishing fixture");
+    const auto window = panel.window(), source = FindWindowExW(window, nullptr, L"EDIT", nullptr);
+    const auto from = FindWindowExW(window, nullptr, L"COMBOBOX", nullptr), to = FindWindowExW(window, from, L"COMBOBOX", nullptr);
+    const auto run = FindWindowExW(window, named_button(window, L"Translate"), L"BUTTON", L"Translate");
+    const auto result = GetNextDlgTabItem(window, named_button(window, L"Read source"), FALSE);
+    const auto click = [](HWND button) { SendMessageW(button, BM_CLICK, 0, 0); };
+    click(named_button(window, L"Polish"));
+    const auto natural = named_button(window, L"Natural"), concise = named_button(window, L"Concise");
+    const auto professional = named_button(window, L"Professional"), copy = named_button(window, L"Copy result");
+    check(text(to) == L"Same as source" && SendMessageW(natural, BM_GETCHECK, 0, 0) == BST_CHECKED &&
+          GetNextDlgTabItem(window, natural, FALSE) == to && !IsWindowVisible(from), "Use one Tab stop for the tone group");
+    for (const auto dpi : {96, 144}) {
+        RECT frame{};
+        GetWindowRect(window, &frame);
+        const RECT scaled{frame.left, frame.top, frame.left + MulDiv(645, dpi, 96), frame.top + MulDiv(410, dpi, 96)};
+        SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&scaled));
+        RECT a{}, b{}, c{}, field{}, target{};
+        GetWindowRect(natural, &a); GetWindowRect(concise, &b); GetWindowRect(professional, &c);
+        GetWindowRect(source, &field); GetWindowRect(to, &target);
+        check(a.left == field.left && a.right <= b.left && b.right <= c.left && c.right <= field.right &&
+              c.bottom <= field.top && c.right < target.left && a.top == target.top, "Fit tones and output language on one row");
+    }
+    edit(source, L"Please check my note");
+    click(run);
+    check(until(panel, [&] { return text(result) == L"Natural result" && history.entries().size() == 1; }),
+          "Request natural polishing without changing languages");
+    if (keyboard) {
+        SetFocus(natural);
+        key(VK_RIGHT);
+    } else click(concise);
+    check(until(panel, [&] { return text(result) == L"Old partial"; }), "Stream the concise revision");
+    click(professional);
+    release = true;
+    check(!IsWindowEnabled(copy) && text(result).empty(), "Clear partial output before switching tone");
+    check(until(panel, [&] { return text(result) == L"Formal result" && history.entries().size() == 2; }) &&
+          history.entries()[0].tone == PolishTone::Professional && history.entries()[1].tone == PolishTone::Natural,
+          "Never file canceled output under the new tone");
+    click(professional);
+    check(IsWindowEnabled(copy) && text(result) == L"Formal result", "Reselecting the same tone leaves the result intact");
+    click(named_button(window, L"Explain"));
+    check(!IsWindowVisible(natural) && IsWindowVisible(from) && text(to) == L"App language", "Hide polishing controls outside polish mode");
+    click(run);
+    check(until(panel, [&] { return text(result) == L"Explanation" && history.entries().size() == 3; }),
+          "Explain English in the app language instead of flipping to Chinese");
+    click(named_button(window, L"Translate"));
+    check(text(to) == L"Auto translate" && server.request_count() == 4, "Restore the translation target without another request");
+}
+
 void swap_compared_result(HWND owner) {
     LoopbackHttp first(std::vector{directed(L"Compare", "", "Simplified Chinese", L"甲"), directed(L"乙", "Simplified Chinese", "English", L"First reverse")});
     LoopbackHttp second(std::vector{directed(L"Compare", "", "Simplified Chinese", L"乙"), directed(L"乙", "Simplified Chinese", "English", L"Second reverse")});
@@ -499,6 +570,7 @@ int main(int argc, char**) {
         exercise(owner, keyboard);
         swap_in_window(owner, keyboard);
         swap_compared_result(owner);
+        polish_in_window(owner, keyboard);
         search_in_window(owner);
         custom_style_in_window(owner);
         DestroyWindow(owner);

@@ -12,6 +12,7 @@ enum class LanguageMenu { Source, Target, InputTarget };
 struct LanguagePick { int language; std::wstring style{}; };
 
 bool initialize_language_combo(HWND combo, bool chinese, LanguageMenu menu, int choice, std::wstring style = {});
+void set_automatic_target_label(HWND combo, std::wstring label);
 int language_choice(HWND combo);
 std::wstring_view language_style(HWND combo);
 void set_language_choice(HWND combo, int choice, std::wstring style = {});

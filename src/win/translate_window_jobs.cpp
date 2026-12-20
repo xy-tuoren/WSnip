@@ -18,6 +18,7 @@ std::wstring TranslateWindow::read_edit(HWND window, int limit) const {
 void TranslateWindow::set_busy(bool running) {
     for (auto control : {services_, paste_, settings_}) EnableWindow(control, !running);
     for (auto control : {from_, to_, swap_languages_, merge_lines_, split_names_}) EnableWindow(control, !running || job_ == Job::Translation);
+    for (const auto control : tone_buttons_) EnableWindow(control, !running || job_ == Job::Translation);
     for (const auto control : task_buttons_) if (control) EnableWindow(control, !running);
     if (history_button_) EnableWindow(history_button_, !running);
     if (dictionary_menu_) EnableWindow(dictionary_menu_, !running);
@@ -123,8 +124,9 @@ void TranslateWindow::start() {
     const auto to = language_choice(to_);
     const auto direction = resolve_text_direction(from, to, text);
     if (!direction) return;
-    const auto source_language = from == 0 ? L"" : translation_languages[direction->source].en;
-    const auto target_language = translation_languages[direction->target].en;
+    const auto source_language = from == 0 || task_ == TextTask::Polish ? L"" : translation_languages[direction->source].en;
+    const auto target_language = text_task_target(task_, to == automatic_translation_target, prefs_.chinese(),
+                                                  translation_languages[direction->target].en);
     hide_definition();
     invalidate_result();
     responses_.reserve(services.size());
@@ -135,7 +137,7 @@ void TranslateWindow::start() {
     set_busy(true);
     refresh_result_status();
     worker_ = std::jthread([this, window = window_, services = std::move(services), text = std::move(text), source_language,
-                           target_language, style = std::wstring(language_style(to_)), task = task_, dictionary = std::move(dictionary), query = std::move(query),
+                           target_language, style = std::wstring(language_style(to_)), task = task_, tone = tone_, dictionary = std::move(dictionary), query = std::move(query),
                            backup = std::move(backup), chinese = prefs_.chinese()](std::stop_token stop) {
         std::jthread lookup;
         if (!dictionary.empty()) {
@@ -150,7 +152,7 @@ void TranslateWindow::start() {
         }
         run_translation_requests(services, text, source_language, target_language, task, stop,
             [this, chinese](size_t index, TranslationRequestEvent event) { receive_response(index, event, chinese); },
-            backup ? &*backup : nullptr, style);
+            backup ? &*backup : nullptr, style, tone);
         if (lookup.joinable()) lookup.join();
         PostMessageW(window, worker_done, 0, 0);
     });
@@ -161,7 +163,9 @@ void TranslateWindow::copy() {
     if (!copy_text(window_, responses_[shown_response_].text)) {
         status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
     } else if (task_ == TextTask::Translate) status(L"已复制译文", L"Translation copied");
-    else status(L"已复制结果", L"Result copied");
+    else if (task_ == TextTask::Polish) status(L"已复制润色结果", L"Polished text copied");
+    else if (task_ == TextTask::Correct) status(L"已复制纠错结果", L"Corrections copied");
+    else status(L"已复制解释", L"Explanation copied");
 }
 
 void TranslateWindow::update_source_speech() {
@@ -194,11 +198,14 @@ void TranslateWindow::read_aloud(SpeechPart part) {
     if (speaking_ == part) { stop_speech(); return; }
     stop_speech();
     // Corrected text stays in the source language. The optional summary can use a different language.
-    const bool use_source_language = headword || source || task_ == TextTask::Correct;
+    const bool use_source_language = headword || source || task_ == TextTask::Correct ||
+                                     (task_ == TextTask::Polish && language_choice(to_) == automatic_translation_target);
     auto index = language_choice(use_source_language ? from_ : to_) - (use_source_language ? 1 : 0);
+    if (use_source_language && task_ == TextTask::Polish) index = -1; // Detect speech from the actual text while the source picker is hidden.
     if (!use_source_language && index == automatic_translation_target) {
         const auto from = language_choice(from_);
-        if (const auto direction = resolve_text_direction(from, automatic_translation_target, read_edit(source_))) index = direction->target;
+        if (task_ == TextTask::Explain) index = prefs_.chinese() ? 0 : 1;
+        else if (const auto direction = resolve_text_direction(from, automatic_translation_target, read_edit(source_))) index = direction->target;
     }
     const auto* language = index >= 0 && index < static_cast<LRESULT>(std::size(translation_languages))
         ? translation_languages[index].tag : nullptr;
@@ -323,6 +330,7 @@ void TranslateWindow::remember_history() {
     if (entry.results.empty()) return;
     entry.source = read_edit(source_);
     entry.task = task_;
+    if (task_ == TextTask::Polish) entry.tone = tone_;
     entry.from = language_choice(from_);
     entry.to = language_choice(to_);
     entry.style = language_style(to_);
@@ -341,12 +349,16 @@ void TranslateWindow::refresh_result_status() {
     if (translated_ready_) {
         if (response.used_backup) status(L"已由备用服务完成", L"Completed by the backup service");
         else if (translation) status(L"翻译完成", L"Translation complete");
-        else status(L"处理完成", L"Task complete");
+        else if (task_ == TextTask::Polish) status(L"润色完成", L"Polishing complete");
+        else if (task_ == TextTask::Correct) status(L"纠错完成", L"Proofreading complete");
+        else status(L"解释完成", L"Explanation complete");
         return;
     }
     if (!result) {
         if (translation) status(L"正在翻译…", L"Translating…");
-        else status(L"正在处理…", L"Processing…");
+        else if (task_ == TextTask::Polish) status(L"正在润色…", L"Polishing…");
+        else if (task_ == TextTask::Correct) status(L"正在纠错…", L"Proofreading…");
+        else status(L"正在解释…", L"Explaining…");
         return;
     }
     switch (result->status) {

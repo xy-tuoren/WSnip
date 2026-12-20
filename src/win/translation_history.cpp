@@ -27,8 +27,10 @@ void TranslationHistory::record(TranslationHistoryEntry entry) {
     size_t used = text_size(entry);
     if (used > text_limit) return;
 
+    if (entry.task != TextTask::Polish) entry.tone = PolishTone::Natural;
     const auto existing = std::ranges::find_if(entries_, [&](const auto& stored) {
-        return stored.task == entry.task && stored.from == entry.from && stored.to == entry.to && stored.style == entry.style && stored.source == entry.source;
+        return stored.task == entry.task && stored.tone == entry.tone && stored.from == entry.from &&
+               stored.to == entry.to && stored.style == entry.style && stored.source == entry.source;
     });
     if (existing != entries_.end()) {
         for (auto& old : existing->results) {

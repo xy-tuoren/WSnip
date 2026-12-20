@@ -36,7 +36,13 @@ void TranslateWindow::show_history() {
     } else {
         for (size_t i = 0; i < entries.size(); ++i) {
             const auto& entry = entries[i];
-            const auto caption = menu_preview(entry.source, 32) + L"  ·  " + menu_preview(entry.results.front().text, 27);
+            std::wstring caption;
+            if (entry.task == TextTask::Polish) {
+                caption = prefs_.label(L"润色 · ", L"Polish · ");
+                caption += tone_caption(entry.tone);
+                caption += L"  ·  ";
+            }
+            caption += menu_preview(entry.source, 32) + L"  ·  " + menu_preview(entry.results.front().text, 27);
             AppendMenuW(menu, MF_STRING, i + 1, caption.c_str());
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -63,6 +69,7 @@ void TranslateWindow::restore_history(const TranslationHistoryEntry& entry) {
     stop_speech();
     clear_edit_target();
     select_task(entry.task);
+    if (entry.task == TextTask::Polish) select_tone(entry.tone);
     set_language_choice(from_, entry.from);
     set_language_choice(to_, entry.to, entry.style);
     source_before_merge_.reset();

@@ -15,6 +15,7 @@ struct TranslationHistoryEntry {
     int from{}, to{};
     std::vector<HistoryTranslation> results;
     std::wstring style{};
+    PolishTone tone{PolishTone::Natural};
 };
 
 class TranslationHistory {

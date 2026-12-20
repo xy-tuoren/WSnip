@@ -142,7 +142,7 @@ struct Combo {
     int choice;
     bool pending{}, notify_on_reselect{}, custom_selected{};
     int custom_choice{};
-    std::wstring custom_text{};
+    std::wstring custom_text{}, automatic_label{};
 };
 LRESULT CALLBACK combo_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 Combo* state_of(HWND combo) {
@@ -170,7 +170,8 @@ void rebuild(HWND combo, const Combo& state, int choice) {
         add(state.chinese ? lang.zh : lang.en, target ? index : index + 1);
     };
     for (int i = 0; i < common_translation_language_count; ++i) add_language(i);
-    if (target) add(state.chinese ? L"自动互译" : L"Auto translate", automatic_translation_target);
+    if (target) add(state.automatic_label.empty() ? (state.chinese ? L"自动互译" : L"Auto translate")
+                                                   : state.automatic_label.c_str(), automatic_translation_target);
     const int index = target ? choice : choice - 1;
     if (!state.custom_selected && index >= common_translation_language_count && index < automatic_translation_target) add_language(index);
     if (!state.custom_text.empty()) {
@@ -231,6 +232,13 @@ bool initialize_language_combo(HWND combo, bool chinese, LanguageMenu menu, int 
 std::wstring_view language_style(HWND combo) {
     const auto* state = state_of(combo);
     return state && state->custom_selected ? std::wstring_view(state->custom_text) : std::wstring_view{};
+}
+
+void set_automatic_target_label(HWND combo, std::wstring label) {
+    if (auto* state = state_of(combo); state && state->menu == LanguageMenu::Target && state->automatic_label != label) {
+        state->automatic_label = std::move(label);
+        rebuild(combo, *state, state->choice);
+    }
 }
 
 void set_language_choice(HWND combo, int choice, std::wstring style) {
