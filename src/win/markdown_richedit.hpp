@@ -9,6 +9,7 @@ namespace wsnip::win {
 // Loads Msftedit.dll on demand and returns MSFTEDIT_CLASS (or L"EDIT" fallback).
 const wchar_t* result_richedit_class();
 bool is_result_richedit(HWND control);
+void attach_result_richedit(HWND control);
 
 // Applies Dark / Light / High Contrast background, text color, and comfortable padding.
 void style_result_richedit(HWND control, const UiTheme& theme, int dpi);

@@ -3,6 +3,7 @@
 #include "core/markdown_runs.hpp"
 #include "win/selection_view.hpp"
 
+#include <commctrl.h>
 #include <richedit.h>
 
 #include <algorithm>
@@ -12,6 +13,26 @@
 
 namespace wsnip::win {
 namespace {
+
+constexpr auto rich_font_prop = L"WSnip.RichFont";
+constexpr UINT_PTR rich_font_subclass_id = 0x5246;
+
+LRESULT CALLBACK rich_font_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_SETFONT) {
+        SetPropW(hwnd, rich_font_prop, reinterpret_cast<HANDLE>(wp));
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (msg == WM_GETFONT) {
+        if (const auto stored = reinterpret_cast<HFONT>(GetPropW(hwnd, rich_font_prop))) {
+            return reinterpret_cast<LRESULT>(stored);
+        }
+    }
+    if (msg == WM_NCDESTROY) {
+        RemovePropW(hwnd, rich_font_prop);
+        RemoveWindowSubclass(hwnd, rich_font_proc, id);
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
 
 bool ensure_msftedit_loaded() {
     static const HMODULE module = LoadLibraryW(L"Msftedit.dll");
@@ -64,8 +85,14 @@ bool is_result_richedit(HWND control) {
     return _wcsicmp(cls, MSFTEDIT_CLASS) == 0 || _wcsicmp(cls, L"RICHEDIT50W") == 0;
 }
 
+void attach_result_richedit(HWND control) {
+    if (!is_result_richedit(control)) return;
+    SetWindowSubclass(control, rich_font_proc, rich_font_subclass_id, 0);
+}
+
 void style_result_richedit(HWND control, const UiTheme& theme, int dpi) {
     if (!is_result_richedit(control)) return;
+    attach_result_richedit(control);
     const COLORREF bg = theme.contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.input_bg);
     const COLORREF fg = theme.contrast ? GetSysColor(COLOR_WINDOWTEXT) : to_colorref(theme.ink_primary);
     SendMessageW(control, EM_SETBKGNDCOLOR, 0, static_cast<LPARAM>(bg));

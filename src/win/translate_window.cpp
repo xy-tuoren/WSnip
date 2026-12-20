@@ -126,11 +126,13 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     translated_label_ = child(L"STATIC", prefs_.label(L"译文", L"Translation"), SS_CENTERIMAGE);
     const auto* rich_class = result_richedit_class();
     translated_ = child(rich_class, L"", edit | ES_READONLY | WS_BORDER, 0);
+    attach_result_richedit(translated_);
     read_result_ = child(L"BUTTON", prefs_.label(L"朗读译文", L"Read translation"), WS_TABSTOP | WS_DISABLED, ReadResult);
     comparison_service_label_ = child(L"STATIC", prefs_.label(L"对照服务", L"Comparison service"), SS_CENTERIMAGE);
     comparison_services_ = child(L"COMBOBOX", L"", combo, ComparisonPicker);
     comparison_label_ = child(L"STATIC", prefs_.label(L"对照译文", L"Comparison text"), SS_CENTERIMAGE);
     comparison_ = child(rich_class, L"", edit | ES_READONLY | WS_BORDER, 0);
+    attach_result_richedit(comparison_);
     for (const auto comparison : {comparison_service_label_, comparison_services_, comparison_label_, comparison_}) ShowWindow(comparison, SW_HIDE);
     status_ = child(L"STATIC", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS);
     replace_ = child(L"BUTTON", prefs_.label(L"回填选区", L"Replace selection"), WS_TABSTOP | WS_DISABLED, Replace);
