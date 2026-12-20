@@ -34,18 +34,18 @@ struct FormatSpan {
     LONG end{};
     bool bold{};
     bool code{};
-    int heading{};
+    bool heading{};
 };
 
-bool has_markdown_formatting(const std::vector<MarkdownBlock>& blocks) {
-    for (const auto& block : blocks) {
-        if (block.kind == MarkdownBlockKind::Heading ||
-            block.kind == MarkdownBlockKind::Bullet ||
-            block.kind == MarkdownBlockKind::CodeLine) {
+bool has_markdown_formatting(const std::vector<MarkdownLine>& lines) {
+    for (const auto& line : lines) {
+        if (line.kind == MarkdownLineKind::Heading ||
+            line.kind == MarkdownLineKind::Bullet ||
+            line.kind == MarkdownLineKind::CodeLine) {
             return true;
         }
-        for (const auto& span : block.spans) {
-            if (span.style != MarkdownSpanStyle::Plain) return true;
+        for (const auto& span : line.spans) {
+            if (span.kind != MarkdownSpanKind::Plain) return true;
         }
     }
     return false;
@@ -71,7 +71,7 @@ void style_result_richedit(HWND control, const UiTheme& theme, int dpi) {
     SendMessageW(control, EM_SETBKGNDCOLOR, 0, static_cast<LPARAM>(bg));
     CHARFORMAT2W cf{};
     cf.cbSize = sizeof(cf);
-    cf.dwMask = CFM_COLOR | CFM_HEIGHT;
+    cf.dwMask = CFM_COLOR | CFM_SIZE;
     cf.crTextColor = fg;
     cf.yHeight = base_twips_from_font(control, dpi);
     SendMessageW(control, EM_SETCHARFORMAT, SCF_DEFAULT, reinterpret_cast<LPARAM>(&cf));
@@ -88,19 +88,19 @@ void render_markdown_to_edit(HWND control, std::wstring_view raw_text, const UiT
         return;
     }
 
-    const auto blocks = parse_result_markdown(raw_text);
+    const auto lines = parse_result_markdown(raw_text);
     const COLORREF fg = theme.contrast ? GetSysColor(COLOR_WINDOWTEXT) : to_colorref(theme.ink_primary);
     const COLORREF accent = theme.contrast ? GetSysColor(COLOR_HIGHLIGHT) : to_colorref(theme.accent);
     const COLORREF code_bg = theme.contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.card_bg);
     const int base_twips = base_twips_from_font(control, dpi);
 
-    if (blocks.empty() || !has_markdown_formatting(blocks)) {
+    if (lines.empty() || !has_markdown_formatting(lines)) {
         const std::wstring plain(raw_text);
         SendMessageW(control, WM_SETREDRAW, FALSE, 0);
         SetWindowTextW(control, plain.c_str());
         CHARFORMAT2W cf{};
         cf.cbSize = sizeof(cf);
-        cf.dwMask = CFM_COLOR | CFM_BOLD | CFM_FACE | CFM_HEIGHT | CFM_BACKCOLOR;
+        cf.dwMask = CFM_COLOR | CFM_BOLD | CFM_FACE | CFM_SIZE | CFM_BACKCOLOR;
         cf.crTextColor = fg;
         cf.dwEffects = CFE_AUTOBACKCOLOR;
         cf.yHeight = base_twips;
@@ -115,33 +115,36 @@ void render_markdown_to_edit(HWND control, std::wstring_view raw_text, const UiT
     std::wstring display;
     display.reserve(raw_text.size() + 32);
     std::vector<FormatSpan> spans;
-    spans.reserve(blocks.size() * 2);
+    spans.reserve(lines.size() * 2);
 
-    for (size_t b = 0; b < blocks.size(); ++b) {
-        if (b > 0) display.push_back(L'\r');
-        const auto& block = blocks[b];
-        if (block.kind == MarkdownBlockKind::Blank) continue;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (i > 0) display.push_back(L'\r');
+        const auto& line = lines[i];
+        if (line.kind == MarkdownLineKind::Blank) continue;
 
         const LONG line_start = static_cast<LONG>(display.size());
-        if (block.kind == MarkdownBlockKind::Bullet) {
+        if (line.kind == MarkdownLineKind::CodeLine) {
+            display += line.code;
+            const LONG line_end = static_cast<LONG>(display.size());
+            if (line_end > line_start) spans.push_back({line_start, line_end, false, true, false});
+            continue;
+        }
+        if (line.kind == MarkdownLineKind::Bullet) {
+            for (int k = 0; k < std::clamp(line.indent, 0, 2); ++k) display += L"  ";
             display += L"• ";
         }
-        for (const auto& run : block.spans) {
+        for (const auto& run : line.spans) {
             const LONG run_start = static_cast<LONG>(display.size());
             display += run.text;
             const LONG run_end = static_cast<LONG>(display.size());
-            if (run_end > run_start && run.style != MarkdownSpanStyle::Plain) {
-                spans.push_back({run_start, run_end, run.style == MarkdownSpanStyle::Bold,
-                                 run.style == MarkdownSpanStyle::InlineCode, 0});
+            if (run_end > run_start && run.kind != MarkdownSpanKind::Plain) {
+                spans.push_back({run_start, run_end, run.kind == MarkdownSpanKind::Bold,
+                                 run.kind == MarkdownSpanKind::InlineCode, false});
             }
         }
         const LONG line_end = static_cast<LONG>(display.size());
-        if (line_end > line_start) {
-            if (block.kind == MarkdownBlockKind::Heading) {
-                spans.push_back({line_start, line_end, true, false, block.level});
-            } else if (block.kind == MarkdownBlockKind::CodeLine) {
-                spans.push_back({line_start, line_end, false, true, 0});
-            }
+        if (line_end > line_start && line.kind == MarkdownLineKind::Heading) {
+            spans.push_back({line_start, line_end, true, false, true});
         }
     }
 
@@ -150,7 +153,7 @@ void render_markdown_to_edit(HWND control, std::wstring_view raw_text, const UiT
 
     CHARFORMAT2W base_cf{};
     base_cf.cbSize = sizeof(base_cf);
-    base_cf.dwMask = CFM_COLOR | CFM_BOLD | CFM_FACE | CFM_HEIGHT | CFM_BACKCOLOR;
+    base_cf.dwMask = CFM_COLOR | CFM_BOLD | CFM_FACE | CFM_SIZE | CFM_BACKCOLOR;
     base_cf.crTextColor = fg;
     base_cf.dwEffects = CFE_AUTOBACKCOLOR;
     base_cf.yHeight = base_twips;
@@ -162,13 +165,13 @@ void render_markdown_to_edit(HWND control, std::wstring_view raw_text, const UiT
         SendMessageW(control, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&cr));
         CHARFORMAT2W cf{};
         cf.cbSize = sizeof(cf);
-        if (s.heading > 0) {
-            cf.dwMask = CFM_BOLD | CFM_HEIGHT | CFM_COLOR;
+        if (s.heading) {
+            cf.dwMask = CFM_BOLD | CFM_SIZE | CFM_COLOR;
             cf.dwEffects = CFE_BOLD;
-            cf.yHeight = base_twips + (s.heading == 1 ? 60 : s.heading == 2 ? 40 : 20);
+            cf.yHeight = base_twips + 40;
             cf.crTextColor = fg;
         } else if (s.code) {
-            cf.dwMask = CFM_FACE | CFM_COLOR | CFM_BACKCOLOR | CFM_HEIGHT;
+            cf.dwMask = CFM_FACE | CFM_COLOR | CFM_BACKCOLOR | CFM_SIZE;
             wcscpy_s(cf.szFaceName, L"Consolas");
             cf.crTextColor = accent;
             cf.crBackColor = code_bg;
