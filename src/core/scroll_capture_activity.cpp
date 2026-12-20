@@ -1,6 +1,7 @@
 #include "core/scroll_stitcher.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -318,6 +319,87 @@ bool ScrollStitcher::mixed_scroll_positions(const Image& frame, Rect selected) c
         if (moved) return true;
     }
     return false;
+}
+
+// A desktop redraw can leave the first screen rows at the old horizontal
+// position for one or two samples. Until they catch up this looks exactly
+// like a sticky menu. Reconsider it only when the edge independently moves
+// by the whole missing distance and matches the original article.
+std::optional<int> ScrollStitcher::repair_delayed_side(const Image& image) {
+    if (!motion_ || !edge_aligned_ || previous_is_reconstructed_ || undo_.empty() ||
+        width_ < 160 || height_ < 96 || height_ > scroll_detail::ContextKeyCache::max_rows ||
+        fixed_.top || fixed_.bottom || fragment_ || lost_ || !obscured_.empty() ||
+        !floating_overlays_.empty() || !corner_notice_.empty() || previous_->reflowed) return {};
+    const auto side = panels_.repair_insets(width_, position_, position_ + height_);
+    if ((side.left > 0) == (side.right > 0)) return {};
+    const int columns = side.left + side.right;
+    if (columns < 4 || columns > width_ * 2 / 5 || undo_.back().panels[0].anchor || undo_.back().panels[1].anchor)
+        return {};
+    const bool down = motion_ > 0;
+    const auto extent = [down](Span span) { return down ? span.last : span.first; };
+    if (extent(span_) != position_ || (down ? reached_end_.confirmed : reached_start_.confirmed)) return {};
+
+    const int outer = side.left ? 0 : width_ - columns;
+    const int left = side.left, right = width_ - side.right;
+    const auto& partial = previous_->image;
+    const auto equal = [](const uint32_t* a, const uint32_t* b, int x, int end) {
+        return std::equal(a + x, a + end, b + x);
+    };
+    int y = 0;
+    while (y < height_ && equal(partial.row(y), image.row(y), outer, outer + columns)) ++y;
+    if (y == height_) return {};
+    const auto total = scroll_detail::column_displacement(partial, image, outer, outer + columns, 0, 8);
+    if (!total || !*total || down != (*total > 0) || std::abs(*total) > height_ * 2 / 3) return {};
+    const auto advance = scroll_detail::column_displacement(partial, image, left, right, 0, 8);
+    if (!advance || (*advance && down != (*advance > 0)) || std::abs(*advance) >= std::abs(*total)) return {};
+    const int offset = position_ + *advance, origin = offset - *total;
+    if (exceeds_limit(offset)) return {};
+
+    // Only freshly added, unmodified strips can contain the delayed
+    // pixels. Verify both the old edge and the new article before writing.
+    struct Strip { Image* image; int source; };
+    std::array<Strip, 2> affected{};
+    int count = 0, end = position_;
+    for (auto it = undo_.rbegin(); it != undo_.rend() && end != origin; ++it) {
+        if (count == 2 || it->panels[0].anchor || it->panels[1].anchor || !it->previous_picture.empty()) return {};
+        const int start = extent(it->span);
+        const int top = down ? start + height_ : end;
+        const int length = down ? end - start : start - end;
+        if (length <= 0 || top < offset || top + length > offset + height_) return {};
+        const auto strip = strips_.find(top);
+        if (strip == strips_.end() || strip->second.height() != length) return {};
+        for (int i = 0; i < length; ++i) {
+            const auto* row = strip->second.row(i);
+            if (!equal(row, partial.row(top + i - end), outer, outer + columns) ||
+                !equal(row, image.row(top + i - offset), left, right)) return {};
+        }
+        affected[count++] = {&strip->second, top - offset};
+        end = start;
+    }
+    if (end != origin) return {};
+
+    // Compare all three views at both screen and page coordinates.
+    // A link update, independent side scroll or one corrupt pixel in
+    // the common area must leave the confirmed document untouched.
+    const int lag = position_ - origin;
+    const auto visible = [&](int row) { return row >= 0 && row < height_; };
+    for (int i = 0; i < height_; ++i) {
+        const auto* anchor = body_row(origin + i);
+        if (!anchor || !equal(anchor, partial.row(i), outer, outer + columns)) return {};
+        if (visible(i - lag) && !equal(anchor, partial.row(i - lag), left, right)) return {};
+        if (visible(i - *total) && !equal(anchor, image.row(i - *total), 0, width_)) return {};
+        if (visible(i - *advance) && !equal(partial.row(i), image.row(i - *advance), left, right)) return {};
+    }
+    for (int i = 0; i < count; ++i) {
+        const auto [strip, source] = affected[i];
+        for (int row = 0; row < strip->height(); ++row)
+            std::copy_n(image.row(source + row) + outer, columns, strip->row(row) + outer);
+    }
+    panels_.restore({});
+    if (undo_context_ && undo_context_->position != origin) undo_context_.reset();
+    ++edge_revision_;
+    cancel_edge_push();
+    return offset;
 }
 
 // A small tile can refresh before its neighbours without splitting an

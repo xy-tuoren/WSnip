@@ -3,12 +3,17 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
 using namespace wsnip;
 void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
+}
+
+bool same(const Image& first, const Image& second) {
+    return first.bounds() == second.bounds() && std::ranges::equal(first.pixels(), second.pixels());
 }
 
 void mapped_rows() {
@@ -107,10 +112,85 @@ void reference_lifetime(ScrollAxis axis, bool whole) {
     stitch.reset_context();
     check(!repeated(initial), "a geometry change invalidates the reference");
 }
+
+// The top of a horizontal desktop scan can stay at the same page
+// position for two wheel deliveries. Its apparent "menu" then jumps
+// directly to the body. Mirror the scan, reverse it and exercise both axes.
+void delayed_side(ScrollAxis axis, bool right, bool reverse, int depth, bool twice, bool advance) {
+    const int start = depth == 72 ? 48 : 39;
+    const int first = depth == 72 ? 96 : 68;
+    const int last = depth == 72 ? 144 : 96;
+    const int after = last + (advance ? 32 : 0);
+    const auto page = scroll_fixture::article(560, 711, 9876);
+    const auto orient = [&](Image pixels) {
+        if (reverse) {
+            std::ranges::reverse(pixels.pixels());
+            pixels.flip_horizontal();
+        }
+        if (right) pixels.flip_horizontal();
+        return axis == ScrollAxis::Horizontal ? transpose(pixels) : std::move(pixels);
+    };
+    const auto view = [&](int pos, bool late) {
+        auto image = page.crop({150, pos, 370, pos + 320});
+        if (late) {
+            for (int y = 0; y < image.height(); ++y)
+                std::copy_n(page.row(start + y) + 150, depth, image.row(y));
+        }
+        return orient(std::move(image));
+    };
+    const auto expected = [&](int pos) { return orient(page.crop({150, 16, 370, 304 + pos})); };
+    const auto selected = scroll_axes({0, 16, 220, 304}, axis);
+    ScrollStitcher stitch(axis);
+    const auto read = [&](int pos, bool late) {
+        auto capture = view(pos, late);
+        stitch.observe_capture(std::move(capture), selected, true);
+        if (stitch.position() != (reverse ? -pos : pos))
+            throw std::runtime_error("a delayed screen band changed the measured position at " + std::to_string(pos));
+    };
+    read(0, false);
+    read(start, false);
+    if (twice) read(first, true);
+    read(last, true);
+    read(after, false);
+    const auto output = expected(after);
+    check(same(stitch.finish(), output) && same(stitch.preview(220, after + 288).image, output),
+          "a late side must not leave a blank stripe or replay old pixels");
+    if (advance) check(stitch.undo() && same(stitch.finish(), expected(last)), "undo the later clean step");
+    if (twice) check(stitch.undo() && same(stitch.finish(), expected(first)), "undo retains the earlier repaired strip");
+    check(stitch.undo() && same(stitch.finish(), expected(start)), "undo up to the earliest partial repaint");
+    read(after, false);
+    check(same(stitch.take_output(), output), "a new wheel step after repair and undo uses the clean article");
+}
+
+void conflicting_side() {
+    const auto page = scroll_fixture::article(560, 711, 9876);
+    const Rect selected{0, 16, 220, 304};
+    const auto view = [&](int y, int side) {
+        auto frame = page.crop({150, y, 370, y + 320});
+        for (int i = 0; i < 320; ++i) std::copy_n(page.row(side + i) + 150, 72, frame.row(i));
+        return frame;
+    };
+    for (int fault : {0, 1, 2, 3, 4}) {
+        ScrollStitcher stitch;
+        for (int y : {0, 48, 96, 144}) stitch.ingest_capture(view(y, std::min(48, y)), selected);
+        const auto before = stitch.finish();
+        auto next = view(144, fault == 0 ? 48 : fault == 1 ? 113 : 144);
+        if (fault == 2) next.row(132)[19] ^= 1;
+        if (fault == 3) next.row(132)[190] ^= 1;
+        if (fault == 4) next.row(244)[171] ^= 1;
+        stitch.ingest_capture(std::move(next), selected);
+        check(same(stitch.finish(), before), "an independent control or conflicting overlap cannot remove a menu");
+    }
+}
 } // namespace
 
 void verify_scroll_readback() {
     mapped_rows();
-    for (auto axis : {wsnip::ScrollAxis::Vertical, wsnip::ScrollAxis::Horizontal})
+    conflicting_side();
+    for (auto axis : {wsnip::ScrollAxis::Vertical, wsnip::ScrollAxis::Horizontal}) {
         for (bool whole : {false, true}) reference_lifetime(axis, whole);
+        for (bool right : {false, true}) for (bool reverse : {false, true})
+            for (int depth : {36, 72}) for (bool twice : {false, true}) for (bool advance : {false, true})
+                delayed_side(axis, right, reverse, depth, twice, advance);
+    }
 }

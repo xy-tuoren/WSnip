@@ -704,6 +704,57 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     std::printf("page edge %d: %d x %d, zero differing pixels\n", static_cast<int>(mode), width, result.height());
 }
 
+// Hold the top of the horizontal source at an earlier position for
+// two actual wheel deliveries, then let it catch up with the article.
+void run_delayed_scan(HWND window, Article& article, Point origin, int depth, bool advance) {
+    constexpr Rect local{16, 150, width - 16, 370};
+    const auto selected = local.offset(origin.x, origin.y);
+    const int old = depth == 72 ? 48 : 39;
+    const int first = depth == 72 ? 96 : 68;
+    const int last = depth == 72 ? 144 : 96;
+    bool late = true;
+    article = {};
+    article.horizontal = true;
+    article.custom_scroll_end = 391;
+    article.pixels = transpose(scroll_fixture::article(height, width + article.custom_scroll_end, 9876));
+    article.custom_frame = [&](int pos) {
+        auto result = article.pixels.crop({pos, 0, pos + width, height});
+        if (late && pos > old)
+            for (int y = 0; y < local.top + depth; ++y)
+                std::copy_n(article.pixels.row(y) + old, width, result.row(y));
+        return result;
+    };
+    struct Reset { Article& article; ~Reset() { article.custom_frame = {}; } } reset{article};
+    point_at_article(window, selected);
+    repaint(window);
+    Preferences prefs;
+    prefs.language = Language::English;
+    LongShot shot(window, selected, prefs);
+    const auto automatic = open_capture(shot).first;
+    const auto axis = FindWindowExW(shot.window(), nullptr, L"BUTTON", L"Vertical");
+    require(axis != nullptr, "horizontal scan axis button");
+    SendMessageW(axis, BM_CLICK, 0, 0);
+    require(await([&] { return IsWindowEnabled(automatic); }, 4000), "wait for a clean horizontal view");
+    const auto scroll = [&](int pos) {
+        move_to(window, article, pos, selected);
+        require(await([&] { return shot.viewport_position() == pos; }, 2600), "measure the article before the next repaint");
+    };
+    for (int pos : {old, first, last}) scroll(pos);
+    late = false;
+    if (advance) scroll(last + 32);
+    else {
+        repaint(window);
+        const auto painted = GetTickCount64();
+        require(await([&] { return shot.sampled_after(painted); }, 1800), "observe the last repaint without another gesture");
+    }
+    const auto actual = pin(shot, article, selected);
+    const auto expected = article.pixels.crop({local.left, local.top, article.position + local.right, local.bottom});
+    require(actual.bounds() == expected.bounds() && std::ranges::equal(actual.pixels(), expected.pixels()),
+            "replace the late scan with original pixels on the pinned page");
+    std::printf("Horizontal %d px delayed scan, %s: %d x %d, zero differing pixels\n",
+                depth, advance ? "moving" : "settled", actual.width(), actual.height());
+}
+
 void run_short_repaint(HWND window, Article& article, Point origin, bool on_last) {
     const scroll_fixture::RepaintPage page;
     const auto crop = page.crop, selected = crop.offset(origin.x, origin.y);
@@ -1935,6 +1986,9 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--initial-edge") {
             for (bool top : {true, false}) for (bool short_band : {true, false})
                 run_initial_edge(window, article, {x, y}, top, short_band);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--delayed-scan") {
+            for (int depth : {36, 72}) for (bool advance : {false, true})
+                run_delayed_scan(window, article, {x, y}, depth, advance);
         } else if (argc == 2 && std::string_view(argv[1]) == "--short-repaint") {
             for (bool on_last : {false, true}) run_short_repaint(window, article, {x, y}, on_last);
             for (bool early : {false, true}) run_whole_rebound(window, article, {x, y}, false, early, true);

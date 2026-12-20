@@ -156,6 +156,7 @@ private:
     struct ContextProbe {
         const scroll_detail::ContextRows& band;
         scroll_detail::MotionEvidence motion{};
+        bool partial_previous{};
     };
     ScrollStep ingest_selection(Image pixels, ContextProbe* probe = nullptr);
     std::optional<ScrollStep> dismiss_notice(Frame& current, const Image& prior, const Image& next, Rect selected);
@@ -165,6 +166,7 @@ private:
                                                   const std::optional<scroll_detail::Match>& normal);
     ScrollStep ingest_view(Image pixels, bool whole);
     bool repair_delayed_edge(Image& capture, Image& pixels, Rect selected);
+    std::optional<int> repair_delayed_side(const Image& image);
     void repair_shifted_tile(const Image& latest, Rect crop);
     std::optional<int> continued_motion(const Image& pixels, const Image* capture, Rect alignment) const;
     std::optional<scroll_detail::ContextBarTravel> check_context(

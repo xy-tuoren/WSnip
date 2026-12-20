@@ -143,6 +143,12 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
         return ScrollStep::LostOverlap;
 
     Frame current(std::move(pixels));
+    if (const auto offset = repair_delayed_side(current.image)) {
+        if (probe) probe->partial_previous = true;
+        if (*offset != position_) return commit(std::move(current), *offset, nullptr, nullptr, band);
+        previous_.emplace(std::move(current));
+        return ScrollStep::Revisited;
+    }
     const bool initial_span = span_.first == span_.last;
     const auto insets = panels_.insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
     auto next = scroll_detail::match(*previous_, current, fixed_, motion_, initial_span, insets, floating_overlays_);

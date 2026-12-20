@@ -595,14 +595,17 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
             initial_edge_.reset();
         }
         if (step == ScrollStep::Extended) {
-            if (same_geometry && prior_aligned && !travel) repair_shifted_tile(capture, selected);
+            if (same_geometry && prior_aligned && !travel && !probe.partial_previous) repair_shifted_tile(capture, selected);
             // The next overshoot strip would replace the undo viewport at the original edge.
             // Keep it until this gesture settles so a clean return can verify the same rows.
             if (edge_push_ && !edge_push_->return_context && undo_context_ && undo_context_->position == edge_push_->extent)
                 edge_push_->return_context = std::move(undo_context_);
             // Undo and rebound checks do not need a second motion index.
             if (context_) context_->keys.motion = {};
-            undo_context_ = std::move(context_);
+            // The repaired strips are now authoritative. Do not restore
+            // the partially repainted viewport on the next undo.
+            if (probe.partial_previous) undo_context_.reset();
+            else undo_context_ = std::move(context_);
         }
         context_ = scroll_detail::ContextSample{std::move(capture), selected, position_, gutters, std::move(seed), moving_rows,
                                                 edge_body, std::move(keys)};
