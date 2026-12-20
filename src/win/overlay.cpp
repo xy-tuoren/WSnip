@@ -773,9 +773,14 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
     if (top < available_.top) top = (show_status && !layout_.style.empty() ? layout_.style.bottom : area.bottom) + dip(5, dpi());
     const Rect tip{left, top, left + width, top + height};
     if (!show_status && !selection_.empty() && tip.contains(cursor)) return;
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
-    paint_porcelain_panel(pen, tip, 6.0f * scale, theme, scale, true);
-    pen.centered(tip, caption, 12 * scale, palette_.contrast ? palette_.ink : theme.ink_primary, true);
+    if (palette_.contrast) {
+        pen.round(tip, 5 * scale, palette_.panel);
+        pen.round_border(tip, 5 * scale, palette_.edge);
+    } else {
+        const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+        paint_porcelain_panel(pen, tip, 6.0f * scale, theme, scale, true);
+    }
+    pen.centered(tip, caption, 12 * scale, palette_.contrast ? palette_.ink : UiTheme::load(prefs_.appearance, prefs_.surface_style).ink_primary, true);
 }
 
 Rect Overlay::hit_mark_box() const {

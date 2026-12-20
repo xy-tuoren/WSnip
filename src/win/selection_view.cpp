@@ -431,7 +431,12 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
     const auto theme = UiTheme::load(appearance, surface);
     for (const auto panel : {layout.main, layout.style, layout.side}) {
         if (panel.empty()) continue;
-        paint_porcelain_panel(pen, panel, 9.0f * scale, theme, scale, true);
+        if (palette.contrast) {
+            pen.round(panel, 8 * scale, palette.panel);
+            pen.round_border(panel, 8 * scale, palette.edge);
+        } else {
+            paint_porcelain_panel(pen, panel, 9.0f * scale, theme, scale, true);
+        }
     }
     if (layout.main.empty()) return;
     for (const auto item : {Item::Redo, Item::Eraser}) {
@@ -547,7 +552,12 @@ void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, cons
         dimensions += snap_layer ? snap_layer : (chinese ? L"吸附" : L"Snap");
     }
     const auto label = selection_label_bounds(selection, available, dpi, tentative);
-    paint_porcelain_panel(pen, label, 6.0f * scale, theme, scale, true);
+    if (palette.contrast) {
+        pen.round(label, 5 * scale, palette.panel);
+        pen.round_border(label, 5 * scale, palette.edge);
+    } else {
+        paint_porcelain_panel(pen, label, 6.0f * scale, theme, scale, true);
+    }
     pen.centered(label, dimensions, 11.5f * scale, palette.contrast ? palette.ink : theme.ink_primary, true);
 }
 
