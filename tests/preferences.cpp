@@ -70,8 +70,8 @@ void file_round_trip() {
     source.show_tray_icon = false;
     source.has_seen_quick_tips = true;
     source.translate_window_position = TranslateWindowPosition::FixedPosition;
-    source.selection_actions = {SelectionActionKind::Translate, SelectionActionKind::Explain, SelectionActionKind::Search, SelectionActionKind::Pin};
-    source.selection_search_engine = SelectionSearchEngine::Google;
+    source.selection_actions = {wsnip::SelectionActionKind::Translate, wsnip::SelectionActionKind::Explain, wsnip::SelectionActionKind::Search, wsnip::SelectionActionKind::Pin};
+    source.selection_search_engine = wsnip::SelectionSearchEngine::Google;
     source.recording_cursor = false;
     source.save_at_100_percent = true;
     source.shelf_trigger = ShelfTrigger::Hover;
@@ -115,7 +115,7 @@ void file_round_trip() {
         target.capture_history_limit == 80 && target.notification_tenths == 15 && target.ocr_auto_review == source.ocr_auto_review &&
         target.auto_snap_mode == AutoSnapMode::WindowsOnly && !target.show_tray_icon &&
         target.surface_style == SurfaceStyle::Glass && !target.has_seen_quick_tips &&
-        target.selection_actions == source.selection_actions && target.selection_search_engine == SelectionSearchEngine::Google &&
+        target.selection_actions == source.selection_actions && target.selection_search_engine == wsnip::SelectionSearchEngine::Google &&
         target.translate_window_position == TranslateWindowPosition::FixedPosition &&
         target.formula_wrap == FormulaWrap::InlineDollar && target.screenshot_translation_review && target.merge_translation_line_breaks && target.translation_target == 4,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
@@ -127,10 +127,10 @@ void file_round_trip() {
           plain.find("defaultOcrEngine") == plain.npos && plain.find("defaultFormulaEngine") == plain.npos &&
           plain.find("hasSeenQuickTips") == plain.npos,
           "Portable data contains no machine paths, local onboarding state, or service opt-ins");
-    const auto device_json = encode_preferences(source, PreferencesScope::Device);
+    const auto device_json = encode_preferences(source, PreferencesScope::Local);
     Preferences device_restored;
-    check(!device_json.empty() && decode_preferences(device_json, PreferencesScope::Device, device_restored) &&
-          device_restored.has_seen_quick_tips, "Device preferences round trip quick-tips onboarding state");
+    check(!device_json.empty() && decode_preferences(device_json, PreferencesScope::Local, device_restored) &&
+          device_restored.has_seen_quick_tips, "Local preferences round trip quick-tips onboarding state");
     constexpr std::string_view shelf_field = "  \"shelfTrigger\": 1,\n";
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
@@ -162,7 +162,7 @@ void file_round_trip() {
         fresh.notification_tenths == default_notification_tenths && fresh.ocr_auto_review == wsnip::OcrAutoReview{} &&
         fresh.auto_snap_mode == AutoSnapMode::WindowsAndControls && fresh.show_tray_icon &&
         fresh.surface_style == SurfaceStyle::Classic &&
-        fresh.selection_actions == default_selection_actions() && fresh.selection_search_engine == SelectionSearchEngine::Bing &&
+        fresh.selection_actions == wsnip::default_selection_actions() && fresh.selection_search_engine == wsnip::SelectionSearchEngine::Bing &&
         fresh.translate_window_position == TranslateWindowPosition::FollowCursor &&
         fresh.formula_wrap == FormulaWrap::DisplayDollar && fresh.default_formula_engine.empty() && !fresh.screenshot_translation_review && !fresh.merge_translation_line_breaks && fresh.translation_target == 0,
         "On a fresh install a legacy backup uses the defaults");
