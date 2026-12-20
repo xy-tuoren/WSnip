@@ -1,3 +1,4 @@
+#include "core/translation_text.hpp"
 #include "win/overlay.hpp"
 #include "win/language_picker.hpp"
 #include "win/shelf_items.hpp"
@@ -130,8 +131,9 @@ void Overlay::complete_translation(WPARAM generation) {
     else if (translation_result_.used_backup)
         set_translation_status(L"已由备用服务完成 · 按住对比", L"Completed by the backup service · Hold to compare");
     else set_translation_status(L"按住对比 · 右键切语言 · Shift+Enter 复制译文", L"Hold to compare · Right-click for languages · Shift+Enter copies text");
-    if (tools_.translation_ready && record_source_language_ && !translation_result_.source.text.empty()) {
-        const auto detected = detect_reliable_source_language(translation_result_.source.text);
+    if (tools_.translation_ready && record_source_language_ && !translation_result_.source.lines.empty()) {
+        const auto source_text = join_ocr_lines(translation_result_.source.lines);
+        const auto detected = detect_reliable_source_language(source_text);
         if (!detected.empty()) {
             const auto* hit = candidate_at(handle_point(selection_, Handle::None));
             const auto key = hit ? app_memory_key(hit->window) : std::string{};
