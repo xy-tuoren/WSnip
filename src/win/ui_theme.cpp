@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <dwmapi.h>
+#include <iterator>
 
 namespace wsnip::win {
 namespace {
@@ -331,6 +333,104 @@ void paint_badge_pill(Painter& pen, Rect bounds, std::wstring_view text, float f
     pen.round(bounds, cr, accented ? theme.active_soft_fill : theme.hover_fill);
     pen.round_border(bounds, cr, accented ? theme.accent : theme.border_hairline, std::max(1.0f, 1.0f * scale));
     pen.centered(bounds, text, font_size, accented ? theme.accent : theme.ink_secondary, true);
+}
+
+bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& theme, int dpi,
+                           D2D1_COLOR_F surface_bg, bool primary, bool active) {
+    if (theme.contrast) return false;
+    const HWND control = draw.hdr.hwndFrom;
+    wchar_t cls[32]{};
+    GetClassNameW(control, cls, static_cast<int>(std::size(cls)));
+    if (_wcsicmp(cls, WC_BUTTONW) != 0) return false;
+    const auto style = GetWindowLongPtrW(control, GWL_STYLE);
+    const auto type = style & BS_TYPEMASK;
+    const bool pushlike = (style & BS_PUSHLIKE) != 0;
+    const bool checkbox = (type == BS_AUTOCHECKBOX || type == BS_CHECKBOX) && !pushlike;
+    const bool push = type == BS_PUSHBUTTON || type == BS_DEFPUSHBUTTON ||
+                      ((type == BS_AUTOCHECKBOX || type == BS_CHECKBOX || type == BS_AUTORADIOBUTTON) && pushlike);
+    if (!checkbox && !push) return false;
+
+    const auto u = [dpi](int v) { return MulDiv(v, dpi, 96); };
+    const bool disabled = (draw.uItemState & CDIS_DISABLED) != 0 || !IsWindowEnabled(control);
+    const bool hot = !disabled && (draw.uItemState & CDIS_HOT) != 0;
+    const bool pressed = !disabled && (draw.uItemState & CDIS_SELECTED) != 0;
+    const bool checked = (type == BS_AUTOCHECKBOX || type == BS_CHECKBOX || type == BS_AUTORADIOBUTTON) &&
+                         SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const bool focused = GetFocus() == control && !(SendMessageW(control, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+    const bool is_active = !disabled && (active || (pushlike && checked));
+    const bool is_primary = !disabled && primary;
+
+    wchar_t label[256]{};
+    GetWindowTextW(control, label, static_cast<int>(std::size(label)));
+    RECT r{};
+    GetClientRect(control, &r);
+
+    const int saved = SaveDC(draw.hdc);
+    if (font) SelectObject(draw.hdc, font);
+    SelectObject(draw.hdc, GetStockObject(DC_BRUSH));
+    SelectObject(draw.hdc, GetStockObject(DC_PEN));
+    SetBkMode(draw.hdc, TRANSPARENT);
+
+    SetDCBrushColor(draw.hdc, to_colorref(surface_bg));
+    FillRect(draw.hdc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+
+    const auto round_box = [&](RECT box_r, int radius, D2D1_COLOR_F fill, D2D1_COLOR_F border) {
+        SetDCBrushColor(draw.hdc, to_colorref(fill));
+        SetDCPenColor(draw.hdc, to_colorref(border));
+        RoundRect(draw.hdc, box_r.left, box_r.top, box_r.right, box_r.bottom, radius * 2, radius * 2);
+    };
+
+    const auto ink = disabled ? theme.ink_muted : theme.ink_primary;
+    if (checkbox) {
+        const int sz = u(15);
+        const LONG top = (r.bottom - sz) / 2;
+        const RECT box_r{0, top, sz, top + sz};
+        round_box(box_r, u(4),
+                  checked ? (disabled ? theme.ink_muted : theme.accent)
+                          : (pressed || hot ? theme.control_hover : theme.input_bg),
+                  checked || hot || focused ? theme.accent : theme.border_strong);
+        if (checked) {
+            const POINT pts[]{{u(3), top + u(7)}, {u(6), top + u(11)}, {u(12), top + u(4)}};
+            const auto pen = CreatePen(PS_SOLID, std::max(1, u(2)), to_colorref(theme.on_accent));
+            if (pen) {
+                const auto old = SelectObject(draw.hdc, pen);
+                Polyline(draw.hdc, pts, 3);
+                SelectObject(draw.hdc, old);
+                DeleteObject(pen);
+            }
+        }
+        RECT txt = r;
+        txt.left = u(20);
+        SetTextColor(draw.hdc, to_colorref(ink));
+        DrawTextW(draw.hdc, label, -1, &txt, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        if (focused) {
+            InflateRect(&txt, 0, -u(2));
+            DrawFocusRect(draw.hdc, &txt);
+        }
+    } else {
+        const auto fill = is_primary ? (pressed ? theme.accent_bottom : theme.accent_top)
+                        : is_active ? theme.active_soft_fill
+                        : disabled ? surface_bg
+                        : pressed ? theme.active_soft_fill
+                        : hot ? theme.control_hover
+                        : theme.control_bg;
+        const auto border = focused || hot || is_active ? theme.accent
+                          : is_primary ? fill
+                          : theme.border_strong;
+        const auto txt_color = is_primary ? theme.on_accent
+                             : is_active ? theme.accent
+                             : ink;
+        round_box(r, u(6), fill, border);
+        SetTextColor(draw.hdc, to_colorref(txt_color));
+        DrawTextW(draw.hdc, label, -1, &r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        if (focused) {
+            RECT focus_r = r;
+            InflateRect(&focus_r, -u(3), -u(3));
+            DrawFocusRect(draw.hdc, &focus_r);
+        }
+    }
+    RestoreDC(draw.hdc, saved);
+    return true;
 }
 
 } // namespace wsnip::win

@@ -84,12 +84,18 @@ void RecordingAudioCapture::stop() {
 
 HRESULT RecordingAudioCapture::mix(AudioTimeline& timeline, int64_t segment_start, int64_t segment_offset,
                                    int64_t end, bool draining) {
+    return mix(timeline, nullptr, segment_start, segment_offset, end, draining);
+}
+
+HRESULT RecordingAudioCapture::mix(AudioTimeline& system_timeline, AudioTimeline* mic_timeline, int64_t segment_start,
+                                   int64_t segment_offset, int64_t end, bool draining) {
     if (system_) {
-        const auto status = system_->mix(timeline, segment_start, segment_offset, end);
+        const auto status = system_->mix(system_timeline, segment_start, segment_offset, end);
         if (FAILED(status) && FAILED(disconnect(RecordingAudio::System, status))) return status;
     }
     if (!mic_) return S_OK;
-    const auto status = mic_->mix(timeline, segment_start, segment_offset, end);
+    AudioTimeline& mic_target = mic_timeline ? *mic_timeline : system_timeline;
+    const auto status = mic_->mix(mic_target, segment_start, segment_offset, end);
     if (FAILED(status)) return disconnect(RecordingAudio::Microphone, status);
     // Loopback may legitimately return no packets while the desktop is quiet.
     // Only recover the chosen microphone, after releasing all outstanding buffers.

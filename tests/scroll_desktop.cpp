@@ -714,6 +714,7 @@ void run_delayed_scan(HWND window, Article& article, Point origin, int depth, bo
     const int last = depth == 72 ? 144 : 96;
     bool late = true;
     article = {};
+    article.position = 0;
     article.horizontal = true;
     article.custom_scroll_end = 391;
     article.pixels = transpose(scroll_fixture::article(height, width + article.custom_scroll_end, 9876));

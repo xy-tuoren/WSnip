@@ -596,6 +596,21 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         SetBkColor(dc, result ? field_color_ : panel_color_);
         return reinterpret_cast<LRESULT>(result ? field_ : panel_);
     }
+    case WM_NOTIFY:
+        if (lp && reinterpret_cast<const NMHDR*>(lp)->code == NM_CUSTOMDRAW) {
+            const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+            if (draw.dwDrawStage == CDDS_PREPAINT) {
+                const HWND ctrl = draw.hdr.hwndFrom;
+                const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+                const bool primary = ctrl == translate_ || ctrl == copy_;
+                const bool active = (ctrl == pin_.control() && pin_.pinned()) ||
+                    (ctrl == task_buttons_[static_cast<size_t>(task_)]) ||
+                    (task_ == TextTask::Polish && ctrl == tone_buttons_[static_cast<size_t>(tone_)]);
+                if (draw_themed_button_cd(draw, font_, theme, dpi_, theme.canvas_bg, primary, active))
+                    return CDRF_SKIPDEFAULT;
+            }
+        }
+        break;
     case WM_COMMAND: {
         const auto id = LOWORD(wp), event = HIWORD(wp);
         if (event == EN_CHANGE && reinterpret_cast<HWND>(lp) == source_ && job_ == Job::Idle && !writing_source_) {

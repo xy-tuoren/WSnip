@@ -172,10 +172,15 @@ void settings_presentation(bool chinese) {
                   "Show every setting action without clipping");
         }
     }
+    check(settings.open(3), "Open Models and services page");
+    check(GetDlgItem(window, MoveTranslationServiceUp) != nullptr && GetDlgItem(window, MoveTranslationServiceDown) != nullptr,
+          "Expose service reorder buttons on the Models and services page");
     check(settings.open(2), "Open OCR and translation page");
-    check(GetDlgItem(window, CustomizeSelectionActionsId) != nullptr, "Expose the selection action bar customize button");
+    check(GetDlgItem(window, CustomizeSelectionActionsId) != nullptr && GetDlgItem(window, SpeechVoiceId) != nullptr,
+          "Expose the selection action bar customize button and preferred speech voice selector");
     check(settings.open(0), "Return to the general page");
-    check(GetDlgItem(window, QuickTipsId) != nullptr, "Expose the Quick tips button in General footer");
+    check(GetDlgItem(window, QuickTipsId) != nullptr && GetDlgItem(window, RecordingAudioTracksId) != nullptr,
+          "Expose the Quick tips button and separate MP4 audio tracks toggle in General settings");
     const auto surface = GetDlgItem(window, SurfaceStyleId);
     check(surface && SendMessageW(surface, CB_GETCOUNT, 0, 0) == 3 && SendMessageW(surface, CB_GETCURSEL, 0, 0) == 0,
           "Expose Classic/Frosted/Glass surface styles in General settings");

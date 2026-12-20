@@ -22,7 +22,17 @@ constexpr Hotkeys function_keys{{
 }};
 
 bool bind_hotkey(HWND host, int first_id, size_t index, Hotkey key) {
+    if (key.double_tap) {
+        if (key.is_modifier_only()) {
+            return key.modifiers == MOD_CONTROL || key.modifiers == MOD_ALT || key.modifiers == MOD_SHIFT;
+        }
+        return key.key != 0 && key.key <= 255;
+    }
     return RegisterHotKey(host, first_id + static_cast<int>(index), key.modifiers | MOD_NOREPEAT, key.key) != FALSE;
+}
+
+void unbind_hotkey(HWND host, int first_id, size_t index, Hotkey key) {
+    if (!key.double_tap) UnregisterHotKey(host, first_id + static_cast<int>(index));
 }
 
 bool has_duplicate(const Hotkeys& keys, size_t index) {
@@ -77,13 +87,13 @@ PreferenceChange apply_preferences(HWND host, int first_id, HotkeyRegistrations&
     }
     for (size_t i = 0; i < registered.size(); ++i) {
         if (changed[i] && registered[i]) {
-            UnregisterHotKey(host, first_id + static_cast<int>(i));
+            unbind_hotkey(host, first_id, i, current.hotkeys[i]);
             registered[i] = false;
         }
     }
     const auto restore = [&] {
         for (size_t i = 0; i < registered.size(); ++i) {
-            if (changed[i] && registered[i]) UnregisterHotKey(host, first_id + static_cast<int>(i));
+            if (changed[i] && registered[i]) unbind_hotkey(host, first_id, i, desired.hotkeys[i]);
         }
         bool restored = true;
         for (size_t i = 0; i < registered.size(); ++i) {

@@ -1,4 +1,5 @@
 #include "win/overlay.hpp"
+#include "core/backdrop_beautifier.hpp"
 #include "core/window_shadow.hpp"
 
 namespace wsnip::win {
@@ -18,18 +19,31 @@ void Overlay::start_isolated_window(Point probe, bool pin) {
     window_pin_ = pin;
     const WindowCaptureTarget target{candidate->window, candidate->thread, candidate->process};
     const auto scale = monitor_dpi(global(handle_point(candidate->bounds, Handle::None)));
+    const auto active_backdrop = backdrop_;
+    const auto active_aspect = backdrop_aspect_;
+    const int active_radius = effective_radius();
     try {
-        window_worker_ = std::jthread([this, target, scale, notify = hwnd_](std::stop_token stop) {
+        window_worker_ = std::jthread([this, target, scale, active_backdrop, active_aspect, active_radius, notify = hwnd_](std::stop_token stop) {
             try {
                 window_capture_ = capture_isolated_window(target, stop);
                 if (window_capture_ && !stop.stop_requested()) {
                     auto& [image, bounds] = *window_capture_;
-                    auto shadowed = add_window_shadow(image, scale, stop);
-                    if (!shadowed.image.empty()) {
-                        const auto x = bounds.left - shadowed.content_origin.x;
-                        const auto y = bounds.top - shadowed.content_origin.y;
-                        bounds = shadowed.image.bounds().offset(x, y);
-                        image = std::move(shadowed.image);
+                    if (active_backdrop != BackdropStyle::None) {
+                        auto beautified = apply_backdrop_beautifier(image, active_backdrop, scale, active_radius, active_aspect, stop);
+                        if (!beautified.image.empty()) {
+                            const auto x = bounds.left - beautified.card_rect.left;
+                            const auto y = bounds.top - beautified.card_rect.top;
+                            bounds = beautified.image.bounds().offset(x, y);
+                            image = std::move(beautified.image);
+                        }
+                    } else {
+                        auto shadowed = add_window_shadow(image, scale, stop);
+                        if (!shadowed.image.empty()) {
+                            const auto x = bounds.left - shadowed.content_origin.x;
+                            const auto y = bounds.top - shadowed.content_origin.y;
+                            bounds = shadowed.image.bounds().offset(x, y);
+                            image = std::move(shadowed.image);
+                        }
                     }
                 }
             } catch (...) {}
@@ -71,6 +85,53 @@ void Overlay::set_window_status(std::wstring text) {
     if (!window_status_.empty() && !window_worker_.joinable()) SetTimer(hwnd_, window_status_timer, 5000, nullptr);
     announce_description();
     InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void Overlay::cycle_backdrop(bool reverse) {
+    constexpr int count = static_cast<int>(BackdropStyle::Count);
+    const int cur = static_cast<int>(backdrop_);
+    backdrop_ = static_cast<BackdropStyle>((cur + (reverse ? count - 1 : 1)) % count);
+    tools_.backdrop = backdrop_;
+    announce_description();
+    invalidate(unite(selection_.inflated(dip(12, dpi())), ui_bounds()));
+}
+
+void Overlay::show_backdrop_menu(Point anchor) {
+    if (!regular_capture() || ended_) return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    constexpr UINT style_base = 100;
+    constexpr UINT aspect_base = 200;
+    for (int i = 0; i < static_cast<int>(BackdropStyle::Count); ++i) {
+        const auto style = static_cast<BackdropStyle>(i);
+        UINT flags = MF_STRING | (backdrop_ == style ? MF_CHECKED : MF_UNCHECKED);
+        AppendMenuW(menu, flags, style_base + static_cast<UINT>(i), backdrop_style_label(style, prefs_.chinese()));
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    for (int i = 0; i < static_cast<int>(BackdropAspectRatio::Count); ++i) {
+        const auto ratio = static_cast<BackdropAspectRatio>(i);
+        UINT flags = MF_STRING | (backdrop_aspect_ == ratio ? MF_CHECKED : MF_UNCHECKED);
+        AppendMenuW(menu, flags, aspect_base + static_cast<UINT>(i), backdrop_aspect_label(ratio, prefs_.chinese()));
+    }
+    POINT screen_pt{anchor.x, anchor.y};
+    ClientToScreen(hwnd_, &screen_pt);
+    const UINT cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                      screen_pt.x, screen_pt.y, hwnd_, nullptr);
+    DestroyMenu(menu);
+    if (cmd >= style_base && cmd < style_base + static_cast<UINT>(BackdropStyle::Count)) {
+        backdrop_ = static_cast<BackdropStyle>(cmd - style_base);
+        tools_.backdrop = backdrop_;
+        announce_description();
+        invalidate(unite(selection_.inflated(dip(12, dpi())), ui_bounds()));
+    } else if (cmd >= aspect_base && cmd < aspect_base + static_cast<UINT>(BackdropAspectRatio::Count)) {
+        backdrop_aspect_ = static_cast<BackdropAspectRatio>(cmd - aspect_base);
+        if (backdrop_ == BackdropStyle::None) {
+            backdrop_ = BackdropStyle::OceanAurora;
+            tools_.backdrop = backdrop_;
+        }
+        announce_description();
+        invalidate(unite(selection_.inflated(dip(12, dpi())), ui_bounds()));
+    }
 }
 
 std::wstring_view Overlay::status_caption() const {

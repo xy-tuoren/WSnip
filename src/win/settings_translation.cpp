@@ -140,7 +140,7 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     const bool saved_service = selected_service_ < profiles.entries.size();
     const auto& profile = service.connection;
     label(L"翻译服务", L"Translation service", {38, 102, 212, 130});
-    const auto selector = child(WC_COMBOBOXW, L"", {215, 103, 523, 267}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, TranslationServiceId);
+    const auto selector = child(WC_COMBOBOXW, L"", {215, 103, 462, 267}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, TranslationServiceId);
     for (size_t i = 0; i < profiles.entries.size(); ++i) {
         std::wstring title = profiles.entries[i].display_name(prefs_.chinese());
         if (i == profiles.primary) title += prefs_.label(L"（默认）", L" (default)");
@@ -148,10 +148,21 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     }
     if (!saved_service) SendMessageW(selector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"新服务", L"New service")));
     SendMessageW(selector, CB_SETCURSEL, static_cast<WPARAM>(selected_service_), 0);
-    button(AddTranslationService, L"新增", L"Add", {532, 102, 614, 130});
+    button(MoveTranslationServiceUp, L"↑", L"↑", {468, 102, 496, 130});
+    button(MoveTranslationServiceDown, L"↓", L"↓", {500, 102, 528, 130});
+    button(AddTranslationService, L"新增", L"Add", {534, 102, 616, 130});
     button(RemoveTranslationService, L"移除", L"Remove", {622, 102, 703, 130});
+    EnableWindow(GetDlgItem(hwnd_, MoveTranslationServiceUp), saved_service && selected_service_ > 0);
+    EnableWindow(GetDlgItem(hwnd_, MoveTranslationServiceDown), saved_service && selected_service_ + 1 < profiles.entries.size());
     EnableWindow(GetDlgItem(hwnd_, AddTranslationService), saved_service && profiles.entries.size() < translation_service_limit);
     EnableWindow(GetDlgItem(hwnd_, RemoveTranslationService), !saved_service || profiles.entries.size() > 1);
+    ComPtr<IAccPropServices> acc;
+    if (SUCCEEDED(CoCreateInstance(CLSID_AccPropServices, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&acc)))) {
+        if (const auto up = GetDlgItem(hwnd_, MoveTranslationServiceUp))
+            acc->SetHwndPropStr(up, OBJID_CLIENT, CHILDID_SELF, PROPID_ACC_NAME, prefs_.label(L"上移服务", L"Move service up"));
+        if (const auto dn = GetDlgItem(hwnd_, MoveTranslationServiceDown))
+            acc->SetHwndPropStr(dn, OBJID_CLIENT, CHILDID_SELF, PROPID_ACC_NAME, prefs_.label(L"下移服务", L"Move service down"));
+    }
 
     label(L"服务名称", L"Service name", {38, 138, 212, 166});
     const auto name_edit = child(L"EDIT", service.name.c_str(), {215, 139, 523, 165}, WS_TABSTOP | ES_AUTOHSCROLL,
@@ -283,6 +294,25 @@ void Settings::translation_command(int id) {
             populate_backup_choice(combo, prefs_);
             translation_status(L"无法保存备用翻译服务。", L"Couldn't save the backup translation service.");
         } else translation_status(L"备用翻译服务设置已保存。", L"Backup translation setting saved.");
+        return;
+    }
+    if (id == MoveTranslationServiceUp || id == MoveTranslationServiceDown) {
+        if (!existing || count < 2) return;
+        const bool up = id == MoveTranslationServiceUp;
+        if ((up && selected_service_ == 0) || (!up && selected_service_ + 1 >= count)) return;
+        const size_t target = up ? selected_service_ - 1 : selected_service_ + 1;
+        std::swap(profiles.entries[selected_service_], profiles.entries[target]);
+        if (profiles.primary == selected_service_) profiles.primary = target;
+        else if (profiles.primary == target) profiles.primary = selected_service_;
+        if (!persist_translation_profiles(std::move(profiles))) {
+            translation_status(L"无法保存翻译服务顺序。", L"Couldn't save translation service order.");
+            return;
+        }
+        selected_service_ = target;
+        build(true);
+        const int next_focus = (up && target > 0) || (!up && target + 1 < count) ? id : TranslationServiceId;
+        SetFocus(GetDlgItem(hwnd_, next_focus));
+        translation_status(L"已更新翻译服务顺序。", L"Translation service order updated.");
         return;
     }
     if (id == AddTranslationService) {
@@ -731,6 +761,7 @@ bool Settings::model_settings_command(int id, int notice) {
         return true;
     case FetchTranslationModels: start_translation_model_fetch(); return true;
     case PickTranslationModel: pick_translation_model(); return true;
+    case MoveTranslationServiceUp: case MoveTranslationServiceDown:
     case AddTranslationService: case RemoveTranslationService: case DefaultTranslationService:
     case SaveTranslation: case ClearTranslationKey: translation_command(id); return true;
     default: return false;

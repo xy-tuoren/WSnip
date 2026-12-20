@@ -466,6 +466,7 @@ void RecordingSession::start() {
     if (GetForegroundWindow() == panel_ && previous_focus_ && IsWindow(previous_focus_)) SetForegroundWindow(previous_focus_);
     temporary_ = reserve_recording_file(staging_, options_.format);
     if (temporary_.empty()) { close(HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE)); return; }
+    options_.separate_audio_tracks = prefs_.recording_audio_tracks == RecordingAudioTrackMode::SeparateTracks;
     worker_started_ = worker_.start(panel_, region_, options_, display_rate_, dpi_, temporary_);
     if (!worker_started_) close(E_FAIL);
 }

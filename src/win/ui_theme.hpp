@@ -2,6 +2,7 @@
 
 #include "win/graphics.hpp"
 
+#include <commctrl.h>
 #include <string_view>
 
 namespace wsnip::win {
@@ -68,5 +69,10 @@ void paint_toggle_switch(Painter& pen, Rect bounds, bool on, bool hovered, bool 
 void paint_badge_pill(Painter& pen, Rect bounds, std::wstring_view text, float font_size, const UiTheme& theme, bool accented, float scale);
 
 COLORREF to_colorref(D2D1_COLOR_F value);
+
+// Shared Win11 rounded pill button / checkbox renderer for NM_CUSTOMDRAW (CDDS_PREPAINT).
+// Returns false in High Contrast or for unsupported button types so Windows draws natively.
+bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& theme, int dpi,
+                           D2D1_COLOR_F surface_bg, bool primary = false, bool active = false);
 
 } // namespace wsnip::win

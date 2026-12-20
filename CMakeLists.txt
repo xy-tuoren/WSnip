@@ -29,6 +29,7 @@ FetchContent_MakeAvailable(ZXing)
 
 add_library(wsnip_core STATIC
     src/core/audio_timeline.cpp
+    src/core/backdrop_beautifier.cpp
     src/core/barcode.cpp
     src/core/clip_audio_tempo.cpp
     src/core/clip_crop.cpp
@@ -38,6 +39,7 @@ add_library(wsnip_core STATIC
     src/core/document.cpp
     src/core/formula.cpp
     src/core/hdr_tone_map.cpp
+    src/core/hotkey_double_tap.cpp
     src/core/image.cpp
     src/core/image_text.cpp
     src/core/markdown_runs.cpp
@@ -73,6 +75,7 @@ add_library(wsnip_core STATIC
     src/core/scroll_navigation.cpp
     src/core/scroll_stitcher.cpp
     src/core/sensitive_text.cpp
+    src/core/snap_glide.cpp
     src/core/translation_text.cpp
     src/core/visual_snap.cpp
     src/core/window_shadow.cpp
@@ -418,6 +421,12 @@ if(BUILD_TESTING)
         target_link_options(WSnipMarkdownRunsTests PRIVATE -static)
     endif()
     add_test(NAME WSnipMarkdownRunsTests COMMAND WSnipMarkdownRunsTests)
+    add_executable(WSnipParityCoreWaveTests tests/parity_core_wave.cpp)
+    target_link_libraries(WSnipParityCoreWaveTests PRIVATE wsnip_core)
+    if(MINGW)
+        target_link_options(WSnipParityCoreWaveTests PRIVATE -static)
+    endif()
+    add_test(NAME WSnipParityCoreWaveTests COMMAND WSnipParityCoreWaveTests)
     add_executable(WSnipTranslationTests tests/translation.cpp tests/signed_translation.cpp tests/caiyun_translation.cpp
         tests/niutrans_translation.cpp tests/webhook_translation.cpp tests/web_translation.cpp tests/translation_models.cpp)
     target_link_libraries(WSnipTranslationTests PRIVATE wsnip_win ws2_32)
@@ -552,7 +561,7 @@ if(BUILD_TESTING)
     endforeach()
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipImageExportTests WSnipScrollTests WSnipScrollExportTests WSnipScrollDesktopTests WSnipRecordingTests WSnipRecordingAreaDesktopTests WSnipAudioCaptureTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTextTaskTests WSnipSelectionActionBarTests WSnipMarkdownRunsTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipDiagnosticTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipImageExportTests WSnipScrollTests WSnipScrollExportTests WSnipScrollDesktopTests WSnipRecordingTests WSnipRecordingAreaDesktopTests WSnipAudioCaptureTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTextTaskTests WSnipSelectionActionBarTests WSnipMarkdownRunsTests WSnipParityCoreWaveTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipDiagnosticTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

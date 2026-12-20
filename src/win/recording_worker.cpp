@@ -56,7 +56,9 @@ public:
         size_ = size;
         if (options.format == RecordingFormat::Mp4) {
             mp4_.emplace();
-            return mp4_->open(file, size, rate, options.quality, options.audio != RecordingAudio::None);
+            const bool dual = options.audio == RecordingAudio::Both && options.separate_audio_tracks;
+            return mp4_->open(file, size, rate, options.quality, options.audio != RecordingAudio::None,
+                              true, Mp4Writer::Encoder::PreferHardware, dual);
         }
         output_.open(file, std::ios::binary | std::ios::trunc);
         if (!output_) return HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
@@ -72,7 +74,9 @@ public:
 
     HRESULT hold(int64_t time) { return mp4_ ? mp4_->hold(time) : S_OK; }
 
-    HRESULT audio(std::span<const int16_t> samples, int64_t frame) { return mp4_->add_audio(samples, frame); }
+    HRESULT audio(std::span<const int16_t> samples, int64_t frame, bool secondary = false) {
+        return mp4_->add_audio(samples, frame, secondary);
+    }
 
     HRESULT finish(int64_t time) {
         if (mp4_) return mp4_->finish(time);
@@ -161,6 +165,7 @@ public:
     HRESULT open(RecordingOptions options) {
         if (options.format != RecordingFormat::Mp4 || options.audio == RecordingAudio::None) return S_OK;
         timeline_.emplace();
+        if (options.audio == RecordingAudio::Both && options.separate_audio_tracks) mic_timeline_.emplace();
         return capture_.open(options.audio);
     }
 
@@ -177,7 +182,8 @@ public:
 
     HRESULT sample(Encoder& encoder, int64_t end) {
         if (!capture_.running()) return S_OK;
-        const auto status = capture_.mix(*timeline_, start_, offset_, end + media_second / 10, false);
+        const auto status = capture_.mix(*timeline_, mic_timeline_ ? &*mic_timeline_ : nullptr,
+                                         start_, offset_, end + media_second / 10, false);
         if (FAILED(status)) return status;
         // Let each endpoint deliver its buffered packets before committing the mix.
         return flush(encoder, end - media_second * 8 / 100);
@@ -185,28 +191,37 @@ public:
 
     HRESULT pause(Encoder& encoder, int64_t end) {
         if (!capture_.running()) return S_OK;
-        auto status = capture_.mix(*timeline_, start_, offset_, end, true);
+        auto status = capture_.mix(*timeline_, mic_timeline_ ? &*mic_timeline_ : nullptr,
+                                   start_, offset_, end, true);
         capture_.stop();
         if (SUCCEEDED(status)) status = flush(encoder, end);
         timeline_->clear_pending();
+        if (mic_timeline_) mic_timeline_->clear_pending();
         return status;
     }
 
 private:
-    HRESULT flush(Encoder& encoder, int64_t end) {
+    HRESULT flush_track(Encoder& encoder, AudioTimeline& track, int64_t end, bool secondary) {
         std::array<int16_t, 1920 * audio_channels> block;
         const auto until = audio_frame_at(end);
-        while (timeline_->cursor() < until) {
-            const auto first = timeline_->cursor();
-            const auto count = timeline_->read(until, block);
-            const auto status = encoder.audio(std::span<const int16_t>(block).first(count), first);
+        while (track.cursor() < until) {
+            const auto first = track.cursor();
+            const auto count = track.read(until, block);
+            const auto status = encoder.audio(std::span<const int16_t>(block).first(count), first, secondary);
             if (FAILED(status)) return status;
         }
         return S_OK;
     }
 
+    HRESULT flush(Encoder& encoder, int64_t end) {
+        auto status = flush_track(encoder, *timeline_, end, false);
+        if (SUCCEEDED(status) && mic_timeline_) status = flush_track(encoder, *mic_timeline_, end, true);
+        return status;
+    }
+
     RecordingAudioCapture capture_;
     std::optional<AudioTimeline> timeline_;
+    std::optional<AudioTimeline> mic_timeline_;
     int64_t start_{};
     int64_t offset_{};
 };

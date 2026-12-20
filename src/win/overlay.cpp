@@ -265,6 +265,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (wp == control_dwell_timer) { start_control_probe(); return 0; }
+        if (wp == snap_glide_timer) { advance_snap_glide(); return 0; }
         if (wp == visual_snap_timer) {
             const bool pending = snap_timer_pending_;
             stop_snap_timer();
@@ -349,6 +350,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             if (const auto item = layout_.hit(mouse_position())) {
                 if (is_barcode_item(*item)) { show_barcode_menu(*item); return 0; }
                 if (*item == Item::Watermark) { edit_watermark(); return 0; }
+                if (*item == Item::Backdrop) { show_backdrop_menu(mouse_position()); return 0; }
             }
         }
         step_back();
@@ -372,6 +374,8 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (tools_.in_place) return 0;
         if (selection_.empty() && auto_snap_active()) {
             cycle_snap_layer(GET_WHEEL_DELTA_WPARAM(wp) > 0, client_cursor(hwnd_));
+        } else if (layout_.hit(client_cursor(hwnd_)) == Item::Backdrop && regular_capture()) {
+            cycle_backdrop(GET_WHEEL_DELTA_WPARAM(wp) < 0);
         } else if (layout_.hit(client_cursor(hwnd_)) == Item::Radius) {
             const bool increase = GET_WHEEL_DELTA_WPARAM(wp) > 0;
             if (regular_capture()) set_radius_percent(radius_percent_ + (increase ? 5 : -5));
@@ -424,7 +428,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         const auto action = canvas_action(canvas_keys(), static_cast<UINT>(wp));
         // Windows delivers Shift+F10 here even when Alt is up.
         const bool context_menu = wp == VK_F10 && down(VK_SHIFT) && !down(VK_MENU) &&
-            (tools_.in_place || (tools_.focus && is_barcode_item(*tools_.focus)));
+            (tools_.in_place || (tools_.focus && (is_barcode_item(*tools_.focus) || *tools_.focus == Item::Backdrop)));
         if (wp == VK_RETURN || context_menu || accepts_alt_canvas_shortcut(action)) {
             key(static_cast<UINT>(wp), (lp & (1LL << 30)) != 0);
             refresh_inspection();
@@ -474,6 +478,17 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
 
 std::wstring Overlay::toolbar_label(Item item) const {
     if (is_barcode_item(item)) return barcode_label(item);
+    if (item == Item::Backdrop) {
+        std::wstring text = prefs_.label(L"美化衬底：", L"Backdrop: ");
+        text += backdrop_style_label(backdrop_, prefs_.chinese());
+        if (backdrop_ != BackdropStyle::None && backdrop_aspect_ != BackdropAspectRatio::Auto) {
+            text += L" (";
+            text += backdrop_aspect_label(backdrop_aspect_, prefs_.chinese());
+            text += L")";
+        }
+        text += prefs_.label(L" · 点击切换，右键选风格与比例", L" · Click to cycle, right-click for menu");
+        return text;
+    }
     if (!embedded_ && editing_pin_ && (item == Item::Pin || item == Item::Copy))
         return prefs_.label(L"应用修改 · Enter", L"Apply edits · Enter");
     const auto label = [&](Item button) {
@@ -820,7 +835,7 @@ void Overlay::paint() {
         if (scrollable()) target.DrawBitmap(surface_.bitmap.Get(), box(viewport_.source), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     } else target.DrawBitmap(surface_.bitmap.Get(), nullptr, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
     Painter pen(target, graphics_);
-    const auto active = selection_.empty() ? tentative_ : selection_;
+    const auto active = selection_.empty() ? snap_display_rect() : selection_;
     const auto shade = color(0x66020a17);
     shade_outside(pen, frozen_->bounds(), active, shade);
     const int rounding = radius_for(active);
@@ -873,9 +888,11 @@ void Overlay::paint() {
                             prefs_.appearance, prefs_.surface_style);
         }
     } else paint_selection(pen, active, available_, dpi(), palette_, selection_.empty() || drag_ == Drag::MakeSelection,
-                          prefs_.chinese(), {}, selection_.empty() ? snap_layer_label() : L"", rounding,
-                          prefs_.appearance, prefs_.surface_style);
+                          prefs_.chinese(), selection_.empty() ? Point{tentative_.width(), tentative_.height()} : Point{},
+                          selection_.empty() ? snap_layer_label() : L"", rounding,
+                          prefs_.appearance, prefs_.surface_style, regular_capture() ? backdrop_ : BackdropStyle::None);
     tools_.rounded = effective_radius() != 0 || radius_dialog_;
+    tools_.backdrop = regular_capture() ? backdrop_ : BackdropStyle::None;
     tools_.cropping = crop_before_.has_value();
     paint_toolbar(pen, layout_, tools_, palette_, prefs_.chinese(), editing_pin_, prefs_.appearance, prefs_.surface_style);
     paint_barcodes(pen);
@@ -1160,6 +1177,9 @@ void Overlay::step_back() {
     active_watermark_ = {};
     watermark_layout_ = {};
     radius_ = 0;
+    backdrop_ = BackdropStyle::None;
+    backdrop_aspect_ = BackdropAspectRatio::Auto;
+    tools_.backdrop = BackdropStyle::None;
     tools_.watermark = false;
     tools_.hover.reset();
     if (tools_.focus) {
@@ -1242,6 +1262,19 @@ void Overlay::act(Item item, bool from_toolbar) {
             if (regular_capture()) { toggle_radius_dialog(down(VK_MENU)); return; }
             radius_ = radius_ > 0 ? 0 : image_units(15);
             break;
+        case Item::Backdrop:
+            if (regular_capture()) {
+                if (down(VK_MENU)) {
+                    backdrop_ = BackdropStyle::None;
+                    backdrop_aspect_ = BackdropAspectRatio::Auto;
+                    tools_.backdrop = backdrop_;
+                    announce_description();
+                    invalidate(unite(selection_.inflated(dip(12, dpi())), ui_bounds()));
+                } else {
+                    cycle_backdrop(down(VK_SHIFT));
+                }
+            }
+            return;
         case Item::Watermark: {
             SYSTEMTIME date{};
             GetLocalTime(&date);
@@ -1335,6 +1368,13 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
     }
     if (tools_.focus && is_barcode_item(*tools_.focus) && (key_code == VK_APPS || (shift && key_code == VK_F10))) {
         if (!repeated) show_barcode_menu(*tools_.focus);
+        return;
+    }
+    if (tools_.focus == Item::Backdrop && regular_capture() && (key_code == VK_APPS || (shift && key_code == VK_F10))) {
+        if (!repeated) {
+            const auto frame = layout_.frame(Item::Backdrop);
+            show_backdrop_menu({frame.right, frame.top});
+        }
         return;
     }
     if ((key_code == VK_SPACE || key_code == VK_RETURN) && tools_.focus) {
@@ -1628,6 +1668,11 @@ void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate
                             image = render_export(graphics_, image, image.bounds(), Document{}, style);
                     }
                 } else image = render_export(graphics_, *frozen_, selection_, document_, style);
+                if (!for_recognition && regular_capture() && backdrop_ != BackdropStyle::None && !image.empty()) {
+                    const int export_dpi = monitor_dpi(global(handle_point(selection_, Handle::None)));
+                    auto beautified = apply_backdrop_beautifier(image, backdrop_, export_dpi, effective_radius(), backdrop_aspect_);
+                    if (!beautified.image.empty()) image = std::move(beautified.image);
+                }
                 result_ = SelectionResult{*action, std::move(image), selection_.offset(screen_.left, screen_.top),
                                           alternate.value_or(down(VK_MENU))};
                 if (*action == Output::Translate && tools_.in_place && !translation_pending_ &&

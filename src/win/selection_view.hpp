@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/backdrop_beautifier.hpp"
 #include "win/annotation_view.hpp"
 #include "win/canvas_shortcuts.hpp"
 #include "win/ui_theme.hpp"
@@ -10,7 +11,7 @@ namespace wsnip::win {
 
 enum class Item {
     Pointer, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser,
-    Undo, Redo, Pin, Save, Cancel, Copy, Radius, Watermark, MatchWindow,
+    Undo, Redo, Pin, Save, Cancel, Copy, Radius, Backdrop, Watermark, MatchWindow,
     Color0, Color1, Color2, Color3, Color4, Color5, Color6, Thinner, Thicker, Capsule, LongShot, Record,
     Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, Formula, Translate,
     ShapeGroup, BrushGroup, MaskGroup, MoveToolbar, BarcodeFirst,
@@ -58,6 +59,7 @@ struct ToolbarState {
     bool undo{};
     bool redo{};
     bool rounded{};
+    BackdropStyle backdrop{BackdropStyle::None};
     bool cropping{};
     bool watermark{};
     bool capsule{};
@@ -89,8 +91,11 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
                    const Palette& palette, bool chinese, bool editing_pin = false,
                    Appearance appearance = Appearance::System, SurfaceStyle surface = SurfaceStyle::Classic);
 Rect selection_label_bounds(Rect selection, Rect available, int dpi, bool tentative);
+const wchar_t* backdrop_style_label(BackdropStyle style, bool chinese);
+const wchar_t* backdrop_aspect_label(BackdropAspectRatio aspect, bool chinese);
 void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, const Palette& palette,
                      bool tentative, bool chinese, Point native_size = {}, const wchar_t* snap_layer = nullptr,
-                     int radius = 0, Appearance appearance = Appearance::System, SurfaceStyle surface = SurfaceStyle::Classic);
+                     int radius = 0, Appearance appearance = Appearance::System, SurfaceStyle surface = SurfaceStyle::Classic,
+                     BackdropStyle backdrop = BackdropStyle::None);
 
 } // namespace wsnip::win

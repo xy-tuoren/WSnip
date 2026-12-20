@@ -811,6 +811,20 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         SetBkColor(dc, details.lbColor);
         return reinterpret_cast<LRESULT>(brush);
     }
+    case WM_NOTIFY:
+        if (lp && reinterpret_cast<const NMHDR*>(lp)->code == NM_CUSTOMDRAW) {
+            const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+            if (draw.dwDrawStage == CDDS_PREPAINT) {
+                const HWND ctrl = draw.hdr.hwndFrom;
+                const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+                const bool primary = ctrl == copy_ || ctrl == translate_;
+                const bool active = (ctrl == pin_.control() && pin_.pinned()) ||
+                    (ctrl == translation_toggle_ && translation_visible_);
+                if (draw_themed_button_cd(draw, font_, theme, dpi_, theme.canvas_bg, primary, active))
+                    return CDRF_SKIPDEFAULT;
+            }
+        }
+        break;
     case WM_COMMAND:
         if (reinterpret_cast<HWND>(lp) == engine_) {
             if (HIWORD(wp) == CBN_DROPDOWN) refresh_engines();

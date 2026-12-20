@@ -19,6 +19,8 @@ public:
     HRESULT start();
     void stop();
     HRESULT mix(AudioTimeline& timeline, int64_t segment_start, int64_t segment_offset, int64_t end, bool draining);
+    HRESULT mix(AudioTimeline& system_timeline, AudioTimeline* mic_timeline, int64_t segment_start,
+                int64_t segment_offset, int64_t end, bool draining);
     RecordingAudio interrupted() const;
     bool running() const { return running_; }
 

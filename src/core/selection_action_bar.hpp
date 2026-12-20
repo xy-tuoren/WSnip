@@ -47,6 +47,28 @@ struct SourceLocationSplit {
 };
 SourceLocationSplit split_source_location(std::wstring_view path);
 
+struct SelectionSourceLocation {
+    int32_t line{};
+    int32_t column{1};
+    bool operator==(const SelectionSourceLocation&) const = default;
+};
+
+std::optional<SelectionSourceLocation> parse_source_location(std::wstring_view suffix);
+
+// Build a safe editor jump URI (e.g. vscode://file/C:/.../foo.cpp:42:10 or
+// clion://open?file=C:/...&line=42&column=10) for known Windows editors.
+// Returns empty string for unknown editors, directories, or unsafe/UNC paths.
+std::wstring editor_jump_url(std::wstring_view local_file_path, const SelectionSourceLocation& location,
+                             std::wstring_view editor_process_name);
+
+struct SelectionRelativePath {
+    std::wstring path;     // Forward-slash normalized relative path (e.g. L"src/win/app.cpp")
+    std::wstring location; // Optional trailing source location (e.g. L":42:10")
+    bool operator==(const SelectionRelativePath&) const = default;
+};
+
+std::optional<SelectionRelativePath> parse_selection_relative_path(std::wstring_view raw);
+
 struct SelectionPathProbe {
     bool is_directory{};
     bool is_executable{};
@@ -66,6 +88,9 @@ std::wstring detect_selection_url(std::wstring_view raw);
 std::optional<uint32_t> detect_selection_color(std::wstring_view raw);
 std::optional<SelectionLocalPath> detect_selection_local_path(std::wstring_view raw, std::wstring_view home_directory,
                                                               const SelectionPathProbeFn& probe);
+std::optional<SelectionLocalPath> resolve_selection_relative_path(const SelectionRelativePath& relative,
+                                                                  std::span<const std::wstring> candidate_roots,
+                                                                  const SelectionPathProbeFn& probe);
 
 enum class ResolvedActionKind {
     OpenUrl,
@@ -82,6 +107,7 @@ struct SelectionResolvedAction {
     SelectionActionKind standard{SelectionActionKind::Translate};
     std::wstring payload;
     uint32_t color{};
+    std::wstring source_location;
 
     bool is_context_injected() const { return kind != ResolvedActionKind::Standard; }
     bool operator==(const SelectionResolvedAction&) const = default;

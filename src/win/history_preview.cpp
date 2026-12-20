@@ -1,5 +1,7 @@
+#include "core/recording.hpp"
 #include "win/history_preview.hpp"
 #include "win/image_io.hpp"
+#include "win/messages.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/shelf_items.hpp"
@@ -57,6 +59,7 @@ HistoryPreview::HistoryPreview(HWND host, CaptureHistory& history, CaptureClipbo
       recognize_(std::move(recognize)), pin_(std::move(pin)), edit_(std::move(edit)) {}
 
 HistoryPreview::~HistoryPreview() {
+    annotator_.reset();
     clear_text();
     if (worker_.joinable()) { worker_.request_stop(); worker_.join(); }
     if (window_) DestroyWindow(window_);
@@ -139,13 +142,17 @@ void HistoryPreview::layout() {
     RECT client{};
     GetClientRect(window_, &client);
     const int width = client.right, height = client.bottom;
+    if (annotator_ && annotator_->window()) {
+        MoveWindow(annotator_->window(), 0, 0, width, height, TRUE);
+        return;
+    }
     const int edge = dip(12, dpi_), gap = dip(6, dpi_), h = dip(28, dpi_);
     const int footer = std::max(0, height - edge - h);
     // Keep the exact viewport geometry expected by live text fit mapping at default Fit scale.
     viewport_ = {edge, edge, width - edge, footer - dip(28, dpi_)};
 
     const bool show_pin = static_cast<bool>(pin_);
-    const bool show_edit = static_cast<bool>(edit_);
+    const bool show_edit = true;
     const bool show_ocr = static_cast<bool>(recognize_);
     const bool narrow = width < dip(680, dpi_);
 
@@ -312,9 +319,12 @@ void HistoryPreview::paint() {
 }
 
 void HistoryPreview::select(size_t index) {
+    if (annotator_) annotator_.reset();
     index_ = index;
     clear_text();
     reset_zoom();
+    edited_image_.reset();
+    edited_canvas_.reset();
     preview_.reset();
     surface_.bitmap.Reset();
     const auto size = entries_[index_].size;
@@ -385,8 +395,61 @@ void HistoryPreview::toggle_topmost() {
 }
 
 void HistoryPreview::request(Job job) {
-    if (closing_ || (job != Job::Preview && (!preview_ || running_ == job))) return;
+    if (closing_ || annotator_ || (job != Job::Preview && (!preview_ || running_ == job))) return;
     if (job == Job::Ocr) ocr_alternate_ = GetKeyState(VK_MENU) < 0;
+    if (job != Job::Preview && edited_image_) {
+        // Operate directly on the in-place edited image instead of discarding edits by re-reading disk.
+        auto current = edited_image_;
+        if (job == Job::Edit) {
+            enter_inline_edit(current, edited_canvas_);
+            return;
+        }
+        if (job == Job::Copy) {
+            const bool ok = clipboard_.copy(host_, std::move(current));
+            status_message_ = ok ? prefs_.label(L"已复制编辑后图片", L"Edited image copied")
+                                 : prefs_.label(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+            if (ok && std::exchange(copy_and_close_, false)) { close(); return; }
+            copy_and_close_ = false;
+            update();
+            return;
+        }
+        if (job == Job::Save) {
+            std::filesystem::path saved;
+            status_message_ = quick_save_image(*current, prefs_.format, prefs_.folder, prefs_.image_template, 96, &saved)
+                ? prefs_.label(L"已保存到截图目录", L"Saved to screenshot folder")
+                : prefs_.label(L"无法保存图片。", L"Couldn't save the image.");
+            update();
+            return;
+        }
+        if (job == Job::SaveAs) {
+            std::filesystem::path saved;
+            status_message_ = save_dialog(window_, *current, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, 96, &saved)
+                ? prefs_.label(L"已另存图片", L"Image saved")
+                : L"";
+            update();
+            return;
+        }
+        if (job == Job::Pin) {
+            RECT bounds{};
+            GetWindowRect(window_, &bounds);
+            status_message_ = (pin_ && pin_(std::move(current), handle_point(rect(bounds), Handle::None)))
+                ? prefs_.label(L"已贴到桌面", L"Pinned to desktop")
+                : prefs_.label(L"无法贴图。", L"Couldn't pin the image.");
+            update();
+            return;
+        }
+        if (job == Job::Ocr) {
+            RECT bounds{};
+            GetWindowRect(window_, &bounds);
+            if (recognize_ && recognize_(std::move(current), handle_point(rect(bounds), Handle::None), ocr_alternate_)) {
+                close();
+                return;
+            }
+            status_message_ = prefs_.label(L"无法打开识字窗口。", L"Couldn't open the OCR window.");
+            update();
+            return;
+        }
+    }
     ++request_id_;
     pending_ = job;
     status_message_ = job == Job::Copy ? prefs_.label(L"正在复制原图…", L"Copying original…")
@@ -432,10 +495,13 @@ void HistoryPreview::settle() {
     }
     if (running_id_ == request_id_) {
         if (!image) status_message_ = prefs_.label(L"无法读取截图。", L"Couldn't load the capture.");
-        else if (job == Job::Copy) status_message_ = clipboard_.copy(host_, std::move(image))
-            ? prefs_.label(L"已复制原图", L"Original image copied")
-            : prefs_.label(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
-        else if (job == Job::Save) {
+        else if (job == Job::Copy) {
+            const bool ok = clipboard_.copy(host_, std::move(image));
+            status_message_ = ok ? prefs_.label(L"已复制原图", L"Original image copied")
+                                 : prefs_.label(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+            if (ok && std::exchange(copy_and_close_, false)) { close(); return; }
+            copy_and_close_ = false;
+        } else if (job == Job::Save) {
             std::filesystem::path saved;
             status_message_ = quick_save_image(*image, prefs_.format, prefs_.folder, prefs_.image_template, 96, &saved)
                 ? prefs_.label(L"已保存到截图目录", L"Saved to screenshot folder")
@@ -452,13 +518,10 @@ void HistoryPreview::settle() {
                 ? prefs_.label(L"已贴到桌面", L"Pinned to desktop")
                 : prefs_.label(L"无法贴图。", L"Couldn't pin the image.");
         } else if (job == Job::Edit) {
-            RECT bounds{};
-            GetWindowRect(window_, &bounds);
-            if (edit_ && edit_(std::move(image), handle_point(rect(bounds), Handle::None))) {
-                close();
-                return;
+            if (!enter_inline_edit(std::move(image), edited_canvas_)) {
+                status_message_ = prefs_.label(L"无法打开标注编辑。", L"Couldn't open annotation editor.");
             }
-            status_message_ = prefs_.label(L"无法打开标注编辑。", L"Couldn't open annotation editor.");
+            return;
         } else if (job == Job::Ocr) {
             RECT bounds{};
             GetWindowRect(window_, &bounds);
@@ -477,13 +540,134 @@ void HistoryPreview::settle() {
     update();
 }
 
+void HistoryPreview::update_preview_from_edited(std::shared_ptr<const Image> full) {
+    if (!full || full->empty()) return;
+    const bool same_size = preview_ && edited_image_ &&
+        edited_image_->width() == full->width() && edited_image_->height() == full->height();
+    edited_image_ = full;
+    if (full->width() > preview_limit.x || full->height() > preview_limit.y) {
+        const auto fit = aspect_fit_rect({0, 0, preview_limit.x, preview_limit.y}, {full->width(), full->height()});
+        preview_ = std::make_shared<const Image>(scale_recording_frame(*full, {fit.width(), fit.height()}));
+    } else {
+        preview_ = full;
+    }
+    surface_.bitmap.Reset();
+    clear_text();
+    if (!same_size) reset_zoom();
+    const auto title = std::wstring(prefs_.label(L"最近截图", L"Recent captures")) + L"  ·  " + std::to_wstring(index_ + 1) + L" / " +
+        std::to_wstring(entries_.size()) + L"  ·  " + std::to_wstring(full->width()) + L" × " + std::to_wstring(full->height());
+    SetWindowTextW(window_, title.c_str());
+    start_text_scan(false);
+}
+
+bool HistoryPreview::enter_inline_edit(std::shared_ptr<const Image> base, std::optional<AnnotationCanvas> existing) {
+    if (closing_ || !window_ || annotator_ || !base || base->empty()) return false;
+    clear_text();
+    editor_prefs_ = std::make_unique<Preferences>(prefs_);
+    AnnotationCanvas canvas = existing && existing->image && !existing->image->empty()
+        ? std::move(*existing)
+        : AnnotationCanvas{base, base->bounds(), {}, 0, {}, false};
+    const auto region = canvas.region;
+    const bool transformed = canvas.transformed;
+    auto editor = std::make_unique<Overlay>(window_, *editor_prefs_, std::move(canvas));
+    if (!editor->open(region, {window_, false, transformed})) {
+        editor_prefs_.reset();
+        return false;
+    }
+    annotator_ = std::move(editor);
+    for (const auto btn : buttons_) ShowWindow(btn, SW_HIDE);
+    ShowWindow(status_, SW_HIDE);
+    return true;
+}
+
+void HistoryPreview::settle_inline_edit() {
+    if (!annotator_) return;
+    auto edit = annotator_->take_edit();
+    annotator_.reset();
+    editor_prefs_.reset();
+    if (closing_) return;
+
+    const auto restore_ui = [&] {
+        ShowWindow(status_, SW_SHOWNA);
+        layout();
+        update();
+        SetFocus(window_);
+    };
+
+    if (!edit) {
+        restore_ui();
+        return;
+    }
+
+    auto& canvas = edit->canvas;
+    const FinishStyle style{canvas.radius, canvas.watermark};
+    auto rendered = render_export(graphics_, *canvas.image, canvas.region, canvas.document, style);
+    if (rendered.empty()) {
+        status_message_ = prefs_.label(L"无法生成编辑结果。", L"Couldn't render edited image.");
+        restore_ui();
+        return;
+    }
+
+    if (edit->action == Output::Rotate || edit->action == Output::Flip) {
+        if (edit->action == Output::Rotate) rendered = rendered.rotated_right();
+        else rendered.flip_horizontal();
+        if (!rendered.empty()) {
+            auto next_base = std::make_shared<const Image>(std::move(rendered));
+            AnnotationCanvas next_canvas{next_base, next_base->bounds(), {}, 0, {}, true};
+            if (enter_inline_edit(next_base, std::move(next_canvas))) return;
+        }
+        restore_ui();
+        return;
+    }
+
+    auto result_ptr = std::make_shared<const Image>(std::move(rendered));
+
+    // Separate Copy from Apply (matching MSnip unified preview/editor): copying does not force commit.
+    if (edit->action == Output::Copy) {
+        const bool ok = clipboard_.copy(host_, std::move(result_ptr));
+        status_message_ = ok ? prefs_.label(L"已复制编辑后图片", L"Edited image copied")
+                             : prefs_.label(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
+        if (ok && GetKeyState(VK_SHIFT) < 0) {
+            close();
+            return;
+        }
+        restore_ui();
+        return;
+    }
+
+    // Apply edits in place inside the preview window (preserving viewport when size matches).
+    edited_canvas_ = std::move(canvas);
+    update_preview_from_edited(result_ptr);
+
+    if (edit->action == Output::Pin) {
+        RECT bounds{};
+        GetWindowRect(window_, &bounds);
+        status_message_ = (pin_ && pin_(std::move(result_ptr), handle_point(rect(bounds), Handle::None)))
+            ? prefs_.label(L"已应用并贴到桌面", L"Applied and pinned to desktop")
+            : prefs_.label(L"无法贴图。", L"Couldn't pin the image.");
+    } else if (edit->action == Output::Save) {
+        std::filesystem::path saved;
+        status_message_ = quick_save_image(*result_ptr, prefs_.format, prefs_.folder, prefs_.image_template, 96, &saved)
+            ? prefs_.label(L"已应用并保存到截图目录", L"Applied and saved to screenshot folder")
+            : prefs_.label(L"无法保存图片。", L"Couldn't save the image.");
+    } else if (edit->action == Output::SaveAs) {
+        std::filesystem::path saved;
+        status_message_ = save_dialog(window_, *result_ptr, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, 96, &saved)
+            ? prefs_.label(L"已另存图片", L"Image saved")
+            : L"";
+    } else {
+        status_message_ = prefs_.label(L"已应用标注修改（可继续复制或保存）", L"Edits applied (ready to copy or save)");
+    }
+    restore_ui();
+}
+
 void HistoryPreview::update() {
     SetWindowTextW(status_, status_message_ ? status_message_ : L"");
     EnableWindow(buttons_[Previous], entries_.size() > 1);
     EnableWindow(buttons_[Next], entries_.size() > 1);
     EnableWindow(buttons_[Zoom], preview_ != nullptr);
     EnableWindow(buttons_[Pin], preview_ && static_cast<bool>(pin_));
-    EnableWindow(buttons_[Edit], preview_ && static_cast<bool>(edit_));
+    EnableWindow(buttons_[Edit], preview_ != nullptr);
     EnableWindow(buttons_[Save], preview_ && running_ != Job::Save && running_ != Job::SaveAs);
     EnableWindow(buttons_[Copy], preview_ && running_ != Job::Copy);
     EnableWindow(buttons_[Ocr], preview_ && running_ != Job::Ocr && static_cast<bool>(recognize_));
@@ -493,6 +677,10 @@ void HistoryPreview::update() {
 void HistoryPreview::close() {
     if (closing_) return;
     closing_ = true;
+    annotator_.reset();
+    editor_prefs_.reset();
+    edited_canvas_.reset();
+    edited_image_.reset();
     ShowWindow(window_, SW_HIDE);
     clear_text();
     preview_.reset();
@@ -504,6 +692,7 @@ void HistoryPreview::close() {
 
 bool HistoryPreview::route(MSG& message) {
     if (closing_ || !window_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    if (annotator_) return annotator_->route(message);
     if ((message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) && (message.wParam == 'T' || message.wParam == 'O')) {
         if (GetKeyState(VK_CONTROL) >= 0) { request(Job::Ocr); return true; }
     }
@@ -527,7 +716,7 @@ bool HistoryPreview::route(MSG& message) {
             return true;
         }
         case 'P': if (!control && pin_) { request(Job::Pin); return true; } break;
-        case 'E': if (!control && edit_) { request(Job::Edit); return true; } break;
+        case 'E': if (!control && preview_) { request(Job::Edit); return true; } break;
         case 'S': if (control) { request(shift ? Job::SaveAs : Job::Save); return true; } break;
         case VK_OEM_PLUS: case VK_ADD:
             if (control) { set_zoom((manual_zoom_ ? zoom_ : fit_scale()) * 1.25f); return true; }
@@ -545,8 +734,10 @@ bool HistoryPreview::route(MSG& message) {
         case 'C':
             if (control) {
                 const auto selected = text_.text();
-                if (selected.empty()) request(Job::Copy);
-                else {
+                if (selected.empty()) {
+                    copy_and_close_ = shift;
+                    request(Job::Copy);
+                } else {
                     status_message_ = copy_text(window_, selected) ? prefs_.label(L"已复制所选文字", L"Selected text copied")
                         : prefs_.label(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
                     update();
@@ -808,6 +999,9 @@ LRESULT HistoryPreview::message(UINT message, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_CLOSE: close(); return 0;
+    case overlay_done:
+        if (annotator_ && annotator_->window() == reinterpret_cast<HWND>(lp)) settle_inline_edit();
+        return 0;
     case preview_ready: settle(); return 0;
     case text_ready: finish_text_scan(wp); return 0;
     }

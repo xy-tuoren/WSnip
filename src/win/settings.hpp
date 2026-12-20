@@ -150,6 +150,7 @@ private:
     HWND watermark_{};
     std::vector<std::wstring> ocr_engine_keys_;
     std::vector<std::wstring> formula_engine_keys_;
+    std::vector<std::wstring> speech_voices_;
     Preferences& prefs_;
     const HotkeyRegistrations& shortcut_registrations_;
     ApplySettings apply_settings_;
@@ -178,6 +179,8 @@ private:
     bool building_{};
     bool above_results_{};
     bool closing_{};
+    HotKeyDoubleTapDetector shortcut_recorder_{350, 440};
+    HWND shortcut_recorder_field_{};
 };
 
 } // namespace wsnip::win

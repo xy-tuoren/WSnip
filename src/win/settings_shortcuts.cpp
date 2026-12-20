@@ -21,20 +21,31 @@ const wchar_t* shortcut_name(const Preferences& prefs, size_t index) {
 }
 
 std::wstring shortcut_text(Hotkey shortcut) {
+    if (shortcut.is_modifier_only()) {
+        if (shortcut.modifiers == MOD_CONTROL) return L"Ctrl×2";
+        if (shortcut.modifiers == MOD_ALT) return L"Alt×2";
+        if (shortcut.modifiers == MOD_SHIFT) return L"Shift×2";
+        return L"";
+    }
     std::wstring result;
     if (shortcut.modifiers & MOD_CONTROL) result += L"Ctrl+";
     if (shortcut.modifiers & MOD_ALT) result += L"Alt+";
     if (shortcut.modifiers & MOD_SHIFT) result += L"Shift+";
-    if (shortcut.key >= VK_F1 && shortcut.key <= VK_F24) return result + L"F" + std::to_wstring(shortcut.key - VK_F1 + 1);
-    const auto scan = MapVirtualKeyW(shortcut.key, MAPVK_VK_TO_VSC_EX);
-    const auto scan_bits = ((scan & 0xff) << 16) | ((scan & 0xff00) ? 0x01000000 : 0);
-    wchar_t name[64]{};
-    if (GetKeyNameTextW(static_cast<LONG>(scan_bits), name, static_cast<int>(std::size(name)))) result += name;
-    else result += std::to_wstring(shortcut.key);
+    if (shortcut.key >= VK_F1 && shortcut.key <= VK_F24) {
+        result += L"F" + std::to_wstring(shortcut.key - VK_F1 + 1);
+    } else {
+        const auto scan = MapVirtualKeyW(shortcut.key, MAPVK_VK_TO_VSC_EX);
+        const auto scan_bits = ((scan & 0xff) << 16) | ((scan & 0xff00) ? 0x01000000 : 0);
+        wchar_t name[64]{};
+        if (GetKeyNameTextW(static_cast<LONG>(scan_bits), name, static_cast<int>(std::size(name)))) result += name;
+        else result += std::to_wstring(shortcut.key);
+    }
+    if (shortcut.double_tap) result += L" ×2";
     return result;
 }
 
 WORD native_hotkey(Hotkey key) {
+    if (key.is_modifier_only()) return 0;
     UINT flags = 0;
     if (key.modifiers & MOD_CONTROL) flags |= HOTKEYF_CONTROL;
     if (key.modifiers & MOD_ALT) flags |= HOTKEYF_ALT;
@@ -85,8 +96,8 @@ void Settings::build_shortcuts() {
     row(Shortcut::TogglePins, right, 367);
     row(Shortcut::Shelf, right, 394);
     button(SwitchShortcutPage, L"截图内按键…", L"Screenshot canvas keys…", {left, 396, left + 233, 422});
-    label(L"选中输入框后按下快捷键。按退格键清除。",
-        L"Focus a field and press a shortcut. Press Backspace to clear.", {38, 425, 708, 448});
+    label(L"选中输入框后按下快捷键，或连按两次修饰键 / 组合键设为双击热键。按退格键清除。",
+        L"Focus a field and press a shortcut, or double-tap a modifier/chord. Press Backspace to clear.", {38, 425, 708, 448});
     refresh_shortcuts();
 }
 
@@ -204,7 +215,8 @@ void Settings::audit_shortcuts() {
 void Settings::record_shortcut(HWND field, Hotkey shortcut) {
     const auto index = static_cast<size_t>(GetDlgCtrlID(field) - ShortcutFirst);
     if (shortcut == prefs_.hotkeys[index]) return;
-    if (shortcut.key == VK_F12 || (shortcut.key && !shortcut.modifiers && (shortcut.key < VK_F1 || shortcut.key > VK_F24))) {
+    if (!shortcut.is_modifier_only() &&
+        (shortcut.key == VK_F12 || (shortcut.key && !shortcut.modifiers && (shortcut.key < VK_F1 || shortcut.key > VK_F24)))) {
         const auto message = shortcut.key == VK_F12
             ? prefs_.label(L"F12 由 Windows 保留。请换一个键。", L"Windows reserves F12. Choose another key.")
             : prefs_.label(L"请按带 Ctrl、Alt 或 Shift 的组合键，或使用功能键。", L"Press a key with Ctrl, Alt or Shift, or use a function key.");
@@ -220,26 +232,86 @@ bool Settings::capture_registered_shortcut(Hotkey shortcut) {
     if (!hwnd_ || selected_tab_ != 1 || GetForegroundWindow() != hwnd_) return false;
     const auto focus = GetFocus();
     if (!shortcut_field(hwnd_, focus)) return false;
+    if (shortcut_recorder_field_ != focus) {
+        shortcut_recorder_.cancel_pending();
+        shortcut_recorder_field_ = focus;
+    }
+    const auto chord = shortcut_recorder_.feed_chord_key_down(shortcut.key, shortcut.modifiers, false, GetTickCount64());
+    if (chord.combo) {
+        record_shortcut(focus, Hotkey{chord.combo->modifiers, chord.combo->vk, true});
+        return true;
+    }
     record_shortcut(focus, shortcut);
     return true;
 }
 
 LRESULT CALLBACK Settings::shortcut_input(HWND control, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
+    auto* settings = reinterpret_cast<Settings*>(data);
     if (message == WM_GETDLGCODE && lp) {
         const auto* key = reinterpret_cast<const MSG*>(lp);
-        if (key->message == WM_KEYDOWN || key->message == WM_SYSKEYDOWN)
+        if (key->message == WM_KEYDOWN || key->message == WM_SYSKEYDOWN ||
+            key->message == WM_KEYUP || key->message == WM_SYSKEYUP)
             return key->wParam == VK_TAB || key->wParam == VK_ESCAPE ? 0 : DLGC_WANTMESSAGE;
     }
+    if (message == WM_SETFOCUS || message == WM_KILLFOCUS) {
+        if (settings) {
+            settings->shortcut_recorder_.cancel_pending();
+            settings->shortcut_recorder_field_ = message == WM_SETFOCUS ? control : nullptr;
+        }
+        return DefSubclassProc(control, message, wp, lp);
+    }
+    if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN || message == WM_KEYUP || message == WM_SYSKEYUP) &&
+        (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU)) {
+        if (settings) {
+            if (settings->shortcut_recorder_field_ != control) {
+                settings->shortcut_recorder_.cancel_pending();
+                settings->shortcut_recorder_field_ = control;
+            }
+            const bool is_down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+            const bool extended = (lp & (1LL << 24)) != 0;
+            uint32_t phys_vk = static_cast<uint32_t>(wp);
+            if (wp == VK_CONTROL) phys_vk = extended ? VK_RCONTROL : VK_LCONTROL;
+            else if (wp == VK_MENU) phys_vk = extended ? VK_RMENU : VK_LMENU;
+            else if (wp == VK_SHIFT) phys_vk = MapVirtualKeyW((lp >> 16) & 0xff, MAPVK_VSC_TO_VK_EX);
+            if (!phys_vk) phys_vk = static_cast<uint32_t>(wp);
+            uint32_t active = 0;
+            if (GetKeyState(VK_SHIFT) < 0) active |= MOD_SHIFT;
+            if (GetKeyState(VK_CONTROL) < 0) active |= MOD_CONTROL;
+            if (GetKeyState(VK_MENU) < 0) active |= MOD_ALT;
+            const auto step = settings->shortcut_recorder_.feed_modifier_event(phys_vk, is_down, active, GetTickCount64());
+            if (step.kind == DoubleTapModifierResult::Kind::DoubleTapped) {
+                try {
+                    settings->record_shortcut(control, Hotkey{step.combo.modifiers, step.combo.vk, true});
+                } catch (...) { settings->close(); }
+            }
+        }
+        return 0;
+    }
     if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && wp != VK_TAB && wp != VK_ESCAPE) {
-        if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU || (lp & (1LL << 30))) return 0;
+        if (lp & (1LL << 30)) return 0;
         UINT modifiers = 0;
         if (GetKeyState(VK_SHIFT) < 0) modifiers |= MOD_SHIFT;
         if (GetKeyState(VK_CONTROL) < 0) modifiers |= MOD_CONTROL;
         if (GetKeyState(VK_MENU) < 0) modifiers |= MOD_ALT;
         const bool clear = !modifiers && (wp == VK_BACK || wp == VK_DELETE);
-        auto* settings = reinterpret_cast<Settings*>(data);
-        try { settings->record_shortcut(control, clear ? Hotkey{} : Hotkey{modifiers, static_cast<UINT>(wp)}); }
-        catch (...) { settings->close(); }
+        if (settings && settings->shortcut_recorder_field_ != control) {
+            settings->shortcut_recorder_.cancel_pending();
+            settings->shortcut_recorder_field_ = control;
+        }
+        try {
+            if (clear) {
+                settings->shortcut_recorder_.cancel_pending();
+                settings->record_shortcut(control, Hotkey{});
+            } else {
+                const auto chord = settings->shortcut_recorder_.feed_chord_key_down(
+                    static_cast<uint32_t>(wp), modifiers, false, GetTickCount64());
+                if (chord.combo) {
+                    settings->record_shortcut(control, Hotkey{chord.combo->modifiers, chord.combo->vk, true});
+                } else {
+                    settings->record_shortcut(control, Hotkey{modifiers, static_cast<UINT>(wp), false});
+                }
+            }
+        } catch (...) { settings->close(); }
         return 0;
     }
     return DefSubclassProc(control, message, wp, lp);

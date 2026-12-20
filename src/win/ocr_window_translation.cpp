@@ -564,7 +564,7 @@ void OcrWindow::read_aloud(SpeechPart part) {
     }
     const auto* language = index >= 0 && index < static_cast<LRESULT>(std::size(translation_languages)) ? translation_languages[index].tag : nullptr;
     const auto text = source ? read_text(text_) : read_text(translation_edit_);
-    switch (speech_.start(window_, translation_speech_event, text, language)) {
+    switch (speech_.start(window_, translation_speech_event, text, language, prefs_.preferred_speech_voice)) {
     case SpeechStart::Started: set_speaking(part); break;
     case SpeechStart::Empty: break;
     case SpeechStart::NoVoice:

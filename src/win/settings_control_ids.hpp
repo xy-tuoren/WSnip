@@ -19,6 +19,7 @@ enum ControlId {
     OcrAutoLineLimit, OcrAutoCharacterLimit, OcrAutoTable, OcrAutoLargeRegion, DefaultOcrEngine, DefaultFormulaEngine, FormulaWrapId,
     TestOcr, TestFormula, RecognitionTestStatus, ScreenshotTranslationReviewId,
     ShowTrayIconId, TranslateWindowPositionId, SurfaceStyleId, QuickTipsId, CustomizeSelectionActionsId,
+    MoveTranslationServiceUp, MoveTranslationServiceDown, RecordingAudioTracksId, SpeechVoiceId,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 

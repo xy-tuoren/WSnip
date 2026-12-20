@@ -75,6 +75,12 @@ constexpr std::wstring_view restricted_extensions =
     L"|exe|msi|msp|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|scr|com|pif|lnk|url|reg|msc|hta|cpl|jar|py|sh|appref-ms|";
 constexpr std::wstring_view common_tlds =
     L"|com|cn|org|net|io|dev|app|ai|online|me|co|edu|gov|top|xyz|site|tech|cc|uk|jp|de|fr|hk|tw|kr|sg|";
+constexpr std::wstring_view bare_relative_extensions =
+    L"|swift|m|mm|h|hh|hxx|c|cc|cpp|cxx|hpp|cs|rs|go|py|rb|js|jsx|ts|tsx|vue|svelte|java|kt|php|sh|zsh|bash|ps1|css|scss|html|xml|xaml|json|jsonc|yaml|yml|toml|ini|conf|plist|strings|sql|md|mdx|txt|log|csv|pdf|docx|xlsx|pptx|png|jpg|jpeg|gif|webp|heic|svg|ico|mp4|mov|zip|cmake|rc|";
+constexpr std::wstring_view special_relative_names =
+    L"|Makefile|Dockerfile|CMakeLists.txt|.gitignore|.gitmodules|.editorconfig|.env|";
+constexpr std::wstring_view jetbrains_schemes =
+    L"|idea|pycharm|webstorm|phpstorm|rubymine|clion|goland|datagrip|rider|rustrover|";
 
 std::wstring path_extension_lower(std::wstring_view path) {
     const auto slash = path.find_last_of(L"\\/");
@@ -327,7 +333,267 @@ SourceLocationSplit split_source_location(std::wstring_view path) {
             }
         }
     }
+    // Match (line) or (line, col) at end of path (MSVC/C# compiler output format).
+    if (path.size() >= 4 && path.back() == L')') {
+        const auto open = path.rfind(L'(');
+        if (open != path.npos && open > 2) {
+            const auto inner = path.substr(open + 1, path.size() - open - 2);
+            bool ok = !inner.empty();
+            bool saw_digit = false;
+            int commas = 0;
+            for (const wchar_t ch : inner) {
+                if (is_ascii_digit(ch)) saw_digit = true;
+                else if (ch == L',') { ++commas; }
+                else if (ch == L' ') {}
+                else { ok = false; break; }
+            }
+            if (ok && saw_digit && commas <= 1) {
+                return {std::wstring(path.substr(0, open)), std::wstring(path.substr(open))};
+            }
+        }
+    }
     return {std::wstring(path), {}};
+}
+
+std::optional<SelectionSourceLocation> parse_source_location(std::wstring_view suffix) {
+    if (suffix.empty()) return std::nullopt;
+    std::vector<int64_t> numbers;
+    size_t i = 0;
+    while (i < suffix.size()) {
+        if (!is_ascii_digit(suffix[i])) {
+            ++i;
+            continue;
+        }
+        int64_t value = 0;
+        while (i < suffix.size() && is_ascii_digit(suffix[i])) {
+            value = value * 10 + (suffix[i] - L'0');
+            if (value > INT32_MAX) return std::nullopt;
+            ++i;
+        }
+        numbers.push_back(value);
+        if (numbers.size() > 2) break;
+    }
+    if (numbers.empty() || numbers[0] <= 0) return std::nullopt;
+    const int32_t line = static_cast<int32_t>(numbers[0]);
+    int32_t column = 1;
+    if (numbers.size() == 2) {
+        if (numbers[1] <= 0) return std::nullopt;
+        const int32_t second = static_cast<int32_t>(numbers[1]);
+        if (suffix.find(L'-') == suffix.npos) {
+            column = second;
+        } else if (second < line) {
+            return std::nullopt;
+        }
+    }
+    return SelectionSourceLocation{line, column};
+}
+
+std::wstring editor_jump_url(std::wstring_view local_file_path, const SelectionSourceLocation& location,
+                             std::wstring_view editor_process_name) {
+    if (location.line <= 0 || location.column <= 0) return {};
+    if (local_file_path.size() <= 3 || !has_drive_prefix(local_file_path) || is_blocked_windows_path(local_file_path) ||
+        local_file_path.find(L'\0') != local_file_path.npos ||
+        local_file_path.back() == L'\\' || local_file_path.back() == L'/') {
+        return {};
+    }
+    // Strip path/extension from process name.
+    const auto slash = editor_process_name.find_last_of(L"\\/");
+    auto proc = lowercase(slash == editor_process_name.npos ? editor_process_name : editor_process_name.substr(slash + 1));
+    if (proc.ends_with(L".exe")) proc.resize(proc.size() - 4);
+    if (proc.ends_with(L"64")) proc.resize(proc.size() - 2);
+
+    std::wstring scheme;
+    bool jetbrains = false;
+    if (proc == L"code") scheme = L"vscode";
+    else if (proc == L"code - insiders" || proc == L"code-insiders") scheme = L"vscode-insiders";
+    else if (proc == L"cursor") scheme = L"cursor";
+    else if (proc == L"windsurf") scheme = L"windsurf";
+    else if (proc == L"vscodium" || proc == L"codium") scheme = L"vscodium";
+    else if (has_pipe_token(jetbrains_schemes, proc)) {
+        scheme = proc;
+        jetbrains = true;
+    } else {
+        return {};
+    }
+
+    // Normalize backslashes to forward slashes and encode path cleanly (preserving ':' on drive letter and '/').
+    std::wstring normalized(local_file_path);
+    for (auto& ch : normalized) if (ch == L'\\') ch = L'/';
+    std::wstring encoded;
+    encoded.reserve(normalized.size() + 32);
+    for (size_t idx = 0; idx < normalized.size(); ++idx) {
+        const wchar_t ch = normalized[idx];
+        if (ch == L'/' || (idx == 1 && ch == L':')) {
+            encoded.push_back(ch);
+        } else {
+            append_utf8_percent_encoded(encoded, std::wstring_view(&ch, 1));
+        }
+    }
+
+    if (jetbrains) {
+        return scheme + L"://open?file=" + encoded +
+               L"&line=" + std::to_wstring(location.line) +
+               L"&column=" + std::to_wstring(location.column);
+    }
+    // VS Code family expects scheme://file/C:/path:line:col
+    return scheme + L"://file/" + encoded +
+           L":" + std::to_wstring(location.line) +
+           L":" + std::to_wstring(location.column);
+}
+
+std::optional<SelectionRelativePath> parse_selection_relative_path(std::wstring_view raw) {
+    if (raw.empty() || raw.size() > 1024 ||
+        raw.find_first_of(L"\r\n") != raw.npos ||
+        raw.find(L'\0') != raw.npos) {
+        return std::nullopt;
+    }
+    const auto trimmed = trim(raw);
+    auto token = strip_wrappers(trimmed, L",;!?，；！？。");
+    if (!token.empty() && token.back() == L'.' && !token.ends_with(L"..")) token.pop_back();
+    if (token.empty() || token.starts_with(L"/") || token.starts_with(L"\\") ||
+        token.starts_with(L"~") || has_drive_prefix(token) ||
+        token.find(L"//") != token.npos || token.find(L"\\\\") != token.npos ||
+        !detect_selection_url(token).empty()) {
+        return std::nullopt;
+    }
+
+    // Normalize path separators to forward slash before splitting source location.
+    std::wstring normalized = token;
+    for (auto& ch : normalized) if (ch == L'\\') ch = L'/';
+    const auto split = split_source_location(normalized);
+    if (split.path.empty()) return std::nullopt;
+
+    // Validate characters: disallow control characters and shell/Windows forbidden characters.
+    for (const wchar_t ch : split.path) {
+        if (ch < 0x20 || ch == 0x7f ||
+            ch == L'<' || ch == L'>' || ch == L':' || ch == L'"' ||
+            ch == L'|' || ch == L'?' || ch == L'*') {
+            return std::nullopt;
+        }
+    }
+
+    const bool directory = split.path.back() == L'/';
+    std::wstring_view body = directory ? std::wstring_view(split.path).substr(0, split.path.size() - 1) : std::wstring_view(split.path);
+    if (body.empty()) return std::nullopt;
+
+    std::vector<std::wstring_view> parts;
+    size_t pos = 0;
+    while (pos <= body.size()) {
+        const size_t next = body.find(L'/', pos);
+        const auto part = next == body.npos ? body.substr(pos) : body.substr(pos, next - pos);
+        if (part.empty()) return std::nullopt;
+        parts.push_back(part);
+        if (next == body.npos) break;
+        pos = next + 1;
+    }
+    if (parts.empty()) return std::nullopt;
+    const auto first = parts.front();
+    const auto last = parts.back();
+    if (last.back() == L'.' && last != L"." && last != L"..") return std::nullopt;
+
+    const bool explicit_rel = (first == L"." || first == L"..");
+    bool has_letter = false;
+    for (const wchar_t ch : split.path) {
+        if ((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || ch >= 0x80) {
+            has_letter = true;
+            break;
+        }
+    }
+    if (!explicit_rel && !has_letter) return std::nullopt;
+
+    bool leading_parents = (first == L"..");
+    for (size_t idx = (first == L"." ? 1 : 0); idx < parts.size(); ++idx) {
+        const auto part = parts[idx];
+        if (part == L".." && leading_parents) continue;
+        leading_parents = false;
+        if (part == L"." || part == L".." || part.size() > 255 ||
+            part.front() == L' ' || part.back() == L' ') {
+            return std::nullopt;
+        }
+    }
+    // Reject unquoted prose starting with space in first component (e.g., "hello world/foo.txt").
+    if (first.find(L' ') != first.npos && trimmed.starts_with(token)) return std::nullopt;
+
+    const auto ext = path_extension_lower(last);
+    const bool special = has_pipe_token(special_relative_names, last);
+    if (!explicit_rel && !directory && !special) {
+        if (ext.empty()) return std::nullopt;
+        if (parts.size() == 1 && !has_pipe_token(bare_relative_extensions, ext)) return std::nullopt;
+    }
+
+    return SelectionRelativePath{split.path, split.location};
+}
+
+std::optional<SelectionLocalPath> resolve_selection_relative_path(const SelectionRelativePath& relative,
+                                                                  std::span<const std::wstring> candidate_roots,
+                                                                  const SelectionPathProbeFn& probe) {
+    if (!probe || relative.path.empty()) return std::nullopt;
+    const bool want_dir = relative.path.back() == L'/';
+    for (const auto& raw_root : candidate_roots) {
+        if (raw_root.size() < 3 || !has_drive_prefix(raw_root) || is_blocked_windows_path(raw_root)) continue;
+        std::wstring base = raw_root;
+        for (auto& ch : base) if (ch == L'/') ch = L'\\';
+        while (base.size() > 3 && base.back() == L'\\') base.pop_back();
+
+        // Split base into drive + segments so we can normalize `..` safely without escaping root.
+        const std::wstring drive = base.substr(0, 2);
+        std::vector<std::wstring> segs;
+        size_t pos = 3;
+        while (pos < base.size()) {
+            const size_t next = base.find(L'\\', pos);
+            const auto seg = next == base.npos ? base.substr(pos) : base.substr(pos, next - pos);
+            if (!seg.empty()) segs.push_back(seg);
+            if (next == base.npos) break;
+            pos = next + 1;
+        }
+        const size_t min_depth = relative.path.starts_with(L"../") ? 0 : segs.size();
+
+        bool escaped = false;
+        size_t rpos = 0;
+        const std::wstring_view rel_body = want_dir
+            ? std::wstring_view(relative.path).substr(0, relative.path.size() - 1)
+            : std::wstring_view(relative.path);
+        while (rpos <= rel_body.size()) {
+            const size_t next = rel_body.find(L'/', rpos);
+            const auto part = next == rel_body.npos ? rel_body.substr(rpos) : rel_body.substr(rpos, next - rpos);
+            if (part == L"..") {
+                if (segs.empty()) { escaped = true; break; }
+                segs.pop_back();
+            } else if (!part.empty() && part != L".") {
+                segs.emplace_back(part);
+            }
+            if (next == rel_body.npos) break;
+            rpos = next + 1;
+        }
+        if (escaped || segs.size() < min_depth) continue;
+
+        std::wstring candidate = drive;
+        for (const auto& seg : segs) {
+            candidate.push_back(L'\\');
+            candidate.append(seg);
+        }
+        if (candidate.size() <= 3 || is_blocked_windows_path(candidate)) continue;
+        const auto hit = probe(candidate);
+        if (!hit) continue;
+        if (want_dir && !hit->is_directory) continue;
+        const auto& effective = hit->resolved_path.empty() ? candidate : hit->resolved_path;
+        if (is_blocked_windows_path(effective)) continue;
+
+        const auto ext1 = path_extension_lower(candidate);
+        const auto ext2 = path_extension_lower(effective);
+        const bool restricted = hit->is_executable ||
+                                has_pipe_token(restricted_extensions, ext1) ||
+                                has_pipe_token(restricted_extensions, ext2);
+        const bool image = !hit->is_directory && !restricted && has_pipe_token(image_extensions, ext2);
+        return SelectionLocalPath{
+            effective,
+            hit->is_directory,
+            image,
+            restricted,
+            (hit->is_directory || restricted || image) ? std::wstring{} : relative.location,
+        };
+    }
+    return std::nullopt;
 }
 
 std::wstring detect_selection_url(std::wstring_view raw) {
@@ -452,31 +718,31 @@ std::vector<SelectionResolvedAction> resolve_selection_actions(std::wstring_view
     for (const auto kind : base) {
         switch (kind) {
         case SelectionActionKind::OpenLink:
-            if (!url.empty()) leading.push_back({ResolvedActionKind::OpenUrl, kind, url, 0});
+            if (!url.empty()) leading.push_back({ResolvedActionKind::OpenUrl, kind, url, 0, {}});
             break;
         case SelectionActionKind::OpenPath:
             if (effective_path) {
                 if (effective_path->is_executable_or_restricted) {
-                    leading.push_back({ResolvedActionKind::RevealInExplorer, kind, effective_path->path, 0});
+                    leading.push_back({ResolvedActionKind::RevealInExplorer, kind, effective_path->path, 0, {}});
                 } else if (effective_path->is_directory) {
-                    leading.push_back({ResolvedActionKind::OpenDirectory, kind, effective_path->path, 0});
+                    leading.push_back({ResolvedActionKind::OpenDirectory, kind, effective_path->path, 0, {}});
                 } else {
-                    leading.push_back({ResolvedActionKind::OpenFile, kind, effective_path->path, 0});
-                    leading.push_back({ResolvedActionKind::RevealInExplorer, kind, effective_path->path, 0});
+                    leading.push_back({ResolvedActionKind::OpenFile, kind, effective_path->path, 0, effective_path->source_location});
+                    leading.push_back({ResolvedActionKind::RevealInExplorer, kind, effective_path->path, 0, {}});
                 }
             }
             break;
         case SelectionActionKind::Pin:
             if (effective_path && effective_path->is_image) {
-                leading.push_back({ResolvedActionKind::PinImageFile, kind, effective_path->path, 0});
+                leading.push_back({ResolvedActionKind::PinImageFile, kind, effective_path->path, 0, {}});
             } else if (color) {
-                leading.push_back({ResolvedActionKind::PinColor, kind, {}, *color});
+                leading.push_back({ResolvedActionKind::PinColor, kind, {}, *color, {}});
             } else {
-                regular.push_back({ResolvedActionKind::Standard, kind, {}, 0});
+                regular.push_back({ResolvedActionKind::Standard, kind, {}, 0, {}});
             }
             break;
         default:
-            regular.push_back({ResolvedActionKind::Standard, kind, {}, 0});
+            regular.push_back({ResolvedActionKind::Standard, kind, {}, 0, {}});
             break;
         }
     }

@@ -1,6 +1,8 @@
 #pragma once
 
+#include "core/backdrop_beautifier.hpp"
 #include "core/pixel_caliper.hpp"
+#include "core/snap_glide.hpp"
 #include "core/visual_snap.hpp"
 #include "win/annotation_canvas.hpp"
 #include "win/annotation_viewport.hpp"
@@ -84,6 +86,7 @@ private:
     static constexpr UINT_PTR visual_snap_timer = 3;
     static constexpr UINT_PTR control_dwell_timer = 4;
     static constexpr UINT_PTR window_status_timer = 5;
+    static constexpr UINT_PTR snap_glide_timer = 6;
 
     struct BarcodeJob;
     struct BarcodeBadge {
@@ -124,8 +127,14 @@ private:
     void finish_pin_output(Output action);
     void complete_viewport_render();
     void update_selection(Rect value);
-    void update_snap(Point local, bool verify = false);
+    void update_snap(Point local, bool verify = false, bool tier_change = false);
     void stop_snap_timer();
+    void stop_snap_glide();
+    void advance_snap_glide();
+    Rect snap_display_rect() const;
+    bool reduce_motion_enabled() const;
+    void cycle_backdrop(bool reverse = false);
+    void show_backdrop_menu(Point anchor);
     void stop_control_dwell();
     void schedule_control_dwell(const ControlProbeRequest& request);
     void start_control_probe();
@@ -265,6 +274,13 @@ private:
     VisualSnapTrail snap_trail_;
     std::optional<SnapProbeResult> snap_probe_;
     bool snap_timer_pending_{};
+    SnapSpring snap_spring_{};
+    bool snap_glide_active_{};
+    ULONGLONG snap_glide_last_ms_{};
+    Point snap_last_cursor_{};
+    ULONGLONG snap_last_move_ms_{};
+    BackdropStyle backdrop_{BackdropStyle::None};
+    BackdropAspectRatio backdrop_aspect_{BackdropAspectRatio::Auto};
     ControlProbe control_probe_;
     std::optional<ControlProbeRequest> control_dwell_;
     ULONGLONG control_due_{};

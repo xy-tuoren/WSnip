@@ -742,7 +742,7 @@ void Shelf::context_menu(LPARAM position) {
     if (!menu) return;
     if (const auto* item = selected_item()) {
         if (preview_ && std::holds_alternative<CaptureEntry>(*item))
-            AppendMenuW(menu, MF_STRING, 6, prefs_.label(L"大图预览\tSpace", L"Preview\tSpace"));
+            AppendMenuW(menu, MF_STRING, 6, prefs_.label(L"预览与标注…\tSpace", L"Preview & edit…\tSpace"));
         AppendMenuW(menu, MF_STRING, 1, prefs_.label(L"复制", L"Copy"));
         if (IsWindowEnabled(buttons_[PinImage - Add])) AppendMenuW(menu, MF_STRING, 2, prefs_.label(L"贴到桌面", L"Pin"));
         if (recognize_ && (std::holds_alternative<CaptureEntry>(*item) || image_path(std::get<ShelfAttachment>(*item))))

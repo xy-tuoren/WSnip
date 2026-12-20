@@ -1,0 +1,241 @@
+#include "core/backdrop_beautifier.hpp"
+#include "core/hotkey_double_tap.hpp"
+#include "core/selection_action_bar.hpp"
+#include "core/snap_glide.hpp"
+
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+
+namespace {
+
+int failures = 0;
+
+void check(bool condition, const char* label) {
+    if (!condition) {
+        std::cerr << "FAIL: " << label << "\n";
+        ++failures;
+    }
+}
+
+void test_snap_spring_and_glide() {
+    using namespace wsnip;
+    SnapSpring spring;
+    spring.reset(Rect{-1920, -100, -1000, 600});
+    const Rect target{-1600, 50, -800, 750};
+    bool gliding = true;
+    double prev_left = spring.rect.left;
+    int steps = 0;
+    while (gliding && steps < 120) {
+        gliding = spring.step(target, 1.0 / 120.0);
+        // Zero overshoot: left moves monotonically toward target.left (-1600).
+        check(spring.rect.left >= prev_left - 0.01 && spring.rect.left <= target.left + 0.01,
+              "SnapSpring moves monotonically without overshoot (negative desktop coords)");
+        prev_left = spring.rect.left;
+        ++steps;
+    }
+    check(!gliding, "SnapSpring settles within 1 second");
+    check(spring.rect.to_rect() == target, "SnapSpring settles exactly on target rect");
+
+    // Mid-flight retargeting preserves velocity continuity.
+    spring.reset(Rect{0, 0, 200, 200});
+    check(spring.step(Rect{400, 0, 600, 200}, 1.0 / 60.0), "mid-flight first step glides");
+    const double vel_before = spring.v_left;
+    check(vel_before > 0.0, "velocity builds toward first target");
+    check(spring.step(Rect{500, 100, 750, 350}, 1.0 / 60.0), "retargeting continues gliding smoothly");
+
+    // Glide duration policy.
+    const RectF a{100, 100, 300, 260};
+    const RectF b{160, 120, 420, 320};
+    check(!snap_glide_duration(a, b, SnapGlideKind::Hover, true, 0.0).has_value(),
+          "reduce_motion disables glide");
+    check(!snap_glide_duration(a, b, SnapGlideKind::Hover, false, 600.0).has_value(),
+          "fast pointer bypasses hover glide");
+    const auto hover_dur = snap_glide_duration(a, b, SnapGlideKind::Hover, false, 120.0);
+    check(hover_dur.has_value() && *hover_dur >= 0.042 && *hover_dur <= 0.068,
+          "slow hover produces 42-68ms glide");
+    const auto tier_dur = snap_glide_duration(a, b, SnapGlideKind::TierChange, false, 900.0);
+    check(tier_dur.has_value() && *tier_dur >= 0.070 && *tier_dur <= 0.110,
+          "tier change glides regardless of pointer speed");
+    const auto mid = snap_glide_frame(a, b, 0.5);
+    check(mid.left > (a.left + b.left) * 0.5, "quartic ease-out advances past midpoint at 0.5");
+    check(snap_glide_frame(a, b, 1.0) == b, "glide frame at 1.0 equals exact target");
+}
+
+void test_backdrop_beautifier() {
+    using namespace wsnip;
+    check(next_backdrop_style(BackdropStyle::None) == BackdropStyle::OceanAurora, "next backdrop None -> OceanAurora");
+    check(next_backdrop_style(BackdropStyle::NoirCarbon) == BackdropStyle::None, "next backdrop wraps to None");
+    check(backdrop_is_light(BackdropStyle::CleanStudio) && !backdrop_is_light(BackdropStyle::OceanAurora),
+          "CleanStudio is light backdrop");
+    check(backdrop_padding_dip(100, 100) == 32, "small screenshot clamps padding to 32 DIP");
+    check(backdrop_padding_dip(2000, 1200) == 68, "large screenshot clamps padding to 68 DIP");
+
+    // Solid opaque green test card (BGRA: 0xff22cc44).
+    Image src(120, 80, 0xff22cc44u);
+    const auto none_res = apply_backdrop_beautifier(src, BackdropStyle::None, 96);
+    check(none_res.image.width() == 120 && none_res.image.height() == 80, "BackdropStyle::None is pass-through");
+
+    const auto aurora = apply_backdrop_beautifier(src, BackdropStyle::OceanAurora, 96);
+    check(aurora.image.width() == 120 + 64 && aurora.image.height() == 80 + 64, "96 DPI balanced 32px padding");
+    check(aurora.card_rect == Rect{32, 32, 152, 112}, "card rect centered inside padded canvas");
+    // Top-left pixel matches OceanAurora stop 0 (0x4338CA -> 0xff4338ca).
+    const uint32_t tl = aurora.image.row(0)[0];
+    const uint32_t br = aurora.image.row(aurora.image.height() - 1)[aurora.image.width() - 1];
+    check(tl == 0xff4338cau, "top-left corner matches OceanAurora start stop");
+    check(br == 0xff0ea5e9u, "bottom-right corner matches OceanAurora end stop");
+    // Center of card preserves original opaque green pixel verbatim.
+    const uint32_t center = aurora.image.row(72)[92];
+    check(center == 0xff22cc44u, "inner card pixels preserved verbatim");
+    // Pixel right below card center is darkened by soft drop shadow compared to an unshadowed symmetric point.
+    const uint32_t below = aurora.image.row(aurora.card_rect.bottom + 8)[aurora.image.width() / 2];
+    const unsigned below_b = below & 0xffu;
+    const unsigned br_b = br & 0xffu;
+    check(below_b < br_b, "drop shadow darkens area beneath card");
+
+    // 16:9 aspect expansion.
+    const auto wide = apply_backdrop_beautifier(src, BackdropStyle::WarmSunset, 144, 0, BackdropAspectRatio::Ratio16x9);
+    const double actual_ratio = static_cast<double>(wide.image.width()) / wide.image.height();
+    check(std::abs(actual_ratio - 16.0 / 9.0) < 0.02, "16:9 aspect ratio expansion accurate");
+
+    // Stop token cancels promptly.
+    std::stop_source stop;
+    stop.request_stop();
+    const auto cancelled = apply_backdrop_beautifier(src, BackdropStyle::EmeraldMist, 96, 0, BackdropAspectRatio::Auto, stop.get_token());
+    check(cancelled.image.width() == src.width(), "cancelled stop_token exits immediately");
+}
+
+void test_relative_paths_and_editor_jump() {
+    using namespace wsnip;
+    // Source location parsing (Unix, GitHub, MSVC formats).
+    const auto loc1 = parse_source_location(L":42:10");
+    check(loc1 && loc1->line == 42 && loc1->column == 10, "parse :line:col");
+    const auto loc2 = parse_source_location(L"#L18-L25");
+    check(loc2 && loc2->line == 18 && loc2->column == 1, "parse #L18-L25 range jumps to first line");
+    const auto loc3 = parse_source_location(L"(108, 7)");
+    check(loc3 && loc3->line == 108 && loc3->column == 7, "parse MSVC (line, col)");
+    check(!parse_source_location(L":50-10").has_value(), "reject inverted range :50-10");
+
+    // Split MSVC path(line,col)
+    const auto msvc_split = split_source_location(L"src/win/overlay.cpp(128, 4)");
+    check(msvc_split.path == L"src/win/overlay.cpp" && msvc_split.location == L"(128, 4)",
+          "split_source_location handles MSVC (line, col)");
+
+    // Editor URI construction & encoding.
+    const auto vsc = editor_jump_url(L"C:\\Users\\Alice\\My Repo\\src\\app#1.cpp", {42, 7}, L"Code.exe");
+    check(vsc == L"vscode://file/C:/Users/Alice/My%20Repo/src/app%231.cpp:42:7",
+          "VS Code URI encodes spaces and # safely");
+    const auto cur = editor_jump_url(L"D:\\work\\main.cpp", {10, 1}, L"C:\\App\\Cursor.exe");
+    check(cur == L"cursor://file/D:/work/main.cpp:10:1", "Cursor URI from full exe path");
+    const auto jb = editor_jump_url(L"C:\\repo\\foo.cpp", {99, 3}, L"clion64.exe");
+    check(jb == L"clion://open?file=C:/repo/foo.cpp&line=99&column=3", "CLion JetBrains URI");
+    check(editor_jump_url(L"\\\\server\\share\\a.cpp", {1, 1}, L"Code.exe").empty(),
+          "UNC path rejected for editor jump");
+    check(editor_jump_url(L"C:\\repo\\foo.cpp", {1, 1}, L"notepad.exe").empty(),
+          "unknown editor returns empty jump URI");
+
+    // Relative path parser.
+    const auto r1 = parse_selection_relative_path(L"`src/win/app.cpp:42:5`,");
+    check(r1 && r1->path == L"src/win/app.cpp" && r1->location == L":42:5",
+          "relative path parses code path with location and wrappers");
+    const auto r2 = parse_selection_relative_path(L"CMakeLists.txt");
+    check(r2 && r2->path == L"CMakeLists.txt" && r2->location.empty(), "bare special filename accepted");
+    const auto r3 = parse_selection_relative_path(L"overlay.hpp");
+    check(r3 && r3->path == L"overlay.hpp", "bare allowlisted extension accepted");
+    check(!parse_selection_relative_path(L"hello").has_value(), "plain word rejected");
+    check(!parse_selection_relative_path(L"https://example.com/a.cpp").has_value(), "URL rejected");
+    check(!parse_selection_relative_path(L"C:\\abs\\a.cpp").has_value(), "absolute path rejected as relative");
+    check(!parse_selection_relative_path(L"src/../secret.txt").has_value(), "mid-path traversal rejected");
+
+    // Relative path resolution against candidate workspace roots.
+    const std::vector<std::wstring> roots{L"C:\\code\\WSnip"};
+    const SelectionPathProbeFn mock_probe = [](std::wstring_view path) -> std::optional<SelectionPathProbe> {
+        if (path == L"C:\\code\\WSnip\\src\\win\\app.cpp") {
+            return SelectionPathProbe{false, false, std::wstring(path)};
+        }
+        if (path == L"C:\\code\\WSnip\\scripts\\run.ps1") {
+            return SelectionPathProbe{false, false, std::wstring(path)};
+        }
+        return std::nullopt;
+    };
+    const auto resolved = resolve_selection_relative_path(*r1, roots, mock_probe);
+    check(resolved && resolved->path == L"C:\\code\\WSnip\\src\\win\\app.cpp" &&
+              resolved->source_location == L":42:5" && !resolved->is_executable_or_restricted,
+          "relative path resolves against workspace root and keeps source_location");
+
+    const auto actions = resolve_selection_actions(L"src/win/app.cpp:42:5", default_selection_actions(), resolved);
+    check(!actions.empty() && actions[0].kind == ResolvedActionKind::OpenFile &&
+              actions[0].source_location == L":42:5",
+          "resolved OpenFile action preserves source_location");
+
+    const auto r_ps1 = parse_selection_relative_path(L"scripts/run.ps1");
+    check(r_ps1.has_value(), "ps1 relative path parsed");
+    const auto resolved_ps1 = resolve_selection_relative_path(*r_ps1, roots, mock_probe);
+    check(resolved_ps1 && resolved_ps1->is_executable_or_restricted && resolved_ps1->source_location.empty(),
+          "restricted script marked restricted and clears source_location");
+}
+
+void test_double_tap_detector() {
+    using namespace wsnip;
+    HotKeyDoubleTapDetector det(300, 380);
+    constexpr uint32_t vk_lshift = 0xA0u;
+    constexpr uint32_t vk_lctrl = 0xA2u;
+    constexpr uint32_t mod_shift = DoubleTapCombo::mod_shift;
+    constexpr uint32_t mod_ctrl = DoubleTapCombo::mod_control;
+
+    // Clean double-tap Left Shift.
+    auto r = det.feed_modifier_event(vk_lshift, true, mod_shift, 1000);
+    check(r.kind == DoubleTapModifierResult::Kind::None, "first shift down");
+    // Auto-repeat while holding shouldn't reset down_ms or cancel.
+    r = det.feed_modifier_event(vk_lshift, true, mod_shift, 1080);
+    check(r.kind == DoubleTapModifierResult::Kind::None, "auto-repeat ignored safely");
+    r = det.feed_modifier_event(vk_lshift, false, 0, 1120);
+    check(r.kind == DoubleTapModifierResult::Kind::FirstTapCompleted && r.modifier == mod_shift,
+          "first shift tap completes");
+    r = det.feed_modifier_event(vk_lshift, true, mod_shift, 1260);
+    check(r.kind == DoubleTapModifierResult::Kind::None, "second shift down");
+    r = det.feed_modifier_event(vk_lshift, false, 0, 1340);
+    check(r.kind == DoubleTapModifierResult::Kind::DoubleTapped &&
+              r.combo.is_modifier_only() && r.combo.modifiers == mod_shift && r.combo.double_tap,
+          "second shift up fires modifier double-tap");
+
+    // Third tap does not immediately double-fire (starts fresh).
+    r = det.feed_modifier_event(vk_lshift, true, mod_shift, 1400);
+    r = det.feed_modifier_event(vk_lshift, false, 0, 1450);
+    check(r.kind == DoubleTapModifierResult::Kind::FirstTapCompleted, "triple-tap resets cleanly");
+
+    // Hold too long (> 300ms) is rejected.
+    det.cancel_pending();
+    det.feed_modifier_event(vk_lctrl, true, mod_ctrl, 2000);
+    r = det.feed_modifier_event(vk_lctrl, false, 0, 2400);
+    check(r.kind == DoubleTapModifierResult::Kind::None, "long modifier hold rejected");
+
+    // Chord double-tap: Ctrl+C x2 captures first-tap clipboard sequence.
+    det.cancel_pending();
+    auto c1 = det.feed_chord_key_down('C', mod_ctrl, false, 3000, 77);
+    check(!c1.combo.has_value(), "first Ctrl+C arms pending chord");
+    auto crep = det.feed_chord_key_down('C', mod_ctrl, true, 3050, 78);
+    check(!crep.combo.has_value(), "repeat Ctrl+C ignored");
+    auto c2 = det.feed_chord_key_down('C', mod_ctrl, false, 3220, 79);
+    check(c2.combo.has_value() && c2.combo->vk == 'C' && c2.combo->modifiers == mod_ctrl &&
+              c2.combo->double_tap && c2.first_tap_clipboard_seq == 77u,
+          "second Ctrl+C fires double-tap chord with first clipboard sequence");
+
+    // Interval too slow (> 380ms) does not trigger.
+    det.feed_chord_key_down('C', mod_ctrl, false, 4000, 80);
+    auto c_slow = det.feed_chord_key_down('C', mod_ctrl, false, 4500, 81);
+    check(!c_slow.combo.has_value(), "slow interval does not double-tap");
+}
+
+} // namespace
+
+int main() {
+    test_snap_spring_and_glide();
+    test_backdrop_beautifier();
+    test_relative_paths_and_editor_jump();
+    test_double_tap_detector();
+    if (failures == 0) {
+        std::cout << "WSnipParityCoreWaveTests: ALL PASSED\n";
+    }
+    return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}

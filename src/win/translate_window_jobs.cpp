@@ -251,7 +251,7 @@ void TranslateWindow::read_aloud(SpeechPart part) {
     const auto* language = index >= 0 && index < static_cast<LRESULT>(std::size(translation_languages))
         ? translation_languages[index].tag : nullptr;
     const auto text = headword ? dictionary_word_ : source ? read_edit(source_) : read_edit(translated_, result_edit_limit);
-    switch (speech_.start(window_, speech_event, text, language)) {
+    switch (speech_.start(window_, speech_event, text, language, prefs_.preferred_speech_voice)) {
     case SpeechStart::Started: set_speaking(part); break;
     case SpeechStart::Empty: status(L"请先输入原文。", L"Enter source text first."); break;
     case SpeechStart::NoVoice:

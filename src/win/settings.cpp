@@ -13,6 +13,7 @@
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/settings_control_ids.hpp"
+#include "win/speech_playback.hpp"
 #include "win/diagnostic_log.hpp"
 #include "win/settings_tools.hpp"
 
@@ -48,6 +49,7 @@ Settings::~Settings() {
     pending_recognition_test_.reset();
     pending_test_.reset();
     pending_models_.reset();
+    speech_voices_.clear();
     if (hwnd_) DestroyWindow(hwnd_);
     if (font_) DeleteObject(font_);
 }
@@ -363,14 +365,14 @@ void Settings::build(bool keep_draft) {
         label(L"外观模式", L"Appearance", {38, 109, 195, 137});
         choice(AppearanceId, {198, 110, 360, 245}, {prefs_.label(L"跟随系统", L"System"), prefs_.label(L"明亮", L"Light"),
                prefs_.label(L"暗黑", L"Dark")}, static_cast<int>(prefs_.appearance));
-        label(L"自动识别", L"Auto-detect", {383, 109, 515, 137});
-        choice(SnapId, {518, 110, 708, 245}, {prefs_.label(L"关闭", L"Off"), prefs_.label(L"仅窗口", L"Windows only"),
-               prefs_.label(L"窗口与控件", L"Windows & controls")}, static_cast<int>(prefs_.auto_snap_mode));
+        label(L"界面质感", L"Surface style", {383, 109, 515, 137});
+        choice(SurfaceStyleId, {518, 110, 708, 245}, {prefs_.label(L"经典", L"Classic"), prefs_.label(L"磨砂", L"Frosted"),
+               prefs_.label(L"晶透", L"Glass")}, static_cast<int>(prefs_.surface_style));
         label(L"界面语言", L"Language", {38, 146, 195, 174});
         choice(LanguageId, {198, 147, 360, 279}, {prefs_.label(L"跟随系统", L"System"), L"简体中文", L"English"}, static_cast<int>(prefs_.language));
-        label(L"界面质感", L"Surface style", {383, 146, 515, 174});
-        choice(SurfaceStyleId, {518, 147, 708, 279}, {prefs_.label(L"经典", L"Classic"), prefs_.label(L"磨砂", L"Frosted"),
-               prefs_.label(L"晶透", L"Glass")}, static_cast<int>(prefs_.surface_style));
+        label(L"自动识别", L"Auto-detect", {383, 146, 515, 174});
+        choice(SnapId, {518, 147, 708, 279}, {prefs_.label(L"关闭", L"Off"), prefs_.label(L"仅窗口", L"Windows only"),
+               prefs_.label(L"窗口与控件", L"Windows & controls")}, static_cast<int>(prefs_.auto_snap_mode));
         check(ShowTrayIconId, L"在系统托盘中显示", L"Show in system tray", {38, 189, 262, 217}, prefs_.show_tray_icon);
         check(HintsId, L"显示快捷键提示", L"Show shortcut hints", {287, 189, 515, 217}, prefs_.hints);
         check(LaunchId, L"登录时启动", L"Start at sign-in", {539, 189, 702, 217}, launches_at_sign_in());
@@ -404,8 +406,10 @@ void Settings::build(bool keep_draft) {
                            WatermarkId, WS_EX_CLIENTEDGE);
         SendMessageW(watermark_, EM_SETLIMITTEXT, watermark_text_limit, 0);
         button(PinGlowId, L"贴图光晕…", L"Pin glow…", {550, 358, 708, 384});
-        check(SaveAt100PercentId, L"按 100% 缩放尺寸保存截图", L"Save at 100% display scale", {38, 389, 374, 417}, prefs_.save_at_100_percent);
-        check(RecordingCursorId, L"录屏显示鼠标光标", L"Show cursor in recordings", {402, 389, 708, 417}, prefs_.recording_cursor);
+        check(SaveAt100PercentId, L"按 100% 缩放尺寸保存截图", L"Save at 100% display scale", {38, 389, 254, 417}, prefs_.save_at_100_percent);
+        check(RecordingCursorId, L"录屏显示鼠标光标", L"Show cursor in recordings", {260, 389, 468, 417}, prefs_.recording_cursor);
+        check(RecordingAudioTracksId, L"MP4 双音轨分轨", L"Separate MP4 audio tracks", {474, 389, 712, 417},
+              prefs_.recording_audio_tracks == RecordingAudioTrackMode::SeparateTracks);
         label(L"右下角速览卡", L"Quick preview", {38, 420, 260, 448});
         choice(QuickPreviewId, {287, 421, 535, 551}, {prefs_.label(L"关闭", L"Off"),
             prefs_.label(L"保存、整屏与录屏", L"Saves, full screen and recordings"),
@@ -452,7 +456,20 @@ void Settings::build(bool keep_draft) {
         choice(TranslateWindowPositionId, {570, y + 26, 708, y + 150},
                {prefs_.label(L"跟随光标", L"Follow cursor"), prefs_.label(L"固定位置", L"Fixed position")},
                static_cast<int>(prefs_.translate_window_position));
-        label(L"再按一次回填热键可取消。", L"Press the replace shortcut again to cancel.", {38, y + 50, 340, y + 74});
+        label(L"朗读语音", L"Speech voice", {38, y + 50, 122, y + 74});
+        const auto voice_combo = child(WC_COMBOBOXW, L"", {126, y + 51, 340, y + 216},
+                                       CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, SpeechVoiceId);
+        speech_voices_ = enumerate_speech_voices();
+        SendMessageW(voice_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动（按语种）", L"Auto (by language)")));
+        int selected_voice = 0;
+        for (size_t i = 0; i < speech_voices_.size(); ++i) {
+            SendMessageW(voice_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(speech_voices_[i].c_str()));
+            if (!prefs_.preferred_speech_voice.empty() &&
+                _wcsicmp(speech_voices_[i].c_str(), prefs_.preferred_speech_voice.c_str()) == 0) {
+                selected_voice = static_cast<int>(i + 1);
+            }
+        }
+        SendMessageW(voice_combo, CB_SETCURSEL, static_cast<WPARAM>(selected_voice), 0);
         check(SelectionBubbleId, L"划词后显示动作条", L"Selection action bar",
               {348, y + 50, 560, y + 74}, prefs_.selection_bubble);
         button(CustomizeSelectionActionsId, L"自定义动作…", L"Customize…", {566, y + 50, 708, y + 74});
@@ -504,6 +521,10 @@ void Settings::paint() {
         if (selected_tab_ == 0 && !theme.contrast) {
             pen.line({units(34), units(219)}, {units(716), units(219)}, theme.divider, 1.0f);
             pen.line({units(34), units(418)}, {units(716), units(418)}, theme.divider, 1.0f);
+        } else if (selected_tab_ == 1 && !canvas_shortcuts_page_ && !theme.contrast) {
+            pen.line({units(34), units(142)}, {units(716), units(142)}, theme.divider, 1.0f);
+        } else if (selected_tab_ == 3 && !theme.contrast) {
+            pen.line({units(34), units(170)}, {units(716), units(170)}, theme.divider, 1.0f);
         }
         if (FAILED(target.EndDraw())) surface_.reset();
     }
@@ -674,6 +695,11 @@ void Settings::command(int id, WORD notice, HWND control) {
             const auto language = static_cast<OcrLanguage>(selection);
             if (prefs_.ocr_language != language) cancel_recognition_test();
             prefs_.ocr_language = language;
+        } else if (id == SpeechVoiceId) {
+            if (selection == 0) prefs_.preferred_speech_voice.clear();
+            else if (selection > 0 && static_cast<size_t>(selection - 1) < speech_voices_.size())
+                prefs_.preferred_speech_voice = speech_voices_[static_cast<size_t>(selection - 1)];
+            else return;
         }
         else return;
     } else if (notice == BN_CLICKED) {
@@ -689,10 +715,12 @@ void Settings::command(int id, WORD notice, HWND control) {
         } else if (id == ShowTrayIconId) {
             prefs_.show_tray_icon = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
             PostMessageW(host_, tray_icon_preference_changed, 0, 0);
-        } else if (id == HintsId || id == LaunchId || id == RecordingCursorId || id == SaveAt100PercentId) {
+        } else if (id == HintsId || id == LaunchId || id == RecordingCursorId || id == SaveAt100PercentId || id == RecordingAudioTracksId) {
             const bool checked = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
             if (id == HintsId) prefs_.hints = checked;
             if (id == RecordingCursorId) prefs_.recording_cursor = checked;
+            if (id == RecordingAudioTracksId)
+                prefs_.recording_audio_tracks = checked ? RecordingAudioTrackMode::SeparateTracks : RecordingAudioTrackMode::Mixed;
             if (id == SaveAt100PercentId) prefs_.save_at_100_percent = checked;
             if (id == LaunchId && !set_launch_at_sign_in(checked)) {
                 SendMessageW(control, BM_SETCHECK, checked ? BST_UNCHECKED : BST_CHECKED, 0);
@@ -759,6 +787,7 @@ void Settings::close() {
     pending_recognition_test_.reset();
     pending_test_.reset();
     pending_models_.reset();
+    speech_voices_.clear();
     if (hwnd_) {
         SetFocus(hwnd_);
         ShowWindow(hwnd_, SW_HIDE);

@@ -13,7 +13,8 @@ namespace wsnip::win {
 namespace {
 constexpr auto format_name = L"WSnip preferences";
 constexpr double format_version = 1;
-constexpr DWORD max_hotkey = (static_cast<DWORD>(hotkey_modifiers) << 16) | 255;
+constexpr DWORD max_hotkey = (static_cast<DWORD>(hotkey_modifiers | hotkey_double_tap_flag) << 16) | DoubleTapCombo::modifier_only_vk;
+constexpr size_t speech_voice_limit = 256;
 
 std::string utf8(std::wstring_view text) {
     if (text.empty()) return {};
@@ -93,7 +94,9 @@ void write_hotkeys(JsonWriter& output, std::string_view name, std::span<const Ho
     output.bytes += '[';
     for (size_t i = 0; i < keys.size(); ++i) {
         if (i) output.bytes += ", ";
-        output.bytes += std::to_string(MAKELONG(keys[i].key, keys[i].modifiers));
+        const UINT mods = keys[i].modifiers | (keys[i].double_tap ? hotkey_double_tap_flag : 0u);
+        const DWORD packed = (static_cast<DWORD>(mods) << 16) | (keys[i].key & 0xFFFFu);
+        output.bytes += std::to_string(packed);
     }
     output.bytes += ']';
 }
@@ -151,10 +154,18 @@ bool read_hotkeys(json::IJsonObject& object, const wchar_t* field, std::span<Hot
         double raw{};
         if (FAILED(hotkeys->GetNumberAt(i, &raw)) || raw < 0 || raw > max_hotkey || std::floor(raw) != raw) return false;
         const auto packed = static_cast<DWORD>(raw);
-        const auto modifiers = HIWORD(packed);
+        const auto raw_modifiers = HIWORD(packed);
+        const bool is_double = (raw_modifiers & hotkey_double_tap_flag) != 0;
+        const auto modifiers = raw_modifiers & ~hotkey_double_tap_flag;
         const auto key = LOWORD(packed);
-        if ((modifiers & ~hotkey_modifiers) != 0 || key > 255) return false;
-        keys[i] = key ? Hotkey{modifiers, key} : Hotkey{};
+        if ((modifiers & ~hotkey_modifiers) != 0) return false;
+        if (key == DoubleTapCombo::modifier_only_vk) {
+            if (!is_double || (modifiers != MOD_CONTROL && modifiers != MOD_ALT && modifiers != MOD_SHIFT)) return false;
+            keys[i] = Hotkey{modifiers, key, true};
+        } else {
+            if (key > 255 || (!key && is_double)) return false;
+            keys[i] = key ? Hotkey{modifiers, key, is_double} : Hotkey{};
+        }
     }
     return true;
 }
@@ -222,6 +233,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("notificationTenths", settings.notification_tenths);
     output.boolean("adaptiveImageClipboard", settings.adaptive_image_clipboard);
     output.boolean("recordingCursor", settings.recording_cursor);
+    output.number("recordingAudioTracks", settings.recording_audio_tracks);
     output.number("inspectionColorFormat", settings.inspection_color_format);
     output.number("recordingFormat", settings.recording_format);
     output.boolean("saveAt100Percent", settings.save_at_100_percent);
@@ -260,6 +272,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
         output.string("defaultOcrEngine", settings.default_ocr_engine);
         output.string("defaultFormulaEngine", settings.default_formula_engine);
         output.boolean("hasSeenQuickTips", settings.has_seen_quick_tips);
+        output.string("preferredSpeechVoice", settings.preferred_speech_voice);
     }
     const std::span keys(settings.hotkeys);
     // Keep the original array readable by earlier builds, including after an update rollback.
@@ -312,6 +325,7 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
     draft.auto_snap_mode = legacy_auto_snap ? AutoSnapMode::WindowsAndControls : AutoSnapMode::Off;
     draft.surface_style = SurfaceStyle::Classic;
     draft.show_tray_icon = true;
+    draft.recording_audio_tracks = RecordingAudioTrackMode::Mixed;
     draft.translate_window_position = TranslateWindowPosition::FollowCursor;
     draft.selection_actions = default_selection_actions();
     draft.selection_search_engine = SelectionSearchEngine::Bing;
@@ -351,6 +365,7 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         }) ||
         !optional(L"inspectionColorFormat", [&] { return input.number(L"inspectionColorFormat", static_cast<int>(ColorFormat::Hex), static_cast<int>(ColorFormat::Hsv), draft.inspection_color_format); }) ||
         !optional(L"recordingFormat", [&] { return input.number(L"recordingFormat", static_cast<int>(RecordingFormat::Mp4), static_cast<int>(RecordingFormat::Gif), draft.recording_format); }) ||
+        !optional(L"recordingAudioTracks", [&] { return input.number(L"recordingAudioTracks", 0, static_cast<int>(RecordingAudioTrackMode::SeparateTracks), draft.recording_audio_tracks); }) ||
         !optional(L"shelfTrigger", [&] { return input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger); }) ||
         !optional(L"screenshotTranslationReview", [&] { return input.boolean(L"screenshotTranslationReview", draft.screenshot_translation_review); }) ||
         !optional(L"translationTarget", [&] {
@@ -409,6 +424,8 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
                    valid_recognition_engine_key(draft.default_formula_engine, OcrMode::Formula);
         }) || !optional(L"hasSeenQuickTips", [&] {
             return input.boolean(L"hasSeenQuickTips", draft.has_seen_quick_tips);
+        }) || !optional(L"preferredSpeechVoice", [&] {
+            return input.string(L"preferredSpeechVoice", speech_voice_limit, draft.preferred_speech_voice);
         })) return false;
     }
     if (draft.image_template.empty()) draft.image_template = default_image_template;

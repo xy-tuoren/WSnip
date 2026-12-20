@@ -238,8 +238,108 @@ SelectionBubble* SelectionBubble::listener_{};
 
 SelectionBubble::~SelectionBubble() { enable(nullptr, false); }
 
-std::optional<SelectionLocalPath> SelectionBubble::revalidate_local_path(std::wstring_view raw_path) {
-    return detect_selection_local_path(raw_path, user_profile_directory(), probe_windows_fs_path);
+std::wstring process_name_for_window(HWND window) {
+    if (!window) return {};
+    DWORD pid{};
+    GetWindowThreadProcessId(window, &pid);
+    if (!pid) return {};
+    const HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return {};
+    std::wstring path(MAX_PATH, L'\0');
+    DWORD len = static_cast<DWORD>(path.size());
+    if (!QueryFullProcessImageNameW(proc, 0, path.data(), &len)) {
+        CloseHandle(proc);
+        return {};
+    }
+    CloseHandle(proc);
+    path.resize(len);
+    const auto slash = path.find_last_of(L"\\/");
+    return slash == path.npos ? path : path.substr(slash + 1);
+}
+
+std::vector<std::wstring> candidate_workspace_roots(HWND source_window, std::wstring_view home) {
+    std::vector<std::wstring> roots;
+    const auto add_unique = [&](std::wstring path) {
+        while (path.size() > 3 && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
+        if (path.size() < 3) return;
+        if (std::ranges::find(roots, path) == roots.end()) roots.push_back(std::move(path));
+    };
+    if (source_window) {
+        wchar_t title_buf[512]{};
+        const int len = GetWindowTextW(source_window, title_buf, static_cast<int>(std::size(title_buf)));
+        if (len > 0) {
+            const std::wstring_view title(title_buf, static_cast<size_t>(len));
+            // 1) Look for any explicit drive-rooted path in the window title (e.g. Terminal / Explorer / editor title).
+            for (size_t i = 0; i + 2 < title.size(); ++i) {
+                const wchar_t c = title[i];
+                if (((c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z')) &&
+                    title[i + 1] == L':' && (title[i + 2] == L'\\' || title[i + 2] == L'/')) {
+                    size_t end = i + 3;
+                    while (end < title.size() && title[end] != L'>' && title[end] != L'|' &&
+                           title[end] != L'"' && title[end] != L'\r' && title[end] != L'\n') {
+                        if (title[end] == L' ' && end + 2 < title.size() && title[end + 1] == L'-' && title[end + 2] == L' ') break;
+                        ++end;
+                    }
+                    std::wstring candidate(title.substr(i, end - i));
+                    while (!candidate.empty() && candidate.back() == L' ') candidate.pop_back();
+                    if (const auto hit = probe_windows_fs_path(candidate)) {
+                        if (hit->is_directory) {
+                            add_unique(hit->resolved_path);
+                        } else {
+                            const auto slash = hit->resolved_path.find_last_of(L"\\/");
+                            if (slash != std::wstring::npos && slash >= 2)
+                                add_unique(hit->resolved_path.substr(0, slash));
+                        }
+                    }
+                }
+            }
+            // 2) Extract short folder names from "file - FolderName - App" editor titles and check common local code roots.
+            if (!home.empty()) {
+                std::wstring home_clean(home);
+                while (home_clean.size() > 3 && (home_clean.back() == L'\\' || home_clean.back() == L'/')) home_clean.pop_back();
+                const std::array<std::wstring, 6> bases{
+                    home_clean + L"\\code",
+                    home_clean + L"\\Code",
+                    home_clean + L"\\Projects",
+                    home_clean + L"\\source\\repos",
+                    home_clean + L"\\Documents",
+                    home_clean + L"\\Desktop",
+                };
+                size_t start = 0;
+                while (start < title.size() && roots.size() < 8) {
+                    size_t sep = title.find(L" - ", start);
+                    const auto segment = sep == title.npos ? title.substr(start) : title.substr(start, sep - start);
+                    start = sep == title.npos ? title.size() : sep + 3;
+                    if (segment.empty() || segment.size() > 80 ||
+                        segment.find_first_of(L"\\/:*?\"<>|") != segment.npos) continue;
+                    for (const auto& base : bases) {
+                        const std::wstring probe_dir = base + L"\\" + std::wstring(segment);
+                        if (const auto hit = probe_windows_fs_path(probe_dir); hit && hit->is_directory) {
+                            add_unique(hit->resolved_path);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return roots;
+}
+
+std::optional<SelectionLocalPath> SelectionBubble::revalidate_local_path(std::wstring_view raw_path, HWND source_window) {
+    const auto home = user_profile_directory();
+    if (auto direct = detect_selection_local_path(raw_path, home, probe_windows_fs_path)) {
+        return direct;
+    }
+    if (source_window) {
+        if (const auto rel = parse_selection_relative_path(raw_path)) {
+            const auto roots = candidate_workspace_roots(source_window, home);
+            if (!roots.empty()) {
+                return resolve_selection_relative_path(*rel, roots, probe_windows_fs_path);
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 bool SelectionBubble::enable(HWND host, bool enabled) {
@@ -337,7 +437,7 @@ void SelectionBubble::probe(bool suppressed) {
             if (!stop.stop_requested()) {
                 result_ = selected_text(source, &required_area);
                 if (!result_.empty() && !stop.stop_requested()) {
-                    result_path_ = revalidate_local_path(result_);
+                    result_path_ = revalidate_local_path(result_, source);
                 }
             }
         } catch (...) {}
@@ -369,7 +469,7 @@ void SelectionBubble::finish(bool suppressed, const Preferences& prefs) {
 std::optional<SelectionBubble::Source> SelectionBubble::take(WPARAM action_id) {
     std::optional<Source> value;
     if (window_ && !pending_.empty() && focus_for(source_) == focus_) {
-        SelectionResolvedAction chosen{ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0};
+        SelectionResolvedAction chosen{ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0, {}};
         if (action_id >= FirstSlot) {
             const size_t idx = static_cast<size_t>(action_id - FirstSlot);
             if (idx < actions_.size()) chosen = actions_[idx];
@@ -379,7 +479,7 @@ std::optional<SelectionBubble::Source> SelectionBubble::take(WPARAM action_id) {
             });
             chosen = it != actions_.end() ? *it : actions_.front();
         }
-        value = Source{source_, anchor_, std::move(pending_), std::move(chosen)};
+        value = Source{source_, anchor_, std::move(pending_), std::move(chosen), process_name_for_window(source_)};
     }
     dismiss();
     return value;

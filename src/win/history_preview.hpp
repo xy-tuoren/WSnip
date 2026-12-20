@@ -3,9 +3,12 @@
 #include "win/capture_history.hpp"
 #include "win/image_clipboard.hpp"
 #include "win/image_text_scan.hpp"
+#include "win/overlay.hpp"
 
 #include <array>
 #include <functional>
+#include <memory>
+#include <optional>
 #include <thread>
 
 namespace wsnip::win {
@@ -44,6 +47,9 @@ private:
     void settle();
     void update();
     void close();
+    bool enter_inline_edit(std::shared_ptr<const Image> base, std::optional<AnnotationCanvas> existing = {});
+    void settle_inline_edit();
+    void update_preview_from_edited(std::shared_ptr<const Image> full);
     void reset_zoom();
     void set_zoom(float factor, std::optional<Point> focus = {});
     void toggle_actual_size();
@@ -83,6 +89,11 @@ private:
     Job running_{Job::Idle};
     std::shared_ptr<const Image> decoded_;
     std::shared_ptr<const Image> preview_;
+    std::shared_ptr<const Image> edited_image_;
+    std::optional<AnnotationCanvas> edited_canvas_;
+    std::unique_ptr<Preferences> editor_prefs_;
+    std::unique_ptr<Overlay> annotator_;
+    bool copy_and_close_{};
     std::shared_ptr<ImageTextScan> text_scan_;
     ImageText text_;
     ImageTextAccessibility text_accessibility_;

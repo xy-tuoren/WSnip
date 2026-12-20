@@ -66,7 +66,7 @@ Mp4Writer::~Mp4Writer() {
 }
 
 HRESULT Mp4Writer::open(const std::filesystem::path& path, Point size, int fps, RecordingQuality quality,
-                        bool audio, bool real_time, Encoder encoder) {
+                        bool audio, bool real_time, Encoder encoder, bool secondary_audio) {
     if (!nv12_bytes(size) || fps <= 0) return E_INVALIDARG;
     size_ = size;
     frame_duration_ = media_second / fps;
@@ -78,20 +78,22 @@ HRESULT Mp4Writer::open(const std::filesystem::path& path, Point size, int fps, 
     const auto status = MFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (FAILED(status)) return status;
     started_ = true;
+    const bool dual = audio && secondary_audio;
     if (encoder == Encoder::PreferHardware) {
         // Prefer a short H.264 queue while recording two interleaved
         // tracks. Preserve the default hardware path on unsupported drivers.
         if (real_time && audio) {
-            const auto live = open_sink(path, fps, quality, audio, true, real_time, true);
+            const auto live = open_sink(path, fps, quality, audio, dual, true, real_time, true);
             if (SUCCEEDED(live)) return live;
         }
-        const auto hardware = open_sink(path, fps, quality, audio, true, real_time);
+        const auto hardware = open_sink(path, fps, quality, audio, dual, true, real_time);
         if (SUCCEEDED(hardware)) return hardware;
     }
-    return open_sink(path, fps, quality, audio, false, real_time, encoder == Encoder::LowLatencySoftware);
+    return open_sink(path, fps, quality, audio, dual, false, real_time, encoder == Encoder::LowLatencySoftware);
 }
 
-HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, RecordingQuality quality, bool audio, bool allow_hardware, bool real_time, bool low_latency) {
+HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, RecordingQuality quality, bool audio, bool secondary_audio,
+                             bool allow_hardware, bool real_time, bool low_latency) {
     ComPtr<IMFByteStream> file;
     ComPtr<IMFAttributes> attributes;
     ComPtr<IMFSinkWriter> sink;
@@ -115,9 +117,11 @@ HRESULT Mp4Writer::open_sink(const std::filesystem::path& path, int fps, Recordi
         FAILED(status = input->SetUINT32(MF_MT_DEFAULT_STRIDE, static_cast<UINT32>(size_.x))) ||
         FAILED(status = sink->SetInputMediaType(stream_, input.Get(), nullptr)) ||
         (audio && FAILED(status = connect_audio(*sink.Get(), audio_stream_))) ||
+        (audio && secondary_audio && FAILED(status = connect_audio(*sink.Get(), secondary_audio_stream_))) ||
         FAILED(status = sink->BeginWriting())) return status;
     sink_ = std::move(sink);
     has_audio_ = audio;
+    has_secondary_audio_ = audio && secondary_audio;
     live_audio_ = real_time && audio;
     allow_hardware_ = allow_hardware;
     return S_OK;
@@ -142,8 +146,9 @@ HRESULT Mp4Writer::add(const Image& image, int64_t time) {
     return S_OK;
 }
 
-HRESULT Mp4Writer::add_audio(std::span<const int16_t> pcm, int64_t start_frame) {
-    if (!sink_ || !has_audio_ || pcm.empty() || pcm.size() % audio_channels || pcm.size_bytes() > (1 << 20) || start_frame < 0)
+HRESULT Mp4Writer::add_audio(std::span<const int16_t> pcm, int64_t start_frame, bool secondary) {
+    if (!sink_ || !has_audio_ || (secondary && !has_secondary_audio_) || pcm.empty() ||
+        pcm.size() % audio_channels || pcm.size_bytes() > (1 << 20) || start_frame < 0)
         return E_INVALIDARG;
     const auto length = static_cast<DWORD>(pcm.size_bytes());
     ComPtr<IMFMediaBuffer> buffer;
@@ -160,7 +165,7 @@ HRESULT Mp4Writer::add_audio(std::span<const int16_t> pcm, int64_t start_frame) 
     // Advance the existing NV12 buffer from the audio clock, even during
     // a pause drain or a delayed capture. Offline edits own their timing.
     if (live_audio_ && start - time_ >= media_second / 4 && FAILED(status = write_pending(start))) return status;
-    return write_sample(*sink_.Get(), audio_stream_, *buffer.Get(), start, end - start);
+    return write_sample(*sink_.Get(), secondary ? secondary_audio_stream_ : audio_stream_, *buffer.Get(), start, end - start);
 }
 
 HRESULT Mp4Writer::hold(int64_t time) {

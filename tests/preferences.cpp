@@ -73,6 +73,8 @@ void file_round_trip() {
     source.selection_actions = {wsnip::SelectionActionKind::Translate, wsnip::SelectionActionKind::Explain, wsnip::SelectionActionKind::Search, wsnip::SelectionActionKind::Pin};
     source.selection_search_engine = wsnip::SelectionSearchEngine::Google;
     source.recording_cursor = false;
+    source.recording_audio_tracks = RecordingAudioTrackMode::SeparateTracks;
+    source.preferred_speech_voice = L"Microsoft Huihui Desktop";
     source.save_at_100_percent = true;
     source.shelf_trigger = ShelfTrigger::Hover;
     source.capture_history_limit = 80;
@@ -82,8 +84,10 @@ void file_round_trip() {
     source.capture_radius_percent = 72;
     source.pin_glow_percent = 63;
     source.image_template = L"截图-{w}x{h}";
-    source.hotkeys[0] = {MOD_ALT | MOD_SHIFT, VK_F23};
-    source.hotkeys[static_cast<size_t>(Shortcut::Ocr)] = {0, VK_F6};
+    source.hotkeys[0] = {MOD_ALT | MOD_SHIFT, VK_F23, false};
+    source.hotkeys[static_cast<size_t>(Shortcut::TranslateReplace)] = {MOD_CONTROL, wsnip::DoubleTapCombo::modifier_only_vk, true};
+    source.hotkeys[static_cast<size_t>(Shortcut::Ocr)] = {0, VK_F6, false};
+    source.hotkeys[static_cast<size_t>(Shortcut::Formula)] = {MOD_CONTROL, 'C', true};
     source.hotkeys_enabled = false;
     const auto ocr_key = canvas_index(CanvasAction::Ocr);
     auto keys = default_canvas_keys;
@@ -116,6 +120,7 @@ void file_round_trip() {
         target.auto_snap_mode == AutoSnapMode::WindowsOnly && !target.show_tray_icon &&
         target.surface_style == SurfaceStyle::Glass && !target.has_seen_quick_tips &&
         target.selection_actions == source.selection_actions && target.selection_search_engine == wsnip::SelectionSearchEngine::Google &&
+        target.recording_audio_tracks == RecordingAudioTrackMode::SeparateTracks && target.preferred_speech_voice.empty() &&
         target.translate_window_position == TranslateWindowPosition::FixedPosition &&
         target.formula_wrap == FormulaWrap::InlineDollar && target.screenshot_translation_review && target.merge_translation_line_breaks && target.translation_target == 4,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
@@ -125,17 +130,18 @@ void file_round_trip() {
     const auto plain = encode_preferences(source, PreferencesScope::Portable);
     check(plain.find("private-source") == plain.npos && plain.find("folder") == plain.npos &&
           plain.find("defaultOcrEngine") == plain.npos && plain.find("defaultFormulaEngine") == plain.npos &&
-          plain.find("hasSeenQuickTips") == plain.npos,
+          plain.find("hasSeenQuickTips") == plain.npos && plain.find("preferredSpeechVoice") == plain.npos,
           "Portable data contains no machine paths, local onboarding state, or service opt-ins");
     const auto device_json = encode_preferences(source, PreferencesScope::Local);
     Preferences device_restored;
     check(!device_json.empty() && decode_preferences(device_json, PreferencesScope::Local, device_restored) &&
-          device_restored.has_seen_quick_tips, "Local preferences round trip quick-tips onboarding state");
+          device_restored.has_seen_quick_tips && device_restored.preferred_speech_voice == L"Microsoft Huihui Desktop",
+          "Local preferences round trip quick-tips onboarding state and preferred speech voice");
     constexpr std::string_view shelf_field = "  \"shelfTrigger\": 1,\n";
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
     for (const auto* field : {"surfaceStyle", "autoSnapMode", "showTrayIcon", "translateWindowPosition",
-                              "selectionActions", "selectionSearchEngine",
+                              "selectionActions", "selectionSearchEngine", "recordingAudioTracks",
                               "watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent", "pinGlowPercent",
                               "captureHistoryLimit", "notificationTenths", "ocrAutoLines", "ocrAutoCharacters", "ocrAutoTable",
                               "ocrAutoLargeRegion", "formulaWrap", "screenshotTranslationReview", "mergeTranslationLineBreaks", "translationTarget"}) {
@@ -163,6 +169,7 @@ void file_round_trip() {
         fresh.auto_snap_mode == AutoSnapMode::WindowsAndControls && fresh.show_tray_icon &&
         fresh.surface_style == SurfaceStyle::Classic &&
         fresh.selection_actions == wsnip::default_selection_actions() && fresh.selection_search_engine == wsnip::SelectionSearchEngine::Bing &&
+        fresh.recording_audio_tracks == RecordingAudioTrackMode::Mixed &&
         fresh.translate_window_position == TranslateWindowPosition::FollowCursor &&
         fresh.formula_wrap == FormulaWrap::DisplayDollar && fresh.default_formula_engine.empty() && !fresh.screenshot_translation_review && !fresh.merge_translation_line_breaks && fresh.translation_target == 0,
         "On a fresh install a legacy backup uses the defaults");

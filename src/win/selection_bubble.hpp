@@ -23,7 +23,8 @@ public:
         HWND window{};
         Point anchor{};
         std::wstring text;
-        SelectionResolvedAction action{ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0};
+        SelectionResolvedAction action{ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0, {}};
+        std::wstring source_process;
     };
 
     ~SelectionBubble();
@@ -35,7 +36,7 @@ public:
     std::optional<Source> take(WPARAM action_id = Translate);
     void dismiss();
 
-    static std::optional<SelectionLocalPath> revalidate_local_path(std::wstring_view raw_path);
+    static std::optional<SelectionLocalPath> revalidate_local_path(std::wstring_view raw_path, HWND source_window = nullptr);
 
 private:
     struct Gesture { HWND window{}; POINT position{}; RECT bounds{}; ULONGLONG time{}; };

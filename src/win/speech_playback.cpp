@@ -4,6 +4,7 @@
 #include <elssrvc.h>
 #include <sapi.h>
 
+#include <algorithm>
 #include <bit>
 #include <cwchar>
 #include <string>
@@ -83,18 +84,49 @@ int voice_match(ISpObjectToken& token, LANGID requested) {
     return match;
 }
 
-ComPtr<ISpObjectToken> find_voice(ISpVoice& voice, LANGID language) {
+std::wstring voice_display_name(ISpObjectToken& token) {
+    wchar_t* desc{};
+    if (SUCCEEDED(token.GetStringValue(nullptr, &desc)) && desc) {
+        std::wstring result(desc);
+        CoTaskMemFree(desc);
+        return result;
+    }
+    ComPtr<ISpDataKey> attributes;
+    if (SUCCEEDED(token.OpenKey(SPTOKENKEY_ATTRIBUTES, attributes.GetAddressOf())) &&
+        SUCCEEDED(attributes->GetStringValue(L"Name", &desc)) && desc) {
+        std::wstring result(desc);
+        CoTaskMemFree(desc);
+        return result;
+    }
+    return {};
+}
+
+ComPtr<ISpObjectToken> find_voice(ISpVoice& voice, LANGID language, std::wstring_view preferred_name) {
+    ComPtr<ISpObjectTokenCategory> category;
+    ComPtr<IEnumSpObjectTokens> tokens;
+    const bool enumerated =
+        SUCCEEDED(CoCreateInstance(__uuidof(SpObjectTokenCategory), nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(category.GetAddressOf()))) &&
+        SUCCEEDED(category->SetId(SPCAT_VOICES, FALSE)) &&
+        SUCCEEDED(category->EnumTokens(nullptr, nullptr, tokens.GetAddressOf()));
+
+    if (!preferred_name.empty() && enumerated) {
+        for (ComPtr<ISpObjectToken> candidate; tokens->Next(1, candidate.ReleaseAndGetAddressOf(), nullptr) == S_OK;) {
+            if (_wcsicmp(voice_display_name(*candidate.Get()).c_str(), std::wstring(preferred_name).c_str()) == 0) {
+                if (!language || voice_match(*candidate.Get(), language) > 0) return candidate;
+                break;
+            }
+        }
+        tokens->Reset();
+    }
+    if (!language) return nullptr;
+
     ComPtr<ISpObjectToken> best;
     voice.GetVoice(best.GetAddressOf());
     int rank = best ? voice_match(*best.Get(), language) : 0;
     if (rank == 2) return best;
     if (!rank) best.Reset();
-    ComPtr<ISpObjectTokenCategory> category;
-    ComPtr<IEnumSpObjectTokens> tokens;
-    if (FAILED(CoCreateInstance(__uuidof(SpObjectTokenCategory), nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(category.GetAddressOf()))) ||
-        FAILED(category->SetId(SPCAT_VOICES, FALSE)) ||
-        FAILED(category->EnumTokens(nullptr, nullptr, tokens.GetAddressOf()))) return best;
+    if (!enumerated) return best;
     for (ComPtr<ISpObjectToken> candidate; tokens->Next(1, candidate.ReleaseAndGetAddressOf(), nullptr) == S_OK;) {
         const int match = voice_match(*candidate.Get(), language);
         if (match > rank) { best = candidate; rank = match; }
@@ -104,10 +136,30 @@ ComPtr<ISpObjectToken> find_voice(ISpVoice& voice, LANGID language) {
 }
 } // namespace
 
+std::vector<std::wstring> enumerate_speech_voices() {
+    std::vector<std::wstring> names;
+    ComPtr<ISpObjectTokenCategory> category;
+    ComPtr<IEnumSpObjectTokens> tokens;
+    if (FAILED(CoCreateInstance(__uuidof(SpObjectTokenCategory), nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(category.GetAddressOf()))) ||
+        FAILED(category->SetId(SPCAT_VOICES, FALSE)) ||
+        FAILED(category->EnumTokens(nullptr, nullptr, tokens.GetAddressOf()))) {
+        return names;
+    }
+    for (ComPtr<ISpObjectToken> token; tokens->Next(1, token.ReleaseAndGetAddressOf(), nullptr) == S_OK;) {
+        auto name = voice_display_name(*token.Get());
+        if (!name.empty() && std::find(names.begin(), names.end(), name) == names.end()) {
+            names.push_back(std::move(name));
+        }
+    }
+    return names;
+}
+
 SpeechPlayback::SpeechPlayback() = default;
 SpeechPlayback::~SpeechPlayback() { stop(); }
 
-SpeechStart SpeechPlayback::start(HWND window, UINT event_message, std::wstring_view text, const wchar_t* language) {
+SpeechStart SpeechPlayback::start(HWND window, UINT event_message, std::wstring_view text, const wchar_t* language,
+                                  std::wstring_view preferred_voice) {
     stop();
     const auto first = text.find_first_not_of(L" \t\r\n");
     if (first == text.npos) return SpeechStart::Empty;
@@ -118,10 +170,11 @@ SpeechStart SpeechPlayback::start(HWND window, UINT event_message, std::wstring_
     ComPtr<ISpVoice> voice;
     if (FAILED(CoCreateInstance(__uuidof(SpVoice), nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(voice.GetAddressOf())))) return SpeechStart::Failed;
-    if (preferred && (!detected.empty() || language)) {
-        const auto token = find_voice(*voice.Get(), preferred);
-        if (!token) return SpeechStart::NoVoice;
-        if (FAILED(voice->SetVoice(token.Get()))) return SpeechStart::Failed;
+    if ((preferred && (!detected.empty() || language)) || !preferred_voice.empty()) {
+        const LANGID target_lang = (!detected.empty() || language) ? preferred : 0;
+        const auto token = find_voice(*voice.Get(), target_lang, preferred_voice);
+        if (!token && target_lang) return SpeechStart::NoVoice;
+        if (token && FAILED(voice->SetVoice(token.Get()))) return SpeechStart::Failed;
     }
 
     constexpr auto end_event = SPFEI(SPEI_END_INPUT_STREAM);

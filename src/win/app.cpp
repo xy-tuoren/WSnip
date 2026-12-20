@@ -35,6 +35,7 @@
 #include "win/hdr_recording_capture.hpp"
 #include "win/window_capture.hpp"
 
+#include <algorithm>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -50,6 +51,7 @@ constexpr auto instance_mutex = L"Local\\WSnip.Application";
 constexpr auto countdown_class = L"WSnip.Countdown";
 constexpr UINT_PTR delay_timer = 1;
 constexpr UINT_PTR recording_close_timer = 5;
+constexpr UINT double_tap_key_event = WM_APP + 82;
 constexpr int shortcut_base = 100;
 constexpr size_t max_pins = 32;
 constexpr size_t pin_byte_budget = 256ull * 1024 * 1024;
@@ -123,6 +125,7 @@ public:
         act_quick_preview(action, item);
     }) { prefs_.load(); }
     ~App() {
+        sync_double_tap_hook(false);
         quick_preview_.close();
         popup_.reset();
         long_shot_.reset();
@@ -160,6 +163,9 @@ private:
     void execute_selection_action(SelectionBubble::Source selection);
     bool suppress_selection_bubble() const;
     void sync_selection_bubble();
+    void sync_double_tap_hook(bool allow = true);
+    static LRESULT CALLBACK double_tap_hook_proc(int code, WPARAM wp, LPARAM lp);
+    void handle_double_tap_key(UINT vk, bool key_down);
     void toggle_shelf();
     void open_shelf(bool activate);
     bool can_open_shelf() const;
@@ -241,6 +247,10 @@ private:
     }
     std::vector<std::unique_ptr<Pin>> pins_;
     HotkeyRegistrations registered_{};
+    static App* double_tap_owner_;
+    HHOOK double_tap_hook_{};
+    HotKeyDoubleTapDetector double_tap_detector_{};
+    UINT double_tap_held_chord_vk_{};
     Rect last_region_;
     bool hidden_{};
     bool reporting_{};
@@ -284,6 +294,7 @@ int App::run(const Arguments& args) {
         if (unavailable) log_diagnostic_event(DiagnosticEvent::HotkeyUnavailable, unavailable);
     }
     if (prefs_.show_tray_icon) tray_icon(NIM_ADD);
+    sync_double_tap_hook();
     if (!history_.set_limit(prefs_.capture_history_limit))
         report(L"部分旧截图未能删除。", L"Some older captures couldn't be removed.");
     sync_selection_bubble();
@@ -381,6 +392,9 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case double_tap_key_event:
+        handle_double_tap_key(static_cast<UINT>(wp), lp != 0);
+        return 0;
     case selection_bubble_preference_changed: sync_selection_bubble(); return 0;
     case shelf_trigger_changed: sync_shelf_trigger(); return 0;
     case capture_behavior_changed:
@@ -947,6 +961,80 @@ bool App::suppress_selection_bubble() const {
     return popup_ || long_shot_ || recording_active() || countdown_ || reporting_ || history_menu_ || translate_;
 }
 
+App* App::double_tap_owner_{};
+
+void App::sync_double_tap_hook(bool allow) {
+    const bool needed = allow && host_ && prefs_.hotkeys_enabled &&
+        std::ranges::any_of(prefs_.hotkeys, [](Hotkey hk) { return hk.key != 0 && hk.double_tap; });
+    if (!needed) {
+        if (double_tap_hook_) UnhookWindowsHookEx(std::exchange(double_tap_hook_, nullptr));
+        if (double_tap_owner_ == this) double_tap_owner_ = nullptr;
+        double_tap_detector_.cancel_pending();
+        double_tap_held_chord_vk_ = 0;
+        return;
+    }
+    if (double_tap_hook_) return;
+    double_tap_owner_ = this;
+    double_tap_hook_ = SetWindowsHookExW(WH_KEYBOARD_LL, double_tap_hook_proc, GetModuleHandleW(nullptr), 0);
+    if (!double_tap_hook_ && double_tap_owner_ == this) double_tap_owner_ = nullptr;
+}
+
+LRESULT CALLBACK App::double_tap_hook_proc(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && double_tap_owner_ && double_tap_owner_->host_ && lp &&
+        (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN || wp == WM_KEYUP || wp == WM_SYSKEYUP)) {
+        const auto& kb = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
+        if ((kb.flags & LLKHF_INJECTED) == 0) {
+            const bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
+            PostMessageW(double_tap_owner_->host_, double_tap_key_event, kb.vkCode, down ? 1 : 0);
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+void App::handle_double_tap_key(UINT vk, bool key_down) {
+    if (!prefs_.hotkeys_enabled) return;
+    // Let Settings' own shortcut recorder capture double-taps without firing global actions.
+    if (settings_ && settings_->window() && GetForegroundWindow() == settings_->window()) {
+        double_tap_detector_.cancel_pending();
+        double_tap_held_chord_vk_ = 0;
+        return;
+    }
+    uint32_t active_mods = 0;
+    if (GetAsyncKeyState(VK_SHIFT) < 0) active_mods |= MOD_SHIFT;
+    if (GetAsyncKeyState(VK_CONTROL) < 0) active_mods |= MOD_CONTROL;
+    if (GetAsyncKeyState(VK_MENU) < 0) active_mods |= MOD_ALT;
+
+    const ULONGLONG now = GetTickCount64();
+    std::optional<DoubleTapCombo> triggered;
+    const uint32_t mod_mask = DoubleTapCombo::single_modifier_mask_for_vk(vk);
+    if (mod_mask != 0) {
+        const auto step = double_tap_detector_.feed_modifier_event(vk, key_down, active_mods, now);
+        if (step.kind == DoubleTapModifierResult::Kind::DoubleTapped) triggered = step.combo;
+    } else if (key_down) {
+        const bool is_repeat = (double_tap_held_chord_vk_ == vk);
+        double_tap_held_chord_vk_ = vk;
+        const auto chord = double_tap_detector_.feed_chord_key_down(
+            vk, active_mods, is_repeat, now, GetClipboardSequenceNumber());
+        if (chord.combo) triggered = chord.combo;
+    } else if (double_tap_held_chord_vk_ == vk) {
+        double_tap_held_chord_vk_ = 0;
+    }
+
+    if (!triggered) return;
+    constexpr std::array commands{Command::Region, Command::DesktopPin, Command::Fullscreen,
+        Command::Delay, Command::Repeat, Command::TogglePins, Command::Record, Command::OpenShelf,
+        Command::Translation, Command::TranslateReplace, Command::Ocr, Command::ScreenshotTranslation,
+        Command::Scroll, Command::Formula};
+    static_assert(commands.size() == default_hotkeys.size());
+    const Hotkey target{triggered->modifiers, triggered->vk, true};
+    for (size_t i = 0; i < prefs_.hotkeys.size(); ++i) {
+        if (registered_[i] && prefs_.hotkeys[i] == target) {
+            act(commands[i]);
+            return;
+        }
+    }
+}
+
 void App::sync_selection_bubble() {
     if (selection_bubble_.enable(host_, prefs_.selection_bubble)) return;
     prefs_.selection_bubble = false;
@@ -989,16 +1077,25 @@ void App::execute_selection_action(SelectionBubble::Source selection) {
     }
     case ResolvedActionKind::OpenFile:
     case ResolvedActionKind::OpenDirectory: {
-        const auto verified = SelectionBubble::revalidate_local_path(action.payload);
+        const auto verified = SelectionBubble::revalidate_local_path(action.payload, selection.window);
         if (!verified || verified->is_executable_or_restricted) {
             notice(L"路径已失效或受限，未直接打开。", L"Path unavailable or restricted.", anchor);
             return;
+        }
+        if (action.kind == ResolvedActionKind::OpenFile && !action.source_location.empty()) {
+            if (const auto loc = parse_source_location(action.source_location)) {
+                const auto jump = editor_jump_url(verified->path, *loc, selection.source_process);
+                if (!jump.empty()) {
+                    ShellExecuteW(nullptr, L"open", jump.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    return;
+                }
+            }
         }
         ShellExecuteW(nullptr, L"open", verified->path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
     case ResolvedActionKind::RevealInExplorer: {
-        const auto verified = SelectionBubble::revalidate_local_path(action.payload);
+        const auto verified = SelectionBubble::revalidate_local_path(action.payload, selection.window);
         if (!verified) {
             notice(L"本地路径已不存在。", L"Local path no longer exists.", anchor);
             return;
@@ -1049,7 +1146,7 @@ void App::execute_selection_action(SelectionBubble::Source selection) {
         break;
     case SelectionActionKind::Speak: {
         bubble_speech_.stop();
-        const auto started = bubble_speech_.start(host_, selection_speech_event, selection.text);
+        const auto started = bubble_speech_.start(host_, selection_speech_event, selection.text, nullptr, prefs_.preferred_speech_voice);
         if (started == SpeechStart::Started) notice(L"正在朗读…", L"Reading aloud…", anchor);
         else if (started == SpeechStart::NoVoice) notice(L"未找到可用的系统语音。", L"No system voice available.", anchor);
         else notice(L"无法开始朗读。", L"Couldn't start reading aloud.", anchor);
@@ -1065,8 +1162,15 @@ void App::open_settings(int tab, bool above_results) {
     updates_.enter(host_);
     if (!settings_) {
         settings_ = std::make_unique<win::Settings>(host_, prefs_, registered_,
-            [this](Preferences draft) { return apply_preferences(host_, shortcut_base, registered_, prefs_, std::move(draft)); },
-            [this] { register_missing_hotkeys(host_, shortcut_base, prefs_.hotkeys, registered_); });
+            [this](Preferences draft) {
+                const auto outcome = apply_preferences(host_, shortcut_base, registered_, prefs_, std::move(draft));
+                sync_double_tap_hook();
+                return outcome;
+            },
+            [this] {
+                register_missing_hotkeys(host_, shortcut_base, prefs_.hotkeys, registered_);
+                sync_double_tap_hook();
+            });
     }
     if (!settings_->open(tab, above_results)) { settings_.reset(); return; }
     if (!prefs_.has_seen_quick_tips && !above_results && settings_->window()) {

@@ -8,6 +8,7 @@
 #include "win/ui_theme.hpp"
 #include "core/color_text.hpp"
 #include "core/formula.hpp"
+#include "core/hotkey_double_tap.hpp"
 #include "core/ocr.hpp"
 #include "core/recording.hpp"
 #include "core/selection_action_bar.hpp"
@@ -21,6 +22,7 @@ enum class OcrLanguage { Profile, Chinese, English };
 enum class FullscreenAction { Copy, Save, CopyAndSave };
 enum class QuickPreviewMode { Off, SavesAndDisplay, All };
 enum class ShelfTrigger { Manual, Hover, Always };
+enum class RecordingAudioTrackMode { Mixed, SeparateTracks };
 enum class ResultWindowKind { Ocr, Formula, TextTranslation };
 enum class Shortcut {
     Region, Pin, Fullscreen, Delay, LastRegion, TogglePins, Recording, Shelf, Translation, TranslateReplace,
@@ -30,11 +32,14 @@ enum class Shortcut {
 struct Hotkey {
     UINT modifiers{};
     UINT key{};
+    bool double_tap{};
+    constexpr bool is_modifier_only() const { return key == DoubleTapCombo::modifier_only_vk; }
     bool operator==(const Hotkey&) const = default;
 };
 
 inline constexpr auto legacy_hotkey_count = static_cast<size_t>(Shortcut::Ocr);
 inline constexpr UINT hotkey_modifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
+inline constexpr UINT hotkey_double_tap_flag = 0x4000u;
 using Hotkeys = std::array<Hotkey, static_cast<size_t>(Shortcut::Count)>;
 inline constexpr Hotkeys default_hotkeys{
     Hotkey{MOD_CONTROL | MOD_ALT, 'A'}, Hotkey{MOD_CONTROL | MOD_ALT, 'T'},
@@ -61,8 +66,10 @@ struct Preferences {
     int notification_tenths{default_notification_tenths};
     bool adaptive_image_clipboard{true};
     bool recording_cursor{true};
+    RecordingAudioTrackMode recording_audio_tracks{RecordingAudioTrackMode::Mixed};
     ColorFormat inspection_color_format{ColorFormat::Hex};
     RecordingFormat recording_format{RecordingFormat::Gif};
+    std::wstring preferred_speech_voice;
     bool save_at_100_percent{};
     OcrPresentation ocr_presentation{OcrPresentation::Automatic};
     OcrAutoReview ocr_auto_review;

@@ -118,6 +118,12 @@ void draw_tool_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F
         line(-4, -3, 4, -3); line(-4, 0, 4, 0); line(-4, 3, 2, 3);
         break;
     case Item::Radius: pen.round_border(area(-6, -6, 6, 6), 4 * scale, ink, 1.4f * scale); break;
+    case Item::Backdrop:
+        outline(area(-7, -6, 7, 6));
+        pen.round_border(area(-4, -3, 4, 3), 1.4f * scale, ink, 1.2f * scale);
+        pen.circle(at(-5, -4), 1.0f * scale, ink);
+        pen.circle(at(5, 4), 1.0f * scale, ink);
+        break;
     case Item::Watermark: pen.centered(area(-8, -9, 8, 8), L"W", 11 * scale, ink, true); break;
     case Item::LongShot:
         outline(area(-7, -7, 7, 7)); line(0, -4, 0, 4);
@@ -230,6 +236,9 @@ std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKey
                caption(review_translation ? in_place : review, L"Alt+" + shortcut);
     }
     case Item::Radius: return caption(chinese ? L"导出圆角" : L"Rounded corners", key(CanvasAction::Radius));
+    case Item::Backdrop:
+        return chinese ? L"美化衬底 · 点击切换（右键选风格与比例）"
+                       : L"Beautify backdrop · Click to cycle (right-click for styles & aspect)";
     case Item::Watermark:
         return caption(chinese ? L"快捷水印" : L"Watermark", key(CanvasAction::Watermark)) +
             L" / Shift+" + key(CanvasAction::Watermark) + (chinese ? L" 设置" : L" settings");
@@ -373,8 +382,9 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         }
     }
     const int side_width = dip(30, dpi);
-    const int side_slots = embedded ? 5 : use == ToolbarUse::Capture ? 6 : use == ToolbarUse::PinViewport ? 2 : 3;
-    const int side_height = unit * side_slots + 2 * pad;
+    const int side_slots = embedded ? 5 : use == ToolbarUse::Capture ? 7 : use == ToolbarUse::PinViewport ? 2 : 3;
+    const int side_unit = std::min(unit, std::max(1, (available.height() - 2 * pad) / side_slots));
+    const int side_height = side_unit * side_slots + 2 * pad;
     x = selection.right + spacing;
     if (x + side_width > available.right) x = selection.left - spacing - side_width;
     int y = std::clamp(selection.top, available.top, std::max(available.top, available.bottom - side_height));
@@ -404,10 +414,11 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
     y = layout.side.top;
     y += pad;
     const auto add_side = [&](Item item) {
-        layout.buttons.push_back({item, {x + pad, y, x + side_width - pad, y + unit}});
-        y += unit;
+        layout.buttons.push_back({item, {x + pad, y, x + side_width - pad, y + side_unit}});
+        y += side_unit;
     };
     add_side(Item::Radius);
+    if (use == ToolbarUse::Capture) add_side(Item::Backdrop);
     add_side(Item::Watermark);
     if (embedded) {
         for (const auto item : {Item::Crop, Item::Rotate, Item::Flip}) add_side(item);
@@ -453,7 +464,8 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
         const auto icon = state.displayed_tool(item);
         const auto tool = tool_for(icon);
         const bool active = (tool && *tool == state.active && *tool != Tool::Select) ||
-            (item == Item::Radius && state.rounded) || (item == Item::Watermark && state.watermark) || (item == Item::Crop && state.cropping) ||
+            (item == Item::Radius && state.rounded) || (item == Item::Backdrop && state.backdrop != BackdropStyle::None) ||
+            (item == Item::Watermark && state.watermark) || (item == Item::Crop && state.cropping) ||
             (item == Item::Capsule && state.capsule) || (item == Item::Translate && state.in_place);
         const bool swatch = item >= Item::Color0 && item <= Item::Color6;
         const auto swatch_color = swatch ? annotation_colors[static_cast<size_t>(item) - static_cast<size_t>(Item::Color0)] : 0u;
@@ -500,6 +512,13 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
             const int arrow = r.right - px(6);
             pen.line({arrow - px(3), center.y - px(1)}, {arrow, center.y + px(2)}, ink, 1.2f * scale);
             pen.line({arrow, center.y + px(2)}, {arrow + px(3), center.y - px(1)}, ink, 1.2f * scale);
+        } else if (item == Item::Backdrop && state.backdrop != BackdropStyle::None && !palette.contrast) {
+            const auto stops = backdrop_gradient_stops(state.backdrop);
+            const auto pill = r.inflated(-dip(4, layout.dpi));
+            pen.round(pill, 4.0f * scale, color(0xff000000u | stops.rgb[0]));
+            pen.round_border(pill, 4.0f * scale, color(0x88ffffffu), 1.0f * scale);
+            pen.round_border(pill.inflated(-dip(3, layout.dpi)), 1.5f * scale,
+                             backdrop_is_light(state.backdrop) ? color(0xcc1f2937u) : color(0xeeffffffu), 1.1f * scale);
         } else {
             draw_tool_icon(pen, icon, center, layout.dpi, ink);
         }
@@ -509,6 +528,28 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
         const auto right = layout.frame(Item::Thicker);
         pen.centered({left.right, left.top, right.left, left.bottom}, std::to_wstring(state.thickness), 11 * scale,
                      palette.contrast ? palette.muted : theme.ink_secondary);
+    }
+}
+
+const wchar_t* backdrop_style_label(BackdropStyle style, bool chinese) {
+    switch (style) {
+    case BackdropStyle::OceanAurora: return chinese ? L"极光蓝紫" : L"Ocean Aurora";
+    case BackdropStyle::WarmSunset:  return chinese ? L"落日暖橙" : L"Warm Sunset";
+    case BackdropStyle::EmeraldMist: return chinese ? L"森系青翠" : L"Emerald Mist";
+    case BackdropStyle::CleanStudio: return chinese ? L"极简银灰" : L"Clean Studio";
+    case BackdropStyle::NoirCarbon:  return chinese ? L"暗夜深空" : L"Noir Carbon";
+    case BackdropStyle::None:
+    default:                         return chinese ? L"无衬底" : L"No backdrop";
+    }
+}
+
+const wchar_t* backdrop_aspect_label(BackdropAspectRatio aspect, bool chinese) {
+    switch (aspect) {
+    case BackdropAspectRatio::Ratio16x9: return L"16:9";
+    case BackdropAspectRatio::Ratio4x3:  return L"4:3";
+    case BackdropAspectRatio::Ratio1x1:  return L"1:1";
+    case BackdropAspectRatio::Auto:
+    default:                             return chinese ? L"自动比例" : L"Auto aspect";
     }
 }
 
@@ -524,12 +565,19 @@ Rect selection_label_bounds(Rect selection, Rect available, int dpi, bool tentat
 
 void paint_selection(Painter& pen, Rect selection, Rect available, int dpi, const Palette& palette,
                      bool tentative, bool chinese, Point native_size, const wchar_t* snap_layer, int radius,
-                     Appearance appearance, SurfaceStyle surface) {
+                     Appearance appearance, SurfaceStyle surface, BackdropStyle backdrop) {
     if (selection.empty()) return;
     const auto scale = dpi / 96.0f;
     const auto theme = UiTheme::load(appearance, surface);
     const auto outline = palette.contrast ? palette.panel : color(0xaa14274e);
     const auto accent = palette.contrast ? palette.ink : theme.accent;
+    if (!tentative && !palette.contrast && backdrop != BackdropStyle::None) {
+        const auto stops = backdrop_gradient_stops(backdrop);
+        const auto halo = selection.inflated(dip(5, dpi));
+        const float halo_r = static_cast<float>(radius > 0 ? radius + dip(5, dpi) : dip(10, dpi));
+        pen.round_border(halo, halo_r, color(0xd8000000u | stops.rgb[0]), 4.5f * scale);
+        pen.round_border(halo.inflated(dip(1, dpi)), halo_r + 1.0f * scale, color(0x88000000u | stops.rgb[2]), 1.8f * scale);
+    }
     const float outline_width = (palette.contrast ? 4.0f : 3.0f) * scale;
     if (radius > 0) {
         pen.round_border(selection, static_cast<float>(radius), outline, outline_width);

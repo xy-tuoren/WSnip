@@ -1,5 +1,7 @@
 #include "win/overlay.hpp"
 
+#include <cmath>
+
 namespace wsnip::win {
 
 const WindowCandidate* Overlay::candidate_at(Point point) const {
@@ -58,13 +60,55 @@ void Overlay::stop_snap_timer() {
     snap_timer_pending_ = false;
 }
 
+void Overlay::stop_snap_glide() {
+    if (snap_glide_active_ && hwnd_) KillTimer(hwnd_, snap_glide_timer);
+    snap_glide_active_ = false;
+    snap_glide_last_ms_ = 0;
+}
+
+bool Overlay::reduce_motion_enabled() const {
+    if (palette_.contrast) return true;
+    BOOL animations = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0)) {
+        return animations == FALSE;
+    }
+    return false;
+}
+
+Rect Overlay::snap_display_rect() const {
+    if (snap_glide_active_ && !snap_spring_.rect.empty()) return snap_spring_.rect.to_rect();
+    return tentative_;
+}
+
+void Overlay::advance_snap_glide() {
+    if (!snap_glide_active_ || ended_ || !selection_.empty() || tentative_.empty()) {
+        stop_snap_glide();
+        return;
+    }
+    const ULONGLONG now = GetTickCount64();
+    const double dt = snap_glide_last_ms_ && now > snap_glide_last_ms_
+        ? static_cast<double>(now - snap_glide_last_ms_) / 1000.0
+        : (1.0 / 120.0);
+    snap_glide_last_ms_ = now;
+
+    const Rect before_rect = snap_spring_.rect.to_rect();
+    const Rect before = unite(before_rect, selection_label_bounds(before_rect, available_, dpi(), true));
+    const bool still_gliding = snap_spring_.step(tentative_, dt);
+    const Rect after_rect = still_gliding ? snap_spring_.rect.to_rect() : tentative_;
+    const Rect after = unite(after_rect, selection_label_bounds(after_rect, available_, dpi(), true));
+    if (!still_gliding) stop_snap_glide();
+    invalidate(unite(before, after));
+}
+
 void Overlay::reset_snap() {
     stop_snap_timer();
+    stop_snap_glide();
     stop_control_dwell();
     control_probe_.cancel();
     control_reply_.reset();
     snap_probe_.reset();
     snap_trail_.reset();
+    snap_spring_.reset(Rect{});
 }
 
 void Overlay::stop_control_dwell() {
@@ -126,23 +170,54 @@ void Overlay::cycle_snap_layer(bool previous, Point point) {
         next = (next + (previous ? count - 1 : 1)) % count;
     }
     snap_layer_ = static_cast<SnapLayer>(next);
+    const Rect prev_visual = snap_display_rect();
     reset_snap();
+    if (!prev_visual.empty()) snap_spring_.reset(prev_visual);
     cursor_ = point;
-    update_snap(point);
+    update_snap(point, false, true);
     // The badge and top hint can change even when the geometry stays the same.
     InvalidateRect(hwnd_, nullptr, FALSE);
     announce_description();
 }
 
-void Overlay::update_snap(Point point, bool verify) {
+void Overlay::update_snap(Point point, bool verify, bool tier_change) {
+    const ULONGLONG now = GetTickCount64();
+    double pointer_speed = 0.0;
+    if (snap_last_move_ms_ && now > snap_last_move_ms_) {
+        const double dx = static_cast<double>(point.x - snap_last_cursor_.x);
+        const double dy = static_cast<double>(point.y - snap_last_cursor_.y);
+        const double dt = static_cast<double>(now - snap_last_move_ms_) / 1000.0;
+        if (dt > 0.001) pointer_speed = std::hypot(dx, dy) / dt;
+    }
+    snap_last_cursor_ = point;
+    snap_last_move_ms_ = now;
+
     const bool snapping = auto_snap_active() && selection_.empty() && drag_ == Drag::None;
     const auto next = snapping ? snap_at(point, verify) : Rect{};
     if (next == tentative_) return;
-    const auto before = unite(tentative_, selection_label_bounds(tentative_, available_, dpi(), true));
+    const Rect from_rect = snap_display_rect();
+    const auto before = unite(from_rect, selection_label_bounds(from_rect, available_, dpi(), true));
     tentative_ = next;
     refresh_layout();
     if (relative_position_) refresh_inspection(true);
-    invalidate(unite(before, unite(next, selection_label_bounds(next, available_, dpi(), true))));
+
+    const auto kind = tier_change ? SnapGlideKind::TierChange : SnapGlideKind::Hover;
+    const auto glide = snap_glide_duration(RectF::from_rect(from_rect), RectF::from_rect(next),
+                                           kind, reduce_motion_enabled(), pointer_speed);
+    if (glide.has_value() && hwnd_) {
+        if (snap_spring_.rect.empty()) snap_spring_.reset(from_rect);
+        snap_glide_last_ms_ = now;
+        if (!snap_glide_active_) {
+            snap_glide_active_ = SetTimer(hwnd_, snap_glide_timer, 8, nullptr) != 0;
+        }
+        if (!snap_glide_active_) snap_spring_.reset(next);
+    } else {
+        stop_snap_glide();
+        snap_spring_.reset(next);
+    }
+
+    const Rect current_rect = snap_display_rect();
+    invalidate(unite(before, unite(current_rect, selection_label_bounds(current_rect, available_, dpi(), true))));
 }
 
 } // namespace wsnip::win
