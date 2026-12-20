@@ -49,7 +49,7 @@ TranslateWindow::~TranslateWindow() {
     if (field_) DeleteObject(field_);
 }
 
-bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_selection) {
+bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_selection, TextTask initial_task) {
     const auto original_focus = foreground_text_focus(foreground);
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW registration{};
@@ -156,6 +156,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
         !initialize_language_combo(to_, prefs_.chinese(), LanguageMenu::Target, prefs_.translation_target_choice(), prefs_.translation_style)) return false;
     appearance();
     reload_services();
+    if (initial_task != TextTask::Translate) select_task(initial_task);
     EnableWindow(copy_, FALSE);
     if (!foreground) {
         set_busy(false);

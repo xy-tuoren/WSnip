@@ -1,8 +1,14 @@
 #include "win/history_preview.hpp"
+#include "win/image_io.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/shelf_items.hpp"
+#include "win/ui_theme.hpp"
 
+#include <commctrl.h>
+
+#include <algorithm>
+#include <cmath>
 #include <utility>
 #include <windowsx.h>
 
@@ -13,11 +19,42 @@ constexpr UINT preview_ready = WM_APP + 45;
 constexpr UINT text_ready = WM_APP + 1;
 constexpr int button_base = 740;
 constexpr Point preview_limit{1920, 1440};
+
+bool has_transparency(const Image& img) {
+    if (img.empty()) return false;
+    const int step_y = std::max(1, img.height() / 32);
+    const int step_x = std::max(1, img.width() / 32);
+    for (int y = 0; y < img.height(); y += step_y) {
+        const auto* row = img.row(y);
+        for (int x = 0; x < img.width(); x += step_x) {
+            if ((row[x] >> 24) < 250) return true;
+        }
+    }
+    return false;
+}
+
+void paint_checkerboard(Painter& pen, Rect area, int cell, bool dark) {
+    if (area.empty() || cell <= 0) return;
+    const auto light_sq = dark ? color(0xff232833) : color(0xfff1f4f9);
+    const auto dark_sq = dark ? color(0xff191d26) : color(0xffe1e6ef);
+    pen.fill(area, light_sq);
+    auto& target = pen.target();
+    auto* brush = pen.brush(dark_sq);
+    for (int y = area.top, row = 0; y < area.bottom; y += cell, ++row) {
+        const int y2 = std::min(y + cell, area.bottom);
+        for (int x = area.left + (row & 1) * cell; x < area.right; x += cell * 2) {
+            const int x2 = std::min(x + cell, area.right);
+            target.FillRectangle(D2D1::RectF(static_cast<float>(x), static_cast<float>(y),
+                                             static_cast<float>(x2), static_cast<float>(y2)), brush);
+        }
+    }
+}
 } // namespace
 
 HistoryPreview::HistoryPreview(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, const Preferences& prefs,
-                               Recognize recognize)
-    : host_(host), history_(history), clipboard_(clipboard), prefs_(prefs), recognize_(std::move(recognize)) {}
+                               Recognize recognize, PinImage pin, EditImage edit)
+    : host_(host), history_(history), clipboard_(clipboard), prefs_(prefs),
+      recognize_(std::move(recognize)), pin_(std::move(pin)), edit_(std::move(edit)) {}
 
 HistoryPreview::~HistoryPreview() {
     clear_text();
@@ -32,6 +69,7 @@ bool HistoryPreview::present(std::vector<CaptureEntry> entries, size_t index) {
         if (!graphics_.open()) return false;
         WNDCLASSEXW cls{};
         cls.cbSize = sizeof(cls);
+        cls.style = CS_DBLCLKS;
         cls.lpfnWndProc = dispatch;
         cls.hInstance = GetModuleHandleW(nullptr);
         cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -40,21 +78,31 @@ bool HistoryPreview::present(std::vector<CaptureEntry> entries, size_t index) {
         const auto launch = screen_cursor();
         dpi_ = monitor_dpi(launch);
         const auto desktop = work_area(launch);
-        const int width = std::min(dip(780, dpi_), desktop.width());
-        const int height = std::min(dip(560, dpi_), desktop.height());
+        const int width = std::min(dip(840, dpi_), desktop.width());
+        const int height = std::min(dip(600, dpi_), desktop.height());
         const auto center = handle_point(desktop, Handle::None);
         window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_CONTROLPARENT, preview_class, L"WSnip",
-            (WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX) | WS_CLIPCHILDREN,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             center.x - width / 2, center.y - height / 2, width, height, host_, nullptr, cls.hInstance, this);
         if (!window_) return false;
         status_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX,
             0, 0, 0, 0, window_, nullptr, cls.hInstance, nullptr);
-        const std::array labels{prefs_.label(L"上一张", L"Previous"), prefs_.label(L"下一张", L"Next"),
-            prefs_.label(L"复制原图", L"Copy image"), prefs_.label(L"识字", L"OCR"), prefs_.label(L"关闭", L"Close")};
+        const std::array<const wchar_t*, Count> labels{
+            prefs_.label(L"上一张", L"Previous"),
+            prefs_.label(L"下一张", L"Next"),
+            prefs_.label(L"适屏", L"Fit"),
+            prefs_.label(L"贴图", L"Pin"),
+            prefs_.label(L"标注", L"Edit"),
+            prefs_.label(L"保存", L"Save"),
+            prefs_.label(L"识字", L"OCR"),
+            prefs_.label(L"复制原图", L"Copy image"),
+            prefs_.label(L"置顶", L"Top"),
+            prefs_.label(L"关闭", L"Close"),
+        };
         for (int i = 0; i < Count; ++i) {
-            buttons_[i] = CreateWindowExW(0, L"BUTTON", labels[i], WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            buttons_[i] = CreateWindowExW(0, L"BUTTON", labels[i], WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                 0, 0, 0, 0, window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(button_base + i)), cls.hInstance, nullptr);
-            if (!buttons_[i]) return false;
+            if (!buttons_[i] || !SetWindowSubclass(buttons_[i], button_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
         }
         if (!status_) return false;
         fonts();
@@ -68,6 +116,12 @@ bool HistoryPreview::present(std::vector<CaptureEntry> entries, size_t index) {
     SetForegroundWindow(window_);
     SetFocus(window_);
     return true;
+}
+
+void HistoryPreview::refresh_appearance() {
+    if (!window_) return;
+    apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
+    RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
 }
 
 void HistoryPreview::fonts() {
@@ -87,14 +141,124 @@ void HistoryPreview::layout() {
     const int width = client.right, height = client.bottom;
     const int edge = dip(12, dpi_), gap = dip(6, dpi_), h = dip(28, dpi_);
     const int footer = std::max(0, height - edge - h);
-    const int button = std::max(0, std::min(dip(92, dpi_), (width - 2 * edge - (Count - 1) * gap) / Count));
+    // Keep the exact viewport geometry expected by live text fit mapping at default Fit scale.
     viewport_ = {edge, edge, width - edge, footer - dip(28, dpi_)};
+
+    const bool show_pin = static_cast<bool>(pin_);
+    const bool show_edit = static_cast<bool>(edit_);
+    const bool show_ocr = static_cast<bool>(recognize_);
+    const bool narrow = width < dip(680, dpi_);
+
+    std::vector<int> left_ids{Previous, Next};
+    std::vector<int> right_ids;
+    if (!narrow) right_ids.push_back(Zoom);
+    if (show_pin && !narrow) right_ids.push_back(Pin);
+    if (show_edit && !narrow) right_ids.push_back(Edit);
+    if (!narrow) right_ids.push_back(Save);
+    if (show_ocr) right_ids.push_back(Ocr);
+    right_ids.push_back(Copy);
+    if (!narrow) right_ids.push_back(Topmost);
+    right_ids.push_back(Close);
+
     for (int i = 0; i < Count; ++i) {
-        const int x = i < Copy ? edge + i * (button + gap) : width - edge - (Count - i) * button - (Close - i) * gap;
-        MoveWindow(buttons_[i], x, footer, button, h, TRUE);
+        const bool vis = std::ranges::find(left_ids, i) != left_ids.end() ||
+                         std::ranges::find(right_ids, i) != right_ids.end();
+        ShowWindow(buttons_[i], vis ? SW_SHOWNA : SW_HIDE);
     }
+
+    const auto btn_width = [&](int id) {
+        if (id == Copy) return dip(84, dpi_);
+        if (id == Previous || id == Next) return dip(64, dpi_);
+        if (id == Topmost || id == Zoom) return dip(56, dpi_);
+        return dip(58, dpi_);
+    };
+
+    int total_right = 0;
+    for (size_t i = 0; i < right_ids.size(); ++i) {
+        total_right += btn_width(right_ids[i]);
+        if (i + 1 < right_ids.size()) total_right += gap;
+    }
+    int total_left = 0;
+    for (size_t i = 0; i < left_ids.size(); ++i) {
+        total_left += btn_width(left_ids[i]);
+        if (i + 1 < left_ids.size()) total_left += gap;
+    }
+    const int available = std::max(1, width - 2 * edge);
+    const float shrink = (total_left + total_right + gap * 2 > available)
+        ? static_cast<float>(available - gap * 2) / static_cast<float>(std::max(1, total_left + total_right))
+        : 1.0f;
+
+    int x = edge;
+    for (const int id : left_ids) {
+        const int w = std::max(dip(36, dpi_), static_cast<int>(std::lround(btn_width(id) * shrink)));
+        MoveWindow(buttons_[id], x, footer, w, h, TRUE);
+        x += w + gap;
+    }
+    int rx = width - edge;
+    for (auto it = right_ids.rbegin(); it != right_ids.rend(); ++it) {
+        const int w = std::max(dip(36, dpi_), static_cast<int>(std::lround(btn_width(*it) * shrink)));
+        rx -= w;
+        MoveWindow(buttons_[*it], rx, footer, w, h, TRUE);
+        rx -= gap;
+    }
+
     MoveWindow(status_, edge, footer - dip(24, dpi_), std::max(0, width - 2 * edge), dip(20, dpi_), TRUE);
     InvalidateRect(window_, nullptr, FALSE);
+}
+
+void HistoryPreview::draw_button(const DRAWITEMSTRUCT& item) {
+    if (!button_target_) {
+        const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+        if (FAILED(graphics_.d2d->CreateDCRenderTarget(&props, &button_target_))) return;
+    }
+    if (FAILED(button_target_->BindDC(item.hDC, &item.rcItem))) return;
+
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const float scale = dpi_ / 96.0f;
+    const Rect area{0, 0, item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top};
+    const int id = static_cast<int>(item.CtlID) - button_base;
+    const bool disabled = (item.itemState & ODS_DISABLED) != 0;
+    const bool pressed = (item.itemState & ODS_SELECTED) != 0;
+    const bool focused = (item.itemState & ODS_FOCUS) != 0;
+    const bool hovered = !disabled && hovered_button_ == item.hwndItem;
+    const bool primary = id == Copy && !disabled;
+    const bool active_toggle = (id == Topmost && topmost_) || (id == Zoom && manual_zoom_);
+
+    wchar_t caption[48]{};
+    GetWindowTextW(item.hwndItem, caption, static_cast<int>(std::size(caption)));
+
+    button_target_->BeginDraw();
+    button_target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    button_target_->Clear(theme.canvas_bg);
+    Painter pen(*button_target_.Get(), graphics_);
+    const Rect pill = area.inflated(-1);
+    const float radius = 6.0f * scale;
+
+    if (primary) {
+        paint_primary_cta(pen, pill, radius, theme, hovered, pressed, scale);
+    } else {
+        const auto bg = active_toggle ? theme.active_soft_fill
+                      : pressed ? theme.active_soft_fill
+                      : hovered ? theme.control_hover
+                      : theme.control_bg;
+        pen.round(pill, radius, bg);
+        const auto stroke = focused ? theme.accent
+                          : active_toggle ? theme.accent
+                          : theme.border_hairline;
+        pen.round_border(pill, radius, stroke, focused ? std::max(1.5f, 1.5f * scale) : std::max(1.0f, 1.0f * scale));
+    }
+    if (primary && focused) {
+        pen.round_border(area.inflated(-1), radius, theme.contrast ? theme.ink_primary : theme.on_accent, std::max(1.5f, 1.5f * scale));
+    }
+
+    auto ink = disabled ? theme.ink_muted
+             : primary ? theme.on_accent
+             : active_toggle ? theme.accent
+             : theme.ink_primary;
+    if (disabled) ink.a = 0.45f;
+    pen.centered(pill, caption, 12.0f * scale, ink, primary || active_toggle);
+    if (FAILED(button_target_->EndDraw())) button_target_.Reset();
 }
 
 void HistoryPreview::paint() {
@@ -104,15 +268,45 @@ void HistoryPreview::paint() {
     if (!surface_.open(graphics_, window_, {}, false)) return;
     if (!surface_.bitmap && preview_) surface_.bitmap = make_bitmap(*surface_.target.Get(), *preview_);
     auto* target = surface_.target.Get();
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const float scale = dpi_ / 96.0f;
+
     target->BeginDraw();
-    const auto palette = Palette::load(prefs_.appearance);
-    target->Clear(palette.panel);
+    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    target->Clear(theme.canvas_bg);
+    Painter painter(*target, graphics_);
+
+    if (!viewport_.empty()) {
+        // Darkroom stage backdrop matching MSnip's Pro Image Preview.
+        const auto stage_bg = theme.contrast ? theme.canvas_bg
+                            : (theme.dark ? color(0xff0b0d11) : color(0xffe9edf4));
+        painter.round(viewport_, 8.0f * scale, stage_bg);
+        painter.round_border(viewport_, 8.0f * scale, theme.border_hairline, std::max(1.0f, 1.0f * scale));
+    }
+
     if (surface_.bitmap && !viewport_.empty()) {
         const auto image_area = placement();
-        Painter painter(*target, graphics_);
-        painter.fill(image_area.inflated(1), palette.edge);
-        target->DrawBitmap(surface_.bitmap.Get(), box(image_area), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        target->PushAxisAlignedClip(box(viewport_.inflated(-1)), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        if (has_transparency(*preview_)) {
+            paint_checkerboard(painter, image_area, std::max(6, dip(10, dpi_)), theme.dark);
+        }
+        painter.border(image_area.inflated(1), theme.border_strong, std::max(1.0f, 1.0f * scale));
+        const auto interp = (manual_zoom_ && zoom_ >= 2.0f)
+            ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+            : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+        target->DrawBitmap(surface_.bitmap.Get(), box(image_area), 1, interp);
         paint_image_text(painter, text_, {preview_->width(), preview_->height()}, image_area);
+        target->PopAxisAlignedClip();
+
+        // Translucent Zoom HUD pill when manually zoomed.
+        if (manual_zoom_) {
+            const int pct = static_cast<int>(std::lround(zoom_ * 100.0f));
+            const std::wstring hud = std::to_wstring(pct) + L"%";
+            const int hud_w = dip(58, dpi_), hud_h = dip(26, dpi_), pad = dip(10, dpi_);
+            const Rect pill{viewport_.right - pad - hud_w, viewport_.top + pad, viewport_.right - pad, viewport_.top + pad + hud_h};
+            paint_porcelain_panel(painter, pill, hud_h * 0.5f, theme, scale, true);
+            painter.centered(pill, hud, 12.0f * scale, theme.ink_primary, true);
+        }
     }
     if (FAILED(target->EndDraw())) surface_.reset();
 }
@@ -120,6 +314,7 @@ void HistoryPreview::paint() {
 void HistoryPreview::select(size_t index) {
     index_ = index;
     clear_text();
+    reset_zoom();
     preview_.reset();
     surface_.bitmap.Reset();
     const auto size = entries_[index_].size;
@@ -134,13 +329,69 @@ void HistoryPreview::step(int direction) {
     if (count > 1) select(static_cast<size_t>((static_cast<int>(index_) + direction + count) % count));
 }
 
+void HistoryPreview::reset_zoom() {
+    manual_zoom_ = false;
+    zoom_ = 1.0f;
+    pan_ = {};
+    panning_ = false;
+    if (buttons_[Zoom]) SetWindowTextW(buttons_[Zoom], prefs_.label(L"适屏", L"Fit"));
+}
+
+float HistoryPreview::fit_scale() const {
+    if (!preview_ || viewport_.empty()) return 1.0f;
+    const float sx = static_cast<float>(viewport_.width()) / static_cast<float>(std::max(1, preview_->width()));
+    const float sy = static_cast<float>(viewport_.height()) / static_cast<float>(std::max(1, preview_->height()));
+    return std::min({1.0f, sx, sy});
+}
+
+void HistoryPreview::set_zoom(float factor, std::optional<Point> focus) {
+    if (!preview_ || viewport_.empty()) return;
+    const float clamped = std::clamp(factor, 0.2f, 8.0f);
+    const Rect before = placement();
+    const float old_scale = manual_zoom_ ? zoom_ : fit_scale();
+    manual_zoom_ = true;
+    zoom_ = clamped;
+    if (focus && !before.empty() && old_scale > 0.0f) {
+        const float rel_x = static_cast<float>(focus->x - (before.left + before.width() / 2)) / old_scale;
+        const float rel_y = static_cast<float>(focus->y - (before.top + before.height() / 2)) / old_scale;
+        const Point center{viewport_.left + viewport_.width() / 2, viewport_.top + viewport_.height() / 2};
+        pan_.x = focus->x - center.x - static_cast<int>(std::lround(rel_x * zoom_));
+        pan_.y = focus->y - center.y - static_cast<int>(std::lround(rel_y * zoom_));
+    }
+    const int pct = static_cast<int>(std::lround(zoom_ * 100.0f));
+    const std::wstring label = std::to_wstring(pct) + L"%";
+    if (buttons_[Zoom]) {
+        SetWindowTextW(buttons_[Zoom], label.c_str());
+        InvalidateRect(buttons_[Zoom], nullptr, FALSE);
+    }
+    InvalidateRect(window_, nullptr, FALSE);
+}
+
+void HistoryPreview::toggle_actual_size() {
+    if (manual_zoom_) {
+        reset_zoom();
+        if (buttons_[Zoom]) InvalidateRect(buttons_[Zoom], nullptr, FALSE);
+        InvalidateRect(window_, nullptr, FALSE);
+    } else {
+        set_zoom(1.0f);
+    }
+}
+
+void HistoryPreview::toggle_topmost() {
+    topmost_ = !topmost_;
+    SetWindowPos(window_, topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+    if (buttons_[Topmost]) InvalidateRect(buttons_[Topmost], nullptr, FALSE);
+}
+
 void HistoryPreview::request(Job job) {
     if (closing_ || (job != Job::Preview && (!preview_ || running_ == job))) return;
     if (job == Job::Ocr) ocr_alternate_ = GetKeyState(VK_MENU) < 0;
     ++request_id_;
     pending_ = job;
     status_message_ = job == Job::Copy ? prefs_.label(L"正在复制原图…", L"Copying original…")
-                                       : prefs_.label(L"正在读取截图…", L"Loading capture…");
+                    : (job == Job::Save || job == Job::SaveAs) ? prefs_.label(L"正在保存图片…", L"Saving image…")
+                    : prefs_.label(L"正在读取截图…", L"Loading capture…");
     if (worker_.joinable()) worker_.request_stop();
     else start_pending();
     update();
@@ -184,7 +435,31 @@ void HistoryPreview::settle() {
         else if (job == Job::Copy) status_message_ = clipboard_.copy(host_, std::move(image))
             ? prefs_.label(L"已复制原图", L"Original image copied")
             : prefs_.label(L"无法写入剪贴板。", L"Couldn't write to the clipboard.");
-        else if (job == Job::Ocr) {
+        else if (job == Job::Save) {
+            std::filesystem::path saved;
+            status_message_ = quick_save_image(*image, prefs_.format, prefs_.folder, prefs_.image_template, 96, &saved)
+                ? prefs_.label(L"已保存到截图目录", L"Saved to screenshot folder")
+                : prefs_.label(L"无法保存图片。", L"Couldn't save the image.");
+        } else if (job == Job::SaveAs) {
+            std::filesystem::path saved;
+            status_message_ = save_dialog(window_, *image, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, 96, &saved)
+                ? prefs_.label(L"已另存图片", L"Image saved")
+                : L"";
+        } else if (job == Job::Pin) {
+            RECT bounds{};
+            GetWindowRect(window_, &bounds);
+            status_message_ = (pin_ && pin_(std::move(image), handle_point(rect(bounds), Handle::None)))
+                ? prefs_.label(L"已贴到桌面", L"Pinned to desktop")
+                : prefs_.label(L"无法贴图。", L"Couldn't pin the image.");
+        } else if (job == Job::Edit) {
+            RECT bounds{};
+            GetWindowRect(window_, &bounds);
+            if (edit_ && edit_(std::move(image), handle_point(rect(bounds), Handle::None))) {
+                close();
+                return;
+            }
+            status_message_ = prefs_.label(L"无法打开标注编辑。", L"Couldn't open annotation editor.");
+        } else if (job == Job::Ocr) {
             RECT bounds{};
             GetWindowRect(window_, &bounds);
             if (recognize_ && recognize_(std::move(image), handle_point(rect(bounds), Handle::None), ocr_alternate_)) {
@@ -206,6 +481,10 @@ void HistoryPreview::update() {
     SetWindowTextW(status_, status_message_ ? status_message_ : L"");
     EnableWindow(buttons_[Previous], entries_.size() > 1);
     EnableWindow(buttons_[Next], entries_.size() > 1);
+    EnableWindow(buttons_[Zoom], preview_ != nullptr);
+    EnableWindow(buttons_[Pin], preview_ && static_cast<bool>(pin_));
+    EnableWindow(buttons_[Edit], preview_ && static_cast<bool>(edit_));
+    EnableWindow(buttons_[Save], preview_ && running_ != Job::Save && running_ != Job::SaveAs);
     EnableWindow(buttons_[Copy], preview_ && running_ != Job::Copy);
     EnableWindow(buttons_[Ocr], preview_ && running_ != Job::Ocr && static_cast<bool>(recognize_));
     InvalidateRect(window_, nullptr, FALSE);
@@ -218,26 +497,27 @@ void HistoryPreview::close() {
     clear_text();
     preview_.reset();
     surface_.reset();
+    button_target_.Reset();
     if (worker_.joinable()) worker_.request_stop();
     else PostMessageW(host_, history_preview_closed, 0, reinterpret_cast<LPARAM>(window_));
 }
 
 bool HistoryPreview::route(MSG& message) {
     if (closing_ || !window_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
-    if ((message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) && message.wParam == 'T') {
-        request(Job::Ocr);
-        return true;
+    if ((message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) && (message.wParam == 'T' || message.wParam == 'O')) {
+        if (GetKeyState(VK_CONTROL) >= 0) { request(Job::Ocr); return true; }
     }
     if (message.message == WM_KEYDOWN) {
         const bool control = GetKeyState(VK_CONTROL) < 0;
+        const bool shift = GetKeyState(VK_SHIFT) < 0;
         switch (message.wParam) {
         case VK_ESCAPE:
             if (text_.clear()) text_changed(true);
+            else if (manual_zoom_) { reset_zoom(); InvalidateRect(window_, nullptr, FALSE); }
             else close();
             return true;
         case VK_SPACE: if (message.hwnd == window_) { close(); return true; } break;
         case VK_LEFT: case VK_RIGHT: {
-            const bool shift = GetKeyState(VK_SHIFT) < 0;
             if (const auto caret = text_.caret(); caret && (shift || control)) {
                 const auto next = message.wParam == VK_LEFT ? *caret - (*caret > 0) : std::min(*caret + 1, text_.size() - 1);
                 if (shift) text_.extend(next);
@@ -246,6 +526,21 @@ bool HistoryPreview::route(MSG& message) {
             } else step(message.wParam == VK_LEFT ? -1 : 1);
             return true;
         }
+        case 'P': if (!control && pin_) { request(Job::Pin); return true; } break;
+        case 'E': if (!control && edit_) { request(Job::Edit); return true; } break;
+        case 'S': if (control) { request(shift ? Job::SaveAs : Job::Save); return true; } break;
+        case VK_OEM_PLUS: case VK_ADD:
+            if (control) { set_zoom((manual_zoom_ ? zoom_ : fit_scale()) * 1.25f); return true; }
+            break;
+        case VK_OEM_MINUS: case VK_SUBTRACT:
+            if (control) { set_zoom((manual_zoom_ ? zoom_ : fit_scale()) * 0.8f); return true; }
+            break;
+        case '0': case VK_NUMPAD0:
+            if (control) { reset_zoom(); InvalidateRect(window_, nullptr, FALSE); return true; }
+            break;
+        case '1': case VK_NUMPAD1:
+            if (control) { set_zoom(1.0f); return true; }
+            break;
         case 'A': if (control && preview_) { start_text_scan(true); return true; } break;
         case 'C':
             if (control) {
@@ -265,8 +560,13 @@ bool HistoryPreview::route(MSG& message) {
 }
 
 Rect HistoryPreview::placement() const {
-    if (!preview_) return {};
-    return aspect_fit_rect(viewport_, {preview_->width(), preview_->height()});
+    if (!preview_ || viewport_.empty()) return {};
+    if (!manual_zoom_) return aspect_fit_rect(viewport_, {preview_->width(), preview_->height()});
+    const int w = std::max(1, static_cast<int>(std::lround(preview_->width() * zoom_)));
+    const int h = std::max(1, static_cast<int>(std::lround(preview_->height() * zoom_)));
+    const int cx = viewport_.left + viewport_.width() / 2 + pan_.x;
+    const int cy = viewport_.top + viewport_.height() / 2 + pan_.y;
+    return {cx - w / 2, cy - h / 2, cx - w / 2 + w, cy - h / 2 + h};
 }
 
 std::optional<size_t> HistoryPreview::text_hit(Point point, bool nearest) const {
@@ -338,6 +638,34 @@ void HistoryPreview::text_changed(bool announce) {
     if (announce) text_accessibility_.announce(window_, text_.text());
 }
 
+LRESULT CALLBACK HistoryPreview::button_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
+    auto* self = reinterpret_cast<HistoryPreview*>(ref);
+    switch (msg) {
+    case WM_MOUSEMOVE:
+        if (self->hovered_button_ != hwnd) {
+            TRACKMOUSEEVENT ev{sizeof(ev), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&ev);
+            const auto prev = std::exchange(self->hovered_button_, hwnd);
+            if (prev) InvalidateRect(prev, nullptr, FALSE);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        break;
+    case WM_MOUSELEAVE:
+        if (self->hovered_button_ == hwnd) {
+            self->hovered_button_ = nullptr;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        break;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && IsWindowEnabled(hwnd)) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        break;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, button_proc, id);
+        break;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
 LRESULT CALLBACK HistoryPreview::dispatch(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_NCCREATE) {
         auto* self = static_cast<HistoryPreview*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
@@ -360,40 +688,82 @@ LRESULT HistoryPreview::message(UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(); return 0;
-    case WM_SIZE: layout(); return 0;
-    case WM_SETCURSOR:
-        if (reinterpret_cast<HWND>(wp) == window_ && LOWORD(lp) == HTCLIENT &&
-            (text_dragging_ || text_hit(client_cursor(window_)))) {
-            SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+    case WM_DRAWITEM:
+        if (lp) {
+            try { draw_button(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp)); }
+            catch (...) { button_target_.Reset(); }
             return TRUE;
         }
         break;
-    case WM_LBUTTONDOWN:
-        if (const auto word = text_hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) {
+    case WM_SIZE: layout(); return 0;
+    case WM_SETCURSOR:
+        if (reinterpret_cast<HWND>(wp) == window_ && LOWORD(lp) == HTCLIENT) {
+            if (panning_) { SetCursor(LoadCursorW(nullptr, IDC_SIZEALL)); return TRUE; }
+            if (text_dragging_ || text_hit(client_cursor(window_))) {
+                SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+                return TRUE;
+            }
+        }
+        break;
+    case WM_MOUSEWHEEL: {
+        const short delta = GET_WHEEL_DELTA_WPARAM(wp);
+        if ((wp & MK_CONTROL) || manual_zoom_) {
+            POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(window_, &pt);
+            const float current = manual_zoom_ ? zoom_ : fit_scale();
+            const float factor = delta > 0 ? 1.18f : (1.0f / 1.18f);
+            set_zoom(current * factor, point(pt));
+            return 0;
+        }
+        break;
+    }
+    case WM_LBUTTONDBLCLK: {
+        const Point pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (viewport_.contains(pt)) { toggle_actual_size(); return 0; }
+        break;
+    }
+    case WM_LBUTTONDOWN: {
+        const Point pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (const auto word = text_hit(pt)) {
             if ((wp & MK_SHIFT) && text_.caret()) text_.extend(*word);
             else text_.select(*word, *word);
             focus_text();
             text_dragging_ = true;
             SetCapture(window_);
             text_changed(true);
-        } else if (text_.clear()) text_changed(true);
+        } else {
+            if (text_.clear()) text_changed(true);
+            if (manual_zoom_ && viewport_.contains(pt)) {
+                panning_ = true;
+                pan_anchor_ = pt;
+                pan_start_ = pan_;
+                SetCapture(window_);
+            }
+        }
         return 0;
+    }
     case WM_MOUSEMOVE: {
         const Point pointer{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        if (text_dragging_) {
+        if (panning_) {
+            pan_ = {pan_start_.x + pointer.x - pan_anchor_.x, pan_start_.y + pointer.y - pan_anchor_.y};
+            InvalidateRect(window_, nullptr, FALSE);
+        } else if (text_dragging_) {
             if (const auto word = text_hit(pointer, true); word && text_.extend(*word)) text_changed(false);
         } else if (placement().contains(pointer)) start_text_scan(false);
         return 0;
     }
     case WM_LBUTTONUP:
-        if (text_dragging_) {
+        if (panning_) {
+            panning_ = false;
+            if (GetCapture() == window_) ReleaseCapture();
+        } else if (text_dragging_) {
             if (const auto word = text_hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, true)) text_.extend(*word);
             text_dragging_ = false;
             if (GetCapture() == window_) ReleaseCapture();
             text_changed(true);
         }
         return 0;
-    case WM_CAPTURECHANGED: case WM_CANCELMODE: text_dragging_ = false; return 0;
+    case WM_CAPTURECHANGED: case WM_CANCELMODE: text_dragging_ = false; panning_ = false; return 0;
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wp);
         const auto area = rect(*reinterpret_cast<const RECT*>(lp));
@@ -401,19 +771,24 @@ LRESULT HistoryPreview::message(UINT message, WPARAM wp, LPARAM lp) {
         if (status_) { fonts(); layout(); }
         return 0;
     }
+    case WM_THEMECHANGED:
+    case WM_SYSCOLORCHANGE:
+    case WM_SETTINGCHANGE:
+        refresh_appearance();
+        break;
     case WM_GETMINMAXINFO: {
         auto& limits = *reinterpret_cast<MINMAXINFO*>(lp);
         const auto area = work_area(screen_cursor());
-        limits.ptMinTrackSize = {std::min(dip(370, dpi_), area.width()), std::min(dip(240, dpi_), area.height())};
+        limits.ptMinTrackSize = {std::min(dip(420, dpi_), area.width()), std::min(dip(260, dpi_), area.height())};
         return 0;
     }
     case WM_CTLCOLORSTATIC: {
         const auto dc = reinterpret_cast<HDC>(wp);
-        const auto palette = Palette::load(prefs_.appearance);
-        const auto rgb = [](D2D1_COLOR_F c) { return RGB(255 * c.r, 255 * c.g, 255 * c.b); };
-        SetBkColor(dc, rgb(palette.panel));
-        SetTextColor(dc, rgb(palette.ink));
-        SetDCBrushColor(dc, rgb(palette.panel));
+        const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+        const COLORREF bg = to_colorref(theme.canvas_bg);
+        SetBkColor(dc, bg);
+        SetTextColor(dc, to_colorref(theme.ink_secondary));
+        SetDCBrushColor(dc, bg);
         return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
     }
     case WM_COMMAND:
@@ -421,8 +796,13 @@ LRESULT HistoryPreview::message(UINT message, WPARAM wp, LPARAM lp) {
             switch (LOWORD(wp) - button_base) {
             case Previous: step(-1); break;
             case Next: step(1); break;
+            case Zoom: toggle_actual_size(); break;
+            case Pin: request(Job::Pin); break;
+            case Edit: request(Job::Edit); break;
+            case Save: request(GetKeyState(VK_SHIFT) < 0 ? Job::SaveAs : Job::Save); break;
             case Copy: request(Job::Copy); break;
             case Ocr: request(Job::Ocr); break;
+            case Topmost: toggle_topmost(); break;
             case Close: close(); break;
             }
         }

@@ -4,6 +4,7 @@
 #include "win/image_clipboard.hpp"
 #include "win/image_text_scan.hpp"
 
+#include <array>
 #include <functional>
 #include <thread>
 
@@ -14,23 +15,28 @@ inline constexpr UINT history_preview_closed = WM_APP + 44;
 class HistoryPreview {
 public:
     using Recognize = std::function<bool(std::shared_ptr<const Image>, Point, bool)>;
+    using PinImage = std::function<bool(std::shared_ptr<const Image>, Point)>;
+    using EditImage = std::function<bool(std::shared_ptr<const Image>, Point)>;
 
     HistoryPreview(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, const Preferences& prefs,
-                   Recognize recognize);
+                   Recognize recognize, PinImage pin = {}, EditImage edit = {});
     ~HistoryPreview();
     bool present(std::vector<CaptureEntry> entries, size_t index);
     bool route(MSG& message);
+    void refresh_appearance();
     HWND window() const { return window_; }
     bool closing() const { return closing_; }
 
 private:
-    enum class Job { Idle, Preview, Copy, Ocr };
-    enum Button { Previous, Next, Copy, Ocr, Close, Count };
+    enum class Job { Idle, Preview, Copy, Ocr, Pin, Edit, Save, SaveAs };
+    enum Button { Previous, Next, Zoom, Pin, Edit, Save, Ocr, Copy, Topmost, Close, Count };
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK button_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT message(UINT, WPARAM, LPARAM);
     void layout();
     void fonts();
     void paint();
+    void draw_button(const DRAWITEMSTRUCT& item);
     void select(size_t index);
     void step(int direction);
     void request(Job job);
@@ -38,6 +44,11 @@ private:
     void settle();
     void update();
     void close();
+    void reset_zoom();
+    void set_zoom(float factor, std::optional<Point> focus = {});
+    void toggle_actual_size();
+    void toggle_topmost();
+    float fit_scale() const;
     Rect placement() const;
     std::optional<size_t> text_hit(Point point, bool nearest = false) const;
     void start_text_scan(bool select_all);
@@ -51,14 +62,18 @@ private:
     CaptureClipboard& clipboard_;
     const Preferences& prefs_;
     Recognize recognize_;
+    PinImage pin_;
+    EditImage edit_;
     HWND window_{};
     HWND status_{};
     std::array<HWND, Count> buttons_{};
+    HWND hovered_button_{};
     HFONT font_{};
     int dpi_{96};
     Rect viewport_;
     Graphics graphics_;
     WindowSurface surface_;
+    ComPtr<ID2D1DCRenderTarget> button_target_;
     std::vector<CaptureEntry> entries_;
     size_t index_{};
     std::jthread worker_;
@@ -75,6 +90,13 @@ private:
     bool text_attempted_{};
     bool text_select_all_{};
     bool text_dragging_{};
+    bool manual_zoom_{};
+    float zoom_{1.0f};
+    Point pan_{};
+    bool panning_{};
+    Point pan_anchor_{};
+    Point pan_start_{};
+    bool topmost_{true};
     const wchar_t* status_message_{};
     bool ocr_alternate_{};
     bool closing_{};

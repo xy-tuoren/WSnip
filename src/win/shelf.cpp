@@ -5,6 +5,7 @@
 #include "win/selection_view.hpp"
 #include "win/shelf_edge.hpp"
 #include "win/text_note.hpp"
+#include "win/ui_theme.hpp"
 
 #include <shellapi.h>
 #include <tuple>
@@ -16,10 +17,6 @@ namespace {
 constexpr auto shelf_class = L"WSnip.Shelf";
 constexpr int shelf_height = 150;
 constexpr size_t visible_slots = max_collage_items;
-
-COLORREF rgb(D2D1_COLOR_F color) {
-    return RGB(static_cast<BYTE>(color.r * 255), static_cast<BYTE>(color.g * 255), static_cast<BYTE>(color.b * 255));
-}
 
 uint64_t item_time(const CaptureEntry& item) {
     return (static_cast<uint64_t>(item.time.dwHighDateTime) << 32) | item.time.dwLowDateTime;
@@ -50,9 +47,9 @@ std::wstring card_title(const ShelfAttachment& item) {
 } // namespace
 
 Shelf::Shelf(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, const Preferences& prefs,
-             Pin pin, OpenCollage collage, Recognize recognize)
+             Pin pin, OpenCollage collage, Recognize recognize, PreviewCapture preview)
     : host_(host), history_(history), clipboard_(clipboard), prefs_(prefs), attachments_(shelf_items_path(history.directory())),
-      pin_(std::move(pin)), collage_(std::move(collage)), recognize_(std::move(recognize)) {}
+      pin_(std::move(pin)), collage_(std::move(collage)), recognize_(std::move(recognize)), preview_(std::move(preview)) {}
 
 Shelf::~Shelf() {
     closing_ = true;
@@ -78,7 +75,8 @@ bool Shelf::open(bool activate, bool persistent) {
     const int width = std::min(units(shelf_width_dip), work.width());
     const int height = std::min(units(shelf_height), work.height());
     const auto title = prefs_.label(L"WSnip 暂存架", L"WSnip Capture shelf");
-    window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_CONTROLPARENT, shelf_class, title, WS_POPUP | WS_BORDER,
+    graphics_.open();
+    window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_CONTROLPARENT, shelf_class, title, WS_POPUP | WS_CLIPCHILDREN,
                               work.left + (work.width() - width) / 2, work.top, width, height, host_, nullptr, cls.hInstance, this);
     if (!window_ || !controls()) return false;
     set_persistent(persistent);
@@ -99,8 +97,8 @@ bool Shelf::open(bool activate, bool persistent) {
 void Shelf::set_persistent(bool persistent) {
     persistent_ = persistent;
     const auto button = buttons_[StayOpen - Add];
-    SendMessageW(button, BM_SETCHECK, stay_open() ? BST_CHECKED : BST_UNCHECKED, 0);
     EnableWindow(button, !persistent);
+    InvalidateRect(button, nullptr, FALSE);
 }
 
 void Shelf::history_changed() {
@@ -124,10 +122,9 @@ bool Shelf::controls() {
             {Copy, L"复制", L"Copy"}, {PinImage, L"贴到桌面", L"Pin"}, {Collage, L"拼图…", L"Collage…"},
             {StayOpen, L"保持打开", L"Keep open"},
             {Close, L"关闭", L"Close"}}) {
-        const auto style = id == StayOpen ? BS_AUTOCHECKBOX | BS_PUSHLIKE : BS_PUSHBUTTON;
-        buttons_[id - Add] = CreateWindowExW(0, L"BUTTON", prefs_.label(zh, en), WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
+        buttons_[id - Add] = CreateWindowExW(0, L"BUTTON", prefs_.label(zh, en), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             0, 0, 0, 0, window_, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
-        if (!buttons_[id - Add]) return false;
+        if (!buttons_[id - Add] || !SetWindowSubclass(buttons_[id - Add], button_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
     }
     return true;
 }
@@ -171,15 +168,139 @@ void Shelf::fonts() {
 void Shelf::appearance() {
     palette_ = Palette::load(prefs_.appearance);
     apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::FloatingPanel);
-    const auto next = CreateSolidBrush(rgb(palette_.panel));
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const COLORREF bg = to_colorref(theme.bar_bg);
+    const auto next = CreateSolidBrush(bg);
     if (next) {
         if (panel_) DeleteObject(panel_);
         panel_ = next;
     }
-    ListView_SetBkColor(list_, rgb(palette_.panel));
-    ListView_SetTextBkColor(list_, rgb(palette_.panel));
-    ListView_SetTextColor(list_, rgb(palette_.ink));
-    InvalidateRect(window_, nullptr, TRUE);
+    ListView_SetBkColor(list_, bg);
+    ListView_SetTextBkColor(list_, bg);
+    ListView_SetTextColor(list_, to_colorref(theme.ink_primary));
+    RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
+}
+
+void Shelf::draw_button(const DRAWITEMSTRUCT& item) {
+    if (!graphics_.d2d) return;
+    if (!button_target_) {
+        const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+        if (FAILED(graphics_.d2d->CreateDCRenderTarget(&props, &button_target_))) return;
+    }
+    if (FAILED(button_target_->BindDC(item.hDC, &item.rcItem))) return;
+
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const float scale = dpi_ / 96.0f;
+    const Rect area{0, 0, item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top};
+    const bool disabled = (item.itemState & ODS_DISABLED) != 0;
+    const bool pressed = (item.itemState & ODS_SELECTED) != 0;
+    const bool focused = (item.itemState & ODS_FOCUS) != 0;
+    const bool hovered = !disabled && hovered_button_ == item.hwndItem;
+    const bool toggled = item.CtlID == StayOpen && stay_open();
+    const bool primary = !disabled && ((item.CtlID == Collage && selection_order_.size() >= 2) ||
+                                       (item.CtlID == Copy && selection_order_.size() <= 1));
+
+    wchar_t caption[48]{};
+    GetWindowTextW(item.hwndItem, caption, static_cast<int>(std::size(caption)));
+
+    button_target_->BeginDraw();
+    button_target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    button_target_->Clear(theme.bar_bg);
+    Painter pen(*button_target_.Get(), graphics_);
+    const Rect pill = area.inflated(-1);
+    const float radius = 6.0f * scale;
+
+    if (primary) {
+        paint_primary_cta(pen, pill, radius, theme, hovered, pressed, scale);
+    } else {
+        const auto bg = toggled ? theme.active_soft_fill
+                      : pressed ? theme.active_soft_fill
+                      : hovered ? theme.control_hover
+                      : theme.control_bg;
+        pen.round(pill, radius, bg);
+        const auto stroke = (focused || toggled) ? theme.accent : theme.border_hairline;
+        pen.round_border(pill, radius, stroke, focused ? std::max(1.5f, 1.5f * scale) : std::max(1.0f, 1.0f * scale));
+    }
+
+    auto ink = disabled ? theme.ink_muted
+             : primary ? theme.on_accent
+             : toggled ? theme.accent
+             : theme.ink_primary;
+    if (disabled) ink.a = 0.45f;
+    pen.centered(pill, caption, 12.0f * scale, ink, primary || toggled);
+    if (FAILED(button_target_->EndDraw())) button_target_.Reset();
+}
+
+LRESULT Shelf::custom_draw_list(NMLVCUSTOMDRAW& draw) {
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    switch (draw.nmcd.dwDrawStage) {
+    case CDDS_PREPAINT:
+        return CDRF_NOTIFYITEMDRAW;
+    case CDDS_ITEMPREPAINT:
+        draw.clrText = to_colorref(theme.ink_primary);
+        draw.clrTextBk = to_colorref(theme.bar_bg);
+        return CDRF_NOTIFYPOSTPAINT;
+    case CDDS_ITEMPOSTPAINT: {
+        const int idx = static_cast<int>(draw.nmcd.dwItemSpec);
+        RECT rc{};
+        if (idx < 0 || !ListView_GetItemRect(list_, idx, &rc, LVIR_BOUNDS)) return CDRF_DODEFAULT;
+        const bool selected = ListView_GetItemState(list_, idx, LVIS_SELECTED) != 0;
+        const auto order_it = std::ranges::find(selection_order_, static_cast<size_t>(idx));
+        const int radius = units(7);
+        const int border_w = selected ? std::max(2, units(2)) : 1;
+        const COLORREF stroke = to_colorref(selected ? theme.accent : theme.border_hairline);
+        const HPEN pen = CreatePen(PS_SOLID, border_w, stroke);
+        const HBRUSH hollow = static_cast<HBRUSH>(GetStockObject(HOLLOW_BRUSH));
+        if (pen && hollow) {
+            const auto old_pen = SelectObject(draw.nmcd.hdc, pen);
+            const auto old_brush = SelectObject(draw.nmcd.hdc, hollow);
+            RoundRect(draw.nmcd.hdc, rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1, radius, radius);
+            SelectObject(draw.nmcd.hdc, old_brush);
+            SelectObject(draw.nmcd.hdc, old_pen);
+            DeleteObject(pen);
+        }
+        if (order_it != selection_order_.end() && selection_order_.size() >= 2) {
+            const int num = static_cast<int>(order_it - selection_order_.begin()) + 1;
+            const int d = units(18);
+            const RECT badge{rc.right - d - units(4), rc.top + units(4), rc.right - units(4), rc.top + units(4) + d};
+            const HBRUSH fill = CreateSolidBrush(to_colorref(theme.accent));
+            const HPEN bp = CreatePen(PS_SOLID, 1, to_colorref(theme.accent));
+            if (fill && bp) {
+                const auto old_b = SelectObject(draw.nmcd.hdc, fill);
+                const auto old_p = SelectObject(draw.nmcd.hdc, bp);
+                Ellipse(draw.nmcd.hdc, badge.left, badge.top, badge.right, badge.bottom);
+                SelectObject(draw.nmcd.hdc, old_p);
+                SelectObject(draw.nmcd.hdc, old_b);
+                DeleteObject(bp);
+                DeleteObject(fill);
+                const auto label = std::to_wstring(num);
+                const int old_mode = SetBkMode(draw.nmcd.hdc, TRANSPARENT);
+                const COLORREF old_txt = SetTextColor(draw.nmcd.hdc, to_colorref(theme.on_accent));
+                RECT txt_rc = badge;
+                DrawTextW(draw.nmcd.hdc, label.c_str(), static_cast<int>(label.size()), &txt_rc,
+                          DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                SetTextColor(draw.nmcd.hdc, old_txt);
+                SetBkMode(draw.nmcd.hdc, old_mode);
+            }
+        }
+        return CDRF_DODEFAULT;
+    }
+    }
+    return CDRF_DODEFAULT;
+}
+
+void Shelf::preview_selected() {
+    const auto* selected = selected_item();
+    if (!selected || !preview_ || closing_) return;
+    const auto* capture = std::get_if<CaptureEntry>(selected);
+    if (!capture) return;
+    auto recent = history_.recent();
+    const auto it = std::ranges::find_if(recent, [&](const CaptureEntry& e) { return e.name == capture->name; });
+    if (it == recent.end()) return;
+    const size_t idx = static_cast<size_t>(it - recent.begin());
+    preview_(std::move(recent), idx);
+    if (!stay_open()) close();
 }
 
 void Shelf::refresh() {
@@ -395,7 +516,10 @@ void Shelf::command(Button button) {
     if (closing_) return;
     if (button == Close) { close(); return; }
     if (button == StayOpen) {
-        stay_open_ = SendMessageW(buttons_[StayOpen - Add], BM_GETCHECK, 0, 0) == BST_CHECKED;
+        if (!persistent_) {
+            stay_open_ = !stay_open_;
+            InvalidateRect(buttons_[StayOpen - Add], nullptr, FALSE);
+        }
         return;
     }
     if (button == Add) { add_clipboard(); return; }
@@ -472,9 +596,38 @@ bool Shelf::route(MSG& msg) {
         if (control && msg.wParam == 'V') { command(Add); return true; }
         if (control && msg.wParam == 'G') { command(Collage); return true; }
         if (msg.hwnd == list_ && msg.wParam == VK_DELETE) { remove_selected(); return true; }
+        if (msg.hwnd == list_ && msg.wParam == VK_SPACE && preview_) { preview_selected(); return true; }
         if (msg.hwnd == list_ && msg.wParam == VK_RETURN) { command(control ? PinImage : Copy); return true; }
     }
     return IsDialogMessageW(window_, &msg) != FALSE;
+}
+
+LRESULT CALLBACK Shelf::button_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
+    auto* self = reinterpret_cast<Shelf*>(ref);
+    switch (msg) {
+    case WM_MOUSEMOVE:
+        if (self->hovered_button_ != hwnd) {
+            TRACKMOUSEEVENT ev{sizeof(ev), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&ev);
+            const auto prev = std::exchange(self->hovered_button_, hwnd);
+            if (prev) InvalidateRect(prev, nullptr, FALSE);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        break;
+    case WM_MOUSELEAVE:
+        if (self->hovered_button_ == hwnd) {
+            self->hovered_button_ = nullptr;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        break;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && IsWindowEnabled(hwnd)) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        break;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, button_proc, id);
+        break;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
 LRESULT CALLBACK Shelf::drop_target(HWND window, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR parent) {
@@ -534,9 +687,17 @@ LRESULT Shelf::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CONTEXTMENU:
         if (reinterpret_cast<HWND>(wp) == list_) context_menu(lp);
         return 0;
+    case WM_DRAWITEM:
+        if (lp) {
+            try { draw_button(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp)); }
+            catch (...) { button_target_.Reset(); }
+            return TRUE;
+        }
+        break;
     case WM_NOTIFY: {
         const auto* header = reinterpret_cast<const NMHDR*>(lp);
         if (header->hwndFrom == list_) {
+            if (header->code == NM_CUSTOMDRAW) return custom_draw_list(*reinterpret_cast<NMLVCUSTOMDRAW*>(lp));
             if (header->code == LVN_ITEMCHANGED) {
                 const auto* change = reinterpret_cast<const NMLISTVIEW*>(lp);
                 if ((change->uChanged & LVIF_STATE) && ((change->uOldState ^ change->uNewState) & LVIS_SELECTED)) update_selection();
@@ -557,8 +718,9 @@ LRESULT Shelf::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORSTATIC:
         if (panel_) {
             const auto dc = reinterpret_cast<HDC>(wp);
-            SetTextColor(dc, rgb(palette_.muted));
-            SetBkColor(dc, rgb(palette_.panel));
+            const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+            SetTextColor(dc, to_colorref(theme.ink_secondary));
+            SetBkColor(dc, to_colorref(theme.bar_bg));
             return reinterpret_cast<LRESULT>(panel_);
         }
         break;
@@ -579,6 +741,8 @@ void Shelf::context_menu(LPARAM position) {
     const auto menu = CreatePopupMenu();
     if (!menu) return;
     if (const auto* item = selected_item()) {
+        if (preview_ && std::holds_alternative<CaptureEntry>(*item))
+            AppendMenuW(menu, MF_STRING, 6, prefs_.label(L"大图预览\tSpace", L"Preview\tSpace"));
         AppendMenuW(menu, MF_STRING, 1, prefs_.label(L"复制", L"Copy"));
         if (IsWindowEnabled(buttons_[PinImage - Add])) AppendMenuW(menu, MF_STRING, 2, prefs_.label(L"贴到桌面", L"Pin"));
         if (recognize_ && (std::holds_alternative<CaptureEntry>(*item) || image_path(std::get<ShelfAttachment>(*item))))
@@ -600,6 +764,7 @@ void Shelf::context_menu(LPARAM position) {
     else if (choice == 3) remove_selected();
     else if (choice == 4) make_collage();
     else if (choice == 5) recognize_selected();
+    else if (choice == 6) preview_selected();
 }
 
 } // namespace wsnip::win

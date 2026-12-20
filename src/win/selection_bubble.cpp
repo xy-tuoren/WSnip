@@ -2,22 +2,27 @@
 
 #include "win/result_window_frame.hpp"
 #include "win/screen.hpp"
+#include "win/selection_action_settings.hpp"
 #include "win/selection_view.hpp"
 #include "win/translation_selection.hpp"
+#include "win/ui_theme.hpp"
 
 #include <commctrl.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
+#include <cwctype>
 #include <utility>
 
 namespace wsnip::win {
 namespace {
 constexpr auto bubble_class = L"WSnip.SelectionBubble";
 constexpr UINT_PTR hide_timer = 1;
-constexpr UINT_PTR translate_after_focus_timer = 2;
+constexpr UINT_PTR action_after_focus_timer = 2;
 constexpr UINT initial_timeout = 4500;
 constexpr UINT leave_timeout = 1800;
 constexpr UINT menu_timeout = 1500;
@@ -52,11 +57,190 @@ bool apply_round_region(HWND window, int diameter) {
     DeleteObject(shape);
     return false;
 }
+
+std::wstring user_profile_directory() {
+    PWSTR raw{};
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, KF_FLAG_DEFAULT, nullptr, &raw)) && raw) {
+        std::wstring result(raw);
+        CoTaskMemFree(raw);
+        return result;
+    }
+    wchar_t buffer[MAX_PATH]{};
+    const DWORD len = GetEnvironmentVariableW(L"USERPROFILE", buffer, static_cast<DWORD>(std::size(buffer)));
+    if (len > 0 && len < std::size(buffer)) return std::wstring(buffer, len);
+    return {};
+}
+
+std::optional<SelectionPathProbe> probe_windows_fs_path(std::wstring_view candidate) {
+    if (candidate.size() < 3 || candidate.starts_with(L"\\\\") || candidate[1] != L':' ||
+        (candidate[2] != L'\\' && candidate[2] != L'/')) {
+        return std::nullopt;
+    }
+    const wchar_t drive_letter = candidate[0];
+    if (!((drive_letter >= L'A' && drive_letter <= L'Z') || (drive_letter >= L'a' && drive_letter <= L'z')))
+        return std::nullopt;
+
+    const wchar_t root[4]{drive_letter, L':', L'\\', L'\0'};
+    const UINT drive_type = GetDriveTypeW(root);
+    // Never probe remote/network shares on selection to avoid UI stalls or SMB auth leakage.
+    if (drive_type != DRIVE_FIXED && drive_type != DRIVE_REMOVABLE && drive_type != DRIVE_RAMDISK)
+        return std::nullopt;
+
+    const std::wstring path_str(candidate);
+    const DWORD attrs = GetFileAttributesW(path_str.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return std::nullopt;
+    const bool is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+
+    std::wstring resolved = path_str;
+    const HANDLE handle = CreateFileW(path_str.c_str(), 0,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle != INVALID_HANDLE_VALUE) {
+        std::wstring final_buf(MAX_PATH, L'\0');
+        DWORD needed = GetFinalPathNameByHandleW(handle, final_buf.data(), static_cast<DWORD>(final_buf.size()), FILE_NAME_NORMALIZED);
+        if (needed >= final_buf.size()) {
+            final_buf.resize(needed + 1, L'\0');
+            needed = GetFinalPathNameByHandleW(handle, final_buf.data(), static_cast<DWORD>(final_buf.size()), FILE_NAME_NORMALIZED);
+        }
+        CloseHandle(handle);
+        if (needed > 0 && needed < final_buf.size()) {
+            final_buf.resize(needed);
+            if (final_buf.starts_with(L"\\\\?\\UNC\\")) return std::nullopt; // Resolved symlink to network share!
+            if (final_buf.starts_with(L"\\\\?\\")) final_buf.erase(0, 4);
+            resolved = std::move(final_buf);
+        }
+    }
+
+    bool is_executable = false;
+    if (!is_dir) {
+        DWORD bin_type{};
+        if (GetBinaryTypeW(resolved.c_str(), &bin_type)) is_executable = true;
+    }
+    return SelectionPathProbe{is_dir, is_executable, std::move(resolved)};
+}
+
+std::wstring truncate_preview(std::wstring_view text, size_t max_chars) {
+    if (text.size() <= max_chars) return std::wstring(text);
+    return std::wstring(text.substr(0, max_chars)) + L"…";
+}
+
+void draw_selection_action_icon(Painter& pen, const SelectionResolvedAction& action, Point center, int dpi,
+                                D2D1_COLOR_F ink, const UiTheme& theme) {
+    const float s = dpi / 96.0f;
+    const float stroke = std::max(1.25f, 1.45f * s);
+    auto& target = pen.target();
+    const auto p = [&](float dx, float dy) {
+        return D2D1::Point2F(center.x + dx * s, center.y + dy * s);
+    };
+
+    switch (action.kind) {
+    case ResolvedActionKind::PinColor: {
+        const float r = 6.2f * s;
+        pen.circle(center, r, color(action.color));
+        pen.ring(center, r, theme.contrast ? ink : theme.border_strong, std::max(1.0f, 1.1f * s));
+        return;
+    }
+    case ResolvedActionKind::OpenUrl: {
+        // External link arrow leaving a rounded square.
+        const D2D1_RECT_F box_r = D2D1::RectF(center.x - 5.5f * s, center.y - 3.5f * s, center.x + 2.5f * s, center.y + 5.5f * s);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(box_r, 1.6f * s, 1.6f * s), pen.brush(ink), stroke);
+        target.DrawLine(p(-0.5f, 0.5f), p(5.5f, -5.5f), pen.brush(ink), stroke);
+        target.DrawLine(p(1.5f, -5.5f), p(5.5f, -5.5f), pen.brush(ink), stroke);
+        target.DrawLine(p(5.5f, -5.5f), p(5.5f, -1.5f), pen.brush(ink), stroke);
+        return;
+    }
+    case ResolvedActionKind::OpenDirectory:
+    case ResolvedActionKind::RevealInExplorer: {
+        // Folder outline.
+        const D2D1_RECT_F body = D2D1::RectF(center.x - 6.0f * s, center.y - 2.5f * s, center.x + 6.0f * s, center.y + 5.0f * s);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(body, 1.5f * s, 1.5f * s), pen.brush(ink), stroke);
+        target.DrawLine(p(-5.5f, -2.5f), p(-4.2f, -5.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(-4.2f, -5.0f), p(-0.5f, -5.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(-0.5f, -5.0f), p(0.8f, -2.5f), pen.brush(ink), stroke);
+        return;
+    }
+    case ResolvedActionKind::OpenFile: {
+        // Document sheet with folded corner.
+        const D2D1_RECT_F doc = D2D1::RectF(center.x - 4.8f * s, center.y - 6.0f * s, center.x + 4.8f * s, center.y + 6.0f * s);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(doc, 1.4f * s, 1.4f * s), pen.brush(ink), stroke);
+        target.DrawLine(p(-2.2f, -1.0f), p(2.2f, -1.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(-2.2f, 2.2f), p(1.6f, 2.2f), pen.brush(ink), stroke);
+        return;
+    }
+    case ResolvedActionKind::PinImageFile: {
+        // Image frame with mountain & sun.
+        const D2D1_RECT_F frame = D2D1::RectF(center.x - 6.0f * s, center.y - 5.0f * s, center.x + 6.0f * s, center.y + 5.0f * s);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(frame, 1.6f * s, 1.6f * s), pen.brush(ink), stroke);
+        target.FillEllipse(D2D1::Ellipse(p(-2.5f, -2.0f), 1.2f * s, 1.2f * s), pen.brush(ink));
+        target.DrawLine(p(-4.5f, 3.5f), p(-0.5f, -0.5f), pen.brush(ink), stroke);
+        target.DrawLine(p(-0.5f, -0.5f), p(2.0f, 2.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(1.2f, 1.2f), p(3.2f, -0.8f), pen.brush(ink), stroke);
+        target.DrawLine(p(3.2f, -0.8f), p(5.0f, 3.5f), pen.brush(ink), stroke);
+        return;
+    }
+    case ResolvedActionKind::Standard:
+        break;
+    }
+
+    switch (action.standard) {
+    case SelectionActionKind::Translate:
+        draw_tool_icon(pen, Item::Translate, center, dpi, ink);
+        return;
+    case SelectionActionKind::Copy:
+        draw_tool_icon(pen, Item::Copy, center, dpi, ink);
+        return;
+    case SelectionActionKind::Pin:
+        draw_tool_icon(pen, Item::Pin, center, dpi, ink);
+        return;
+    case SelectionActionKind::Search: {
+        // Magnifying glass.
+        target.DrawEllipse(D2D1::Ellipse(p(-1.5f, -1.5f), 4.4f * s, 4.4f * s), pen.brush(ink), stroke);
+        target.DrawLine(p(1.8f, 1.8f), p(5.8f, 5.8f), pen.brush(ink), stroke * 1.15f);
+        return;
+    }
+    case SelectionActionKind::Polish: {
+        // 4-point sparkle star.
+        target.DrawLine(p(0.0f, -6.2f), p(0.0f, 6.2f), pen.brush(ink), stroke);
+        target.DrawLine(p(-6.2f, 0.0f), p(6.2f, 0.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(-3.2f, -3.2f), p(3.2f, 3.2f), pen.brush(ink), stroke * 0.85f);
+        target.DrawLine(p(-3.2f, 3.2f), p(3.2f, -3.2f), pen.brush(ink), stroke * 0.85f);
+        return;
+    }
+    case SelectionActionKind::Explain: {
+        // Lightbulb / insight icon.
+        target.DrawEllipse(D2D1::Ellipse(p(0.0f, -1.8f), 4.0f * s, 4.0f * s), pen.brush(ink), stroke);
+        target.DrawLine(p(-2.2f, 3.8f), p(2.2f, 3.8f), pen.brush(ink), stroke);
+        target.DrawLine(p(-1.5f, 6.0f), p(1.5f, 6.0f), pen.brush(ink), stroke);
+        return;
+    }
+    case SelectionActionKind::Speak: {
+        // Speaker cone + sound wave.
+        target.DrawLine(p(-5.5f, -2.0f), p(-2.5f, -2.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(-2.5f, -2.0f), p(0.8f, -5.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(0.8f, -5.0f), p(0.8f, 5.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(0.8f, 5.0f), p(-2.5f, 2.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(-2.5f, 2.0f), p(-5.5f, 2.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(-5.5f, 2.0f), p(-5.5f, -2.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(3.2f, -2.5f), p(4.2f, 0.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(4.2f, 0.0f), p(3.2f, 2.5f), pen.brush(ink), stroke);
+        target.DrawLine(p(5.2f, -4.2f), p(6.4f, 0.0f), pen.brush(ink), stroke);
+        target.DrawLine(p(6.4f, 0.0f), p(5.2f, 4.2f), pen.brush(ink), stroke);
+        return;
+    }
+    default:
+        draw_tool_icon(pen, Item::Translate, center, dpi, ink);
+        return;
+    }
+}
 } // namespace
 
 SelectionBubble* SelectionBubble::listener_{};
 
 SelectionBubble::~SelectionBubble() { enable(nullptr, false); }
+
+std::optional<SelectionLocalPath> SelectionBubble::revalidate_local_path(std::wstring_view raw_path) {
+    return detect_selection_local_path(raw_path, user_profile_directory(), probe_windows_fs_path);
+}
 
 bool SelectionBubble::enable(HWND host, bool enabled) {
     if (!enabled) {
@@ -147,9 +331,15 @@ void SelectionBubble::probe(bool suppressed) {
     const int radius = dip(16, monitor_dpi(anchor_));
     const RECT required_area{anchor_.x - radius, anchor_.y - radius, anchor_.x + radius, anchor_.y + radius};
     disregard_result_ = false;
+    result_path_.reset();
     worker_ = std::jthread([this, host = host_, source = source_, required_area](std::stop_token stop) {
         try {
-            if (!stop.stop_requested()) result_ = selected_text(source, &required_area);
+            if (!stop.stop_requested()) {
+                result_ = selected_text(source, &required_area);
+                if (!result_.empty() && !stop.stop_requested()) {
+                    result_path_ = revalidate_local_path(result_);
+                }
+            }
         } catch (...) {}
         PostMessageW(host, selection_bubble_ready, 0, 0);
     });
@@ -159,19 +349,38 @@ void SelectionBubble::finish(bool suppressed, const Preferences& prefs) {
     if (!worker_.joinable()) return;
     worker_.join();
     auto text = std::exchange(result_, {});
+    auto local_path = std::exchange(result_path_, std::nullopt);
     if (disregard_result_) return;
-    if (!mouse_ || suppressed || !has_letter(text) || focus_for(source_) != focus_) {
+    if (!mouse_ || suppressed || focus_for(source_) != focus_) {
+        dismiss();
+        return;
+    }
+    auto resolved = resolve_selection_actions(text, prefs.selection_actions, local_path);
+    const bool has_context = std::ranges::any_of(resolved, [](const SelectionResolvedAction& a) { return a.is_context_injected(); });
+    if (resolved.empty() || (!has_context && !has_letter(text))) {
         dismiss();
         return;
     }
     pending_ = std::move(text);
+    actions_ = std::move(resolved);
     show(prefs);
 }
 
-std::optional<SelectionBubble::Source> SelectionBubble::take() {
+std::optional<SelectionBubble::Source> SelectionBubble::take(WPARAM action_id) {
     std::optional<Source> value;
-    if (window_ && !pending_.empty() && focus_for(source_) == focus_)
-        value = Source{source_, anchor_, std::move(pending_)};
+    if (window_ && !pending_.empty() && focus_for(source_) == focus_) {
+        SelectionResolvedAction chosen{ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0};
+        if (action_id >= FirstSlot) {
+            const size_t idx = static_cast<size_t>(action_id - FirstSlot);
+            if (idx < actions_.size()) chosen = actions_[idx];
+        } else if (!actions_.empty()) {
+            const auto it = std::ranges::find_if(actions_, [](const SelectionResolvedAction& a) {
+                return a.kind == ResolvedActionKind::Standard && a.standard == SelectionActionKind::Translate;
+            });
+            chosen = it != actions_.end() ? *it : actions_.front();
+        }
+        value = Source{source_, anchor_, std::move(pending_), std::move(chosen)};
+    }
     dismiss();
     return value;
 }
@@ -182,18 +391,82 @@ void SelectionBubble::dismiss() {
     disregard_result_ = true;
     worker_.request_stop();
     if (window_) DestroyWindow(window_);
+    slot_buttons_.clear();
+    actions_.clear();
+    divider_xs_.clear();
     renderer_.Reset();
     graphics_ = {};
     std::wstring{}.swap(pending_);
     source_ = focus_ = nullptr;
+    hovered_ = false;
+    hovered_slot_ = -1;
+}
+
+bool SelectionBubble::single_circle_mode() const {
+    return actions_.size() == 1 && !actions_[0].is_context_injected() &&
+           actions_[0].standard == SelectionActionKind::Translate;
+}
+
+SelectionBubble::SlotGeometry SelectionBubble::layout_bar(int dpi) const {
+    SlotGeometry geom{};
+    const auto work = work_area(anchor_);
+    if (work.empty() || dpi <= 0 || actions_.empty()) return geom;
+
+    if (single_circle_mode()) {
+        geom.frame = selection_bubble_frame(anchor_, work, dpi);
+        geom.total_width = geom.frame.width();
+        geom.total_height = geom.frame.height();
+        geom.slots.push_back({0, 0, geom.total_width, geom.total_height});
+        return geom;
+    }
+
+    const int u_pad_x = dip(5, dpi);
+    const int u_pad_y = dip(3, dpi);
+    const int u_slot = dip(28, dpi);
+    const int u_gap = dip(2, dpi);
+    const int u_div = dip(9, dpi);
+    const int u_h = dip(32, dpi);
+
+    int x = u_pad_x;
+    for (size_t i = 0; i < actions_.size(); ++i) {
+        geom.slots.push_back({x, u_pad_y, x + u_slot, u_h - u_pad_y});
+        x += u_slot;
+        if (i + 1 < actions_.size()) {
+            if (actions_[i].is_context_injected() != actions_[i + 1].is_context_injected()) {
+                geom.divider_xs.push_back(x + u_div / 2);
+                x += u_div;
+            } else {
+                x += u_gap;
+            }
+        }
+    }
+    x += u_pad_x;
+    geom.total_width = std::min(x, work.width());
+    geom.total_height = std::min(u_h, work.height());
+
+    const int gap = dip(8, dpi);
+    const int inset_x = std::min(gap, std::max(0, (work.width() - geom.total_width) / 2));
+    const int inset_y = std::min(gap, std::max(0, (work.height() - geom.total_height) / 2));
+    const Rect avail{work.left + inset_x, work.top + inset_y, work.right - inset_x, work.bottom - inset_y};
+
+    int left = anchor_.x - geom.total_width / 2;
+    int top = anchor_.y - dip(10, dpi) - geom.total_height;
+    if (top < avail.top) top = anchor_.y + dip(12, dpi);
+    left = std::clamp(left, avail.left, std::max(avail.left, avail.right - geom.total_width));
+    top = std::clamp(top, avail.top, std::max(avail.top, avail.bottom - geom.total_height));
+    geom.frame = {left, top, left + geom.total_width, top + geom.total_height};
+    return geom;
 }
 
 void SelectionBubble::show(const Preferences& prefs) {
     chinese_ = prefs.chinese();
     appearance_ = prefs.appearance;
-    const auto dpi = monitor_dpi(anchor_);
-    const auto frame = selection_bubble_frame(anchor_, work_area(anchor_), dpi);
-    if (frame.empty() || !graphics_.open()) { dismiss(); return; }
+    surface_style_ = prefs.surface_style;
+    search_engine_ = prefs.selection_search_engine;
+    dpi_ = monitor_dpi(anchor_);
+    const auto geom = layout_bar(dpi_);
+    if (geom.frame.empty() || !graphics_.open()) { dismiss(); return; }
+
     const auto instance = GetModuleHandleW(nullptr);
     WNDCLASSW type{};
     type.lpfnWndProc = dispatch;
@@ -201,36 +474,66 @@ void SelectionBubble::show(const Preferences& prefs) {
     type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     type.lpszClassName = bubble_class;
     if (!RegisterClassW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) { dismiss(); return; }
+
     if (!CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, type.lpszClassName, L"WSnip",
-                         WS_POPUP | WS_CLIPCHILDREN, frame.left, frame.top, frame.width(), frame.height(),
+                         WS_POPUP | WS_CLIPCHILDREN, geom.frame.left, geom.frame.top, geom.frame.width(), geom.frame.height(),
                          host_, nullptr, instance, this)) {
         dismiss();
         return;
     }
-    if (!apply_round_region(window_, frame.width())) {
-        dismiss();
-        return;
+
+    divider_xs_ = geom.divider_xs;
+    if (single_circle_mode()) {
+        if (!apply_round_region(window_, geom.frame.width())) { dismiss(); return; }
+    } else {
+        apply_window_chrome(window_, appearance_, surface_style_, SurfaceRole::FloatingPanel, true);
     }
-    const auto translate = CreateWindowW(L"BUTTON", prefs.label(L"翻译选中文字", L"Translate selected text"),
-        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, frame.width(), frame.height(), window_,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(Translate)), instance, nullptr);
-    if (!translate || !SetWindowSubclass(translate, button_message, 1, reinterpret_cast<DWORD_PTR>(this)) ||
-        !schedule_hide(initial_timeout)) { dismiss(); return; }
+
     tooltip_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, TOOLTIPS_CLASSW, nullptr,
         WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
         window_, nullptr, instance, nullptr);
     if (tooltip_) {
-        TOOLINFOW tip{};
-        tip.cbSize = sizeof(tip);
-        tip.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
-        tip.hwnd = window_;
-        tip.uId = reinterpret_cast<UINT_PTR>(translate);
-        tip.lpszText = const_cast<wchar_t*>(prefs.label(L"翻译选中文字（右键可关闭悬浮译标）",
-            L"Translate selected text (right-click to disable this button)"));
-        SendMessageW(tooltip_, TTM_SETMAXTIPWIDTH, 0, dip(280, dpi));
-        SendMessageW(tooltip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tip));
+        SendMessageW(tooltip_, TTM_SETMAXTIPWIDTH, 0, dip(300, dpi_));
         set_excluded_from_capture(tooltip_);
     }
+
+    slot_buttons_.clear();
+    slot_buttons_.reserve(actions_.size());
+    for (size_t i = 0; i < actions_.size(); ++i) {
+        const auto& action = actions_[i];
+        const auto title = resolved_action_title(action, chinese_);
+        const Rect& r = geom.slots[i];
+        const UINT id = single_circle_mode() ? Translate : (FirstSlot + static_cast<UINT>(i));
+        const auto btn = CreateWindowW(L"BUTTON", title.c_str(), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                       r.left, r.top, r.width(), r.height(), window_,
+                                       reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
+        if (!btn || !SetWindowSubclass(btn, button_message, 1, reinterpret_cast<DWORD_PTR>(this))) {
+            dismiss();
+            return;
+        }
+        slot_buttons_.push_back(btn);
+        if (tooltip_) {
+            std::wstring tip_text = title;
+            if (action.kind == ResolvedActionKind::Standard && action.standard == SelectionActionKind::Search) {
+                tip_text += L" · " + selection_search_engine_title(search_engine_, chinese_);
+            } else if (!action.payload.empty()) {
+                tip_text += L" · " + truncate_preview(action.payload, 44);
+            }
+            if (single_circle_mode()) {
+                tip_text = prefs.label(L"翻译选中文字（右键可自定义或关闭）",
+                                       L"Translate selected text (right-click to customize or disable)");
+            }
+            TOOLINFOW tip{};
+            tip.cbSize = sizeof(tip);
+            tip.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            tip.hwnd = window_;
+            tip.uId = reinterpret_cast<UINT_PTR>(btn);
+            tip.lpszText = tip_text.data();
+            SendMessageW(tooltip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tip));
+        }
+    }
+
+    if (!schedule_hide(initial_timeout)) { dismiss(); return; }
     set_excluded_from_capture(window_);
     ShowWindow(window_, SW_SHOWNOACTIVATE);
 }
@@ -240,46 +543,107 @@ bool SelectionBubble::schedule_hide(UINT delay) {
     return SetTimer(window_, hide_timer, delay, nullptr) != 0;
 }
 
-void SelectionBubble::draw_badge(const DRAWITEMSTRUCT& button) {
+void SelectionBubble::paint_bar(HDC dc) {
+    RECT client{};
+    GetClientRect(window_, &client);
+    const auto theme = UiTheme::load(appearance_, surface_style_);
+    const HBRUSH bg = CreateSolidBrush(to_colorref(theme.card_bg));
+    if (bg) {
+        FillRect(dc, &client, bg);
+        DeleteObject(bg);
+    }
+    if (!single_circle_mode()) {
+        const int h = client.bottom - client.top;
+        const int pad = dip(7, dpi_);
+        const HBRUSH div_brush = CreateSolidBrush(to_colorref(theme.contrast ? theme.border_strong : theme.divider));
+        if (div_brush) {
+            for (const int x : divider_xs_) {
+                RECT line{x, pad, x + std::max(1, dip(1, dpi_)), std::max(pad + 1, h - pad)};
+                FillRect(dc, &line, div_brush);
+            }
+            DeleteObject(div_brush);
+        }
+    }
+}
+
+void SelectionBubble::draw_slot(const DRAWITEMSTRUCT& button) {
     if (!renderer_) {
         const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
         if (FAILED(graphics_.d2d->CreateDCRenderTarget(&props, &renderer_))) return;
     }
     if (FAILED(renderer_->BindDC(button.hDC, &button.rcItem))) return;
-    const auto palette = Palette::load(appearance_);
-    const bool contrast = high_contrast();
+
+    const auto theme = UiTheme::load(appearance_, surface_style_);
     const bool pressed = (button.itemState & ODS_SELECTED) != 0;
-    const bool active = pressed || hovered_;
     const bool focused = (button.itemState & ODS_FOCUS) != 0;
-    const auto edge = focused || (active && !contrast) ? palette.blue : palette.edge;
-    auto fill = palette.panel;
-    auto ink = contrast ? palette.ink : palette.blue;
-    if (active && contrast) {
-        fill = palette.blue_fill;
-        ink = palette.on_blue;
-    } else if (active) {
-        fill = pressed ? palette.selected : palette.hover;
-    }
-    const int size = button.rcItem.right - button.rcItem.left;
-    const Point center{size / 2, size / 2};
+    const int width = button.rcItem.right - button.rcItem.left;
+    const int height = button.rcItem.bottom - button.rcItem.top;
+    const Point center{width / 2, height / 2};
     Painter pen(*renderer_.Get(), graphics_);
+
+    if (single_circle_mode()) {
+        const bool active = pressed || hovered_;
+        const auto edge = focused || (active && !theme.contrast) ? theme.accent : theme.border_strong;
+        auto fill = theme.card_bg;
+        auto ink = theme.contrast ? theme.ink_primary : theme.accent;
+        if (active && theme.contrast) {
+            fill = theme.accent;
+            ink = theme.on_accent;
+        } else if (active) {
+            fill = pressed ? theme.active_soft_fill : theme.hover_fill;
+        }
+        renderer_->BeginDraw();
+        renderer_->Clear(edge);
+        const float scale = width / 24.0f;
+        const float radius = std::max(0.5f, width / 2.0f - (focused ? 2.0f : 1.0f) * scale);
+        renderer_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(width / 2.0f, height / 2.0f), radius, radius), pen.brush(fill));
+        draw_tool_icon(pen, Item::Translate, center, MulDiv(width, 96, 24), ink);
+        if (FAILED(renderer_->EndDraw())) renderer_.Reset();
+        return;
+    }
+
+    size_t idx = 0;
+    if (button.CtlID >= FirstSlot) idx = static_cast<size_t>(button.CtlID - FirstSlot);
+    if (idx >= actions_.size()) return;
+    const auto& action = actions_[idx];
+    const bool slot_hovered = hovered_slot_ == static_cast<int>(idx);
+    const bool active = pressed || slot_hovered;
+    const float scale = dpi_ / 96.0f;
+    const Rect bounds{0, 0, width, height};
+
     renderer_->BeginDraw();
-    renderer_->Clear(edge);
-    const float scale = size / 24.0f;
-    const float radius = std::max(0.5f, size / 2.0f - (focused ? 2.0f : 1.0f) * scale);
-    renderer_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(size / 2.0f, size / 2.0f), radius, radius), pen.brush(fill));
-    draw_tool_icon(pen, Item::Translate, center, MulDiv(size, 96, 24), ink);
+    renderer_->Clear(theme.card_bg);
+    if (active) {
+        const auto fill = theme.contrast ? theme.accent
+                        : (pressed ? theme.active_soft_fill : theme.hover_fill);
+        pen.round(bounds.inflated(-1), 6.0f * scale, fill);
+    }
+    if (focused) {
+        pen.round_border(bounds.inflated(-1), 6.0f * scale, theme.accent, std::max(1.25f, 1.4f * scale));
+    }
+    const auto ink = (active && theme.contrast) ? theme.on_accent
+                   : (action.is_context_injected() || pressed) ? theme.accent
+                   : theme.ink_primary;
+    draw_selection_action_icon(pen, action, center, dpi_, ink, theme);
     if (FAILED(renderer_->EndDraw())) renderer_.Reset();
 }
 
-void SelectionBubble::menu(POINT point) {
+void SelectionBubble::menu(POINT point, int clicked_slot) {
     const auto menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING, Translate, chinese_ ? L"立即翻译" : L"Translate now");
+    WPARAM primary_cmd = Translate;
+    std::wstring primary_label = chinese_ ? L"立即翻译" : L"Translate now";
+    if (clicked_slot >= 0 && static_cast<size_t>(clicked_slot) < actions_.size()) {
+        primary_cmd = single_circle_mode() ? Translate : (FirstSlot + static_cast<WPARAM>(clicked_slot));
+        primary_label = resolved_action_title(actions_[static_cast<size_t>(clicked_slot)], chinese_);
+    }
+    AppendMenuW(menu, MF_STRING, primary_cmd, primary_label.c_str());
+    AppendMenuW(menu, MF_STRING, Customize, chinese_ ? L"自定义划词动作…" : L"Customize selection actions…");
     AppendMenuW(menu, MF_STRING, Settings, chinese_ ? L"划词翻译设置…" : L"Selection translation settings…");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, Disable, chinese_ ? L"关闭悬浮译标" : L"Disable selection button");
+    AppendMenuW(menu, MF_STRING, Disable, chinese_ ? L"关闭划词工具条" : L"Disable selection action bar");
+
     const auto window = window_;
     menu_open_ = true;
     KillTimer(window, hide_timer);
@@ -287,12 +651,12 @@ void SelectionBubble::menu(POINT point) {
     SetForegroundWindow(window);
     const auto choice = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, point.x, point.y, window, nullptr);
     DestroyMenu(menu);
-    if (owns(window) && GetForegroundWindow() == window && choice != Settings) SetForegroundWindow(source_);
+    if (owns(window) && GetForegroundWindow() == window && choice != Settings && choice != Customize) SetForegroundWindow(source_);
     menu_open_ = false;
     if (!owns(window)) return;
-    if (choice == Translate && focus_for(source_) != focus_) {
-        // The source thread may restore its focused control after foreground activation.
-        if (!SetTimer(window, translate_after_focus_timer, 85, nullptr)) dismiss();
+    if ((choice == Translate || choice >= FirstSlot) && focus_for(source_) != focus_) {
+        deferred_action_ = choice;
+        if (!SetTimer(window, action_after_focus_timer, 85, nullptr)) dismiss();
         return;
     }
     if (choice) PostMessageW(host_, selection_bubble_action, choice, reinterpret_cast<LPARAM>(window));
@@ -301,30 +665,47 @@ void SelectionBubble::menu(POINT point) {
 
 LRESULT CALLBACK SelectionBubble::button_message(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
     auto& bubble = *reinterpret_cast<SelectionBubble*>(ref);
+    const auto ctrl_id = GetDlgCtrlID(window);
+    const int slot_index = bubble.single_circle_mode() ? 0 : (ctrl_id >= static_cast<int>(FirstSlot) ? ctrl_id - static_cast<int>(FirstSlot) : -1);
+
     switch (message) {
     case WM_MOUSEMOVE: {
-        if (bubble.hovered_) break;
         const auto cursor = screen_cursor();
         if (bubble.owns(GetAncestor(WindowFromPoint({cursor.x, cursor.y}), GA_ROOT))) {
-            TRACKMOUSEEVENT event{sizeof(event), TME_LEAVE, window, 0};
-            if (TrackMouseEvent(&event)) {
+            if (bubble.hovered_slot_ != slot_index || !bubble.hovered_) {
+                TRACKMOUSEEVENT event{sizeof(event), TME_LEAVE, window, 0};
+                TrackMouseEvent(&event);
+                const int prev = bubble.hovered_slot_;
                 bubble.hovered_ = true;
+                bubble.hovered_slot_ = slot_index;
                 KillTimer(bubble.window_, hide_timer);
+                if (prev >= 0 && static_cast<size_t>(prev) < bubble.slot_buttons_.size())
+                    InvalidateRect(bubble.slot_buttons_[static_cast<size_t>(prev)], nullptr, FALSE);
                 InvalidateRect(window, nullptr, FALSE);
             }
         }
         break;
     }
-    case WM_MOUSELEAVE:
-        if (bubble.hovered_) {
-            bubble.hovered_ = false;
+    case WM_MOUSELEAVE: {
+        if (bubble.hovered_slot_ == slot_index) {
+            bubble.hovered_slot_ = -1;
             InvalidateRect(window, nullptr, FALSE);
+        }
+        const auto cursor = screen_cursor();
+        if (!bubble.owns(GetAncestor(WindowFromPoint({cursor.x, cursor.y}), GA_ROOT))) {
+            bubble.hovered_ = false;
             if (!bubble.menu_open_ && !bubble.schedule_hide(leave_timeout)) {
                 bubble.dismiss();
                 return 0;
             }
         }
         break;
+    }
+    case WM_RBUTTONUP: {
+        POINT pt{};
+        if (GetCursorPos(&pt)) bubble.menu(pt, slot_index);
+        return 0;
+    }
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
         break;
@@ -345,36 +726,56 @@ LRESULT CALLBACK SelectionBubble::dispatch(HWND window, UINT message, WPARAM wp,
     if (!self) return DefWindowProcW(window, message, wp, lp);
     switch (message) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_ERASEBKGND:
+        self->paint_bar(reinterpret_cast<HDC>(wp));
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(window, &ps);
+        if (dc) self->paint_bar(dc);
+        EndPaint(window, &ps);
+        return 0;
+    }
     case WM_DRAWITEM:
-        if (wp != Translate || !lp) break;
-        try { self->draw_badge(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp)); }
+        if (!lp) break;
+        try { self->draw_slot(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp)); }
         catch (...) { self->renderer_.Reset(); }
         return TRUE;
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE:
     case WM_THEMECHANGED:
-        if (const auto button = GetDlgItem(window, Translate)) InvalidateRect(button, nullptr, FALSE);
+        if (!self->single_circle_mode())
+            apply_window_chrome(window, self->appearance_, self->surface_style_, SurfaceRole::FloatingPanel, true);
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
         break;
     case WM_DPICHANGED: {
-        const auto button = GetDlgItem(window, Translate);
-        if (!button) break;
-        const int dpi = HIWORD(wp);
-        const auto frame = selection_bubble_frame(self->anchor_, work_area(self->anchor_), dpi);
-        if (frame.empty() || !SetWindowPos(window, nullptr, frame.left, frame.top, frame.width(), frame.height(),
-                SWP_NOACTIVATE | SWP_NOZORDER) || !MoveWindow(button, 0, 0, frame.width(), frame.height(), TRUE) ||
-                !apply_round_region(window, frame.width())) {
+        self->dpi_ = HIWORD(wp);
+        const auto geom = self->layout_bar(self->dpi_);
+        if (geom.frame.empty() || geom.slots.size() != self->slot_buttons_.size() ||
+            !SetWindowPos(window, nullptr, geom.frame.left, geom.frame.top, geom.frame.width(), geom.frame.height(),
+                          SWP_NOACTIVATE | SWP_NOZORDER)) {
             self->dismiss();
-        } else if (self->tooltip_) {
-            SendMessageW(self->tooltip_, TTM_SETMAXTIPWIDTH, 0, dip(280, dpi));
+            return 0;
         }
+        self->divider_xs_ = geom.divider_xs;
+        for (size_t i = 0; i < self->slot_buttons_.size(); ++i) {
+            const auto& r = geom.slots[i];
+            MoveWindow(self->slot_buttons_[i], r.left, r.top, r.width(), r.height(), TRUE);
+        }
+        if (self->single_circle_mode() && !apply_round_region(window, geom.frame.width())) {
+            self->dismiss();
+            return 0;
+        }
+        if (self->tooltip_) SendMessageW(self->tooltip_, TTM_SETMAXTIPWIDTH, 0, dip(300, self->dpi_));
+        InvalidateRect(window, nullptr, TRUE);
         return 0;
     }
     case WM_DISPLAYCHANGE:
         self->dismiss();
         return 0;
     case WM_COMMAND:
-        if (LOWORD(wp) == Translate && HIWORD(wp) == BN_CLICKED)
-            PostMessageW(self->host_, selection_bubble_action, Translate, reinterpret_cast<LPARAM>(window));
+        if (HIWORD(wp) == BN_CLICKED && (LOWORD(wp) == Translate || LOWORD(wp) >= FirstSlot))
+            PostMessageW(self->host_, selection_bubble_action, LOWORD(wp), reinterpret_cast<LPARAM>(window));
         return 0;
     case WM_CONTEXTMENU: {
         POINT point{};
@@ -382,9 +783,9 @@ LRESULT CALLBACK SelectionBubble::dispatch(HWND window, UINT message, WPARAM wp,
         return 0;
     }
     case WM_TIMER:
-        if (wp == translate_after_focus_timer) {
-            KillTimer(window, translate_after_focus_timer);
-            PostMessageW(self->host_, selection_bubble_action, Translate, reinterpret_cast<LPARAM>(window));
+        if (wp == action_after_focus_timer) {
+            KillTimer(window, action_after_focus_timer);
+            PostMessageW(self->host_, selection_bubble_action, self->deferred_action_, reinterpret_cast<LPARAM>(window));
             return 0;
         }
         if (wp == hide_timer) {
@@ -394,7 +795,9 @@ LRESULT CALLBACK SelectionBubble::dispatch(HWND window, UINT message, WPARAM wp,
         break;
     case WM_NCDESTROY:
         self->window_ = self->tooltip_ = nullptr;
+        self->slot_buttons_.clear();
         self->hovered_ = false;
+        self->hovered_slot_ = -1;
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
         break;
     }

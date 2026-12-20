@@ -6,6 +6,7 @@
 #include "win/messages.hpp"
 #include "win/ocr_engine.hpp"
 #include "win/ocr_service_settings.hpp"
+#include "win/selection_action_settings.hpp"
 #include "win/preferences_file.hpp"
 #include "win/release_check.hpp"
 #include "win/screen.hpp"
@@ -450,9 +451,10 @@ void Settings::build(bool keep_draft) {
         choice(TranslateWindowPositionId, {570, y + 26, 708, y + 150},
                {prefs_.label(L"跟随光标", L"Follow cursor"), prefs_.label(L"固定位置", L"Fixed position")},
                static_cast<int>(prefs_.translate_window_position));
-        label(L"再按一次回填热键可取消。", L"Press the replace shortcut again to cancel.", {38, y + 50, 367, y + 74});
-        check(SelectionBubbleId, L"划词后显示悬浮译标", L"Show a translation button after selecting text",
-              {374, y + 50, 709, y + 74}, prefs_.selection_bubble);
+        label(L"再按一次回填热键可取消。", L"Press the replace shortcut again to cancel.", {38, y + 50, 340, y + 74});
+        check(SelectionBubbleId, L"划词后显示动作条", L"Selection action bar",
+              {348, y + 50, 560, y + 74}, prefs_.selection_bubble);
+        button(CustomizeSelectionActionsId, L"自定义动作…", L"Customize…", {566, y + 50, 708, y + 74});
         build_recognition_test_status();
     } else {
         build_translation_form(service, key);
@@ -657,6 +659,9 @@ void Settings::command(int id, WORD notice, HWND control) {
         if (id == SelectionBubbleId) {
             prefs_.selection_bubble = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
             PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
+        } else if (id == CustomizeSelectionActionsId) {
+            if (edit_selection_actions(hwnd_, prefs_)) prefs_.save();
+            return;
         } else if (id == ClipboardPathsId) {
             prefs_.adaptive_image_clipboard = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
             PostMessageW(host_, clipboard_preference_changed, 0, 0);

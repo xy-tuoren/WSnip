@@ -198,6 +198,7 @@ set(wsnip_settings_sources
     src/win/formula_settings.cpp
     src/win/model_picker.cpp
     src/win/ocr_service_settings.cpp
+    src/win/selection_action_settings.cpp
     src/win/settings.cpp
     src/win/settings_canvas_shortcuts.cpp
     src/win/settings_controls.cpp

@@ -1,8 +1,13 @@
 #pragma once
 
+#include "core/selection_action_bar.hpp"
 #include "win/preferences.hpp"
 
+#include <optional>
+#include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 namespace wsnip::win {
 
@@ -13,8 +18,13 @@ inline constexpr UINT_PTR selection_bubble_probe_timer = 87;
 
 class SelectionBubble {
 public:
-    enum Action : UINT { Translate = 1, Settings, Disable };
-    struct Source { HWND window{}; Point anchor{}; std::wstring text; };
+    enum Action : UINT { Translate = 1, Settings = 2, Disable = 3, Customize = 4, FirstSlot = 100 };
+    struct Source {
+        HWND window{};
+        Point anchor{};
+        std::wstring text;
+        SelectionResolvedAction action{ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0};
+    };
 
     ~SelectionBubble();
     bool enable(HWND host, bool enabled);
@@ -22,32 +32,54 @@ public:
     void probe(bool suppressed);
     void finish(bool suppressed, const Preferences& prefs);
     bool owns(HWND window) const { return window && window == window_; }
-    std::optional<Source> take();
+    std::optional<Source> take(WPARAM action_id = Translate);
     void dismiss();
+
+    static std::optional<SelectionLocalPath> revalidate_local_path(std::wstring_view raw_path);
 
 private:
     struct Gesture { HWND window{}; POINT position{}; RECT bounds{}; ULONGLONG time{}; };
+    struct SlotGeometry {
+        Rect frame;
+        int total_width{};
+        int total_height{};
+        std::vector<Rect> slots;
+        std::vector<int> divider_xs;
+    };
+
     static LRESULT CALLBACK mouse_hook(int, WPARAM, LPARAM);
     static void CALLBACK foreground_hook(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK button_message(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    SlotGeometry layout_bar(int dpi) const;
     void show(const Preferences& prefs);
-    void menu(POINT position);
-    void draw_badge(const DRAWITEMSTRUCT& button);
+    void menu(POINT position, int clicked_slot = -1);
+    void paint_bar(HDC dc);
+    void draw_slot(const DRAWITEMSTRUCT& button);
     bool schedule_hide(UINT delay);
+    bool single_circle_mode() const;
 
     static SelectionBubble* listener_;
     HWND host_{}, window_{}, tooltip_{}, source_{}, focus_{};
+    std::vector<HWND> slot_buttons_;
     HHOOK mouse_{};
     HWINEVENTHOOK foreground_{};
     Graphics graphics_;
     ComPtr<ID2D1DCRenderTarget> renderer_;
     Appearance appearance_{};
+    SurfaceStyle surface_style_{SurfaceStyle::Classic};
+    SelectionSearchEngine search_engine_{SelectionSearchEngine::Bing};
+    int dpi_{96};
     ULONGLONG hide_deadline_{};
     std::optional<Gesture> down_, click_, queued_;
     Point anchor_{};
     std::wstring pending_;
     std::wstring result_;
+    std::optional<SelectionLocalPath> result_path_;
+    std::vector<SelectionResolvedAction> actions_;
+    std::vector<int> divider_xs_;
+    WPARAM deferred_action_{Translate};
+    int hovered_slot_{-1};
     bool disregard_result_{}, menu_open_{}, hovered_{}, chinese_{};
     std::jthread worker_;
 };

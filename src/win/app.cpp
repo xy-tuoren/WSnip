@@ -19,10 +19,13 @@
 #include "win/recording_process.hpp"
 #include "win/recording_status.hpp"
 #include "win/recording_thumbnail.hpp"
+#include "win/selection_action_settings.hpp"
 #include "win/selection_bubble.hpp"
 #include "win/settings.hpp"
 #include "win/shelf.hpp"
 #include "win/shelf_edge.hpp"
+#include "win/shelf_items.hpp"
+#include "win/speech_playback.hpp"
 #include "win/text_note.hpp"
 #include "win/translation_direction.hpp"
 #include "win/translate_window.hpp"
@@ -152,7 +155,8 @@ private:
     void end_countdown(bool capture);
     void paint_countdown(HWND window);
     void open_settings(int tab = -1, bool above_results = false);
-    void open_translation(std::optional<SelectionBubble::Source> selection = {});
+    void open_translation(std::optional<SelectionBubble::Source> selection = {}, TextTask task = TextTask::Translate);
+    void execute_selection_action(SelectionBubble::Source selection);
     bool suppress_selection_bubble() const;
     void sync_selection_bubble();
     void toggle_shelf();
@@ -221,6 +225,7 @@ private:
     std::string last_capture_app_key_;
     InputTranslation input_translation_;
     SelectionBubble selection_bubble_;
+    SpeechPlayback bubble_speech_;
     std::unique_ptr<TranslateWindow> translate_;
 
     void record_reverse_source(std::string_view app_key, std::string_view language_code) {
@@ -394,12 +399,18 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         last_region_ = {};
         shelf_edge_.display_changed();
         break;
+    case selection_speech_event:
+        if (bubble_speech_.receive_events() != SpeechEnd::Pending) bubble_speech_.stop();
+        return 0;
     case selection_bubble_pointer: selection_bubble_.pointer(wp, lp, suppress_selection_bubble()); return 0;
     case selection_bubble_ready: selection_bubble_.finish(suppress_selection_bubble(), prefs_); return 0;
     case selection_bubble_action:
         if (!selection_bubble_.owns(reinterpret_cast<HWND>(lp)) || suppress_selection_bubble()) return 0;
-        if (wp == SelectionBubble::Translate) {
-            if (auto selection = selection_bubble_.take()) open_translation(std::move(selection));
+        if (wp == SelectionBubble::Translate || wp >= SelectionBubble::FirstSlot) {
+            if (auto selection = selection_bubble_.take(wp)) execute_selection_action(std::move(*selection));
+        } else if (wp == SelectionBubble::Customize) {
+            selection_bubble_.dismiss();
+            if (edit_selection_actions(host_, prefs_)) prefs_.save();
         } else if (wp == SelectionBubble::Settings) {
             selection_bubble_.dismiss();
             open_settings(2);
@@ -516,6 +527,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         refresh(translate_);
         refresh(shelf_);
         refresh(collage_);
+        if (history_preview_) history_preview_->refresh_appearance();
         quick_preview_.refresh_appearance();
         return 0;
     }
@@ -547,6 +559,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_DESTROY:
+        bubble_speech_.stop();
         shelf_edge_.enable(nullptr, false);
         selection_bubble_.enable(nullptr, false);
         input_translation_.cancel();
@@ -643,6 +656,14 @@ void App::preview_history(const std::vector<CaptureEntry>& entries, size_t index
     if (!history_preview_) history_preview_ = std::make_unique<HistoryPreview>(host_, history_, clipboard_, prefs_,
         [this](std::shared_ptr<const Image> image, Point where, bool alternate) {
             return open_ocr(std::move(image), where, alternate, OcrMode::Text, 0);
+        },
+        [this](std::shared_ptr<const Image> image, Point where) {
+            return add_pin(std::move(image), {}, std::nullopt, Pin::CenterOnMonitor{where, 0});
+        },
+        [this](std::shared_ptr<const Image> image, Point where) {
+            if (!add_pin(std::move(image), {}, std::nullopt, Pin::CenterOnMonitor{where, 0})) return false;
+            edit_pin(pins_.back()->window(), false);
+            return true;
         });
     if (!history_preview_->present(entries, index)) {
         history_preview_.reset();
@@ -866,7 +887,8 @@ void App::open_shelf(bool activate) {
         [this](std::vector<CollageSource> sources) { return open_collage(std::move(sources)); },
         [this](std::shared_ptr<const Image> image, Point where, bool alternate) {
             return open_ocr(std::move(image), where, alternate, OcrMode::Text, 0);
-        });
+        },
+        [this](std::vector<CaptureEntry> entries, size_t index) { preview_history(entries, index); });
     if (!shelf_->open(activate, shelf_trigger_ == ShelfTrigger::Always)) {
         shelf_.reset();
         if (activate) report(L"无法打开暂存架。", L"Couldn't open the capture shelf.");
@@ -934,7 +956,7 @@ void App::sync_selection_bubble() {
     }
 }
 
-void App::open_translation(std::optional<SelectionBubble::Source> selection) {
+void App::open_translation(std::optional<SelectionBubble::Source> selection, TextTask task) {
     if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return;
     const auto anchor = selection ? selection->anchor : screen_cursor();
     if (translate_) {
@@ -944,8 +966,98 @@ void App::open_translation(std::optional<SelectionBubble::Source> selection) {
     auto window = std::make_unique<TranslateWindow>(host_, prefs_, &translation_history_,
         [this](std::string_view app_key, std::string_view code) { record_reverse_source(app_key, code); });
     const auto source = selection ? selection->window : GetForegroundWindow();
-    if (window->open(source, anchor, selection ? std::move(selection->text) : std::wstring{})) translate_ = std::move(window);
+    if (window->open(source, anchor, selection ? std::move(selection->text) : std::wstring{}, task)) translate_ = std::move(window);
     else report(L"无法打开翻译窗口。", L"Couldn't open text translation.");
+}
+
+void App::execute_selection_action(SelectionBubble::Source selection) {
+    const auto& action = selection.action;
+    const auto anchor = selection.anchor;
+    const int dpi = monitor_dpi(anchor);
+    const auto pin_card = [&](Image card, std::optional<int> source_dpi) {
+        if (card.empty()) return false;
+        const int offset = dip(22 * static_cast<int>(pins_.size() % 6), dpi);
+        return add_pin(std::move(card), {}, source_dpi, Pin::CenterOnMonitor{anchor, offset});
+    };
+
+    switch (action.kind) {
+    case ResolvedActionKind::OpenUrl: {
+        const auto url = detect_selection_url(action.payload);
+        if (!url.empty()) ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    case ResolvedActionKind::OpenFile:
+    case ResolvedActionKind::OpenDirectory: {
+        const auto verified = SelectionBubble::revalidate_local_path(action.payload);
+        if (!verified || verified->is_executable_or_restricted) {
+            notice(L"路径已失效或受限，未直接打开。", L"Path unavailable or restricted.", anchor);
+            return;
+        }
+        ShellExecuteW(nullptr, L"open", verified->path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    case ResolvedActionKind::RevealInExplorer: {
+        const auto verified = SelectionBubble::revalidate_local_path(action.payload);
+        if (!verified) {
+            notice(L"本地路径已不存在。", L"Local path no longer exists.", anchor);
+            return;
+        }
+        const std::wstring params = L"/select,\"" + verified->path + L"\"";
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    case ResolvedActionKind::PinImageFile: {
+        const auto verified = SelectionBubble::revalidate_local_path(action.payload);
+        if (!verified || !verified->is_image) {
+            notice(L"图片文件已不可用。", L"Image file is no longer available.", anchor);
+            return;
+        }
+        auto img = load_image(verified->path);
+        if (!pin_card(std::move(img), std::nullopt))
+            notice(L"无法加载该图片。", L"Couldn't load the image.", anchor);
+        return;
+    }
+    case ResolvedActionKind::PinColor:
+        pin_card(render_color_card(action.color, dpi), dpi);
+        return;
+    case ResolvedActionKind::Standard:
+        break;
+    }
+
+    switch (action.standard) {
+    case SelectionActionKind::Translate:
+        open_translation(std::move(selection), TextTask::Translate);
+        break;
+    case SelectionActionKind::Polish:
+        open_translation(std::move(selection), TextTask::Polish);
+        break;
+    case SelectionActionKind::Explain:
+        open_translation(std::move(selection), TextTask::Explain);
+        break;
+    case SelectionActionKind::Copy:
+        if (copy_text(host_, selection.text))
+            notice(L"已复制选中文字。", L"Copied selected text.", anchor);
+        break;
+    case SelectionActionKind::Search: {
+        const auto url = selection_search_url(prefs_.selection_search_engine, selection.text);
+        if (!url.empty()) ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        break;
+    }
+    case SelectionActionKind::Pin:
+        pin_card(render_text_note(selection.text, prefs_.chinese(), dpi), dpi);
+        break;
+    case SelectionActionKind::Speak: {
+        bubble_speech_.stop();
+        const auto started = bubble_speech_.start(host_, selection_speech_event, selection.text);
+        if (started == SpeechStart::Started) notice(L"正在朗读…", L"Reading aloud…", anchor);
+        else if (started == SpeechStart::NoVoice) notice(L"未找到可用的系统语音。", L"No system voice available.", anchor);
+        else notice(L"无法开始朗读。", L"Couldn't start reading aloud.", anchor);
+        break;
+    }
+    default:
+        open_translation(std::move(selection), TextTask::Translate);
+        break;
+    }
 }
 
 void App::open_settings(int tab, bool above_results) {

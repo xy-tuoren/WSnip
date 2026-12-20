@@ -168,13 +168,29 @@ void CollageViewer::paint() {
             uploaded_size_ = size;
         }
     }
+    const auto theme = UiTheme::load(prefs_->appearance, prefs_->surface_style);
+    const float scale = dpi_ / 96.0f;
     target.BeginDraw();
-    target.Clear(palette_.panel);
+    target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    target.Clear(theme.canvas_bg);
+    Painter painter(target, *graphics_);
+    const auto stage = view_.stage();
+    if (!stage.empty() && !theme.contrast) {
+        painter.fill(stage, theme.dark ? color(0xff0b0d11) : color(0xffe9edf4));
+    }
     if (surface_.bitmap && !destination.empty()) {
-        target.PushAxisAlignedClip(box(view_.stage()), D2D1_ANTIALIAS_MODE_ALIASED);
+        target.PushAxisAlignedClip(box(stage), D2D1_ANTIALIAS_MODE_ALIASED);
         target.DrawBitmap(surface_.bitmap.Get(), box(destination), 1.0f, view_.scale() >= 1
             ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         target.PopAxisAlignedClip();
+        const auto percent = std::lround(view_.scale() * 100);
+        if (percent > 0 && !stage.empty()) {
+            const std::wstring hud = std::to_wstring(percent) + L"%";
+            const int hud_w = dip(56, dpi_), hud_h = dip(26, dpi_), pad = dip(10, dpi_);
+            const Rect pill{stage.right - pad - hud_w, stage.top + pad, stage.right - pad, stage.top + pad + hud_h};
+            paint_porcelain_panel(painter, pill, hud_h * 0.5f, theme, scale, true);
+            painter.centered(pill, hud, 12.0f * scale, theme.ink_primary, true);
+        }
     }
     if (FAILED(target.EndDraw())) surface_.reset();
 }

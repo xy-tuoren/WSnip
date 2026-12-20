@@ -19,9 +19,10 @@ public:
     using Pin = std::function<void(std::shared_ptr<const Image>, int source_dpi)>;
     using Recognize = std::function<bool(std::shared_ptr<const Image>, Point, bool)>;
     using OpenCollage = std::function<bool(std::vector<CollageSource>)>;
+    using PreviewCapture = std::function<void(std::vector<CaptureEntry>, size_t)>;
 
     Shelf(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, const Preferences& prefs,
-          Pin pin, OpenCollage collage, Recognize recognize);
+          Pin pin, OpenCollage collage, Recognize recognize, PreviewCapture preview = {});
     ~Shelf();
     bool open(bool activate, bool persistent);
     void set_persistent(bool persistent);
@@ -39,12 +40,16 @@ private:
     using Item = std::variant<CaptureEntry, ShelfAttachment>;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK drop_target(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    static LRESULT CALLBACK button_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     bool controls();
     void layout();
     void refresh();
     void fonts();
     void appearance();
+    void draw_button(const DRAWITEMSTRUCT& item);
+    LRESULT custom_draw_list(NMLVCUSTOMDRAW& draw);
+    void preview_selected();
     void update_selection();
     const Item* selected_item() const;
     void command(Button button);
@@ -66,10 +71,14 @@ private:
     Pin pin_;
     OpenCollage collage_;
     Recognize recognize_;
+    PreviewCapture preview_;
     HWND window_{};
     HWND list_{};
     HWND status_{};
     std::array<HWND, Close - Add + 1> buttons_{};
+    HWND hovered_button_{};
+    Graphics graphics_;
+    ComPtr<ID2D1DCRenderTarget> button_target_;
     HIMAGELIST images_{};
     HFONT font_{};
     HBRUSH panel_{};

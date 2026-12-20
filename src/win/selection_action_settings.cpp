@@ -1,0 +1,393 @@
+#include "win/selection_action_settings.hpp"
+
+#include "win/screen.hpp"
+#include "win/selection_view.hpp"
+#include "win/ui_theme.hpp"
+
+#include <commctrl.h>
+
+#include <algorithm>
+#include <array>
+#include <utility>
+#include <vector>
+
+namespace wsnip::win {
+namespace {
+
+constexpr auto dialog_class = L"WSnip.SelectionActionSettings";
+constexpr int list_id = 101;
+constexpr int move_up_id = 102;
+constexpr int move_down_id = 103;
+constexpr int reset_id = 104;
+constexpr int engine_id = 105;
+
+struct ActionRow {
+    SelectionActionKind kind;
+    bool enabled{};
+};
+
+struct ActionDialogState {
+    explicit ActionDialogState(Preferences& p) : prefs(p) {}
+    Preferences& prefs;
+    HWND window{};
+    HWND list{};
+    HWND move_up{};
+    HWND move_down{};
+    HWND reset{};
+    HWND engine_label{};
+    HWND engine{};
+    HWND hint{};
+    HWND ok{};
+    HWND cancel{};
+    HFONT font{};
+    HBRUSH bg_brush{};
+    COLORREF bg_color{};
+    COLORREF ink_color{};
+    bool custom_theme{};
+    bool populating{};
+    bool done{};
+    bool accepted{};
+    int dpi{96};
+    std::vector<ActionRow> rows;
+    SelectionSearchEngine chosen_engine{SelectionSearchEngine::Bing};
+
+    ~ActionDialogState() {
+        if (font) DeleteObject(font);
+        if (bg_brush) DeleteObject(bg_brush);
+    }
+
+    int u(int v) const { return dip(v, dpi); }
+
+    void load_from(std::span<const SelectionActionKind> enabled, SelectionSearchEngine eng) {
+        rows.clear();
+        const auto ordered = full_selection_action_order(enabled);
+        for (const auto kind : ordered) {
+            const bool is_on = std::ranges::find(enabled, kind) != enabled.end();
+            rows.push_back({kind, is_on});
+        }
+        chosen_engine = eng;
+    }
+
+    void sync_list(int select_index = -1) {
+        populating = true;
+        ListView_DeleteAllItems(list);
+        const bool zh = prefs.chinese();
+        for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+            auto text = selection_action_title(rows[static_cast<size_t>(i)].kind, zh);
+            if (selection_action_is_context_only(rows[static_cast<size_t>(i)].kind)) {
+                text += zh ? L"（匹配时自动出现）" : L" (shown on match)";
+            }
+            LVITEMW item{};
+            item.mask = LVIF_TEXT;
+            item.iItem = i;
+            item.pszText = text.data();
+            ListView_InsertItem(list, &item);
+            ListView_SetCheckState(list, i, rows[static_cast<size_t>(i)].enabled ? TRUE : FALSE);
+        }
+        if (select_index >= 0 && select_index < static_cast<int>(rows.size())) {
+            ListView_SetItemState(list, select_index, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_EnsureVisible(list, select_index, FALSE);
+        }
+        populating = false;
+        update_buttons();
+    }
+
+    int selected_row() const {
+        return ListView_GetNextItem(list, -1, LVNI_SELECTED);
+    }
+
+    void update_buttons() const {
+        const int sel = selected_row();
+        EnableWindow(move_up, sel > 0);
+        EnableWindow(move_down, sel >= 0 && sel + 1 < static_cast<int>(rows.size()));
+    }
+
+    void move_selected(int delta) {
+        const int sel = selected_row();
+        const int target = sel + delta;
+        if (sel < 0 || target < 0 || target >= static_cast<int>(rows.size())) return;
+        std::swap(rows[static_cast<size_t>(sel)], rows[static_cast<size_t>(target)]);
+        sync_list(target);
+        SetFocus(list);
+    }
+
+    bool any_enabled() const {
+        return std::ranges::any_of(rows, [](const ActionRow& row) { return row.enabled; });
+    }
+
+    void save_and_close() {
+        std::vector<SelectionActionKind> enabled;
+        for (const auto& row : rows) {
+            if (row.enabled) enabled.push_back(row.kind);
+        }
+        if (enabled.empty()) enabled = default_selection_actions();
+        prefs.selection_actions = sanitize_selection_actions(enabled);
+        const auto sel = static_cast<int>(SendMessageW(engine, CB_GETCURSEL, 0, 0));
+        if (sel >= 0 && sel < static_cast<int>(SelectionSearchEngine::Count)) {
+            prefs.selection_search_engine = static_cast<SelectionSearchEngine>(sel);
+        }
+        accepted = true;
+        done = true;
+        DestroyWindow(window);
+    }
+
+    void apply_theme() {
+        apply_window_chrome(window, prefs.appearance, prefs.surface_style, SurfaceRole::Window);
+        const auto theme = UiTheme::load(prefs.appearance, prefs.surface_style);
+        custom_theme = !theme.contrast;
+        if (bg_brush) { DeleteObject(bg_brush); bg_brush = nullptr; }
+        if (custom_theme) {
+            bg_color = to_colorref(theme.canvas_bg);
+            ink_color = to_colorref(theme.ink_primary);
+            bg_brush = CreateSolidBrush(bg_color);
+            const COLORREF list_bg = to_colorref(theme.card_bg);
+            ListView_SetBkColor(list, list_bg);
+            ListView_SetTextBkColor(list, list_bg);
+            ListView_SetTextColor(list, ink_color);
+        } else {
+            ListView_SetBkColor(list, GetSysColor(COLOR_WINDOW));
+            ListView_SetTextBkColor(list, GetSysColor(COLOR_WINDOW));
+            ListView_SetTextColor(list, GetSysColor(COLOR_WINDOWTEXT));
+        }
+        InvalidateRect(window, nullptr, TRUE);
+    }
+};
+
+LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        auto* state = static_cast<ActionDialogState*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        state->window = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
+    }
+    auto* state = reinterpret_cast<ActionDialogState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!state) return DefWindowProcW(hwnd, msg, wp, lp);
+
+    switch (msg) {
+    case WM_CTLCOLORDLG:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+        if (state->custom_theme && state->bg_brush) {
+            const auto dc = reinterpret_cast<HDC>(wp);
+            SetTextColor(dc, state->ink_color);
+            SetBkColor(dc, state->bg_color);
+            return reinterpret_cast<INT_PTR>(state->bg_brush);
+        }
+        break;
+    case WM_ERASEBKGND:
+        if (state->custom_theme && state->bg_brush) {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            FillRect(reinterpret_cast<HDC>(wp), &rc, state->bg_brush);
+            return 1;
+        }
+        break;
+    case WM_NOTIFY: {
+        const auto* hdr = reinterpret_cast<const NMHDR*>(lp);
+        if (hdr && hdr->idFrom == list_id && hdr->code == LVN_ITEMCHANGED) {
+            const auto* change = reinterpret_cast<const NMLISTVIEW*>(lp);
+            if (!state->populating && change->iItem >= 0 && change->iItem < static_cast<int>(state->rows.size())) {
+                const UINT old_state = (change->uOldState & LVIS_STATEIMAGEMASK) >> 12;
+                const UINT new_state = (change->uNewState & LVIS_STATEIMAGEMASK) >> 12;
+                if (old_state != new_state && (new_state == 1 || new_state == 2)) {
+                    const bool want = new_state == 2;
+                    state->rows[static_cast<size_t>(change->iItem)].enabled = want;
+                    if (!want && !state->any_enabled()) {
+                        // Always keep at least one action enabled.
+                        state->rows[static_cast<size_t>(change->iItem)].enabled = true;
+                        state->populating = true;
+                        ListView_SetCheckState(state->list, change->iItem, TRUE);
+                        state->populating = false;
+                    }
+                }
+            }
+            state->update_buttons();
+        }
+        break;
+    }
+    case WM_COMMAND: {
+        const int id = LOWORD(wp);
+        const int code = HIWORD(wp);
+        if (code == BN_CLICKED) {
+            if (id == move_up_id) { state->move_selected(-1); return 0; }
+            if (id == move_down_id) { state->move_selected(1); return 0; }
+            if (id == reset_id) {
+                state->load_from(default_selection_actions(), SelectionSearchEngine::Bing);
+                state->sync_list(0);
+                SendMessageW(state->engine, CB_SETCURSEL, static_cast<WPARAM>(SelectionSearchEngine::Bing), 0);
+                return 0;
+            }
+            if (id == IDOK) { state->save_and_close(); return 0; }
+            if (id == IDCANCEL) { state->done = true; DestroyWindow(hwnd); return 0; }
+        }
+        break;
+    }
+    case WM_CLOSE:
+        state->done = true;
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_NCDESTROY:
+        state->window = nullptr;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+} // namespace
+
+std::wstring selection_action_title(SelectionActionKind kind, bool chinese) {
+    switch (kind) {
+    case SelectionActionKind::OpenLink: return chinese ? L"打开链接" : L"Open link";
+    case SelectionActionKind::OpenPath: return chinese ? L"打开路径" : L"Open path";
+    case SelectionActionKind::Translate: return chinese ? L"翻译" : L"Translate";
+    case SelectionActionKind::Copy: return chinese ? L"复制" : L"Copy";
+    case SelectionActionKind::Search: return chinese ? L"搜索" : L"Search";
+    case SelectionActionKind::Pin: return chinese ? L"贴图" : L"Pin";
+    case SelectionActionKind::Polish: return chinese ? L"润色" : L"Polish";
+    case SelectionActionKind::Explain: return chinese ? L"解释" : L"Explain";
+    case SelectionActionKind::Speak: return chinese ? L"朗读" : L"Read aloud";
+    default: return {};
+    }
+}
+
+std::wstring selection_search_engine_title(SelectionSearchEngine engine, bool chinese) {
+    switch (engine) {
+    case SelectionSearchEngine::Bing: return L"Bing";
+    case SelectionSearchEngine::Google: return L"Google";
+    case SelectionSearchEngine::Baidu: return chinese ? L"百度" : L"Baidu";
+    default: return L"Bing";
+    }
+}
+
+std::wstring resolved_action_title(const SelectionResolvedAction& action, bool chinese) {
+    switch (action.kind) {
+    case ResolvedActionKind::OpenUrl: return chinese ? L"打开链接" : L"Open link";
+    case ResolvedActionKind::OpenFile: return chinese ? L"打开文件" : L"Open file";
+    case ResolvedActionKind::OpenDirectory: return chinese ? L"打开文件夹" : L"Open folder";
+    case ResolvedActionKind::RevealInExplorer: return chinese ? L"在资源管理器中显示" : L"Reveal in Explorer";
+    case ResolvedActionKind::PinImageFile: return chinese ? L"贴图预览" : L"Pin image";
+    case ResolvedActionKind::PinColor: return chinese ? L"贴色卡" : L"Pin color card";
+    case ResolvedActionKind::Standard: return selection_action_title(action.standard, chinese);
+    }
+    return {};
+}
+
+bool edit_selection_actions(HWND owner, Preferences& prefs) {
+    const auto instance = GetModuleHandleW(nullptr);
+    WNDCLASSW cls{};
+    cls.hInstance = instance;
+    cls.lpfnWndProc = dialog_proc;
+    cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    cls.lpszClassName = dialog_class;
+    if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+
+    ActionDialogState state{prefs};
+    state.load_from(prefs.selection_actions, prefs.selection_search_engine);
+
+    const Point anchor = [&] {
+        RECT r{};
+        if (owner && GetWindowRect(owner, &r)) return Point{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+        return screen_cursor();
+    }();
+    state.dpi = monitor_dpi(anchor);
+    const auto u = [&](int v) { return dip(v, state.dpi); };
+
+    const int client_w = u(420);
+    const int client_h = u(356);
+    RECT window_rc{0, 0, client_w, client_h};
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    const DWORD ex_style = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+    AdjustWindowRectExForDpi(&window_rc, style, FALSE, ex_style, static_cast<UINT>(state.dpi));
+    const int total_w = window_rc.right - window_rc.left;
+    const int total_h = window_rc.bottom - window_rc.top;
+    const auto area = work_area(anchor);
+    const int x = std::clamp(anchor.x - total_w / 2, area.left, std::max(area.left, area.right - total_w));
+    const int y = std::clamp(anchor.y - total_h / 2, area.top, std::max(area.top, area.bottom - total_h));
+
+    const bool zh = prefs.chinese();
+    HWND hwnd = CreateWindowExW(ex_style, dialog_class,
+        prefs.label(L"自定义划词动作", L"Customize selection actions"),
+        style, x, y, total_w, total_h, owner, nullptr, instance, &state);
+    if (!hwnd) return false;
+
+    state.font = CreateFontW(-u(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    const auto make = [&](const wchar_t* cls_name, const wchar_t* text, int cx, int cy, int cw, int ch,
+                          DWORD child_style, int id = 0) {
+        HWND ctrl = CreateWindowExW(0, cls_name, text, WS_CHILD | WS_VISIBLE | child_style,
+            cx, cy, cw, ch, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
+        if (ctrl && state.font) SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(state.font), FALSE);
+        return ctrl;
+    };
+
+    const int pad = u(16);
+    const int list_w = u(286);
+    const int list_h = u(224);
+    state.hint = make(L"STATIC",
+        prefs.label(L"勾选要显示的动作，并用右侧按钮调整顺序。", L"Check actions to show and reorder them with the buttons."),
+        pad, u(12), client_w - pad * 2, u(22), SS_LEFT | SS_CENTERIMAGE);
+
+    state.list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW,
+        prefs.label(L"划词动作列表", L"Selection actions"),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOCOLUMNHEADER,
+        pad, u(40), list_w, list_h, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(list_id)), instance, nullptr);
+    if (!state.list) { DestroyWindow(hwnd); return false; }
+    if (state.font) SendMessageW(state.list, WM_SETFONT, reinterpret_cast<WPARAM>(state.font), FALSE);
+    ListView_SetExtendedListViewStyle(state.list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+    LVCOLUMNW col{};
+    col.mask = LVCF_WIDTH;
+    col.cx = list_w - u(26);
+    ListView_InsertColumn(state.list, 0, &col);
+
+    const int btn_x = pad + list_w + u(10);
+    const int btn_w = client_w - btn_x - pad;
+    const int btn_h = u(28);
+    state.move_up = make(L"BUTTON", prefs.label(L"上移", L"Move up"), btn_x, u(40), btn_w, btn_h, WS_TABSTOP, move_up_id);
+    state.move_down = make(L"BUTTON", prefs.label(L"下移", L"Move down"), btn_x, u(76), btn_w, btn_h, WS_TABSTOP, move_down_id);
+    state.reset = make(L"BUTTON", prefs.label(L"恢复默认", L"Reset"), btn_x, u(124), btn_w, btn_h, WS_TABSTOP, reset_id);
+
+    const int engine_y = u(276);
+    state.engine_label = make(L"STATIC", prefs.label(L"搜索使用引擎", L"Search engine"),
+                              pad, engine_y, u(110), u(26), SS_LEFT | SS_CENTERIMAGE);
+    state.engine = make(WC_COMBOBOXW, L"", pad + u(114), engine_y, u(172), u(120),
+                        CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, engine_id);
+    for (int i = 0; i < static_cast<int>(SelectionSearchEngine::Count); ++i) {
+        const auto title = selection_search_engine_title(static_cast<SelectionSearchEngine>(i), zh);
+        SendMessageW(state.engine, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str()));
+    }
+    SendMessageW(state.engine, CB_SETCURSEL, static_cast<WPARAM>(state.chosen_engine), 0);
+
+    const int footer_y = client_h - u(42);
+    const int ok_w = u(82);
+    state.ok = make(L"BUTTON", prefs.label(L"保存", L"Save"), client_w - pad - ok_w * 2 - u(8), footer_y, ok_w, btn_h,
+                    WS_TABSTOP | BS_DEFPUSHBUTTON, IDOK);
+    state.cancel = make(L"BUTTON", prefs.label(L"取消", L"Cancel"), client_w - pad - ok_w, footer_y, ok_w, btn_h,
+                        WS_TABSTOP, IDCANCEL);
+
+    state.apply_theme();
+    state.sync_list(0);
+
+    const bool owner_was_enabled = owner && IsWindowEnabled(owner);
+    if (owner_was_enabled) EnableWindow(owner, FALSE);
+    ShowWindow(hwnd, SW_SHOWNORMAL);
+    SetForegroundWindow(hwnd);
+    SetFocus(state.list);
+
+    MSG msg{};
+    BOOL ret{};
+    while (!state.done && (ret = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
+        if (state.window && IsDialogMessageW(state.window, &msg)) continue;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (ret == 0) PostQuitMessage(static_cast<int>(msg.wParam));
+    if (state.window) DestroyWindow(state.window);
+
+    if (owner_was_enabled && IsWindow(owner)) {
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+    }
+    return state.accepted;
+}
+
+} // namespace wsnip::win

@@ -172,6 +172,8 @@ void settings_presentation(bool chinese) {
                   "Show every setting action without clipping");
         }
     }
+    check(settings.open(2), "Open OCR and translation page");
+    check(GetDlgItem(window, CustomizeSelectionActionsId) != nullptr, "Expose the selection action bar customize button");
     check(settings.open(0), "Return to the general page");
     const auto surface = GetDlgItem(window, SurfaceStyleId);
     check(surface && SendMessageW(surface, CB_GETCOUNT, 0, 0) == 3 && SendMessageW(surface, CB_GETCURSEL, 0, 0) == 0,

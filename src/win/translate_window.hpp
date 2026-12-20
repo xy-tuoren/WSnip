@@ -20,7 +20,7 @@ public:
     using RecordSourceLanguage = std::function<void(std::string_view app_key, std::string_view language_code)>;
     TranslateWindow(HWND host, Preferences& prefs, TranslationHistory* history = nullptr, RecordSourceLanguage recorder = {});
     ~TranslateWindow();
-    bool open(HWND foreground, Point anchor, std::wstring expected_selection = {});
+    bool open(HWND foreground, Point anchor, std::wstring expected_selection = {}, TextTask initial_task = TextTask::Translate);
     bool route(MSG& message);
     HWND window() const { return window_; }
     void activate(std::optional<Point> anchor = {});
