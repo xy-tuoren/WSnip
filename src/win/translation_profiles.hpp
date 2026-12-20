@@ -62,5 +62,7 @@ void run_translation_requests(std::span<const NamedTranslationProfile> services,
 // A missing value is the only case that should fall back to the old single-service settings.
 std::optional<TranslationProfiles> load_translation_profiles();
 bool save_translation_profiles(const TranslationProfiles& profiles);
+std::optional<std::wstring> unready_default_service_reason(const TranslationProfiles& profiles, bool chinese,
+                                                           TextTask task = TextTask::Translate);
 
 } // namespace wsnip::win

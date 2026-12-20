@@ -1,5 +1,8 @@
 #include "win/translation_direction.hpp"
 
+#include <cctype>
+#include <filesystem>
+
 namespace wsnip::win {
 namespace {
 consteval int catalog_index(std::wstring_view tag) {
@@ -116,6 +119,44 @@ int automatic_block_translation_target(std::span<const std::wstring> blocks) {
 
 TextTranslationDirection TextTranslationDirection::swapped() const {
     return {target, source == target ? bilingual_target(target) : source};
+}
+
+int translation_language_index_for_code(std::string_view normalized_code) {
+    const auto code = normalize_language_code(normalized_code);
+    if (code.empty()) return -1;
+    if (code == "zh-Hans") return chinese;
+    if (code == "zh-Hant") return catalog_index(L"zh-TW");
+    if (code == "en") return english;
+    for (int i = 0; i < automatic_translation_target; ++i) {
+        if (normalize_language_code(translation_languages[i].codes.standard) == code) return i;
+    }
+    return -1;
+}
+
+std::string app_memory_key(HWND window) {
+    if (!window) return {};
+    DWORD pid{};
+    GetWindowThreadProcessId(window, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return {};
+    std::string key;
+    if (const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t buffer[MAX_PATH * 4]{};
+        DWORD size = static_cast<DWORD>(std::size(buffer));
+        if (QueryFullProcessImageNameW(process, 0, buffer, &size) && size > 0) {
+            const auto name = std::filesystem::path(std::wstring_view(buffer, size)).filename().native();
+            if (!name.empty()) {
+                const int bytes = WideCharToMultiByte(CP_UTF8, 0, name.data(), static_cast<int>(name.size()), nullptr, 0, nullptr, nullptr);
+                if (bytes > 0) {
+                    key.resize(static_cast<size_t>(bytes));
+                    WideCharToMultiByte(CP_UTF8, 0, name.data(), static_cast<int>(name.size()), key.data(), bytes, nullptr, nullptr);
+                    for (auto& ch : key) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                }
+            }
+        }
+        CloseHandle(process);
+    }
+    if (key.empty()) key = "pid:" + std::to_string(pid);
+    return key;
 }
 
 } // namespace wsnip::win

@@ -37,6 +37,10 @@ public:
     bool open_translation(Image image, Point anchor, std::optional<ScreenshotTranslationReview> seed = {});
     bool open_translation(std::shared_ptr<const Image> image, Point anchor, std::optional<ScreenshotTranslationReview> seed,
                           int source_dpi);
+    void set_reverse_language_recorder(std::string app_key, std::function<void(std::string_view, std::string_view)> recorder) {
+        source_app_key_ = std::move(app_key);
+        record_source_language_ = std::move(recorder);
+    }
     struct OriginalImage { std::shared_ptr<const Image> pixels; Point anchor; int dpi; };
     std::optional<OriginalImage> original_image() const;
     void show_review();
@@ -239,6 +243,8 @@ private:
     bool review_when_ready_{};
     bool reviewing_{};
     bool closing_{};
+    std::string source_app_key_;
+    std::function<void(std::string_view, std::string_view)> record_source_language_;
 };
 
 } // namespace wsnip::win

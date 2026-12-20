@@ -16,6 +16,10 @@ Rect Overlay::window_at(Point point) const {
 
 Rect Overlay::snap_at(Point point, bool verify) {
     if (!frozen_->bounds().contains(point)) return {};
+    if (snap_mode_ == AutoSnapMode::WindowsOnly && snap_layer_ == SnapLayer::Window) {
+        if (const auto* candidate = candidate_at(point)) return candidate->bounds;
+        return {};
+    }
     if (snap_layer_ == SnapLayer::Desktop) return frozen_->bounds();
     if (snap_layer_ == SnapLayer::Display) return intersect(frozen_->bounds(), local(monitor_bounds(global(point))));
     if (snap_layer_ == SnapLayer::Window) return window_at(point);
@@ -86,7 +90,7 @@ void Overlay::start_control_probe() {
     if (!control_dwell_ || GetTickCount64() < control_due_) return;
     const auto request = *control_dwell_;
     stop_control_dwell();
-    if (ended_ || !auto_snap_ || snap_layer_ != SnapLayer::Control || drag_ != Drag::None ||
+    if (ended_ || snap_mode_ != AutoSnapMode::WindowsAndControls || snap_layer_ != SnapLayer::Control || drag_ != Drag::None ||
         !selection_.empty() || request.point != global(cursor_)) return;
 
     DWORD process{};
@@ -97,7 +101,7 @@ void Overlay::start_control_probe() {
 
 void Overlay::complete_control_probe(WPARAM serial) {
     auto reply = control_probe_.take(serial);
-    if (!reply || ended_ || !auto_snap_ || snap_layer_ != SnapLayer::Control ||
+    if (!reply || ended_ || snap_mode_ != AutoSnapMode::WindowsAndControls || snap_layer_ != SnapLayer::Control ||
         !selection_.empty() || drag_ != Drag::None) return;
     control_reply_ = std::move(reply);
     update_snap(cursor_);
@@ -117,7 +121,10 @@ const wchar_t* Overlay::snap_layer_label() const {
 void Overlay::cycle_snap_layer(bool previous, Point point) {
     if (drag_ != Drag::None) return;
     constexpr int count = static_cast<int>(SnapLayer::Count);
-    const int next = (static_cast<int>(snap_layer_) + (previous ? count - 1 : 1)) % count;
+    int next = (static_cast<int>(snap_layer_) + (previous ? count - 1 : 1)) % count;
+    if (snap_mode_ == AutoSnapMode::WindowsOnly && static_cast<SnapLayer>(next) == SnapLayer::Control) {
+        next = (next + (previous ? count - 1 : 1)) % count;
+    }
     snap_layer_ = static_cast<SnapLayer>(next);
     reset_snap();
     cursor_ = point;
@@ -128,7 +135,7 @@ void Overlay::cycle_snap_layer(bool previous, Point point) {
 }
 
 void Overlay::update_snap(Point point, bool verify) {
-    const bool snapping = auto_snap_ && selection_.empty() && drag_ == Drag::None;
+    const bool snapping = auto_snap_active() && selection_.empty() && drag_ == Drag::None;
     const auto next = snapping ? snap_at(point, verify) : Rect{};
     if (next == tentative_) return;
     const auto before = unite(tentative_, selection_label_bounds(tentative_, available_, dpi(), true));

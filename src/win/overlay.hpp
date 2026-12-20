@@ -56,6 +56,11 @@ public:
     ~Overlay();
     CaptureResult open_capture();
     bool open(Rect initial = {}, InlineEditor inline_editor = {});
+    void set_reverse_language_recorder(std::string fallback_app_key,
+                                       std::function<void(std::string_view, std::string_view)> recorder) {
+        fallback_app_key_ = std::move(fallback_app_key);
+        record_source_language_ = std::move(recorder);
+    }
     std::optional<SelectionResult> take_result() { return std::move(result_); }
     std::optional<AnnotationEdit> take_edit() { return std::move(edit_); }
     HWND window() const { return hwnd_; }
@@ -241,7 +246,11 @@ private:
     Rect tentative_;
     Rect available_;
     Point cursor_{};
-    bool auto_snap_{};
+    AutoSnapMode snap_mode_{AutoSnapMode::Off};
+    AutoSnapMode remembered_snap_mode_{AutoSnapMode::WindowsAndControls};
+    bool auto_snap_active() const { return snap_mode_ != AutoSnapMode::Off; }
+    std::string fallback_app_key_;
+    std::function<void(std::string_view, std::string_view)> record_source_language_;
     std::optional<bool> show_hints_;
     std::optional<bool> magnifier_override_;
     Rect inspection_screen_, magnifier_;

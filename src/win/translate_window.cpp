@@ -35,8 +35,9 @@ COLORREF rgb(D2D1_COLOR_F color) {
 }
 } // namespace
 
-TranslateWindow::TranslateWindow(HWND host, Preferences& prefs, TranslationHistory* history)
-    : host_(host), prefs_(prefs), history_(history), editor_font_(ResultWindowKind::TextTranslation) {}
+TranslateWindow::TranslateWindow(HWND host, Preferences& prefs, TranslationHistory* history, RecordSourceLanguage recorder)
+    : host_(host), prefs_(prefs), history_(history), record_source_language_(std::move(recorder)),
+      editor_font_(ResultWindowKind::TextTranslation) {}
 
 TranslateWindow::~TranslateWindow() {
     if (pin_.control() && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
@@ -57,9 +58,11 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     registration.lpfnWndProc = dispatch;
     registration.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     if (!RegisterClassW(&registration) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+    source_app_key_ = app_memory_key(foreground);
     dpi_ = monitor_dpi(anchor);
     const auto kind = ResultWindowKind::TextTranslation;
-    const auto invocation_point = !result_window_pinned(kind) ? std::optional{anchor} : std::nullopt;
+    const bool follow_cursor = prefs_.translate_window_position == TranslateWindowPosition::FollowCursor && !result_window_pinned(kind);
+    const auto invocation_point = follow_cursor ? std::optional{anchor} : std::nullopt;
     const auto frame = resolve_result_window_frame(work_area(anchor), dpi_, {865, 480 + task_row_height},
         {645, 300 + task_row_height + stacked_language_title}, load_result_window_frame(kind), invocation_point);
     if (frame.empty()) return false;

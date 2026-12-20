@@ -163,10 +163,17 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
 
 | 检查 | 当前结果 |
 | --- | --- |
-| 核心自动测试 | macOS ARM64 用 Clang 运行 `WSnipTextTaskTests` 及地址和未定义行为检查通过，覆盖三档风格、自动和手动语种、纠错说明与任务隔离。 |
-| Windows 构建和 CI | 本机用 LLVM-MinGW 交叉编译 x64 和 ARM64 Release 应用及测试目标通过。此次未运行 GitHub Actions 或 Windows CTest。 |
-| Windows 自动回归 | 已补充 `WSnipTranslationTests` 的历史去重，以及 `WSnipTextFormatTests` 的回环请求、流式切换、窄窗、96/144 DPI 和中英文控件名称检查。待 Windows 运行。 |
-| 交互实测 | 待 Windows 11 双架构核对方向键、朗读、历史恢复、并行与备用模型、混合 DPI、深色和高对比度。未向真实模型发送内容。 |
+| 核心自动测试 | macOS ARM64 用 Clang 运行 `WSnipTextTaskTests` 及地址和未定义行为检查通过，覆盖三档风格、自动和手动语种、纠错说明、任务隔离及「按上次译文反译」应用级记忆。 |
+| Windows 构建和 CI | 提交 `fac36da` 的 GitHub Actions [Windows 双架构构建](https://github.com/xy-tuoren/WSnip/actions/runs/50603274588)与[离线翻译构建](https://github.com/xy-tuoren/WSnip/actions/runs/50603274620)均通过（含 `WSnipTextTaskTests`、`WSnipTranslationTests` 与 `WSnipTextFormatTests`）。本轮同步（按上次译文反译、自动识别三档、译窗固定位置、隐藏托盘图标、MP4 转 GIF 60 秒限制、IME 候选窗定位与默认服务未就绪提示）待推送触发 CI 编译与测试。 |
+| 交互实测 | 待 Windows 11 双架构核对方向键、朗读、历史恢复、并行与备用模型、反向回填、三档吸附、混合 DPI、深色和高对比度。未向真实模型发送内容。 |
+
+## MSnip 1.5.1+ 持续同步记录
+
+- **Milestone 1（核心行为与基础设置同步）**：对照 MSnip `5f80677`、`006f718`、`df170c6`、`e553bbb`、`3552935`：
+  - 快捷回填目标语种新增「按上次译文反译」（`ReverseLanguageMemory` 按应用隔离 30 分钟 TTL、最多 16 应用、命中续期、同语种回退、短词过滤；文本翻译、原位截图翻译与双栏 OCR 翻译均记录原文语种，完成提示显示反译语种）。
+  - 自动识别升级为三档（关闭 / 仅窗口 / 窗口与控件；仅窗口模式不探测子控件且空白处不选整屏；截图内 `U` 键临时开关保留原档位；旧偏好 `autoSnap` 平滑迁移）。
+  - 文本翻译窗口新增「跟随光标 / 固定位置」独立位置选项；系统托盘新增「在系统托盘中显示」开关（隐藏后全局快捷键保持有效，再次启动或冷启动无参数自动打开设置）。
+  - MP4 转 GIF 导出增加按剪辑与倍速后输出时长计算的 60 秒上限保护；文字标注编辑框同步设置 IME 组合/候选窗位置以防第三方输入法候选栏被遮挡；默认翻译服务未启用或配置不全时给出具体原因提示。
 
 ## 便携版实测
 

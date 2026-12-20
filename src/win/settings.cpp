@@ -1,5 +1,6 @@
 #include "win/settings.hpp"
 #include "win/language_picker.hpp"
+#include "win/translation_direction.hpp"
 #include "win/filename_settings.hpp"
 #include "win/formula_settings.hpp"
 #include "win/messages.hpp"
@@ -355,12 +356,15 @@ void Settings::build(bool keep_draft) {
     TabCtrl_SetCurSel(tab_, selected_tab_);
     // Controls are siblings of the tab, ordered after it for dialog navigation.
     if (selected_tab_ == 0) {
-        label(L"外观模式", L"Appearance", {38, 109, 260, 137});
-        choice(AppearanceId, {287, 110, 535, 245}, {prefs_.label(L"跟随系统", L"System"), prefs_.label(L"明亮", L"Light"),
+        label(L"外观模式", L"Appearance", {38, 109, 195, 137});
+        choice(AppearanceId, {198, 110, 360, 245}, {prefs_.label(L"跟随系统", L"System"), prefs_.label(L"明亮", L"Light"),
                prefs_.label(L"暗黑", L"Dark")}, static_cast<int>(prefs_.appearance));
+        label(L"自动识别", L"Auto-detect", {383, 109, 515, 137});
+        choice(SnapId, {518, 110, 708, 245}, {prefs_.label(L"关闭", L"Off"), prefs_.label(L"仅窗口", L"Windows only"),
+               prefs_.label(L"窗口与控件", L"Windows & controls")}, static_cast<int>(prefs_.auto_snap_mode));
         label(L"界面语言", L"Language", {38, 146, 260, 174});
         choice(LanguageId, {287, 147, 535, 279}, {prefs_.label(L"跟随系统", L"System"), L"简体中文", L"English"}, static_cast<int>(prefs_.language));
-        check(SnapId, L"自动识别窗口", L"Snap to windows", {38, 189, 262, 217}, prefs_.auto_snap);
+        check(ShowTrayIconId, L"在系统托盘中显示", L"Show in system tray", {38, 189, 262, 217}, prefs_.show_tray_icon);
         check(HintsId, L"显示快捷键提示", L"Show shortcut hints", {287, 189, 515, 217}, prefs_.hints);
         check(LaunchId, L"登录时启动", L"Start at sign-in", {539, 189, 702, 217}, launches_at_sign_in());
         label(L"截图保存位置", L"Screenshot folder", {38, 223, 187, 251});
@@ -433,10 +437,14 @@ void Settings::build(bool keep_draft) {
             {prefs_.label(L"原位译文", L"In-place translation"), prefs_.label(L"双栏对照", L"Side-by-side review")},
             prefs_.screenshot_translation_review ? 1 : 0);
         label(L"按住 Alt 临时切换", L"Hold Alt to switch", {544, y, 708, y + 24});
-        label(L"快捷回填目标语言", L"Replace target language", {38, y + 25, 271, y + 49});
-        const auto target = child(WC_COMBOBOXW, L"", {287, y + 26, 535, y + 216},
+        label(L"快捷回填目标语言", L"Replace target language", {38, y + 25, 210, y + 49});
+        const auto target = child(WC_COMBOBOXW, L"", {215, y + 26, 448, y + 216},
                                   CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, InputTranslationTarget);
         initialize_language_combo(target, prefs_.chinese(), LanguageMenu::InputTarget, prefs_.input_translation_target, prefs_.input_translation_style);
+        label(L"译窗位置", L"Window position", {454, y + 25, 566, y + 49});
+        choice(TranslateWindowPositionId, {570, y + 26, 708, y + 150},
+               {prefs_.label(L"跟随光标", L"Follow cursor"), prefs_.label(L"固定位置", L"Fixed position")},
+               static_cast<int>(prefs_.translate_window_position));
         label(L"再按一次回填热键可取消。", L"Press the replace shortcut again to cancel.", {38, y + 50, 367, y + 74});
         check(SelectionBubbleId, L"划词后显示悬浮译标", L"Show a translation button after selecting text",
               {374, y + 50, 709, y + 74}, prefs_.selection_bubble);
@@ -499,10 +507,12 @@ void Settings::transfer_preferences(bool exporting) try {
         return;
     }
     const auto previous_appearance = prefs_.appearance;
+    const auto previous_tray = prefs_.show_tray_icon;
     const auto result = apply_settings_(std::move(draft));
     switch (result.outcome) {
     case ApplyPreferences::Saved:
         if (prefs_.appearance != previous_appearance) PostMessageW(host_, appearance_changed, 0, 0);
+        if (prefs_.show_tray_icon != previous_tray) PostMessageW(host_, tray_icon_preference_changed, 0, 0);
         PostMessageW(host_, capture_behavior_changed, TRUE, 0);
         PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
         PostMessageW(host_, clipboard_preference_changed, 0, 0);
@@ -577,9 +587,9 @@ void Settings::command(int id, WORD notice, HWND control) {
     if (id == InputTranslationTarget && (notice == CBN_SELCHANGE || notice == CBN_SELENDOK)) {
         if (!accept_language_notification(control, notice)) return;
         const auto selected = language_choice(control);
-        if (selected >= 0 && selected <= static_cast<LRESULT>(std::size(translation_languages))) {
+        if (selected >= 0 && selected <= reverse_last_translation_target) {
             prefs_.input_translation_target = static_cast<int>(selected);
-            prefs_.input_translation_style = language_style(control);
+            prefs_.input_translation_style = selected == reverse_last_translation_target ? std::wstring{} : std::wstring(language_style(control));
             prefs_.save();
         }
         return;
@@ -598,6 +608,12 @@ void Settings::command(int id, WORD notice, HWND control) {
                 MessageBoxW(hwnd_, prefs_.label(L"无法保存外观。", L"Couldn't save the appearance."), L"WSnip", MB_OK | MB_ICONWARNING);
             }
             return;
+        } else if (id == SnapId) {
+            if (selection <= static_cast<int>(AutoSnapMode::WindowsAndControls))
+                prefs_.auto_snap_mode = static_cast<AutoSnapMode>(selection);
+        } else if (id == TranslateWindowPositionId) {
+            if (selection <= static_cast<int>(TranslateWindowPosition::FixedPosition))
+                prefs_.translate_window_position = static_cast<TranslateWindowPosition>(selection);
         } else if (id == LanguageId) {
             prefs_.language = static_cast<Language>(selection);
             PostMessageW(hwnd_, WM_APP + 41, 0, 0);
@@ -630,9 +646,11 @@ void Settings::command(int id, WORD notice, HWND control) {
         } else if (id == ClipboardPathsId) {
             prefs_.adaptive_image_clipboard = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
             PostMessageW(host_, clipboard_preference_changed, 0, 0);
-        } else if (id == SnapId || id == HintsId || id == LaunchId || id == RecordingCursorId || id == SaveAt100PercentId) {
+        } else if (id == ShowTrayIconId) {
+            prefs_.show_tray_icon = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            PostMessageW(host_, tray_icon_preference_changed, 0, 0);
+        } else if (id == HintsId || id == LaunchId || id == RecordingCursorId || id == SaveAt100PercentId) {
             const bool checked = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            if (id == SnapId) prefs_.auto_snap = checked;
             if (id == HintsId) prefs_.hints = checked;
             if (id == RecordingCursorId) prefs_.recording_cursor = checked;
             if (id == SaveAt100PercentId) prefs_.save_at_100_percent = checked;

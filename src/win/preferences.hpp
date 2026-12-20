@@ -13,6 +13,8 @@
 namespace wsnip::win {
 
 enum class Language { System, Chinese, English };
+enum class AutoSnapMode { Off, WindowsOnly, WindowsAndControls };
+enum class TranslateWindowPosition { FollowCursor, FixedPosition };
 enum class OcrLanguage { Profile, Chinese, English };
 enum class FullscreenAction { Copy, Save, CopyAndSave };
 enum class QuickPreviewMode { Off, SavesAndDisplay, All };
@@ -47,7 +49,8 @@ inline constexpr int maximum_notification_tenths = 300;
 struct Preferences {
     Appearance appearance{Appearance::System};
     Language language{Language::System};
-    bool auto_snap{true};
+    AutoSnapMode auto_snap_mode{AutoSnapMode::WindowsAndControls};
+    bool show_tray_icon{true};
     bool hints{true};
     bool capture_history{true};
     int capture_history_limit{CaptureHistory::capacity};
@@ -66,8 +69,9 @@ struct Preferences {
     TranslationProfiles translation_profiles;
     bool screenshot_translation_review{};
     bool merge_translation_line_breaks{};
+    TranslateWindowPosition translate_window_position{TranslateWindowPosition::FollowCursor};
     int translation_target{}; // 0 = Auto, 1-based explicit language, stable in exported settings
-    int input_translation_target{};
+    int input_translation_target{}; // 0 = Auto, 1..N = explicit language, reverse_last_translation_target = Reverse last translation
     std::wstring translation_style, input_translation_style;
     bool selection_bubble{};
     ShelfTrigger shelf_trigger{ShelfTrigger::Manual};
@@ -91,6 +95,7 @@ struct Preferences {
     bool remember_recording_format(RecordingFormat value);
     int translation_target_choice() const;
     bool remember_translation_target(int picker_choice, std::wstring style = {});
+    bool auto_snap_enabled() const { return auto_snap_mode != AutoSnapMode::Off; }
     bool chinese() const;
     const wchar_t* label(const wchar_t* zh, const wchar_t* en) const { return chinese() ? zh : en; }
 };

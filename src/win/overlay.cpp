@@ -55,7 +55,9 @@ void shade_outside(Painter& pen, Rect full, Rect selection, D2D1_COLOR_F shade) 
 Overlay::Overlay(HWND host, Rect screen, std::vector<WindowCandidate> windows,
                  Preferences& preferences, bool pin_on_enter, std::optional<Output> start_action)
     : host_(host), screen_(screen), prefs_(preferences), start_action_(start_action), windows_(std::move(windows)),
-      palette_(Palette::load(preferences.appearance)), auto_snap_(preferences.auto_snap) {
+      palette_(Palette::load(preferences.appearance)), snap_mode_(preferences.auto_snap_mode),
+      remembered_snap_mode_(preferences.auto_snap_mode == AutoSnapMode::Off ? AutoSnapMode::WindowsAndControls : preferences.auto_snap_mode),
+      snap_layer_(preferences.auto_snap_mode == AutoSnapMode::WindowsOnly ? SnapLayer::Window : SnapLayer::Control) {
     tools_.pin_on_enter = pin_on_enter;
     if (regular_capture()) radius_percent_ = preferences.capture_radius_percent;
     for (auto& candidate : windows_) {
@@ -145,7 +147,7 @@ Rect Overlay::create_window(InlineEditor inline_editor) {
             const auto fit = aspect_fit_rect({0, 0, 2048, 2048}, size);
             proxy_ = scale_recording_frame(*frozen_, {fit.width(), fit.height()});
         }
-        auto_snap_ = false;
+        snap_mode_ = AutoSnapMode::Off;
     }
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -368,7 +370,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL:
         color_shift_pressed_.reset();
         if (tools_.in_place) return 0;
-        if (selection_.empty() && auto_snap_) {
+        if (selection_.empty() && auto_snap_active()) {
             cycle_snap_layer(GET_WHEEL_DELTA_WPARAM(wp) > 0, client_cursor(hwnd_));
         } else if (layout_.hit(client_cursor(hwnd_)) == Item::Radius) {
             const bool increase = GET_WHEEL_DELTA_WPARAM(wp) > 0;
@@ -586,7 +588,7 @@ void Overlay::announce_description() const {
                 L" Scroll while dragging to extend the crop. Page Up and Page Down browse, arrow keys move the crop, and Ctrl+arrows resize it.");
         else if (scrollable())
             description += prefs_.label(L"用方向键或翻页键浏览长图。", L" Use the arrow or Page Up and Page Down keys to browse the image.");
-        if (!embedded_ && !editing_pin_ && selection_.empty() && auto_snap_) {
+        if (!embedded_ && !editing_pin_ && selection_.empty() && auto_snap_active()) {
             description += prefs_.label(L" 吸附层级为", L" Snap layer is ");
             description += snap_layer_label();
         }
@@ -756,7 +758,7 @@ void Overlay::paint_tip(Painter& pen, Point cursor) {
             caption = prefs_.label(L"框选要识字的区域 · Esc 取消", L"Select the text region · Esc to cancel");
         else if (start_action_ == Output::Translate) caption = prefs_.label(L"框选要翻译的区域 · Esc 取消", L"Select a region to translate · Esc to cancel");
         else if (start_action_ == Output::Record) caption = prefs_.label(L"框选要录制的区域 · Esc 取消", L"Select a region to record · Esc to cancel");
-        else if (auto_snap_ && snap_layer_ == SnapLayer::Window)
+        else if (auto_snap_active() && snap_layer_ == SnapLayer::Window)
             caption = prefs_.label(L"Alt+单击截取独立窗口", L"Alt+click captures the isolated window");
         else caption = prefs_.label(L"拖动框选   ·   Esc 取消", L"Drag to select   ·   Esc to cancel");
         area = hint_anchor;
@@ -1081,11 +1083,11 @@ void Overlay::release(Point mouse) {
     }
     if (prior == Drag::MakeSelection && std::abs(p.x - anchor_.x) + std::abs(p.y - anchor_.y) < image_units(3)) {
         if (before_.empty() && select_caliper_region()) return;
-        if (before_.empty() && auto_snap_ && snap_layer_ == SnapLayer::Window && down(VK_MENU) && !start_action_) {
+        if (before_.empty() && auto_snap_active() && snap_layer_ == SnapLayer::Window && down(VK_MENU) && !start_action_) {
             start_isolated_window(p, false);
             return;
         }
-        if (auto_snap_) {
+        if (auto_snap_active()) {
             const auto* candidate = candidate_at(p);
             update_selection(snap_at(p, true));
             if (candidate && !selection_.empty() && (snap_layer_ == SnapLayer::Control || snap_layer_ == SnapLayer::Window) &&
@@ -1343,7 +1345,13 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
     if (action && !control && !alt && inspection_key(*action, shift, repeated)) return;
     if (action == CanvasAction::ToggleSnap && !control && !alt && !scrollable()) {
         if (repeated) return;
-        auto_snap_ = !auto_snap_;
+        if (auto_snap_active()) {
+            remembered_snap_mode_ = snap_mode_;
+            snap_mode_ = AutoSnapMode::Off;
+        } else {
+            snap_mode_ = remembered_snap_mode_ == AutoSnapMode::Off ? AutoSnapMode::WindowsAndControls : remembered_snap_mode_;
+            snap_layer_ = snap_mode_ == AutoSnapMode::WindowsOnly ? SnapLayer::Window : SnapLayer::Control;
+        }
         reset_snap();
         update_snap(cursor_);
         announce_description();
@@ -1359,7 +1367,7 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
         update_selection(frozen_->bounds());
         return;
     }
-    if ((key_code == VK_OEM_4 || key_code == VK_OEM_6) && selection_.empty() && auto_snap_) {
+    if ((key_code == VK_OEM_4 || key_code == VK_OEM_6) && selection_.empty() && auto_snap_active()) {
         cycle_snap_layer(key_code == VK_OEM_4, cursor_);
         return;
     }
@@ -1504,6 +1512,19 @@ void Overlay::begin_text(Point p, std::optional<size_t> existing) {
     SetWindowSubclass(editor_, dispatch_edit, 1, reinterpret_cast<DWORD_PTR>(this));
     SetFocus(editor_);
     SendMessageW(editor_, EM_SETSEL, 0, -1);
+    // Position third-party IME composition/candidate windows below the inline editor so they stay visible.
+    if (const HIMC context = ImmGetContext(editor_)) {
+        COMPOSITIONFORM composition{};
+        composition.dwStyle = CFS_POINT;
+        composition.ptCurrentPos = {dip(4, dpi()), height};
+        ImmSetCompositionWindow(context, &composition);
+        CANDIDATEFORM candidate{};
+        candidate.dwStyle = CFS_EXCLUDE;
+        candidate.ptCurrentPos = {dip(4, dpi()), height};
+        candidate.rcArea = {0, 0, width, height};
+        ImmSetCandidateWindow(context, &candidate);
+        ImmReleaseContext(editor_, context);
+    }
 }
 
 LRESULT CALLBACK Overlay::dispatch_edit(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {

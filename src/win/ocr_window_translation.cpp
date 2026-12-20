@@ -437,6 +437,17 @@ void OcrWindow::finish_translation() {
             if (!response.result) response.result = TranslateResult{canceled ? TranslateStatus::Canceled : TranslateStatus::Network};
         }
         refresh_translation_status();
+        if (record_source_language_ && !source_app_key_.empty() &&
+            std::ranges::any_of(translation_responses_, [](const TranslationResponse& r) { return r.ready() && !r.text.empty(); })) {
+            const int from = language_choice(from_);
+            std::string code;
+            if (from > 0 && from <= automatic_translation_target) {
+                code = normalize_language_code(translation_languages[from - 1].codes.standard);
+            } else {
+                code = detect_reliable_source_language(read_text(text_));
+            }
+            if (!code.empty()) record_source_language_(source_app_key_, code);
+        }
     } else update_translation_controls();
     start_automatic_translation();
 }

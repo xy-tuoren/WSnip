@@ -74,7 +74,8 @@ void Preferences::load() {
         }
         appearance = static_cast<Appearance>(std::min<DWORD>(2, read_number(L"Appearance", 0)));
         language = static_cast<Language>(std::min<DWORD>(2, read_number(L"Language", 0)));
-        auto_snap = read_number(L"AutoSnap", 1) != 0;
+        auto_snap_mode = read_number(L"AutoSnap", 1) != 0 ? AutoSnapMode::WindowsAndControls : AutoSnapMode::Off;
+        show_tray_icon = true;
         hints = read_number(L"Hints", 1) != 0;
         capture_history = read_number(L"CaptureHistory", 1) != 0;
         adaptive_image_clipboard = read_number(L"AdaptiveImageClipboard", 1) != 0;
@@ -91,7 +92,7 @@ void Preferences::load() {
             ? static_cast<QuickPreviewMode>(preview) : QuickPreviewMode::SavesAndDisplay;
         selection_bubble = read_number(L"SelectionBubble", 0) != 0;
         const auto input_target = read_number(L"InputTranslationTarget", 0);
-        input_translation_target = input_target <= std::size(translation_languages) ? static_cast<int>(input_target) : 0;
+        input_translation_target = input_target <= static_cast<DWORD>(reverse_last_translation_target) ? static_cast<int>(input_target) : 0;
         const auto image_format = read_number(L"ImageFormat", 0);
         format = image_format <= static_cast<DWORD>(ImageFormat::AVIF) ? static_cast<ImageFormat>(image_format) : ImageFormat::PNG;
         folder = read_string(L"SaveFolder", 32768);

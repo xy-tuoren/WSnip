@@ -205,4 +205,35 @@ void run_translation_requests(std::span<const NamedTranslationProfile> services,
     }
 }
 
+std::optional<std::wstring> unready_default_service_reason(const TranslationProfiles& profiles, bool chinese, TextTask task) {
+    if (profiles.entries.empty()) {
+        return chinese ? L"请先在「模型与服务」中添加并启用默认翻译服务。"
+                       : L"Add and enable a default translation service in Models and services.";
+    }
+    const auto& entry = profiles.default_service();
+    const auto& profile = entry.connection;
+    const std::wstring name = entry.display_name(chinese);
+    if (!profile.enabled) {
+        return chinese ? (L"默认服务「" + name + L"」未启用，请在「模型与服务」中开启。")
+                       : (L"Default service \"" + name + L"\" is disabled. Enable it in Models and services.");
+    }
+    if (!supports_text_task(profile.protocol, task)) {
+        return chinese ? (L"默认服务「" + name + L"」仅支持翻译，当前任务请选择模型服务。")
+                       : (L"Default service \"" + name + L"\" only translates. Choose a model service for this task.");
+    }
+    if (!valid_translation_profile(profile)) {
+        if (translation_uses_model(profile.protocol) && profile.model.empty()) {
+            return chinese ? (L"默认服务「" + name + L"」缺少模型名称，请检查服务设置。")
+                           : (L"Default service \"" + name + L"\" is missing a model name. Check Models and services.");
+        }
+        if (translation_uses_app_id(profile.protocol) && profile.app_id.empty()) {
+            return chinese ? (L"默认服务「" + name + L"」缺少应用 ID，请检查服务设置。")
+                           : (L"Default service \"" + name + L"\" is missing an App ID. Check Models and services.");
+        }
+        return chinese ? (L"默认服务「" + name + L"」配置不完整（请核对接口地址或参数）。")
+                       : (L"Default service \"" + name + L"\" is incomplete. Check its endpoint and settings.");
+    }
+    return std::nullopt;
+}
+
 } // namespace wsnip::win

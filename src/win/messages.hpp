@@ -26,4 +26,5 @@ inline constexpr UINT capture_behavior_changed = WM_APP + 22;
 inline constexpr UINT result_window_pin_changed = WM_APP + 23;
 inline constexpr UINT appearance_changed = WM_APP + 27;
 inline constexpr UINT recognition_settings = WM_APP + 28;
+inline constexpr UINT tray_icon_preference_changed = WM_APP + 29;
 } // namespace wsnip::win

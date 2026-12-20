@@ -114,6 +114,12 @@ void TranslateWindow::start() {
     }
     if (services.empty()) {
         if (!dictionary.empty()) { lookup_word(std::move(dictionary), std::move(query)); return; }
+        if (!choose_all_services_ && !chosen_service_) {
+            if (const auto reason = unready_default_service_reason(profiles, prefs_.chinese(), task_)) {
+                status(reason->c_str(), reason->c_str());
+                return;
+            }
+        }
         status(L"请在服务设置中启用翻译并保存接口。", L"Enable and configure translation in Service settings.");
         return;
     }
@@ -284,6 +290,22 @@ void TranslateWindow::finished() {
         drain();
         drain_dictionary();
         remember_history();
+        if (task_ == TextTask::Translate && record_source_language_ && !source_app_key_.empty()) {
+            const bool any_ok = std::ranges::any_of(responses_, [](const Response& r) {
+                return r.result && r.result->status == TranslateStatus::Complete &&
+                       r.text.find_first_not_of(L" \t\r\n") != r.text.npos;
+            });
+            if (any_ok) {
+                const int from = language_choice(from_);
+                std::string code;
+                if (from > 0 && from <= automatic_translation_target) {
+                    code = normalize_language_code(translation_languages[from - 1].codes.standard);
+                } else {
+                    code = detect_reliable_source_language(read_edit(source_));
+                }
+                if (!code.empty()) record_source_language_(source_app_key_, code);
+            }
+        }
     }
     if (closing_) { PostMessageW(host_, translate_window_closed, 0, reinterpret_cast<LPARAM>(window_)); return; }
     if (job_ == Job::Replacement) { finish_replacement(); return; }

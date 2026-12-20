@@ -1,4 +1,5 @@
 #include "win/clip_editor.hpp"
+#include "win/clip_gif_export.hpp"
 #include "win/recording_channel.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
@@ -527,6 +528,13 @@ void ClipEditor::save(bool clipboard) {
     pause();
     HRESULT result{};
     const bool gif = output_gif();
+    if (format_ == RecordingFormat::Mp4 && gif && ready_ &&
+        clip_output_time(edit_timeline_.duration(), export_options_.speed) > max_mp4_to_gif_duration) {
+        MessageBoxW(window_, prefs_.label(L"转为 GIF 最长支持 60 秒，请先裁剪或加速。",
+                                          L"GIF export supports up to 60 seconds. Trim or speed up the clip first."),
+                    L"WSnip", MB_ICONINFORMATION | MB_OK);
+        return;
+    }
     auto destination = clipboard ? recording_channel::media_path(staging_, true, gif)
         : choose_recording_destination(window_, prefs_.folder, gif, prefs_.chinese(), result);
     if (destination.empty()) {
@@ -573,6 +581,12 @@ void ClipEditor::export_complete(HRESULT result) {
 }
 
 void ClipEditor::show_save_error(HRESULT result) {
+    if (result == gif_duration_limit_exceeded) {
+        MessageBoxW(window_, prefs_.label(L"转为 GIF 最长支持 60 秒，请先裁剪或加速。",
+                                          L"GIF export supports up to 60 seconds. Trim or speed up the clip first."),
+                    L"WSnip", MB_ICONINFORMATION | MB_OK);
+        return;
+    }
     wchar_t code[24]{};
     swprintf_s(code, L" (0x%08lX)", static_cast<unsigned long>(result));
     const auto text = std::wstring(prefs_.label(L"无法导出录屏。", L"Couldn't export the recording.")) + code;

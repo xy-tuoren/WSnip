@@ -408,6 +408,22 @@ void default_formula_settings(bool chinese, bool desktop) {
     input_settings.load();
     check(input_settings.input_translation_target == 2 && input_settings.input_translation_style == style && input_settings.translation_style.empty(),
           "Reload a custom replacement style separately from screenshot and text translation");
+    const auto reverse_label = chinese ? L"按上次译文反译" : L"Reverse last translation";
+    const auto reverse_row = SendMessageW(input_target, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(reverse_label));
+    check(reverse_row == 17 && SendMessageW(input_target, CB_SETCURSEL, reverse_row, 0) == reverse_row,
+          "Select Reverse last translation in the replacement language dropdown");
+    SendMessageW(window, WM_COMMAND, MAKEWPARAM(InputTranslationTarget, CBN_SELCHANGE), reinterpret_cast<LPARAM>(input_target));
+    input_settings.load();
+    check(input_settings.input_translation_target == reverse_last_translation_target && input_settings.input_translation_style.empty(),
+          "Persist Reverse last translation and clear any previous custom style");
+    const auto win_pos = GetDlgItem(window, TranslateWindowPositionId);
+    check(win_pos && SendMessageW(win_pos, CB_GETCOUNT, 0, 0) == 2 && SendMessageW(win_pos, CB_GETCURSEL, 0, 0) == 0,
+          "Default the translate window position to Follow cursor");
+    SendMessageW(win_pos, CB_SETCURSEL, 1, 0);
+    SendMessageW(window, WM_COMMAND, MAKEWPARAM(TranslateWindowPositionId, CBN_SELCHANGE), reinterpret_cast<LPARAM>(win_pos));
+    input_settings.load();
+    check(input_settings.translate_window_position == TranslateWindowPosition::FixedPosition,
+          "Persist Fixed position for the text translation window");
     const auto post_combo_key = [](HWND combo, WPARAM key) {
         check(PostMessageW(combo, WM_KEYDOWN, key, 1) && PostMessageW(combo, WM_KEYUP, key, 0xc0000001),
               "Send a key to the focused combo");

@@ -162,6 +162,9 @@ bool read_hotkeys(json::IJsonObject& object, const wchar_t* field, std::span<Hot
 
 std::string encode_preferences(const Preferences& settings, PreferencesScope scope) {
     if (settings.formula_wrap < FormulaWrap::Raw || settings.formula_wrap > FormulaWrap::DisplayBrackets ||
+        settings.auto_snap_mode < AutoSnapMode::Off || settings.auto_snap_mode > AutoSnapMode::WindowsAndControls ||
+        settings.translate_window_position < TranslateWindowPosition::FollowCursor || settings.translate_window_position > TranslateWindowPosition::FixedPosition ||
+        settings.input_translation_target < 0 || settings.input_translation_target > reverse_last_translation_target ||
         settings.inspection_color_format < ColorFormat::Hex || settings.inspection_color_format > ColorFormat::Hsv ||
         (settings.recording_format != RecordingFormat::Gif && settings.recording_format != RecordingFormat::Mp4) ||
         (!settings.translation_style.empty() && (settings.translation_target <= 0 || settings.translation_target > automatic_translation_target || !valid_translation_style(settings.translation_style))) ||
@@ -176,7 +179,9 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     JsonWriter output;
     output.number("appearance", settings.appearance);
     output.number("language", settings.language);
-    output.boolean("autoSnap", settings.auto_snap);
+    output.boolean("autoSnap", settings.auto_snap_enabled());
+    output.number("autoSnapMode", settings.auto_snap_mode);
+    output.boolean("showTrayIcon", settings.show_tray_icon);
     output.boolean("hints", settings.hints);
     output.boolean("captureHistory", settings.capture_history);
     output.number("captureHistoryLimit", settings.capture_history_limit);
@@ -195,6 +200,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("formulaWrap", settings.formula_wrap);
     output.boolean("screenshotTranslationReview", settings.screenshot_translation_review);
     output.boolean("mergeTranslationLineBreaks", settings.merge_translation_line_breaks);
+    output.number("translateWindowPosition", settings.translate_window_position);
     output.number("translationTarget", settings.translation_target);
     output.number("inputTranslationTarget", settings.input_translation_target);
     if (!settings.translation_style.empty()) output.string("translationStyle", settings.translation_style);
@@ -246,9 +252,10 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
     if (FAILED(object->GetNamedNumber(version_name.value, &version)) || version != format_version) return false;
     const JsonReader input{*object.Get()};
     Preferences draft = settings;
+    bool legacy_auto_snap{true};
     if (!input.number(L"appearance", 0, static_cast<int>(Appearance::Dark), draft.appearance) ||
         !input.number(L"language", 0, static_cast<int>(Language::English), draft.language) ||
-        !input.boolean(L"autoSnap", draft.auto_snap) ||
+        !input.boolean(L"autoSnap", legacy_auto_snap) ||
         !input.boolean(L"hints", draft.hints) ||
         !input.boolean(L"captureHistory", draft.capture_history) ||
         !input.boolean(L"adaptiveImageClipboard", draft.adaptive_image_clipboard) ||
@@ -256,7 +263,7 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         !input.boolean(L"saveAt100Percent", draft.save_at_100_percent) ||
         !input.number(L"ocrPresentation", 0, static_cast<int>(OcrPresentation::Review), draft.ocr_presentation) ||
         !input.number(L"ocrLanguage", 0, static_cast<int>(OcrLanguage::English), draft.ocr_language) ||
-        !input.number(L"inputTranslationTarget", 0, static_cast<int>(std::size(translation_languages)), draft.input_translation_target) ||
+        !input.number(L"inputTranslationTarget", 0, reverse_last_translation_target, draft.input_translation_target) ||
         !input.boolean(L"selectionBubble", draft.selection_bubble) ||
         !input.number(L"delaySeconds", 1, 60, draft.delay_seconds) ||
         !input.number(L"fullscreenAction", 0, static_cast<int>(FullscreenAction::CopyAndSave), draft.fullscreen_action) ||
@@ -265,6 +272,9 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         !input.string(L"imageTemplate", image_template_limit, draft.image_template) ||
         !input.string(L"watermark", watermark_text_limit, draft.watermark) ||
         !read_hotkeys(*object.Get(), L"hotkeys", std::span(draft.hotkeys).first<legacy_hotkey_count>())) return false;
+    draft.auto_snap_mode = legacy_auto_snap ? AutoSnapMode::WindowsAndControls : AutoSnapMode::Off;
+    draft.show_tray_icon = true;
+    draft.translate_window_position = TranslateWindowPosition::FollowCursor;
     using JsonMap = ABI::Windows::Foundation::Collections::IMap<HSTRING, json::IJsonValue*>;
     ComPtr<JsonMap> fields;
     if (FAILED(object.As(&fields))) return false;
@@ -311,9 +321,17 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
             return input.string(L"translationStyle", translation_style_limit, draft.translation_style) &&
                 draft.translation_target > 0 && valid_translation_style(draft.translation_style);
         }) ||
+        !optional(L"autoSnapMode", [&] {
+            return input.number(L"autoSnapMode", 0, static_cast<int>(AutoSnapMode::WindowsAndControls), draft.auto_snap_mode);
+        }) ||
+        !optional(L"showTrayIcon", [&] { return input.boolean(L"showTrayIcon", draft.show_tray_icon); }) ||
+        !optional(L"translateWindowPosition", [&] {
+            return input.number(L"translateWindowPosition", 0, static_cast<int>(TranslateWindowPosition::FixedPosition), draft.translate_window_position);
+        }) ||
         !optional(L"inputTranslationStyle", [&] {
             return input.string(L"inputTranslationStyle", translation_style_limit, draft.input_translation_style) &&
-                draft.input_translation_target > 0 && valid_translation_style(draft.input_translation_style);
+                draft.input_translation_target > 0 && draft.input_translation_target <= automatic_translation_target &&
+                valid_translation_style(draft.input_translation_style);
         }) ||
         !optional(L"mergeTranslationLineBreaks", [&] { return input.boolean(L"mergeTranslationLineBreaks", draft.merge_translation_line_breaks); }) ||
         !optional(L"ocrAutoLines", [&] { return input.number(L"ocrAutoLines", 0, OcrAutoReview::line_limit, draft.ocr_auto_review.max_silent_lines); }) ||

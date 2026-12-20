@@ -65,7 +65,9 @@ void file_round_trip() {
     source.translation_target = 4;
     source.ocr_auto_review = {0, 640, false, false};
     source.delay_seconds = 42;
-    source.auto_snap = false;
+    source.auto_snap_mode = AutoSnapMode::WindowsOnly;
+    source.show_tray_icon = false;
+    source.translate_window_position = TranslateWindowPosition::FixedPosition;
     source.recording_cursor = false;
     source.save_at_100_percent = true;
     source.shelf_trigger = ShelfTrigger::Hover;
@@ -107,6 +109,8 @@ void file_round_trip() {
         !target.hotkeys_enabled && target.delay_seconds == 42 &&
         target.shelf_trigger == ShelfTrigger::Hover && target.canvas_keys == source.canvas_keys &&
         target.capture_history_limit == 80 && target.notification_tenths == 15 && target.ocr_auto_review == source.ocr_auto_review &&
+        target.auto_snap_mode == AutoSnapMode::WindowsOnly && !target.show_tray_icon &&
+        target.translate_window_position == TranslateWindowPosition::FixedPosition &&
         target.formula_wrap == FormulaWrap::InlineDollar && target.screenshot_translation_review && target.merge_translation_line_breaks && target.translation_target == 4,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
     check(target.folder == LR"(C:\current-screenshots)" && target.default_ocr_engine == L"baidu" &&
@@ -119,7 +123,8 @@ void file_round_trip() {
     constexpr std::string_view shelf_field = "  \"shelfTrigger\": 1,\n";
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
-    for (const auto* field : {"watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent", "pinGlowPercent",
+    for (const auto* field : {"autoSnapMode", "showTrayIcon", "translateWindowPosition",
+                              "watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent", "pinGlowPercent",
                               "captureHistoryLimit", "notificationTenths", "ocrAutoLines", "ocrAutoCharacters", "ocrAutoTable",
                               "ocrAutoLargeRegion", "formulaWrap", "screenshotTranslationReview", "mergeTranslationLineBreaks", "translationTarget"}) {
         const auto start = legacy.find(std::string("  \"") + field + "\": ");
@@ -143,6 +148,8 @@ void file_round_trip() {
     Preferences fresh;
     check(decode_preferences(legacy, PreferencesScope::Portable, fresh) && fresh.capture_history_limit == CaptureHistory::capacity &&
         fresh.notification_tenths == default_notification_tenths && fresh.ocr_auto_review == wsnip::OcrAutoReview{} &&
+        fresh.auto_snap_mode == AutoSnapMode::WindowsAndControls && fresh.show_tray_icon &&
+        fresh.translate_window_position == TranslateWindowPosition::FollowCursor &&
         fresh.formula_wrap == FormulaWrap::DisplayDollar && fresh.default_formula_engine.empty() && !fresh.screenshot_translation_review && !fresh.merge_translation_line_breaks && fresh.translation_target == 0,
         "On a fresh install a legacy backup uses the defaults");
     check(target.hotkeys_enabled && target.hotkeys[static_cast<size_t>(Shortcut::Ocr)] == Hotkey{MOD_ALT, 'E'} &&
@@ -184,6 +191,16 @@ void file_round_trip() {
           decoded.input_translation_style == styled.input_translation_style, "Back up and restore custom translation styles");
     check(decode_preferences(plain, PreferencesScope::Portable, decoded) && decoded.translation_style.empty() && decoded.input_translation_style.empty(),
           "Import a backup specifying ordinary languages over previously customized targets");
+    Preferences reverse_prefs = source;
+    reverse_prefs.input_translation_target = reverse_last_translation_target;
+    const auto reverse_backup = encode_preferences(reverse_prefs, PreferencesScope::Portable);
+    Preferences reverse_decoded;
+    check(!reverse_backup.empty() && decode_preferences(reverse_backup, PreferencesScope::Portable, reverse_decoded) &&
+          reverse_decoded.input_translation_target == reverse_last_translation_target && reverse_decoded.input_translation_style.empty(),
+          "Round trip the reverse-last-translation replacement mode");
+    reverse_prefs.input_translation_style = L"Casual";
+    check(encode_preferences(reverse_prefs, PreferencesScope::Portable).empty(),
+          "Reject combining a custom style with reverse-last-translation mode");
     styled.translation_style = std::wstring(translation_style_limit + 1, L'a');
     check(encode_preferences(styled, PreferencesScope::Portable).empty(), "Reject an oversized custom target");
     check(language_for_style(L"地道学术英文") == 1 && language_for_style(L"粤语口语") == 10 && language_for_style(L"古文") == 11 &&

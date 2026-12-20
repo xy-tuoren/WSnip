@@ -172,8 +172,12 @@ void rebuild(HWND combo, const Combo& state, int choice) {
     for (int i = 0; i < common_translation_language_count; ++i) add_language(i);
     if (target) add(state.automatic_label.empty() ? (state.chinese ? L"自动互译" : L"Auto translate")
                                                    : state.automatic_label.c_str(), automatic_translation_target);
+    if (state.menu == LanguageMenu::InputTarget) {
+        add(state.chinese ? L"按上次译文反译" : L"Reverse last translation", reverse_last_translation_target);
+    }
     const int index = target ? choice : choice - 1;
-    if (!state.custom_selected && index >= common_translation_language_count && index < automatic_translation_target) add_language(index);
+    if (!state.custom_selected && choice != reverse_last_translation_target &&
+        index >= common_translation_language_count && index < automatic_translation_target) add_language(index);
     if (!state.custom_text.empty()) {
         const auto title = (state.chinese ? L"自定义 · " : L"Custom · ") + state.custom_text;
         add(title.c_str(), custom_item);
@@ -193,7 +197,8 @@ LRESULT CALLBACK combo_proc(HWND combo, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR
         const bool target = state->menu == LanguageMenu::Target;
         SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
         rebuild(combo, *state, old);
-        const auto choice = search_translation_languages(GetAncestor(combo, GA_ROOT), state->chinese, target ? old : old - 1,
+        const int search_current = target ? old : (old == reverse_last_translation_target ? -1 : old - 1);
+        const auto choice = search_translation_languages(GetAncestor(combo, GA_ROOT), state->chinese, search_current,
                                                          state->menu != LanguageMenu::Source, old_style);
         if (state_of(combo) != state) return 0;
         state->pending = false;
@@ -242,7 +247,10 @@ void set_automatic_target_label(HWND combo, std::wstring label) {
 }
 
 void set_language_choice(HWND combo, int choice, std::wstring style) {
-    if (auto* state = state_of(combo); state && choice >= 0 && choice <= automatic_translation_target) {
+    if (auto* state = state_of(combo); state && choice >= 0 &&
+        (choice <= automatic_translation_target ||
+         (state->menu == LanguageMenu::InputTarget && choice == reverse_last_translation_target))) {
+        if (choice == reverse_last_translation_target) style.clear();
         state->custom_text = std::move(style);
         state->custom_selected = !state->custom_text.empty();
         state->custom_choice = choice;

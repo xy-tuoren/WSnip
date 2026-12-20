@@ -24,6 +24,7 @@
 #include "win/shelf.hpp"
 #include "win/shelf_edge.hpp"
 #include "win/text_note.hpp"
+#include "win/translation_direction.hpp"
 #include "win/translate_window.hpp"
 #include "win/update_checker.hpp"
 #include "win/capture_worker.hpp"
@@ -36,6 +37,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <cwchar>
+#include <mutex>
 
 namespace wsnip::win {
 namespace {
@@ -214,9 +216,23 @@ private:
     std::unique_ptr<OcrWindow> formula_;
     std::unique_ptr<OcrWindow> silent_ocr_;
     TranslationHistory translation_history_;
+    ReverseLanguageMemory reverse_language_memory_;
+    std::mutex reverse_language_mutex_;
+    std::string last_capture_app_key_;
     InputTranslation input_translation_;
     SelectionBubble selection_bubble_;
     std::unique_ptr<TranslateWindow> translate_;
+
+    void record_reverse_source(std::string_view app_key, std::string_view language_code) {
+        if (app_key.empty() || language_code.empty()) return;
+        std::scoped_lock lock(reverse_language_mutex_);
+        reverse_language_memory_.record(app_key, language_code, static_cast<int64_t>(GetTickCount64() / 1000));
+    }
+
+    std::optional<std::string> resolve_reverse_source(std::string_view app_key, std::string_view draft_code) {
+        std::scoped_lock lock(reverse_language_mutex_);
+        return reverse_language_memory_.resolve(app_key, draft_code, static_cast<int64_t>(GetTickCount64() / 1000));
+    }
     std::vector<std::unique_ptr<Pin>> pins_;
     HotkeyRegistrations registered_{};
     Rect last_region_;
@@ -261,7 +277,7 @@ int App::run(const Arguments& args) {
         }
         if (unavailable) log_diagnostic_event(DiagnosticEvent::HotkeyUnavailable, unavailable);
     }
-    tray_icon(NIM_ADD);
+    if (prefs_.show_tray_icon) tray_icon(NIM_ADD);
     if (!history_.set_limit(prefs_.capture_history_limit))
         report(L"部分旧截图未能删除。", L"Some older captures couldn't be removed.");
     sync_selection_bubble();
@@ -270,6 +286,8 @@ int App::run(const Arguments& args) {
         auto image = load_image(args.file);
         if (image.empty()) report(L"无法打开图片。", L"Couldn't open the image.");
         else add_pin(std::move(image));
+    } else if (args.command == Command::None && !prefs_.show_tray_icon) {
+        act(Command::Settings);
     } else act(args.command);
     MSG msg{};
     BOOL next{};
@@ -319,12 +337,20 @@ LRESULT CALLBACK App::dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg && msg == taskbar_created_) { tray_icon(NIM_ADD); return 0; }
+    if (msg && msg == taskbar_created_) { if (prefs_.show_tray_icon) tray_icon(NIM_ADD); return 0; }
     if (clipboard_.message(msg, wp, lp)) return 0;
     switch (msg) {
     case show_release_check: act(Command::Updates); return 0;
     case release_check_finished: updates_.finish(); return 0;
     case clipboard_preference_changed: clipboard_.set_adaptive(prefs_.adaptive_image_clipboard); return 0;
+    case tray_icon_preference_changed:
+        tray_icon(prefs_.show_tray_icon ? NIM_ADD : NIM_DELETE);
+        if (!prefs_.show_tray_icon) {
+            notice_.present(prefs_.label(L"托盘图标已隐藏，快捷键仍有效；再次运行 WSnip 可回到设置",
+                                         L"Tray icon hidden. Shortcuts stay active; launch WSnip again to open Settings"),
+                            screen_cursor(), prefs_.appearance, std::max(prefs_.notification_tenths, 30));
+        }
+        return 0;
     case tray_event:
         if (LOWORD(lp) == WM_CONTEXTMENU) menu(screen_cursor());
         else if (LOWORD(lp) == NIN_SELECT || LOWORD(lp) == NIN_KEYSELECT) act(Command::Region);
@@ -685,8 +711,12 @@ void App::act(Command command) {
     case Command::Formula: start_capture(false, Output::Formula); break;
     case Command::Translation: open_translation(); break;
     case Command::TranslateReplace:
-        if (!popup_ && !long_shot_ && !recording_active() && !countdown_ && !reporting_)
-            input_translation_.invoke(host_, GetForegroundWindow(), screen_cursor(), prefs_);
+        if (!popup_ && !long_shot_ && !recording_active() && !countdown_ && !reporting_) {
+            input_translation_.invoke(host_, GetForegroundWindow(), screen_cursor(), prefs_,
+                [this](std::string_view app_key, std::string_view draft_code) {
+                    return resolve_reverse_source(app_key, draft_code);
+                });
+        }
         break;
     case Command::ScreenshotTranslation: start_capture(false, Output::Translate); break;
     case Command::FocusQuickPreview: quick_preview_.focus(); break;
@@ -744,8 +774,11 @@ void App::start_capture(bool pin, std::optional<Output> start_action) {
     if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return;
     if (shelf_ && shelf_trigger_ != ShelfTrigger::Always) shelf_->close();
     dismiss_capture_feedback();
+    last_capture_app_key_ = app_memory_key(GetForegroundWindow());
     const auto screen = desktop_bounds();
     popup_ = std::make_unique<Overlay>(host_, screen, capture_candidates(screen), prefs_, pin, start_action);
+    popup_->set_reverse_language_recorder(last_capture_app_key_,
+        [this](std::string_view app_key, std::string_view code) { record_reverse_source(app_key, code); });
     const auto opened = popup_->open_capture();
     if (opened == Overlay::CaptureResult::Ready) return;
     popup_.reset();
@@ -908,7 +941,8 @@ void App::open_translation(std::optional<SelectionBubble::Source> selection) {
         translate_->activate(anchor);
         return;
     }
-    auto window = std::make_unique<TranslateWindow>(host_, prefs_, &translation_history_);
+    auto window = std::make_unique<TranslateWindow>(host_, prefs_, &translation_history_,
+        [this](std::string_view app_key, std::string_view code) { record_reverse_source(app_key, code); });
     const auto source = selection ? selection->window : GetForegroundWindow();
     if (window->open(source, anchor, selection ? std::move(selection->text) : std::wstring{})) translate_ = std::move(window);
     else report(L"无法打开翻译窗口。", L"Couldn't open text translation.");
@@ -1188,10 +1222,18 @@ bool App::open_ocr(std::shared_ptr<const Image> image, Point where, bool alterna
     if (!image || image->empty() || popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return false;
     const bool review = OcrWindow::presentation(prefs_, *image, where, alternate, mode, source_dpi, scrolling_capture, force_copy).opens_review;
     auto& slot = mode == OcrMode::Formula ? formula_ : review ? ocr_ : silent_ocr_;
-    if (slot) return slot->open(std::move(image), where, alternate, source_dpi, scrolling_capture, force_copy);
+    if (slot) {
+        if (mode == OcrMode::Text)
+            slot->set_reverse_language_recorder(last_capture_app_key_,
+                [this](std::string_view app_key, std::string_view code) { record_reverse_source(app_key, code); });
+        return slot->open(std::move(image), where, alternate, source_dpi, scrolling_capture, force_copy);
+    }
     OcrWindow::ReviewAction review_action;
     if (!review) review_action = [this](OcrWindow& compact) -> OcrWindow& { return review_silent_ocr(compact); };
     auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, ocr_text_flow_, mode, std::move(review_action));
+    if (mode == OcrMode::Text)
+        window->set_reverse_language_recorder(last_capture_app_key_,
+            [this](std::string_view app_key, std::string_view code) { record_reverse_source(app_key, code); });
     if (!window->open(std::move(image), where, alternate, source_dpi, scrolling_capture, force_copy)) return false;
     slot = std::move(window);
     return true;
@@ -1200,8 +1242,14 @@ bool App::open_ocr(std::shared_ptr<const Image> image, Point where, bool alterna
 bool App::open_screenshot_translation(std::shared_ptr<const Image> image, Point where,
                                       std::optional<ScreenshotTranslationReview> seed, int source_dpi) {
     if (!image || image->empty() || popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return false;
-    if (ocr_) return ocr_->open_translation(std::move(image), where, std::move(seed), source_dpi);
+    if (ocr_) {
+        ocr_->set_reverse_language_recorder(last_capture_app_key_,
+            [this](std::string_view app_key, std::string_view code) { record_reverse_source(app_key, code); });
+        return ocr_->open_translation(std::move(image), where, std::move(seed), source_dpi);
+    }
     auto window = std::make_unique<OcrWindow>(host_, prefs_, notice_, ocr_text_flow_);
+    window->set_reverse_language_recorder(last_capture_app_key_,
+        [this](std::string_view app_key, std::string_view code) { record_reverse_source(app_key, code); });
     if (!window->open_translation(std::move(image), where, std::move(seed), source_dpi)) return false;
     ocr_ = std::move(window);
     return true;

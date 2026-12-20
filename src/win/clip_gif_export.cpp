@@ -148,6 +148,7 @@ HRESULT convert_mp4(const std::filesystem::path& source, const std::filesystem::
     }
     const auto preset = profile(options.gif_quality.value_or(ClipGifQuality::Balanced));
     const auto output_duration = clip_output_time(duration, options.speed);
+    if (output_duration > max_mp4_to_gif_duration) return gif_duration_limit_exceeded;
     size = gif_size(size, preset.long_side);
     // Reserve one first sample for every segment when setting the sampling
     // interval. Long clips get fewer samples per second, with no duration loss.

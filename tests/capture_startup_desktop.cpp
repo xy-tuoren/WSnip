@@ -132,7 +132,7 @@ void verify_capture_startup_desktop() {
     Panel source(screen, RGB(42, 133, 189), false);
     Panel floating(Rect{155, 86, 316, 197}.offset(screen.left, screen.top), RGB(203, 131, 16), true);
     Preferences prefs;
-    prefs.auto_snap = false;
+    prefs.auto_snap_mode = AutoSnapMode::Off;
     {
         Overlay empty(source.window, {}, {}, prefs, true);
         require(empty.open_capture() == Overlay::CaptureResult::NoImage && !empty.window(),
@@ -194,7 +194,7 @@ void verify_capture_startup_desktop() {
         Panel target(child, source.color, false, source.window);
         require(SetCursorPos(point.x, point.y), "Place the cursor over the native child");
         drain();
-        prefs.auto_snap = enabled;
+        prefs.auto_snap_mode = enabled ? AutoSnapMode::WindowsAndControls : AutoSnapMode::Off;
         Overlay overlay(source.window, screen, capture_candidates(screen), prefs, true);
         require(overlay.open_capture() == Overlay::CaptureResult::Ready, "Freeze the native control hierarchy");
         ShowWindow(target.window, SW_HIDE);
@@ -202,7 +202,8 @@ void verify_capture_startup_desktop() {
         if (!enabled) SendMessageW(handle, WM_KEYDOWN, prefs.canvas_keys[canvas_index(CanvasAction::ToggleSnap)], 1);
         drag(handle, {point.x, point.y, point.x, point.y}, false);
         const auto result = overlay.take_result();
-        require(result && result->action == Output::Pin && result->region == bounds && prefs.auto_snap == enabled,
+        require(result && result->action == Output::Pin && result->region == bounds &&
+                    prefs.auto_snap_mode == (enabled ? AutoSnapMode::WindowsAndControls : AutoSnapMode::Off),
                 "Snap to the original child in physical desktop coordinates, including after a temporary toggle");
     }
     std::printf("Frozen native child selected twice, including after turning snap on during capture\n");

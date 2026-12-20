@@ -17,7 +17,8 @@ inline constexpr UINT translate_window_closed = WM_APP + 55;
 
 class TranslateWindow {
 public:
-    TranslateWindow(HWND host, Preferences& prefs, TranslationHistory* history = nullptr);
+    using RecordSourceLanguage = std::function<void(std::string_view app_key, std::string_view language_code)>;
+    TranslateWindow(HWND host, Preferences& prefs, TranslationHistory* history = nullptr, RecordSourceLanguage recorder = {});
     ~TranslateWindow();
     bool open(HWND foreground, Point anchor, std::wstring expected_selection = {});
     bool route(MSG& message);
@@ -95,6 +96,8 @@ private:
     HWND host_{};
     Preferences& prefs_;
     TranslationHistory* history_{};
+    RecordSourceLanguage record_source_language_;
+    std::string source_app_key_;
     HWND window_{};
     ResultWindowPin pin_;
     TextTask task_{TextTask::Translate};

@@ -3,6 +3,7 @@
 #include "win/screen.hpp"
 #include "win/shelf_items.hpp"
 #include "win/selection_view.hpp"
+#include "win/translation_direction.hpp"
 #include "win/translation_selection.hpp"
 
 #include <algorithm>
@@ -31,18 +32,19 @@ InputTranslation::~InputTranslation() {
     dismiss();
 }
 
-void InputTranslation::invoke(HWND host, HWND foreground, Point anchor, const Preferences& prefs) {
+void InputTranslation::invoke(HWND host, HWND foreground, Point anchor, const Preferences& prefs, ResolveReverse resolve_reverse) {
     if (worker_.joinable()) { cancel(); return; }
     host_ = host;
     anchor_ = anchor;
     chinese_ = prefs.chinese();
+    reversed_target_ = -1;
     dismiss();
     const auto& profiles = prefs.translation_profiles;
-    const auto& service = profiles.default_service();
-    if (!service.connection.enabled || !valid_translation_profile(service.connection)) {
-        notice(L"请先在服务设置中启用默认翻译服务。", L"Enable the default translation service in Settings.", false);
+    if (const auto reason = unready_default_service_reason(profiles, chinese_)) {
+        notice(reason->c_str(), reason->c_str(), false);
         return;
     }
+    const auto& service = profiles.default_service();
     GUITHREADINFO focus{};
     focus.cbSize = sizeof(focus);
     const auto thread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
@@ -53,10 +55,13 @@ void InputTranslation::invoke(HWND host, HWND foreground, Point anchor, const Pr
     notice(L"正在翻译并替换…", L"Translating and replacing…", true);
     std::optional<NamedTranslationProfile> backup;
     if (const auto* alternate = profiles.backup_for(service)) backup = *alternate;
+    auto app_key = app_memory_key(foreground);
     worker_ = std::jthread([this, host, foreground, control = focus.hwndFocus, service, backup = std::move(backup),
-                           target = prefs.input_translation_target, style = prefs.input_translation_style](std::stop_token stop) {
+                           target = prefs.input_translation_target, style = prefs.input_translation_style,
+                           app_key = std::move(app_key), resolve_reverse = std::move(resolve_reverse)](std::stop_token stop) mutable {
         outcome_ = Outcome::Failed;
-        try { run(foreground, control, service, backup ? &*backup : nullptr, target, style, stop); } catch (...) {}
+        reversed_target_ = -1;
+        try { run(foreground, control, service, backup ? &*backup : nullptr, target, style, std::move(app_key), std::move(resolve_reverse), stop); } catch (...) {}
         PostMessageW(host, input_translation_done, 0, 0);
     });
 }
@@ -68,7 +73,8 @@ void InputTranslation::cancel() {
 }
 
 void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTranslationProfile& service,
-                           const NamedTranslationProfile* backup, int target, std::wstring_view style, std::stop_token stop) {
+                           const NamedTranslationProfile* backup, int target, std::wstring_view style,
+                           std::string app_key, ResolveReverse resolve_reverse, std::stop_token stop) {
     if (stop.stop_requested()) { outcome_ = Outcome::Canceled; return; }
     bool privacy_blocked{};
     const auto selection = editable_input(foreground, focused_control, &privacy_blocked);
@@ -76,10 +82,26 @@ void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTra
     const auto original = selection->source();
     if (original.find_first_not_of(L" \t\r\n") == original.npos) { outcome_ = Outcome::Unavailable; return; }
     if (original.size() > translation_text_limit) { outcome_ = Outcome::TooLong; return; }
-    const int to = language_for(original, target);
+    int to = -1;
+    if (target == reverse_last_translation_target) {
+        if (resolve_reverse && !app_key.empty()) {
+            const auto draft_code = detect_reliable_source_language(original);
+            if (const auto resolved_code = resolve_reverse(app_key, draft_code)) {
+                const int index = translation_language_index_for_code(*resolved_code);
+                if (index >= 0) {
+                    to = index;
+                    reversed_target_ = index;
+                }
+            }
+        }
+        if (to < 0) to = language_for(original, 0);
+    } else {
+        to = language_for(original, target);
+    }
+    const auto effective_style = target == reverse_last_translation_target ? std::wstring_view{} : style;
     std::wstring translated;
     const auto [result, used_backup] = translate_with_backup(service, backup, stop, [&](const auto& profile) {
-        return translate_text(profile, original, {}, translation_request_target(profile.protocol, translation_languages[to].en, style), stop,
+        return translate_text(profile, original, {}, translation_request_target(profile.protocol, translation_languages[to].en, effective_style), stop,
             [&](std::wstring_view piece) { translated.append(piece); });
     }, [&] { translated.clear(); });
     if (stop.stop_requested() || result.status == TranslateStatus::Canceled) { outcome_ = Outcome::Canceled; return; }
@@ -94,7 +116,7 @@ void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTra
     case ReplaceSelectionStatus::PreserveUndo:
         outcome_ = replaced == ReplaceSelectionStatus::Complete ? Outcome::Complete : Outcome::PreserveUndo;
         record_ = TranslationHistoryEntry{std::wstring(original), TextTask::Translate, 0, to,
-                                          {{completed.connection.credential_scope, completed.display_name(chinese_), std::move(translated)}}, std::wstring(style)};
+                                          {{completed.connection.credential_scope, completed.display_name(chinese_), std::move(translated)}}, std::wstring(effective_style)};
         break;
     case ReplaceSelectionStatus::Canceled: outcome_ = Outcome::Canceled; break;
     case ReplaceSelectionStatus::TargetChanged: outcome_ = Outcome::Changed; break;
@@ -112,7 +134,16 @@ void InputTranslation::finish(TranslationHistory& history) {
         record_.reset();
     }
     switch (outcome_) {
-    case Outcome::Complete: notice(L"已替换原文。", L"Text replaced.", false); break;
+    case Outcome::Complete:
+        if (reversed_target_ >= 0 && reversed_target_ < automatic_translation_target) {
+            const auto& lang = translation_languages[reversed_target_];
+            const auto zh = std::wstring(L"已反译为") + lang.zh + L"。";
+            const auto en = std::wstring(L"Translated to ") + lang.en + L".";
+            notice(zh.c_str(), en.c_str(), false);
+        } else {
+            notice(L"已替换原文。", L"Text replaced.", false);
+        }
+        break;
     case Outcome::PreserveUndo:
         notice(L"已保留撤销记录。译文也在翻译历史中。",
                L"Undo history preserved. Translation saved in history.", false); break;
