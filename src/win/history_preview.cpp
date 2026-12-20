@@ -564,7 +564,7 @@ bool HistoryPreview::enter_inline_edit(std::shared_ptr<const Image> base, std::o
     if (closing_ || !window_ || annotator_ || !base || base->empty()) return false;
     clear_text();
     editor_prefs_ = std::make_unique<Preferences>(prefs_);
-    AnnotationCanvas canvas = existing && existing->image && !existing->image->empty()
+    AnnotationCanvas canvas = existing && existing->base && !existing->base->empty()
         ? std::move(*existing)
         : AnnotationCanvas{base, base->bounds(), {}, 0, {}, false};
     const auto region = canvas.region;
@@ -601,7 +601,7 @@ void HistoryPreview::settle_inline_edit() {
 
     auto& canvas = edit->canvas;
     const FinishStyle style{canvas.radius, canvas.watermark};
-    auto rendered = render_export(graphics_, *canvas.image, canvas.region, canvas.document, style);
+    auto rendered = render_export(graphics_, *canvas.base, canvas.region, canvas.document, style);
     if (rendered.empty()) {
         status_message_ = prefs_.label(L"无法生成编辑结果。", L"Couldn't render edited image.");
         restore_ui();

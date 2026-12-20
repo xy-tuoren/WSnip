@@ -3,6 +3,7 @@
 
 #include "win/messages.hpp"
 #include "win/model_picker.hpp"
+#include "win/msaa_properties.hpp"
 #include "win/settings_control_ids.hpp"
 #include "win/translation_model_cache.hpp"
 #include "win/webhook_translation.hpp"
@@ -157,11 +158,11 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     EnableWindow(GetDlgItem(hwnd_, AddTranslationService), saved_service && profiles.entries.size() < translation_service_limit);
     EnableWindow(GetDlgItem(hwnd_, RemoveTranslationService), !saved_service || profiles.entries.size() > 1);
     ComPtr<IAccPropServices> acc;
-    if (SUCCEEDED(CoCreateInstance(CLSID_AccPropServices, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&acc)))) {
+    if (SUCCEEDED(msaa::create(acc.GetAddressOf()))) {
         if (const auto up = GetDlgItem(hwnd_, MoveTranslationServiceUp))
-            acc->SetHwndPropStr(up, OBJID_CLIENT, CHILDID_SELF, PROPID_ACC_NAME, prefs_.label(L"上移服务", L"Move service up"));
+            acc->SetHwndPropStr(up, msaa::client_id, CHILDID_SELF, msaa::name, prefs_.label(L"上移服务", L"Move service up"));
         if (const auto dn = GetDlgItem(hwnd_, MoveTranslationServiceDown))
-            acc->SetHwndPropStr(dn, OBJID_CLIENT, CHILDID_SELF, PROPID_ACC_NAME, prefs_.label(L"下移服务", L"Move service down"));
+            acc->SetHwndPropStr(dn, msaa::client_id, CHILDID_SELF, msaa::name, prefs_.label(L"下移服务", L"Move service down"));
     }
 
     label(L"服务名称", L"Service name", {38, 138, 212, 166});
