@@ -371,6 +371,7 @@ void CollageStudio::update_controls() {
     EnableWindow(control(Shadow), editable && options_.background != CollageBackground::Transparent);
     EnableWindow(control(WatermarkText), editable && decoration_.watermark != CollageWatermark::None);
     EnableWindow(control(Scale), !editing);
+    EnableWindow(control(ResetStyle), editable);
     const bool ready = !editing && !output_plan_.tiles.empty() && sources_.empty() && !dialog_open_ && (work_ == Work::Idle || work_ == Work::Preview);
     for (auto id : {Copy, PinResult, Save, Annotate}) EnableWindow(control(id), ready);
     EnableWindow(canvas_, ready || work_ == Work::Inspect);

@@ -33,7 +33,7 @@ private:
     static constexpr UINT work_ready = WM_APP + 43;
     static constexpr UINT_PTR edit_backup_timer = 1;
     enum Control : UINT { Sources = 300, Add, Paste, Remove, Earlier, Later, Layout, Columns, Alignment, Aspect, Background, CustomColor,
-                          Gap, Margin, Radius, Shadow, Badge, Watermark, WatermarkText, Scale, ResetStyle, Copy, PinResult, Save, Annotate, EditSource, ResetEdits, Inspect, Last = Inspect };
+                          Gap, Margin, Radius, Shadow, Badge, Watermark, WatermarkText, Scale, Copy, PinResult, Save, Annotate, EditSource, ResetEdits, Inspect, ResetStyle, Last = ResetStyle };
     enum class Work { Idle, Prepare, Preview, Copy, Pin, Save, Inspect, Annotate, AnnotateSource, ApplyEdits, RotateSource, FlipSource };
     static bool source_transform(Work work) { return work == Work::RotateSource || work == Work::FlipSource; }
 

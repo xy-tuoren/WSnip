@@ -351,8 +351,7 @@ bool save_image(const Image& image, ImageFormat format, const Path& path, Existi
 
     const bool lossy_oversized = (format == ImageFormat::JPEG || heif_format(format)) &&
         (image.width() > 65535 || image.height() > 65535);
-    ImageFormat active_format = lossy_oversized ? ImageFormat::PNG : format;
-    bool fell_back_to_png = lossy_oversized;
+    const ImageFormat active_format = lossy_oversized ? ImageFormat::PNG : format;
 
     const auto try_encode = [&](ImageFormat target_format) {
         ComPtr<IStream> stream;
@@ -365,19 +364,13 @@ bool save_image(const Image& image, ImageFormat format, const Path& path, Existi
         return ok;
     };
 
-    bool written = try_encode(active_format);
-    if (!written && active_format != ImageFormat::PNG) {
-        active_format = ImageFormat::PNG;
-        fell_back_to_png = true;
-        written = try_encode(active_format);
-    }
-    if (!written) return false;
+    if (!try_encode(active_format)) return false;
 
     Path target_path = path;
     ExistingImage target_existing = existing;
-    if (fell_back_to_png) {
+    if (lossy_oversized) {
         target_path.replace_extension(L".png");
-        // Never silently overwrite an existing .png when Save As fell back from another format.
+        // Never silently overwrite an existing .png when Save As fell back from an oversized lossy format.
         if (target_path != path) target_existing = ExistingImage::KeepBoth;
     }
 
@@ -406,6 +399,8 @@ bool quick_save_image(const Image& image, ImageFormat format, const Path& folder
                       Path* saved) {
     if (!folder.is_absolute()) return false;
     format = effective_image_format(format);
+    if ((format == ImageFormat::JPEG || heif_format(format)) && (image.width() > 65535 || image.height() > 65535))
+        format = ImageFormat::PNG;
     return save_image(image, format, default_image_path(folder, image, format, pattern), ExistingImage::KeepBoth, resize_from_dpi,
                       saved);
 }
