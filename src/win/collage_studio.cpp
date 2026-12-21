@@ -537,7 +537,7 @@ bool CollageStudio::hit_background_swatch(POINT pt) {
     if (closing_ || annotator_ || swatch_rect_.empty()) return false;
     if (!swatch_rect_.contains(point(pt))) return false;
     constexpr int count = 9;
-    const int idx = std::clamp((pt.x - swatch_rect_.left) * count / std::max(1, swatch_rect_.width()), 0, count - 1);
+    const int idx = std::clamp<int>(static_cast<int>(pt.x - swatch_rect_.left) * count / std::max(1, swatch_rect_.width()), 0, count - 1);
     SendMessageW(control(Background), CB_SETCURSEL, static_cast<WPARAM>(idx), 0);
     read_options(Background);
     InvalidateRect(inspector_, nullptr, FALSE);

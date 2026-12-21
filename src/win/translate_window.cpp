@@ -9,6 +9,7 @@
 #include "win/selection_view.hpp"
 #include "win/shelf_items.hpp"
 
+#include <algorithm>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <oleacc.h>

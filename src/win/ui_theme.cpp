@@ -5,6 +5,7 @@
 #include <cwchar>
 #include <dwmapi.h>
 #include <iterator>
+#include <string>
 #include <vector>
 
 namespace wsnip::win {
