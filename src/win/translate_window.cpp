@@ -18,7 +18,7 @@ namespace wsnip::win {
 namespace {
 constexpr auto window_class = L"WSnip.Translate";
 enum Control {
-    Paste = 1, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker,
+    Paste = 1, ClearSource, Service, Translate, Copy, Close, SourceLanguage, TargetLanguage, ReadSource, ReadResult, ServicePicker,
     ResultPicker, ComparisonPicker, History, Replace, FirstTask, Dictionary = FirstTask + 4, ReadWord, HideDefinition, PinWindow,
     MergeLines, SplitNames, SwapLanguages, DarkAppearance, FirstTone
 };
@@ -143,12 +143,13 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     reload_pin();
     ShowWindow(pin_.control(), SW_SHOWNA);
     paste_ = child(L"BUTTON", prefs_.label(L"粘贴原文", L"Paste text"), WS_TABSTOP, Paste);
+    clear_ = child(L"BUTTON", prefs_.label(L"清空", L"Clear"), WS_TABSTOP, ClearSource);
     settings_ = child(L"BUTTON", prefs_.label(L"服务设置", L"Service settings"), WS_TABSTOP, Service);
     translate_ = child(L"BUTTON", prefs_.label(L"翻译", L"Translate"), WS_TABSTOP, Translate);
     copy_ = child(L"BUTTON", prefs_.label(L"复制译文", L"Copy translation"), WS_TABSTOP, Copy);
     close_ = child(L"BUTTON", prefs_.label(L"关闭", L"Close"), WS_TABSTOP, Close);
     if (!source_label_ || !from_ || !target_label_ || !to_ || !service_label_ || !services_ || !original_label_ || !source_ || !translated_label_ || !translated_ ||
-        !read_source_ || !read_result_ || !result_services_ || !result_service_label_ || !status_ || !paste_ || !settings_ ||
+        !read_source_ || !read_result_ || !result_services_ || !result_service_label_ || !status_ || !paste_ || !clear_ || !settings_ ||
         !comparison_service_label_ || !comparison_services_ || !comparison_label_ || !comparison_ || !translate_ || !copy_ || !close_) return false;
     SendMessageW(source_, EM_SETLIMITTEXT, translation_text_limit, 0);
     SendMessageW(translated_, is_result_richedit(translated_) ? EM_EXLIMITTEXT : EM_SETLIMITTEXT,
@@ -371,9 +372,11 @@ void TranslateWindow::layout() {
     }
     place(status_, edge, status_top, status_right - edge, height);
     const int space = unit(6);
-    const int button = std::clamp((w - 2 * edge - 4 * space) / 5, 1, unit(128));
+    const int clear_width = std::min(unit(66), std::max(unit(48), (w - 2 * edge) / 10));
+    const int button = std::clamp((w - 2 * edge - clear_width - 5 * space) / 5, 1, unit(124));
     place(paste_, edge, footer, button, height);
-    place(settings_, edge + button + space, footer, button, height);
+    place(clear_, edge + button + space, footer, clear_width, height);
+    place(settings_, edge + button + space + clear_width + space, footer, button, height);
     int right = w - edge;
     for (const auto control : {close_, copy_, translate_}) {
         place(control, right - button, footer, button, height);
@@ -424,6 +427,8 @@ void TranslateWindow::select_task(TextTask task) {
     SetWindowTextW(copy_, translation ? prefs_.label(L"复制译文", L"Copy translation") : prefs_.label(L"复制结果", L"Copy result"));
     SetWindowTextW(read_result_, translation ? prefs_.label(L"朗读译文", L"Read translation") : prefs_.label(L"朗读结果", L"Read result"));
     reload_services();
+    const auto active_profile = chosen_service_.value_or(prefs_.translation_profiles.default_service().connection.credential_scope);
+    if (!choose_all_services_ && restore_cached_service(active_profile)) return;
     task_hint();
 }
 
@@ -463,7 +468,7 @@ void TranslateWindow::appearance() {
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (auto control : {source_label_, target_label_, original_label_, translated_label_, from_, swap_languages_, to_, service_label_, services_,
                          result_service_label_, result_services_, merge_lines_, split_names_, read_source_, read_result_, comparison_service_label_, comparison_services_,
-                         comparison_label_, status_, paste_, settings_, translate_, copy_, close_, history_button_,
+                         comparison_label_, status_, paste_, clear_, settings_, translate_, copy_, close_, history_button_,
                          dictionary_menu_, definition_label_, read_word_, hide_definition_, dark_appearance_, pin_.control()})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     for (const auto control : task_buttons_)
@@ -677,6 +682,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case ClearSource: clear_source(); return 0;
         case Service: PostMessageW(host_, translation_settings, 0, 0); return 0;
         case DarkAppearance:
             if (!high_contrast()) {

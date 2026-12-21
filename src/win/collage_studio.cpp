@@ -163,6 +163,7 @@ bool CollageStudio::controls() {
     headings_[3] = build(L"STATIC", preferences_.label(L"导出", L"Export"), SS_CENTERIMAGE);
     choice(Scale, {L"缩放倍数", L"Image scale"}, {{L"0.25×", L"0.25×"}, {L"0.5×", L"0.5×"}, {L"0.75×", L"0.75×"},
         {L"1×", L"1×"}, {L"1.5×", L"1.5×"}, {L"2×", L"2×"}}, 3);
+    button(ResetStyle, {L"重置样式", L"Reset style"});
     group = window_;
     button(Copy, {L"复制", L"Copy"});
     button(PinResult, {L"贴图", L"Pin"});
@@ -224,7 +225,7 @@ void CollageStudio::layout_inspector() {
     RECT area{};
     GetClientRect(inspector_, &area);
     const int row_height = units(26), row_stride = units(31), gap = units(8);
-    const int full_height = 4 * row_height + 13 * row_stride + 3 * gap;
+    const int full_height = 4 * row_height + 14 * row_stride + 3 * gap;
     const int height = std::max(1, static_cast<int>(area.bottom));
     inspector_offset_ = std::clamp(inspector_offset_, 0, std::max(0, full_height - height));
     SCROLLINFO scroll{sizeof(SCROLLINFO), SIF_RANGE | SIF_PAGE | SIF_POS, 0, full_height - 1, static_cast<UINT>(height), inspector_offset_, 0};
@@ -260,6 +261,7 @@ void CollageStudio::layout_inspector() {
     y += gap;
     heading(3);
     row(Scale, true);
+    place(control(ResetStyle), 0, y, sidebar_width, row_height);
 }
 
 void CollageStudio::scroll_inspector(int position) {
@@ -457,6 +459,35 @@ void CollageStudio::read_options(Control changed) {
     dispatch_pending();
 }
 
+void CollageStudio::reset_style() {
+    if (closing_ || annotator_) return;
+    const auto prior_options = options_;
+    const auto prior_decoration = decoration_;
+    options_ = CollageOptions{};
+    decoration_ = CollageText{};
+    decoration_.chinese = preferences_.chinese();
+    export_scale_ = 1.0;
+    synchronizing_ = true;
+    SendMessageW(control(Layout), CB_SETCURSEL, static_cast<WPARAM>(options_.layout), 0);
+    SendMessageW(control(Columns), CB_SETCURSEL, static_cast<WPARAM>(std::clamp(options_.columns - 2, 0, 2)), 0);
+    SendMessageW(control(Alignment), CB_SETCURSEL, static_cast<WPARAM>(options_.alignment), 0);
+    SendMessageW(control(Aspect), CB_SETCURSEL, static_cast<WPARAM>(options_.aspect), 0);
+    SendMessageW(control(Background), CB_SETCURSEL, static_cast<WPARAM>(options_.background), 0);
+    SetDlgItemInt(inspector_, Gap, options_.gap, FALSE);
+    SetDlgItemInt(inspector_, Margin, options_.margin, FALSE);
+    SetDlgItemInt(inspector_, Radius, options_.radius, FALSE);
+    SendMessageW(control(Shadow), BM_SETCHECK, options_.shadow ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(control(Badge), CB_SETCURSEL, static_cast<WPARAM>(decoration_.badge), 0);
+    SendMessageW(control(Watermark), CB_SETCURSEL, static_cast<WPARAM>(decoration_.watermark), 0);
+    SetWindowTextW(control(WatermarkText), L"WSnip");
+    SendMessageW(control(Scale), CB_SETCURSEL, 3, 0);
+    synchronizing_ = false;
+    if (options_ != prior_options || decoration_ != prior_decoration) stash_annotation();
+    update_plan();
+    dispatch_pending();
+    status(L"已重置拼图样式", L"Collage style reset");
+}
+
 void CollageStudio::choose_custom_color() {
     if (dialog_open_) return;
     const auto current = options_.custom_background;
@@ -556,6 +587,11 @@ bool CollageStudio::route(MSG& message) {
         if (message.wParam == VK_ESCAPE && SendMessageW(GetFocus(), CB_GETDROPPEDSTATE, 0, 0) <= 0) { close(); return true; }
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'S') { request_export(Work::Save); return true; }
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'E') { request_export(Work::Annotate); return true; }
+        if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'C' && message.hwnd != control(Gap) &&
+            message.hwnd != control(Margin) && message.hwnd != control(Radius) && message.hwnd != control(WatermarkText)) {
+            request_export(Work::Copy);
+            return true;
+        }
         if (GetKeyState(VK_CONTROL) < 0 && message.wParam == 'V' && message.hwnd != control(Gap) &&
             message.hwnd != control(Margin) && message.hwnd != control(Radius) && message.hwnd != control(WatermarkText)) { paste_sources(); return true; }
         if ((message.wParam == VK_SPACE || message.wParam == VK_RETURN) && message.hwnd == canvas_) { inspect(false); return true; }
@@ -681,6 +717,7 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
             }
             case Shadow: read_options(id); break;
             case CustomColor: choose_custom_color(); break;
+            case ResetStyle: reset_style(); break;
             case Copy: request_export(Work::Copy); break;
             case PinResult: request_export(Work::Pin); break;
             case Save: request_export(Work::Save); break;

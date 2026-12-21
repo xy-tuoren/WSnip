@@ -98,6 +98,7 @@ private:
     static constexpr UINT translation_test_finished = WM_APP + 76;
     static constexpr UINT recognition_test_finished = WM_APP + 77;
     static constexpr UINT translation_models_finished = WM_APP + 68;
+    static constexpr UINT_PTR shortcut_commit_timer = 95;
     static TranslationProtocol chosen_translation_protocol(HWND settings);
     static void read_webhook_fields(HWND settings, TranslationProfile& profile);
     TranslationProfile translation_form_connection() const;
@@ -116,6 +117,9 @@ private:
     void start_translation_model_fetch();
     void finish_translation_model_fetch();
     void pick_translation_model();
+    void pick_llm_preset();
+    void open_provider_console();
+    void refresh_provider_console_button();
     void translation_status(const wchar_t* zh, const wchar_t* en);
     void close();
     void build_ocr_rules(int top);
@@ -133,6 +137,9 @@ private:
     void refresh_shortcuts();
     bool shortcut_command(int id, int notice);
     void record_shortcut(HWND field, Hotkey shortcut);
+    void schedule_single_shortcut_commit(HWND field, Hotkey shortcut);
+    void cancel_pending_shortcut_commit();
+    void flush_pending_shortcut_commit();
     void apply_shortcuts(const Hotkeys& shortcuts, bool enabled);
     void audit_shortcuts();
     void build_canvas_shortcuts();
@@ -181,6 +188,8 @@ private:
     bool closing_{};
     HotKeyDoubleTapDetector shortcut_recorder_{350, 440};
     HWND shortcut_recorder_field_{};
+    HWND pending_shortcut_field_{};
+    std::optional<Hotkey> pending_single_shortcut_;
 };
 
 } // namespace wsnip::win

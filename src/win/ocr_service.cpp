@@ -11,6 +11,7 @@
 #include <array>
 #include <chrono>
 #include <ctime>
+#include <mutex>
 #include <utility>
 
 namespace wsnip::win {
@@ -67,7 +68,51 @@ ServiceResult post_ocr(const ServiceUrl& url, std::wstring_view headers, std::st
     return posted.result;
 }
 
-ServiceResult baidu_authorize(const OcrServiceConfig& config, ServiceUrl url, std::stop_token stop, SecretHeaders& access) {
+struct BaiduTokenCache {
+    std::mutex mutex;
+    std::wstring key;
+    std::wstring token;
+    std::chrono::steady_clock::time_point expires{};
+    ~BaiduTokenCache() { clear_locked(); }
+    void clear_locked() {
+        if (!token.empty()) SecureZeroMemory(token.data(), token.size() * sizeof(wchar_t));
+        token.clear();
+        key.clear();
+        expires = {};
+    }
+};
+
+BaiduTokenCache& baidu_token_cache() {
+    static BaiduTokenCache cache;
+    return cache;
+}
+
+std::wstring baidu_cache_key(const OcrServiceConfig& config, const ServiceUrl& url) {
+    Sha256 sha;
+    ShaDigest digest;
+    std::wstring key = url.host + L":" + std::to_wstring(url.port) + url.path + L"|" + config.account + L"|";
+    const auto raw = std::string_view(reinterpret_cast<const char*>(config.secret.data()),
+                                      config.secret.size() * sizeof(wchar_t));
+    if (sha.hash(raw, digest)) key += wide(digest.hex());
+    return key;
+}
+
+bool baidu_token_expired_response(std::string_view response) {
+    return response.find("\"error_code\":110") != response.npos || response.find("\"error_code\": 110") != response.npos ||
+           response.find("\"error_code\":111") != response.npos || response.find("\"error_code\": 111") != response.npos;
+}
+
+ServiceResult baidu_authorize(const OcrServiceConfig& config, ServiceUrl url, std::stop_token stop,
+                              SecretHeaders& access, bool bypass_cache = false) {
+    const auto cache_key = baidu_cache_key(config, url);
+    if (!bypass_cache) {
+        auto& cache = baidu_token_cache();
+        std::scoped_lock lock(cache.mutex);
+        if (!cache.token.empty() && cache.key == cache_key && std::chrono::steady_clock::now() < cache.expires) {
+            access.value = cache.token;
+            return {ServiceStatus::Complete};
+        }
+    }
     // Keep URL credentials scoped to the fixed HTTPS token host (or explicit loopback in tests).
     url.path.reserve(url.path.size() + 61 + (config.account.size() + config.secret.size()) * 3);
     url.path += L"?grant_type=client_credentials&client_id=";
@@ -84,7 +129,20 @@ ServiceResult baidu_authorize(const OcrServiceConfig& config, ServiceUrl url, st
     const auto root = factory ? parse_json_object(*factory.Get(), decoded.value) : nullptr;
     if (!root) return {ServiceStatus::InvalidResponse};
     access.value = json_string(*root.Get(), L"access_token");
-    return {service_token(access.value, baidu_token_limit) ? ServiceStatus::Complete : ServiceStatus::InvalidResponse};
+    if (!service_token(access.value, baidu_token_limit)) return {ServiceStatus::InvalidResponse};
+    double expires_in = 0.0;
+    const HString exp_key(L"expires_in");
+    if (FAILED(root->GetNamedNumber(exp_key.value, &expires_in)) || expires_in <= 180.0) expires_in = 3600.0;
+    const auto ttl_seconds = static_cast<long long>(std::clamp(expires_in - 120.0, 60.0, 2'592'000.0));
+    {
+        auto& cache = baidu_token_cache();
+        std::scoped_lock lock(cache.mutex);
+        cache.clear_locked();
+        cache.key = cache_key;
+        cache.token = access.value;
+        cache.expires = std::chrono::steady_clock::now() + std::chrono::seconds(ttl_seconds);
+    }
+    return {ServiceStatus::Complete};
 }
 
 bool tencent_request(const OcrServiceConfig& config, std::string_view png, std::time_t now, std::wstring& headers, std::string& body) {
@@ -178,14 +236,36 @@ VisionResult request_ocr_service(OcrService service, const OcrServiceConfig& con
     const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     switch (service) {
     case OcrService::Baidu: {
-        const auto result = baidu_authorize(config, std::move(token_endpoint), stop, access);
+        const auto base_path = endpoint.path;
+        auto result = baidu_authorize(config, token_endpoint, stop, access, false);
         if (result.status != ServiceStatus::Complete) return {result, {}};
-        endpoint.path += L"?access_token=";
+        endpoint.path = base_path + L"?access_token=";
         append_encoded(endpoint.path, access.value);
         headers.value = form_header;
         body.value = "image=";
         append_encoded(body.value, std::string_view(png));
-        break;
+        std::string response;
+        auto received = post_ocr(endpoint, headers.value, body.value, response_limit, stop, response);
+        SecureZeroMemory(endpoint.path.data(), endpoint.path.size() * sizeof(wchar_t));
+        if (received.status == ServiceStatus::Complete && baidu_token_expired_response(response) && !stop.stop_requested()) {
+            {
+                auto& cache = baidu_token_cache();
+                std::scoped_lock lock(cache.mutex);
+                cache.clear_locked();
+            }
+            access.value.clear();
+            result = baidu_authorize(config, token_endpoint, stop, access, true);
+            if (result.status != ServiceStatus::Complete) return {result, {}};
+            endpoint.path = base_path + L"?access_token=";
+            append_encoded(endpoint.path, access.value);
+            response.clear();
+            received = post_ocr(endpoint, headers.value, body.value, response_limit, stop, response);
+            SecureZeroMemory(endpoint.path.data(), endpoint.path.size() * sizeof(wchar_t));
+        }
+        if (received.status != ServiceStatus::Complete) return {received, {}};
+        auto text = parse_ocr_response(service, response, config.response_path);
+        if (stop.stop_requested()) return {{ServiceStatus::Canceled}, {}};
+        return normalize_recognition_output(std::move(text), OcrMode::Text);
     }
     case OcrService::Tencent:
         if (!tencent_request(config, png, now, headers.value, body.value)) return {{ServiceStatus::Network}, {}};

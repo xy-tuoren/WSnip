@@ -81,6 +81,16 @@ void paths_colors_and_resolution() {
     const auto txt = detect_selection_local_path(LR"(C:\Users\xy\notes.txt:15)", LR"(C:\Users\xy)", probe);
     check(txt && !txt->is_directory && !txt->is_image && txt->source_location == L":15",
           "Resolve file path after stripping source location");
+    const auto embedded = detect_selection_local_path(LR"(Error in C:\Users\xy\notes.txt:15 during build)", LR"(C:\Users\xy)", probe);
+    check(embedded && embedded->path == LR"(C:\Users\xy\notes.txt)" && embedded->source_location == L":15",
+          "Extract embedded local path with line number from prose/compiler output");
+    const auto space_probe = [](std::wstring_view path) -> std::optional<SelectionPathProbe> {
+        if (path == LR"(C:\Users\xy\My Folder\pic.png)") return SelectionPathProbe{false, false, std::wstring(path)};
+        return std::nullopt;
+    };
+    const auto escaped = detect_selection_local_path(LR"(~/My\ Folder/pic.png)", LR"(C:\Users\xy)", space_probe);
+    check(escaped && escaped->is_image && escaped->path == LR"(C:\Users\xy\My Folder\pic.png)",
+          "Unescape shell-escaped spaces in local path");
     check(!detect_selection_local_path(LR"(\\server\share\file.txt)", LR"(C:\Users\xy)", probe).has_value(),
           "Block UNC network shares");
 

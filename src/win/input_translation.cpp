@@ -5,7 +5,9 @@
 #include "win/selection_view.hpp"
 #include "win/translation_direction.hpp"
 #include "win/translation_selection.hpp"
+#include "win/ui_theme.hpp"
 
+#include <commctrl.h>
 #include <algorithm>
 
 namespace wsnip::win {
@@ -37,6 +39,8 @@ void InputTranslation::invoke(HWND host, HWND foreground, Point anchor, const Pr
     host_ = host;
     anchor_ = anchor;
     chinese_ = prefs.chinese();
+    appearance_ = prefs.appearance;
+    surface_style_ = prefs.surface_style;
     reversed_target_ = -1;
     dismiss();
     const auto& profiles = prefs.translation_profiles;
@@ -108,8 +112,16 @@ void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTra
     if (result.status == TranslateStatus::OfflineUnavailable) { outcome_ = Outcome::OfflineUnavailable; return; }
     if (result.status == TranslateStatus::UnsupportedLanguage) { outcome_ = Outcome::UnsupportedLanguage; return; }
     if (result.status != TranslateStatus::Complete) { outcome_ = Outcome::Failed; return; }
-    if (GetForegroundWindow() != foreground) { outcome_ = Outcome::Changed; return; }
     const auto& completed = used_backup ? *backup : service;
+    if (GetForegroundWindow() != foreground) {
+        outcome_ = Outcome::Changed;
+        if (!translated.empty()) {
+            copy_result_ = translated;
+            record_ = TranslationHistoryEntry{std::wstring(original), TextTask::Translate, 0, to,
+                                              {{completed.connection.credential_scope, completed.display_name(chinese_), std::move(translated)}}, std::wstring(effective_style)};
+        }
+        return;
+    }
     const auto replaced = replace_selection(*selection, nullptr, translated, stop);
     switch (replaced) {
     case ReplaceSelectionStatus::Complete:
@@ -119,9 +131,18 @@ void InputTranslation::run(HWND foreground, HWND focused_control, const NamedTra
                                           {{completed.connection.credential_scope, completed.display_name(chinese_), std::move(translated)}}, std::wstring(effective_style)};
         break;
     case ReplaceSelectionStatus::Canceled: outcome_ = Outcome::Canceled; break;
-    case ReplaceSelectionStatus::TargetChanged: outcome_ = Outcome::Changed; break;
-    case ReplaceSelectionStatus::InvalidText: outcome_ = Outcome::InvalidText; break;
-    case ReplaceSelectionStatus::Failed: outcome_ = Outcome::Failed; break;
+    case ReplaceSelectionStatus::TargetChanged:
+    case ReplaceSelectionStatus::InvalidText:
+    case ReplaceSelectionStatus::Failed:
+        outcome_ = replaced == ReplaceSelectionStatus::TargetChanged ? Outcome::Changed
+                 : replaced == ReplaceSelectionStatus::InvalidText ? Outcome::InvalidText : Outcome::Failed;
+        // Preserve the finished translation so the user can copy it with one click instead of losing it.
+        if (!translated.empty()) {
+            copy_result_ = translated;
+            record_ = TranslationHistoryEntry{std::wstring(original), TextTask::Translate, 0, to,
+                                              {{completed.connection.credential_scope, completed.display_name(chinese_), std::move(translated)}}, std::wstring(effective_style)};
+        }
+        break;
     }
 }
 
@@ -172,16 +193,23 @@ void InputTranslation::notice(const wchar_t* zh, const wchar_t* en, bool active)
         type.lpszClassName = notice_class;
         if (!RegisterClassW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
         const auto dpi = monitor_dpi(anchor_);
+        dpi_ = dpi;
         const auto unit = [&](int n) { return dip(n, dpi); };
         const auto bounds = work_area(anchor_);
-        const int width = std::min(unit(356), bounds.width()), height = std::min(unit(60), bounds.height());
+        const int width = std::min(unit(372), bounds.width()), height = std::min(unit(62), bounds.height());
         const int x = std::clamp(anchor_.x + unit(16), bounds.left, bounds.right - width);
         const int below = anchor_.y + unit(22);
         const int y = std::clamp(below + height <= bounds.bottom ? below : anchor_.y - height - unit(8), bounds.top, bounds.bottom - height);
         if (!CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, notice_class, L"WSnip", WS_POPUP | WS_BORDER,
                              x, y, width, height, host_, nullptr, instance, this)) return;
+        apply_window_chrome(window_, appearance_, surface_style_, SurfaceRole::FloatingPanel, true);
+        const auto theme = UiTheme::load(appearance_, surface_style_);
+        background_color_ = theme.contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.card_bg);
+        ink_color_ = theme.contrast ? GetSysColor(COLOR_WINDOWTEXT) : to_colorref(theme.ink_primary);
+        if (background_) DeleteObject(background_);
+        background_ = CreateSolidBrush(background_color_);
         set_excluded_from_capture(window_);
-        const int edge = unit(12), button_width = unit(75), button_height = unit(30);
+        const int edge = unit(12), button_width = unit(82), button_height = unit(30);
         caption_ = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, edge, unit(10), width - edge * 2, height - unit(14),
                                  window_, nullptr, instance, nullptr);
         action_ = CreateWindowW(L"BUTTON", chinese_ ? L"取消" : L"Cancel", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
@@ -217,8 +245,10 @@ void InputTranslation::dismiss() {
     std::wstring{}.swap(copy_result_);
     if (window_) DestroyWindow(window_);
     if (font_) DeleteObject(font_);
+    if (background_) DeleteObject(background_);
     caption_ = action_ = nullptr;
     font_ = nullptr;
+    background_ = nullptr;
 }
 
 LRESULT CALLBACK InputTranslation::dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp) {
@@ -231,6 +261,33 @@ LRESULT CALLBACK InputTranslation::dispatch(HWND window, UINT message, WPARAM wp
     if (!self) return DefWindowProcW(window, message, wp, lp);
     switch (message) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_ERASEBKGND:
+        if (self->background_) {
+            RECT rc{};
+            GetClientRect(window, &rc);
+            FillRect(reinterpret_cast<HDC>(wp), &rc, self->background_);
+            return 1;
+        }
+        break;
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+        if (self->background_) {
+            const auto dc = reinterpret_cast<HDC>(wp);
+            SetTextColor(dc, self->ink_color_);
+            SetBkColor(dc, self->background_color_);
+            return reinterpret_cast<LRESULT>(self->background_);
+        }
+        break;
+    case WM_NOTIFY:
+        if (lp && reinterpret_cast<const NMHDR*>(lp)->code == NM_CUSTOMDRAW) {
+            const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+            if (draw.dwDrawStage == CDDS_PREPAINT && draw.hdr.hwndFrom == self->action_) {
+                const auto theme = UiTheme::load(self->appearance_, self->surface_style_);
+                if (draw_themed_button_cd(draw, self->font_, theme, self->dpi_, theme.card_bg, !self->copy_result_.empty(), false))
+                    return CDRF_SKIPDEFAULT;
+            }
+        }
+        break;
     case WM_COMMAND:
         if (LOWORD(wp) == action_button && HIWORD(wp) == BN_CLICKED && reinterpret_cast<HWND>(lp) == self->action_) {
             if (self->copy_result_.empty()) self->cancel();

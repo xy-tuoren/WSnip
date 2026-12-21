@@ -7,7 +7,7 @@
 
 namespace wsnip::win {
 
-inline constexpr size_t translation_service_limit = 8;
+inline constexpr size_t translation_service_limit = 24;
 inline constexpr size_t translation_name_limit = 60;
 
 struct NamedTranslationProfile {

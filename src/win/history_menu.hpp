@@ -27,7 +27,7 @@ private:
     HMENU submenu_{};
     bool filled_{};
     std::vector<CaptureEntry> entries_;
-    std::array<HBITMAP, CaptureHistory::capacity> bitmaps_{};
+    std::vector<HBITMAP> bitmaps_;
 };
 
 } // namespace wsnip::win

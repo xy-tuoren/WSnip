@@ -50,6 +50,9 @@ Settings::~Settings() {
     pending_test_.reset();
     pending_models_.reset();
     speech_voices_.clear();
+    cancel_pending_shortcut_commit();
+    shortcut_recorder_.cancel_pending();
+    shortcut_recorder_field_ = nullptr;
     if (hwnd_) DestroyWindow(hwnd_);
     if (font_) DeleteObject(font_);
 }
@@ -222,6 +225,12 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
         if (scroll_wheel(msg, wp)) return 0;
+        break;
+    case WM_TIMER:
+        if (wp == shortcut_commit_timer) {
+            flush_pending_shortcut_commit();
+            return 0;
+        }
         break;
     case WM_DPICHANGED:
         change_dpi(HIWORD(wp), *reinterpret_cast<const RECT*>(lp));

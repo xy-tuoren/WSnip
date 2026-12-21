@@ -46,6 +46,15 @@ bool hits_mark(const Mark& mark, Point p, int tolerance) {
         const float dy = (p.y - bounds.top - ry) / ry;
         return std::abs(std::sqrt(dx * dx + dy * dy) - 1.0f) * std::min(rx, ry) <= tolerance;
     }
+    if (mark.tool == Tool::Number) {
+        const float radius = static_cast<float>(std::max(10, static_cast<int>(mark.size)));
+        const float dx = static_cast<float>(p.x - mark.from.x);
+        const float dy = static_cast<float>(p.y - mark.from.y);
+        if (dx * dx + dy * dy <= (radius + tolerance) * (radius + tolerance)) return true;
+        if (mark.to != mark.from)
+            return segment_distance_squared(p, mark.from, mark.to) <= (tolerance + 4.0f) * (tolerance + 4.0f);
+        return false;
+    }
     return true;
 }
 
@@ -74,7 +83,10 @@ Rect Mark::bounds() const {
     }
     if (tool == Tool::Number) {
         const int radius = std::max(10, static_cast<int>(size));
-        return Rect{from.x, from.y, from.x + 1, from.y + 1}.inflated(radius);
+        Rect badge = Rect{from.x, from.y, from.x + 1, from.y + 1}.inflated(radius);
+        if (to != from && std::hypot(to.x - from.x, to.y - from.y) > static_cast<double>(radius))
+            badge = unite(badge, Rect{to.x, to.y, to.x + 1, to.y + 1}.inflated(2));
+        return badge;
     }
     Rect result = between(from, to);
     result.right = std::max(result.left + 1, result.right);

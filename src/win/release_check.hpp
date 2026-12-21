@@ -28,6 +28,7 @@ struct StableRelease {
     std::wstring tag;
     std::wstring etag;
     std::optional<ReleaseAsset> asset;
+    std::wstring notes;
     std::wstring page() const;
 };
 

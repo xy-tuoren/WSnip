@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 
 namespace wsnip::win {
 
@@ -54,6 +55,11 @@ private:
     void set_zoom(float factor, std::optional<Point> focus = {});
     void toggle_actual_size();
     void toggle_topmost();
+    void transform_preview(int quarter_turns, bool flip_h);
+    void revert_edits();
+    void show_context_menu(POINT screen_pt);
+    void begin_png_drag();
+    void apply_long_image_fit();
     float fit_scale() const;
     Rect placement() const;
     std::optional<size_t> text_hit(Point point, bool nearest = false) const;
@@ -87,10 +93,16 @@ private:
     uint64_t running_id_{};
     Job pending_{Job::Idle};
     Job running_{Job::Idle};
+    struct SessionEdit {
+        std::shared_ptr<const Image> image;
+        std::optional<AnnotationCanvas> canvas;
+    };
     std::shared_ptr<const Image> decoded_;
     std::shared_ptr<const Image> preview_;
     std::shared_ptr<const Image> edited_image_;
     std::optional<AnnotationCanvas> edited_canvas_;
+    std::unordered_map<std::wstring, SessionEdit> session_edits_;
+    int save_dpi() const { return prefs_.save_at_100_percent ? dpi_ : 96; }
     std::unique_ptr<Preferences> editor_prefs_;
     std::unique_ptr<Overlay> annotator_;
     bool copy_and_close_{};
@@ -108,6 +120,7 @@ private:
     Point pan_anchor_{};
     Point pan_start_{};
     bool topmost_{true};
+    std::optional<bool> checkerboard_override_;
     const wchar_t* status_message_{};
     bool ocr_alternate_{};
     bool closing_{};

@@ -11,7 +11,13 @@ HistoryMenu::HistoryMenu(HMENU parent, CaptureHistory& history, const Preference
     submenu_ = CreatePopupMenu();
     if (!submenu_) return;
     AppendMenuW(submenu_, MF_STRING | MF_GRAYED, 0, prefs_.label(L"最近截图", L"Recent captures"));
-    if (!AppendMenuW(parent, MF_POPUP, reinterpret_cast<UINT_PTR>(submenu_), prefs_.label(L"最近截图", L"Recent captures"))) {
+    const auto count = history_.recent().size();
+    std::wstring root_title = prefs_.label(L"最近截图", L"Recent captures");
+    if (count > 0) {
+        if (prefs_.chinese()) root_title += L"（" + std::to_wstring(count) + L"）";
+        else root_title += L" (" + std::to_wstring(count) + L")";
+    }
+    if (!AppendMenuW(parent, MF_POPUP, reinterpret_cast<UINT_PTR>(submenu_), root_title.c_str())) {
         DestroyMenu(submenu_);
         submenu_ = nullptr;
     }
@@ -32,7 +38,10 @@ void HistoryMenu::open(HMENU menu) {
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, prefs_.label(L"点击复制，Ctrl 贴图，Shift 预览", L"Select to copy, Ctrl to pin, Shift to preview"));
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
-    for (size_t i = 0; i < std::min(entries_.size(), bitmaps_.size()); ++i) {
+    constexpr size_t menu_item_cap = 30;
+    const size_t visible_count = std::min(entries_.size(), menu_item_cap);
+    bitmaps_.assign(visible_count, nullptr);
+    for (size_t i = 0; i < visible_count; ++i) {
         const auto& item = entries_[i];
         FILETIME local{};
         SYSTEMTIME date{};

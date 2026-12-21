@@ -1,5 +1,7 @@
 #include "win/service_http.hpp"
 
+#include "core/llm_presets.hpp"
+
 #include <windows.h>
 #include <winhttp.h>
 
@@ -21,7 +23,7 @@ ServiceUrl parse_service_url(std::wstring_view value) {
     if (!WinHttpCrackUrl(value.data(), static_cast<DWORD>(value.size()), 0, &info) || !info.dwHostNameLength ||
         info.dwUserNameLength || info.dwPasswordLength) return {};
     std::wstring host(info.lpszHostName, info.dwHostNameLength);
-    const bool local = _wcsicmp(host.c_str(), L"localhost") == 0 || host == L"127.0.0.1" || host == L"[::1]" || host == L"::1";
+    const bool local = is_private_lan_host(host);
     const bool secure = info.nScheme == INTERNET_SCHEME_HTTPS;
     if (!secure && (!local || info.nScheme != INTERNET_SCHEME_HTTP)) return {};
     std::wstring path = info.dwUrlPathLength ? std::wstring(info.lpszUrlPath, info.dwUrlPathLength) : L"/";

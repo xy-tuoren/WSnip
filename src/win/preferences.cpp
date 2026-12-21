@@ -203,6 +203,32 @@ bool set_result_editor_font_size(ResultWindowKind kind, int size) {
         write_number(result_editor_sizes[static_cast<size_t>(kind)], static_cast<DWORD>(size));
 }
 
+uint32_t annotation_default_color() {
+    const auto value = read_number(L"AnnotationColor", 0xfffa414au);
+    return (value & 0xff000000u) == 0xff000000u ? static_cast<uint32_t>(value) : 0xfffa414au;
+}
+
+bool set_annotation_default_color(uint32_t color) {
+    return write_number(L"AnnotationColor", static_cast<DWORD>(color | 0xff000000u));
+}
+
+int annotation_default_thickness() {
+    const auto value = read_number(L"AnnotationThickness", 3);
+    return value >= 1 && value <= 24 ? static_cast<int>(value) : 3;
+}
+
+bool set_annotation_default_thickness(int thickness) {
+    return write_number(L"AnnotationThickness", static_cast<DWORD>(std::clamp(thickness, 1, 24)));
+}
+
+bool annotation_default_capsule() {
+    return read_number(L"AnnotationCapsule", 0) == 1;
+}
+
+bool set_annotation_default_capsule(bool capsule) {
+    return write_number(L"AnnotationCapsule", capsule ? 1 : 0);
+}
+
 bool launches_at_sign_in() {
     return RegGetValueW(HKEY_CURRENT_USER, startup_key, L"WSnip", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
 }

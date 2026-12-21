@@ -3,6 +3,7 @@
 
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
+#include <shobjidl.h>
 #include "win/shelf_edge.hpp"
 #include "win/text_note.hpp"
 #include "win/ui_theme.hpp"
@@ -338,12 +339,50 @@ void Shelf::refresh() {
             const auto& attachment = std::get<ShelfAttachment>(item);
             label = card_title(attachment);
             if (images_) {
-                SHFILEINFOW info{};
-                const auto* kind = attachment.kind == AttachmentKind::Text ? L"Text.txt" : attachment.value.c_str();
-                if (SHGetFileInfoW(kind, FILE_ATTRIBUTE_NORMAL, &info, sizeof(info),
-                                   SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_LARGEICON)) {
-                    icon = ImageList_AddIcon(images_, info.hIcon);
-                    DestroyIcon(info.hIcon);
+                if (image_path(attachment)) {
+                    const auto img = load_image(attachment.value, size);
+                    if (!img.empty()) {
+                        if (const auto bitmap = fit_thumbnail_bitmap(img, size)) {
+                            icon = ImageList_Add(images_, bitmap, nullptr);
+                            DeleteObject(bitmap);
+                        }
+                    }
+                } else if (attachment.kind == AttachmentKind::Recording) {
+                    // Use Shell's cached video thumbnail extractor (fast, non-blocking, zero extra MF sessions).
+                    ComPtr<IShellItemImageFactory> factory;
+                    if (SUCCEEDED(SHCreateItemFromParsingName(attachment.value.c_str(), nullptr, IID_PPV_ARGS(&factory))) && factory) {
+                        HBITMAP thumb{};
+                        if (SUCCEEDED(factory->GetImage({size.x, size.y}, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &thumb)) && thumb) {
+                            // Draw centered into a target-sized DIB so ImageList_Add receives exact image-list dimensions.
+                            BITMAP bm{};
+                            if (GetObjectW(thumb, sizeof(bm), &bm) > 0 && bm.bmWidth > 0 && bm.bmHeight > 0) {
+                                BgraDib canvas;
+                                if (canvas.resize(size)) {
+                                    const HDC mem = CreateCompatibleDC(canvas.dc());
+                                    if (mem) {
+                                        const auto old = SelectObject(mem, thumb);
+                                        SetStretchBltMode(canvas.dc(), HALFTONE);
+                                        const auto dest = aspect_fit_rect({0, 0, size.x, size.y}, {bm.bmWidth, bm.bmHeight});
+                                        StretchBlt(canvas.dc(), dest.left, dest.top, dest.width(), dest.height(),
+                                                   mem, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
+                                        SelectObject(mem, old);
+                                        DeleteDC(mem);
+                                        icon = ImageList_Add(images_, canvas.bitmap(), nullptr);
+                                    }
+                                }
+                            }
+                            DeleteObject(thumb);
+                        }
+                    }
+                }
+                if (icon == I_IMAGENONE) {
+                    SHFILEINFOW info{};
+                    const auto* kind = attachment.kind == AttachmentKind::Text ? L"Text.txt" : attachment.value.c_str();
+                    if (SHGetFileInfoW(kind, FILE_ATTRIBUTE_NORMAL, &info, sizeof(info),
+                                       SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_LARGEICON)) {
+                        icon = ImageList_AddIcon(images_, info.hIcon);
+                        DestroyIcon(info.hIcon);
+                    }
                 }
             }
         }
@@ -423,12 +462,14 @@ void Shelf::update_selection() {
     const auto* item = selected_item();
     EnableWindow(buttons_[Copy - Add], item != nullptr);
     EnableWindow(buttons_[PinImage - Add], item && image_or_note(*item));
-    const bool can_collage = collage_ && selection_order_.size() >= 2 &&
+    const size_t total_collageable = static_cast<size_t>(std::ranges::count_if(entries_, image_or_note));
+    const bool selected_collage = selection_order_.size() >= 2 &&
         std::ranges::all_of(selection_order_, [&](size_t index) { return image_or_note(entries_[index]); });
+    const bool can_collage = collage_ && (selected_collage || (selection_order_.size() < 2 && total_collageable >= 2));
     EnableWindow(buttons_[Collage - Add], can_collage);
     if (entries_.empty()) status(L"拖入文件或加入剪贴板", L"Drop files or add from clipboard");
-    else if (selection_order_.size() <= 1) status(L"按住 Ctrl 可依次选择图片", L"Ctrl-click images in order");
-    else if (can_collage) status(L"按编号顺序拼接", L"Images are joined in numbered order");
+    else if (selection_order_.size() <= 1) status(L"按住 Ctrl 可多选；直接点「拼图…」默认拼最近 2 项", L"Ctrl-click to pick; Collage joins latest 2 by default");
+    else if (selected_collage) status(L"按编号顺序拼接", L"Images are joined in numbered order");
     else status(L"请选择图片或便签", L"Select images or notes for the collage");
 }
 
@@ -440,10 +481,24 @@ const Shelf::Item* Shelf::selected_item() const {
 
 void Shelf::make_collage() {
     if (!collage_ || !IsWindowEnabled(buttons_[Collage - Add])) return;
+    const auto image_or_note = [](const Item& item) {
+        const auto* attachment = std::get_if<ShelfAttachment>(&item);
+        return !attachment || attachment->kind == AttachmentKind::Text || image_path(*attachment);
+    };
+    std::vector<size_t> indices;
+    if (selection_order_.size() >= 2 &&
+        std::ranges::all_of(selection_order_, [&](size_t idx) { return image_or_note(entries_[idx]); })) {
+        indices = selection_order_;
+    } else {
+        for (size_t i = 0; i < entries_.size() && indices.size() < 2; ++i) {
+            if (image_or_note(entries_[i])) indices.push_back(i);
+        }
+    }
+    if (indices.size() < 2) return;
     std::vector<CollageSource> sources;
-    sources.reserve(selection_order_.size());
+    sources.reserve(indices.size());
     const auto& directory = history_.directory();
-    for (const auto index : selection_order_) {
+    for (const auto index : indices) {
         const auto& item = entries_[index];
         if (const auto* capture = std::get_if<CaptureEntry>(&item)) {
             auto path = directory.empty() ? std::filesystem::path{} : directory / capture->name;
@@ -740,13 +795,24 @@ void Shelf::context_menu(LPARAM position) {
     }
     const auto menu = CreatePopupMenu();
     if (!menu) return;
+    std::filesystem::path selected_path;
     if (const auto* item = selected_item()) {
-        if (preview_ && std::holds_alternative<CaptureEntry>(*item))
-            AppendMenuW(menu, MF_STRING, 6, prefs_.label(L"预览与标注…\tSpace", L"Preview & edit…\tSpace"));
+        if (const auto* capture = std::get_if<CaptureEntry>(item)) {
+            if (!history_.directory().empty()) selected_path = history_.directory() / capture->name;
+            if (preview_) AppendMenuW(menu, MF_STRING, 6, prefs_.label(L"预览与标注…\tSpace", L"Preview & edit…\tSpace"));
+        } else if (const auto* att = std::get_if<ShelfAttachment>(item); att && att->kind != AttachmentKind::Text) {
+            selected_path = att->value;
+        }
         AppendMenuW(menu, MF_STRING, 1, prefs_.label(L"复制", L"Copy"));
         if (IsWindowEnabled(buttons_[PinImage - Add])) AppendMenuW(menu, MF_STRING, 2, prefs_.label(L"贴到桌面", L"Pin"));
         if (recognize_ && (std::holds_alternative<CaptureEntry>(*item) || image_path(std::get<ShelfAttachment>(*item))))
             AppendMenuW(menu, MF_STRING, 5, prefs_.label(L"离线识字\tT", L"Offline OCR\tT"));
+        if (!selected_path.empty()) {
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, 7, prefs_.label(L"打开文件", L"Open file"));
+            AppendMenuW(menu, MF_STRING, 8, prefs_.label(L"在资源管理器中显示", L"Show in Explorer"));
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, 3, prefs_.label(L"从暂存架移除", L"Remove from shelf"));
     } else if (IsWindowEnabled(buttons_[Collage - Add])) {
         AppendMenuW(menu, MF_STRING, 4, prefs_.label(L"拼图…", L"Collage…"));
@@ -765,6 +831,12 @@ void Shelf::context_menu(LPARAM position) {
     else if (choice == 4) make_collage();
     else if (choice == 5) recognize_selected();
     else if (choice == 6) preview_selected();
+    else if (choice == 7 && !selected_path.empty())
+        ShellExecuteW(nullptr, L"open", selected_path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    else if (choice == 8 && !selected_path.empty()) {
+        const std::wstring params = L"/select,\"" + selected_path.native() + L"\"";
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+    }
 }
 
 } // namespace wsnip::win

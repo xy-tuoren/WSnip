@@ -70,6 +70,7 @@ public:
         : max_modifier_hold_ms(hold_ms), max_tap_interval_ms(interval_ms) {}
 
     void cancel_pending();
+    bool has_pending_chord() const { return pending_chord_.has_value(); }
 
     // Feed a modifier key-down or key-up event from WH_KEYBOARD_LL (or test harness).
     // `active_modifiers` is the complete bitmask of currently depressed modifiers AFTER this event.

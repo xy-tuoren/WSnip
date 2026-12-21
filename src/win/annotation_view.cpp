@@ -1,7 +1,9 @@
 #include "win/annotation_view.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace wsnip::win {
 namespace {
@@ -53,6 +55,21 @@ void filled_arrow_head(Painter& pen, Point start, Point end, D2D1_COLOR_F ink, f
     if (SUCCEEDED(sink->Close())) pen.target().FillGeometry(geometry.Get(), pen.brush(ink));
 }
 
+void draw_arrow(Painter& pen, Point start, Point end, D2D1_COLOR_F ink, float width) {
+    const auto length = static_cast<float>(std::hypot(end.x - start.x, end.y - start.y));
+    if (length < 2) return;
+    const float dx = (end.x - start.x) / length;
+    const float dy = (end.y - start.y) / length;
+    const float head = std::min(length, std::clamp(width * 4.25f, 10.0f, 48.0f));
+    // Shorten the shaft into the arrowhead base so thick strokes never poke through the tip.
+    const float shaft_trim = head * 0.72f;
+    if (length > shaft_trim) {
+        const auto shaft_end = D2D1::Point2F(end.x - dx * shaft_trim, end.y - dy * shaft_trim);
+        pen.target().DrawLine(vector(start), shaft_end, pen.brush(ink), width);
+    }
+    filled_arrow_head(pen, start, end, ink, width);
+}
+
 void draw_stroke(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float width) {
     if (mark.path.empty()) return;
     if (mark.path.size() == 1) {
@@ -62,15 +79,79 @@ void draw_stroke(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float width) 
     ComPtr<ID2D1PathGeometry> geometry;
     ComPtr<ID2D1GeometrySink> sink;
     ComPtr<ID2D1StrokeStyle> style;
-    const auto cap = mark.tool == Tool::Highlight ? D2D1_CAP_STYLE_FLAT : D2D1_CAP_STYLE_ROUND;
-    const auto props = D2D1::StrokeStyleProperties(cap, cap, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+    const auto props = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                   D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
     if (FAILED(pen.graphics().d2d->CreatePathGeometry(&geometry)) || FAILED(geometry->Open(&sink))) return;
     sink->BeginFigure(vector(mark.path.front()), D2D1_FIGURE_BEGIN_HOLLOW);
-    for (size_t i = 1; i < mark.path.size(); ++i) sink->AddLine(vector(mark.path[i]));
+    if (mark.path.size() == 2) {
+        sink->AddLine(vector(mark.path[1]));
+    } else {
+        // Quadratic Bezier midpoint smoothing (matching MSnip's smooth stroke rendering).
+        for (size_t i = 1; i + 1 < mark.path.size(); ++i) {
+            const auto p1 = vector(mark.path[i]);
+            const auto p2 = vector(mark.path[i + 1]);
+            const auto mid = D2D1::Point2F((p1.x + p2.x) * 0.5f, (p1.y + p2.y) * 0.5f);
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(p1, mid));
+        }
+        sink->AddLine(vector(mark.path.back()));
+    }
     sink->EndFigure(D2D1_FIGURE_END_OPEN);
     if (FAILED(sink->Close())) return;
     pen.graphics().d2d->CreateStrokeStyle(props, nullptr, 0, &style);
     pen.target().DrawGeometry(geometry.Get(), pen.brush(ink), width, style.Get());
+}
+
+void draw_spotlights(Painter& pen, Rect selection, std::span<const Rect> cutouts, float opacity = 1.0f) {
+    if (selection.empty()) return;
+    auto shade = color(0x7a000000);
+    shade.a *= opacity;
+    if (cutouts.empty()) {
+        pen.fill(selection, shade);
+        return;
+    }
+    std::vector<ComPtr<ID2D1Geometry>> geoms;
+    geoms.reserve(cutouts.size() + 1);
+    ComPtr<ID2D1RectangleGeometry> outer;
+    if (SUCCEEDED(pen.graphics().d2d->CreateRectangleGeometry(box(selection), &outer))) {
+        geoms.push_back(outer);
+    }
+    std::vector<Rect> valid_cutouts;
+    valid_cutouts.reserve(cutouts.size());
+    for (const auto& raw : cutouts) {
+        const auto gap = intersect(selection, raw);
+        if (gap.empty()) continue;
+        valid_cutouts.push_back(gap);
+        const float r = std::min({6.0f, gap.width() * 0.25f, gap.height() * 0.25f});
+        ComPtr<ID2D1RoundedRectangleGeometry> hole;
+        if (SUCCEEDED(pen.graphics().d2d->CreateRoundedRectangleGeometry(D2D1::RoundedRect(box(gap), r, r), &hole))) {
+            geoms.push_back(hole);
+        }
+    }
+    if (geoms.size() >= 2) {
+        std::vector<ID2D1Geometry*> raw_ptrs;
+        raw_ptrs.reserve(geoms.size());
+        for (const auto& g : geoms) raw_ptrs.push_back(g.Get());
+        ComPtr<ID2D1GeometryGroup> group;
+        if (SUCCEEDED(pen.graphics().d2d->CreateGeometryGroup(
+                D2D1_FILL_MODE_ALTERNATE, raw_ptrs.data(), static_cast<UINT32>(raw_ptrs.size()), &group))) {
+            pen.target().FillGeometry(group.Get(), pen.brush(shade));
+            auto rim = color(0x99ffffff);
+            rim.a *= opacity;
+            for (const auto& gap : valid_cutouts) {
+                const float r = std::min({6.0f, gap.width() * 0.25f, gap.height() * 0.25f});
+                pen.round_border(gap, r, rim, 1.5f);
+            }
+            return;
+        }
+    }
+    const auto gap = valid_cutouts.empty() ? Rect{} : valid_cutouts.front();
+    if (gap.empty()) pen.fill(selection, shade);
+    else {
+        pen.fill({selection.left, selection.top, selection.right, gap.top}, shade);
+        pen.fill({selection.left, gap.bottom, selection.right, selection.bottom}, shade);
+        pen.fill({selection.left, gap.top, gap.left, gap.bottom}, shade);
+        pen.fill({gap.right, gap.top, selection.right, gap.bottom}, shade);
+    }
 }
 
 void apply_rounding(Image& output, int radius) {
@@ -128,9 +209,11 @@ void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity, fl
     auto ink = color(mark.color);
     ink.a *= opacity;
     switch (mark.tool) {
-    case Tool::Rectangle:
-        pen.border(b, ink, mark.size);
+    case Tool::Rectangle: {
+        const float r = std::min({3.0f * ui_scale, b.width() * 0.25f, b.height() * 0.25f});
+        pen.round_border(b, r, ink, mark.size);
         break;
+    }
     case Tool::Ellipse: {
         const float rx = b.width() / 2.0f, ry = b.height() / 2.0f;
         pen.target().DrawEllipse(D2D1::Ellipse(D2D1::Point2F(b.left + rx, b.top + ry), rx, ry), pen.brush(ink), mark.size);
@@ -140,8 +223,7 @@ void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity, fl
         pen.line(mark.from, mark.to, ink, mark.size);
         break;
     case Tool::Arrow:
-        pen.line(mark.from, mark.to, ink, mark.size);
-        filled_arrow_head(pen, mark.from, mark.to, ink, mark.size);
+        draw_arrow(pen, mark.from, mark.to, ink, mark.size);
         break;
     case Tool::Pen:
     case Tool::Highlight:
@@ -165,25 +247,47 @@ void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity, fl
     }
     case Tool::Number: {
         const auto radius = std::max(10, static_cast<int>(mark.size));
+        const float r = static_cast<float>(radius);
         const auto text = std::to_wstring(mark.number);
-        pen.circle(mark.from, static_cast<float>(radius), ink);
+        const float dx = static_cast<float>(mark.to.x - mark.from.x);
+        const float dy = static_cast<float>(mark.to.y - mark.from.y);
+        const float dist = std::hypot(dx, dy);
+        auto rim = color(0xd8ffffff);
+        rim.a *= opacity;
+        auto shadow = color(0x38000000);
+        shadow.a *= opacity;
+        if (dist > r * 1.15f) {
+            const float ux = dx / dist, uy = dy / dist;
+            const float px = -uy, py = ux;
+            const float half_base = r * 0.50f;
+            const float cx = static_cast<float>(mark.from.x);
+            const float cy = static_cast<float>(mark.from.y);
+            ComPtr<ID2D1PathGeometry> tail;
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(pen.graphics().d2d->CreatePathGeometry(&tail)) && SUCCEEDED(tail->Open(&sink))) {
+                sink->BeginFigure(D2D1::Point2F(cx + px * half_base, cy + py * half_base), D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddLine(vector(mark.to));
+                sink->AddLine(D2D1::Point2F(cx - px * half_base, cy - py * half_base));
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                if (SUCCEEDED(sink->Close())) {
+                    pen.target().FillGeometry(tail.Get(), pen.brush(ink));
+                    pen.target().DrawGeometry(tail.Get(), pen.brush(rim), 1.2f * ui_scale);
+                }
+            }
+        }
+        pen.circle({mark.from.x, mark.from.y + std::max(1, static_cast<int>(1.5f * ui_scale))}, r, shadow);
+        pen.circle(mark.from, r, ink);
+        pen.ring(mark.from, r, rim, 1.5f * ui_scale);
         const auto brightness = 0.2126f * ink.r + 0.7152f * ink.g + 0.0722f * ink.b;
         auto text_ink = color(brightness > 0.68f ? 0xff111721 : 0xffffffff);
         text_ink.a *= opacity;
-        pen.centered(b, text, radius * (text.size() > 2 ? 0.9f : 1.05f), text_ink, true);
+        const Rect badge_box{mark.from.x - radius, mark.from.y - radius, mark.from.x + radius + 1, mark.from.y + radius + 1};
+        pen.centered(badge_box, text, radius * (text.size() > 2 ? 0.9f : 1.05f), text_ink, true);
         break;
     }
     case Tool::Spotlight: {
-        const auto gap = intersect(selection, b);
-        auto shade = color(0x99000000);
-        shade.a *= opacity;
-        if (gap.empty()) pen.fill(selection, shade);
-        else {
-            pen.fill({selection.left, selection.top, selection.right, gap.top}, shade);
-            pen.fill({selection.left, gap.bottom, selection.right, selection.bottom}, shade);
-            pen.fill({selection.left, gap.top, gap.left, gap.bottom}, shade);
-            pen.fill({gap.right, gap.top, selection.right, gap.bottom}, shade);
-        }
+        const std::array<Rect, 1> single{b};
+        draw_spotlights(pen, selection, single, opacity);
         break;
     }
     case Tool::Mosaic:
@@ -202,9 +306,21 @@ void draw_marks(Painter& pen, const Document& document, const Image& source, Rec
     const auto& raster = source_preview ? *source_preview : source;
     const float scale = static_cast<float>(std::max(raster.width(), raster.height())) / std::max(source.width(), source.height());
     pen.target().PushAxisAlignedClip(box(selection), D2D1_ANTIALIAS_MODE_ALIASED);
+    // Combine all Spotlight annotations into a single even-odd union cutout so 2+ spotlights
+    // illuminate together instead of darkening each other (matching MSnip).
+    std::vector<Rect> spotlights;
     for (size_t i = 0; i < document.marks().size(); ++i) {
         if (skip == i) continue;
         const auto& item = document.marks()[i];
+        if (item->tool == Tool::Spotlight) spotlights.push_back(item->bounds());
+    }
+    if (pending && pending->tool == Tool::Spotlight) spotlights.push_back(pending->bounds());
+    if (!spotlights.empty()) draw_spotlights(pen, selection, spotlights);
+
+    for (size_t i = 0; i < document.marks().size(); ++i) {
+        if (skip == i) continue;
+        const auto& item = document.marks()[i];
+        if (item->tool == Tool::Spotlight) continue;
         if (!pixel_effect(item->tool)) draw_mark(pen, *item, selection);
         else {
             const auto patch = intersect(item->bounds(), source.bounds());
@@ -217,7 +333,7 @@ void draw_marks(Painter& pen, const Document& document, const Image& source, Rec
             } else draw_mark(pen, *item, selection);
         }
     }
-    if (pending) draw_mark(pen, *pending, selection);
+    if (pending && pending->tool != Tool::Spotlight) draw_mark(pen, *pending, selection);
     pen.target().PopAxisAlignedClip();
 }
 
@@ -242,8 +358,14 @@ bool render_tile(const Graphics& graphics, IWICImagingFactory& wic, const Image&
     const auto destination = box(tile);
     target->DrawBitmap(bitmap.Get(), &destination, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
     bool rendered = true;
+    std::vector<Rect> spotlights;
+    for (const auto& mark : document.marks()) {
+        if (mark->tool == Tool::Spotlight) spotlights.push_back(mark->bounds());
+    }
+    if (!spotlights.empty()) draw_spotlights(pen, selection, spotlights);
     for (const auto& mark : document.marks()) {
         if (stop.stop_requested()) { rendered = false; break; }
+        if (mark->tool == Tool::Spotlight) continue;
         if (!pixel_effect(mark->tool)) {
             draw_mark(pen, *mark, selection);
             continue;
@@ -282,7 +404,7 @@ Image render_export(const Graphics& graphics, const Image& frozen, Rect selectio
     }
     const auto wic = imaging_factory();
     if (!wic) return {};
-    const auto watermark = layout_watermark(graphics, frozen, selection, style.watermark);
+    const auto watermark = layout_watermark(graphics, frozen, selection, style.watermark, style.radius);
     if (!style.watermark.empty() && !watermark.text) return {};
     Image result(selection.width(), selection.height());
     // Keep each WIC target within the Direct2D bitmap limit, including extra-wide collages.

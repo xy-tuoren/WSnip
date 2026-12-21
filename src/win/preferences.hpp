@@ -127,5 +127,11 @@ inline constexpr int min_result_editor_size = 11;
 constexpr int max_result_editor_size(ResultWindowKind kind) { return kind == ResultWindowKind::TextTranslation ? 22 : 24; }
 int result_editor_font_size(ResultWindowKind kind);
 bool set_result_editor_font_size(ResultWindowKind kind, int size);
+uint32_t annotation_default_color();
+bool set_annotation_default_color(uint32_t color);
+int annotation_default_thickness();
+bool set_annotation_default_thickness(int thickness);
+bool annotation_default_capsule();
+bool set_annotation_default_capsule(bool capsule);
 
 } // namespace wsnip::win

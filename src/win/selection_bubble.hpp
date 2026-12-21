@@ -49,11 +49,14 @@ private:
     };
 
     static LRESULT CALLBACK mouse_hook(int, WPARAM, LPARAM);
+    static LRESULT CALLBACK keyboard_hook(int, WPARAM, LPARAM);
     static void CALLBACK foreground_hook(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK button_message(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     SlotGeometry layout_bar(int dpi) const;
     void show(const Preferences& prefs);
+    void activate_keyboard_focus();
+    void move_keyboard_focus(int delta);
     void menu(POINT position, int clicked_slot = -1);
     void paint_bar(HDC dc);
     void draw_slot(const DRAWITEMSTRUCT& button);
@@ -64,6 +67,7 @@ private:
     HWND host_{}, window_{}, tooltip_{}, source_{}, focus_{};
     std::vector<HWND> slot_buttons_;
     HHOOK mouse_{};
+    HHOOK keyboard_{};
     HWINEVENTHOOK foreground_{};
     Graphics graphics_;
     ComPtr<ID2D1DCRenderTarget> renderer_;
@@ -73,6 +77,10 @@ private:
     int dpi_{96};
     ULONGLONG hide_deadline_{};
     std::optional<Gesture> down_, click_, queued_;
+    int click_count_{};
+    ULONGLONG ctrl_tap_at_{};
+    bool ctrl_down_clean_{};
+    bool keyboard_nav_{};
     Point anchor_{};
     std::wstring pending_;
     std::wstring result_;

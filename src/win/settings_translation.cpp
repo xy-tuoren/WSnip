@@ -1,6 +1,7 @@
 #include "win/settings.hpp"
 #include "win/settings_tools.hpp"
 
+#include "core/llm_presets.hpp"
 #include "win/messages.hpp"
 #include "win/model_picker.hpp"
 #include "win/msaa_properties.hpp"
@@ -13,6 +14,7 @@
 #include <commctrl.h>
 #include <objbase.h>
 #include <oleacc.h>
+#include <shellapi.h>
 #include <utility>
 
 namespace wsnip::win {
@@ -184,10 +186,13 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
             prefs_.label(L"DeepLX（自建服务）", L"DeepLX (self-hosted)")},
            static_cast<int>(profile.protocol));
     check(TranslationEnabled, L"启用此服务", L"Enable this service", {38, 208, 420, 236}, profile.enabled);
+    button(LlmPresetMenu, L"常用预设…", L"Presets…", {428, 208, 560, 236});
+    button(OpenProviderConsole, L"获取 API Key", L"Get API key", {568, 208, 703, 236});
     child(L"STATIC", L"", {38, 243, 212, 270}, SS_CENTERIMAGE, TranslationEndpointLabel);
     const auto url = child(L"EDIT", profile.endpoint.c_str(), {215, 244, 703, 269}, WS_TABSTOP | ES_AUTOHSCROLL,
         TranslationEndpoint, WS_EX_CLIENTEDGE);
     SendMessageW(url, EM_SETLIMITTEXT, translation_endpoint_limit, 0);
+    refresh_provider_console_button();
     child(L"STATIC", prefs_.label(L"模型名称", L"Model"), {38, 279, 212, 306}, SS_CENTERIMAGE, TranslationModelLabel);
     const auto model_edit = child(L"EDIT", profile.model.c_str(), {215, 280, 457, 305}, WS_TABSTOP | ES_AUTOHSCROLL,
         TranslationModel, WS_EX_CLIENTEDGE);
@@ -706,6 +711,63 @@ void Settings::finish_translation_model_fetch() {
     }
 }
 
+void Settings::refresh_provider_console_button() {
+    const auto btn = GetDlgItem(hwnd_, OpenProviderConsole);
+    if (!btn) return;
+    wchar_t url[translation_endpoint_limit + 1]{};
+    GetDlgItemTextW(hwnd_, TranslationEndpoint, url, static_cast<int>(std::size(url)));
+    const auto* preset = match_llm_preset(url);
+    EnableWindow(btn, preset && preset->console_url && *preset->console_url);
+}
+
+void Settings::pick_llm_preset() {
+    const auto btn = GetDlgItem(hwnd_, LlmPresetMenu);
+    const auto menu = CreatePopupMenu();
+    if (!menu) return;
+    const auto domestic = CreatePopupMenu();
+    const auto intl = CreatePopupMenu();
+    const auto local = CreatePopupMenu();
+    const auto presets = llm_presets();
+    for (size_t i = 0; i < presets.size(); ++i) {
+        const auto& p = presets[i];
+        HMENU group_menu = p.group == LlmPresetGroup::Domestic ? domestic
+                         : p.group == LlmPresetGroup::International ? intl : local;
+        if (!group_menu) continue;
+        AppendMenuW(group_menu, MF_STRING, static_cast<UINT_PTR>(i + 1), prefs_.chinese() ? p.name_zh : p.name_en);
+    }
+    if (domestic) AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(domestic), prefs_.label(L"国内主流模型", L"China providers"));
+    if (intl) AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(intl), prefs_.label(L"国际主流与聚合网关", L"Global & gateways"));
+    if (local) AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(local), prefs_.label(L"本地离线推理", L"Local inference"));
+    RECT anchor{};
+    if (btn) GetWindowRect(btn, &anchor);
+    const auto choice = TrackPopupMenuEx(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+                                         anchor.left, anchor.bottom, hwnd_, nullptr);
+    DestroyMenu(menu);
+    if (choice == 0 || static_cast<size_t>(choice - 1) >= presets.size()) return;
+    const auto& preset = presets[static_cast<size_t>(choice - 1)];
+    cancel_translation_test();
+    SetDlgItemTextW(hwnd_, TranslationName, prefs_.chinese() ? preset.name_zh : preset.name_en);
+    SendDlgItemMessageW(hwnd_, TranslationProtocolId, CB_SETCURSEL, static_cast<WPARAM>(preset.protocol), 0);
+    set_protocol_fields(hwnd_, prefs_, static_cast<TranslationProtocol>(preset.protocol));
+    SetDlgItemTextW(hwnd_, TranslationEndpoint, preset.endpoint);
+    SetDlgItemTextW(hwnd_, TranslationModel, preset.default_model);
+    CheckDlgButton(hwnd_, TranslationEnabled, BST_CHECKED);
+    clear_key_edit(hwnd_);
+    edit_translation_model_connection();
+    refresh_provider_console_button();
+    SetFocus(GetDlgItem(hwnd_, preset.group == LlmPresetGroup::Local ? TranslationModel : TranslationKey));
+    translation_status(L"已填入预设，填写 API Key 后点「保存服务」或「测试并启用」。",
+                       L"Preset applied. Enter API key, then click Save or Test and enable.");
+}
+
+void Settings::open_provider_console() {
+    wchar_t url[translation_endpoint_limit + 1]{};
+    GetDlgItemTextW(hwnd_, TranslationEndpoint, url, static_cast<int>(std::size(url)));
+    if (const auto* preset = match_llm_preset(url); preset && preset->console_url && *preset->console_url) {
+        ShellExecuteW(nullptr, L"open", preset->console_url, nullptr, nullptr, SW_SHOWNORMAL);
+    }
+}
+
 void Settings::pick_translation_model() {
     if (pending_models_ || pending_test_) return;
     const auto profile = translation_form_connection();
@@ -739,6 +801,7 @@ bool Settings::model_settings_command(int id, int notice) {
     if ((id == TranslationEndpoint || id == TranslationAppId) && notice == EN_CHANGE) {
         if (GetWindowTextLengthW(GetDlgItem(hwnd_, TranslationKey))) clear_key_edit(hwnd_);
         edit_translation_model_connection();
+        if (id == TranslationEndpoint) refresh_provider_console_button();
         return true;
     }
     if (id == TranslationKey && notice == EN_CHANGE && pending_models_) {
@@ -762,6 +825,8 @@ bool Settings::model_settings_command(int id, int notice) {
         return true;
     case FetchTranslationModels: start_translation_model_fetch(); return true;
     case PickTranslationModel: pick_translation_model(); return true;
+    case LlmPresetMenu: pick_llm_preset(); return true;
+    case OpenProviderConsole: open_provider_console(); return true;
     case MoveTranslationServiceUp: case MoveTranslationServiceDown:
     case AddTranslationService: case RemoveTranslationService: case DefaultTranslationService:
     case SaveTranslation: case ClearTranslationKey: translation_command(id); return true;

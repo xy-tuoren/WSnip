@@ -27,6 +27,11 @@ private:
 
     HWND host_{}, window_{}, caption_{}, action_{};
     HFONT font_{};
+    HBRUSH background_{};
+    COLORREF background_color_{}, ink_color_{};
+    Appearance appearance_{};
+    SurfaceStyle surface_style_{SurfaceStyle::Classic};
+    int dpi_{96};
     Point anchor_{};
     bool chinese_{};
     Outcome outcome_{Outcome::Failed};

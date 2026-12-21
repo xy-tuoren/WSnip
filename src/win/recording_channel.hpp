@@ -24,9 +24,11 @@ struct Shared {
     HANDLE replied{};
     Rect region;
     Appearance appearance{};
+    SurfaceStyle surface_style{SurfaceStyle::Classic};
     Language language{};
     bool cursor{};
     RecordingFormat format{};
+    RecordingAudioTrackMode audio_tracks{RecordingAudioTrackMode::Mixed};
     Request request{};
     HRESULT status{};
     HWND window{};

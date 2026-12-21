@@ -362,7 +362,7 @@ void CollageStudio::settle_work() {
         else if (complete == Work::Pin && pin_) {
             if (pin_(std::move(rendered_))) status(L"已贴到桌面", L"Collage pinned");
             else status(L"无法贴到桌面", L"Couldn't pin the collage");
-        } else if (copy_image(window_, rendered_)) status(L"已复制拼图", L"Collage copied");
+        } else if (clipboard_.copy(host_, std::make_shared<const Image>(std::move(rendered_)))) status(L"已复制拼图", L"Collage copied");
         else status(L"无法写入剪贴板", L"Couldn't write to the clipboard");
     }
     loaded_.clear();

@@ -354,8 +354,9 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         const int redact_gap = redact ? dip(6, dpi) : 0;
         const int redact_button = redact ? std::min(dip(96, dpi), available.width() / 2) : 0;
         const int style_fixed = 2 * pad + thickness_readout + variant_gap + redact_gap + redact_button;
+        const bool show_colors = !redact && active != Tool::Spotlight && active != Tool::Eraser;
         const int style_slots = static_cast<int>(variants.size()) + 2 + (text ? 1 : 0) +
-            (redact ? 0 : static_cast<int>(annotation_colors.size()));
+            (show_colors ? static_cast<int>(annotation_colors.size()) : 0);
         const int style_unit = std::max(1, std::min(unit, (available.width() - style_fixed) / style_slots));
         const int style_width = style_slots * style_unit + style_fixed;
         const int style_top = style_above ? top - style_height : top + height + spacing;
@@ -376,7 +377,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         if (redact) {
             x += redact_gap;
             add_style(Item::Redact, redact_button);
-        } else {
+        } else if (show_colors) {
             for (size_t i = 0; i < annotation_colors.size(); ++i)
                 add_style(static_cast<Item>(static_cast<int>(Item::Color0) + i), style_unit);
         }

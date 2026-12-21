@@ -84,7 +84,8 @@ using TranslateResult = ServiceResult;
 
 using TranslationUpdate = std::function<void(std::wstring_view)>;
 TranslateResult request_model_image(const TranslationProfile& profile, std::string_view prompt, std::string_view instruction,
-                                    std::string_view png_base64, std::stop_token stop, const TranslationUpdate& update);
+                                    std::string_view image_base64, std::stop_token stop, const TranslationUpdate& update,
+                                    std::string_view image_mime = "image/png");
 TranslateResult translate_text(const TranslationProfile& profile, std::wstring_view text, std::wstring_view from,
                                std::wstring_view to, std::stop_token stop, const TranslationUpdate& update,
                                TextTask task = TextTask::Translate, std::wstring_view unsaved_key = {},

@@ -26,6 +26,7 @@ private:
 class AudioTimeline {
 public:
     AudioTimeline();
+    void set_output_scale(float scale);
     void mix(int64_t start_frame, std::span<const int16_t> samples);
     size_t read(int64_t end_frame, std::span<int16_t> output);
     void clear_pending();
@@ -35,6 +36,7 @@ private:
     static constexpr int64_t capacity = 2 * audio_rate;
     std::vector<int32_t> samples_;
     int64_t cursor_{};
+    float output_scale_{1.0f};
 };
 
 } // namespace wsnip

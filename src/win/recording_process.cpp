@@ -104,9 +104,11 @@ bool RecordingProcess::start(HWND tray, Rect region, const Preferences& prefs) t
     shared.replied = run->replied.get();
     shared.region = region;
     shared.appearance = prefs.appearance;
+    shared.surface_style = prefs.surface_style;
     shared.language = prefs.language;
     shared.cursor = prefs.recording_cursor;
     shared.format = prefs.recording_format;
+    shared.audio_tracks = prefs.recording_audio_tracks;
     run->exit_wait = CreateThreadpoolWait(Running::exited, run.get(), nullptr);
     if (!run->exit_wait) return false;
     HANDLE inherited_handles[]{mapping.get(), shared.requested, shared.replied};

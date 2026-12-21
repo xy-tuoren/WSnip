@@ -87,7 +87,7 @@ float watermark_size_scale(int level) {
     return std::pow(5.8f, static_cast<float>(size - 40) / 60);
 }
 
-WatermarkLayout layout_watermark(const Graphics& graphics, const Image& image, Rect region, const CaptureWatermark& watermark) {
+WatermarkLayout layout_watermark(const Graphics& graphics, const Image& image, Rect region, const CaptureWatermark& watermark, int corner_radius) {
     region = intersect(region, image.bounds());
     if (region.empty() || watermark.empty()) return {};
     const int short_side = std::min(region.width(), region.height());
@@ -111,7 +111,7 @@ WatermarkLayout layout_watermark(const Graphics& graphics, const Image& image, R
     ink.a = alpha;
     auto contrast = color(dark ? 0xff121822 : 0xfff9fbff);
     contrast.a = alpha * (watermark.preset.mode == WatermarkMode::Corner ? 0.34f : 0.45f);
-    return {region, measured, std::move(text), ink, contrast, watermark.preset.mode, size};
+    return {region, measured, std::move(text), ink, contrast, watermark.preset.mode, size, std::max(0, corner_radius)};
 }
 
 void draw_watermark(Painter& pen, const WatermarkLayout& layout, Rect visible) {
@@ -122,8 +122,11 @@ void draw_watermark(Painter& pen, const WatermarkLayout& layout, Rect visible) {
     if (layout.mode == WatermarkMode::Corner) {
         const auto& region = layout.region;
         const int pad = std::max(1, static_cast<int>(std::ceil(layout.size * 0.30f)));
-        const auto x = std::max(region.left, region.right - layout.label.x - pad * 3);
-        const auto y = std::max(region.top, region.bottom - layout.label.y - pad * 2);
+        // Inset corner watermark diagonally clear of rounded corner arcs (1 - sqrt(2)/2 ≈ 0.2929).
+        const int clamped_r = std::min({layout.corner_radius, region.width() / 2, region.height() / 2});
+        const int safe_inset = clamped_r > 0 ? static_cast<int>(std::ceil(clamped_r * 0.2929f)) : 0;
+        const auto x = std::max(region.left + pad, region.right - layout.label.x - pad * 3 - safe_inset);
+        const auto y = std::max(region.top + pad, region.bottom - layout.label.y - pad * 2 - safe_inset);
         const Rect background{x - pad, y - pad, x + layout.label.x + pad, y + layout.label.y + pad};
         if (!intersect(background, visible).empty()) {
             pen.round(background, static_cast<float>(pad), layout.contrast);

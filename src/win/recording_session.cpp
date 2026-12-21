@@ -60,6 +60,7 @@ RecordingSession::RecordingSession(HWND host, Rect region, const Preferences& pr
       remember_format_(std::move(remember_format)), committed_format_(prefs.recording_format), staging_(std::move(staging)) {}
 
 RecordingSession::~RecordingSession() {
+    set_sleep_inhibited(false);
     remove_adjust_window();
     stop_visuals();
     worker_.cancel();
@@ -241,7 +242,7 @@ void RecordingSession::refresh() {
     place(Cancel, running ? 364 : 352, running ? row : setup_row,
           running ? 58 : 69, prefs_.label(L"取消", L"Cancel"), !encoding && !closing);
     place(Draw, 10, row, 90, drawing ? prefs_.label(L"退出标注", L"Exit drawing") : prefs_.label(L"实时标注", L"Draw"), running);
-    EnableWindow(buttons_[Draw], active);
+    EnableWindow(buttons_[Draw], active || paused);
     ShowWindow(status_label_, drawing ? SW_HIDE : SW_SHOWNA);
     ShowWindow(adjust_hint_, adjusting ? SW_SHOWNA : SW_HIDE);
     SetWindowPos(status_label_, nullptr, scale(12), scale(running ? 12 : setup_row),
@@ -266,6 +267,13 @@ bool RecordingSession::route(MSG& msg) {
     if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
         if (editing_text_) end_text(false);
         else cancel();
+        return true;
+    }
+    if (!text_editing && msg.message == WM_KEYDOWN && msg.wParam == VK_SPACE &&
+        (stage_ == Stage::Active || stage_ == Stage::Paused) &&
+        !(msg.lParam & (1L << 30)) &&
+        (msg.hwnd == panel_ || msg.hwnd == buttons_[StartPause] || msg.hwnd == status_label_)) {
+        primary_action();
         return true;
     }
     if (!text_editing && msg.message == WM_KEYDOWN && msg.wParam == 'C' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0) {
@@ -371,6 +379,8 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case recording_started:
         if (stage_ == Stage::Starting) {
             stage_ = Stage::Active;
+            set_sleep_inhibited(true);
+            last_disk_check_ = GetTickCount64();
             sync_input();
             refresh();
             SetTimer(panel_, update_timer, 200, nullptr);
@@ -381,6 +391,12 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             close(stage_ == Stage::Closing ? S_FALSE : static_cast<HRESULT>(wp));
         }
         return 0;
+    case WM_POWERBROADCAST:
+        if (wp == PBT_APMSUSPEND && (stage_ == Stage::Active || stage_ == Stage::Paused)) {
+            finish(Output::Save);
+            return TRUE;
+        }
+        break;
     case WM_CLOSE: case WM_DISPLAYCHANGE: cancel(); return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -430,6 +446,7 @@ void RecordingSession::primary_action() {
     case Stage::Countdown: start(); break;
     case Stage::Active:
         if (ink_ && ink_->drawing()) toggle_drawing();
+        set_sleep_inhibited(false);
         worker_.pause(true);
         stage_ = Stage::Paused;
         clicks_.clear();
@@ -441,6 +458,7 @@ void RecordingSession::primary_action() {
     case Stage::Paused:
         worker_.pause(false);
         stage_ = Stage::Active;
+        set_sleep_inhibited(true);
         sync_input();
         if (ink_) ink_changed();
         refresh();
@@ -471,8 +489,25 @@ void RecordingSession::start() {
     if (!worker_started_) close(E_FAIL);
 }
 
+void RecordingSession::set_sleep_inhibited(bool inhibit) {
+    if (sleep_inhibited_ == inhibit) return;
+    sleep_inhibited_ = inhibit;
+    SetThreadExecutionState(inhibit ? (ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) : ES_CONTINUOUS);
+}
+
+bool RecordingSession::disk_space_low() const {
+    constexpr ULONGLONG min_free_bytes = 512ull * 1024ull * 1024ull;
+    const auto check_dir = [&](const std::filesystem::path& dir) {
+        if (dir.empty()) return false;
+        ULARGE_INTEGER avail{};
+        return GetDiskFreeSpaceExW(dir.c_str(), &avail, nullptr, nullptr) && avail.QuadPart < min_free_bytes;
+    };
+    return check_dir(staging_.parent_path()) || check_dir(prefs_.folder);
+}
+
 void RecordingSession::finish(Output output) {
     if (stage_ != Stage::Active && stage_ != Stage::Paused) return;
+    set_sleep_inhibited(false);
     output_ = output;
     worker_.finish();
     stage_ = Stage::Encoding;
@@ -482,6 +517,7 @@ void RecordingSession::finish(Output output) {
 
 void RecordingSession::cancel() {
     if (stage_ == Stage::Closed || stage_ == Stage::Closing || stage_ == Stage::Encoding) return;
+    set_sleep_inhibited(false);
     if (worker_started_) {
         worker_.cancel();
         stage_ = Stage::Closing;
@@ -494,6 +530,7 @@ void RecordingSession::cancel() {
 
 void RecordingSession::close(HRESULT result) {
     if (stage_ == Stage::Closed) return;
+    set_sleep_inhibited(false);
     status_ = result;
     stage_ = Stage::Closed;
     remove_adjust_window();
@@ -521,8 +558,31 @@ void RecordingSession::tick() {
         status += std::to_wstring((deadline_ - now + 999) / 1000);
     } else if (stage_ == Stage::Active || stage_ == Stage::Paused) {
         const auto elapsed = worker_.elapsed() / media_second;
+        if (stage_ == Stage::Active) {
+            if (options_.format == RecordingFormat::Gif && elapsed >= 30) {
+                gif_cap_reached_ = true;
+                finish(Output::Save);
+                return;
+            }
+            const auto now = GetTickCount64();
+            if (now - last_disk_check_ >= 5000) {
+                last_disk_check_ = now;
+                if (disk_space_low()) {
+                    low_disk_stop_ = true;
+                    finish(Output::Save);
+                    return;
+                }
+            }
+        }
         wchar_t clock[32]{};
-        swprintf_s(clock, L"%02lld:%02lld", static_cast<long long>(elapsed / 60), static_cast<long long>(elapsed % 60));
+        if (elapsed >= 3600) {
+            swprintf_s(clock, L"%lld:%02lld:%02lld",
+                       static_cast<long long>(elapsed / 3600),
+                       static_cast<long long>((elapsed / 60) % 60),
+                       static_cast<long long>(elapsed % 60));
+        } else {
+            swprintf_s(clock, L"%02lld:%02lld", static_cast<long long>(elapsed / 60), static_cast<long long>(elapsed % 60));
+        }
         if (interrupted != RecordingAudio::None) {
             if (interrupted == RecordingAudio::Microphone) status = prefs_.label(L"麦克风中断  ", L"Mic interrupted  ");
             else if (interrupted == RecordingAudio::System) status = prefs_.label(L"系统声音中断  ", L"System audio lost  ");
@@ -538,7 +598,11 @@ void RecordingSession::tick() {
             else if (options_.audio == RecordingAudio::System) status += prefs_.label(L"  ·  系统声音", L"  ·  Audio");
         }
     } else if (stage_ == Stage::Starting) status = prefs_.label(L"正在启动…", L"Starting…");
-    else if (stage_ == Stage::Encoding) status = prefs_.label(L"正在封装…", L"Finalizing…");
+    else if (stage_ == Stage::Encoding) {
+        status = low_disk_stop_ ? prefs_.label(L"磁盘空间不足，正在保存…", L"Low disk space, saving…")
+               : gif_cap_reached_ ? prefs_.label(L"GIF 已达 30 秒上限，正在封装…", L"GIF 30s limit reached, finalizing…")
+               : prefs_.label(L"正在封装…", L"Finalizing…");
+    }
     else if (stage_ == Stage::Closing) status = prefs_.label(L"正在取消…", L"Cancelling…");
     if (status != displayed_status_) {
         displayed_status_ = std::move(status);

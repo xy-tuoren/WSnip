@@ -20,12 +20,35 @@ std::wstring edit_line_endings(std::wstring_view text) {
 }
 } // namespace
 
-void TranslateWindow::source_changed() {
+void TranslateWindow::update_source_counter() {
+    if (!original_label_ || !source_) return;
+    const int length = GetWindowTextLengthW(source_);
+    std::wstring label = prefs_.label(L"原文", L"Source text");
+    if (length > 0) {
+        if (prefs_.chinese()) label += L"（" + std::to_wstring(length) + L" 字）";
+        else label += L" (" + std::to_wstring(length) + L")";
+    }
+    SetWindowTextW(original_label_, label.c_str());
+    if (clear_) EnableWindow(clear_, job_ == Job::Idle && (length > 0 || !responses_.empty()));
+}
+
+void TranslateWindow::clear_source() {
+    if (closing_ || job_ != Job::Idle) return;
     session_cache_.clear();
+    source_before_merge_.reset();
+    clear_edit_target();
+    write_source(L"");
+    task_hint();
+    SetFocus(source_);
+}
+
+void TranslateWindow::source_changed() {
+    // Keep session_cache_ across source edits and task switches; cleared only on Clear or close().
     stop_speech();
     hide_definition();
     invalidate_result();
     update_source_speech();
+    update_source_counter();
 }
 
 void TranslateWindow::write_source(const std::wstring& text) {

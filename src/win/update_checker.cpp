@@ -9,6 +9,30 @@
 #include <utility>
 
 namespace wsnip::win {
+namespace {
+constexpr auto release_cache_key = L"Software\\WSnip";
+
+std::wstring read_cache_string(const wchar_t* name, size_t limit) {
+    DWORD bytes{};
+    if (RegGetValueW(HKEY_CURRENT_USER, release_cache_key, name, RRF_RT_REG_SZ, nullptr, nullptr, &bytes) != ERROR_SUCCESS ||
+        bytes < sizeof(wchar_t) || bytes > limit * sizeof(wchar_t)) return {};
+    std::wstring value(bytes / sizeof(wchar_t), L'\0');
+    if (RegGetValueW(HKEY_CURRENT_USER, release_cache_key, name, RRF_RT_REG_SZ, nullptr, value.data(), &bytes) != ERROR_SUCCESS)
+        return {};
+    value.resize(wcsnlen(value.c_str(), value.size()));
+    return value;
+}
+
+void write_cache_string(const wchar_t* name, std::wstring_view value) {
+    HKEY key{};
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, release_cache_key, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return;
+    std::wstring owned(value);
+    RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(owned.c_str()),
+                   static_cast<DWORD>((owned.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+}
+} // namespace
 
 struct UpdateChecker::Pending {
     bool automatic{}, download{};
@@ -18,7 +42,16 @@ struct UpdateChecker::Pending {
     std::jthread worker;
 };
 
-UpdateChecker::UpdateChecker() = default;
+UpdateChecker::UpdateChecker() {
+    const auto tag = read_cache_string(L"LastReleaseTag", 64);
+    const auto etag = read_cache_string(L"LastReleaseETag", 260);
+    const auto notes = read_cache_string(L"LastReleaseNotes", 4096);
+    if (tag.starts_with(L'v')) {
+        if (const auto version = parse_release_version(std::wstring_view(tag).substr(1))) {
+            stable_ = StableRelease{*version, tag, etag, std::nullopt, notes};
+        }
+    }
+}
 UpdateChecker::~UpdateChecker() = default;
 
 void UpdateChecker::enter(HWND host) {
@@ -39,7 +72,10 @@ void UpdateChecker::start(HWND host, bool automatic, bool download) {
         auto next = std::make_unique<Pending>();
         next->automatic = automatic;
         next->download = download;
-        next->worker = std::jthread([host, state = next.get(), cached = stable_](std::stop_token stop) {
+        const auto installed = parse_release_version(installed_release_version());
+        const auto cached = (!download && stable_ && (stable_->asset || (installed && stable_->version <= *installed)))
+            ? stable_ : std::nullopt;
+        next->worker = std::jthread([host, state = next.get(), cached](std::stop_token stop) {
             ReleaseResult outcome;
             UpdatePreparation installation;
             try {
@@ -73,7 +109,14 @@ void UpdateChecker::finish() {
     const bool download = pending_->download && !pending_->worker.get_stop_token().stop_requested();
     pending_.reset();
     status_ = result->status;
-    if (result->status != ReleaseStatus::Error) stable_ = std::move(result->stable);
+    if (result->status != ReleaseStatus::Error) {
+        stable_ = std::move(result->stable);
+        if (stable_) {
+            write_cache_string(L"LastReleaseTag", stable_->tag);
+            write_cache_string(L"LastReleaseETag", stable_->etag);
+            write_cache_string(L"LastReleaseNotes", stable_->notes);
+        }
+    }
     if (dialog_ && download && status_ == ReleaseStatus::Available) {
         install_status_ = installation.status;
         staged_ = std::move(installation.staged);
@@ -146,6 +189,17 @@ void UpdateChecker::render() const {
     const auto status = GetDlgItem(dialog_, IDC_UPDATE_STATUS);
     SetWindowTextW(status, state);
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status, OBJID_CLIENT, CHILDID_SELF);
+    if (const auto notes_box = GetDlgItem(dialog_, IDC_UPDATE_NOTES)) {
+        if (stable_ && !stable_->notes.empty()) {
+            SetWindowTextW(notes_box, stable_->notes.c_str());
+        } else if (status_ == ReleaseStatus::Available && stable_) {
+            SetWindowTextW(notes_box, prefs.label(L"此版本暂无详细更新说明，可打开发布页查看完整变更。",
+                                                  L"No release notes provided. Open the release page for full details."));
+        } else {
+            SetWindowTextW(notes_box, prefs.label(L"检查到新版本后将在此处显示更新日志。",
+                                                  L"Release notes will appear here when a new version is found."));
+        }
+    }
     const auto install = GetDlgItem(dialog_, IDC_UPDATE_INSTALL);
     const bool showInstall = !available_tag().empty() && stable_->asset.has_value() &&
         install_status_ != UpdateInstallStatus::UseReleasePage && install_status_ != UpdateInstallStatus::ReplaceFailed;

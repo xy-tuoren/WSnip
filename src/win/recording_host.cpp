@@ -22,9 +22,11 @@ public:
     explicit RecordingHost(Shared& shared)
         : shared_(shared), staging_(read_path(shared.staging)) {
         prefs_.appearance = shared.appearance;
+        prefs_.surface_style = shared.surface_style;
         prefs_.language = shared.language;
         prefs_.recording_cursor = shared.cursor;
         prefs_.recording_format = shared.format;
+        prefs_.recording_audio_tracks = shared.audio_tracks;
         prefs_.folder = read_path(shared.folder);
     }
 

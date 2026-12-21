@@ -8,6 +8,7 @@
 #include "win/ui_theme.hpp"
 
 #include <commctrl.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -113,6 +114,7 @@ bool HistoryPreview::present(std::vector<CaptureEntry> entries, size_t index) {
         layout();
         set_excluded_from_capture(window_);
     }
+    session_edits_.clear();
     entries_ = std::move(entries);
     select(index);
     ShowWindow(window_, SW_SHOWNORMAL);
@@ -294,7 +296,7 @@ void HistoryPreview::paint() {
     if (surface_.bitmap && !viewport_.empty()) {
         const auto image_area = placement();
         target->PushAxisAlignedClip(box(viewport_.inflated(-1)), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        if (has_transparency(*preview_)) {
+        if (checkerboard_override_.value_or(has_transparency(*preview_))) {
             paint_checkerboard(painter, image_area, std::max(6, dip(10, dpi_)), theme.dark);
         }
         painter.border(image_area.inflated(1), theme.border_strong, std::max(1.0f, 1.0f * scale));
@@ -320,6 +322,10 @@ void HistoryPreview::paint() {
 
 void HistoryPreview::select(size_t index) {
     if (annotator_) annotator_.reset();
+    // Preserve any un-discarded in-place edits on the current entry before stepping to another page.
+    if (index_ < entries_.size() && edited_image_) {
+        session_edits_[entries_[index_].name] = SessionEdit{edited_image_, edited_canvas_};
+    }
     index_ = index;
     clear_text();
     reset_zoom();
@@ -327,6 +333,13 @@ void HistoryPreview::select(size_t index) {
     edited_canvas_.reset();
     preview_.reset();
     surface_.bitmap.Reset();
+    if (const auto it = session_edits_.find(entries_[index_].name); it != session_edits_.end() && it->second.image) {
+        edited_canvas_ = it->second.canvas;
+        update_preview_from_edited(it->second.image);
+        status_message_ = prefs_.label(L"已恢复本页修改", L"Restored edits for this image");
+        update();
+        return;
+    }
     const auto size = entries_[index_].size;
     const auto title = std::wstring(prefs_.label(L"最近截图", L"Recent captures")) + L"  ·  " + std::to_wstring(index_ + 1) + L" / " +
         std::to_wstring(entries_.size()) + L"  ·  " + std::to_wstring(size.x) + L" × " + std::to_wstring(size.y);
@@ -394,6 +407,110 @@ void HistoryPreview::toggle_topmost() {
     if (buttons_[Topmost]) InvalidateRect(buttons_[Topmost], nullptr, FALSE);
 }
 
+void HistoryPreview::apply_long_image_fit() {
+    if (!preview_ || viewport_.empty() || manual_zoom_) return;
+    // Tall scrolling captures (aspect > 2.1) open at readable width top-aligned instead of a tiny sliver.
+    if (preview_->width() > 0 && static_cast<float>(preview_->height()) > static_cast<float>(preview_->width()) * 2.1f &&
+        preview_->height() > viewport_.height()) {
+        const float readable = std::min(1.0f, static_cast<float>(std::max(1, viewport_.width() - dip(24, dpi_))) /
+                                              static_cast<float>(preview_->width()));
+        if (readable > fit_scale() * 1.15f) {
+            manual_zoom_ = true;
+            zoom_ = readable;
+            const int scaled_h = static_cast<int>(std::lround(preview_->height() * zoom_));
+            pan_ = {0, std::max(0, (scaled_h - viewport_.height()) / 2)};
+            if (buttons_[Zoom]) {
+                const std::wstring label = std::to_wstring(static_cast<int>(std::lround(zoom_ * 100.0f))) + L"%";
+                SetWindowTextW(buttons_[Zoom], label.c_str());
+                InvalidateRect(buttons_[Zoom], nullptr, FALSE);
+            }
+        }
+    }
+}
+
+void HistoryPreview::transform_preview(int quarter_turns, bool flip_h) {
+    if (closing_ || annotator_ || !preview_ || index_ >= entries_.size()) return;
+    auto base = edited_image_;
+    if (!base) base = history_.snapshot(entries_[index_]);
+    if (!base || base->empty()) base = preview_;
+    if (!base || base->empty()) return;
+    Image next = *base;
+    for (int i = 0; i < (quarter_turns & 3); ++i) next = next.rotated_right();
+    if (flip_h) next.flip_horizontal();
+    if (next.empty()) return;
+    edited_canvas_.reset();
+    auto full = std::make_shared<const Image>(std::move(next));
+    update_preview_from_edited(full);
+    session_edits_[entries_[index_].name] = SessionEdit{edited_image_, std::nullopt};
+    status_message_ = flip_h ? prefs_.label(L"已水平翻转", L"Flipped horizontally")
+                             : quarter_turns == 3 ? prefs_.label(L"已逆时针旋转 90°", L"Rotated 90° CCW")
+                                                  : prefs_.label(L"已顺时针旋转 90°", L"Rotated 90° CW");
+    update();
+}
+
+void HistoryPreview::revert_edits() {
+    if (closing_ || annotator_ || index_ >= entries_.size() || !edited_image_) return;
+    session_edits_.erase(entries_[index_].name);
+    edited_image_.reset();
+    edited_canvas_.reset();
+    status_message_ = prefs_.label(L"已恢复原图", L"Reverted to original");
+    request(Job::Preview);
+}
+
+void HistoryPreview::begin_png_drag() {
+    if (closing_ || annotator_ || !preview_ || index_ >= entries_.size()) return;
+    std::filesystem::path file;
+    if (!edited_image_ && !history_.directory().empty()) {
+        file = history_.directory() / entries_[index_].name;
+    } else if (edited_image_) {
+        std::error_code ec;
+        const auto dir = std::filesystem::temp_directory_path(ec);
+        if (!ec) {
+            file = dir / L"WSnip-preview-drag.png";
+            if (!save_image(*edited_image_, ImageFormat::PNG, file, save_dpi())) file.clear();
+        }
+    }
+    if (!file.empty()) drag_shelf_file(window_, file);
+}
+
+void HistoryPreview::show_context_menu(POINT screen_pt) {
+    if (closing_ || annotator_ || !preview_ || index_ >= entries_.size()) return;
+    const auto menu = CreatePopupMenu();
+    if (!menu) return;
+    const std::filesystem::path file = history_.directory().empty() ? std::filesystem::path{} : (history_.directory() / entries_[index_].name);
+    if (!file.empty()) {
+        AppendMenuW(menu, MF_STRING, 1, prefs_.label(L"在资源管理器中显示", L"Show in Explorer"));
+        AppendMenuW(menu, MF_STRING, 2, prefs_.label(L"用系统查看器打开", L"Open in system viewer"));
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
+    AppendMenuW(menu, MF_STRING, 3, prefs_.label(L"顺时针旋转\tR", L"Rotate right\tR"));
+    AppendMenuW(menu, MF_STRING, 4, prefs_.label(L"逆时针旋转\tShift+R", L"Rotate left\tShift+R"));
+    AppendMenuW(menu, MF_STRING, 5, prefs_.label(L"水平翻转\tH", L"Flip horizontally\tH"));
+    if (edited_image_) AppendMenuW(menu, MF_STRING, 6, prefs_.label(L"恢复原图", L"Revert to original"));
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    const bool checker = checkerboard_override_.value_or(has_transparency(*preview_));
+    AppendMenuW(menu, MF_STRING | (checker ? MF_CHECKED : 0), 7, prefs_.label(L"透明棋盘格背景\tB", L"Checkerboard background\tB"));
+    AppendMenuW(menu, MF_STRING | (manual_zoom_ ? 0 : MF_GRAYED), 8, prefs_.label(L"重置缩放\tCtrl+0", L"Reset zoom\tCtrl+0"));
+    const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, screen_pt.x, screen_pt.y, 0, window_, nullptr);
+    DestroyMenu(menu);
+    if (choice == 1 && !file.empty()) {
+        const std::wstring params = L"/select,\"" + file.native() + L"\"";
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+    } else if (choice == 2 && !file.empty()) {
+        ShellExecuteW(nullptr, L"open", file.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (choice == 3) transform_preview(1, false);
+    else if (choice == 4) transform_preview(3, false);
+    else if (choice == 5) transform_preview(0, true);
+    else if (choice == 6) revert_edits();
+    else if (choice == 7) {
+        checkerboard_override_ = !checker;
+        InvalidateRect(window_, nullptr, FALSE);
+    } else if (choice == 8) {
+        reset_zoom();
+        InvalidateRect(window_, nullptr, FALSE);
+    }
+}
+
 void HistoryPreview::request(Job job) {
     if (closing_ || annotator_ || (job != Job::Preview && (!preview_ || running_ == job))) return;
     if (job == Job::Ocr) ocr_alternate_ = GetKeyState(VK_MENU) < 0;
@@ -415,7 +532,7 @@ void HistoryPreview::request(Job job) {
         }
         if (job == Job::Save) {
             std::filesystem::path saved;
-            status_message_ = quick_save_image(*current, prefs_.format, prefs_.folder, prefs_.image_template, 96, &saved)
+            status_message_ = quick_save_image(*current, prefs_.format, prefs_.folder, prefs_.image_template, save_dpi(), &saved)
                 ? prefs_.label(L"已保存到截图目录", L"Saved to screenshot folder")
                 : prefs_.label(L"无法保存图片。", L"Couldn't save the image.");
             update();
@@ -423,7 +540,7 @@ void HistoryPreview::request(Job job) {
         }
         if (job == Job::SaveAs) {
             std::filesystem::path saved;
-            status_message_ = save_dialog(window_, *current, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, 96, &saved)
+            status_message_ = save_dialog(window_, *current, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, save_dpi(), &saved)
                 ? prefs_.label(L"已另存图片", L"Image saved")
                 : L"";
             update();
@@ -503,12 +620,12 @@ void HistoryPreview::settle() {
             copy_and_close_ = false;
         } else if (job == Job::Save) {
             std::filesystem::path saved;
-            status_message_ = quick_save_image(*image, prefs_.format, prefs_.folder, prefs_.image_template, 96, &saved)
+            status_message_ = quick_save_image(*image, prefs_.format, prefs_.folder, prefs_.image_template, save_dpi(), &saved)
                 ? prefs_.label(L"已保存到截图目录", L"Saved to screenshot folder")
                 : prefs_.label(L"无法保存图片。", L"Couldn't save the image.");
         } else if (job == Job::SaveAs) {
             std::filesystem::path saved;
-            status_message_ = save_dialog(window_, *image, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, 96, &saved)
+            status_message_ = save_dialog(window_, *image, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, save_dpi(), &saved)
                 ? prefs_.label(L"已另存图片", L"Image saved")
                 : L"";
         } else if (job == Job::Pin) {
@@ -533,6 +650,7 @@ void HistoryPreview::settle() {
         } else {
             preview_ = std::move(image);
             status_message_ = L"";
+            apply_long_image_fit();
             start_text_scan(false);
         }
     }
@@ -638,6 +756,7 @@ void HistoryPreview::settle_inline_edit() {
     // Apply edits in place inside the preview window (preserving viewport when size matches).
     edited_canvas_ = std::move(canvas);
     update_preview_from_edited(result_ptr);
+    if (index_ < entries_.size()) session_edits_[entries_[index_].name] = SessionEdit{edited_image_, edited_canvas_};
 
     if (edit->action == Output::Pin) {
         RECT bounds{};
@@ -647,12 +766,12 @@ void HistoryPreview::settle_inline_edit() {
             : prefs_.label(L"无法贴图。", L"Couldn't pin the image.");
     } else if (edit->action == Output::Save) {
         std::filesystem::path saved;
-        status_message_ = quick_save_image(*result_ptr, prefs_.format, prefs_.folder, prefs_.image_template, 96, &saved)
+        status_message_ = quick_save_image(*result_ptr, prefs_.format, prefs_.folder, prefs_.image_template, save_dpi(), &saved)
             ? prefs_.label(L"已应用并保存到截图目录", L"Applied and saved to screenshot folder")
             : prefs_.label(L"无法保存图片。", L"Couldn't save the image.");
     } else if (edit->action == Output::SaveAs) {
         std::filesystem::path saved;
-        status_message_ = save_dialog(window_, *result_ptr, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, 96, &saved)
+        status_message_ = save_dialog(window_, *result_ptr, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, save_dpi(), &saved)
             ? prefs_.label(L"已另存图片", L"Image saved")
             : L"";
     } else {
@@ -677,6 +796,7 @@ void HistoryPreview::update() {
 void HistoryPreview::close() {
     if (closing_) return;
     closing_ = true;
+    session_edits_.clear();
     annotator_.reset();
     editor_prefs_.reset();
     edited_canvas_.reset();
@@ -717,6 +837,15 @@ bool HistoryPreview::route(MSG& message) {
         }
         case 'P': if (!control && pin_) { request(Job::Pin); return true; } break;
         case 'E': if (!control && preview_) { request(Job::Edit); return true; } break;
+        case 'R': if (!control && preview_) { transform_preview(shift ? 3 : 1, false); return true; } break;
+        case 'H': if (!control && preview_) { transform_preview(0, true); return true; } break;
+        case 'B':
+            if (!control && preview_) {
+                checkerboard_override_ = !checkerboard_override_.value_or(has_transparency(*preview_));
+                InvalidateRect(window_, nullptr, FALSE);
+                return true;
+            }
+            break;
         case 'S': if (control) { request(shift ? Job::SaveAs : Job::Save); return true; } break;
         case VK_OEM_PLUS: case VK_ADD:
             if (control) { set_zoom((manual_zoom_ ? zoom_ : fit_scale()) * 1.25f); return true; }
@@ -913,8 +1042,21 @@ LRESULT HistoryPreview::message(UINT message, WPARAM wp, LPARAM lp) {
         if (viewport_.contains(pt)) { toggle_actual_size(); return 0; }
         break;
     }
+    case WM_CONTEXTMENU: {
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (pt.x == -1 && pt.y == -1) {
+            pt = {viewport_.left + viewport_.width() / 2, viewport_.top + viewport_.height() / 2};
+            ClientToScreen(window_, &pt);
+        }
+        show_context_menu(pt);
+        return 0;
+    }
     case WM_LBUTTONDOWN: {
         const Point pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if ((wp & MK_CONTROL) && placement().contains(pt)) {
+            begin_png_drag();
+            return 0;
+        }
         if (const auto word = text_hit(pt)) {
             if ((wp & MK_SHIFT) && text_.caret()) text_.extend(*word);
             else text_.select(*word, *word);

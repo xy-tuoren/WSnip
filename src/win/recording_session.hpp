@@ -70,6 +70,8 @@ private:
     void cancel();
     void close(HRESULT result);
     void tick();
+    void set_sleep_inhibited(bool inhibit);
+    bool disk_space_low() const;
     void paint_button(const DRAWITEMSTRUCT& item) const;
 
     HWND host_;
@@ -117,6 +119,10 @@ private:
     RecordingAudio audio_alert_{RecordingAudio::None};
     HRESULT status_{S_FALSE};
     ULONGLONG deadline_{};
+    ULONGLONG last_disk_check_{};
+    bool sleep_inhibited_{};
+    bool low_disk_stop_{};
+    bool gif_cap_reached_{};
     bool worker_started_{};
     Output output_{Output::Save};
 };

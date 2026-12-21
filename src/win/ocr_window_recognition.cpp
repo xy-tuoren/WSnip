@@ -13,6 +13,39 @@ bool same_model(const TranslationProfile& a, const TranslationProfile& b) {
     return IsEqualGUID(a.credential_scope, b.credential_scope) && a.protocol == b.protocol &&
         a.endpoint == b.endpoint && a.model == b.model;
 }
+
+std::wstring format_ocr_stats(const Preferences& prefs, std::wstring_view text, size_t line_hint, ULONGLONG started_tick) {
+    size_t chars = 0, lines = 0;
+    bool line_has_content = false;
+    for (wchar_t ch : text) {
+        if (ch == L'\r') continue;
+        if (ch == L'\n') {
+            if (line_has_content) ++lines;
+            line_has_content = false;
+        } else {
+            ++chars;
+            if (ch != L' ' && ch != L'\t') line_has_content = true;
+        }
+    }
+    if (line_has_content) ++lines;
+    if (line_hint > lines) lines = line_hint;
+    const ULONGLONG elapsed = started_tick ? (GetTickCount64() - started_tick) : 0;
+    wchar_t time_buf[32]{};
+    if (elapsed >= 1000) swprintf_s(time_buf, L"%.1fs", static_cast<double>(elapsed) / 1000.0);
+    else if (elapsed > 0) swprintf_s(time_buf, L"%llu ms", elapsed);
+    std::wstring out;
+    if (prefs.chinese()) {
+        out = std::to_wstring(lines) + L" 行 · " + std::to_wstring(chars) + L" 字";
+    } else {
+        out = std::to_wstring(lines) + (lines == 1 ? L" line · " : L" lines · ") +
+              std::to_wstring(chars) + (chars == 1 ? L" char" : L" chars");
+    }
+    if (time_buf[0]) {
+        out += L" · ";
+        out += time_buf;
+    }
+    return out;
+}
 } // namespace
 
 void OcrWindow::refresh_engines(std::optional<std::wstring_view> preferred_key) {
@@ -169,7 +202,7 @@ void OcrWindow::start_recognition(std::optional<RemoteOcrEngine> remote, bool fa
             if (state != OcrStatus::Complete && state != OcrStatus::Canceled)
                 log_diagnostic_event(DiagnosticEvent::OfflineOcrFailed, static_cast<uint32_t>(state));
         }
-        if (scan_codes && !pending_.remote && !stop.stop_requested()) {
+        if (scan_codes && !stop.stop_requested()) {
             try { pending_.codes = read_barcodes(*image, image->bounds(), stop); } catch (...) { pending_.codes.clear(); }
             pending_.scanned_codes = !stop.stop_requested();
         }
@@ -337,9 +370,17 @@ void OcrWindow::finish_offline(OcrResult result, bool used_offline_fallback) {
     result_ = std::move(result);
     set_text_result(std::move(text), std::move(offsets));
     if (reviewing_) {
-        if (table_ready_) status(L"已识别表格 · 按住 Alt 复制 TSV", L"Table recognized · hold Alt to copy TSV");
-        else if (used_offline_fallback) status(L"云识字失败 · 已离线识字", L"Cloud OCR failed · used offline OCR");
-        else status(L"离线识字已完成", L"Offline recognition complete");
+        const auto stats = format_ocr_stats(prefs_, recognized_, result_.lines.size(), started_);
+        if (table_ready_) {
+            const auto msg = std::wstring(prefs_.label(L"已识别表格 · Alt 复制 TSV · ", L"Table · Alt for TSV · ")) + stats;
+            status(msg.c_str(), msg.c_str());
+        } else if (used_offline_fallback) {
+            const auto msg = std::wstring(prefs_.label(L"已回退离线 · ", L"Offline fallback · ")) + stats;
+            status(msg.c_str(), msg.c_str());
+        } else {
+            const auto msg = std::wstring(prefs_.label(L"离线识字完成 · ", L"Offline OCR · ")) + stats;
+            status(msg.c_str(), msg.c_str());
+        }
     } else if (copy_result(false, used_offline_fallback) && review_result_ &&
                ocr_result_needs_review(result_.lines, table_ready_, prefs_.ocr_auto_review)) request_review();
 }
@@ -357,8 +398,11 @@ void OcrWindow::finish_remote(VisionResult result) {
                                                                          : remote_transcript_;
             set_text_result(std::move(text));
         }
-        if (reviewing_) status(L"识别已完成 · 请对照原图核对", L"Recognition complete · check against the source");
-        else if (copy_result(false) && review_result_ && ocr_transcript_needs_review(remote_transcript_, prefs_.ocr_auto_review)) request_review();
+        if (reviewing_) {
+            const auto stats = format_ocr_stats(prefs_, recognized_, 0, started_);
+            const auto msg = std::wstring(prefs_.label(L"识别完成 · ", L"Recognized · ")) + stats;
+            status(msg.c_str(), msg.c_str());
+        } else if (copy_result(false) && review_result_ && ocr_transcript_needs_review(remote_transcript_, prefs_.ocr_auto_review)) request_review();
         return;
     case TranslateStatus::HttpError: {
         wchar_t message[96]{};

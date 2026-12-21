@@ -165,7 +165,12 @@ public:
     HRESULT open(RecordingOptions options) {
         if (options.format != RecordingFormat::Mp4 || options.audio == RecordingAudio::None) return S_OK;
         timeline_.emplace();
-        if (options.audio == RecordingAudio::Both && options.separate_audio_tracks) mic_timeline_.emplace();
+        if (options.audio == RecordingAudio::Both && options.separate_audio_tracks) {
+            mic_timeline_.emplace();
+        } else if (options.audio == RecordingAudio::Both) {
+            // Preserve headroom when live-mixing system audio + microphone onto one AAC track.
+            timeline_->set_output_scale(0.55f);
+        }
         return capture_.open(options.audio);
     }
 
@@ -304,7 +309,11 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
     Apartment com;
     if (FAILED(com.status)) return com.status;
     const auto size = recording_size({region.width(), region.height()}, options);
-    const int rate = recording_rate(options, display_rate);
+    int rate = recording_rate(options, display_rate);
+    // Avoid H.264 Level saturation on 4K/5K high-refresh displays when Display Native FPS is chosen.
+    if (options.format == RecordingFormat::Mp4 && options.frames_per_second == 0 && std::max(size.x, size.y) > 2560) {
+        rate = std::min(rate, 60);
+    }
     const auto interval = std::chrono::nanoseconds(1'000'000'000 / rate);
     Encoder encoder;
     SoundTrack audio;

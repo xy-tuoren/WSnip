@@ -221,6 +221,54 @@ void append_utf8_percent_encoded(std::wstring& out, std::wstring_view text) {
         }
     }
 }
+std::wstring unescape_shell_spaces(std::wstring_view text) {
+    std::wstring out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == L'\\' && i + 1 < text.size() && text[i + 1] == L' ') {
+            out.push_back(L' ');
+            ++i;
+        } else {
+            out.push_back(text[i]);
+        }
+    }
+    return out;
+}
+
+std::wstring extract_embedded_path_token(std::wstring_view raw) {
+    const auto is_stop = [](wchar_t ch) {
+        return ch == L'\r' || ch == L'\n' || ch == L'\t' || ch == L'"' || ch == L'\'' ||
+               ch == L'`' || ch == L'<' || ch == L'>' || ch == L'|' || ch == L'(' || ch == L')' ||
+               ch == L'[' || ch == L']' || ch == L'{' || ch == L'}' || ch == L',' || ch == L';';
+    };
+    const auto scan_token = [&](size_t start) {
+        size_t end = start;
+        while (end < raw.size() && !is_stop(raw[end])) {
+            if (raw[end] == L' ') {
+                if (end > start && raw[end - 1] == L'\\') { ++end; continue; }
+                break;
+            }
+            ++end;
+        }
+        return std::wstring(raw.substr(start, end - start));
+    };
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const bool boundary = (i == 0 || raw[i - 1] == L' ' || raw[i - 1] == L'\t' || is_stop(raw[i - 1]));
+        if (!boundary) continue;
+        const auto rest = raw.substr(i);
+        if (rest.size() >= 8) {
+            const auto low = lowercase(rest.substr(0, 7));
+            if (low == L"file://") return scan_token(i);
+        }
+        if (rest.size() >= 3 && (rest.starts_with(L"~/") || rest.starts_with(L"~\\"))) {
+            return scan_token(i);
+        }
+        if (has_drive_prefix(rest)) {
+            return scan_token(i);
+        }
+    }
+    return {};
+}
 } // namespace
 
 std::vector<SelectionActionKind> default_selection_actions() {
@@ -458,7 +506,7 @@ std::optional<SelectionRelativePath> parse_selection_relative_path(std::wstring_
     }
 
     // Normalize path separators to forward slash before splitting source location.
-    std::wstring normalized = token;
+    std::wstring normalized = unescape_shell_spaces(token);
     for (auto& ch : normalized) if (ch == L'\\') ch = L'/';
     const auto split = split_source_location(normalized);
     if (split.path.empty()) return std::nullopt;
@@ -643,64 +691,82 @@ std::optional<SelectionLocalPath> detect_selection_local_path(std::wstring_view 
         !detect_selection_url(trimmed).empty()) {
         return std::nullopt;
     }
-    const auto s = strip_wrappers(trimmed, L",;!?，；！？。");
-    if (s.empty() || is_blocked_windows_path(s)) return std::nullopt;
+    const auto try_raw_candidate = [&](std::wstring_view raw_token) -> std::optional<SelectionLocalPath> {
+        const auto s = strip_wrappers(raw_token, L",;!?，；！？。");
+        if (s.empty() || is_blocked_windows_path(s)) return std::nullopt;
+        std::wstring candidate;
+        const auto low = lowercase(s);
+        const bool is_file_url = low.starts_with(L"file://");
+        if (is_file_url) {
+            const auto split = split_source_location(s);
+            const auto decoded = decode_file_url_path(split.location.starts_with(L'#') ? std::wstring_view(split.path) : std::wstring_view(s));
+            if (decoded.empty()) return std::nullopt;
+            candidate = decoded;
+        } else if (s.starts_with(L"~/") || s.starts_with(L"~\\")) {
+            if (home_directory.empty()) return std::nullopt;
+            candidate = std::wstring(home_directory);
+            while (!candidate.empty() && (candidate.back() == L'\\' || candidate.back() == L'/')) candidate.pop_back();
+            candidate.push_back(L'\\');
+            candidate.append(s.substr(2));
+        } else if (has_drive_prefix(s)) {
+            candidate = s;
+        } else {
+            return std::nullopt;
+        }
 
-    std::wstring candidate;
-    const auto low = lowercase(s);
-    const bool is_file_url = low.starts_with(L"file://");
-    if (is_file_url) {
-        const auto split = split_source_location(s);
-        const auto decoded = decode_file_url_path(split.location.starts_with(L'#') ? std::wstring_view(split.path) : std::wstring_view(s));
-        if (decoded.empty()) return std::nullopt;
-        candidate = decoded;
-    } else if (s.starts_with(L"~/") || s.starts_with(L"~\\")) {
-        if (home_directory.empty()) return std::nullopt;
-        candidate = std::wstring(home_directory);
-        while (!candidate.empty() && (candidate.back() == L'\\' || candidate.back() == L'/')) candidate.pop_back();
-        candidate.push_back(L'\\');
-        candidate.append(s.substr(2));
-    } else if (has_drive_prefix(s)) {
-        candidate = s;
-    } else {
-        return std::nullopt;
-    }
+        const auto probe_variants = [&](std::wstring path_text) -> std::optional<SelectionLocalPath> {
+            for (auto& ch : path_text) if (ch == L'/') ch = L'\\';
+            const auto try_probe = [&](std::wstring_view path, std::wstring_view location) -> std::optional<SelectionLocalPath> {
+                if (path.size() <= 3 || is_blocked_windows_path(path)) return std::nullopt;
+                const auto hit = probe(path);
+                if (!hit) return std::nullopt;
+                const auto& effective = hit->resolved_path.empty() ? std::wstring(path) : hit->resolved_path;
+                if (is_blocked_windows_path(effective)) return std::nullopt;
+                const auto ext1 = path_extension_lower(path);
+                const auto ext2 = path_extension_lower(effective);
+                const bool restricted = hit->is_executable ||
+                                        has_pipe_token(restricted_extensions, ext1) ||
+                                        has_pipe_token(restricted_extensions, ext2);
+                const bool image = !hit->is_directory && !restricted && has_pipe_token(image_extensions, ext2);
+                return SelectionLocalPath{
+                    effective,
+                    hit->is_directory,
+                    image,
+                    restricted,
+                    (hit->is_directory || restricted || image) ? std::wstring{} : std::wstring(location),
+                };
+            };
 
-    for (auto& ch : candidate) if (ch == L'/') ch = L'\\';
-    const auto try_probe = [&](std::wstring_view path, std::wstring_view location) -> std::optional<SelectionLocalPath> {
-        if (path.size() <= 3 || is_blocked_windows_path(path)) return std::nullopt;
-        const auto hit = probe(path);
-        if (!hit) return std::nullopt;
-        const auto& effective = hit->resolved_path.empty() ? std::wstring(path) : hit->resolved_path;
-        if (is_blocked_windows_path(effective)) return std::nullopt;
-        const auto ext1 = path_extension_lower(path);
-        const auto ext2 = path_extension_lower(effective);
-        const bool restricted = hit->is_executable ||
-                                has_pipe_token(restricted_extensions, ext1) ||
-                                has_pipe_token(restricted_extensions, ext2);
-        const bool image = !hit->is_directory && !restricted && has_pipe_token(image_extensions, ext2);
-        return SelectionLocalPath{
-            effective,
-            hit->is_directory,
-            image,
-            restricted,
-            (hit->is_directory || restricted || image) ? std::wstring{} : std::wstring(location),
+            const auto split = split_source_location(path_text);
+            if (auto hit = try_probe(path_text, {})) return hit;
+            if (!split.location.empty()) {
+                if (auto hit = try_probe(split.path, split.location)) return hit;
+            }
+            auto stripped = path_text;
+            while (!stripped.empty() && (stripped.back() == L'.' || stripped.back() == L':')) stripped.pop_back();
+            if (stripped != path_text) {
+                const auto s2 = split_source_location(stripped);
+                if (auto hit = try_probe(stripped, {})) return hit;
+                if (!s2.location.empty()) {
+                    if (auto hit = try_probe(s2.path, s2.location)) return hit;
+                }
+            }
+            return std::nullopt;
         };
+
+        if (auto hit = probe_variants(candidate)) return hit;
+        const auto unescaped = unescape_shell_spaces(candidate);
+        if (unescaped != candidate) {
+            if (auto hit = probe_variants(unescaped)) return hit;
+        }
+        return std::nullopt;
     };
 
-    const auto split = split_source_location(candidate);
-    if (auto hit = try_probe(candidate, {})) return hit;
-    if (!split.location.empty()) {
-        if (auto hit = try_probe(split.path, split.location)) return hit;
-    }
-    auto stripped = candidate;
-    while (!stripped.empty() && (stripped.back() == L'.' || stripped.back() == L':')) stripped.pop_back();
-    if (stripped != candidate) {
-        const auto s2 = split_source_location(stripped);
-        if (auto hit = try_probe(stripped, {})) return hit;
-        if (!s2.location.empty()) {
-            if (auto hit = try_probe(s2.path, s2.location)) return hit;
-        }
+    if (auto direct = try_raw_candidate(trimmed)) return direct;
+    // Fallback: extract an embedded local path token from surrounding prose or compiler/log text.
+    const auto embedded = extract_embedded_path_token(trimmed);
+    if (!embedded.empty() && embedded != trimmed) {
+        if (auto hit = try_raw_candidate(embedded)) return hit;
     }
     return std::nullopt;
 }

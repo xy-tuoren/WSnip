@@ -1,4 +1,5 @@
 #include "win/translation_selection.hpp"
+#include "win/translation_selection_copy.hpp"
 #include "win/translation_clipboard.hpp"
 #include "win/graphics.hpp"
 
@@ -160,6 +161,7 @@ struct AutomationEdit {
     std::vector<int> id;
     std::wstring value;
     size_t first{}, last{};
+    bool multiline{};
     ComPtr<IUIAutomationValuePattern> writer;
 };
 
@@ -181,7 +183,7 @@ std::optional<AutomationEdit> read_automation_edit(const EditableSelection& targ
     CONTROLTYPEID type{};
     BOOL secret = TRUE, enabled = FALSE, has_focus = FALSE, offscreen = TRUE;
     if (FAILED(element->get_CachedProcessId(&process)) || static_cast<DWORD>(process) != target.process ||
-        FAILED(element->get_CachedControlType(&type)) || type != UIA_EditControlTypeId ||
+        FAILED(element->get_CachedControlType(&type)) || (type != UIA_EditControlTypeId && type != UIA_DocumentControlTypeId) ||
         FAILED(element->get_CachedIsPassword(&secret)) || secret || FAILED(element->get_CachedIsEnabled(&enabled)) || !enabled ||
         FAILED(element->get_CachedHasKeyboardFocus(&has_focus)) || !has_focus ||
         FAILED(element->get_CachedIsOffscreen(&offscreen)) || offscreen) return {};
@@ -190,14 +192,11 @@ std::optional<AutomationEdit> read_automation_edit(const EditableSelection& targ
     edit.id = runtime_id(*element.Get());
     if (edit.id.empty() || (!target.automation_runtime_id.empty() && target.automation_runtime_id != edit.id)) return {};
     BOOL read_only = TRUE;
-    if (FAILED(element->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&edit.writer))) || !edit.writer ||
-        FAILED(edit.writer->get_CurrentIsReadOnly(&read_only)) || read_only) return {};
-    const auto value = pattern_value(*edit.writer.Get());
-    if (!value) return {};
-    const auto plain = text_view(value->get());
-    if (plain.find_first_of(L"\r\n") != plain.npos || plain.find(L'\0') != plain.npos) return {};
+    const bool has_writable_value =
+        SUCCEEDED(element->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&edit.writer))) && edit.writer &&
+        SUCCEEDED(edit.writer->get_CurrentIsReadOnly(&read_only)) && !read_only;
 
-    // TextPattern supplies offsets via ranges. Require it to describe the same text as ValuePattern.
+    // TextPattern supplies offsets via ranges.
     ComPtr<IUIAutomationTextPattern> pattern;
     ComPtr<IUIAutomationTextRange> document, selection;
     ComPtr<IUIAutomationTextRangeArray> ranges;
@@ -206,21 +205,69 @@ std::optional<AutomationEdit> read_automation_edit(const EditableSelection& targ
         FAILED(pattern->get_DocumentRange(&document)) || !document ||
         FAILED(pattern->GetSelection(&ranges)) || !ranges || FAILED(ranges->get_Length(&count)) || count != 1 ||
         FAILED(ranges->GetElement(0, &selection)) || !selection) return {};
-    const auto all = range_text(*document.Get());
-    if (!all || text_view(all->get()) != plain) return {};
-    if (FAILED(document->MoveEndpointByRange(TextPatternRangeEndpoint_End, selection.Get(), TextPatternRangeEndpoint_Start))) return {};
-    const auto prefix = range_text(*document.Get());
+
+    if (has_writable_value && type == UIA_EditControlTypeId) {
+        const auto value = pattern_value(*edit.writer.Get());
+        if (value) {
+            const auto plain = text_view(value->get());
+            if (plain.find(L'\0') == plain.npos && plain.find_first_of(L"\r\n") == plain.npos) {
+                const auto all = range_text(*document.Get());
+                if (all && text_view(all->get()) == plain &&
+                    SUCCEEDED(document->MoveEndpointByRange(TextPatternRangeEndpoint_End, selection.Get(), TextPatternRangeEndpoint_Start))) {
+                    const auto prefix = range_text(*document.Get());
+                    const auto selected = range_text(*selection.Get());
+                    if (prefix && selected) {
+                        const auto preceding = text_view(prefix->get());
+                        const auto chosen = text_view(selected->get());
+                        const auto confirmed = pattern_value(*edit.writer.Get());
+                        if (plain.starts_with(preceding) && plain.substr(preceding.size()).starts_with(chosen) &&
+                            confirmed && text_view(confirmed->get()) == plain && focused(target)) {
+                            edit.value.assign(plain);
+                            edit.first = preceding.size();
+                            edit.last = edit.first + chosen.size();
+                            return edit;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Multiline Edit or editable Document (e.g., Chromium/Electron textarea or contenteditable):
+    // require explicit TextPattern selection (or writable ValuePattern) and local-only clipboard policy.
+    if (!selection_copy_stays_local()) return {};
+    if (type == UIA_DocumentControlTypeId && !has_writable_value) {
+        // Ensure the document isn't explicitly read-only via ValuePattern.
+        ComPtr<IUIAutomationValuePattern> vp;
+        BOOL ro = FALSE;
+        if (SUCCEEDED(element->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&vp))) && vp &&
+            SUCCEEDED(vp->get_CurrentIsReadOnly(&ro)) && ro) return {};
+    }
     const auto selected = range_text(*selection.Get());
-    if (!prefix || !selected) return {};
-    const auto preceding = text_view(prefix->get());
+    if (!selected) return {};
     const auto chosen = text_view(selected->get());
-    if (!plain.starts_with(preceding) || !plain.substr(preceding.size()).starts_with(chosen)) return {};
-    const auto confirmed = pattern_value(*edit.writer.Get());
-    if (!confirmed || text_view(confirmed->get()) != plain || !focused(target)) return {};
-    edit.value.assign(plain);
-    edit.first = preceding.size();
-    edit.last = edit.first + chosen.size();
-    return edit;
+    if (!chosen.empty() && chosen.find(L'\0') == chosen.npos) {
+        if (!focused(target)) return {};
+        edit.value.assign(chosen);
+        edit.first = 0;
+        edit.last = edit.value.size();
+        edit.multiline = true;
+        return edit;
+    }
+    if (has_writable_value) {
+        const auto value = pattern_value(*edit.writer.Get());
+        if (value) {
+            const auto plain = text_view(value->get());
+            if (!plain.empty() && plain.find(L'\0') == plain.npos && focused(target)) {
+                edit.value.assign(plain);
+                edit.first = 0;
+                edit.last = 0; // whole() == true
+                edit.multiline = true;
+                return edit;
+            }
+        }
+    }
+    return {};
 }
 
 std::optional<EditableSelection> automation_input(EditableSelection target) {
@@ -232,6 +279,7 @@ std::optional<EditableSelection> automation_input(EditableSelection target) {
     target.value = std::move(edit->value);
     target.first = edit->first;
     target.last = edit->last;
+    target.automation_multiline = edit->multiline;
     return target;
 }
 
@@ -299,12 +347,12 @@ private:
     TextClipboardSnapshot original_;
 };
 
-bool is_edge_window(const EditableSelection& target) {
+bool is_chromium_or_electron_window(const EditableSelection& target) {
     wchar_t window_class[64]{};
     const auto length = GetClassNameW(target.window, window_class, static_cast<int>(std::size(window_class)));
-    if (std::wstring_view(window_class, static_cast<size_t>(length)) != L"Chrome_WidgetWin_1") return false;
-    const auto process = target.process;
-    const auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
+    const std::wstring_view cls(window_class, static_cast<size_t>(length));
+    if (cls != L"Chrome_WidgetWin_1" && cls != L"Chrome_WidgetWin_0") return false;
+    const auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target.process);
     if (!handle) return false;
     wchar_t path[1024];
     DWORD size = static_cast<DWORD>(std::size(path));
@@ -312,19 +360,39 @@ bool is_edge_window(const EditableSelection& target) {
     CloseHandle(handle);
     if (!read) return false;
     const std::wstring_view full(path, size);
-    const auto executable = full.substr(full.find_last_of(L"\\/") + 1);
-    constexpr std::wstring_view edge = L"msedge.exe";
-    return CompareStringOrdinal(executable.data(), static_cast<int>(executable.size()), edge.data(),
-                                static_cast<int>(edge.size()), TRUE) == CSTR_EQUAL;
+    const auto slash = full.find_last_of(L"\\/");
+    const auto executable = slash == full.npos ? full : full.substr(slash + 1);
+    static constexpr std::wstring_view kApps[] = {
+        L"msedge.exe", L"chrome.exe", L"brave.exe", L"vivaldi.exe", L"opera.exe", L"arc.exe",
+        L"code.exe", L"code - insiders.exe", L"cursor.exe", L"windsurf.exe", L"trae.exe",
+        L"slack.exe", L"discord.exe", L"notion.exe", L"feishu.exe", L"lark.exe",
+        L"dingtalk.exe", L"obsidian.exe", L"teams.exe", L"ms-teams.exe", L"qq.exe",
+    };
+    for (const auto app : kApps) {
+        if (CompareStringOrdinal(executable.data(), static_cast<int>(executable.size()),
+                                 app.data(), static_cast<int>(app.size()), TRUE) == CSTR_EQUAL)
+            return true;
+    }
+    return false;
+}
+
+void send_ctrl_key(WORD vk) {
+    INPUT inputs[4]{};
+    inputs[0].type = INPUT_KEYBOARD; inputs[0].ki.wVk = VK_CONTROL;
+    inputs[1].type = INPUT_KEYBOARD; inputs[1].ki.wVk = vk;
+    inputs[2].type = INPUT_KEYBOARD; inputs[2].ki.wVk = vk; inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs[3].type = INPUT_KEYBOARD; inputs[3].ki.wVk = VK_CONTROL; inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(4, inputs, sizeof(INPUT));
 }
 
 bool matches_edit(const std::optional<AutomationEdit>& edit, const EditableSelection& target) {
     return edit && edit->value == target.value && edit->first == target.first && edit->last == target.last;
 }
 
-std::optional<ReplaceSelectionStatus> paste_edge_selection(const EditableSelection& target, const std::wstring& text,
-                                                            const std::wstring& expected, std::stop_token stop) {
+std::optional<ReplaceSelectionStatus> paste_chromium_selection(const EditableSelection& target, const std::wstring& text,
+                                                               const std::wstring& expected, std::stop_token stop) {
     using Status = ReplaceSelectionStatus;
+    if (!selection_copy_stays_local()) return {};
     const std::unique_lock serial(translation_clipboard_mutex(), std::try_to_lock);
     if (!serial.owns_lock()) return Status::Failed;
     if (stop.stop_requested()) return Status::Canceled;
@@ -337,18 +405,34 @@ std::optional<ReplaceSelectionStatus> paste_edge_selection(const EditableSelecti
     if (!clipboard.owns_contents()) return Status::Failed;
     if (!focused(target)) return Status::TargetChanged;
 
-    // Edge routes this window command to the focused renderer and records the edit for native undo.
+    // Chromium/Electron routes WM_APPCOMMAND(APPCOMMAND_PASTE) to the focused renderer and records native undo.
     DWORD_PTR accepted{};
-    if (!SendMessageTimeoutW(target.window, WM_APPCOMMAND, reinterpret_cast<WPARAM>(target.window), MAKELPARAM(0, APPCOMMAND_PASTE),
-                             SMTO_ABORTIFHUNG, message_timeout, &accepted) || !accepted) return Status::Failed;
+    const bool appcmd_ok = SendMessageTimeoutW(target.window, WM_APPCOMMAND, reinterpret_cast<WPARAM>(target.window),
+                                               MAKELPARAM(0, APPCOMMAND_PASTE), SMTO_ABORTIFHUNG, message_timeout, &accepted) && accepted;
+    if (!appcmd_ok) {
+        if (!target.automation_multiline) return Status::Failed;
+        if (target.whole()) {
+            send_ctrl_key('A');
+            Sleep(25);
+            if (!focused(target)) return Status::TargetChanged;
+        }
+        send_ctrl_key('V');
+    }
     const auto deadline = GetTickCount64() + 450;
     do {
         clipboard.service_messages();
-        const auto result = pattern_value(*edit->writer.Get());
-        if (!result) return Status::Failed;
-        const auto actual = text_view(result->get());
-        if (actual == expected) return Status::Complete;
-        if (actual != target.value) return Status::Failed;
+        if (edit->writer && !target.automation_multiline) {
+            const auto result = pattern_value(*edit->writer.Get());
+            if (!result) return Status::Failed;
+            const auto actual = text_view(result->get());
+            if (actual == expected) return Status::Complete;
+            if (actual != target.value) return Status::Failed;
+        } else {
+            // For multiline contenteditable/textarea controls, allow the renderer ~180ms to consume the paste.
+            Sleep(180);
+            clipboard.service_messages();
+            return focused(target) ? Status::Complete : Status::Failed;
+        }
         Sleep(15);
     } while (GetTickCount64() < deadline);
     return Status::Failed;
@@ -356,7 +440,7 @@ std::optional<ReplaceSelectionStatus> paste_edge_selection(const EditableSelecti
 
 ReplaceSelectionStatus replace_automation(const EditableSelection& target, const std::wstring& text, std::stop_token stop) {
     using Status = ReplaceSelectionStatus;
-    if (text.find_first_of(L"\r\n") != text.npos) return Status::InvalidText;
+    if (!target.automation_multiline && text.find_first_of(L"\r\n") != text.npos) return Status::InvalidText;
     Apartment apartment;
     if (FAILED(apartment.result)) return Status::Failed;
     auto edit = read_automation_edit(target);
@@ -368,11 +452,13 @@ ReplaceSelectionStatus replace_automation(const EditableSelection& target, const
     if (expected.size() > value_limit) return Status::InvalidText;
     if (stop.stop_requested()) return Status::Canceled;
     if (expected == target.value) return Status::Complete;
-    if (!target.whole() && is_edge_window(target)) {
-        if (const auto pasted = paste_edge_selection(target, text, expected, stop)) return *pasted;
+    if (target.automation_multiline || (!target.whole() && is_chromium_or_electron_window(target))) {
+        if (const auto pasted = paste_chromium_selection(target, text, expected, stop)) return *pasted;
+        if (target.automation_multiline) return Status::Failed;
         edit = read_automation_edit(target);
         if (!matches_edit(edit, target)) return Status::TargetChanged;
     }
+    if (!edit->writer) return Status::Failed;
     const Bstr value(SysAllocStringLen(expected.data(), static_cast<UINT>(expected.size())), SysFreeString);
     if (!value) return Status::Failed;
     if (stop.stop_requested()) return Status::Canceled;

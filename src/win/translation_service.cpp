@@ -1,4 +1,5 @@
 #include "win/translation_service.hpp"
+#include "core/llm_presets.hpp"
 #include "win/service_json.hpp"
 #include "win/translation_credentials.hpp"
 #include "win/translation_models.hpp"
@@ -29,6 +30,12 @@ ServiceUrl request_endpoint(const TranslationProfile& profile, bool streaming = 
     if (profile.protocol == TranslationProtocol::Microsoft && !endpoint.host.empty()) {
         if (endpoint.path.find(L'?') != endpoint.path.npos) return {};
         if (endpoint.path == L"/") endpoint.path = L"/translate";
+    }
+    if (!endpoint.host.empty() &&
+        (profile.protocol == TranslationProtocol::ChatCompletions ||
+         profile.protocol == TranslationProtocol::Responses ||
+         profile.protocol == TranslationProtocol::Anthropic)) {
+        endpoint.path = normalize_llm_endpoint_path(static_cast<LlmPresetProtocol>(profile.protocol), endpoint.path);
     }
     if (profile.protocol != TranslationProtocol::Gemini || endpoint.host.empty()) return endpoint;
 
@@ -86,6 +93,10 @@ public:
             parse(line_, false);
             done_ = !error_;
         }
+        if (!error_) {
+            const auto tail = think_filter_.flush();
+            if (!tail.empty()) emit_visible(tail);
+        }
     }
 
 private:
@@ -131,12 +142,18 @@ private:
         }
     }
 
+    void emit_visible(std::wstring_view text) {
+        if (error_ || text.empty()) return;
+        written_ += text.size();
+        if (written_ > result_character_limit) { error_ = limit_ = true; return; }
+        update_(text);
+    }
+
     void append(std::wstring delta) {
         if (error_ || delta.empty()) return;
         if (delta.find(L'\0') != delta.npos) { error_ = true; return; }
-        written_ += delta.size();
-        if (written_ > result_character_limit) { error_ = limit_ = true; return; }
-        update_(delta);
+        const auto visible = think_filter_.push(delta);
+        if (!visible.empty()) emit_visible(visible);
     }
 
     void parse_chat(json::IJsonObject& object, bool stream) {
@@ -254,6 +271,7 @@ private:
     const TranslationUpdate& update_;
     ComPtr<json::IJsonValueStatics> json_;
     std::string line_, event_;
+    ThinkingTagFilter think_filter_;
     size_t written_{};
     bool done_{}, error_{}, limit_{}, stop_received_{}, first_line_{true};
 };
@@ -301,11 +319,13 @@ bool valid_translation_profile(const TranslationProfile& profile) {
 
 namespace {
 std::string model_request_body(const TranslationProfile& profile, std::string_view prompt, std::string_view source,
-                               std::string_view png) {
-    const bool image = !png.empty();
+                               std::string_view image_b64, std::string_view image_mime = "image/png",
+                               bool include_responses_store = true) {
+    const bool image = !image_b64.empty();
+    const auto mime = image_mime.empty() ? std::string_view("image/png") : image_mime;
     const auto system = quote_json_utf8(prompt), text = quote_json_utf8(source);
     std::string body;
-    if (image) body.reserve(system.size() + text.size() + png.size() + 640);
+    if (image) body.reserve(system.size() + text.size() + image_b64.size() + 640);
     if (profile.protocol != TranslationProtocol::Gemini) {
         body += image ? "{\"stream\":false,\"model\":" : "{\"stream\":true,\"model\":";
         body += quote_json_utf8(utf8_from_wide(profile.model));
@@ -314,18 +334,23 @@ std::string model_request_body(const TranslationProfile& profile, std::string_vi
     case TranslationProtocol::ChatCompletions:
         body += ",\"messages\":[{\"role\":\"system\",\"content\":" + system + "},{\"role\":\"user\",\"content\":";
         if (image) {
-            body += "[{\"type\":\"text\",\"text\":" + text + "},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,";
-            body += png;
+            body += "[{\"type\":\"text\",\"text\":" + text + "},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:";
+            body += mime;
+            body += ";base64,";
+            body += image_b64;
             body += "\"}}]";
         } else body += text;
         body += "}]}";
         break;
     case TranslationProtocol::Responses:
-        body += ",\"store\":false,\"instructions\":" + system + ",\"input\":";
+        if (include_responses_store) body += ",\"store\":false";
+        body += ",\"instructions\":" + system + ",\"input\":";
         if (image) {
             body += "[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":" + text +
-                "},{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,";
-            body += png;
+                "},{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:";
+            body += mime;
+            body += ";base64,";
+            body += image_b64;
             body += "\"}]}]";
         } else body += text;
         body += '}';
@@ -333,8 +358,10 @@ std::string model_request_body(const TranslationProfile& profile, std::string_vi
     case TranslationProtocol::Anthropic:
         body += ",\"max_tokens\":8192,\"system\":" + system + ",\"messages\":[{\"role\":\"user\",\"content\":";
         if (image) {
-            body += "[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"";
-            body += png;
+            body += "[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"";
+            body += mime;
+            body += "\",\"data\":\"";
+            body += image_b64;
             body += "\"}},{\"type\":\"text\",\"text\":" + text + "}]";
         } else body += text;
         body += "}]}";
@@ -343,8 +370,10 @@ std::string model_request_body(const TranslationProfile& profile, std::string_vi
         body += "{\"systemInstruction\":{\"parts\":[{\"text\":" + system +
             "}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":" + text + '}';
         if (image) {
-            body += ",{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"";
-            body += png;
+            body += ",{\"inlineData\":{\"mimeType\":\"";
+            body += mime;
+            body += "\",\"data\":\"";
+            body += image_b64;
             body += "\"}}";
         }
         body += "]}]}";
@@ -366,31 +395,42 @@ std::string model_request_body(const TranslationProfile& profile, std::string_vi
 }
 
 TranslateResult request_model(const TranslationProfile& profile, std::string_view prompt, std::string_view source,
-                              std::stop_token stop, const TranslationUpdate& update, std::string_view png = {},
-                              std::wstring_view unsaved_key = {}) {
+                              std::stop_token stop, const TranslationUpdate& update, std::string_view image_b64 = {},
+                              std::wstring_view unsaved_key = {}, std::string_view image_mime = "image/png") {
     if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return {};
     struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
-    TranslationResponse response(profile.protocol, update);
-    if (!response.available()) return {TranslateStatus::InvalidResponse};
-
-    const auto endpoint = request_endpoint(profile, png.empty());
+    const auto endpoint = request_endpoint(profile, image_b64.empty());
     if (endpoint.host.empty()) return {TranslateStatus::InvalidProfile};
     TranslationSecret headers;
     headers.value = L"Content-Type: application/json; charset=utf-8\r\nAccept: ";
-    if (png.empty()) headers.value += L"text/event-stream, ";
+    if (image_b64.empty()) headers.value += L"text/event-stream, ";
     headers.value += L"application/json\r\n";
     if (!add_model_auth_headers(profile, unsaved_key, headers)) return {TranslateStatus::InvalidProfile};
-    auto body = model_request_body(profile, prompt, source, png);
-    const auto received = post_service(endpoint, headers.value, body, response_byte_limit, stop,
-        [&](std::string_view chunk, bool stream) {
-            response.consume(chunk, stream);
-            return !response.done() && response.valid();
-        });
-    if (received.result.status != TranslateStatus::Complete) return received.result;
-    response.finish(received.streaming);
-    if (stop.stop_requested()) return {TranslateStatus::Canceled};
-    if (response.limit()) return {TranslateStatus::Limit};
-    return {response.valid() && response.done() && response.has_text() ? TranslateStatus::Complete : TranslateStatus::InvalidResponse};
+
+    const auto send_attempt = [&](bool include_store) -> TranslateResult {
+        TranslationResponse response(profile.protocol, update);
+        if (!response.available()) return {TranslateStatus::InvalidResponse};
+        auto body = model_request_body(profile, prompt, source, image_b64, image_mime, include_store);
+        const auto received = post_service(endpoint, headers.value, body, response_byte_limit, stop,
+            [&](std::string_view chunk, bool stream) {
+                response.consume(chunk, stream);
+                return !response.done() && response.valid();
+            });
+        if (received.result.status != TranslateStatus::Complete) return received.result;
+        response.finish(received.streaming);
+        if (stop.stop_requested()) return {TranslateStatus::Canceled};
+        if (response.limit()) return {TranslateStatus::Limit};
+        return {response.valid() && response.done() && response.has_text() ? TranslateStatus::Complete : TranslateStatus::InvalidResponse};
+    };
+
+    auto outcome = send_attempt(true);
+    // Retry once without `"store":false` when an OpenAI Responses proxy rejects that parameter.
+    if (profile.protocol == TranslationProtocol::Responses &&
+        outcome.status == TranslateStatus::HttpError &&
+        (outcome.http_status == 400 || outcome.http_status == 422) && !stop.stop_requested()) {
+        outcome = send_attempt(false);
+    }
+    return outcome;
 }
 
 bool valid_block_text(std::wstring_view text) {
@@ -663,14 +703,15 @@ BlockTranslation request_text_service(const TranslationProfile& profile, std::sp
 } // namespace
 
 TranslateResult request_model_image(const TranslationProfile& profile, std::string_view prompt, std::string_view instruction,
-                                    std::string_view png_base64, std::stop_token stop, const TranslationUpdate& update) {
+                                    std::string_view image_base64, std::stop_token stop, const TranslationUpdate& update,
+                                    std::string_view image_mime) {
     if (stop.stop_requested()) return {TranslateStatus::Canceled};
     if (!profile.enabled) return {TranslateStatus::Disabled};
     if (!translation_uses_model(profile.protocol) || !valid_translation_profile(profile)) return {TranslateStatus::InvalidProfile};
-    if (png_base64.empty() || png_base64.size() > 4 * 1024 * 1024 ||
-        png_base64.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != png_base64.npos)
+    if (image_base64.empty() || image_base64.size() > 4 * 1024 * 1024 ||
+        image_base64.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != image_base64.npos)
         return {TranslateStatus::Limit};
-    return request_model(profile, prompt, instruction, stop, update, png_base64);
+    return request_model(profile, prompt, instruction, stop, update, image_base64, {}, image_mime);
 }
 
 TranslateResult translate_text(const TranslationProfile& profile, std::wstring_view text, std::wstring_view from,

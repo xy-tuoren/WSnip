@@ -77,6 +77,8 @@ private:
     std::wstring read_edit(HWND window, int limit = translation_text_limit) const;
     bool load_source(std::wstring text);
     void write_source(const std::wstring& text);
+    void clear_source();
+    void update_source_counter();
     void source_changed();
     void toggle_merge_lines();
     void split_identifiers();
@@ -119,7 +121,7 @@ private:
     HWND history_button_{}, dark_appearance_{};
     HWND dictionary_menu_{}, definition_label_{}, definition_{}, read_word_{}, hide_definition_{};
     HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};
-    HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, settings_{}, translate_{}, copy_{}, close_{};
+    HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, clear_{}, settings_{}, translate_{}, copy_{}, close_{};
     HWND service_label_{}, services_{};
     HWND result_service_label_{}, result_services_{};
     HWND comparison_service_label_{}, comparison_services_{}, comparison_label_{}, comparison_{};
@@ -146,6 +148,8 @@ private:
     bool pending_notified_{};
     std::vector<Response> responses_;
     std::vector<SessionCacheEntry> session_cache_;
+    ULONGLONG translation_started_{};
+    ULONGLONG last_stream_markdown_{};
     size_t shown_response_{}, shown_comparison_{1};
     std::wstring selection_;
     std::optional<EditableSelection> pending_edit_, edit_target_;

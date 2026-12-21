@@ -32,11 +32,12 @@ struct WatermarkLayout {
     D2D1_COLOR_F contrast{};
     WatermarkMode mode{WatermarkMode::Corner};
     float size{};
+    int corner_radius{};
 };
 
 CaptureWatermark resolve_watermark(std::wstring_view text, WatermarkPreset preset, const SYSTEMTIME& local_date);
 float watermark_size_scale(int level);
-WatermarkLayout layout_watermark(const Graphics& graphics, const Image& image, Rect region, const CaptureWatermark& watermark);
+WatermarkLayout layout_watermark(const Graphics& graphics, const Image& image, Rect region, const CaptureWatermark& watermark, int corner_radius = 0);
 void draw_watermark(Painter& pen, const WatermarkLayout& layout, Rect visible);
 
 } // namespace wsnip::win

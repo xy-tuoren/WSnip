@@ -42,6 +42,7 @@ add_library(wsnip_core STATIC
     src/core/hotkey_double_tap.cpp
     src/core/image.cpp
     src/core/image_text.cpp
+    src/core/llm_presets.cpp
     src/core/markdown_runs.cpp
     src/core/ocr.cpp
     src/core/ocr_table.cpp

@@ -53,6 +53,41 @@ bool published_stable(json::IJsonObject& object) {
            SUCCEEDED(object.GetNamedBoolean(prerelease.value, &is_prerelease)) && !is_prerelease;
 }
 
+std::wstring clean_release_notes(std::wstring_view raw) {
+    std::wstring out;
+    out.reserve(std::min<size_t>(raw.size() + 64, 4096));
+    bool line_start = true;
+    for (size_t i = 0; i < raw.size() && out.size() < 3950; ++i) {
+        const wchar_t ch = raw[i];
+        if (ch == L'\r') {
+            if (i + 1 < raw.size() && raw[i + 1] == L'\n') ++i;
+            out += L"\r\n";
+            line_start = true;
+            continue;
+        }
+        if (ch == L'\n') {
+            out += L"\r\n";
+            line_start = true;
+            continue;
+        }
+        if (line_start && ch == L'#') {
+            while (i < raw.size() && (raw[i] == L'#' || raw[i] == L' ')) ++i;
+            --i;
+            line_start = false;
+            continue;
+        }
+        if (ch == L'*' && i + 1 < raw.size() && raw[i + 1] == L'*') {
+            ++i;
+            line_start = false;
+            continue;
+        }
+        out.push_back(ch);
+        line_start = false;
+    }
+    while (!out.empty() && (out.back() == L' ' || out.back() == L'\r' || out.back() == L'\n')) out.pop_back();
+    return out;
+}
+
 std::optional<StableRelease> parse_stable_release(std::string_view body, std::wstring etag) {
     const auto text = wide(body);
     if (text.empty() || text.find(L'\0') != text.npos) return {};
@@ -67,7 +102,8 @@ std::optional<StableRelease> parse_stable_release(std::string_view body, std::ws
     if (!version) return {};
     if (!usable_etag(etag)) etag.clear();
     auto asset = parse_asset(*object.Get(), tag);
-    return StableRelease{*version, std::move(tag), std::move(etag), std::move(asset)};
+    auto notes = clean_release_notes(json_string(*object.Get(), L"body"));
+    return StableRelease{*version, std::move(tag), std::move(etag), std::move(asset), std::move(notes)};
 }
 
 ReleaseResult compare(const ReleaseVersion& installed, StableRelease stable) {

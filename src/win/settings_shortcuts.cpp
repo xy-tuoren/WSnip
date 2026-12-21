@@ -228,20 +228,51 @@ void Settings::record_shortcut(HWND field, Hotkey shortcut) {
     apply_shortcuts(desired, prefs_.hotkeys_enabled);
 }
 
+void Settings::schedule_single_shortcut_commit(HWND field, Hotkey shortcut) {
+    pending_shortcut_field_ = field;
+    pending_single_shortcut_ = shortcut;
+    if (field) {
+        const auto preview = shortcut_text(shortcut) + prefs_.label(L"（再按一次设双击）", L" (tap again for ×2)");
+        SetWindowTextW(field, preview.c_str());
+    }
+    if (hwnd_) SetTimer(hwnd_, shortcut_commit_timer, 450, nullptr);
+}
+
+void Settings::cancel_pending_shortcut_commit() {
+    if (hwnd_) KillTimer(hwnd_, shortcut_commit_timer);
+    pending_shortcut_field_ = nullptr;
+    pending_single_shortcut_.reset();
+}
+
+void Settings::flush_pending_shortcut_commit() {
+    if (hwnd_) KillTimer(hwnd_, shortcut_commit_timer);
+    const auto field = std::exchange(pending_shortcut_field_, nullptr);
+    const auto shortcut = std::exchange(pending_single_shortcut_, std::nullopt);
+    shortcut_recorder_.cancel_pending();
+    if (field && shortcut && IsWindow(field)) record_shortcut(field, *shortcut);
+}
+
 bool Settings::capture_registered_shortcut(Hotkey shortcut) {
     if (!hwnd_ || selected_tab_ != 1 || GetForegroundWindow() != hwnd_) return false;
     const auto focus = GetFocus();
     if (!shortcut_field(hwnd_, focus)) return false;
     if (shortcut_recorder_field_ != focus) {
+        cancel_pending_shortcut_commit();
         shortcut_recorder_.cancel_pending();
         shortcut_recorder_field_ = focus;
     }
     const auto chord = shortcut_recorder_.feed_chord_key_down(shortcut.key, shortcut.modifiers, false, GetTickCount64());
     if (chord.combo) {
+        cancel_pending_shortcut_commit();
         record_shortcut(focus, Hotkey{chord.combo->modifiers, chord.combo->vk, true});
         return true;
     }
-    record_shortcut(focus, shortcut);
+    if (shortcut_recorder_.has_pending_chord()) {
+        schedule_single_shortcut_commit(focus, shortcut);
+    } else {
+        cancel_pending_shortcut_commit();
+        record_shortcut(focus, shortcut);
+    }
     return true;
 }
 
@@ -255,8 +286,14 @@ LRESULT CALLBACK Settings::shortcut_input(HWND control, UINT message, WPARAM wp,
     }
     if (message == WM_SETFOCUS || message == WM_KILLFOCUS) {
         if (settings) {
+            if (message == WM_KILLFOCUS && settings->pending_shortcut_field_ == control) {
+                settings->flush_pending_shortcut_commit();
+            } else {
+                settings->cancel_pending_shortcut_commit();
+            }
             settings->shortcut_recorder_.cancel_pending();
             settings->shortcut_recorder_field_ = message == WM_SETFOCUS ? control : nullptr;
+            if (message == WM_KILLFOCUS) settings->refresh_shortcuts();
         }
         return DefSubclassProc(control, message, wp, lp);
     }
@@ -264,6 +301,7 @@ LRESULT CALLBACK Settings::shortcut_input(HWND control, UINT message, WPARAM wp,
         (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU)) {
         if (settings) {
             if (settings->shortcut_recorder_field_ != control) {
+                settings->cancel_pending_shortcut_commit();
                 settings->shortcut_recorder_.cancel_pending();
                 settings->shortcut_recorder_field_ = control;
             }
@@ -279,7 +317,12 @@ LRESULT CALLBACK Settings::shortcut_input(HWND control, UINT message, WPARAM wp,
             if (GetKeyState(VK_CONTROL) < 0) active |= MOD_CONTROL;
             if (GetKeyState(VK_MENU) < 0) active |= MOD_ALT;
             const auto step = settings->shortcut_recorder_.feed_modifier_event(phys_vk, is_down, active, GetTickCount64());
-            if (step.kind == DoubleTapModifierResult::Kind::DoubleTapped) {
+            if (step.kind == DoubleTapModifierResult::Kind::FirstTapCompleted) {
+                const auto preview = shortcut_text(Hotkey{step.modifier, DoubleTapCombo::modifier_only_vk, true}) +
+                    settings->prefs_.label(L"…（再按一次）", L"… (tap again)");
+                SetWindowTextW(control, preview.c_str());
+            } else if (step.kind == DoubleTapModifierResult::Kind::DoubleTapped) {
+                settings->cancel_pending_shortcut_commit();
                 try {
                     settings->record_shortcut(control, Hotkey{step.combo.modifiers, step.combo.vk, true});
                 } catch (...) { settings->close(); }
@@ -295,19 +338,25 @@ LRESULT CALLBACK Settings::shortcut_input(HWND control, UINT message, WPARAM wp,
         if (GetKeyState(VK_MENU) < 0) modifiers |= MOD_ALT;
         const bool clear = !modifiers && (wp == VK_BACK || wp == VK_DELETE);
         if (settings && settings->shortcut_recorder_field_ != control) {
+            settings->cancel_pending_shortcut_commit();
             settings->shortcut_recorder_.cancel_pending();
             settings->shortcut_recorder_field_ = control;
         }
         try {
             if (clear) {
+                settings->cancel_pending_shortcut_commit();
                 settings->shortcut_recorder_.cancel_pending();
                 settings->record_shortcut(control, Hotkey{});
             } else {
                 const auto chord = settings->shortcut_recorder_.feed_chord_key_down(
                     static_cast<uint32_t>(wp), modifiers, false, GetTickCount64());
                 if (chord.combo) {
+                    settings->cancel_pending_shortcut_commit();
                     settings->record_shortcut(control, Hotkey{chord.combo->modifiers, chord.combo->vk, true});
+                } else if (settings->shortcut_recorder_.has_pending_chord()) {
+                    settings->schedule_single_shortcut_commit(control, Hotkey{modifiers, static_cast<UINT>(wp), false});
                 } else {
+                    settings->cancel_pending_shortcut_commit();
                     settings->record_shortcut(control, Hotkey{modifiers, static_cast<UINT>(wp), false});
                 }
             }

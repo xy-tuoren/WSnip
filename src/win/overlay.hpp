@@ -63,6 +63,7 @@ public:
         fallback_app_key_ = std::move(fallback_app_key);
         record_source_language_ = std::move(recorder);
     }
+    void set_last_region(Rect region) { last_region_ = local(region); }
     std::optional<SelectionResult> take_result() { return std::move(result_); }
     std::optional<AnnotationEdit> take_edit() { return std::move(edit_); }
     HWND window() const { return hwnd_; }
@@ -75,6 +76,7 @@ private:
     void present(Rect frame, Rect initial);
     enum class SnapLayer { Control, Window, Display, Desktop, Count };
     enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase, MoveToolbar };
+    enum class EndpointHandle { None, From, To };
     static constexpr UINT redaction_done = WM_APP + 21;
     static constexpr UINT translation_done = WM_APP + 56;
     static constexpr UINT control_probe_done = WM_APP + 57;
@@ -166,6 +168,8 @@ private:
     void act(Item item, bool from_toolbar = false);
     void switch_tool(Tool tool);
     void adjust_thickness(int delta);
+    void apply_style_to_selected(bool color_changed, bool thickness_changed, bool capsule_changed);
+    EndpointHandle hit_mark_endpoint(const Mark& mark, Point p) const;
     void begin_text(Point local, std::optional<size_t> existing = {});
     void end_text(bool accept);
     bool regular_capture() const { return screenshot_canvas() && !start_action_; }
@@ -276,9 +280,11 @@ private:
     bool snap_timer_pending_{};
     SnapSpring snap_spring_{};
     bool snap_glide_active_{};
-    ULONGLONG snap_glide_last_ms_{};
+    double snap_glide_omega_{52.0};
+    LONGLONG snap_glide_last_qpc_{};
     Point snap_last_cursor_{};
-    ULONGLONG snap_last_move_ms_{};
+    LONGLONG snap_last_move_qpc_{};
+    double snap_qpc_inv_freq_{};
     BackdropStyle backdrop_{BackdropStyle::None};
     BackdropAspectRatio backdrop_aspect_{BackdropAspectRatio::Auto};
     ControlProbe control_probe_;
@@ -295,7 +301,9 @@ private:
     } selection_click_;
     Point anchor_{};
     Rect before_;
+    Rect last_region_;
     Handle handle_{Handle::None};
+    EndpointHandle endpoint_handle_{EndpointHandle::None};
     std::optional<size_t> selected_;
     std::optional<Mark> draft_;
     std::optional<Mark> copied_mark_;

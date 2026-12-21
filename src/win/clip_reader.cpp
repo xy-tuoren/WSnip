@@ -74,7 +74,11 @@ HRESULT Mp4ClipReader::open(const std::filesystem::path& file, bool decode_audio
         GUID major{};
         if (FAILED(type->GetGUID(MF_MT_MAJOR_TYPE, &major))) continue;
         if (!video_found && major == MFMediaType_Video) { video_found = true; video_ = index; }
-        if (!info_.audio && major == MFMediaType_Audio) { info_.audio = true; audio_ = index; }
+        else if (!info_.audio && major == MFMediaType_Audio) { info_.audio = true; audio_ = index; }
+        else if (info_.audio && !info_.secondary_audio && major == MFMediaType_Audio) {
+            info_.secondary_audio = true;
+            secondary_audio_ = index;
+        }
     }
     if (!video_found) return MF_E_INVALIDMEDIATYPE;
     if (FAILED(status = reader_->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE)) ||
@@ -99,7 +103,12 @@ HRESULT Mp4ClipReader::open(const std::filesystem::path& file, bool decode_audio
     info_.duration = static_cast<int64_t>(duration.value.uhVal.QuadPart);
     if (decode_audio && info_.audio) {
         if (FAILED(status = reader_->SetStreamSelection(audio_, TRUE))) return status;
-        return subtype(*reader_.Get(), audio_, MFMediaType_Audio, MFAudioFormat_PCM, type);
+        if (FAILED(status = subtype(*reader_.Get(), audio_, MFMediaType_Audio, MFAudioFormat_PCM, type))) return status;
+        if (info_.secondary_audio) {
+            secondary_audio_end_ = false;
+            if (FAILED(status = reader_->SetStreamSelection(secondary_audio_, TRUE))) return status;
+            if (FAILED(status = subtype(*reader_.Get(), secondary_audio_, MFMediaType_Audio, MFAudioFormat_PCM, type))) return status;
+        }
     }
     return S_OK;
 }
@@ -109,14 +118,23 @@ HRESULT Mp4ClipReader::seek(int64_t time) {
     value.vt = VT_I8;
     value.hVal.QuadPart = std::clamp<int64_t>(time, 0, info_.duration - 1);
     const auto status = reader_->SetCurrentPosition(GUID_NULL, value);
-    if (SUCCEEDED(status)) video_end_ = audio_end_ = false;
+    if (SUCCEEDED(status)) {
+        video_end_ = audio_end_ = false;
+        secondary_audio_end_ = !info_.secondary_audio;
+    }
     return status;
 }
 
 HRESULT Mp4ClipReader::read(ClipSample& next, bool with_audio) {
     next = {};
-    if (video_end_ && (!with_audio || audio_end_)) { next.kind = ClipSample::Kind::End; return S_OK; }
-    const DWORD selection = !with_audio || audio_end_ ? video_ : video_end_ ? audio_ : static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM);
+    const bool all_audio_end = audio_end_ && secondary_audio_end_;
+    if (video_end_ && (!with_audio || all_audio_end)) { next.kind = ClipSample::Kind::End; return S_OK; }
+    DWORD selection = static_cast<DWORD>(MF_SOURCE_READER_ANY_STREAM);
+    if (!with_audio || all_audio_end) selection = video_;
+    else if (video_end_) {
+        if (!audio_end_ && secondary_audio_end_) selection = audio_;
+        else if (audio_end_ && !secondary_audio_end_) selection = secondary_audio_;
+    }
     DWORD stream{}, flags{};
     auto status = reader_->ReadSample(selection, 0, &stream, &flags, &next.time, &next.sample);
     if (FAILED(status)) return status;
@@ -124,9 +142,14 @@ HRESULT Mp4ClipReader::read(ClipSample& next, bool with_audio) {
     if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
         if (stream == video_ || stream == static_cast<DWORD>(-1)) video_end_ = true;
         if (stream == audio_ || stream == static_cast<DWORD>(-1)) audio_end_ = true;
+        if (info_.secondary_audio && (stream == secondary_audio_ || stream == static_cast<DWORD>(-1))) secondary_audio_end_ = true;
     }
-    if (next.sample) next.kind = stream == video_ ? ClipSample::Kind::Video : ClipSample::Kind::Audio;
-    else if (video_end_ && (!with_audio || audio_end_)) next.kind = ClipSample::Kind::End;
+    if (next.sample) {
+        next.kind = stream == video_ ? ClipSample::Kind::Video : ClipSample::Kind::Audio;
+        next.secondary_audio = info_.secondary_audio && stream == secondary_audio_;
+    } else if (video_end_ && (!with_audio || (audio_end_ && secondary_audio_end_))) {
+        next.kind = ClipSample::Kind::End;
+    }
     return S_OK;
 }
 

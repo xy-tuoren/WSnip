@@ -34,9 +34,9 @@ public:
 
 class SegmentAudio {
 public:
-    SegmentAudio(ClipRange range, int64_t offset, ClipSpeed speed)
+    SegmentAudio(ClipRange range, int64_t offset, ClipSpeed speed, bool secondary = false)
         : start_(audio_frame_at(range.start)), end_(audio_frame_at(range.end)), received_(start_),
-          output_start_(audio_frame_at(clip_output_time(offset, speed))) {
+          output_start_(audio_frame_at(clip_output_time(offset, speed))), secondary_(secondary) {
         const auto length = audio_frame_at(clip_output_time(offset + range.duration(), speed)) - output_start_;
         if (speed == ClipSpeed::Normal) end_ = std::min(end_, start_ + length);
         else tempo_.emplace(speed, end_ - start_, length);
@@ -51,7 +51,7 @@ public:
         const auto data = pcm.subspan(static_cast<size_t>(first - packet) * audio_channels,
                                       static_cast<size_t>(last - first) * audio_channels);
         received_ = last;
-        if (!tempo_) return writer.add_audio(data, output_start_ + first - start_);
+        if (!tempo_) return writer.add_audio(data, output_start_ + first - start_, secondary_);
         tempo_->append(first - start_, data);
         return drain(writer, stop);
     }
@@ -68,7 +68,7 @@ private:
             const auto position = output_start_ + tempo_->position();
             const auto data = tempo_->next();
             if (data.empty()) return S_OK;
-            if (const auto status = writer.add_audio(data, position); FAILED(status)) return status;
+            if (const auto status = writer.add_audio(data, position, secondary_); FAILED(status)) return status;
         }
         return cancelled;
     }
@@ -77,29 +77,43 @@ private:
     int64_t end_;
     int64_t received_;
     int64_t output_start_;
+    bool secondary_{};
     std::optional<ClipAudioTempo> tempo_;
 };
 
 HRESULT append_mp4(Mp4ClipReader& reader, Mp4Writer& writer, ClipRange range, int64_t offset,
-                   Image& frame, std::vector<int16_t>& pcm, std::stop_token stop, bool audio, const ClipExportOptions& options) {
+                   Image& frame, std::vector<int16_t>& pcm, std::stop_token stop, bool audio,
+                   bool secondary_audio, const ClipExportOptions& options) {
     const auto start = clip_output_time(offset, options.speed);
     const auto end = clip_output_time(offset + range.duration(), options.speed);
     if (start == end) return S_OK;
     auto status = reader.seek(range.start);
     if (FAILED(status)) return status;
     ClipSample sample, before;
-    std::optional<SegmentAudio> sound;
-    if (audio) sound.emplace(range, offset, options.speed);
+    std::optional<SegmentAudio> sound, sound2;
+    if (audio) sound.emplace(range, offset, options.speed, false);
+    if (secondary_audio) sound2.emplace(range, offset, options.speed, true);
+    const auto all_audio_complete = [&] {
+        return (!sound || sound->complete()) && (!sound2 || sound2->complete());
+    };
     bool video_written = false;
     bool video_done = false;
+    bool audio1_past = !sound;
+    bool audio2_past = !sound2;
     while (!stop.stop_requested()) {
         if (FAILED(status = reader.read(sample, audio))) return status;
         if (sample.kind == ClipSample::Kind::End) break;
         if (sample.kind == ClipSample::Kind::Audio) {
-            if (!sound) continue;
-            if (sample.time < range.end && (FAILED(status = reader.audio(sample, pcm)) ||
-                FAILED(status = sound->write(writer, audio_frame_at(sample.time), pcm, stop)))) return status;
-            if (video_done && (sound->complete() || sample.time >= range.end)) break;
+            auto& target_sound = sample.secondary_audio ? sound2 : sound;
+            auto& target_past = sample.secondary_audio ? audio2_past : audio1_past;
+            if (!target_sound) continue;
+            if (sample.time < range.end) {
+                if (FAILED(status = reader.audio(sample, pcm)) ||
+                    FAILED(status = target_sound->write(writer, audio_frame_at(sample.time), pcm, stop))) return status;
+            } else {
+                target_past = true;
+            }
+            if (video_done && (all_audio_complete() || (audio1_past && audio2_past))) break;
             continue;
         }
         if (sample.kind != ClipSample::Kind::Video) continue;
@@ -111,7 +125,7 @@ HRESULT append_mp4(Mp4ClipReader& reader, Mp4Writer& writer, ClipRange range, in
         }
         if (sample.time >= range.end) {
             video_done = true;
-            if (!sound || sound->complete()) break;
+            if (all_audio_complete() || (audio1_past && audio2_past)) break;
             continue;
         }
         const auto time = video_written ? clip_output_time(offset + (sample.time - range.start), options.speed) : start;
@@ -125,7 +139,8 @@ HRESULT append_mp4(Mp4ClipReader& reader, Mp4Writer& writer, ClipRange range, in
         video_written = true;
     }
     if (!video_written) return E_FAIL;
-    return sound ? sound->finish(writer, stop) : S_OK;
+    if (sound && FAILED(status = sound->finish(writer, stop))) return status;
+    return sound2 ? sound2->finish(writer, stop) : S_OK;
 }
 
 HRESULT trim_mp4(const std::filesystem::path& source, const std::filesystem::path& destination,
@@ -141,12 +156,13 @@ HRESULT trim_mp4(const std::filesystem::path& source, const std::filesystem::pat
         size = {options.crop->width(), options.crop->height()};
     }
     const bool audio = info.audio && !options.mute_audio;
+    const bool secondary_audio = info.secondary_audio && !options.mute_audio;
     const auto fps = static_cast<int>(std::clamp<int64_t>(clip_source_time(info.fps, options.speed), 1, 120));
     Mp4Writer writer;
     // A cut may contain a single held frame or end between frames. The software
     // encoder preserves the duration supplied to the final sample.
     if (FAILED(status = writer.open(destination, size, fps, RecordingQuality::Original, audio, false,
-                                    Mp4Writer::Encoder::LowLatencySoftware))) return status;
+                                    Mp4Writer::Encoder::LowLatencySoftware, secondary_audio))) return status;
     Image frame;
     std::vector<int16_t> pcm;
     int64_t offset = 0;
@@ -154,7 +170,7 @@ HRESULT trim_mp4(const std::filesystem::path& source, const std::filesystem::pat
         if (stop.stop_requested()) return cancelled;
         range.end = std::min(range.end, info.duration);
         if (range.start >= range.end) return E_INVALIDARG;
-        if (FAILED(status = append_mp4(reader, writer, range, offset, frame, pcm, stop, audio, options))) return status;
+        if (FAILED(status = append_mp4(reader, writer, range, offset, frame, pcm, stop, audio, secondary_audio, options))) return status;
         offset += range.duration();
     }
     return writer.finish(clip_output_time(offset, options.speed), false);

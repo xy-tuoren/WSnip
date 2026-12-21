@@ -47,12 +47,19 @@ bool occupied(Rect area, size_t index, std::span<const ScreenshotTextBlock> bloc
     return std::ranges::any_of(drawn, [&](Rect patch) { return !intersect(area, patch).empty(); });
 }
 
-ComPtr<IDWriteTextLayout> fit_text(const Graphics& graphics, std::wstring_view text, Rect box, int padding, float font) {
+ComPtr<IDWriteTextLayout> fit_text(const Graphics& graphics, std::wstring_view text, Rect box, int padding, float font, bool allow_clip = false) {
     const int width = box.width() - 2 * padding;
     const int height = box.height() - 2 * padding;
     if (width <= 0 || height <= 0) return {};
     auto layout = graphics.layout(text, font, false, static_cast<float>(width), static_cast<float>(height));
     if (!layout || FAILED(layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP))) return {};
+    if (allow_clip) {
+        DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        ComPtr<IDWriteInlineObject> ellipsis;
+        if (SUCCEEDED(graphics.dwrite->CreateEllipsisTrimmingSign(layout.Get(), &ellipsis)))
+            layout->SetTrimming(&trimming, ellipsis.Get());
+        return layout;
+    }
     DWRITE_TEXT_METRICS metrics{};
     if (FAILED(layout->GetMetrics(&metrics)) || metrics.height > height + 0.1f || metrics.width > width + 0.1f) return {};
     return layout;
@@ -109,9 +116,11 @@ struct PatchRenderer {
         const float preferred = std::clamp(block.line_height * 0.91f, 8.0f, 64.0f);
         auto layout = fit_text(graphics, text, area, pad, preferred);
         if (!layout) {
-            // Grow only into source pixels that still match the background.
+            // Grow in all 4 directions (Right -> Down -> Left -> Up) into matching background pixels.
             const int max_right = std::min(image.width(), area.right + std::max(24, 8 * block.line_height));
             const int max_bottom = std::min(image.height(), area.bottom + std::max(16, 4 * block.line_height));
+            const int min_left = std::max(0, area.left - std::max(24, 4 * block.line_height));
+            const int min_top = std::max(0, area.top - std::max(16, 3 * block.line_height));
             while (area.right < max_right) {
                 const int next = std::min(max_right, area.right + 4);
                 const Rect strip{area.right, area.top, next, area.bottom};
@@ -127,10 +136,28 @@ struct PatchRenderer {
                 area.bottom = next;
                 layout = fit_text(graphics, text, area, pad, preferred);
             }
+            while (!layout && area.left > min_left) {
+                if (stop.stop_requested()) return {};
+                const int next = std::max(min_left, area.left - 4);
+                const Rect strip{next, area.top, area.left, area.bottom};
+                if (occupied(strip, i, blocks, drawn) || !flat_background(image, strip, background)) break;
+                area.left = next;
+                layout = fit_text(graphics, text, area, pad, preferred);
+            }
+            while (!layout && area.top > min_top) {
+                if (stop.stop_requested()) return {};
+                const int next = std::max(min_top, area.top - 4);
+                const Rect strip{area.left, next, area.right, area.top};
+                if (occupied(strip, i, blocks, drawn) || !flat_background(image, strip, background)) break;
+                area.top = next;
+                layout = fit_text(graphics, text, area, pad, preferred);
+            }
         }
-        for (float font = preferred - 1.f; !layout && font >= 7.f; font -= 1.f) {
+        for (float font = preferred - 1.f; !layout && font >= 5.5f; font -= (font > 8.f ? 1.f : 0.5f)) {
             layout = fit_text(graphics, text, area, pad, font);
         }
+        // Never silently drop a translated block: clip gracefully with ellipsis at minimum font size.
+        if (!layout) layout = fit_text(graphics, text, area, std::min(pad, 2), 5.5f, true);
         if (!layout) return {};
         auto pixels = rasterize_patch(graphics, *wic.Get(), area, pad, background, *layout.Get());
         if (pixels.empty()) return {};

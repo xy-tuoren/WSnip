@@ -102,6 +102,15 @@ void ClipEditor::paint_frame() {
             pen.fill({frame.right, frame.top, view.right, frame.bottom}, shade);
             pen.border(frame, color(0xff101010), 3.0f * dpi_ / 96.0f);
             pen.border(frame, palette_.blue, 1.6f * dpi_ / 96.0f);
+            // Subtle rule-of-thirds composition guides inside the active crop frame.
+            const auto guide = color(0x55ffffff);
+            const float gw = std::max(1.0f, 1.0f * dpi_ / 96.0f);
+            for (int i = 1; i <= 2; ++i) {
+                const int gx = frame.left + frame.width() * i / 3;
+                const int gy = frame.top + frame.height() * i / 3;
+                pen.line({gx, frame.top}, {gx, frame.bottom}, guide, gw);
+                pen.line({frame.left, gy}, {frame.right, gy}, guide, gw);
+            }
             for (const auto handle : handles) {
                 const auto center = handle_point(frame, handle);
                 pen.circle(center, 4.3f * dpi_ / 96.0f, color(0xffffffff));
@@ -284,6 +293,9 @@ LRESULT ClipEditor::viewport_message(UINT msg, WPARAM wp, LPARAM lp) {
             crop_gesture_.reset();
             return 0;
         }
+    } else if (msg == WM_LBUTTONDOWN && ready_ && !busy_ && can_play_) {
+        play_pause();
+        return 0;
     }
     return DefWindowProcW(viewport_, msg, wp, lp);
 }

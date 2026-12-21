@@ -6,6 +6,7 @@
 #include "win/translation_direction.hpp"
 
 #include <algorithm>
+#include <cwchar>
 #include <oleacc.h>
 
 namespace wsnip::win {
@@ -17,7 +18,7 @@ std::wstring TranslateWindow::read_edit(HWND window, int limit) const {
 }
 
 void TranslateWindow::set_busy(bool running) {
-    for (auto control : {services_, paste_, settings_}) EnableWindow(control, !running);
+    for (auto control : {services_, paste_, clear_, settings_}) if (control) EnableWindow(control, !running);
     for (auto control : {from_, to_, swap_languages_, merge_lines_, split_names_}) EnableWindow(control, !running || job_ == Job::Translation);
     for (const auto control : tone_buttons_) EnableWindow(control, !running || job_ == Job::Translation);
     for (const auto control : task_buttons_) if (control) EnableWindow(control, !running);
@@ -174,6 +175,8 @@ void TranslateWindow::start() {
     for (const auto& service : services)
         responses_.push_back({service.display_name(prefs_.chinese()), {}, {}, false, service.connection.credential_scope});
     rebuild_result_picker();
+    translation_started_ = GetTickCount64();
+    last_stream_markdown_ = 0;
     job_ = Job::Translation;
     set_busy(true);
     refresh_result_status();
@@ -211,6 +214,7 @@ void TranslateWindow::copy() {
 
 void TranslateWindow::update_source_speech() {
     EnableWindow(read_source_, (job_ == Job::Idle || job_ == Job::Translation) && GetWindowTextLengthW(source_) > 0);
+    update_source_counter();
 }
 
 void TranslateWindow::set_speaking(SpeechPart part) {
@@ -297,14 +301,25 @@ void TranslateWindow::drain() {
                 normalized += ch;
                 response.previous_cr = ch == L'\r';
             }
-            if (edit) {
-                const auto end = GetWindowTextLengthW(edit);
-                SendMessageW(edit, EM_SETSEL, end, end);
-                SendMessageW(edit, EM_SETREADONLY, FALSE, 0);
-                SendMessageW(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(normalized.c_str()));
-                SendMessageW(edit, EM_SETREADONLY, TRUE, 0);
-            }
             response.text += normalized;
+            if (edit) {
+                const bool has_markdown = response.text.find(L"**") != std::wstring::npos ||
+                    response.text.find(L'`') != std::wstring::npos ||
+                    response.text.find(L"# ") != std::wstring::npos ||
+                    response.text.find(L"\n- ") != std::wstring::npos ||
+                    response.text.find(L"\n> ") != std::wstring::npos;
+                const ULONGLONG now = GetTickCount64();
+                if (has_markdown && now - last_stream_markdown_ >= 120) {
+                    last_stream_markdown_ = now;
+                    render_markdown_to_edit(edit, response.text, UiTheme::load(prefs_.appearance, prefs_.surface_style), dpi_);
+                } else {
+                    const auto end = GetWindowTextLengthW(edit);
+                    SendMessageW(edit, EM_SETSEL, end, end);
+                    SendMessageW(edit, EM_SETREADONLY, FALSE, 0);
+                    SendMessageW(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(normalized.c_str()));
+                    SendMessageW(edit, EM_SETREADONLY, TRUE, 0);
+                }
+            }
         }
         if (update.result) {
             if (!update.backup_name.empty()) {
@@ -422,11 +437,21 @@ void TranslateWindow::refresh_result_status() {
     EnableWindow(read_result_, translated_ready_);
     const bool translation = task_ == TextTask::Translate;
     if (translated_ready_) {
-        if (response.used_backup) status(L"已由备用服务完成", L"Completed by the backup service");
-        else if (translation) status(L"翻译完成", L"Translation complete");
-        else if (task_ == TextTask::Polish) status(L"润色完成", L"Polishing complete");
-        else if (task_ == TextTask::Correct) status(L"纠错完成", L"Proofreading complete");
-        else status(L"解释完成", L"Explanation complete");
+        std::wstring base;
+        if (response.used_backup) base = prefs_.label(L"已由备用服务完成", L"Completed by the backup service");
+        else if (translation) base = prefs_.label(L"翻译完成", L"Translation complete");
+        else if (task_ == TextTask::Polish) base = prefs_.label(L"润色完成", L"Polishing complete");
+        else if (task_ == TextTask::Correct) base = prefs_.label(L"纠错完成", L"Proofreading complete");
+        else base = prefs_.label(L"解释完成", L"Explanation complete");
+        if (translation_started_ && job_ == Job::Idle) {
+            const ULONGLONG elapsed = GetTickCount64() - translation_started_;
+            wchar_t timing[32]{};
+            if (elapsed >= 1000) swprintf_s(timing, L" · %.1fs", static_cast<double>(elapsed) / 1000.0);
+            else if (elapsed > 0) swprintf_s(timing, L" · %llu ms", elapsed);
+            base += timing;
+        }
+        SetWindowTextW(status_, base.c_str());
+        NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status_, OBJID_CLIENT, CHILDID_SELF);
         return;
     }
     if (!result) {

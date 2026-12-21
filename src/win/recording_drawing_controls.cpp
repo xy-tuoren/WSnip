@@ -117,7 +117,7 @@ void RecordingSession::ink_changed() {
 }
 
 void RecordingSession::toggle_drawing() {
-    if (stage_ != Stage::Active) return;
+    if (stage_ != Stage::Active && stage_ != Stage::Paused) return;
     if (!ink_) {
         ink_.emplace(region_, dpi_, panel_);
         ink_->elapsed = [this] { return worker_.elapsed(); };

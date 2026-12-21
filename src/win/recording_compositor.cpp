@@ -7,7 +7,7 @@
 
 namespace wsnip::win {
 namespace {
-Rect draw_ink(Painter& pen, const Mark& mark, Rect selection, float opacity, float scale) {
+Rect draw_ink(Painter& pen, const Mark& mark, Rect selection, float opacity, float scale, bool laser = false) {
     auto coverage = mark.bounds();
     if (mark.tool == Tool::Number && mark.from != mark.to) {
         Mark arrow;
@@ -18,6 +18,18 @@ Rect draw_ink(Painter& pen, const Mark& mark, Rect selection, float opacity, flo
         arrow.to = mark.to;
         draw_mark(pen, arrow, selection, opacity, scale);
         coverage = unite(coverage, arrow.bounds());
+    }
+    if (laser && mark.tool != Tool::Spotlight && mark.tool != Tool::Text && mark.tool != Tool::Number) {
+        // 3-layer laser glow (outer halo + main stroke + white-hot core) matching MSnip.
+        Mark halo = mark;
+        halo.size = mark.size * 2.3f;
+        draw_mark(pen, halo, selection, opacity * 0.28f, scale);
+        draw_mark(pen, mark, selection, opacity, scale);
+        Mark core = mark;
+        core.color = 0xffffffffu;
+        core.size = std::max(1.2f, mark.size * 0.38f);
+        draw_mark(pen, core, selection, opacity * 0.72f, scale);
+        return coverage.inflated(static_cast<int>(std::ceil(10 + mark.size * 3.5f)));
     }
     draw_mark(pen, mark, selection, opacity, scale);
     if (mark.tool == Tool::Spotlight) return selection;
@@ -36,18 +48,19 @@ Rect draw_overlay(Painter& pen, const RecordingOverlay& overlay, Rect selection,
         const auto age = time - click.time;
         if (age < 0 || age >= ripple_duration) continue;
         const auto progress = static_cast<float>(age) / ripple_duration;
-        const float radius = (8 + 20 * progress) * scale;
+        const float eased = 1.0f - std::pow(1.0f - progress, 2.4f);
+        const float radius = (8.0f + 24.0f * eased) * scale;
         auto fill = color(click.secondary ? 0xff40a4ff : 0xffff4c6c);
-        fill.a = (1 - progress) * 0.85f;
-        pen.ring(click.position, radius, fill, 2 * scale);
+        fill.a = (1.0f - progress) * 0.85f;
+        pen.ring(click.position, radius, fill, 2.0f * scale);
         fill.a *= 0.24f;
         pen.circle(click.position, radius, fill);
-        const auto edge = static_cast<int>(std::ceil(radius + 2 * scale));
+        const auto edge = static_cast<int>(std::ceil(radius + 2.5f * scale));
         coverage = unite(coverage, Rect{click.position.x, click.position.y, click.position.x + 1, click.position.y + 1}.inflated(edge));
     }
     if (overlay.ink) for (const auto& item : *overlay.ink) {
         const auto opacity = item.opacity(time);
-        if (opacity > 0) coverage = unite(coverage, draw_ink(pen, *item.mark, selection, opacity, scale));
+        if (opacity > 0) coverage = unite(coverage, draw_ink(pen, *item.mark, selection, opacity, scale, item.created.has_value()));
     }
     if (overlay.draft && overlay.draft->has_shape())
         coverage = unite(coverage, draw_ink(pen, *overlay.draft, selection, 1, scale));

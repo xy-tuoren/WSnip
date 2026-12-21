@@ -16,6 +16,7 @@ struct ClipInfo {
     int64_t duration{};
     int fps{30};
     bool audio{};
+    bool secondary_audio{};
 };
 
 class MediaRuntime {
@@ -35,6 +36,7 @@ private:
 struct ClipSample {
     enum class Kind { Skip, Video, Audio, End };
     Kind kind{};
+    bool secondary_audio{};
     int64_t time{};
     ComPtr<IMFSample> sample;
 };
@@ -55,9 +57,11 @@ private:
     ClipInfo info_;
     DWORD video_{static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM)};
     DWORD audio_{static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM)};
+    DWORD secondary_audio_{static_cast<DWORD>(-1)};
     LONG stride_{};
     bool video_end_{};
     bool audio_end_{};
+    bool secondary_audio_end_{true};
 };
 
 // WSnip writes opaque GIFs with retained, local-palette delta tiles. Only

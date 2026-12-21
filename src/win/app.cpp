@@ -40,6 +40,7 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <shobjidl.h>
 #include <cwchar>
 #include <mutex>
@@ -52,6 +53,7 @@ constexpr auto countdown_class = L"WSnip.Countdown";
 constexpr UINT_PTR delay_timer = 1;
 constexpr UINT_PTR recording_close_timer = 5;
 constexpr UINT double_tap_key_event = WM_APP + 82;
+constexpr UINT tray_open_collage = 248;
 constexpr int shortcut_base = 100;
 constexpr size_t max_pins = 32;
 constexpr size_t pin_byte_budget = 256ull * 1024 * 1024;
@@ -165,7 +167,7 @@ private:
     void sync_selection_bubble();
     void sync_double_tap_hook(bool allow = true);
     static LRESULT CALLBACK double_tap_hook_proc(int code, WPARAM wp, LPARAM lp);
-    void handle_double_tap_key(UINT vk, bool key_down);
+    bool handle_double_tap_key(UINT vk, bool key_down);
     void toggle_shelf();
     void open_shelf(bool activate);
     bool can_open_shelf() const;
@@ -233,6 +235,7 @@ private:
     InputTranslation input_translation_;
     SelectionBubble selection_bubble_;
     SpeechPlayback bubble_speech_;
+    bool bubble_speaking_{};
     std::unique_ptr<TranslateWindow> translate_;
 
     void record_reverse_source(std::string_view app_key, std::string_view language_code) {
@@ -253,6 +256,7 @@ private:
     UINT double_tap_held_chord_vk_{};
     Rect last_region_;
     bool hidden_{};
+    bool temp_tray_icon_{};
     bool reporting_{};
     bool closing_{};
     UINT taskbar_created_{};
@@ -291,7 +295,14 @@ int App::run(const Arguments& args) {
         for (size_t i = 0; i < registered_.size(); ++i) {
             if (prefs_.hotkeys[i].key && !registered_[i]) ++unavailable;
         }
-        if (unavailable) log_diagnostic_event(DiagnosticEvent::HotkeyUnavailable, unavailable);
+        if (unavailable) {
+            log_diagnostic_event(DiagnosticEvent::HotkeyUnavailable, unavailable);
+            if (args.command != Command::Tray) {
+                const auto zh = std::to_wstring(unavailable) + L" 个全局快捷键已被占用，可在设置中调整";
+                const auto en = std::to_wstring(unavailable) + (unavailable == 1 ? L" global shortcut is already in use" : L" global shortcuts are already in use");
+                notice(zh.c_str(), en.c_str(), screen_cursor());
+            }
+        }
     }
     if (prefs_.show_tray_icon) tray_icon(NIM_ADD);
     sync_double_tap_hook();
@@ -392,9 +403,15 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
-    case double_tap_key_event:
-        handle_double_tap_key(static_cast<UINT>(wp), lp != 0);
+    case double_tap_key_event: {
+        constexpr std::array commands{Command::Region, Command::DesktopPin, Command::Fullscreen,
+            Command::Delay, Command::Repeat, Command::TogglePins, Command::Record, Command::OpenShelf,
+            Command::Translation, Command::TranslateReplace, Command::Ocr, Command::ScreenshotTranslation,
+            Command::Scroll, Command::Formula};
+        static_assert(commands.size() == default_hotkeys.size());
+        if (wp < commands.size()) act(commands[wp]);
         return 0;
+    }
     case selection_bubble_preference_changed: sync_selection_bubble(); return 0;
     case shelf_trigger_changed: sync_shelf_trigger(); return 0;
     case capture_behavior_changed:
@@ -415,7 +432,10 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         shelf_edge_.display_changed();
         break;
     case selection_speech_event:
-        if (bubble_speech_.receive_events() != SpeechEnd::Pending) bubble_speech_.stop();
+        if (bubble_speech_.receive_events() != SpeechEnd::Pending) {
+            bubble_speech_.stop();
+            bubble_speaking_ = false;
+        }
         return 0;
     case selection_bubble_pointer: selection_bubble_.pointer(wp, lp, suppress_selection_bubble()); return 0;
     case selection_bubble_ready: selection_bubble_.finish(suppress_selection_bubble(), prefs_); return 0;
@@ -482,6 +502,10 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case pin_closed:
         std::erase_if(pins_, [&](const auto& pin) { return pin->window() == reinterpret_cast<HWND>(lp); });
+        return 0;
+    case pin_close_all: act(Command::ClosePins); return 0;
+    case pin_passthrough_changed:
+        if (wp) notice(L"已开启鼠标穿透，可在托盘菜单恢复", L"Click-through enabled — turn off from tray menu", screen_cursor());
         return 0;
     case pin_edit: edit_pin(reinterpret_cast<HWND>(lp), wp != 0); return 0;
     case pin_ocr: case pin_formula: {
@@ -574,7 +598,10 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_DESTROY:
+        if (double_tap_hook_) UnhookWindowsHookEx(std::exchange(double_tap_hook_, nullptr));
+        if (double_tap_owner_ == this) double_tap_owner_ = nullptr;
         bubble_speech_.stop();
+        bubble_speaking_ = false;
         shelf_edge_.enable(nullptr, false);
         selection_bubble_.enable(nullptr, false);
         input_translation_.cancel();
@@ -626,21 +653,27 @@ void App::menu(Point location) {
     entry(Command::DesktopPin, L"桌面贴图", L"Pin to desktop");
     entry(Command::OpenImage, L"打开图片为贴图…", L"Open image as a pin…");
     if (!pins_.empty()) {
-        if (hidden_) entry(Command::TogglePins, L"显示贴图", L"Show pins");
-        else entry(Command::TogglePins, L"隐藏贴图", L"Hide pins");
+        const auto pin_count = std::to_wstring(pins_.size());
+        const auto toggle_label = hidden_
+            ? (prefs_.chinese() ? L"显示贴图（" + pin_count + L"）" : L"Show pins (" + pin_count + L")")
+            : (prefs_.chinese() ? L"隐藏贴图（" + pin_count + L"）" : L"Hide pins (" + pin_count + L")");
+        AppendMenuW(popup, MF_STRING, static_cast<UINT>(Command::TogglePins), toggle_label.c_str());
         if (std::any_of(pins_.begin(), pins_.end(), [](const auto& p) { return p->passing_mouse(); }))
             entry(Command::ReleasePins, L"关闭贴图的鼠标穿透", L"Turn off click-through");
         if (!hidden_ && std::any_of(pins_.begin(), pins_.end(), [](const auto& pin) {
                 return IsWindowVisible(pin->window()) && !pin->passing_mouse();
             })) entry(Command::SelectPinText, L"选中最近贴图的文字", L"Select text on latest pin");
-        entry(Command::ClosePins, L"关闭所有贴图", L"Close all pins");
+        const auto close_label = prefs_.chinese() ? L"关闭所有贴图（" + pin_count + L"）" : L"Close all pins (" + pin_count + L")";
+        AppendMenuW(popup, MF_STRING, static_cast<UINT>(Command::ClosePins), close_label.c_str());
     }
     AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
     entry(Command::OpenShelf, L"顶部暂存架", L"Capture shelf");
+    AppendMenuW(popup, MF_STRING, tray_open_collage, prefs_.label(L"拼图…", L"Collage…"));
     entry(Command::Ocr, L"截图识字", L"Capture text (OCR)");
     entry(Command::Formula, L"公式转 LaTeX", L"Formula to LaTeX");
     entry(Command::ScreenshotTranslation, L"截图翻译", L"Screenshot translation");
     entry(Command::Translation, L"划词与文本翻译", L"Text translation");
+    entry(Command::TranslateReplace, L"翻译并原地替换", L"Translate & replace");
     HistoryMenu history_menu(popup, history_, prefs_, monitor_dpi(location));
     if (quick_preview_.visible()) entry(Command::FocusQuickPreview, L"打开速览卡", L"Focus quick preview");
     entry(Command::Settings, L"设置…", L"Settings…");
@@ -659,6 +692,23 @@ void App::menu(Point location) {
     owner.reset();
     PostMessageW(host_, WM_NULL, 0, 0);
     if (act_history(static_cast<UINT>(selected), history_menu, pin, preview)) return;
+    if (selected == tray_open_collage) {
+        if (collage_) { collage_->focus(); return; }
+        const auto recent = history_.recent();
+        std::vector<CollageSource> sources;
+        const auto& dir = history_.directory();
+        for (size_t i = 0; i < std::min<size_t>(recent.size(), 2); ++i) {
+            auto path = dir.empty() ? std::filesystem::path{} : dir / recent[i].name;
+            auto title = std::to_wstring(recent[i].size.x) + L" × " + std::to_wstring(recent[i].size.y);
+            sources.push_back({std::move(title), std::move(path), history_.pending_image(recent[i])});
+        }
+        if (sources.size() < 2) {
+            notice(L"最近截图不足 2 张，可先截图或在暂存架拖入图片。", L"Need at least 2 recent captures or drop images into Shelf.", location);
+        } else if (!open_collage(std::move(sources))) {
+            report(L"无法打开拼图工作室。", L"Couldn't open the collage studio.");
+        }
+        return;
+    }
     if (selected == static_cast<UINT>(Command::Record) && recording_) recording_->activate(true);
     else if (selected) {
         if (selected == static_cast<UINT>(Command::Repeat)) DwmFlush();
@@ -787,10 +837,14 @@ void App::act(Command command) {
         if (!pins_.empty()) {
             hidden_ = !hidden_;
             for (const auto& pin : pins_) if (pin->window() != edit_owner_) pin->show(!hidden_);
+            notice(hidden_ ? L"已隐藏全部贴图" : L"已显示全部贴图", hidden_ ? L"All pins hidden" : L"All pins shown", screen_cursor());
         }
         break;
     case Command::ReleasePins:
-        for (const auto& pin : pins_) pin->set_passthrough(false);
+        if (std::any_of(pins_.begin(), pins_.end(), [](const auto& p) { return p->passing_mouse(); })) {
+            for (const auto& pin : pins_) pin->set_passthrough(false);
+            notice(L"已关闭贴图鼠标穿透", L"Pin click-through disabled", screen_cursor());
+        }
         break;
     case Command::ClosePins: pins_.clear(); hidden_ = false; break;
     case Command::SelectPinText:
@@ -813,6 +867,7 @@ void App::start_capture(bool pin, std::optional<Output> start_action) {
     last_capture_app_key_ = app_memory_key(GetForegroundWindow());
     const auto screen = desktop_bounds();
     popup_ = std::make_unique<Overlay>(host_, screen, capture_candidates(screen), prefs_, pin, start_action);
+    popup_->set_last_region(last_region_);
     popup_->set_reverse_language_recorder(last_capture_app_key_,
         [this](std::string_view app_key, std::string_view code) { record_reverse_source(app_key, code); });
     const auto opened = popup_->open_capture();
@@ -985,19 +1040,22 @@ LRESULT CALLBACK App::double_tap_hook_proc(int code, WPARAM wp, LPARAM lp) {
         const auto& kb = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
         if ((kb.flags & LLKHF_INJECTED) == 0) {
             const bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
-            PostMessageW(double_tap_owner_->host_, double_tap_key_event, kb.vkCode, down ? 1 : 0);
+            if (double_tap_owner_->handle_double_tap_key(kb.vkCode, down)) return 1;
         }
     }
     return CallNextHookEx(nullptr, code, wp, lp);
 }
 
-void App::handle_double_tap_key(UINT vk, bool key_down) {
-    if (!prefs_.hotkeys_enabled) return;
+bool App::handle_double_tap_key(UINT vk, bool key_down) {
+    if (!prefs_.hotkeys_enabled) return false;
     // Let Settings' own shortcut recorder capture double-taps without firing global actions.
     if (settings_ && settings_->window() && GetForegroundWindow() == settings_->window()) {
         double_tap_detector_.cancel_pending();
         double_tap_held_chord_vk_ = 0;
-        return;
+        return false;
+    }
+    if ((GetAsyncKeyState(VK_LBUTTON) < 0) || (GetAsyncKeyState(VK_RBUTTON) < 0)) {
+        double_tap_detector_.cancel_pending();
     }
     uint32_t active_mods = 0;
     if (GetAsyncKeyState(VK_SHIFT) < 0) active_mods |= MOD_SHIFT;
@@ -1006,6 +1064,7 @@ void App::handle_double_tap_key(UINT vk, bool key_down) {
 
     const ULONGLONG now = GetTickCount64();
     std::optional<DoubleTapCombo> triggered;
+    bool swallow_chord = false;
     const uint32_t mod_mask = DoubleTapCombo::single_modifier_mask_for_vk(vk);
     if (mod_mask != 0) {
         const auto step = double_tap_detector_.feed_modifier_event(vk, key_down, active_mods, now);
@@ -1015,24 +1074,25 @@ void App::handle_double_tap_key(UINT vk, bool key_down) {
         double_tap_held_chord_vk_ = vk;
         const auto chord = double_tap_detector_.feed_chord_key_down(
             vk, active_mods, is_repeat, now, GetClipboardSequenceNumber());
-        if (chord.combo) triggered = chord.combo;
+        if (chord.combo) {
+            triggered = chord.combo;
+            swallow_chord = true;
+        }
     } else if (double_tap_held_chord_vk_ == vk) {
         double_tap_held_chord_vk_ = 0;
     }
 
-    if (!triggered) return;
-    constexpr std::array commands{Command::Region, Command::DesktopPin, Command::Fullscreen,
-        Command::Delay, Command::Repeat, Command::TogglePins, Command::Record, Command::OpenShelf,
-        Command::Translation, Command::TranslateReplace, Command::Ocr, Command::ScreenshotTranslation,
-        Command::Scroll, Command::Formula};
-    static_assert(commands.size() == default_hotkeys.size());
+    if (!triggered) return false;
     const Hotkey target{triggered->modifiers, triggered->vk, true};
     for (size_t i = 0; i < prefs_.hotkeys.size(); ++i) {
         if (registered_[i] && prefs_.hotkeys[i] == target) {
-            act(commands[i]);
-            return;
+            PostMessageW(host_, double_tap_key_event, static_cast<WPARAM>(i), 0);
+            // Swallow the 2nd chord key press so the foreground app doesn't receive a redundant chord;
+            // never swallow modifier-only keys so OS modifier state stays consistent.
+            return swallow_chord;
         }
     }
+    return false;
 }
 
 void App::sync_selection_bubble() {
@@ -1082,9 +1142,31 @@ void App::execute_selection_action(SelectionBubble::Source selection) {
             notice(L"路径已失效或受限，未直接打开。", L"Path unavailable or restricted.", anchor);
             return;
         }
+        // Alt+Click reveals the path in Explorer (matching MSnip's Option+Click).
+        if (GetKeyState(VK_MENU) < 0) {
+            const std::wstring params = L"/select,\"" + verified->path + L"\"";
+            ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+            return;
+        }
         if (action.kind == ResolvedActionKind::OpenFile && !action.source_location.empty()) {
             if (const auto loc = parse_source_location(action.source_location)) {
-                const auto jump = editor_jump_url(verified->path, *loc, selection.source_process);
+                // Prefer the file extension's registered default opener over the source app
+                // so selecting `foo.cpp:42` in Terminal, Chrome, or Slack jumps in VS Code / Cursor / JetBrains.
+                std::wstring opener;
+                const auto ext = std::filesystem::path(verified->path).extension().wstring();
+                if (!ext.empty()) {
+                    DWORD chars = 0;
+                    if (AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, ext.c_str(), nullptr, nullptr, &chars) == S_FALSE &&
+                        chars > 1 && chars < 1024) {
+                        std::wstring exe_path(chars, L'\0');
+                        if (SUCCEEDED(AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, ext.c_str(), nullptr, exe_path.data(), &chars))) {
+                            exe_path.resize(wcsnlen(exe_path.c_str(), exe_path.size()));
+                            opener = std::filesystem::path(exe_path).filename().wstring();
+                        }
+                    }
+                }
+                auto jump = !opener.empty() ? editor_jump_url(verified->path, *loc, opener) : std::wstring{};
+                if (jump.empty()) jump = editor_jump_url(verified->path, *loc, selection.source_process);
                 if (!jump.empty()) {
                     ShellExecuteW(nullptr, L"open", jump.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                     return;
@@ -1145,8 +1227,15 @@ void App::execute_selection_action(SelectionBubble::Source selection) {
         pin_card(render_text_note(selection.text, prefs_.chinese(), dpi), dpi);
         break;
     case SelectionActionKind::Speak: {
+        if (bubble_speaking_) {
+            bubble_speech_.stop();
+            bubble_speaking_ = false;
+            notice(L"已停止朗读。", L"Stopped reading aloud.", anchor);
+            break;
+        }
         bubble_speech_.stop();
         const auto started = bubble_speech_.start(host_, selection_speech_event, selection.text, nullptr, prefs_.preferred_speech_voice);
+        bubble_speaking_ = (started == SpeechStart::Started);
         if (started == SpeechStart::Started) notice(L"正在朗读…", L"Reading aloud…", anchor);
         else if (started == SpeechStart::NoVoice) notice(L"未找到可用的系统语音。", L"No system voice available.", anchor);
         else notice(L"无法开始朗读。", L"Couldn't start reading aloud.", anchor);
@@ -1230,6 +1319,10 @@ void App::start_recording(Rect region) {
         return;
     }
     recording_ = std::move(recording);
+    if (!prefs_.show_tray_icon) {
+        tray_icon(NIM_ADD);
+        temp_tray_icon_ = true;
+    }
     if (target && target != host_) SetForegroundWindow(target);
 }
 
@@ -1237,6 +1330,7 @@ void App::finish_recording() {
     const auto status = recording_->result();
     if (FAILED(status)) log_diagnostic_event(DiagnosticEvent::RecordingFailed, static_cast<uint32_t>(status));
     recording_.reset();
+    if (std::exchange(temp_tray_icon_, false) && !prefs_.show_tray_icon) tray_icon(NIM_DELETE);
     if (closing_) {
         KillTimer(host_, recording_close_timer);
         DestroyWindow(host_);

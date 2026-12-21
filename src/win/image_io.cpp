@@ -253,7 +253,32 @@ bool encode_at_display_scale(const Image& image, ImageFormat format, IStream& st
                    SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
         }
     }
-    const auto source = WicImageSource::borrow(image);
+    // Flatten premultiplied alpha onto white for opaque lossy JPEG export so rounded corners
+    // and window shadows don't turn solid black (matching MSnip's flattenOntoWhite).
+    Image flattened_jpeg;
+    const Image* encode_source = &image;
+    if (format == ImageFormat::JPEG && !is_opaque(image.pixels())) {
+        flattened_jpeg = Image(image.width(), image.height(), 0xffffffffu);
+        for (int y = 0; y < image.height(); ++y) {
+            const uint32_t* src = image.row(y);
+            uint32_t* dst = flattened_jpeg.row(y);
+            for (int x = 0; x < image.width(); ++x) {
+                const uint32_t p = src[x];
+                const uint32_t a = (p >> 24) & 255u;
+                if (a == 255u) {
+                    dst[x] = p;
+                } else {
+                    const uint32_t inv = 255u - a;
+                    const uint32_t r = std::min(255u, ((p >> 16) & 255u) + inv);
+                    const uint32_t g = std::min(255u, ((p >> 8) & 255u) + inv);
+                    const uint32_t b = std::min(255u, (p & 255u) + inv);
+                    dst[x] = 0xff000000u | (r << 16) | (g << 8) | b;
+                }
+            }
+        }
+        encode_source = &flattened_jpeg;
+    }
+    const auto source = WicImageSource::borrow(*encode_source);
     if (!source) return false;
     IWICBitmapSource* pixels = source.Get();
     ComPtr<IWICBitmapScaler> scaler;
@@ -323,32 +348,57 @@ bool save_image(const Image& image, ImageFormat format, const Path& path, Existi
         bool moved{};
         ~RemoveStage() { if (!moved) DeleteFileW(path.c_str()); }
     } stage{temporary};
-    ComPtr<IStream> stream;
-    const DWORD access = heif_format(format) ? STGM_READWRITE : STGM_WRITE;
-    if (FAILED(SHCreateStreamOnFileEx(temporary.c_str(), access | STGM_SHARE_EXCLUSIVE | STGM_CREATE,
-                                      FILE_ATTRIBUTE_NORMAL, TRUE, nullptr, &stream))) return false;
-    const bool written = encode_at_display_scale(image, format, *stream.Get(), resize_from_dpi) &&
-        SUCCEEDED(stream->Commit(STGC_DEFAULT));
-    stream.Reset();
+
+    const bool lossy_oversized = (format == ImageFormat::JPEG || heif_format(format)) &&
+        (image.width() > 65535 || image.height() > 65535);
+    ImageFormat active_format = lossy_oversized ? ImageFormat::PNG : format;
+    bool fell_back_to_png = lossy_oversized;
+
+    const auto try_encode = [&](ImageFormat target_format) {
+        ComPtr<IStream> stream;
+        const DWORD access = heif_format(target_format) ? STGM_READWRITE : STGM_WRITE;
+        if (FAILED(SHCreateStreamOnFileEx(temporary.c_str(), access | STGM_SHARE_EXCLUSIVE | STGM_CREATE,
+                                          FILE_ATTRIBUTE_NORMAL, TRUE, nullptr, &stream))) return false;
+        const bool ok = encode_at_display_scale(image, target_format, *stream.Get(), resize_from_dpi) &&
+            SUCCEEDED(stream->Commit(STGC_DEFAULT));
+        stream.Reset();
+        return ok;
+    };
+
+    bool written = try_encode(active_format);
+    if (!written && active_format != ImageFormat::PNG) {
+        active_format = ImageFormat::PNG;
+        fell_back_to_png = true;
+        written = try_encode(active_format);
+    }
     if (!written) return false;
+
+    Path target_path = path;
+    ExistingImage target_existing = existing;
+    if (fell_back_to_png) {
+        target_path.replace_extension(L".png");
+        // Never silently overwrite an existing .png when Save As fell back from another format.
+        if (target_path != path) target_existing = ExistingImage::KeepBoth;
+    }
+
     const auto publish = [&](const Path& destination, DWORD flags) {
         stage.moved = MoveFileExW(temporary.c_str(), destination.c_str(), flags | MOVEFILE_WRITE_THROUGH) != FALSE;
         return stage.moved;
     };
-    auto candidate = path;
+    auto candidate = target_path;
     const auto committed = [&](DWORD flags) {
         if (!publish(candidate, flags)) return false;
         if (saved) *saved = std::move(candidate);
         return true;
     };
-    if (existing == ExistingImage::Replace) return committed(MOVEFILE_REPLACE_EXISTING);
+    if (target_existing == ExistingImage::Replace) return committed(MOVEFILE_REPLACE_EXISTING);
 
     // Encode once and try another name if a prior capture already used this one.
     for (unsigned index = 2;; ++index) {
         if (committed(0)) return true;
         const auto publish_error = GetLastError();
         if (index > 1000 || (publish_error != ERROR_ALREADY_EXISTS && publish_error != ERROR_FILE_EXISTS)) return false;
-        candidate = path.parent_path() / (path.stem().native() + L"-" + std::to_wstring(index) + path.extension().native());
+        candidate = target_path.parent_path() / (target_path.stem().native() + L"-" + std::to_wstring(index) + target_path.extension().native());
     }
 }
 

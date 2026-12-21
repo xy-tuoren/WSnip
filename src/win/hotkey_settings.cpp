@@ -36,8 +36,12 @@ void unbind_hotkey(HWND host, int first_id, size_t index, Hotkey key) {
 }
 
 bool has_duplicate(const Hotkeys& keys, size_t index) {
+    const auto& cur = keys[index];
+    if (!cur.key) return false;
     for (size_t i = 0; i < keys.size(); ++i) {
-        if (i != index && keys[i] == keys[index]) return true;
+        if (i == index || !keys[i].key) continue;
+        // Same modifier + key conflicts even when one binding is single-tap and the other is double-tap.
+        if (keys[i].modifiers == cur.modifiers && keys[i].key == cur.key) return true;
     }
     return false;
 }

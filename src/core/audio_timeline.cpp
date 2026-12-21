@@ -1,5 +1,6 @@
 #include "core/audio_timeline.hpp"
 
+#include <cmath>
 #include <limits>
 
 namespace wsnip {
@@ -39,6 +40,10 @@ bool MicrophonePackets::observe(int64_t now, bool delivered) {
 
 AudioTimeline::AudioTimeline() : samples_(capacity * audio_channels) {}
 
+void AudioTimeline::set_output_scale(float scale) {
+    output_scale_ = std::clamp(scale, 0.1f, 1.0f);
+}
+
 void AudioTimeline::mix(int64_t start_frame, std::span<const int16_t> samples) {
     const auto first = std::max(start_frame, cursor_);
     const auto end = std::min(start_frame + static_cast<int64_t>(samples.size() / audio_channels), cursor_ + capacity);
@@ -52,11 +57,13 @@ void AudioTimeline::mix(int64_t start_frame, std::span<const int16_t> samples) {
 size_t AudioTimeline::read(int64_t end_frame, std::span<int16_t> output) {
     const auto end = std::min(end_frame, cursor_ + static_cast<int64_t>(output.size() / audio_channels));
     size_t copied = 0;
+    const bool scaled = output_scale_ < 0.999f;
     while (cursor_ < end) {
         const auto slot = static_cast<size_t>(cursor_ % capacity) * audio_channels;
         for (int channel = 0; channel < audio_channels; ++channel) {
             auto& sample = samples_[slot + channel];
-            output[copied++] = static_cast<int16_t>(std::clamp<int32_t>(sample, std::numeric_limits<int16_t>::min(),
+            const int32_t value = scaled ? static_cast<int32_t>(std::lround(static_cast<float>(sample) * output_scale_)) : sample;
+            output[copied++] = static_cast<int16_t>(std::clamp<int32_t>(value, std::numeric_limits<int16_t>::min(),
                                                                          std::numeric_limits<int16_t>::max()));
             sample = 0;
         }

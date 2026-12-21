@@ -16,6 +16,7 @@ struct EditableSelection {
     std::wstring value;
     size_t first{}, last{};
     bool rich{};
+    bool automation_multiline{};
     std::vector<int> automation_runtime_id;
 
     bool whole() const { return first == last; }

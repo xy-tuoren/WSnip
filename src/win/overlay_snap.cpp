@@ -63,7 +63,7 @@ void Overlay::stop_snap_timer() {
 void Overlay::stop_snap_glide() {
     if (snap_glide_active_ && hwnd_) KillTimer(hwnd_, snap_glide_timer);
     snap_glide_active_ = false;
-    snap_glide_last_ms_ = 0;
+    snap_glide_last_qpc_ = 0;
 }
 
 bool Overlay::reduce_motion_enabled() const {
@@ -85,15 +85,20 @@ void Overlay::advance_snap_glide() {
         stop_snap_glide();
         return;
     }
-    const ULONGLONG now = GetTickCount64();
-    const double dt = snap_glide_last_ms_ && now > snap_glide_last_ms_
-        ? static_cast<double>(now - snap_glide_last_ms_) / 1000.0
+    LARGE_INTEGER now_qpc{};
+    QueryPerformanceCounter(&now_qpc);
+    if (snap_qpc_inv_freq_ <= 0.0) {
+        LARGE_INTEGER freq{};
+        if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) snap_qpc_inv_freq_ = 1.0 / static_cast<double>(freq.QuadPart);
+    }
+    const double dt = (snap_glide_last_qpc_ && now_qpc.QuadPart > snap_glide_last_qpc_ && snap_qpc_inv_freq_ > 0.0)
+        ? static_cast<double>(now_qpc.QuadPart - snap_glide_last_qpc_) * snap_qpc_inv_freq_
         : (1.0 / 120.0);
-    snap_glide_last_ms_ = now;
+    snap_glide_last_qpc_ = now_qpc.QuadPart;
 
     const Rect before_rect = snap_spring_.rect.to_rect();
     const Rect before = unite(before_rect, selection_label_bounds(before_rect, available_, dpi(), true));
-    const bool still_gliding = snap_spring_.step(tentative_, dt);
+    const bool still_gliding = snap_spring_.step(tentative_, dt, snap_glide_omega_);
     const Rect after_rect = still_gliding ? snap_spring_.rect.to_rect() : tentative_;
     const Rect after = unite(after_rect, selection_label_bounds(after_rect, available_, dpi(), true));
     if (!still_gliding) stop_snap_glide();
@@ -181,16 +186,22 @@ void Overlay::cycle_snap_layer(bool previous, Point point) {
 }
 
 void Overlay::update_snap(Point point, bool verify, bool tier_change) {
-    const ULONGLONG now = GetTickCount64();
-    double pointer_speed = 0.0;
-    if (snap_last_move_ms_ && now > snap_last_move_ms_) {
-        const double dx = static_cast<double>(point.x - snap_last_cursor_.x);
-        const double dy = static_cast<double>(point.y - snap_last_cursor_.y);
-        const double dt = static_cast<double>(now - snap_last_move_ms_) / 1000.0;
-        if (dt > 0.001) pointer_speed = std::hypot(dx, dy) / dt;
+    LARGE_INTEGER now_qpc{};
+    QueryPerformanceCounter(&now_qpc);
+    if (snap_qpc_inv_freq_ <= 0.0) {
+        LARGE_INTEGER freq{};
+        if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) snap_qpc_inv_freq_ = 1.0 / static_cast<double>(freq.QuadPart);
+    }
+    const double inv_scale = 96.0 / static_cast<double>(std::max(96, dpi()));
+    double pointer_speed_dip = 0.0;
+    if (snap_last_move_qpc_ && now_qpc.QuadPart > snap_last_move_qpc_ && snap_qpc_inv_freq_ > 0.0) {
+        const double dx = static_cast<double>(point.x - snap_last_cursor_.x) * inv_scale;
+        const double dy = static_cast<double>(point.y - snap_last_cursor_.y) * inv_scale;
+        const double dt = static_cast<double>(now_qpc.QuadPart - snap_last_move_qpc_) * snap_qpc_inv_freq_;
+        if (dt > 0.001) pointer_speed_dip = std::hypot(dx, dy) / dt;
     }
     snap_last_cursor_ = point;
-    snap_last_move_ms_ = now;
+    snap_last_move_qpc_ = now_qpc.QuadPart;
 
     const bool snapping = auto_snap_active() && selection_.empty() && drag_ == Drag::None;
     const auto next = snapping ? snap_at(point, verify) : Rect{};
@@ -201,12 +212,16 @@ void Overlay::update_snap(Point point, bool verify, bool tier_change) {
     refresh_layout();
     if (relative_position_) refresh_inspection(true);
 
+    const auto to_dip = [inv_scale](Rect r) -> RectF {
+        return RectF{r.left * inv_scale, r.top * inv_scale, r.right * inv_scale, r.bottom * inv_scale};
+    };
     const auto kind = tier_change ? SnapGlideKind::TierChange : SnapGlideKind::Hover;
-    const auto glide = snap_glide_duration(RectF::from_rect(from_rect), RectF::from_rect(next),
-                                           kind, reduce_motion_enabled(), pointer_speed);
+    const auto glide = snap_glide_duration(to_dip(from_rect), to_dip(next),
+                                           kind, reduce_motion_enabled(), pointer_speed_dip);
     if (glide.has_value() && hwnd_) {
         if (snap_spring_.rect.empty()) snap_spring_.reset(from_rect);
-        snap_glide_last_ms_ = now;
+        snap_glide_omega_ = tier_change ? 40.0 : 52.0;
+        snap_glide_last_qpc_ = now_qpc.QuadPart;
         if (!snap_glide_active_) {
             snap_glide_active_ = SetTimer(hwnd_, snap_glide_timer, 8, nullptr) != 0;
         }

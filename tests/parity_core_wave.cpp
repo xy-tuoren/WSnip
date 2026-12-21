@@ -1,5 +1,8 @@
+#include "core/audio_timeline.hpp"
 #include "core/backdrop_beautifier.hpp"
+#include "core/document.hpp"
 #include "core/hotkey_double_tap.hpp"
+#include "core/llm_presets.hpp"
 #include "core/selection_action_bar.hpp"
 #include "core/snap_glide.hpp"
 
@@ -227,6 +230,87 @@ void test_double_tap_detector() {
     check(!c_slow.combo.has_value(), "slow interval does not double-tap");
 }
 
+void test_llm_presets_and_thinking_filter() {
+    using namespace wsnip;
+    const auto presets = llm_presets();
+    check(presets.size() == 28, "all 28 curated LLM presets exist");
+    const auto* deepseek = match_llm_preset(L"https://api.deepseek.com/v1/chat/completions");
+    check(deepseek != nullptr && std::wstring_view(deepseek->default_model) == L"deepseek-chat",
+          "reverse match DeepSeek preset");
+    const auto* ollama = match_llm_preset(L"http://192.168.1.50:11434/v1");
+    check(ollama != nullptr && ollama->group == LlmPresetGroup::Local,
+          "reverse match Ollama preset by port");
+    check(match_llm_preset(L"https://example.invalid/v1") == nullptr, "unknown host returns null preset");
+
+    check(is_private_lan_host(L"localhost"), "localhost is private");
+    check(is_private_lan_host(L"127.0.0.1"), "127.0.0.1 is private");
+    check(is_private_lan_host(L"10.0.0.5"), "10/8 is private");
+    check(is_private_lan_host(L"172.16.0.1") && is_private_lan_host(L"172.31.255.254"), "172.16-31 is private");
+    check(!is_private_lan_host(L"172.32.0.1") && !is_private_lan_host(L"172.15.0.1"), "172 outside /12 is public");
+    check(is_private_lan_host(L"192.168.1.100"), "192.168/16 is private");
+    check(is_private_lan_host(L"macbook.local") && is_private_lan_host(L"gpu.lan"), ".local/.lan are private");
+    check(!is_private_lan_host(L"example.com") && !is_private_lan_host(L"8.8.8.8"), "public hosts rejected");
+
+    check(normalize_llm_endpoint_path(LlmPresetProtocol::ChatCompletions, L"/v1") == L"/v1/chat/completions",
+          "normalize chat /v1 path");
+    check(normalize_llm_endpoint_path(LlmPresetProtocol::ChatCompletions, L"/") == L"/v1/chat/completions",
+          "normalize chat root path");
+    check(normalize_llm_endpoint_path(LlmPresetProtocol::Responses, L"/v1/") == L"/v1/responses",
+          "normalize responses /v1/ path");
+    check(normalize_llm_endpoint_path(LlmPresetProtocol::Anthropic, L"/v1") == L"/v1/messages",
+          "normalize anthropic /v1 path");
+    check(normalize_llm_endpoint_path(LlmPresetProtocol::ChatCompletions, L"/v1/chat/completions") == L"/v1/chat/completions",
+          "already complete path stays unchanged");
+
+    check(strip_llm_thinking_tags(L"<think>internal reasoning</think>\nHello world") == L"Hello world",
+          "strip <think> block and leading whitespace");
+    check(strip_llm_thinking_tags(L"<thought>plan A</thought>Answer") == L"Answer",
+          "strip <thought> block");
+    check(strip_llm_thinking_tags(L"orphan</think>Result") == L"orphanResult",
+          "strip orphan closing tag");
+    check(strip_llm_thinking_tags(L"a < b && c > d") == L"a < b && c > d",
+          "preserve literal angle brackets");
+
+    // Incremental split-chunk streaming across tag boundaries.
+    ThinkingTagFilter stream;
+    std::wstring acc;
+    for (const auto* piece : {L"<thi", L"nk>sec", L"ret</th", L"ink>\n\nHi ", L"<3"}) {
+        acc += stream.push(piece);
+    }
+    acc += stream.flush();
+    check(acc == L"Hi <3", "incremental ThinkingTagFilter handles split tags and literal '<'");
+}
+
+void test_audio_timeline_headroom() {
+    using namespace wsnip;
+    AudioTimeline timeline;
+    timeline.set_output_scale(0.55f);
+    const std::array<int16_t, 4> a{20000, -20000, 30000, -30000};
+    const std::array<int16_t, 4> b{20000, -20000, 30000, -30000};
+    timeline.mix(0, a);
+    timeline.mix(0, b);
+    std::array<int16_t, 4> out{};
+    check(timeline.read(2, out) == 4 && out[0] == 22000 && out[1] == -22000 && out[2] == 32767 && out[3] == -32768,
+          "headroom scaling prevents clipping on dual loud audio streams");
+}
+
+void test_number_pointer_tail() {
+    using namespace wsnip;
+    Document doc;
+    Mark badge;
+    badge.tool = Tool::Number;
+    badge.from = {100, 100};
+    badge.to = {180, 140};
+    badge.size = 14.0f;
+    badge.number = 1;
+    const auto b = badge.bounds();
+    check(b.contains({100, 100}) && b.contains({180, 140}), "Number pointer tail expands mark bounds");
+    doc.push(badge);
+    check(doc.hit({100, 100}, 4) == 0, "Hit test catches number badge center");
+    check(doc.hit({140, 120}, 4) == 0, "Hit test catches number pointer tail shaft");
+    check(!doc.hit({50, 50}, 4).has_value(), "Hit test ignores points outside number badge & tail");
+}
+
 } // namespace
 
 int main() {
@@ -234,6 +318,9 @@ int main() {
     test_backdrop_beautifier();
     test_relative_paths_and_editor_jump();
     test_double_tap_detector();
+    test_llm_presets_and_thinking_filter();
+    test_audio_timeline_headroom();
+    test_number_pointer_tail();
     if (failures == 0) {
         std::cout << "WSnipParityCoreWaveTests: ALL PASSED\n";
     }

@@ -23,10 +23,17 @@ namespace {
 constexpr auto bubble_class = L"WSnip.SelectionBubble";
 constexpr UINT_PTR hide_timer = 1;
 constexpr UINT_PTR action_after_focus_timer = 2;
+constexpr UINT bubble_focus_keyboard = WM_APP + 1;
+constexpr UINT bubble_dismiss_keyboard = WM_APP + 2;
 constexpr UINT initial_timeout = 4500;
 constexpr UINT leave_timeout = 1800;
 constexpr UINT menu_timeout = 1500;
 constexpr size_t selection_limit = 4000;
+
+bool modifier_suppressed() {
+    return (GetAsyncKeyState(VK_CONTROL) < 0) || (GetAsyncKeyState(VK_MENU) < 0) ||
+           (GetAsyncKeyState(VK_LWIN) < 0) || (GetAsyncKeyState(VK_RWIN) < 0);
+}
 
 bool has_letter(std::wstring_view text) {
     if (text.empty() || text.size() > selection_limit) return false;
@@ -350,6 +357,7 @@ bool SelectionBubble::enable(HWND host, bool enabled) {
         dismiss();
         down_.reset();
         click_.reset();
+        click_count_ = 0;
         host_ = nullptr;
         return true;
     }
@@ -375,9 +383,41 @@ LRESULT CALLBACK SelectionBubble::mouse_hook(int code, WPARAM event, LPARAM data
     return CallNextHookEx(nullptr, code, event, data);
 }
 
+LRESULT CALLBACK SelectionBubble::keyboard_hook(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && listener_ && listener_->window_ && lp &&
+        (wp == WM_KEYDOWN || wp == WM_KEYUP || wp == WM_SYSKEYDOWN || wp == WM_SYSKEYUP)) {
+        const auto& kb = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
+        if ((kb.flags & LLKHF_INJECTED) == 0) {
+            const bool is_down = (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN);
+            const bool is_ctrl = (kb.vkCode == VK_LCONTROL || kb.vkCode == VK_RCONTROL || kb.vkCode == VK_CONTROL);
+            if (is_down && kb.vkCode == VK_ESCAPE && !listener_->keyboard_nav_) {
+                PostMessageW(listener_->window_, bubble_dismiss_keyboard, 0, 0);
+            } else if (is_ctrl) {
+                if (is_down) {
+                    if ((GetAsyncKeyState(VK_SHIFT) >= 0) && (GetAsyncKeyState(VK_MENU) >= 0))
+                        listener_->ctrl_down_clean_ = true;
+                } else if (listener_->ctrl_down_clean_) {
+                    listener_->ctrl_down_clean_ = false;
+                    const ULONGLONG now = GetTickCount64();
+                    if (listener_->ctrl_tap_at_ && now - listener_->ctrl_tap_at_ <= 360) {
+                        listener_->ctrl_tap_at_ = 0;
+                        PostMessageW(listener_->window_, bubble_focus_keyboard, 0, 0);
+                    } else {
+                        listener_->ctrl_tap_at_ = now;
+                    }
+                }
+            } else {
+                listener_->ctrl_down_clean_ = false;
+                listener_->ctrl_tap_at_ = 0;
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
 void CALLBACK SelectionBubble::foreground_hook(HWINEVENTHOOK hook, DWORD, HWND window, LONG, LONG, DWORD, DWORD) {
     if (listener_ && listener_->foreground_ == hook && listener_->source_ && listener_->source_ != window &&
-        !listener_->menu_open_ && GetForegroundWindow() != listener_->source_) listener_->dismiss();
+        !listener_->owns(window) && !listener_->menu_open_ && GetForegroundWindow() != listener_->source_) listener_->dismiss();
 }
 
 void SelectionBubble::pointer(WPARAM event, LPARAM coordinates, bool suppressed) {
@@ -389,30 +429,51 @@ void SelectionBubble::pointer(WPARAM event, LPARAM coordinates, bool suppressed)
         dismiss();
         down_.reset();
         click_.reset();
+        click_count_ = 0;
         return;
     }
     if (event == WM_LBUTTONDOWN) {
         dismiss();
         down_.reset();
+        if (modifier_suppressed()) {
+            click_.reset();
+            click_count_ = 0;
+            return;
+        }
         RECT bounds{};
         if (root && GetWindowRect(root, &bounds)) down_ = Gesture{root, position, bounds, GetTickCount64()};
         return;
     }
     const auto down = std::exchange(down_, std::nullopt);
     RECT bounds{};
-    if (!down || down->window != root || !focus_for(root) || !GetWindowRect(root, &bounds) || !EqualRect(&bounds, &down->bounds)) {
+    if (!down || down->window != root || !focus_for(root) || !GetWindowRect(root, &bounds) ||
+        !EqualRect(&bounds, &down->bounds) || modifier_suppressed()) {
         click_.reset();
+        click_count_ = 0;
         return;
     }
     const auto dpi = monitor_dpi({position.x, position.y});
     const auto distance = std::max(std::abs(position.x - down->position.x), std::abs(position.y - down->position.y));
-    const auto prior = std::exchange(click_, std::nullopt);
+    const auto prior = click_;
     const bool drag = distance >= dip(6, dpi);
-    const bool double_click = !drag && prior && prior->window == root && down->time - prior->time <= GetDoubleClickTime() &&
+    const bool multi_click = !drag && prior && prior->window == root && down->time - prior->time <= GetDoubleClickTime() &&
         std::abs(position.x - prior->position.x) <= GetSystemMetricsForDpi(SM_CXDOUBLECLK, dpi) &&
         std::abs(position.y - prior->position.y) <= GetSystemMetricsForDpi(SM_CYDOUBLECLK, dpi);
-    if (!drag && !double_click) {
+    if (drag) {
+        click_.reset();
+        click_count_ = 0;
+    } else if (multi_click) {
+        ++click_count_;
+        // Keep tracking through triple-click (line/paragraph selection), then reset after 3.
+        if (click_count_ >= 3) {
+            click_.reset();
+            click_count_ = 0;
+        } else {
+            click_ = *down;
+        }
+    } else {
         click_ = *down;
+        click_count_ = 1;
         return;
     }
     queued_ = Gesture{root, position, bounds, down->time};
@@ -468,7 +529,7 @@ void SelectionBubble::finish(bool suppressed, const Preferences& prefs) {
 
 std::optional<SelectionBubble::Source> SelectionBubble::take(WPARAM action_id) {
     std::optional<Source> value;
-    if (window_ && !pending_.empty() && focus_for(source_) == focus_) {
+    if (window_ && !pending_.empty() && (keyboard_nav_ || focus_for(source_) == focus_)) {
         SelectionResolvedAction chosen{ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0, {}};
         if (action_id >= FirstSlot) {
             const size_t idx = static_cast<size_t>(action_id - FirstSlot);
@@ -486,6 +547,10 @@ std::optional<SelectionBubble::Source> SelectionBubble::take(WPARAM action_id) {
 }
 
 void SelectionBubble::dismiss() {
+    if (keyboard_) UnhookWindowsHookEx(std::exchange(keyboard_, nullptr));
+    ctrl_tap_at_ = 0;
+    ctrl_down_clean_ = false;
+    keyboard_nav_ = false;
     if (host_) KillTimer(host_, selection_bubble_probe_timer);
     queued_.reset();
     disregard_result_ = true;
@@ -503,8 +568,7 @@ void SelectionBubble::dismiss() {
 }
 
 bool SelectionBubble::single_circle_mode() const {
-    return actions_.size() == 1 && !actions_[0].is_context_injected() &&
-           actions_[0].standard == SelectionActionKind::Translate;
+    return actions_.size() == 1;
 }
 
 SelectionBubble::SlotGeometry SelectionBubble::layout_bar(int dpi) const {
@@ -603,8 +667,9 @@ void SelectionBubble::show(const Preferences& prefs) {
         const auto& action = actions_[i];
         const auto title = resolved_action_title(action, chinese_);
         const Rect& r = geom.slots[i];
-        const UINT id = single_circle_mode() ? Translate : (FirstSlot + static_cast<UINT>(i));
-        const auto btn = CreateWindowW(L"BUTTON", title.c_str(), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+        const UINT id = (single_circle_mode() && !action.is_context_injected() && action.standard == SelectionActionKind::Translate)
+            ? Translate : (FirstSlot + static_cast<UINT>(i));
+        const auto btn = CreateWindowW(L"BUTTON", title.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                                        r.left, r.top, r.width(), r.height(), window_,
                                        reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
         if (!btn || !SetWindowSubclass(btn, button_message, 1, reinterpret_cast<DWORD_PTR>(this))) {
@@ -620,8 +685,7 @@ void SelectionBubble::show(const Preferences& prefs) {
                 tip_text += L" · " + truncate_preview(action.payload, 44);
             }
             if (single_circle_mode()) {
-                tip_text = prefs.label(L"翻译选中文字（右键可自定义或关闭）",
-                                       L"Translate selected text (right-click to customize or disable)");
+                tip_text += prefs.label(L"（右键可自定义或关闭）", L" (right-click to customize or disable)");
             }
             TOOLINFOW tip{};
             tip.cbSize = sizeof(tip);
@@ -635,7 +699,31 @@ void SelectionBubble::show(const Preferences& prefs) {
 
     if (!schedule_hide(initial_timeout)) { dismiss(); return; }
     set_excluded_from_capture(window_);
+    if (!keyboard_) keyboard_ = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_hook, instance, 0);
     ShowWindow(window_, SW_SHOWNOACTIVATE);
+}
+
+void SelectionBubble::activate_keyboard_focus() {
+    if (!window_ || slot_buttons_.empty()) return;
+    keyboard_nav_ = true;
+    KillTimer(window_, hide_timer);
+    SetForegroundWindow(window_);
+    SetFocus(slot_buttons_.front());
+    schedule_hide(10000);
+    InvalidateRect(window_, nullptr, TRUE);
+}
+
+void SelectionBubble::move_keyboard_focus(int delta) {
+    if (slot_buttons_.empty()) return;
+    const HWND current = GetFocus();
+    size_t idx = 0;
+    for (size_t i = 0; i < slot_buttons_.size(); ++i) {
+        if (slot_buttons_[i] == current) { idx = i; break; }
+    }
+    const size_t count = slot_buttons_.size();
+    const size_t next = (idx + count + static_cast<size_t>(delta % static_cast<int>(count))) % count;
+    SetFocus(slot_buttons_[next]);
+    schedule_hide(10000);
 }
 
 bool SelectionBubble::schedule_hide(UINT delay) {
@@ -698,7 +786,8 @@ void SelectionBubble::draw_slot(const DRAWITEMSTRUCT& button) {
         const float scale = width / 24.0f;
         const float radius = std::max(0.5f, width / 2.0f - (focused ? 2.0f : 1.0f) * scale);
         renderer_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(width / 2.0f, height / 2.0f), radius, radius), pen.brush(fill));
-        draw_tool_icon(pen, Item::Translate, center, MulDiv(width, 96, 24), ink);
+        if (!actions_.empty())
+            draw_selection_action_icon(pen, actions_.front(), center, MulDiv(width, 96, 24), ink, theme);
         if (FAILED(renderer_->EndDraw())) renderer_.Reset();
         return;
     }
@@ -801,6 +890,21 @@ LRESULT CALLBACK SelectionBubble::button_message(HWND window, UINT message, WPAR
         }
         break;
     }
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) {
+            const HWND prev = bubble.source_;
+            bubble.dismiss();
+            if (prev && IsWindow(prev)) SetForegroundWindow(prev);
+            return 0;
+        }
+        if (wp == VK_LEFT || wp == VK_UP) { bubble.move_keyboard_focus(-1); return 0; }
+        if (wp == VK_RIGHT || wp == VK_DOWN) { bubble.move_keyboard_focus(1); return 0; }
+        if (wp == VK_TAB) { bubble.move_keyboard_focus(GetKeyState(VK_SHIFT) < 0 ? -1 : 1); return 0; }
+        if (wp == VK_RETURN || wp == VK_SPACE) {
+            PostMessageW(bubble.host_, selection_bubble_action, static_cast<WPARAM>(ctrl_id), reinterpret_cast<LPARAM>(bubble.window_));
+            return 0;
+        }
+        break;
     case WM_RBUTTONUP: {
         POINT pt{};
         if (GetCursorPos(&pt)) bubble.menu(pt, slot_index);
@@ -825,7 +929,13 @@ LRESULT CALLBACK SelectionBubble::dispatch(HWND window, UINT message, WPARAM wp,
     auto* self = reinterpret_cast<SelectionBubble*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (!self) return DefWindowProcW(window, message, wp, lp);
     switch (message) {
-    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_MOUSEACTIVATE: return self->keyboard_nav_ ? MA_ACTIVATE : MA_NOACTIVATE;
+    case bubble_focus_keyboard:
+        self->activate_keyboard_focus();
+        return 0;
+    case bubble_dismiss_keyboard:
+        self->dismiss();
+        return 0;
     case WM_ERASEBKGND:
         self->paint_bar(reinterpret_cast<HDC>(wp));
         return 1;

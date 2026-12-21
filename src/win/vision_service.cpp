@@ -12,12 +12,11 @@
 
 namespace wsnip::win {
 namespace {
-std::string encode_png(const Image& image, UploadPng encoding, DWORD byte_limit) {
-    const auto png = encode_clipboard_png(image);
+std::string encode_stream_bytes(IStream* stream, UploadPng encoding, DWORD byte_limit) {
     STATSTG info{};
     HGLOBAL storage{};
-    if (!png || FAILED(png->Stat(&info, STATFLAG_NONAME)) || !info.cbSize.QuadPart ||
-        info.cbSize.QuadPart > byte_limit || FAILED(GetHGlobalFromStream(png.Get(), &storage))) return {};
+    if (!stream || FAILED(stream->Stat(&info, STATFLAG_NONAME)) || !info.cbSize.QuadPart ||
+        info.cbSize.QuadPart > byte_limit || FAILED(GetHGlobalFromStream(stream, &storage))) return {};
     const auto bytes = static_cast<DWORD>(info.cbSize.QuadPart);
     DWORD length = encoding == UploadPng::Binary ? bytes : 4 * ((bytes + 2) / 3) + 1;
     std::string result(length, '\0');
@@ -30,6 +29,18 @@ std::string encode_png(const Image& image, UploadPng encoding, DWORD byte_limit)
     if (!encoded) return {};
     result.resize(length);
     return result;
+}
+
+std::string encode_png(const Image& image, UploadPng encoding, DWORD byte_limit) {
+    const auto png = encode_clipboard_png(image);
+    return encode_stream_bytes(png.Get(), encoding, byte_limit);
+}
+
+std::string encode_jpeg(const Image& image, UploadPng encoding, DWORD byte_limit) {
+    ComPtr<IStream> stream;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) ||
+        !encode_image(image, ImageFormat::JPEG, *stream.Get())) return {};
+    return encode_stream_bytes(stream.Get(), encoding, byte_limit);
 }
 
 std::wstring edit_newlines(std::wstring_view content) {
@@ -85,14 +96,27 @@ VisionResult recognize_with_model(const TranslationProfile& profile, const Image
     if (stop.stop_requested()) return {{TranslateStatus::Canceled}, {}};
     if (!profile.enabled) return {{TranslateStatus::Disabled}, {}};
     if (!translation_uses_model(profile.protocol) || !valid_translation_profile(profile)) return {{TranslateStatus::InvalidProfile}, {}};
-    const auto png = encode_recognition_png(image, UploadPng::Base64, stop);
+    std::string_view mime = "image/png";
+    auto encoded = encode_recognition_png(image, UploadPng::Base64, stop);
+    if (!stop.stop_requested() && encoded.empty() && !image.empty() && SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+        struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+        // Fall back to JPEG when a large/noisy screenshot exceeds the PNG upload byte cap.
+        const Point source{image.width(), image.height()};
+        const auto frame = aspect_fit_rect({0, 0, std::min(1440, source.x), std::min(1440, source.y)}, source);
+        const Point size{frame.width(), frame.height()};
+        const auto sampled = size == source ? Image{} : sample_collage_image(image, image.bounds(), size, stop);
+        if (!stop.stop_requested()) {
+            encoded = encode_jpeg(size == source ? image : sampled, UploadPng::Base64, 3'000'000);
+            if (!encoded.empty()) mime = "image/jpeg";
+        }
+    }
     if (stop.stop_requested()) return {{TranslateStatus::Canceled}, {}};
-    if (png.empty()) return {{TranslateStatus::Limit}, {}};
+    if (encoded.empty()) return {{TranslateStatus::Limit}, {}};
     const bool formula = mode == OcrMode::Formula;
     std::wstring text;
     const auto result = request_model_image(profile, formula ? formula_prompt : text_prompt,
-        formula ? "Transcribe this formula." : "Transcribe this image.", png, stop,
-        [&](std::wstring_view piece) { text.append(piece); });
+        formula ? "Transcribe this formula." : "Transcribe this image.", encoded, stop,
+        [&](std::wstring_view piece) { text.append(piece); }, mime);
     if (result.status != TranslateStatus::Complete) return {result, {}};
     return normalize_recognition_output(std::move(text), mode);
 }

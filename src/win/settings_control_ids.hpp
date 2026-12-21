@@ -20,6 +20,7 @@ enum ControlId {
     TestOcr, TestFormula, RecognitionTestStatus, ScreenshotTranslationReviewId,
     ShowTrayIconId, TranslateWindowPositionId, SurfaceStyleId, QuickTipsId, CustomizeSelectionActionsId,
     MoveTranslationServiceUp, MoveTranslationServiceDown, RecordingAudioTracksId, SpeechVoiceId,
+    LlmPresetMenu, OpenProviderConsole,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 

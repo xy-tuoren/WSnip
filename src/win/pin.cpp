@@ -1,5 +1,6 @@
 #include "win/pin.hpp"
 #include "win/pin_layout.hpp"
+#include "win/barcode_actions.hpp"
 #include "core/recording.hpp"
 #include "win/file_clipboard.hpp"
 #include "win/image_clipboard.hpp"
@@ -152,6 +153,10 @@ void Pin::set_passthrough(bool enabled) {
         tracking_tools_ = false;
         last_blank_click_ = {};
         middle_press_.reset();
+        opacity_before_passthrough_ = opacity_;
+        if (opacity_ > 173) opacity_ = 173; // Auto-dim to ~68% so click-through state is visually distinct.
+    } else if (!enabled && passthrough_) {
+        opacity_ = opacity_before_passthrough_;
     }
     passthrough_ = enabled;
     update_window_style();
@@ -591,6 +596,7 @@ void Pin::menu(Point screen) {
     add(Ocr, L"离线识字\tT", L"Offline OCR\tT");
     add(Translate, L"翻译图片\tY", L"Translate image\tY");
     add(SelectText, L"选择全部文字\tCtrl+A", L"Select all text\tCtrl+A");
+    add(ScanBarcode, L"识别二维码 / 条码", L"Scan QR / Barcode");
     add(Formula, L"公式转 LaTeX", L"Formula to LaTeX");
     add(Crop, L"裁剪…\tC", L"Crop…\tC");
     add(Rotate, L"顺时针旋转\tR", L"Rotate right\tR");
@@ -611,6 +617,7 @@ void Pin::menu(Point screen) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     add(FocusTools, L"打开贴图工具栏\tF10", L"Open pin tools\tF10");
     add(Close, L"关闭贴图", L"Close pin");
+    add(CloseAll, L"关闭所有贴图", L"Close all pins");
     SetForegroundWindow(host_);
     const auto selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, screen.x, screen.y, 0, hwnd_, nullptr);
     DestroyMenu(menu);
@@ -686,7 +693,23 @@ void Pin::invoke(Action selected) {
     case GlowLess: set_glow_percent(glow_percent_ - 8); break;
     case GlowMore: set_glow_percent(glow_percent_ + 8); break;
     case GlowDefault: set_glow_percent(default_pin_glow); break;
-    case Pass: set_passthrough(true); break;
+    case Pass:
+        set_passthrough(true);
+        PostMessageW(host_, pin_passthrough_changed, 1, reinterpret_cast<LPARAM>(hwnd_));
+        break;
+    case ScanBarcode: {
+        const auto codes = read_barcodes(image(), image().bounds(), {});
+        if (codes.empty()) {
+            MessageBoxW(hwnd_, prefs_.label(L"未在此贴图中检测到二维码或条码。", L"No QR code or barcode was found in this pin."),
+                        L"WSnip", MB_OK | MB_ICONINFORMATION);
+        } else {
+            const auto choice = choose_barcode_action(hwnd_, screen_cursor(), codes, prefs_.chinese());
+            if (choice.command != BarcodeCommand::None && !run_barcode_action(hwnd_, choice))
+                notify_failure(L"无法执行该条码操作。", L"Couldn't run the barcode action.");
+        }
+        break;
+    }
+    case CloseAll: PostMessageW(host_, pin_close_all, 0, reinterpret_cast<LPARAM>(hwnd_)); break;
     case FitScreen: size_view(true); break;
     case ResetView: size_view(false); break;
     case HalfOpacity: set_opacity(opacity_ < 243 ? 255 : 140); break;

@@ -313,9 +313,12 @@ void ClipEditor::update() {
     else if (!ready_) status = prefs_.label(L"正在读取录屏…", L"Loading recording…");
     else {
         const auto selected = edit_timeline_.ranges()[selected_];
+        const auto output_duration = clip_output_time(edit_timeline_.duration(), export_options_.speed);
         status = time_label(selected.start) + L"  →  " + time_label(selected.end) +
-            prefs_.label(L"  ·  输出 ", L"  ·  Output ") + time_label(clip_output_time(edit_timeline_.duration(), export_options_.speed));
-        if (feedback_) { status += L"  ·  "; status += feedback_; }
+            prefs_.label(L"  ·  输出 ", L"  ·  Output ") + time_label(output_duration);
+        if (format_ == RecordingFormat::Mp4 && output_gif() && output_duration > max_mp4_to_gif_duration)
+            status += prefs_.label(L"  ·  转 GIF 需 ≤ 60 秒", L"  ·  GIF max 60s");
+        else if (feedback_) { status += L"  ·  "; status += feedback_; }
         else if (preview_error_) status += prefs_.label(L"  ·  播放不可用", L"  ·  Playback unavailable");
     }
     if (cropping_) update_crop_status();
@@ -511,11 +514,26 @@ void ClipEditor::tick() {
     } else {
         const auto elapsed = static_cast<int64_t>(GetTickCount64() - playback_tick_) * (media_second / 1000);
         const auto advanced = clip_source_time(elapsed, export_options_.speed);
-        if (advanced >= duration - playback_start_) { pause(); seek(duration); return; }
-        playhead_ = playback_start_ + advanced;
-        const auto position = edit_timeline_.position(playhead_);
-        preview_segment_ = position.index;
-        preview_worker_.request(position.source);
+        if (advanced >= duration - playback_start_) {
+            if (format_ == RecordingFormat::Gif && duration > 0) {
+                // Loop GIF preview smoothly (matching MSnip's clip editor playback).
+                playback_start_ = 0;
+                playback_tick_ = GetTickCount64();
+                playhead_ = 0;
+                const auto position = edit_timeline_.position(0);
+                preview_segment_ = position.index;
+                preview_worker_.request(position.source);
+            } else {
+                pause();
+                seek(duration);
+                return;
+            }
+        } else {
+            playhead_ = playback_start_ + advanced;
+            const auto position = edit_timeline_.position(playhead_);
+            preview_segment_ = position.index;
+            preview_worker_.request(position.source);
+        }
     }
     EnableWindow(controls_[Split], edit_timeline_.can_split(playhead_));
     SendMessageW(controls_[Seek], TBM_SETPOS, TRUE, slider_position(playhead_, duration));
@@ -621,10 +639,13 @@ bool ClipEditor::route(MSG& message) {
             step_playhead(message.wParam == VK_RIGHT, shift);
             return true;
         }
-        if (control && message.wParam == 'B') { if (!repeat) edit_segments(Split); return true; }
+        if ((control && message.wParam == 'B') || (!control && GetKeyState(VK_MENU) >= 0 && message.wParam == 'S')) {
+            if (!repeat) edit_segments(Split);
+            return true;
+        }
         if (control && message.wParam == 'Z') { edit_segments(shift ? Redo : Undo); return true; }
         if (control && message.wParam == 'Y') { edit_segments(Redo); return true; }
-        if (message.wParam == VK_DELETE && !control) { if (!repeat) edit_segments(Delete); return true; }
+        if ((message.wParam == VK_DELETE || message.wParam == VK_BACK) && !control) { if (!repeat) edit_segments(Delete); return true; }
         if (message.wParam == VK_ESCAPE) { close(); return true; }
         if (control && message.wParam == 'S') { save(); return true; }
         if (control && shift && message.wParam == 'C') { if (!repeat) save(true); return true; }

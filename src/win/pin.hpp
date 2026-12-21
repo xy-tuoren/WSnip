@@ -40,7 +40,8 @@ private:
     enum class Drag { None, Move, Png, Text };
     enum Action : UINT {
         Copy = 1, Save, SaveAs, Edit, Ocr, Formula, Crop, Rotate, Flip, Pass, GlowOff, Close, CopyText, SelectText,
-        Translate, FocusTools, MovePin, CopyPath, GlowLess, GlowMore, GlowDefault, FitScreen, ResetView, HalfOpacity
+        Translate, FocusTools, MovePin, CopyPath, GlowLess, GlowMore, GlowDefault, FitScreen, ResetView, HalfOpacity,
+        ScanBarcode, CloseAll
     };
     static constexpr UINT text_ready = WM_APP + 1;
     static constexpr UINT_PTR hide_tools_timer = 1;
@@ -130,6 +131,7 @@ private:
     bool close_on_release_{};
     std::optional<Point> middle_press_;
     int opacity_{255};
+    int opacity_before_passthrough_{255};
     int source_dpi_{};
     int display_dpi_{96};
     Point view_reference_size_{};

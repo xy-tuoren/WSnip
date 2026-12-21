@@ -5,7 +5,12 @@
 namespace wsnip::win {
 namespace {
 constexpr UINT open_delay = 550;
+constexpr UINT fast_open_delay = 80;
 constexpr UINT close_delay = 500;
+
+bool fast_open_active() {
+    return GetAsyncKeyState(VK_MENU) < 0 || GetAsyncKeyState(VK_LBUTTON) < 0;
+}
 
 BOOL CALLBACK collect_bands(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
     MONITORINFO info{};
@@ -121,7 +126,7 @@ void ShelfEdge::cancel_timer() {
 
 void ShelfEdge::schedule(Action action) {
     if (!host_ || action == Action::None) return;
-    const auto delay = action == Action::Open ? open_delay : close_delay;
+    const auto delay = action == Action::Open ? (fast_open_active() ? fast_open_delay : open_delay) : close_delay;
     if (SetTimer(host_, shelf_edge_timer, delay, nullptr)) {
         pending_ = action;
         armed_edge_ = pointer_.edge;
@@ -132,12 +137,14 @@ void ShelfEdge::schedule(Action action) {
 void ShelfEdge::pointer_changed(bool can_open) {
     posted_ = false;
     if (!hook_) return;
+    const UINT target_delay = fast_open_active() ? fast_open_delay : open_delay;
     if (panel_) {
         if (pointer_.near_panel) cancel_timer();
         else if (pending_ != Action::Close) schedule(Action::Close);
     } else if (!pointer_.edge || wait_to_leave_ || !can_open) {
         cancel_timer();
-    } else if (pending_ != Action::Open || armed_edge_ != pointer_.edge || edge_entered_ + open_delay > due_) {
+    } else if (pending_ != Action::Open || armed_edge_ != pointer_.edge || edge_entered_ + target_delay > due_ ||
+               (fast_open_active() && due_ > GetTickCount64() + fast_open_delay + 20)) {
         schedule(Action::Open);
     }
 }
