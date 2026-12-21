@@ -44,6 +44,7 @@ TranslateWindow::~TranslateWindow() {
     if (window_) DestroyWindow(window_);
     if (font_) DeleteObject(font_);
     if (panel_) DeleteObject(panel_);
+    if (card_) DeleteObject(card_);
     if (field_) DeleteObject(field_);
 }
 
@@ -160,6 +161,10 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
                  is_result_richedit(comparison_) ? result_edit_limit : 0);
     if (!initialize_language_combo(from_, prefs_.chinese(), LanguageMenu::Source, 0) ||
         !initialize_language_combo(to_, prefs_.chinese(), LanguageMenu::Target, prefs_.translation_target_choice(), prefs_.translation_style)) return false;
+    for (HWND combo : {from_, to_, services_, result_services_, comparison_services_})
+        install_modern_combo_subclass(combo, prefs_.appearance, prefs_.surface_style, false);
+    for (HWND box : {source_, translated_, comparison_, definition_})
+        install_modern_edit_subclass(box, prefs_.appearance, prefs_.surface_style, true);
     appearance();
     reload_services();
     if (initial_task != TextTask::Translate) select_task(initial_task);
@@ -253,6 +258,7 @@ void TranslateWindow::layout() {
         const int width = std::clamp(room / count, 1, unit(98));
         for (int i = 0; i < count; ++i)
             place(task_buttons_[i], edge + i * (width + spacing), edge, width, height);
+        task_track_ = {edge - unit(3), edge - unit(2), edge + count * width + (count - 1) * spacing + unit(3), edge + height + unit(2)};
         place(dictionary_menu_, dictionary_right - dictionary_width, edge, dictionary_width, height);
         if (history_button_) place(history_button_, std::max(edge, w - edge - history_width), edge, history_width, height);
         language_row += unit(task_row_height);
@@ -273,7 +279,9 @@ void TranslateWindow::layout() {
         const int width = std::max(1, (column - 2 * spacing) / 3);
         for (int i = 0; i < static_cast<int>(tone_buttons_.size()); ++i)
             place(tone_buttons_[i], edge + i * (width + spacing), control_top, width, height);
+        tone_track_ = {edge - unit(3), control_top - unit(2), edge + column + unit(3), control_top + height + unit(2)};
     } else {
+        tone_track_ = {};
         language_group(source_label_, from_, edge);
         place(swap_languages_, edge + group_width + gap, control_top, swap_width, height);
     }
@@ -361,6 +369,12 @@ void TranslateWindow::layout() {
         place(definition_, edge, definition_top, column, content_bottom - definition_top);
     }
     result_edit(input_top);
+    const int card_pad = unit(6);
+    left_card_ = {std::max(2, edge - card_pad), std::max(2, panel_top - unit(4)),
+                  edge + column + card_pad, content_bottom + unit(4)};
+    right_card_ = {second - card_pad, std::max(2, panel_top - unit(4)),
+                   std::min(w - 2, second + column + card_pad), content_bottom + unit(4)};
+    footer_divider_y_ = status_top - unit(4);
     const int pin_width = unit(112), dark_width = unit(96);
     const int dark_left = w - edge - pin_width - gap - dark_width;
     place(dark_appearance_, dark_left, status_top, dark_width, height);
@@ -381,6 +395,32 @@ void TranslateWindow::layout() {
     for (const auto control : {close_, copy_, translate_}) {
         place(control, right - button, footer, button, height);
         right -= button + space;
+    }
+    InvalidateRect(window_, nullptr, TRUE);
+}
+
+void TranslateWindow::paint_chrome(HDC dc) {
+    RECT client{};
+    GetClientRect(window_, &client);
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    FillRect(dc, &client, panel_ ? panel_ : GetSysColorBrush(COLOR_WINDOW));
+    if (theme.contrast) return;
+    if (!task_track_.empty())
+        draw_themed_segmented_track(dc, native(task_track_), 8.5f, theme, dpi_, theme.canvas_bg, &ui_painter_);
+    if (!tone_track_.empty())
+        draw_themed_segmented_track(dc, native(tone_track_), 8.5f, theme, dpi_, theme.canvas_bg, &ui_painter_);
+    if (!left_card_.empty())
+        draw_themed_card(dc, native(left_card_), 10.0f, theme, dpi_, theme.canvas_bg, &ui_painter_, true);
+    if (!right_card_.empty())
+        draw_themed_card(dc, native(right_card_), 10.0f, theme, dpi_, theme.canvas_bg, &ui_painter_, true);
+    if (footer_divider_y_ > 0 && footer_divider_y_ < client.bottom) {
+        const RECT line{dip(14, dpi_), footer_divider_y_, client.right - dip(14, dpi_), footer_divider_y_ + 1};
+        if (auto* target = ui_painter_.begin(dc, line)) {
+            target->Clear(theme.canvas_bg);
+            auto* br = ui_painter_.brush(theme.divider);
+            target->FillRectangle(D2D1::RectF(0.0f, 0.0f, static_cast<float>(line.right - line.left), 1.0f), br);
+            ui_painter_.end();
+        }
     }
 }
 
@@ -454,12 +494,19 @@ void TranslateWindow::appearance() {
     const BOOL dark = theme.dark ? TRUE : FALSE;
     ink_ = contrast ? GetSysColor(COLOR_WINDOWTEXT) : to_colorref(theme.ink_primary);
     panel_color_ = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.canvas_bg);
+    card_color_ = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.card_bg);
     field_color_ = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.input_bg);
     if (panel_) DeleteObject(panel_);
+    if (card_) DeleteObject(card_);
     if (field_) DeleteObject(field_);
     panel_ = CreateSolidBrush(panel_color_);
+    card_ = CreateSolidBrush(card_color_);
     field_ = CreateSolidBrush(field_color_);
     apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
+    for (HWND combo : {from_, to_, services_, result_services_, comparison_services_})
+        update_modern_control_theme(combo, prefs_.appearance, prefs_.surface_style, combo == result_services_ || combo == comparison_services_);
+    for (HWND box : {source_, translated_, comparison_, definition_})
+        update_modern_control_theme(box, prefs_.appearance, prefs_.surface_style, true);
     SendMessageW(dark_appearance_, BM_SETCHECK, dark ? BST_CHECKED : BST_UNCHECKED, 0);
     const bool losing_focus = contrast && GetFocus() == dark_appearance_;
     EnableWindow(dark_appearance_, !contrast);
@@ -586,20 +633,27 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case appearance_changed: case WM_SYSCOLORCHANGE: case WM_SETTINGCHANGE: case WM_THEMECHANGED:
         if (!closing_) appearance();
         return 0;
-    case WM_ERASEBKGND: {
-        RECT rect{};
-        GetClientRect(window_, &rect);
-        FillRect(reinterpret_cast<HDC>(wp), &rect, panel_ ? panel_ : GetSysColorBrush(COLOR_WINDOW));
+    case WM_ERASEBKGND:
+        paint_chrome(reinterpret_cast<HDC>(wp));
         return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        if (const auto dc = BeginPaint(window_, &ps)) {
+            paint_chrome(dc);
+            EndPaint(window_, &ps);
+        }
+        return 0;
     }
     case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: {
         if (!panel_ || !field_) break;
         const auto control = reinterpret_cast<HWND>(lp);
         const auto dc = reinterpret_cast<HDC>(wp);
         const bool result = control == source_ || control == translated_ || control == comparison_ || control == definition_;
+        const bool on_card = control == original_label_ || control == translated_label_ || control == definition_label_ ||
+            control == result_service_label_ || control == comparison_service_label_ || control == comparison_label_;
         SetTextColor(dc, ink_);
-        SetBkColor(dc, result ? field_color_ : panel_color_);
-        return reinterpret_cast<LRESULT>(result ? field_ : panel_);
+        SetBkColor(dc, result ? field_color_ : (on_card && card_ ? card_color_ : panel_color_));
+        return reinterpret_cast<LRESULT>(result ? field_ : (on_card && card_ ? card_ : panel_));
     }
     case WM_NOTIFY:
         if (lp && reinterpret_cast<const NMHDR*>(lp)->code == NM_CUSTOMDRAW) {
@@ -607,11 +661,29 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             if (draw.dwDrawStage == CDDS_PREPAINT) {
                 const HWND ctrl = draw.hdr.hwndFrom;
                 const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
-                const bool primary = ctrl == translate_ || ctrl == copy_;
+                const bool is_task = std::ranges::find(task_buttons_, ctrl) != task_buttons_.end();
+                const bool is_tone = std::ranges::find(tone_buttons_, ctrl) != tone_buttons_.end();
+                const bool segmented = is_task || is_tone;
+                const bool on_card = ctrl == merge_lines_ || ctrl == split_names_ || ctrl == read_source_ ||
+                    ctrl == read_result_ || ctrl == read_word_ || ctrl == hide_definition_;
+                const bool primary = ctrl == translate_ || ctrl == replace_;
                 const bool active = (ctrl == pin_.control() && pin_.pinned()) ||
+                    (ctrl == dark_appearance_ && theme.dark) ||
                     (ctrl == task_buttons_[static_cast<size_t>(task_)]) ||
                     (task_ == TextTask::Polish && ctrl == tone_buttons_[static_cast<size_t>(tone_)]);
-                if (draw_themed_button_cd(draw, font_, theme, dpi_, theme.canvas_bg, primary, active))
+                UiGlyph glyph = UiGlyph::None;
+                if (ctrl == swap_languages_) glyph = UiGlyph::Swap;
+                else if (ctrl == dictionary_menu_) glyph = UiGlyph::Book;
+                else if (ctrl == history_button_) glyph = UiGlyph::History;
+                else if (ctrl == pin_.control()) glyph = pin_.pinned() ? UiGlyph::PinFilled : UiGlyph::Pin;
+                else if (ctrl == dark_appearance_) glyph = theme.dark ? UiGlyph::Sun : UiGlyph::Moon;
+                else if (ctrl == read_source_ || ctrl == read_result_ || ctrl == read_word_) glyph = UiGlyph::VolumeOn;
+                else if (ctrl == settings_) glyph = UiGlyph::Settings;
+                else if (ctrl == copy_) glyph = UiGlyph::Copy;
+                else if (ctrl == replace_) glyph = UiGlyph::Check;
+                else if (ctrl == clear_) glyph = UiGlyph::Trash;
+                const D2D1_COLOR_F surface_bg = segmented ? theme.seg_track_bg : (on_card ? theme.card_bg : theme.canvas_bg);
+                if (draw_themed_button_cd(draw, font_, theme, dpi_, surface_bg, primary, active, glyph, &ui_painter_, segmented))
                     return CDRF_SKIPDEFAULT;
             }
         }

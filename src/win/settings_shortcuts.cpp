@@ -105,18 +105,32 @@ void Settings::draw_shortcut(HWND control, HDC dc) const {
     if (!shortcut_field(hwnd_, control)) return;
     const auto shortcut = prefs_.hotkeys[static_cast<size_t>(GetDlgCtrlID(control) - ShortcutFirst)];
     const auto text = shortcut.key ? shortcut_text(shortcut) : std::wstring(prefs_.label(L"未设置", L"None"));
-    const auto brush = reinterpret_cast<HBRUSH>(control_colors(control, dc, true));
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     RECT r{};
     GetClientRect(control, &r);
-    FillRect(dc, &r, brush);
-    if (!shortcut.key) {
-        const auto ink = colors_.muted;
-        SetTextColor(dc, RGB(ink.r * 255, ink.g * 255, ink.b * 255));
+    const bool focused = GetFocus() == control;
+    if (auto* target = ui_painter_.begin(dc, r)) {
+        target->Clear(theme.input_bg);
+        if (shortcut.key) {
+            const float scale = dpi_ / 96.0f;
+            const D2D1_RECT_F pill = D2D1::RectF(3.0f * scale, 2.0f * scale,
+                                                 static_cast<float>(r.right) - 3.0f * scale,
+                                                 static_cast<float>(r.bottom) - 2.0f * scale);
+            const float cr = 5.0f * scale;
+            auto* br = ui_painter_.brush(focused ? theme.active_soft_fill : theme.seg_track_bg);
+            target->FillRoundedRectangle(D2D1::RoundedRect(pill, cr, cr), br);
+            br->SetColor(focused ? theme.accent : theme.border_hairline);
+            target->DrawRoundedRectangle(D2D1::RoundedRect(pill, cr, cr), br, std::max(0.9f, 0.9f * scale));
+        }
+        ui_painter_.end();
+    } else {
+        const auto brush = reinterpret_cast<HBRUSH>(control_colors(control, dc, true));
+        FillRect(dc, &r, brush);
     }
     SelectObject(dc, font_);
     SetBkMode(dc, TRANSPARENT);
-    r.left += units(6);
-    DrawTextW(dc, text.c_str(), -1, &r, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SetTextColor(dc, to_colorref(shortcut.key ? (focused ? theme.accent : theme.ink_primary) : theme.ink_muted));
+    DrawTextW(dc, text.c_str(), -1, &r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 void Settings::refresh_shortcuts() {

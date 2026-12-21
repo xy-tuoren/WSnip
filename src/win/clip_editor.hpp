@@ -4,6 +4,7 @@
 #include "win/clip_playback.hpp"
 #include "win/clip_previews.hpp"
 #include "win/preferences.hpp"
+#include "win/ui_theme.hpp"
 
 #include <functional>
 
@@ -114,6 +115,8 @@ private:
     RecordingFormat format_;
     const Preferences& prefs_;
     Palette palette_;
+    UiTheme theme_;
+    mutable UiControlPainter ui_painter_;
     PinFrame pin_frame_;
     Saved saved_;
     Copied copied_;

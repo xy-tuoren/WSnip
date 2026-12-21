@@ -1,4 +1,5 @@
 #include "win/filename_settings.hpp"
+#include "win/ui_theme.hpp"
 #include "wsnip_ids.h"
 
 namespace wsnip::win {
@@ -33,6 +34,7 @@ INT_PTR CALLBACK filename_dialog_proc(HWND window, UINT message, WPARAM wp, LPAR
         SetDlgItemTextW(window, IDCANCEL, prefs.label(L"取消", L"Cancel"));
         SendDlgItemMessageW(window, IDC_FILENAME_PATTERN, EM_SETLIMITTEXT, image_template_limit, 0);
         SetDlgItemTextW(window, IDC_FILENAME_PATTERN, prefs.image_template.c_str());
+        install_modern_dialog_theme(window, prefs.appearance, prefs.surface_style, IDOK);
         return TRUE;
     }
 

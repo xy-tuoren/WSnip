@@ -6,6 +6,7 @@
 #include "win/speech_playback.hpp"
 #include "win/translation_history.hpp"
 #include "win/translation_selection.hpp"
+#include "win/ui_theme.hpp"
 
 #include <array>
 #include <mutex>
@@ -56,6 +57,7 @@ private:
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(UINT, WPARAM, LPARAM);
     void layout();
+    void paint_chrome(HDC dc);
     void appearance();
     void select_task(TextTask task);
     const wchar_t* task_caption() const;
@@ -137,7 +139,11 @@ private:
     HFONT font_{};
     ResultEditorFont editor_font_;
     HBRUSH panel_{}, field_{};
-    COLORREF ink_{}, panel_color_{}, field_color_{};
+    HBRUSH card_{};
+    COLORREF ink_{}, panel_color_{}, card_color_{}, field_color_{};
+    mutable UiControlPainter ui_painter_;
+    Rect task_track_{}, tone_track_{}, left_card_{}, right_card_{};
+    int footer_divider_y_{};
     int dpi_{96};
     bool closing_{}, translated_ready_{}, translate_selection_on_open_{}, moving_to_anchor_{};
     bool dictionary_dialog_open_{};

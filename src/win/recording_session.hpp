@@ -3,6 +3,7 @@
 #include "win/preferences.hpp"
 #include "win/recording_ink.hpp"
 #include "win/recording_worker.hpp"
+#include "win/ui_theme.hpp"
 
 #include <functional>
 
@@ -72,6 +73,7 @@ private:
     void tick();
     void set_sleep_inhibited(bool inhibit);
     bool disk_space_low() const;
+    void paint_panel_bg(HDC dc) const;
     void paint_button(const DRAWITEMSTRUCT& item) const;
 
     HWND host_;
@@ -95,6 +97,8 @@ private:
     int dpi_{96};
     int display_rate_{60};
     Palette palette_;
+    UiTheme theme_;
+    mutable UiControlPainter ui_painter_;
     const Preferences& prefs_;
     std::function<bool(RecordingFormat)> remember_format_;
     RecordingFormat committed_format_;

@@ -8,6 +8,7 @@
 #include "win/result_window_pin.hpp"
 #include "win/screenshot_translation.hpp"
 #include "win/speech_playback.hpp"
+#include "win/ui_theme.hpp"
 
 #include <array>
 #include <functional>
@@ -94,6 +95,7 @@ private:
     void clear_result();
     OcrWindow& request_review();
     void layout();
+    void paint_chrome(HDC dc);
     void appearance();
     void layout_preview();
     void paint_preview();
@@ -190,6 +192,7 @@ private:
     Graphics graphics_;
     FormulaPreview math_;
     WindowSurface surface_;
+    mutable UiControlPainter ui_painter_;
     Palette palette_{};
     std::shared_ptr<const Image> source_;
     Image proxy_;

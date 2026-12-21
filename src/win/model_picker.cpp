@@ -1,5 +1,6 @@
 #include "win/model_picker.hpp"
 #include "win/translation_models.hpp"
+#include "win/ui_theme.hpp"
 #include "wsnip_ids.h"
 
 #include <algorithm>
@@ -62,6 +63,7 @@ INT_PTR CALLBACK picker_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
             SetDlgItemTextW(dialog, IDCANCEL, prefs.label(L"取消", L"Cancel"));
             SendDlgItemMessageW(dialog, IDC_PICKER_SEARCH, EM_SETLIMITTEXT, translation_model_limit, 0);
             filter_models(dialog, *state);
+            install_modern_dialog_theme(dialog, prefs.appearance, prefs.surface_style, IDOK);
             SetFocus(GetDlgItem(dialog, IDC_PICKER_SEARCH));
             return FALSE;
         }

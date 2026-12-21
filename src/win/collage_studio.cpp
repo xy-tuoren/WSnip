@@ -20,10 +20,6 @@ constexpr int minimum_height = 550;
 
 struct Choice { const wchar_t* zh; const wchar_t* en; };
 
-COLORREF rgb(D2D1_COLOR_F color) {
-    return RGB(static_cast<BYTE>(color.r * 255), static_cast<BYTE>(color.g * 255), static_cast<BYTE>(color.b * 255));
-}
-
 void place(HWND window, int x, int y, int width, int height) {
     SetWindowPos(window, nullptr, x, y, std::max(1, width), std::max(1, height), SWP_NOZORDER | SWP_NOACTIVATE);
 }
@@ -48,12 +44,16 @@ CollageStudio::~CollageStudio() {
     if (font_) DeleteObject(font_);
     if (heading_font_) DeleteObject(heading_font_);
     if (panel_) DeleteObject(panel_);
+    if (card_brush_) DeleteObject(card_brush_);
+    if (input_brush_) DeleteObject(input_brush_);
 }
 
 int CollageStudio::units(int value) const { return dip(value, dpi_); }
 
 bool CollageStudio::open() {
     if (sources_.empty() || sources_.size() > max_collage_items || !graphics_.open()) return false;
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_BAR_CLASSES | ICC_LISTVIEW_CLASSES};
+    InitCommonControlsEx(&icc);
     WNDCLASSEXW cls{};
     cls.cbSize = sizeof(cls);
     cls.hInstance = GetModuleHandleW(nullptr);
@@ -143,15 +143,22 @@ bool CollageStudio::controls() {
         {L"极光", L"Aurora"}, {L"落日", L"Sunset"}, {L"薄荷", L"Mint"}, {L"破晓", L"Dawn"}, {L"暗曜", L"Obsidian"},
         {L"透明", L"Transparent"}, {L"自定义", L"Custom"}}, 0);
     button(CustomColor, {L"选色…", L"Color…"});
-    const auto number = [&](Control id, Choice title, int initial) {
+    const auto number = [&](Control id, Choice title, int initial, size_t slider_idx, int max_val) {
         label(id, title);
-        const auto field = build(L"EDIT", std::to_wstring(initial).c_str(), WS_TABSTOP | WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL, id);
+        const auto field = build(L"EDIT", std::to_wstring(initial).c_str(), WS_TABSTOP | WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL | ES_CENTER, id);
         controls_[id - Sources] = field;
         SendMessageW(field, EM_SETLIMITTEXT, 3, 0);
+        const auto slider = build(TRACKBAR_CLASSW, preferences_.label(title.zh, title.en),
+                                  TBS_NOTICKS | TBS_TRANSPARENTBKGND, 340 + static_cast<UINT>(slider_idx));
+        sliders_[slider_idx] = slider;
+        if (slider) {
+            SendMessageW(slider, TBM_SETRANGE, FALSE, MAKELPARAM(0, max_val));
+            SendMessageW(slider, TBM_SETPOS, TRUE, initial);
+        }
     };
-    number(Gap, {L"间距（px）", L"Gap (px)"}, options_.gap);
-    number(Margin, {L"边距（px）", L"Margin (px)"}, options_.margin);
-    number(Radius, {L"圆角（px）", L"Corners (px)"}, options_.radius);
+    number(Gap, {L"间距", L"Gap"}, options_.gap, 0, 120);
+    number(Margin, {L"边距", L"Margin"}, options_.margin, 1, 160);
+    number(Radius, {L"圆角", L"Corners"}, options_.radius, 2, 64);
     button(Shadow, {L"图片阴影", L"Image shadows"}, BS_AUTOCHECKBOX);
     SendMessageW(control(Shadow), BM_SETCHECK, BST_CHECKED, 0);
     headings_[2] = build(L"STATIC", preferences_.label(L"角标与水印", L"Badges and watermark"), SS_CENTERIMAGE);
@@ -172,6 +179,10 @@ bool CollageStudio::controls() {
     button(EditSource, {L"标注素材", L"Edit source"});
     button(ResetEdits, {L"清除标注", L"Clear edits"});
     status_ = build(L"STATIC", L"", SS_NOPREFIX | SS_CENTERIMAGE | SS_ENDELLIPSIS);
+    for (const auto id : {Layout, Columns, Alignment, Aspect, Background, Badge, Watermark, Scale})
+        install_modern_combo_subclass(control(id), preferences_.appearance, preferences_.surface_style, true);
+    for (const auto id : {Gap, Margin, Radius, WatermarkText})
+        install_modern_edit_subclass(control(id), preferences_.appearance, preferences_.surface_style, true);
     return status_ && std::ranges::all_of(controls_, [](HWND control) { return control != nullptr; });
 }
 
@@ -224,35 +235,48 @@ void CollageStudio::layout_inspector() {
     if (!inspector_ || !status_) return;
     RECT area{};
     GetClientRect(inspector_, &area);
-    const int row_height = units(26), row_stride = units(31), gap = units(8);
-    const int full_height = 4 * row_height + 14 * row_stride + 3 * gap;
+    const int pad = units(10);
+    const int row_height = units(26), row_stride = units(31), gap = units(10), swatch_row = units(28);
+    const int full_height = pad * 2 + 4 * row_height + 14 * row_stride + swatch_row + 3 * gap;
     const int height = std::max(1, static_cast<int>(area.bottom));
     inspector_offset_ = std::clamp(inspector_offset_, 0, std::max(0, full_height - height));
     SCROLLINFO scroll{sizeof(SCROLLINFO), SIF_RANGE | SIF_PAGE | SIF_POS, 0, full_height - 1, static_cast<UINT>(height), inspector_offset_, 0};
     SetScrollInfo(inspector_, SB_VERT, &scroll, TRUE);
     GetClientRect(inspector_, &area);
-    const int sidebar_width = static_cast<int>(area.right) - units(5);
-    const int label_width = units(106);
-    const int field_x = label_width + gap;
-    const int field_width = sidebar_width - field_x;
-    int y = -inspector_offset_;
+    const int sidebar_width = static_cast<int>(area.right) - pad * 2;
+    const int label_width = units(86);
+    const int field_x = pad + label_width + units(6);
+    const int field_width = std::max(units(60), sidebar_width - label_width - units(6));
+    int y = pad - inspector_offset_;
     const auto heading = [&](size_t index) {
-        place(headings_[index], 0, y, sidebar_width, row_height);
+        place(headings_[index], pad, y, sidebar_width, row_height);
         y += row_height;
     };
     const auto row = [&](Control id, bool menu, int reserved = 0) {
-        place(labels_[id - Sources], 0, y, label_width, row_height);
-        place(control(id), field_x, y + units(menu ? 1 : 2), field_width - reserved, menu ? units(225) : row_height - units(4));
+        place(labels_[id - Sources], pad, y, label_width, row_height);
+        place(control(id), field_x, y + units(menu ? 1 : 2), std::max(units(36), field_width - reserved), menu ? units(225) : row_height - units(4));
+        y += row_stride;
+    };
+    const auto slider_row = [&](Control id, size_t slider_idx) {
+        const int edit_w = units(42);
+        const int slider_w = std::max(units(48), field_width - edit_w - units(6));
+        place(labels_[id - Sources], pad, y, label_width, row_height);
+        if (sliders_[slider_idx]) place(sliders_[slider_idx], field_x, y + units(2), slider_w, row_height - units(4));
+        place(control(id), field_x + slider_w + units(6), y + units(2), edit_w, row_height - units(4));
         y += row_stride;
     };
     heading(0);
     for (const auto id : {Layout, Columns, Alignment, Aspect}) row(id, true);
     y += gap;
     heading(1);
-    place(control(CustomColor), sidebar_width - units(56), y, units(56), row_height);
-    row(Background, true, units(60));
-    for (const auto id : {Gap, Margin, Radius}) row(id, false);
-    place(control(Shadow), 0, y, sidebar_width, row_height);
+    place(control(CustomColor), pad + sidebar_width - units(54), y + units(1), units(54), row_height - units(2));
+    row(Background, true, units(58));
+    swatch_rect_ = {pad, y, pad + sidebar_width, y + swatch_row - units(4)};
+    y += swatch_row;
+    slider_row(Gap, 0);
+    slider_row(Margin, 1);
+    slider_row(Radius, 2);
+    place(control(Shadow), pad, y, sidebar_width, row_height);
     y += row_stride + gap;
     heading(2);
     row(Badge, true);
@@ -261,7 +285,7 @@ void CollageStudio::layout_inspector() {
     y += gap;
     heading(3);
     row(Scale, true);
-    place(control(ResetStyle), 0, y, sidebar_width, row_height);
+    place(control(ResetStyle), pad, y + units(2), sidebar_width, row_height);
 }
 
 void CollageStudio::scroll_inspector(int position) {
@@ -309,15 +333,26 @@ void CollageStudio::fonts() {
 
 void CollageStudio::appearance() {
     palette_ = Palette::load(preferences_.appearance);
-    if (const auto brush = CreateSolidBrush(rgb(palette_.panel))) {
+    theme_ = UiTheme::load(preferences_.appearance, preferences_.surface_style);
+    if (const auto brush = CreateSolidBrush(to_colorref(theme_.canvas_bg))) {
         if (panel_) DeleteObject(panel_);
         panel_ = brush;
     }
+    if (const auto brush = CreateSolidBrush(to_colorref(theme_.card_bg))) {
+        if (card_brush_) DeleteObject(card_brush_);
+        card_brush_ = brush;
+    }
+    if (const auto brush = CreateSolidBrush(to_colorref(theme_.input_bg))) {
+        if (input_brush_) DeleteObject(input_brush_);
+        input_brush_ = brush;
+    }
     apply_window_chrome(window_, preferences_.appearance, preferences_.surface_style, SurfaceRole::Window);
-    ListView_SetBkColor(control(Sources), rgb(palette_.panel));
-    ListView_SetTextBkColor(control(Sources), rgb(palette_.panel));
-    ListView_SetTextColor(control(Sources), rgb(palette_.ink));
-    RedrawWindow(window_, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+    for (const auto id : {Layout, Columns, Alignment, Aspect, Background, Badge, Watermark, Scale, Gap, Margin, Radius, WatermarkText})
+        update_modern_control_theme(control(id), preferences_.appearance, preferences_.surface_style, true);
+    ListView_SetBkColor(control(Sources), to_colorref(theme_.card_bg));
+    ListView_SetTextBkColor(control(Sources), to_colorref(theme_.card_bg));
+    ListView_SetTextColor(control(Sources), to_colorref(theme_.ink_primary));
+    RedrawWindow(window_, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
 void CollageStudio::paint_canvas() {
@@ -326,31 +361,54 @@ void CollageStudio::paint_canvas() {
     auto& target = *surface_.target.Get();
     const auto size = target.GetPixelSize();
     const Rect area{0, 0, static_cast<int>(size.width), static_cast<int>(size.height)};
+    const float scale = dpi_ / 96.0f;
     target.BeginDraw();
-    target.Clear(palette_.hover);
+    target.Clear(theme_.canvas_bg);
     Painter painter(target, graphics_);
-    const Rect inset{units(14), units(14), area.right - units(14), area.bottom - units(14)};
+
+    // Darkroom matte stage with rounded frame.
+    const Rect stage = area.inflated(-1);
+    const D2D1_COLOR_F stage_bg = theme_.contrast ? theme_.card_bg
+                                : (theme_.dark ? color(0xff0b0d11) : color(0xffe7ebf3));
+    painter.round(stage, 10.0f * scale, stage_bg);
+    painter.round_border(stage, 10.0f * scale, theme_.border_hairline, std::max(1.0f, 1.0f * scale));
+
+    const Rect inset{units(18), units(18), area.right - units(18), area.bottom - units(18)};
     if (surface_.bitmap && !inset.empty()) {
         const auto content = aspect_fit_rect(inset, {preview_.width(), preview_.height()});
+        if (!theme_.contrast) {
+            // Subtle darkroom elevation shadow beneath the collage preview.
+            painter.round(content.inflated(std::max(1, units(2))).offset(0, std::max(1, units(3))),
+                          4.0f * scale, color(theme_.dark ? 0x50000000u : 0x1c0f1a2eu));
+        }
         if (options_.background == CollageBackground::Transparent) {
             const int tile = std::max(1, units(10));
-            painter.fill(content, palette_.panel);
+            const D2D1_COLOR_F ca = theme_.dark ? color(0xff1e222b) : color(0xffffffff);
+            const D2D1_COLOR_F cb = theme_.dark ? color(0xff282d38) : color(0xffdde3ee);
+            painter.fill(content, ca);
             for (int y = content.top; y < content.bottom; y += tile) {
                 const int offset = ((y - content.top) / tile % 2) * tile;
                 for (int x = content.left + offset; x < content.right; x += tile * 2)
-                    painter.fill({x, y, std::min(x + tile, content.right), std::min(y + tile, content.bottom)}, palette_.edge);
+                    painter.fill({x, y, std::min(x + tile, content.right), std::min(y + tile, content.bottom)}, cb);
             }
         }
         target.DrawBitmap(surface_.bitmap.Get(), box(content));
-        painter.border(content, palette_.edge);
+        painter.border(content, theme_.border_strong, std::max(1.0f, 1.0f * scale));
+        if (!output_plan_.tiles.empty()) {
+            const std::wstring badge = std::to_wstring(output_plan_.size.x) + L" × " + std::to_wstring(output_plan_.size.y);
+            const auto sz = painter.measure(badge, 11.0f * scale, true);
+            const int bw = sz.x + units(16), bh = units(22);
+            const Rect hud{stage.right - units(10) - bw, stage.top + units(10), stage.right - units(10), stage.top + units(10) + bh};
+            if (hud.left > stage.left + units(8)) paint_badge_pill(painter, hud, badge, 11.0f * scale, theme_, false, scale);
+        }
     } else if (!inset.empty()) {
         const auto text = work_ == Work::Prepare || work_ == Work::Preview
             ? preferences_.label(L"正在生成预览…", L"Preparing preview…")
             : preferences_.label(L"没有可预览的拼图", L"No collage preview");
-        painter.centered(inset, text, static_cast<float>(units(14)), palette_.muted);
+        painter.centered(inset, text, static_cast<float>(units(14)), theme_.ink_muted);
     }
     if (GetFocus() == canvas_ && !(SendMessageW(canvas_, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS))
-        painter.border(area.inflated(-units(3)), palette_.ink, static_cast<float>(units(2)));
+        painter.round_border(area.inflated(-units(3)), 9.0f * scale, theme_.accent, static_cast<float>(units(2)));
     if (FAILED(target.EndDraw())) surface_.reset();
 }
 
@@ -372,6 +430,7 @@ void CollageStudio::update_controls() {
     EnableWindow(control(WatermarkText), editable && decoration_.watermark != CollageWatermark::None);
     EnableWindow(control(Scale), !editing);
     EnableWindow(control(ResetStyle), editable);
+    for (HWND s : sliders_) if (s) EnableWindow(s, editable);
     const bool ready = !editing && !output_plan_.tiles.empty() && sources_.empty() && !dialog_open_ && (work_ == Work::Idle || work_ == Work::Preview);
     for (auto id : {Copy, PinResult, Save, Annotate}) EnableWindow(control(id), ready);
     EnableWindow(canvas_, ready || work_ == Work::Inspect);
@@ -422,6 +481,69 @@ void CollageStudio::paste_sources() {
     append_sources({CollageSource{preferences_.label(L"剪贴板图片", L"Clipboard image"), {}, std::move(image)}});
 }
 
+void CollageStudio::sync_sliders() {
+    if (sliders_[0]) SendMessageW(sliders_[0], TBM_SETPOS, TRUE, options_.gap);
+    if (sliders_[1]) SendMessageW(sliders_[1], TBM_SETPOS, TRUE, options_.margin);
+    if (sliders_[2]) SendMessageW(sliders_[2], TBM_SETPOS, TRUE, options_.radius);
+}
+
+void CollageStudio::paint_inspector_bg(HDC dc) {
+    RECT area{};
+    GetClientRect(inspector_, &area);
+    if (theme_.contrast) {
+        FillRect(dc, &area, GetSysColorBrush(COLOR_WINDOW));
+        return;
+    }
+    draw_themed_card(dc, area, 10.0f, theme_, dpi_, theme_.canvas_bg, &ui_painter_, false);
+    if (swatch_rect_.empty()) return;
+    if (auto* target = ui_painter_.begin(dc, native(swatch_rect_))) {
+        const float scale = dpi_ / 96.0f;
+        target->Clear(theme_.card_bg);
+        auto* br = ui_painter_.brush(theme_.card_bg);
+        constexpr std::array<uint32_t, 9> swatch_colors{
+            0xfff1f3f6u, 0xffffffffu, 0xff1e222au, 0xff5b7efau, 0xfff5676au,
+            0xff14b898u, 0xfff58435u, 0xff1c2944u, 0x00000000u,
+        };
+        const int count = static_cast<int>(swatch_colors.size());
+        const float w = static_cast<float>(swatch_rect_.width());
+        const float h = static_cast<float>(swatch_rect_.height());
+        const float step = w / static_cast<float>(count);
+        const float r = std::min(8.5f * scale, std::min(step * 0.36f, h * 0.42f));
+        const float cy = h * 0.5f;
+        for (int i = 0; i < count; ++i) {
+            const float cx = step * (static_cast<float>(i) + 0.5f);
+            const bool active = static_cast<int>(options_.background) == i;
+            if (i == 8) {
+                // Transparent checkerboard dot.
+                br->SetColor(theme_.dark ? color(0xff2b313d) : color(0xffe2e7f0));
+                target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), br);
+                br->SetColor(theme_.dark ? color(0xff4c5568) : color(0xffffffff));
+                target->FillRectangle(D2D1::RectF(cx - r * 0.45f, cy - r * 0.45f, cx, cy), br);
+                target->FillRectangle(D2D1::RectF(cx, cy, cx + r * 0.45f, cy + r * 0.45f), br);
+            } else {
+                br->SetColor(color(swatch_colors[static_cast<size_t>(i)]));
+                target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), br);
+            }
+            br->SetColor(active ? theme_.accent : theme_.border_strong);
+            target->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), active ? r + 1.5f * scale : r,
+                                              active ? r + 1.5f * scale : r),
+                                br, std::max(1.0f, (active ? 1.8f : 0.9f) * scale));
+        }
+        ui_painter_.end();
+    }
+}
+
+bool CollageStudio::hit_background_swatch(POINT pt) {
+    if (closing_ || annotator_ || swatch_rect_.empty()) return false;
+    if (!swatch_rect_.contains(point(pt))) return false;
+    constexpr int count = 9;
+    const int idx = std::clamp((pt.x - swatch_rect_.left) * count / std::max(1, swatch_rect_.width()), 0, count - 1);
+    SendMessageW(control(Background), CB_SETCURSEL, static_cast<WPARAM>(idx), 0);
+    read_options(Background);
+    InvalidateRect(inspector_, nullptr, FALSE);
+    return true;
+}
+
 void CollageStudio::read_options(Control changed) {
     if (synchronizing_) return;
     const auto prior_options = options_;
@@ -444,6 +566,8 @@ void CollageStudio::read_options(Control changed) {
     if (changed == Gap) options_.gap = number(Gap, 120, options_.gap);
     if (changed == Margin) options_.margin = number(Margin, 160, options_.margin);
     if (changed == Radius) options_.radius = number(Radius, 64, options_.radius);
+    if (changed == Gap || changed == Margin || changed == Radius) sync_sliders();
+    if (changed == Background && inspector_) InvalidateRect(inspector_, nullptr, FALSE);
     options_.shadow = SendMessageW(control(Shadow), BM_GETCHECK, 0, 0) == BST_CHECKED;
     decoration_.badge = static_cast<CollageBadge>(choice(Badge));
     decoration_.watermark = static_cast<CollageWatermark>(choice(Watermark));
@@ -482,7 +606,9 @@ void CollageStudio::reset_style() {
     SendMessageW(control(Watermark), CB_SETCURSEL, static_cast<WPARAM>(decoration_.watermark), 0);
     SetWindowTextW(control(WatermarkText), L"WSnip");
     SendMessageW(control(Scale), CB_SETCURSEL, 3, 0);
+    sync_sliders();
     synchronizing_ = false;
+    if (inspector_) InvalidateRect(inspector_, nullptr, FALSE);
     if (options_ != prior_options || decoration_ != prior_decoration) stash_annotation();
     update_plan();
     dispatch_pending();
@@ -681,15 +807,47 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORSTATIC:
         if (panel_) {
             const auto dc = reinterpret_cast<HDC>(wp);
-            SetTextColor(dc, rgb(palette_.ink));
-            SetBkColor(dc, rgb(palette_.panel));
-            return reinterpret_cast<LRESULT>(panel_);
+            const auto ctrl = reinterpret_cast<HWND>(lp);
+            const bool in_inspector = ctrl && GetParent(ctrl) == inspector_;
+            const bool is_heading = std::ranges::find(headings_, ctrl) != headings_.end();
+            SetTextColor(dc, to_colorref(is_heading ? theme_.accent : theme_.ink_primary));
+            SetBkColor(dc, to_colorref(in_inspector ? theme_.card_bg : theme_.canvas_bg));
+            return reinterpret_cast<LRESULT>(in_inspector && card_brush_ ? card_brush_ : panel_);
+        }
+        break;
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        if (!theme_.contrast && input_brush_) {
+            const auto dc = reinterpret_cast<HDC>(wp);
+            SetTextColor(dc, to_colorref(theme_.ink_primary));
+            SetBkColor(dc, to_colorref(theme_.input_bg));
+            return reinterpret_cast<LRESULT>(input_brush_);
         }
         break;
     case WM_NOTIFY: {
         const auto* notification = reinterpret_cast<const NMHDR*>(lp);
         if (notification && notification->hwndFrom == control(Sources)) {
             if (notification->code == LVN_ITEMCHANGED) update_controls();
+        } else if (notification && notification->code == NM_CUSTOMDRAW && !theme_.contrast) {
+            const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+            if (draw.dwDrawStage == CDDS_PREPAINT) {
+                const auto id = static_cast<Control>(notification->idFrom);
+                const bool in_inspector = GetParent(notification->hwndFrom) == inspector_;
+                const auto bg = in_inspector ? theme_.card_bg : theme_.canvas_bg;
+                UiGlyph glyph = UiGlyph::None;
+                switch (id) {
+                case Add: glyph = UiGlyph::Plus; break;
+                case Remove: glyph = UiGlyph::Trash; break;
+                case Copy: glyph = UiGlyph::Copy; break;
+                case PinResult: glyph = UiGlyph::Pin; break;
+                case Save: glyph = UiGlyph::Save; break;
+                case Annotate: case EditSource: glyph = UiGlyph::Edit; break;
+                case ResetStyle: case ResetEdits: glyph = UiGlyph::Reset; break;
+                default: break;
+                }
+                if (draw_themed_button_cd(draw, font_, theme_, dpi_, bg, id == Copy, false, glyph, &ui_painter_))
+                    return CDRF_SKIPDEFAULT;
+            }
         }
         return 0;
     }
@@ -757,12 +915,42 @@ LRESULT CALLBACK CollageStudio::dispatch(HWND window, UINT message, WPARAM wp, L
 
 LRESULT CALLBACK CollageStudio::inspector_dispatch(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR custom) {
     auto& studio = *reinterpret_cast<CollageStudio*>(custom);
-    if (message == WM_COMMAND || message == WM_CTLCOLORSTATIC)
+    if (message == WM_COMMAND || message == WM_CTLCOLORSTATIC || message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX)
         return SendMessageW(studio.window_, message, wp, lp);
+    if (message == WM_NOTIFY && lp) {
+        const auto& hdr = *reinterpret_cast<const NMHDR*>(lp);
+        if (hdr.code == NM_CUSTOMDRAW && !studio.theme_.contrast) {
+            const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+            if (hdr.idFrom >= 340 && hdr.idFrom <= 342) {
+                const auto res = draw_themed_trackbar_cd(draw, studio.theme_, studio.dpi_, studio.theme_.card_bg, &studio.ui_painter_);
+                if (res != CDRF_DODEFAULT) return res;
+            }
+            return SendMessageW(studio.window_, message, wp, lp);
+        }
+    }
+    if (message == WM_HSCROLL && lp) {
+        const auto slider = reinterpret_cast<HWND>(lp);
+        constexpr std::array<Control, 3> targets{Gap, Margin, Radius};
+        for (size_t i = 0; i < studio.sliders_.size(); ++i) {
+            if (studio.sliders_[i] != slider) continue;
+            const int value = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0));
+            SetDlgItemInt(window, targets[i], static_cast<UINT>(std::max(0, value)), FALSE);
+            return 0;
+        }
+    }
+    if (message == WM_LBUTTONDOWN) {
+        if (studio.hit_background_swatch({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) return 0;
+    }
+    if (message == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        if (const auto dc = BeginPaint(window, &ps)) {
+            studio.paint_inspector_bg(dc);
+            EndPaint(window, &ps);
+        }
+        return 0;
+    }
     if (message == WM_ERASEBKGND) {
-        RECT area{};
-        GetClientRect(window, &area);
-        FillRect(reinterpret_cast<HDC>(wp), &area, studio.panel_ ? studio.panel_ : GetSysColorBrush(COLOR_WINDOW));
+        studio.paint_inspector_bg(reinterpret_cast<HDC>(wp));
         return 1;
     }
     if (message == WM_VSCROLL && !lp) {

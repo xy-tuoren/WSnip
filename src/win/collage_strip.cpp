@@ -229,6 +229,18 @@ LRESULT CollageStudio::strip_message(HWND list, UINT message, WPARAM wp, LPARAM 
     case WM_SIZE: case WM_HSCROLL: case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: case LVM_SCROLL: case LVM_ENSUREVISIBLE:
         show_source_actions(-1);
         break;
+    case WM_NOTIFY:
+        if (lp && !theme_.contrast) {
+            const auto& hdr = *reinterpret_cast<const NMHDR*>(lp);
+            if (hdr.code == NM_CUSTOMDRAW && (hdr.hwndFrom == card_edit_ || hdr.hwndFrom == card_remove_)) {
+                const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+                if (draw.dwDrawStage == CDDS_PREPAINT &&
+                    draw_themed_button_cd(draw, font_, theme_, dpi_, theme_.card_bg, hdr.hwndFrom == card_edit_, false,
+                                          UiGlyph::None, &ui_painter_))
+                    return CDRF_SKIPDEFAULT;
+            }
+        }
+        break;
     case WM_COMMAND:
         if (HIWORD(wp) == BN_CLICKED && lp && card_index_ >= 0) {
             const auto button = reinterpret_cast<HWND>(lp);

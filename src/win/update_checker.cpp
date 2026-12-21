@@ -1,6 +1,7 @@
 #include "win/update_checker.hpp"
 
 #include "win/messages.hpp"
+#include "win/ui_theme.hpp"
 #include "wsnip_ids.h"
 
 #include <shellapi.h>
@@ -251,6 +252,7 @@ INT_PTR CALLBACK UpdateChecker::dialog_proc(HWND window, UINT message, WPARAM wp
         SetDlgItemTextW(window, IDC_UPDATE_ACTION, prefs.label(L"立即检查", L"Check now"));
         SetDlgItemTextW(window, IDC_UPDATE_OPEN, prefs.label(L"打开发布页", L"Open release page"));
         SetDlgItemTextW(window, IDCANCEL, prefs.label(L"关闭", L"Close"));
+        install_modern_dialog_theme(window, prefs.appearance, prefs.surface_style, IDC_UPDATE_INSTALL);
         state.render();
         return TRUE;
     }

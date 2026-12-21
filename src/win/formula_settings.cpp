@@ -1,6 +1,7 @@
 #include "win/formula_settings.hpp"
 
 #include "win/screen.hpp"
+#include "win/ui_theme.hpp"
 #include "wsnip_ids.h"
 
 namespace wsnip::win {
@@ -58,6 +59,7 @@ INT_PTR CALLBACK formula_settings_proc(HWND window, UINT message, WPARAM wp, LPA
         SendDlgItemMessageW(window, IDC_FORMULA_SETTINGS_ACCOUNT, EM_SETLIMITTEXT, formula_account_limit, 0);
         SendDlgItemMessageW(window, IDC_FORMULA_SETTINGS_KEY, EM_SETLIMITTEXT, formula_token_limit, 0);
         form.refresh(window);
+        install_modern_dialog_theme(window, prefs.appearance, prefs.surface_style, IDOK);
         return TRUE;
     }
     const auto* form = reinterpret_cast<const Form*>(GetWindowLongPtrW(window, DWLP_USER));

@@ -21,10 +21,6 @@ constexpr UINT export_done = WM_APP + 38;
 constexpr int button_base = 700;
 constexpr size_t edit_history_limit = 50;
 
-COLORREF rgb(D2D1_COLOR_F value) {
-    return RGB(static_cast<int>(255 * value.r + 0.5f), static_cast<int>(255 * value.g + 0.5f), static_cast<int>(255 * value.b + 0.5f));
-}
-
 std::wstring time_label(int64_t time) {
     wchar_t text[40]{};
     const auto tenths = time / (media_second / 10);
@@ -38,7 +34,7 @@ std::wstring time_label(int64_t time) {
 ClipEditor::ClipEditor(HWND host, std::filesystem::path source, RecordingFormat format, const Preferences& prefs,
                        std::filesystem::path staging, PinFrame pin_frame, Saved saved, Copied copied)
     : host_(host), source_(std::move(source)), staging_(std::move(staging)), format_(format), prefs_(prefs),
-      palette_(Palette::load(prefs.appearance)),
+      palette_(Palette::load(prefs.appearance)), theme_(UiTheme::load(prefs.appearance, prefs.surface_style)),
       pin_frame_(std::move(pin_frame)), saved_(std::move(saved)), copied_(std::move(copied)) {}
 
 ClipEditor::~ClipEditor() {
@@ -78,10 +74,13 @@ bool ClipEditor::open() {
     window_ = CreateWindowExW(0, editor_class, caption, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         center.x - w / 2, center.y - h / 2, w, h, nullptr, nullptr, cls.hInstance, this);
     if (!window_) return false;
-    background_ = CreateSolidBrush(rgb(palette_.panel));
+    apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
+    background_ = CreateSolidBrush(to_colorref(theme_.canvas_bg));
     viewport_ = CreateWindowExW(0, viewport_class, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
         0, 0, 1, 1, window_, nullptr, cls.hInstance, this);
     if (!background_ || !viewport_ || !controls()) return false;
+    for (auto id : {OutputFormat, GifQuality, Speed})
+        install_modern_combo_subclass(controls_[id], prefs_.appearance, prefs_.surface_style, false);
     font_ = CreateFontW(-dip(13, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                         DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     if (font_) for (const auto control : controls_) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
@@ -202,7 +201,11 @@ void ClipEditor::layout() {
 
 void ClipEditor::paint_timeline(Painter& pen) {
     if (timeline_.empty()) return;
-    pen.round(timeline_, 4 * dpi_ / 96.0f, palette_.hover);
+    const float scale = dpi_ / 96.0f;
+    const float cr = 7.0f * scale;
+    const D2D1_COLOR_F track_bg = theme_.contrast ? theme_.card_bg : (theme_.dark ? color(0xff0b0d11) : color(0xffe5eaf2));
+    pen.round(timeline_, cr, track_bg);
+    pen.round_border(timeline_, cr, theme_.border_hairline, std::max(1.0f, 1.0f * scale));
     if (!ready_) return;
     const auto& ranges = edit_timeline_.ranges();
     const auto source_duration = edit_timeline_.source_duration();
@@ -219,36 +222,46 @@ void ClipEditor::paint_timeline(Painter& pen) {
                 : static_cast<int64_t>(static_cast<long double>(source_duration) * (i + 1) / filmstrip_.size());
             const auto left = std::max(tile_start, range.start), right = std::min(tile_end, range.end);
             if (left >= right) continue;
-            const Rect slice{frame_x(offset + left - range.start), timeline_.top,
-                             frame_x(offset + right - range.start), timeline_.bottom};
+            const Rect slice{frame_x(offset + left - range.start), timeline_.top + dip(2, dpi_),
+                             frame_x(offset + right - range.start), timeline_.bottom - dip(2, dpi_)};
             if (slice.empty()) continue;
             const auto size = filmstrip_[i]->GetPixelSize();
             const auto dest = box(aspect_fit_rect(slice, {static_cast<int>(size.width), static_cast<int>(size.height)}));
-            pen.target().DrawBitmap(filmstrip_[i].Get(), &dest, clip == selected_ ? 1.0f : 0.64f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            pen.target().DrawBitmap(filmstrip_[i].Get(), &dest, clip == selected_ ? 1.0f : 0.56f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         }
         if (clip > 0) {
             const auto x = frame_x(offset);
-            pen.line({x, timeline_.top}, {x, timeline_.bottom}, palette_.edge, static_cast<float>(dip(2, dpi_)));
+            pen.line({x, timeline_.top}, {x, timeline_.bottom}, theme_.border_strong, static_cast<float>(dip(2, dpi_)));
         }
         offset += range.duration();
     }
     const auto selected = edit_timeline_.edited_range(selected_);
     const auto start = frame_x(selected.start), end = frame_x(selected.end);
-    const auto r = std::max(2, dip(5, dpi_));
-    pen.border({start, timeline_.top, end, timeline_.bottom}, palette_.blue, static_cast<float>(dip(2, dpi_)));
+    const auto r = std::max(3, dip(5, dpi_));
+    pen.round_border({start, timeline_.top, end, timeline_.bottom}, 5.0f * scale, theme_.accent, std::max(2.0f, 2.0f * scale));
     for (auto x : {start, end}) {
-        pen.round({x - r, timeline_.top, x + r, timeline_.bottom}, 3.0f, palette_.blue);
-        pen.line({x, timeline_.top + dip(9, dpi_)}, {x, timeline_.bottom - dip(9, dpi_)}, palette_.on_blue, 1.0f);
+        pen.round({x - r, timeline_.top, x + r, timeline_.bottom}, 4.5f * scale, theme_.accent);
+        pen.line({x, timeline_.top + dip(9, dpi_)}, {x, timeline_.bottom - dip(9, dpi_)}, theme_.on_accent, std::max(1.2f, 1.3f * scale));
     }
     const int x = frame_x(playhead_);
-    pen.line({x, timeline_.top - dip(3, dpi_)}, {x, timeline_.bottom + dip(3, dpi_)}, palette_.ink, 2.0f);
+    pen.line({x, timeline_.top - dip(3, dpi_)}, {x, timeline_.bottom + dip(3, dpi_)}, theme_.ink_primary, std::max(2.0f, 2.0f * scale));
+    pen.circle({x, timeline_.top - dip(3, dpi_)}, 3.5f * scale, theme_.accent);
 }
 
 void ClipEditor::paint() {
     if (!surface_.open(graphics_, window_, {}, false)) return;
     Painter pen(*surface_.target.Get(), graphics_);
+    const float scale = dpi_ / 96.0f;
     pen.target().BeginDraw();
-    pen.target().Clear(palette_.panel);
+    pen.target().Clear(theme_.canvas_bg);
+    if (!timeline_.empty() && !theme_.contrast) {
+        const auto size = pen.target().GetPixelSize();
+        const int edge = dip(10, dpi_);
+        const int footer_line_y = static_cast<int>(size.height) - dip(47, dpi_);
+        if (footer_line_y > timeline_.bottom) {
+            pen.line({edge, footer_line_y}, {static_cast<int>(size.width) - edge, footer_line_y}, theme_.divider, 1.0f * scale);
+        }
+    }
     paint_timeline(pen);
     if (FAILED(pen.target().EndDraw())) {
         for (auto& tile : filmstrip_) tile.Reset();
@@ -686,10 +699,45 @@ LRESULT ClipEditor::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CTLCOLORSTATIC: {
         const auto dc = reinterpret_cast<HDC>(wp);
-        SetBkColor(dc, rgb(palette_.panel));
-        SetTextColor(dc, rgb(palette_.ink));
+        SetBkColor(dc, to_colorref(theme_.canvas_bg));
+        SetTextColor(dc, to_colorref(theme_.ink_primary));
         return reinterpret_cast<LRESULT>(background_);
     }
+    case WM_NOTIFY:
+        if (lp && !theme_.contrast) {
+            const auto& hdr = *reinterpret_cast<const NMHDR*>(lp);
+            if (hdr.code == NM_CUSTOMDRAW) {
+                const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+                if (hdr.hwndFrom == controls_[Start] || hdr.hwndFrom == controls_[End] || hdr.hwndFrom == controls_[Seek]) {
+                    const auto res = draw_themed_trackbar_cd(draw, theme_, dpi_, theme_.canvas_bg, &ui_painter_);
+                    if (res != CDRF_DODEFAULT) return res;
+                } else if (draw.dwDrawStage == CDDS_PREPAINT) {
+                    const auto cid = static_cast<Control>(hdr.idFrom - button_base);
+                    const bool primary = cid == CopyClip || cid == CropApply;
+                    UiGlyph glyph = UiGlyph::None;
+                    switch (cid) {
+                    case Play: glyph = playing_ ? UiGlyph::Pause : UiGlyph::Play; break;
+                    case StepBack: glyph = UiGlyph::StepBack; break;
+                    case StepForward: glyph = UiGlyph::StepForward; break;
+                    case Undo: glyph = UiGlyph::Undo; break;
+                    case Redo: glyph = UiGlyph::Redo; break;
+                    case Split: glyph = UiGlyph::Split; break;
+                    case Delete: glyph = UiGlyph::Trash; break;
+                    case Crop: glyph = UiGlyph::Crop; break;
+                    case Snapshot: glyph = UiGlyph::Camera; break;
+                    case Mute: glyph = export_options_.mute_audio ? UiGlyph::VolumeOff : UiGlyph::VolumeOn; break;
+                    case Reset: case CropReset: glyph = UiGlyph::Reset; break;
+                    case Save: glyph = UiGlyph::Save; break;
+                    case CopyClip: glyph = UiGlyph::Copy; break;
+                    case CropApply: glyph = UiGlyph::Check; break;
+                    default: break;
+                    }
+                    if (draw_themed_button_cd(draw, font_, theme_, dpi_, theme_.canvas_bg, primary, false, glyph, &ui_painter_))
+                        return CDRF_SKIPDEFAULT;
+                }
+            }
+        }
+        break;
     case WM_GETMINMAXINFO: {
         auto& limit = *reinterpret_cast<MINMAXINFO*>(lp);
         limit.ptMinTrackSize = {dip(480, dpi_), dip(360, dpi_)};

@@ -1,6 +1,7 @@
 #include "win/ocr_service_settings.hpp"
 
 #include "win/screen.hpp"
+#include "win/ui_theme.hpp"
 #include "wsnip_ids.h"
 
 #include <array>
@@ -82,6 +83,7 @@ void init_form(HWND window, const Form& form) {
         }
     }
     form.show_saved_state(window, loaded);
+    install_modern_dialog_theme(window, form.prefs.appearance, form.prefs.surface_style, IDOK);
 }
 
 bool save_form(HWND dialog, const Form& form) {

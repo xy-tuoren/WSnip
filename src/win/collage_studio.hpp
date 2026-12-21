@@ -5,6 +5,7 @@
 #include "win/collage_viewer.hpp"
 #include "win/overlay.hpp"
 #include "win/preferences.hpp"
+#include "win/ui_theme.hpp"
 
 #include <commctrl.h>
 #include <thread>
@@ -55,6 +56,9 @@ private:
     void paint_canvas();
     void populate_sources(int selected);
     void update_controls();
+    void sync_sliders();
+    void paint_inspector_bg(HDC dc);
+    bool hit_background_swatch(POINT pt);
     void read_options(Control changed);
     void reset_style();
     bool setup_strip();
@@ -111,14 +115,20 @@ private:
     std::array<HWND, Last - Sources + 1> controls_{};
     std::array<HWND, Last - Sources + 1> labels_{};
     std::array<HWND, 4> headings_{};
+    std::array<HWND, 3> sliders_{}; // Gap, Margin, Radius fine trackbars synced with edit fields
+    Rect swatch_rect_{};
     HFONT font_{};
     HFONT heading_font_{};
     HIMAGELIST thumbnails_{};
     HBRUSH panel_{};
+    HBRUSH card_brush_{};
+    HBRUSH input_brush_{};
     int dpi_{96};
     int inspector_offset_{};
     int wheel_delta_{};
     Palette palette_{};
+    UiTheme theme_{};
+    mutable UiControlPainter ui_painter_;
     Graphics graphics_;
     WindowSurface surface_;
     CollageViewer viewer_;

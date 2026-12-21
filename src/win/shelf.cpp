@@ -248,9 +248,42 @@ LRESULT Shelf::custom_draw_list(NMLVCUSTOMDRAW& draw) {
         if (idx < 0 || !ListView_GetItemRect(list_, idx, &rc, LVIR_BOUNDS)) return CDRF_DODEFAULT;
         const bool selected = ListView_GetItemState(list_, idx, LVIS_SELECTED) != 0;
         const auto order_it = std::ranges::find(selection_order_, static_cast<size_t>(idx));
+        const float scale = dpi_ / 96.0f;
+        if (!theme.contrast && graphics_.d2d) {
+            if (!button_target_) {
+                const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+                graphics_.d2d->CreateDCRenderTarget(&props, &button_target_);
+            }
+            if (button_target_ && SUCCEEDED(button_target_->BindDC(draw.nmcd.hdc, &rc))) {
+                const float w = static_cast<float>(rc.right - rc.left);
+                const float h = static_cast<float>(rc.bottom - rc.top);
+                button_target_->BeginDraw();
+                button_target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                Painter pen(*button_target_.Get(), graphics_);
+                const float cr = 8.0f * scale;
+                const D2D1_RECT_F border_r = D2D1::RectF(1.0f, 1.0f, w - 1.0f, h - 1.0f);
+                button_target_->DrawRoundedRectangle(D2D1::RoundedRect(border_r, cr, cr),
+                    pen.brush(selected ? theme.accent : theme.border_strong),
+                    std::max(1.0f, (selected ? 2.0f : 1.0f) * scale));
+                if (order_it != selection_order_.end() && selection_order_.size() >= 2) {
+                    const int num = static_cast<int>(order_it - selection_order_.begin()) + 1;
+                    const float d = 18.0f * scale;
+                    const float r = d * 0.5f;
+                    const float cx = w - 4.0f * scale - r;
+                    const float cy = 4.0f * scale + r;
+                    button_target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), pen.brush(theme.accent));
+                    pen.centered({static_cast<int>(cx - r), static_cast<int>(cy - r),
+                                  static_cast<int>(cx + r), static_cast<int>(cy + r)},
+                                 std::to_wstring(num), 10.5f * scale, theme.on_accent, true);
+                }
+                if (FAILED(button_target_->EndDraw())) button_target_.Reset();
+                return CDRF_DODEFAULT;
+            }
+        }
         const int radius = units(7);
         const int border_w = selected ? std::max(2, units(2)) : 1;
-        const COLORREF stroke = to_colorref(selected ? theme.accent : theme.border_hairline);
+        const COLORREF stroke = to_colorref(selected ? theme.accent : theme.ink_muted);
         const HPEN pen = CreatePen(PS_SOLID, border_w, stroke);
         const HBRUSH hollow = static_cast<HBRUSH>(GetStockObject(HOLLOW_BRUSH));
         if (pen && hollow) {
@@ -260,30 +293,6 @@ LRESULT Shelf::custom_draw_list(NMLVCUSTOMDRAW& draw) {
             SelectObject(draw.nmcd.hdc, old_brush);
             SelectObject(draw.nmcd.hdc, old_pen);
             DeleteObject(pen);
-        }
-        if (order_it != selection_order_.end() && selection_order_.size() >= 2) {
-            const int num = static_cast<int>(order_it - selection_order_.begin()) + 1;
-            const int d = units(18);
-            const RECT badge{rc.right - d - units(4), rc.top + units(4), rc.right - units(4), rc.top + units(4) + d};
-            const HBRUSH fill = CreateSolidBrush(to_colorref(theme.accent));
-            const HPEN bp = CreatePen(PS_SOLID, 1, to_colorref(theme.accent));
-            if (fill && bp) {
-                const auto old_b = SelectObject(draw.nmcd.hdc, fill);
-                const auto old_p = SelectObject(draw.nmcd.hdc, bp);
-                Ellipse(draw.nmcd.hdc, badge.left, badge.top, badge.right, badge.bottom);
-                SelectObject(draw.nmcd.hdc, old_p);
-                SelectObject(draw.nmcd.hdc, old_b);
-                DeleteObject(bp);
-                DeleteObject(fill);
-                const auto label = std::to_wstring(num);
-                const int old_mode = SetBkMode(draw.nmcd.hdc, TRANSPARENT);
-                const COLORREF old_txt = SetTextColor(draw.nmcd.hdc, to_colorref(theme.on_accent));
-                RECT txt_rc = badge;
-                DrawTextW(draw.nmcd.hdc, label.c_str(), static_cast<int>(label.size()), &txt_rc,
-                          DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                SetTextColor(draw.nmcd.hdc, old_txt);
-                SetBkMode(draw.nmcd.hdc, old_mode);
-            }
         }
         return CDRF_DODEFAULT;
     }

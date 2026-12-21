@@ -3,6 +3,7 @@
 #include "win/graphics.hpp"
 
 #include <commctrl.h>
+#include <span>
 #include <string_view>
 
 namespace wsnip::win {
@@ -17,6 +18,47 @@ enum class SurfaceRole {
     Window,           // Settings, OCR, Translate, Preview, Collage
     FloatingPanel,    // Shelf, QuickPreview, PinTools, SelectionBar, Toast
     OverlayBar,       // Frozen capture overlay toolbars & floating panels
+};
+
+enum class UiGlyph {
+    None,
+    Pin,
+    PinFilled,
+    Sun,
+    Moon,
+    History,
+    Book,
+    Swap,
+    Play,
+    Pause,
+    StepBack,
+    StepForward,
+    Undo,
+    Redo,
+    Split,
+    Trash,
+    Crop,
+    Camera,
+    Copy,
+    Save,
+    Settings,
+    Sparkle,
+    Reset,
+    Refresh,
+    VolumeOn,
+    VolumeOff,
+    Plus,
+    Minus,
+    ArrowUp,
+    ArrowDown,
+    Check,
+    Close,
+    Sliders,
+    Keyboard,
+    ScanText,
+    Cloud,
+    Folder,
+    Edit,
 };
 
 bool system_transparency_enabled();
@@ -58,6 +100,27 @@ struct UiTheme {
     static UiTheme load(Appearance appearance, SurfaceStyle style = SurfaceStyle::Classic);
 };
 
+// Lightweight on-demand Direct2D-on-HDC painter owned per window/dialog (zero global/idle footprint).
+class UiControlPainter {
+public:
+    UiControlPainter() = default;
+    ~UiControlPainter() { reset(); }
+    UiControlPainter(const UiControlPainter&) = delete;
+    UiControlPainter& operator=(const UiControlPainter&) = delete;
+
+    void reset();
+    ID2D1DCRenderTarget* begin(HDC dc, RECT bounds, ID2D1Factory* external_factory = nullptr);
+    ID2D1SolidColorBrush* brush(D2D1_COLOR_F fill);
+    ID2D1StrokeStyle* round_stroke();
+    void end();
+
+private:
+    ComPtr<ID2D1Factory> owned_factory_;
+    ComPtr<ID2D1DCRenderTarget> target_;
+    ComPtr<ID2D1SolidColorBrush> brush_;
+    ComPtr<ID2D1StrokeStyle> round_stroke_;
+};
+
 // Apply Windows 11 native DWM chrome (dark title bar, rounded corners, optional Mica/Acrylic backdrop).
 void apply_window_chrome(HWND window, Appearance appearance, SurfaceStyle style, SurfaceRole role, bool small_corners = false);
 
@@ -68,11 +131,41 @@ void paint_surface_card(Painter& pen, Rect bounds, float radius, const UiTheme& 
 void paint_toggle_switch(Painter& pen, Rect bounds, bool on, bool hovered, bool focused, const UiTheme& theme, float scale);
 void paint_badge_pill(Painter& pen, Rect bounds, std::wstring_view text, float font_size, const UiTheme& theme, bool accented, float scale);
 
+// Minimalist Direct2D vector icons (SF Symbols / MSnip stroke weight & geometry).
+void draw_ui_glyph(ID2D1RenderTarget& target, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* stroke,
+                   UiGlyph glyph, D2D1_RECT_F box, D2D1_COLOR_F color, float stroke_width);
+
 COLORREF to_colorref(D2D1_COLOR_F value);
 
-// Shared Win11 rounded pill button / checkbox renderer for NM_CUSTOMDRAW (CDDS_PREPAINT).
-// Returns false in High Contrast or for unsupported button types so Windows draws natively.
+// Shared antialiased Direct2D-backed Win11 control renderers (preserve native HWND, MSAA, keyboard & High Contrast).
 bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& theme, int dpi,
-                           D2D1_COLOR_F surface_bg, bool primary = false, bool active = false);
+                           D2D1_COLOR_F surface_bg, bool primary = false, bool active = false,
+                           UiGlyph glyph = UiGlyph::None, UiControlPainter* painter = nullptr,
+                           bool segmented_item = false);
+
+LRESULT draw_themed_trackbar_cd(const NMCUSTOMDRAW& draw, const UiTheme& theme, int dpi,
+                                D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr);
+
+void draw_themed_combo(HWND control, HDC dc, HFONT font, const UiTheme& theme, int dpi,
+                       D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr);
+
+void draw_themed_edit_frame(HWND control, const UiTheme& theme, int dpi,
+                            D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr);
+
+void draw_themed_tab_strip(HWND control, HDC dc, HFONT font, const UiTheme& theme, int dpi,
+                           D2D1_COLOR_F surface_bg, std::span<const UiGlyph> glyphs = {},
+                           UiControlPainter* painter = nullptr);
+
+void draw_themed_card(HDC dc, RECT bounds, float radius_dip, const UiTheme& theme, int dpi,
+                      D2D1_COLOR_F outer_bg, UiControlPainter* painter = nullptr, bool draw_shadow = true);
+
+void draw_themed_segmented_track(HDC dc, RECT bounds, float radius_dip, const UiTheme& theme, int dpi,
+                                 D2D1_COLOR_F outer_bg, UiControlPainter* painter = nullptr);
+
+// Subclass individual ComboBox / Edit controls or entire Win32 DialogBox windows with modern Win11 styling.
+void install_modern_combo_subclass(HWND combo, Appearance appearance, SurfaceStyle style, bool on_card = false);
+void install_modern_edit_subclass(HWND edit, Appearance appearance, SurfaceStyle style, bool on_card = false);
+void update_modern_control_theme(HWND control, Appearance appearance, SurfaceStyle style, bool on_card = false);
+void install_modern_dialog_theme(HWND dialog, Appearance appearance, SurfaceStyle style, int primary_button_id = IDOK);
 
 } // namespace wsnip::win

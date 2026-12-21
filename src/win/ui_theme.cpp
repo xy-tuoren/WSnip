@@ -5,6 +5,7 @@
 #include <cwchar>
 #include <dwmapi.h>
 #include <iterator>
+#include <vector>
 
 namespace wsnip::win {
 namespace {
@@ -19,6 +20,10 @@ constexpr DWORD dwm_backdrop_main_window = 2;      // Mica
 constexpr DWORD dwm_backdrop_transient_window = 3; // Desktop Acrylic
 constexpr DWORD dwm_backdrop_tabbed_window = 4;    // Mica Alt
 
+constexpr UINT_PTR modern_control_subclass_id = 0x57535549u; // 'WSUI'
+constexpr UINT_PTR modern_dialog_subclass_id = 0x5753444Cu;  // 'WSDL'
+constexpr UINT modern_theme_sync_msg = WM_APP + 0x170;
+
 D2D1_COLOR_F blend(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
     return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
 }
@@ -28,21 +33,70 @@ D2D1_COLOR_F with_alpha(D2D1_COLOR_F c, float alpha) {
     return c;
 }
 
+D2D1_COLOR_F composite_over(D2D1_COLOR_F fg, D2D1_COLOR_F bg) {
+    const float a = std::clamp(fg.a, 0.0f, 1.0f);
+    return {
+        fg.r * a + bg.r * (1.0f - a),
+        fg.g * a + bg.g * (1.0f - a),
+        fg.b * a + bg.b * (1.0f - a),
+        1.0f,
+    };
+}
+
 D2D1_COLOR_F sys_d2d_color(int index) {
     const auto value = GetSysColor(index);
     return D2D1::ColorF(GetRValue(value) / 255.0f, GetGValue(value) / 255.0f, GetBValue(value) / 255.0f);
 }
 
-ComPtr<ID2D1LinearGradientBrush> vertical_gradient(ID2D1RenderTarget& target, Rect bounds, D2D1_COLOR_F top, D2D1_COLOR_F bottom) {
+ComPtr<ID2D1LinearGradientBrush> vertical_gradient(ID2D1RenderTarget& target, D2D1_RECT_F bounds, D2D1_COLOR_F top, D2D1_COLOR_F bottom) {
     D2D1_GRADIENT_STOP stops[2]{{0.0f, top}, {1.0f, bottom}};
     ComPtr<ID2D1GradientStopCollection> collection;
     if (FAILED(target.CreateGradientStopCollection(stops, 2, &collection))) return {};
     ComPtr<ID2D1LinearGradientBrush> brush;
     const auto props = D2D1::LinearGradientBrushProperties(
-        D2D1::Point2F(static_cast<float>(bounds.left), static_cast<float>(bounds.top)),
-        D2D1::Point2F(static_cast<float>(bounds.left), static_cast<float>(bounds.bottom)));
+        D2D1::Point2F(bounds.left, bounds.top),
+        D2D1::Point2F(bounds.left, bounds.bottom));
     if (FAILED(target.CreateLinearGradientBrush(props, collection.Get(), &brush))) return {};
     return brush;
+}
+
+ComPtr<ID2D1LinearGradientBrush> vertical_gradient(ID2D1RenderTarget& target, Rect bounds, D2D1_COLOR_F top, D2D1_COLOR_F bottom) {
+    return vertical_gradient(target, box(bounds), top, bottom);
+}
+
+bool class_is(HWND control, const wchar_t* type) {
+    wchar_t name[40]{};
+    GetClassNameW(control, name, static_cast<int>(std::size(name)));
+    return _wcsicmp(name, type) == 0;
+}
+
+bool focus_visible(HWND control) {
+    return GetFocus() == control && !(SendMessageW(control, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+}
+
+void draw_top_specular(ID2D1RenderTarget& target, ID2D1SolidColorBrush* brush, D2D1_RECT_F rect_f,
+                       float radius, D2D1_COLOR_F spec_color, float scale) {
+    const float h = rect_f.bottom - rect_f.top;
+    if (h <= 4.0f || !brush) return;
+    const float clip_h = std::min(std::max(3.0f * scale, radius * 0.75f), h * 0.42f);
+    target.PushAxisAlignedClip(D2D1::RectF(rect_f.left, rect_f.top, rect_f.right, rect_f.top + clip_h),
+                               D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    const D2D1_RECT_F inner = D2D1::RectF(rect_f.left + 0.75f, rect_f.top + 0.75f,
+                                          rect_f.right - 0.75f, rect_f.bottom - 0.75f);
+    const float ir = std::max(1.0f, radius - 0.75f);
+    brush->SetColor(spec_color);
+    target.DrawRoundedRectangle(D2D1::RoundedRect(inner, ir, ir), brush, std::max(1.0f, 1.0f * scale));
+    target.PopAxisAlignedClip();
+}
+
+void draw_focus_outline(ID2D1RenderTarget& target, ID2D1SolidColorBrush* brush, D2D1_RECT_F rect_f,
+                        float radius, const UiTheme& theme, float scale) {
+    if (!brush) return;
+    const D2D1_RECT_F ring = D2D1::RectF(rect_f.left + 1.0f, rect_f.top + 1.0f,
+                                         rect_f.right - 1.0f, rect_f.bottom - 1.0f);
+    brush->SetColor(with_alpha(theme.accent, 0.85f));
+    target.DrawRoundedRectangle(D2D1::RoundedRect(ring, std::max(1.0f, radius - 0.5f), std::max(1.0f, radius - 0.5f)),
+                                brush, std::max(1.5f, 1.5f * scale));
 }
 } // namespace
 
@@ -117,15 +171,15 @@ UiTheme UiTheme::load(Appearance appearance, SurfaceStyle style) {
         t.seg_active_bg = color(0xff313846);
         t.switch_off_bg = color(0xff2c323d);
         t.input_bg = color(0xff13161b);
-        t.porcelain_top = t.surface == SurfaceStyle::Classic ? color(0xff252932)
-                        : t.surface == SurfaceStyle::Frosted ? color(0xeb242934) : color(0xd9222836);
-        t.porcelain_bottom = t.surface == SurfaceStyle::Classic ? color(0xff1a1d25)
-                           : t.surface == SurfaceStyle::Frosted ? color(0xeb1a1e28) : color(0xd9171c27);
-        t.porcelain_specular = t.surface == SurfaceStyle::Glass ? color(0x3dffffff) : color(0x24ffffff);
+        t.porcelain_top = t.surface == SurfaceStyle::Classic ? color(0xff272c36)
+                        : t.surface == SurfaceStyle::Frosted ? color(0xeb262b36) : color(0xd9242a38);
+        t.porcelain_bottom = t.surface == SurfaceStyle::Classic ? color(0xff1c2028)
+                           : t.surface == SurfaceStyle::Frosted ? color(0xeb1b1f29) : color(0xd9181d28);
+        t.porcelain_specular = t.surface == SurfaceStyle::Glass ? color(0x3dffffff) : color(0x20ffffff);
         t.hover_fill = color(0x1affffff);
         t.active_soft_fill = color(0x334790ff);
-        t.border_hairline = t.surface == SurfaceStyle::Glass ? color(0x38ffffff) : color(0x1cffffff);
-        t.border_strong = t.surface == SurfaceStyle::Glass ? color(0x4cffffff) : color(0x2bffffff);
+        t.border_hairline = t.surface == SurfaceStyle::Glass ? color(0x34ffffff) : color(0x18ffffff);
+        t.border_strong = t.surface == SurfaceStyle::Glass ? color(0x46ffffff) : color(0x28ffffff);
         t.divider = color(0x14ffffff);
         t.ink_primary = color(0xfff2f5fa);
         t.ink_secondary = color(0xffa3afc2);
@@ -138,27 +192,27 @@ UiTheme UiTheme::load(Appearance appearance, SurfaceStyle style) {
         t.warning = color(0xfff59e0b);
         t.danger = color(0xfff87171);
     } else {
-        t.canvas_bg = color(0xfff5f6f9);
+        t.canvas_bg = color(0xfff3f5f9);
         t.bar_bg = t.surface == SurfaceStyle::Classic ? color(0xfffafbfd)
                  : t.surface == SurfaceStyle::Frosted ? color(0xeaf8fafd) : color(0xdbf6f9ff);
         t.card_bg = t.surface == SurfaceStyle::Classic ? color(0xffffffff)
                   : t.surface == SurfaceStyle::Frosted ? color(0xebffffff) : color(0xdcffffff);
         t.control_bg = color(0xfffbfcfe);
         t.control_hover = color(0xffeff2f8);
-        t.seg_track_bg = color(0xffeef1f6);
+        t.seg_track_bg = color(0xffe9edf4);
         t.seg_active_bg = color(0xffffffff);
-        t.switch_off_bg = color(0xffd8dee7);
+        t.switch_off_bg = color(0xffd4dbe5);
         t.input_bg = color(0xffffffff);
         t.porcelain_top = t.surface == SurfaceStyle::Classic ? color(0xffffffff)
                         : t.surface == SurfaceStyle::Frosted ? color(0xf0ffffff) : color(0xe2ffffff);
-        t.porcelain_bottom = t.surface == SurfaceStyle::Classic ? color(0xfff4f7fa)
+        t.porcelain_bottom = t.surface == SurfaceStyle::Classic ? color(0xfff4f7fb)
                            : t.surface == SurfaceStyle::Frosted ? color(0xecf2f6fb) : color(0xdcf0f5fc);
         t.porcelain_specular = color(0xf2ffffff);
-        t.hover_fill = color(0x120f1c38);
+        t.hover_fill = color(0x100f1c38);
         t.active_soft_fill = color(0x210c6ef3);
-        t.border_hairline = color(0x1c141f33);
-        t.border_strong = color(0x2b141f38);
-        t.divider = color(0x120f1a2e);
+        t.border_hairline = color(0x180f1a2e);
+        t.border_strong = color(0x280f1a2e);
+        t.divider = color(0x110f1a2e);
         t.ink_primary = color(0xff141923);
         t.ink_secondary = color(0xff515b6d);
         t.ink_muted = color(0xff798395);
@@ -171,6 +225,62 @@ UiTheme UiTheme::load(Appearance appearance, SurfaceStyle style) {
         t.danger = color(0xffdc2626);
     }
     return t;
+}
+
+void UiControlPainter::reset() {
+    round_stroke_.Reset();
+    brush_.Reset();
+    target_.Reset();
+    owned_factory_.Reset();
+}
+
+ID2D1DCRenderTarget* UiControlPainter::begin(HDC dc, RECT bounds, ID2D1Factory* external_factory) {
+    if (!dc || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return nullptr;
+    ID2D1Factory* factory = external_factory;
+    if (!factory) {
+        if (!owned_factory_) {
+            if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, owned_factory_.GetAddressOf()))) return nullptr;
+        }
+        factory = owned_factory_.Get();
+    }
+    if (!target_) {
+        const auto props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+            96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+        if (FAILED(factory->CreateDCRenderTarget(&props, &target_))) return nullptr;
+        target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    }
+    if (!round_stroke_) {
+        D2D1_STROKE_STYLE_PROPERTIES stroke_props = D2D1::StrokeStyleProperties(
+            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+        factory->CreateStrokeStyle(&stroke_props, nullptr, 0, &round_stroke_);
+    }
+    if (FAILED(target_->BindDC(dc, &bounds))) {
+        brush_.Reset();
+        target_.Reset();
+        return nullptr;
+    }
+    target_->BeginDraw();
+    target_->SetTransform(D2D1::Matrix3x2F::Identity());
+    return target_.Get();
+}
+
+ID2D1SolidColorBrush* UiControlPainter::brush(D2D1_COLOR_F fill) {
+    if (!target_) return nullptr;
+    if (!brush_) target_->CreateSolidColorBrush(fill, &brush_);
+    else brush_->SetColor(fill);
+    return brush_.Get();
+}
+
+ID2D1StrokeStyle* UiControlPainter::round_stroke() { return round_stroke_.Get(); }
+
+void UiControlPainter::end() {
+    if (!target_) return;
+    if (target_->EndDraw() == D2DERR_RECREATE_TARGET) {
+        brush_.Reset();
+        target_.Reset();
+    }
 }
 
 void apply_window_chrome(HWND window, Appearance appearance, SurfaceStyle style, SurfaceRole role, bool small_corners) {
@@ -210,7 +320,6 @@ void paint_porcelain_panel(Painter& pen, Rect bounds, float radius, const UiThem
     const float cr = std::min(radius, std::min(bounds.width(), bounds.height()) * 0.5f);
 
     if (draw_shadow && !theme.contrast) {
-        // Layered soft contact + ambient shadow matching MSnip's floating bar elevation.
         const float outer_alpha = theme.dark ? 0.24f : 0.10f;
         const float inner_alpha = theme.dark ? 0.34f : 0.16f;
         pen.round(bounds.inflated(std::max(1, static_cast<int>(std::lround(2.0f * scale)))).offset(0, std::max(1, static_cast<int>(std::lround(3.0f * scale)))),
@@ -234,16 +343,7 @@ void paint_porcelain_panel(Painter& pen, Rect bounds, float radius, const UiThem
         target.FillRoundedRectangle(rounded, pen.brush(theme.card_bg));
     }
 
-    // Top 1px specular inner bevel highlight clipped to upper band.
-    const float clip_h = std::min(std::max(3.0f * scale, cr * 0.75f), bounds.height() * 0.42f);
-    target.PushAxisAlignedClip(D2D1::RectF(rect_f.left, rect_f.top, rect_f.right, rect_f.top + clip_h),
-                               D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    const D2D1_RECT_F spec_rect = D2D1::RectF(rect_f.left + 0.75f, rect_f.top + 0.75f, rect_f.right - 0.75f, rect_f.bottom - 0.75f);
-    target.DrawRoundedRectangle(D2D1::RoundedRect(spec_rect, std::max(1.0f, cr - 0.75f), std::max(1.0f, cr - 0.75f)),
-                                pen.brush(theme.porcelain_specular), std::max(1.0f, 1.0f * scale));
-    target.PopAxisAlignedClip();
-
-    // Crisp outer hairline stroke.
+    draw_top_specular(target, pen.brush(theme.porcelain_specular), rect_f, cr, theme.porcelain_specular, scale);
     target.DrawRoundedRectangle(rounded, pen.brush(theme.border_strong), std::max(1.0f, 1.0f * scale));
 }
 
@@ -275,16 +375,9 @@ void paint_primary_cta(Painter& pen, Rect bounds, float radius, const UiTheme& t
         target.FillRoundedRectangle(rounded, pen.brush(top));
     }
 
-    // Subtle top specular highlight on primary CTA.
-    const float top_clip = std::max(2.5f * scale, bounds.height() * 0.38f);
-    target.PushAxisAlignedClip(D2D1::RectF(r.left, r.top, r.right, r.top + top_clip), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    const D2D1_RECT_F inner = D2D1::RectF(r.left + 0.75f, r.top + 0.75f, r.right - 0.75f, r.bottom - 0.75f);
-    target.DrawRoundedRectangle(D2D1::RoundedRect(inner, std::max(1.0f, cr - 0.75f), std::max(1.0f, cr - 0.75f)),
-                                pen.brush(with_alpha(color(0xffffffff), pressed ? 0.10f : (hovered ? 0.30f : 0.24f))),
-                                std::max(1.0f, 1.0f * scale));
-    target.PopAxisAlignedClip();
+    draw_top_specular(target, pen.brush(color(0xffffffff)), r, cr,
+                      with_alpha(color(0xffffffff), pressed ? 0.10f : (hovered ? 0.30f : 0.24f)), scale);
 
-    // Crisp outer dark hairline.
     const D2D1_RECT_F edge = D2D1::RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f);
     target.DrawRoundedRectangle(D2D1::RoundedRect(edge, std::max(1.0f, cr - 0.5f), std::max(1.0f, cr - 0.5f)),
                                 pen.brush(with_alpha(color(0xff000000), theme.dark ? 0.34f : 0.14f)),
@@ -294,8 +387,13 @@ void paint_primary_cta(Painter& pen, Rect bounds, float radius, const UiTheme& t
 void paint_surface_card(Painter& pen, Rect bounds, float radius, const UiTheme& theme, float scale) {
     if (bounds.empty()) return;
     auto& target = pen.target();
-    const D2D1_RECT_F r = D2D1::RectF(bounds.left + 0.5f, bounds.top + 0.5f, bounds.right - 0.5f, bounds.bottom - 0.5f);
     const float cr = std::min(radius, std::min(bounds.width(), bounds.height()) * 0.5f);
+    if (!theme.contrast && !theme.dark) {
+        const D2D1_RECT_F shadow = D2D1::RectF(bounds.left + 0.5f, bounds.top + 1.5f * scale,
+                                               bounds.right - 0.5f, bounds.bottom + 1.5f * scale);
+        target.FillRoundedRectangle(D2D1::RoundedRect(shadow, cr, cr), pen.brush(color(0x0d0f1a2e)));
+    }
+    const D2D1_RECT_F r = D2D1::RectF(bounds.left + 0.5f, bounds.top + 0.5f, bounds.right - 0.5f, bounds.bottom - 0.5f);
     const auto rounded = D2D1::RoundedRect(r, cr, cr);
     target.FillRoundedRectangle(rounded, pen.brush(theme.card_bg));
     target.DrawRoundedRectangle(rounded, pen.brush(theme.contrast ? theme.border_strong : theme.border_hairline),
@@ -314,14 +412,14 @@ void paint_toggle_switch(Painter& pen, Rect bounds, bool on, bool hovered, bool 
     target.FillRoundedRectangle(rounded, pen.brush(fill));
     target.DrawRoundedRectangle(rounded, pen.brush(stroke), std::max(1.0f, (focused ? 1.5f : 1.0f) * scale));
 
-    const float pad = 3.0f * scale;
+    const float pad = std::max(2.0f, 2.5f * scale);
     const float diameter = std::max(4.0f, (track.bottom - track.top) - pad * 2.0f);
     const float knob_r = diameter * 0.5f;
     const float cx = on ? (track.right - pad - knob_r) : (track.left + pad + knob_r);
     const float cy = (track.top + track.bottom) * 0.5f;
     if (!theme.contrast) {
         target.FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 0.8f * scale), knob_r, knob_r),
-                           pen.brush(color(0x40000000)));
+                           pen.brush(color(0x3a000000)));
     }
     target.FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), knob_r, knob_r),
                        pen.brush(theme.contrast ? (on ? theme.on_accent : theme.ink_primary) : color(0xffffffff)));
@@ -335,13 +433,270 @@ void paint_badge_pill(Painter& pen, Rect bounds, std::wstring_view text, float f
     pen.centered(bounds, text, font_size, accented ? theme.accent : theme.ink_secondary, true);
 }
 
+void draw_ui_glyph(ID2D1RenderTarget& target, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* stroke,
+                   UiGlyph glyph, D2D1_RECT_F b, D2D1_COLOR_F ink, float sw) {
+    if (glyph == UiGlyph::None || !brush) return;
+    const float w = b.right - b.left, h = b.bottom - b.top;
+    if (w <= 2.0f || h <= 2.0f) return;
+    const float cx = (b.left + b.right) * 0.5f;
+    const float cy = (b.top + b.bottom) * 0.5f;
+    const float u = std::min(w, h);
+    const auto pt = [&](float nx, float ny) {
+        return D2D1::Point2F(cx + (nx - 0.5f) * u, cy + (ny - 0.5f) * u);
+    };
+    brush->SetColor(ink);
+
+    switch (glyph) {
+    case UiGlyph::Pin:
+    case UiGlyph::PinFilled: {
+        const auto head = D2D1::RectF(pt(0.28f, 0.14f).x, pt(0.28f, 0.14f).y, pt(0.72f, 0.42f).x, pt(0.72f, 0.42f).y);
+        if (glyph == UiGlyph::PinFilled) target.FillRoundedRectangle(D2D1::RoundedRect(head, u * 0.10f, u * 0.10f), brush);
+        else target.DrawRoundedRectangle(D2D1::RoundedRect(head, u * 0.10f, u * 0.10f), brush, sw, stroke);
+        target.DrawLine(pt(0.22f, 0.56f), pt(0.78f, 0.56f), brush, sw, stroke);
+        target.DrawLine(pt(0.50f, 0.42f), pt(0.50f, 0.88f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Sun: {
+        target.DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), u * 0.21f, u * 0.21f), brush, sw);
+        for (int i = 0; i < 8; ++i) {
+            const float a = static_cast<float>(i) * 0.78539816f;
+            const float ca = std::cos(a), sa = std::sin(a);
+            target.DrawLine(D2D1::Point2F(cx + ca * u * 0.33f, cy + sa * u * 0.33f),
+                            D2D1::Point2F(cx + ca * u * 0.44f, cy + sa * u * 0.44f), brush, sw, stroke);
+        }
+        break;
+    }
+    case UiGlyph::Moon: {
+        target.DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), u * 0.32f, u * 0.32f), brush, sw);
+        target.FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + u * 0.10f, cy - u * 0.08f), u * 0.14f, u * 0.14f), brush);
+        break;
+    }
+    case UiGlyph::History: {
+        target.DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), u * 0.36f, u * 0.36f), brush, sw);
+        target.DrawLine(pt(0.50f, 0.28f), pt(0.50f, 0.52f), brush, sw, stroke);
+        target.DrawLine(pt(0.50f, 0.52f), pt(0.68f, 0.62f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Book: {
+        const auto r = D2D1::RectF(pt(0.18f, 0.16f).x, pt(0.18f, 0.16f).y, pt(0.82f, 0.84f).x, pt(0.82f, 0.84f).y);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(r, u * 0.10f, u * 0.10f), brush, sw, stroke);
+        target.DrawLine(pt(0.36f, 0.18f), pt(0.36f, 0.82f), brush, sw * 0.9f, stroke);
+        target.DrawLine(pt(0.48f, 0.38f), pt(0.70f, 0.38f), brush, sw * 0.9f, stroke);
+        target.DrawLine(pt(0.48f, 0.56f), pt(0.66f, 0.56f), brush, sw * 0.9f, stroke);
+        break;
+    }
+    case UiGlyph::Swap: {
+        target.DrawLine(pt(0.18f, 0.34f), pt(0.82f, 0.34f), brush, sw, stroke);
+        target.DrawLine(pt(0.64f, 0.18f), pt(0.82f, 0.34f), brush, sw, stroke);
+        target.DrawLine(pt(0.64f, 0.50f), pt(0.82f, 0.34f), brush, sw, stroke);
+        target.DrawLine(pt(0.82f, 0.66f), pt(0.18f, 0.66f), brush, sw, stroke);
+        target.DrawLine(pt(0.36f, 0.50f), pt(0.18f, 0.66f), brush, sw, stroke);
+        target.DrawLine(pt(0.36f, 0.82f), pt(0.18f, 0.66f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Play: {
+        target.DrawLine(pt(0.30f, 0.20f), pt(0.78f, 0.50f), brush, sw * 1.15f, stroke);
+        target.DrawLine(pt(0.78f, 0.50f), pt(0.30f, 0.80f), brush, sw * 1.15f, stroke);
+        target.DrawLine(pt(0.30f, 0.80f), pt(0.30f, 0.20f), brush, sw * 1.15f, stroke);
+        break;
+    }
+    case UiGlyph::Pause: {
+        target.DrawLine(pt(0.35f, 0.20f), pt(0.35f, 0.80f), brush, sw * 1.4f, stroke);
+        target.DrawLine(pt(0.65f, 0.20f), pt(0.65f, 0.80f), brush, sw * 1.4f, stroke);
+        break;
+    }
+    case UiGlyph::StepBack: {
+        target.DrawLine(pt(0.24f, 0.22f), pt(0.24f, 0.78f), brush, sw, stroke);
+        target.DrawLine(pt(0.74f, 0.22f), pt(0.38f, 0.50f), brush, sw, stroke);
+        target.DrawLine(pt(0.38f, 0.50f), pt(0.74f, 0.78f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::StepForward: {
+        target.DrawLine(pt(0.76f, 0.22f), pt(0.76f, 0.78f), brush, sw, stroke);
+        target.DrawLine(pt(0.26f, 0.22f), pt(0.62f, 0.50f), brush, sw, stroke);
+        target.DrawLine(pt(0.62f, 0.50f), pt(0.26f, 0.78f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Undo: {
+        target.DrawLine(pt(0.34f, 0.24f), pt(0.18f, 0.40f), brush, sw, stroke);
+        target.DrawLine(pt(0.18f, 0.40f), pt(0.34f, 0.56f), brush, sw, stroke);
+        target.DrawLine(pt(0.20f, 0.40f), pt(0.66f, 0.40f), brush, sw, stroke);
+        target.DrawLine(pt(0.66f, 0.40f), pt(0.78f, 0.52f), brush, sw, stroke);
+        target.DrawLine(pt(0.78f, 0.52f), pt(0.78f, 0.66f), brush, sw, stroke);
+        target.DrawLine(pt(0.78f, 0.66f), pt(0.64f, 0.76f), brush, sw, stroke);
+        target.DrawLine(pt(0.64f, 0.76f), pt(0.38f, 0.76f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Redo: {
+        target.DrawLine(pt(0.66f, 0.24f), pt(0.82f, 0.40f), brush, sw, stroke);
+        target.DrawLine(pt(0.82f, 0.40f), pt(0.66f, 0.56f), brush, sw, stroke);
+        target.DrawLine(pt(0.80f, 0.40f), pt(0.34f, 0.40f), brush, sw, stroke);
+        target.DrawLine(pt(0.34f, 0.40f), pt(0.22f, 0.52f), brush, sw, stroke);
+        target.DrawLine(pt(0.22f, 0.52f), pt(0.22f, 0.66f), brush, sw, stroke);
+        target.DrawLine(pt(0.22f, 0.66f), pt(0.36f, 0.76f), brush, sw, stroke);
+        target.DrawLine(pt(0.36f, 0.76f), pt(0.62f, 0.76f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Split: {
+        target.DrawLine(pt(0.50f, 0.14f), pt(0.50f, 0.86f), brush, sw, stroke);
+        target.DrawLine(pt(0.16f, 0.30f), pt(0.34f, 0.50f), brush, sw, stroke);
+        target.DrawLine(pt(0.34f, 0.50f), pt(0.16f, 0.70f), brush, sw, stroke);
+        target.DrawLine(pt(0.84f, 0.30f), pt(0.66f, 0.50f), brush, sw, stroke);
+        target.DrawLine(pt(0.66f, 0.50f), pt(0.84f, 0.70f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Trash: {
+        target.DrawLine(pt(0.20f, 0.28f), pt(0.80f, 0.28f), brush, sw, stroke);
+        target.DrawLine(pt(0.38f, 0.18f), pt(0.62f, 0.18f), brush, sw, stroke);
+        target.DrawLine(pt(0.28f, 0.28f), pt(0.32f, 0.82f), brush, sw, stroke);
+        target.DrawLine(pt(0.32f, 0.82f), pt(0.68f, 0.82f), brush, sw, stroke);
+        target.DrawLine(pt(0.68f, 0.82f), pt(0.72f, 0.28f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Crop: {
+        target.DrawLine(pt(0.30f, 0.16f), pt(0.30f, 0.70f), brush, sw, stroke);
+        target.DrawLine(pt(0.30f, 0.70f), pt(0.84f, 0.70f), brush, sw, stroke);
+        target.DrawLine(pt(0.16f, 0.30f), pt(0.70f, 0.30f), brush, sw, stroke);
+        target.DrawLine(pt(0.70f, 0.30f), pt(0.70f, 0.84f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Camera: {
+        const auto body = D2D1::RectF(pt(0.14f, 0.28f).x, pt(0.14f, 0.28f).y, pt(0.86f, 0.80f).x, pt(0.86f, 0.80f).y);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(body, u * 0.12f, u * 0.12f), brush, sw, stroke);
+        target.DrawEllipse(D2D1::Ellipse(pt(0.50f, 0.54f), u * 0.14f, u * 0.14f), brush, sw);
+        target.DrawLine(pt(0.36f, 0.28f), pt(0.42f, 0.18f), brush, sw, stroke);
+        target.DrawLine(pt(0.42f, 0.18f), pt(0.58f, 0.18f), brush, sw, stroke);
+        target.DrawLine(pt(0.58f, 0.18f), pt(0.64f, 0.28f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Copy: {
+        const auto back = D2D1::RectF(pt(0.32f, 0.16f).x, pt(0.32f, 0.16f).y, pt(0.82f, 0.68f).x, pt(0.82f, 0.68f).y);
+        const auto front = D2D1::RectF(pt(0.18f, 0.32f).x, pt(0.18f, 0.32f).y, pt(0.68f, 0.84f).x, pt(0.68f, 0.84f).y);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(back, u * 0.08f, u * 0.08f), brush, sw, stroke);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(front, u * 0.08f, u * 0.08f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Save: {
+        const auto body = D2D1::RectF(pt(0.18f, 0.18f).x, pt(0.18f, 0.18f).y, pt(0.82f, 0.82f).x, pt(0.82f, 0.82f).y);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(body, u * 0.10f, u * 0.10f), brush, sw, stroke);
+        target.DrawLine(pt(0.50f, 0.28f), pt(0.50f, 0.66f), brush, sw, stroke);
+        target.DrawLine(pt(0.36f, 0.52f), pt(0.50f, 0.66f), brush, sw, stroke);
+        target.DrawLine(pt(0.64f, 0.52f), pt(0.50f, 0.66f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Settings:
+    case UiGlyph::Sliders: {
+        for (float row : {0.26f, 0.50f, 0.74f})
+            target.DrawLine(pt(0.16f, row), pt(0.84f, row), brush, sw, stroke);
+        target.FillEllipse(D2D1::Ellipse(pt(0.36f, 0.26f), u * 0.08f, u * 0.08f), brush);
+        target.FillEllipse(D2D1::Ellipse(pt(0.64f, 0.50f), u * 0.08f, u * 0.08f), brush);
+        target.FillEllipse(D2D1::Ellipse(pt(0.42f, 0.74f), u * 0.08f, u * 0.08f), brush);
+        break;
+    }
+    case UiGlyph::Keyboard: {
+        const auto kb = D2D1::RectF(pt(0.12f, 0.24f).x, pt(0.12f, 0.24f).y, pt(0.88f, 0.76f).x, pt(0.88f, 0.76f).y);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(kb, u * 0.10f, u * 0.10f), brush, sw, stroke);
+        for (float kx : {0.28f, 0.44f, 0.60f, 0.74f})
+            target.FillEllipse(D2D1::Ellipse(pt(kx, 0.42f), u * 0.04f, u * 0.04f), brush);
+        target.DrawLine(pt(0.32f, 0.62f), pt(0.68f, 0.62f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::ScanText: {
+        target.DrawLine(pt(0.16f, 0.34f), pt(0.16f, 0.18f), brush, sw, stroke);
+        target.DrawLine(pt(0.16f, 0.18f), pt(0.32f, 0.18f), brush, sw, stroke);
+        target.DrawLine(pt(0.84f, 0.34f), pt(0.84f, 0.18f), brush, sw, stroke);
+        target.DrawLine(pt(0.84f, 0.18f), pt(0.68f, 0.18f), brush, sw, stroke);
+        target.DrawLine(pt(0.16f, 0.66f), pt(0.16f, 0.82f), brush, sw, stroke);
+        target.DrawLine(pt(0.16f, 0.82f), pt(0.32f, 0.82f), brush, sw, stroke);
+        target.DrawLine(pt(0.84f, 0.66f), pt(0.84f, 0.82f), brush, sw, stroke);
+        target.DrawLine(pt(0.84f, 0.82f), pt(0.68f, 0.82f), brush, sw, stroke);
+        target.DrawLine(pt(0.30f, 0.42f), pt(0.70f, 0.42f), brush, sw, stroke);
+        target.DrawLine(pt(0.30f, 0.58f), pt(0.58f, 0.58f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Cloud:
+    case UiGlyph::Sparkle: {
+        target.DrawLine(pt(0.50f, 0.14f), pt(0.50f, 0.86f), brush, sw, stroke);
+        target.DrawLine(pt(0.14f, 0.50f), pt(0.86f, 0.50f), brush, sw, stroke);
+        target.DrawLine(pt(0.28f, 0.28f), pt(0.72f, 0.72f), brush, sw * 0.85f, stroke);
+        target.DrawLine(pt(0.72f, 0.28f), pt(0.28f, 0.72f), brush, sw * 0.85f, stroke);
+        break;
+    }
+    case UiGlyph::Reset:
+    case UiGlyph::Refresh: {
+        target.DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), u * 0.30f, u * 0.30f), brush, sw);
+        target.DrawLine(pt(0.68f, 0.18f), pt(0.80f, 0.34f), brush, sw, stroke);
+        target.DrawLine(pt(0.60f, 0.34f), pt(0.80f, 0.34f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::VolumeOn:
+    case UiGlyph::VolumeOff: {
+        target.DrawLine(pt(0.20f, 0.40f), pt(0.36f, 0.40f), brush, sw, stroke);
+        target.DrawLine(pt(0.36f, 0.40f), pt(0.56f, 0.24f), brush, sw, stroke);
+        target.DrawLine(pt(0.56f, 0.24f), pt(0.56f, 0.76f), brush, sw, stroke);
+        target.DrawLine(pt(0.56f, 0.76f), pt(0.36f, 0.60f), brush, sw, stroke);
+        target.DrawLine(pt(0.36f, 0.60f), pt(0.20f, 0.60f), brush, sw, stroke);
+        target.DrawLine(pt(0.20f, 0.60f), pt(0.20f, 0.40f), brush, sw, stroke);
+        if (glyph == UiGlyph::VolumeOn) {
+            target.DrawLine(pt(0.70f, 0.36f), pt(0.76f, 0.50f), brush, sw, stroke);
+            target.DrawLine(pt(0.76f, 0.50f), pt(0.70f, 0.64f), brush, sw, stroke);
+        } else {
+            target.DrawLine(pt(0.68f, 0.38f), pt(0.84f, 0.62f), brush, sw, stroke);
+            target.DrawLine(pt(0.84f, 0.38f), pt(0.68f, 0.62f), brush, sw, stroke);
+        }
+        break;
+    }
+    case UiGlyph::Plus:
+        target.DrawLine(pt(0.22f, 0.50f), pt(0.78f, 0.50f), brush, sw, stroke);
+        target.DrawLine(pt(0.50f, 0.22f), pt(0.50f, 0.78f), brush, sw, stroke);
+        break;
+    case UiGlyph::Minus:
+        target.DrawLine(pt(0.22f, 0.50f), pt(0.78f, 0.50f), brush, sw, stroke);
+        break;
+    case UiGlyph::ArrowUp:
+        target.DrawLine(pt(0.50f, 0.78f), pt(0.50f, 0.22f), brush, sw, stroke);
+        target.DrawLine(pt(0.28f, 0.44f), pt(0.50f, 0.22f), brush, sw, stroke);
+        target.DrawLine(pt(0.72f, 0.44f), pt(0.50f, 0.22f), brush, sw, stroke);
+        break;
+    case UiGlyph::ArrowDown:
+        target.DrawLine(pt(0.50f, 0.22f), pt(0.50f, 0.78f), brush, sw, stroke);
+        target.DrawLine(pt(0.28f, 0.56f), pt(0.50f, 0.78f), brush, sw, stroke);
+        target.DrawLine(pt(0.72f, 0.56f), pt(0.50f, 0.78f), brush, sw, stroke);
+        break;
+    case UiGlyph::Check:
+        target.DrawLine(pt(0.20f, 0.52f), pt(0.42f, 0.74f), brush, sw * 1.1f, stroke);
+        target.DrawLine(pt(0.42f, 0.74f), pt(0.82f, 0.28f), brush, sw * 1.1f, stroke);
+        break;
+    case UiGlyph::Close:
+        target.DrawLine(pt(0.24f, 0.24f), pt(0.76f, 0.76f), brush, sw, stroke);
+        target.DrawLine(pt(0.76f, 0.24f), pt(0.24f, 0.76f), brush, sw, stroke);
+        break;
+    case UiGlyph::Folder: {
+        const auto f = D2D1::RectF(pt(0.14f, 0.30f).x, pt(0.14f, 0.30f).y, pt(0.86f, 0.80f).x, pt(0.86f, 0.80f).y);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(f, u * 0.10f, u * 0.10f), brush, sw, stroke);
+        target.DrawLine(pt(0.16f, 0.30f), pt(0.22f, 0.20f), brush, sw, stroke);
+        target.DrawLine(pt(0.22f, 0.20f), pt(0.44f, 0.20f), brush, sw, stroke);
+        target.DrawLine(pt(0.44f, 0.20f), pt(0.50f, 0.30f), brush, sw, stroke);
+        break;
+    }
+    case UiGlyph::Edit:
+        target.DrawLine(pt(0.22f, 0.78f), pt(0.32f, 0.56f), brush, sw, stroke);
+        target.DrawLine(pt(0.32f, 0.56f), pt(0.68f, 0.20f), brush, sw, stroke);
+        target.DrawLine(pt(0.68f, 0.20f), pt(0.80f, 0.32f), brush, sw, stroke);
+        target.DrawLine(pt(0.80f, 0.32f), pt(0.44f, 0.68f), brush, sw, stroke);
+        target.DrawLine(pt(0.44f, 0.68f), pt(0.22f, 0.78f), brush, sw, stroke);
+        break;
+    case UiGlyph::None:
+        break;
+    }
+}
+
 bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& theme, int dpi,
-                           D2D1_COLOR_F surface_bg, bool primary, bool active) {
+                           D2D1_COLOR_F surface_bg, bool primary, bool active,
+                           UiGlyph glyph, UiControlPainter* painter, bool segmented_item) {
     if (theme.contrast) return false;
     const HWND control = draw.hdr.hwndFrom;
-    wchar_t cls[32]{};
-    GetClassNameW(control, cls, static_cast<int>(std::size(cls)));
-    if (_wcsicmp(cls, WC_BUTTONW) != 0) return false;
+    if (!class_is(control, WC_BUTTONW)) return false;
     const auto style = GetWindowLongPtrW(control, GWL_STYLE);
     const auto type = style & BS_TYPEMASK;
     const bool pushlike = (style & BS_PUSHLIKE) != 0;
@@ -351,12 +706,13 @@ bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& 
     if (!checkbox && !push) return false;
 
     const auto u = [dpi](int v) { return MulDiv(v, dpi, 96); };
+    const float scale = dpi / 96.0f;
     const bool disabled = (draw.uItemState & CDIS_DISABLED) != 0 || !IsWindowEnabled(control);
     const bool hot = !disabled && (draw.uItemState & CDIS_HOT) != 0;
     const bool pressed = !disabled && (draw.uItemState & CDIS_SELECTED) != 0;
     const bool checked = (type == BS_AUTOCHECKBOX || type == BS_CHECKBOX || type == BS_AUTORADIOBUTTON) &&
                          SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    const bool focused = GetFocus() == control && !(SendMessageW(control, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+    const bool focused = focus_visible(control);
     const bool is_active = !disabled && (active || (pushlike && checked));
     const bool is_primary = !disabled && primary;
 
@@ -364,73 +720,779 @@ bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& 
     GetWindowTextW(control, label, static_cast<int>(std::size(label)));
     RECT r{};
     GetClientRect(control, &r);
+    if (r.right <= r.left || r.bottom <= r.top) return true;
+
+    const D2D1_COLOR_F opaque_surface = composite_over(surface_bg, theme.canvas_bg);
+    const auto ink = disabled ? theme.ink_muted : theme.ink_primary;
+    const auto txt_color = checkbox ? ink
+                         : is_primary ? theme.on_accent
+                         : is_active ? theme.accent
+                         : (segmented_item && !hot ? theme.ink_secondary : ink);
 
     const int saved = SaveDC(draw.hdc);
     if (font) SelectObject(draw.hdc, font);
-    SelectObject(draw.hdc, GetStockObject(DC_BRUSH));
-    SelectObject(draw.hdc, GetStockObject(DC_PEN));
     SetBkMode(draw.hdc, TRANSPARENT);
+    SIZE text_extent{};
+    const int label_len = lstrlenW(label);
+    if (label_len > 0) GetTextExtentPoint32W(draw.hdc, label, label_len, &text_extent);
 
-    SetDCBrushColor(draw.hdc, to_colorref(surface_bg));
-    FillRect(draw.hdc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-
-    const auto round_box = [&](RECT box_r, int radius, D2D1_COLOR_F fill, D2D1_COLOR_F border) {
-        SetDCBrushColor(draw.hdc, to_colorref(fill));
-        SetDCPenColor(draw.hdc, to_colorref(border));
-        RoundRect(draw.hdc, box_r.left, box_r.top, box_r.right, box_r.bottom, radius * 2, radius * 2);
-    };
-
-    const auto ink = disabled ? theme.ink_muted : theme.ink_primary;
+    // Measure checkbox pill switch width dynamically so long English labels never clip.
+    int switch_w = u(28), switch_h = u(16), switch_gap = u(6);
     if (checkbox) {
-        const int sz = u(15);
-        const LONG top = (r.bottom - sz) / 2;
-        const RECT box_r{0, top, sz, top + sz};
-        round_box(box_r, u(4),
-                  checked ? (disabled ? theme.ink_muted : theme.accent)
-                          : (pressed || hot ? theme.control_hover : theme.input_bg),
-                  checked || hot || focused ? theme.accent : theme.border_strong);
-        if (checked) {
-            const POINT pts[]{{u(3), top + u(7)}, {u(6), top + u(11)}, {u(12), top + u(4)}};
-            const auto pen = CreatePen(PS_SOLID, std::max(1, u(2)), to_colorref(theme.on_accent));
-            if (pen) {
-                const auto old = SelectObject(draw.hdc, pen);
-                Polyline(draw.hdc, pts, 3);
-                SelectObject(draw.hdc, old);
-                DeleteObject(pen);
-            }
-        }
-        RECT txt = r;
-        txt.left = u(20);
-        SetTextColor(draw.hdc, to_colorref(ink));
-        DrawTextW(draw.hdc, label, -1, &txt, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-        if (focused) {
-            InflateRect(&txt, 0, -u(2));
-            DrawFocusRect(draw.hdc, &txt);
-        }
-    } else {
-        const auto fill = is_primary ? (pressed ? theme.accent_bottom : theme.accent_top)
-                        : is_active ? theme.active_soft_fill
-                        : disabled ? surface_bg
-                        : pressed ? theme.active_soft_fill
-                        : hot ? theme.control_hover
-                        : theme.control_bg;
-        const auto border = focused || hot || is_active ? theme.accent
-                          : is_primary ? fill
-                          : theme.border_strong;
-        const auto txt_color = is_primary ? theme.on_accent
-                             : is_active ? theme.accent
-                             : ink;
-        round_box(r, u(6), fill, border);
-        SetTextColor(draw.hdc, to_colorref(txt_color));
-        DrawTextW(draw.hdc, label, -1, &r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-        if (focused) {
-            RECT focus_r = r;
-            InflateRect(&focus_r, -u(3), -u(3));
-            DrawFocusRect(draw.hdc, &focus_r);
+        const int spare = (r.right - r.left) - text_extent.cx;
+        if (spare < u(34)) {
+            switch_gap = u(4);
+            switch_w = std::clamp(spare - switch_gap - u(2), u(18), u(26));
+            switch_h = std::clamp(switch_w * 58 / 100, u(11), u(15));
         }
     }
+
+    // Decide whether a push button has room for a vector glyph beside its text.
+    const int glyph_sz = u(13);
+    const int glyph_gap = u(4);
+    const bool draw_glyph = !checkbox && glyph != UiGlyph::None &&
+        (label_len == 0 || (r.right - r.left) >= text_extent.cx + glyph_sz + glyph_gap + u(10));
+
+    UiControlPainter local_painter;
+    UiControlPainter& d2d = painter ? *painter : local_painter;
+    bool painted_d2d = false;
+
+    if (auto* target = d2d.begin(draw.hdc, r)) {
+        painted_d2d = true;
+        target->Clear(opaque_surface);
+        auto* br = d2d.brush(opaque_surface);
+
+        if (checkbox) {
+            const float top = ((r.bottom - r.top) - static_cast<float>(switch_h)) * 0.5f;
+            const D2D1_RECT_F track = D2D1::RectF(0.5f, top + 0.5f, static_cast<float>(switch_w) - 0.5f,
+                                                  top + static_cast<float>(switch_h) - 0.5f);
+            const float radius = (track.bottom - track.top) * 0.5f;
+            const auto rounded = D2D1::RoundedRect(track, radius, radius);
+            const D2D1_COLOR_F track_fill = checked
+                ? (disabled ? theme.ink_muted : (pressed ? theme.accent_bottom : (hot ? blend(theme.accent, color(0xffffffff), 0.10f) : theme.accent)))
+                : (disabled ? theme.divider : (pressed || hot ? blend(theme.switch_off_bg, theme.ink_secondary, 0.18f) : theme.switch_off_bg));
+            br->SetColor(track_fill);
+            target->FillRoundedRectangle(rounded, br);
+            const D2D1_COLOR_F track_border = (focused || (hot && !disabled)) ? theme.accent
+                                            : checked ? with_alpha(theme.accent, 0.9f) : theme.border_strong;
+            br->SetColor(track_border);
+            target->DrawRoundedRectangle(rounded, br, std::max(1.0f, (focused ? 1.5f : 0.9f) * scale));
+
+            const float pad = std::max(1.8f, 2.2f * scale);
+            const float knob_r = std::max(2.5f, (track.bottom - track.top) * 0.5f - pad);
+            const float cx = checked ? (track.right - pad - knob_r) : (track.left + pad + knob_r);
+            const float cy = (track.top + track.bottom) * 0.5f;
+            br->SetColor(color(0x36000000));
+            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 0.7f * scale), knob_r, knob_r), br);
+            br->SetColor(disabled ? with_alpha(color(0xffffffff), 0.72f) : color(0xffffffff));
+            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), knob_r, knob_r), br);
+        } else {
+            const float inset = segmented_item ? std::max(1.0f, 1.5f * scale) : 0.5f;
+            const D2D1_RECT_F box_f = D2D1::RectF(inset, inset,
+                                                  static_cast<float>(r.right - r.left) - inset,
+                                                  static_cast<float>(r.bottom - r.top) - inset);
+            const float radius = std::min((segmented_item ? 6.0f : 6.5f) * scale,
+                                          std::min(box_f.right - box_f.left, box_f.bottom - box_f.top) * 0.48f);
+            const auto rounded = D2D1::RoundedRect(box_f, radius, radius);
+
+            if (is_primary) {
+                D2D1_COLOR_F top_c = theme.accent_top;
+                D2D1_COLOR_F bot_c = theme.accent_bottom;
+                if (pressed) {
+                    top_c = blend(theme.accent_bottom, color(0xff000000), 0.10f);
+                    bot_c = blend(theme.accent_top, color(0xff000000), 0.08f);
+                } else if (hot) {
+                    top_c = blend(theme.accent_top, color(0xffffffff), 0.08f);
+                    bot_c = blend(theme.accent_bottom, color(0xffffffff), 0.05f);
+                }
+                if (const auto grad = vertical_gradient(*target, box_f, top_c, bot_c))
+                    target->FillRoundedRectangle(rounded, grad.Get());
+                else {
+                    br->SetColor(top_c);
+                    target->FillRoundedRectangle(rounded, br);
+                }
+                draw_top_specular(*target, br, box_f, radius,
+                                  with_alpha(color(0xffffffff), pressed ? 0.10f : (hot ? 0.30f : 0.22f)), scale);
+                br->SetColor(focused ? color(0xffffffff) : with_alpha(color(0xff000000), theme.dark ? 0.34f : 0.14f));
+                target->DrawRoundedRectangle(rounded, br, std::max(0.85f, (focused ? 1.5f : 0.85f) * scale));
+            } else if (segmented_item) {
+                if (is_active) {
+                    if (!theme.dark) {
+                        const D2D1_RECT_F sh = D2D1::RectF(box_f.left, box_f.top + 1.0f * scale,
+                                                           box_f.right, box_f.bottom + 1.0f * scale);
+                        br->SetColor(color(0x160f1a2e));
+                        target->FillRoundedRectangle(D2D1::RoundedRect(sh, radius, radius), br);
+                    }
+                    br->SetColor(theme.seg_active_bg);
+                    target->FillRoundedRectangle(rounded, br);
+                    draw_top_specular(*target, br, box_f, radius, theme.porcelain_specular, scale);
+                    br->SetColor(focused ? theme.accent : theme.border_strong);
+                    target->DrawRoundedRectangle(rounded, br, std::max(1.0f, 1.0f * scale));
+                } else if (hot || pressed) {
+                    br->SetColor(pressed ? theme.active_soft_fill : theme.hover_fill);
+                    target->FillRoundedRectangle(rounded, br);
+                }
+                if (focused && !is_active) draw_focus_outline(*target, br, box_f, radius, theme, scale);
+            } else {
+                if (is_active) {
+                    br->SetColor(theme.active_soft_fill);
+                    target->FillRoundedRectangle(rounded, br);
+                    br->SetColor(theme.accent);
+                    target->DrawRoundedRectangle(rounded, br, std::max(1.0f, 1.15f * scale));
+                } else if (disabled) {
+                    br->SetColor(with_alpha(theme.control_bg, 0.55f));
+                    target->FillRoundedRectangle(rounded, br);
+                    br->SetColor(theme.border_hairline);
+                    target->DrawRoundedRectangle(rounded, br, std::max(0.85f, 0.85f * scale));
+                } else {
+                    if (!theme.dark && !pressed) {
+                        const D2D1_RECT_F sh = D2D1::RectF(box_f.left, box_f.top + 0.9f * scale,
+                                                           box_f.right, box_f.bottom + 0.9f * scale);
+                        br->SetColor(color(0x0f0f1a2e));
+                        target->FillRoundedRectangle(D2D1::RoundedRect(sh, radius, radius), br);
+                    }
+                    const D2D1_COLOR_F top_c = pressed ? theme.active_soft_fill
+                                             : hot ? theme.control_hover
+                                             : (theme.dark ? theme.control_bg : theme.porcelain_top);
+                    const D2D1_COLOR_F bot_c = pressed ? theme.active_soft_fill
+                                             : hot ? theme.control_hover
+                                             : (theme.dark ? blend(theme.control_bg, color(0xff000000), 0.08f) : theme.porcelain_bottom);
+                    if (const auto grad = vertical_gradient(*target, box_f, top_c, bot_c))
+                        target->FillRoundedRectangle(rounded, grad.Get());
+                    else {
+                        br->SetColor(top_c);
+                        target->FillRoundedRectangle(rounded, br);
+                    }
+                    if (!pressed) draw_top_specular(*target, br, box_f, radius, theme.porcelain_specular, scale);
+                    br->SetColor((focused || hot) ? theme.accent : theme.border_strong);
+                    target->DrawRoundedRectangle(rounded, br, std::max(1.0f, 1.0f * scale));
+                }
+                if (focused && !is_primary) draw_focus_outline(*target, br, box_f, radius, theme, scale);
+            }
+
+            if (draw_glyph) {
+                const float total_w = static_cast<float>(glyph_sz + (label_len > 0 ? glyph_gap + text_extent.cx : 0));
+                const float gx = ((r.right - r.left) - total_w) * 0.5f;
+                const float gy = ((r.bottom - r.top) - static_cast<float>(glyph_sz)) * 0.5f;
+                draw_ui_glyph(*target, br, d2d.round_stroke(), glyph,
+                              D2D1::RectF(gx, gy, gx + static_cast<float>(glyph_sz), gy + static_cast<float>(glyph_sz)),
+                              txt_color, std::max(1.3f, 1.35f * scale));
+            }
+        }
+        d2d.end();
+    }
+
+    if (!painted_d2d) {
+        // Fallback to clean GDI painting if Direct2D DC binding isn't available.
+        SelectObject(draw.hdc, GetStockObject(DC_BRUSH));
+        SelectObject(draw.hdc, GetStockObject(DC_PEN));
+        SetDCBrushColor(draw.hdc, to_colorref(opaque_surface));
+        FillRect(draw.hdc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        if (checkbox) {
+            const LONG top = (r.bottom - switch_h) / 2;
+            const RECT tr{0, top, switch_w, top + switch_h};
+            SetDCBrushColor(draw.hdc, to_colorref(checked ? theme.accent : theme.switch_off_bg));
+            SetDCPenColor(draw.hdc, to_colorref(checked || focused ? theme.accent : composite_over(theme.border_strong, opaque_surface)));
+            RoundRect(draw.hdc, tr.left, tr.top, tr.right, tr.bottom, switch_h, switch_h);
+            const int d = std::max(4, switch_h - u(4));
+            const int kx = checked ? (tr.right - u(2) - d) : (tr.left + u(2));
+            const int ky = top + (switch_h - d) / 2;
+            SetDCBrushColor(draw.hdc, RGB(255, 255, 255));
+            SetDCPenColor(draw.hdc, RGB(255, 255, 255));
+            Ellipse(draw.hdc, kx, ky, kx + d, ky + d);
+        } else {
+            const auto fill = is_primary ? (pressed ? theme.accent_bottom : theme.accent_top)
+                            : is_active ? composite_over(theme.active_soft_fill, opaque_surface)
+                            : disabled ? opaque_surface
+                            : hot ? theme.control_hover : theme.control_bg;
+            SetDCBrushColor(draw.hdc, to_colorref(fill));
+            SetDCPenColor(draw.hdc, to_colorref((focused || hot || is_active) ? theme.accent : composite_over(theme.border_strong, opaque_surface)));
+            RoundRect(draw.hdc, r.left, r.top, r.right, r.bottom, u(12), u(12));
+        }
+    }
+
+    // Crisp ClearType label text via GDI so font metrics match layout & tests identically.
+    SetTextColor(draw.hdc, to_colorref(txt_color));
+    if (checkbox) {
+        RECT txt = r;
+        txt.left = switch_w + switch_gap;
+        DrawTextW(draw.hdc, label, -1, &txt, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        if (focused) {
+            RECT focus_r = txt;
+            focus_r.left = std::max(r.left, focus_r.left - u(2));
+            focus_r.right = std::min(r.right, focus_r.left + text_extent.cx + u(4));
+            InflateRect(&focus_r, 0, -u(2));
+            DrawFocusRect(draw.hdc, &focus_r);
+        }
+    } else if (label_len > 0) {
+        RECT txt = r;
+        if (draw_glyph) {
+            const int total_w = glyph_sz + glyph_gap + text_extent.cx;
+            txt.left = ((r.right - r.left) - total_w) / 2 + glyph_sz + glyph_gap;
+            DrawTextW(draw.hdc, label, -1, &txt, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        } else {
+            DrawTextW(draw.hdc, label, -1, &txt, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        }
+    }
+
     RestoreDC(draw.hdc, saved);
     return true;
+}
+
+LRESULT draw_themed_trackbar_cd(const NMCUSTOMDRAW& draw, const UiTheme& theme, int dpi,
+                                D2D1_COLOR_F surface_bg, UiControlPainter* painter) {
+    if (theme.contrast) return CDRF_DODEFAULT;
+    const HWND control = draw.hdr.hwndFrom;
+    if (!class_is(control, TRACKBAR_CLASSW)) return CDRF_DODEFAULT;
+
+    if (draw.dwDrawStage == CDDS_PREPAINT) {
+        // Paint entire sleek MSnip-style fine slider in one crisp antialiased pass.
+        RECT client{}, channel{}, thumb{};
+        GetClientRect(control, &client);
+        SendMessageW(control, TBM_GETCHANNELRECT, 0, reinterpret_cast<LPARAM>(&channel));
+        SendMessageW(control, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
+        if (client.right <= client.left || client.bottom <= client.top) return CDRF_SKIPDEFAULT;
+
+        const float scale = dpi / 96.0f;
+        const bool disabled = !IsWindowEnabled(control);
+        const bool focused = focus_visible(control);
+        const D2D1_COLOR_F opaque_bg = composite_over(surface_bg, theme.canvas_bg);
+
+        const float track_h = std::max(3.5f, 4.0f * scale);
+        const float mid_y = (client.top + client.bottom) * 0.5f;
+        const float pad_x = std::max(7.0f, 8.0f * scale);
+        const float track_left = channel.right > channel.left ? static_cast<float>(channel.left) : pad_x;
+        const float track_right = std::max(track_left, channel.right > channel.left ? static_cast<float>(channel.right) : (client.right - pad_x));
+        const float thumb_cx = thumb.right > thumb.left
+            ? std::clamp((thumb.left + thumb.right) * 0.5f, track_left, track_right)
+            : track_left;
+
+        UiControlPainter local_painter;
+        UiControlPainter& d2d = painter ? *painter : local_painter;
+        if (auto* target = d2d.begin(draw.hdc, client)) {
+            target->Clear(opaque_bg);
+            auto* br = d2d.brush(opaque_bg);
+
+            const D2D1_RECT_F tr = D2D1::RectF(track_left, mid_y - track_h * 0.5f, track_right, mid_y + track_h * 0.5f);
+            const float tr_r = track_h * 0.5f;
+            br->SetColor(theme.dark ? color(0x28ffffff) : color(0x1f0f1a2e));
+            target->FillRoundedRectangle(D2D1::RoundedRect(tr, tr_r, tr_r), br);
+
+            if (thumb_cx > track_left + 1.0f) {
+                const D2D1_RECT_F filled = D2D1::RectF(track_left, tr.top, thumb_cx, tr.bottom);
+                br->SetColor(disabled ? theme.ink_muted : theme.accent);
+                target->FillRoundedRectangle(D2D1::RoundedRect(filled, tr_r, tr_r), br);
+            }
+
+            const float knob_r = std::max(5.0f, (focused ? 6.5f : 5.75f) * scale);
+            br->SetColor(color(0x42000000));
+            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_cx, mid_y + 1.0f * scale), knob_r, knob_r), br);
+            br->SetColor(disabled ? theme.control_bg : color(0xffffffff));
+            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_cx, mid_y), knob_r, knob_r), br);
+            br->SetColor(focused ? theme.accent : (theme.dark ? color(0x30ffffff) : color(0x33000000)));
+            target->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_cx, mid_y), knob_r, knob_r),
+                                br, std::max(0.85f, (focused ? 1.6f : 0.85f) * scale));
+            d2d.end();
+        }
+        return CDRF_SKIPDEFAULT;
+    }
+    return CDRF_DODEFAULT;
+}
+
+void draw_themed_combo(HWND control, HDC dc, HFONT font, const UiTheme& theme, int dpi,
+                       D2D1_COLOR_F surface_bg, UiControlPainter* painter) {
+    RECT r{};
+    GetClientRect(control, &r);
+    if (r.right <= r.left || r.bottom <= r.top) return;
+
+    const auto u = [dpi](int v) { return MulDiv(v, dpi, 96); };
+    const float scale = dpi / 96.0f;
+    const bool enabled = IsWindowEnabled(control) != FALSE;
+    const bool open = SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0) != 0;
+    const bool editable = (GetWindowLongPtrW(control, GWL_STYLE) & CBS_DROPDOWNLIST) == CBS_DROPDOWN;
+    const bool focused = GetFocus() == control || (editable && IsChild(control, GetFocus()));
+    const D2D1_COLOR_F opaque_bg = composite_over(surface_bg, theme.canvas_bg);
+
+    const int saved = SaveDC(dc);
+    if (editable) {
+        COMBOBOXINFO info{sizeof(info)};
+        if (GetComboBoxInfo(control, &info) && info.hwndItem && IsWindowVisible(info.hwndItem)) {
+            RECT edit_r{};
+            GetWindowRect(info.hwndItem, &edit_r);
+            MapWindowPoints(nullptr, control, reinterpret_cast<POINT*>(&edit_r), 2);
+            ExcludeClipRect(dc, edit_r.left, edit_r.top, edit_r.right, edit_r.bottom);
+        }
+    }
+
+    UiControlPainter local_painter;
+    UiControlPainter& d2d = painter ? *painter : local_painter;
+    bool painted_d2d = false;
+    if (auto* target = d2d.begin(dc, r)) {
+        painted_d2d = true;
+        target->Clear(opaque_bg);
+        auto* br = d2d.brush(opaque_bg);
+        const D2D1_RECT_F box_f = D2D1::RectF(0.5f, 0.5f, static_cast<float>(r.right) - 0.5f, static_cast<float>(r.bottom) - 0.5f);
+        const float radius = std::min(6.5f * scale, (box_f.bottom - box_f.top) * 0.45f);
+        const auto rounded = D2D1::RoundedRect(box_f, radius, radius);
+
+        const D2D1_COLOR_F fill = open ? composite_over(theme.active_soft_fill, theme.input_bg)
+                                : enabled ? theme.input_bg : with_alpha(theme.card_bg, 0.7f);
+        br->SetColor(fill);
+        target->FillRoundedRectangle(rounded, br);
+        br->SetColor(focused || open ? theme.accent : theme.border_strong);
+        target->DrawRoundedRectangle(rounded, br, std::max(1.0f, (focused ? 1.35f : 1.0f) * scale));
+
+        // Crisp antialiased chevron arrow.
+        const float cx = static_cast<float>(r.right) - 12.0f * scale;
+        const float cy = static_cast<float>(r.bottom) * 0.5f;
+        const float dx = 3.6f * scale, dy = 2.1f * scale;
+        br->SetColor(enabled ? theme.ink_secondary : theme.ink_muted);
+        target->DrawLine(D2D1::Point2F(cx - dx, cy - dy * 0.5f), D2D1::Point2F(cx, cy + dy),
+                         br, std::max(1.25f, 1.3f * scale), d2d.round_stroke());
+        target->DrawLine(D2D1::Point2F(cx, cy + dy), D2D1::Point2F(cx + dx, cy - dy * 0.5f),
+                         br, std::max(1.25f, 1.3f * scale), d2d.round_stroke());
+        d2d.end();
+    }
+
+    if (!painted_d2d) {
+        SelectObject(dc, GetStockObject(DC_BRUSH));
+        SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCBrushColor(dc, to_colorref(opaque_bg));
+        FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        SetDCBrushColor(dc, to_colorref(enabled ? theme.input_bg : opaque_bg));
+        SetDCPenColor(dc, to_colorref(focused ? theme.accent : composite_over(theme.border_strong, opaque_bg)));
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, u(12), u(12));
+    }
+
+    if (!editable) {
+        if (font) SelectObject(dc, font);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, to_colorref(enabled ? theme.ink_primary : theme.ink_muted));
+        wchar_t label[512]{};
+        GetWindowTextW(control, label, static_cast<int>(std::size(label)));
+        RECT txt = r;
+        txt.left += u(9);
+        txt.right -= u(24);
+        DrawTextW(dc, label, -1, &txt, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    RestoreDC(dc, saved);
+}
+
+void draw_themed_edit_frame(HWND control, const UiTheme& theme, int dpi,
+                            D2D1_COLOR_F surface_bg, UiControlPainter* painter) {
+    if (theme.contrast) return;
+    const auto dc = GetWindowDC(control);
+    if (!dc) return;
+
+    RECT frame{}, client{};
+    GetWindowRect(control, &frame);
+    GetClientRect(control, &client);
+    MapWindowPoints(control, nullptr, reinterpret_cast<POINT*>(&client), 2);
+    OffsetRect(&client, -frame.left, -frame.top);
+    OffsetRect(&frame, -frame.left, -frame.top);
+
+    const float scale = dpi / 96.0f;
+    const bool focused = GetFocus() == control;
+    const bool enabled = IsWindowEnabled(control) != FALSE;
+    const bool has_scroll = (GetWindowLongPtrW(control, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL)) != 0;
+    const D2D1_COLOR_F opaque_bg = composite_over(surface_bg, theme.canvas_bg);
+
+    const int saved = SaveDC(dc);
+    if (has_scroll) {
+        // Keep native scrollbars intact; only paint the outer border perimeter.
+        const int bw = std::max(1, static_cast<int>(std::min<LONG>({client.left, client.top, static_cast<LONG>(MulDiv(2, dpi, 96))})));
+        ExcludeClipRect(dc, frame.left + bw, frame.top + bw, frame.right - bw, frame.bottom - bw);
+    } else {
+        ExcludeClipRect(dc, client.left, client.top, client.right, client.bottom);
+    }
+
+    UiControlPainter local_painter;
+    UiControlPainter& d2d = painter ? *painter : local_painter;
+    bool painted_d2d = false;
+    if (auto* target = d2d.begin(dc, frame)) {
+        painted_d2d = true;
+        target->Clear(opaque_bg);
+        auto* br = d2d.brush(opaque_bg);
+        const D2D1_RECT_F box_f = D2D1::RectF(0.5f, 0.5f, static_cast<float>(frame.right) - 0.5f, static_cast<float>(frame.bottom) - 0.5f);
+        const float radius = has_scroll ? 3.0f * scale : std::min(6.0f * scale, (box_f.bottom - box_f.top) * 0.35f);
+        const auto rounded = D2D1::RoundedRect(box_f, radius, radius);
+        br->SetColor(enabled ? theme.input_bg : opaque_bg);
+        target->FillRoundedRectangle(rounded, br);
+        br->SetColor(focused ? theme.accent : theme.border_strong);
+        target->DrawRoundedRectangle(rounded, br, std::max(1.0f, (focused ? 1.5f : 1.0f) * scale));
+        d2d.end();
+    }
+
+    if (!painted_d2d) {
+        SelectObject(dc, GetStockObject(DC_BRUSH));
+        SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCBrushColor(dc, to_colorref(opaque_bg));
+        FillRect(dc, &frame, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        SetDCBrushColor(dc, to_colorref(theme.input_bg));
+        SetDCPenColor(dc, to_colorref(focused ? theme.accent : composite_over(theme.border_strong, opaque_bg)));
+        RoundRect(dc, frame.left, frame.top, frame.right, frame.bottom, MulDiv(10, dpi, 96), MulDiv(10, dpi, 96));
+    }
+
+    RestoreDC(dc, saved);
+    ReleaseDC(control, dc);
+}
+
+void draw_themed_tab_strip(HWND control, HDC dc, HFONT font, const UiTheme& theme, int dpi,
+                           D2D1_COLOR_F surface_bg, std::span<const UiGlyph> glyphs,
+                           UiControlPainter* painter) {
+    RECT area{};
+    GetClientRect(control, &area);
+    if (area.right <= area.left || area.bottom <= area.top) return;
+
+    const auto u = [dpi](int v) { return MulDiv(v, dpi, 96); };
+    const float scale = dpi / 96.0f;
+    const D2D1_COLOR_F opaque_bg = composite_over(surface_bg, theme.canvas_bg);
+    const int selected = TabCtrl_GetCurSel(control);
+    const int count = TabCtrl_GetItemCount(control);
+    const bool focused = focus_visible(control);
+
+    struct TabSlot {
+        RECT rect{};
+        std::wstring label;
+        UiGlyph glyph{UiGlyph::None};
+        bool active{};
+        int text_cx{};
+        bool show_glyph{};
+    };
+    std::vector<TabSlot> slots;
+    slots.reserve(static_cast<size_t>(std::max(0, count)));
+
+    const int saved = SaveDC(dc);
+    if (font) SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+
+    const RECT track{0, u(2), area.right, area.bottom - u(2)};
+    const int glyph_sz = u(13), glyph_gap = u(5);
+
+    for (int i = 0; i < count; ++i) {
+        RECT r{};
+        wchar_t label[80]{};
+        TCITEMW item{};
+        item.mask = TCIF_TEXT;
+        item.pszText = label;
+        item.cchTextMax = static_cast<int>(std::size(label));
+        if (!TabCtrl_GetItemRect(control, i, &r) || !TabCtrl_GetItem(control, i, &item)) continue;
+        r.top = track.top + u(3);
+        r.bottom = track.bottom - u(3);
+        TabSlot slot;
+        slot.rect = r;
+        slot.label = label;
+        slot.active = (i == selected);
+        if (static_cast<size_t>(i) < glyphs.size()) slot.glyph = glyphs[static_cast<size_t>(i)];
+        SIZE sz{};
+        GetTextExtentPoint32W(dc, slot.label.c_str(), static_cast<int>(slot.label.size()), &sz);
+        slot.text_cx = sz.cx;
+        slot.show_glyph = slot.glyph != UiGlyph::None && (r.right - r.left) >= sz.cx + glyph_sz + glyph_gap + u(16);
+        slots.push_back(std::move(slot));
+    }
+
+    UiControlPainter local_painter;
+    UiControlPainter& d2d = painter ? *painter : local_painter;
+    if (auto* target = d2d.begin(dc, area)) {
+        target->Clear(opaque_bg);
+        auto* br = d2d.brush(opaque_bg);
+
+        const D2D1_RECT_F track_f = D2D1::RectF(0.5f, static_cast<float>(track.top) + 0.5f,
+                                                static_cast<float>(track.right) - 0.5f, static_cast<float>(track.bottom) - 0.5f);
+        const float track_r = 9.0f * scale;
+        br->SetColor(theme.seg_track_bg);
+        target->FillRoundedRectangle(D2D1::RoundedRect(track_f, track_r, track_r), br);
+        br->SetColor(theme.border_hairline);
+        target->DrawRoundedRectangle(D2D1::RoundedRect(track_f, track_r, track_r), br, std::max(1.0f, 1.0f * scale));
+
+        for (const auto& slot : slots) {
+            if (slot.active) {
+                const D2D1_RECT_F pill = D2D1::RectF(
+                    static_cast<float>(slot.rect.left) + 3.0f * scale, static_cast<float>(slot.rect.top),
+                    static_cast<float>(slot.rect.right) - 3.0f * scale, static_cast<float>(slot.rect.bottom));
+                const float pill_r = 6.5f * scale;
+                if (!theme.dark) {
+                    const D2D1_RECT_F sh = D2D1::RectF(pill.left, pill.top + 1.0f * scale, pill.right, pill.bottom + 1.0f * scale);
+                    br->SetColor(color(0x160f1a2e));
+                    target->FillRoundedRectangle(D2D1::RoundedRect(sh, pill_r, pill_r), br);
+                }
+                br->SetColor(theme.seg_active_bg);
+                target->FillRoundedRectangle(D2D1::RoundedRect(pill, pill_r, pill_r), br);
+                draw_top_specular(*target, br, pill, pill_r, theme.porcelain_specular, scale);
+                br->SetColor(focused ? theme.accent : theme.border_strong);
+                target->DrawRoundedRectangle(D2D1::RoundedRect(pill, pill_r, pill_r), br, std::max(1.0f, 1.0f * scale));
+            }
+            if (slot.show_glyph) {
+                const float total_w = static_cast<float>(glyph_sz + glyph_gap + slot.text_cx);
+                const float gx = static_cast<float>(slot.rect.left) + ((slot.rect.right - slot.rect.left) - total_w) * 0.5f;
+                const float gy = static_cast<float>(slot.rect.top) + ((slot.rect.bottom - slot.rect.top) - static_cast<float>(glyph_sz)) * 0.5f;
+                draw_ui_glyph(*target, br, d2d.round_stroke(), slot.glyph,
+                              D2D1::RectF(gx, gy, gx + static_cast<float>(glyph_sz), gy + static_cast<float>(glyph_sz)),
+                              slot.active ? theme.accent : theme.ink_secondary, std::max(1.3f, 1.35f * scale));
+            }
+        }
+        d2d.end();
+    }
+
+    for (const auto& slot : slots) {
+        SetTextColor(dc, to_colorref(slot.active ? theme.accent : theme.ink_secondary));
+        RECT txt = slot.rect;
+        if (slot.show_glyph) {
+            const int total_w = glyph_sz + glyph_gap + slot.text_cx;
+            txt.left = slot.rect.left + ((slot.rect.right - slot.rect.left) - total_w) / 2 + glyph_sz + glyph_gap;
+            DrawTextW(dc, slot.label.c_str(), -1, &txt, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        } else {
+            DrawTextW(dc, slot.label.c_str(), -1, &txt, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        }
+    }
+
+    RestoreDC(dc, saved);
+}
+
+void draw_themed_card(HDC dc, RECT bounds, float radius_dip, const UiTheme& theme, int dpi,
+                      D2D1_COLOR_F outer_bg, UiControlPainter* painter, bool draw_shadow) {
+    if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
+    const float scale = dpi / 96.0f;
+    const float cr = std::min(radius_dip * scale, std::min(bounds.right - bounds.left, bounds.bottom - bounds.top) * 0.45f);
+    const D2D1_COLOR_F opaque_outer = composite_over(outer_bg, theme.canvas_bg);
+
+    UiControlPainter local_painter;
+    UiControlPainter& d2d = painter ? *painter : local_painter;
+    if (auto* target = d2d.begin(dc, bounds)) {
+        target->Clear(opaque_outer);
+        auto* br = d2d.brush(opaque_outer);
+        const float w = static_cast<float>(bounds.right - bounds.left);
+        const float h = static_cast<float>(bounds.bottom - bounds.top);
+        const float sh_pad = (draw_shadow && !theme.contrast && !theme.dark) ? std::max(1.0f, 1.5f * scale) : 0.0f;
+        if (sh_pad > 0.0f) {
+            const D2D1_RECT_F sh = D2D1::RectF(0.5f, sh_pad, w - 0.5f, h);
+            br->SetColor(color(0x0e0f1a2e));
+            target->FillRoundedRectangle(D2D1::RoundedRect(sh, cr, cr), br);
+        }
+        const D2D1_RECT_F r = D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f - sh_pad);
+        br->SetColor(theme.card_bg);
+        target->FillRoundedRectangle(D2D1::RoundedRect(r, cr, cr), br);
+        br->SetColor(theme.contrast ? theme.border_strong : theme.border_hairline);
+        target->DrawRoundedRectangle(D2D1::RoundedRect(r, cr, cr), br, std::max(1.0f, 1.0f * scale));
+        d2d.end();
+    }
+}
+
+void draw_themed_segmented_track(HDC dc, RECT bounds, float radius_dip, const UiTheme& theme, int dpi,
+                                 D2D1_COLOR_F outer_bg, UiControlPainter* painter) {
+    if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
+    const float scale = dpi / 96.0f;
+    const float cr = std::min(radius_dip * scale, std::min(bounds.right - bounds.left, bounds.bottom - bounds.top) * 0.48f);
+    const D2D1_COLOR_F opaque_outer = composite_over(outer_bg, theme.canvas_bg);
+
+    UiControlPainter local_painter;
+    UiControlPainter& d2d = painter ? *painter : local_painter;
+    if (auto* target = d2d.begin(dc, bounds)) {
+        target->Clear(opaque_outer);
+        auto* br = d2d.brush(opaque_outer);
+        const D2D1_RECT_F r = D2D1::RectF(0.5f, 0.5f,
+                                          static_cast<float>(bounds.right - bounds.left) - 0.5f,
+                                          static_cast<float>(bounds.bottom - bounds.top) - 0.5f);
+        br->SetColor(theme.seg_track_bg);
+        target->FillRoundedRectangle(D2D1::RoundedRect(r, cr, cr), br);
+        br->SetColor(theme.border_hairline);
+        target->DrawRoundedRectangle(D2D1::RoundedRect(r, cr, cr), br, std::max(1.0f, 1.0f * scale));
+        d2d.end();
+    }
+}
+
+namespace {
+
+struct ModernControlState {
+    Appearance appearance{Appearance::System};
+    SurfaceStyle style{SurfaceStyle::Classic};
+    bool on_card{};
+    UiControlPainter painter;
+};
+
+LRESULT CALLBACK modern_control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    auto* state = reinterpret_cast<ModernControlState*>(data);
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, modern_control_proc, id);
+        delete state;
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (!state) return DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == modern_theme_sync_msg) {
+        state->appearance = static_cast<Appearance>(wp & 0xff);
+        state->style = static_cast<SurfaceStyle>((wp >> 8) & 0xff);
+        state->on_card = lp != 0;
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
+        return 0;
+    }
+
+    const auto theme = UiTheme::load(state->appearance, state->style);
+    if (theme.contrast) return DefSubclassProc(hwnd, msg, wp, lp);
+    const D2D1_COLOR_F surface_bg = state->on_card ? theme.card_bg : theme.canvas_bg;
+    const int dpi = static_cast<int>(GetDpiForWindow(hwnd));
+    const bool is_combo = class_is(hwnd, WC_COMBOBOXW);
+
+    if (!is_combo && msg == WM_NCPAINT &&
+        ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_CLIENTEDGE) || (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_BORDER))) {
+        if (GetWindowLongPtrW(hwnd, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL))
+            DefSubclassProc(hwnd, msg, wp, lp);
+        draw_themed_edit_frame(hwnd, theme, dpi > 0 ? dpi : 96, surface_bg, &state->painter);
+        return 0;
+    }
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+        const auto result = DefSubclassProc(hwnd, msg, wp, lp);
+        if (IsWindow(hwnd)) RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
+        return result;
+    }
+    if (is_combo && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
+        PAINTSTRUCT ps{};
+        const HDC dc = msg == WM_PAINT ? BeginPaint(hwnd, &ps) : reinterpret_cast<HDC>(wp);
+        if (dc) {
+            const auto font = reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0));
+            draw_themed_combo(hwnd, dc, font, theme, dpi > 0 ? dpi : 96, surface_bg, &state->painter);
+        }
+        if (msg == WM_PAINT) EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+struct ModernDialogState {
+    Appearance appearance{Appearance::System};
+    SurfaceStyle style{SurfaceStyle::Classic};
+    int primary_id{IDOK};
+    HBRUSH bg_brush{};
+    HBRUSH input_brush{};
+    UiControlPainter painter;
+
+    ~ModernDialogState() {
+        if (bg_brush) DeleteObject(bg_brush);
+        if (input_brush) DeleteObject(input_brush);
+    }
+
+    void refresh_brushes(const UiTheme& theme) {
+        if (bg_brush) { DeleteObject(bg_brush); bg_brush = nullptr; }
+        if (input_brush) { DeleteObject(input_brush); input_brush = nullptr; }
+        if (!theme.contrast) {
+            bg_brush = CreateSolidBrush(to_colorref(theme.canvas_bg));
+            input_brush = CreateSolidBrush(to_colorref(theme.input_bg));
+        }
+    }
+};
+
+LRESULT CALLBACK modern_dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    auto* state = reinterpret_cast<ModernDialogState*>(data);
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, modern_dialog_proc, id);
+        delete state;
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (!state) return DefSubclassProc(hwnd, msg, wp, lp);
+    const auto theme = UiTheme::load(state->appearance, state->style);
+    if (theme.contrast) return DefSubclassProc(hwnd, msg, wp, lp);
+
+    if (msg == WM_ERASEBKGND) {
+        RECT r{};
+        GetClientRect(hwnd, &r);
+        if (state->bg_brush) {
+            FillRect(reinterpret_cast<HDC>(wp), &r, state->bg_brush);
+            return 1;
+        }
+    } else if (msg == WM_CTLCOLORDLG || msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) {
+        const auto dc = reinterpret_cast<HDC>(wp);
+        const auto ctrl = reinterpret_cast<HWND>(lp);
+        const bool is_edit = ctrl && class_is(ctrl, WC_EDITW);
+        SetTextColor(dc, to_colorref(ctrl && !IsWindowEnabled(ctrl) ? theme.ink_muted : theme.ink_primary));
+        SetBkColor(dc, to_colorref(is_edit ? theme.input_bg : theme.canvas_bg));
+        return reinterpret_cast<LRESULT>(is_edit && state->input_brush ? state->input_brush : state->bg_brush);
+    } else if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX) {
+        const auto dc = reinterpret_cast<HDC>(wp);
+        SetTextColor(dc, to_colorref(theme.ink_primary));
+        SetBkColor(dc, to_colorref(theme.input_bg));
+        return reinterpret_cast<LRESULT>(state->input_brush ? state->input_brush : state->bg_brush);
+    } else if (msg == WM_NOTIFY && lp) {
+        const auto& hdr = *reinterpret_cast<const NMHDR*>(lp);
+        if (hdr.code == NM_CUSTOMDRAW) {
+            const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+            const int dpi = static_cast<int>(GetDpiForWindow(hwnd));
+            const int eff_dpi = dpi > 0 ? dpi : 96;
+            if (class_is(hdr.hwndFrom, TRACKBAR_CLASSW)) {
+                const auto res = draw_themed_trackbar_cd(draw, theme, eff_dpi, theme.canvas_bg, &state->painter);
+                if (res != CDRF_DODEFAULT) return res;
+            } else if (draw.dwDrawStage == CDDS_PREPAINT && class_is(hdr.hwndFrom, WC_BUTTONW)) {
+                const auto font = reinterpret_cast<HFONT>(SendMessageW(hdr.hwndFrom, WM_GETFONT, 0, 0));
+                const bool primary = static_cast<int>(hdr.idFrom) == state->primary_id;
+                if (draw_themed_button_cd(draw, font, theme, eff_dpi, theme.canvas_bg, primary, false, UiGlyph::None, &state->painter))
+                    return CDRF_SKIPDEFAULT;
+            }
+        }
+    } else if (msg == WM_THEMECHANGED || msg == WM_SYSCOLORCHANGE) {
+        apply_window_chrome(hwnd, state->appearance, state->style, SurfaceRole::Window);
+        state->refresh_brushes(theme);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+} // namespace
+
+void install_modern_combo_subclass(HWND combo, Appearance appearance, SurfaceStyle style, bool on_card) {
+    if (!combo) return;
+    DWORD_PTR existing{};
+    if (GetWindowSubclass(combo, modern_control_proc, modern_control_subclass_id, &existing)) {
+        update_modern_control_theme(combo, appearance, style, on_card);
+        return;
+    }
+    auto* state = new ModernControlState{appearance, style, on_card, {}};
+    if (!SetWindowSubclass(combo, modern_control_proc, modern_control_subclass_id, reinterpret_cast<DWORD_PTR>(state))) {
+        delete state;
+    }
+}
+
+void install_modern_edit_subclass(HWND edit, Appearance appearance, SurfaceStyle style, bool on_card) {
+    if (!edit) return;
+    DWORD_PTR existing{};
+    if (GetWindowSubclass(edit, modern_control_proc, modern_control_subclass_id, &existing)) {
+        update_modern_control_theme(edit, appearance, style, on_card);
+        return;
+    }
+    auto* state = new ModernControlState{appearance, style, on_card, {}};
+    if (!SetWindowSubclass(edit, modern_control_proc, modern_control_subclass_id, reinterpret_cast<DWORD_PTR>(state))) {
+        delete state;
+    }
+}
+
+void update_modern_control_theme(HWND control, Appearance appearance, SurfaceStyle style, bool on_card) {
+    if (!control) return;
+    const WPARAM packed = static_cast<WPARAM>(static_cast<int>(appearance) & 0xff) |
+                          (static_cast<WPARAM>(static_cast<int>(style) & 0xff) << 8);
+    SendMessageW(control, modern_theme_sync_msg, packed, on_card ? 1 : 0);
+}
+
+void install_modern_dialog_theme(HWND dialog, Appearance appearance, SurfaceStyle style, int primary_button_id) {
+    if (!dialog) return;
+    apply_window_chrome(dialog, appearance, style, SurfaceRole::Window);
+    const auto theme = UiTheme::load(appearance, style);
+    DWORD_PTR existing{};
+    if (GetWindowSubclass(dialog, modern_dialog_proc, modern_dialog_subclass_id, &existing)) {
+        auto* state = reinterpret_cast<ModernDialogState*>(existing);
+        state->appearance = appearance;
+        state->style = style;
+        state->primary_id = primary_button_id;
+        state->refresh_brushes(theme);
+    } else {
+        auto* state = new ModernDialogState{appearance, style, primary_button_id, nullptr, nullptr, {}};
+        state->refresh_brushes(theme);
+        if (!SetWindowSubclass(dialog, modern_dialog_proc, modern_dialog_subclass_id, reinterpret_cast<DWORD_PTR>(state))) {
+            delete state;
+            return;
+        }
+    }
+    for (HWND child = GetWindow(dialog, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        if (class_is(child, WC_COMBOBOXW)) install_modern_combo_subclass(child, appearance, style, false);
+        else if (class_is(child, WC_EDITW)) install_modern_edit_subclass(child, appearance, style, false);
+    }
+    RedrawWindow(dialog, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
 } // namespace wsnip::win

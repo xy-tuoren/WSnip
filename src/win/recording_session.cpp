@@ -21,11 +21,6 @@ LRESULT CALLBACK pause_button_proc(HWND button, UINT message, WPARAM wp, LPARAM 
     return DefSubclassProc(button, message, wp, lp);
 }
 
-COLORREF rgb(D2D1_COLOR_F value) {
-    return RGB(static_cast<int>(value.r * 255 + 0.5f), static_cast<int>(value.g * 255 + 0.5f),
-               static_cast<int>(value.b * 255 + 0.5f));
-}
-
 bool show_topmost(HWND hwnd) {
     return SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) != FALSE;
 }
@@ -56,7 +51,8 @@ Rect recording_controls_bounds(Rect region, Rect work, int dpi) {
 
 RecordingSession::RecordingSession(HWND host, Rect region, const Preferences& prefs, std::filesystem::path staging,
                                    std::function<bool(RecordingFormat)> remember_format)
-    : host_(host), region_(region), palette_(Palette::load(prefs.appearance)), prefs_(prefs),
+    : host_(host), region_(region), palette_(Palette::load(prefs.appearance)),
+      theme_(UiTheme::load(prefs.appearance, prefs.surface_style)), prefs_(prefs),
       remember_format_(std::move(remember_format)), committed_format_(prefs.recording_format), staging_(std::move(staging)) {}
 
 RecordingSession::~RecordingSession() {
@@ -106,7 +102,8 @@ bool RecordingSession::open() {
     const bool covers_capture = !intersect(bounds, region_).empty();
     const auto rounded = CreateRoundRectRgn(0, 0, bounds.width() + 1, bounds.height() + 1, dip(15, dpi_), dip(15, dpi_));
     if (rounded && !SetWindowRgn(panel_, rounded, FALSE)) DeleteObject(rounded);
-    background_ = CreateSolidBrush(rgb(palette_.panel));
+    apply_window_chrome(panel_, prefs_.appearance, prefs_.surface_style, SurfaceRole::FloatingPanel);
+    background_ = CreateSolidBrush(to_colorref(theme_.bar_bg));
     font_ = CreateFontW(-dip(12, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     if (!background_ || !build_controls() || !build_drawing_controls()) return false;
@@ -133,6 +130,7 @@ bool RecordingSession::build_controls() {
         labels_[i] = child(L"STATIC", names[i], SS_NOPREFIX, {lefts[i], 9, rights[i], 27});
         combos_[i] = child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, {lefts[i], 31, rights[i], 163}, 330 + static_cast<int>(i));
         if (!labels_[i] || !combos_[i]) return false;
+        install_modern_combo_subclass(combos_[i], prefs_.appearance, prefs_.surface_style, false);
     }
     const auto add = [&](HWND combo, const wchar_t* title) { SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title)); };
     add(combos_[0], L"MP4");
@@ -337,18 +335,31 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const auto dc = BeginPaint(hwnd, &paint);
         if (hwnd == frame_) {
             const bool recording = stage_ == Stage::Active;
-            SetDCBrushColor(dc, rgb(recording && !high_contrast() ? color(0xffe83b53) : palette_.blue));
+            SetDCBrushColor(dc, to_colorref(recording && !high_contrast() ? color(0xffe83b53) : theme_.accent));
             paint_frame(dc, paint.rcPaint);
-        } else if (background_) FillRect(dc, &paint.rcPaint, background_);
+        } else {
+            paint_panel_bg(dc);
+        }
         EndPaint(hwnd, &paint);
         return 0;
     }
     case WM_CTLCOLOREDIT: case WM_CTLCOLORSTATIC: {
         const auto dc = reinterpret_cast<HDC>(wp);
-        SetBkColor(dc, rgb(palette_.panel));
-        SetTextColor(dc, rgb(palette_.ink));
+        SetBkColor(dc, to_colorref(theme_.bar_bg));
+        SetTextColor(dc, to_colorref(theme_.ink_primary));
         return reinterpret_cast<LRESULT>(background_);
     }
+    case WM_NOTIFY:
+        if (lp && !theme_.contrast) {
+            const auto& hdr = *reinterpret_cast<const NMHDR*>(lp);
+            if (hdr.code == NM_CUSTOMDRAW) {
+                const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+                if (draw.dwDrawStage == CDDS_PREPAINT &&
+                    draw_themed_button_cd(draw, font_, theme_, dpi_, theme_.bar_bg, false, false, UiGlyph::None, &ui_painter_))
+                    return CDRF_SKIPDEFAULT;
+            }
+        }
+        break;
     case WM_DRAWITEM:
         if (const auto* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lp); item && item->CtlType == ODT_BUTTON) {
             paint_button(*item);
@@ -402,13 +413,86 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+void RecordingSession::paint_panel_bg(HDC dc) const {
+    RECT client{};
+    GetClientRect(panel_, &client);
+    if (theme_.contrast) {
+        FillRect(dc, &client, background_ ? background_ : GetSysColorBrush(COLOR_WINDOW));
+        return;
+    }
+    if (auto* target = ui_painter_.begin(dc, client)) {
+        const float scale = dpi_ / 96.0f;
+        const float w = static_cast<float>(client.right), h = static_cast<float>(client.bottom);
+        const float cr = 13.0f * scale;
+        target->Clear(theme_.bar_bg);
+        const D2D1_RECT_F r = D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f);
+        auto* br = ui_painter_.brush(theme_.porcelain_bottom);
+        D2D1_GRADIENT_STOP stops[2]{{0.0f, theme_.porcelain_top}, {1.0f, theme_.porcelain_bottom}};
+        ComPtr<ID2D1GradientStopCollection> coll;
+        ComPtr<ID2D1LinearGradientBrush> grad;
+        if (SUCCEEDED(target->CreateGradientStopCollection(stops, 2, &coll)) &&
+            SUCCEEDED(target->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
+                D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(0.0f, h)), coll.Get(), &grad))) {
+            target->FillRoundedRectangle(D2D1::RoundedRect(r, cr, cr), grad.Get());
+        } else {
+            target->FillRoundedRectangle(D2D1::RoundedRect(r, cr, cr), br);
+        }
+        // Subtle specular top bevel + crisp hairline border.
+        br->SetColor(theme_.border_strong);
+        target->DrawRoundedRectangle(D2D1::RoundedRect(r, cr, cr), br, std::max(1.0f, 1.0f * scale));
+        // Live recording dot on the top-left edge during active/paused capture.
+        if (stage_ == Stage::Active || stage_ == Stage::Paused) {
+            const D2D1_COLOR_F dot = stage_ == Stage::Active ? color(0xffe83b53) : theme_.warning;
+            br->SetColor(dot);
+            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(7.0f * scale, 26.0f * scale), 3.2f * scale, 3.2f * scale), br);
+        }
+        ui_painter_.end();
+    } else if (background_) {
+        FillRect(dc, &client, background_);
+    }
+}
+
 void RecordingSession::paint_button(const DRAWITEMSTRUCT& item) const {
-    auto area = item.rcItem;
     const auto primary = item.CtlID == button_base + StartPause && (configuring() || stage_ == Stage::Countdown);
     const auto active = item.CtlID == button_base + Draw && ink_ && ink_->drawing();
-    const auto fill = primary || active ? palette_.blue : (item.itemState & ODS_SELECTED) ? palette_.selected : palette_.hover;
-    SetDCBrushColor(item.hDC, rgb(fill));
-    SetDCPenColor(item.hDC, rgb(fill));
+    const bool disabled = (item.itemState & ODS_DISABLED) != 0;
+    const bool pressed = !disabled && (item.itemState & ODS_SELECTED) != 0;
+    const bool focused = (item.itemState & ODS_FOCUS) != 0;
+    RECT area = item.rcItem;
+
+    if (!theme_.contrast) {
+        if (auto* target = ui_painter_.begin(item.hDC, area)) {
+            const float scale = dpi_ / 96.0f;
+            const float w = static_cast<float>(area.right - area.left);
+            const float h = static_cast<float>(area.bottom - area.top);
+            const D2D1_RECT_F box_f = D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f);
+            const float cr = std::min(6.5f * scale, std::min(w, h) * 0.45f);
+            target->Clear(theme_.bar_bg);
+            auto* br = ui_painter_.brush(theme_.control_bg);
+            const D2D1_COLOR_F fill = primary ? (pressed ? color(0xffc92a42) : color(0xffe83b53))
+                                    : active ? theme_.accent
+                                    : disabled ? theme_.bar_bg
+                                    : pressed ? theme_.active_soft_fill
+                                    : theme_.control_bg;
+            br->SetColor(fill);
+            target->FillRoundedRectangle(D2D1::RoundedRect(box_f, cr, cr), br);
+            br->SetColor(focused ? theme_.accent : (primary || active ? fill : theme_.border_strong));
+            target->DrawRoundedRectangle(D2D1::RoundedRect(box_f, cr, cr), br, std::max(1.0f, 1.0f * scale));
+            ui_painter_.end();
+        }
+        const auto old_font = font_ ? SelectObject(item.hDC, font_) : nullptr;
+        SetBkMode(item.hDC, TRANSPARENT);
+        SetTextColor(item.hDC, to_colorref(disabled ? theme_.ink_muted : (primary || active ? theme_.on_accent : theme_.ink_primary)));
+        wchar_t label[64]{};
+        GetWindowTextW(item.hwndItem, label, static_cast<int>(std::size(label)));
+        DrawTextW(item.hDC, label, -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if (old_font) SelectObject(item.hDC, old_font);
+        return;
+    }
+
+    const auto fill = primary || active ? palette_.blue : pressed ? palette_.selected : palette_.hover;
+    SetDCBrushColor(item.hDC, to_colorref(fill));
+    SetDCPenColor(item.hDC, to_colorref(fill));
     const auto brush = SelectObject(item.hDC, GetStockObject(DC_BRUSH));
     const auto pen = SelectObject(item.hDC, GetStockObject(DC_PEN));
     FillRect(item.hDC, &area, background_);
@@ -417,13 +501,13 @@ void RecordingSession::paint_button(const DRAWITEMSTRUCT& item) const {
     SelectObject(item.hDC, brush);
     const auto old_font = font_ ? SelectObject(item.hDC, font_) : nullptr;
     SetBkMode(item.hDC, TRANSPARENT);
-    SetTextColor(item.hDC, rgb((item.itemState & ODS_DISABLED) ? palette_.muted :
+    SetTextColor(item.hDC, to_colorref(disabled ? palette_.muted :
                               primary || active ? palette_.on_blue : palette_.ink));
     wchar_t label[64]{};
     GetWindowTextW(item.hwndItem, label, static_cast<int>(std::size(label)));
     DrawTextW(item.hDC, label, -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     if (old_font) SelectObject(item.hDC, old_font);
-    if (item.itemState & ODS_FOCUS) {
+    if (focused) {
         InflateRect(&area, -dip(2, dpi_), -dip(2, dpi_));
         DrawFocusRect(item.hDC, &area);
     }

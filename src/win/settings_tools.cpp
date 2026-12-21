@@ -4,6 +4,7 @@
 #include "win/diagnostic_report.hpp"
 #include "win/screen.hpp"
 #include "win/shelf_items.hpp"
+#include "win/ui_theme.hpp"
 #include "wsnip_ids.h"
 
 #include <commctrl.h>
@@ -37,6 +38,7 @@ INT_PTR CALLBACK diagnostic_dialog(HWND window, UINT message, WPARAM wp, LPARAM 
         SetDlgItemTextW(window, IDOK, report.prefs.label(L"复制报告(&C)", L"&Copy report"));
         SetDlgItemTextW(window, IDC_DIAGNOSTIC_OPEN_LOGS, report.prefs.label(L"打开日志(&L)", L"Open &logs"));
         SetDlgItemTextW(window, IDCANCEL, report.prefs.label(L"关闭", L"Close"));
+        install_modern_dialog_theme(window, report.prefs.appearance, report.prefs.surface_style, IDOK);
         return TRUE;
     }
     if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wp) == IDCANCEL && HIWORD(wp) == BN_CLICKED)) {
@@ -95,8 +97,7 @@ INT_PTR CALLBACK pin_glow_dialog(HWND dialog, UINT message, WPARAM wp, LPARAM lp
         if (SUCCEEDED(msaa::create(state.accessibility.GetAddressOf()))) {
             state.accessibility->SetHwndPropStr(slider, msaa::client_id, CHILDID_SELF, msaa::name, label);
         }
-        const BOOL dark = prefs.appearance == Appearance::Dark || (prefs.appearance == Appearance::System && system_dark());
-        DwmSetWindowAttribute(dialog, 20, &dark, sizeof(dark));
+        install_modern_dialog_theme(dialog, prefs.appearance, prefs.surface_style, IDOK);
         return TRUE;
     }
     const auto state = reinterpret_cast<GlowDialog*>(GetWindowLongPtrW(dialog, DWLP_USER));

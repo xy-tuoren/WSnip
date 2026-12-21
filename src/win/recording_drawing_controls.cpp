@@ -75,6 +75,9 @@ bool RecordingSession::build_drawing_controls() {
     if (std::ranges::find(text_controls_, nullptr) != text_controls_.end()) return false;
     SendMessageW(text_controls_[0], EM_SETLIMITTEXT, 192, 0);
     SendMessageW(text_controls_[0], EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(prefs_.label(L"输入文字标签", L"Type an annotation")));
+    install_modern_combo_subclass(styles_[0], prefs_.appearance, prefs_.surface_style, false);
+    install_modern_combo_subclass(styles_[1], prefs_.appearance, prefs_.surface_style, false);
+    install_modern_edit_subclass(text_controls_[0], prefs_.appearance, prefs_.surface_style, false);
     set_drawing_accessibility(true);
     return true;
 }

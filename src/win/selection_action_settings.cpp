@@ -41,6 +41,7 @@ struct ActionDialogState {
     HWND cancel{};
     HFONT font{};
     HBRUSH bg_brush{};
+    UiControlPainter ui_painter;
     COLORREF bg_color{};
     COLORREF ink_color{};
     bool custom_theme{};
@@ -133,6 +134,7 @@ struct ActionDialogState {
 
     void apply_theme() {
         apply_window_chrome(window, prefs.appearance, prefs.surface_style, SurfaceRole::Window);
+        if (engine) install_modern_combo_subclass(engine, prefs.appearance, prefs.surface_style, false);
         const auto theme = UiTheme::load(prefs.appearance, prefs.surface_style);
         custom_theme = !theme.contrast;
         if (bg_brush) { DeleteObject(bg_brush); bg_brush = nullptr; }
@@ -183,6 +185,20 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_NOTIFY: {
         const auto* hdr = reinterpret_cast<const NMHDR*>(lp);
+        if (hdr && hdr->code == NM_CUSTOMDRAW && state->custom_theme) {
+            const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+            if (draw.dwDrawStage == CDDS_PREPAINT && hdr->hwndFrom != state->list) {
+                const auto theme = UiTheme::load(state->prefs.appearance, state->prefs.surface_style);
+                const bool primary = hdr->idFrom == IDOK;
+                UiGlyph glyph = UiGlyph::None;
+                if (hdr->idFrom == move_up_id) glyph = UiGlyph::ArrowUp;
+                else if (hdr->idFrom == move_down_id) glyph = UiGlyph::ArrowDown;
+                else if (hdr->idFrom == reset_id) glyph = UiGlyph::Reset;
+                else if (hdr->idFrom == IDOK) glyph = UiGlyph::Check;
+                if (draw_themed_button_cd(draw, state->font, theme, state->dpi, theme.canvas_bg, primary, false, glyph, &state->ui_painter))
+                    return CDRF_SKIPDEFAULT;
+            }
+        }
         if (hdr && hdr->idFrom == list_id && hdr->code == LVN_ITEMCHANGED) {
             const auto* change = reinterpret_cast<const NMLISTVIEW*>(lp);
             if (!state->populating && change->iItem >= 0 && change->iItem < static_cast<int>(state->rows.size())) {

@@ -173,6 +173,9 @@ bool OcrWindow::create(Point anchor) {
                  : (!recognize_formula_ || !merge_paragraphs_ || !translation_toggle_)) ||
         !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this)) ||
         !SetWindowSubclass(text_, text_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
+    install_modern_combo_subclass(engine_, prefs_.appearance, prefs_.surface_style, false);
+    if (formula_format_) install_modern_combo_subclass(formula_format_, prefs_.appearance, prefs_.surface_style, false);
+    install_modern_edit_subclass(text_, prefs_.appearance, prefs_.surface_style, false);
     appearance();
     return true;
 }
@@ -290,6 +293,10 @@ void OcrWindow::appearance() {
     background_ = CreateSolidBrush(bg);
     field_ = CreateSolidBrush(field);
     apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
+    for (HWND combo : {engine_, formula_format_, from_, to_, services_, result_services_, comparison_services_})
+        update_modern_control_theme(combo, prefs_.appearance, prefs_.surface_style, false);
+    for (HWND box : {text_, translation_edit_, comparison_edit_})
+        update_modern_control_theme(box, prefs_.appearance, prefs_.surface_style, false);
     SendMessageW(dark_appearance_, BM_SETCHECK, dark ? BST_CHECKED : BST_UNCHECKED, 0);
     const bool losing_focus = contrast && GetFocus() == dark_appearance_;
     EnableWindow(dark_appearance_, !contrast);
@@ -463,10 +470,26 @@ void OcrWindow::paint_preview() {
     }
     auto& target = *surface_.target.Get();
     if (!surface_.bitmap && !proxy_.empty()) surface_.bitmap = make_bitmap(target, proxy_);
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const float scale = dpi_ / 96.0f;
+    RECT client_r{};
+    GetClientRect(preview_, &client_r);
+    const Rect stage = rect(client_r).inflated(-1);
     Painter pen(target, graphics_);
     target.BeginDraw();
-    target.Clear(palette_.panel);
-    if (surface_.bitmap) target.DrawBitmap(surface_.bitmap.Get(), box(drawn_));
+    target.Clear(theme.canvas_bg);
+    const D2D1_COLOR_F stage_bg = theme.contrast ? theme.card_bg
+                                : (theme.dark ? color(0xff0b0d11) : color(0xffe7ebf3));
+    pen.round(stage, 8.0f * scale, stage_bg);
+    pen.round_border(stage, 8.0f * scale, theme.border_hairline, std::max(1.0f, 1.0f * scale));
+    if (surface_.bitmap) {
+        if (!theme.contrast) {
+            pen.round(drawn_.inflated(std::max(1, dip(1, dpi_))).offset(0, std::max(1, dip(2, dpi_))),
+                      3.0f * scale, color(theme.dark ? 0x48000000u : 0x180f1a2eu));
+        }
+        target.DrawBitmap(surface_.bitmap.Get(), box(drawn_));
+        pen.border(drawn_, theme.border_strong, std::max(1.0f, 1.0f * scale));
+    }
     const auto display = [&](Rect region) {
         region = intersect(region, crop);
         if (region.empty()) return Rect{};
@@ -475,20 +498,42 @@ void OcrWindow::paint_preview() {
         const auto left = x(region.left), top = y(region.top);
         return Rect{left, top, std::max(left + 1, x(region.right)), std::max(top + 1, y(region.bottom))};
     };
-    if (active_line_ && *active_line_ < result_.lines.size())
-        pen.border(display(result_.lines[*active_line_].bounds), palette_.blue, 2);
+    if (active_line_ && *active_line_ < result_.lines.size()) {
+        const auto hit = display(result_.lines[*active_line_].bounds);
+        if (!hit.empty()) {
+            pen.round(hit, 3.0f * scale, theme.active_soft_fill);
+            pen.round_border(hit, 3.0f * scale, theme.accent, std::max(1.5f, 1.5f * scale));
+        }
+    }
     if (codes_ready_) {
         for (const auto& code : codes_) {
             const auto bounds = display(code.bounds);
-            if (!bounds.empty()) pen.round_border(bounds.inflated(dip(2, dpi_)), static_cast<float>(dip(4, dpi_)), palette_.blue);
+            if (!bounds.empty()) pen.round_border(bounds.inflated(dip(2, dpi_)), 4.0f * scale, theme.accent, std::max(1.5f, 1.5f * scale));
         }
     }
     if (GetFocus() == preview_) {
-        RECT client{};
-        GetClientRect(preview_, &client);
-        pen.border(rect(client).inflated(-1), palette_.blue, 2);
+        pen.round_border(stage.inflated(-1), 7.5f * scale, theme.accent, std::max(1.5f, 2.0f * scale));
     }
     if (FAILED(target.EndDraw())) surface_.reset();
+}
+
+void OcrWindow::paint_chrome(HDC dc) {
+    RECT area{};
+    GetClientRect(window_, &area);
+    FillRect(dc, &area, background_ ? background_ : GetSysColorBrush(COLOR_WINDOW));
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    if (theme.contrast || !reviewing_) return;
+    const int edge = dip(12, dpi_);
+    const int footer_line_y = area.bottom - edge - dip(28, dpi_) - dip(5, dpi_);
+    if (footer_line_y > edge && footer_line_y < area.bottom) {
+        const RECT line{edge, footer_line_y, area.right - edge, footer_line_y + 1};
+        if (auto* target = ui_painter_.begin(dc, line)) {
+            target->Clear(theme.canvas_bg);
+            auto* br = ui_painter_.brush(theme.divider);
+            target->FillRectangle(D2D1::RectF(0.0f, 0.0f, static_cast<float>(line.right - line.left), 1.0f), br);
+            ui_painter_.end();
+        }
+    }
 }
 
 void OcrWindow::select_line(Point cursor) {
@@ -794,11 +839,16 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case appearance_changed: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED: case WM_SETTINGCHANGE:
         if (status_ && !closing_) appearance();
         break;
-    case WM_ERASEBKGND: {
-        RECT area{};
-        GetClientRect(window_, &area);
-        FillRect(reinterpret_cast<HDC>(wp), &area, background_ ? background_ : GetSysColorBrush(COLOR_WINDOW));
+    case WM_ERASEBKGND:
+        paint_chrome(reinterpret_cast<HDC>(wp));
         return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        if (const auto dc = BeginPaint(window_, &ps)) {
+            paint_chrome(dc);
+            EndPaint(window_, &ps);
+        }
+        return 0;
     }
     case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: {
         auto dc = reinterpret_cast<HDC>(wp);
@@ -819,8 +869,18 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
                 const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
                 const bool primary = ctrl == copy_ || ctrl == translate_;
                 const bool active = (ctrl == pin_.control() && pin_.pinned()) ||
+                    (ctrl == dark_appearance_ && theme.dark) ||
                     (ctrl == translation_toggle_ && translation_visible_);
-                if (draw_themed_button_cd(draw, font_, theme, dpi_, theme.canvas_bg, primary, active))
+                UiGlyph glyph = UiGlyph::None;
+                if (ctrl == pin_.control()) glyph = pin_.pinned() ? UiGlyph::PinFilled : UiGlyph::Pin;
+                else if (ctrl == dark_appearance_) glyph = theme.dark ? UiGlyph::Sun : UiGlyph::Moon;
+                else if (ctrl == review_settings_ || ctrl == translation_settings_) glyph = UiGlyph::Settings;
+                else if (ctrl == recognize_) glyph = UiGlyph::Refresh;
+                else if (ctrl == pin_image_) glyph = UiGlyph::Pin;
+                else if (ctrl == copy_ || ctrl == copy_translation_) glyph = UiGlyph::Copy;
+                else if (ctrl == swap_languages_) glyph = UiGlyph::Swap;
+                else if (ctrl == read_source_ || ctrl == read_translation_) glyph = UiGlyph::VolumeOn;
+                if (draw_themed_button_cd(draw, font_, theme, dpi_, theme.canvas_bg, primary, active, glyph, &ui_painter_))
                     return CDRF_SKIPDEFAULT;
             }
         }

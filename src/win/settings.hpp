@@ -57,7 +57,7 @@ private:
     void paint();
     void refresh_appearance();
     LRESULT control_colors(HWND control, HDC dc, bool input) const;
-    bool draw_button(HWND control, HDC dc, UINT state) const;
+    bool draw_button(const NMCUSTOMDRAW& draw) const;
     void draw_navigation(HWND control, HDC dc) const;
     void draw_option(HWND control, HDC dc) const;
     void draw_field_frame(HWND control) const;
@@ -165,6 +165,7 @@ private:
     std::vector<Control> children_;
     Graphics graphics_;
     WindowSurface surface_;
+    mutable UiControlPainter ui_painter_;
     Palette colors_{};
     HFONT font_{};
     int selected_tab_{};

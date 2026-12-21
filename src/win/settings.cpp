@@ -165,7 +165,7 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
         const auto& notice = *reinterpret_cast<const NMHDR*>(lp);
         if (notice.code == NM_CUSTOMDRAW && !colors_.contrast) {
             const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
-            if (draw.dwDrawStage == CDDS_PREPAINT && draw_button(notice.hwndFrom, draw.hdc, draw.uItemState))
+            if (draw.dwDrawStage == CDDS_PREPAINT && draw_button(draw))
                 return CDRF_SKIPDEFAULT;
         }
         if (notice.hwndFrom == tab_ && notice.code == TCN_SELCHANGE) {
@@ -526,7 +526,7 @@ void Settings::paint() {
 
         // Elevated rounded surface card wrapping the active settings page content.
         const Rect card{units(18), units(98), units(732), units(486)};
-        paint_surface_card(pen, card, 10.0f * scale, theme, scale);
+        paint_surface_card(pen, card, 11.5f * scale, theme, scale);
         if (selected_tab_ == 0 && !theme.contrast) {
             pen.line({units(34), units(219)}, {units(716), units(219)}, theme.divider, 1.0f);
             pen.line({units(34), units(418)}, {units(716), units(418)}, theme.divider, 1.0f);
@@ -534,6 +534,9 @@ void Settings::paint() {
             pen.line({units(34), units(142)}, {units(716), units(142)}, theme.divider, 1.0f);
         } else if (selected_tab_ == 3 && !theme.contrast) {
             pen.line({units(34), units(170)}, {units(716), units(170)}, theme.divider, 1.0f);
+        }
+        if (!theme.contrast) {
+            pen.line({units(18), units(493)}, {units(732), units(493)}, theme.divider, 1.0f);
         }
         if (FAILED(target.EndDraw())) surface_.reset();
     }
