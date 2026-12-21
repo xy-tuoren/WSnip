@@ -467,7 +467,7 @@ void HistoryPreview::begin_png_drag() {
         const auto dir = std::filesystem::temp_directory_path(ec);
         if (!ec) {
             file = dir / L"WSnip-preview-drag.png";
-            if (!save_image(*edited_image_, ImageFormat::PNG, file, save_dpi())) file.clear();
+            if (!save_image(*edited_image_, ImageFormat::PNG, file, ExistingImage::Replace, save_dpi())) file.clear();
         }
     }
     if (!file.empty()) drag_shelf_file(window_, file);
