@@ -1,4 +1,5 @@
 #include "win/collage_studio.hpp"
+#include "win/image_clipboard.hpp"
 #include "win/text_note.hpp"
 
 #include <iterator>

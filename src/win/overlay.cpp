@@ -1747,7 +1747,7 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
     case CanvasAction::Radius: act(Item::Radius); break;
     case CanvasAction::Watermark:
         if (alt) {
-            if (tools_.watermark) update_watermark(false, active_watermark_.text, active_watermark_.preset, active_watermark_.date);
+            if (tools_.watermark) update_watermark(false, active_watermark_.text, active_watermark_.preset, SYSTEMTIME{});
         } else if (shift) edit_watermark();
         else act(Item::Watermark);
         break;

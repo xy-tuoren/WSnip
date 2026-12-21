@@ -367,7 +367,16 @@ void Shelf::refresh() {
                                                    mem, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
                                         SelectObject(mem, old);
                                         DeleteDC(mem);
-                                        icon = ImageList_Add(images_, canvas.bitmap(), nullptr);
+                                        Image frame(size.x, size.y);
+                                        for (int y = 0; y < size.y; ++y) {
+                                            const uint32_t* src = canvas.pixels() + static_cast<size_t>(y) * size.x;
+                                            uint32_t* dst = frame.row(y);
+                                            for (int x = 0; x < size.x; ++x) dst[x] = src[x] | 0xff000000u;
+                                        }
+                                        if (const auto bitmap = fit_thumbnail_bitmap(frame, size)) {
+                                            icon = ImageList_Add(images_, bitmap, nullptr);
+                                            DeleteObject(bitmap);
+                                        }
                                     }
                                 }
                             }

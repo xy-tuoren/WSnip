@@ -60,7 +60,7 @@ Rect draw_overlay(Painter& pen, const RecordingOverlay& overlay, Rect selection,
     }
     if (overlay.ink) for (const auto& item : *overlay.ink) {
         const auto opacity = item.opacity(time);
-        if (opacity > 0) coverage = unite(coverage, draw_ink(pen, *item.mark, selection, opacity, scale, item.created.has_value()));
+        if (opacity > 0) coverage = unite(coverage, draw_ink(pen, *item.mark, selection, opacity, scale, item.fades_from.has_value()));
     }
     if (overlay.draft && overlay.draft->has_shape())
         coverage = unite(coverage, draw_ink(pen, *overlay.draft, selection, 1, scale));

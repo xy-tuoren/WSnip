@@ -56,7 +56,7 @@ ComPtr<IDWriteTextLayout> fit_text(const Graphics& graphics, std::wstring_view t
     if (allow_clip) {
         DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
         ComPtr<IDWriteInlineObject> ellipsis;
-        if (SUCCEEDED(graphics.dwrite->CreateEllipsisTrimmingSign(layout.Get(), &ellipsis)))
+        if (SUCCEEDED(graphics.type->CreateEllipsisTrimmingSign(layout.Get(), &ellipsis)))
             layout->SetTrimming(&trimming, ellipsis.Get());
         return layout;
     }
