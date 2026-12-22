@@ -622,7 +622,7 @@ HBITMAP create_clipboard_bitmap(const Image& image) {
     const auto screen_dc = GetDC(nullptr);
     if (!screen_dc) return nullptr;
     std::vector<uint32_t> straight;
-    const void* bits = image.data();
+    const void* bits = image.pixels().data();
     if (!is_opaque(image.pixels())) {
         straight.resize(image.pixels().size());
         std::transform(image.pixels().begin(), image.pixels().end(), straight.begin(), straight_bgra);
