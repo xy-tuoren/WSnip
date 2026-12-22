@@ -215,7 +215,7 @@ void Shelf::history_changed() {
 bool Shelf::controls() {
     list_ = CreateWindowExW(0, WC_LISTVIEWW, prefs_.label(L"暂存项目", L"Shelf items"),
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_ICON | LVS_AUTOARRANGE | LVS_ALIGNLEFT |
-        LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS,
+        LVS_NOLABELWRAP | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS,
         0, 0, 0, 0, window_, nullptr, GetModuleHandleW(nullptr), nullptr);
     status_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX | SS_CENTERIMAGE | SS_ENDELLIPSIS,
                              0, 0, 0, 0, window_, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -373,9 +373,47 @@ LRESULT Shelf::custom_draw_list(NMLVCUSTOMDRAW& draw) {
             if (button_target_ && SUCCEEDED(button_target_->BindDC(draw.nmcd.hdc, &rc))) {
                 const float w = static_cast<float>(rc.right - rc.left);
                 const float h = static_cast<float>(rc.bottom - rc.top);
+                RECT icon_rc{};
+                const bool has_icon = ListView_GetItemRect(list_, idx, &icon_rc, LVIR_ICON) != FALSE;
+                const float label_top = has_icon
+                    ? std::clamp(static_cast<float>(icon_rc.bottom - rc.top), 0.0f, std::max(0.0f, h - 14.0f * scale))
+                    : std::max(0.0f, h - 22.0f * scale);
+                wchar_t caption[128]{};
+                ListView_GetItemText(list_, idx, 0, caption, static_cast<int>(std::size(caption)));
+
                 button_target_->BeginDraw();
                 button_target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
                 Painter pen(*button_target_.Get(), graphics_);
+
+                // Paint a clean theme-aware caption footer (prevents Win32 dark-mode white label highlight & wrap overflow).
+                const D2D1_RECT_F footer_bg = D2D1::RectF(1.0f, label_top, w - 1.0f, h - 1.0f);
+                button_target_->FillRectangle(footer_bg, pen.brush(theme.bar_bg));
+                if (selected) {
+                    const D2D1_RECT_F pill = D2D1::RectF(3.5f * scale, label_top + 1.5f * scale,
+                                                         w - 3.5f * scale, h - 3.0f * scale);
+                    const float pcr = 4.5f * scale;
+                    button_target_->FillRoundedRectangle(D2D1::RoundedRect(pill, pcr, pcr), pen.brush(theme.active_soft_fill));
+                }
+                if (caption[0] && graphics_.type) {
+                    ComPtr<IDWriteTextFormat> fmt;
+                    if (SUCCEEDED(graphics_.type->CreateTextFormat(L"Segoe UI", nullptr,
+                            selected ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+                            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.5f * scale, L"", &fmt)) && fmt) {
+                        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                        fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                        fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                        ComPtr<IDWriteInlineObject> ellipsis;
+                        if (SUCCEEDED(graphics_.type->CreateEllipsisTrimmingSign(fmt.Get(), &ellipsis)))
+                            fmt->SetTrimming(&trimming, ellipsis.Get());
+                        const D2D1_RECT_F text_r = D2D1::RectF(5.5f * scale, label_top + 1.0f * scale,
+                                                               w - 5.5f * scale, h - 2.5f * scale);
+                        button_target_->DrawText(caption, static_cast<UINT32>(wcslen(caption)), fmt.Get(), text_r,
+                                                 pen.brush(selected ? theme.accent : theme.ink_primary),
+                                                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                }
+
                 const float cr = 8.0f * scale;
                 const D2D1_RECT_F border_r = D2D1::RectF(1.0f, 1.0f, w - 1.0f, h - 1.0f);
                 button_target_->DrawRoundedRectangle(D2D1::RoundedRect(border_r, cr, cr),
