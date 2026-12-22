@@ -60,6 +60,32 @@ HRESULT MediaRuntime::open(bool playback) {
     return status;
 }
 
+void Mp4ClipReader::refresh_video_layout(IMFMediaType& type, bool initial) {
+    UINT32 w{}, h{};
+    if (FAILED(MFGetAttributeSize(&type, MF_MT_FRAME_SIZE, &w, &h)) || !w || !h) return;
+    coded_height_ = static_cast<int>(h);
+    if (initial) info_.size = {static_cast<int>(w), static_cast<int>(h)};
+    MFVideoArea aperture{};
+    UINT32 blob_size{};
+    if ((SUCCEEDED(type.GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, reinterpret_cast<UINT8*>(&aperture), sizeof(aperture), &blob_size)) ||
+         SUCCEEDED(type.GetBlob(MF_MT_GEOMETRIC_APERTURE, reinterpret_cast<UINT8*>(&aperture), sizeof(aperture), &blob_size))) &&
+        blob_size == sizeof(aperture) && aperture.Area.cx > 0 && aperture.Area.cy > 0) {
+        const int ox = std::max(0, static_cast<int>(aperture.OffsetX.value));
+        const int oy = std::max(0, static_cast<int>(aperture.OffsetY.value));
+        if (ox + aperture.Area.cx <= static_cast<LONG>(w) && oy + aperture.Area.cy <= static_cast<LONG>(h)) {
+            aperture_origin_ = {ox, oy};
+            if (initial) info_.size = {static_cast<int>(aperture.Area.cx), static_cast<int>(aperture.Area.cy)};
+        }
+    }
+    UINT32 stride{};
+    if (SUCCEEDED(type.GetUINT32(MF_MT_DEFAULT_STRIDE, &stride)) && stride != 0) {
+        stride_ = static_cast<LONG>(stride);
+    } else {
+        LONG computed{};
+        if (SUCCEEDED(MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, w, &computed))) stride_ = computed;
+    }
+}
+
 HRESULT Mp4ClipReader::open(const std::filesystem::path& file, bool decode_audio) {
     HRESULT status = runtime_.open();
     if (FAILED(status)) return status;
@@ -88,10 +114,9 @@ HRESULT Mp4ClipReader::open(const std::filesystem::path& file, bool decode_audio
     UINT32 w{}, h{};
     if (FAILED(status = MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &w, &h))) return status;
     if (!w || !h || w > 8192 || h > 8192 || static_cast<uint64_t>(w) * h > Image::max_pixels) return E_INVALIDARG;
-    info_.size = {static_cast<int>(w), static_cast<int>(h)};
-    UINT32 stride{};
-    if (SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride))) stride_ = static_cast<LONG>(stride);
-    else if (FAILED(status = MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, w, &stride_))) return status;
+    aperture_origin_ = {};
+    refresh_video_layout(*type.Get(), true);
+    if (stride_ == 0) return E_FAIL;
     UINT32 rate{}, base{};
     if (SUCCEEDED(MFGetAttributeRatio(type.Get(), MF_MT_FRAME_RATE, &rate, &base)) && base)
         info_.fps = static_cast<int>(std::clamp<uint64_t>((static_cast<uint64_t>(rate) + base / 2u) / base, 1, 120));
@@ -139,6 +164,12 @@ HRESULT Mp4ClipReader::read(ClipSample& next, bool with_audio) {
     auto status = reader_->ReadSample(selection, 0, &stream, &flags, &next.time, &next.sample);
     if (FAILED(status)) return status;
     if (flags & MF_SOURCE_READERF_ERROR) return E_FAIL;
+    if (stream == video_ && (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)) {
+        ComPtr<IMFMediaType> updated;
+        if (SUCCEEDED(reader_->GetCurrentMediaType(video_, &updated)) && updated) {
+            refresh_video_layout(*updated.Get(), false);
+        }
+    }
     if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
         if (stream == video_ || stream == static_cast<DWORD>(-1)) video_end_ = true;
         if (stream == audio_ || stream == static_cast<DWORD>(-1)) audio_end_ = true;
@@ -177,31 +208,49 @@ HRESULT Mp4ClipReader::image(const ClipSample& sample, Image& frame, std::option
     const auto area = crop.value_or(bounds);
     if (area.empty() || intersect(bounds, area) != area) return E_INVALIDARG;
     ComPtr<IMFMediaBuffer> buffer;
-    auto status = sample.sample->ConvertToContiguousBuffer(&buffer);
+    DWORD buffer_count{};
+    HRESULT status = E_FAIL;
+    if (SUCCEEDED(sample.sample->GetBufferCount(&buffer_count)) && buffer_count == 1) {
+        status = sample.sample->GetBufferByIndex(0, &buffer);
+    }
+    if (FAILED(status) || !buffer) {
+        status = sample.sample->ConvertToContiguousBuffer(&buffer);
+    }
     if (FAILED(status)) return status;
     if (frame.width() != area.width() || frame.height() != area.height()) frame = Image(area.width(), area.height());
     if (frame.empty()) return E_OUTOFMEMORY;
     const auto copy = [&](const BYTE* scan, LONG stride) {
         for (int y = 0; y < frame.height(); ++y) {
-            const auto offset = static_cast<ptrdiff_t>(area.top + y) * stride + 4 * area.left;
+            const auto offset = static_cast<ptrdiff_t>(aperture_origin_.y + area.top + y) * stride +
+                                4 * (aperture_origin_.x + area.left);
             std::memcpy(frame.row(y), scan + offset, static_cast<size_t>(frame.width()) * 4);
         }
         frame.make_opaque();
     };
+    const int required_width = aperture_origin_.x + info_.size.x;
+    const int rows_in_buffer = std::max(coded_height_, aperture_origin_.y + info_.size.y);
     ComPtr<IMF2DBuffer> rows;
     BYTE* bytes{};
     LONG stride{};
     if (SUCCEEDED(buffer.As(&rows)) && SUCCEEDED(rows->Lock2D(&bytes, &stride))) {
-        if (std::abs(static_cast<int64_t>(stride)) >= 4ll * info_.size.x) copy(bytes, stride);
+        if (std::abs(static_cast<int64_t>(stride)) >= 4ll * required_width) copy(bytes, stride);
         else status = E_FAIL;
         rows->Unlock2D();
         return status;
     }
     DWORD length{};
     if (FAILED(status = buffer->Lock(&bytes, nullptr, &length))) return status;
-    const auto offset = std::abs(static_cast<int64_t>(stride_)) * (info_.size.y - 1);
-    if (std::abs(static_cast<int64_t>(stride_)) < 4ll * info_.size.x || length < offset + 4ll * info_.size.x) status = E_FAIL;
-    else copy(bytes + (stride_ < 0 ? offset : 0), stride_);
+    LONG effective_stride = stride_;
+    if (rows_in_buffer > 0 && length % static_cast<DWORD>(rows_in_buffer) == 0) {
+        const LONG inferred = static_cast<LONG>(length / static_cast<DWORD>(rows_in_buffer));
+        if (inferred >= 4 * required_width && (inferred % 4) == 0 && inferred > std::abs(effective_stride)) {
+            effective_stride = effective_stride < 0 ? -inferred : inferred;
+        }
+    }
+    const auto abs_stride = std::abs(static_cast<int64_t>(effective_stride));
+    const auto offset = abs_stride * (rows_in_buffer - 1);
+    if (abs_stride < 4ll * required_width || length < offset + 4ll * required_width) status = E_FAIL;
+    else copy(bytes + (effective_stride < 0 ? offset : 0), effective_stride);
     buffer->Unlock();
     return status;
 }

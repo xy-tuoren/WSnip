@@ -123,7 +123,7 @@ bool OcrWindow::create(Point anchor) {
     const auto frame = compact_frame(anchor, dpi_);
     const auto title = formula ? prefs_.label(L"WSnip 公式识别", L"WSnip Formula Recognition")
                                : prefs_.label(L"WSnip 识字", L"WSnip OCR");
-    window_ = CreateWindowExW(WS_EX_TOOLWINDOW, window_class, title,
+    window_ = CreateWindowExW(0, window_class, title,
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
         frame.left, frame.top, frame.width(), frame.height(),
         host_, nullptr, instance, this);

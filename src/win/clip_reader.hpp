@@ -52,6 +52,7 @@ public:
     const ClipInfo& info() const { return info_; }
 
 private:
+    void refresh_video_layout(IMFMediaType& type, bool initial);
     MediaRuntime runtime_;
     ComPtr<IMFSourceReader> reader_;
     ClipInfo info_;
@@ -59,6 +60,8 @@ private:
     DWORD audio_{static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM)};
     DWORD secondary_audio_{static_cast<DWORD>(-1)};
     LONG stride_{};
+    int coded_height_{};
+    Point aperture_origin_{};
     bool video_end_{};
     bool audio_end_{};
     bool secondary_audio_end_{true};

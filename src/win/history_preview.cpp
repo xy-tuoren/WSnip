@@ -87,7 +87,7 @@ bool HistoryPreview::present(std::vector<CaptureEntry> entries, size_t index) {
         const int width = std::min(dip(840, dpi_), desktop.width());
         const int height = std::min(dip(600, dpi_), desktop.height());
         const auto center = handle_point(desktop, Handle::None);
-        window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_CONTROLPARENT, preview_class, L"WSnip",
+        window_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_CONTROLPARENT, preview_class, L"WSnip",
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             center.x - width / 2, center.y - height / 2, width, height, host_, nullptr, cls.hInstance, this);
         if (!window_) return false;

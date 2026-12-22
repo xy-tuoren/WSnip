@@ -603,6 +603,36 @@ void verify_gif_trim() {
     require(std::ranges::equal(snapshot.pixels(), expected.pixels()) && std::ranges::equal(reader.image().pixels(), expected.pixels()),
             "Cropped GIF output and snapshots reconstruct the original pixels including partial delta tiles");
 }
+
+void verify_non_multiple_of_16_stride() {
+    const ScratchFile file;
+    {
+        Mp4Writer movie;
+        check(movie.open(file.path, {600, 340}, 30, RecordingQuality::Standard, false, false),
+              "Open non-16-aligned 600x340 MP4 writer");
+        Image pattern(600, 340, 0xfff5f5f5);
+        for (int y = 0; y < 340; ++y) std::fill_n(pattern.row(y) + 300, 300, 0xff1e4599);
+        check(movie.add(pattern, 0), "Add 600x340 test pattern frame");
+        check(movie.hold(media_second / 2), "Hold 600x340 frame");
+        check(movie.finish(media_second), "Finalize 600x340 MP4");
+    }
+    Mp4ClipReader reader;
+    check(reader.open(file.path, false), "Open 600x340 MP4 in Mp4ClipReader");
+    require(reader.info().size == Point{600, 340}, "Preserve 600x340 display dimensions");
+    Image decoded;
+    check(reader.image_at(media_second / 4, decoded), "Decode 600x340 frame without stride shear");
+    require(decoded.width() == 600 && decoded.height() == 340, "Decoded 600x340 image size");
+    const auto is_bright = [](uint32_t px) {
+        return ((px >> 16) & 0xff) > 180 && ((px >> 8) & 0xff) > 180 && (px & 0xff) > 180;
+    };
+    const auto is_blue = [](uint32_t px) {
+        return (px & 0xff) > 100 && ((px >> 16) & 0xff) < 90;
+    };
+    for (int y : {40, 170, 300}) {
+        require(is_bright(decoded.row(y)[120]), "Non-16-aligned MP4 left half stays unshifted at every row");
+        require(is_blue(decoded.row(y)[480]), "Non-16-aligned MP4 right half stays unshifted at every row");
+    }
+}
 } // namespace
 
 int main() {
@@ -665,6 +695,8 @@ int main() {
                 verify_mp4_to_gif(file.path, ClipSpeed::OneAndHalf);
             }
         }
+        std::cerr << "Decode non-16-aligned 600x340 MP4 without stride shear\n";
+        verify_non_multiple_of_16_stride();
         std::cerr << "Trim GIF\n";
         verify_gif_trim();
         std::cerr << "Read the on-demand file clipboard\n";

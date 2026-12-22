@@ -68,7 +68,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
         {645, 300 + task_row_height + stacked_language_title}, load_result_window_frame(kind), invocation_point);
     if (frame.empty()) return false;
     const auto title = prefs_.label(L"WSnip 划词与文本翻译", L"WSnip Text Translation");
-    window_ = CreateWindowExW(WS_EX_TOOLWINDOW, window_class, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+    window_ = CreateWindowExW(0, window_class, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         frame.left, frame.top, frame.width(), frame.height(), host_, nullptr, instance, this);
     if (!window_) return false;
     RECT initial{};
