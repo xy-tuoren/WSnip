@@ -8,7 +8,7 @@
 
 namespace wsnip::win {
 namespace {
-enum FormatSlot { Png, Dib, FileDescriptor, FileContents, DropEffect, ImageFormatCount, Path = ImageFormatCount,
+enum FormatSlot { Png, DibV5, Dib, Bitmap, FileDescriptor, FileContents, DropEffect, ImageFormatCount, Path = ImageFormatCount,
                   HistoryPolicy, CloudPolicy, FormatCount };
 constexpr UINT refresh_clipboard_target = WM_APP + 14;
 constexpr UINT clipboard_target_ready = WM_APP + 15;
@@ -132,7 +132,15 @@ public:
         if (FAILED(validation)) return validation;
         const auto format = request->cfFormat;
         ClipboardMemory storage;
-        if (format == formats_[Dib].cfFormat) storage = encode_clipboard_dib(*backing_->image);
+        if (format == formats_[DibV5].cfFormat) storage = encode_clipboard_dib(*backing_->image);
+        else if (format == formats_[Dib].cfFormat) storage = encode_clipboard_dib_classic(*backing_->image);
+        else if (format == formats_[Bitmap].cfFormat) {
+            const HBITMAP bitmap = create_clipboard_bitmap(*backing_->image);
+            if (!bitmap) return E_OUTOFMEMORY;
+            medium->tymed = TYMED_GDI;
+            medium->hBitmap = bitmap;
+            return S_OK;
+        }
         else if (format == formats_[FileDescriptor].cfFormat) {
             FILEGROUPDESCRIPTORW group{};
             group.cItems = 1;
@@ -213,6 +221,8 @@ HRESULT make_offer(std::shared_ptr<ClipboardBacking> backing, bool with_path, Co
     const std::array<FORMATETC, FormatCount> formats{{
         {png, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL},
         {CF_DIBV5, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL},
+        {CF_DIB, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL},
+        {CF_BITMAP, nullptr, DVASPECT_CONTENT, -1, TYMED_GDI},
         {group, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL},
         {files, nullptr, DVASPECT_CONTENT, 0, TYMED_HGLOBAL | TYMED_ISTREAM},
         {effect, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL},

@@ -59,9 +59,13 @@ void ClipEditor::resize_preview() {
         if (visible) {
             const auto source = previews_.info->size;
             const auto size = export_options_.crop ? Point{export_options_.crop->width(), export_options_.crop->height()} : source;
+            const auto fit = aspect_fit_rect(area, size);
             const auto region = normalized(export_options_.crop.value_or(Rect{0, 0, source.x, source.y}), source);
-            SetWindowPos(playback_viewport_, nullptr, 0, 0, area.width(), area.height(), SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
-            playback_->resize(aspect_fit_rect(area, size), export_options_.crop ? &region : nullptr);
+            SetWindowPos(playback_viewport_, nullptr, fit.left, fit.top,
+                         std::max(1, fit.width()), std::max(1, fit.height()),
+                         SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+            playback_->resize({0, 0, std::max(1, fit.width()), std::max(1, fit.height())},
+                              export_options_.crop ? &region : nullptr);
             displayed_frame_.Reset();
             frame_surface_.reset();
         } else ShowWindow(playback_viewport_, SW_HIDE);
@@ -70,7 +74,16 @@ void ClipEditor::resize_preview() {
 }
 
 void ClipEditor::paint_frame() {
-    if (playback_viewport_ && (GetWindowLongPtrW(playback_viewport_, GWL_STYLE) & WS_VISIBLE)) return;
+    if (playback_viewport_ && (GetWindowLongPtrW(playback_viewport_, GWL_STYLE) & WS_VISIBLE)) {
+        // Fill letterbox margins around the aspect-fitted video child window.
+        if (frame_surface_.open(graphics_, viewport_, {}, false)) {
+            auto& target = *frame_surface_.target.Get();
+            target.BeginDraw();
+            target.Clear(color(0xff090b10));
+            if (FAILED(target.EndDraw())) frame_surface_.reset();
+        }
+        return;
+    }
     const auto* previous_target = frame_surface_.target.Get();
     if (!frame_surface_.open(graphics_, viewport_, {}, false)) return;
     auto& target = *frame_surface_.target.Get();

@@ -81,7 +81,6 @@ bool Shelf::open(bool activate, bool persistent) {
                               work.left + (work.width() - width) / 2, work.top, width, height, host_, nullptr, cls.hInstance, this);
     if (!window_ || !controls()) return false;
     set_persistent(persistent);
-    set_excluded_from_capture(window_);
     appearance();
     fonts();
     layout();
@@ -97,6 +96,7 @@ bool Shelf::open(bool activate, bool persistent) {
 
 void Shelf::set_persistent(bool persistent) {
     persistent_ = persistent;
+    if (window_) SetWindowDisplayAffinity(window_, persistent_ ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
     const auto button = buttons_[StayOpen - Add];
     EnableWindow(button, !persistent);
     InvalidateRect(button, nullptr, FALSE);
@@ -169,6 +169,7 @@ void Shelf::fonts() {
 void Shelf::appearance() {
     palette_ = Palette::load(prefs_.appearance);
     apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::FloatingPanel);
+    apply_dark_scrollbars(list_, prefs_.appearance, prefs_.surface_style);
     const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     const COLORREF bg = to_colorref(theme.bar_bg);
     const auto next = CreateSolidBrush(bg);

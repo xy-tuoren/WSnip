@@ -57,6 +57,8 @@ bool ClipEditor::open() {
     cls.cbSize = sizeof(cls);
     cls.lpfnWndProc = dispatch;
     cls.hInstance = GetModuleHandleW(nullptr);
+    cls.hIcon = LoadIconW(cls.hInstance, MAKEINTRESOURCEW(101));
+    cls.hIconSm = cls.hIcon;
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     cls.lpszClassName = editor_class;
     if (!RegisterClassExW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
@@ -173,9 +175,9 @@ void ClipEditor::layout() {
             offset += span + 5;
         }
     };
-    toolbar({{Undo, 48}, {Redo, 48}, {Split, 51}, {Delete, 76}, {Crop, 88}, {Snapshot, 83}});
-    toolbar({{CropFree, 45}, {CropWide, 43}, {CropStandard, 41}, {CropSquare, 39}, {CropReset, 77},
-             {CropCancel, 61}, {CropApply, 66}});
+    toolbar({{Undo, 56}, {Redo, 56}, {Split, 60}, {Delete, 82}, {Crop, 96}, {Snapshot, 88}});
+    toolbar({{CropFree, 48}, {CropWide, 46}, {CropStandard, 44}, {CropSquare, 42}, {CropReset, 80},
+             {CropCancel, 64}, {CropApply, 72}});
     const int divider = width / 2;
     place(controls_[StartLabel], {edge, timeline_.bottom + s(2), edge + s(48), timeline_.bottom + s(24)});
     place(controls_[Start], {edge + s(52), timeline_.bottom + s(1), divider - s(10), timeline_.bottom + s(25)});
@@ -185,12 +187,12 @@ void ClipEditor::layout() {
     place(controls_[Seek], {edge + s(68), timeline_.bottom + s(24), width - edge, timeline_.bottom + s(49)});
     place(controls_[Status], {edge, footer - s(19), width - edge, footer});
     int offset = 0;
-    for (auto [id, span] : {std::pair{Play, 54}, {StepBack, 67}, {StepForward, 84}, {Reset, 49}}) {
+    for (auto [id, span] : {std::pair{Play, 66}, {StepBack, 86}, {StepForward, 86}, {Reset, 60}}) {
         place(controls_[id], {edge + s(offset), footer, edge + s(offset + span), footer + s(29)});
-        offset += span + 4;
+        offset += span + 5;
     }
-    const bool compact = width < s(520);
-    const int copy_width = compact ? 100 : 119, save_width = compact ? 56 : 76;
+    const bool compact = width < s(560);
+    const int copy_width = compact ? 106 : 124, save_width = compact ? 64 : 84;
     const int copy_left = width - edge - s(copy_width);
     place(controls_[Save], {copy_left - s(6 + save_width), footer, copy_left - s(6), footer + s(29)});
     place(controls_[CopyClip], {copy_left, footer, width - edge, footer + s(29)});
@@ -226,8 +228,26 @@ void ClipEditor::paint_timeline(Painter& pen) {
                              frame_x(offset + right - range.start), timeline_.bottom - dip(2, dpi_)};
             if (slice.empty()) continue;
             const auto size = filmstrip_[i]->GetPixelSize();
-            const auto dest = box(aspect_fit_rect(slice, {static_cast<int>(size.width), static_cast<int>(size.height)}));
-            pen.target().DrawBitmap(filmstrip_[i].Get(), &dest, clip == selected_ ? 1.0f : 0.56f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            const float bw = static_cast<float>(size.width), bh = static_cast<float>(size.height);
+            const float sw = static_cast<float>(slice.width()), sh = static_cast<float>(slice.height());
+            // Center-crop each thumbnail to fill its slice continuously without black gaps.
+            D2D1_RECT_F src = D2D1::RectF(0.0f, 0.0f, bw, bh);
+            if (bw > 0.0f && bh > 0.0f && sw > 0.0f && sh > 0.0f) {
+                const float tile_aspect = sw / sh;
+                const float bmp_aspect = bw / bh;
+                if (bmp_aspect > tile_aspect) {
+                    const float keep_w = bh * tile_aspect;
+                    const float margin = (bw - keep_w) * 0.5f;
+                    src = D2D1::RectF(margin, 0.0f, bw - margin, bh);
+                } else {
+                    const float keep_h = bw / tile_aspect;
+                    const float margin = (bh - keep_h) * 0.5f;
+                    src = D2D1::RectF(0.0f, margin, bw, bh - margin);
+                }
+            }
+            const auto dest = box(slice);
+            pen.target().DrawBitmap(filmstrip_[i].Get(), &dest, clip == selected_ ? 1.0f : 0.56f,
+                                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
         }
         if (clip > 0) {
             const auto x = frame_x(offset);

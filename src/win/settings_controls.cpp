@@ -23,7 +23,8 @@ D2D1_COLOR_F field_background(const UiTheme& theme) {
 
 bool is_footer_control(int id) {
     return id == QuickTipsId || id == UpdateSettings || id == ImportSettings ||
-           id == ExportSettings || id == DiagnosticSettings || id == CloseId;
+           id == ExportSettings || id == DiagnosticSettings || id == CloseId ||
+           id == RecognitionTestStatus;
 }
 
 UiGlyph button_glyph_for_id(int id) {
@@ -47,7 +48,10 @@ LRESULT Settings::control_colors(HWND control, HDC dc, bool input) const {
     const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     // Read-only edits ask for the static brush too.
     const bool is_edit = input || class_is(control, WC_EDITW);
-    const auto background = is_edit ? field_background(theme) : theme.card_bg;
+    const auto id = GetDlgCtrlID(control);
+    const auto background = is_edit ? field_background(theme)
+                          : is_footer_control(id) ? theme.canvas_bg
+                          : theme.card_bg;
     SetTextColor(dc, rgb(IsWindowEnabled(control) ? theme.ink_primary : theme.ink_muted));
     SetBkColor(dc, rgb(background));
     SetDCBrushColor(dc, rgb(background));
@@ -84,13 +88,31 @@ LRESULT CALLBACK Settings::paint_control(HWND window, UINT msg, WPARAM wp, LPARA
     const auto& owner = *reinterpret_cast<Settings*>(data);
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(window, paint_control, id);
     if (owner.colors_.contrast) return DefSubclassProc(window, msg, wp, lp);
+    const bool is_combo = class_is(window, WC_COMBOBOXW);
+    const bool is_updown = class_is(window, UPDOWN_CLASSW);
+    if ((is_combo || is_updown) && msg == WM_ERASEBKGND) return 1;
     if (msg == WM_NCPAINT && (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_CLIENTEDGE)) {
         owner.draw_field_frame(window);
         return 0;
     }
-    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_ENABLE) {
         const auto result = DefSubclassProc(window, msg, wp, lp);
         if (IsWindow(window)) RedrawWindow(window, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
+        return result;
+    }
+    if (is_combo && (msg == CB_SETCURSEL || msg == CB_RESETCONTENT || msg == WM_LBUTTONUP ||
+                     msg == WM_MOUSEMOVE || msg == WM_MOUSELEAVE || msg == WM_CAPTURECHANGED || msg == WM_SETTEXT)) {
+        const auto result = DefSubclassProc(window, msg, wp, lp);
+        if (IsWindow(window)) InvalidateRect(window, nullptr, FALSE);
+        return result;
+    }
+    if (is_updown && (msg == WM_MOUSEMOVE || msg == WM_MOUSELEAVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP)) {
+        if (msg == WM_MOUSEMOVE) {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, window, 0};
+            TrackMouseEvent(&tme);
+        }
+        const auto result = DefSubclassProc(window, msg, wp, lp);
+        if (IsWindow(window)) InvalidateRect(window, nullptr, FALSE);
         return result;
     }
     if (msg != WM_PAINT && msg != WM_PRINTCLIENT) return DefSubclassProc(window, msg, wp, lp);
@@ -124,6 +146,9 @@ LRESULT CALLBACK Settings::paint_control(HWND window, UINT msg, WPARAM wp, LPARA
             try { owner.draw_shortcut(window, dc); }
             catch (...) { DefSubclassProc(window, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT); }
             RestoreDC(dc, saved);
+        } else if (is_updown) {
+            const auto theme = UiTheme::load(owner.prefs_.appearance, owner.prefs_.surface_style);
+            draw_themed_updown(window, dc, theme, owner.dpi_, theme.card_bg, &owner.ui_painter_);
         } else {
             owner.draw_option(window, dc);
         }

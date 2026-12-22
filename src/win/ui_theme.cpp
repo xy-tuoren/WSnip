@@ -6,6 +6,7 @@
 #include <dwmapi.h>
 #include <iterator>
 #include <string>
+#include <uxtheme.h>
 #include <vector>
 
 namespace wsnip::win {
@@ -288,7 +289,10 @@ void apply_window_chrome(HWND window, Appearance appearance, SurfaceStyle style,
     if (!window) return;
     const auto theme = UiTheme::load(appearance, style);
     const BOOL dark = theme.dark ? TRUE : FALSE;
-    DwmSetWindowAttribute(window, dwm_attr_immersive_dark, &dark, sizeof(dark));
+    if (FAILED(DwmSetWindowAttribute(window, dwm_attr_immersive_dark, &dark, sizeof(dark)))) {
+        constexpr DWORD dwm_attr_immersive_dark_legacy = 19;
+        DwmSetWindowAttribute(window, dwm_attr_immersive_dark_legacy, &dark, sizeof(dark));
+    }
 
     const DWORD corners = small_corners ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND;
     DwmSetWindowAttribute(window, dwm_attr_corner_preference, &corners, sizeof(corners));
@@ -312,6 +316,26 @@ void apply_window_chrome(HWND window, Appearance appearance, SurfaceStyle style,
             }
         }
         DwmSetWindowAttribute(window, dwm_attr_system_backdrop, &backdrop, sizeof(backdrop));
+    } else if (IsWindowVisible(window) && (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION)) {
+        // Windows 10 DWM ignores live DWMWA_USE_IMMERSIVE_DARK_MODE flips on an active window
+        // until the non-client activation state cycles.
+        const bool active = GetActiveWindow() == window;
+        SendMessageW(window, WM_NCACTIVATE, active ? FALSE : TRUE, 0);
+        SendMessageW(window, WM_NCACTIVATE, active ? TRUE : FALSE, 0);
+        SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+}
+
+void apply_dark_scrollbars(HWND control, Appearance appearance, SurfaceStyle style) {
+    if (!control || !IsWindow(control)) return;
+    const auto theme = UiTheme::load(appearance, style);
+    const wchar_t* theme_name = (!theme.contrast && theme.dark) ? L"DarkMode_Explorer" : L"Explorer";
+    SetWindowTheme(control, theme_name, nullptr);
+    if (class_is(control, WC_COMBOBOXW)) {
+        COMBOBOXINFO info{sizeof(info)};
+        if (GetComboBoxInfo(control, &info) && info.hwndList) {
+            SetWindowTheme(info.hwndList, theme_name, nullptr);
+        }
     }
 }
 
@@ -733,9 +757,19 @@ bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& 
     const int saved = SaveDC(draw.hdc);
     if (font) SelectObject(draw.hdc, font);
     SetBkMode(draw.hdc, TRANSPARENT);
+    const bool hide_accel = (SendMessageW(control, WM_QUERYUISTATE, 0, 0) & UISF_HIDEACCEL) != 0;
+    const UINT prefix_flag = hide_accel ? DT_HIDEPREFIX : 0u;
+    std::wstring visible_label;
+    for (int i = 0; label[i]; ++i) {
+        if (label[i] == L'&') {
+            if (label[i + 1] == L'&') { visible_label.push_back(L'&'); ++i; }
+            continue;
+        }
+        visible_label.push_back(label[i]);
+    }
     SIZE text_extent{};
-    const int label_len = lstrlenW(label);
-    if (label_len > 0) GetTextExtentPoint32W(draw.hdc, label, label_len, &text_extent);
+    const int label_len = static_cast<int>(visible_label.size());
+    if (label_len > 0) GetTextExtentPoint32W(draw.hdc, visible_label.c_str(), label_len, &text_extent);
 
     // Measure checkbox pill switch width dynamically so long English labels never clip.
     int switch_w = u(28), switch_h = u(16), switch_gap = u(6);
@@ -917,7 +951,7 @@ bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& 
     if (checkbox) {
         RECT txt = r;
         txt.left = switch_w + switch_gap;
-        DrawTextW(draw.hdc, label, -1, &txt, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        DrawTextW(draw.hdc, label, -1, &txt, DT_LEFT | DT_SINGLELINE | DT_VCENTER | prefix_flag | DT_END_ELLIPSIS);
         if (focused) {
             RECT focus_r = txt;
             focus_r.left = std::max(r.left, focus_r.left - u(2));
@@ -930,9 +964,9 @@ bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& 
         if (draw_glyph) {
             const int total_w = glyph_sz + glyph_gap + text_extent.cx;
             txt.left = ((r.right - r.left) - total_w) / 2 + glyph_sz + glyph_gap;
-            DrawTextW(draw.hdc, label, -1, &txt, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            DrawTextW(draw.hdc, label, -1, &txt, DT_LEFT | DT_SINGLELINE | DT_VCENTER | prefix_flag | DT_END_ELLIPSIS);
         } else {
-            DrawTextW(draw.hdc, label, -1, &txt, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            DrawTextW(draw.hdc, label, -1, &txt, DT_CENTER | DT_SINGLELINE | DT_VCENTER | prefix_flag | DT_END_ELLIPSIS);
         }
     }
 
@@ -1096,6 +1130,7 @@ void draw_themed_edit_frame(HWND control, const UiTheme& theme, int dpi,
     const bool focused = GetFocus() == control;
     const bool enabled = IsWindowEnabled(control) != FALSE;
     const bool has_scroll = (GetWindowLongPtrW(control, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL)) != 0;
+    const bool thin_border = client.left <= 1 && client.top <= 1;
     const D2D1_COLOR_F opaque_bg = composite_over(surface_bg, theme.canvas_bg);
 
     const int saved = SaveDC(dc);
@@ -1115,7 +1150,7 @@ void draw_themed_edit_frame(HWND control, const UiTheme& theme, int dpi,
         target->Clear(opaque_bg);
         auto* br = d2d.brush(opaque_bg);
         const D2D1_RECT_F box_f = D2D1::RectF(0.5f, 0.5f, static_cast<float>(frame.right) - 0.5f, static_cast<float>(frame.bottom) - 0.5f);
-        const float radius = has_scroll ? 3.0f * scale : std::min(6.0f * scale, (box_f.bottom - box_f.top) * 0.35f);
+        const float radius = (has_scroll || thin_border) ? 1.5f * scale : std::min(6.0f * scale, (box_f.bottom - box_f.top) * 0.35f);
         const auto rounded = D2D1::RoundedRect(box_f, radius, radius);
         br->SetColor(enabled ? theme.input_bg : opaque_bg);
         target->FillRoundedRectangle(rounded, br);
@@ -1131,11 +1166,68 @@ void draw_themed_edit_frame(HWND control, const UiTheme& theme, int dpi,
         FillRect(dc, &frame, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         SetDCBrushColor(dc, to_colorref(theme.input_bg));
         SetDCPenColor(dc, to_colorref(focused ? theme.accent : composite_over(theme.border_strong, opaque_bg)));
-        RoundRect(dc, frame.left, frame.top, frame.right, frame.bottom, MulDiv(10, dpi, 96), MulDiv(10, dpi, 96));
+        if (has_scroll || thin_border) Rectangle(dc, frame.left, frame.top, frame.right, frame.bottom);
+        else RoundRect(dc, frame.left, frame.top, frame.right, frame.bottom, MulDiv(10, dpi, 96), MulDiv(10, dpi, 96));
     }
 
     RestoreDC(dc, saved);
     ReleaseDC(control, dc);
+}
+
+void draw_themed_updown(HWND control, HDC dc, const UiTheme& theme, int dpi,
+                        D2D1_COLOR_F surface_bg, UiControlPainter* painter) {
+    RECT r{};
+    GetClientRect(control, &r);
+    if (r.right <= r.left || r.bottom <= r.top) return;
+
+    const float scale = dpi / 96.0f;
+    const bool enabled = IsWindowEnabled(control) != FALSE;
+    const D2D1_COLOR_F opaque_bg = composite_over(surface_bg, theme.canvas_bg);
+    POINT pt{};
+    GetCursorPos(&pt);
+    ScreenToClient(control, &pt);
+    const bool inside = enabled && PtInRect(&r, pt) != FALSE;
+    const float mid_y = static_cast<float>(r.bottom) * 0.5f;
+    const bool hot_top = inside && static_cast<float>(pt.y) < mid_y;
+    const bool hot_bot = inside && static_cast<float>(pt.y) >= mid_y;
+
+    UiControlPainter local_painter;
+    UiControlPainter& d2d = painter ? *painter : local_painter;
+    if (auto* target = d2d.begin(dc, r)) {
+        target->Clear(opaque_bg);
+        auto* br = d2d.brush(opaque_bg);
+        const D2D1_RECT_F box_f = D2D1::RectF(1.0f, 0.5f, static_cast<float>(r.right) - 0.5f, static_cast<float>(r.bottom) - 0.5f);
+        const float radius = std::min(5.0f * scale, (box_f.right - box_f.left) * 0.45f);
+        const auto rounded = D2D1::RoundedRect(box_f, radius, radius);
+        br->SetColor(theme.control_bg);
+        target->FillRoundedRectangle(rounded, br);
+
+        if (hot_top) {
+            br->SetColor(theme.control_hover);
+            target->FillRectangle(D2D1::RectF(box_f.left + 1.0f, box_f.top + 1.0f, box_f.right - 1.0f, mid_y), br);
+        } else if (hot_bot) {
+            br->SetColor(theme.control_hover);
+            target->FillRectangle(D2D1::RectF(box_f.left + 1.0f, mid_y, box_f.right - 1.0f, box_f.bottom - 1.0f), br);
+        }
+
+        br->SetColor(theme.divider);
+        target->DrawLine(D2D1::Point2F(box_f.left + 1.5f, mid_y), D2D1::Point2F(box_f.right - 1.5f, mid_y), br, 1.0f);
+        br->SetColor(inside ? theme.accent : theme.border_strong);
+        target->DrawRoundedRectangle(rounded, br, std::max(1.0f, 1.0f * scale));
+
+        const float cx = (box_f.left + box_f.right) * 0.5f;
+        const float dx = 3.0f * scale, dy = 1.8f * scale;
+        const float top_cy = (box_f.top + mid_y) * 0.5f;
+        const float bot_cy = (mid_y + box_f.bottom) * 0.5f;
+        const float sw = std::max(1.2f, 1.25f * scale);
+        br->SetColor(enabled ? (hot_top ? theme.accent : theme.ink_secondary) : theme.ink_muted);
+        target->DrawLine(D2D1::Point2F(cx - dx, top_cy + dy * 0.5f), D2D1::Point2F(cx, top_cy - dy * 0.7f), br, sw, d2d.round_stroke());
+        target->DrawLine(D2D1::Point2F(cx, top_cy - dy * 0.7f), D2D1::Point2F(cx + dx, top_cy + dy * 0.5f), br, sw, d2d.round_stroke());
+        br->SetColor(enabled ? (hot_bot ? theme.accent : theme.ink_secondary) : theme.ink_muted);
+        target->DrawLine(D2D1::Point2F(cx - dx, bot_cy - dy * 0.5f), D2D1::Point2F(cx, bot_cy + dy * 0.7f), br, sw, d2d.round_stroke());
+        target->DrawLine(D2D1::Point2F(cx, bot_cy + dy * 0.7f), D2D1::Point2F(cx + dx, bot_cy - dy * 0.5f), br, sw, d2d.round_stroke());
+        d2d.end();
+    }
 }
 
 void draw_themed_tab_strip(HWND control, HDC dc, HFONT font, const UiTheme& theme, int dpi,
@@ -1323,6 +1415,7 @@ LRESULT CALLBACK modern_control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, 
         state->appearance = static_cast<Appearance>(wp & 0xff);
         state->style = static_cast<SurfaceStyle>((wp >> 8) & 0xff);
         state->on_card = lp != 0;
+        apply_dark_scrollbars(hwnd, state->appearance, state->style);
         RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
         return 0;
     }
@@ -1333,6 +1426,7 @@ LRESULT CALLBACK modern_control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, 
     const int dpi = static_cast<int>(GetDpiForWindow(hwnd));
     const bool is_combo = class_is(hwnd, WC_COMBOBOXW);
 
+    if (is_combo && msg == WM_ERASEBKGND) return 1;
     if (!is_combo && msg == WM_NCPAINT &&
         ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_CLIENTEDGE) || (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_BORDER))) {
         if (GetWindowLongPtrW(hwnd, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL))
@@ -1340,9 +1434,15 @@ LRESULT CALLBACK modern_control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, 
         draw_themed_edit_frame(hwnd, theme, dpi > 0 ? dpi : 96, surface_bg, &state->painter);
         return 0;
     }
-    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_ENABLE) {
         const auto result = DefSubclassProc(hwnd, msg, wp, lp);
         if (IsWindow(hwnd)) RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
+        return result;
+    }
+    if (is_combo && (msg == CB_SETCURSEL || msg == CB_RESETCONTENT || msg == WM_LBUTTONUP ||
+                     msg == WM_MOUSEMOVE || msg == WM_MOUSELEAVE || msg == WM_CAPTURECHANGED || msg == WM_SETTEXT)) {
+        const auto result = DefSubclassProc(hwnd, msg, wp, lp);
+        if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE);
         return result;
     }
     if (is_combo && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
@@ -1447,7 +1547,10 @@ void install_modern_combo_subclass(HWND combo, Appearance appearance, SurfaceSty
     auto* state = new ModernControlState{appearance, style, on_card, {}};
     if (!SetWindowSubclass(combo, modern_control_proc, modern_control_subclass_id, reinterpret_cast<DWORD_PTR>(state))) {
         delete state;
+        return;
     }
+    apply_dark_scrollbars(combo, appearance, style);
+    RedrawWindow(combo, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
 }
 
 void install_modern_edit_subclass(HWND edit, Appearance appearance, SurfaceStyle style, bool on_card) {
@@ -1460,7 +1563,10 @@ void install_modern_edit_subclass(HWND edit, Appearance appearance, SurfaceStyle
     auto* state = new ModernControlState{appearance, style, on_card, {}};
     if (!SetWindowSubclass(edit, modern_control_proc, modern_control_subclass_id, reinterpret_cast<DWORD_PTR>(state))) {
         delete state;
+        return;
     }
+    apply_dark_scrollbars(edit, appearance, style);
+    RedrawWindow(edit, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
 }
 
 void update_modern_control_theme(HWND control, Appearance appearance, SurfaceStyle style, bool on_card) {
@@ -1492,6 +1598,7 @@ void install_modern_dialog_theme(HWND dialog, Appearance appearance, SurfaceStyl
     for (HWND child = GetWindow(dialog, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
         if (class_is(child, WC_COMBOBOXW)) install_modern_combo_subclass(child, appearance, style, false);
         else if (class_is(child, WC_EDITW)) install_modern_edit_subclass(child, appearance, style, false);
+        else if (class_is(child, WC_LISTVIEWW)) apply_dark_scrollbars(child, appearance, style);
     }
     RedrawWindow(dialog, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }

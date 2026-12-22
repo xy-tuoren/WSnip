@@ -48,6 +48,8 @@ struct ClipboardPng {
 };
 ClipboardPng render_clipboard_png(const Image& image);
 ClipboardMemory encode_clipboard_dib(const Image& image);
+ClipboardMemory encode_clipboard_dib_classic(const Image& image);
+HBITMAP create_clipboard_bitmap(const Image& image);
 bool copy_image(HWND owner, const Image& image);
 Image paste_image(HWND owner);
 

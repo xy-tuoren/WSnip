@@ -49,6 +49,7 @@ std::vector<OcrTile> plan_ocr_tiles(Point image, int engine_limit);
 Rect ocr_preview_region(Point image, Point viewport, Point center);
 Rect ocr_word_bounds(const OcrTile& tile, float x, float y, float width, float height);
 bool ocr_paragraph_continues(Rect previous, Rect next);
+std::wstring normalize_ocr_line_text(std::wstring_view text);
 std::wstring_view ocr_soft_line_separator(wchar_t previous, wchar_t next);
 std::wstring join_ocr_lines(std::span<const OcrLine> lines, OcrTextFlow flow = OcrTextFlow::Lines,
                             std::vector<size_t>* line_offsets = nullptr);

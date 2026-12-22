@@ -103,8 +103,13 @@ void Settings::build_shortcuts() {
 
 void Settings::draw_shortcut(HWND control, HDC dc) const {
     if (!shortcut_field(hwnd_, control)) return;
-    const auto shortcut = prefs_.hotkeys[static_cast<size_t>(GetDlgCtrlID(control) - ShortcutFirst)];
-    const auto text = shortcut.key ? shortcut_text(shortcut) : std::wstring(prefs_.label(L"未设置", L"None"));
+    const auto index = static_cast<size_t>(GetDlgCtrlID(control) - ShortcutFirst);
+    const auto shortcut = prefs_.hotkeys[index];
+    const auto status = prefs_.hotkeys_enabled ? shortcut_status(prefs_.hotkeys, shortcut_registrations_, index)
+                                               : ShortcutStatus::Unassigned;
+    const bool conflict = shortcut.key != 0 && (status == ShortcutStatus::Unavailable || status == ShortcutStatus::Duplicate);
+    auto text = shortcut.key ? shortcut_text(shortcut) : std::wstring(prefs_.label(L"未设置", L"None"));
+    if (conflict) text += prefs_.label(L" · 冲突", L" · Conflict");
     const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     RECT r{};
     GetClientRect(control, &r);
@@ -117,10 +122,12 @@ void Settings::draw_shortcut(HWND control, HDC dc) const {
                                                  static_cast<float>(r.right) - 3.0f * scale,
                                                  static_cast<float>(r.bottom) - 2.0f * scale);
             const float cr = 5.0f * scale;
-            auto* br = ui_painter_.brush(focused ? theme.active_soft_fill : theme.seg_track_bg);
+            const D2D1_COLOR_F conflict_fill = theme.dark ? D2D1::ColorF(0.28f, 0.14f, 0.15f, 1.0f)
+                                                          : D2D1::ColorF(0.99f, 0.92f, 0.92f, 1.0f);
+            auto* br = ui_painter_.brush(conflict ? conflict_fill : (focused ? theme.active_soft_fill : theme.seg_track_bg));
             target->FillRoundedRectangle(D2D1::RoundedRect(pill, cr, cr), br);
-            br->SetColor(focused ? theme.accent : theme.border_hairline);
-            target->DrawRoundedRectangle(D2D1::RoundedRect(pill, cr, cr), br, std::max(0.9f, 0.9f * scale));
+            br->SetColor(conflict ? theme.danger : (focused ? theme.accent : theme.border_hairline));
+            target->DrawRoundedRectangle(D2D1::RoundedRect(pill, cr, cr), br, std::max(0.9f, (conflict ? 1.15f : 0.9f) * scale));
         }
         ui_painter_.end();
     } else {
@@ -129,7 +136,7 @@ void Settings::draw_shortcut(HWND control, HDC dc) const {
     }
     SelectObject(dc, font_);
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, to_colorref(shortcut.key ? (focused ? theme.accent : theme.ink_primary) : theme.ink_muted));
+    SetTextColor(dc, to_colorref(conflict ? theme.danger : (shortcut.key ? (focused ? theme.accent : theme.ink_primary) : theme.ink_muted)));
     DrawTextW(dc, text.c_str(), -1, &r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 

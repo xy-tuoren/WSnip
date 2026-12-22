@@ -113,6 +113,8 @@ bool OcrWindow::create(Point anchor) {
     WNDCLASSEXW type{};
     type.cbSize = sizeof(type);
     type.hInstance = instance;
+    type.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(101));
+    type.hIconSm = type.hIcon;
     type.lpfnWndProc = dispatch;
     type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     type.lpszClassName = window_class;
@@ -126,7 +128,6 @@ bool OcrWindow::create(Point anchor) {
         frame.left, frame.top, frame.width(), frame.height(),
         host_, nullptr, instance, this);
     if (!window_) return false;
-    set_excluded_from_capture(window_);
     engine_label_ = create_child(L"STATIC", prefs_.label(L"引擎", L"Engine"), SS_CENTERIMAGE);
     engine_ = create_child(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS, Button::Engine);
     recognize_ = create_child(L"BUTTON", prefs_.label(L"重识", L"Recognize again"), WS_TABSTOP, Button::Recognize);
@@ -297,6 +298,7 @@ void OcrWindow::appearance() {
         update_modern_control_theme(combo, prefs_.appearance, prefs_.surface_style, false);
     for (HWND box : {text_, translation_edit_, comparison_edit_})
         update_modern_control_theme(box, prefs_.appearance, prefs_.surface_style, false);
+    if (formula_preview_) apply_dark_scrollbars(formula_preview_, prefs_.appearance, prefs_.surface_style);
     SendMessageW(dark_appearance_, BM_SETCHECK, dark ? BST_CHECKED : BST_UNCHECKED, 0);
     const bool losing_focus = contrast && GetFocus() == dark_appearance_;
     EnableWindow(dark_appearance_, !contrast);
@@ -319,7 +321,7 @@ void OcrWindow::appearance() {
     }
     if (font_) DeleteObject(font_);
     font_ = font;
-    InvalidateRect(window_, nullptr, TRUE);
+    RedrawWindow(window_, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
     InvalidateRect(preview_, nullptr, FALSE);
 }
 

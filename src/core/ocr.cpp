@@ -81,9 +81,40 @@ bool ocr_paragraph_continues(Rect previous, Rect next) {
         overlap >= std::min(previous.width(), next.width()) * 3 / 4;
 }
 
+namespace {
+bool is_cjk_glyph(wchar_t ch) {
+    return (ch >= 0x2e80 && ch <= 0x30ff) || // CJK radicals, symbols, punctuation, Hiragana, Katakana
+           (ch >= 0x3100 && ch <= 0x312f) || // Bopomofo
+           (ch >= 0x3400 && ch <= 0x9fff) || // CJK Unified Ideographs & Extension A
+           (ch >= 0xf900 && ch <= 0xfaff) || // CJK Compatibility Ideographs
+           (ch >= 0xff01 && ch <= 0xff60) || // Fullwidth ASCII/punctuation
+           ch == 0x00b7 || ch == 0x2014 || ch == 0x2018 || ch == 0x2019 ||
+           ch == 0x201c || ch == 0x201d || ch == 0x2026;
+}
+} // namespace
+
+std::wstring normalize_ocr_line_text(std::wstring_view text) {
+    std::wstring result;
+    result.reserve(text.size());
+    size_t i = 0;
+    while (i < text.size()) {
+        const wchar_t ch = text[i];
+        if (ch == L' ' || ch == 0x00a0) {
+            size_t next = i + 1;
+            while (next < text.size() && (text[next] == L' ' || text[next] == 0x00a0)) ++next;
+            if (!result.empty() && next < text.size() && is_cjk_glyph(result.back()) && is_cjk_glyph(text[next])) {
+                i = next;
+                continue;
+            }
+        }
+        result.push_back(ch);
+        ++i;
+    }
+    return result;
+}
+
 std::wstring_view ocr_soft_line_separator(wchar_t previous, wchar_t next) {
-    const auto cjk = [](wchar_t ch) { return ch >= 0x2e80 && ch <= 0x9fff; };
-    return cjk(previous) && cjk(next) ? L"" : L" ";
+    return is_cjk_glyph(previous) && is_cjk_glyph(next) ? L"" : L" ";
 }
 
 std::wstring join_ocr_lines(std::span<const OcrLine> lines, OcrTextFlow flow, std::vector<size_t>* line_offsets) {

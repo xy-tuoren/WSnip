@@ -57,6 +57,8 @@ bool CollageStudio::open() {
     WNDCLASSEXW cls{};
     cls.cbSize = sizeof(cls);
     cls.hInstance = GetModuleHandleW(nullptr);
+    cls.hIcon = LoadIconW(cls.hInstance, MAKEINTRESOURCEW(101));
+    cls.hIconSm = cls.hIcon;
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     cls.lpfnWndProc = dispatch;
     cls.lpszClassName = studio_class;
@@ -93,8 +95,8 @@ void CollageStudio::focus() {
 bool CollageStudio::controls() {
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     HWND group = window_;
-    const auto build = [&](const wchar_t* type, const wchar_t* text, DWORD style, UINT id = 0) {
-        return CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, group,
+    const auto build = [&](const wchar_t* type, const wchar_t* text, DWORD style, UINT id = 0, DWORD extended = 0) {
+        return CreateWindowExW(extended, type, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, group,
             id ? reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)) : nullptr, instance, nullptr);
     };
     canvas_ = build(L"BUTTON", preferences_.label(L"查看全尺寸拼图", L"View full-size collage"), WS_TABSTOP | BS_OWNERDRAW, Inspect);
@@ -145,7 +147,7 @@ bool CollageStudio::controls() {
     button(CustomColor, {L"选色…", L"Color…"});
     const auto number = [&](Control id, Choice title, int initial, size_t slider_idx, int max_val) {
         label(id, title);
-        const auto field = build(L"EDIT", std::to_wstring(initial).c_str(), WS_TABSTOP | WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL | ES_CENTER, id);
+        const auto field = build(L"EDIT", std::to_wstring(initial).c_str(), WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL | ES_CENTER, id, WS_EX_CLIENTEDGE);
         controls_[id - Sources] = field;
         SendMessageW(field, EM_SETLIMITTEXT, 3, 0);
         const auto slider = build(TRACKBAR_CLASSW, preferences_.label(title.zh, title.en),
@@ -165,8 +167,9 @@ bool CollageStudio::controls() {
     choice(Badge, {L"图片角标", L"Image badges"}, {{L"无", L"None"}, {L"步骤序号", L"Step numbers"}, {L"修改前／后", L"Before / after"}}, 0);
     choice(Watermark, {L"水印样式", L"Watermark"}, {{L"无", L"None"}, {L"右下角", L"Bottom right"}, {L"斜向平铺", L"Diagonal tiles"}}, 0);
     label(WatermarkText, {L"水印文字", L"Watermark text"});
-    controls_[WatermarkText - Sources] = build(L"EDIT", L"WSnip", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, WatermarkText);
+    controls_[WatermarkText - Sources] = build(L"EDIT", L"WSnip", WS_TABSTOP | ES_AUTOHSCROLL, WatermarkText, WS_EX_CLIENTEDGE);
     SendMessageW(control(WatermarkText), EM_SETLIMITTEXT, 80, 0);
+    SendMessageW(control(WatermarkText), EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(units(5), units(3)));
     headings_[3] = build(L"STATIC", preferences_.label(L"导出", L"Export"), SS_CENTERIMAGE);
     choice(Scale, {L"缩放倍数", L"Image scale"}, {{L"0.25×", L"0.25×"}, {L"0.5×", L"0.5×"}, {L"0.75×", L"0.75×"},
         {L"1×", L"1×"}, {L"1.5×", L"1.5×"}, {L"2×", L"2×"}}, 3);
@@ -347,6 +350,8 @@ void CollageStudio::appearance() {
         input_brush_ = brush;
     }
     apply_window_chrome(window_, preferences_.appearance, preferences_.surface_style, SurfaceRole::Window);
+    apply_dark_scrollbars(inspector_, preferences_.appearance, preferences_.surface_style);
+    apply_dark_scrollbars(control(Sources), preferences_.appearance, preferences_.surface_style);
     for (const auto id : {Layout, Columns, Alignment, Aspect, Background, Badge, Watermark, Scale, Gap, Margin, Radius, WatermarkText})
         update_modern_control_theme(control(id), preferences_.appearance, preferences_.surface_style, true);
     ListView_SetBkColor(control(Sources), to_colorref(theme_.card_bg));

@@ -86,7 +86,7 @@ std::wstring test_recognition(const Image& sample, OcrMode mode, OcrLanguage lan
 
 void Settings::build_recognition_test_status() {
     const auto text = recognition_test_status_.empty() ? sample_note(prefs_) : recognition_test_status_.c_str();
-    child(L"STATIC", text, {22, 497, 630, 526}, SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, RecognitionTestStatus);
+    child(L"STATIC", text, {22, 497, 614, 526}, SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, RecognitionTestStatus);
     refresh_recognition_test_controls();
 }
 

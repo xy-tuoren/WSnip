@@ -239,6 +239,20 @@ void capture_clipboard_formats() {
     const bool dib_matches = header->bV5Width == 38 && header->bV5Height == -26 && pixels[0] == 0 && pixels[1] == 0xff123456u;
     GlobalUnlock(bitmap.value.hGlobal);
     check(dib_matches, "DIBV5 preserves source sizes, alpha and color");
+    FORMATETC classic_dib_format{CF_DIB, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    Data classic_dib, gdi_bitmap;
+    check(SUCCEEDED(offer->GetData(&classic_dib_format, &classic_dib.value)), "Support classic CF_DIB consumers (WinForms/WPF)");
+    const auto* classic_hdr = static_cast<const BITMAPINFOHEADER*>(GlobalLock(classic_dib.value.hGlobal));
+    const bool classic_ok = classic_hdr && classic_hdr->biSize == sizeof(BITMAPINFOHEADER) &&
+                            classic_hdr->biWidth == 38 && classic_hdr->biHeight == 26 && classic_hdr->biBitCount == 32;
+    if (classic_hdr) GlobalUnlock(classic_dib.value.hGlobal);
+    check(classic_ok, "Classic CF_DIB exposes standard bottom-up 32bpp header");
+    FORMATETC gdi_format{CF_BITMAP, nullptr, DVASPECT_CONTENT, -1, TYMED_GDI};
+    check(SUCCEEDED(offer->GetData(&gdi_format, &gdi_bitmap.value)) && gdi_bitmap.value.tymed == TYMED_GDI &&
+          gdi_bitmap.value.hBitmap != nullptr, "Support CF_BITMAP OLE consumers");
+    BITMAP bm{};
+    check(GetObjectW(gdi_bitmap.value.hBitmap, sizeof(bm), &bm) == sizeof(bm) && bm.bmWidth == 38 && bm.bmHeight == 26,
+          "CF_BITMAP dimensions match source image");
     offer.Reset();
     check(retained.expired(), "Releasing an offer frees its source even when encoded data is still in use");
 }
@@ -363,6 +377,10 @@ void ocr_geometry() {
     const OcrLine mixed_lines[] = {{{}, L"第一行"}, {{}, L""}, {{}, L"Second line ☀"}};
     check(join_ocr_lines(mixed_lines) == L"第一行\r\nSecond line ☀",
         "OCR preserves Unicode and uses Windows clipboard line endings");
+    check(normalize_ocr_line_text(L"你 好 世 界 wsnip 桌 面 截 图 测 试") == L"你好世界 wsnip 桌面截图测试",
+        "OCR removes WinRT inter-character CJK spaces while keeping Latin word spacing");
+    check(normalize_ocr_line_text(L"中 文 ， 标 点 ！ （ 测 试 ） Hello World 2026") == L"中文，标点！（测试） Hello World 2026",
+        "OCR normalizes CJK punctuation spacing without altering English");
     const OcrLine paragraph_lines[] = {
         {{10, 10, 140, 30}, L"Wrapped"}, {{12, 35, 88, 55}, L"text."},
         {{10, 90, 140, 110}, L"中文"}, {{10, 118, 110, 138}, L"换行"},

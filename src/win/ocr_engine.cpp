@@ -182,7 +182,7 @@ bool append_lines(Result& result, const OcrTile& tile, std::vector<OcrLine>& out
         if (observation.bounds.empty() || !tile.owned.contains(handle_point(observation.bounds, Handle::None))) continue;
         RuntimeString text;
         if (FAILED(line->get_Text(&text.value))) return false;
-        observation.text = text.text();
+        observation.text = normalize_ocr_line_text(text.text());
         if (!observation.text.empty()) output.push_back(std::move(observation));
     }
     return true;

@@ -298,6 +298,7 @@ void show_quick_tips(HWND owner, const Preferences& prefs) {
     const auto instance = GetModuleHandleW(nullptr);
     WNDCLASSW cls{};
     cls.hInstance = instance;
+    cls.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(101));
     cls.lpfnWndProc = tips_proc;
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     cls.lpszClassName = tips_class;
@@ -330,7 +331,6 @@ void show_quick_tips(HWND owner, const Preferences& prefs) {
                                 style, x, y, total_w, total_h, owner, nullptr, instance, &state);
     if (!hwnd) return;
     apply_window_chrome(hwnd, prefs.appearance, prefs.surface_style, SurfaceRole::Window);
-    set_excluded_from_capture(hwnd);
 
     const int btn_w = u(168), btn_h = u(32);
     const int btn_y = client_h - u(66);

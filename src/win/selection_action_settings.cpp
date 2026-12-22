@@ -135,6 +135,7 @@ struct ActionDialogState {
     void apply_theme() {
         apply_window_chrome(window, prefs.appearance, prefs.surface_style, SurfaceRole::Window);
         if (engine) install_modern_combo_subclass(engine, prefs.appearance, prefs.surface_style, false);
+        if (list) apply_dark_scrollbars(list, prefs.appearance, prefs.surface_style);
         const auto theme = UiTheme::load(prefs.appearance, prefs.surface_style);
         custom_theme = !theme.contrast;
         if (bg_brush) { DeleteObject(bg_brush); bg_brush = nullptr; }
@@ -292,6 +293,7 @@ bool edit_selection_actions(HWND owner, Preferences& prefs) {
     const auto instance = GetModuleHandleW(nullptr);
     WNDCLASSW cls{};
     cls.hInstance = instance;
+    cls.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(101));
     cls.lpfnWndProc = dialog_proc;
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     cls.lpszClassName = dialog_class;

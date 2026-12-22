@@ -9,6 +9,7 @@
 #include <memory>
 #include <span>
 #include <utility>
+#include <vector>
 
 namespace wsnip::win {
 namespace {
@@ -578,6 +579,58 @@ ClipboardMemory encode_clipboard_dib(const Image& image) {
     }
     GlobalUnlock(dib.get());
     return dib;
+}
+
+ClipboardMemory encode_clipboard_dib_classic(const Image& image) {
+    if (image.empty()) return {};
+    const auto pixel_bytes = image.pixels().size_bytes();
+    ClipboardMemory dib(GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + pixel_bytes));
+    if (!dib) return {};
+    auto* data = static_cast<BYTE*>(GlobalLock(dib.get()));
+    if (!data) return {};
+    BITMAPINFOHEADER header{};
+    header.biSize = sizeof(header);
+    header.biWidth = image.width();
+    header.biHeight = image.height(); // Standard bottom-up DIB for broadest legacy/WinForms/WPF compatibility.
+    header.biPlanes = 1;
+    header.biBitCount = 32;
+    header.biCompression = BI_RGB;
+    header.biSizeImage = static_cast<DWORD>(pixel_bytes);
+    std::memcpy(data, &header, sizeof(header));
+    auto* output = reinterpret_cast<uint32_t*>(data + sizeof(header));
+    const int width = image.width();
+    const int height = image.height();
+    for (int y = height - 1; y >= 0; --y) {
+        const auto row = std::span(image.row(y), static_cast<size_t>(width));
+        if (is_opaque(row)) std::memcpy(output, row.data(), row.size_bytes());
+        else std::transform(row.begin(), row.end(), output, straight_bgra);
+        output += width;
+    }
+    GlobalUnlock(dib.get());
+    return dib;
+}
+
+HBITMAP create_clipboard_bitmap(const Image& image) {
+    if (image.empty()) return nullptr;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = image.width();
+    info.bmiHeader.biHeight = -image.height();
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    const auto screen_dc = GetDC(nullptr);
+    if (!screen_dc) return nullptr;
+    std::vector<uint32_t> straight;
+    const void* bits = image.data();
+    if (!is_opaque(image.pixels())) {
+        straight.resize(image.pixels().size());
+        std::transform(image.pixels().begin(), image.pixels().end(), straight.begin(), straight_bgra);
+        bits = straight.data();
+    }
+    const HBITMAP bitmap = CreateDIBitmap(screen_dc, &info.bmiHeader, CBM_INIT, bits, &info, DIB_RGB_COLORS);
+    ReleaseDC(nullptr, screen_dc);
+    return bitmap;
 }
 
 bool copy_image(HWND owner, const Image& image) {

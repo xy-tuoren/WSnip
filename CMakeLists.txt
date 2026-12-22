@@ -193,7 +193,7 @@ add_library(wsnip_win STATIC
     src/win/window_capture.cpp
     src/win/worker_process.cpp
 )
-target_link_libraries(wsnip_win PUBLIC wsnip_core comctl32 d2d1 dwrite d3d11 dxgi windowscodecs dwmapi ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt crypt32 oleaut32 wintrust version wevtapi)
+target_link_libraries(wsnip_win PUBLIC wsnip_core comctl32 d2d1 dwrite d3d11 dxgi windowscodecs dwmapi uxtheme ole32 shell32 shlwapi shcore user32 gdi32 advapi32 uuid mfplat mfreadwrite mfuuid runtimeobject winhttp bcrypt crypt32 oleaut32 wintrust version wevtapi)
 target_include_directories(wsnip_win PRIVATE resources)
 target_compile_definitions(wsnip_win PRIVATE WSNIP_VERSION=L"${PROJECT_VERSION}")
 target_compile_definitions(wsnip_win PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)

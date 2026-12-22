@@ -76,6 +76,8 @@ bool HistoryPreview::present(std::vector<CaptureEntry> entries, size_t index) {
         cls.style = CS_DBLCLKS;
         cls.lpfnWndProc = dispatch;
         cls.hInstance = GetModuleHandleW(nullptr);
+        cls.hIcon = LoadIconW(cls.hInstance, MAKEINTRESOURCEW(101));
+        cls.hIconSm = cls.hIcon;
         cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         cls.lpszClassName = preview_class;
         if (!RegisterClassExW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
@@ -112,7 +114,6 @@ bool HistoryPreview::present(std::vector<CaptureEntry> entries, size_t index) {
         fonts();
         apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
         layout();
-        set_excluded_from_capture(window_);
     }
     session_edits_.clear();
     entries_ = std::move(entries);

@@ -121,8 +121,11 @@ private:
     ComPtr<ID2D1StrokeStyle> round_stroke_;
 };
 
-// Apply Windows 11 native DWM chrome (dark title bar, rounded corners, optional Mica/Acrylic backdrop).
+// Apply Windows 11/10 native DWM chrome (dark title bar, rounded corners, optional Mica/Acrylic backdrop).
 void apply_window_chrome(HWND window, Appearance appearance, SurfaceStyle style, SurfaceRole role, bool small_corners = false);
+
+// Apply dark/light native explorer scrollbars & popup list themes (Win10 1903+ / Win11).
+void apply_dark_scrollbars(HWND control, Appearance appearance, SurfaceStyle style = SurfaceStyle::Classic);
 
 // Direct2D surface primitives matching MSnip's Daylight Porcelain / Carbon Dark & Frosted / Glass aesthetics.
 void paint_porcelain_panel(Painter& pen, Rect bounds, float radius, const UiTheme& theme, float scale, bool draw_shadow = true);
@@ -151,6 +154,9 @@ void draw_themed_combo(HWND control, HDC dc, HFONT font, const UiTheme& theme, i
 
 void draw_themed_edit_frame(HWND control, const UiTheme& theme, int dpi,
                             D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr);
+
+void draw_themed_updown(HWND control, HDC dc, const UiTheme& theme, int dpi,
+                        D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr);
 
 void draw_themed_tab_strip(HWND control, HDC dc, HFONT font, const UiTheme& theme, int dpi,
                            D2D1_COLOR_F surface_bg, std::span<const UiGlyph> glyphs = {},

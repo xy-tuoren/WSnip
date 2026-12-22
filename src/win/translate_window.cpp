@@ -54,6 +54,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW registration{};
     registration.hInstance = instance;
+    registration.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(101));
     registration.lpszClassName = window_class;
     registration.lpfnWndProc = dispatch;
     registration.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -72,7 +73,6 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     if (!window_) return false;
     RECT initial{};
     placement_frame_ = GetWindowRect(window_, &initial) ? rect(initial) : frame;
-    set_excluded_from_capture(window_);
     const auto child = [&](const wchar_t* type, const wchar_t* label, DWORD style, int id = 0, DWORD extended = 0) {
         return CreateWindowExW(extended, type, label, WS_CHILD | WS_VISIBLE | style, 0, 0, 1, 1, window_,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
@@ -529,7 +529,7 @@ void TranslateWindow::appearance() {
     if (job_ != Job::Translation) render_visible_results();
     if (font_) DeleteObject(font_);
     font_ = font;
-    InvalidateRect(window_, nullptr, TRUE);
+    RedrawWindow(window_, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
 void TranslateWindow::status(const wchar_t* zh, const wchar_t* en) {

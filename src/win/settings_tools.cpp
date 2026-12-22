@@ -39,7 +39,9 @@ INT_PTR CALLBACK diagnostic_dialog(HWND window, UINT message, WPARAM wp, LPARAM 
         SetDlgItemTextW(window, IDC_DIAGNOSTIC_OPEN_LOGS, report.prefs.label(L"打开日志(&L)", L"Open &logs"));
         SetDlgItemTextW(window, IDCANCEL, report.prefs.label(L"关闭", L"Close"));
         install_modern_dialog_theme(window, report.prefs.appearance, report.prefs.surface_style, IDOK);
-        return TRUE;
+        SendDlgItemMessageW(window, IDC_DIAGNOSTIC_TEXT, EM_SETSEL, 0, 0);
+        SetFocus(GetDlgItem(window, IDOK));
+        return FALSE;
     }
     if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wp) == IDCANCEL && HIWORD(wp) == BN_CLICKED)) {
         EndDialog(window, IDCANCEL);

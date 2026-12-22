@@ -33,14 +33,16 @@ void ClipEditor::layout_output_controls(int top, int left) {
         SetWindowPos(controls_[id], nullptr, left + dip(x, dpi_), top, dip(width, dpi_), dip(height, dpi_),
                      SWP_NOACTIVATE | SWP_NOZORDER);
     };
-    const int extra = format_ == RecordingFormat::Mp4 ? 118 : 0;
-    place(FormatLabel, 0, 50, 26);
-    place(OutputFormat, 53, 56, 104);
+    const bool gif = output_gif();
+    const int extra = format_ == RecordingFormat::Mp4 ? 156 : 0;
+    place(FormatLabel, 0, 64, 26);
+    place(OutputFormat, 68, 76, 104);
     place(QualityLabel, extra, 66, 26);
-    place(GifQuality, extra + 68, 128, 130);
-    place(Mute, extra, 89, 26);
-    place(SpeedLabel, extra + 206, 39, 26);
-    place(Speed, extra + 248, 62, 130);
+    place(GifQuality, extra + 68, 140, 130);
+    place(Mute, extra, 92, 26);
+    const int speed_x = gif ? (extra + 220) : (extra + 108);
+    place(SpeedLabel, speed_x, 42, 26);
+    place(Speed, speed_x + 44, 74, 130);
 }
 
 bool ClipEditor::output_gif() const {
@@ -81,6 +83,7 @@ void ClipEditor::change_output(Control command) {
         const auto index = SendMessageW(controls_[OutputFormat], CB_GETCURSEL, 0, 0);
         if (index == CB_ERR) return;
         export_options_.output_format = index == 1 ? std::optional{RecordingFormat::Gif} : std::nullopt;
+        layout();
     } else if (command == GifQuality) {
         if (!output_gif()) return;
         auto index = SendMessageW(controls_[GifQuality], CB_GETCURSEL, 0, 0);

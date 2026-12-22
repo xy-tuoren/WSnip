@@ -70,6 +70,8 @@ void Settings::refresh_shelf_trigger() {
 void Settings::refresh_appearance() {
     colors_ = Palette::load(prefs_.appearance);
     apply_window_chrome(hwnd_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
+    apply_dark_scrollbars(hwnd_, prefs_.appearance, prefs_.surface_style);
+    for (const auto& entry : children_) apply_dark_scrollbars(entry.window, prefs_.appearance, prefs_.surface_style);
     if (const auto choice = GetDlgItem(hwnd_, AppearanceId); choice &&
         SendMessageW(choice, CB_GETCURSEL, 0, 0) != static_cast<LRESULT>(prefs_.appearance))
         SendMessageW(choice, CB_SETCURSEL, static_cast<WPARAM>(prefs_.appearance), 0);
@@ -247,8 +249,11 @@ HWND Settings::child(const wchar_t* type, const wchar_t* text, Rect area, DWORD 
                                           GetModuleHandleW(nullptr), nullptr);
     if (!control) return nullptr;
     SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
-    if (id == Tabs || _wcsicmp(type, WC_COMBOBOXW) == 0 || _wcsicmp(type, HOTKEY_CLASSW) == 0 || _wcsicmp(type, WC_EDITW) == 0)
+    if (id == Tabs || _wcsicmp(type, WC_COMBOBOXW) == 0 || _wcsicmp(type, HOTKEY_CLASSW) == 0 ||
+        _wcsicmp(type, WC_EDITW) == 0 || _wcsicmp(type, UPDOWN_CLASSW) == 0)
         SetWindowSubclass(control, paint_control, 1, reinterpret_cast<DWORD_PTR>(this));
+    if (_wcsicmp(type, WC_COMBOBOXW) == 0 || _wcsicmp(type, WC_EDITW) == 0)
+        apply_dark_scrollbars(control, prefs_.appearance, prefs_.surface_style);
     if (_wcsicmp(type, WC_EDITW) == 0 && !(style & ES_CENTER))
         SendMessageW(control, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(units(5), units(3)));
     if (style & WS_TABSTOP) SetWindowSubclass(control, follow_focus, 1, reinterpret_cast<DWORD_PTR>(this));
@@ -433,40 +438,40 @@ void Settings::build(bool keep_draft) {
     } else if (selected_tab_ == 1) {
         build_shortcuts();
     } else if (selected_tab_ == 2) {
-        label(L"识字结果", L"OCR presentation", {38, 109, 260, 137});
+        label(L"识字结果", L"OCR presentation", {38, 109, 260, 135});
         choice(OcrPresentationId, {287, 110, 535, 235}, {prefs_.label(L"自动", L"Automatic"),
             prefs_.label(L"静默直拷", L"Copy text directly"), prefs_.label(L"双栏对照", L"Side-by-side review")},
             static_cast<int>(prefs_.ocr_presentation));
-        label(L"默认识字引擎", L"Default OCR engine", {38, 145, 270, 173});
-        child(WC_COMBOBOXW, L"", {287, 146, 535, 331}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, DefaultOcrEngine);
+        label(L"默认识字引擎", L"Default OCR engine", {38, 143, 270, 169});
+        child(WC_COMBOBOXW, L"", {287, 144, 535, 329}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, DefaultOcrEngine);
         load_recognition_engines(OcrMode::Text);
-        button(CloudOcrSettings, L"云识字服务…", L"Cloud OCR services…", {544, 145, 708, 173});
-        label(L"离线识字语言", L"Offline OCR language", {38, 181, 260, 209});
-        choice(OcrLanguageId, {287, 182, 535, 309}, {prefs_.label(L"跟随 Windows", L"Follow Windows"),
+        button(CloudOcrSettings, L"云识字服务…", L"Cloud OCR services…", {544, 143, 708, 169});
+        label(L"离线识字语言", L"Offline OCR language", {38, 177, 260, 203});
+        choice(OcrLanguageId, {287, 178, 535, 305}, {prefs_.label(L"跟随 Windows", L"Follow Windows"),
             prefs_.label(L"简体中文", L"Chinese (Simplified)"), L"English"}, static_cast<int>(prefs_.ocr_language));
-        button(TestOcr, L"测试识字", L"Test OCR", {544, 181, 708, 209});
+        button(TestOcr, L"测试识字", L"Test OCR", {544, 177, 708, 203});
         label(L"默认云引擎会自动上传当前图片。按住 Alt 可临时切换识字展示方式。",
-              L"Default cloud engines receive images automatically. Hold Alt to switch OCR presentation.", {38, 214, 703, 239});
+              L"Default cloud engines receive images automatically. Hold Alt to switch OCR presentation.", {38, 207, 708, 228});
         const bool automatic = prefs_.ocr_presentation == OcrPresentation::Automatic;
-        if (automatic) build_ocr_rules(245);
-        const int formula_top = automatic ? 351 : 245;
+        if (automatic) build_ocr_rules(233);
+        const int formula_top = automatic ? 301 : 235;
         build_formula_settings(formula_top);
-        const int y = formula_top + 68;
-        label(L"截图翻译展示方式", L"Screenshot translation", {38, y, 271, y + 24});
+        const int y = formula_top + 76;
+        label(L"截图翻译展示方式", L"Screenshot translation", {38, y, 271, y + 26});
         choice(ScreenshotTranslationReviewId, {287, y + 1, 535, y + 126},
             {prefs_.label(L"原位译文", L"In-place translation"), prefs_.label(L"双栏对照", L"Side-by-side review")},
             prefs_.screenshot_translation_review ? 1 : 0);
-        label(L"按住 Alt 临时切换", L"Hold Alt to switch", {544, y, 708, y + 24});
-        label(L"快捷回填目标语言", L"Replace target language", {38, y + 25, 210, y + 49});
-        const auto target = child(WC_COMBOBOXW, L"", {215, y + 26, 448, y + 216},
+        label(L"按住 Alt 临时切换", L"Hold Alt to switch", {544, y, 708, y + 26});
+        label(L"快捷回填目标语言", L"Replace target language", {38, y + 34, 210, y + 60});
+        const auto target = child(WC_COMBOBOXW, L"", {215, y + 35, 444, y + 225},
                                   CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, InputTranslationTarget);
         initialize_language_combo(target, prefs_.chinese(), LanguageMenu::InputTarget, prefs_.input_translation_target, prefs_.input_translation_style);
-        label(L"译窗位置", L"Window position", {454, y + 25, 566, y + 49});
-        choice(TranslateWindowPositionId, {570, y + 26, 708, y + 150},
+        label(L"译窗位置", L"Window position", {454, y + 34, 560, y + 60});
+        choice(TranslateWindowPositionId, {564, y + 35, 708, y + 159},
                {prefs_.label(L"跟随光标", L"Follow cursor"), prefs_.label(L"固定位置", L"Fixed position")},
                static_cast<int>(prefs_.translate_window_position));
-        label(L"朗读语音", L"Speech voice", {38, y + 50, 122, y + 74});
-        const auto voice_combo = child(WC_COMBOBOXW, L"", {126, y + 51, 340, y + 216},
+        label(L"朗读语音", L"Speech voice", {38, y + 68, 122, y + 94});
+        const auto voice_combo = child(WC_COMBOBOXW, L"", {126, y + 69, 336, y + 234},
                                        CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, SpeechVoiceId);
         speech_voices_ = enumerate_speech_voices();
         SendMessageW(voice_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动（按语种）", L"Auto (by language)")));
@@ -480,8 +485,8 @@ void Settings::build(bool keep_draft) {
         }
         SendMessageW(voice_combo, CB_SETCURSEL, static_cast<WPARAM>(selected_voice), 0);
         check(SelectionBubbleId, L"划词后显示动作条", L"Selection action bar",
-              {348, y + 50, 560, y + 74}, prefs_.selection_bubble);
-        button(CustomizeSelectionActionsId, L"自定义动作…", L"Customize…", {566, y + 50, 708, y + 74});
+              {348, y + 68, 556, y + 94}, prefs_.selection_bubble);
+        button(CustomizeSelectionActionsId, L"自定义动作…", L"Customize…", {564, y + 68, 708, y + 94});
         build_recognition_test_status();
     } else {
         build_translation_form(service, key);
@@ -496,7 +501,7 @@ void Settings::build(bool keep_draft) {
     }
     button(CloseId, L"关闭", L"Close", {624, 497, 727, 526});
     building_ = false;
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
 }
 
 void Settings::paint() {
@@ -532,6 +537,11 @@ void Settings::paint() {
             pen.line({units(34), units(418)}, {units(716), units(418)}, theme.divider, 1.0f);
         } else if (selected_tab_ == 1 && !canvas_shortcuts_page_ && !theme.contrast) {
             pen.line({units(34), units(142)}, {units(716), units(142)}, theme.divider, 1.0f);
+        } else if (selected_tab_ == 2 && !theme.contrast) {
+            const int formula_top = prefs_.ocr_presentation == OcrPresentation::Automatic ? 301 : 235;
+            if (prefs_.ocr_presentation == OcrPresentation::Automatic)
+                pen.line({units(34), units(295)}, {units(716), units(295)}, theme.divider, 1.0f);
+            pen.line({units(34), units(formula_top + 68)}, {units(716), units(formula_top + 68)}, theme.divider, 1.0f);
         } else if (selected_tab_ == 3 && !theme.contrast) {
             pen.line({units(34), units(170)}, {units(716), units(170)}, theme.divider, 1.0f);
         }
