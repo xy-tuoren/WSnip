@@ -1833,7 +1833,7 @@ struct ThemedMenuContext {
             if (mem) {
                 const auto old_bmp = SelectObject(mem, item.bitmap);
                 const int bx = rc.left + u(10);
-                const int by = rc.top + std::max(0, (rc.bottom - rc.top - item.bitmap_h) / 2);
+                const int by = rc.top + std::max(0, (static_cast<int>(rc.bottom - rc.top) - item.bitmap_h) / 2);
                 BitBlt(dc, bx, by, item.bitmap_w, item.bitmap_h, mem, 0, 0, SRCCOPY);
                 SelectObject(mem, old_bmp);
                 DeleteDC(mem);
