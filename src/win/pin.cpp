@@ -619,7 +619,8 @@ void Pin::menu(Point screen) {
     add(Close, L"关闭贴图", L"Close pin");
     add(CloseAll, L"关闭所有贴图", L"Close all pins");
     SetForegroundWindow(host_);
-    const auto selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, screen.x, screen.y, 0, hwnd_, nullptr);
+    const auto selected = track_themed_popup_menu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                                                  screen.x, screen.y, hwnd_, prefs_.appearance, prefs_.surface_style);
     DestroyMenu(menu);
     PostMessageW(host_, WM_NULL, 0, 0);
     if (selected) invoke(static_cast<Action>(selected));

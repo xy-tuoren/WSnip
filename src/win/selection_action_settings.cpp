@@ -42,6 +42,7 @@ struct ActionDialogState {
     HFONT font{};
     HBRUSH bg_brush{};
     UiControlPainter ui_painter;
+    RECT list_card{};
     COLORREF bg_color{};
     COLORREF ink_color{};
     bool custom_theme{};
@@ -184,9 +185,95 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 1;
         }
         break;
+    case WM_PAINT:
+        if (state->custom_theme && state->list_card.right > state->list_card.left) {
+            PAINTSTRUCT ps{};
+            const HDC dc = BeginPaint(hwnd, &ps);
+            if (dc) {
+                if (state->bg_brush) FillRect(dc, &ps.rcPaint, state->bg_brush);
+                const auto theme = UiTheme::load(state->prefs.appearance, state->prefs.surface_style);
+                draw_themed_card(dc, state->list_card, 8.0f, theme, state->dpi, theme.canvas_bg, &state->ui_painter, false);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        break;
     case WM_NOTIFY: {
         const auto* hdr = reinterpret_cast<const NMHDR*>(lp);
         if (hdr && hdr->code == NM_CUSTOMDRAW && state->custom_theme) {
+            if (hdr->hwndFrom == state->list) {
+                const auto& lv = *reinterpret_cast<const NMLVCUSTOMDRAW*>(lp);
+                if (lv.nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+                if (lv.nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+                    const int idx = static_cast<int>(lv.nmcd.dwItemSpec);
+                    if (idx >= 0 && idx < static_cast<int>(state->rows.size())) {
+                        RECT rc{};
+                        if (ListView_GetItemRect(state->list, idx, &rc, LVIR_BOUNDS)) {
+                            const auto theme = UiTheme::load(state->prefs.appearance, state->prefs.surface_style);
+                            const float scale = state->dpi / 96.0f;
+                            const bool selected = ListView_GetItemState(state->list, idx, LVIS_SELECTED) != 0;
+                            const bool checked = state->rows[static_cast<size_t>(idx)].enabled;
+                            const HDC dc = lv.nmcd.hdc;
+                            if (auto* target = state->ui_painter.begin(dc, rc)) {
+                                target->Clear(theme.card_bg);
+                                auto* br = state->ui_painter.brush(theme.card_bg);
+                                const float w = static_cast<float>(rc.right - rc.left);
+                                const float h = static_cast<float>(rc.bottom - rc.top);
+                                if (selected) {
+                                    const float cr = 5.5f * scale;
+                                    const D2D1_RECT_F pill = D2D1::RectF(2.0f * scale, 1.0f * scale, w - 2.0f * scale, h - 1.0f * scale);
+                                    br->SetColor(theme.active_soft_fill);
+                                    target->FillRoundedRectangle(D2D1::RoundedRect(pill, cr, cr), br);
+                                    br->SetColor(theme.accent);
+                                    target->DrawRoundedRectangle(D2D1::RoundedRect(pill, cr, cr), br, std::max(1.0f, 1.0f * scale));
+                                }
+                                // Antialiased rounded checkbox aligned with ListView's native state-image hit rect.
+                                const float cb = 15.0f * scale;
+                                const float cb_x = 5.0f * scale;
+                                const float cb_y = (h - cb) * 0.5f;
+                                const D2D1_RECT_F cb_r = D2D1::RectF(cb_x, cb_y, cb_x + cb, cb_y + cb);
+                                const float cb_cr = 4.0f * scale;
+                                if (checked) {
+                                    br->SetColor(theme.accent);
+                                    target->FillRoundedRectangle(D2D1::RoundedRect(cb_r, cb_cr, cb_cr), br);
+                                    const float pad_i = 3.0f * scale;
+                                    draw_ui_glyph(*target, br, state->ui_painter.round_stroke(), UiGlyph::Check,
+                                                  D2D1::RectF(cb_r.left + pad_i, cb_r.top + pad_i, cb_r.right - pad_i, cb_r.bottom - pad_i),
+                                                  theme.on_accent, std::max(1.5f, 1.6f * scale));
+                                } else {
+                                    br->SetColor(theme.input_bg);
+                                    target->FillRoundedRectangle(D2D1::RoundedRect(cb_r, cb_cr, cb_cr), br);
+                                    br->SetColor(theme.border_strong);
+                                    target->DrawRoundedRectangle(D2D1::RoundedRect(cb_r, cb_cr, cb_cr), br, std::max(1.0f, 1.1f * scale));
+                                }
+                                state->ui_painter.end();
+                            }
+                            const int saved = SaveDC(dc);
+                            if (state->font) SelectObject(dc, state->font);
+                            SetBkMode(dc, TRANSPARENT);
+                            const bool zh = state->prefs.chinese();
+                            const auto kind = state->rows[static_cast<size_t>(idx)].kind;
+                            const std::wstring title = selection_action_title(kind, zh);
+                            RECT text_rc{rc.left + state->u(27), rc.top, rc.right - state->u(6), rc.bottom};
+                            SetTextColor(dc, to_colorref(theme.ink_primary));
+                            DrawTextW(dc, title.c_str(), static_cast<int>(title.size()), &text_rc,
+                                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                            if (selection_action_is_context_only(kind)) {
+                                RECT measure{};
+                                DrawTextW(dc, title.c_str(), static_cast<int>(title.size()), &measure,
+                                          DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                                const std::wstring suffix = zh ? L"（匹配时自动出现）" : L" (shown on match)";
+                                RECT suf_rc{text_rc.left + (measure.right - measure.left), rc.top, text_rc.right, rc.bottom};
+                                SetTextColor(dc, to_colorref(theme.ink_secondary));
+                                DrawTextW(dc, suffix.c_str(), static_cast<int>(suffix.size()), &suf_rc,
+                                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+                            }
+                            RestoreDC(dc, saved);
+                            return CDRF_SKIPDEFAULT;
+                        }
+                    }
+                }
+            }
             const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
             if (draw.dwDrawStage == CDDS_PREPAINT && hdr->hwndFrom != state->list) {
                 const auto theme = UiTheme::load(state->prefs.appearance, state->prefs.surface_style);
@@ -341,20 +428,25 @@ bool edit_selection_actions(HWND owner, Preferences& prefs) {
     const int pad = u(16);
     const int list_w = u(286);
     const int list_h = u(224);
+    const int card_inset = u(4);
+    state.list_card = RECT{pad, u(40), pad + list_w, u(40) + list_h};
     state.hint = make(L"STATIC",
         prefs.label(L"勾选要显示的动作，并用右侧按钮调整顺序。", L"Check actions to show and reorder them with the buttons."),
         pad, u(12), client_w - pad * 2, u(22), SS_LEFT | SS_CENTERIMAGE);
 
-    state.list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW,
+    const bool high_contrast = UiTheme::load(prefs.appearance, prefs.surface_style).contrast;
+    state.list = CreateWindowExW(high_contrast ? WS_EX_CLIENTEDGE : 0, WC_LISTVIEWW,
         prefs.label(L"划词动作列表", L"Selection actions"),
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOCOLUMNHEADER,
-        pad, u(40), list_w, list_h, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(list_id)), instance, nullptr);
+        pad + (high_contrast ? 0 : card_inset), u(40) + (high_contrast ? 0 : card_inset),
+        list_w - (high_contrast ? 0 : card_inset * 2), list_h - (high_contrast ? 0 : card_inset * 2),
+        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(list_id)), instance, nullptr);
     if (!state.list) { DestroyWindow(hwnd); return false; }
     if (state.font) SendMessageW(state.list, WM_SETFONT, reinterpret_cast<WPARAM>(state.font), FALSE);
     ListView_SetExtendedListViewStyle(state.list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
     LVCOLUMNW col{};
     col.mask = LVCF_WIDTH;
-    col.cx = list_w - u(26);
+    col.cx = list_w - (high_contrast ? u(26) : card_inset * 2 + u(2));
     ListView_InsertColumn(state.list, 0, &col);
 
     const int btn_x = pad + list_w + u(10);

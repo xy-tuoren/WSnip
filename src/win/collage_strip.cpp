@@ -307,7 +307,8 @@ void CollageStudio::source_menu(POINT where) {
     add(InspectSource, L"全尺寸预览\t空格", L"View full size\tSpace", editable);
     add(RemoveSource, L"移除素材\tDelete", L"Remove source\tDelete");
     const auto item = prepared_[selected];
-    const auto action = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, where.x, where.y, 0, window_, nullptr);
+    const auto action = track_themed_popup_menu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                                where.x, where.y, window_, preferences_.appearance, preferences_.surface_style);
     DestroyMenu(menu);
     // A native popup runs its own message loop. Loading files may have changed the list or selection.
     if (closing_ || selected >= static_cast<int>(prepared_.size()) || prepared_[selected] != item ||

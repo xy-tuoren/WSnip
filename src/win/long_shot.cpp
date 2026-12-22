@@ -90,7 +90,8 @@ bool LongShot::open() {
     layout_ = layout_long_shot(region_, work_, dpi_, false);
     if (layout_.controls.empty() || !graphics_.open()) return false;
     palette_ = Palette::load(prefs_.appearance);
-    panel_brush_ = CreateSolidBrush(rgb(palette_.panel));
+    theme_ = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    panel_brush_ = CreateSolidBrush(to_colorref(theme_.bar_bg));
     if (!panel_brush_) return false;
 
     WNDCLASSEXW cls{};
@@ -202,7 +203,8 @@ LRESULT LongShot::message(Panel& panel, UINT msg, WPARAM wp, LPARAM lp) {
     case appearance_changed: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED: case WM_SETTINGCHANGE:
         if (panel.kind == Part::Controls) {
             palette_ = Palette::load(prefs_.appearance);
-            if (const auto brush = CreateSolidBrush(rgb(palette_.panel))) {
+            theme_ = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+            if (const auto brush = CreateSolidBrush(to_colorref(theme_.bar_bg))) {
                 if (panel_brush_) DeleteObject(panel_brush_);
                 panel_brush_ = brush;
             }
@@ -213,8 +215,8 @@ LRESULT LongShot::message(Panel& panel, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORSTATIC: {
         const auto dc = reinterpret_cast<HDC>(wp);
         SetBkMode(dc, OPAQUE);
-        SetBkColor(dc, rgb(palette_.panel));
-        SetTextColor(dc, rgb(palette_.ink));
+        SetBkColor(dc, to_colorref(theme_.bar_bg));
+        SetTextColor(dc, to_colorref(theme_.ink_primary));
         return reinterpret_cast<LRESULT>(panel_brush_);
     }
     case WM_DRAWITEM:
@@ -253,31 +255,31 @@ void LongShot::paint(Panel& panel) {
         return;
     }
     if (panel.kind == Part::Controls || !preview_surface_.open(graphics_, panel.hwnd, {}, false)) {
-        fill_color(painting.dc(), painting.dirty(), palette_.panel);
+        fill_color(painting.dc(), painting.dirty(), theme_.bar_bg);
         return;
     }
     const float scale = dpi_ / 96.0f;
     auto& target = *preview_surface_.target.Get();
     if (!preview_surface_.bitmap && !preview_.image.empty()) preview_surface_.bitmap = make_bitmap(target, preview_.image);
     target.BeginDraw();
-    target.Clear(palette_.panel);
+    target.Clear(theme_.bar_bg);
     Painter pen(target, graphics_);
     const Rect client{0, 0, layout_.preview.width(), layout_.preview.height()};
-    pen.round_border(client.inflated(-1), 8 * scale, palette_.edge);
-    pen.text({dip(10, dpi_), dip(9, dpi_)}, prefs_.label(L"长图预览", L"Preview"), 12 * scale, palette_.ink, true);
-    pen.round(layout_.thumb, 5 * scale, palette_.hover);
+    pen.round_border(client.inflated(-1), 8 * scale, theme_.contrast ? palette_.edge : theme_.border_hairline);
+    pen.text({dip(10, dpi_), dip(9, dpi_)}, prefs_.label(L"长图预览", L"Preview"), 12 * scale, theme_.ink_primary, true);
+    pen.round(layout_.thumb, 6 * scale, theme_.contrast ? palette_.hover : (theme_.dark ? color(0xff0b0d12u) : color(0xffe4e9f2u)));
     if (preview_surface_.bitmap && !preview_.image.empty()) {
         const int x = layout_.thumb.left + (layout_.thumb.width() - preview_.image.width()) / 2;
         const int y = layout_.thumb.top;
         const Rect image = preview_.image.bounds().offset(x, y);
         const auto draw = box(image);
         target.DrawBitmap(preview_surface_.bitmap.Get(), &draw, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-        pen.border(preview_.viewport.offset(x, y), palette_.blue, std::max(1.0f, scale));
+        pen.border(preview_.viewport.offset(x, y), theme_.accent, std::max(1.0f, scale));
         if (manual_guide_ && preview_.shows_extended_edge) paint_pause_edge(pen, image);
     }
     if (preview_.output_size.x > 0) {
         pen.centered({0, layout_.thumb.bottom, client.right, client.bottom - dip(3, dpi_)}, dimensions(preview_.output_size),
-                     11 * scale, palette_.muted, true);
+                     11 * scale, theme_.ink_secondary, true);
     }
     if (FAILED(target.EndDraw())) preview_surface_.reset();
 }
@@ -287,7 +289,31 @@ void LongShot::paint_button(const DRAWITEMSTRUCT& item) {
     const auto button = static_cast<Action>(item.CtlID - button_base);
     const bool disabled = (item.itemState & ODS_DISABLED) != 0;
     const bool pressed = (item.itemState & ODS_SELECTED) != 0;
+    const bool focused = (item.itemState & ODS_FOCUS) != 0;
     const bool primary = button == Action::Copy && !disabled;
+    if (!theme_.contrast) {
+        const float scale = dpi_ / 96.0f;
+        if (auto* target = ui_painter_.begin(item.hDC, area)) {
+            target->Clear(theme_.bar_bg);
+            const Rect pill{1, 1, std::max(2, static_cast<int>(area.right - area.left) - 1),
+                            std::max(2, static_cast<int>(area.bottom - area.top) - 1)};
+            const float radius = 6.0f * scale;
+            Painter pen(*target, graphics_);
+            if (primary) {
+                paint_primary_cta(pen, pill, radius, theme_, false, pressed, scale);
+            } else {
+                const auto bg = disabled ? theme_.bar_bg : pressed ? theme_.active_soft_fill : theme_.control_bg;
+                pen.round(pill, radius, bg);
+                pen.round_border(pill, radius, focused ? theme_.accent : theme_.border_hairline,
+                                 std::max(1.0f, (focused ? 1.5f : 1.0f) * scale));
+            }
+            auto ink = primary ? theme_.on_accent : disabled ? theme_.ink_muted : theme_.ink_primary;
+            if (disabled) ink.a = 0.48f;
+            pen.centered(pill, caption(button), 11.5f * scale, ink, primary);
+            ui_painter_.end();
+            return;
+        }
+    }
     const bool system_selected = pressed && palette_.contrast;
     const auto bg = disabled ? palette_.panel : primary && !pressed ? palette_.blue_fill :
         system_selected ? palette_.blue : pressed ? palette_.selected : palette_.hover;
@@ -299,7 +325,7 @@ void LongShot::paint_button(const DRAWITEMSTRUCT& item) {
     const auto font = font_ ? SelectObject(item.hDC, font_) : nullptr;
     DrawTextW(item.hDC, caption(button), -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     if (font && font != HGDI_ERROR) SelectObject(item.hDC, font);
-    if (item.itemState & ODS_FOCUS) { InflateRect(&area, -2, -2); DrawFocusRect(item.hDC, &area); }
+    if (focused) { InflateRect(&area, -2, -2); DrawFocusRect(item.hDC, &area); }
 }
 
 const wchar_t* LongShot::caption(Action action) const {

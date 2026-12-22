@@ -57,6 +57,7 @@ Shelf::~Shelf() {
     if (window_) DestroyWindow(window_);
     if (images_) ImageList_Destroy(images_);
     if (font_) DeleteObject(font_);
+    if (status_font_) DeleteObject(status_font_);
     if (panel_) DeleteObject(panel_);
 }
 
@@ -155,15 +156,19 @@ void Shelf::layout() {
 }
 
 void Shelf::fonts() {
-    const auto next = CreateFontW(-units(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
+    const auto next = CreateFontW(-units(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
                                   CLEARTYPE_QUALITY, 0, L"Segoe UI");
     if (!next) return;
-    const auto set = [next](HWND hwnd) { SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(next), TRUE); };
-    set(list_);
-    set(status_);
-    for (const auto button : buttons_) set(button);
+    const auto next_status = CreateFontW(-units(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
+                                         CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    const auto set = [](HWND hwnd, HFONT f) { SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(f), TRUE); };
+    set(list_, next);
+    set(status_, next_status ? next_status : next);
+    for (const auto button : buttons_) set(button, next);
     if (font_) DeleteObject(font_);
+    if (status_font_) DeleteObject(status_font_);
     font_ = next;
+    status_font_ = next_status;
 }
 
 void Shelf::appearance() {
@@ -840,7 +845,8 @@ void Shelf::context_menu(LPARAM position) {
         return;
     }
     interacting_ = true;
-    const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, window_, nullptr);
+    const auto choice = track_themed_popup_menu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                                cursor.x, cursor.y, window_, prefs_.appearance, prefs_.surface_style);
     DestroyMenu(menu);
     interaction_ended();
     if (closing_) return;

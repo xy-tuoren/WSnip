@@ -637,26 +637,63 @@ void App::menu(Point location) {
     std::unique_ptr<std::remove_pointer_t<HMENU>, decltype(&DestroyMenu)> owner(CreatePopupMenu(), DestroyMenu);
     const auto popup = owner.get();
     if (!popup) return;
-    const auto entry = [&](Command id, const wchar_t* zh, const wchar_t* en, UINT flags = MF_STRING) {
-        AppendMenuW(popup, flags, static_cast<UINT>(id), prefs_.label(zh, en));
+    const auto format_hotkey = [](Hotkey shortcut) -> std::wstring {
+        if (!shortcut.enabled()) return {};
+        if (shortcut.is_modifier_only()) {
+            if (shortcut.modifiers == MOD_CONTROL) return L"Ctrl×2";
+            if (shortcut.modifiers == MOD_ALT) return L"Alt×2";
+            if (shortcut.modifiers == MOD_SHIFT) return L"Shift×2";
+            return {};
+        }
+        std::wstring result;
+        if (shortcut.modifiers & MOD_CONTROL) result += L"Ctrl+";
+        if (shortcut.modifiers & MOD_ALT) result += L"Alt+";
+        if (shortcut.modifiers & MOD_SHIFT) result += L"Shift+";
+        if (shortcut.key >= VK_F1 && shortcut.key <= VK_F24) {
+            result += L"F" + std::to_wstring(shortcut.key - VK_F1 + 1);
+        } else {
+            const auto scan = MapVirtualKeyW(shortcut.key, MAPVK_VK_TO_VSC_EX);
+            const auto scan_bits = ((scan & 0xff) << 16) | ((scan & 0xff00) ? 0x01000000 : 0);
+            wchar_t name[64]{};
+            if (GetKeyNameTextW(static_cast<LONG>(scan_bits), name, static_cast<int>(std::size(name)))) result += name;
+            else result += std::to_wstring(shortcut.key);
+        }
+        if (shortcut.double_tap) result += L" ×2";
+        return result;
     };
-    entry(Command::Region, L"区域截图", L"Region capture");
+    const auto entry = [&](Command id, const wchar_t* zh, const wchar_t* en,
+                           std::optional<Shortcut> shortcut = std::nullopt, UINT flags = MF_STRING) {
+        std::wstring caption = prefs_.label(zh, en);
+        if (shortcut && prefs_.hotkeys_enabled) {
+            const auto key_text = format_hotkey(prefs_.hotkeys[static_cast<size_t>(*shortcut)]);
+            if (!key_text.empty()) {
+                caption += L'\t';
+                caption += key_text;
+            }
+        }
+        AppendMenuW(popup, flags, static_cast<UINT>(id), caption.c_str());
+    };
+    entry(Command::Region, L"区域截图", L"Region capture", Shortcut::Region);
     entry(Command::NewPin, L"框选并贴图", L"Select and pin");
-    entry(Command::Scroll, L"滚动长截图", L"Scrolling capture");
-    if (recording_active()) entry(Command::Record, L"录屏控制", L"Recording controls");
-    else if (recording_) entry(Command::Record, L"裁剪录屏", L"Trim recording");
-    else entry(Command::Record, L"区域录屏", L"Region recording");
-    entry(Command::Fullscreen, L"截取当前显示器", L"Capture current display");
-    entry(Command::Delay, L"延时截图", L"Delayed capture");
-    entry(Command::Repeat, L"重截上次选区", L"Repeat last region");
+    entry(Command::Scroll, L"滚动长截图", L"Scrolling capture", Shortcut::Scroll);
+    if (recording_active()) entry(Command::Record, L"录屏控制", L"Recording controls", Shortcut::Recording);
+    else if (recording_) entry(Command::Record, L"裁剪录屏", L"Trim recording", Shortcut::Recording);
+    else entry(Command::Record, L"区域录屏", L"Region recording", Shortcut::Recording);
+    entry(Command::Fullscreen, L"截取当前显示器", L"Capture current display", Shortcut::Fullscreen);
+    entry(Command::Delay, L"延时截图", L"Delayed capture", Shortcut::Delay);
+    entry(Command::Repeat, L"重截上次选区", L"Repeat last region", Shortcut::LastRegion);
     AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
-    entry(Command::DesktopPin, L"桌面贴图", L"Pin to desktop");
+    entry(Command::DesktopPin, L"桌面贴图", L"Pin to desktop", Shortcut::Pin);
     entry(Command::OpenImage, L"打开图片为贴图…", L"Open image as a pin…");
     if (!pins_.empty()) {
         const auto pin_count = std::to_wstring(pins_.size());
-        const auto toggle_label = hidden_
+        std::wstring toggle_label = hidden_
             ? (prefs_.chinese() ? L"显示贴图（" + pin_count + L"）" : L"Show pins (" + pin_count + L")")
             : (prefs_.chinese() ? L"隐藏贴图（" + pin_count + L"）" : L"Hide pins (" + pin_count + L")");
+        if (prefs_.hotkeys_enabled) {
+            const auto key_text = format_hotkey(prefs_.hotkeys[static_cast<size_t>(Shortcut::TogglePins)]);
+            if (!key_text.empty()) { toggle_label += L'\t'; toggle_label += key_text; }
+        }
         AppendMenuW(popup, MF_STRING, static_cast<UINT>(Command::TogglePins), toggle_label.c_str());
         if (std::any_of(pins_.begin(), pins_.end(), [](const auto& p) { return p->passing_mouse(); }))
             entry(Command::ReleasePins, L"关闭贴图的鼠标穿透", L"Turn off click-through");
@@ -667,13 +704,13 @@ void App::menu(Point location) {
         AppendMenuW(popup, MF_STRING, static_cast<UINT>(Command::ClosePins), close_label.c_str());
     }
     AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
-    entry(Command::OpenShelf, L"顶部暂存架", L"Capture shelf");
+    entry(Command::OpenShelf, L"顶部暂存架", L"Capture shelf", Shortcut::Shelf);
     AppendMenuW(popup, MF_STRING, tray_open_collage, prefs_.label(L"拼图…", L"Collage…"));
-    entry(Command::Ocr, L"截图识字", L"Capture text (OCR)");
-    entry(Command::Formula, L"公式转 LaTeX", L"Formula to LaTeX");
-    entry(Command::ScreenshotTranslation, L"截图翻译", L"Screenshot translation");
-    entry(Command::Translation, L"划词与文本翻译", L"Text translation");
-    entry(Command::TranslateReplace, L"翻译并原地替换", L"Translate & replace");
+    entry(Command::Ocr, L"截图识字", L"Capture text (OCR)", Shortcut::Ocr);
+    entry(Command::Formula, L"公式转 LaTeX", L"Formula to LaTeX", Shortcut::Formula);
+    entry(Command::ScreenshotTranslation, L"截图翻译", L"Screenshot translation", Shortcut::ScreenshotTranslation);
+    entry(Command::Translation, L"划词与文本翻译", L"Text translation", Shortcut::Translation);
+    entry(Command::TranslateReplace, L"翻译并原地替换", L"Translate & replace", Shortcut::TranslateReplace);
     HistoryMenu history_menu(popup, history_, prefs_, monitor_dpi(location));
     if (quick_preview_.visible()) entry(Command::FocusQuickPreview, L"打开速览卡", L"Focus quick preview");
     entry(Command::Settings, L"设置…", L"Settings…");
@@ -684,8 +721,8 @@ void App::menu(Point location) {
     entry(Command::Quit, L"退出 WSnip", L"Quit WSnip");
     history_menu_ = &history_menu;
     SetForegroundWindow(host_);
-    const auto selected = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, location.x, location.y,
-                                         0, host_, nullptr);
+    const auto selected = track_themed_popup_menu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, location.x, location.y,
+                                                  host_, prefs_.appearance, prefs_.surface_style);
     const bool pin = GetKeyState(VK_CONTROL) < 0;
     const bool preview = GetKeyState(VK_SHIFT) < 0;
     history_menu_ = nullptr;

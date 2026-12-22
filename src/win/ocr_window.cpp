@@ -141,7 +141,7 @@ bool OcrWindow::create(Point anchor) {
     if (formula) {
         formula_label_ = create_child(L"STATIC", prefs_.label(L"公式预览", L"Formula preview"), SS_CENTERIMAGE);
         formula_preview_ = create_child(L"STATIC", prefs_.label(L"公式预览 · 方向键滚动", L"Formula preview · arrow keys scroll"),
-            SS_NOTIFY | WS_TABSTOP | WS_HSCROLL | WS_VSCROLL | WS_BORDER);
+            SS_NOTIFY | WS_TABSTOP | WS_HSCROLL | WS_VSCROLL);
     } else {
         recognize_formula_ = create_child(L"BUTTON", L"LaTeX…", WS_TABSTOP, Button::RecognizeFormula);
         merge_paragraphs_ = create_child(L"BUTTON", prefs_.label(L"合并段落", L"Merge paragraphs"),
@@ -151,7 +151,7 @@ bool OcrWindow::create(Point anchor) {
     }
     text_label_ = create_child(L"STATIC", formula ? prefs_.label(L"LaTeX 源码", L"LaTeX source")
                                          : prefs_.label(L"识字结果", L"Source text"), SS_CENTERIMAGE);
-    text_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_BORDER |
+    text_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
                          (formula ? 0 : ES_WANTRETURN));
     if (formula) {
         SendMessageW(text_, EM_SETLIMITTEXT, formula_character_limit, 0);
@@ -290,7 +290,7 @@ void OcrWindow::appearance() {
     const bool contrast = theme.contrast;
     const BOOL dark = theme.dark ? TRUE : FALSE;
     const auto bg = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.canvas_bg);
-    const auto field = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.input_bg);
+    const auto field = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.card_bg);
     background_ = CreateSolidBrush(bg);
     field_ = CreateSolidBrush(field);
     apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
@@ -382,6 +382,10 @@ void OcrWindow::layout() {
         place(recognize_formula_, {latex_left, latex_top, latex_left + latex_width, latex_top + height});
     }
     int code_top = labels;
+    const auto card_inset = [this](Rect r) {
+        const int pad = dip(5, dpi_);
+        return (r.width() > pad * 2 + 4 && r.height() > pad * 2 + 4) ? r.inflated(-pad) : r;
+    };
     if (formula) {
         const int preview_bottom = top + std::max(dip(35, dpi_), (bottom - top) * 2 / 5);
         const int format_left = edge + dip(90, dpi_);
@@ -389,12 +393,12 @@ void OcrWindow::layout() {
         place(formula_format_, {format_left, footer, std::max(format_left + 1, std::min(next_right, format_left + dip(132, dpi_))),
                                 footer + dip(145, dpi_)});
         place(formula_label_, {middle + gap, labels, right, top});
-        place(formula_preview_, {middle + gap, top, right, preview_bottom});
+        place(formula_preview_, card_inset({middle + gap, top, right, preview_bottom}));
         code_top = preview_bottom + gap;
     }
     if (formula) {
         place(text_label_, {middle + gap, code_top, right, code_top + dip(24, dpi_)});
-        place(text_, {middle + gap, code_top + dip(24, dpi_), right, bottom});
+        place(text_, card_inset({middle + gap, code_top + dip(24, dpi_), right, bottom}));
     } else layout_translation({middle + gap, code_top, right, bottom});
     layout_preview();
 }
@@ -524,7 +528,21 @@ void OcrWindow::paint_chrome(HDC dc) {
     GetClientRect(window_, &area);
     FillRect(dc, &area, background_ ? background_ : GetSysColorBrush(COLOR_WINDOW));
     const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
-    if (theme.contrast || !reviewing_) return;
+    if (!reviewing_) return;
+    const int pad = dip(5, dpi_);
+    for (HWND box : {formula_preview_, text_, translation_edit_, comparison_edit_}) {
+        if (!box || !IsWindowVisible(box)) continue;
+        RECT r{};
+        if (!GetWindowRect(box, &r)) continue;
+        MapWindowPoints(nullptr, window_, reinterpret_cast<POINT*>(&r), 2);
+        InflateRect(&r, pad, pad);
+        if (theme.contrast) {
+            FrameRect(dc, &r, GetSysColorBrush(COLOR_WINDOWFRAME));
+        } else {
+            draw_themed_card(dc, r, 8.0f, theme, dpi_, theme.canvas_bg, &ui_painter_, false);
+        }
+    }
+    if (theme.contrast) return;
     const int edge = dip(12, dpi_);
     const int footer_line_y = area.bottom - edge - dip(28, dpi_) - dip(5, dpi_);
     if (footer_line_y > edge && footer_line_y < area.bottom) {

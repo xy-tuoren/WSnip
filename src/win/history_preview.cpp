@@ -492,7 +492,8 @@ void HistoryPreview::show_context_menu(POINT screen_pt) {
     const bool checker = checkerboard_override_.value_or(has_transparency(*preview_));
     AppendMenuW(menu, MF_STRING | (checker ? MF_CHECKED : 0), 7, prefs_.label(L"透明棋盘格背景\tB", L"Checkerboard background\tB"));
     AppendMenuW(menu, MF_STRING | (manual_zoom_ ? 0 : MF_GRAYED), 8, prefs_.label(L"重置缩放\tCtrl+0", L"Reset zoom\tCtrl+0"));
-    const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, screen_pt.x, screen_pt.y, 0, window_, nullptr);
+    const auto choice = track_themed_popup_menu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                                screen_pt.x, screen_pt.y, window_, prefs_.appearance, prefs_.surface_style);
     DestroyMenu(menu);
     if (choice == 1 && !file.empty()) {
         const std::wstring params = L"/select,\"" + file.native() + L"\"";

@@ -173,7 +173,9 @@ void choose_ocr_service_settings(HWND owner, HWND anchor, const Preferences& pre
         AppendMenuW(menu, MF_STRING, i + 1, ocr_service_name(static_cast<OcrService>(i), prefs.chinese()));
     RECT bounds{};
     GetWindowRect(anchor, &bounds);
-    const int selected = TrackPopupMenuEx(menu, TPM_LEFTALIGN | TPM_RETURNCMD | TPM_NONOTIFY, bounds.left, bounds.bottom, owner, nullptr);
+    const int selected = static_cast<int>(track_themed_popup_menu(
+        menu, TPM_LEFTALIGN | TPM_RETURNCMD | TPM_NONOTIFY, bounds.left, bounds.bottom, owner,
+        prefs.appearance, prefs.surface_style));
     DestroyMenu(menu);
     if (selected < 1 || selected > static_cast<int>(OcrService::Count)) return;
     const Form form{prefs, static_cast<OcrService>(selected - 1)};

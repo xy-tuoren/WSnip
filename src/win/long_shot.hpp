@@ -74,6 +74,8 @@ private:
     HFONT font_{};
     HBRUSH panel_brush_{};
     Palette palette_;
+    UiTheme theme_{};
+    UiControlPainter ui_painter_;
     Graphics graphics_;
     WindowSurface preview_surface_;
     ScrollPreview preview_;

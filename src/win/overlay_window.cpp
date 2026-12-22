@@ -115,8 +115,8 @@ void Overlay::show_backdrop_menu(Point anchor) {
     }
     POINT screen_pt{anchor.x, anchor.y};
     ClientToScreen(hwnd_, &screen_pt);
-    const UINT cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
-                                      screen_pt.x, screen_pt.y, hwnd_, nullptr);
+    const UINT cmd = track_themed_popup_menu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                             screen_pt.x, screen_pt.y, hwnd_, prefs_.appearance, prefs_.surface_style);
     DestroyMenu(menu);
     if (cmd >= style_base && cmd < style_base + static_cast<UINT>(BackdropStyle::Count)) {
         backdrop_ = static_cast<BackdropStyle>(cmd - style_base);

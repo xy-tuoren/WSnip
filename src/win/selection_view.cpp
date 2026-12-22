@@ -124,7 +124,12 @@ void draw_tool_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F
         pen.circle(at(-5, -4), 1.0f * scale, ink);
         pen.circle(at(5, 4), 1.0f * scale, ink);
         break;
-    case Item::Watermark: pen.centered(area(-8, -9, 8, 8), L"W", 11 * scale, ink, true); break;
+    case Item::Watermark:
+        // Geometric stamp / watermark emblem instead of raw text glyph.
+        outline(area(-7, -6, 7, 6));
+        line(-4, 2, -1, -2); line(-1, -2, 1, 1); line(1, 1, 4, -3);
+        pen.circle(at(-3, -3), 1.1f * scale, ink);
+        break;
     case Item::LongShot:
         outline(area(-7, -7, 7, 7)); line(0, -4, 0, 4);
         line(-2, -2, 0, -4); line(0, -4, 2, -2); line(-2, 2, 0, 4); line(0, 4, 2, 2);
@@ -495,7 +500,12 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
         const Point center{r.left + r.width() / 2, r.top + r.height() / 2};
         if (swatch) {
             pen.circle(center, 6 * scale, color(swatch_color));
-            pen.ring(center, 6 * scale, filled ? palette.on_blue : (palette.contrast ? palette.edge : theme.border_strong));
+            const bool very_light = ((swatch_color >> 16) & 0xff) > 220 && ((swatch_color >> 8) & 0xff) > 220 && (swatch_color & 0xff) > 220;
+            const auto swatch_ring = filled ? palette.on_blue
+                : palette.contrast ? palette.edge
+                : (very_light && !theme.dark) ? color(0x661e293bu)
+                : theme.border_strong;
+            pen.ring(center, 6 * scale, swatch_ring, std::max(1.0f, 1.1f * scale));
             if (selected_swatch) pen.ring(center, 8 * scale, filled ? palette.on_blue : (palette.contrast ? palette.blue : theme.accent), 1.4f * scale);
         } else if (item == Item::Redact) {
             const auto caption = state.redacting ? (chinese ? L"取消扫描" : L"Cancel scan")

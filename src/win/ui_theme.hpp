@@ -174,4 +174,8 @@ void install_modern_edit_subclass(HWND edit, Appearance appearance, SurfaceStyle
 void update_modern_control_theme(HWND control, Appearance appearance, SurfaceStyle style, bool on_card = false);
 void install_modern_dialog_theme(HWND dialog, Appearance appearance, SurfaceStyle style, int primary_button_id = IDOK);
 
+// Display a Win32 popup menu with modern Dark/Light styling (High Contrast falls back to native system rendering).
+UINT track_themed_popup_menu(HMENU menu, UINT flags, int x, int y, HWND owner,
+                             Appearance appearance, SurfaceStyle style);
+
 } // namespace wsnip::win

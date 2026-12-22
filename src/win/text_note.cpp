@@ -90,7 +90,8 @@ Image render_text_note(std::wstring_view text, bool chinese, int dpi) {
     target->BeginDraw();
     target->Clear(color(0xff1c1f25u));
     Painter painter(*target.Get(), graphics);
-    painter.fill({0, 0, width, 3}, color(0xff408ffau));
+    painter.round({pad, 6, width - pad, 9}, 1.5f, color(0xff4f90ffu));
+    painter.border({0, 0, width, height}, color(0x28ffffffu), 1.0f);
     const Rect text_area{pad, top, width - pad, top + body_height};
     target->PushAxisAlignedClip(box(text_area), D2D1_ANTIALIAS_MODE_ALIASED);
     const auto ink = painter.brush(color(0xffeff2f7u));

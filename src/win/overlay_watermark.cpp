@@ -10,18 +10,6 @@
 namespace wsnip::win {
 namespace {
 
-struct BrushGuard {
-    HBRUSH handle{};
-    ~BrushGuard() { if (handle) DeleteObject(handle); }
-    BrushGuard() = default;
-    BrushGuard(const BrushGuard&) = delete;
-    BrushGuard& operator=(const BrushGuard&) = delete;
-    void reset(HBRUSH next) {
-        if (handle) DeleteObject(handle);
-        handle = next;
-    }
-};
-
 struct WatermarkDialog {
     const Preferences& language;
     Point anchor;
@@ -32,12 +20,6 @@ struct WatermarkDialog {
     bool enabled;
     SYSTEMTIME date{};
     std::function<void(const WatermarkDialog&)> preview;
-    BrushGuard panel_brush{};
-    BrushGuard input_brush{};
-    COLORREF panel_color{};
-    COLORREF input_color{};
-    COLORREF ink_color{};
-    bool custom_theme{};
 
     void read(HWND dialog) {
         const auto chosen = SendDlgItemMessageW(dialog, IDC_WATERMARK_STYLE, CB_GETCURSEL, 0, 0);
@@ -79,16 +61,7 @@ struct WatermarkDialog {
         };
         setup_slider(IDC_WATERMARK_SIZE, 1, preset.size_level);
         setup_slider(IDC_WATERMARK_OPACITY, 15, preset.opacity);
-        apply_window_chrome(dialog, language.appearance, language.surface_style, SurfaceRole::FloatingPanel, true);
-        const auto theme = UiTheme::load(language.appearance, language.surface_style);
-        if (!theme.contrast) {
-            custom_theme = true;
-            panel_color = to_colorref(theme.card_bg);
-            input_color = to_colorref(theme.input_bg);
-            ink_color = to_colorref(theme.ink_primary);
-            panel_brush.reset(CreateSolidBrush(panel_color));
-            input_brush.reset(CreateSolidBrush(input_color));
-        }
+        install_modern_dialog_theme(dialog, language.appearance, language.surface_style, IDOK);
         set_excluded_from_capture(dialog);
         const auto work = work_area(anchor);
         RECT frame{};
@@ -129,25 +102,6 @@ INT_PTR CALLBACK dialog_message(HWND dialog, UINT message, WPARAM wp, LPARAM lp)
     auto* draft = reinterpret_cast<WatermarkDialog*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (!draft) return FALSE;
     switch (message) {
-    case WM_CTLCOLORDLG:
-    case WM_CTLCOLORSTATIC:
-    case WM_CTLCOLORBTN:
-        if (draft->custom_theme && draft->panel_brush.handle) {
-            const auto dc = reinterpret_cast<HDC>(wp);
-            SetTextColor(dc, draft->ink_color);
-            SetBkColor(dc, draft->panel_color);
-            return reinterpret_cast<INT_PTR>(draft->panel_brush.handle);
-        }
-        break;
-    case WM_CTLCOLOREDIT:
-    case WM_CTLCOLORLISTBOX:
-        if (draft->custom_theme && draft->input_brush.handle) {
-            const auto dc = reinterpret_cast<HDC>(wp);
-            SetTextColor(dc, draft->ink_color);
-            SetBkColor(dc, draft->input_color);
-            return reinterpret_cast<INT_PTR>(draft->input_brush.handle);
-        }
-        break;
     case WM_CLOSE: EndDialog(dialog, IDCANCEL); return TRUE;
     case WM_HSCROLL:
         if (const int id = GetDlgCtrlID(reinterpret_cast<HWND>(lp)); id == IDC_WATERMARK_SIZE || id == IDC_WATERMARK_OPACITY) {

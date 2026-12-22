@@ -1,8 +1,10 @@
 #include "win/ui_theme.hpp"
+#include "win/screen.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
+#include <deque>
 #include <dwmapi.h>
 #include <iterator>
 #include <string>
@@ -24,6 +26,8 @@ constexpr DWORD dwm_backdrop_tabbed_window = 4;    // Mica Alt
 
 constexpr UINT_PTR modern_control_subclass_id = 0x57535549u; // 'WSUI'
 constexpr UINT_PTR modern_dialog_subclass_id = 0x5753444Cu;  // 'WSDL'
+constexpr UINT_PTR themed_menu_subclass_id = 0x57534D4Eu;    // 'WSMN'
+constexpr uint32_t themed_menu_magic = 0x57534D4Eu;
 constexpr UINT modern_theme_sync_msg = WM_APP + 0x170;
 
 D2D1_COLOR_F blend(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
@@ -1619,6 +1623,312 @@ void install_modern_dialog_theme(HWND dialog, Appearance appearance, SurfaceStyl
         else if (class_is(child, WC_LISTVIEWW)) apply_dark_scrollbars(child, appearance, style);
     }
     RedrawWindow(dialog, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
+}
+
+namespace {
+
+struct ThemedMenuItem {
+    uint32_t magic{themed_menu_magic};
+    std::wstring label;
+    std::wstring shortcut;
+    bool separator{};
+    bool submenu{};
+    HBITMAP bitmap{};
+    int bitmap_w{};
+    int bitmap_h{};
+};
+
+struct ThemedMenuContext {
+    UiTheme theme{};
+    int dpi{96};
+    HFONT font{};
+    HFONT shortcut_font{};
+    HBRUSH bg_brush{};
+    UiControlPainter painter;
+    std::deque<ThemedMenuItem> items;
+
+    ~ThemedMenuContext() {
+        if (font) DeleteObject(font);
+        if (shortcut_font) DeleteObject(shortcut_font);
+        if (bg_brush) DeleteObject(bg_brush);
+    }
+
+    int u(int value) const { return MulDiv(value, dpi, 96); }
+
+    bool is_ours(ULONG_PTR raw) const {
+        if (!raw) return false;
+        const auto* ptr = reinterpret_cast<const ThemedMenuItem*>(raw);
+        for (const auto& entry : items) {
+            if (&entry == ptr) return entry.magic == themed_menu_magic;
+        }
+        return false;
+    }
+
+    void prepare_menu(HMENU menu) {
+        if (!menu) return;
+        if (bg_brush) {
+            MENUINFO mi{};
+            mi.cbSize = sizeof(mi);
+            mi.fMask = MIM_BACKGROUND;
+            mi.hbrBack = bg_brush;
+            SetMenuInfo(menu, &mi);
+        }
+        const int count = GetMenuItemCount(menu);
+        for (int i = 0; i < count; ++i) {
+            MENUITEMINFOW probe{};
+            probe.cbSize = sizeof(probe);
+            probe.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_BITMAP | MIIM_DATA | MIIM_STRING;
+            if (!GetMenuItemInfoW(menu, static_cast<UINT>(i), TRUE, &probe)) continue;
+            if ((probe.fType & MFT_OWNERDRAW) && is_ours(probe.dwItemData)) {
+                if (probe.hSubMenu) prepare_menu(probe.hSubMenu);
+                continue;
+            }
+            if (probe.fType & MFT_OWNERDRAW) continue;
+
+            std::wstring text;
+            if (probe.cch > 0 && !(probe.fType & MFT_SEPARATOR)) {
+                text.resize(static_cast<size_t>(probe.cch) + 1);
+                MENUITEMINFOW text_info{};
+                text_info.cbSize = sizeof(text_info);
+                text_info.fMask = MIIM_STRING;
+                text_info.dwTypeData = text.data();
+                text_info.cch = static_cast<UINT>(text.size());
+                if (GetMenuItemInfoW(menu, static_cast<UINT>(i), TRUE, &text_info)) text.resize(text_info.cch);
+                else text.clear();
+            }
+
+            ThemedMenuItem entry{};
+            entry.separator = (probe.fType & MFT_SEPARATOR) != 0;
+            entry.submenu = probe.hSubMenu != nullptr;
+            if (!entry.separator) {
+                const auto tab = text.find(L'\t');
+                if (tab != std::wstring::npos) {
+                    entry.label = text.substr(0, tab);
+                    entry.shortcut = text.substr(tab + 1);
+                } else {
+                    entry.label = std::move(text);
+                }
+                if (probe.hbmpItem && reinterpret_cast<intptr_t>(probe.hbmpItem) > 12) {
+                    BITMAP bm{};
+                    if (GetObjectW(probe.hbmpItem, sizeof(bm), &bm) == sizeof(bm) && bm.bmWidth > 0 && bm.bmHeight > 0) {
+                        entry.bitmap = probe.hbmpItem;
+                        entry.bitmap_w = bm.bmWidth;
+                        entry.bitmap_h = bm.bmHeight;
+                    }
+                }
+            }
+            items.push_back(std::move(entry));
+            auto* stored = &items.back();
+
+            MENUITEMINFOW update{};
+            update.cbSize = sizeof(update);
+            update.fMask = MIIM_FTYPE | MIIM_DATA | MIIM_BITMAP | (stored->separator ? MIIM_STATE : 0u);
+            update.fType = (probe.fType & ~(MFT_SEPARATOR | MFT_STRING)) | MFT_OWNERDRAW;
+            update.fState = probe.fState | (stored->separator ? MFS_DISABLED : 0u);
+            update.hbmpItem = nullptr;
+            update.dwItemData = reinterpret_cast<ULONG_PTR>(stored);
+            SetMenuItemInfoW(menu, static_cast<UINT>(i), TRUE, &update);
+
+            if (probe.hSubMenu) prepare_menu(probe.hSubMenu);
+        }
+    }
+
+    void measure(MEASUREITEMSTRUCT& mis) const {
+        if (!is_ours(mis.itemData)) return;
+        const auto& item = *reinterpret_cast<const ThemedMenuItem*>(mis.itemData);
+        if (item.separator) {
+            mis.itemWidth = static_cast<UINT>(u(80));
+            mis.itemHeight = static_cast<UINT>(u(9));
+            return;
+        }
+        const HDC dc = GetDC(nullptr);
+        SIZE label_sz{}, shortcut_sz{};
+        if (dc) {
+            const auto old = SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
+            if (!item.label.empty()) {
+                RECT rc{};
+                DrawTextW(dc, item.label.c_str(), static_cast<int>(item.label.size()), &rc,
+                          DT_CALCRECT | DT_SINGLELINE | DT_HIDEPREFIX);
+                label_sz = {rc.right - rc.left, rc.bottom - rc.top};
+            }
+            if (!item.shortcut.empty()) {
+                SelectObject(dc, shortcut_font ? shortcut_font : (font ? font : GetStockObject(DEFAULT_GUI_FONT)));
+                RECT rc{};
+                DrawTextW(dc, item.shortcut.c_str(), static_cast<int>(item.shortcut.size()), &rc,
+                          DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                shortcut_sz = {rc.right - rc.left, rc.bottom - rc.top};
+            }
+            SelectObject(dc, old);
+            ReleaseDC(nullptr, dc);
+        }
+        const int left_pad = item.bitmap ? (u(10) + item.bitmap_w + u(10)) : u(26);
+        const int shortcut_pad = shortcut_sz.cx > 0 ? (u(22) + shortcut_sz.cx) : 0;
+        const int right_pad = item.submenu ? u(16) : u(6);
+        mis.itemWidth = static_cast<UINT>(std::max(u(120), left_pad + static_cast<int>(label_sz.cx) + shortcut_pad + right_pad));
+        mis.itemHeight = static_cast<UINT>(item.bitmap ? std::max(u(38), item.bitmap_h + u(8)) : std::max(u(28), static_cast<int>(label_sz.cy) + u(10)));
+    }
+
+    void draw(const DRAWITEMSTRUCT& dis) {
+        if (!is_ours(dis.itemData)) return;
+        const auto& item = *reinterpret_cast<const ThemedMenuItem*>(dis.itemData);
+        const HDC dc = dis.hDC;
+        const RECT& rc = dis.rcItem;
+        const float scale = dpi / 96.0f;
+        const D2D1_COLOR_F bg = composite_over(theme.card_bg, theme.canvas_bg);
+        const bool disabled = (dis.itemState & (ODS_GRAYED | ODS_DISABLED)) != 0;
+        const bool selected = !disabled && !item.separator && (dis.itemState & ODS_SELECTED) != 0;
+        const bool checked = !item.separator && (dis.itemState & ODS_CHECKED) != 0;
+
+        if (auto* target = painter.begin(dc, rc)) {
+            target->Clear(bg);
+            auto* br = painter.brush(bg);
+            const float w = static_cast<float>(rc.right - rc.left);
+            const float h = static_cast<float>(rc.bottom - rc.top);
+            if (item.separator) {
+                const float y = std::floor(h * 0.5f) + 0.5f;
+                br->SetColor(theme.divider);
+                target->DrawLine(D2D1::Point2F(10.0f * scale, y), D2D1::Point2F(w - 10.0f * scale, y),
+                                 br, std::max(1.0f, 1.0f * scale));
+            } else {
+                if (selected) {
+                    const float pad_x = 4.0f * scale, pad_y = 1.5f * scale;
+                    const float cr = 5.0f * scale;
+                    const D2D1_COLOR_F hover_bg = theme.dark ? blend(theme.control_hover, theme.accent, 0.22f)
+                                                             : blend(theme.hover_fill, theme.accent, 0.14f);
+                    br->SetColor(hover_bg);
+                    target->FillRoundedRectangle(
+                        D2D1::RoundedRect(D2D1::RectF(pad_x, pad_y, w - pad_x, h - pad_y), cr, cr), br);
+                }
+                if (checked && !item.bitmap) {
+                    const float sz = 11.0f * scale;
+                    const float cx = 14.0f * scale;
+                    const float cy = h * 0.5f;
+                    draw_ui_glyph(*target, br, painter.round_stroke(), UiGlyph::Check,
+                                  D2D1::RectF(cx - sz * 0.5f, cy - sz * 0.5f, cx + sz * 0.5f, cy + sz * 0.5f),
+                                  disabled ? theme.ink_muted : theme.accent, std::max(1.4f, 1.5f * scale));
+                }
+                if (item.submenu) {
+                    const float cx = w - 12.0f * scale;
+                    const float cy = h * 0.5f;
+                    const float dx = 2.6f * scale, dy = 4.2f * scale;
+                    br->SetColor(disabled ? theme.ink_muted : (selected ? theme.ink_primary : theme.ink_secondary));
+                    target->DrawLine(D2D1::Point2F(cx - dx * 0.5f, cy - dy), D2D1::Point2F(cx + dx, cy),
+                                     br, std::max(1.25f, 1.3f * scale), painter.round_stroke());
+                    target->DrawLine(D2D1::Point2F(cx + dx, cy), D2D1::Point2F(cx - dx * 0.5f, cy + dy),
+                                     br, std::max(1.25f, 1.3f * scale), painter.round_stroke());
+                }
+            }
+            painter.end();
+        } else if (bg_brush) {
+            FillRect(dc, &rc, bg_brush);
+        }
+
+        if (item.separator) return;
+
+        const int saved = SaveDC(dc);
+        SetBkMode(dc, TRANSPARENT);
+        int text_left = rc.left + u(28);
+        if (item.bitmap) {
+            const HDC mem = CreateCompatibleDC(dc);
+            if (mem) {
+                const auto old_bmp = SelectObject(mem, item.bitmap);
+                const int bx = rc.left + u(10);
+                const int by = rc.top + std::max(0, (rc.bottom - rc.top - item.bitmap_h) / 2);
+                BitBlt(dc, bx, by, item.bitmap_w, item.bitmap_h, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, old_bmp);
+                DeleteDC(mem);
+                const HPEN pen = CreatePen(PS_SOLID, 1, to_colorref(composite_over(theme.border_strong, bg)));
+                const HBRUSH hollow = static_cast<HBRUSH>(GetStockObject(HOLLOW_BRUSH));
+                if (pen && hollow) {
+                    const auto op = SelectObject(dc, pen);
+                    const auto ob = SelectObject(dc, hollow);
+                    Rectangle(dc, bx, by, bx + item.bitmap_w, by + item.bitmap_h);
+                    SelectObject(dc, op);
+                    SelectObject(dc, ob);
+                }
+                if (pen) DeleteObject(pen);
+            }
+            text_left = rc.left + u(10) + item.bitmap_w + u(10);
+        }
+
+        const int right_limit = rc.right - (item.submenu ? u(24) : u(14));
+        if (!item.label.empty()) {
+            SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
+            SetTextColor(dc, to_colorref(disabled ? theme.ink_muted : theme.ink_primary));
+            RECT label_rc{text_left, rc.top, right_limit, rc.bottom};
+            DrawTextW(dc, item.label.c_str(), static_cast<int>(item.label.size()), &label_rc,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_HIDEPREFIX | DT_END_ELLIPSIS);
+        }
+        if (!item.shortcut.empty()) {
+            SelectObject(dc, shortcut_font ? shortcut_font : (font ? font : GetStockObject(DEFAULT_GUI_FONT)));
+            SetTextColor(dc, to_colorref(disabled ? theme.ink_muted : (selected ? theme.ink_primary : theme.ink_secondary)));
+            RECT sc_rc{text_left, rc.top, right_limit, rc.bottom};
+            DrawTextW(dc, item.shortcut.c_str(), static_cast<int>(item.shortcut.size()), &sc_rc,
+                      DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        RestoreDC(dc, saved);
+
+        // Prevent Windows from overpainting its light-mode black submenu arrow on top of our themed chevron.
+        if (item.submenu) {
+            ExcludeClipRect(dc, rc.right - u(22), rc.top, rc.right, rc.bottom);
+        }
+    }
+};
+
+LRESULT CALLBACK themed_menu_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    auto* ctx = reinterpret_cast<ThemedMenuContext*>(data);
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, themed_menu_proc, id);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (!ctx) return DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == WM_INITMENUPOPUP) {
+        const LRESULT res = DefSubclassProc(hwnd, msg, wp, lp);
+        ctx->prepare_menu(reinterpret_cast<HMENU>(wp));
+        return res;
+    }
+    if (msg == WM_MEASUREITEM && lp) {
+        auto& mis = *reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
+        if (mis.CtlType == ODT_MENU && ctx->is_ours(mis.itemData)) {
+            ctx->measure(mis);
+            return TRUE;
+        }
+    }
+    if (msg == WM_DRAWITEM && lp) {
+        const auto& dis = *reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+        if (dis.CtlType == ODT_MENU && ctx->is_ours(dis.itemData)) {
+            ctx->draw(dis);
+            return TRUE;
+        }
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+} // namespace
+
+UINT track_themed_popup_menu(HMENU menu, UINT flags, int x, int y, HWND owner,
+                             Appearance appearance, SurfaceStyle style) {
+    if (!menu || !owner) return 0;
+    const auto theme = UiTheme::load(appearance, style);
+    if (theme.contrast) {
+        return static_cast<UINT>(TrackPopupMenuEx(menu, flags, x, y, owner, nullptr));
+    }
+    ThemedMenuContext ctx{};
+    ctx.theme = theme;
+    const int pt_dpi = monitor_dpi({x, y});
+    if (pt_dpi > 0) ctx.dpi = pt_dpi;
+    else if (const UINT w_dpi = GetDpiForWindow(owner); w_dpi > 0) ctx.dpi = static_cast<int>(w_dpi);
+    ctx.font = CreateFontW(-ctx.u(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    ctx.shortcut_font = CreateFontW(-ctx.u(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    ctx.bg_brush = CreateSolidBrush(to_colorref(composite_over(theme.card_bg, theme.canvas_bg)));
+    ctx.prepare_menu(menu);
+
+    const bool subclassed = SetWindowSubclass(owner, themed_menu_proc, themed_menu_subclass_id, reinterpret_cast<DWORD_PTR>(&ctx)) != FALSE;
+    const auto selected = static_cast<UINT>(TrackPopupMenuEx(menu, flags, x, y, owner, nullptr));
+    if (subclassed && IsWindow(owner)) RemoveWindowSubclass(owner, themed_menu_proc, themed_menu_subclass_id);
+    return selected;
 }
 
 } // namespace wsnip::win

@@ -833,6 +833,35 @@ LRESULT CollageStudio::message(UINT message, WPARAM wp, LPARAM lp) {
         const auto* notification = reinterpret_cast<const NMHDR*>(lp);
         if (notification && notification->hwndFrom == control(Sources)) {
             if (notification->code == LVN_ITEMCHANGED) update_controls();
+            else if (notification->code == NM_CUSTOMDRAW && !theme_.contrast) {
+                auto& lv = *reinterpret_cast<NMLVCUSTOMDRAW*>(lp);
+                if (lv.nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+                if (lv.nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+                    lv.nmcd.uItemState &= ~static_cast<UINT>(CDIS_FOCUS);
+                    lv.clrText = to_colorref(theme_.ink_primary);
+                    lv.clrTextBk = to_colorref(theme_.card_bg);
+                    return CDRF_NOTIFYPOSTPAINT;
+                }
+                if (lv.nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT) {
+                    const int idx = static_cast<int>(lv.nmcd.dwItemSpec);
+                    RECT rc{};
+                    if (idx >= 0 && ListView_GetItemRect(control(Sources), idx, &rc, LVIR_BOUNDS)) {
+                        const bool selected = ListView_GetItemState(control(Sources), idx, LVIS_SELECTED) != 0;
+                        const float scale = dpi_ / 96.0f;
+                        if (auto* target = ui_painter_.begin(lv.nmcd.hdc, rc)) {
+                            const float w = static_cast<float>(rc.right - rc.left);
+                            const float h = static_cast<float>(rc.bottom - rc.top);
+                            const float cr = 7.0f * scale;
+                            auto* br = ui_painter_.brush(selected ? theme_.accent : theme_.border_hairline);
+                            target->DrawRoundedRectangle(
+                                D2D1::RoundedRect(D2D1::RectF(1.0f, 1.0f, w - 1.0f, h - 1.0f), cr, cr),
+                                br, std::max(1.0f, (selected ? 1.8f : 1.0f) * scale));
+                            ui_painter_.end();
+                        }
+                    }
+                    return CDRF_DODEFAULT;
+                }
+            }
         } else if (notification && notification->code == NM_CUSTOMDRAW && !theme_.contrast) {
             const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
             if (draw.dwDrawStage == CDDS_PREPAINT) {

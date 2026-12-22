@@ -81,6 +81,7 @@ private:
     ComPtr<ID2D1DCRenderTarget> button_target_;
     HIMAGELIST images_{};
     HFONT font_{};
+    HFONT status_font_{};
     HBRUSH panel_{};
     Palette palette_{};
     std::vector<Item> entries_;

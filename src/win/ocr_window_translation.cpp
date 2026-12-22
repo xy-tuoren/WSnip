@@ -43,14 +43,14 @@ bool OcrWindow::create_translation() {
     result_label_ = create_child(L"STATIC", prefs_.label(L"译文服务", L"Result service"), label);
     result_services_ = create_child(L"COMBOBOX", L"", combo, Button::ResultService);
     translation_label_ = create_child(L"STATIC", prefs_.label(L"译文", L"Translation"), label);
-    translation_edit_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_BORDER);
+    translation_edit_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
     read_translation_ = create_child(L"BUTTON", prefs_.label(L"朗读译文", L"Read result"), WS_TABSTOP, Button::ReadTranslation);
     copy_translation_ = create_child(L"BUTTON", prefs_.label(L"复制译文", L"Copy translation"), WS_TABSTOP, Button::CopyTranslation);
     const auto comparison_service = prefs_.label(L"对照服务", L"Comparison service");
     comparison_label_ = create_child(L"STATIC", comparison_service, label);
     comparison_services_ = create_child(L"COMBOBOX", L"", combo, Button::ComparisonService);
     comparison_text_label_ = create_child(L"STATIC", prefs_.label(L"对照译文", L"Comparison text"), label);
-    comparison_edit_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_BORDER);
+    comparison_edit_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
     const auto controls = {&from_label_, &from_, &swap_languages_, &to_label_, &to_, &service_label_, &services_, &translate_,
                            &read_source_, &translation_settings_, &result_label_, &result_services_, &translation_label_,
                            &translation_edit_, &read_translation_, &copy_translation_, &comparison_label_,
@@ -164,7 +164,11 @@ void OcrWindow::layout_translation(Rect area) {
     if (stack_header) area.top += row + gap;
     place(translation_toggle_, {area.right - toggle_width, area.top, area.right, area.top + row});
     area.top += row + gap;
-    if (!translation_visible_) { place(text_, area); return; }
+    const auto card_inset = [this](Rect r) {
+        const int pad = dip(5, dpi_);
+        return (r.width() > pad * 2 + 4 && r.height() > pad * 2 + 4) ? r.inflated(-pad) : r;
+    };
+    if (!translation_visible_) { place(text_, card_inset(area)); return; }
 
     const int swap_width = dip(prefs_.chinese() ? 76 : 110, dpi_);
     const bool stack_languages = area.width() < dip(400, dpi_) + swap_width;
@@ -173,7 +177,7 @@ void OcrWindow::layout_translation(Rect area) {
     const bool stack_result = area.width() < dip(330, dpi_);
     const int rows = 4 + stack_languages + stack_submit + multiple + stack_result;
     const int source_height = std::max(1, (area.height() - rows * row - (rows + 2) * gap) / 2);
-    place(text_, {area.left, area.top, area.right, area.top + source_height});
+    place(text_, card_inset({area.left, area.top, area.right, area.top + source_height}));
     int y = area.top + source_height + gap * 2;
     const auto option = [&](HWND label, HWND combo, int left, int right, int label_width = 64) {
         const int label_right = left + dip(label_width, dpi_);
@@ -216,11 +220,11 @@ void OcrWindow::layout_translation(Rect area) {
             ShowWindow(control, compare ? SW_SHOWNA : SW_HIDE);
         SetWindowTextW(comparison_edit_, compare ? translation_responses_[comparison_selected_].text.c_str() : L"");
     }
-    place(translation_edit_, {area.left, y, compare ? half - gap : area.right, area.bottom});
+    place(translation_edit_, card_inset({area.left, y, compare ? half - gap : area.right, area.bottom}));
     if (compare) {
         option(comparison_label_, comparison_services_, half + gap, area.right, 130);
         place(comparison_text_label_, {half + gap, y + row, area.right, y + row * 2});
-        place(comparison_edit_, {half + gap, y + row * 2 + gap, area.right, area.bottom});
+        place(comparison_edit_, card_inset({half + gap, y + row * 2 + gap, area.right, area.bottom}));
     }
 }
 

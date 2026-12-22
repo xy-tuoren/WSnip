@@ -53,7 +53,8 @@ Rect ClipEditor::crop_media_rect() const {
 
 void ClipEditor::resize_preview() {
     if (!viewport_) return;
-    const auto area = client_rect(viewport_);
+    const auto inset = theme_.contrast ? 0 : dip(2, dpi_);
+    const auto area = client_rect(viewport_).inflated(-inset);
     if (playback_viewport_) {
         const bool visible = playback_ && can_play_ && previews_.info && !cropping_;
         if (visible) {
@@ -74,12 +75,26 @@ void ClipEditor::resize_preview() {
 }
 
 void ClipEditor::paint_frame() {
+    const float scale = dpi_ / 96.0f;
+    const auto area = client_rect(viewport_);
+    const auto paint_stage_backdrop = [&](ID2D1RenderTarget& target) {
+        if (theme_.contrast) {
+            target.Clear(color(0xff090b10u));
+            return;
+        }
+        target.Clear(theme_.canvas_bg);
+        Painter stage_pen(target, graphics_);
+        const Rect stage = area.inflated(-1);
+        const float cr = 8.0f * scale;
+        stage_pen.round(stage, cr, theme_.dark ? color(0xff0b0d12u) : color(0xff141822u));
+        stage_pen.round_border(stage, cr, theme_.border_hairline, std::max(1.0f, 1.0f * scale));
+    };
     if (playback_viewport_ && (GetWindowLongPtrW(playback_viewport_, GWL_STYLE) & WS_VISIBLE)) {
-        // Fill letterbox margins around the aspect-fitted video child window.
+        // Fill letterbox margins inside the rounded darkroom stage around the aspect-fitted video child window.
         if (frame_surface_.open(graphics_, viewport_, {}, false)) {
             auto& target = *frame_surface_.target.Get();
             target.BeginDraw();
-            target.Clear(color(0xff090b10));
+            paint_stage_backdrop(target);
             if (FAILED(target.EndDraw())) frame_surface_.reset();
         }
         return;
@@ -90,8 +105,7 @@ void ClipEditor::paint_frame() {
     if (&target != previous_target) displayed_frame_.Reset();
     if (!displayed_frame_ && previews_.frame) displayed_frame_ = make_bitmap(target, *previews_.frame);
     target.BeginDraw();
-    target.Clear(color(0xff090b10));
-    const auto area = client_rect(viewport_);
+    paint_stage_backdrop(target);
     if (previews_.info) {
         const auto original = previews_.info->size;
         const auto full = Rect{0, 0, original.x, original.y};

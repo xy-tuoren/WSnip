@@ -10,10 +10,6 @@
 
 namespace wsnip::win {
 namespace {
-constexpr auto radius_brush_prop = L"WSnip.RadiusBg";
-constexpr auto radius_ink_prop = L"WSnip.RadiusInk";
-constexpr auto radius_bg_color_prop = L"WSnip.RadiusBgColor";
-
 bool overlaps_any(Rect candidate, std::initializer_list<Rect> avoid) {
     for (const auto& r : avoid) {
         if (!r.empty() && !intersect(candidate, r).empty()) return true;
@@ -160,15 +156,7 @@ INT_PTR CALLBACK Overlay::radius_dialog_message(HWND dialog, UINT message, WPARA
             overlay.accessibility_->SetHwndPropStr(slider, msaa::client_id, CHILDID_SELF,
                                                    msaa::name, description);
         show_percent(dialog, overlay.radius_percent_);
-        apply_window_chrome(dialog, prefs.appearance, prefs.surface_style, SurfaceRole::FloatingPanel, true);
-        const auto theme = UiTheme::load(prefs.appearance, prefs.surface_style);
-        if (!theme.contrast) {
-            const COLORREF bg = to_colorref(theme.card_bg);
-            const COLORREF ink = to_colorref(theme.ink_primary);
-            if (const auto brush = CreateSolidBrush(bg)) SetPropW(dialog, radius_brush_prop, brush);
-            SetPropW(dialog, radius_bg_color_prop, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(bg)));
-            SetPropW(dialog, radius_ink_prop, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(ink)));
-        }
+        install_modern_dialog_theme(dialog, prefs.appearance, prefs.surface_style, IDOK);
         set_excluded_from_capture(dialog);
         position_radius_dialog(dialog, overlay.hwnd_, overlay.layout_.frame(Item::Radius), overlay.layout_.main, overlay.layout_.style);
         return TRUE;
@@ -176,16 +164,6 @@ INT_PTR CALLBACK Overlay::radius_dialog_message(HWND dialog, UINT message, WPARA
     auto* overlay = reinterpret_cast<Overlay*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (!overlay) return FALSE;
     switch (message) {
-    case WM_CTLCOLORDLG:
-    case WM_CTLCOLORSTATIC:
-    case WM_CTLCOLORBTN:
-        if (const auto brush = static_cast<HBRUSH>(GetPropW(dialog, radius_brush_prop))) {
-            const auto dc = reinterpret_cast<HDC>(wp);
-            SetTextColor(dc, static_cast<COLORREF>(reinterpret_cast<uintptr_t>(GetPropW(dialog, radius_ink_prop))));
-            SetBkColor(dc, static_cast<COLORREF>(reinterpret_cast<uintptr_t>(GetPropW(dialog, radius_bg_color_prop))));
-            return reinterpret_cast<INT_PTR>(brush);
-        }
-        break;
     case WM_HSCROLL:
         if (reinterpret_cast<HWND>(lp) == GetDlgItem(dialog, IDC_RADIUS_SLIDER)) {
             overlay->set_radius_percent(static_cast<int>(SendMessageW(reinterpret_cast<HWND>(lp), TBM_GETPOS, 0, 0)));
@@ -202,9 +180,6 @@ INT_PTR CALLBACK Overlay::radius_dialog_message(HWND dialog, UINT message, WPARA
                                                     CHILDID_SELF, &msaa::name, 1);
         break;
     case WM_NCDESTROY:
-        if (const auto brush = static_cast<HBRUSH>(RemovePropW(dialog, radius_brush_prop))) DeleteObject(brush);
-        RemovePropW(dialog, radius_bg_color_prop);
-        RemovePropW(dialog, radius_ink_prop);
         if (overlay->radius_dialog_ == dialog) overlay->radius_dialog_ = nullptr;
         break;
     }

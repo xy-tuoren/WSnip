@@ -869,8 +869,21 @@ void Overlay::paint() {
     target.BeginDraw();
     target.PushAxisAlignedClip(box(clip), D2D1_ANTIALIAS_MODE_ALIASED);
     if (scaled_canvas()) {
-        target.Clear(palette_.panel);
-        if (!scrollable()) target.DrawBitmap(surface_.bitmap.Get(), box(image_frame_), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        const auto stage_theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+        const D2D1_COLOR_F stage_bg = palette_.contrast ? palette_.panel
+                                    : (stage_theme.dark ? color(0xff0b0d11u) : color(0xffe4e9f2u));
+        target.Clear(stage_bg);
+        if (!scrollable()) {
+            if (!palette_.contrast && !image_frame_.empty()) {
+                Painter stage_pen(target, graphics_);
+                const int sh = std::max(1, dip(2, dpi()));
+                stage_pen.round(image_frame_.inflated(std::max(1, dip(1, dpi()))).offset(0, sh),
+                                4.0f * dpi() / 96.0f,
+                                color(stage_theme.dark ? 0x55000000u : 0x1c0f1a2eu));
+                stage_pen.border(image_frame_.inflated(1), stage_theme.border_strong, std::max(1.0f, dpi() / 96.0f));
+            }
+            target.DrawBitmap(surface_.bitmap.Get(), box(image_frame_), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
         target.PushAxisAlignedClip(box(scrollable() ? viewport_.visible : image_frame_), D2D1_ANTIALIAS_MODE_ALIASED);
         target.SetTransform(D2D1::Matrix3x2F::Scale(static_cast<float>(image_frame_.width()) / frozen_->width(),
             static_cast<float>(image_frame_.height()) / frozen_->height()) *
