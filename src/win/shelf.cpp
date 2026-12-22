@@ -131,6 +131,26 @@ bool image_path(const ShelfAttachment& item) {
     return std::ranges::any_of(formats, [&](auto format) { return extension == format; });
 }
 
+std::wstring compact_shelf_caption(std::wstring_view text, size_t max_cols = 14) {
+    size_t cols = 0;
+    size_t cut = 0;
+    bool truncated = false;
+    for (size_t i = 0; i < text.size(); ) {
+        const bool surrogate = text[i] >= 0xd800 && text[i] <= 0xdbff && i + 1 < text.size();
+        const size_t step = surrogate ? 2 : 1;
+        const size_t w = (surrogate || text[i] > 0x7f) ? 2 : 1;
+        if (cols + w > max_cols) {
+            truncated = true;
+            break;
+        }
+        cols += w;
+        i += step;
+        if (cols <= max_cols - 2) cut = i;
+    }
+    if (!truncated) return std::wstring(text);
+    return std::wstring(text.substr(0, cut)) + L"…";
+}
+
 std::wstring card_title(const ShelfAttachment& item, bool chinese) {
     if (item.kind == AttachmentKind::Capture) {
         return png_dimensions_label(item.value, chinese);
@@ -138,7 +158,7 @@ std::wstring card_title(const ShelfAttachment& item, bool chinese) {
     if (item.kind != AttachmentKind::Text) {
         auto name = std::filesystem::path(item.value).filename().native();
         if (item.kind == AttachmentKind::Recording && name.size() == 64) name.erase(21, 39);
-        return name.empty() ? item.value : name;
+        return compact_shelf_caption(name.empty() ? item.value : name, 15);
     }
     const std::wstring_view text = item.value;
     const auto start = text.find_first_not_of(L" \t\r\n");
@@ -146,7 +166,7 @@ std::wstring card_title(const ShelfAttachment& item, bool chinese) {
     const auto count = text.find_first_of(L"\r\n", start) - start;
     auto length = std::min<size_t>(60, count);
     if (length && start + length < text.size() && text[start + length - 1] >= 0xd800 && text[start + length - 1] <= 0xdbff) --length;
-    return std::wstring(text.substr(start, length));
+    return compact_shelf_caption(text.substr(start, length), 14);
 }
 } // namespace
 
@@ -215,7 +235,7 @@ void Shelf::history_changed() {
 bool Shelf::controls() {
     list_ = CreateWindowExW(0, WC_LISTVIEWW, prefs_.label(L"暂存项目", L"Shelf items"),
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_ICON | LVS_AUTOARRANGE | LVS_ALIGNLEFT |
-        LVS_NOLABELWRAP | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS,
+        LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS,
         0, 0, 0, 0, window_, nullptr, GetModuleHandleW(nullptr), nullptr);
     status_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX | SS_CENTERIMAGE | SS_ENDELLIPSIS,
                              0, 0, 0, 0, window_, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -370,13 +390,19 @@ LRESULT Shelf::custom_draw_list(NMLVCUSTOMDRAW& draw) {
                     D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
                 graphics_.d2d->CreateDCRenderTarget(&props, &button_target_);
             }
-            if (button_target_ && SUCCEEDED(button_target_->BindDC(draw.nmcd.hdc, &rc))) {
-                const float w = static_cast<float>(rc.right - rc.left);
-                const float h = static_cast<float>(rc.bottom - rc.top);
-                RECT icon_rc{};
-                const bool has_icon = ListView_GetItemRect(list_, idx, &icon_rc, LVIR_ICON) != FALSE;
+            RECT icon_rc{};
+            const bool has_icon = ListView_GetItemRect(list_, idx, &icon_rc, LVIR_ICON) != FALSE;
+            RECT card_rc = rc;
+            if (has_icon) {
+                card_rc.left = std::max(rc.left, icon_rc.left - units(1));
+                card_rc.right = std::min(rc.right, icon_rc.right + units(1));
+                if (card_rc.right <= card_rc.left) card_rc = rc;
+            }
+            if (button_target_ && SUCCEEDED(button_target_->BindDC(draw.nmcd.hdc, &card_rc))) {
+                const float w = static_cast<float>(card_rc.right - card_rc.left);
+                const float h = static_cast<float>(card_rc.bottom - card_rc.top);
                 const float label_top = has_icon
-                    ? std::clamp(static_cast<float>(icon_rc.bottom - rc.top), 0.0f, std::max(0.0f, h - 14.0f * scale))
+                    ? std::clamp(static_cast<float>(icon_rc.bottom - card_rc.top), 0.0f, std::max(0.0f, h - 14.0f * scale))
                     : std::max(0.0f, h - 22.0f * scale);
                 wchar_t caption[128]{};
                 ListView_GetItemText(list_, idx, 0, caption, static_cast<int>(std::size(caption)));
