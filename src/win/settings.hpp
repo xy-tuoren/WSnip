@@ -185,6 +185,7 @@ private:
     bool updating_viewport_{};
     bool canvas_shortcuts_page_{};
     bool building_{};
+    bool refreshing_appearance_{};
     bool above_results_{};
     bool closing_{};
     HotKeyDoubleTapDetector shortcut_recorder_{350, 440};

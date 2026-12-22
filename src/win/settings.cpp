@@ -68,6 +68,12 @@ void Settings::refresh_shelf_trigger() {
 }
 
 void Settings::refresh_appearance() {
+    if (refreshing_appearance_) return;
+    struct Guard {
+        bool& active;
+        ~Guard() { active = false; }
+    } guard{refreshing_appearance_};
+    refreshing_appearance_ = true;
     colors_ = Palette::load(prefs_.appearance);
     apply_window_chrome(hwnd_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
     apply_dark_scrollbars(hwnd_, prefs_.appearance, prefs_.surface_style);

@@ -287,6 +287,15 @@ void UiControlPainter::end() {
 
 void apply_window_chrome(HWND window, Appearance appearance, SurfaceStyle style, SurfaceRole role, bool small_corners) {
     if (!window) return;
+    thread_local HWND active_chrome{};
+    if (active_chrome == window) return;
+    struct ChromeGuard {
+        HWND& slot;
+        HWND prev;
+        ~ChromeGuard() { slot = prev; }
+    } guard{active_chrome, active_chrome};
+    active_chrome = window;
+
     const auto theme = UiTheme::load(appearance, style);
     const BOOL dark = theme.dark ? TRUE : FALSE;
     if (FAILED(DwmSetWindowAttribute(window, dwm_attr_immersive_dark, &dark, sizeof(dark)))) {
@@ -328,6 +337,15 @@ void apply_window_chrome(HWND window, Appearance appearance, SurfaceStyle style,
 
 void apply_dark_scrollbars(HWND control, Appearance appearance, SurfaceStyle style) {
     if (!control || !IsWindow(control)) return;
+    thread_local HWND active_theme_target{};
+    if (active_theme_target == control) return;
+    struct ThemeGuard {
+        HWND& slot;
+        HWND prev;
+        ~ThemeGuard() { slot = prev; }
+    } guard{active_theme_target, active_theme_target};
+    active_theme_target = control;
+
     const auto theme = UiTheme::load(appearance, style);
     const wchar_t* theme_name = (!theme.contrast && theme.dark) ? L"DarkMode_Explorer" : L"Explorer";
     SetWindowTheme(control, theme_name, nullptr);
