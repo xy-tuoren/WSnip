@@ -22,7 +22,7 @@
 
 namespace wsnip::win {
 
-enum class Output { Copy, CopyWithPath, Pin, PinAndEdit, Save, SaveAs, Apply, Scroll, Record, Rotate, Flip,
+enum class Output { Copy, CopyWithPath, Pin, PinAndEdit, Shelve, Save, SaveAs, Apply, Scroll, Record, Rotate, Flip,
                     Ocr, Formula, Translate, SilentOcr };
 
 struct SelectionResult {

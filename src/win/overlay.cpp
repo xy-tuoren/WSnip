@@ -734,8 +734,9 @@ void Overlay::refresh_layout() {
         const auto use = editing_pin_ ? ToolbarUse::Pin : ToolbarUse::Capture;
         const Tool style_tool = (tools_.active == Tool::Select && selected_ && *selected_ < document_.marks().size())
             ? document_.marks()[*selected_]->tool : tools_.active;
+        const bool show_shelve = !prefs_.shelf_includes_recent && regular_capture();
         layout_ = layout_toolbar(showing_toolbar ? selection_ : Rect{}, available_, scale,
-                                 style_tool, tools_.pin_on_enter, use, has_history, toolbar_top_right_);
+                                 style_tool, tools_.pin_on_enter, use, has_history, toolbar_top_right_, show_shelve);
         layout_barcodes();
     }
     refresh_toolbar_focus();
@@ -1424,6 +1425,7 @@ void Overlay::act(Item item, bool from_toolbar) {
         case Item::Undo: document_.undo(); selected_.reset(); annotation_changed(); return;
         case Item::Redo: document_.redo(); selected_.reset(); annotation_changed(); return;
         case Item::Pin: finish(editing_pin_ && !embedded_ ? Output::Apply : Output::Pin); return;
+        case Item::Shelve: finish(Output::Shelve); return;
         case Item::Copy: finish(editing_pin_ ? Output::Apply : Output::Copy); return;
         case Item::Apply: finish(Output::Apply); return;
         case Item::Clipboard: finish(Output::Copy); return;

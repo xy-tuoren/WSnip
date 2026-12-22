@@ -70,8 +70,11 @@ void file_round_trip() {
     source.show_tray_icon = false;
     source.has_seen_quick_tips = true;
     source.translate_window_position = TranslateWindowPosition::FixedPosition;
-    source.selection_actions = {wsnip::SelectionActionKind::Translate, wsnip::SelectionActionKind::Explain, wsnip::SelectionActionKind::Search, wsnip::SelectionActionKind::Pin};
+    source.selection_actions = {wsnip::SelectionActionKind::Translate, wsnip::SelectionActionKind::Explain,
+                                wsnip::SelectionActionKind::Copy, wsnip::SelectionActionKind::Shelf,
+                                wsnip::SelectionActionKind::Search, wsnip::SelectionActionKind::Pin};
     source.selection_search_engine = wsnip::SelectionSearchEngine::Google;
+    source.shelf_includes_recent = false;
     source.recording_cursor = false;
     source.recording_audio_tracks = RecordingAudioTrackMode::SeparateTracks;
     source.preferred_speech_voice = L"Microsoft Huihui Desktop";
@@ -120,6 +123,7 @@ void file_round_trip() {
         target.auto_snap_mode == AutoSnapMode::WindowsOnly && !target.show_tray_icon &&
         target.surface_style == SurfaceStyle::Glass && !target.has_seen_quick_tips &&
         target.selection_actions == source.selection_actions && target.selection_search_engine == wsnip::SelectionSearchEngine::Google &&
+        !target.shelf_includes_recent &&
         target.recording_audio_tracks == RecordingAudioTrackMode::SeparateTracks && target.preferred_speech_voice.empty() &&
         target.translate_window_position == TranslateWindowPosition::FixedPosition &&
         target.formula_wrap == FormulaWrap::InlineDollar && target.screenshot_translation_review && target.merge_translation_line_breaks && target.translation_target == 4,
@@ -141,7 +145,7 @@ void file_round_trip() {
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
     for (const auto* field : {"surfaceStyle", "autoSnapMode", "showTrayIcon", "translateWindowPosition",
-                              "selectionActions", "selectionSearchEngine", "recordingAudioTracks",
+                              "selectionActions", "selectionSearchEngine", "shelfIncludesRecent", "recordingAudioTracks",
                               "watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent", "pinGlowPercent",
                               "captureHistoryLimit", "notificationTenths", "ocrAutoLines", "ocrAutoCharacters", "ocrAutoTable",
                               "ocrAutoLargeRegion", "formulaWrap", "screenshotTranslationReview", "mergeTranslationLineBreaks", "translationTarget"}) {
@@ -169,6 +173,7 @@ void file_round_trip() {
         fresh.auto_snap_mode == AutoSnapMode::WindowsAndControls && fresh.show_tray_icon &&
         fresh.surface_style == SurfaceStyle::Classic &&
         fresh.selection_actions == wsnip::default_selection_actions() && fresh.selection_search_engine == wsnip::SelectionSearchEngine::Bing &&
+        fresh.shelf_includes_recent &&
         fresh.recording_audio_tracks == RecordingAudioTrackMode::Mixed &&
         fresh.translate_window_position == TranslateWindowPosition::FollowCursor &&
         fresh.formula_wrap == FormulaWrap::DisplayDollar && fresh.default_formula_engine.empty() && !fresh.screenshot_translation_review && !fresh.merge_translation_line_breaks && fresh.translation_target == 0,

@@ -603,6 +603,23 @@ void shelf_attachments() {
               return entry.kind == AttachmentKind::Recording;
           })) == ShelfItems::recording_capacity, "Evict the oldest cached recording and delete its private file");
     check(restored.remove(newest) && !std::filesystem::exists(newest.value), "Removing a cached recording frees its private file");
+
+    // Manual staged capture stored independently of Recent Captures.
+    Image staged(64, 40, 0xff224466u);
+    std::filesystem::path staged_path;
+    check(restored.add_capture(staged, &staged_path) && !staged_path.empty() && std::filesystem::exists(staged_path) &&
+          restored.attachments().front().kind == AttachmentKind::Capture &&
+          restored.attachments().front().value == staged_path.native(),
+          "Stage a manual capture PNG inside Shelf Captures");
+    ShelfItems reloaded_capture(store);
+    reloaded_capture.load();
+    check(!reloaded_capture.attachments().empty() &&
+          reloaded_capture.attachments().front().kind == AttachmentKind::Capture &&
+          reloaded_capture.attachments().front().value == staged_path.native(),
+          "Staged manual captures survive restart");
+    const auto staged_entry = reloaded_capture.attachments().front();
+    check(reloaded_capture.remove(staged_entry) && !std::filesystem::exists(staged_path),
+          "Removing a staged manual capture frees its private PNG file");
 }
 
 void native_collage_sources() {

@@ -55,9 +55,9 @@ void paint_checkerboard(Painter& pen, Rect area, int cell, bool dark) {
 } // namespace
 
 HistoryPreview::HistoryPreview(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, const Preferences& prefs,
-                               Recognize recognize, PinImage pin, EditImage edit)
+                               Recognize recognize, PinImage pin, EditImage edit, StageImage stage)
     : host_(host), history_(history), clipboard_(clipboard), prefs_(prefs),
-      recognize_(std::move(recognize)), pin_(std::move(pin)), edit_(std::move(edit)) {}
+      recognize_(std::move(recognize)), pin_(std::move(pin)), edit_(std::move(edit)), stage_(std::move(stage)) {}
 
 HistoryPreview::~HistoryPreview() {
     annotator_.reset();
@@ -479,11 +479,12 @@ void HistoryPreview::show_context_menu(POINT screen_pt) {
     const auto menu = CreatePopupMenu();
     if (!menu) return;
     const std::filesystem::path file = history_.directory().empty() ? std::filesystem::path{} : (history_.directory() / entries_[index_].name);
+    if (stage_) AppendMenuW(menu, MF_STRING, 9, prefs_.label(L"加入暂存架", L"Add to shelf"));
     if (!file.empty()) {
         AppendMenuW(menu, MF_STRING, 1, prefs_.label(L"在资源管理器中显示", L"Show in Explorer"));
         AppendMenuW(menu, MF_STRING, 2, prefs_.label(L"用系统查看器打开", L"Open in system viewer"));
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
+    if (stage_ || !file.empty()) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 3, prefs_.label(L"顺时针旋转\tR", L"Rotate right\tR"));
     AppendMenuW(menu, MF_STRING, 4, prefs_.label(L"逆时针旋转\tShift+R", L"Rotate left\tShift+R"));
     AppendMenuW(menu, MF_STRING, 5, prefs_.label(L"水平翻转\tH", L"Flip horizontally\tH"));
@@ -510,6 +511,8 @@ void HistoryPreview::show_context_menu(POINT screen_pt) {
     } else if (choice == 8) {
         reset_zoom();
         InvalidateRect(window_, nullptr, FALSE);
+    } else if (choice == 9 && stage_) {
+        request(Job::Stage);
     }
 }
 
@@ -568,11 +571,21 @@ void HistoryPreview::request(Job job) {
             update();
             return;
         }
+        if (job == Job::Stage) {
+            RECT bounds{};
+            GetWindowRect(window_, &bounds);
+            status_message_ = (stage_ && stage_(std::move(current), handle_point(rect(bounds), Handle::None)))
+                ? prefs_.label(L"已加入暂存架", L"Added to shelf")
+                : prefs_.label(L"无法加入暂存架。", L"Couldn't add to shelf.");
+            update();
+            return;
+        }
     }
     ++request_id_;
     pending_ = job;
     status_message_ = job == Job::Copy ? prefs_.label(L"正在复制原图…", L"Copying original…")
                     : (job == Job::Save || job == Job::SaveAs) ? prefs_.label(L"正在保存图片…", L"Saving image…")
+                    : job == Job::Stage ? prefs_.label(L"正在加入暂存架…", L"Adding to shelf…")
                     : prefs_.label(L"正在读取截图…", L"Loading capture…");
     if (worker_.joinable()) worker_.request_stop();
     else start_pending();
@@ -649,6 +662,12 @@ void HistoryPreview::settle() {
                 return;
             }
             status_message_ = prefs_.label(L"无法打开识字窗口。", L"Couldn't open the OCR window.");
+        } else if (job == Job::Stage) {
+            RECT bounds{};
+            GetWindowRect(window_, &bounds);
+            status_message_ = (stage_ && stage_(std::move(image), handle_point(rect(bounds), Handle::None)))
+                ? prefs_.label(L"已加入暂存架", L"Added to shelf")
+                : prefs_.label(L"无法加入暂存架。", L"Couldn't add to shelf.");
         } else {
             preview_ = std::move(image);
             status_message_ = L"";

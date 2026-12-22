@@ -413,6 +413,7 @@ void Settings::build(bool keep_draft) {
         label(L"截取当前显示器后", L"After capturing the display", {38, 290, 260, 318});
         choice(FullscreenActionId, {287, 292, 535, 429}, {prefs_.label(L"仅复制", L"Copy only"), prefs_.label(L"仅保存", L"Save only"),
             prefs_.label(L"复制并保存", L"Copy and save")}, static_cast<int>(prefs_.fullscreen_action));
+        check(ShelfIncludesRecentId, L"截图自动入暂存架", L"Auto-shelve shots", {550, 290, 712, 318}, prefs_.shelf_includes_recent);
         label(L"延时截图倒计时", L"Capture delay", {38, 324, 260, 352});
         const auto delay = child(L"EDIT", std::to_wstring(prefs_.delay_seconds).c_str(), {287, 325, 351, 351},
                                  ES_NUMBER | WS_TABSTOP, DelayId, WS_EX_CLIENTEDGE);
@@ -743,6 +744,9 @@ void Settings::command(int id, WORD notice, HWND control) {
         } else if (id == ShowTrayIconId) {
             prefs_.show_tray_icon = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
             PostMessageW(host_, tray_icon_preference_changed, 0, 0);
+        } else if (id == ShelfIncludesRecentId) {
+            prefs_.shelf_includes_recent = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            PostMessageW(host_, shelf_trigger_changed, 0, 0);
         } else if (id == HintsId || id == LaunchId || id == RecordingCursorId || id == SaveAt100PercentId || id == RecordingAudioTracksId) {
             const bool checked = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
             if (id == HintsId) prefs_.hints = checked;

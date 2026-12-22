@@ -20,6 +20,41 @@ Path recording_directory(const Path& index) {
     return index.parent_path() / L"Shelf Recordings";
 }
 
+Path capture_directory(const Path& index) {
+    return index.parent_path() / L"Shelf Captures";
+}
+
+bool capture_name(const Path& path) {
+    const auto extension = path.extension().native();
+    const auto stem = path.stem().native();
+    if (extension != L".png") return false;
+    if (stem.size() != 50 || !stem.starts_with(L"WSnip-Shelf-") || stem[12] != L'{' || stem.back() != L'}') return false;
+    GUID id{};
+    return SUCCEEDED(IIDFromString(stem.c_str() + 12, &id));
+}
+
+bool reap_captures(const Path& index, const std::vector<ShelfAttachment>& live) noexcept {
+    try {
+        if (index.empty()) return false;
+        const auto root = capture_directory(index);
+        const auto attributes = GetFileAttributesW(root.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) return GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND;
+        if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+        std::error_code error;
+        bool clean = true;
+        for (auto it = std::filesystem::directory_iterator(root, error); !error && it != std::filesystem::directory_iterator{};
+             it.increment(error)) {
+            const auto& path = it->path();
+            if (!capture_name(path)) continue;
+            const bool referenced = std::ranges::any_of(live, [&](const auto& entry) {
+                return entry.kind == AttachmentKind::Capture && CompareStringOrdinal(path.c_str(), -1, entry.value.c_str(), -1, TRUE) == CSTR_EQUAL;
+            });
+            if (!referenced && !DeleteFileW(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) clean = false;
+        }
+        return !error && clean;
+    } catch (...) { return false; }
+}
+
 bool recording_name(const Path& path) {
     const auto extension = path.extension().native();
     const auto stem = path.stem().native();
@@ -99,6 +134,7 @@ void ShelfItems::load() {
     std::ifstream file(file_, std::ios::binary);
     if (!file && GetFileAttributesW(file_.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) {
         reap_recordings(file_, items_);
+        reap_captures(file_, items_);
         return;
     }
     std::array<uint32_t, 2> header{};
@@ -112,7 +148,8 @@ void ShelfItems::load() {
             !file.read(reinterpret_cast<char*>(record.data()), sizeof(record))) return;
         const auto kind = static_cast<AttachmentKind>(record[0]);
         const auto length = record[1];
-        if ((kind != AttachmentKind::File && kind != AttachmentKind::Text && kind != AttachmentKind::Recording) || !length ||
+        if ((kind != AttachmentKind::File && kind != AttachmentKind::Text && kind != AttachmentKind::Recording &&
+             kind != AttachmentKind::Capture) || !length ||
             length > (kind == AttachmentKind::Text ? max_text : max_path)) return;
         std::wstring value(length, L'\0');
         if (!file.read(reinterpret_cast<char*>(value.data()), static_cast<std::streamsize>(length * sizeof(wchar_t))) ||
@@ -122,11 +159,16 @@ void ShelfItems::load() {
             const Path path(value);
             if (path.parent_path() != recording_directory(file_) || !recording_name(path)) return;
             if (!recording_size(path)) continue;
+        } else if (kind == AttachmentKind::Capture) {
+            const Path path(value);
+            if (path.parent_path() != capture_directory(file_) || !capture_name(path)) return;
+            if (!recording_size(path)) continue;
         }
         loaded.push_back({kind, std::move(value), time});
     }
     items_ = std::move(loaded);
     reap_recordings(file_, items_);
+    reap_captures(file_, items_);
 }
 
 bool ShelfItems::publish(std::vector<ShelfAttachment> next) {
@@ -157,6 +199,7 @@ bool ShelfItems::publish(std::vector<ShelfAttachment> next) {
     }
     items_ = std::move(next);
     reap_recordings(file_, items_);
+    reap_captures(file_, items_);
     return true;
 }
 
@@ -185,6 +228,35 @@ bool ShelfItems::add_text(std::wstring text) {
     auto next = items_;
     prepend(next, {AttachmentKind::Text, std::move(text), now()});
     return publish(std::move(next));
+}
+
+bool ShelfItems::add_capture(const Image& image, Path* saved) {
+    if (image.empty() || file_.empty() || !reap_captures(file_, items_)) return false;
+    const auto root = capture_directory(file_);
+    std::error_code error;
+    std::filesystem::create_directories(root, error);
+    if (error) return false;
+
+    GUID id{};
+    wchar_t key[39]{};
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, key, static_cast<int>(std::size(key)))) return false;
+    const auto archived = root / (std::wstring(L"WSnip-Shelf-") + key + L".png");
+    if (!save_image(image, ImageFormat::PNG, archived, ExistingImage::Refuse)) return false;
+
+    auto next = items_;
+    prepend(next, {AttachmentKind::Capture, archived.native(), now()});
+    size_t count = 1;
+    for (auto it = next.begin() + 1; it != next.end();) {
+        if (it->kind != AttachmentKind::Capture) { ++it; continue; }
+        if (count >= capture_capacity) it = next.erase(it);
+        else { ++count; ++it; }
+    }
+    if (!publish(std::move(next))) {
+        DeleteFileW(archived.c_str());
+        return false;
+    }
+    if (saved) *saved = archived;
+    return true;
 }
 
 bool ShelfItems::add_recording_copy(const Path& source, bool gif, Path* saved) {

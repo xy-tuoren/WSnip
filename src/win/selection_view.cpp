@@ -12,7 +12,7 @@ constexpr int bar_height = 34;
 constexpr int label_height = 22;
 constexpr std::array tools{Item::Pointer, Item::ShapeGroup, Item::BrushGroup, Item::Arrow, Item::Text,
                            Item::Number, Item::MaskGroup, Item::Eraser};
-constexpr std::array actions{Item::LongShot, Item::Record, Item::Pin, Item::Save, Item::Cancel, Item::Copy};
+constexpr std::array actions{Item::LongShot, Item::Record, Item::Pin, Item::Shelve, Item::Save, Item::Cancel, Item::Copy};
 constexpr std::array shapes{Item::Rectangle, Item::Ellipse, Item::Spotlight};
 constexpr std::array brushes{Item::Pen, Item::Highlight, Item::Line};
 constexpr std::array masks{Item::Mosaic, Item::Blur};
@@ -83,6 +83,11 @@ void draw_tool_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F
     case Item::Pin:
         line(-4, -6, 4, -6); line(-2, -6, -2, 0); line(2, -6, 2, 0); line(-5, 2, 5, 2);
         line(-5, 2, -2, 0); line(5, 2, 2, 0); line(0, 2, 0, 7);
+        break;
+    case Item::Shelve:
+        // Clean bookmark ribbon icon (matches MSnip manual screenshot staging).
+        line(-4, -7, 4, -7); line(-4, -7, -4, 6); line(4, -7, 4, 6);
+        line(-4, 6, 0, 2); line(0, 2, 4, 6);
         break;
     case Item::Save:
         line(0, -7, 0, 2); line(-3, -1, 0, 2); line(0, 2, 3, -1);
@@ -249,6 +254,7 @@ std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKey
             L" / Shift+" + key(CanvasAction::Watermark) + (chinese ? L" 设置" : L" settings");
     case Item::LongShot: return caption(chinese ? L"滚动长截图" : L"Scrolling capture", key(CanvasAction::Scroll));
     case Item::Record: return caption(chinese ? L"区域录屏" : L"Region recording", key(CanvasAction::Record));
+    case Item::Shelve: return chinese ? L"加入暂存架（不改剪贴板）" : L"Add to shelf (keeps clipboard)";
     case Item::MatchWindow:
         return caption(chinese ? L"对齐窗口" : L"Align window", key(CanvasAction::MatchWindow)) +
             (chinese ? L" / 独立截图 · Alt+" : L" / Capture window · Alt+") + key(CanvasAction::MatchWindow);
@@ -279,14 +285,15 @@ Rect ToolbarLayout::frame(Item item) const {
 }
 
 ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool active, bool pin_on_enter,
-                             ToolbarUse use, bool has_history, std::optional<Point> manual_top_right) {
+                             ToolbarUse use, bool has_history, std::optional<Point> manual_top_right, bool show_shelve) {
     ToolbarLayout layout;
     layout.dpi = dpi;
     if (available.empty() || selection.empty()) return layout;
     const bool embedded = use == ToolbarUse::CollageSource || use == ToolbarUse::CollageResult;
     if (embedded) manual_top_right.reset();
-    auto include = [use](Item item) {
+    auto include = [use, show_shelve](Item item) {
         if (item == Item::LongShot || item == Item::Record) return use == ToolbarUse::Capture;
+        if (item == Item::Shelve) return use == ToolbarUse::Capture && show_shelve;
         if (item == Item::Pin) return use != ToolbarUse::CollageSource && use != ToolbarUse::PinViewport;
         if (item == Item::Save) return use != ToolbarUse::CollageSource;
         return true;

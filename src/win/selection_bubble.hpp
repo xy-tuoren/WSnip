@@ -18,13 +18,14 @@ inline constexpr UINT_PTR selection_bubble_probe_timer = 87;
 
 class SelectionBubble {
 public:
-    enum Action : UINT { Translate = 1, Settings = 2, Disable = 3, Customize = 4, FirstSlot = 100 };
+    enum Action : UINT { Translate = 1, Settings = 2, Disable = 3, Customize = 4, CopyAppend = 5, CopySingleLine = 6, FirstSlot = 100 };
     struct Source {
         HWND window{};
         Point anchor{};
         std::wstring text;
         SelectionResolvedAction action{ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0, {}};
         std::wstring source_process;
+        SelectionCopyMode copy_mode{SelectionCopyMode::Plain};
     };
 
     ~SelectionBubble();
@@ -57,6 +58,8 @@ private:
     void show(const Preferences& prefs);
     void activate_keyboard_focus();
     void move_keyboard_focus(int delta);
+    void activate_slot(UINT cmd_id);
+    void copy_menu(int slot_index);
     void menu(POINT position, int clicked_slot = -1);
     void paint_bar(HDC dc);
     void draw_slot(const DRAWITEMSTRUCT& button);
@@ -89,7 +92,7 @@ private:
     std::vector<int> divider_xs_;
     WPARAM deferred_action_{Translate};
     int hovered_slot_{-1};
-    bool disregard_result_{}, menu_open_{}, hovered_{}, chinese_{};
+    bool disregard_result_{}, menu_open_{}, copy_menu_open_{}, hovered_{}, chinese_{};
     std::jthread worker_;
 };
 

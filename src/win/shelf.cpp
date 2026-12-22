@@ -8,6 +8,7 @@
 #include "win/text_note.hpp"
 #include "win/ui_theme.hpp"
 
+#include <fstream>
 #include <shellapi.h>
 #include <tuple>
 #include <utility>
@@ -17,7 +18,106 @@ namespace wsnip::win {
 namespace {
 constexpr auto shelf_class = L"WSnip.Shelf";
 constexpr int shelf_height = 150;
-constexpr size_t visible_slots = max_collage_items;
+constexpr size_t visible_slots = 32;
+
+std::wstring png_dimensions_label(const std::wstring& path, bool chinese) {
+    std::ifstream in(std::filesystem::path(path), std::ios::binary);
+    unsigned char hdr[24]{};
+    if (in.read(reinterpret_cast<char*>(hdr), sizeof(hdr)) &&
+        hdr[0] == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G') {
+        const uint32_t w = (uint32_t(hdr[16]) << 24) | (uint32_t(hdr[17]) << 16) | (uint32_t(hdr[18]) << 8) | hdr[19];
+        const uint32_t h = (uint32_t(hdr[20]) << 24) | (uint32_t(hdr[21]) << 16) | (uint32_t(hdr[22]) << 8) | hdr[23];
+        if (w > 0 && h > 0 && w <= 65535 && h <= 65535) {
+            return std::to_wstring(w) + L" × " + std::to_wstring(h);
+        }
+    }
+    return chinese ? L"暂存截图" : L"Staged";
+}
+
+Image render_shelf_text_card(const Graphics& graphics, std::wstring_view raw, Point size, int dpi,
+                             const UiTheme& theme, bool chinese) {
+    if (size.x <= 0 || size.y <= 0 || !graphics.d2d || !graphics.type) return {};
+    const auto wic = imaging_factory();
+    if (!wic) return {};
+    const auto start = raw.find_first_not_of(L" \t\r\n");
+    if (start == std::wstring_view::npos) return {};
+    std::wstring snippet;
+    snippet.reserve(std::min<size_t>(256, raw.size() - start));
+    for (size_t i = start; i < raw.size() && snippet.size() < 256; ++i) {
+        if (raw[i] == L'\r') {
+            snippet.push_back(L'\n');
+            if (i + 1 < raw.size() && raw[i + 1] == L'\n') ++i;
+        } else {
+            snippet.push_back(raw[i]);
+        }
+    }
+    ComPtr<IWICBitmap> surface;
+    if (FAILED(wic->CreateBitmap(size.x, size.y, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &surface))) return {};
+    ComPtr<ID2D1RenderTarget> target;
+    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    if (FAILED(graphics.d2d->CreateWicBitmapRenderTarget(surface.Get(), props, &target))) return {};
+
+    const float scale = dpi / 96.0f;
+    const D2D1_COLOR_F card_bg = theme.contrast ? theme.card_bg
+        : (theme.dark ? color(0xff1e222bu) : color(0xfffdfaf2u));
+    const D2D1_COLOR_F header_ink = theme.contrast ? theme.accent
+        : (theme.dark ? color(0xffe8c27au) : color(0xff986315u));
+    const D2D1_COLOR_F divider_ink = theme.contrast ? theme.border_strong
+        : (theme.dark ? color(0x40e8c27au) : color(0x46be9148u));
+    const D2D1_COLOR_F body_ink = theme.contrast ? theme.ink_primary
+        : (theme.dark ? color(0xfff2efe6u) : color(0xff2e2b26u));
+
+    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    target->BeginDraw();
+    target->Clear(card_bg);
+    Painter pen(*target.Get(), graphics);
+
+    const float pad_x = 5.5f * scale;
+    const float header_h = 12.5f * scale;
+    // Tiny warm-amber document glyph + "文本" / "Text" badge
+    pen.round_border({static_cast<int>(std::lround(pad_x)), static_cast<int>(std::lround(2.5f * scale)),
+                      static_cast<int>(std::lround(pad_x + 6.5f * scale)), static_cast<int>(std::lround(10.0f * scale))},
+                     1.0f * scale, header_ink, std::max(1.0f, 1.0f * scale));
+    pen.text({static_cast<int>(std::lround(pad_x + 9.0f * scale)), static_cast<int>(std::lround(1.0f * scale))},
+             chinese ? L"文本" : L"Text", 8.0f * scale, header_ink, true);
+    pen.line({static_cast<int>(std::lround(pad_x)), static_cast<int>(std::lround(header_h))},
+             {size.x - static_cast<int>(std::lround(pad_x)), static_cast<int>(std::lround(header_h))},
+             divider_ink, std::max(1.0f, 0.8f * scale));
+
+    const float body_top = header_h + 1.5f * scale;
+    const float body_w = std::max(8.0f, static_cast<float>(size.x) - pad_x * 2.0f);
+    const float body_h = std::max(8.0f, static_cast<float>(size.y) - body_top - 2.0f * scale);
+    const bool single_line = snippet.find(L'\n') == std::wstring::npos && snippet.size() <= 16;
+
+    ComPtr<IDWriteTextFormat> fmt;
+    const float font_px = (single_line ? 11.5f : 7.8f) * scale;
+    if (SUCCEEDED(graphics.type->CreateTextFormat(L"Segoe UI", nullptr,
+            single_line ? DWRITE_FONT_WEIGHT_SEMIBOLD : DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font_px, L"", &fmt)) && fmt) {
+        fmt->SetWordWrapping(single_line ? DWRITE_WORD_WRAPPING_NO_WRAP : DWRITE_WORD_WRAPPING_WRAP);
+        if (single_line) {
+            fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        } else {
+            const float lh = body_h / 5.0f;
+            fmt->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lh, lh * 0.78f);
+        }
+        DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        ComPtr<IDWriteInlineObject> ellipsis;
+        if (SUCCEEDED(graphics.type->CreateEllipsisTrimmingSign(fmt.Get(), &ellipsis)))
+            fmt->SetTrimming(&trimming, ellipsis.Get());
+        if (auto* ink = pen.brush(body_ink)) {
+            const D2D1_RECT_F box_r = D2D1::RectF(pad_x, body_top, pad_x + body_w, body_top + body_h);
+            target->DrawText(snippet.c_str(), static_cast<UINT32>(snippet.size()), fmt.Get(), box_r, ink, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+    if (FAILED(target->EndDraw())) return {};
+    Image card(size.x, size.y);
+    if (FAILED(surface->CopyPixels(nullptr, static_cast<UINT>(size.x * 4), static_cast<UINT>(card.pixels().size_bytes()),
+                                   reinterpret_cast<BYTE*>(card.pixels().data())))) return {};
+    return card;
+}
 
 uint64_t item_time(const CaptureEntry& item) {
     return (static_cast<uint64_t>(item.time.dwHighDateTime) << 32) | item.time.dwLowDateTime;
@@ -31,7 +131,10 @@ bool image_path(const ShelfAttachment& item) {
     return std::ranges::any_of(formats, [&](auto format) { return extension == format; });
 }
 
-std::wstring card_title(const ShelfAttachment& item) {
+std::wstring card_title(const ShelfAttachment& item, bool chinese) {
+    if (item.kind == AttachmentKind::Capture) {
+        return png_dimensions_label(item.value, chinese);
+    }
     if (item.kind != AttachmentKind::Text) {
         auto name = std::filesystem::path(item.value).filename().native();
         if (item.kind == AttachmentKind::Recording && name.size() == 64) name.erase(21, 39);
@@ -185,6 +288,12 @@ void Shelf::appearance() {
     ListView_SetBkColor(list_, bg);
     ListView_SetTextBkColor(list_, bg);
     ListView_SetTextColor(list_, to_colorref(theme.ink_primary));
+    if (std::ranges::any_of(entries_, [](const Item& it) {
+            const auto* a = std::get_if<ShelfAttachment>(&it);
+            return a && a->kind == AttachmentKind::Text;
+        })) {
+        refresh();
+    }
     RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
 }
 
@@ -323,7 +432,9 @@ void Shelf::refresh() {
     const auto previous = std::exchange(entries_, {});
     const auto order = std::exchange(selection_order_, {});
     labels_.clear();
-    for (auto& item : history_.recent()) entries_.push_back(std::move(item));
+    if (prefs_.shelf_includes_recent) {
+        for (auto& item : history_.recent()) entries_.push_back(std::move(item));
+    }
     for (const auto& item : attachments_.attachments()) entries_.push_back(item);
     const auto timestamp = [](const Item& item) {
         if (const auto* capture = std::get_if<CaptureEntry>(&item)) return item_time(*capture);
@@ -331,6 +442,7 @@ void Shelf::refresh() {
     };
     std::ranges::stable_sort(entries_, std::greater{}, timestamp);
     if (entries_.size() > visible_slots) entries_.resize(visible_slots);
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     refreshing_ = true;
     SendMessageW(list_, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(list_);
@@ -352,9 +464,17 @@ void Shelf::refresh() {
             }
         } else {
             const auto& attachment = std::get<ShelfAttachment>(item);
-            label = card_title(attachment);
+            label = card_title(attachment, prefs_.chinese());
             if (images_) {
-                if (image_path(attachment)) {
+                if (attachment.kind == AttachmentKind::Text) {
+                    const auto card = render_shelf_text_card(graphics_, attachment.value, size, dpi_, theme, prefs_.chinese());
+                    if (!card.empty()) {
+                        if (const auto bitmap = fit_thumbnail_bitmap(card, size)) {
+                            icon = ImageList_Add(images_, bitmap, nullptr);
+                            DeleteObject(bitmap);
+                        }
+                    }
+                } else if (image_path(attachment)) {
                     const auto img = load_image(attachment.value, size);
                     if (!img.empty()) {
                         if (const auto bitmap = fit_thumbnail_bitmap(img, size)) {
@@ -548,6 +668,18 @@ bool Shelf::track_file(const std::filesystem::path& file, bool copied, bool gif,
     return added;
 }
 
+bool Shelf::stage_capture(const Image& image) {
+    const bool added = attachments_.add_capture(image);
+    if (added) history_changed();
+    return added;
+}
+
+bool Shelf::stage_text(std::wstring text) {
+    const bool added = attachments_.add_text(std::move(text));
+    if (added) history_changed();
+    return added;
+}
+
 void Shelf::add_clipboard() {
     const auto files = clipboard_files(window_);
     auto image = files.empty() ? clipboard_.paste(window_) : nullptr;
@@ -555,8 +687,10 @@ void Shelf::add_clipboard() {
         if (attachments_.add_files(files)) refresh();
         else status(L"无法加入这些文件", L"Couldn't add these files");
     } else if (image) {
-        if (!prefs_.capture_history_limit) status(L"请在设置中启用截图历史后再加入图片", L"Enable capture history in Settings to add images");
-        else if (history_.record_shared(std::move(image))) refresh();
+        const bool added = (!prefs_.shelf_includes_recent || !prefs_.capture_history_limit)
+            ? attachments_.add_capture(*image)
+            : history_.record_shared(std::move(image)).has_value();
+        if (added) refresh();
         else status(L"无法加入这张图片", L"Couldn't add this image");
     } else if (attachments_.add_text(clipboard_text(window_))) refresh();
     else status(L"剪贴板中没有可加入的内容", L"No file, image, or text to add");
@@ -607,7 +741,7 @@ void Shelf::command(Button button) {
     if (!selected) return;
     const auto* capture = std::get_if<CaptureEntry>(selected);
     const auto* file = std::get_if<ShelfAttachment>(selected);
-    if (button == Copy && file) {
+    if (button == Copy && file && file->kind != AttachmentKind::Capture) {
         if (copy_attachment(window_, *file)) status(L"已复制", L"Copied");
         else status(L"无法复制这项内容", L"Couldn't copy this item");
         return;

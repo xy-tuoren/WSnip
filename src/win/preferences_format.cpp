@@ -255,6 +255,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     write_selection_actions(output, settings.selection_actions);
     output.number("selectionSearchEngine", settings.selection_search_engine);
     output.number("shelfTrigger", settings.shelf_trigger);
+    output.boolean("shelfIncludesRecent", settings.shelf_includes_recent);
     output.number("delaySeconds", settings.delay_seconds);
     output.number("fullscreenAction", settings.fullscreen_action);
     output.number("quickPreview", settings.quick_preview);
@@ -339,6 +340,7 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
     };
     draft.input_translation_style.clear(); // Every supported schema stores the replacement target.
     draft.shelf_trigger = ShelfTrigger::Manual;
+    draft.shelf_includes_recent = true;
     draft.capture_radius_percent = 0;
     draft.pin_glow_percent = default_pin_glow;
     // Installed V1 snapshots predate the format picker memory and always opened on MP4.
@@ -367,6 +369,7 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         !optional(L"recordingFormat", [&] { return input.number(L"recordingFormat", static_cast<int>(RecordingFormat::Mp4), static_cast<int>(RecordingFormat::Gif), draft.recording_format); }) ||
         !optional(L"recordingAudioTracks", [&] { return input.number(L"recordingAudioTracks", 0, static_cast<int>(RecordingAudioTrackMode::SeparateTracks), draft.recording_audio_tracks); }) ||
         !optional(L"shelfTrigger", [&] { return input.number(L"shelfTrigger", 0, static_cast<int>(ShelfTrigger::Always), draft.shelf_trigger); }) ||
+        !optional(L"shelfIncludesRecent", [&] { return input.boolean(L"shelfIncludesRecent", draft.shelf_includes_recent); }) ||
         !optional(L"screenshotTranslationReview", [&] { return input.boolean(L"screenshotTranslationReview", draft.screenshot_translation_review); }) ||
         !optional(L"translationTarget", [&] {
             draft.translation_style.clear();

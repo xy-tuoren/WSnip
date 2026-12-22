@@ -115,6 +115,72 @@ void paths_colors_and_resolution() {
     check(color_actions[0].kind == ResolvedActionKind::PinColor && color_actions[0].color == 0xff3388ffu,
           "Promote PinColor for explicit hex color literals");
 }
+
+void shelf_copy_and_numeric_selections() {
+    // Numeric selections are valid bubble triggers while whitespace/symbols/emoji stay filtered.
+    for (const wchar_t* sample : {
+             L"12-17(+203) \u2192 12-18(+32) \u2192 12-19(+37)", L"0", L"123", L"1234", L"123456",
+             L"#6", L"#74", L"2026/12/19", L"18:30", L"1.5.2", L"\u00a51,234.00", L"-3.50%",
+             L"+86 138 0000 0000", L"192.168.0.1:8080", L"3+5=8", L"\uff11\uff12\uff13",
+             L"\u0661\u0662\u0663", L"\u2460", L"~/a"}) {
+        check(is_valid_bubble_selection(sample), "Valid numeric/letter/home selection should pass filter");
+        const std::vector<SelectionActionKind> cfg{
+            SelectionActionKind::OpenLink, SelectionActionKind::OpenPath,
+            SelectionActionKind::Copy, SelectionActionKind::Pin, SelectionActionKind::Shelf};
+        const auto resolved = resolve_selection_actions(sample, cfg);
+        check(resolved.size() == 3 && resolved[0].standard == SelectionActionKind::Copy &&
+                  resolved[1].standard == SelectionActionKind::Pin &&
+                  resolved[2].standard == SelectionActionKind::Shelf,
+              "Numeric selection keeps standard actions without false URL/color hits");
+    }
+    for (const wchar_t* rejected : {L"", L"  \n\t", L"---", L"\u2192 (+) %", L"\u00a5",
+                                    L"\u2764\ufe0f", L"\ufe0f", L"\u200b"}) {
+        check(!is_valid_bubble_selection(rejected), "Whitespace, symbols and invisible chars stay rejected");
+    }
+
+    // CopyMenu slot injection follows Copy directly and is never treated as context-injected.
+    const std::vector<SelectionActionKind> with_copy_shelf{
+        SelectionActionKind::OpenLink, SelectionActionKind::Copy, SelectionActionKind::Shelf};
+    const auto resolved = resolve_selection_actions(L"https://example.com", with_copy_shelf);
+    const auto slots = expand_selection_bar_slots(resolved);
+    check(slots.size() == 4 && slots[0].kind == ResolvedActionKind::OpenUrl &&
+              slots[1].kind == ResolvedActionKind::Standard && slots[1].standard == SelectionActionKind::Copy &&
+              slots[2].kind == ResolvedActionKind::CopyMenu && !slots[2].is_context_injected() &&
+              slots[3].kind == ResolvedActionKind::Standard && slots[3].standard == SelectionActionKind::Shelf,
+          "CopyMenu slot immediately follows Copy without triggering divider");
+
+    // Append selection inserts newline only when boundary lacks one and preserves indentation.
+    check(append_selection_text(L"", L"first") == L"first", "Append into empty clipboard writes raw selection");
+    check(append_selection_text(L"first", L"  second") == L"first\n  second", "Append joins with newline preserving indent");
+    check(append_selection_text(L"first\n", L"second") == L"first\nsecond", "Append avoids double newline when prev ends with LF");
+    check(append_selection_text(L"first", L"\nsecond") == L"first\nsecond", "Append avoids double newline when addition starts with LF");
+
+    // Multiline detection & single-line unwrap copy matching MSnip v1.5.3 cases.
+    check(!selection_has_multiple_lines(L"  single line \n"), "Trailing newline alone is not multiline");
+    check(selection_has_multiple_lines(L"line1\nline2"), "LF marks multiline");
+    check(selection_has_multiple_lines(L"line1\u2028line2"), "Unicode line separator marks multiline");
+
+    for (const wchar_t* sep : {L"\n", L"\r", L"\r\n", L"\u0085", L"\u2028", L"\u2029"}) {
+        const std::wstring sample = std::wstring(L"\u7b2c\u4e00\u53e5\u3002") + sep + L"  " + sep + sep +
+                                    L"\u7b2c\u4e8c\u6bb5" + sep + L"\u6587\u672c" + sep + L"\u3002";
+        check(single_line_for_copy(sample) == L"\u7b2c\u4e00\u53e5\u3002\u7b2c\u4e8c\u6bb5\u6587\u672c\u3002",
+              "Single-line copy collapses blank lines and joins CJK seamlessly");
+    }
+    check(single_line_for_copy(L"First.\n\nSecond para-\ngraph.\n- List item") == L"First. Second paragraph. - List item",
+          "Rejoin hyphenated English word and preserve list item spacing");
+    check(single_line_for_copy(L"Key-\n\nvalue") == L"Key- value",
+          "Blank line breaks hyphen word-join");
+    check(single_line_for_copy(L"1-\nitem") == L"1- item", "Digit before hyphen is not treated as split word");
+    check(single_line_for_copy(L"-\nitem") == L"- item", "Bare hyphen stays spaced");
+    check(single_line_for_copy(L"C:\\work\\\n\\\nfile.txt") == L"C:\\work\\\\file.txt",
+          "Preserve Windows backslashes");
+    check(single_line_for_copy(L"end\\\n\\") == L"end\\\\", "Preserve trailing backslash");
+    check(single_line_for_copy(L"\u4fdd\u7559\u3002\\\n\\\n\u9a8c\u8bc1\u901a\u8fc7\u3002") == L"\u4fdd\u7559\u3002\u9a8c\u8bc1\u901a\u8fc7\u3002",
+          "Collapse Markdown double hard line break");
+    check(single_line_for_copy(L"C:\\work\\\nfile.txt") == L"C:\\work\\file.txt", "Keep Windows path backslash intact");
+    check(single_line_for_copy(L"A  B\\nC") == L"A  B\\nC", "Keep internal spaces and literal \\n");
+    check(single_line_for_copy(L"  \r\n\t ").empty(), "Whitespace-only collapses to empty");
+}
 } // namespace
 
 int main() {
@@ -122,6 +188,7 @@ int main() {
         sanitization_and_order();
         urls_and_search();
         paths_colors_and_resolution();
+        shelf_copy_and_numeric_selections();
         std::puts("Selection action bar core tests passed");
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

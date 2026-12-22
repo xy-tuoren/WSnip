@@ -75,9 +75,12 @@ struct ActionDialogState {
         ListView_DeleteAllItems(list);
         const bool zh = prefs.chinese();
         for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
-            auto text = selection_action_title(rows[static_cast<size_t>(i)].kind, zh);
-            if (selection_action_is_context_only(rows[static_cast<size_t>(i)].kind)) {
+            const auto kind = rows[static_cast<size_t>(i)].kind;
+            auto text = selection_action_title(kind, zh);
+            if (selection_action_is_context_only(kind)) {
                 text += zh ? L"（匹配时自动出现）" : L" (shown on match)";
+            } else if (kind == SelectionActionKind::Copy) {
+                text += zh ? L"（Alt 追加 · Shift 单行）" : L" (Alt append · Shift one line)";
             }
             LVITEMW item{};
             item.mask = LVIF_TEXT;
@@ -258,11 +261,16 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             SetTextColor(dc, to_colorref(theme.ink_primary));
                             DrawTextW(dc, title.c_str(), static_cast<int>(title.size()), &text_rc,
                                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                            std::wstring suffix;
                             if (selection_action_is_context_only(kind)) {
+                                suffix = zh ? L"（匹配时自动出现）" : L" (shown on match)";
+                            } else if (kind == SelectionActionKind::Copy) {
+                                suffix = zh ? L"（Alt 追加 · Shift 单行）" : L" (Alt append · Shift one line)";
+                            }
+                            if (!suffix.empty()) {
                                 RECT measure{};
                                 DrawTextW(dc, title.c_str(), static_cast<int>(title.size()), &measure,
                                           DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-                                const std::wstring suffix = zh ? L"（匹配时自动出现）" : L" (shown on match)";
                                 RECT suf_rc{text_rc.left + (measure.right - measure.left), rc.top, text_rc.right, rc.bottom};
                                 SetTextColor(dc, to_colorref(theme.ink_secondary));
                                 DrawTextW(dc, suffix.c_str(), static_cast<int>(suffix.size()), &suf_rc,
@@ -350,6 +358,7 @@ std::wstring selection_action_title(SelectionActionKind kind, bool chinese) {
     case SelectionActionKind::Polish: return chinese ? L"润色" : L"Polish";
     case SelectionActionKind::Explain: return chinese ? L"解释" : L"Explain";
     case SelectionActionKind::Speak: return chinese ? L"朗读" : L"Read aloud";
+    case SelectionActionKind::Shelf: return chinese ? L"加入暂存架" : L"Add to shelf";
     default: return {};
     }
 }
@@ -372,6 +381,7 @@ std::wstring resolved_action_title(const SelectionResolvedAction& action, bool c
     case ResolvedActionKind::PinImageFile: return chinese ? L"贴图预览" : L"Pin image";
     case ResolvedActionKind::PinColor: return chinese ? L"贴色卡" : L"Pin color card";
     case ResolvedActionKind::Standard: return selection_action_title(action.standard, chinese);
+    case ResolvedActionKind::CopyMenu: return chinese ? L"更多复制方式" : L"More copy options";
     }
     return {};
 }
@@ -398,7 +408,7 @@ bool edit_selection_actions(HWND owner, Preferences& prefs) {
     const auto u = [&](int v) { return dip(v, state.dpi); };
 
     const int client_w = u(420);
-    const int client_h = u(356);
+    const int client_h = u(384);
     RECT window_rc{0, 0, client_w, client_h};
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     const DWORD ex_style = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
@@ -427,7 +437,7 @@ bool edit_selection_actions(HWND owner, Preferences& prefs) {
 
     const int pad = u(16);
     const int list_w = u(286);
-    const int list_h = u(224);
+    const int list_h = u(252);
     const int card_inset = u(4);
     state.list_card = RECT{pad, u(40), pad + list_w, u(40) + list_h};
     state.hint = make(L"STATIC",
@@ -456,7 +466,7 @@ bool edit_selection_actions(HWND owner, Preferences& prefs) {
     state.move_down = make(L"BUTTON", prefs.label(L"下移", L"Move down"), btn_x, u(76), btn_w, btn_h, WS_TABSTOP, move_down_id);
     state.reset = make(L"BUTTON", prefs.label(L"恢复默认", L"Reset"), btn_x, u(124), btn_w, btn_h, WS_TABSTOP, reset_id);
 
-    const int engine_y = u(276);
+    const int engine_y = u(304);
     state.engine_label = make(L"STATIC", prefs.label(L"搜索使用引擎", L"Search engine"),
                               pad, engine_y, u(110), u(26), SS_LEFT | SS_CENTERIMAGE);
     state.engine = make(WC_COMBOBOXW, L"", pad + u(114), engine_y, u(172), u(120),

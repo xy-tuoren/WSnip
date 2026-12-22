@@ -21,7 +21,14 @@ enum class SelectionActionKind : int {
     Polish = 6,
     Explain = 7,
     Speak = 8,
-    Count = 9,
+    Shelf = 9,
+    Count = 10,
+};
+
+enum class SelectionCopyMode : int {
+    Plain = 0,
+    Append = 1,
+    SingleLine = 2,
 };
 
 enum class SelectionSearchEngine : int {
@@ -100,6 +107,7 @@ enum class ResolvedActionKind {
     PinImageFile,
     PinColor,
     Standard,
+    CopyMenu,
 };
 
 struct SelectionResolvedAction {
@@ -109,12 +117,20 @@ struct SelectionResolvedAction {
     uint32_t color{};
     std::wstring source_location;
 
-    bool is_context_injected() const { return kind != ResolvedActionKind::Standard; }
+    bool is_context_injected() const {
+        return kind != ResolvedActionKind::Standard && kind != ResolvedActionKind::CopyMenu;
+    }
     bool operator==(const SelectionResolvedAction&) const = default;
 };
 
 std::vector<SelectionResolvedAction> resolve_selection_actions(std::wstring_view raw_text,
                                                                std::span<const SelectionActionKind> configured,
                                                                const std::optional<SelectionLocalPath>& local_path = std::nullopt);
+std::vector<SelectionResolvedAction> expand_selection_bar_slots(std::span<const SelectionResolvedAction> actions);
+
+bool is_valid_bubble_selection(std::wstring_view raw);
+bool selection_has_multiple_lines(std::wstring_view raw);
+std::wstring append_selection_text(std::wstring_view previous, std::wstring_view addition);
+std::wstring single_line_for_copy(std::wstring_view raw);
 
 } // namespace wsnip

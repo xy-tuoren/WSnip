@@ -172,6 +172,8 @@ private:
     void open_shelf(bool activate);
     bool can_open_shelf() const;
     void sync_shelf_trigger(bool show_always = true);
+    bool stage_capture_to_shelf(const Image& image, Point anchor, bool show_notice = true);
+    bool stage_text_to_shelf(std::wstring text, Point anchor);
     void on_shelf_edge_timer();
     bool open_collage(std::vector<CollageSource> sources);
     void finish_overlay();
@@ -441,7 +443,8 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     case selection_bubble_ready: selection_bubble_.finish(suppress_selection_bubble(), prefs_); return 0;
     case selection_bubble_action:
         if (!selection_bubble_.owns(reinterpret_cast<HWND>(lp)) || suppress_selection_bubble()) return 0;
-        if (wp == SelectionBubble::Translate || wp >= SelectionBubble::FirstSlot) {
+        if (wp == SelectionBubble::Translate || wp == SelectionBubble::CopyAppend ||
+            wp == SelectionBubble::CopySingleLine || wp >= SelectionBubble::FirstSlot) {
             if (auto selection = selection_bubble_.take(wp)) execute_selection_action(std::move(*selection));
         } else if (wp == SelectionBubble::Customize) {
             selection_bubble_.dismiss();
@@ -766,6 +769,9 @@ void App::preview_history(const std::vector<CaptureEntry>& entries, size_t index
             if (!add_pin(std::move(image), {}, std::nullopt, Pin::CenterOnMonitor{where, 0})) return false;
             edit_pin(pins_.back()->window(), false);
             return true;
+        },
+        [this](std::shared_ptr<const Image> image, Point where) {
+            return image && stage_capture_to_shelf(*image, where, false);
         });
     if (!history_preview_->present(entries, index)) {
         history_preview_.reset();
@@ -1013,6 +1019,7 @@ void App::sync_shelf_trigger(bool show_always) {
             report(L"无法启用暂存架悬停。", L"Couldn't enable the edge-hover shelf.");
         }
     }
+    if (shelf_) shelf_->history_changed();
     if (shelf_trigger_ == prefs_.shelf_trigger) return;
     shelf_trigger_ = prefs_.shelf_trigger;
     if (shelf_) {
@@ -1020,6 +1027,36 @@ void App::sync_shelf_trigger(bool show_always) {
         if (shelf_trigger_ == ShelfTrigger::Hover) shelf_edge_.watch_panel(shelf_->window());
         if (shelf_trigger_ == ShelfTrigger::Manual && !shelf_->stay_open()) shelf_->close();
     } else if (show_always && shelf_trigger_ == ShelfTrigger::Always) open_shelf(false);
+}
+
+bool App::stage_capture_to_shelf(const Image& image, Point anchor, bool show_notice) {
+    if (image.empty()) return false;
+    bool added{};
+    try {
+        if (shelf_) added = shelf_->stage_capture(image);
+        else {
+            ShelfItems items(shelf_items_path(history_.directory()));
+            items.load();
+            added = items.add_capture(image);
+        }
+    } catch (...) {}
+    if (added && show_notice) notice(L"已加入暂存架", L"Added to shelf", anchor);
+    return added;
+}
+
+bool App::stage_text_to_shelf(std::wstring text, Point anchor) {
+    bool added{};
+    try {
+        if (shelf_) added = shelf_->stage_text(std::move(text));
+        else {
+            ShelfItems items(shelf_items_path(history_.directory()));
+            items.load();
+            added = items.add_text(std::move(text));
+        }
+    } catch (...) {}
+    if (added) notice(L"已加入暂存架", L"Added to shelf", anchor);
+    else notice(L"无法加入暂存架。", L"Couldn't add to shelf.", anchor);
+    return added;
 }
 
 void App::on_shelf_edge_timer() {
@@ -1237,6 +1274,8 @@ void App::execute_selection_action(SelectionBubble::Source selection) {
     case ResolvedActionKind::PinColor:
         pin_card(render_color_card(action.color, dpi), dpi);
         return;
+    case ResolvedActionKind::CopyMenu:
+        return;
     case ResolvedActionKind::Standard:
         break;
     }
@@ -1252,8 +1291,56 @@ void App::execute_selection_action(SelectionBubble::Source selection) {
         open_translation(std::move(selection), TextTask::Explain);
         break;
     case SelectionActionKind::Copy:
-        if (copy_text(host_, selection.text))
-            notice(L"已复制选中文字。", L"Copied selected text.", anchor);
+        if (selection.copy_mode == SelectionCopyMode::Append) {
+            bool ok = false;
+            if (!selection.text.empty()) {
+                const DWORD seq_before = GetClipboardSequenceNumber();
+                const UINT exclude_fmt = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+                const UINT ignore_fmt = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
+                bool opened = false;
+                for (int attempt = 0; attempt < 5 && !opened; ++attempt) {
+                    opened = OpenClipboard(host_) != FALSE;
+                    if (!opened) Sleep(10);
+                }
+                if (opened) {
+                    const bool has_non_text = IsClipboardFormatAvailable(CF_BITMAP) || IsClipboardFormatAvailable(CF_DIB) ||
+                        IsClipboardFormatAvailable(CF_DIBV5) || IsClipboardFormatAvailable(CF_HDROP) ||
+                        (exclude_fmt && IsClipboardFormatAvailable(exclude_fmt)) ||
+                        (ignore_fmt && IsClipboardFormatAvailable(ignore_fmt));
+                    const bool is_empty = EnumClipboardFormats(0) == 0;
+                    std::wstring previous;
+                    bool plain_text_ok = false;
+                    if (!has_non_text) {
+                        if (is_empty) {
+                            plain_text_ok = true;
+                        } else if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+                            if (const auto handle = GetClipboardData(CF_UNICODETEXT)) {
+                                if (const auto* raw = static_cast<const wchar_t*>(GlobalLock(handle))) {
+                                    previous.assign(raw, wcsnlen(raw, GlobalSize(handle) / sizeof(wchar_t)));
+                                    GlobalUnlock(handle);
+                                    plain_text_ok = true;
+                                }
+                            }
+                        }
+                    }
+                    CloseClipboard();
+                    if (plain_text_ok && GetClipboardSequenceNumber() == seq_before) {
+                        ok = copy_text(host_, append_selection_text(previous, selection.text));
+                    }
+                }
+            }
+            if (ok) notice(L"已追加到剪贴板", L"Appended to clipboard", anchor);
+            else notice(L"无法追加，请先复制普通文本", L"Can't append — copy plain text first", anchor);
+        } else if (selection.copy_mode == SelectionCopyMode::SingleLine) {
+            const auto merged = single_line_for_copy(selection.text);
+            if (!merged.empty() && copy_text(host_, merged))
+                notice(L"已复制为一行", L"Copied as one line", anchor);
+        } else if (copy_text(host_, selection.text)) {
+            notice(L"已复制选中文字", L"Copied selection", anchor);
+        }
+        break;
+    case SelectionActionKind::Shelf:
+        stage_text_to_shelf(std::move(selection.text), anchor);
         break;
     case SelectionActionKind::Search: {
         const auto url = selection_search_url(prefs_.selection_search_engine, selection.text);
@@ -1483,6 +1570,13 @@ void App::output_selection(SelectionResult result, Pin* pin) {
             report(L"无法保存截图。", L"Couldn't save the screenshot.");
         }
         finish_image_output(std::make_shared<const Image>(std::move(image)), region, dpi, 0, std::move(path), false);
+        return;
+    }
+    case Output::Shelve: {
+        const auto anchor = handle_point(region, Handle::None);
+        if (!stage_capture_to_shelf(image, anchor)) {
+            report(L"无法将截图加入暂存架。", L"Couldn't add the screenshot to the shelf.");
+        }
         return;
     }
     case Output::Scroll: case Output::Record: case Output::Rotate: case Output::Flip: return;

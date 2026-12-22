@@ -88,6 +88,7 @@ struct Preferences {
     std::vector<SelectionActionKind> selection_actions{default_selection_actions()};
     SelectionSearchEngine selection_search_engine{SelectionSearchEngine::Bing};
     ShelfTrigger shelf_trigger{ShelfTrigger::Manual};
+    bool shelf_includes_recent{true};
     int delay_seconds{3};
     FullscreenAction fullscreen_action{FullscreenAction::Copy};
     QuickPreviewMode quick_preview{QuickPreviewMode::SavesAndDisplay};

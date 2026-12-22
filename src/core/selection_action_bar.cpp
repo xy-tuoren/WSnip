@@ -816,4 +816,231 @@ std::vector<SelectionResolvedAction> resolve_selection_actions(std::wstring_view
     return leading;
 }
 
+std::vector<SelectionResolvedAction> expand_selection_bar_slots(std::span<const SelectionResolvedAction> actions) {
+    std::vector<SelectionResolvedAction> out(actions.begin(), actions.end());
+    if (out.empty()) {
+        out.push_back({ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0, {}});
+        return out;
+    }
+    const auto it = std::ranges::find_if(out, [](const SelectionResolvedAction& action) {
+        return action.kind == ResolvedActionKind::Standard && action.standard == SelectionActionKind::Copy;
+    });
+    if (it != out.end()) {
+        out.insert(it + 1, {ResolvedActionKind::CopyMenu, SelectionActionKind::Copy, {}, 0, {}});
+    }
+    return out;
+}
+
+namespace {
+
+bool is_line_break_char(wchar_t ch) {
+    return ch == L'\n' || ch == L'\r' || ch == 0x0085 || ch == 0x2028 || ch == 0x2029;
+}
+
+bool is_horizontal_space(wchar_t ch) {
+    return ch == L' ' || ch == L'\t' || ch == L'\v' || ch == L'\f' || ch == 0x00a0 || ch == 0x3000 ||
+           (ch >= 0x2000 && ch <= 0x200a);
+}
+
+bool is_any_whitespace(wchar_t ch) {
+    return is_horizontal_space(ch) || is_line_break_char(ch);
+}
+
+std::wstring_view trim_unicode_ws(std::wstring_view text) {
+    size_t start = 0;
+    while (start < text.size() && is_any_whitespace(text[start])) ++start;
+    size_t end = text.size();
+    while (end > start && is_any_whitespace(text[end - 1])) --end;
+    return text.substr(start, end - start);
+}
+
+std::wstring_view trim_horizontal_ws(std::wstring_view text) {
+    size_t start = 0;
+    while (start < text.size() && is_horizontal_space(text[start])) ++start;
+    size_t end = text.size();
+    while (end > start && is_horizontal_space(text[end - 1])) --end;
+    return text.substr(start, end - start);
+}
+
+bool is_cjk_or_fullwidth(uint32_t cp) {
+    return (cp >= 0x2e80 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff) ||
+           (cp >= 0x3000 && cp <= 0x303f) || (cp >= 0xff00 && cp <= 0xffef) ||
+           (cp >= 0x20000 && cp <= 0x2ffff);
+}
+
+bool is_unicode_letter_cp(uint32_t cp) {
+    if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z')) return true;
+    if (cp < 0x80) return false;
+    if ((cp >= 0x00c0 && cp <= 0x00d6) || (cp >= 0x00d8 && cp <= 0x00f6) || (cp >= 0x00f8 && cp <= 0x02ff)) return true;
+    if ((cp >= 0x0370 && cp <= 0x052f) || (cp >= 0x0531 && cp <= 0x058f)) return true; // Greek, Cyrillic, Armenian
+    if ((cp >= 0x0590 && cp <= 0x05ff) || (cp >= 0x0600 && cp <= 0x065f) || (cp >= 0x066e && cp <= 0x06ef) ||
+        (cp >= 0x06fa && cp <= 0x07bf)) return true; // Hebrew, Arabic, Syriac, Thaana
+    if ((cp >= 0x0900 && cp <= 0x1fff) && !(cp >= 0x0966 && cp <= 0x096f)) return true; // Indic, SE Asian, Georgian, Hangul Jamo, Latin/Greek Ext
+    if (cp >= 0x3040 && cp <= 0x30ff) return true; // Hiragana, Katakana
+    if (cp >= 0x3100 && cp <= 0x31bf) return true; // Bopomofo, Hangul Compat
+    if ((cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff)) return true; // CJK
+    if (cp >= 0xac00 && cp <= 0xd7af) return true; // Hangul syllables
+    if ((cp >= 0xff21 && cp <= 0xff3a) || (cp >= 0xff41 && cp <= 0xff5a) || (cp >= 0xff66 && cp <= 0xffdc)) return true; // Fullwidth/Halfwidth letters
+    if (cp >= 0x20000 && cp <= 0x2ffff) return true; // CJK Extensions B..F
+    return false;
+}
+
+bool is_unicode_number_cp(uint32_t cp) {
+    if (cp >= '0' && cp <= '9') return true;
+    if (cp == 0x00b2 || cp == 0x00b3 || cp == 0x00b9 || (cp >= 0x00bc && cp <= 0x00be)) return true; // ² ³ ¹ ¼ ½ ¾
+    if ((cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06f0 && cp <= 0x06f9)) return true; // Arabic-Indic / Extended digits
+    if (cp >= 0x0966 && cp <= 0x096f) return true; // Devanagari digits
+    if ((cp >= 0x2070 && cp <= 0x2089) && cp != 0x2071 && cp != 0x2072 && cp != 0x2073) return true; // Super/subscript digits
+    if (cp >= 0x2150 && cp <= 0x2189) return true; // Number forms & Roman numerals
+    if (cp >= 0x2460 && cp <= 0x249b) return true; // Circled / parenthesized numbers ①..⑳
+    if (cp >= 0x24ea && cp <= 0x24ff) return true; // Circled zero / dingbat circled numbers
+    if (cp >= 0x2776 && cp <= 0x2793) return true; // Dingbat circled digits
+    if (cp >= 0xff10 && cp <= 0xff19) return true; // Fullwidth digits ０..９
+    return false;
+}
+
+bool is_lowercase_letter_cp(uint32_t cp) {
+    if (cp >= 'a' && cp <= 'z') return true;
+    if ((cp >= 0x00df && cp <= 0x00f6) || (cp >= 0x00f8 && cp <= 0x00ff)) return true;
+    return false;
+}
+
+uint32_t decode_first_codepoint(std::wstring_view text) {
+    if (text.empty()) return 0;
+    const uint32_t first = static_cast<uint32_t>(text.front());
+    if constexpr (sizeof(wchar_t) == 2) {
+        if (first >= 0xd800 && first <= 0xdbff && text.size() >= 2) {
+            const uint32_t second = static_cast<uint32_t>(text[1]);
+            if (second >= 0xdc00 && second <= 0xdfff) {
+                return 0x10000u + (((first - 0xd800u) << 10) | (second - 0xdc00u));
+            }
+        }
+    }
+    return first;
+}
+
+uint32_t decode_last_codepoint(std::wstring_view text) {
+    if (text.empty()) return 0;
+    const uint32_t last = static_cast<uint32_t>(text.back());
+    if constexpr (sizeof(wchar_t) == 2) {
+        if (last >= 0xdc00 && last <= 0xdfff && text.size() >= 2) {
+            const uint32_t prev = static_cast<uint32_t>(text[text.size() - 2]);
+            if (prev >= 0xd800 && prev <= 0xdbff) {
+                return 0x10000u + (((prev - 0xd800u) << 10) | (last - 0xdc00u));
+            }
+        }
+    }
+    return last;
+}
+
+bool is_list_or_heading_prefix(std::wstring_view line) {
+    static constexpr std::array<std::wstring_view, 13> prefixes{
+        L"- ", L"* ", L"\u2022 ", L"\u00b7 ", L"# ", L"## ",
+        L"1.", L"2.", L"3.", L"4.", L"\u2460", L"\u2461", L"\u2462",
+    };
+    return std::ranges::any_of(prefixes, [&](std::wstring_view prefix) { return line.starts_with(prefix); });
+}
+
+std::wstring_view smart_inline_joiner(std::wstring_view left, std::wstring_view right) {
+    if (left.empty() || right.empty()) return {};
+    const uint32_t lcp = decode_last_codepoint(left);
+    const uint32_t rcp = decode_first_codepoint(right);
+    if (is_cjk_or_fullwidth(lcp) || is_cjk_or_fullwidth(rcp)) return {};
+    static constexpr std::wstring_view no_space_after = L"([{/\\@#\u201c\u2018";
+    static constexpr std::wstring_view no_space_before = L")]}" L",.;:!?%\u201d\u2019";
+    if (no_space_after.find(left.back()) != no_space_after.npos) return {};
+    if (no_space_before.find(right.front()) != no_space_before.npos) return {};
+    return L" ";
+}
+
+} // namespace
+
+bool is_valid_bubble_selection(std::wstring_view raw) {
+    const auto trimmed = trim_unicode_ws(raw);
+    if (trimmed.empty() || trimmed.size() > 4000) return false;
+    if ((trimmed.starts_with(L"~/") || trimmed.starts_with(L"~\\")) && trimmed.size() >= 3) return true;
+    for (size_t i = 0; i < trimmed.size(); ++i) {
+        uint32_t cp = static_cast<uint32_t>(trimmed[i]);
+        if constexpr (sizeof(wchar_t) == 2) {
+            if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < trimmed.size()) {
+                const uint32_t low = static_cast<uint32_t>(trimmed[i + 1]);
+                if (low >= 0xdc00 && low <= 0xdfff) {
+                    cp = 0x10000u + (((cp - 0xd800u) << 10) | (low - 0xdc00u));
+                    ++i;
+                }
+            }
+        }
+        if (is_unicode_letter_cp(cp) || is_unicode_number_cp(cp)) return true;
+    }
+    return false;
+}
+
+bool selection_has_multiple_lines(std::wstring_view raw) {
+    const auto trimmed = trim_unicode_ws(raw);
+    return std::ranges::any_of(trimmed, is_line_break_char);
+}
+
+std::wstring append_selection_text(std::wstring_view previous, std::wstring_view addition) {
+    if (previous.empty()) return std::wstring(addition);
+    if (addition.empty()) return std::wstring(previous);
+    std::wstring out;
+    out.reserve(previous.size() + addition.size() + 1);
+    out.append(previous);
+    if (!is_line_break_char(previous.back()) && !is_line_break_char(addition.front())) {
+        out.push_back(L'\n');
+    }
+    out.append(addition);
+    return out;
+}
+
+std::wstring single_line_for_copy(std::wstring_view raw) {
+    if (raw.empty()) return {};
+    std::vector<std::wstring_view> lines;
+    size_t start = 0;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const wchar_t ch = raw[i];
+        if (is_line_break_char(ch)) {
+            lines.push_back(raw.substr(start, i - start));
+            if (ch == L'\r' && i + 1 < raw.size() && raw[i + 1] == L'\n') ++i;
+            start = i + 1;
+        }
+    }
+    lines.push_back(raw.substr(start));
+
+    std::wstring result;
+    result.reserve(raw.size());
+    std::wstring_view previous;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const auto line = trim_horizontal_ws(lines[i]);
+        if (line.empty()) {
+            previous = {};
+            continue;
+        }
+        // Collapse consecutive Markdown hard line-break backslashes while preserving Windows paths & trailing escapes.
+        if (line == L"\\" && i + 1 < lines.size() && previous.size() > 1 && previous.back() == L'\\' &&
+            previous.substr(0, previous.size() - 1).find(L'\\') == std::wstring_view::npos) {
+            if (!result.empty()) result.pop_back();
+            previous = {};
+            continue;
+        }
+        if (!result.empty() && is_list_or_heading_prefix(line)) {
+            result.push_back(L' ');
+            result.append(line);
+        } else {
+            const bool broken_word = previous.size() >= 2 && previous.back() == L'-' &&
+                                     is_unicode_letter_cp(decode_last_codepoint(previous.substr(0, previous.size() - 1)));
+            if (broken_word && !result.empty() && result.back() == L'-' &&
+                !(result.size() >= 2 && result[result.size() - 2] == L'-') &&
+                is_lowercase_letter_cp(decode_first_codepoint(line))) {
+                result.pop_back();
+            } else {
+                result.append(smart_inline_joiner(result, line));
+            }
+            result.append(line);
+        }
+        previous = line;
+    }
+    return result;
+}
+
 } // namespace wsnip

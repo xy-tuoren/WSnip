@@ -32,6 +32,8 @@ public:
     bool route(MSG& msg);
     bool track_file(const std::filesystem::path& file, bool copied = false, bool gif = false,
                     std::filesystem::path* saved = nullptr);
+    bool stage_capture(const Image& image);
+    bool stage_text(std::wstring text);
     HWND window() const { return window_; }
     void close();
 

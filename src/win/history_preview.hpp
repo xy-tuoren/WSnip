@@ -21,9 +21,10 @@ public:
     using Recognize = std::function<bool(std::shared_ptr<const Image>, Point, bool)>;
     using PinImage = std::function<bool(std::shared_ptr<const Image>, Point)>;
     using EditImage = std::function<bool(std::shared_ptr<const Image>, Point)>;
+    using StageImage = std::function<bool(std::shared_ptr<const Image>, Point)>;
 
     HistoryPreview(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, const Preferences& prefs,
-                   Recognize recognize, PinImage pin = {}, EditImage edit = {});
+                   Recognize recognize, PinImage pin = {}, EditImage edit = {}, StageImage stage = {});
     ~HistoryPreview();
     bool present(std::vector<CaptureEntry> entries, size_t index);
     bool route(MSG& message);
@@ -32,7 +33,7 @@ public:
     bool closing() const { return closing_; }
 
 private:
-    enum class Job { Idle, Preview, Copy, Ocr, Pin, Edit, Save, SaveAs };
+    enum class Job { Idle, Preview, Copy, Ocr, Pin, Edit, Save, SaveAs, Stage };
     enum Button { Previous, Next, Zoom, Pin, Edit, Save, Ocr, Copy, Topmost, Close, Count };
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK button_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -76,6 +77,7 @@ private:
     Recognize recognize_;
     PinImage pin_;
     EditImage edit_;
+    StageImage stage_;
     HWND window_{};
     HWND status_{};
     std::array<HWND, Count> buttons_{};

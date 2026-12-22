@@ -28,18 +28,10 @@ constexpr UINT bubble_dismiss_keyboard = WM_APP + 2;
 constexpr UINT initial_timeout = 4500;
 constexpr UINT leave_timeout = 1800;
 constexpr UINT menu_timeout = 1500;
-constexpr size_t selection_limit = 4000;
 
 bool modifier_suppressed() {
     return (GetAsyncKeyState(VK_CONTROL) < 0) || (GetAsyncKeyState(VK_MENU) < 0) ||
            (GetAsyncKeyState(VK_LWIN) < 0) || (GetAsyncKeyState(VK_RWIN) < 0);
-}
-
-bool has_letter(std::wstring_view text) {
-    if (text.empty() || text.size() > selection_limit) return false;
-    std::array<WORD, selection_limit> types;
-    if (!GetStringTypeW(CT_CTYPE1, text.data(), static_cast<int>(text.size()), types.data())) return false;
-    return std::any_of(types.begin(), types.begin() + text.size(), [](WORD type) { return (type & C1_ALPHA) != 0; });
 }
 
 POINT position_from(LPARAM value) {
@@ -185,6 +177,13 @@ void draw_selection_action_icon(Painter& pen, const SelectionResolvedAction& act
         target.DrawLine(p(3.2f, -0.8f), p(5.0f, 3.5f), pen.brush(ink), stroke);
         return;
     }
+    case ResolvedActionKind::CopyMenu: {
+        // Crisp compact downward chevron next to Copy.
+        const float ch_stroke = std::max(1.2f, 1.35f * s);
+        target.DrawLine(p(-3.0f, -1.4f), p(0.0f, 1.8f), pen.brush(ink), ch_stroke);
+        target.DrawLine(p(0.0f, 1.8f), p(3.0f, -1.4f), pen.brush(ink), ch_stroke);
+        return;
+    }
     case ResolvedActionKind::Standard:
         break;
     }
@@ -198,6 +197,9 @@ void draw_selection_action_icon(Painter& pen, const SelectionResolvedAction& act
         return;
     case SelectionActionKind::Pin:
         draw_tool_icon(pen, Item::Pin, center, dpi, ink);
+        return;
+    case SelectionActionKind::Shelf:
+        draw_tool_icon(pen, Item::Shelve, center, dpi, ink);
         return;
     case SelectionActionKind::Search: {
         // Magnifying glass.
@@ -518,12 +520,12 @@ void SelectionBubble::finish(bool suppressed, const Preferences& prefs) {
     }
     auto resolved = resolve_selection_actions(text, prefs.selection_actions, local_path);
     const bool has_context = std::ranges::any_of(resolved, [](const SelectionResolvedAction& a) { return a.is_context_injected(); });
-    if (resolved.empty() || (!has_context && !has_letter(text))) {
+    if (resolved.empty() || (!has_context && !is_valid_bubble_selection(text))) {
         dismiss();
         return;
     }
     pending_ = std::move(text);
-    actions_ = std::move(resolved);
+    actions_ = expand_selection_bar_slots(resolved);
     show(prefs);
 }
 
@@ -531,7 +533,11 @@ std::optional<SelectionBubble::Source> SelectionBubble::take(WPARAM action_id) {
     std::optional<Source> value;
     if (window_ && !pending_.empty() && (keyboard_nav_ || focus_for(source_) == focus_)) {
         SelectionResolvedAction chosen{ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0, {}};
-        if (action_id >= FirstSlot) {
+        SelectionCopyMode mode = SelectionCopyMode::Plain;
+        if (action_id == CopyAppend || action_id == CopySingleLine) {
+            chosen = {ResolvedActionKind::Standard, SelectionActionKind::Copy, {}, 0, {}};
+            mode = action_id == CopyAppend ? SelectionCopyMode::Append : SelectionCopyMode::SingleLine;
+        } else if (action_id >= FirstSlot) {
             const size_t idx = static_cast<size_t>(action_id - FirstSlot);
             if (idx < actions_.size()) chosen = actions_[idx];
         } else if (!actions_.empty()) {
@@ -540,7 +546,7 @@ std::optional<SelectionBubble::Source> SelectionBubble::take(WPARAM action_id) {
             });
             chosen = it != actions_.end() ? *it : actions_.front();
         }
-        value = Source{source_, anchor_, std::move(pending_), std::move(chosen), process_name_for_window(source_)};
+        value = Source{source_, anchor_, std::move(pending_), std::move(chosen), process_name_for_window(source_), mode};
     }
     dismiss();
     return value;
@@ -565,6 +571,7 @@ void SelectionBubble::dismiss() {
     source_ = focus_ = nullptr;
     hovered_ = false;
     hovered_slot_ = -1;
+    copy_menu_open_ = false;
 }
 
 bool SelectionBubble::single_circle_mode() const {
@@ -593,13 +600,17 @@ SelectionBubble::SlotGeometry SelectionBubble::layout_bar(int dpi) const {
 
     int x = u_pad_x;
     for (size_t i = 0; i < actions_.size(); ++i) {
-        geom.slots.push_back({x, u_pad_y, x + u_slot, u_h - u_pad_y});
-        x += u_slot;
+        const auto& act = actions_[i];
+        const int w = act.kind == ResolvedActionKind::CopyMenu ? dip(16, dpi)
+                    : (act.kind == ResolvedActionKind::Standard && act.standard == SelectionActionKind::Copy) ? dip(24, dpi)
+                    : u_slot;
+        geom.slots.push_back({x, u_pad_y, x + w, u_h - u_pad_y});
+        x += w;
         if (i + 1 < actions_.size()) {
             if (actions_[i].is_context_injected() != actions_[i + 1].is_context_injected()) {
                 geom.divider_xs.push_back(x + u_div / 2);
                 x += u_div;
-            } else {
+            } else if (actions_[i + 1].kind != ResolvedActionKind::CopyMenu) {
                 x += u_gap;
             }
         }
@@ -679,7 +690,14 @@ void SelectionBubble::show(const Preferences& prefs) {
         slot_buttons_.push_back(btn);
         if (tooltip_) {
             std::wstring tip_text = title;
-            if (action.kind == ResolvedActionKind::Standard && action.standard == SelectionActionKind::Search) {
+            if (action.kind == ResolvedActionKind::CopyMenu ||
+                (action.kind == ResolvedActionKind::Standard && action.standard == SelectionActionKind::Copy)) {
+                tip_text = selection_has_multiple_lines(pending_)
+                    ? prefs.label(L"复制（Alt+点击 追加 · Shift+点击 单行）", L"Copy (Alt+Click append · Shift+Click one line)")
+                    : prefs.label(L"复制（Alt+点击 追加复制）", L"Copy (Alt+Click to append)");
+            } else if (action.kind == ResolvedActionKind::Standard && action.standard == SelectionActionKind::Shelf) {
+                tip_text = prefs.label(L"加入暂存架（不改剪贴板）", L"Add to shelf (keeps clipboard)");
+            } else if (action.kind == ResolvedActionKind::Standard && action.standard == SelectionActionKind::Search) {
                 tip_text += L" · " + selection_search_engine_title(search_engine_, chinese_);
             } else if (!action.payload.empty()) {
                 tip_text += L" · " + truncate_preview(action.payload, 44);
@@ -797,7 +815,8 @@ void SelectionBubble::draw_slot(const DRAWITEMSTRUCT& button) {
     if (idx >= actions_.size()) return;
     const auto& action = actions_[idx];
     const bool slot_hovered = hovered_slot_ == static_cast<int>(idx);
-    const bool active = pressed || slot_hovered;
+    const bool menu_active = action.kind == ResolvedActionKind::CopyMenu && copy_menu_open_;
+    const bool active = pressed || slot_hovered || menu_active;
     const float scale = dpi_ / 96.0f;
     const Rect bounds{0, 0, width, height};
 
@@ -805,17 +824,92 @@ void SelectionBubble::draw_slot(const DRAWITEMSTRUCT& button) {
     renderer_->Clear(theme.card_bg);
     if (active) {
         const auto fill = theme.contrast ? theme.accent
-                        : (pressed ? theme.active_soft_fill : theme.hover_fill);
+                        : (pressed || menu_active ? theme.active_soft_fill : theme.hover_fill);
         pen.round(bounds.inflated(-1), 6.0f * scale, fill);
     }
     if (focused) {
         pen.round_border(bounds.inflated(-1), 6.0f * scale, theme.accent, std::max(1.25f, 1.4f * scale));
     }
     const auto ink = (active && theme.contrast) ? theme.on_accent
-                   : (action.is_context_injected() || pressed) ? theme.accent
+                   : (action.is_context_injected() || pressed || menu_active) ? theme.accent
+                   : (action.kind == ResolvedActionKind::CopyMenu && !slot_hovered) ? theme.ink_secondary
                    : theme.ink_primary;
     draw_selection_action_icon(pen, action, center, dpi_, ink, theme);
     if (FAILED(renderer_->EndDraw())) renderer_.Reset();
+}
+
+void SelectionBubble::activate_slot(UINT cmd_id) {
+    if (!window_) return;
+    size_t idx = 0;
+    bool has_slot = false;
+    if (cmd_id >= FirstSlot) {
+        idx = static_cast<size_t>(cmd_id - FirstSlot);
+        has_slot = idx < actions_.size();
+    } else if (cmd_id == Translate && single_circle_mode() && !actions_.empty()) {
+        idx = 0;
+        has_slot = true;
+    }
+    if (has_slot) {
+        const auto& action = actions_[idx];
+        if (action.kind == ResolvedActionKind::CopyMenu) {
+            copy_menu(static_cast<int>(idx));
+            return;
+        }
+        if (action.kind == ResolvedActionKind::Standard && action.standard == SelectionActionKind::Copy) {
+            if (GetKeyState(VK_MENU) < 0) {
+                PostMessageW(host_, selection_bubble_action, CopyAppend, reinterpret_cast<LPARAM>(window_));
+                return;
+            }
+            if (GetKeyState(VK_SHIFT) < 0 && selection_has_multiple_lines(pending_)) {
+                PostMessageW(host_, selection_bubble_action, CopySingleLine, reinterpret_cast<LPARAM>(window_));
+                return;
+            }
+        }
+    }
+    PostMessageW(host_, selection_bubble_action, cmd_id, reinterpret_cast<LPARAM>(window_));
+}
+
+void SelectionBubble::copy_menu(int slot_index) {
+    if (!window_ || slot_index < 0 || static_cast<size_t>(slot_index) >= slot_buttons_.size()) return;
+    const auto popup = CreatePopupMenu();
+    if (!popup) return;
+    AppendMenuW(popup, MF_STRING, CopyAppend,
+                chinese_ ? L"追加复制\tAlt+点击" : L"Append to clipboard\tAlt+Click");
+    if (selection_has_multiple_lines(pending_)) {
+        AppendMenuW(popup, MF_STRING, CopySingleLine,
+                    chinese_ ? L"复制为一行\tShift+点击" : L"Copy as one line\tShift+Click");
+    }
+    RECT btn_rc{};
+    POINT pt{};
+    if (GetWindowRect(slot_buttons_[static_cast<size_t>(slot_index)], &btn_rc)) {
+        pt = {btn_rc.left, btn_rc.bottom + dip(4, dpi_)};
+    } else {
+        GetCursorPos(&pt);
+    }
+
+    const auto window = window_;
+    menu_open_ = true;
+    copy_menu_open_ = true;
+    KillTimer(window, hide_timer);
+    if (tooltip_) SendMessageW(tooltip_, TTM_POP, 0, 0);
+    InvalidateRect(slot_buttons_[static_cast<size_t>(slot_index)], nullptr, FALSE);
+    SetForegroundWindow(window);
+    const auto choice = track_themed_popup_menu(popup, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTBUTTON,
+                                                pt.x, pt.y, window, appearance_, surface_style_);
+    DestroyMenu(popup);
+    if (owns(window) && GetForegroundWindow() == window && !keyboard_nav_) SetForegroundWindow(source_);
+    copy_menu_open_ = false;
+    menu_open_ = false;
+    if (!owns(window)) return;
+    if (slot_index >= 0 && static_cast<size_t>(slot_index) < slot_buttons_.size())
+        InvalidateRect(slot_buttons_[static_cast<size_t>(slot_index)], nullptr, FALSE);
+    if ((choice == CopyAppend || choice == CopySingleLine) && !keyboard_nav_ && focus_for(source_) != focus_) {
+        deferred_action_ = choice;
+        if (!SetTimer(window, action_after_focus_timer, 85, nullptr)) dismiss();
+        return;
+    }
+    if (choice) PostMessageW(host_, selection_bubble_action, choice, reinterpret_cast<LPARAM>(window));
+    else if (!hovered_ && !schedule_hide(menu_timeout)) dismiss();
 }
 
 void SelectionBubble::menu(POINT point, int clicked_slot) {
@@ -824,8 +918,11 @@ void SelectionBubble::menu(POINT point, int clicked_slot) {
     WPARAM primary_cmd = Translate;
     std::wstring primary_label = chinese_ ? L"立即翻译" : L"Translate now";
     if (clicked_slot >= 0 && static_cast<size_t>(clicked_slot) < actions_.size()) {
-        primary_cmd = single_circle_mode() ? Translate : (FirstSlot + static_cast<WPARAM>(clicked_slot));
-        primary_label = resolved_action_title(actions_[static_cast<size_t>(clicked_slot)], chinese_);
+        int effective_slot = clicked_slot;
+        if (actions_[static_cast<size_t>(effective_slot)].kind == ResolvedActionKind::CopyMenu && effective_slot > 0)
+            --effective_slot;
+        primary_cmd = single_circle_mode() ? Translate : (FirstSlot + static_cast<WPARAM>(effective_slot));
+        primary_label = resolved_action_title(actions_[static_cast<size_t>(effective_slot)], chinese_);
     }
     AppendMenuW(menu, MF_STRING, primary_cmd, primary_label.c_str());
     AppendMenuW(menu, MF_STRING, Customize, chinese_ ? L"自定义划词动作…" : L"Customize selection actions…");
@@ -838,7 +935,8 @@ void SelectionBubble::menu(POINT point, int clicked_slot) {
     KillTimer(window, hide_timer);
     if (tooltip_) SendMessageW(tooltip_, TTM_POP, 0, 0);
     SetForegroundWindow(window);
-    const auto choice = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, point.x, point.y, window, nullptr);
+    const auto choice = track_themed_popup_menu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                                point.x, point.y, window, appearance_, surface_style_);
     DestroyMenu(menu);
     if (owns(window) && GetForegroundWindow() == window && choice != Settings && choice != Customize) SetForegroundWindow(source_);
     menu_open_ = false;
@@ -901,7 +999,7 @@ LRESULT CALLBACK SelectionBubble::button_message(HWND window, UINT message, WPAR
         if (wp == VK_RIGHT || wp == VK_DOWN) { bubble.move_keyboard_focus(1); return 0; }
         if (wp == VK_TAB) { bubble.move_keyboard_focus(GetKeyState(VK_SHIFT) < 0 ? -1 : 1); return 0; }
         if (wp == VK_RETURN || wp == VK_SPACE) {
-            PostMessageW(bubble.host_, selection_bubble_action, static_cast<WPARAM>(ctrl_id), reinterpret_cast<LPARAM>(bubble.window_));
+            bubble.activate_slot(static_cast<UINT>(ctrl_id));
             return 0;
         }
         break;
@@ -985,7 +1083,7 @@ LRESULT CALLBACK SelectionBubble::dispatch(HWND window, UINT message, WPARAM wp,
         return 0;
     case WM_COMMAND:
         if (HIWORD(wp) == BN_CLICKED && (LOWORD(wp) == Translate || LOWORD(wp) >= FirstSlot))
-            PostMessageW(self->host_, selection_bubble_action, LOWORD(wp), reinterpret_cast<LPARAM>(window));
+            self->activate_slot(LOWORD(wp));
         return 0;
     case WM_CONTEXTMENU: {
         POINT point{};
