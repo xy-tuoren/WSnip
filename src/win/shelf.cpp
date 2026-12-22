@@ -93,7 +93,7 @@ Image render_shelf_text_card(const Graphics& graphics, std::wstring_view raw, Po
     ComPtr<IDWriteTextFormat> fmt;
     const float font_px = (single_line ? 11.5f : 7.8f) * scale;
     if (SUCCEEDED(graphics.type->CreateTextFormat(L"Segoe UI", nullptr,
-            single_line ? DWRITE_FONT_WEIGHT_SEMIBOLD : DWRITE_FONT_WEIGHT_NORMAL,
+            single_line ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font_px, L"", &fmt)) && fmt) {
         fmt->SetWordWrapping(single_line ? DWRITE_WORD_WRAPPING_NO_WRAP : DWRITE_WORD_WRAPPING_WRAP);
         if (single_line) {

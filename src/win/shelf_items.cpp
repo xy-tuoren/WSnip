@@ -241,7 +241,7 @@ bool ShelfItems::add_capture(const Image& image, Path* saved) {
     wchar_t key[39]{};
     if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, key, static_cast<int>(std::size(key)))) return false;
     const auto archived = root / (std::wstring(L"WSnip-Shelf-") + key + L".png");
-    if (!save_image(image, ImageFormat::PNG, archived, ExistingImage::Refuse)) return false;
+    if (!save_image(image, ImageFormat::PNG, archived, ExistingImage::Replace)) return false;
 
     auto next = items_;
     prepend(next, {AttachmentKind::Capture, archived.native(), now()});
