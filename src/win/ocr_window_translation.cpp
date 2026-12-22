@@ -74,8 +74,8 @@ bool OcrWindow::create_translation() {
         !initialize_language_combo(to_, prefs_.chinese(), LanguageMenu::Target, prefs_.translation_target_choice(), prefs_.translation_style)) return false;
     SendMessageW(translation_edit_, EM_SETLIMITTEXT, result_limit, 0);
     SendMessageW(comparison_edit_, EM_SETLIMITTEXT, result_limit, 0);
-    for (HWND combo : {from_, to_, services_, result_services_, comparison_services_})
-        install_modern_combo_subclass(combo, prefs_.appearance, prefs_.surface_style, false);
+    for (HWND combo_ctrl : {from_, to_, services_, result_services_, comparison_services_})
+        install_modern_combo_subclass(combo_ctrl, prefs_.appearance, prefs_.surface_style, false);
     for (HWND box : {translation_edit_, comparison_edit_})
         install_modern_edit_subclass(box, prefs_.appearance, prefs_.surface_style, false);
     reload_translation_services();

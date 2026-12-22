@@ -162,8 +162,8 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
                  is_result_richedit(comparison_) ? result_edit_limit : 0);
     if (!initialize_language_combo(from_, prefs_.chinese(), LanguageMenu::Source, 0) ||
         !initialize_language_combo(to_, prefs_.chinese(), LanguageMenu::Target, prefs_.translation_target_choice(), prefs_.translation_style)) return false;
-    for (HWND combo : {from_, to_, services_, result_services_, comparison_services_})
-        install_modern_combo_subclass(combo, prefs_.appearance, prefs_.surface_style, false);
+    for (HWND combo_ctrl : {from_, to_, services_, result_services_, comparison_services_})
+        install_modern_combo_subclass(combo_ctrl, prefs_.appearance, prefs_.surface_style, false);
     for (HWND box : {source_, translated_, comparison_, definition_})
         install_modern_edit_subclass(box, prefs_.appearance, prefs_.surface_style, true);
     appearance();

@@ -638,7 +638,7 @@ void App::menu(Point location) {
     const auto popup = owner.get();
     if (!popup) return;
     const auto format_hotkey = [](Hotkey shortcut) -> std::wstring {
-        if (!shortcut.enabled()) return {};
+        if (!shortcut.key) return {};
         if (shortcut.is_modifier_only()) {
             if (shortcut.modifiers == MOD_CONTROL) return L"Ctrl×2";
             if (shortcut.modifiers == MOD_ALT) return L"Alt×2";
