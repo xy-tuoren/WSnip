@@ -73,6 +73,7 @@ private:
     static Point pointer_location(HWND target, LPARAM position);
     void begin_move_or_resize();
     void drag_to(Point cursor);
+    bool nudge(Point delta);
     void note_blank_press(Point client, Point screen, WPARAM flags, DWORD pressed_at);
     void begin_png_drag();
     void replace_image(std::shared_ptr<const Image> next, std::optional<Rect> screen_frame = {});

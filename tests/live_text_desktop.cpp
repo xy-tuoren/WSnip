@@ -368,6 +368,17 @@ void pin_round(HWND host, const Image& input, const OcrResult& ocr, const Prefer
     key(VK_ESCAPE, true);
     key(VK_ESCAPE, false);
     require(acc_value(pin.window()).empty(), "Esc clears selected text");
+    key(VK_RIGHT, true);
+    key(VK_RIGHT, false);
+    RECT nudged{};
+    GetWindowRect(pin.window(), &nudged);
+    require(nudged.left == frame.left + 1 && nudged.top == frame.top,
+            "After clearing text selection, arrow keys nudge the focused pin by 1px");
+    key(VK_LEFT, true);
+    key(VK_LEFT, false);
+    GetWindowRect(pin.window(), &nudged);
+    require(nudged.left == frame.left && nudged.top == frame.top,
+            "Opposite arrow key nudges the focused pin back to its original position");
     move(hover);
     key(VK_MENU, true);
     mouse(MOUSEEVENTF_LEFTDOWN);
@@ -460,6 +471,25 @@ void pin_close_round(HWND host, const Image& input, const OcrResult& ocr, const 
         Pin pin(host, input, prefs);
         require(pin.open(place), "Open a pin for keyboard close");
         require(SetForegroundWindow(pin.window()), "Explicitly focus the pin for keyboard commands");
+        RECT before_nudge{}, after_nudge{};
+        GetWindowRect(pin.window(), &before_nudge);
+        const int coarse = dip(10, static_cast<int>(GetDpiForWindow(pin.window())));
+        key(VK_RIGHT, true);
+        key(VK_RIGHT, false);
+        key(VK_DOWN, true);
+        key(VK_DOWN, false);
+        GetWindowRect(pin.window(), &after_nudge);
+        require(after_nudge.left == before_nudge.left + 1 && after_nudge.top == before_nudge.top + 1,
+                "Plain arrow keys nudge a focused pin by 1px");
+        key(VK_SHIFT, true);
+        key(VK_RIGHT, true);
+        key(VK_RIGHT, false);
+        key(VK_UP, true);
+        key(VK_UP, false);
+        key(VK_SHIFT, false);
+        GetWindowRect(pin.window(), &after_nudge);
+        require(after_nudge.left == before_nudge.left + 1 + coarse && after_nudge.top == before_nudge.top + 1 - coarse,
+                "Shift+arrow nudges a focused pin by 10 DIP");
         key('R', true);
         key('R', false);
         require(pin.image().width() == input.height() && pin.image().height() == input.width(), "R rotates the focused pin");

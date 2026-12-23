@@ -209,4 +209,14 @@ void Pin::drag_to(Point cursor) {
     set_view_frame(size_from_anchor(start_, w, h, handle_point(start_, Handle::None), grip_));
 }
 
+bool Pin::nudge(Point delta) {
+    if (closed_ || passthrough_ || drag_ != Drag::None || (!delta.x && !delta.y)) return false;
+    const auto current = capture_bounds();
+    if (current.empty()) return false;
+    const auto next = nudged_pin_frame(current, delta, desktop_work_area(), dip(48, display_dpi_));
+    if (next.empty() || (next.left == current.left && next.top == current.top)) return false;
+    return SetWindowPos(hwnd_, nullptr, next.left, next.top, 0, 0,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE) != FALSE;
+}
+
 } // namespace wsnip::win

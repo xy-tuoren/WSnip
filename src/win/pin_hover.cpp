@@ -212,15 +212,6 @@ LRESULT CALLBACK Pin::dispatch_tool_button(HWND window, UINT msg, WPARAM wp, LPA
             SetFocus(GetNextDlgTabItem(pin.toolbar_, window, GetKeyState(VK_SHIFT) < 0));
             return 0;
         }
-        if (move && wp >= VK_LEFT && wp <= VK_DOWN) {
-            const auto frame = pin.capture_bounds();
-            const auto step = dip(10, pin.display_dpi_);
-            const Point delta{wp == VK_LEFT ? -step : wp == VK_RIGHT ? step : 0,
-                              wp == VK_UP ? -step : wp == VK_DOWN ? step : 0};
-            SetWindowPos(pin.hwnd_, nullptr, frame.left + delta.x, frame.top + delta.y, 0, 0,
-                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            return 0;
-        }
         if (pin.handle_action_key(wp, lp)) return 0;
         break;
     }

@@ -768,6 +768,12 @@ void geometry() {
     check(hit_handle(region, {-3, -5}, 3) == Handle::NW, "nearest resize handle");
     check(resize(region, Handle::NE, {20, -30}, desktop) == Rect{-3, -30, 20, 17}, "one-handle resize");
     check(move_inside(region, {-5000, 0}, desktop) == Rect{-1920, -5, -1915, 17}, "move clips at desktop edge");
+    const Rect pin_work{-1920, 0, 1920, 1040};
+    check(nudged_pin_frame({100, 200, 300, 320}, {1, -1}, pin_work, 48) == Rect{101, 199, 301, 319} &&
+          nudged_pin_frame({100, 4, 300, 124}, {0, -10}, pin_work, 48) == Rect{100, 0, 300, 120} &&
+          nudged_pin_frame({-2070, 200, -1870, 320}, {-20, 0}, pin_work, 48) == Rect{-2072, 200, -1872, 320} &&
+          nudged_pin_frame({-5, 200, 195, 320}, {10, 0}, pin_work, 48) == Rect{5, 200, 205, 320},
+          "Pin arrow-key nudging preserves exact offsets, clamps edges and crosses negative-coordinate monitors");
     constexpr Rect rounded{-500, 100, -200, 300};
     check(handle_point(rounded, Handle::NW, 100) == Point{-471, 129} &&
           hit_handle(rounded, {-471, 129}, 7, 100) == Handle::NW &&

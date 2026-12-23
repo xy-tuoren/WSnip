@@ -27,6 +27,14 @@ BOOL CALLBACK uniform_monitor_dpi(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
     return TRUE;
 }
 
+BOOL CALLBACK collect_work_area(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
+    auto& combined = *reinterpret_cast<Rect*>(data);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (GetMonitorInfoW(monitor, &info)) combined = unite(combined, rect(info.rcWork));
+    return TRUE;
+}
+
 struct Enumeration {
     Rect screen;
     HWND desktop{GetDesktopWindow()};
@@ -92,6 +100,12 @@ Rect desktop_bounds() {
     const int x = GetSystemMetrics(SM_XVIRTUALSCREEN);
     const int y = GetSystemMetrics(SM_YVIRTUALSCREEN);
     return {x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN), y + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+}
+
+Rect desktop_work_area() {
+    Rect combined{};
+    EnumDisplayMonitors(nullptr, nullptr, collect_work_area, reinterpret_cast<LPARAM>(&combined));
+    return combined.empty() ? desktop_bounds() : combined;
 }
 
 Rect monitor_bounds(Point screen) { return rect(monitor_details(screen).rcMonitor); }

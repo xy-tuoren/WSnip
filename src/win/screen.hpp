@@ -21,6 +21,7 @@ struct WindowCandidate {
 Rect snap_native_control(const WindowCandidate& window, Point point);
 
 Rect desktop_bounds();
+Rect desktop_work_area();
 Rect monitor_bounds(Point screen);
 Rect work_area(Point screen);
 int monitor_dpi(Point screen);

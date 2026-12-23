@@ -630,6 +630,13 @@ bool Pin::handle_action_key(WPARAM key, LPARAM flags) {
     if (closed_ || GetKeyState(VK_MENU) < 0 || GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) return false;
     const bool control = GetKeyState(VK_CONTROL) < 0;
     const bool shift = GetKeyState(VK_SHIFT) < 0;
+    if (!control && (key == VK_LEFT || key == VK_RIGHT || key == VK_UP || key == VK_DOWN)) {
+        const int step = shift ? dip(10, display_dpi_) : 1;
+        const Point delta{key == VK_LEFT ? -step : key == VK_RIGHT ? step : 0,
+                          key == VK_UP ? -step : key == VK_DOWN ? step : 0};
+        nudge(delta);
+        return true;
+    }
     Action action;
     if (control) {
         if (key == 'S') action = shift ? SaveAs : Save;

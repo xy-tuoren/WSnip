@@ -70,6 +70,26 @@ constexpr Rect move_inside(Rect r, Point delta, Rect limit) {
     return intersect(r.offset(x - r.left, y - r.top), limit);
 }
 
+// Nudge a pin frame without magnetic snapping while keeping a draggable strip
+// inside the virtual desktop work-area union and never pushing the top edge above it.
+constexpr Rect nudged_pin_frame(Rect frame, Point delta, Rect work_union, int min_visible_edge = 48) {
+    if (frame.empty()) return {};
+    int x = frame.left + delta.x;
+    int y = frame.top + delta.y;
+    if (!work_union.empty()) {
+        const int edge = std::max(1, min_visible_edge);
+        const int keep_x = std::min(edge, frame.width());
+        const int keep_y = std::min(edge, frame.height());
+        const int min_x = work_union.left - frame.width() + keep_x;
+        const int max_x = std::max(min_x, work_union.right - keep_x);
+        const int min_y = work_union.top;
+        const int max_y = std::max(min_y, work_union.bottom - keep_y);
+        x = std::clamp(x, min_x, max_x);
+        y = std::clamp(y, min_y, max_y);
+    }
+    return {x, y, x + frame.width(), y + frame.height()};
+}
+
 enum class Handle { None, NW, N, NE, E, SE, S, SW, W };
 inline constexpr std::array handles{Handle::NW, Handle::N, Handle::NE, Handle::E,
                                     Handle::SE, Handle::S, Handle::SW, Handle::W};

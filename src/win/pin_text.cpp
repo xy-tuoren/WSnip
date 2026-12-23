@@ -145,7 +145,8 @@ bool Pin::handle_text_key(WPARAM key) {
         clear_text_selection();
         return true;
     }
-    if (!text_.size() || (key != VK_LEFT && key != VK_RIGHT && key != VK_HOME && key != VK_END)) return false;
+    if (!text_.size() || ((key == VK_LEFT || key == VK_RIGHT) && !text_.caret()) ||
+        (key != VK_LEFT && key != VK_RIGHT && key != VK_HOME && key != VK_END)) return false;
     const auto last = text_.size() - 1;
     const auto caret = text_.caret();
     size_t next = 0;

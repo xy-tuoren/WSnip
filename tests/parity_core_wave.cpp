@@ -311,6 +311,39 @@ void test_number_pointer_tail() {
     check(!doc.hit({50, 50}, 4).has_value(), "Hit test ignores points outside number badge & tail");
 }
 
+void test_pin_arrow_nudge() {
+    using namespace wsnip;
+    const Rect primary{0, 0, 1920, 1040};
+    const Rect pin{100, 200, 300, 320};
+    // 1px fine nudge and 10px coarse nudge.
+    check(nudged_pin_frame(pin, {1, -1}, primary, 48) == Rect{101, 199, 301, 319},
+          "1px pin arrow nudge lands exactly without snapping");
+    check(nudged_pin_frame(pin, {-10, 10}, primary, 48) == Rect{90, 210, 290, 330},
+          "Shift+arrow 10px nudge moves cleanly");
+    // Top edge clamps to work area top; left/right/bottom keep 48px reachable strip.
+    check(nudged_pin_frame({100, 4, 300, 124}, {0, -10}, primary, 48) == Rect{100, 0, 300, 120},
+          "Pin nudging upward clamps at work area top");
+    check(nudged_pin_frame({-150, 200, 50, 320}, {-20, 0}, primary, 48) == Rect{-152, 200, 48, 320},
+          "Pin nudging left keeps at least 48px draggable strip");
+    check(nudged_pin_frame({1870, 200, 2070, 320}, {20, 0}, primary, 48) == Rect{1872, 200, 2072, 320},
+          "Pin nudging right keeps at least 48px draggable strip");
+    check(nudged_pin_frame({100, 990, 300, 1110}, {0, 20}, primary, 48) == Rect{100, 992, 300, 1112},
+          "Pin nudging down keeps at least 48px draggable strip");
+    // Tiny pin smaller than min_visible_edge stays fully inside work area.
+    check(nudged_pin_frame({2, 20, 26, 38}, {-10, 0}, primary, 48) == Rect{0, 20, 24, 38},
+          "Tiny pin smaller than min_visible_edge clamps at work area edge");
+    // Negative-coordinate dual monitor work-area union allows smooth seam crossing.
+    const Rect dual = unite(Rect{-1920, -40, 0, 1040}, primary);
+    check(nudged_pin_frame({-5, 200, 195, 320}, {10, 0}, dual, 48) == Rect{5, 200, 205, 320},
+          "Pin nudging crosses negative-to-primary dual-monitor seam smoothly");
+    check(nudged_pin_frame({-5, 200, 195, 320}, {-10, 0}, dual, 48) == Rect{-15, 200, 185, 320},
+          "Pin nudging crosses into negative-coordinate monitor smoothly");
+    // Empty inputs handled gracefully.
+    check(nudged_pin_frame({}, {1, 0}, primary, 48).empty(), "Empty pin frame stays empty");
+    check(nudged_pin_frame(pin, {5, -3}, {}, 48) == Rect{105, 197, 305, 317},
+          "Empty work area falls back to unclamped offset");
+}
+
 } // namespace
 
 int main() {
@@ -321,6 +354,7 @@ int main() {
     test_llm_presets_and_thinking_filter();
     test_audio_timeline_headroom();
     test_number_pointer_tail();
+    test_pin_arrow_nudge();
     if (failures == 0) {
         std::cout << "WSnipParityCoreWaveTests: ALL PASSED\n";
     }
