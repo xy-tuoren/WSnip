@@ -443,7 +443,7 @@ void SelectionBubble::pointer(WPARAM event, LPARAM coordinates, bool suppressed)
             return;
         }
         RECT bounds{};
-        if (root && GetWindowRect(root, &bounds)) down_ = Gesture{root, position, bounds, GetTickCount64()};
+        if (root && GetWindowRect(root, &bounds)) down_ = Gesture{root, position, position, bounds, GetTickCount64()};
         return;
     }
     const auto down = std::exchange(down_, std::nullopt);
@@ -478,7 +478,7 @@ void SelectionBubble::pointer(WPARAM event, LPARAM coordinates, bool suppressed)
         click_count_ = 1;
         return;
     }
-    queued_ = Gesture{root, position, bounds, down->time};
+    queued_ = Gesture{root, position, down->position, bounds, down->time};
     if (!SetTimer(host_, selection_bubble_probe_timer, 65, nullptr)) queued_.reset();
 }
 
@@ -492,7 +492,12 @@ void SelectionBubble::probe(bool suppressed) {
     focus_ = focus;
     anchor_ = {gesture->position.x, gesture->position.y};
     const int radius = dip(16, monitor_dpi(anchor_));
-    const RECT required_area{anchor_.x - radius, anchor_.y - radius, anchor_.x + radius, anchor_.y + radius};
+    const RECT required_area{
+        std::min(gesture->start.x, gesture->position.x) - radius,
+        std::min(gesture->start.y, gesture->position.y) - radius,
+        std::max(gesture->start.x, gesture->position.x) + radius,
+        std::max(gesture->start.y, gesture->position.y) + radius,
+    };
     disregard_result_ = false;
     result_path_.reset();
     worker_ = std::jthread([this, host = host_, source = source_, required_area](std::stop_token stop) {

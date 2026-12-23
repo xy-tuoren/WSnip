@@ -713,7 +713,7 @@ void App::menu(Point location) {
     entry(Command::Formula, L"公式转 LaTeX", L"Formula to LaTeX", Shortcut::Formula);
     entry(Command::ScreenshotTranslation, L"截图翻译", L"Screenshot translation", Shortcut::ScreenshotTranslation);
     entry(Command::Translation, L"划词与文本翻译", L"Text translation", Shortcut::Translation);
-    entry(Command::TranslateReplace, L"翻译并原地替换", L"Translate & replace", Shortcut::TranslateReplace);
+    entry(Command::TranslateReplace, L"翻译并原地替换", L"Translate and replace", Shortcut::TranslateReplace);
     HistoryMenu history_menu(popup, history_, prefs_, monitor_dpi(location));
     if (quick_preview_.visible()) entry(Command::FocusQuickPreview, L"打开速览卡", L"Focus quick preview");
     entry(Command::Settings, L"设置…", L"Settings…");

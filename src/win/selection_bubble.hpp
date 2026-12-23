@@ -40,7 +40,7 @@ public:
     static std::optional<SelectionLocalPath> revalidate_local_path(std::wstring_view raw_path, HWND source_window = nullptr);
 
 private:
-    struct Gesture { HWND window{}; POINT position{}; RECT bounds{}; ULONGLONG time{}; };
+    struct Gesture { HWND window{}; POINT position{}; POINT start{}; RECT bounds{}; ULONGLONG time{}; };
     struct SlotGeometry {
         Rect frame;
         int total_width{};

@@ -1748,7 +1748,7 @@ struct ThemedMenuContext {
             if (!item.label.empty()) {
                 RECT rc{};
                 DrawTextW(dc, item.label.c_str(), static_cast<int>(item.label.size()), &rc,
-                          DT_CALCRECT | DT_SINGLELINE | DT_HIDEPREFIX);
+                          DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
                 label_sz = {rc.right - rc.left, rc.bottom - rc.top};
             }
             if (!item.shortcut.empty()) {
@@ -1857,7 +1857,7 @@ struct ThemedMenuContext {
             SetTextColor(dc, to_colorref(disabled ? theme.ink_muted : theme.ink_primary));
             RECT label_rc{text_left, rc.top, right_limit, rc.bottom};
             DrawTextW(dc, item.label.c_str(), static_cast<int>(item.label.size()), &label_rc,
-                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_HIDEPREFIX | DT_END_ELLIPSIS);
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
         }
         if (!item.shortcut.empty()) {
             SelectObject(dc, shortcut_font ? shortcut_font : (font ? font : GetStockObject(DEFAULT_GUI_FONT)));

@@ -38,10 +38,10 @@ int parse_threshold(const wchar_t* input, int maximum, int previous, const wchar
 
 void Settings::build_formula_settings(int top) {
     label(L"默认公式引擎", L"Default formula engine", {38, top, 270, top + 26});
-    child(WC_COMBOBOXW, L"", {287, top + 1, 535, top + 186}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, DefaultFormulaEngine);
+    child(WC_COMBOBOXW, L"", {287, top + 1, 524, top + 186}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, DefaultFormulaEngine);
     load_recognition_engines(OcrMode::Formula);
-    button(SimpleTexSettings, L"SimpleTex…", L"SimpleTex…", {544, top, 624, top + 26});
-    button(MathpixSettings, L"Mathpix…", L"Mathpix…", {630, top, 708, top + 26});
+    button(SimpleTexSettings, L"SimpleTex…", L"SimpleTex…", {532, top, 619, top + 26});
+    button(MathpixSettings, L"Mathpix…", L"Mathpix…", {625, top, 708, top + 26});
     label(L"默认复制格式", L"Default LaTeX copy format", {38, top + 34, 270, top + 60});
     const auto formats = formula_wrap_labels(prefs_);
     choice(FormulaWrapId, {287, top + 35, 535, top + 185}, {formats[0], formats[1], formats[2], formats[3]},
