@@ -4,13 +4,13 @@
 
 ## 运行
 
-WSnip 需要 Windows 11。在「设置 → 系统 → 系统信息」查看系统类型，下载对应的 x64 或 ARM64 便携 ZIP，解压后运行 `WSnip.exe`。当前版本尚未代码签名，发布页提供 SHA-256 校验值。[下载最新便携版（v0.2.0-preview.2）](https://github.com/xy-tuoren/WSnip/releases/tag/v0.2.0-preview.2) · [所有发布](https://github.com/xy-tuoren/WSnip/releases)
+WSnip 需要 Windows 11。在「设置 → 系统 → 系统信息」查看系统类型，下载对应的 x64 或 ARM64 便携 ZIP，解压后运行 `WSnip.exe`。当前便携版尚未做 Authenticode 代码签名，发布页提供 SHA-256 校验值。[下载最新便携版（v0.2.0）](https://github.com/xy-tuoren/WSnip/releases/tag/v0.2.0) · [所有发布](https://github.com/xy-tuoren/WSnip/releases)
 
 按 `Ctrl+Alt+A` 框选，`Enter` 复制，`Esc` 返回。`Ctrl+Alt+T` 把选区贴在桌面。在「设置 → 通用」左下角点「使用提示」可随时查看常用手势与快捷键速览。
 
-`v0.2.0-preview.2` 便携 ZIP 的 x64 和 ARM64 分别为 2.26 MiB 和 2.09 MiB。两架构常规测试各通过 68 项（MSVC `/W4` 零警告），Windows 11 ARM64 前台桌面回归通过 41 项，离线翻译双架构实模测试全部通过。[Windows 构建记录](https://github.com/xy-tuoren/WSnip/actions/workflows/windows.yml) · [功能对照与实测](docs/parity.md#020-preview-2msnip-v152--v153-特性同步与真机-ui-精修)
+`v0.2.0` 便携 ZIP 的 x64 和 ARM64 分别为 2.26 MiB 和 2.09 MiB。两架构常规测试各通过 68 项（MSVC `/W4` 零警告），Windows 11 ARM64 前台桌面回归通过 41 项，离线翻译双架构实模测试全部通过。[Windows 构建记录](https://github.com/xy-tuoren/WSnip/actions/workflows/windows.yml) · [功能对照与实测](docs/parity.md#020-preview-2msnip-v152--v153-特性同步与真机-ui-精修)
 
-实测 `v0.2.0-preview.2`（`3b0e389`）在 Windows 11 ARM64 上托盘待机 24 秒后，私有工作集为 1.41 MiB，待机 CPU 时间为 0.0 ms；热键触发到覆盖层 DWM 刷新中位数 48.1 ms（P95 63.8 ms），连续 5 轮长截图后冷却 30 秒回落至 2.59 MiB。
+实测 Windows 11 ARM64（`3b0e389`）托盘待机 24 秒后，私有工作集为 1.41 MiB，待机 CPU 时间为 0.0 ms；热键触发到覆盖层 DWM 刷新中位数 48.1 ms（P95 63.8 ms），连续 5 轮长截图后冷却 30 秒回落至 2.59 MiB。
 
 ### 命令行与 URL 唤起
 
