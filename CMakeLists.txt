@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(WSnip VERSION 0.2.0 LANGUAGES CXX)
+project(WSnip VERSION 0.2.1 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "WSnip is a Windows desktop application. Build with a Windows SDK or a Windows toolchain.")
