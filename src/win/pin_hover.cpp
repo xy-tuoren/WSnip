@@ -149,6 +149,13 @@ LRESULT Pin::tools_message(UINT msg, WPARAM wp, LPARAM lp) {
             FillRect(reinterpret_cast<HDC>(wp), &client, background);
             DeleteObject(background);
         }
+        const COLORREF edge = to_colorref(theme.contrast ? theme.border_strong
+                                        : (theme.dark ? color(0xff384050) : color(0xffc5cfde)));
+        const auto border = CreateSolidBrush(edge);
+        if (border) {
+            FrameRect(reinterpret_cast<HDC>(wp), &client, border);
+            DeleteObject(border);
+        }
         return TRUE;
     }
     case WM_DRAWITEM:

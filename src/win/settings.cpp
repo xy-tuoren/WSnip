@@ -456,9 +456,9 @@ void Settings::build(bool keep_draft) {
         label(L"保留历史截图数量", L"Captures to keep", {36, 519, 200, 545});
         capture_number(HistoryLimitId, HistoryLimitStepId, {204, 520, 286, 545}, std::to_wstring(prefs_.capture_history_limit), true);
         label(L"0 清空", L"0 clears", {294, 519, 376, 545});
-        label(L"通知停留时间", L"Notification duration", {400, 519, 566, 545});
-        capture_number(NotificationDurationId, NotificationDurationStepId, {570, 520, 652, 545}, duration_field_text(prefs_.notification_tenths), false);
-        label(L"秒（0 关闭）", L"s (0 off)", {660, 519, 744, 545});
+        label(L"通知停留时间", L"Notification duration", {396, 519, 554, 545});
+        capture_number(NotificationDurationId, NotificationDurationStepId, {558, 520, 640, 545}, duration_field_text(prefs_.notification_tenths), false);
+        label(L"秒（0 关闭）", L"s (0 off)", {648, 519, 746, 545});
     } else if (selected_tab_ == 1) {
         build_shortcuts();
     } else if (selected_tab_ == 2) {

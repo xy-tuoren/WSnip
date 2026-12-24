@@ -792,7 +792,7 @@ void Shelf::update_selection() {
     const bool can_collage = collage_ && (selected_collage || (selection_order_.size() < 2 && total_collageable >= 2));
     EnableWindow(buttons_[Collage - Add], can_collage);
     if (entries_.empty()) status(L"拖入文件或加入剪贴板", L"Drop files or add from clipboard");
-    else if (selection_order_.size() <= 1) status(L"Ctrl 多选 · 空格预览 · 直接点拼图拼最近 2 项", L"Ctrl-click to pick · Space previews · Collage joins latest 2");
+    else if (selection_order_.size() <= 1) status(L"Ctrl 多选 · 空格预览 · 拼最近 2 项", L"Ctrl-click picks · Space previews");
     else if (selected_collage) status(L"按编号顺序拼接", L"Images are joined in numbered order");
     else status(L"请选择图片或便签", L"Select images or notes for the collage");
 }

@@ -774,6 +774,13 @@ void SelectionBubble::paint_bar(HDC dc) {
             }
             DeleteObject(div_brush);
         }
+        const COLORREF edge = to_colorref(theme.contrast ? theme.border_strong
+                                        : (theme.dark ? color(0xff384050) : color(0xffc5cfde)));
+        const HBRUSH border = CreateSolidBrush(edge);
+        if (border) {
+            FrameRect(dc, &client, border);
+            DeleteObject(border);
+        }
     }
 }
 
