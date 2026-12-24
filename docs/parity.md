@@ -225,6 +225,22 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
   - **内嵌标注暗房衬底、矢量水印图标与浅色色点**：为 `Overlay` 内嵌标注画布增加深/浅暗房衬底与截图柔影描边（白底截图不再隐入背景）；以几何矢量印章图标替换工具栏原始 `"W"` 字符；增强浅色模式下白色标注色点的外环对比度。
   - **圆角/水印弹窗、拼图素材栏、便签、暂存架、剪辑器与长图浮条精修**：`overlay_radius` 与 `overlay_watermark` 全面接入 `install_modern_dialog_theme`；拼图素材条接入 `NM_CUSTOMDRAW` 圆角描边并消除 Win95 虚线焦点框；文本便签改用内缩圆角强调条与柔和内描边（保持不透明像素与 `240×82` 契约）；暂存架状态提示采用独立细字号；剪辑器浅色模式升级圆角暗房舞台；长图浮条按钮全面接入 `UiTheme` 渐变主按钮与圆角表面；同步清零 `C4456` 变量遮蔽警告。
 
+- **全页面 MSnip 视觉对齐重塑与盲区实拍验收（提交 `9bf6d22`、`c18b215`）**：逐窗对照 MSnip UI 布局完成 5 项视觉重构，并新增仅限测试环境变量开关 `WSNIP_QA_ALLOW_CAPTURE=1`（默认关闭、生产行为零变化）打开全部原本防录屏黑屏的悬浮条盲区，在真机完成全量 30+ 窗口深浅双语逐像素验收：
+  - **设置中心多卡片分组与 Tab 3 分栏视图**：扩展至 `780 × 612` DIP，Tab 0（基础与外观 / 截图与保存 / 录屏、暂存架与历史）与 Tab 2（识字 / 公式 / 翻译与划词）拆分为独立圆角 `GeekCard` 卡片配分组标题与行内分割线；Tab 1 升级为顶部预设条卡片 + 双栏/三栏快捷键卡片与竖向分隔线；Tab 3 全面重构为 MSnip 风格**左侧服务列表 + 右侧详情卡 + 底部备用服务卡**分栏视图（自绘 `44 DIP` 列表项含启用/配置状态点、默认蓝标胶囊、选中左强调条与矢量 `↑`/`↓` 排序键，同时保留隐藏同步的 `TranslationServiceId` 以兼容全部自动化与辅助功能契约）。
+  - **HistoryPreview 暗房胶片条与幽灵图标栏**：严格保持 `viewport_` 实时划词几何不变，为浅色暗房引入中性石板灰衬底（`#dde3ee`）与截图柔影，在底部 `28 DIP` 留白区新增**可点击居中缩略图胶片条**（按需缓存 `ID2D1Bitmap` 并在关窗/切图/重建目标时完整释放，支持悬浮/当前蓝框与页码计数；多图状态改用视口底居中半透明提示胶囊），底栏按钮升级为矢量图标 + 文案幽灵胶囊。
+  - **Shelf 顶部悬浮抽屉质感与卡片悬浮态**：顶边浮窗新增居中拖把胶囊、标题分割线、外描边与 6 项带矢量图标（含 2×2 拼图图标）的轻量化胶囊按钮；为 ListView 卡片接入 `hovered_card_` 悬浮追踪与柔和边框反馈，并精简空闲提示文案消除英文截断。
+  - **译窗 / 公式 / 诊断 / 使用提示与悬浮条外框精修**：去除 `TranslateWindow` 原文/译文/对照/释义多行编辑框的生硬 `WS_BORDER` 并补齐卡片内标题分割线；`FormulaPreview` 改用圆角焦点框；`Diagnostics` 与 `Updates` 多行文本框统一接入 Direct2D 圆角卡片并移除旧式 `&` 助记符；`QuickTips` 同步更新为 `10 项划词动作条`；为 `SelectionBubble` 与 `PinTools` 补齐 1px 外框描边，确保浅色白底页面上边界清晰。
+
+### 同步验证记录（提交 `c18b215`）
+
+- **自动单测与 CI 双架构编译**：
+  - [Windows 双架构构建（`51537046699`）](https://github.com/xy-tuoren/WSnip/actions/runs/51537046699)：x64 与 ARM64 均通过 `/W4` **0 警告**编译、**68/68** 常规测试（100% 通过）、大长图与大 PNG 峰值内存基准及便携包打包（前序主改版提交 `9bf6d22` 亦在 [`51533038094`](https://github.com/xy-tuoren/WSnip/actions/runs/51533038094) 双架构 0 警告 68/68 全绿）。
+- **Windows 11 ARM64 前台桌面矩阵**：
+  - [Windows 11 ARM64 desktop（`51537047443`）](https://github.com/xy-tuoren/WSnip/actions/runs/51537047443)：**41 / 41 项前台桌面测试全部通过**（含 `WSnipSettingsLayoutTests`、`WSnipLiveTextTests`、`WSnipPinViewDesktopTests`、`WSnipDiagnosticDesktopTests` 等；前序 `9bf6d22` 亦在 [`51533039512`](https://github.com/xy-tuoren/WSnip/actions/runs/51533039512) 41/41 全绿）。
+- **Windows 10 x64 实体机全页面视觉实拍复查（`9bf6d22` + `c18b215` x64 构建，Windows 10 19045，1920×1080，100% 与模拟 150% DPI）**：
+  - **全量页面逐张目视核查（Round 11 / 11B / 11C / 11D 共 36 张实拍）**：覆盖设置全部 4 页 + 截图内按键（深/浅、中/英、150% DPI）、使用提示、诊断报告、SimpleTex、检查更新、译窗深/浅、公式窗、OCR 双栏、HistoryPreview 暗房+15 张缩略图胶片条（深/浅）、Shelf 顶边抽屉+悬浮卡片（深/浅），以及首次开启 `WSNIP_QA_ALLOW_CAPTURE=1` 完整可见的 `Overlay` 选区主副工具条、实时像素放大镜+卡尺、圆角/水印实时预览、`Pin + PinTools`（深/浅）、`RecordingControls`、`LongShot` 预览与浮条、`QuickPreview` 速览卡、`SelectionBubble`（深/浅）。
+  - **零裁切与零重叠自动巡检（`c18b215` Round 11C）**：设置中心中英文全部 4 页及暂存架自动化几何巡检 **0 裁切、0 重叠**；复验后已完整清理远程机计划任务、进程与注册表基线（`WSNIP_PROCS=0`、`QA_TASKS=0`）。
+
 ### 同步验证记录（提交 `01adae1`）
 
 - **自动单测**：Windows x64 与 ARM64 CI 上 **27/27** 项常规 CTest 全部通过（全量 68 项中 41 项前台桌面测试在独立桌面工作流运行），包含新增的 `CF_DIB`/`CF_BITMAP` 剪贴板测试、中文 OCR 空格规范化测试及 `600×340` 非 16 对齐 MP4 解码行距测试（`verify_non_multiple_of_16_stride`）。
