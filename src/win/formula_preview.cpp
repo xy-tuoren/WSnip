@@ -335,7 +335,7 @@ void FormulaPreview::paint() {
     }
     if (GetFocus() == window_ && width > 2 && height > 2) {
         brush->SetColor(palette_.blue);
-        target.DrawRectangle(D2D1::RectF(1, 1, width - 1, height - 1), brush.Get(), 1.5f);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(1, 1, width - 1, height - 1), 5.0f, 5.0f), brush.Get(), 1.5f);
     }
     if (FAILED(target.EndDraw())) surface_.reset();
 }

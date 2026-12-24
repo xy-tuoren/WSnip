@@ -37,16 +37,16 @@ int parse_threshold(const wchar_t* input, int maximum, int previous, const wchar
 } // namespace
 
 void Settings::build_formula_settings(int top) {
-    label(L"默认公式引擎", L"Default formula engine", {38, top, 270, top + 26});
-    child(WC_COMBOBOXW, L"", {287, top + 1, 524, top + 186}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, DefaultFormulaEngine);
+    label(L"默认公式引擎", L"Default formula engine", {36, top, 248, top + 26});
+    child(WC_COMBOBOXW, L"", {254, top + 1, 540, top + 186}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, DefaultFormulaEngine);
     load_recognition_engines(OcrMode::Formula);
-    button(SimpleTexSettings, L"SimpleTex…", L"SimpleTex…", {532, top, 619, top + 26});
-    button(MathpixSettings, L"Mathpix…", L"Mathpix…", {625, top, 708, top + 26});
-    label(L"默认复制格式", L"Default LaTeX copy format", {38, top + 34, 270, top + 60});
+    button(SimpleTexSettings, L"SimpleTex…", L"SimpleTex…", {552, top, 645, top + 26});
+    button(MathpixSettings, L"Mathpix…", L"Mathpix…", {651, top, 744, top + 26});
+    label(L"默认复制格式", L"Default LaTeX copy format", {36, top + 37, 248, top + 63});
     const auto formats = formula_wrap_labels(prefs_);
-    choice(FormulaWrapId, {287, top + 35, 535, top + 185}, {formats[0], formats[1], formats[2], formats[3]},
+    choice(FormulaWrapId, {254, top + 38, 540, top + 188}, {formats[0], formats[1], formats[2], formats[3]},
            static_cast<int>(prefs_.formula_wrap));
-    button(TestFormula, L"测试公式", L"Test formula", {544, top + 34, 708, top + 60});
+    button(TestFormula, L"测试公式", L"Test formula", {552, top + 37, 744, top + 63});
 }
 
 void Settings::load_recognition_engines(OcrMode mode) {
@@ -123,11 +123,11 @@ void Settings::build_ocr_rules(int top) {
         }
         show_threshold(combo, value, unlimited);
     };
-    threshold(OcrAutoLineLimit, L"超过此行数打开双栏", L"Review above (lines)", 38, 204, 344, policy.max_silent_lines, line_presets);
-    threshold(OcrAutoCharacterLimit, L"超过此字数打开双栏", L"Review above (characters)", 360, 562, 708, policy.max_silent_characters, character_presets);
-    check(OcrAutoTable, L"识别到表格时打开双栏", L"Open review for tables", {38, top + 32, 337, top + 58}, policy.open_on_table);
+    threshold(OcrAutoLineLimit, L"超过此行数打开双栏", L"Review above (lines)", 36, 216, 360, policy.max_silent_lines, line_presets);
+    threshold(OcrAutoCharacterLimit, L"超过此字数打开双栏", L"Review above (characters)", 384, 598, 744, policy.max_silent_characters, character_presets);
+    check(OcrAutoTable, L"识别到表格时打开双栏", L"Open review for tables", {36, top + 34, 360, top + 60}, policy.open_on_table);
     check(OcrAutoLargeRegion, L"大区域或长截图直接打开双栏", L"Open review for large or scrolling captures",
-          {348, top + 32, 708, top + 58}, policy.open_on_large_region);
+          {384, top + 34, 744, top + 60}, policy.open_on_large_region);
 }
 
 bool Settings::commit_ocr_limit(HWND control, bool choosing_preset) {

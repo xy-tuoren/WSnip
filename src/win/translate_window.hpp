@@ -143,6 +143,7 @@ private:
     COLORREF ink_{}, panel_color_{}, card_color_{}, field_color_{};
     mutable UiControlPainter ui_painter_;
     Rect task_track_{}, tone_track_{}, left_card_{}, right_card_{};
+    int left_divider_y_{}, right_divider_y_{};
     int footer_divider_y_{};
     int dpi_{96};
     bool closing_{}, translated_ready_{}, translate_selection_on_open_{}, moving_to_anchor_{};

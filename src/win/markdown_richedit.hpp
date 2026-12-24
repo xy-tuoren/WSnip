@@ -12,7 +12,7 @@ bool is_result_richedit(HWND control);
 void attach_result_richedit(HWND control);
 
 // Applies Dark / Light / High Contrast background, text color, and comfortable padding.
-void style_result_richedit(HWND control, const UiTheme& theme, int dpi);
+void style_result_richedit(HWND control, const UiTheme& theme, int dpi, bool on_card = false);
 
 // Renders streaming-safe Markdown (headings, bold, bullets, inline/fenced code) into a RichEdit control
 // while keeping ordinary plain text verbatim and preserving WM_GETFONT height for font-zoom sync.

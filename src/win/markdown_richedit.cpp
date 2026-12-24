@@ -90,10 +90,10 @@ void attach_result_richedit(HWND control) {
     SetWindowSubclass(control, rich_font_proc, rich_font_subclass_id, 0);
 }
 
-void style_result_richedit(HWND control, const UiTheme& theme, int dpi) {
+void style_result_richedit(HWND control, const UiTheme& theme, int dpi, bool on_card) {
     if (!is_result_richedit(control)) return;
     attach_result_richedit(control);
-    const COLORREF bg = theme.contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.input_bg);
+    const COLORREF bg = theme.contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(on_card ? theme.card_bg : theme.input_bg);
     const COLORREF fg = theme.contrast ? GetSysColor(COLOR_WINDOWTEXT) : to_colorref(theme.ink_primary);
     SendMessageW(control, EM_SETBKGNDCOLOR, 0, static_cast<LPARAM>(bg));
     CHARFORMAT2W cf{};

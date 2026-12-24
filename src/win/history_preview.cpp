@@ -63,6 +63,9 @@ HistoryPreview::~HistoryPreview() {
     annotator_.reset();
     clear_text();
     if (worker_.joinable()) { worker_.request_stop(); worker_.join(); }
+    clear_filmstrip_cache();
+    round_stroke_.Reset();
+    button_target_.Reset();
     if (window_) DestroyWindow(window_);
     if (font_) DeleteObject(font_);
 }
@@ -116,8 +119,10 @@ bool HistoryPreview::present(std::vector<CaptureEntry> entries, size_t index) {
         layout();
     }
     session_edits_.clear();
+    clear_filmstrip_cache();
     entries_ = std::move(entries);
     select(index);
+    layout();
     ShowWindow(window_, SW_SHOWNORMAL);
     SetForegroundWindow(window_);
     SetFocus(window_);
@@ -177,10 +182,13 @@ void HistoryPreview::layout() {
     }
 
     const auto btn_width = [&](int id) {
-        if (id == Copy) return dip(84, dpi_);
-        if (id == Previous || id == Next) return dip(64, dpi_);
-        if (id == Topmost || id == Zoom) return dip(56, dpi_);
-        return dip(58, dpi_);
+        if (id == Copy) return dip(96, dpi_);
+        if (id == Previous) return dip(76, dpi_);
+        if (id == Next) return dip(66, dpi_);
+        if (id == Zoom) return dip(52, dpi_);
+        if (id == Close) return dip(66, dpi_);
+        if (id == Pin || id == Topmost) return dip(60, dpi_);
+        return dip(62, dpi_);
     };
 
     int total_right = 0;
@@ -213,7 +221,126 @@ void HistoryPreview::layout() {
     }
 
     MoveWindow(status_, edge, footer - dip(24, dpi_), std::max(0, width - 2 * edge), dip(20, dpi_), TRUE);
+    layout_filmstrip(width, edge, footer);
+    const bool show_strip = entries_.size() > 1 && !filmstrip_slots_.empty();
+    ShowWindow(status_, show_strip ? SW_HIDE : SW_SHOWNA);
     InvalidateRect(window_, nullptr, FALSE);
+}
+
+void HistoryPreview::layout_filmstrip(int width, int edge, int footer) {
+    filmstrip_slots_.clear();
+    if (entries_.size() <= 1 || viewport_.empty()) return;
+    const int strip_top = viewport_.bottom + dip(3, dpi_);
+    const int strip_bottom = footer - dip(3, dpi_);
+    const int strip_h = strip_bottom - strip_top;
+    const int strip_w = width - 2 * edge;
+    if (strip_h < dip(12, dpi_) || strip_w < dip(80, dpi_)) return;
+
+    const int slot_w = dip(34, dpi_);
+    const int gap = dip(5, dpi_);
+    const int counter_reserve = dip(56, dpi_);
+    const int usable_w = std::max(slot_w, strip_w - counter_reserve);
+    const size_t fit_count = static_cast<size_t>(std::max(1, (usable_w + gap) / (slot_w + gap)));
+    const size_t visible = std::min<size_t>({entries_.size(), fit_count, 16});
+    size_t start = 0;
+    if (entries_.size() > visible) {
+        const size_t half = visible / 2;
+        if (index_ > half) start = std::min(index_ - half, entries_.size() - visible);
+    }
+    const int total_w = static_cast<int>(visible) * slot_w + static_cast<int>(visible - 1) * gap;
+    int x = edge + (strip_w - total_w) / 2;
+    filmstrip_slots_.reserve(visible);
+    for (size_t i = 0; i < visible; ++i) {
+        filmstrip_slots_.push_back(FilmstripSlot{start + i, {x, strip_top, x + slot_w, strip_bottom}});
+        x += slot_w + gap;
+    }
+}
+
+std::optional<size_t> HistoryPreview::filmstrip_hit(Point pt) const {
+    for (const auto& slot : filmstrip_slots_) {
+        if (slot.bounds.contains(pt)) return slot.entry_index;
+    }
+    return std::nullopt;
+}
+
+void HistoryPreview::clear_filmstrip_cache() {
+    thumb_bitmaps_.clear();
+    hovered_thumb_.reset();
+}
+
+void HistoryPreview::paint_filmstrip(Painter& painter, const UiTheme& theme, float scale) {
+    if (entries_.size() <= 1 || filmstrip_slots_.empty() || !surface_.target) return;
+    auto* target = surface_.target.Get();
+    const float cr = 4.0f * scale;
+    const auto slot_bg = theme.contrast ? theme.card_bg
+                       : (theme.dark ? color(0xff141821) : color(0xffcfd7e5));
+
+    for (const auto& slot : filmstrip_slots_) {
+        if (slot.entry_index >= entries_.size()) continue;
+        const bool active = slot.entry_index == index_;
+        const bool hovered = !active && hovered_thumb_ && *hovered_thumb_ == slot.entry_index;
+        const auto& entry = entries_[slot.entry_index];
+
+        painter.round(slot.bounds, cr, slot_bg);
+
+        ComPtr<ID2D1Bitmap> bmp;
+        if (const auto it = thumb_bitmaps_.find(entry.name); it != thumb_bitmaps_.end()) {
+            bmp = it->second;
+        } else {
+            Image thumb;
+            if (const auto edit_it = session_edits_.find(entry.name); edit_it != session_edits_.end() && edit_it->second.image) {
+                const auto fit = aspect_fit_rect({0, 0, dip(96, dpi_), dip(64, dpi_)},
+                                                 {edit_it->second.image->width(), edit_it->second.image->height()});
+                thumb = scale_recording_frame(*edit_it->second.image, {std::max(1, fit.width()), std::max(1, fit.height())});
+            } else {
+                thumb = history_.thumbnail(entry);
+            }
+            if (!thumb.empty()) bmp = make_bitmap(*target, thumb);
+            thumb_bitmaps_.emplace(entry.name, bmp);
+        }
+
+        if (bmp) {
+            const Rect inner = slot.bounds.inflated(-std::max(1, dip(1, dpi_)));
+            const auto sz = bmp->GetPixelSize();
+            const Rect dest = aspect_fit_rect(inner, {static_cast<int>(sz.width), static_cast<int>(sz.height)});
+            target->PushAxisAlignedClip(box(inner), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            target->DrawBitmap(bmp.Get(), box(dest), active ? 1.0f : (hovered ? 0.94f : 0.72f),
+                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            target->PopAxisAlignedClip();
+        }
+
+        const auto stroke = active ? theme.accent
+                          : hovered ? theme.border_strong
+                          : theme.border_hairline;
+        const float sw = active ? std::max(1.8f, 2.0f * scale)
+                       : hovered ? std::max(1.2f, 1.3f * scale)
+                       : std::max(1.0f, 1.0f * scale);
+        painter.round_border(slot.bounds, cr, stroke, sw);
+    }
+
+    // Compact page indicator cleanly aligned to the right of the centered filmstrip.
+    const auto counter = std::to_wstring(index_ + 1) + L" / " + std::to_wstring(entries_.size());
+    const int label_x = filmstrip_slots_.back().bounds.right + dip(10, dpi_);
+    const int label_right = viewport_.right;
+    if (label_right - label_x >= dip(36, dpi_)) {
+        const Rect badge{label_x, filmstrip_slots_.front().bounds.top,
+                         std::min(label_right, label_x + dip(48, dpi_)), filmstrip_slots_.front().bounds.bottom};
+        painter.centered(badge, counter, 10.5f * scale, theme.ink_muted, true);
+    }
+}
+
+void HistoryPreview::paint_status_toast(Painter& painter, const UiTheme& theme, float scale) {
+    if (entries_.size() <= 1 || !status_message_ || !status_message_[0] || viewport_.empty()) return;
+    const std::wstring_view msg(status_message_);
+    const auto text_sz = painter.measure(msg, 11.5f * scale, false);
+    const int pad_x = dip(14, dpi_);
+    const int toast_w = std::min(viewport_.width() - dip(24, dpi_), std::max(dip(80, dpi_), text_sz.x + pad_x * 2));
+    const int toast_h = dip(26, dpi_);
+    const int cx = viewport_.left + viewport_.width() / 2;
+    const int bottom = viewport_.bottom - dip(10, dpi_);
+    const Rect pill{cx - toast_w / 2, bottom - toast_h, cx - toast_w / 2 + toast_w, bottom};
+    paint_porcelain_panel(painter, pill, toast_h * 0.5f, theme, scale, true);
+    painter.centered(pill, msg, 11.5f * scale, theme.ink_primary, false);
 }
 
 void HistoryPreview::draw_button(const DRAWITEMSTRUCT& item) {
@@ -221,6 +348,11 @@ void HistoryPreview::draw_button(const DRAWITEMSTRUCT& item) {
         const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
         if (FAILED(graphics_.d2d->CreateDCRenderTarget(&props, &button_target_))) return;
+    }
+    if (!round_stroke_ && graphics_.d2d) {
+        const auto stroke_props = D2D1::StrokeStyleProperties(
+            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+        graphics_.d2d->CreateStrokeStyle(&stroke_props, nullptr, 0, &round_stroke_);
     }
     if (FAILED(button_target_->BindDC(item.hDC, &item.rcItem))) return;
 
@@ -235,6 +367,21 @@ void HistoryPreview::draw_button(const DRAWITEMSTRUCT& item) {
     const bool primary = id == Copy && !disabled;
     const bool active_toggle = (id == Topmost && topmost_) || (id == Zoom && manual_zoom_);
 
+    const auto glyph = [&]() -> UiGlyph {
+        switch (id) {
+        case Previous: return UiGlyph::StepBack;
+        case Next: return UiGlyph::StepForward;
+        case Pin: return UiGlyph::Pin;
+        case Edit: return UiGlyph::Edit;
+        case Save: return UiGlyph::Save;
+        case Ocr: return UiGlyph::ScanText;
+        case Copy: return UiGlyph::Copy;
+        case Topmost: return topmost_ ? UiGlyph::PinFilled : UiGlyph::Pin;
+        case Close: return UiGlyph::Close;
+        default: return UiGlyph::None;
+        }
+    }();
+
     wchar_t caption[48]{};
     GetWindowTextW(item.hwndItem, caption, static_cast<int>(std::size(caption)));
 
@@ -243,19 +390,19 @@ void HistoryPreview::draw_button(const DRAWITEMSTRUCT& item) {
     button_target_->Clear(theme.canvas_bg);
     Painter pen(*button_target_.Get(), graphics_);
     const Rect pill = area.inflated(-1);
-    const float radius = 6.0f * scale;
+    const float radius = 6.5f * scale;
 
     if (primary) {
         paint_primary_cta(pen, pill, radius, theme, hovered, pressed, scale);
-    } else {
-        const auto bg = active_toggle ? theme.active_soft_fill
-                      : pressed ? theme.active_soft_fill
+    } else if (active_toggle) {
+        pen.round(pill, radius, theme.active_soft_fill);
+        pen.round_border(pill, radius, theme.accent, std::max(1.0f, (focused ? 1.5f : 1.0f) * scale));
+    } else if (theme.contrast || hovered || pressed || focused) {
+        const auto bg = pressed ? theme.active_soft_fill
                       : hovered ? theme.control_hover
                       : theme.control_bg;
         pen.round(pill, radius, bg);
-        const auto stroke = focused ? theme.accent
-                          : active_toggle ? theme.accent
-                          : theme.border_hairline;
+        const auto stroke = focused ? theme.accent : theme.border_hairline;
         pen.round_border(pill, radius, stroke, focused ? std::max(1.5f, 1.5f * scale) : std::max(1.0f, 1.0f * scale));
     }
     if (primary && focused) {
@@ -267,7 +414,27 @@ void HistoryPreview::draw_button(const DRAWITEMSTRUCT& item) {
              : active_toggle ? theme.accent
              : theme.ink_primary;
     if (disabled) ink.a = 0.45f;
-    pen.centered(pill, caption, 12.0f * scale, ink, primary || active_toggle);
+
+    const float font_px = 11.5f * scale;
+    const bool bold = primary || active_toggle;
+    const bool show_glyph = glyph != UiGlyph::None && pill.width() >= dip(46, dpi_);
+    if (show_glyph) {
+        const float icon_sz = 12.0f * scale;
+        const float icon_gap = 4.0f * scale;
+        const auto text_sz = pen.measure(caption, font_px, bold);
+        const float total_w = std::min(static_cast<float>(pill.width() - dip(6, dpi_)),
+                                       icon_sz + icon_gap + static_cast<float>(text_sz.x));
+        const float start_x = pill.left + (pill.width() - total_w) * 0.5f;
+        const float cy = pill.top + pill.height() * 0.5f;
+        const D2D1_RECT_F icon_box = D2D1::RectF(start_x, cy - icon_sz * 0.5f, start_x + icon_sz, cy + icon_sz * 0.5f);
+        draw_ui_glyph(*button_target_.Get(), pen.brush(ink), round_stroke_.Get(), glyph, icon_box, ink, std::max(1.15f, 1.25f * scale));
+        const Rect text_rect{static_cast<int>(std::lround(start_x + icon_sz + icon_gap)), pill.top,
+                             std::max(pill.right - dip(2, dpi_), static_cast<int>(std::lround(start_x + total_w)) + dip(2, dpi_)),
+                             pill.bottom};
+        pen.centered(text_rect, caption, font_px, ink, bold);
+    } else {
+        pen.centered(pill, caption, font_px, ink, bold);
+    }
     if (FAILED(button_target_->EndDraw())) button_target_.Reset();
 }
 
@@ -275,7 +442,9 @@ void HistoryPreview::paint() {
     PAINTSTRUCT painting{};
     BeginPaint(window_, &painting);
     struct End { HWND window; PAINTSTRUCT& paint; ~End() { EndPaint(window, &paint); } } end{window_, painting};
+    auto* prev_target = surface_.target.Get();
     if (!surface_.open(graphics_, window_, {}, false)) return;
+    if (surface_.target.Get() != prev_target) thumb_bitmaps_.clear();
     if (!surface_.bitmap && preview_) surface_.bitmap = make_bitmap(*surface_.target.Get(), *preview_);
     auto* target = surface_.target.Get();
     const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
@@ -287,9 +456,9 @@ void HistoryPreview::paint() {
     Painter painter(*target, graphics_);
 
     if (!viewport_.empty()) {
-        // Darkroom stage backdrop matching MSnip's Pro Image Preview.
+        // Darkroom studio stage matching MSnip's Pro Image Preview.
         const auto stage_bg = theme.contrast ? theme.canvas_bg
-                            : (theme.dark ? color(0xff0b0d11) : color(0xffe9edf4));
+                            : (theme.dark ? color(0xff0b0d11) : color(0xffdde3ee));
         painter.round(viewport_, 8.0f * scale, stage_bg);
         painter.round_border(viewport_, 8.0f * scale, theme.border_hairline, std::max(1.0f, 1.0f * scale));
     }
@@ -297,6 +466,12 @@ void HistoryPreview::paint() {
     if (surface_.bitmap && !viewport_.empty()) {
         const auto image_area = placement();
         target->PushAxisAlignedClip(box(viewport_.inflated(-1)), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        if (!theme.contrast) {
+            const int spread = std::max(1, dip(2, dpi_));
+            const int drop = std::max(2, dip(3, dpi_));
+            painter.round(image_area.inflated(spread).offset(0, drop), 2.0f * scale,
+                          D2D1::ColorF(0.04f, 0.08f, 0.16f, theme.dark ? 0.42f : 0.17f));
+        }
         if (checkerboard_override_.value_or(has_transparency(*preview_))) {
             paint_checkerboard(painter, image_area, std::max(6, dip(10, dpi_)), theme.dark);
         }
@@ -318,7 +493,14 @@ void HistoryPreview::paint() {
             painter.centered(pill, hud, 12.0f * scale, theme.ink_primary, true);
         }
     }
-    if (FAILED(target->EndDraw())) surface_.reset();
+
+    paint_filmstrip(painter, theme, scale);
+    paint_status_toast(painter, theme, scale);
+
+    if (FAILED(target->EndDraw())) {
+        thumb_bitmaps_.clear();
+        surface_.reset();
+    }
 }
 
 void HistoryPreview::select(size_t index) {
@@ -328,12 +510,20 @@ void HistoryPreview::select(size_t index) {
         session_edits_[entries_[index_].name] = SessionEdit{edited_image_, edited_canvas_};
     }
     index_ = index;
+    hovered_thumb_.reset();
     clear_text();
     reset_zoom();
     edited_image_.reset();
     edited_canvas_.reset();
     preview_.reset();
     surface_.bitmap.Reset();
+    if (window_) {
+        RECT client{};
+        GetClientRect(window_, &client);
+        const int edge = dip(12, dpi_), h = dip(28, dpi_);
+        const int footer = std::max(0, static_cast<int>(client.bottom) - edge - h);
+        layout_filmstrip(static_cast<int>(client.right), edge, footer);
+    }
     if (const auto it = session_edits_.find(entries_[index_].name); it != session_edits_.end() && it->second.image) {
         edited_canvas_ = it->second.canvas;
         update_preview_from_edited(it->second.image);
@@ -684,6 +874,7 @@ void HistoryPreview::update_preview_from_edited(std::shared_ptr<const Image> ful
     const bool same_size = preview_ && edited_image_ &&
         edited_image_->width() == full->width() && edited_image_->height() == full->height();
     edited_image_ = full;
+    if (index_ < entries_.size()) thumb_bitmaps_.erase(entries_[index_].name);
     if (full->width() > preview_limit.x || full->height() > preview_limit.y) {
         const auto fit = aspect_fit_rect({0, 0, preview_limit.x, preview_limit.y}, {full->width(), full->height()});
         preview_ = std::make_shared<const Image>(scale_recording_frame(*full, {fit.width(), fit.height()}));
@@ -727,7 +918,6 @@ void HistoryPreview::settle_inline_edit() {
     if (closing_) return;
 
     const auto restore_ui = [&] {
-        ShowWindow(status_, SW_SHOWNA);
         layout();
         update();
         SetFocus(window_);
@@ -824,8 +1014,10 @@ void HistoryPreview::close() {
     edited_image_.reset();
     ShowWindow(window_, SW_HIDE);
     clear_text();
+    clear_filmstrip_cache();
     preview_.reset();
     surface_.reset();
+    round_stroke_.Reset();
     button_target_.Reset();
     if (worker_.joinable()) worker_.request_stop();
     else PostMessageW(host_, history_preview_closed, 0, reinterpret_cast<LPARAM>(window_));
@@ -1040,7 +1232,9 @@ LRESULT HistoryPreview::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_SETCURSOR:
         if (reinterpret_cast<HWND>(wp) == window_ && LOWORD(lp) == HTCLIENT) {
             if (panning_) { SetCursor(LoadCursorW(nullptr, IDC_SIZEALL)); return TRUE; }
-            if (text_dragging_ || text_hit(client_cursor(window_))) {
+            const auto pt = client_cursor(window_);
+            if (filmstrip_hit(pt)) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+            if (text_dragging_ || text_hit(pt)) {
                 SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
                 return TRUE;
             }
@@ -1074,6 +1268,10 @@ LRESULT HistoryPreview::message(UINT message, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONDOWN: {
         const Point pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (const auto slot = filmstrip_hit(pt)) {
+            if (*slot != index_) select(*slot);
+            return 0;
+        }
         if ((wp & MK_CONTROL) && placement().contains(pt)) {
             begin_png_drag();
             return 0;
@@ -1103,9 +1301,27 @@ LRESULT HistoryPreview::message(UINT message, WPARAM wp, LPARAM lp) {
             InvalidateRect(window_, nullptr, FALSE);
         } else if (text_dragging_) {
             if (const auto word = text_hit(pointer, true); word && text_.extend(*word)) text_changed(false);
-        } else if (placement().contains(pointer)) start_text_scan(false);
+        } else {
+            const auto hit = filmstrip_hit(pointer);
+            if (hit != hovered_thumb_) {
+                hovered_thumb_ = hit;
+                if (hit && !tracking_hover_) {
+                    TRACKMOUSEEVENT ev{sizeof(ev), TME_LEAVE, window_, 0};
+                    tracking_hover_ = TrackMouseEvent(&ev) != FALSE;
+                }
+                InvalidateRect(window_, nullptr, FALSE);
+            }
+            if (placement().contains(pointer)) start_text_scan(false);
+        }
         return 0;
     }
+    case WM_MOUSELEAVE:
+        tracking_hover_ = false;
+        if (hovered_thumb_) {
+            hovered_thumb_.reset();
+            InvalidateRect(window_, nullptr, FALSE);
+        }
+        return 0;
     case WM_LBUTTONUP:
         if (panning_) {
             panning_ = false;

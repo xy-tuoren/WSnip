@@ -17,7 +17,7 @@
 namespace wsnip::win {
 namespace {
 constexpr auto shelf_class = L"WSnip.Shelf";
-constexpr int shelf_height = 150;
+constexpr int shelf_height = 158;
 constexpr size_t visible_slots = 32;
 
 std::wstring png_dimensions_label(const std::wstring& path, bool chinese) {
@@ -178,6 +178,8 @@ Shelf::Shelf(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, co
 Shelf::~Shelf() {
     closing_ = true;
     if (window_) DestroyWindow(window_);
+    round_stroke_.Reset();
+    button_target_.Reset();
     if (images_) ImageList_Destroy(images_);
     if (font_) DeleteObject(font_);
     if (status_font_) DeleteObject(status_font_);
@@ -220,7 +222,10 @@ bool Shelf::open(bool activate, bool persistent) {
 
 void Shelf::set_persistent(bool persistent) {
     persistent_ = persistent;
-    if (window_) SetWindowDisplayAffinity(window_, persistent_ ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
+    if (window_) {
+        if (persistent_) set_excluded_from_capture(window_);
+        else SetWindowDisplayAffinity(window_, WDA_NONE);
+    }
     const auto button = buttons_[StayOpen - Add];
     EnableWindow(button, !persistent);
     InvalidateRect(button, nullptr, FALSE);
@@ -241,7 +246,7 @@ bool Shelf::controls() {
                              0, 0, 0, 0, window_, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!list_ || !status_) return false;
     DragAcceptFiles(window_, TRUE);
-    if (SetWindowSubclass(list_, drop_target, 1, reinterpret_cast<DWORD_PTR>(window_))) DragAcceptFiles(list_, TRUE);
+    if (SetWindowSubclass(list_, drop_target, 1, reinterpret_cast<DWORD_PTR>(this))) DragAcceptFiles(list_, TRUE);
     ListView_SetExtendedListViewStyle(list_, LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
     for (const auto& [id, zh, en] : {std::tuple{Add, L"加入剪贴板", L"Add clipboard"},
             {Copy, L"复制", L"Copy"}, {PinImage, L"贴到桌面", L"Pin"}, {Collage, L"拼图…", L"Collage…"},
@@ -258,24 +263,25 @@ void Shelf::layout() {
     if (!list_) return;
     RECT client{};
     GetClientRect(window_, &client);
-    const int edge = units(7), top = units(6), height = units(26);
+    const int edge = units(8), top = units(10), height = units(24);
     const auto place = [](HWND window, Rect bounds) {
         SetWindowPos(window, nullptr, bounds.left, bounds.top, std::max(1, bounds.width()), std::max(1, bounds.height()),
                      SWP_NOZORDER | SWP_NOACTIVATE);
     };
     int left = edge;
-    const std::array widths{103, 48, 61, 77, 84};
+    const std::array widths{112, 62, 76, 84, 92};
     for (size_t i = 0; i < widths.size(); ++i) {
         const auto next = left + units(widths[i]);
         place(buttons_[i], {left, top, next, top + height});
         left = next + units(4);
     }
     const int right = static_cast<int>(client.right) - edge;
-    const int close_left = std::max(left, right - units(56));
+    const int close_left = std::max(left, right - units(64));
     place(buttons_[Close - Add], {close_left, top, right, top + height});
-    place(status_, {left + units(2), top, close_left - units(4), top + height});
-    place(list_, {edge, top + height + units(4), right, static_cast<int>(client.bottom) - edge});
+    place(status_, {left + units(4), top, close_left - units(6), top + height});
+    place(list_, {edge, top + height + units(8), right, static_cast<int>(client.bottom) - units(6)});
     ListView_SetIconSpacing(list_, units(112), units(94));
+    InvalidateRect(window_, nullptr, FALSE);
 }
 
 void Shelf::fonts() {
@@ -317,12 +323,68 @@ void Shelf::appearance() {
     RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
 }
 
+void Shelf::paint_chrome() {
+    PAINTSTRUCT ps{};
+    HDC dc = BeginPaint(window_, &ps);
+    struct End { HWND w; PAINTSTRUCT& p; ~End() { EndPaint(w, &p); } } end{window_, ps};
+    RECT client{};
+    GetClientRect(window_, &client);
+    if (client.right <= client.left || client.bottom <= client.top) return;
+
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    if (!graphics_.d2d) {
+        if (panel_) FillRect(dc, &client, panel_);
+        return;
+    }
+    if (!button_target_) {
+        const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+        if (FAILED(graphics_.d2d->CreateDCRenderTarget(&props, &button_target_))) {
+            if (panel_) FillRect(dc, &client, panel_);
+            return;
+        }
+    }
+    if (FAILED(button_target_->BindDC(dc, &client))) {
+        if (panel_) FillRect(dc, &client, panel_);
+        return;
+    }
+    const float scale = dpi_ / 96.0f;
+    const int w = client.right - client.left;
+    const int h = client.bottom - client.top;
+    button_target_->BeginDraw();
+    button_target_->Clear(theme.bar_bg);
+    Painter pen(*button_target_.Get(), graphics_);
+
+    // MSnip top-edge floating drawer grip capsule.
+    const int grip_w = units(36);
+    const int grip_h = std::max(3, units(3));
+    const int grip_y = std::max(2, units(3));
+    const Rect grip{(w - grip_w) / 2, grip_y, (w - grip_w) / 2 + grip_w, grip_y + grip_h};
+    const auto grip_ink = theme.contrast ? theme.ink_muted
+                        : (theme.dark ? color(0x45ffffff) : color(0x280f172a));
+    pen.round(grip, grip_h * 0.5f, grip_ink);
+
+    // Subtle header-to-cards hairline divider.
+    const int edge = units(8);
+    const int div_y = units(10) + units(24) + units(4);
+    pen.line({edge, div_y}, {std::max(edge, w - edge), div_y}, theme.divider, std::max(1.0f, 1.0f * scale));
+
+    // Crisp outer hairline around the floating drawer.
+    pen.border({0, 0, w, h}, theme.contrast ? theme.border_strong : theme.border_hairline, std::max(1.0f, 1.0f * scale));
+    if (FAILED(button_target_->EndDraw())) button_target_.Reset();
+}
+
 void Shelf::draw_button(const DRAWITEMSTRUCT& item) {
     if (!graphics_.d2d) return;
     if (!button_target_) {
         const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
         if (FAILED(graphics_.d2d->CreateDCRenderTarget(&props, &button_target_))) return;
+    }
+    if (!round_stroke_ && graphics_.d2d) {
+        const auto stroke_props = D2D1::StrokeStyleProperties(
+            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+        graphics_.d2d->CreateStrokeStyle(&stroke_props, nullptr, 0, &round_stroke_);
     }
     if (FAILED(button_target_->BindDC(item.hDC, &item.rcItem))) return;
 
@@ -349,14 +411,19 @@ void Shelf::draw_button(const DRAWITEMSTRUCT& item) {
 
     if (primary) {
         paint_primary_cta(pen, pill, radius, theme, hovered, pressed, scale);
-    } else {
-        const auto bg = toggled ? theme.active_soft_fill
-                      : pressed ? theme.active_soft_fill
+    } else if (toggled) {
+        pen.round(pill, radius, theme.active_soft_fill);
+        pen.round_border(pill, radius, theme.accent, std::max(1.0f, (focused ? 1.5f : 1.0f) * scale));
+    } else if (theme.contrast || hovered || pressed || focused) {
+        const auto bg = pressed ? theme.active_soft_fill
                       : hovered ? theme.control_hover
                       : theme.control_bg;
         pen.round(pill, radius, bg);
-        const auto stroke = (focused || toggled) ? theme.accent : theme.border_hairline;
+        const auto stroke = focused ? theme.accent : theme.border_hairline;
         pen.round_border(pill, radius, stroke, focused ? std::max(1.5f, 1.5f * scale) : std::max(1.0f, 1.0f * scale));
+    }
+    if (primary && focused) {
+        pen.round_border(area.inflated(-1), radius, theme.contrast ? theme.ink_primary : theme.on_accent, std::max(1.5f, 1.5f * scale));
     }
 
     auto ink = disabled ? theme.ink_muted
@@ -364,7 +431,50 @@ void Shelf::draw_button(const DRAWITEMSTRUCT& item) {
              : toggled ? theme.accent
              : theme.ink_primary;
     if (disabled) ink.a = 0.45f;
-    pen.centered(pill, caption, 12.0f * scale, ink, primary || toggled);
+
+    const float font_px = 11.5f * scale;
+    const bool bold = primary || toggled;
+    const float icon_sz = 11.5f * scale;
+    const float icon_gap = 4.0f * scale;
+    const auto text_sz = pen.measure(caption, font_px, bold);
+    const float total_w = std::min(static_cast<float>(pill.width() - units(4)),
+                                   icon_sz + icon_gap + static_cast<float>(text_sz.x));
+    const float start_x = pill.left + (pill.width() - total_w) * 0.5f;
+    const float cy = pill.top + pill.height() * 0.5f;
+    const D2D1_RECT_F icon_box = D2D1::RectF(start_x, cy - icon_sz * 0.5f, start_x + icon_sz, cy + icon_sz * 0.5f);
+    const float sw = std::max(1.1f, 1.2f * scale);
+
+    if (item.CtlID == Collage) {
+        // Crisp 2x2 collage grid icon.
+        auto* br = pen.brush(ink);
+        const float cell = icon_sz * 0.38f;
+        const float gap = icon_sz - 2.0f * cell;
+        const float cr = 1.2f * scale;
+        for (int r = 0; r < 2; ++r) {
+            for (int c = 0; c < 2; ++c) {
+                const float x0 = icon_box.left + c * (cell + gap);
+                const float y0 = icon_box.top + r * (cell + gap);
+                button_target_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, y0, x0 + cell, y0 + cell), cr, cr),
+                                                     br, sw * 0.85f, round_stroke_.Get());
+            }
+        }
+    } else {
+        const auto glyph = [&]() -> UiGlyph {
+            switch (item.CtlID) {
+            case Add: return UiGlyph::Plus;
+            case Copy: return UiGlyph::Copy;
+            case PinImage: return UiGlyph::Pin;
+            case StayOpen: return toggled ? UiGlyph::PinFilled : UiGlyph::Pin;
+            case Close: return UiGlyph::Close;
+            default: return UiGlyph::None;
+            }
+        }();
+        draw_ui_glyph(*button_target_.Get(), pen.brush(ink), round_stroke_.Get(), glyph, icon_box, ink, sw);
+    }
+    const Rect text_rect{static_cast<int>(std::lround(start_x + icon_sz + icon_gap)), pill.top,
+                         std::max(pill.right - units(2), static_cast<int>(std::lround(start_x + total_w)) + units(2)),
+                         pill.bottom};
+    pen.centered(text_rect, caption, font_px, ink, bold);
     if (FAILED(button_target_->EndDraw())) button_target_.Reset();
 }
 
@@ -382,6 +492,7 @@ LRESULT Shelf::custom_draw_list(NMLVCUSTOMDRAW& draw) {
         RECT rc{};
         if (idx < 0 || !ListView_GetItemRect(list_, idx, &rc, LVIR_BOUNDS)) return CDRF_DODEFAULT;
         const bool selected = ListView_GetItemState(list_, idx, LVIS_SELECTED) != 0;
+        const bool hovered = !selected && idx == hovered_card_;
         const auto order_it = std::ranges::find(selection_order_, static_cast<size_t>(idx));
         const float scale = dpi_ / 96.0f;
         if (!theme.contrast && graphics_.d2d) {
@@ -414,11 +525,12 @@ LRESULT Shelf::custom_draw_list(NMLVCUSTOMDRAW& draw) {
                 // Paint a clean theme-aware caption footer (prevents Win32 dark-mode white label highlight & wrap overflow).
                 const D2D1_RECT_F footer_bg = D2D1::RectF(1.0f, label_top, w - 1.0f, h - 1.0f);
                 button_target_->FillRectangle(footer_bg, pen.brush(theme.bar_bg));
-                if (selected) {
+                if (selected || hovered) {
                     const D2D1_RECT_F pill = D2D1::RectF(3.5f * scale, label_top + 1.5f * scale,
                                                          w - 3.5f * scale, h - 3.0f * scale);
                     const float pcr = 4.5f * scale;
-                    button_target_->FillRoundedRectangle(D2D1::RoundedRect(pill, pcr, pcr), pen.brush(theme.active_soft_fill));
+                    button_target_->FillRoundedRectangle(D2D1::RoundedRect(pill, pcr, pcr),
+                                                         pen.brush(selected ? theme.active_soft_fill : theme.hover_fill));
                 }
                 if (caption[0] && graphics_.type) {
                     ComPtr<IDWriteTextFormat> fmt;
@@ -442,9 +554,12 @@ LRESULT Shelf::custom_draw_list(NMLVCUSTOMDRAW& draw) {
 
                 const float cr = 8.0f * scale;
                 const D2D1_RECT_F border_r = D2D1::RectF(1.0f, 1.0f, w - 1.0f, h - 1.0f);
+                const auto border_color = selected ? theme.accent
+                                        : hovered ? theme.border_strong
+                                        : theme.border_hairline;
+                const float border_w = selected ? 2.0f : (hovered ? 1.4f : 1.0f);
                 button_target_->DrawRoundedRectangle(D2D1::RoundedRect(border_r, cr, cr),
-                    pen.brush(selected ? theme.accent : theme.border_strong),
-                    std::max(1.0f, (selected ? 2.0f : 1.0f) * scale));
+                    pen.brush(border_color), std::max(1.0f, border_w * scale));
                 if (order_it != selection_order_.end() && selection_order_.size() >= 2) {
                     const int num = static_cast<int>(order_it - selection_order_.begin()) + 1;
                     const float d = 18.0f * scale;
@@ -493,6 +608,7 @@ void Shelf::preview_selected() {
 }
 
 void Shelf::refresh() {
+    hovered_card_ = -1;
     const auto previous = std::exchange(entries_, {});
     const auto order = std::exchange(selection_order_, {});
     labels_.clear();
@@ -848,6 +964,7 @@ void Shelf::recognize_selected() {
 void Shelf::close() {
     if (closing_) return;
     closing_ = true;
+    hovered_card_ = -1;
     ShowWindow(window_, SW_HIDE);
     if (!interacting_) PostMessageW(host_, shelf_closed, 0, reinterpret_cast<LPARAM>(window_));
 }
@@ -907,9 +1024,28 @@ LRESULT CALLBACK Shelf::button_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, U
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-LRESULT CALLBACK Shelf::drop_target(HWND window, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR parent) {
-    if (msg == WM_DROPFILES) return SendMessageW(reinterpret_cast<HWND>(parent), msg, wp, lp);
-    if (msg == WM_NCDESTROY) RemoveWindowSubclass(window, drop_target, id);
+LRESULT CALLBACK Shelf::drop_target(HWND window, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
+    auto* self = reinterpret_cast<Shelf*>(ref);
+    if (msg == WM_DROPFILES && self && self->window_) return SendMessageW(self->window_, msg, wp, lp);
+    if (msg == WM_MOUSEMOVE && self) {
+        LVHITTESTINFO ht{};
+        ht.pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        const int hit = ListView_HitTest(window, &ht);
+        if (hit != self->hovered_card_) {
+            const int prev = std::exchange(self->hovered_card_, hit);
+            if (hit >= 0) {
+                TRACKMOUSEEVENT ev{sizeof(ev), TME_LEAVE, window, 0};
+                TrackMouseEvent(&ev);
+            }
+            if (prev >= 0) ListView_RedrawItems(window, prev, prev);
+            if (hit >= 0) ListView_RedrawItems(window, hit, hit);
+        }
+    } else if (msg == WM_MOUSELEAVE && self) {
+        const int prev = std::exchange(self->hovered_card_, -1);
+        if (prev >= 0) ListView_RedrawItems(window, prev, prev);
+    } else if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(window, drop_target, id);
+    }
     return DefSubclassProc(window, msg, wp, lp);
 }
 
@@ -984,14 +1120,11 @@ LRESULT Shelf::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case WM_PAINT:
+        paint_chrome();
+        return 0;
     case WM_ERASEBKGND:
-        if (panel_) {
-            RECT area{};
-            GetClientRect(window_, &area);
-            FillRect(reinterpret_cast<HDC>(wp), &area, panel_);
-            return 1;
-        }
-        break;
+        return 1;
     case WM_CTLCOLORSTATIC:
         if (panel_) {
             const auto dc = reinterpret_cast<HDC>(wp);

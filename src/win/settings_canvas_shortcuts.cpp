@@ -31,14 +31,14 @@ const wchar_t* idle_hint(const Preferences& prefs) {
 } // namespace
 
 void Settings::build_canvas_shortcuts() {
-    button(SwitchShortcutPage, L"返回全局快捷键", L"Back to global shortcuts", {38, 109, 251, 137});
-    button(ResetCanvasShortcuts, L"恢复截图内默认键", L"Reset canvas keys", {539, 109, 708, 137});
+    button(SwitchShortcutPage, L"返回全局快捷键", L"Back to global shortcuts", {36, 112, 264, 138});
+    button(ResetCanvasShortcuts, L"恢复截图内默认键", L"Reset canvas keys", {556, 112, 744, 138});
     const auto group = [&](Caption heading, CanvasAction start, CanvasAction end, int left) {
-        label(heading.zh, heading.en, {left, 145, left + 206, 170});
+        label(heading.zh, heading.en, {left, 172, left + 216, 196});
         for (auto index = canvas_index(start); index < canvas_index(end); ++index) {
-            const int top = 176 + static_cast<int>(index - canvas_index(start)) * 24;
-            label(names[index].zh, names[index].en, {left, top, left + 156, top + 22});
-            const auto field = child(L"EDIT", L"", {left + 157, top, left + 207, top + 22},
+            const int top = 202 + static_cast<int>(index - canvas_index(start)) * 29;
+            label(names[index].zh, names[index].en, {left, top, left + 162, top + 24});
+            const auto field = child(L"EDIT", L"", {left + 166, top, left + 216, top + 24},
                 ES_READONLY | ES_CENTER | WS_TABSTOP, CanvasShortcutFirst + static_cast<int>(index), WS_EX_CLIENTEDGE);
             if (field) {
                 ImmAssociateContextEx(field, nullptr, 0);
@@ -46,10 +46,10 @@ void Settings::build_canvas_shortcuts() {
             }
         }
     };
-    group({L"输出与模式", L"Output and modes"}, CanvasAction::Copy, CanvasAction::Rectangle, 38);
-    group({L"圈记标注", L"Annotation tools"}, CanvasAction::Rectangle, CanvasAction::Radius, 269);
-    group({L"画布选项", L"Canvas options"}, CanvasAction::Radius, CanvasAction::Count, 500);
-    child(L"STATIC", idle_hint(prefs_), {38, 425, 708, 448}, SS_CENTERIMAGE, CanvasShortcutStatus);
+    group({L"输出与模式", L"Output and modes"}, CanvasAction::Copy, CanvasAction::Rectangle, 36);
+    group({L"圈记标注", L"Annotation tools"}, CanvasAction::Rectangle, CanvasAction::Radius, 278);
+    group({L"画布选项", L"Canvas options"}, CanvasAction::Radius, CanvasAction::Count, 520);
+    child(L"STATIC", idle_hint(prefs_), {36, 512, 744, 538}, SS_CENTERIMAGE, CanvasShortcutStatus);
     refresh_canvas_shortcuts();
 }
 

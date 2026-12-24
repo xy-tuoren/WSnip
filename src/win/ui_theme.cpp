@@ -804,11 +804,15 @@ bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& 
         }
     }
 
-    // Decide whether a push button has room for a vector glyph beside its text.
+    // Decide whether a push button renders as a pure vector icon or has room for a vector glyph beside its text.
     const int glyph_sz = u(13);
     const int glyph_gap = u(4);
+    const bool icon_only = !checkbox && glyph != UiGlyph::None &&
+        (label_len == 0 ||
+         (glyph == UiGlyph::ArrowUp && visible_label == L"↑") ||
+         (glyph == UiGlyph::ArrowDown && visible_label == L"↓"));
     const bool draw_glyph = !checkbox && glyph != UiGlyph::None &&
-        (label_len == 0 || (r.right - r.left) >= text_extent.cx + glyph_sz + glyph_gap + u(10));
+        (icon_only || (r.right - r.left) >= text_extent.cx + glyph_sz + glyph_gap + u(10));
 
     UiControlPainter local_painter;
     UiControlPainter& d2d = painter ? *painter : local_painter;
@@ -928,7 +932,7 @@ bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& 
             }
 
             if (draw_glyph) {
-                const float total_w = static_cast<float>(glyph_sz + (label_len > 0 ? glyph_gap + text_extent.cx : 0));
+                const float total_w = static_cast<float>(glyph_sz + ((!icon_only && label_len > 0) ? glyph_gap + text_extent.cx : 0));
                 const float gx = ((r.right - r.left) - total_w) * 0.5f;
                 const float gy = ((r.bottom - r.top) - static_cast<float>(glyph_sz)) * 0.5f;
                 draw_ui_glyph(*target, br, d2d.round_stroke(), glyph,
@@ -981,7 +985,7 @@ bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& 
             InflateRect(&focus_r, 0, -u(2));
             DrawFocusRect(draw.hdc, &focus_r);
         }
-    } else if (label_len > 0) {
+    } else if (label_len > 0 && !(painted_d2d && icon_only)) {
         RECT txt = r;
         if (draw_glyph) {
             const int total_w = glyph_sz + glyph_gap + text_extent.cx;
@@ -1485,19 +1489,23 @@ struct ModernDialogState {
     SurfaceStyle style{SurfaceStyle::Classic};
     int primary_id{IDOK};
     HBRUSH bg_brush{};
+    HBRUSH card_brush{};
     HBRUSH input_brush{};
     UiControlPainter painter;
 
     ~ModernDialogState() {
         if (bg_brush) DeleteObject(bg_brush);
+        if (card_brush) DeleteObject(card_brush);
         if (input_brush) DeleteObject(input_brush);
     }
 
     void refresh_brushes(const UiTheme& theme) {
         if (bg_brush) { DeleteObject(bg_brush); bg_brush = nullptr; }
+        if (card_brush) { DeleteObject(card_brush); card_brush = nullptr; }
         if (input_brush) { DeleteObject(input_brush); input_brush = nullptr; }
         if (!theme.contrast) {
             bg_brush = CreateSolidBrush(to_colorref(theme.canvas_bg));
+            card_brush = CreateSolidBrush(to_colorref(theme.card_bg));
             input_brush = CreateSolidBrush(to_colorref(theme.input_bg));
         }
     }
@@ -1518,20 +1526,39 @@ LRESULT CALLBACK modern_dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, U
         RECT r{};
         GetClientRect(hwnd, &r);
         if (state->bg_brush) {
-            FillRect(reinterpret_cast<HDC>(wp), &r, state->bg_brush);
+            const auto dc = reinterpret_cast<HDC>(wp);
+            FillRect(dc, &r, state->bg_brush);
+            const int dpi = static_cast<int>(GetDpiForWindow(hwnd));
+            const int eff_dpi = dpi > 0 ? dpi : 96;
+            const int pad = MulDiv(4, eff_dpi, 96);
+            for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+                if (!IsWindowVisible(child) || !class_is(child, WC_EDITW)) continue;
+                if (!(GetWindowLongPtrW(child, GWL_STYLE) & ES_MULTILINE)) continue;
+                RECT cr{};
+                if (!GetWindowRect(child, &cr)) continue;
+                MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&cr), 2);
+                InflateRect(&cr, pad, pad);
+                draw_themed_card(dc, cr, 8.0f, theme, eff_dpi, theme.canvas_bg, &state->painter, false);
+            }
             return 1;
         }
     } else if (msg == WM_CTLCOLORDLG || msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) {
         const auto dc = reinterpret_cast<HDC>(wp);
         const auto ctrl = reinterpret_cast<HWND>(lp);
         const bool is_edit = ctrl && class_is(ctrl, WC_EDITW);
+        const bool is_multi = is_edit && (GetWindowLongPtrW(ctrl, GWL_STYLE) & ES_MULTILINE) != 0;
         SetTextColor(dc, to_colorref(ctrl && !IsWindowEnabled(ctrl) ? theme.ink_muted : theme.ink_primary));
-        SetBkColor(dc, to_colorref(is_edit ? theme.input_bg : theme.canvas_bg));
+        const COLORREF bk = is_multi ? to_colorref(theme.card_bg) : to_colorref(is_edit ? theme.input_bg : theme.canvas_bg);
+        SetBkColor(dc, bk);
+        if (is_multi) return reinterpret_cast<LRESULT>(state->card_brush ? state->card_brush : state->input_brush);
         return reinterpret_cast<LRESULT>(is_edit && state->input_brush ? state->input_brush : state->bg_brush);
     } else if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX) {
         const auto dc = reinterpret_cast<HDC>(wp);
+        const auto ctrl = reinterpret_cast<HWND>(lp);
+        const bool is_multi = ctrl && class_is(ctrl, WC_EDITW) && (GetWindowLongPtrW(ctrl, GWL_STYLE) & ES_MULTILINE) != 0;
         SetTextColor(dc, to_colorref(theme.ink_primary));
-        SetBkColor(dc, to_colorref(theme.input_bg));
+        SetBkColor(dc, to_colorref(is_multi ? theme.card_bg : theme.input_bg));
+        if (is_multi && state->card_brush) return reinterpret_cast<LRESULT>(state->card_brush);
         return reinterpret_cast<LRESULT>(state->input_brush ? state->input_brush : state->bg_brush);
     } else if (msg == WM_NOTIFY && lp) {
         const auto& hdr = *reinterpret_cast<const NMHDR*>(lp);
@@ -1610,7 +1637,7 @@ void install_modern_dialog_theme(HWND dialog, Appearance appearance, SurfaceStyl
         state->primary_id = primary_button_id;
         state->refresh_brushes(theme);
     } else {
-        auto* state = new ModernDialogState{appearance, style, primary_button_id, nullptr, nullptr, {}};
+        auto* state = new ModernDialogState{appearance, style, primary_button_id, nullptr, nullptr, nullptr, {}};
         state->refresh_brushes(theme);
         if (!SetWindowSubclass(dialog, modern_dialog_proc, modern_dialog_subclass_id, reinterpret_cast<DWORD_PTR>(state))) {
             delete state;
@@ -1619,7 +1646,17 @@ void install_modern_dialog_theme(HWND dialog, Appearance appearance, SurfaceStyl
     }
     for (HWND child = GetWindow(dialog, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
         if (class_is(child, WC_COMBOBOXW)) install_modern_combo_subclass(child, appearance, style, false);
-        else if (class_is(child, WC_EDITW)) install_modern_edit_subclass(child, appearance, style, false);
+        else if (class_is(child, WC_EDITW)) {
+            if (!theme.contrast && (GetWindowLongPtrW(child, GWL_STYLE) & ES_MULTILINE)) {
+                SetWindowLongPtrW(child, GWL_STYLE, GetWindowLongPtrW(child, GWL_STYLE) & ~WS_BORDER);
+                SetWindowLongPtrW(child, GWL_EXSTYLE, GetWindowLongPtrW(child, GWL_EXSTYLE) & ~WS_EX_CLIENTEDGE);
+                SetWindowPos(child, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                const int dpi = static_cast<int>(GetDpiForWindow(child));
+                const int pad = MulDiv(4, dpi > 0 ? dpi : 96, 96);
+                SendMessageW(child, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(pad, pad));
+            }
+            install_modern_edit_subclass(child, appearance, style, false);
+        }
         else if (class_is(child, WC_LISTVIEWW)) apply_dark_scrollbars(child, appearance, style);
     }
     RedrawWindow(dialog, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);

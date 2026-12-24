@@ -109,14 +109,14 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     service_label_ = child(L"STATIC", prefs_.label(L"翻译服务", L"Translation service"), SS_CENTERIMAGE);
     services_ = child(L"COMBOBOX", L"", combo, ServicePicker);
     original_label_ = child(L"STATIC", prefs_.label(L"原文", L"Source text"), SS_CENTERIMAGE);
-    source_ = child(L"EDIT", L"", edit | WS_BORDER, 0);
+    source_ = child(L"EDIT", L"", edit, 0);
     merge_lines_ = child(L"BUTTON", prefs_.label(L"合并断行", L"Merge lines"), WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE, MergeLines);
     split_names_ = child(L"BUTTON", prefs_.label(L"拆分标识符", L"Split identifiers"), WS_TABSTOP, SplitNames);
     if (!merge_lines_ || !split_names_) return false;
     SendMessageW(merge_lines_, BM_SETCHECK, prefs_.merge_translation_line_breaks ? BST_CHECKED : BST_UNCHECKED, 0);
     read_source_ = child(L"BUTTON", prefs_.label(L"朗读原文", L"Read source"), WS_TABSTOP | WS_DISABLED, ReadSource);
     definition_label_ = child(L"STATIC", prefs_.label(L"词典释义", L"Definition"), SS_CENTERIMAGE | SS_ENDELLIPSIS);
-    definition_ = child(L"EDIT", L"", edit | ES_READONLY | WS_BORDER, 0);
+    definition_ = child(L"EDIT", L"", edit | ES_READONLY, 0);
     read_word_ = child(L"BUTTON", prefs_.label(L"朗读词条", L"Read word"), WS_TABSTOP, ReadWord);
     hide_definition_ = child(L"BUTTON", prefs_.label(L"收起释义", L"Hide definition"), WS_TABSTOP, HideDefinition);
     if (!definition_label_ || !definition_ || !read_word_ || !hide_definition_) return false;
@@ -127,13 +127,13 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     ShowWindow(result_services_, SW_HIDE);
     translated_label_ = child(L"STATIC", prefs_.label(L"译文", L"Translation"), SS_CENTERIMAGE);
     const auto* rich_class = result_richedit_class();
-    translated_ = child(rich_class, L"", edit | ES_READONLY | WS_BORDER, 0);
+    translated_ = child(rich_class, L"", edit | ES_READONLY, 0);
     attach_result_richedit(translated_);
     read_result_ = child(L"BUTTON", prefs_.label(L"朗读译文", L"Read translation"), WS_TABSTOP | WS_DISABLED, ReadResult);
     comparison_service_label_ = child(L"STATIC", prefs_.label(L"对照服务", L"Comparison service"), SS_CENTERIMAGE);
     comparison_services_ = child(L"COMBOBOX", L"", combo, ComparisonPicker);
     comparison_label_ = child(L"STATIC", prefs_.label(L"对照译文", L"Comparison text"), SS_CENTERIMAGE);
-    comparison_ = child(rich_class, L"", edit | ES_READONLY | WS_BORDER, 0);
+    comparison_ = child(rich_class, L"", edit | ES_READONLY, 0);
     attach_result_richedit(comparison_);
     for (const auto comparison : {comparison_service_label_, comparison_services_, comparison_label_, comparison_}) ShowWindow(comparison, SW_HIDE);
     status_ = child(L"STATIC", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS);
@@ -375,6 +375,8 @@ void TranslateWindow::layout() {
                   edge + column + card_pad, content_bottom + unit(4)};
     right_card_ = {second - card_pad, std::max(2, panel_top - unit(4)),
                    std::min(w - 2, second + column + card_pad), content_bottom + unit(4)};
+    left_divider_y_ = source_top - unit(2);
+    right_divider_y_ = input_top - unit(2);
     footer_divider_y_ = status_top - unit(4);
     const int pin_width = unit(112), dark_width = unit(96);
     const int dark_left = w - edge - pin_width - gap - dark_width;
@@ -410,10 +412,30 @@ void TranslateWindow::paint_chrome(HDC dc) {
         draw_themed_segmented_track(dc, native(task_track_), 8.5f, theme, dpi_, theme.canvas_bg, &ui_painter_);
     if (!tone_track_.empty())
         draw_themed_segmented_track(dc, native(tone_track_), 8.5f, theme, dpi_, theme.canvas_bg, &ui_painter_);
-    if (!left_card_.empty())
+    if (!left_card_.empty()) {
         draw_themed_card(dc, native(left_card_), 10.0f, theme, dpi_, theme.canvas_bg, &ui_painter_, true);
-    if (!right_card_.empty())
+        if (left_divider_y_ > left_card_.top + dip(4, dpi_) && left_divider_y_ < left_card_.bottom - dip(4, dpi_)) {
+            const RECT line{left_card_.left + dip(8, dpi_), left_divider_y_, left_card_.right - dip(8, dpi_), left_divider_y_ + 1};
+            if (auto* target = ui_painter_.begin(dc, line)) {
+                target->Clear(theme.card_bg);
+                auto* br = ui_painter_.brush(theme.divider);
+                target->FillRectangle(D2D1::RectF(0.0f, 0.0f, static_cast<float>(line.right - line.left), 1.0f), br);
+                ui_painter_.end();
+            }
+        }
+    }
+    if (!right_card_.empty()) {
         draw_themed_card(dc, native(right_card_), 10.0f, theme, dpi_, theme.canvas_bg, &ui_painter_, true);
+        if (right_divider_y_ > right_card_.top + dip(4, dpi_) && right_divider_y_ < right_card_.bottom - dip(4, dpi_)) {
+            const RECT line{right_card_.left + dip(8, dpi_), right_divider_y_, right_card_.right - dip(8, dpi_), right_divider_y_ + 1};
+            if (auto* target = ui_painter_.begin(dc, line)) {
+                target->Clear(theme.card_bg);
+                auto* br = ui_painter_.brush(theme.divider);
+                target->FillRectangle(D2D1::RectF(0.0f, 0.0f, static_cast<float>(line.right - line.left), 1.0f), br);
+                ui_painter_.end();
+            }
+        }
+    }
     if (footer_divider_y_ > 0 && footer_divider_y_ < client.bottom) {
         const RECT line{dip(14, dpi_), footer_divider_y_, client.right - dip(14, dpi_), footer_divider_y_ + 1};
         if (auto* target = ui_painter_.begin(dc, line)) {
@@ -496,7 +518,7 @@ void TranslateWindow::appearance() {
     ink_ = contrast ? GetSysColor(COLOR_WINDOWTEXT) : to_colorref(theme.ink_primary);
     panel_color_ = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.canvas_bg);
     card_color_ = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.card_bg);
-    field_color_ = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.input_bg);
+    field_color_ = contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.card_bg);
     if (panel_) DeleteObject(panel_);
     if (card_) DeleteObject(card_);
     if (field_) DeleteObject(field_);
@@ -524,8 +546,11 @@ void TranslateWindow::appearance() {
     for (const auto control : tone_buttons_)
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     editor_font_.apply(dpi_, {source_, translated_, comparison_, definition_});
-    style_result_richedit(translated_, theme, dpi_);
-    style_result_richedit(comparison_, theme, dpi_);
+    const int edit_margin = dip(4, dpi_);
+    SendMessageW(source_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(edit_margin, edit_margin));
+    SendMessageW(definition_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(edit_margin, edit_margin));
+    style_result_richedit(translated_, theme, dpi_, true);
+    style_result_richedit(comparison_, theme, dpi_, true);
     if (job_ != Job::Translation) render_visible_results();
     if (font_) DeleteObject(font_);
     font_ = font;
@@ -560,8 +585,8 @@ bool TranslateWindow::route(MSG& message) {
             status(L"无法更改字号。", L"Couldn't change the text size.");
         else if (job_ != Job::Translation) {
             const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
-            style_result_richedit(translated_, theme, dpi_);
-            style_result_richedit(comparison_, theme, dpi_);
+            style_result_richedit(translated_, theme, dpi_, true);
+            style_result_richedit(comparison_, theme, dpi_, true);
             render_visible_results();
         }
         return true;

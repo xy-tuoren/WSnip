@@ -35,8 +35,8 @@ INT_PTR CALLBACK diagnostic_dialog(HWND window, UINT message, WPARAM wp, LPARAM 
         SetWindowTextW(window, report.prefs.label(L"WSnip 诊断报告", L"WSnip diagnostic report"));
         SetDlgItemTextW(window, IDC_DIAGNOSTIC_LABEL, report.prefs.label(L"本机系统与 WSnip 运行信息", L"Local system and WSnip information"));
         SetDlgItemTextW(window, IDC_DIAGNOSTIC_TEXT, report.text.c_str());
-        SetDlgItemTextW(window, IDOK, report.prefs.label(L"复制报告(&C)", L"&Copy report"));
-        SetDlgItemTextW(window, IDC_DIAGNOSTIC_OPEN_LOGS, report.prefs.label(L"打开日志(&L)", L"Open &logs"));
+        SetDlgItemTextW(window, IDOK, report.prefs.label(L"复制报告", L"Copy report"));
+        SetDlgItemTextW(window, IDC_DIAGNOSTIC_OPEN_LOGS, report.prefs.label(L"打开日志", L"Open logs"));
         SetDlgItemTextW(window, IDCANCEL, report.prefs.label(L"关闭", L"Close"));
         install_modern_dialog_theme(window, report.prefs.appearance, report.prefs.surface_style, IDOK);
         SendDlgItemMessageW(window, IDC_DIAGNOSTIC_TEXT, EM_SETSEL, 0, 0);

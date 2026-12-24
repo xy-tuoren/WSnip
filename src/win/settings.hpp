@@ -34,7 +34,7 @@ private:
         HWND window{};
         Point origin{};
     };
-    static constexpr int form_width = 746, form_height = 539;
+    static constexpr int form_width = 780, form_height = 612;
     static constexpr DWORD frame_style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     Rect fit_form(Rect work, const RECT* suggested = nullptr) const;
     void place_form(const RECT& proposed);
@@ -58,6 +58,7 @@ private:
     void refresh_appearance();
     LRESULT control_colors(HWND control, HDC dc, bool input) const;
     bool draw_button(const NMCUSTOMDRAW& draw) const;
+    void draw_service_row(const DRAWITEMSTRUCT& item) const;
     void draw_navigation(HWND control, HDC dc) const;
     void draw_option(HWND control, HDC dc) const;
     void draw_field_frame(HWND control) const;

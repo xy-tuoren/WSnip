@@ -46,6 +46,7 @@ LPCWSTR grip_cursor(Handle grip) {
 } // namespace
 
 bool RecordingSession::protect_controls() {
+    if (qa_capture_allowed()) return true;
     bool excluded = SetWindowDisplayAffinity(panel_, WDA_EXCLUDEFROMCAPTURE) != FALSE;
     for (const auto combo : {styles_[0], styles_[1]}) {
         // Each list in the live drawing toolbar is a separate top-level window.

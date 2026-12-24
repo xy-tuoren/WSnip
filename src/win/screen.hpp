@@ -55,6 +55,7 @@ private:
 
 Image capture_screen(Rect screen);
 std::vector<WindowCandidate> capture_candidates(Rect screen);
+bool qa_capture_allowed();
 void set_excluded_from_capture(HWND hwnd);
 
 } // namespace wsnip::win

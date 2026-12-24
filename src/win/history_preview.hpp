@@ -39,6 +39,11 @@ private:
     static LRESULT CALLBACK button_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT message(UINT, WPARAM, LPARAM);
     void layout();
+    void layout_filmstrip(int width, int edge, int footer);
+    std::optional<size_t> filmstrip_hit(Point point) const;
+    void clear_filmstrip_cache();
+    void paint_filmstrip(Painter& painter, const UiTheme& theme, float scale);
+    void paint_status_toast(Painter& painter, const UiTheme& theme, float scale);
     void fonts();
     void paint();
     void draw_button(const DRAWITEMSTRUCT& item);
@@ -88,7 +93,16 @@ private:
     Graphics graphics_;
     WindowSurface surface_;
     ComPtr<ID2D1DCRenderTarget> button_target_;
+    ComPtr<ID2D1StrokeStyle> round_stroke_;
     std::vector<CaptureEntry> entries_;
+    struct FilmstripSlot {
+        size_t entry_index{};
+        Rect bounds;
+    };
+    std::vector<FilmstripSlot> filmstrip_slots_;
+    std::unordered_map<std::wstring, ComPtr<ID2D1Bitmap>> thumb_bitmaps_;
+    std::optional<size_t> hovered_thumb_;
+    bool tracking_hover_{};
     size_t index_{};
     std::jthread worker_;
     uint64_t request_id_{};

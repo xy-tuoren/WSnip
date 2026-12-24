@@ -66,38 +66,38 @@ void Settings::build_shortcuts() {
         build_canvas_shortcuts();
         return;
     }
-    label(L"快捷键预设", L"Shortcut preset", {38, 109, 139, 137});
-    choice(ShortcutPresetChoice, {143, 110, 342, 263}, {
+    label(L"快捷键预设", L"Shortcut preset", {36, 112, 144, 138});
+    choice(ShortcutPresetChoice, {148, 113, 358, 265}, {
         prefs_.label(L"自定义", L"Custom"), prefs_.label(L"Ctrl+Alt（默认）", L"Ctrl+Alt (default)"),
         prefs_.label(L"Alt + 字母", L"Alt + letters"), prefs_.label(L"Ctrl + 数字", L"Ctrl + digits"), L"F1–F10"}, 0);
-    button(ApplyShortcutPreset, L"应用预设", L"Apply preset", {352, 109, 456, 137});
-    button(ResetId, L"恢复默认", L"Reset defaults", {467, 109, 575, 137});
-    button(ShortcutAudit, L"冲突体检…", L"Check conflicts…", {586, 109, 708, 137});
+    button(ApplyShortcutPreset, L"应用预设", L"Apply preset", {368, 112, 476, 138});
+    button(ResetId, L"恢复默认", L"Reset defaults", {486, 112, 600, 138});
+    button(ShortcutAudit, L"冲突体检…", L"Check conflicts…", {610, 112, 744, 138});
 
     const auto row = [&](Shortcut action, int left, int top) {
         const auto index = static_cast<size_t>(action);
-        child(L"STATIC", shortcut_name(prefs_, index), {left, top, left + 169, top + 25}, SS_CENTERIMAGE);
-        const auto control = child(HOTKEY_CLASSW, L"", {left + 171, top, left + 322, top + 25}, WS_TABSTOP,
+        child(L"STATIC", shortcut_name(prefs_, index), {left, top, left + 174, top + 26}, SS_CENTERIMAGE);
+        const auto control = child(HOTKEY_CLASSW, L"", {left + 178, top, left + 338, top + 26}, WS_TABSTOP,
             ShortcutFirst + static_cast<int>(index), WS_EX_CLIENTEDGE);
         if (control) SetWindowSubclass(control, shortcut_input, 1, reinterpret_cast<DWORD_PTR>(this));
     };
-    constexpr int left = 38, right = 386;
-    label(L"截图与录屏", L"Capture and recording", {left, 147, left + 322, 173});
-    label(L"识别与翻译", L"Recognition and translation", {right, 147, right + 322, 173});
+    constexpr int left = 36, right = 406;
+    label(L"截图与录屏", L"Capture and recording", {left, 172, left + 338, 196});
+    label(L"识别与翻译", L"Recognition and translation", {right, 172, right + 338, 196});
     constexpr std::array capture{Shortcut::Region, Shortcut::Fullscreen, Shortcut::Scroll, Shortcut::Delay,
         Shortcut::LastRegion, Shortcut::Recording};
     constexpr std::array recognize{Shortcut::Ocr, Shortcut::ScreenshotTranslation, Shortcut::Translation,
         Shortcut::TranslateReplace, Shortcut::Formula};
-    for (int i = 0; i < static_cast<int>(capture.size()); ++i) row(capture[i], left, 177 + 28 * i);
-    check(GlobalShortcutsEnabled, L"启用全局快捷键", L"Enable global shortcuts", {left, 366, left + 322, 394}, prefs_.hotkeys_enabled);
-    for (int i = 0; i < static_cast<int>(recognize.size()); ++i) row(recognize[i], right, 177 + 28 * i);
-    label(L"贴图与整理", L"Pins and organization", {right, 314, right + 322, 340});
-    row(Shortcut::Pin, right, 340);
-    row(Shortcut::TogglePins, right, 367);
-    row(Shortcut::Shelf, right, 394);
-    button(SwitchShortcutPage, L"截图内按键…", L"Screenshot canvas keys…", {left, 396, left + 233, 422});
+    for (int i = 0; i < static_cast<int>(capture.size()); ++i) row(capture[i], left, 202 + 32 * i);
+    check(GlobalShortcutsEnabled, L"启用全局快捷键", L"Enable global shortcuts", {left, 412, left + 338, 438}, prefs_.hotkeys_enabled);
+    for (int i = 0; i < static_cast<int>(recognize.size()); ++i) row(recognize[i], right, 202 + 32 * i);
+    label(L"贴图与整理", L"Pins and organization", {right, 376, right + 338, 400});
+    row(Shortcut::Pin, right, 406);
+    row(Shortcut::TogglePins, right, 438);
+    row(Shortcut::Shelf, right, 470);
+    button(SwitchShortcutPage, L"截图内按键…", L"Screenshot canvas keys…", {left, 448, left + 250, 476});
     label(L"选中输入框后按下快捷键，或连按两次修饰键 / 组合键设为双击热键。按退格键清除。",
-        L"Focus a field and press a shortcut, or double-tap a modifier/chord. Press Backspace to clear.", {38, 425, 708, 448});
+        L"Focus a field and press a shortcut, or double-tap a modifier/chord. Press Backspace to clear.", {36, 512, 744, 538});
     refresh_shortcuts();
 }
 

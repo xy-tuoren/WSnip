@@ -49,6 +49,7 @@ private:
     void refresh();
     void fonts();
     void appearance();
+    void paint_chrome();
     void draw_button(const DRAWITEMSTRUCT& item);
     LRESULT custom_draw_list(NMLVCUSTOMDRAW& draw);
     void preview_selected();
@@ -79,8 +80,10 @@ private:
     HWND status_{};
     std::array<HWND, Close - Add + 1> buttons_{};
     HWND hovered_button_{};
+    int hovered_card_{-1};
     Graphics graphics_;
     ComPtr<ID2D1DCRenderTarget> button_target_;
+    ComPtr<ID2D1StrokeStyle> round_stroke_;
     HIMAGELIST images_{};
     HFONT font_{};
     HFONT status_font_{};

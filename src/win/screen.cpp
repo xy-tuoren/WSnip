@@ -238,6 +238,17 @@ std::vector<WindowCandidate> capture_candidates(Rect screen) {
     return std::move(result.results);
 }
 
-void set_excluded_from_capture(HWND hwnd) { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE); }
+bool qa_capture_allowed() {
+    static const bool allowed = [] {
+        wchar_t value[4]{};
+        return GetEnvironmentVariableW(L"WSNIP_QA_ALLOW_CAPTURE", value, 4) == 1 && value[0] == L'1';
+    }();
+    return allowed;
+}
+
+void set_excluded_from_capture(HWND hwnd) {
+    if (qa_capture_allowed()) return;
+    SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+}
 
 } // namespace wsnip::win

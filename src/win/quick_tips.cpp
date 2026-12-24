@@ -55,8 +55,8 @@ constexpr std::array<TipEntry, 7> quick_tips_entries{{
      L"Short text copies silently while long text or tables open review. Hold Alt to flip."},
     {6, 0xff64d2ff, 0xff087eab,
      L"划词动作条与提示", L"Selection bar & notices",
-     L"可在「设置 › 识字与翻译」启用 9 项划词动作条，或在通用页将通知时长设为 0 关闭提示。",
-     L"Enable the 9-action selection bar in OCR & Translation, or set notices to 0s in General."},
+     L"可在「设置 › 识字与翻译」启用 10 项划词动作条，或在通用页将通知时长设为 0 关闭提示。",
+     L"Enable the 10-action selection bar in OCR & Translation, or set notices to 0s in General."},
 }};
 
 void draw_tip_badge_icon(Painter& pen, int kind, Point center, int dpi, D2D1_COLOR_F ink) {
