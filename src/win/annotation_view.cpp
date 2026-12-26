@@ -1,4 +1,5 @@
 #include "win/annotation_view.hpp"
+#include "core/annotation_curve.hpp"
 
 #include <array>
 #include <cmath>
@@ -37,37 +38,227 @@ Rect preview_patch(Rect bounds, const Image& full, const Image& proxy) {
             std::clamp(MulDiv(bounds.bottom, proxy.height(), full.height()), top + 1, proxy.height())};
 }
 
-void filled_arrow_head(Painter& pen, Point start, Point end, D2D1_COLOR_F ink, float width) {
-    const auto length = static_cast<float>(std::hypot(end.x - start.x, end.y - start.y));
-    if (length < 2) return;
-    const float dx = (end.x - start.x) / length;
-    const float dy = (end.y - start.y) / length;
-    const float head = std::min(length, std::clamp(width * 4.25f, 10.0f, 48.0f));
-    const auto cx = end.x - dx * head;
-    const auto cy = end.y - dy * head;
+D2D1_POINT_2F d2d_pt(PointF p) { return D2D1::Point2F(p.x, p.y); }
+
+PointF to_pt_f(Point p) { return {static_cast<float>(p.x), static_cast<float>(p.y)}; }
+
+ComPtr<ID2D1StrokeStyle> make_stroke_style(ID2D1Factory& d2d, bool dashed, float line_width,
+                                           D2D1_CAP_STYLE cap = D2D1_CAP_STYLE_ROUND) {
+    ComPtr<ID2D1StrokeStyle> style;
+    if (!dashed) {
+        const auto props = D2D1::StrokeStyleProperties(cap, cap, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+        d2d.CreateStrokeStyle(&props, nullptr, 0, &style);
+        return style;
+    }
+    const auto [dash_px, gap_px] = annotation_dash_lengths(line_width);
+    const float lw = std::max(0.5f, line_width);
+    const std::array<float, 2> dashes{dash_px / lw, gap_px / lw};
+    const auto props = D2D1::StrokeStyleProperties(
+        cap, cap, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f);
+    d2d.CreateStrokeStyle(&props, dashes.data(), static_cast<UINT32>(dashes.size()), &style);
+    return style;
+}
+
+ComPtr<ID2D1PathGeometry> build_cubic_geometry(ID2D1Factory& d2d, std::span<const CubicSegment> segs) {
+    if (segs.empty()) return {};
+    ComPtr<ID2D1PathGeometry> geom;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(d2d.CreatePathGeometry(&geom)) || FAILED(geom->Open(&sink))) return {};
+    sink->BeginFigure(d2d_pt(segs.front().p0), D2D1_FIGURE_BEGIN_HOLLOW);
+    for (const auto& s : segs) {
+        sink->AddBezier(D2D1::BezierSegment(d2d_pt(s.c1), d2d_pt(s.c2), d2d_pt(s.p3)));
+    }
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    return SUCCEEDED(sink->Close()) ? geom : ComPtr<ID2D1PathGeometry>{};
+}
+
+template <typename DrawFn>
+void draw_with_shadow(Painter& pen, D2D1_COLOR_F ink, float opacity, float ui_scale, DrawFn&& fn) {
+    D2D1_MATRIX_3X2_F saved{};
+    pen.target().GetTransform(&saved);
+    const float dy = std::max(1.0f, 1.4f * ui_scale);
+    pen.target().SetTransform(D2D1::Matrix3x2F::Translation(0.0f, dy) * saved);
+    fn(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.22f * opacity));
+    pen.target().SetTransform(saved);
+    fn(ink);
+}
+
+void fill_arrow_head(Painter& pen, PointF tip, PointF anchor_back, float head_len, bool swallowtail, D2D1_COLOR_F ink) {
+    const float dx = tip.x - anchor_back.x;
+    const float dy = tip.y - anchor_back.y;
+    const float d = std::hypot(dx, dy);
+    if (d <= 1e-4f) return;
+    const float ux = dx / d;
+    const float uy = dy / d;
+    const float px = -uy;
+    const float py = ux;
+    const float half_wing = head_len * (swallowtail ? 0.44f : 0.46f);
+    const PointF base{tip.x - ux * head_len, tip.y - uy * head_len};
     ComPtr<ID2D1PathGeometry> geometry;
     ComPtr<ID2D1GeometrySink> sink;
     if (FAILED(pen.graphics().d2d->CreatePathGeometry(&geometry)) || FAILED(geometry->Open(&sink))) return;
-    sink->BeginFigure(vector(end), D2D1_FIGURE_BEGIN_FILLED);
-    sink->AddLine(D2D1::Point2F(cx + dy * head * 0.42f, cy - dx * head * 0.42f));
-    sink->AddLine(D2D1::Point2F(cx - dy * head * 0.42f, cy + dx * head * 0.42f));
+    sink->BeginFigure(d2d_pt(tip), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLine(D2D1::Point2F(base.x + px * half_wing, base.y + py * half_wing));
+    if (swallowtail) sink->AddLine(D2D1::Point2F(tip.x - ux * head_len * 0.72f, tip.y - uy * head_len * 0.72f));
+    sink->AddLine(D2D1::Point2F(base.x - px * half_wing, base.y - py * half_wing));
     sink->EndFigure(D2D1_FIGURE_END_CLOSED);
     if (SUCCEEDED(sink->Close())) pen.target().FillGeometry(geometry.Get(), pen.brush(ink));
 }
 
-void draw_arrow(Painter& pen, Point start, Point end, D2D1_COLOR_F ink, float width) {
-    const auto length = static_cast<float>(std::hypot(end.x - start.x, end.y - start.y));
-    if (length < 2) return;
-    const float dx = (end.x - start.x) / length;
-    const float dy = (end.y - start.y) / length;
-    const float head = std::min(length, std::clamp(width * 4.25f, 10.0f, 48.0f));
-    // Shorten the shaft into the arrowhead base so thick strokes never poke through the tip.
-    const float shaft_trim = head * 0.72f;
-    if (length > shaft_trim) {
-        const auto shaft_end = D2D1::Point2F(end.x - dx * shaft_trim, end.y - dy * shaft_trim);
-        pen.target().DrawLine(vector(start), shaft_end, pen.brush(ink), width);
+void stroke_open_v_head(Painter& pen, PointF tip, PointF anchor_back, float head_len, float width, D2D1_COLOR_F ink) {
+    const float dx = tip.x - anchor_back.x;
+    const float dy = tip.y - anchor_back.y;
+    const float d = std::hypot(dx, dy);
+    if (d <= 1e-4f) return;
+    const float ux = dx / d;
+    const float uy = dy / d;
+    const float px = -uy;
+    const float py = ux;
+    const float half_wing = head_len * 0.56f;
+    const PointF base{tip.x - ux * head_len, tip.y - uy * head_len};
+    ComPtr<ID2D1PathGeometry> geometry;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(pen.graphics().d2d->CreatePathGeometry(&geometry)) || FAILED(geometry->Open(&sink))) return;
+    sink->BeginFigure(D2D1::Point2F(base.x + px * half_wing, base.y + py * half_wing), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddLine(d2d_pt(tip));
+    sink->AddLine(D2D1::Point2F(base.x - px * half_wing, base.y - py * half_wing));
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    if (SUCCEEDED(sink->Close())) {
+        const auto style = make_stroke_style(*pen.graphics().d2d.Get(), false, width, D2D1_CAP_STYLE_ROUND);
+        pen.target().DrawGeometry(geometry.Get(), pen.brush(ink), width, style.Get());
     }
-    filled_arrow_head(pen, start, end, ink, width);
+}
+
+void draw_curved_line(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float opacity, float ui_scale) {
+    std::vector<PointF> anchors_f;
+    anchors_f.reserve(mark.anchors.size());
+    for (const auto a : mark.anchors) anchors_f.push_back(to_pt_f(a));
+    const auto segs = curve_segments(to_pt_f(mark.from), to_pt_f(mark.to), anchors_f);
+    const auto geom = build_cubic_geometry(*pen.graphics().d2d.Get(), segs);
+    if (!geom) return;
+    const auto style = make_stroke_style(*pen.graphics().d2d.Get(), mark.dashed, mark.size, D2D1_CAP_STYLE_ROUND);
+    draw_with_shadow(pen, ink, opacity, ui_scale, [&](D2D1_COLOR_F col) {
+        pen.target().DrawGeometry(geom.Get(), pen.brush(col), mark.size, style.Get());
+    });
+}
+
+void draw_arrow(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float opacity, float ui_scale) {
+    std::vector<PointF> anchors_f;
+    anchors_f.reserve(mark.anchors.size());
+    for (const auto a : mark.anchors) anchors_f.push_back(to_pt_f(a));
+    const PointF from_f = to_pt_f(mark.from);
+    const PointF to_f = to_pt_f(mark.to);
+    const auto segs = curve_segments(from_f, to_f, anchors_f);
+    const auto poly = mark.anchors.empty() ? std::vector<PointF>{from_f, to_f} : sample_curve_segments(segs, 16);
+    const float total_len = polyline_arc_length(poly);
+    if (total_len < 1.5f) return;
+
+    const float lw = mark.size;
+    auto& d2d = *pen.graphics().d2d.Get();
+    const auto draw_all = [&](D2D1_COLOR_F col) {
+        switch (mark.arrow_style) {
+        case ArrowStyle::Tapered:
+            if (!mark.dashed) {
+                if (const auto tapered = build_tapered_arrow(poly, lw)) {
+                    ComPtr<ID2D1PathGeometry> geom;
+                    ComPtr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(d2d.CreatePathGeometry(&geom)) && SUCCEEDED(geom->Open(&sink))) {
+                        if (tapered->simple_head) {
+                            sink->BeginFigure(d2d_pt(tapered->tip), D2D1_FIGURE_BEGIN_FILLED);
+                            sink->AddLine(d2d_pt(tapered->left_wing));
+                            sink->AddLine(d2d_pt(tapered->notch));
+                            sink->AddLine(d2d_pt(tapered->right_wing));
+                            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                        } else {
+                            sink->BeginFigure(d2d_pt(tapered->left_rail.front()), D2D1_FIGURE_BEGIN_FILLED);
+                            for (size_t i = 1; i < tapered->left_rail.size(); ++i) sink->AddLine(d2d_pt(tapered->left_rail[i]));
+                            sink->AddLine(d2d_pt(tapered->left_wing));
+                            sink->AddLine(d2d_pt(tapered->tip));
+                            sink->AddLine(d2d_pt(tapered->right_wing));
+                            for (const auto& pt : tapered->right_rail_reversed) sink->AddLine(d2d_pt(pt));
+                            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(d2d_pt(tapered->tail_cap_ctrl), d2d_pt(tapered->left_rail.front())));
+                            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                        }
+                        if (SUCCEEDED(sink->Close())) pen.target().FillGeometry(geom.Get(), pen.brush(col));
+                    }
+                    break;
+                }
+            }
+            {
+                const float head_len = std::min(total_len * 0.88f, std::max(13.0f, lw * 4.4f));
+                const auto trimmed = trim_cubic_segments(segs, 0.0f, head_len * 0.65f);
+                if (const auto shaft = build_cubic_geometry(d2d, trimmed)) {
+                    const auto style = make_stroke_style(d2d, mark.dashed, lw, D2D1_CAP_STYLE_ROUND);
+                    pen.target().DrawGeometry(shaft.Get(), pen.brush(col), lw, style.Get());
+                }
+                fill_arrow_head(pen, to_f, point_from_end(head_len, poly), head_len, true, col);
+            }
+            break;
+        case ArrowStyle::OpenV: {
+            const float head_len = std::min(total_len * 0.85f, std::max(11.0f, lw * 3.8f));
+            const auto trimmed = trim_cubic_segments(segs, 0.0f, std::min(total_len * 0.25f, lw * 0.35f));
+            if (const auto shaft = build_cubic_geometry(d2d, trimmed)) {
+                const auto style = make_stroke_style(d2d, mark.dashed, lw, D2D1_CAP_STYLE_ROUND);
+                pen.target().DrawGeometry(shaft.Get(), pen.brush(col), lw, style.Get());
+            }
+            stroke_open_v_head(pen, to_f, point_from_end(head_len, poly), head_len, lw, col);
+            break;
+        }
+        case ArrowStyle::Double: {
+            const float head_len = std::min(total_len * 0.44f, std::max(12.0f, lw * 4.0f));
+            const float depth = std::min(head_len * 0.5f, std::max(1.0f, lw * 0.4f));
+            const float trim = std::max(0.0f, head_len - depth);
+            const auto trimmed = trim_cubic_segments(segs, trim, trim);
+            if (const auto shaft = build_cubic_geometry(d2d, trimmed)) {
+                const auto style = make_stroke_style(d2d, mark.dashed, lw, D2D1_CAP_STYLE_FLAT);
+                pen.target().DrawGeometry(shaft.Get(), pen.brush(col), lw, style.Get());
+            }
+            fill_arrow_head(pen, to_f, point_from_end(head_len, poly), head_len, false, col);
+            fill_arrow_head(pen, from_f, point_from_start(head_len, poly), head_len, false, col);
+            break;
+        }
+        case ArrowStyle::Classic:
+        default: {
+            const float head_len = std::min(total_len, std::max(12.0f, lw * 4.2f));
+            const float depth = std::min(head_len * 0.5f, std::max(1.0f, lw * 0.4f));
+            const auto trimmed = trim_cubic_segments(segs, 0.0f, std::max(0.0f, head_len - depth));
+            if (const auto shaft = build_cubic_geometry(d2d, trimmed)) {
+                const auto style = make_stroke_style(d2d, mark.dashed, lw, D2D1_CAP_STYLE_FLAT);
+                pen.target().DrawGeometry(shaft.Get(), pen.brush(col), lw, style.Get());
+            }
+            fill_arrow_head(pen, to_f, point_from_end(head_len, poly), head_len, false, col);
+            break;
+        }
+        }
+    };
+    draw_with_shadow(pen, ink, opacity, ui_scale, draw_all);
+}
+
+void draw_text_callout_leader(Painter& pen, Rect text_box, Point tail, float font_size, D2D1_COLOR_F ink,
+                              float opacity, float ui_scale) {
+    const float lw = std::clamp(font_size * 0.12f, 1.8f * ui_scale, 3.2f * ui_scale);
+    const float dot_r = std::max(3.6f * ui_scale, lw * 1.45f);
+    const auto pts = callout_leader_points(text_box, tail);
+    auto& d2d = *pen.graphics().d2d.Get();
+    ComPtr<ID2D1PathGeometry> line_geom;
+    if (pts.size() >= 2) {
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(d2d.CreatePathGeometry(&line_geom)) && SUCCEEDED(line_geom->Open(&sink))) {
+            sink->BeginFigure(d2d_pt(pts.front()), D2D1_FIGURE_BEGIN_HOLLOW);
+            for (size_t i = 1; i < pts.size(); ++i) sink->AddLine(d2d_pt(pts[i]));
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            if (FAILED(sink->Close())) line_geom.Reset();
+        }
+    }
+    const auto style = make_stroke_style(d2d, false, lw, D2D1_CAP_STYLE_ROUND);
+    draw_with_shadow(pen, ink, opacity, ui_scale, [&](D2D1_COLOR_F col) {
+        if (line_geom) pen.target().DrawGeometry(line_geom.Get(), pen.brush(col), lw, style.Get());
+        pen.circle(tail, dot_r, col);
+    });
+    const float luma = 0.2126f * ink.r + 0.7152f * ink.g + 0.0722f * ink.b;
+    D2D1_COLOR_F rim = luma > 0.78f ? D2D1::ColorF(0.12f, 0.14f, 0.18f, 0.45f * opacity)
+                                    : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.94f * opacity);
+    pen.ring(tail, dot_r - 0.25f * ui_scale, rim, 1.5f * ui_scale);
 }
 
 void draw_stroke(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float width) {
@@ -109,12 +300,13 @@ void draw_spotlights(Painter& pen, Rect selection, std::span<const Rect> cutouts
         pen.fill(selection, shade);
         return;
     }
-    std::vector<ComPtr<ID2D1Geometry>> geoms;
-    geoms.reserve(cutouts.size() + 1);
+    auto& d2d = *pen.graphics().d2d.Get();
     ComPtr<ID2D1RectangleGeometry> outer;
-    if (SUCCEEDED(pen.graphics().d2d->CreateRectangleGeometry(box(selection), &outer))) {
-        geoms.push_back(outer);
+    if (FAILED(d2d.CreateRectangleGeometry(box(selection), &outer))) {
+        pen.fill(selection, shade);
+        return;
     }
+    ComPtr<ID2D1Geometry> mask = outer;
     std::vector<Rect> valid_cutouts;
     valid_cutouts.reserve(cutouts.size());
     for (const auto& raw : cutouts) {
@@ -123,34 +315,24 @@ void draw_spotlights(Painter& pen, Rect selection, std::span<const Rect> cutouts
         valid_cutouts.push_back(gap);
         const float r = std::min({6.0f, gap.width() * 0.25f, gap.height() * 0.25f});
         ComPtr<ID2D1RoundedRectangleGeometry> hole;
-        if (SUCCEEDED(pen.graphics().d2d->CreateRoundedRectangleGeometry(D2D1::RoundedRect(box(gap), r, r), &hole))) {
-            geoms.push_back(hole);
-        }
-    }
-    if (geoms.size() >= 2) {
-        std::vector<ID2D1Geometry*> raw_ptrs;
-        raw_ptrs.reserve(geoms.size());
-        for (const auto& g : geoms) raw_ptrs.push_back(g.Get());
-        ComPtr<ID2D1GeometryGroup> group;
-        if (SUCCEEDED(pen.graphics().d2d->CreateGeometryGroup(
-                D2D1_FILL_MODE_ALTERNATE, raw_ptrs.data(), static_cast<UINT32>(raw_ptrs.size()), &group))) {
-            pen.target().FillGeometry(group.Get(), pen.brush(shade));
-            auto rim = color(0x99ffffff);
-            rim.a *= opacity;
-            for (const auto& gap : valid_cutouts) {
-                const float r = std::min({6.0f, gap.width() * 0.25f, gap.height() * 0.25f});
-                pen.round_border(gap, r, rim, 1.5f);
+        if (FAILED(d2d.CreateRoundedRectangleGeometry(D2D1::RoundedRect(box(gap), r, r), &hole))) continue;
+        // Iteratively exclude each cutout from the mask so overlapping spotlights
+        // stay brightly illuminated without even-odd dark inversion.
+        ComPtr<ID2D1PathGeometry> combined;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(d2d.CreatePathGeometry(&combined)) && SUCCEEDED(combined->Open(&sink))) {
+            if (SUCCEEDED(mask->CombineWithGeometry(hole.Get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, sink.Get())) &&
+                SUCCEEDED(sink->Close())) {
+                mask = combined;
             }
-            return;
         }
     }
-    const auto gap = valid_cutouts.empty() ? Rect{} : valid_cutouts.front();
-    if (gap.empty()) pen.fill(selection, shade);
-    else {
-        pen.fill({selection.left, selection.top, selection.right, gap.top}, shade);
-        pen.fill({selection.left, gap.bottom, selection.right, selection.bottom}, shade);
-        pen.fill({selection.left, gap.top, gap.left, gap.bottom}, shade);
-        pen.fill({gap.right, gap.top, selection.right, gap.bottom}, shade);
+    pen.target().FillGeometry(mask.Get(), pen.brush(shade));
+    auto rim = color(0x99ffffff);
+    rim.a *= opacity;
+    for (const auto& gap : valid_cutouts) {
+        const float r = std::min({6.0f, gap.width() * 0.25f, gap.height() * 0.25f});
+        pen.round_border(gap, r, rim, 1.5f);
     }
 }
 
@@ -211,19 +393,36 @@ void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity, fl
     switch (mark.tool) {
     case Tool::Rectangle: {
         const float r = std::min({3.0f * ui_scale, b.width() * 0.25f, b.height() * 0.25f});
-        pen.round_border(b, r, ink, mark.size);
+        if (mark.shape_style == ShapeStyle::Filled) {
+            D2D1_COLOR_F fill = ink;
+            fill.a *= 0.24f;
+            pen.round(b, r, fill);
+        }
+        const auto style = make_stroke_style(*pen.graphics().d2d.Get(), mark.shape_style == ShapeStyle::Dashed, mark.size);
+        draw_with_shadow(pen, ink, opacity, ui_scale, [&](D2D1_COLOR_F col) {
+            pen.target().DrawRoundedRectangle(D2D1::RoundedRect(box(b), r, r), pen.brush(col), mark.size, style.Get());
+        });
         break;
     }
     case Tool::Ellipse: {
         const float rx = b.width() / 2.0f, ry = b.height() / 2.0f;
-        pen.target().DrawEllipse(D2D1::Ellipse(D2D1::Point2F(b.left + rx, b.top + ry), rx, ry), pen.brush(ink), mark.size);
+        const auto ellipse = D2D1::Ellipse(D2D1::Point2F(b.left + rx, b.top + ry), rx, ry);
+        if (mark.shape_style == ShapeStyle::Filled) {
+            D2D1_COLOR_F fill = ink;
+            fill.a *= 0.24f;
+            pen.target().FillEllipse(ellipse, pen.brush(fill));
+        }
+        const auto style = make_stroke_style(*pen.graphics().d2d.Get(), mark.shape_style == ShapeStyle::Dashed, mark.size);
+        draw_with_shadow(pen, ink, opacity, ui_scale, [&](D2D1_COLOR_F col) {
+            pen.target().DrawEllipse(ellipse, pen.brush(col), mark.size, style.Get());
+        });
         break;
     }
     case Tool::Line:
-        pen.line(mark.from, mark.to, ink, mark.size);
+        draw_curved_line(pen, mark, ink, opacity, ui_scale);
         break;
     case Tool::Arrow:
-        draw_arrow(pen, mark.from, mark.to, ink, mark.size);
+        draw_arrow(pen, mark, ink, opacity, ui_scale);
         break;
     case Tool::Pen:
     case Tool::Highlight:
@@ -232,11 +431,35 @@ void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity, fl
         break;
     case Tool::Text: {
         Point origin = mark.from;
-        if (mark.capsule) {
+        const int px = std::max(1, static_cast<int>(8 * ui_scale + 0.5f));
+        const int py = std::max(1, static_cast<int>(4 * ui_scale + 0.5f));
+        Rect text_box{};
+        if (mark.text.empty()) {
+            text_box = mark.text_box();
+        } else {
             const auto measured = pen.measure(mark.text, mark.size, true);
-            const int px = std::max(1, static_cast<int>(8 * ui_scale + 0.5f));
-            const int py = std::max(1, static_cast<int>(4 * ui_scale + 0.5f));
-            pen.round({origin.x, origin.y, origin.x + measured.x + 2 * px, origin.y + measured.y + 2 * py}, 5 * ui_scale, ink);
+            text_box = mark.capsule
+                ? Rect{origin.x, origin.y, origin.x + measured.x + 2 * px, origin.y + measured.y + 2 * py}
+                : Rect{origin.x, origin.y, origin.x + std::max(16, measured.x + 4), origin.y + std::max(16, measured.y + 4)};
+        }
+        if (mark.callout_tail) {
+            draw_text_callout_leader(pen, text_box, *mark.callout_tail, mark.size, ink, opacity, ui_scale);
+        }
+        if (mark.text.empty()) {
+            if (mark.callout_tail) {
+                D2D1_COLOR_F draft_fill = ink;
+                draft_fill.a *= mark.capsule ? 0.24f : 0.10f;
+                pen.round(text_box, 6.0f * ui_scale, draft_fill);
+                const auto style = make_stroke_style(*pen.graphics().d2d.Get(), true, 1.25f * ui_scale);
+                pen.target().DrawRoundedRectangle(D2D1::RoundedRect(box(text_box), 6.0f * ui_scale, 6.0f * ui_scale),
+                                                  pen.brush(ink), 1.25f * ui_scale, style.Get());
+            }
+            break;
+        }
+        if (mark.capsule) {
+            draw_with_shadow(pen, ink, opacity, ui_scale, [&](D2D1_COLOR_F col) {
+                pen.round(text_box, 6.0f * ui_scale, col);
+            });
             const auto brightness = 0.2126f * ink.r + 0.7152f * ink.g + 0.0722f * ink.b;
             ink = color(brightness > 0.68f ? 0xff111721 : 0xffffffff);
             ink.a *= opacity;

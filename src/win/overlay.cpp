@@ -1,4 +1,5 @@
 #include "win/overlay.hpp"
+#include "core/annotation_curve.hpp"
 #include "win/msaa_properties.hpp"
 #include "core/recording.hpp"
 #include "win/long_shot_layout.hpp"
@@ -41,11 +42,13 @@ Mark scale_mark(Mark mark, Rect area) {
         const float ratio = original.height() > 0 ? static_cast<float>(area.height()) / static_cast<float>(original.height()) : 1.0f;
         mark.size = std::clamp(mark.size * ratio, 8.0f, 120.0f);
         mark.from = mark.to = {area.left, area.top};
+        mark.measured_text = {};
         return mark;
     }
     mark.from = scale_point(mark.from, original, area);
     mark.to = scale_point(mark.to, original, area);
     for (auto& p : mark.path) p = scale_point(p, original, area);
+    for (auto& a : mark.anchors) a = scale_point(a, original, area);
     return mark;
 }
 
@@ -133,6 +136,9 @@ Overlay::Overlay(HWND host, Rect screen, std::vector<WindowCandidate> windows,
     tools_.selected_color = annotation_default_color();
     tools_.thickness = annotation_default_thickness();
     tools_.capsule = annotation_default_capsule();
+    tools_.arrow_style = annotation_default_arrow_style();
+    tools_.shape_style = annotation_default_shape_style();
+    tools_.dashed = annotation_default_dashed();
     if (regular_capture()) radius_percent_ = preferences.capture_radius_percent;
     for (auto& candidate : windows_) {
         candidate.bounds = local(candidate.bounds);
@@ -148,6 +154,9 @@ Overlay::Overlay(HWND host, Preferences& preferences, AnnotationCanvas canvas)
     tools_.selected_color = annotation_default_color();
     tools_.thickness = annotation_default_thickness();
     tools_.capsule = annotation_default_capsule();
+    tools_.arrow_style = annotation_default_arrow_style();
+    tools_.shape_style = annotation_default_shape_style();
+    tools_.dashed = annotation_default_dashed();
 }
 
 Overlay::~Overlay() {
@@ -171,6 +180,7 @@ Overlay::~Overlay() {
         DestroyWindow(hwnd_);
     }
     if (editor_font_) DeleteObject(editor_font_);
+    if (editor_bg_brush_) DeleteObject(editor_bg_brush_);
 }
 
 Overlay::CaptureResult Overlay::open_capture() {
@@ -551,8 +561,19 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case finish_text: end_text(wp != 0); refresh_inspection(); return 0;
+    case WM_CTLCOLOREDIT:
+        if (reinterpret_cast<HWND>(lp) == editor_ && editor_bg_brush_) {
+            const auto dc = reinterpret_cast<HDC>(wp);
+            SetTextColor(dc, editor_fg_color_);
+            SetBkColor(dc, editor_bg_color_);
+            return reinterpret_cast<LRESULT>(editor_bg_brush_);
+        }
+        break;
     case WM_COMMAND:
-        if (reinterpret_cast<HWND>(lp) == editor_ && HIWORD(wp) == EN_KILLFOCUS) PostMessageW(hwnd_, finish_text, 1, 0);
+        if (reinterpret_cast<HWND>(lp) == editor_) {
+            if (HIWORD(wp) == EN_KILLFOCUS) PostMessageW(hwnd_, finish_text, 1, 0);
+            else if (HIWORD(wp) == EN_CHANGE) resize_text_editor();
+        }
         break;
     }
     return DefWindowProcW(hwnd_, msg, wp, lp);
@@ -951,6 +972,22 @@ void Overlay::paint() {
             if (masked) target.PushLayer(D2D1::LayerParameters(box(selection_), rounded_mask_.Get()), nullptr);
             draw_marks(pen, document_, *frozen_, selection_, effects_, draft_ ? &*draft_ : nullptr,
                        moving ? selected_ : std::nullopt, proxy_.empty() ? nullptr : &proxy_, viewport_.source);
+            if (!text_index_ && editor_ && text_callout_tail_) {
+                RECT er{};
+                GetWindowRect(editor_, &er);
+                MapWindowPoints(nullptr, hwnd_, reinterpret_cast<LPPOINT>(&er), 2);
+                Mark preview;
+                preview.tool = Tool::Text;
+                preview.from = text_origin_;
+                preview.callout_tail = text_callout_tail_;
+                preview.color = tools_.selected_color;
+                preview.size = static_cast<float>(image_units(13 + tools_.thickness * 2));
+                preview.measured_text = {
+                    std::max(24, image_point({er.right, er.bottom}).x - text_origin_.x),
+                    std::max(20, image_point({er.right, er.bottom}).y - text_origin_.y),
+                };
+                draw_mark(pen, preview, selection_);
+            }
             paint_translation(pen);
             if (tools_.watermark) {
                 if (watermark_layout_.region != selection_ || watermark_layout_.corner_radius != rounding)
@@ -970,9 +1007,30 @@ void Overlay::paint() {
             const Mark& active_mark = (moving && draft_) ? *draft_ : *document_.marks()[*selected_];
             const auto type = active_mark.tool;
             if (type == Tool::Line || type == Tool::Arrow) {
+                std::vector<PointF> anchors_f;
+                anchors_f.reserve(active_mark.anchors.size());
+                for (const auto a : active_mark.anchors) anchors_f.push_back({static_cast<float>(a.x), static_cast<float>(a.y)});
+                if (active_mark.anchors.size() < max_curve_anchors) {
+                    const auto segs = curve_segments(
+                        {static_cast<float>(active_mark.from.x), static_cast<float>(active_mark.from.y)},
+                        {static_cast<float>(active_mark.to.x), static_cast<float>(active_mark.to.y)}, anchors_f);
+                    for (const auto& seg : segs) {
+                        if (std::hypot(seg.p3.x - seg.p0.x, seg.p3.y - seg.p0.y) < min_curve_insert_length) continue;
+                        const auto mid = cubic_midpoint(seg);
+                        const Point mp{static_cast<int>(std::lround(mid.x)), static_cast<int>(std::lround(mid.y))};
+                        pen.circle(mp, 4.2f, color(0xccffffff));
+                        pen.ring(mp, 4.2f, palette_.blue, 1.3f);
+                        pen.line({mp.x - 2, mp.y}, {mp.x + 2, mp.y}, palette_.blue, 1.2f);
+                        pen.line({mp.x, mp.y - 2}, {mp.x, mp.y + 2}, palette_.blue, 1.2f);
+                    }
+                }
+                for (const Point pt : active_mark.anchors) {
+                    pen.circle(pt, 5.0f, color(0xffffffff));
+                    pen.circle(pt, 3.4f, palette_.blue);
+                }
                 for (const Point pt : {active_mark.from, active_mark.to}) {
-                    pen.circle(pt, 4.5f, color(0xffffffff));
-                    pen.circle(pt, 3.0f, palette_.blue);
+                    pen.circle(pt, 4.8f, color(0xffffffff));
+                    pen.circle(pt, 3.2f, palette_.blue);
                 }
             } else if (type == Tool::Number) {
                 const float r = static_cast<float>(std::max(10, static_cast<int>(active_mark.size))) + 3.0f;
@@ -983,7 +1041,10 @@ void Overlay::paint() {
                     pen.circle(active_mark.to, 3.0f, palette_.blue);
                 }
             } else {
-                const auto hint = intersect(selection_, moving && draft_ ? draft_->bounds().inflated(3) : hit_mark_box());
+                const auto hint = intersect(selection_,
+                    active_mark.tool == Tool::Text
+                        ? active_mark.text_box().inflated(2)
+                        : (moving && draft_ ? draft_->bounds().inflated(3) : hit_mark_box()));
                 if (!hint.empty()) {
                     pen.border(hint, color(0xccffffff), 3);
                     pen.border(hint, palette_.blue);
@@ -992,6 +1053,10 @@ void Overlay::paint() {
                         pen.circle(pt, 4.0f, color(0xffffffff));
                         pen.circle(pt, 2.7f, palette_.blue);
                     }
+                }
+                if (active_mark.tool == Tool::Text && active_mark.callout_tail) {
+                    pen.circle(*active_mark.callout_tail, 5.5f, color(0xffffffff));
+                    pen.circle(*active_mark.callout_tail, 3.8f, palette_.blue);
                 }
             }
         }
@@ -1072,6 +1137,25 @@ void Overlay::press(Point mouse, bool double_click) {
     if (double_click) {
         if (crop_before_) { cancel_drag(); act(Item::Crop); return; }
         if (selection_.contains(p)) {
+            if (selected_ && *selected_ < document_.marks().size()) {
+                size_t idx{};
+                const auto ep = hit_mark_endpoint(*document_.marks()[*selected_], p, &idx);
+                if (ep == EndpointHandle::CurveAnchor) {
+                    Mark updated = *document_.marks()[*selected_];
+                    if (idx < updated.anchors.size()) {
+                        updated.anchors.erase(updated.anchors.begin() + static_cast<ptrdiff_t>(idx));
+                        document_.replace(*selected_, std::move(updated));
+                        annotation_changed();
+                        return;
+                    }
+                } else if (ep == EndpointHandle::TextTail) {
+                    Mark updated = *document_.marks()[*selected_];
+                    updated.callout_tail.reset();
+                    document_.replace(*selected_, std::move(updated));
+                    annotation_changed();
+                    return;
+                }
+            }
             if (tools_.active != Tool::Eraser) {
                 const auto mark = document_.hit(p, image_units(8));
                 if (mark && document_.marks()[*mark]->tool == Tool::Text) { begin_text(p, mark); return; }
@@ -1100,14 +1184,15 @@ void Overlay::press(Point mouse, bool double_click) {
     const auto check_selected_handle = [&]() -> bool {
         if (!selected_ || *selected_ >= document_.marks().size()) return false;
         const auto& mark = *document_.marks()[*selected_];
-        endpoint_handle_ = hit_mark_endpoint(mark, p);
+        endpoint_handle_ = hit_mark_endpoint(mark, p, &curve_anchor_index_);
         if (endpoint_handle_ != EndpointHandle::None) {
             handle_ = Handle::None;
             drag_ = Drag::ResizeMark;
             return true;
         }
         if (mark.tool != Tool::Line && mark.tool != Tool::Arrow && mark.tool != Tool::Number) {
-            handle_ = hit_handle(prior_mark, p, image_units(7));
+            const Rect box_for_handle = mark.tool == Tool::Text ? mark.text_box().inflated(2) : prior_mark;
+            handle_ = hit_handle(box_for_handle, p, image_units(7));
             if (handle_ != Handle::None) {
                 drag_ = Drag::ResizeMark;
                 return true;
@@ -1123,8 +1208,10 @@ void Overlay::press(Point mouse, bool double_click) {
         } else if (selection_.contains(p)) {
             if (!check_selected_handle()) {
                 selected_ = document_.hit(p, image_units(8));
-                if (selected_) drag_ = Drag::MoveMark;
-                else if (!editing_pin_ || cropping_pin_) drag_ = Drag::MoveSelection;
+                if (selected_) {
+                    sync_tools_from_selected();
+                    drag_ = Drag::MoveMark;
+                } else if (!editing_pin_ || cropping_pin_) drag_ = Drag::MoveSelection;
             }
         }
         refresh_layout();
@@ -1135,7 +1222,6 @@ void Overlay::press(Point mouse, bool double_click) {
         selected_.reset();
         drag_ = Drag::MakeSelection;
     } else if (drag_ == Drag::None && tools_.active != Tool::Select) {
-        if (tools_.active == Tool::Text) { begin_text(p); return; }
         if (tools_.active == Tool::Eraser) {
             selected_.reset();
             sweep_ = {clamped_to_selection(p)};
@@ -1144,11 +1230,12 @@ void Overlay::press(Point mouse, bool double_click) {
             // Direct-grab: resize an already selected mark's handles or drag an existing non-mask mark
             // directly without switching to Select (Ctrl+Click also grabs Mosaic/Blur/Spotlight).
             bool grabbed = check_selected_handle();
-            if (!grabbed) {
+            if (!grabbed && tools_.active != Tool::Text) {
                 if (const auto hit = document_.hit(p, image_units(8))) {
                     const auto hit_tool = document_.marks()[*hit]->tool;
                     if (!is_mask_tool(hit_tool) || down(VK_CONTROL)) {
                         selected_ = hit;
+                        sync_tools_from_selected();
                         drag_ = Drag::MoveMark;
                         grabbed = true;
                     }
@@ -1163,7 +1250,12 @@ void Overlay::press(Point mouse, bool double_click) {
                 mark.color = tools_.selected_color;
                 mark.from = mark.to = clamped_to_selection(p);
                 mark.size = static_cast<float>(image_units(tools_.thickness));
+                mark.capsule = tools_.capsule;
+                mark.arrow_style = tools_.arrow_style;
+                mark.shape_style = tools_.shape_style;
+                mark.dashed = tools_.dashed;
                 if (mark.tool == Tool::Highlight) mark.size *= 4;
+                if (mark.tool == Tool::Text) mark.size = static_cast<float>(image_units(13 + tools_.thickness * 2));
                 if (mark.tool == Tool::Number) {
                     mark.size *= 4.5f;
                     mark.number = document_.next_number();
@@ -1242,14 +1334,29 @@ void Overlay::move(Point mouse) {
         const auto old = draft_->bounds();
         auto end = clamped_to_selection(p);
         if (down(VK_SHIFT)) {
-            if (draft_->tool == Tool::Rectangle || draft_->tool == Tool::Ellipse)
+            if (draft_->tool == Tool::Rectangle || draft_->tool == Tool::Ellipse || draft_->tool == Tool::Spotlight)
                 end = constrain_square(draft_->from, end, selection_);
             else if (draft_->tool == Tool::Line || draft_->tool == Tool::Arrow)
                 end = snap_45_degrees(draft_->from, end, selection_);
         }
-        draft_->to = end;
-        if (freehand(draft_->tool) && draft_->path.back() != end) draft_->path.push_back(end);
-        invalidate(draft_->tool == Tool::Spotlight ? selection_ : unite(old, draft_->bounds()).inflated(static_cast<int>(draft_->size * 5) + 12));
+        if (draft_->tool == Tool::Text) {
+            const Point target = clamped_to_selection(anchor_);
+            if (std::hypot(static_cast<double>(end.x - target.x), static_cast<double>(end.y - target.y)) >= image_units(10)) {
+                const Point box_sz{image_units(104), std::max(image_units(28), static_cast<int>(draft_->size * 1.45f))};
+                draft_->callout_tail = target;
+                draft_->measured_text = box_sz;
+                draft_->from = callout_box_origin(target, end, box_sz, selection_);
+                draft_->to = end;
+            } else {
+                draft_->callout_tail.reset();
+                draft_->measured_text = {};
+                draft_->from = draft_->to = target;
+            }
+        } else {
+            draft_->to = end;
+            if (freehand(draft_->tool) && draft_->path.back() != end) draft_->path.push_back(end);
+        }
+        invalidate(draft_->tool == Tool::Spotlight ? selection_ : unite(old, draft_->bounds()).inflated(static_cast<int>(draft_->size * 5) + 16));
     } else if (drag_ == Drag::Erase) {
         const auto next = clamped_to_selection(p);
         if (next != sweep_.back()) sweep_.push_back(next);
@@ -1257,18 +1364,39 @@ void Overlay::move(Point mouse) {
     } else if (selected_ && (drag_ == Drag::MoveMark || drag_ == Drag::ResizeMark)) {
         const auto& existing = *document_.marks()[*selected_];
         const auto old = draft_ ? draft_->bounds() : hit_mark_box();
-        if (drag_ == Drag::MoveMark) draft_ = existing.moved(delta);
-        else if (endpoint_handle_ != EndpointHandle::None) {
+        if (drag_ == Drag::MoveMark) {
+            const Point locked = constrain_shift_move(delta, down(VK_SHIFT));
+            const Point clamped = clamp_annotation_translation(existing.bounds(), locked, selection_, existing.tool == Tool::Spotlight);
+            draft_ = existing.moved(clamped);
+        } else if (endpoint_handle_ != EndpointHandle::None) {
             auto updated = existing;
             auto end = clamped_to_selection(p);
-            const Point opposite = endpoint_handle_ == EndpointHandle::From ? existing.to : existing.from;
-            if (down(VK_SHIFT) && (existing.tool == Tool::Line || existing.tool == Tool::Arrow))
-                end = snap_45_degrees(opposite, end, selection_);
-            if (endpoint_handle_ == EndpointHandle::From) updated.from = end;
-            else updated.to = end;
+            if (endpoint_handle_ == EndpointHandle::From || endpoint_handle_ == EndpointHandle::To) {
+                const Point opposite = endpoint_handle_ == EndpointHandle::From
+                    ? (existing.anchors.empty() ? existing.to : existing.anchors.front())
+                    : (existing.anchors.empty() ? existing.from : existing.anchors.back());
+                if (down(VK_SHIFT) && (existing.tool == Tool::Line || existing.tool == Tool::Arrow))
+                    end = snap_45_degrees(opposite, end, selection_);
+                if (endpoint_handle_ == EndpointHandle::From) updated.from = end;
+                else updated.to = end;
+            } else if (endpoint_handle_ == EndpointHandle::CurveAnchor) {
+                if (curve_anchor_index_ < updated.anchors.size()) updated.anchors[curve_anchor_index_] = end;
+            } else if (endpoint_handle_ == EndpointHandle::CurveInsert) {
+                if (updated.anchors.size() < max_curve_anchors) {
+                    const size_t pos = std::min(curve_anchor_index_, updated.anchors.size());
+                    updated.anchors.insert(updated.anchors.begin() + static_cast<ptrdiff_t>(pos), end);
+                }
+            } else if (endpoint_handle_ == EndpointHandle::TextTail) {
+                const Rect tb = existing.text_box();
+                const Point center{(tb.left + tb.right) / 2, (tb.top + tb.bottom) / 2};
+                updated.callout_tail = down(VK_SHIFT) ? snap_45_degrees(center, end, selection_) : end;
+            }
             draft_ = std::move(updated);
-        } else draft_ = scale_mark(existing, resize(intersect(existing.bounds(), selection_), handle_, p, selection_));
-        invalidate(existing.tool == Tool::Spotlight ? selection_ : unite(old, draft_->bounds()).inflated(static_cast<int>(existing.size * 5) + 12));
+        } else {
+            const Rect base_rect = existing.tool == Tool::Text ? existing.text_box() : intersect(existing.bounds(), selection_);
+            draft_ = scale_mark(existing, resize(base_rect, handle_, p, selection_));
+        }
+        invalidate(existing.tool == Tool::Spotlight ? selection_ : unite(old, draft_->bounds()).inflated(static_cast<int>(existing.size * 5) + 16));
     }
 }
 
@@ -1304,6 +1432,15 @@ void Overlay::release(Point mouse) {
                 intersect(candidate->bounds, selection_) == selection_) selected_window_ = candidate;
         } else update_selection(before_);
     } else if (prior == Drag::Draw && draft_) {
+        if (draft_->tool == Tool::Text) {
+            const Point open_at = draft_->callout_tail ? draft_->from : clamped_to_selection(anchor_);
+            const auto tail = draft_->callout_tail;
+            draft_.reset();
+            endpoint_handle_ = EndpointHandle::None;
+            begin_text(open_at, std::nullopt, tail);
+            invalidate(selection_);
+            return;
+        }
         if (draft_->tool == Tool::Number) {
             const float radius = static_cast<float>(std::max(10, static_cast<int>(draft_->size)));
             if (std::hypot(draft_->to.x - draft_->from.x, draft_->to.y - draft_->from.y) <= radius * 1.15f)
@@ -1345,7 +1482,6 @@ void Overlay::cancel_drag() {
     if (prior == Drag::MakeSelection || prior == Drag::MoveSelection || prior == Drag::ResizeSelection) {
         update_selection(before_);
         if (selection_.empty()) update_snap(cursor_);
-    install_copy_guard();
         schedule_barcode_scan();
     } else InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -1410,18 +1546,60 @@ void Overlay::adjust_thickness(int delta) {
     invalidate(unite(selection_, ui_bounds()));
 }
 
-Overlay::EndpointHandle Overlay::hit_mark_endpoint(const Mark& mark, Point p) const {
-    const double tol = static_cast<double>(image_units(8));
+Overlay::EndpointHandle Overlay::hit_mark_endpoint(const Mark& mark, Point p, size_t* index) const {
+    const double tol = static_cast<double>(image_units(9));
     if (mark.tool == Tool::Line || mark.tool == Tool::Arrow) {
+        // Real endpoints and existing anchors take strict priority over midpoint ghost handles.
         if (std::hypot(p.x - mark.from.x, p.y - mark.from.y) <= tol) return EndpointHandle::From;
         if (std::hypot(p.x - mark.to.x, p.y - mark.to.y) <= tol) return EndpointHandle::To;
+        for (size_t i = 0; i < mark.anchors.size(); ++i) {
+            if (std::hypot(p.x - mark.anchors[i].x, p.y - mark.anchors[i].y) <= tol) {
+                if (index) *index = i;
+                return EndpointHandle::CurveAnchor;
+            }
+        }
+        if (mark.anchors.size() < max_curve_anchors) {
+            std::vector<PointF> anchors_f;
+            anchors_f.reserve(mark.anchors.size());
+            for (const auto a : mark.anchors) anchors_f.push_back({static_cast<float>(a.x), static_cast<float>(a.y)});
+            const auto segs = curve_segments(
+                {static_cast<float>(mark.from.x), static_cast<float>(mark.from.y)},
+                {static_cast<float>(mark.to.x), static_cast<float>(mark.to.y)}, anchors_f);
+            for (size_t i = 0; i < segs.size(); ++i) {
+                if (std::hypot(segs[i].p3.x - segs[i].p0.x, segs[i].p3.y - segs[i].p0.y) < min_curve_insert_length) continue;
+                const auto mid = cubic_midpoint(segs[i]);
+                if (std::hypot(static_cast<double>(p.x) - mid.x, static_cast<double>(p.y) - mid.y) <= tol) {
+                    if (index) *index = i;
+                    return EndpointHandle::CurveInsert;
+                }
+            }
+        }
     } else if (mark.tool == Tool::Number && mark.to != mark.from) {
         if (std::hypot(p.x - mark.to.x, p.y - mark.to.y) <= tol) return EndpointHandle::To;
+    } else if (mark.tool == Tool::Text && mark.callout_tail) {
+        if (std::hypot(p.x - mark.callout_tail->x, p.y - mark.callout_tail->y) <= tol) return EndpointHandle::TextTail;
     }
     return EndpointHandle::None;
 }
 
-void Overlay::apply_style_to_selected(bool color_changed, bool thickness_changed, bool capsule_changed) {
+void Overlay::sync_tools_from_selected() {
+    if (!selected_ || *selected_ >= document_.marks().size()) return;
+    const auto& mark = *document_.marks()[*selected_];
+    if (!is_mask_tool(mark.tool)) tools_.selected_color = mark.color;
+    if (mark.tool == Tool::Arrow) {
+        tools_.arrow_style = mark.arrow_style;
+        tools_.dashed = mark.dashed;
+    } else if (mark.tool == Tool::Line) {
+        tools_.dashed = mark.dashed;
+    } else if (mark.tool == Tool::Rectangle || mark.tool == Tool::Ellipse) {
+        tools_.shape_style = mark.shape_style;
+    } else if (mark.tool == Tool::Text) {
+        tools_.capsule = mark.capsule;
+    }
+}
+
+void Overlay::apply_style_to_selected(bool color_changed, bool thickness_changed, bool capsule_changed,
+                                      bool arrow_changed, bool shape_changed, bool dashed_changed) {
     if (!selected_ || *selected_ >= document_.marks().size()) return;
     Mark updated = *document_.marks()[*selected_];
     bool modified = false;
@@ -1433,7 +1611,10 @@ void Overlay::apply_style_to_selected(bool color_changed, bool thickness_changed
         float next_size = static_cast<float>(image_units(tools_.thickness));
         if (updated.tool == Tool::Highlight) next_size *= 4.0f;
         else if (updated.tool == Tool::Number) next_size *= 4.5f;
-        else if (updated.tool == Tool::Text) next_size = static_cast<float>(image_units(13 + tools_.thickness * 2));
+        else if (updated.tool == Tool::Text) {
+            next_size = static_cast<float>(image_units(13 + tools_.thickness * 2));
+            updated.measured_text = {};
+        }
         if (updated.size != next_size) {
             updated.size = next_size;
             modified = true;
@@ -1441,6 +1622,21 @@ void Overlay::apply_style_to_selected(bool color_changed, bool thickness_changed
     }
     if (capsule_changed && updated.tool == Tool::Text && updated.capsule != tools_.capsule) {
         updated.capsule = tools_.capsule;
+        updated.measured_text = {};
+        modified = true;
+    }
+    if (arrow_changed && updated.tool == Tool::Arrow && updated.arrow_style != tools_.arrow_style) {
+        updated.arrow_style = tools_.arrow_style;
+        modified = true;
+    }
+    if (shape_changed && (updated.tool == Tool::Rectangle || updated.tool == Tool::Ellipse) &&
+        updated.shape_style != tools_.shape_style) {
+        updated.shape_style = tools_.shape_style;
+        modified = true;
+    }
+    if (dashed_changed && (updated.tool == Tool::Arrow || updated.tool == Tool::Line) &&
+        updated.dashed != tools_.dashed) {
+        updated.dashed = tools_.dashed;
         modified = true;
     }
     if (modified) {
@@ -1531,6 +1727,26 @@ void Overlay::act(Item item, bool from_toolbar) {
             tools_.capsule = !tools_.capsule;
             set_annotation_default_capsule(tools_.capsule);
             apply_style_to_selected(false, false, true);
+            break;
+        case Item::ArrowClassic:
+        case Item::ArrowTapered:
+        case Item::ArrowOpenV:
+        case Item::ArrowDouble:
+            tools_.arrow_style = static_cast<ArrowStyle>(static_cast<int>(item) - static_cast<int>(Item::ArrowClassic));
+            set_annotation_default_arrow_style(tools_.arrow_style);
+            apply_style_to_selected(false, false, false, true, false, false);
+            break;
+        case Item::ShapeStroke:
+        case Item::ShapeDashed:
+        case Item::ShapeFilled:
+            tools_.shape_style = static_cast<ShapeStyle>(static_cast<int>(item) - static_cast<int>(Item::ShapeStroke));
+            set_annotation_default_shape_style(tools_.shape_style);
+            apply_style_to_selected(false, false, false, false, true, false);
+            break;
+        case Item::DashedLine:
+            tools_.dashed = !tools_.dashed;
+            set_annotation_default_dashed(tools_.dashed);
+            apply_style_to_selected(false, false, false, false, false, true);
             break;
         default: break;
         }
@@ -1748,6 +1964,11 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
             document_.push(mark.moved({image_units(8), image_units(8)}));
             selected_ = document_.marks().size() - 1;
             annotation_changed();
+        } else if ((key_code == VK_OEM_4 || key_code == VK_OEM_6) && selected_) {
+            if (const auto next_idx = document_.reorder(*selected_, key_code == VK_OEM_6, shift)) {
+                selected_ = *next_idx;
+                annotation_changed();
+            }
         }
         return;
     }
@@ -1819,10 +2040,13 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
     }
 }
 
-void Overlay::begin_text(Point p, std::optional<size_t> existing) {
+void Overlay::begin_text(Point p, std::optional<size_t> existing, std::optional<Point> callout_tail) {
     end_text(true);
     text_index_ = existing;
     text_origin_ = existing ? document_.marks()[*existing]->from : p;
+    text_callout_tail_ = existing ? document_.marks()[*existing]->callout_tail : callout_tail;
+    const uint32_t text_argb = existing ? document_.marks()[*existing]->color : tools_.selected_color;
+    const bool capsule = existing ? document_.marks()[*existing]->capsule : tools_.capsule;
     const auto origin = window_point(text_origin_);
     const auto image_bounds = window_rect(frozen_->bounds());
     const auto bounds = scrollable() ? viewport_.visible : image_bounds;
@@ -1830,25 +2054,43 @@ void Overlay::begin_text(Point p, std::optional<size_t> existing) {
     const auto font_size = dip(13 + tools_.thickness * 2, dpi());
     const auto size = existing ? std::clamp(window_point({0, static_cast<int>(document_.marks()[*existing]->size)}).y - image_bounds.top,
         dip(8, dpi()), dip(72, dpi())) : font_size;
-    const auto width = std::clamp(content.right - origin.x, dip(105, dpi()), dip(340, dpi()));
+    const auto width = std::clamp(content.right - origin.x, dip(120, dpi()), dip(360, dpi()));
     const auto left = std::max(bounds.left, std::min(origin.x, bounds.right - width));
-    const auto height = size + dip(11, dpi());
+    const auto height = size + dip(14, dpi());
     const auto top = std::max(bounds.top, std::min(origin.y, bounds.bottom - height));
+
+    const auto col = color(text_argb);
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    if (editor_bg_brush_) { DeleteObject(editor_bg_brush_); editor_bg_brush_ = nullptr; }
+    if (capsule) {
+        editor_bg_color_ = to_colorref(col);
+        const float luma = 0.2126f * col.r + 0.7152f * col.g + 0.0722f * col.b;
+        editor_fg_color_ = luma > 0.68f ? RGB(17, 23, 33) : RGB(255, 255, 255);
+    } else {
+        editor_bg_color_ = to_colorref(theme.card_bg);
+        editor_fg_color_ = to_colorref(col);
+        // Ensure white text remains visible on a light card background during WYSIWYG editing.
+        const float luma = 0.2126f * col.r + 0.7152f * col.g + 0.0722f * col.b;
+        if (!theme.dark && luma > 0.85f) editor_bg_color_ = RGB(28, 33, 44);
+    }
+    editor_bg_brush_ = CreateSolidBrush(editor_bg_color_);
+
     editor_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", existing ? document_.marks()[*existing]->text.c_str() : L"",
-                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, left, top, width, height,
-                             hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
-    if (!editor_) { text_index_.reset(); return; }
+                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | ES_AUTOHSCROLL,
+                             left, top, width, height, hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!editor_) { text_index_.reset(); text_callout_tail_.reset(); return; }
     ImmAssociateContextEx(editor_, nullptr, IACE_DEFAULT);
     if (accessibility_) accessibility_->SetHwndPropStr(editor_, msaa::client_id, CHILDID_SELF, msaa::name,
-                                                     prefs_.label(L"标注文字", L"Annotation text"));
+                                                     prefs_.label(L"标注文字（Enter 确认，Shift+Enter 换行）",
+                                                                  L"Annotation text (Enter to commit, Shift+Enter for new line)"));
     editor_font_ = CreateFontW(-size, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     SendMessageW(editor_, WM_SETFONT, reinterpret_cast<WPARAM>(editor_font_), TRUE);
-    SendMessageW(editor_, EM_SETLIMITTEXT, 200, 0);
+    SendMessageW(editor_, EM_SETLIMITTEXT, 2000, 0);
     SetWindowSubclass(editor_, dispatch_edit, 1, reinterpret_cast<DWORD_PTR>(this));
+    resize_text_editor();
     SetFocus(editor_);
     SendMessageW(editor_, EM_SETSEL, 0, -1);
-    // Position third-party IME composition/candidate windows below the inline editor so they stay visible.
     if (const HIMC context = ImmGetContext(editor_)) {
         COMPOSITIONFORM composition{};
         composition.dwStyle = CFS_POINT;
@@ -1863,15 +2105,62 @@ void Overlay::begin_text(Point p, std::optional<size_t> existing) {
     }
 }
 
+void Overlay::resize_text_editor() {
+    if (!editor_) return;
+    const int len = GetWindowTextLengthW(editor_);
+    std::wstring content(static_cast<size_t>(std::max(0, len)), L'\0');
+    if (len > 0) GetWindowTextW(editor_, content.data(), len + 1);
+    const auto image_bounds = window_rect(frozen_->bounds());
+    const auto bounds = scrollable() ? viewport_.visible : image_bounds;
+    const int font_px = text_index_
+        ? std::clamp(window_point({0, static_cast<int>(document_.marks()[*text_index_]->size)}).y - image_bounds.top,
+                     dip(8, dpi()), dip(72, dpi()))
+        : dip(13 + tools_.thickness * 2, dpi());
+    const auto layout = graphics_.layout(content.empty() ? std::wstring_view(L"M") : std::wstring_view(content),
+                                         static_cast<float>(font_px), true, static_cast<float>(std::max(dip(180, dpi()), bounds.width() - dip(24, dpi()))),
+                                         static_cast<float>(std::max(dip(80, dpi()), bounds.height() - dip(24, dpi()))));
+    int desired_w = dip(140, dpi());
+    int desired_h = font_px + dip(14, dpi());
+    if (layout) {
+        DWRITE_TEXT_METRICS m{};
+        if (SUCCEEDED(layout->GetMetrics(&m))) {
+            desired_w = std::max(desired_w, static_cast<int>(std::ceil(m.widthIncludingTrailingWhitespace)) + dip(28, dpi()));
+            desired_h = std::max(desired_h, static_cast<int>(std::ceil(m.height)) + dip(14, dpi()));
+        }
+    }
+    if (!content.empty() && (content.back() == L'\n' || content.back() == L'\r')) {
+        desired_h += font_px + dip(4, dpi());
+    }
+    RECT cur{};
+    GetWindowRect(editor_, &cur);
+    MapWindowPoints(nullptr, hwnd_, reinterpret_cast<LPPOINT>(&cur), 2);
+    const int max_w = std::max(dip(120, dpi()), bounds.right - cur.left);
+    const int max_h = std::max(font_px + dip(14, dpi()), bounds.bottom - cur.top);
+    const int final_w = std::clamp(desired_w, dip(120, dpi()), std::min(dip(560, dpi()), max_w));
+    const int final_h = std::clamp(desired_h, font_px + dip(14, dpi()), std::min(dip(320, dpi()), max_h));
+    if (final_w != (cur.right - cur.left) || final_h != (cur.bottom - cur.top)) {
+        SetWindowPos(editor_, nullptr, 0, 0, final_w, final_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 LRESULT CALLBACK Overlay::dispatch_edit(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
     auto& overlay = *reinterpret_cast<Overlay*>(data);
     if (msg == WM_IME_STARTCOMPOSITION) overlay.ime_composing_ = true;
     if (msg == WM_IME_ENDCOMPOSITION) overlay.ime_composing_ = false;
-    if (msg == WM_KEYDOWN && (wp == VK_RETURN || wp == VK_ESCAPE) && !overlay.ime_composing_) {
-        PostMessageW(overlay.hwnd_, finish_text, wp == VK_RETURN, 0);
-        return 0;
+    const bool newline_mod = down(VK_SHIFT) || down(VK_MENU);
+    if (msg == WM_KEYDOWN && !overlay.ime_composing_) {
+        if (wp == VK_ESCAPE) {
+            PostMessageW(overlay.hwnd_, finish_text, 0, 0);
+            return 0;
+        }
+        if (wp == VK_RETURN && !newline_mod) {
+            PostMessageW(overlay.hwnd_, finish_text, 1, 0);
+            return 0;
+        }
     }
-    if (msg == WM_CHAR && (wp == VK_RETURN || wp == VK_ESCAPE) && !overlay.ime_composing_) return 0;
+    if (msg == WM_CHAR && !overlay.ime_composing_) {
+        if (wp == VK_ESCAPE || (wp == VK_RETURN && !newline_mod)) return 0;
+    }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
@@ -1879,14 +2168,18 @@ void Overlay::end_text(bool accept) {
     if (!editor_) return;
     const auto control = editor_;
     editor_ = nullptr;
-    wchar_t content[201]{};
-    const auto length = GetWindowTextW(control, content, static_cast<int>(std::size(content)));
+    const int len = GetWindowTextLengthW(control);
+    std::wstring text(static_cast<size_t>(std::max(0, len)), L'\0');
+    if (len > 0) GetWindowTextW(control, text.data(), len + 1);
     if (accessibility_) accessibility_->ClearHwndProps(control, msaa::client_id, CHILDID_SELF, &msaa::name, 1);
     DestroyWindow(control);
     if (editor_font_) DeleteObject(editor_font_);
     editor_font_ = nullptr;
+    if (editor_bg_brush_) DeleteObject(editor_bg_brush_);
+    editor_bg_brush_ = nullptr;
     ime_composing_ = false;
-    if (accept && length > 0) {
+    const auto pending_tail = std::exchange(text_callout_tail_, std::nullopt);
+    if (accept && !text.empty()) {
         Mark mark = text_index_ ? *document_.marks()[*text_index_] : Mark{};
         if (!text_index_) {
             mark.tool = Tool::Text;
@@ -1894,8 +2187,20 @@ void Overlay::end_text(bool accept) {
             mark.color = tools_.selected_color;
             mark.size = static_cast<float>(image_units(13 + tools_.thickness * 2));
             mark.capsule = tools_.capsule;
+            mark.callout_tail = pending_tail;
         }
-        mark.text.assign(content, static_cast<size_t>(length));
+        mark.text = std::move(text);
+        if (const auto layout = graphics_.layout(mark.text, mark.size, true)) {
+            DWRITE_TEXT_METRICS m{};
+            if (SUCCEEDED(layout->GetMetrics(&m))) {
+                const int px = mark.capsule ? 16 : 4;
+                const int py = mark.capsule ? 8 : 4;
+                mark.measured_text = {
+                    std::max(20, static_cast<int>(std::ceil(m.widthIncludingTrailingWhitespace)) + px),
+                    std::max(20, static_cast<int>(std::ceil(m.height)) + py),
+                };
+            }
+        }
         if (text_index_) {
             document_.replace(*text_index_, std::move(mark));
             selected_ = *text_index_;

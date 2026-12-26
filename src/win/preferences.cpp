@@ -229,6 +229,32 @@ bool set_annotation_default_capsule(bool capsule) {
     return write_number(L"AnnotationCapsule", capsule ? 1 : 0);
 }
 
+ArrowStyle annotation_default_arrow_style() {
+    const auto value = read_number(L"AnnotationArrowStyle", 0);
+    return value <= static_cast<DWORD>(ArrowStyle::Double) ? static_cast<ArrowStyle>(value) : ArrowStyle::Classic;
+}
+
+bool set_annotation_default_arrow_style(ArrowStyle style) {
+    return write_number(L"AnnotationArrowStyle", static_cast<DWORD>(style));
+}
+
+ShapeStyle annotation_default_shape_style() {
+    const auto value = read_number(L"AnnotationShapeStyle", 0);
+    return value <= static_cast<DWORD>(ShapeStyle::Filled) ? static_cast<ShapeStyle>(value) : ShapeStyle::Stroke;
+}
+
+bool set_annotation_default_shape_style(ShapeStyle style) {
+    return write_number(L"AnnotationShapeStyle", static_cast<DWORD>(style));
+}
+
+bool annotation_default_dashed() {
+    return read_number(L"AnnotationDashed", 0) == 1;
+}
+
+bool set_annotation_default_dashed(bool dashed) {
+    return write_number(L"AnnotationDashed", dashed ? 1 : 0);
+}
+
 bool launches_at_sign_in() {
     return RegGetValueW(HKEY_CURRENT_USER, startup_key, L"WSnip", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
 }

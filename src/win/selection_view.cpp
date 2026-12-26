@@ -148,6 +148,44 @@ void draw_tool_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F
     case Item::Capsule:
         outline(area(-8, -6, 8, 6)); pen.centered(area(-6, -7, 6, 6), L"T", 9 * scale, ink, true);
         break;
+    case Item::ArrowClassic:
+        line(-6, 5, 4, -5);
+        pen.line(at(0, -6), at(6, -6), ink, 1.5f * scale);
+        pen.line(at(6, -6), at(6, 0), ink, 1.5f * scale);
+        pen.line(at(0, -6), at(6, 0), ink, 1.4f * scale);
+        break;
+    case Item::ArrowTapered:
+        // Tapered dart arrow emblem.
+        pen.line(at(-6, 6), at(5, -5), ink, 2.2f * scale);
+        line(-1, -5, 6, -6); line(6, -6, 5, 1); line(2, -2, -1, -5); line(2, -2, 5, 1);
+        break;
+    case Item::ArrowOpenV:
+        line(-6, 6, 6, -6); line(1, -6, 6, -6); line(6, -6, 6, -1);
+        break;
+    case Item::ArrowDouble:
+        line(-5, 5, 5, -5);
+        line(-6, 1, -6, 6); line(-6, 6, -1, 6);
+        line(1, -6, 6, -6); line(6, -6, 6, -1);
+        break;
+    case Item::DashedLine:
+        line(-7, 0, -3, 0); line(-1, 0, 2, 0); line(4, 0, 7, 0);
+        break;
+    case Item::ShapeStroke:
+        outline(area(-6, -5, 6, 5));
+        break;
+    case Item::ShapeDashed:
+        line(-6, -5, -2, -5); line(2, -5, 6, -5);
+        line(-6, 5, -2, 5); line(2, 5, 6, 5);
+        line(-6, -5, -6, -1); line(-6, 2, -6, 5);
+        line(6, -5, 6, -1); line(6, 2, 6, 5);
+        break;
+    case Item::ShapeFilled: {
+        D2D1_COLOR_F soft = ink;
+        soft.a *= 0.30f;
+        pen.round(area(-6, -5, 6, 5), 1.8f * scale, soft);
+        outline(area(-6, -5, 6, 5));
+        break;
+    }
     default: break;
     }
 }
@@ -263,6 +301,14 @@ std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKey
     case Item::Capsule:
         return keys ? caption(chinese ? L"文字胶囊" : L"Text capsule", key(CanvasAction::Capsule)) :
             chinese ? L"文字胶囊" : L"Text capsule";
+    case Item::ArrowClassic: return chinese ? L"经典箭头" : L"Classic arrow";
+    case Item::ArrowTapered: return chinese ? L"渐宽燕尾箭头" : L"Tapered arrow";
+    case Item::ArrowOpenV: return chinese ? L"开放 V 形箭头" : L"Open V arrow";
+    case Item::ArrowDouble: return chinese ? L"双向箭头" : L"Double-headed arrow";
+    case Item::DashedLine: return chinese ? L"实线 / 虚线切换" : L"Solid / dashed toggle";
+    case Item::ShapeStroke: return chinese ? L"实线空心框" : L"Solid outline";
+    case Item::ShapeDashed: return chinese ? L"虚线空心框" : L"Dashed outline";
+    case Item::ShapeFilled: return chinese ? L"柔光填充框" : L"Tinted fill";
     case Item::Color0: return chinese ? L"红色" : L"Red";
     case Item::Color1: return chinese ? L"橙色" : L"Orange";
     case Item::Color2: return chinese ? L"黄色" : L"Yellow";
@@ -361,13 +407,17 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         const auto group = tool_group(active);
         const auto variants = group ? group_variants(*group) : std::span<const Item>{};
         const bool text = active == Tool::Text;
-        const int variant_gap = variants.empty() && !text ? 0 : pad;
+        const bool arrow = active == Tool::Arrow;
+        const bool line = active == Tool::Line;
+        const bool shape = active == Tool::Rectangle || active == Tool::Ellipse;
+        const int extra_style_buttons = (text ? 1 : 0) + (arrow ? 5 : 0) + (line ? 1 : 0) + (shape ? 3 : 0);
+        const int variant_gap = (variants.empty() && extra_style_buttons == 0) ? 0 : pad;
         const int thickness_readout = std::min(dip(22, dpi), available.width() / 6);
         const int redact_gap = redact ? dip(6, dpi) : 0;
         const int redact_button = redact ? std::min(dip(96, dpi), available.width() / 2) : 0;
         const int style_fixed = 2 * pad + thickness_readout + variant_gap + redact_gap + redact_button;
         const bool show_colors = !redact && active != Tool::Spotlight && active != Tool::Eraser;
-        const int style_slots = static_cast<int>(variants.size()) + 2 + (text ? 1 : 0) +
+        const int style_slots = static_cast<int>(variants.size()) + 2 + extra_style_buttons +
             (show_colors ? static_cast<int>(annotation_colors.size()) : 0);
         const int style_unit = std::max(1, std::min(unit, (available.width() - style_fixed) / style_slots));
         const int style_width = style_slots * style_unit + style_fixed;
@@ -381,7 +431,21 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
             x += width;
         };
         for (const auto item : variants) add_style(item, style_unit);
-        if (text) add_style(Item::Capsule, style_unit);
+        if (shape) {
+            add_style(Item::ShapeStroke, style_unit);
+            add_style(Item::ShapeDashed, style_unit);
+            add_style(Item::ShapeFilled, style_unit);
+        } else if (arrow) {
+            add_style(Item::ArrowClassic, style_unit);
+            add_style(Item::ArrowTapered, style_unit);
+            add_style(Item::ArrowOpenV, style_unit);
+            add_style(Item::ArrowDouble, style_unit);
+            add_style(Item::DashedLine, style_unit);
+        } else if (line) {
+            add_style(Item::DashedLine, style_unit);
+        } else if (text) {
+            add_style(Item::Capsule, style_unit);
+        }
         x += variant_gap;
         add_style(Item::Thinner, style_unit);
         x += thickness_readout;
@@ -479,7 +543,15 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
         const bool active = (tool && *tool == state.active && *tool != Tool::Select) ||
             (item == Item::Radius && state.rounded) || (item == Item::Backdrop && state.backdrop != BackdropStyle::None) ||
             (item == Item::Watermark && state.watermark) || (item == Item::Crop && state.cropping) ||
-            (item == Item::Capsule && state.capsule) || (item == Item::Translate && state.in_place);
+            (item == Item::Capsule && state.capsule) || (item == Item::Translate && state.in_place) ||
+            (item == Item::ArrowClassic && state.arrow_style == ArrowStyle::Classic) ||
+            (item == Item::ArrowTapered && state.arrow_style == ArrowStyle::Tapered) ||
+            (item == Item::ArrowOpenV && state.arrow_style == ArrowStyle::OpenV) ||
+            (item == Item::ArrowDouble && state.arrow_style == ArrowStyle::Double) ||
+            (item == Item::DashedLine && state.dashed) ||
+            (item == Item::ShapeStroke && state.shape_style == ShapeStyle::Stroke) ||
+            (item == Item::ShapeDashed && state.shape_style == ShapeStyle::Dashed) ||
+            (item == Item::ShapeFilled && state.shape_style == ShapeStyle::Filled);
         const bool swatch = item >= Item::Color0 && item <= Item::Color6;
         const auto swatch_color = swatch ? annotation_colors[static_cast<size_t>(item) - static_cast<size_t>(Item::Color0)] : 0u;
         const bool selected_swatch = swatch && swatch_color == state.selected_color;

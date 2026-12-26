@@ -12,7 +12,9 @@ namespace wsnip::win {
 enum class Item {
     Pointer, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser,
     Undo, Redo, Pin, Shelve, Save, Cancel, Copy, Radius, Backdrop, Watermark, MatchWindow,
-    Color0, Color1, Color2, Color3, Color4, Color5, Color6, Thinner, Thicker, Capsule, LongShot, Record,
+    Color0, Color1, Color2, Color3, Color4, Color5, Color6, Thinner, Thicker, Capsule,
+    ArrowClassic, ArrowTapered, ArrowOpenV, ArrowDouble, DashedLine, ShapeStroke, ShapeDashed, ShapeFilled,
+    LongShot, Record,
     Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, Formula, Translate,
     ShapeGroup, BrushGroup, MaskGroup, MoveToolbar, BarcodeFirst,
 };
@@ -63,6 +65,9 @@ struct ToolbarState {
     bool cropping{};
     bool watermark{};
     bool capsule{};
+    ArrowStyle arrow_style{ArrowStyle::Classic};
+    ShapeStyle shape_style{ShapeStyle::Stroke};
+    bool dashed{};
     bool redacting{};
     bool in_place{}, translation_ready{};
     uint32_t selected_color{annotation_colors.front()};

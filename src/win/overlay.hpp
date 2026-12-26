@@ -77,7 +77,7 @@ private:
     void present(Rect frame, Rect initial);
     enum class SnapLayer { Control, Window, Display, Desktop, Count };
     enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase, MoveToolbar };
-    enum class EndpointHandle { None, From, To };
+    enum class EndpointHandle { None, From, To, CurveAnchor, CurveInsert, TextTail };
     static constexpr UINT redaction_done = WM_APP + 21;
     static constexpr UINT translation_done = WM_APP + 56;
     static constexpr UINT control_probe_done = WM_APP + 57;
@@ -172,9 +172,12 @@ private:
     void act(Item item, bool from_toolbar = false);
     void switch_tool(Tool tool);
     void adjust_thickness(int delta);
-    void apply_style_to_selected(bool color_changed, bool thickness_changed, bool capsule_changed);
-    EndpointHandle hit_mark_endpoint(const Mark& mark, Point p) const;
-    void begin_text(Point local, std::optional<size_t> existing = {});
+    void sync_tools_from_selected();
+    void apply_style_to_selected(bool color_changed, bool thickness_changed, bool capsule_changed,
+                                 bool arrow_changed = false, bool shape_changed = false, bool dashed_changed = false);
+    EndpointHandle hit_mark_endpoint(const Mark& mark, Point p, size_t* index = nullptr) const;
+    void begin_text(Point local, std::optional<size_t> existing = {}, std::optional<Point> callout_tail = {});
+    void resize_text_editor();
     void end_text(bool accept);
     bool regular_capture() const { return screenshot_canvas() && !start_action_; }
     void refresh_inspection(bool content_changed = false);
@@ -308,6 +311,7 @@ private:
     Rect last_region_;
     Handle handle_{Handle::None};
     EndpointHandle endpoint_handle_{EndpointHandle::None};
+    size_t curve_anchor_index_{};
     std::optional<size_t> selected_;
     std::optional<Mark> draft_;
     std::optional<Mark> copied_mark_;
@@ -323,7 +327,11 @@ private:
     WatermarkLayout watermark_layout_{};
     HWND editor_{};
     HFONT editor_font_{};
+    HBRUSH editor_bg_brush_{};
+    COLORREF editor_fg_color_{};
+    COLORREF editor_bg_color_{};
     Point text_origin_{};
+    std::optional<Point> text_callout_tail_;
     std::optional<size_t> text_index_;
     bool ime_composing_{};
     std::optional<SelectionResult> result_;

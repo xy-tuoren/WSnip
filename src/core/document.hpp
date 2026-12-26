@@ -13,6 +13,19 @@ enum class Tool {
     Select, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser,
 };
 
+enum class ArrowStyle : uint8_t {
+    Classic = 0,
+    Tapered = 1,
+    OpenV = 2,
+    Double = 3,
+};
+
+enum class ShapeStyle : uint8_t {
+    Stroke = 0,
+    Dashed = 1,
+    Filled = 2,
+};
+
 inline constexpr std::array drawing_tools{
     Tool::Rectangle, Tool::Ellipse, Tool::Arrow, Tool::Line, Tool::Pen, Tool::Highlight,
     Tool::Text, Tool::Number, Tool::Mosaic, Tool::Blur, Tool::Spotlight, Tool::Eraser,
@@ -23,12 +36,19 @@ struct Mark {
     Point from{};
     Point to{};
     std::vector<Point> path;
+    std::vector<Point> anchors;
     std::wstring text;
     uint32_t color{0xfffa414a};
     float size{3};
     int number{1};
     bool capsule{};
+    ArrowStyle arrow_style{ArrowStyle::Classic};
+    ShapeStyle shape_style{ShapeStyle::Stroke};
+    bool dashed{};
+    std::optional<Point> callout_tail;
+    Point measured_text{};
 
+    Rect text_box() const;
     Rect bounds() const;
     Mark moved(Point delta) const;
     bool has_shape() const;
@@ -47,6 +67,7 @@ public:
     void push_batch(std::vector<Mark> marks);
     void replace(size_t index, Mark mark);
     void remove(size_t index);
+    std::optional<size_t> reorder(size_t index, bool forward, bool to_extreme = false);
     void clear();
     void erase(const std::vector<Point>& sweep, float radius);
     std::optional<size_t> hit(Point p, int tolerance) const;

@@ -1,10 +1,21 @@
 #include "core/document.hpp"
+#include "core/annotation_curve.hpp"
 
 #include <cmath>
 
 namespace wsnip {
 namespace {
 Point translated(Point p, Point delta) { return {p.x + delta.x, p.y + delta.y}; }
+
+PointF to_point_f(Point p) { return {static_cast<float>(p.x), static_cast<float>(p.y)}; }
+
+std::vector<PointF> mark_curve_polyline(const Mark& mark, int steps = 16) {
+    if (mark.anchors.empty()) return {to_point_f(mark.from), to_point_f(mark.to)};
+    std::vector<PointF> anchors_f;
+    anchors_f.reserve(mark.anchors.size());
+    for (const auto a : mark.anchors) anchors_f.push_back(to_point_f(a));
+    return sample_curve_polyline(to_point_f(mark.from), to_point_f(mark.to), anchors_f, steps);
+}
 
 bool is_stroke(Tool tool) { return tool == Tool::Pen || tool == Tool::Highlight; }
 
@@ -33,9 +44,14 @@ bool hits_mark(const Mark& mark, Point p, int tolerance) {
     const auto bounds = mark.bounds();
     if (!bounds.inflated(tolerance).contains(p)) return false;
     if (is_stroke(mark.tool)) return stroke_hit(mark.path, p, mark.size + tolerance);
-    if (mark.tool == Tool::Line || mark.tool == Tool::Arrow)
-        return segment_distance_squared(p, mark.from, mark.to) <= (mark.size + tolerance) * (mark.size + tolerance);
+    if (mark.tool == Tool::Line || mark.tool == Tool::Arrow) {
+        const float r = mark.size + static_cast<float>(tolerance);
+        if (mark.anchors.empty()) return segment_distance_squared(p, mark.from, mark.to) <= r * r;
+        const auto poly = mark_curve_polyline(mark, 12);
+        return point_to_polyline_distance_sq(to_point_f(p), poly) <= r * r;
+    }
     if (mark.tool == Tool::Rectangle) {
+        if (mark.shape_style == ShapeStyle::Filled && bounds.contains(p)) return true;
         return std::min({std::abs(p.x - bounds.left), std::abs(p.x - bounds.right),
                          std::abs(p.y - bounds.top), std::abs(p.y - bounds.bottom)}) <= tolerance;
     }
@@ -44,7 +60,15 @@ bool hits_mark(const Mark& mark, Point p, int tolerance) {
         const float ry = bounds.height() / 2.0f;
         const float dx = (p.x - bounds.left - rx) / rx;
         const float dy = (p.y - bounds.top - ry) / ry;
-        return std::abs(std::sqrt(dx * dx + dy * dy) - 1.0f) * std::min(rx, ry) <= tolerance;
+        const float norm = std::sqrt(dx * dx + dy * dy);
+        if (mark.shape_style == ShapeStyle::Filled && norm <= 1.0f) return true;
+        return std::abs(norm - 1.0f) * std::min(rx, ry) <= tolerance;
+    }
+    if (mark.tool == Tool::Text) {
+        const Rect box = mark.text_box();
+        if (box.inflated(tolerance).contains(p)) return true;
+        if (mark.callout_tail && hit_callout_leader(p, box, *mark.callout_tail, static_cast<float>(tolerance))) return true;
+        return false;
     }
     if (mark.tool == Tool::Number) {
         const float radius = static_cast<float>(std::max(10, static_cast<int>(mark.size)));
@@ -75,11 +99,41 @@ std::vector<Point> sample_path(const std::vector<Point>& input, float step) {
 }
 } // namespace
 
+Rect Mark::text_box() const {
+    if (measured_text.x > 0 && measured_text.y > 0) {
+        return {from.x, from.y, from.x + std::max(20, measured_text.x), from.y + std::max(20, measured_text.y)};
+    }
+    const int font = std::max(8, static_cast<int>(size));
+    int lines = 1;
+    size_t max_cols = 0;
+    size_t cur_cols = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == L'\r') {
+            if (i + 1 < text.size() && text[i + 1] == L'\n') ++i;
+            max_cols = std::max(max_cols, cur_cols);
+            cur_cols = 0;
+            ++lines;
+        } else if (text[i] == L'\n') {
+            max_cols = std::max(max_cols, cur_cols);
+            cur_cols = 0;
+            ++lines;
+        } else {
+            ++cur_cols;
+        }
+    }
+    max_cols = std::max(max_cols, cur_cols);
+    const int w = std::max(24, static_cast<int>(max_cols) * font + 16);
+    const int h = std::max(font + 12, lines * (font + 6) + 8);
+    return {from.x, from.y, from.x + w, from.y + h};
+}
+
 Rect Mark::bounds() const {
     if (tool == Tool::Text) {
-        const int font = static_cast<int>(size);
-        // An approximate hit box; layout itself is measured by DirectWrite.
-        return {from.x, from.y, from.x + static_cast<int>(text.size()) * font + 12, from.y + font + 12};
+        Rect box = text_box();
+        if (callout_tail) {
+            box = unite(box, Rect{callout_tail->x, callout_tail->y, callout_tail->x + 1, callout_tail->y + 1}.inflated(8));
+        }
+        return box;
     }
     if (tool == Tool::Number) {
         const int radius = std::max(10, static_cast<int>(size));
@@ -91,6 +145,13 @@ Rect Mark::bounds() const {
     Rect result = between(from, to);
     result.right = std::max(result.left + 1, result.right);
     result.bottom = std::max(result.top + 1, result.bottom);
+    if ((tool == Tool::Line || tool == Tool::Arrow) && !anchors.empty()) {
+        for (const auto& pt : mark_curve_polyline(*this, 12)) {
+            const int ix = static_cast<int>(std::lround(pt.x));
+            const int iy = static_cast<int>(std::lround(pt.y));
+            result = unite(result, {ix, iy, ix + 1, iy + 1});
+        }
+    }
     if (is_stroke(tool)) {
         for (const auto p : path) result = unite(result, {p.x, p.y, p.x + 1, p.y + 1});
         result = result.inflated(static_cast<int>(std::ceil(size)));
@@ -103,14 +164,16 @@ Mark Mark::moved(Point delta) const {
     result.from = translated(from, delta);
     result.to = translated(to, delta);
     for (auto& p : result.path) p = translated(p, delta);
+    for (auto& a : result.anchors) a = translated(a, delta);
+    if (result.callout_tail) result.callout_tail = translated(*result.callout_tail, delta);
     return result;
 }
 
 bool Mark::has_shape() const {
     if (is_stroke(tool)) return !path.empty();
     if (tool == Tool::Number) return true;
-    if (tool == Tool::Text) return !text.empty();
-    return from != to;
+    if (tool == Tool::Text) return !text.empty() || callout_tail.has_value();
+    return from != to || !anchors.empty();
 }
 
 void Document::commit(Marks state) {
@@ -152,6 +215,21 @@ void Document::remove(size_t index) {
     Marks state = marks();
     state.erase(state.begin() + static_cast<ptrdiff_t>(index));
     commit(std::move(state));
+}
+
+std::optional<size_t> Document::reorder(size_t index, bool forward, bool to_extreme) {
+    const auto& current = marks();
+    if (index >= current.size() || current.size() < 2) return std::nullopt;
+    const size_t target = forward
+        ? (to_extreme ? current.size() - 1 : std::min(current.size() - 1, index + 1))
+        : (to_extreme ? 0 : (index > 0 ? index - 1 : 0));
+    if (target == index) return std::nullopt;
+    Marks state = current;
+    auto item = std::move(state[index]);
+    state.erase(state.begin() + static_cast<ptrdiff_t>(index));
+    state.insert(state.begin() + static_cast<ptrdiff_t>(target), std::move(item));
+    commit(std::move(state));
+    return target;
 }
 
 void Document::clear() {

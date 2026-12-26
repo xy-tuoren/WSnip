@@ -1123,6 +1123,15 @@ void layout() {
                 check(clean.frame(Item::Capsule).empty() == (active != Tool::Text),
                       "The text capsule control appears with the text tool");
             }
+            const auto arrow_bar = layout_toolbar(left_selection, narrow, dpi, Tool::Arrow, true, use);
+            check(!arrow_bar.frame(Item::ArrowClassic).empty() && !arrow_bar.frame(Item::ArrowTapered).empty() &&
+                  !arrow_bar.frame(Item::ArrowOpenV).empty() && !arrow_bar.frame(Item::ArrowDouble).empty() &&
+                  !arrow_bar.frame(Item::DashedLine).empty() && intersect(arrow_bar.style, narrow) == arrow_bar.style,
+                  "Arrow style bar exposes all 4 arrow styles and dashed toggle cleanly on narrow screens");
+            const auto rect_bar = layout_toolbar(left_selection, narrow, dpi, Tool::Rectangle, true, use);
+            check(!rect_bar.frame(Item::ShapeStroke).empty() && !rect_bar.frame(Item::ShapeDashed).empty() &&
+                  !rect_bar.frame(Item::ShapeFilled).empty() && intersect(rect_bar.style, narrow) == rect_bar.style,
+                  "Shape style bar exposes solid, dashed, and tinted fill controls on narrow screens");
         }
         const Rect work{-dip(1100, dpi), -dip(120, dpi), dip(120, dpi), dip(560, dpi)};
         const Rect region{-dip(680, dpi), dip(20, dpi), -dip(110, dpi), dip(240, dpi)};
@@ -1237,6 +1246,37 @@ void native_render() {
             check(decoded.row(30)[45] == 0xffff0000, "PNG preserves annotation color");
         }
     }
+
+    // Verify overlapping spotlights stay illuminated without even-odd dark inversion.
+    Document spot_doc;
+    spot_doc.push(line_mark(Tool::Spotlight, {20, 20}, {90, 90}));
+    spot_doc.push(line_mark(Tool::Spotlight, {60, 20}, {130, 90}));
+    const auto spot_img = render_export(graphics, Image(160, 120, 0xffffffff), {0, 0, 160, 120}, spot_doc);
+    check(spot_img.row(5)[5] != 0xffffffff && spot_img.row(50)[40] == 0xffffffff &&
+          spot_img.row(50)[75] == 0xffffffff && spot_img.row(50)[110] == 0xffffffff,
+          "Overlapping spotlights illuminate their intersection without dark inversion");
+
+    // Verify curved tapered/double arrows, tinted filled shape, and text callout leader export cleanly.
+    Document rich_doc;
+    Mark filled = line_mark(Tool::Rectangle, {10, 10}, {70, 50}, 0xff0000ff, 3);
+    filled.shape_style = ShapeStyle::Filled;
+    rich_doc.push(filled);
+    Mark curved = line_mark(Tool::Arrow, {10, 95}, {150, 95}, 0xff00aa00, 4);
+    curved.arrow_style = ArrowStyle::Tapered;
+    curved.anchors = {{80, 60}};
+    rich_doc.push(curved);
+    Mark callout;
+    callout.tool = Tool::Text;
+    callout.from = {90, 15};
+    callout.text = L"A\r\nB";
+    callout.color = 0xffff0000;
+    callout.size = 14.0f;
+    callout.callout_tail = Point{80, 35};
+    rich_doc.push(callout);
+    const auto rich_img = render_export(graphics, Image(160, 120, 0xffffffff), {0, 0, 160, 120}, rich_doc);
+    check(rich_img.row(30)[40] != 0xffffffff, "Filled rectangle tints its interior");
+    check(rich_img.row(60)[80] != 0xffffffff, "Curved tapered arrow renders through its apex anchor");
+    check(rich_img.row(35)[80] != 0xffffffff, "Text callout renders anchor dot at callout_tail");
 }
 
 void tiled_annotation_export() {

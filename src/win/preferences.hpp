@@ -7,6 +7,7 @@
 #include "win/translation_profiles.hpp"
 #include "win/ui_theme.hpp"
 #include "core/color_text.hpp"
+#include "core/document.hpp"
 #include "core/formula.hpp"
 #include "core/hotkey_double_tap.hpp"
 #include "core/ocr.hpp"
@@ -136,5 +137,11 @@ int annotation_default_thickness();
 bool set_annotation_default_thickness(int thickness);
 bool annotation_default_capsule();
 bool set_annotation_default_capsule(bool capsule);
+ArrowStyle annotation_default_arrow_style();
+bool set_annotation_default_arrow_style(ArrowStyle style);
+ShapeStyle annotation_default_shape_style();
+bool set_annotation_default_shape_style(ShapeStyle style);
+bool annotation_default_dashed();
+bool set_annotation_default_dashed(bool dashed);
 
 } // namespace wsnip::win

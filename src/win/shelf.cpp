@@ -975,7 +975,8 @@ void Shelf::close() {
         ImageList_Destroy(images_);
         images_ = nullptr;
     }
-    items_.clear();
+    entries_.clear();
+    labels_.clear();
     selection_order_.clear();
     round_stroke_.Reset();
     button_target_.Reset();

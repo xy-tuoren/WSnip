@@ -28,6 +28,7 @@ FetchContent_Declare(ZXing
 FetchContent_MakeAvailable(ZXing)
 
 add_library(wsnip_core STATIC
+    src/core/annotation_curve.cpp
     src/core/audio_timeline.cpp
     src/core/backdrop_beautifier.cpp
     src/core/barcode.cpp

@@ -1,3 +1,4 @@
+#include "core/annotation_curve.hpp"
 #include "core/audio_timeline.hpp"
 #include "core/backdrop_beautifier.hpp"
 #include "core/clipboard_path.hpp"
@@ -404,6 +405,104 @@ void test_external_copy_guard_and_terminal_path() {
     check(!guard.should_ignore_copy(4220, true), "Allow deliberate >=40ms Ctrl+C chord after selection");
 }
 
+void test_next_gen_annotations_core() {
+    using namespace wsnip;
+    // 1. Catmull-Rom curve interpolation strictly passes through start, all anchors, and end.
+    const std::vector<PointF> anchors{{100.0f, 40.0f}, {200.0f, 160.0f}};
+    const auto segs = curve_segments({0.0f, 100.0f}, {300.0f, 100.0f}, anchors);
+    check(segs.size() == 3, "2 anchors yield 3 cubic Bezier segments");
+    check(segs[0].p0 == PointF{0.0f, 100.0f} && segs[0].p3 == anchors[0] &&
+          segs[1].p3 == anchors[1] && segs[2].p3 == PointF{300.0f, 100.0f},
+          "Centripetal Catmull-Rom segments pass exactly through endpoints and anchors");
+
+    const auto poly = sample_curve_segments(segs, 16);
+    const float len = polyline_arc_length(poly);
+    check(len > 320.0f && len < 480.0f, "Curved polyline arc length exceeds straight chord");
+
+    // 2. De Casteljau trimming shortens shaft cleanly by requested start/end lengths.
+    const auto trimmed = trim_cubic_segments(segs, 15.0f, 20.0f);
+    check(!trimmed.empty(), "Trimmed Bezier path remains non-empty");
+    const float trimmed_len = polyline_arc_length(sample_curve_segments(trimmed, 16));
+    check(std::abs(trimmed_len - (len - 35.0f)) < 6.0f, "Trimmed curve arc length matches start+end trim");
+
+    // 3. Tapered arrow polygon builder works on both straight and curved paths.
+    const auto tapered = build_tapered_arrow(poly, 4.0f);
+    check(tapered.has_value() && !tapered->simple_head && tapered->tip == PointF{300.0f, 100.0f} &&
+          tapered->left_rail.size() >= 2 && tapered->right_rail_reversed.size() == tapered->left_rail.size(),
+          "Tapered arrow produces balanced left/right rails terminating at tip");
+    const std::vector<PointF> tiny{{0.0f, 0.0f}, {3.5f, 0.0f}};
+    const auto short_taper = build_tapered_arrow(tiny, 4.0f);
+    check(short_taper.has_value() && short_taper->simple_head, "Very short tapered arrow degrades gracefully to swallowtail head");
+
+    // 4. Callout box origin & leader line routing + hit testing.
+    const Point origin_right = callout_box_origin({100, 100}, {180, 120}, {100, 30}, {0, 0, 500, 400});
+    check(origin_right == Point{180, 105}, "Callout dragging right places box cleanly to the right");
+    const Point origin_left = callout_box_origin({200, 100}, {140, 120}, {100, 30}, {0, 0, 500, 400});
+    check(origin_left == Point{40, 105}, "Callout dragging left places box cleanly to the left");
+    const Rect callout_box{200, 100, 320, 140};
+    const auto leader = callout_leader_points(callout_box, {120, 160});
+    check(leader.size() == 3 && leader.front().x == 200.0f && leader.back() == PointF{120.0f, 160.0f},
+          "Callout leader adds crisp horizontal shoulder stub when angled to the side");
+    check(hit_callout_leader({120, 160}, callout_box, {120, 160}, 6.0f) &&
+          hit_callout_leader({160, 140}, callout_box, {120, 160}, 8.0f) &&
+          !hit_callout_leader({50, 50}, callout_box, {120, 160}, 6.0f),
+          "Callout leader hit test matches anchor dot and shaft while ignoring distant points");
+
+    // 5. Document curve bounds, curved hit test, filled shape hit test, multiline text & layer reorder.
+    Document doc;
+    Mark curved_arrow;
+    curved_arrow.tool = Tool::Arrow;
+    curved_arrow.arrow_style = ArrowStyle::Tapered;
+    curved_arrow.from = {20, 100};
+    curved_arrow.to = {220, 100};
+    curved_arrow.anchors = {{120, 20}};
+    curved_arrow.size = 4.0f;
+    check(curved_arrow.bounds().top <= 25, "Curved arrow bounds expand to encompass curve apex");
+    doc.push(curved_arrow);
+    check(doc.hit({120, 22}, 6) == 0 && !doc.hit({120, 100}, 6).has_value(),
+          "Curved arrow hits on curved arc and misses straight chord");
+
+    Mark filled_rect;
+    filled_rect.tool = Tool::Rectangle;
+    filled_rect.shape_style = ShapeStyle::Filled;
+    filled_rect.from = {40, 40};
+    filled_rect.to = {140, 140};
+    doc.push(filled_rect);
+    check(doc.hit({90, 90}, 4) == 1, "Filled rectangle hits anywhere inside tinted interior");
+
+    Mark callout_text;
+    callout_text.tool = Tool::Text;
+    callout_text.from = {200, 100};
+    callout_text.text = L"Line 1\r\nLine 2";
+    callout_text.size = 16.0f;
+    callout_text.callout_tail = Point{120, 160};
+    doc.push(callout_text);
+    check(doc.hit({120, 160}, 6) == 2, "Text callout hit test detects callout leader tail");
+    const auto moved_callout = callout_text.moved({10, -5});
+    check(moved_callout.from == Point{210, 95} && moved_callout.callout_tail == Point{130, 155},
+          "Moving text callout translates both box origin and callout tail");
+
+    // Layer reordering (Ctrl+[/] and Ctrl+Shift+[/]) with undo support.
+    const auto idx_front = doc.reorder(0, true, true);
+    check(idx_front == 2 && doc.marks()[2]->tool == Tool::Arrow, "Bring to front moves bottom layer to top");
+    const auto idx_down = doc.reorder(2, false, false);
+    check(idx_down == 1 && doc.marks()[1]->tool == Tool::Arrow, "Send backward steps layer down by one");
+    doc.undo();
+    check(doc.marks()[2]->tool == Tool::Arrow, "Layer reorder integrates cleanly with Document undo");
+
+    // 6. Strict spotlight edge clamping & Shift axis-lock move.
+    const Rect sel{100, 100, 500, 400};
+    const Rect spot{120, 120, 220, 220};
+    const Point clamped_spot = clamp_annotation_translation(spot, {-80, 300}, sel, true);
+    check(clamped_spot == Point{-20, 180}, "Spotlight clamps flush inside selection edges");
+    const Point clamped_normal = clamp_annotation_translation(spot, {-150, 0}, sel, false);
+    check(spot.offset(clamped_normal.x, clamped_normal.y).right == sel.left + 24,
+          "Regular mark allows partial overhang while preserving 24px grabbable strip");
+    check(constrain_shift_move({42, 12}, true) == Point{42, 0} &&
+          constrain_shift_move({12, -35}, true) == Point{0, -35},
+          "Shift-move locks to dominant axis");
+}
+
 } // namespace
 
 int main() {
@@ -416,6 +515,7 @@ int main() {
     test_number_pointer_tail();
     test_pin_arrow_nudge();
     test_external_copy_guard_and_terminal_path();
+    test_next_gen_annotations_core();
     if (failures == 0) {
         std::cout << "WSnipParityCoreWaveTests: ALL PASSED\n";
     }
