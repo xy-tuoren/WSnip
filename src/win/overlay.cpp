@@ -2149,18 +2149,23 @@ LRESULT CALLBACK Overlay::dispatch_edit(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     if (msg == WM_IME_STARTCOMPOSITION) overlay.ime_composing_ = true;
     if (msg == WM_IME_ENDCOMPOSITION) overlay.ime_composing_ = false;
     const bool newline_mod = down(VK_SHIFT) || down(VK_MENU);
-    if (msg == WM_KEYDOWN && !overlay.ime_composing_) {
+    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && !overlay.ime_composing_) {
         if (wp == VK_ESCAPE) {
             PostMessageW(overlay.hwnd_, finish_text, 0, 0);
             return 0;
         }
-        if (wp == VK_RETURN && !newline_mod) {
+        if (wp == VK_RETURN) {
+            if (newline_mod) {
+                SendMessageW(hwnd, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"\r\n"));
+                overlay.resize_text_editor();
+                return 0;
+            }
             PostMessageW(overlay.hwnd_, finish_text, 1, 0);
             return 0;
         }
     }
-    if (msg == WM_CHAR && !overlay.ime_composing_) {
-        if (wp == VK_ESCAPE || (wp == VK_RETURN && !newline_mod)) return 0;
+    if ((msg == WM_CHAR || msg == WM_SYSCHAR) && !overlay.ime_composing_) {
+        if (wp == VK_ESCAPE || wp == VK_RETURN) return 0;
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }

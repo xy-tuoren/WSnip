@@ -412,10 +412,11 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         const bool shape = active == Tool::Rectangle || active == Tool::Ellipse;
         const int extra_style_buttons = (text ? 1 : 0) + (arrow ? 5 : 0) + (line ? 1 : 0) + (shape ? 3 : 0);
         const int variant_gap = (variants.empty() && extra_style_buttons == 0) ? 0 : pad;
+        const int sub_divider_gap = ((shape && !variants.empty()) || arrow) ? pad : 0;
         const int thickness_readout = std::min(dip(22, dpi), available.width() / 6);
         const int redact_gap = redact ? dip(6, dpi) : 0;
         const int redact_button = redact ? std::min(dip(96, dpi), available.width() / 2) : 0;
-        const int style_fixed = 2 * pad + thickness_readout + variant_gap + redact_gap + redact_button;
+        const int style_fixed = 2 * pad + thickness_readout + variant_gap + sub_divider_gap + redact_gap + redact_button;
         const bool show_colors = !redact && active != Tool::Spotlight && active != Tool::Eraser;
         const int style_slots = static_cast<int>(variants.size()) + 2 + extra_style_buttons +
             (show_colors ? static_cast<int>(annotation_colors.size()) : 0);
@@ -432,6 +433,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         };
         for (const auto item : variants) add_style(item, style_unit);
         if (shape) {
+            x += sub_divider_gap;
             add_style(Item::ShapeStroke, style_unit);
             add_style(Item::ShapeDashed, style_unit);
             add_style(Item::ShapeFilled, style_unit);
@@ -440,6 +442,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
             add_style(Item::ArrowTapered, style_unit);
             add_style(Item::ArrowOpenV, style_unit);
             add_style(Item::ArrowDouble, style_unit);
+            x += sub_divider_gap;
             add_style(Item::DashedLine, style_unit);
         } else if (line) {
             add_style(Item::DashedLine, style_unit);
@@ -533,6 +536,21 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
         const auto x = before_divider.right + dip(2, layout.dpi);
         pen.line({x, layout.main.top + dip(7, layout.dpi)}, {x, layout.main.bottom - dip(7, layout.dpi)},
                  palette.contrast ? palette.edge : theme.divider);
+    }
+    if (!layout.style.empty()) {
+        const auto draw_style_divider = [&](Item before_item, Item after_item) {
+            const auto a = layout.frame(before_item);
+            const auto b = layout.frame(after_item);
+            if (a.empty() || b.empty() || b.left <= a.right + 1) return;
+            const int x = (a.right + b.left) / 2;
+            pen.line({x, layout.style.top + dip(7, layout.dpi)}, {x, layout.style.bottom - dip(7, layout.dpi)},
+                     palette.contrast ? palette.edge : theme.divider);
+        };
+        draw_style_divider(Item::Spotlight, Item::ShapeStroke);
+        draw_style_divider(Item::ArrowDouble, Item::DashedLine);
+        draw_style_divider(Item::ShapeFilled, Item::Thinner);
+        draw_style_divider(Item::DashedLine, Item::Thinner);
+        draw_style_divider(Item::Capsule, Item::Thinner);
     }
     for (const auto& [item, r] : layout.buttons) {
         if (is_barcode_item(item)) continue;

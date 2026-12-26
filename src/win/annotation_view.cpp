@@ -443,7 +443,11 @@ void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity, fl
                 : Rect{origin.x, origin.y, origin.x + std::max(16, measured.x + 4), origin.y + std::max(16, measured.y + 4)};
         }
         if (mark.callout_tail) {
-            draw_text_callout_leader(pen, text_box, *mark.callout_tail, mark.size, ink, opacity, ui_scale);
+            const Rect leader_box = mark.capsule
+                ? text_box
+                : text_box.inflated(std::max(3, static_cast<int>(4.0f * ui_scale + 0.5f)),
+                                    std::max(1, static_cast<int>(2.0f * ui_scale + 0.5f)));
+            draw_text_callout_leader(pen, leader_box, *mark.callout_tail, mark.size, ink, opacity, ui_scale);
         }
         if (mark.text.empty()) {
             if (mark.callout_tail) {

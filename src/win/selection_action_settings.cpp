@@ -427,7 +427,7 @@ bool edit_selection_actions(HWND owner, Preferences& prefs) {
     state.dpi = monitor_dpi(anchor);
     const auto u = [&](int v) { return dip(v, state.dpi); };
 
-    const int client_w = u(420);
+    const int client_w = u(440);
     const int client_h = u(454);
     RECT window_rc{0, 0, client_w, client_h};
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
