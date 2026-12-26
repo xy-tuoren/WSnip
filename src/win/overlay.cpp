@@ -2131,14 +2131,15 @@ void Overlay::resize_text_editor() {
     if (!content.empty() && (content.back() == L'\n' || content.back() == L'\r')) {
         desired_h += font_px + dip(4, dpi());
     }
-    RECT cur{};
-    GetWindowRect(editor_, &cur);
-    MapWindowPoints(nullptr, hwnd_, reinterpret_cast<LPPOINT>(&cur), 2);
+    RECT cur_raw{};
+    GetWindowRect(editor_, &cur_raw);
+    MapWindowPoints(nullptr, hwnd_, reinterpret_cast<LPPOINT>(&cur_raw), 2);
+    const Rect cur = rect(cur_raw);
     const int max_w = std::max(dip(120, dpi()), bounds.right - cur.left);
     const int max_h = std::max(font_px + dip(14, dpi()), bounds.bottom - cur.top);
     const int final_w = std::clamp(desired_w, dip(120, dpi()), std::min(dip(560, dpi()), max_w));
     const int final_h = std::clamp(desired_h, font_px + dip(14, dpi()), std::min(dip(320, dpi()), max_h));
-    if (final_w != (cur.right - cur.left) || final_h != (cur.bottom - cur.top)) {
+    if (final_w != cur.width() || final_h != cur.height()) {
         SetWindowPos(editor_, nullptr, 0, 0, final_w, final_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
