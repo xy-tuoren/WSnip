@@ -181,6 +181,64 @@ void shelf_copy_and_numeric_selections() {
     check(single_line_for_copy(L"A  B\\nC") == L"A  B\\nC", "Keep internal spaces and literal \\n");
     check(single_line_for_copy(L"  \r\n\t ").empty(), "Whitespace-only collapses to empty");
 }
+
+void placement_compact_and_terminal_trim() {
+    // Max selection length raised to 16,000 characters (matching MSnip v1.5.4).
+    check(is_valid_bubble_selection(std::wstring(16000, L'a')), "Accept 16,000-char selection");
+    check(!is_valid_bubble_selection(std::wstring(16001, L'a')), "Reject >16,000-char selection");
+
+    // Terminal grid trailing-space trim preserves indentation and line breaks.
+    check(trim_terminal_selection_lines(L"  echo hi     \r\n    next line\t  \nlast   ") ==
+              L"  echo hi\r\n    next line\nlast",
+          "Trim trailing spaces/tabs per line while preserving indent & CRLF/LF");
+    check(trim_terminal_selection_lines(L"   \n  foo  ") == L"\n  foo",
+          "Whitespace-only terminal line trims to empty without losing newline");
+
+    // Above / Below placement with top/bottom clamping and negative virtual-desktop coordinates.
+    const Rect work{0, 0, 1920, 1040};
+    const auto above = selection_bubble_bar_frame({500, 300}, work, {160, 32}, 10, 12, 8, SelectionBubblePosition::Above);
+    check(above == Rect{420, 258, 580, 290}, "Place bar above cursor by default");
+    const auto below = selection_bubble_bar_frame({500, 300}, work, {160, 32}, 10, 12, 8, SelectionBubblePosition::Below);
+    check(below == Rect{420, 312, 580, 344}, "Place bar below cursor when Below is configured");
+    const auto flipped_from_top = selection_bubble_bar_frame({500, 16}, work, {160, 32}, 10, 12, 8, SelectionBubblePosition::Above);
+    check(flipped_from_top.top == 28, "Flip Above bar below cursor near top work-area edge");
+    const auto flipped_from_bottom = selection_bubble_bar_frame({500, 1020}, work, {160, 32}, 10, 12, 8, SelectionBubblePosition::Below);
+    check(flipped_from_bottom.bottom == 1010, "Flip Below bar above cursor near bottom work-area edge");
+    const auto neg = selection_bubble_bar_frame({-1915, -300}, {-1920, -1080, 0, 0}, {160, 32}, 10, 12, 8, SelectionBubblePosition::Above);
+    check(neg.left == -1912 && neg.right == -1752, "Clamp bar inside negative-coordinate monitor");
+
+    // Compact icon centered inside full bar & expanded outward around primary center.
+    const auto compact = selection_bubble_compact_frame(above, {26, 26});
+    check(compact == Rect{487, 261, 513, 287}, "Compact icon centers inside full bar rect");
+    const auto expanded = selection_bubble_expanded_frame(compact, {160, 32}, 80, work, 8);
+    check(expanded == above, "Expanded bar aligns primary center directly over compact icon");
+
+    // Centered expansion order keeps primary action anchored in middle.
+    const std::vector<SelectionResolvedAction> three{
+        {ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0, {}},
+        {ResolvedActionKind::Standard, SelectionActionKind::Search, {}, 0, {}},
+        {ResolvedActionKind::Standard, SelectionActionKind::Pin, {}, 0, {}},
+    };
+    const auto ordered3 = centered_selection_expansion_order(three, false);
+    check(ordered3.primary_index == 1 && ordered3.actions[1].standard == SelectionActionKind::Translate &&
+              ordered3.actions[2].standard == SelectionActionKind::Search &&
+              ordered3.actions[0].standard == SelectionActionKind::Pin,
+          "3-action compact expansion keeps primary in center and spreads secondary outward");
+
+    // Even count with Copy as secondary respects expanding_left direction.
+    const std::vector<SelectionResolvedAction> two_copy{
+        {ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0, {}},
+        {ResolvedActionKind::Standard, SelectionActionKind::Copy, {}, 0, {}},
+    };
+    const auto right2 = centered_selection_expansion_order(two_copy, false);
+    const auto left2 = centered_selection_expansion_order(two_copy, true);
+    check(right2.primary_index == 0 && right2.actions[0].standard == SelectionActionKind::Translate &&
+              right2.actions[1].standard == SelectionActionKind::Copy,
+          "2-action expansion right keeps Copy on right side");
+    check(left2.primary_index == 1 && left2.actions[1].standard == SelectionActionKind::Translate &&
+              left2.actions[0].standard == SelectionActionKind::Copy,
+          "2-action expansion left puts Copy on left side when near right edge");
+}
 } // namespace
 
 int main() {
@@ -189,6 +247,7 @@ int main() {
         urls_and_search();
         paths_colors_and_resolution();
         shelf_copy_and_numeric_selections();
+        placement_compact_and_terminal_trim();
         std::puts("Selection action bar core tests passed");
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

@@ -37,6 +37,7 @@ add_library(wsnip_core STATIC
     src/core/collage.cpp
     src/core/color_text.cpp
     src/core/document.cpp
+    src/core/external_copy_guard.cpp
     src/core/formula.cpp
     src/core/hdr_tone_map.cpp
     src/core/hotkey_double_tap.cpp

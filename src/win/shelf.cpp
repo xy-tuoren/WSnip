@@ -966,6 +966,19 @@ void Shelf::close() {
     closing_ = true;
     hovered_card_ = -1;
     ShowWindow(window_, SW_HIDE);
+    // Start tearing down thumbnail and D2D resources as soon as hiding begins.
+    if (list_) {
+        ListView_DeleteAllItems(list_);
+        ListView_SetImageList(list_, nullptr, LVSIL_NORMAL);
+    }
+    if (images_) {
+        ImageList_Destroy(images_);
+        images_ = nullptr;
+    }
+    items_.clear();
+    selection_order_.clear();
+    round_stroke_.Reset();
+    button_target_.Reset();
     if (!interacting_) PostMessageW(host_, shelf_closed, 0, reinterpret_cast<LPARAM>(window_));
 }
 

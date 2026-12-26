@@ -3,10 +3,13 @@
 #include "win/image_io.hpp"
 
 #include <memory>
+#include <string>
+#include <string_view>
 
 namespace wsnip::win {
 
-HRESULT make_image_clipboard_data(std::shared_ptr<const Image> image, ComPtr<IDataObject>& object);
+HRESULT make_image_clipboard_data(std::shared_ptr<const Image> image, ComPtr<IDataObject>& object,
+                                  std::wstring_view filename_template = {});
 
 class CaptureClipboard {
 public:
@@ -20,6 +23,7 @@ public:
     std::shared_ptr<const Image> snapshot(HWND owner, uint64_t ticket) const;
     bool message(UINT message, WPARAM parameter, LPARAM value);
     void set_adaptive(bool enabled);
+    void set_filename_template(std::wstring pattern);
     void close(HWND owner);
 
 private:
@@ -55,6 +59,7 @@ private:
     bool forced_path_{};
     bool refresh_posted_{};
     bool requested_path_{};
+    std::wstring filename_template_;
 };
 
 } // namespace wsnip::win

@@ -87,6 +87,8 @@ struct Preferences {
     bool selection_bubble{};
     std::vector<SelectionActionKind> selection_actions{default_selection_actions()};
     SelectionSearchEngine selection_search_engine{SelectionSearchEngine::Bing};
+    SelectionBubblePosition selection_bubble_position{SelectionBubblePosition::Above};
+    bool selection_bubble_compact{};
     ShelfTrigger shelf_trigger{ShelfTrigger::Manual};
     bool shelf_includes_recent{true};
     int delay_seconds{3};

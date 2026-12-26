@@ -293,8 +293,31 @@ void verify(HWND host) {
             "Explicit path copy works outside a terminal even when adaptation is off");
     const auto explicit_path = std::filesystem::path(clipboard_text(host));
     require(std::filesystem::exists(explicit_path), "Explicit path copy renders the file on demand");
+
+    // Verify filename template applies to both Explorer FILEDESCRIPTORW and terminal paste (with quoting on spaces).
+    clipboard.set_filename_template(L"My Shot {w}x{h}");
+    require(clipboard.copy(host, source, nullptr, CaptureClipboard::Copy::WithPath) && has_path(),
+            "Copy with custom spaced filename template");
+    {
+        const auto desc_fmt = RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW);
+        require(OpenClipboard(host) != FALSE, "Open clipboard to inspect FILEDESCRIPTORW");
+        const auto handle = GetClipboardData(desc_fmt);
+        const auto* group = handle ? static_cast<const FILEGROUPDESCRIPTORW*>(GlobalLock(handle)) : nullptr;
+        const std::wstring desc_name = (group && group->cItems == 1) ? std::wstring(group->fgd[0].cFileName) : std::wstring{};
+        if (group) GlobalUnlock(handle);
+        CloseClipboard();
+        require(desc_name == L"My Shot 47x32.png", "Explorer FILEDESCRIPTORW uses configured filename template");
+    }
+    const auto quoted_text = clipboard_text(host);
+    require(quoted_text.size() >= 4 && quoted_text.front() == L'"' && quoted_text.back() == L'"',
+            "Terminal path with spaces in filename template is double-quoted");
+    const auto templated_path = std::filesystem::path(quoted_text.substr(1, quoted_text.size() - 2));
+    require(templated_path.filename() == L"My Shot 47x32.png" && std::filesystem::exists(templated_path),
+            "Materialized terminal PNG matches configured filename template");
+    clipboard.set_filename_template({});
+
     clipboard.close(host);
-    require(!has_path() && IsClipboardFormatAvailable(CF_DIBV5) && !std::filesystem::exists(explicit_path),
+    require(!has_path() && IsClipboardFormatAvailable(CF_DIBV5) && !std::filesystem::exists(templated_path),
             "Exit preserves the image and clears the ephemeral path");
 
     // A host without a clipboard listener writes eager formats. A receipt

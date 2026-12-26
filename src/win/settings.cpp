@@ -852,6 +852,7 @@ void Settings::command(int id, WORD notice, HWND control) {
             }
         } else if (id == FilenameTemplateId) {
             if (!edit_filename_template(hwnd_, prefs_)) return;
+            PostMessageW(host_, clipboard_preference_changed, 0, 0);
         } else if (id == BrowseId) {
             auto path = choose_folder(hwnd_, prefs_.folder, prefs_.chinese());
             if (path.empty()) return;

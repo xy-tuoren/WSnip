@@ -74,6 +74,8 @@ void file_round_trip() {
                                 wsnip::SelectionActionKind::Copy, wsnip::SelectionActionKind::Shelf,
                                 wsnip::SelectionActionKind::Search, wsnip::SelectionActionKind::Pin};
     source.selection_search_engine = wsnip::SelectionSearchEngine::Google;
+    source.selection_bubble_position = wsnip::SelectionBubblePosition::Below;
+    source.selection_bubble_compact = true;
     source.shelf_includes_recent = false;
     source.recording_cursor = false;
     source.recording_audio_tracks = RecordingAudioTrackMode::SeparateTracks;
@@ -123,6 +125,7 @@ void file_round_trip() {
         target.auto_snap_mode == AutoSnapMode::WindowsOnly && !target.show_tray_icon &&
         target.surface_style == SurfaceStyle::Glass && !target.has_seen_quick_tips &&
         target.selection_actions == source.selection_actions && target.selection_search_engine == wsnip::SelectionSearchEngine::Google &&
+        target.selection_bubble_position == wsnip::SelectionBubblePosition::Below && target.selection_bubble_compact &&
         !target.shelf_includes_recent &&
         target.recording_audio_tracks == RecordingAudioTrackMode::SeparateTracks && target.preferred_speech_voice.empty() &&
         target.translate_window_position == TranslateWindowPosition::FixedPosition &&
@@ -145,7 +148,7 @@ void file_round_trip() {
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
     for (const auto* field : {"surfaceStyle", "autoSnapMode", "showTrayIcon", "translateWindowPosition",
-                              "selectionActions", "selectionSearchEngine", "shelfIncludesRecent", "recordingAudioTracks",
+                              "selectionActions", "selectionSearchEngine", "selectionBubblePosition", "selectionBubbleCompact", "shelfIncludesRecent", "recordingAudioTracks",
                               "watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent", "pinGlowPercent",
                               "captureHistoryLimit", "notificationTenths", "ocrAutoLines", "ocrAutoCharacters", "ocrAutoTable",
                               "ocrAutoLargeRegion", "formulaWrap", "screenshotTranslationReview", "mergeTranslationLineBreaks", "translationTarget"}) {
@@ -173,6 +176,7 @@ void file_round_trip() {
         fresh.auto_snap_mode == AutoSnapMode::WindowsAndControls && fresh.show_tray_icon &&
         fresh.surface_style == SurfaceStyle::Classic &&
         fresh.selection_actions == wsnip::default_selection_actions() && fresh.selection_search_engine == wsnip::SelectionSearchEngine::Bing &&
+        fresh.selection_bubble_position == wsnip::SelectionBubblePosition::Above && !fresh.selection_bubble_compact &&
         fresh.shelf_includes_recent &&
         fresh.recording_audio_tracks == RecordingAudioTrackMode::Mixed &&
         fresh.translate_window_position == TranslateWindowPosition::FollowCursor &&

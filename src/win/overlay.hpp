@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/backdrop_beautifier.hpp"
+#include "core/external_copy_guard.hpp"
 #include "core/pixel_caliper.hpp"
 #include "core/snap_glide.hpp"
 #include "core/visual_snap.hpp"
@@ -100,6 +101,9 @@ private:
 
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK dispatch_edit(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    static LRESULT CALLBACK copy_guard_keyboard_hook(int, WPARAM, LPARAM);
+    void install_copy_guard();
+    void remove_copy_guard();
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     void paint();
     void paint_tip(Painter& pen, Point cursor);
@@ -350,6 +354,10 @@ private:
     std::wstring window_status_;
     std::optional<IsolatedWindow> window_capture_;
     std::jthread window_worker_;
+    ExternalCopyGuard copy_guard_;
+    HHOOK copy_guard_hook_{};
+    bool last_c_injected_{};
+    ULONGLONG last_c_event_ms_{};
 };
 
 } // namespace wsnip::win

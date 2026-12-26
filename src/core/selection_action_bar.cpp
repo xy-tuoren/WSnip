@@ -957,7 +957,7 @@ std::wstring_view smart_inline_joiner(std::wstring_view left, std::wstring_view 
 
 bool is_valid_bubble_selection(std::wstring_view raw) {
     const auto trimmed = trim_unicode_ws(raw);
-    if (trimmed.empty() || trimmed.size() > 4000) return false;
+    if (trimmed.empty() || trimmed.size() > 16000) return false;
     if ((trimmed.starts_with(L"~/") || trimmed.starts_with(L"~\\")) && trimmed.size() >= 3) return true;
     for (size_t i = 0; i < trimmed.size(); ++i) {
         uint32_t cp = static_cast<uint32_t>(trimmed[i]);
@@ -1041,6 +1041,112 @@ std::wstring single_line_for_copy(std::wstring_view raw) {
         previous = line;
     }
     return result;
+}
+
+std::wstring trim_terminal_selection_lines(std::wstring_view raw) {
+    if (raw.empty()) return {};
+    std::wstring out;
+    out.reserve(raw.size());
+    size_t i = 0;
+    while (i < raw.size()) {
+        size_t line_end = i;
+        while (line_end < raw.size() && raw[line_end] != L'\n' && raw[line_end] != L'\r') ++line_end;
+        size_t trimmed_end = line_end;
+        while (trimmed_end > i && (raw[trimmed_end - 1] == L' ' || raw[trimmed_end - 1] == L'\t')) --trimmed_end;
+        out.append(raw.substr(i, trimmed_end - i));
+        if (line_end < raw.size()) {
+            out.push_back(raw[line_end]);
+            i = line_end + 1;
+        } else {
+            break;
+        }
+    }
+    return out;
+}
+
+SelectionBubbleCenteredOrder centered_selection_expansion_order(std::span<const SelectionResolvedAction> actions,
+                                                                bool expanding_left) {
+    const size_t count = actions.size();
+    if (count <= 1) {
+        return {std::vector<SelectionResolvedAction>(actions.begin(), actions.end()), 0};
+    }
+    std::optional<size_t> copy_idx;
+    if (count % 2 == 0) {
+        for (size_t i = 0; i < count; ++i) {
+            if (actions[i].kind == ResolvedActionKind::Standard && actions[i].standard == SelectionActionKind::Copy) {
+                copy_idx = i;
+                break;
+            }
+        }
+    }
+    const bool mirrored = (copy_idx && *copy_idx == 0) || (count == 2 && copy_idx && *copy_idx == 1 && expanding_left);
+    const size_t left_count = mirrored ? count / 2 : (count - 1) / 2;
+    std::vector<SelectionResolvedAction> out;
+    out.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        const ptrdiff_t offset = mirrored
+            ? static_cast<ptrdiff_t>(left_count) - static_cast<ptrdiff_t>(i)
+            : static_cast<ptrdiff_t>(i) - static_cast<ptrdiff_t>(left_count);
+        const size_t source_idx = offset > 0 ? static_cast<size_t>(offset * 2 - 1) : static_cast<size_t>(-offset * 2);
+        out.push_back(actions[source_idx]);
+    }
+    if (copy_idx && count > 2 && (*copy_idx % 2 == 1)) {
+        const size_t distance = (*copy_idx + 1) / 2;
+        if (left_count >= distance && left_count + distance < count) {
+            std::swap(out[left_count - distance], out[left_count + distance]);
+        }
+    }
+    return {std::move(out), left_count};
+}
+
+Rect selection_bubble_bar_frame(Point anchor, Rect work, Point size, int gap_above, int gap_below, int margin,
+                                SelectionBubblePosition position) {
+    if (work.empty() || size.x <= 0 || size.y <= 0) return {};
+    const int width = std::min(size.x, work.width());
+    const int height = std::min(size.y, work.height());
+    const int inset_x = std::min(margin, std::max(0, (work.width() - width) / 2));
+    const int inset_y = std::min(margin, std::max(0, (work.height() - height) / 2));
+    const Rect avail{work.left + inset_x, work.top + inset_y, work.right - inset_x, work.bottom - inset_y};
+
+    const int above_top = anchor.y - gap_above - height;
+    const int below_top = anchor.y + gap_below;
+    int top = position == SelectionBubblePosition::Below
+        ? ((below_top + height <= avail.bottom) ? below_top : above_top)
+        : ((above_top >= avail.top) ? above_top : below_top);
+    const int left = std::clamp(anchor.x - width / 2, avail.left, std::max(avail.left, avail.right - width));
+    top = std::clamp(top, avail.top, std::max(avail.top, avail.bottom - height));
+    return {left, top, left + width, top + height};
+}
+
+Rect selection_bubble_compact_frame(Rect bar_frame, Point compact_size) {
+    if (bar_frame.empty() || compact_size.x <= 0 || compact_size.y <= 0) return {};
+    const int left = bar_frame.left + (bar_frame.width() - compact_size.x) / 2;
+    const int top = bar_frame.top + (bar_frame.height() - compact_size.y) / 2;
+    return {left, top, left + compact_size.x, top + compact_size.y};
+}
+
+bool selection_bubble_expands_left(Rect bar_frame, Point anchor, Rect work, int edge_margin) {
+    if (bar_frame.empty() || work.empty()) return false;
+    if (bar_frame.right + edge_margin > work.right) return true;
+    if (bar_frame.left - edge_margin < work.left) return false;
+    const int bar_mid_x2 = bar_frame.left + bar_frame.right;
+    const int work_mid_x2 = work.left + work.right;
+    return bar_frame.right < anchor.x || (bar_frame.left <= anchor.x && bar_mid_x2 > work_mid_x2);
+}
+
+Rect selection_bubble_expanded_frame(Rect compact_frame, Point full_size, int primary_center_x, Rect work, int margin) {
+    if (compact_frame.empty() || work.empty() || full_size.x <= 0 || full_size.y <= 0) return {};
+    const int width = std::min(full_size.x, work.width());
+    const int height = std::min(full_size.y, work.height());
+    const int inset_x = std::min(margin, std::max(0, (work.width() - width) / 2));
+    const int inset_y = std::min(margin, std::max(0, (work.height() - height) / 2));
+    const Rect avail{work.left + inset_x, work.top + inset_y, work.right - inset_x, work.bottom - inset_y};
+
+    const int compact_cx = compact_frame.left + compact_frame.width() / 2;
+    const int compact_cy = compact_frame.top + compact_frame.height() / 2;
+    const int left = std::clamp(compact_cx - primary_center_x, avail.left, std::max(avail.left, avail.right - width));
+    const int top = std::clamp(compact_cy - height / 2, avail.top, std::max(avail.top, avail.bottom - height));
+    return {left, top, left + width, top + height};
 }
 
 } // namespace wsnip

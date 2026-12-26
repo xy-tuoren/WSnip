@@ -159,7 +159,10 @@ void QuickPreview::place() {
 void QuickPreview::close() {
     if (media_) media_->stop.request_stop();
     media_.reset();
-    if (window_) DestroyWindow(window_);
+    if (window_) {
+        KillTimer(window_, dismiss_timer);
+        DestroyWindow(window_);
+    }
     item_ = {};
     thumbnail_ = {};
     bitmap_.Reset();
@@ -167,6 +170,7 @@ void QuickPreview::close() {
     graphics_ = {};
     hovered_ = nullptr;
     drag_start_.reset();
+    dragging_ = false;
     deadline_ = 0;
 }
 
@@ -402,12 +406,12 @@ LRESULT CALLBACK QuickPreview::button_proc(HWND window, UINT msg, WPARAM wp, LPA
     const bool thumb = GetDlgCtrlID(window) == static_cast<int>(Action::Copy);
     switch (msg) {
     case WM_MOUSEMOVE:
+        self.pause();
         if (self.hovered_ != window) {
             if (self.hovered_) InvalidateRect(self.hovered_, nullptr, FALSE);
             self.hovered_ = window;
             InvalidateRect(window, nullptr, FALSE);
             track_leave(window);
-            self.pause();
         }
         if (thumb && self.drag_start_) {
             const auto cursor = screen_cursor();

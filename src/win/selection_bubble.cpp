@@ -1,9 +1,11 @@
 #include "win/selection_bubble.hpp"
 
+#include "win/clipboard_target.hpp"
 #include "win/result_window_frame.hpp"
 #include "win/screen.hpp"
 #include "win/selection_action_settings.hpp"
 #include "win/selection_view.hpp"
+#include "win/translation_clipboard.hpp"
 #include "win/translation_selection.hpp"
 #include "win/ui_theme.hpp"
 
@@ -121,6 +123,41 @@ std::optional<SelectionPathProbe> probe_windows_fs_path(std::wstring_view candid
 std::wstring truncate_preview(std::wstring_view text, size_t max_chars) {
     if (text.size() <= max_chars) return std::wstring(text);
     return std::wstring(text.substr(0, max_chars)) + L"…";
+}
+
+// Passively observe terminal copy-on-select (e.g. Windows Terminal copyOnSelect, PuTTY, mintty, Kitty)
+// without ever synthesizing Ctrl+C or WM_COPY into a terminal window.
+std::wstring passive_terminal_clipboard_text(HWND source, DWORD down_seq, std::stop_token stop) {
+    if (!source || !down_seq) return {};
+    DWORD pid{};
+    GetWindowThreadProcessId(source, &pid);
+    if (!allows_external_text(pid)) return {};
+    const ULONGLONG deadline = GetTickCount64() + 120;
+    while (!stop.stop_requested() && GetClipboardSequenceNumber() == down_seq && GetTickCount64() < deadline) {
+        Sleep(20);
+    }
+    if (stop.stop_requested() || GetClipboardSequenceNumber() == down_seq || GetForegroundWindow() != source) return {};
+    const std::unique_lock serial(translation_clipboard_mutex(), std::try_to_lock);
+    if (!serial.owns_lock()) return {};
+    const std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)> owner{
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr),
+        DestroyWindow};
+    if (!owner) return {};
+    OpenedClipboard lock(owner.get());
+    if (!lock.open || !IsClipboardFormatAvailable(CF_UNICODETEXT)) return {};
+    const auto data = GetClipboardData(CF_UNICODETEXT);
+    if (!data) return {};
+    constexpr size_t max_chars = 16000;
+    const auto capacity = std::min<size_t>(GlobalSize(data) / sizeof(wchar_t), max_chars + 1);
+    if (!capacity) return {};
+    const auto* text = static_cast<const wchar_t*>(GlobalLock(data));
+    if (!text) return {};
+    struct Unlock { HGLOBAL h; ~Unlock() { GlobalUnlock(h); } } unlock{data};
+    const auto end = std::find(text, text + capacity, L'\0');
+    if (end == text + capacity) return {};
+    const std::wstring_view raw(text, static_cast<size_t>(end - text));
+    if (raw.empty() || raw.size() > max_chars) return {};
+    return trim_terminal_selection_lines(raw);
 }
 
 void draw_selection_action_icon(Painter& pen, const SelectionResolvedAction& action, Point center, int dpi,
@@ -443,13 +480,14 @@ void SelectionBubble::pointer(WPARAM event, LPARAM coordinates, bool suppressed)
             return;
         }
         RECT bounds{};
-        if (root && GetWindowRect(root, &bounds)) down_ = Gesture{root, position, position, bounds, GetTickCount64()};
+        if (root && GetWindowRect(root, &bounds))
+            down_ = Gesture{root, position, position, bounds, GetTickCount64(), GetClipboardSequenceNumber()};
         return;
     }
     const auto down = std::exchange(down_, std::nullopt);
     RECT bounds{};
     if (!down || down->window != root || !focus_for(root) || !GetWindowRect(root, &bounds) ||
-        !EqualRect(&bounds, &down->bounds) || modifier_suppressed()) {
+        !EqualRect(&bounds, &down->bounds) || modifier_suppressed() || GetTickCount64() - down->time > 20000) {
         click_.reset();
         click_count_ = 0;
         return;
@@ -478,7 +516,7 @@ void SelectionBubble::pointer(WPARAM event, LPARAM coordinates, bool suppressed)
         click_count_ = 1;
         return;
     }
-    queued_ = Gesture{root, position, down->position, bounds, down->time};
+    queued_ = Gesture{root, position, down->position, bounds, down->time, down->clipboard_seq};
     if (!SetTimer(host_, selection_bubble_probe_timer, 65, nullptr)) queued_.reset();
 }
 
@@ -491,6 +529,10 @@ void SelectionBubble::probe(bool suppressed) {
     source_ = gesture->window;
     focus_ = focus;
     anchor_ = {gesture->position.x, gesture->position.y};
+    DWORD source_pid{};
+    GetWindowThreadProcessId(source_, &source_pid);
+    const bool is_terminal = clipboard_target(source_, source_pid) == ClipboardTarget::Terminal;
+    const DWORD down_clipboard_seq = gesture->clipboard_seq;
     const int radius = dip(16, monitor_dpi(anchor_));
     const RECT required_area{
         std::min(gesture->start.x, gesture->position.x) - radius,
@@ -500,10 +542,17 @@ void SelectionBubble::probe(bool suppressed) {
     };
     disregard_result_ = false;
     result_path_.reset();
-    worker_ = std::jthread([this, host = host_, source = source_, required_area](std::stop_token stop) {
+    worker_ = std::jthread([this, host = host_, source = source_, required_area, is_terminal, down_clipboard_seq](std::stop_token stop) {
         try {
             if (!stop.stop_requested()) {
                 result_ = selected_text(source, &required_area);
+                if (is_terminal) {
+                    if (!result_.empty()) {
+                        result_ = trim_terminal_selection_lines(result_);
+                    } else if (!stop.stop_requested()) {
+                        result_ = passive_terminal_clipboard_text(source, down_clipboard_seq, stop);
+                    }
+                }
                 if (!result_.empty() && !stop.stop_requested()) {
                     result_path_ = revalidate_local_path(result_, source);
                 }
@@ -530,7 +579,30 @@ void SelectionBubble::finish(bool suppressed, const Preferences& prefs) {
         return;
     }
     pending_ = std::move(text);
-    actions_ = expand_selection_bar_slots(resolved);
+    position_ = prefs.selection_bubble_position;
+    compact_preference_ = prefs.selection_bubble_compact;
+    primary_slot_index_ = 0;
+    dpi_ = monitor_dpi(anchor_);
+    if (compact_preference_ && resolved.size() > 1) {
+        // Compute provisional bar placement to determine preferred expansion direction near screen edges.
+        actions_ = expand_selection_bar_slots(resolved);
+        const auto provisional = layout_bar(dpi_);
+        const auto work = work_area(anchor_);
+        const bool exp_left = selection_bubble_expands_left(provisional.frame, anchor_, work, dip(32, dpi_));
+        const auto centered = centered_selection_expansion_order(resolved, exp_left);
+        actions_ = expand_selection_bar_slots(centered.actions);
+        size_t shifted_primary = centered.primary_index;
+        for (size_t i = 0; i < centered.primary_index && i < centered.actions.size(); ++i) {
+            if (centered.actions[i].kind == ResolvedActionKind::Standard &&
+                centered.actions[i].standard == SelectionActionKind::Copy) {
+                ++shifted_primary;
+                break;
+            }
+        }
+        primary_slot_index_ = std::min(shifted_primary, actions_.size() - 1);
+    } else {
+        actions_ = expand_selection_bar_slots(resolved);
+    }
     show(prefs);
 }
 
@@ -570,6 +642,11 @@ void SelectionBubble::dismiss() {
     slot_buttons_.clear();
     actions_.clear();
     divider_xs_.clear();
+    full_slots_.clear();
+    collapsed_ = false;
+    primary_slot_index_ = 0;
+    compact_frame_ = {};
+    expanded_frame_ = {};
     renderer_.Reset();
     graphics_ = {};
     std::wstring{}.swap(pending_);
@@ -589,7 +666,12 @@ SelectionBubble::SlotGeometry SelectionBubble::layout_bar(int dpi) const {
     if (work.empty() || dpi <= 0 || actions_.empty()) return geom;
 
     if (single_circle_mode()) {
-        geom.frame = selection_bubble_frame(anchor_, work, dpi);
+        if (position_ == SelectionBubblePosition::Above) {
+            geom.frame = selection_bubble_frame(anchor_, work, dpi);
+        } else {
+            const int sz = dip(24, dpi);
+            geom.frame = selection_bubble_bar_frame(anchor_, work, {sz, sz}, dip(10, dpi), dip(12, dpi), dip(8, dpi), position_);
+        }
         geom.total_width = geom.frame.width();
         geom.total_height = geom.frame.height();
         geom.slots.push_back({0, 0, geom.total_width, geom.total_height});
@@ -624,17 +706,8 @@ SelectionBubble::SlotGeometry SelectionBubble::layout_bar(int dpi) const {
     geom.total_width = std::min(x, work.width());
     geom.total_height = std::min(u_h, work.height());
 
-    const int gap = dip(8, dpi);
-    const int inset_x = std::min(gap, std::max(0, (work.width() - geom.total_width) / 2));
-    const int inset_y = std::min(gap, std::max(0, (work.height() - geom.total_height) / 2));
-    const Rect avail{work.left + inset_x, work.top + inset_y, work.right - inset_x, work.bottom - inset_y};
-
-    int left = anchor_.x - geom.total_width / 2;
-    int top = anchor_.y - dip(10, dpi) - geom.total_height;
-    if (top < avail.top) top = anchor_.y + dip(12, dpi);
-    left = std::clamp(left, avail.left, std::max(avail.left, avail.right - geom.total_width));
-    top = std::clamp(top, avail.top, std::max(avail.top, avail.bottom - geom.total_height));
-    geom.frame = {left, top, left + geom.total_width, top + geom.total_height};
+    geom.frame = selection_bubble_bar_frame(anchor_, work, {geom.total_width, geom.total_height},
+                                            dip(10, dpi), dip(12, dpi), dip(8, dpi), position_);
     return geom;
 }
 
@@ -643,9 +716,27 @@ void SelectionBubble::show(const Preferences& prefs) {
     appearance_ = prefs.appearance;
     surface_style_ = prefs.surface_style;
     search_engine_ = prefs.selection_search_engine;
+    position_ = prefs.selection_bubble_position;
+    compact_preference_ = prefs.selection_bubble_compact;
     dpi_ = monitor_dpi(anchor_);
     const auto geom = layout_bar(dpi_);
     if (geom.frame.empty() || !graphics_.open()) { dismiss(); return; }
+
+    full_slots_ = geom.slots;
+    collapsed_ = compact_preference_ && actions_.size() > 1;
+    Rect initial_frame = geom.frame;
+    if (collapsed_) {
+        const int compact_sz = dip(26, dpi_);
+        compact_frame_ = selection_bubble_compact_frame(geom.frame, {compact_sz, compact_sz});
+        const Rect& primary_rc = geom.slots[std::min(primary_slot_index_, geom.slots.size() - 1)];
+        const int primary_cx = (primary_rc.left + primary_rc.right) / 2;
+        expanded_frame_ = selection_bubble_expanded_frame(compact_frame_, {geom.total_width, geom.total_height},
+                                                          primary_cx, work_area(anchor_), dip(8, dpi_));
+        initial_frame = compact_frame_;
+    } else {
+        compact_frame_ = {};
+        expanded_frame_ = geom.frame;
+    }
 
     const auto instance = GetModuleHandleW(nullptr);
     WNDCLASSW type{};
@@ -656,15 +747,15 @@ void SelectionBubble::show(const Preferences& prefs) {
     if (!RegisterClassW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) { dismiss(); return; }
 
     if (!CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, type.lpszClassName, L"WSnip",
-                         WS_POPUP | WS_CLIPCHILDREN, geom.frame.left, geom.frame.top, geom.frame.width(), geom.frame.height(),
-                         host_, nullptr, instance, this)) {
+                         WS_POPUP | WS_CLIPCHILDREN, initial_frame.left, initial_frame.top,
+                         initial_frame.width(), initial_frame.height(), host_, nullptr, instance, this)) {
         dismiss();
         return;
     }
 
     divider_xs_ = geom.divider_xs;
-    if (single_circle_mode()) {
-        if (!apply_round_region(window_, geom.frame.width())) { dismiss(); return; }
+    if (single_circle_mode() || collapsed_) {
+        if (!apply_round_region(window_, initial_frame.width())) { dismiss(); return; }
     } else {
         apply_window_chrome(window_, appearance_, surface_style_, SurfaceRole::FloatingPanel, true);
     }
@@ -682,10 +773,12 @@ void SelectionBubble::show(const Preferences& prefs) {
     for (size_t i = 0; i < actions_.size(); ++i) {
         const auto& action = actions_[i];
         const auto title = resolved_action_title(action, chinese_);
-        const Rect& r = geom.slots[i];
+        const bool is_compact_primary = collapsed_ && i == primary_slot_index_;
+        const Rect r = is_compact_primary ? Rect{0, 0, initial_frame.width(), initial_frame.height()} : geom.slots[i];
+        const DWORD vis = (!collapsed_ || is_compact_primary) ? WS_VISIBLE : 0;
         const UINT id = (single_circle_mode() && !action.is_context_injected() && action.standard == SelectionActionKind::Translate)
             ? Translate : (FirstSlot + static_cast<UINT>(i));
-        const auto btn = CreateWindowW(L"BUTTON", title.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        const auto btn = CreateWindowW(L"BUTTON", title.c_str(), WS_CHILD | vis | WS_TABSTOP | BS_OWNERDRAW,
                                        r.left, r.top, r.width(), r.height(), window_,
                                        reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
         if (!btn || !SetWindowSubclass(btn, button_message, 1, reinterpret_cast<DWORD_PTR>(this))) {
@@ -726,12 +819,30 @@ void SelectionBubble::show(const Preferences& prefs) {
     ShowWindow(window_, SW_SHOWNOACTIVATE);
 }
 
+void SelectionBubble::expand_from_compact() {
+    if (!collapsed_ || !window_ || full_slots_.size() != slot_buttons_.size()) return;
+    collapsed_ = false;
+    SetWindowRgn(window_, nullptr, FALSE);
+    apply_window_chrome(window_, appearance_, surface_style_, SurfaceRole::FloatingPanel, true);
+    SetWindowPos(window_, HWND_TOPMOST, expanded_frame_.left, expanded_frame_.top,
+                 expanded_frame_.width(), expanded_frame_.height(), SWP_NOACTIVATE);
+    for (size_t i = 0; i < slot_buttons_.size(); ++i) {
+        const auto& r = full_slots_[i];
+        MoveWindow(slot_buttons_[i], r.left, r.top, r.width(), r.height(), FALSE);
+        ShowWindow(slot_buttons_[i], SW_SHOWNA);
+    }
+    hovered_slot_ = static_cast<int>(primary_slot_index_);
+    RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
 void SelectionBubble::activate_keyboard_focus() {
     if (!window_ || slot_buttons_.empty()) return;
+    if (collapsed_) expand_from_compact();
     keyboard_nav_ = true;
     KillTimer(window_, hide_timer);
     SetForegroundWindow(window_);
-    SetFocus(slot_buttons_.front());
+    const size_t focus_idx = std::min(primary_slot_index_, slot_buttons_.size() - 1);
+    SetFocus(slot_buttons_[focus_idx]);
     schedule_hide(10000);
     InvalidateRect(window_, nullptr, TRUE);
 }
@@ -763,7 +874,7 @@ void SelectionBubble::paint_bar(HDC dc) {
         FillRect(dc, &client, bg);
         DeleteObject(bg);
     }
-    if (!single_circle_mode()) {
+    if (!single_circle_mode() && !collapsed_) {
         const int h = client.bottom - client.top;
         const int pad = dip(7, dpi_);
         const HBRUSH div_brush = CreateSolidBrush(to_colorref(theme.contrast ? theme.border_strong : theme.divider));
@@ -800,7 +911,7 @@ void SelectionBubble::draw_slot(const DRAWITEMSTRUCT& button) {
     const Point center{width / 2, height / 2};
     Painter pen(*renderer_.Get(), graphics_);
 
-    if (single_circle_mode()) {
+    if (single_circle_mode() || collapsed_) {
         const bool active = pressed || hovered_;
         const auto edge = focused || (active && !theme.contrast) ? theme.accent : theme.border_strong;
         auto fill = theme.card_bg;
@@ -816,8 +927,10 @@ void SelectionBubble::draw_slot(const DRAWITEMSTRUCT& button) {
         const float scale = width / 24.0f;
         const float radius = std::max(0.5f, width / 2.0f - (focused ? 2.0f : 1.0f) * scale);
         renderer_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(width / 2.0f, height / 2.0f), radius, radius), pen.brush(fill));
-        if (!actions_.empty())
-            draw_selection_action_icon(pen, actions_.front(), center, MulDiv(width, 96, 24), ink, theme);
+        if (!actions_.empty()) {
+            const size_t icon_idx = collapsed_ ? std::min(primary_slot_index_, actions_.size() - 1) : 0;
+            draw_selection_action_icon(pen, actions_[icon_idx], center, MulDiv(width, 96, 24), ink, theme);
+        }
         if (FAILED(renderer_->EndDraw())) renderer_.Reset();
         return;
     }
@@ -937,6 +1050,14 @@ void SelectionBubble::menu(POINT point, int clicked_slot) {
         primary_label = resolved_action_title(actions_[static_cast<size_t>(effective_slot)], chinese_);
     }
     AppendMenuW(menu, MF_STRING, primary_cmd, primary_label.c_str());
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, TogglePosition,
+                position_ == SelectionBubblePosition::Above
+                    ? (chinese_ ? L"改为在选区下方显示" : L"Show below selection")
+                    : (chinese_ ? L"改为在选区上方显示" : L"Show above selection"));
+    AppendMenuW(menu, MF_STRING | (compact_preference_ ? MF_CHECKED : 0), ToggleCompact,
+                chinese_ ? L"工具条折叠为小图标" : L"Collapse bar to compact icon");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, Customize, chinese_ ? L"自定义划词动作…" : L"Customize selection actions…");
     AppendMenuW(menu, MF_STRING, Settings, chinese_ ? L"划词翻译设置…" : L"Selection translation settings…");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -971,6 +1092,14 @@ LRESULT CALLBACK SelectionBubble::button_message(HWND window, UINT message, WPAR
     case WM_MOUSEMOVE: {
         const auto cursor = screen_cursor();
         if (bubble.owns(GetAncestor(WindowFromPoint({cursor.x, cursor.y}), GA_ROOT))) {
+            if (bubble.collapsed_) {
+                bubble.hovered_ = true;
+                KillTimer(bubble.window_, hide_timer);
+                bubble.expand_from_compact();
+                TRACKMOUSEEVENT event{sizeof(event), TME_LEAVE, window, 0};
+                TrackMouseEvent(&event);
+                break;
+            }
             if (bubble.hovered_slot_ != slot_index || !bubble.hovered_) {
                 TRACKMOUSEEVENT event{sizeof(event), TME_LEAVE, window, 0};
                 TrackMouseEvent(&event);
@@ -1064,25 +1193,42 @@ LRESULT CALLBACK SelectionBubble::dispatch(HWND window, UINT message, WPARAM wp,
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE:
     case WM_THEMECHANGED:
-        if (!self->single_circle_mode())
+        if (!self->single_circle_mode() && !self->collapsed_)
             apply_window_chrome(window, self->appearance_, self->surface_style_, SurfaceRole::FloatingPanel, true);
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
         break;
     case WM_DPICHANGED: {
         self->dpi_ = HIWORD(wp);
         const auto geom = self->layout_bar(self->dpi_);
-        if (geom.frame.empty() || geom.slots.size() != self->slot_buttons_.size() ||
-            !SetWindowPos(window, nullptr, geom.frame.left, geom.frame.top, geom.frame.width(), geom.frame.height(),
+        if (geom.frame.empty() || geom.slots.size() != self->slot_buttons_.size()) {
+            self->dismiss();
+            return 0;
+        }
+        self->full_slots_ = geom.slots;
+        self->divider_xs_ = geom.divider_xs;
+        Rect target = geom.frame;
+        if (self->collapsed_) {
+            const int compact_sz = dip(26, self->dpi_);
+            self->compact_frame_ = selection_bubble_compact_frame(geom.frame, {compact_sz, compact_sz});
+            const Rect& primary_rc = geom.slots[std::min(self->primary_slot_index_, geom.slots.size() - 1)];
+            self->expanded_frame_ = selection_bubble_expanded_frame(self->compact_frame_, {geom.total_width, geom.total_height},
+                                                                    (primary_rc.left + primary_rc.right) / 2,
+                                                                    work_area(self->anchor_), dip(8, self->dpi_));
+            target = self->compact_frame_;
+        } else {
+            self->expanded_frame_ = geom.frame;
+        }
+        if (!SetWindowPos(window, nullptr, target.left, target.top, target.width(), target.height(),
                           SWP_NOACTIVATE | SWP_NOZORDER)) {
             self->dismiss();
             return 0;
         }
-        self->divider_xs_ = geom.divider_xs;
         for (size_t i = 0; i < self->slot_buttons_.size(); ++i) {
-            const auto& r = geom.slots[i];
+            const Rect r = (self->collapsed_ && i == self->primary_slot_index_)
+                ? Rect{0, 0, target.width(), target.height()} : geom.slots[i];
             MoveWindow(self->slot_buttons_[i], r.left, r.top, r.width(), r.height(), TRUE);
         }
-        if (self->single_circle_mode() && !apply_round_region(window, geom.frame.width())) {
+        if ((self->single_circle_mode() || self->collapsed_) && !apply_round_region(window, target.width())) {
             self->dismiss();
             return 0;
         }

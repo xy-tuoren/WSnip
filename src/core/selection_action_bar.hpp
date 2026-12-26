@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/geometry.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -36,6 +38,11 @@ enum class SelectionSearchEngine : int {
     Google = 1,
     Baidu = 2,
     Count = 3,
+};
+
+enum class SelectionBubblePosition : int {
+    Above = 0,
+    Below = 1,
 };
 
 inline constexpr bool selection_action_is_context_only(SelectionActionKind kind) {
@@ -132,5 +139,19 @@ bool is_valid_bubble_selection(std::wstring_view raw);
 bool selection_has_multiple_lines(std::wstring_view raw);
 std::wstring append_selection_text(std::wstring_view previous, std::wstring_view addition);
 std::wstring single_line_for_copy(std::wstring_view raw);
+std::wstring trim_terminal_selection_lines(std::wstring_view raw);
+
+struct SelectionBubbleCenteredOrder {
+    std::vector<SelectionResolvedAction> actions;
+    size_t primary_index{};
+};
+
+SelectionBubbleCenteredOrder centered_selection_expansion_order(std::span<const SelectionResolvedAction> actions,
+                                                                bool expanding_left = false);
+Rect selection_bubble_bar_frame(Point anchor, Rect work, Point size, int gap_above, int gap_below, int margin,
+                                SelectionBubblePosition position);
+Rect selection_bubble_compact_frame(Rect bar_frame, Point compact_size);
+bool selection_bubble_expands_left(Rect bar_frame, Point anchor, Rect work, int edge_margin);
+Rect selection_bubble_expanded_frame(Rect compact_frame, Point full_size, int primary_center_x, Rect work, int margin);
 
 } // namespace wsnip

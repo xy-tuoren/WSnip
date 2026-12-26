@@ -20,6 +20,8 @@ constexpr int move_up_id = 102;
 constexpr int move_down_id = 103;
 constexpr int reset_id = 104;
 constexpr int engine_id = 105;
+constexpr int position_id = 106;
+constexpr int compact_id = 107;
 
 struct ActionRow {
     SelectionActionKind kind;
@@ -36,6 +38,9 @@ struct ActionDialogState {
     HWND reset{};
     HWND engine_label{};
     HWND engine{};
+    HWND position_label{};
+    HWND position{};
+    HWND compact{};
     HWND hint{};
     HWND ok{};
     HWND cancel{};
@@ -52,6 +57,8 @@ struct ActionDialogState {
     int dpi{96};
     std::vector<ActionRow> rows;
     SelectionSearchEngine chosen_engine{SelectionSearchEngine::Bing};
+    SelectionBubblePosition chosen_position{SelectionBubblePosition::Above};
+    bool chosen_compact{};
 
     ~ActionDialogState() {
         if (font) DeleteObject(font);
@@ -60,7 +67,8 @@ struct ActionDialogState {
 
     int u(int v) const { return dip(v, dpi); }
 
-    void load_from(std::span<const SelectionActionKind> enabled, SelectionSearchEngine eng) {
+    void load_from(std::span<const SelectionActionKind> enabled, SelectionSearchEngine eng,
+                   SelectionBubblePosition pos, bool compact_mode) {
         rows.clear();
         const auto ordered = full_selection_action_order(enabled);
         for (const auto kind : ordered) {
@@ -68,6 +76,8 @@ struct ActionDialogState {
             rows.push_back({kind, is_on});
         }
         chosen_engine = eng;
+        chosen_position = pos;
+        chosen_compact = compact_mode;
     }
 
     void sync_list(int select_index = -1) {
@@ -131,6 +141,11 @@ struct ActionDialogState {
         if (sel >= 0 && sel < static_cast<int>(SelectionSearchEngine::Count)) {
             prefs.selection_search_engine = static_cast<SelectionSearchEngine>(sel);
         }
+        const auto pos_sel = static_cast<int>(SendMessageW(position, CB_GETCURSEL, 0, 0));
+        if (pos_sel == 0 || pos_sel == 1) {
+            prefs.selection_bubble_position = static_cast<SelectionBubblePosition>(pos_sel);
+        }
+        prefs.selection_bubble_compact = SendMessageW(compact, BM_GETCHECK, 0, 0) == BST_CHECKED;
         accepted = true;
         done = true;
         DestroyWindow(window);
@@ -139,6 +154,7 @@ struct ActionDialogState {
     void apply_theme() {
         apply_window_chrome(window, prefs.appearance, prefs.surface_style, SurfaceRole::Window);
         if (engine) install_modern_combo_subclass(engine, prefs.appearance, prefs.surface_style, false);
+        if (position) install_modern_combo_subclass(position, prefs.appearance, prefs.surface_style, false);
         if (list) apply_dark_scrollbars(list, prefs.appearance, prefs.surface_style);
         const auto theme = UiTheme::load(prefs.appearance, prefs.surface_style);
         custom_theme = !theme.contrast;
@@ -323,9 +339,12 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (id == move_up_id) { state->move_selected(-1); return 0; }
             if (id == move_down_id) { state->move_selected(1); return 0; }
             if (id == reset_id) {
-                state->load_from(default_selection_actions(), SelectionSearchEngine::Bing);
+                state->load_from(default_selection_actions(), SelectionSearchEngine::Bing,
+                                 SelectionBubblePosition::Above, false);
                 state->sync_list(0);
                 SendMessageW(state->engine, CB_SETCURSEL, static_cast<WPARAM>(SelectionSearchEngine::Bing), 0);
+                SendMessageW(state->position, CB_SETCURSEL, static_cast<WPARAM>(SelectionBubblePosition::Above), 0);
+                SendMessageW(state->compact, BM_SETCHECK, BST_UNCHECKED, 0);
                 return 0;
             }
             if (id == IDOK) { state->save_and_close(); return 0; }
@@ -397,7 +416,8 @@ bool edit_selection_actions(HWND owner, Preferences& prefs) {
     if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
 
     ActionDialogState state{prefs};
-    state.load_from(prefs.selection_actions, prefs.selection_search_engine);
+    state.load_from(prefs.selection_actions, prefs.selection_search_engine,
+                    prefs.selection_bubble_position, prefs.selection_bubble_compact);
 
     const Point anchor = [&] {
         RECT r{};
@@ -408,7 +428,7 @@ bool edit_selection_actions(HWND owner, Preferences& prefs) {
     const auto u = [&](int v) { return dip(v, state.dpi); };
 
     const int client_w = u(420);
-    const int client_h = u(384);
+    const int client_h = u(454);
     RECT window_rc{0, 0, client_w, client_h};
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     const DWORD ex_style = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
@@ -476,6 +496,22 @@ bool edit_selection_actions(HWND owner, Preferences& prefs) {
         SendMessageW(state.engine, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str()));
     }
     SendMessageW(state.engine, CB_SETCURSEL, static_cast<WPARAM>(state.chosen_engine), 0);
+
+    const int pos_y = u(338);
+    state.position_label = make(L"STATIC", prefs.label(L"工具条位置", L"Bar position"),
+                                pad, pos_y, u(110), u(26), SS_LEFT | SS_CENTERIMAGE);
+    state.position = make(WC_COMBOBOXW, L"", pad + u(114), pos_y, u(172), u(100),
+                          CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, position_id);
+    SendMessageW(state.position, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs.label(L"选区上方", L"Above selection")));
+    SendMessageW(state.position, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs.label(L"选区下方", L"Below selection")));
+    SendMessageW(state.position, CB_SETCURSEL, static_cast<WPARAM>(state.chosen_position), 0);
+
+    const int compact_y = u(372);
+    state.compact = make(L"BUTTON",
+                         prefs.label(L"工具条折叠为小图标（悬停或双击 Ctrl 展开）",
+                                     L"Collapse bar to compact icon (hover or double-Ctrl)"),
+                         pad, compact_y, client_w - pad * 2, u(26), BS_AUTOCHECKBOX | WS_TABSTOP, compact_id);
+    SendMessageW(state.compact, BM_SETCHECK, state.chosen_compact ? BST_CHECKED : BST_UNCHECKED, 0);
 
     const int footer_y = client_h - u(42);
     const int ok_w = u(82);

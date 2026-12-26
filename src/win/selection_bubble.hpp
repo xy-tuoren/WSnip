@@ -18,7 +18,10 @@ inline constexpr UINT_PTR selection_bubble_probe_timer = 87;
 
 class SelectionBubble {
 public:
-    enum Action : UINT { Translate = 1, Settings = 2, Disable = 3, Customize = 4, CopyAppend = 5, CopySingleLine = 6, FirstSlot = 100 };
+    enum Action : UINT {
+        Translate = 1, Settings = 2, Disable = 3, Customize = 4, CopyAppend = 5, CopySingleLine = 6,
+        TogglePosition = 7, ToggleCompact = 8, FirstSlot = 100
+    };
     struct Source {
         HWND window{};
         Point anchor{};
@@ -40,7 +43,7 @@ public:
     static std::optional<SelectionLocalPath> revalidate_local_path(std::wstring_view raw_path, HWND source_window = nullptr);
 
 private:
-    struct Gesture { HWND window{}; POINT position{}; POINT start{}; RECT bounds{}; ULONGLONG time{}; };
+    struct Gesture { HWND window{}; POINT position{}; POINT start{}; RECT bounds{}; ULONGLONG time{}; DWORD clipboard_seq{}; };
     struct SlotGeometry {
         Rect frame;
         int total_width{};
@@ -56,6 +59,7 @@ private:
     static LRESULT CALLBACK button_message(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     SlotGeometry layout_bar(int dpi) const;
     void show(const Preferences& prefs);
+    void expand_from_compact();
     void activate_keyboard_focus();
     void move_keyboard_focus(int delta);
     void activate_slot(UINT cmd_id);
@@ -77,6 +81,13 @@ private:
     Appearance appearance_{};
     SurfaceStyle surface_style_{SurfaceStyle::Classic};
     SelectionSearchEngine search_engine_{SelectionSearchEngine::Bing};
+    SelectionBubblePosition position_{SelectionBubblePosition::Above};
+    bool compact_preference_{};
+    bool collapsed_{};
+    size_t primary_slot_index_{};
+    Rect compact_frame_{};
+    Rect expanded_frame_{};
+    std::vector<Rect> full_slots_;
     int dpi_{96};
     ULONGLONG hide_deadline_{};
     std::optional<Gesture> down_, click_, queued_;

@@ -83,7 +83,45 @@ void shade_outside(Painter& pen, Rect full, Rect selection, D2D1_COLOR_F shade) 
     pen.fill({full.left, selection.top, selection.left, selection.bottom}, shade);
     pen.fill({selection.right, selection.top, full.right, selection.bottom}, shade);
 }
+
+Overlay* active_copy_guard_overlay{};
 } // namespace
+
+LRESULT CALLBACK Overlay::copy_guard_keyboard_hook(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && active_copy_guard_overlay && lp &&
+        (wp == WM_KEYDOWN || wp == WM_KEYUP || wp == WM_SYSKEYDOWN || wp == WM_SYSKEYUP)) {
+        const auto& kb = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
+        const bool is_down = (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN);
+        const bool injected = (kb.flags & LLKHF_INJECTED) != 0;
+        const ULONGLONG now = GetTickCount64();
+        auto& self = *active_copy_guard_overlay;
+        if (kb.vkCode == VK_CONTROL || kb.vkCode == VK_LCONTROL || kb.vkCode == VK_RCONTROL) {
+            self.copy_guard_.on_ctrl_change(is_down, !injected, now);
+        } else if (is_down && kb.vkCode == 'C') {
+            self.last_c_injected_ = injected;
+            self.last_c_event_ms_ = now;
+        } else if (is_down && !injected) {
+            self.copy_guard_.on_non_ctrl_key(down(VK_CONTROL));
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+void Overlay::install_copy_guard() {
+    if (copy_guard_hook_ || active_copy_guard_overlay) return;
+    copy_guard_.reset();
+    last_c_injected_ = false;
+    last_c_event_ms_ = 0;
+    copy_guard_hook_ = SetWindowsHookExW(WH_KEYBOARD_LL, copy_guard_keyboard_hook, GetModuleHandleW(nullptr), 0);
+    if (copy_guard_hook_) active_copy_guard_overlay = this;
+}
+
+void Overlay::remove_copy_guard() {
+    if (copy_guard_hook_) {
+        UnhookWindowsHookEx(std::exchange(copy_guard_hook_, nullptr));
+    }
+    if (active_copy_guard_overlay == this) active_copy_guard_overlay = nullptr;
+}
 
 Overlay::Overlay(HWND host, Rect screen, std::vector<WindowCandidate> windows,
                  Preferences& preferences, bool pin_on_enter, std::optional<Output> start_action)
@@ -124,6 +162,7 @@ Overlay::~Overlay() {
     if (redaction_worker_.joinable()) redaction_worker_.join();
     translation_worker_.request_stop();
     if (translation_worker_.joinable()) translation_worker_.join();
+    remove_copy_guard();
     if (hwnd_) {
         if (accessibility_) {
             constexpr std::array properties{msaa::name, msaa::description};
@@ -228,6 +267,7 @@ void Overlay::present(Rect frame, Rect initial) {
     pointer_on_canvas_ = frozen_->bounds().contains(mouse);
     cursor_ = {std::clamp(mouse.x, 0, frozen_->width() - 1), std::clamp(mouse.y, 0, frozen_->height() - 1)};
     if (selection_.empty()) update_snap(cursor_);
+    install_copy_guard();
     refresh_inspection();
     announce_description();
     SetWindowPos(hwnd_, parent ? HWND_TOP : HWND_TOPMOST, frame.left, frame.top, frame.width(), frame.height(), SWP_SHOWWINDOW);
@@ -351,6 +391,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_MOUSEMOVE:
+        if (wp & MK_LBUTTON) copy_guard_.on_mouse_drag(GetTickCount64(), down(VK_CONTROL));
         if (regular_capture()) {
             pointer_on_canvas_ = true;
             if (!tracking_pointer_) {
@@ -366,11 +407,13 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         refresh_inspection();
         return 0;
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
+        copy_guard_.on_mouse_down(msg == WM_LBUTTONDBLCLK, down(VK_CONTROL));
         color_shift_pressed_.reset();
         press(mouse_position(), msg == WM_LBUTTONDBLCLK);
         refresh_inspection();
         return 0;
     case WM_LBUTTONUP:
+        copy_guard_.on_mouse_up(GetTickCount64(), down(VK_CONTROL));
         if (drag_ == Drag::MoveToolbar) release(mouse_position());
         else if (tools_.in_place) {
             compare_original(false);
@@ -1302,6 +1345,7 @@ void Overlay::cancel_drag() {
     if (prior == Drag::MakeSelection || prior == Drag::MoveSelection || prior == Drag::ResizeSelection) {
         update_selection(before_);
         if (selection_.empty()) update_snap(cursor_);
+    install_copy_guard();
         schedule_barcode_scan();
     } else InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -1691,10 +1735,14 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
                 annotation_changed();
             }
         } else if (key_code == 'S' && !embedded_.source) finish(shift ? Output::SaveAs : Output::Save);
-        else if (key_code == 'C' && shift && !alt && !embedded_.source) finish(Output::CopyWithPath);
-        else if (key_code == 'C' && selected_) copied_mark_ = *document_.marks()[*selected_];
-        else if (key_code == 'C' && !embedded_.source) finish(Output::Copy);
-        else if ((key_code == 'V' && copied_mark_) || (key_code == 'D' && selected_)) {
+        else if (key_code == 'C') {
+            const ULONGLONG now = GetTickCount64();
+            const bool injected = last_c_injected_ && now >= last_c_event_ms_ && (now - last_c_event_ms_ <= 150);
+            if (!shift && !alt && copy_guard_.should_ignore_copy(now, injected)) return;
+            if (shift && !alt && !embedded_.source) finish(Output::CopyWithPath);
+            else if (selected_) copied_mark_ = *document_.marks()[*selected_];
+            else if (!embedded_.source) finish(Output::Copy);
+        } else if ((key_code == 'V' && copied_mark_) || (key_code == 'D' && selected_)) {
             auto mark = key_code == 'V' ? *copied_mark_ : *document_.marks()[*selected_];
             if (mark.tool == Tool::Number) mark.number = document_.next_number();
             document_.push(mark.moved({image_units(8), image_units(8)}));
@@ -1934,6 +1982,7 @@ void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate
 
 void Overlay::dismiss() {
     ended_ = true;
+    remove_copy_guard();
     if (radius_dialog_) close_radius_dialog();
     else remember_radius_percent();
     viewport_worker_.request_stop();

@@ -291,6 +291,7 @@ int App::run(const Arguments& args) {
     }
     log_diagnostic_event(DiagnosticEvent::Started);
     clipboard_.open(host_, prefs_.adaptive_image_clipboard);
+    clipboard_.set_filename_template(prefs_.image_template);
     if (prefs_.hotkeys_enabled) {
         register_missing_hotkeys(host_, shortcut_base, prefs_.hotkeys, registered_);
         uint32_t unavailable{};
@@ -372,7 +373,10 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case show_release_check: act(Command::Updates); return 0;
     case release_check_finished: updates_.finish(); return 0;
-    case clipboard_preference_changed: clipboard_.set_adaptive(prefs_.adaptive_image_clipboard); return 0;
+    case clipboard_preference_changed:
+        clipboard_.set_adaptive(prefs_.adaptive_image_clipboard);
+        clipboard_.set_filename_template(prefs_.image_template);
+        return 0;
     case tray_icon_preference_changed:
         tray_icon(prefs_.show_tray_icon ? NIM_ADD : NIM_DELETE);
         if (!prefs_.show_tray_icon) {
@@ -446,6 +450,15 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == SelectionBubble::Translate || wp == SelectionBubble::CopyAppend ||
             wp == SelectionBubble::CopySingleLine || wp >= SelectionBubble::FirstSlot) {
             if (auto selection = selection_bubble_.take(wp)) execute_selection_action(std::move(*selection));
+        } else if (wp == SelectionBubble::TogglePosition) {
+            prefs_.selection_bubble_position = prefs_.selection_bubble_position == SelectionBubblePosition::Above
+                ? SelectionBubblePosition::Below : SelectionBubblePosition::Above;
+            prefs_.save();
+            selection_bubble_.dismiss();
+        } else if (wp == SelectionBubble::ToggleCompact) {
+            prefs_.selection_bubble_compact = !prefs_.selection_bubble_compact;
+            prefs_.save();
+            selection_bubble_.dismiss();
         } else if (wp == SelectionBubble::Customize) {
             selection_bubble_.dismiss();
             if (edit_selection_actions(host_, prefs_)) prefs_.save();

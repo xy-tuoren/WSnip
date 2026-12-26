@@ -1,6 +1,8 @@
 #include "core/audio_timeline.hpp"
 #include "core/backdrop_beautifier.hpp"
+#include "core/clipboard_path.hpp"
 #include "core/document.hpp"
+#include "core/external_copy_guard.hpp"
 #include "core/hotkey_double_tap.hpp"
 #include "core/llm_presets.hpp"
 #include "core/selection_action_bar.hpp"
@@ -344,6 +346,64 @@ void test_pin_arrow_nudge() {
           "Empty work area falls back to unclamped offset");
 }
 
+void test_external_copy_guard_and_terminal_path() {
+    using namespace wsnip;
+    // 1. Terminal clipboard path quoting (MSnip #90).
+    check(format_terminal_clipboard_path(LR"(C:\Users\alice\Temp\WSnip-2026-12-26-800x600.png)") ==
+              LR"(C:\Users\alice\Temp\WSnip-2026-12-26-800x600.png)",
+          "Plain terminal path without spaces or metacharacters stays unquoted");
+    check(format_terminal_clipboard_path(LR"(C:\Users\alice\Temp\My Shot 800x600.png)") ==
+              LR"("C:\Users\alice\Temp\My Shot 800x600.png")",
+          "Terminal path with spaces is wrapped in double quotes");
+    check(format_terminal_clipboard_path(LR"(C:\Temp\shot(1)&2.png)") == LR"("C:\Temp\shot(1)&2.png")",
+          "Terminal path with shell metacharacters is wrapped in double quotes");
+    check(format_terminal_clipboard_path(L"").empty(), "Empty terminal path stays empty");
+
+    // 2. ExternalCopyGuard (MSnip #64, #95).
+    ExternalCopyGuard guard;
+    // Drag followed by injected Ctrl+C within 1s with rapid <40ms chord is swallowed.
+    guard.on_mouse_down(false, false);
+    guard.on_mouse_drag(1000, false);
+    guard.on_mouse_up(1050, false);
+    guard.on_ctrl_change(true, false, 1200);
+    check(guard.should_ignore_copy(1208, true), "Ignore post-drag injected Ctrl+C rapid chord");
+    check(!guard.should_ignore_copy(1208, false), "Always honor genuine physical keyboard Ctrl+C");
+
+    // Injected Ctrl+C without prior Ctrl down within 1s is swallowed.
+    guard.reset();
+    guard.on_mouse_down(true, false); // double-click
+    guard.on_mouse_up(2000, false);
+    check(guard.should_ignore_copy(2350, true), "Ignore post-double-click injected Ctrl+C");
+    // Single click shortly after drag does NOT clear previous selection timestamp.
+    guard.on_mouse_down(false, false);
+    guard.on_mouse_up(2400, false);
+    check(guard.should_ignore_copy(2500, true), "Subsequent single click preserves active drag guard window");
+    // After 1000 ms watch window expires, allow again.
+    check(!guard.should_ignore_copy(3000, true), "Allow injected Ctrl+C after 1000 ms watch window");
+
+    // Remapped C while physical Ctrl is held (even if held BEFORE mouseUp) MUST pass (#95).
+    guard.reset();
+    guard.on_ctrl_change(true, true, 900);
+    guard.on_mouse_down(false, true);
+    guard.on_mouse_drag(950, true);
+    guard.on_mouse_up(1000, true);
+    check(!guard.should_ignore_copy(1020, true), "Honor remapped copy while physical Ctrl key is held");
+    // Mouse event without Ctrl clears stale physical Ctrl state.
+    guard.on_mouse_down(false, false);
+    guard.on_mouse_drag(1500, false);
+    guard.on_mouse_up(1550, false);
+    guard.on_ctrl_change(true, false, 1600);
+    check(guard.should_ignore_copy(1605, true), "Cleared physical Ctrl allows guard to catch later synthetic copy");
+
+    // Deliberate user-paced injected Ctrl held >= 40ms after mouseUp is allowed.
+    guard.reset();
+    guard.on_mouse_down(false, false);
+    guard.on_mouse_drag(4000, false);
+    guard.on_mouse_up(4100, false);
+    guard.on_ctrl_change(true, false, 4150);
+    check(!guard.should_ignore_copy(4220, true), "Allow deliberate >=40ms Ctrl+C chord after selection");
+}
+
 } // namespace
 
 int main() {
@@ -355,6 +415,7 @@ int main() {
     test_audio_timeline_headroom();
     test_number_pointer_tail();
     test_pin_arrow_nudge();
+    test_external_copy_guard_and_terminal_path();
     if (failures == 0) {
         std::cout << "WSnipParityCoreWaveTests: ALL PASSED\n";
     }

@@ -208,6 +208,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
         settings.auto_snap_mode < AutoSnapMode::Off || settings.auto_snap_mode > AutoSnapMode::WindowsAndControls ||
         settings.translate_window_position < TranslateWindowPosition::FollowCursor || settings.translate_window_position > TranslateWindowPosition::FixedPosition ||
         settings.selection_search_engine < SelectionSearchEngine::Bing || settings.selection_search_engine >= SelectionSearchEngine::Count ||
+        settings.selection_bubble_position < SelectionBubblePosition::Above || settings.selection_bubble_position > SelectionBubblePosition::Below ||
         settings.input_translation_target < 0 || settings.input_translation_target > reverse_last_translation_target ||
         settings.inspection_color_format < ColorFormat::Hex || settings.inspection_color_format > ColorFormat::Hsv ||
         (settings.recording_format != RecordingFormat::Gif && settings.recording_format != RecordingFormat::Mp4) ||
@@ -254,6 +255,8 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.boolean("selectionBubble", settings.selection_bubble);
     write_selection_actions(output, settings.selection_actions);
     output.number("selectionSearchEngine", settings.selection_search_engine);
+    output.number("selectionBubblePosition", settings.selection_bubble_position);
+    output.boolean("selectionBubbleCompact", settings.selection_bubble_compact);
     output.number("shelfTrigger", settings.shelf_trigger);
     output.boolean("shelfIncludesRecent", settings.shelf_includes_recent);
     output.number("delaySeconds", settings.delay_seconds);
@@ -330,6 +333,8 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
     draft.translate_window_position = TranslateWindowPosition::FollowCursor;
     draft.selection_actions = default_selection_actions();
     draft.selection_search_engine = SelectionSearchEngine::Bing;
+    draft.selection_bubble_position = SelectionBubblePosition::Above;
+    draft.selection_bubble_compact = false;
     using JsonMap = ABI::Windows::Foundation::Collections::IMap<HSTRING, json::IJsonValue*>;
     ComPtr<JsonMap> fields;
     if (FAILED(object.As(&fields))) return false;
@@ -392,6 +397,12 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         !optional(L"selectionActions", [&] { return read_selection_actions(*object.Get(), draft.selection_actions); }) ||
         !optional(L"selectionSearchEngine", [&] {
             return input.number(L"selectionSearchEngine", 0, static_cast<int>(SelectionSearchEngine::Count) - 1, draft.selection_search_engine);
+        }) ||
+        !optional(L"selectionBubblePosition", [&] {
+            return input.number(L"selectionBubblePosition", 0, static_cast<int>(SelectionBubblePosition::Below), draft.selection_bubble_position);
+        }) ||
+        !optional(L"selectionBubbleCompact", [&] {
+            return input.boolean(L"selectionBubbleCompact", draft.selection_bubble_compact);
         }) ||
         !optional(L"inputTranslationStyle", [&] {
             return input.string(L"inputTranslationStyle", translation_style_limit, draft.input_translation_style) &&
