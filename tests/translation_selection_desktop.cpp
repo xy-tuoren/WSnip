@@ -38,19 +38,19 @@ int menu_tests() {
     check(ModifyMenuW(edit, 0, MF_BYPOSITION | MF_STRING, copy_id, L"&Copy\tCtrl+C") &&
           edit_menu_copy_id(menu) == copy_id, "Match the English native command");
     EnableMenuItem(edit, copy_id, MF_BYCOMMAND | MF_GRAYED);
-    check(edit_menu_copy_id(menu) == 0, "A disabled copy command blocks fallback");
+    check(edit_menu_copy_id(menu) == 0u, "A disabled copy command blocks fallback");
     EnableMenuItem(edit, copy_id, MF_BYCOMMAND | MF_ENABLED);
     EnableMenuItem(menu, 0, MF_BYPOSITION | MF_GRAYED);
-    check(edit_menu_copy_id(menu) == 0, "A disabled Edit menu blocks fallback");
+    check(edit_menu_copy_id(menu) == 0u, "A disabled Edit menu blocks fallback");
     EnableMenuItem(menu, 0, MF_BYPOSITION | MF_ENABLED);
-    check(AppendMenuW(edit, MF_STRING, copy_id + 1, L"复制(&C)") && edit_menu_copy_id(menu) == 0,
+    check(AppendMenuW(edit, MF_STRING, copy_id + 1, L"复制(&C)") && edit_menu_copy_id(menu) == 0u,
           "Never resolve two Copy commands by guessing");
     check(DeleteMenu(edit, 0, MF_BYPOSITION) && edit_menu_copy_id(menu) == copy_id + 1, "Match Chinese mnemonics");
     MENUINFO style{};
     style.cbSize = sizeof(style);
     style.fMask = MIM_STYLE;
     style.dwStyle = MNS_NOTIFYBYPOS;
-    check(SetMenuInfo(edit, &style) && edit_menu_copy_id(menu) == 0,
+    check(SetMenuInfo(edit, &style) && edit_menu_copy_id(menu) == 0u,
           "Position dispatch does not accept a synthesized command id");
     menu_context_tests();
     std::cout << "Native selection menu recognition and source checks passed\n";
