@@ -414,11 +414,11 @@ void settings_header_tests(bool chinese) {
     while (PeekMessageW(&changed, window, WM_APP + 67, WM_APP + 67, PM_REMOVE)) DispatchMessageW(&changed);
     check(profiles.primary == 0 && SendMessageW(button(TranslationServiceListId), LB_GETCURSEL, 0, 0) == 1,
           "Selecting a service to edit does not make it the default");
-    for (const auto& [index, state] : std::array{std::pair{1, prefs.label(L"使用中", L"In use")},
+    for (const auto& [child_id, state] : std::array{std::pair{1, prefs.label(L"使用中", L"In use")},
                                                 std::pair{2, prefs.label(L"已启用", L"Enabled")},
                                                 std::pair{3, prefs.label(L"已停用", L"Disabled")},
                                                 std::pair{4, prefs.label(L"待配置", L"Needs setup")}}) {
-        check(caption(TranslationServiceListId, index).find(state) != std::wstring::npos,
+        check(caption(TranslationServiceListId, child_id).find(state) != std::wstring::npos,
               "Read the saved state of each service through the native accessible list");
     }
 }

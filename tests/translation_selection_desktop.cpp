@@ -3,8 +3,9 @@
 #include "win/translation_selection_copy.hpp"
 
 #include <commctrl.h>
-#include <uiautomationclient.h>
+#include <ole2.h>
 #include <wrl/client.h>
+#include <uiautomationclient.h>
 
 #include <cstring>
 #include <exception>

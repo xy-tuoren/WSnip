@@ -120,12 +120,12 @@ void Settings::layout_header() {
     const int stride = side + std::clamp((width - units(620)) / 8, 0, units(9));
     const int actions_width = 2 * stride + side;
     const int full = units(colors_.contrast ? 128 : available_update_.empty() ? 106 : 124);
-    const int small = units(available_update_.empty() ? 60 : 84);
+    const int compact_width = units(available_update_.empty() ? 60 : 84);
     const int room = width - 2 * (edge + gap) - actions_width;
     header_.icons = !colors_.contrast && header_.base_width + 8 * units(18) <= room - full;
     int padding = units(header_.icons ? 18 : 8);
     header_.compact = header_.base_width + 8 * padding > room - full;
-    const int brand_width = header_.compact ? small : full;
+    const int brand_width = header_.compact ? compact_width : full;
     if (header_.compact)
         padding = std::clamp((room - brand_width - header_.base_width) / 8, units(4), padding);
     const int minimum = header_.base_width + 8 * padding;

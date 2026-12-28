@@ -1146,11 +1146,11 @@ void layout() {
         const Rect short_area{0, 0, dip(320, dpi), dip(190, dpi)};
         const Rect short_capture{dip(13, dpi), dip(6, dpi), dip(199, dpi), dip(71, dpi)};
         for (const auto tool : {Tool::Line, Tool::Arrow, Tool::Text, Tool::Rectangle}) {
-            const auto bar = layout_toolbar(short_capture, short_area, dpi, tool, false, ToolbarUse::Capture, true, {}, true);
-            check(intersect(bar.side, bar.main).empty() && intersect(bar.side, bar.style).empty() &&
-                  intersect(bar.side, short_area) == bar.side, "Short selections avoid both rows of the toolbar");
-            for (const auto& [item, frame] : bar.buttons)
-                check(!frame.empty() && bar.hit(handle_point(frame, Handle::None)) == item,
+            const auto short_bar = layout_toolbar(short_capture, short_area, dpi, tool, false, ToolbarUse::Capture, true, {}, true);
+            check(intersect(short_bar.side, short_bar.main).empty() && intersect(short_bar.side, short_bar.style).empty() &&
+                  intersect(short_bar.side, short_area) == short_bar.side, "Short selections avoid both rows of the toolbar");
+            for (const auto& [item, frame] : short_bar.buttons)
+                check(!frame.empty() && short_bar.hit(handle_point(frame, Handle::None)) == item,
                       "Every capture action remains reachable in a 320 by 190 DIP workspace");
         }
         const Rect work{-dip(1100, dpi), -dip(120, dpi), dip(120, dpi), dip(560, dpi)};

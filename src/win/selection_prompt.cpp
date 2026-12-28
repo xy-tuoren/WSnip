@@ -158,16 +158,16 @@ void SelectionPrompt::fonts(int dpi) {
     };
     const auto heading = make(13, FW_SEMIBOLD);
     const auto action = make(12, FW_SEMIBOLD);
-    const auto small = make(12, FW_NORMAL);
+    const auto detail_font = make(12, FW_NORMAL);
     for (auto control : {title_, dismiss_}) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(heading), TRUE);
     SendMessageW(toggle_, WM_SETFONT, reinterpret_cast<WPARAM>(action), TRUE);
-    for (auto control : {manage_, detail_}) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(small), TRUE);
+    for (auto control : {manage_, detail_}) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(detail_font), TRUE);
     if (heading_) DeleteObject(heading_);
     if (action_font_) DeleteObject(action_font_);
     if (small_) DeleteObject(small_);
     heading_ = heading;
     action_font_ = action;
-    small_ = small;
+    small_ = detail_font;
 }
 
 SelectionPrompt::Layout SelectionPrompt::layout(Rect text, Rect status, int second, bool parallel, bool feedback, int dpi,

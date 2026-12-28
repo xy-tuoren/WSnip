@@ -1,5 +1,6 @@
 #include "win/diagnostic_report.hpp"
 #include "win/selection_app.hpp"
+#include "win/service_json.hpp"
 #include "win/translation_direction.hpp"
 #include "win/hotkey_settings.hpp"
 #include "win/launch_command.hpp"
@@ -514,7 +515,7 @@ void application_rules() {
     Preferences prefs;
     prefs.load();
     const auto portable = encode_preferences(prefs, PreferencesScope::Portable);
-    check(!portable.empty() && portable.find(std::string(app->id.begin(), app->id.end())) == std::string::npos &&
+    check(!portable.empty() && portable.find(utf8_from_wide(app->id)) == std::string::npos &&
           portable.find("SelectionApps") == std::string::npos, "Per-installation decisions are never exported");
     check(set_selection_rule(*same, false) && selection_rule(*app) == SelectionRule::Disabled &&
           !take_selection_suggestion(*app), "Undo revokes permission without repeating the offer");
