@@ -519,8 +519,14 @@ void polish_in_window(HWND owner, bool keyboard) {
 }
 
 void swap_compared_result(HWND owner, bool check_compact_layout = false) {
-    LoopbackHttp first(std::vector{directed(L"Compare", "", "Simplified Chinese", L"甲"), directed(L"乙", "Simplified Chinese", "English", L"First reverse")});
-    LoopbackHttp second(std::vector{directed(L"Compare", "", "Simplified Chinese", L"乙"), directed(L"乙", "Simplified Chinese", "English", L"Second reverse")});
+    const auto reverse = [&](std::wstring_view answer) {
+        auto exchange = directed(L"乙", "Simplified Chinese", "English", answer);
+        // The layout case drives 16 native resizes before the user requests the reverse translation.
+        if (check_compact_layout) exchange.accept_timeout = 30s;
+        return exchange;
+    };
+    LoopbackHttp first(std::vector{directed(L"Compare", "", "Simplified Chinese", L"甲"), reverse(L"First reverse")});
+    LoopbackHttp second(std::vector{directed(L"Compare", "", "Simplified Chinese", L"乙"), reverse(L"Second reverse")});
     Preferences prefs;
     prefs.language = Language::English;
     const auto service = [](const wchar_t* name, const LoopbackHttp& server) {

@@ -76,7 +76,9 @@
 | 本地编译 | LLVM-MinGW Release x64、Arm64 全目标交叉编译通过。核对两个未签名预览包的架构、清单、校验值和许可证。Windows x64 解压后用缺少参数的 `--open-uri` 验证加载及参数拒绝，不启动托盘实例。 |
 | CI 编译 | [首轮 MSVC 构建](https://github.com/xy-tuoren/WSnip/actions/runs/52208142675)暴露 Windows SDK 宏名冲突和 UI Automation 头文件依赖。修正后，[双架构均编译通过](https://github.com/xy-tuoren/WSnip/actions/runs/52209426035)，[离线翻译测试](https://github.com/xy-tuoren/WSnip/actions/runs/52209431808)在 x64 和 ARM64 通过。 |
 | CI 自动测试 | `0489a12` 的 31 项非桌面测试中，x64 全部通过，ARM64 通过 30 项。翻译布局测试覆盖 256 次窗口调整，在 x64 用时 30.96 秒，ARM64 触及原有的 45 秒上限。仅将这组布局测试的时限调至 120 秒，保留全部组合和断言。最终构建、复测和 Windows 11 ARM64 桌面测试结果见 [v0.2.3 发布记录](https://github.com/xy-tuoren/WSnip/releases/tag/v0.2.3)。 |
-| 交互实测 | Windows 10 x64 会话 0 的根桌面不可见。离屏 Direct2D 绘制检查覆盖深浅背景、320 DIP 窄屏工具栏、410 DIP 翻译窗、设置四页和 150% 工具栏。跨进程授权取词、前台切换、真实多屏混合 DPI、高对比度系统切换及 Windows 11 Arm64 交互待验收。 |
+| 布局复测 | [`d8d5bc2`](https://github.com/xy-tuoren/WSnip/actions/runs/52211421342) 的 ARM64 常规测试 31 项通过，布局用时 34.98 秒。x64 在 16 次并行翻译窗口调整后，反向请求未完成。Windows x64 临时测试在两轮之间额外等待 8.5 秒，复现了两路本地模拟服务均只收到首个请求的问题。仅延长该布局用例第二轮连接的等待后，两路均收到完整的两次请求，原有 5.5 秒的结果断言保持不变。 |
+| 桌面自动测试 | [Windows 11 ARM64 独立桌面](https://github.com/xy-tuoren/WSnip/actions/runs/52209427743) 使用 `0489a12`，41 项全部通过，无跳过。包括跨进程菜单取词、剪贴板还原、焦点变化、密码控件、键盘操作、窗口抓取和滚动截图。 |
+| 交互实测 | Windows 10 x64 会话 0 的根桌面不可见。离屏 Direct2D 绘制检查覆盖深浅背景、320 DIP 窄屏工具栏、410 DIP 翻译窗、设置四页和 150% 工具栏。实际应用的前台切换、真实多屏混合 DPI、高对比度系统切换和讲述人仍待手动验收。 |
 
 ### 较早版本的运行采样
 

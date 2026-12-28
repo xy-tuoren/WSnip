@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -58,7 +59,11 @@ class LoopbackHttp {
 public:
     using Handler = std::function<void(SOCKET)>;
     using CheckRequest = std::function<bool(std::string_view)>;
-    struct Exchange { Handler handle; CheckRequest verify; };
+    struct Exchange {
+        Handler handle;
+        CheckRequest verify;
+        std::chrono::seconds accept_timeout{5};
+    };
 
     LoopbackHttp(Handler handler, CheckRequest verify)
         : LoopbackHttp(std::vector<Exchange>{{std::move(handler), std::move(verify)}}) {}
@@ -76,7 +81,7 @@ public:
         origin_ = L"http://127.0.0.1:" + std::to_wstring(ntohs(addr.sin_port));
         worker_ = std::jthread([this, exchanges = std::move(exchanges)](std::stop_token stop) {
             for (const auto& exchange : exchanges) {
-                Socket client{accept_client(stop)};
+                Socket client{accept_client(stop, exchange.accept_timeout)};
                 if (client.value == INVALID_SOCKET) return;
                 DWORD milliseconds = 1200;
                 setsockopt(client.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&milliseconds), sizeof(milliseconds));
@@ -94,11 +99,12 @@ public:
     void join() { if (worker_.joinable()) worker_.join(); }
 
 private:
-    SOCKET accept_client(std::stop_token stop) const {
-        for (int i = 0; i < 100 && !stop.stop_requested(); ++i) {
+    SOCKET accept_client(std::stop_token stop, std::chrono::seconds accept_timeout) const {
+        constexpr auto poll = std::chrono::milliseconds{50};
+        for (auto remaining = accept_timeout / poll; remaining > 0 && !stop.stop_requested(); --remaining) {
             fd_set ready{};
             FD_SET(listener_.value, &ready);
-            timeval timeout{0, 50'000};
+            timeval timeout{0, static_cast<long>(poll.count() * 1000)};
             const auto found = select(0, &ready, nullptr, nullptr, &timeout);
             if (found == SOCKET_ERROR) break;
             if (found > 0 && !stop.stop_requested()) return accept(listener_.value, nullptr, nullptr);
