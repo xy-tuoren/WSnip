@@ -21,7 +21,12 @@ enum ControlId {
     ShowTrayIconId, TranslateWindowPositionId, SurfaceStyleId, QuickTipsId, CustomizeSelectionActionsId,
     MoveTranslationServiceUp, MoveTranslationServiceDown, RecordingAudioTracksId, SpeechVoiceId,
     LlmPresetMenu, OpenProviderConsole, ShelfIncludesRecentId, TranslationServiceListId,
+    HeaderThemeId, HeaderProjectId, HeaderPinId, SelectionHelpId, SelectionShortcutId, OcrCloudNotice, ShortcutHelpId,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
+
+constexpr bool settings_header_item(int id) {
+    return id == Tabs || id == UpdateSettings || id == HeaderThemeId || id == HeaderProjectId || id == HeaderPinId;
+}
 
 } // namespace wsnip::win

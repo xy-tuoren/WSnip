@@ -8,6 +8,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include <memory>
 #include <string_view>
 
 namespace wsnip::win {
@@ -37,6 +38,7 @@ inline Point client_cursor(HWND hwnd) {
 struct Graphics {
     ComPtr<ID2D1Factory> d2d;
     ComPtr<IDWriteFactory> type;
+    mutable std::shared_ptr<struct ToolbarGlyphCache> toolbar_glyphs;
     bool open();
     ComPtr<IDWriteTextLayout> layout(std::wstring_view text, float size, bool semibold,
                                     float width = 2000, float height = 1000) const;

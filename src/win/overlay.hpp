@@ -172,9 +172,14 @@ private:
     void act(Item item, bool from_toolbar = false);
     void switch_tool(Tool tool);
     void adjust_thickness(int delta);
-    void sync_tools_from_selected();
-    void apply_style_to_selected(bool color_changed, bool thickness_changed, bool capsule_changed,
-                                 bool arrow_changed = false, bool shape_changed = false, bool dashed_changed = false);
+    void select_mark(std::optional<size_t> index);
+    float mark_size(Tool tool, int step) const;
+    Mark new_mark(Point origin) const;
+    void change_style(StyleField field);
+    void measure_text_mark(Mark& mark) const;
+    void update_polyline(std::optional<Point> preview = {}, bool shift = false);
+    void finish_polyline(bool select = false, bool cancel = false);
+    void undo_vertex();
     EndpointHandle hit_mark_endpoint(const Mark& mark, Point p, size_t* index = nullptr) const;
     void begin_text(Point local, std::optional<size_t> existing = {}, std::optional<Point> callout_tail = {});
     void resize_text_editor();
@@ -314,6 +319,7 @@ private:
     size_t curve_anchor_index_{};
     std::optional<size_t> selected_;
     std::optional<Mark> draft_;
+    PolylineDraft polyline_;
     std::optional<Mark> copied_mark_;
     std::vector<Point> sweep_;
     int radius_{};
@@ -337,6 +343,7 @@ private:
     std::optional<SelectionResult> result_;
     std::optional<AnnotationEdit> edit_;
     Rect redaction_selection_;
+    Tool redaction_tool_{Tool::Mosaic};
     float redaction_size_{};
     SensitiveScanResult redaction_result_;
     std::wstring redaction_status_;

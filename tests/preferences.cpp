@@ -1,4 +1,5 @@
 #include "win/diagnostic_report.hpp"
+#include "win/selection_app.hpp"
 #include "win/translation_direction.hpp"
 #include "win/hotkey_settings.hpp"
 #include "win/launch_command.hpp"
@@ -17,6 +18,8 @@ using namespace wsnip::win;
 using wsnip::ColorFormat;
 using wsnip::FormulaWrap;
 using wsnip::RecordingFormat;
+
+void selection_prompt_tests();
 
 namespace {
 void check(bool success, const char* message) {
@@ -76,6 +79,12 @@ void file_round_trip() {
     source.selection_search_engine = wsnip::SelectionSearchEngine::Google;
     source.selection_bubble_position = wsnip::SelectionBubblePosition::Below;
     source.selection_bubble_compact = true;
+    source.annotations.stroke = {0xff127bc5, 8, true, wsnip::ArrowStyle::Double, wsnip::ShapeStyle::Filled, true, true};
+    source.annotations.text_step = 12;
+    source.annotations.mask_step = 6;
+    source.annotations.select(wsnip::Tool::Ellipse);
+    source.annotations.select(wsnip::Tool::Line);
+    source.annotations.select(wsnip::Tool::Blur);
     source.shelf_includes_recent = false;
     source.recording_cursor = false;
     source.recording_audio_tracks = RecordingAudioTrackMode::SeparateTracks;
@@ -124,6 +133,7 @@ void file_round_trip() {
         target.capture_history_limit == 80 && target.notification_tenths == 15 && target.ocr_auto_review == source.ocr_auto_review &&
         target.auto_snap_mode == AutoSnapMode::WindowsOnly && !target.show_tray_icon &&
         target.surface_style == SurfaceStyle::Glass && !target.has_seen_quick_tips &&
+        target.annotations == source.annotations &&
         target.selection_actions == source.selection_actions && target.selection_search_engine == wsnip::SelectionSearchEngine::Google &&
         target.selection_bubble_position == wsnip::SelectionBubblePosition::Below && target.selection_bubble_compact &&
         !target.shelf_includes_recent &&
@@ -395,6 +405,11 @@ void registry_round_trip() {
     HKEY legacy{};
     check(RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\WSnip", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &legacy, nullptr) == ERROR_SUCCESS,
         "Create the prior registry shape");
+    const DWORD old_width = 11, old_color = 0xff998844, old_arrow = 2;
+    for (const auto& [name, value] : {std::pair{L"AnnotationThickness", old_width}, std::pair{L"AnnotationColor", old_color},
+                                     std::pair{L"AnnotationArrowStyle", old_arrow}})
+        check(RegSetValueExW(legacy, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value)) == ERROR_SUCCESS,
+              "Write pre-migration annotation values");
     const DWORD delay = 16;
     const wchar_t folder[] = LR"(C:\previous-folder)";
     const auto write_delay = RegSetValueExW(legacy, L"DelaySeconds", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&delay), sizeof(delay));
@@ -407,6 +422,26 @@ void registry_round_trip() {
     prefs.load();
     check(prefs.delay_seconds == 16 && prefs.folder == folder && prefs.canvas_keys == default_canvas_keys &&
           prefs.recording_format == RecordingFormat::Mp4, "An existing installation keeps its legacy recording default on upgrade");
+    check(prefs.annotations.stroke.thickness == 11 && prefs.annotations.text_step == 11 && prefs.annotations.mask_step == 11 &&
+          prefs.annotations.stroke.selected_color == old_color && prefs.annotations.stroke.arrow_style == wsnip::ArrowStyle::OpenV,
+          "Migrate a shared size, a picked color and a saved arrow style");
+    auto defaults = prefs.annotations;
+    defaults.stroke.thickness = 2;
+    defaults.stroke.polyline = true;
+    defaults.mask_step = 14;
+    defaults.select(wsnip::Tool::Line);
+    check(prefs.remember_annotations(defaults), "Persist the changed defaults");
+    Preferences migrated;
+    migrated.load();
+    check(migrated.annotations == defaults && migrated.annotations.text_step == 11, "A changed stroke does not affect the migrated text size");
+    for (const auto scope : {PreferencesScope::Local, PreferencesScope::Portable}) {
+        auto bad_group = encode_preferences(prefs, scope);
+        const auto field = bad_group.find(R"("annotationBrushTool": 4)");
+        check(field != std::string::npos, "Include grouped tools in both preference scopes");
+        bad_group.replace(field, sizeof(R"("annotationBrushTool": 4)") - 1, R"("annotationBrushTool": 1)");
+        check(!decode_preferences(bad_group, scope, migrated) && migrated.annotations == defaults,
+              "Reject a shape in the brush group without changing saved styles");
+    }
     prefs.delay_seconds = 27;
     prefs.folder = LR"(C:\new-folder)";
     prefs.hotkeys[4] = {MOD_SHIFT | MOD_CONTROL, VK_F24};
@@ -444,6 +479,45 @@ void registry_round_trip() {
     const auto chinese_report = build_diagnostic_report(reloaded, {});
     check(chinese_report.starts_with(L"WSnip 诊断报告") && chinese_report.find(L"显示器：") != chinese_report.npos &&
           chinese_report.find(L"new-folder") == chinese_report.npos, "Diagnostics also localize the complete report");
+}
+
+void application_rules() {
+    constexpr auto index = static_cast<size_t>(Shortcut::Translation);
+    Preferences hints;
+    hints.language = Language::English;
+    hints.hotkeys[index] = {MOD_ALT, VK_F8};
+    HotkeyRegistrations bindings{};
+    check(selection_bar_help(hints, bindings).find(L"tray") != std::wstring::npos, "Do not suggest a conflicting shortcut");
+    bindings[index] = true;
+    check(selection_bar_help(hints, bindings).find(L"Alt+F8") != std::wstring::npos, "Display the active translation shortcut");
+    hints.hotkeys_enabled = false;
+    check(selection_bar_help(hints, bindings).find(L"tray") != std::wstring::npos, "Paused shortcuts use the tray entry");
+    hints.hotkeys_enabled = true;
+    hints.language = Language::Chinese;
+    hints.hotkeys[index] = {MOD_CONTROL, 'C', true};
+    check(selection_bar_help(hints, bindings).find(L"托盘") != std::wstring::npos, "A user's own Copy cannot verify a menu copy");
+    hints.hotkeys[index] = {};
+    check(selection_bar_help(hints, bindings).find(L"托盘") != std::wstring::npos, "Unassigned text translation uses the tray");
+    const auto app = selection_app_from_path(LR"(C:\Apps\Editor.exe)");
+    const auto same = selection_app_from_path(LR"(c:\APPS\editor.EXE)");
+    const auto other = selection_app_from_path(LR"(C:\Other\Editor.exe)");
+    check(app && same && other && app->id == same->id && app->id != other->id &&
+          app->name == L"Editor" && app->id.find(L"Editor") == std::wstring::npos,
+          "Rules bind to a normalized installation identity and keep the display name separate");
+    check(!selection_app_from_path(L"Editor.exe") && !selection_app_from_path(LR"(C:\Apps\KeePassXC.exe)") &&
+          !selection_app_from_path(LR"(\\server\Apps\Editor.exe)"), "Do not grant rules to private, ambiguous or network identities");
+    check(selection_rule(*app) == SelectionRule::Unknown && take_selection_suggestion(*app) &&
+          !take_selection_suggestion(*same) && selection_rule(*same) == SelectionRule::Disabled,
+          "Showing or dismissing a one-time recommendation never authorizes copy");
+    check(set_selection_rule(*app, true) && selection_rule(*same) == SelectionRule::Enabled &&
+          selection_rule(*other) == SelectionRule::Unknown, "Enabling is isolated from another app with the same filename");
+    Preferences prefs;
+    prefs.load();
+    const auto portable = encode_preferences(prefs, PreferencesScope::Portable);
+    check(!portable.empty() && portable.find(std::string(app->id.begin(), app->id.end())) == std::string::npos &&
+          portable.find("SelectionApps") == std::string::npos, "Per-installation decisions are never exported");
+    check(set_selection_rule(*same, false) && selection_rule(*app) == SelectionRule::Disabled &&
+          !take_selection_suggestion(*app), "Undo revokes permission without repeating the offer");
 }
 
 void result_window_pins() {
@@ -631,6 +705,8 @@ int main() {
         Registry registry;
         registry.redirect();
         registry_round_trip();
+        application_rules();
+        selection_prompt_tests();
         format_preferences();
         result_window_pins();
         result_window_frames();

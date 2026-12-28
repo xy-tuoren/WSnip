@@ -161,7 +161,9 @@ private:
     void end_countdown(bool capture);
     void paint_countdown(HWND window);
     void open_settings(int tab = -1, bool above_results = false);
-    void open_translation(std::optional<SelectionBubble::Source> selection = {}, TextTask task = TextTask::Translate);
+    void show_updates(bool check_now = false);
+    void open_translation(std::optional<SelectionBubble::Source> selection = {}, TextTask task = TextTask::Translate,
+                          std::optional<ShortcutCopy> user_copy = {}, std::optional<HWND> tray_source = {});
     void execute_selection_action(SelectionBubble::Source selection);
     bool suppress_selection_bubble() const;
     void sync_selection_bubble();
@@ -255,6 +257,7 @@ private:
     static App* double_tap_owner_;
     HHOOK double_tap_hook_{};
     HotKeyDoubleTapDetector double_tap_detector_{};
+    ShortcutCopy shortcut_copy_{};
     UINT double_tap_held_chord_vk_{};
     Rect last_region_;
     bool hidden_{};
@@ -371,8 +374,16 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
     if (msg && msg == taskbar_created_) { if (prefs_.show_tray_icon) tray_icon(NIM_ADD); return 0; }
     if (clipboard_.message(msg, wp, lp)) return 0;
     switch (msg) {
-    case show_release_check: act(Command::Updates); return 0;
-    case release_check_finished: updates_.finish(); return 0;
+    case show_release_check:
+        if (settings_ && settings_->window() && reinterpret_cast<HWND>(lp) == settings_->window()) {
+            if (wp && updates_.open_available_release(settings_->window())) return 0;
+            show_updates(!wp);
+        }
+        return 0;
+    case release_check_finished:
+        updates_.finish();
+        if (settings_) settings_->set_available_update(updates_.available_tag());
+        return 0;
     case clipboard_preference_changed:
         clipboard_.set_adaptive(prefs_.adaptive_image_clipboard);
         clipboard_.set_filename_template(prefs_.image_template);
@@ -415,7 +426,14 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
             Command::Translation, Command::TranslateReplace, Command::Ocr, Command::ScreenshotTranslation,
             Command::Scroll, Command::Formula};
         static_assert(commands.size() == default_hotkeys.size());
-        if (wp < commands.size()) act(commands[wp]);
+        if (wp >= commands.size() || !prefs_.hotkeys_enabled || !registered_[wp]) return 0;
+        if (wp == static_cast<WPARAM>(Shortcut::Translation) && copy_double_tap(prefs_.hotkeys[wp])) {
+            const auto copy = std::exchange(shortcut_copy_, {});
+            if (!copy.focus || copy.after != static_cast<DWORD>(lp) || foreground_text_focus(copy.window) != copy.focus)
+                return 0;
+            selection_bubble_.dismiss();
+            open_translation({}, TextTask::Translate, copy);
+        } else act(commands[wp]);
         return 0;
     }
     case selection_bubble_preference_changed: sync_selection_bubble(); return 0;
@@ -653,35 +671,11 @@ void App::menu(Point location) {
     std::unique_ptr<std::remove_pointer_t<HMENU>, decltype(&DestroyMenu)> owner(CreatePopupMenu(), DestroyMenu);
     const auto popup = owner.get();
     if (!popup) return;
-    const auto format_hotkey = [](Hotkey shortcut) -> std::wstring {
-        if (!shortcut.key) return {};
-        if (shortcut.is_modifier_only()) {
-            if (shortcut.modifiers == MOD_CONTROL) return L"Ctrl×2";
-            if (shortcut.modifiers == MOD_ALT) return L"Alt×2";
-            if (shortcut.modifiers == MOD_SHIFT) return L"Shift×2";
-            return {};
-        }
-        std::wstring result;
-        if (shortcut.modifiers & MOD_CONTROL) result += L"Ctrl+";
-        if (shortcut.modifiers & MOD_ALT) result += L"Alt+";
-        if (shortcut.modifiers & MOD_SHIFT) result += L"Shift+";
-        if (shortcut.key >= VK_F1 && shortcut.key <= VK_F24) {
-            result += L"F" + std::to_wstring(shortcut.key - VK_F1 + 1);
-        } else {
-            const auto scan = MapVirtualKeyW(shortcut.key, MAPVK_VK_TO_VSC_EX);
-            const auto scan_bits = ((scan & 0xff) << 16) | ((scan & 0xff00) ? 0x01000000 : 0);
-            wchar_t name[64]{};
-            if (GetKeyNameTextW(static_cast<LONG>(scan_bits), name, static_cast<int>(std::size(name)))) result += name;
-            else result += std::to_wstring(shortcut.key);
-        }
-        if (shortcut.double_tap) result += L" ×2";
-        return result;
-    };
     const auto entry = [&](Command id, const wchar_t* zh, const wchar_t* en,
                            std::optional<Shortcut> shortcut = std::nullopt, UINT flags = MF_STRING) {
         std::wstring caption = prefs_.label(zh, en);
         if (shortcut && prefs_.hotkeys_enabled) {
-            const auto key_text = format_hotkey(prefs_.hotkeys[static_cast<size_t>(*shortcut)]);
+            const auto key_text = shortcut_text(prefs_.hotkeys[static_cast<size_t>(*shortcut)]);
             if (!key_text.empty()) {
                 caption += L'\t';
                 caption += key_text;
@@ -707,7 +701,7 @@ void App::menu(Point location) {
             ? (prefs_.chinese() ? L"显示贴图（" + pin_count + L"）" : L"Show pins (" + pin_count + L")")
             : (prefs_.chinese() ? L"隐藏贴图（" + pin_count + L"）" : L"Hide pins (" + pin_count + L")");
         if (prefs_.hotkeys_enabled) {
-            const auto key_text = format_hotkey(prefs_.hotkeys[static_cast<size_t>(Shortcut::TogglePins)]);
+            const auto key_text = shortcut_text(prefs_.hotkeys[static_cast<size_t>(Shortcut::TogglePins)]);
             if (!key_text.empty()) { toggle_label += L'\t'; toggle_label += key_text; }
         }
         AppendMenuW(popup, MF_STRING, static_cast<UINT>(Command::TogglePins), toggle_label.c_str());
@@ -736,6 +730,8 @@ void App::menu(Point location) {
     } else entry(Command::Updates, L"检查更新…", L"Check for updates…");
     entry(Command::Quit, L"退出 WSnip", L"Quit WSnip");
     history_menu_ = &history_menu;
+    const auto before_menu = GetForegroundWindow();
+    const auto before_focus = foreground_text_focus(before_menu);
     SetForegroundWindow(host_);
     const auto selected = track_themed_popup_menu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, location.x, location.y,
                                                   host_, prefs_.appearance, prefs_.surface_style);
@@ -760,6 +756,15 @@ void App::menu(Point location) {
         } else if (!open_collage(std::move(sources))) {
             report(L"无法打开拼图工作室。", L"Couldn't open the collage studio.");
         }
+        return;
+    }
+    if (selected == static_cast<UINT>(Command::Translation)) {
+        // The tray menu temporarily owns focus. Never send Copy to the tray or to a newly focused app.
+        const auto active = GetForegroundWindow();
+        const bool restored = before_focus && before_menu != GetShellWindow() && before_menu != GetDesktopWindow() &&
+            (active == before_menu || (active == host_ && SetForegroundWindow(before_menu))) &&
+            foreground_text_focus(before_menu) == before_focus;
+        open_translation({}, TextTask::Translate, {}, restored ? before_menu : nullptr);
         return;
     }
     if (selected == static_cast<UINT>(Command::Record) && recording_) recording_->activate(true);
@@ -841,12 +846,7 @@ void App::act(Command command) {
     case Command::Settings:
         if (!popup_ && !long_shot_ && !recording_active()) open_settings();
         break;
-    case Command::Updates:
-        if (!popup_ && !long_shot_ && !recording_active() &&
-            updates_.show(host_, settings_ && settings_->window() ? settings_->window() : host_, prefs_, [this] {
-                return !popup_ && !long_shot_ && !recording_ && !countdown_ && !collage_;
-            })) PostMessageW(host_, WM_CLOSE, 0, 0);
-        break;
+    case Command::Updates: show_updates(); break;
     case Command::OpenShelf: toggle_shelf(); break;
     case Command::Ocr: start_capture(false, Output::Ocr); break;
     case Command::SilentOcr: start_capture(false, Output::SilentOcr); break;
@@ -1113,6 +1113,7 @@ void App::sync_double_tap_hook(bool allow) {
         if (double_tap_owner_ == this) double_tap_owner_ = nullptr;
         double_tap_detector_.cancel_pending();
         double_tap_held_chord_vk_ = 0;
+        shortcut_copy_ = {};
         return;
     }
     if (double_tap_hook_) return;
@@ -1159,8 +1160,17 @@ bool App::handle_double_tap_key(UINT vk, bool key_down) {
     } else if (key_down) {
         const bool is_repeat = (double_tap_held_chord_vk_ == vk);
         double_tap_held_chord_vk_ = vk;
-        const auto chord = double_tap_detector_.feed_chord_key_down(
-            vk, active_mods, is_repeat, now, GetClipboardSequenceNumber());
+        const auto sequence = GetClipboardSequenceNumber();
+        const auto chord = double_tap_detector_.feed_chord_key_down(vk, active_mods, is_repeat, now, sequence);
+        if (vk == 'C' && active_mods == MOD_CONTROL && !is_repeat &&
+            copy_double_tap(prefs_.hotkeys[static_cast<size_t>(Shortcut::Translation)])) {
+            const auto source = GetForegroundWindow();
+            if (!chord.combo) {
+                shortcut_copy_ = {source, foreground_text_focus(source), sequence, 0};
+            } else if (shortcut_copy_.window == source && shortcut_copy_.before == chord.first_tap_clipboard_seq) {
+                shortcut_copy_.after = sequence;
+            } else shortcut_copy_ = {};
+        }
         if (chord.combo) {
             triggered = chord.combo;
             swallow_chord = true;
@@ -1173,7 +1183,8 @@ bool App::handle_double_tap_key(UINT vk, bool key_down) {
     const Hotkey target{triggered->modifiers, triggered->vk, true};
     for (size_t i = 0; i < prefs_.hotkeys.size(); ++i) {
         if (registered_[i] && prefs_.hotkeys[i] == target) {
-            PostMessageW(host_, double_tap_key_event, static_cast<WPARAM>(i), 0);
+            const auto sequence = copy_double_tap(target) ? shortcut_copy_.after : 0;
+            PostMessageW(host_, double_tap_key_event, static_cast<WPARAM>(i), sequence);
             // Swallow the 2nd chord key press so the foreground app doesn't receive a redundant chord;
             // never swallow modifier-only keys so OS modifier state stays consistent.
             return swallow_chord;
@@ -1183,8 +1194,10 @@ bool App::handle_double_tap_key(UINT vk, bool key_down) {
 }
 
 void App::sync_selection_bubble() {
-    if (selection_bubble_.enable(host_, prefs_.selection_bubble)) return;
-    prefs_.selection_bubble = false;
+    const bool ready = selection_bubble_.enable(host_, prefs_.selection_bubble);
+    if (!ready) prefs_.selection_bubble = false;
+    if (translate_) translate_->refresh_selection_availability();
+    if (ready) return;
     prefs_.save();
     if (settings_) {
         settings_->refresh_selection_bubble();
@@ -1192,7 +1205,8 @@ void App::sync_selection_bubble() {
     }
 }
 
-void App::open_translation(std::optional<SelectionBubble::Source> selection, TextTask task) {
+void App::open_translation(std::optional<SelectionBubble::Source> selection, TextTask task, std::optional<ShortcutCopy> user_copy,
+                           std::optional<HWND> tray_source) {
     if (popup_ || long_shot_ || recording_active() || countdown_ || reporting_) return;
     const auto anchor = selection ? selection->anchor : screen_cursor();
     if (translate_) {
@@ -1201,8 +1215,10 @@ void App::open_translation(std::optional<SelectionBubble::Source> selection, Tex
     }
     auto window = std::make_unique<TranslateWindow>(host_, prefs_, &translation_history_,
         [this](std::string_view app_key, std::string_view code) { record_reverse_source(app_key, code); });
-    const auto source = selection ? selection->window : GetForegroundWindow();
-    if (window->open(source, anchor, selection ? std::move(selection->text) : std::wstring{}, task)) translate_ = std::move(window);
+    const auto source = selection ? selection->window : user_copy ? user_copy->window : tray_source.value_or(GetForegroundWindow());
+    const auto verified = selection ? selection->verified_clipboard_sequence : 0;
+    if (window->open(source, anchor, selection ? std::move(selection->text) : std::wstring{}, task, verified, user_copy))
+        translate_ = std::move(window);
     else report(L"无法打开翻译窗口。", L"Couldn't open text translation.");
 }
 
@@ -1384,6 +1400,13 @@ void App::execute_selection_action(SelectionBubble::Source selection) {
     }
 }
 
+void App::show_updates(bool check_now) {
+    if (!popup_ && !long_shot_ && !recording_active() &&
+        updates_.show(host_, settings_ && settings_->window() ? settings_->window() : host_, prefs_, [this] {
+            return !popup_ && !long_shot_ && !recording_ && !countdown_ && !collage_;
+        }, check_now)) PostMessageW(host_, WM_CLOSE, 0, 0);
+}
+
 void App::open_settings(int tab, bool above_results) {
     updates_.enter(host_);
     if (!settings_) {
@@ -1398,6 +1421,7 @@ void App::open_settings(int tab, bool above_results) {
                 sync_double_tap_hook();
             });
     }
+    settings_->set_available_update(updates_.available_tag());
     if (!settings_->open(tab, above_results)) { settings_.reset(); return; }
     if (!prefs_.has_seen_quick_tips && !above_results && settings_->window()) {
         prefs_.has_seen_quick_tips = true;

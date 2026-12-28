@@ -23,7 +23,7 @@ public:
     using EditImage = std::function<bool(std::shared_ptr<const Image>, Point)>;
     using StageImage = std::function<bool(std::shared_ptr<const Image>, Point)>;
 
-    HistoryPreview(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, const Preferences& prefs,
+    HistoryPreview(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, Preferences& prefs,
                    Recognize recognize, PinImage pin = {}, EditImage edit = {}, StageImage stage = {});
     ~HistoryPreview();
     bool present(std::vector<CaptureEntry> entries, size_t index);
@@ -78,7 +78,7 @@ private:
     HWND host_;
     CaptureHistory& history_;
     CaptureClipboard& clipboard_;
-    const Preferences& prefs_;
+    Preferences& prefs_;
     Recognize recognize_;
     PinImage pin_;
     EditImage edit_;
@@ -119,7 +119,6 @@ private:
     std::optional<AnnotationCanvas> edited_canvas_;
     std::unordered_map<std::wstring, SessionEdit> session_edits_;
     int save_dpi() const { return prefs_.save_at_100_percent ? dpi_ : 96; }
-    std::unique_ptr<Preferences> editor_prefs_;
     std::unique_ptr<Overlay> annotator_;
     bool copy_and_close_{};
     std::shared_ptr<ImageTextScan> text_scan_;

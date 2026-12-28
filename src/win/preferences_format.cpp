@@ -203,7 +203,7 @@ bool read_selection_actions(json::IJsonObject& object, std::vector<SelectionActi
 } // namespace
 
 std::string encode_preferences(const Preferences& settings, PreferencesScope scope) {
-    if (settings.formula_wrap < FormulaWrap::Raw || settings.formula_wrap > FormulaWrap::DisplayBrackets ||
+    if (!settings.annotations.valid() || settings.formula_wrap < FormulaWrap::Raw || settings.formula_wrap > FormulaWrap::DisplayBrackets ||
         settings.surface_style < SurfaceStyle::Classic || settings.surface_style > SurfaceStyle::Glass ||
         settings.auto_snap_mode < AutoSnapMode::Off || settings.auto_snap_mode > AutoSnapMode::WindowsAndControls ||
         settings.translate_window_position < TranslateWindowPosition::FollowCursor || settings.translate_window_position > TranslateWindowPosition::FixedPosition ||
@@ -252,6 +252,20 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("inputTranslationTarget", settings.input_translation_target);
     if (!settings.translation_style.empty()) output.string("translationStyle", settings.translation_style);
     if (!settings.input_translation_style.empty()) output.string("inputTranslationStyle", settings.input_translation_style);
+    const auto& annotations = settings.annotations;
+    output.number("annotationColor", annotations.stroke.selected_color & 0xffffffu);
+    output.number("annotationThickness", annotations.stroke.thickness);
+    output.number("annotationTextStep", annotations.text_step);
+    output.number("annotationMaskStep", annotations.mask_step);
+    output.boolean("annotationCapsule", annotations.stroke.capsule);
+    output.number("annotationArrowStyle", annotations.stroke.arrow_style);
+    output.number("annotationShapeStyle", annotations.stroke.shape_style);
+    output.boolean("annotationDashed", annotations.stroke.dashed);
+    output.boolean("annotationPolyline", annotations.stroke.polyline);
+    output.number("annotationLastTool", annotations.last_tool);
+    output.number("annotationShapeTool", annotations.shape);
+    output.number("annotationBrushTool", annotations.brush);
+    output.number("annotationMaskTool", annotations.mask);
     output.boolean("selectionBubble", settings.selection_bubble);
     write_selection_actions(output, settings.selection_actions);
     output.number("selectionSearchEngine", settings.selection_search_engine);
@@ -343,6 +357,29 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         ::boolean present{};
         return SUCCEEDED(fields->HasKey(key.value, &present)) && (!present || read());
     };
+    auto& annotations = draft.annotations;
+    auto& stroke = annotations.stroke;
+    const auto number = [&](const wchar_t* name, int minimum, int maximum, auto& field) {
+        return optional(name, [&] { return input.number(name, minimum, maximum, field); });
+    };
+    const auto flag = [&](const wchar_t* name, bool& field) {
+        return optional(name, [&] { return input.boolean(name, field); });
+    };
+    constexpr int last_tool = static_cast<int>(Tool::Eraser);
+    if (!number(L"annotationColor", 0, 0xffffff, stroke.selected_color) ||
+        !number(L"annotationThickness", 1, max_annotation_step(Tool::Line), stroke.thickness) ||
+        !number(L"annotationTextStep", 1, max_annotation_step(Tool::Text), annotations.text_step) ||
+        !number(L"annotationMaskStep", 1, max_annotation_step(Tool::Mosaic), annotations.mask_step) ||
+        !flag(L"annotationCapsule", stroke.capsule) ||
+        !number(L"annotationArrowStyle", 0, static_cast<int>(ArrowStyle::Double), stroke.arrow_style) ||
+        !number(L"annotationShapeStyle", 0, static_cast<int>(ShapeStyle::Filled), stroke.shape_style) ||
+        !flag(L"annotationDashed", stroke.dashed) || !flag(L"annotationPolyline", stroke.polyline) ||
+        !number(L"annotationLastTool", 0, last_tool, annotations.last_tool) ||
+        !number(L"annotationShapeTool", 1, last_tool, annotations.shape) ||
+        !number(L"annotationBrushTool", 1, last_tool, annotations.brush) ||
+        !number(L"annotationMaskTool", 1, last_tool, annotations.mask)) return false;
+    stroke.selected_color |= 0xff000000u;
+    if (!annotations.valid()) return false;
     draft.input_translation_style.clear(); // Every supported schema stores the replacement target.
     draft.shelf_trigger = ShelfTrigger::Manual;
     draft.shelf_includes_recent = true;

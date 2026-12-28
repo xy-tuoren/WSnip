@@ -47,6 +47,43 @@ bool has_duplicate(const Hotkeys& keys, size_t index) {
 }
 } // namespace
 
+std::wstring shortcut_text(Hotkey shortcut) {
+    if (!shortcut.key) return {};
+    if (shortcut.is_modifier_only()) {
+        if (shortcut.modifiers == MOD_CONTROL) return L"Ctrl×2";
+        if (shortcut.modifiers == MOD_ALT) return L"Alt×2";
+        if (shortcut.modifiers == MOD_SHIFT) return L"Shift×2";
+        return L"";
+    }
+    std::wstring result;
+    if (shortcut.modifiers & MOD_CONTROL) result += L"Ctrl+";
+    if (shortcut.modifiers & MOD_ALT) result += L"Alt+";
+    if (shortcut.modifiers & MOD_SHIFT) result += L"Shift+";
+    if (shortcut.key >= VK_F1 && shortcut.key <= VK_F24) {
+        result += L"F" + std::to_wstring(shortcut.key - VK_F1 + 1);
+    } else {
+        const auto scan = MapVirtualKeyW(shortcut.key, MAPVK_VK_TO_VSC_EX);
+        const auto scan_bits = ((scan & 0xff) << 16) | ((scan & 0xff00) ? 0x01000000 : 0);
+        wchar_t name[64]{};
+        if (GetKeyNameTextW(static_cast<LONG>(scan_bits), name, static_cast<int>(std::size(name)))) result += name;
+        else result += std::to_wstring(shortcut.key);
+    }
+    if (shortcut.double_tap) result += L" ×2";
+    return result;
+}
+
+std::wstring selection_bar_help(const Preferences& prefs, const HotkeyRegistrations& registered) {
+    constexpr auto index = static_cast<size_t>(Shortcut::Translation);
+    const auto shortcut = prefs.hotkeys[index];
+    const auto name = shortcut_text(shortcut);
+    if (prefs.hotkeys_enabled && registered[index] && !name.empty() && !copy_double_tap(shortcut)) {
+        return prefs.chinese() ? L"没弹出？选字后按 " + name + L" 翻译，留意增强划词提示。"
+                               : L"No bar? Press " + name + L". Try Enhanced Selection if offered.";
+    }
+    return prefs.label(L"没弹出？选字后从托盘打开「划词与文本翻译」，留意增强划词提示。",
+                       L"No bar? Use Text translation in the tray. Try Enhanced Selection if offered.");
+}
+
 const Hotkeys& preset_hotkeys(ShortcutPreset preset) {
     switch (preset) {
     case ShortcutPreset::AltLetters: return alt_letters;

@@ -198,7 +198,7 @@ UiTheme UiTheme::load(Appearance appearance, SurfaceStyle style) {
         t.warning = color(0xfff59e0b);
         t.danger = color(0xfff87171);
     } else {
-        t.canvas_bg = color(0xfff3f5f9);
+        t.canvas_bg = t.surface == SurfaceStyle::Glass ? color(0xfff4f7fc) : color(0xfff3f5f9);
         t.bar_bg = t.surface == SurfaceStyle::Classic ? color(0xfffafbfd)
                  : t.surface == SurfaceStyle::Frosted ? color(0xeaf8fafd) : color(0xdbf6f9ff);
         t.card_bg = t.surface == SurfaceStyle::Classic ? color(0xffffffff)
@@ -354,7 +354,8 @@ void apply_dark_scrollbars(HWND control, Appearance appearance, SurfaceStyle sty
     const wchar_t* theme_name = (!theme.contrast && theme.dark) ? L"DarkMode_Explorer" : L"Explorer";
     SetWindowTheme(control, theme_name, nullptr);
     if (class_is(control, WC_COMBOBOXW)) {
-        COMBOBOXINFO info{sizeof(info)};
+        COMBOBOXINFO info{};
+        info.cbSize = sizeof(info);
         if (GetComboBoxInfo(control, &info) && info.hwndList) {
             SetWindowTheme(info.hwndList, theme_name, nullptr);
         }
@@ -384,6 +385,10 @@ void paint_porcelain_panel(Painter& pen, Rect bounds, float radius, const UiThem
         return;
     }
 
+    // Frozen captures can be almost black or white. Back only the rounded glass surface,
+    // keeping its corners transparent and its highlight independent of the captured pixels.
+    if (theme.surface == SurfaceStyle::Glass)
+        target.FillRoundedRectangle(rounded, pen.brush(color(theme.dark ? 0xa80a0d14 : 0xc4f5f7fc)));
     if (const auto grad = vertical_gradient(target, bounds, theme.porcelain_top, theme.porcelain_bottom)) {
         target.FillRoundedRectangle(rounded, grad.Get());
     } else {
@@ -494,13 +499,34 @@ void draw_ui_glyph(ID2D1RenderTarget& target, ID2D1SolidColorBrush* brush, ID2D1
     brush->SetColor(ink);
 
     switch (glyph) {
+    case UiGlyph::Moon:
     case UiGlyph::Pin:
     case UiGlyph::PinFilled: {
-        const auto head = D2D1::RectF(pt(0.28f, 0.14f).x, pt(0.28f, 0.14f).y, pt(0.72f, 0.42f).x, pt(0.72f, 0.42f).y);
-        if (glyph == UiGlyph::PinFilled) target.FillRoundedRectangle(D2D1::RoundedRect(head, u * 0.10f, u * 0.10f), brush);
-        else target.DrawRoundedRectangle(D2D1::RoundedRect(head, u * 0.10f, u * 0.10f), brush, sw, stroke);
-        target.DrawLine(pt(0.22f, 0.56f), pt(0.78f, 0.56f), brush, sw, stroke);
-        target.DrawLine(pt(0.50f, 0.42f), pt(0.50f, 0.88f), brush, sw, stroke);
+        ComPtr<ID2D1Factory> factory;
+        target.GetFactory(&factory);
+        ComPtr<ID2D1PathGeometry> path;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (!factory || FAILED(factory->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) break;
+        if (glyph == UiGlyph::Moon) {
+            sink->BeginFigure(pt(0.43f, 0.11f), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddArc(D2D1::ArcSegment(pt(0.89f, 0.57f), {0.40f * u, 0.40f * u}, 0,
+                                         D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
+            sink->AddBezier(D2D1::BezierSegment(pt(0.57f, 0.71f), pt(0.29f, 0.43f), pt(0.43f, 0.11f)));
+        } else {
+            sink->BeginFigure(pt(0.313f, 0.1f), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(pt(0.313f, 0.38f));
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(pt(0.16f, 0.45f), pt(0.15f, 0.64f)));
+            sink->AddLine(pt(0.85f, 0.64f));
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(pt(0.84f, 0.45f), pt(0.687f, 0.38f)));
+            sink->AddLine(pt(0.687f, 0.1f));
+            target.DrawLine(pt(0.23f, 0.1f), pt(0.77f, 0.1f), brush, sw, stroke);
+            target.DrawLine(pt(0.50f, 0.64f), pt(0.50f, 0.92f), brush, sw, stroke);
+        }
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (SUCCEEDED(sink->Close())) {
+            if (glyph == UiGlyph::PinFilled) target.FillGeometry(path.Get(), brush);
+            target.DrawGeometry(path.Get(), brush, sw, stroke);
+        }
         break;
     }
     case UiGlyph::Sun: {
@@ -511,11 +537,6 @@ void draw_ui_glyph(ID2D1RenderTarget& target, ID2D1SolidColorBrush* brush, ID2D1
             target.DrawLine(D2D1::Point2F(cx + ca * u * 0.33f, cy + sa * u * 0.33f),
                             D2D1::Point2F(cx + ca * u * 0.44f, cy + sa * u * 0.44f), brush, sw, stroke);
         }
-        break;
-    }
-    case UiGlyph::Moon: {
-        target.DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), u * 0.32f, u * 0.32f), brush, sw);
-        target.FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + u * 0.10f, cy - u * 0.08f), u * 0.14f, u * 0.14f), brush);
         break;
     }
     case UiGlyph::History: {
@@ -661,7 +682,18 @@ void draw_ui_glyph(ID2D1RenderTarget& target, ID2D1SolidColorBrush* brush, ID2D1
         target.DrawLine(pt(0.30f, 0.58f), pt(0.58f, 0.58f), brush, sw, stroke);
         break;
     }
-    case UiGlyph::Cloud:
+    case UiGlyph::Processor: {
+        const auto body = D2D1::RectF(pt(0.22f, 0.22f).x, pt(0.22f, 0.22f).y, pt(0.78f, 0.78f).x, pt(0.78f, 0.78f).y);
+        target.DrawRoundedRectangle(D2D1::RoundedRect(body, u * 0.075f, u * 0.075f), brush, sw, stroke);
+        target.FillRectangle(D2D1::RectF(cx - 0.10f * u, cy - 0.10f * u, cx + 0.10f * u, cy + 0.10f * u), brush);
+        for (const float t : {0.35f, 0.65f}) {
+            target.DrawLine(pt(t, 0.09f), pt(t, 0.22f), brush, sw, stroke);
+            target.DrawLine(pt(t, 0.78f), pt(t, 0.91f), brush, sw, stroke);
+            target.DrawLine(pt(0.09f, t), pt(0.22f, t), brush, sw, stroke);
+            target.DrawLine(pt(0.78f, t), pt(0.91f, t), brush, sw, stroke);
+        }
+        break;
+    }
     case UiGlyph::Sparkle: {
         target.DrawLine(pt(0.50f, 0.14f), pt(0.50f, 0.86f), brush, sw, stroke);
         target.DrawLine(pt(0.14f, 0.50f), pt(0.86f, 0.50f), brush, sw, stroke);
@@ -736,6 +768,52 @@ void draw_ui_glyph(ID2D1RenderTarget& target, ID2D1SolidColorBrush* brush, ID2D1
     case UiGlyph::None:
         break;
     }
+}
+
+void draw_theme_divider(HDC dc, RECT line, const UiTheme& theme, D2D1_COLOR_F background) {
+    // A GDI brush ignores alpha. Composite the hairline first, especially on dark cards.
+    const auto surface = composite_over(background, theme.canvas_bg);
+    const auto previous = SetDCBrushColor(dc, to_colorref(composite_over(theme.divider, surface)));
+    FillRect(dc, &line, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    SetDCBrushColor(dc, previous);
+}
+
+bool draw_tool_glyph_cd(const NMCUSTOMDRAW& draw, const UiTheme& theme, int dpi, D2D1_COLOR_F background,
+                        UiGlyph glyph, bool active, UiControlPainter& painter) {
+    // The native button retains its full caption for keyboard access, tooltips and screen readers.
+    const auto control = draw.hdr.hwndFrom;
+    RECT area{};
+    if (glyph == UiGlyph::None || !GetClientRect(control, &area)) return false;
+    auto* target = painter.begin(draw.hdc, area);
+    if (!target) return false;
+    const bool disabled = (draw.uItemState & CDIS_DISABLED) || !IsWindowEnabled(control);
+    const bool hot = !disabled && (draw.uItemState & (CDIS_HOT | CDIS_SELECTED));
+    const bool focus = (draw.uItemState & CDIS_FOCUS) || focus_visible(control);
+    const float scale = dpi / 96.0f;
+    const float cx = area.right * 0.5f, cy = area.bottom * 0.5f;
+    const auto radius = std::max(1.0f, std::min({9.5f * scale, cx - 3 * scale, cy - 3 * scale}));
+    const auto frame = D2D1::RoundedRect(D2D1::RectF(scale, scale, 2 * cx - scale, 2 * cy - scale), 7 * scale, 7 * scale);
+    auto* brush = painter.brush(theme.ink_secondary);
+    target->Clear(composite_over(background, theme.canvas_bg));
+    if (!disabled && (active || hot)) {
+        brush->SetColor(active || theme.contrast ? theme.active_soft_fill : theme.hover_fill);
+        target->FillRoundedRectangle(frame, brush);
+    }
+    const auto ink = disabled ? (theme.contrast ? sys_d2d_color(COLOR_GRAYTEXT) : theme.ink_muted)
+                   : theme.contrast && (hot || active) ? theme.on_accent
+                   : active ? theme.accent : hot ? theme.ink_primary : theme.ink_secondary;
+    draw_ui_glyph(*target, brush, painter.round_stroke(), glyph,
+                  D2D1::RectF(cx - radius, cy - radius, cx + radius, cy + radius), ink, 1.55f * scale);
+    if (focus || theme.contrast) {
+        brush->SetColor(theme.contrast ? theme.ink_primary : theme.accent);
+        target->DrawRoundedRectangle(frame, brush, (focus ? 1.6f : 1.0f) * scale);
+    }
+    painter.end();
+    if (theme.contrast && focus) {
+        InflateRect(&area, -MulDiv(3, dpi, 96), -MulDiv(3, dpi, 96));
+        DrawFocusRect(draw.hdc, &area);
+    }
+    return true;
 }
 
 bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& theme, int dpi,
@@ -1076,7 +1154,8 @@ void draw_themed_combo(HWND control, HDC dc, HFONT font, const UiTheme& theme, i
 
     const int saved = SaveDC(dc);
     if (editable) {
-        COMBOBOXINFO info{sizeof(info)};
+        COMBOBOXINFO info{};
+        info.cbSize = sizeof(info);
         if (GetComboBoxInfo(control, &info) && info.hwndItem && IsWindowVisible(info.hwndItem)) {
             RECT edit_r{};
             GetWindowRect(info.hwndItem, &edit_r);
@@ -1285,7 +1364,8 @@ void draw_themed_tab_strip(HWND control, HDC dc, HFONT font, const UiTheme& them
     if (font) SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
 
-    const RECT track{0, u(2), area.right, area.bottom - u(2)};
+    const int track_top = (static_cast<int>(area.bottom) - u(28)) / 2;
+    const RECT track{0, track_top, area.right, track_top + u(28)};
     const int glyph_sz = u(13), glyph_gap = u(5);
 
     for (int i = 0; i < count; ++i) {
@@ -1296,8 +1376,8 @@ void draw_themed_tab_strip(HWND control, HDC dc, HFONT font, const UiTheme& them
         item.pszText = label;
         item.cchTextMax = static_cast<int>(std::size(label));
         if (!TabCtrl_GetItemRect(control, i, &r) || !TabCtrl_GetItem(control, i, &item)) continue;
-        r.top = track.top + u(3);
-        r.bottom = track.bottom - u(3);
+        r.top = (area.bottom - u(24)) / 2;
+        r.bottom = r.top + u(24);
         TabSlot slot;
         slot.rect = r;
         slot.label = label;

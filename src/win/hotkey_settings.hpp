@@ -17,6 +17,9 @@ struct PreferenceChange {
 
 using HotkeyRegistrations = std::array<bool, default_hotkeys.size()>;
 
+constexpr bool copy_double_tap(Hotkey key) { return key.double_tap && key.modifiers == MOD_CONTROL && key.key == 'C'; }
+std::wstring shortcut_text(Hotkey shortcut);
+std::wstring selection_bar_help(const Preferences& prefs, const HotkeyRegistrations& registered);
 const Hotkeys& preset_hotkeys(ShortcutPreset preset);
 ShortcutStatus shortcut_status(const Hotkeys& keys, const HotkeyRegistrations& registered, size_t index);
 void register_missing_hotkeys(HWND host, int first_id, const Hotkeys& keys, HotkeyRegistrations& registered);

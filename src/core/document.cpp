@@ -9,14 +9,6 @@ Point translated(Point p, Point delta) { return {p.x + delta.x, p.y + delta.y}; 
 
 PointF to_point_f(Point p) { return {static_cast<float>(p.x), static_cast<float>(p.y)}; }
 
-std::vector<PointF> mark_curve_polyline(const Mark& mark, int steps = 16) {
-    if (mark.anchors.empty()) return {to_point_f(mark.from), to_point_f(mark.to)};
-    std::vector<PointF> anchors_f;
-    anchors_f.reserve(mark.anchors.size());
-    for (const auto a : mark.anchors) anchors_f.push_back(to_point_f(a));
-    return sample_curve_polyline(to_point_f(mark.from), to_point_f(mark.to), anchors_f, steps);
-}
-
 bool is_stroke(Tool tool) { return tool == Tool::Pen || tool == Tool::Highlight; }
 
 float segment_distance_squared(Point p, Point a, Point b) {

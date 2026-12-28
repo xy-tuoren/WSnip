@@ -34,6 +34,7 @@ void TranslateWindow::update_source_counter() {
 
 void TranslateWindow::clear_source() {
     if (closing_ || job_ != Job::Idle) return;
+    reset_selection_prompt();
     session_cache_.clear();
     source_before_merge_.reset();
     clear_edit_target();

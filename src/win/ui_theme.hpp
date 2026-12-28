@@ -56,7 +56,7 @@ enum class UiGlyph {
     Sliders,
     Keyboard,
     ScanText,
-    Cloud,
+    Processor,
     Folder,
     Edit,
 };
@@ -139,8 +139,12 @@ void draw_ui_glyph(ID2D1RenderTarget& target, ID2D1SolidColorBrush* brush, ID2D1
                    UiGlyph glyph, D2D1_RECT_F box, D2D1_COLOR_F color, float stroke_width);
 
 COLORREF to_colorref(D2D1_COLOR_F value);
+void draw_theme_divider(HDC dc, RECT line, const UiTheme& theme, D2D1_COLOR_F background);
 
 // Shared antialiased Direct2D-backed Win11 control renderers (preserve native HWND, MSAA, keyboard & High Contrast).
+bool draw_tool_glyph_cd(const NMCUSTOMDRAW& draw, const UiTheme& theme, int dpi, D2D1_COLOR_F background,
+                        UiGlyph glyph, bool active, UiControlPainter& painter);
+
 bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& theme, int dpi,
                            D2D1_COLOR_F surface_bg, bool primary = false, bool active = false,
                            UiGlyph glyph = UiGlyph::None, UiControlPainter* painter = nullptr,

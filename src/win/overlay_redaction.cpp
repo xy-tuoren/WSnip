@@ -3,7 +3,7 @@
 namespace wsnip::win {
 
 void Overlay::start_redaction() {
-    if (ended_ || drag_ != Drag::None || (tools_.active != Tool::Mosaic && tools_.active != Tool::Blur)) return;
+    if (ended_ || drag_ != Drag::None || !mask_tool(tools_.style_tool())) return;
     if (tools_.redacting) {
         cancel_redaction();
         return;
@@ -19,7 +19,8 @@ void Overlay::start_redaction() {
 
     end_text(true);
     redaction_selection_ = selection_;
-    redaction_size_ = static_cast<float>(image_units(tools_.thickness));
+    redaction_tool_ = tools_.style_tool();
+    redaction_size_ = mark_size(redaction_tool_, tools_.thickness);
     const auto language = prefs_.ocr_language;
     const auto window = hwnd_;
     try {
@@ -80,7 +81,7 @@ void Overlay::complete_redaction() {
     masks.reserve(result.boxes.size());
     for (const auto box : result.boxes) {
         Mark mark;
-        mark.tool = tools_.active;
+        mark.tool = redaction_tool_;
         mark.from = {box.left, box.top};
         mark.to = {box.right, box.bottom};
         mark.size = redaction_size_;

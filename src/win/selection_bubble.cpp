@@ -1,11 +1,9 @@
 #include "win/selection_bubble.hpp"
 
-#include "win/clipboard_target.hpp"
 #include "win/result_window_frame.hpp"
 #include "win/screen.hpp"
 #include "win/selection_action_settings.hpp"
 #include "win/selection_view.hpp"
-#include "win/translation_clipboard.hpp"
 #include "win/translation_selection.hpp"
 #include "win/ui_theme.hpp"
 
@@ -23,6 +21,7 @@
 namespace wsnip::win {
 namespace {
 constexpr auto bubble_class = L"WSnip.SelectionBubble";
+constexpr WPARAM injected_pointer = 1u << 16;
 constexpr UINT_PTR hide_timer = 1;
 constexpr UINT_PTR action_after_focus_timer = 2;
 constexpr UINT bubble_focus_keyboard = WM_APP + 1;
@@ -123,41 +122,6 @@ std::optional<SelectionPathProbe> probe_windows_fs_path(std::wstring_view candid
 std::wstring truncate_preview(std::wstring_view text, size_t max_chars) {
     if (text.size() <= max_chars) return std::wstring(text);
     return std::wstring(text.substr(0, max_chars)) + L"…";
-}
-
-// Passively observe terminal copy-on-select (e.g. Windows Terminal copyOnSelect, PuTTY, mintty, Kitty)
-// without ever synthesizing Ctrl+C or WM_COPY into a terminal window.
-std::wstring passive_terminal_clipboard_text(HWND source, DWORD down_seq, std::stop_token stop) {
-    if (!source || !down_seq) return {};
-    DWORD pid{};
-    GetWindowThreadProcessId(source, &pid);
-    if (!allows_external_text(pid)) return {};
-    const ULONGLONG deadline = GetTickCount64() + 120;
-    while (!stop.stop_requested() && GetClipboardSequenceNumber() == down_seq && GetTickCount64() < deadline) {
-        Sleep(20);
-    }
-    if (stop.stop_requested() || GetClipboardSequenceNumber() == down_seq || GetForegroundWindow() != source) return {};
-    const std::unique_lock serial(translation_clipboard_mutex(), std::try_to_lock);
-    if (!serial.owns_lock()) return {};
-    const std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)> owner{
-        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr),
-        DestroyWindow};
-    if (!owner) return {};
-    OpenedClipboard lock(owner.get());
-    if (!lock.open || !IsClipboardFormatAvailable(CF_UNICODETEXT)) return {};
-    const auto data = GetClipboardData(CF_UNICODETEXT);
-    if (!data) return {};
-    constexpr size_t max_chars = 16000;
-    const auto capacity = std::min<size_t>(GlobalSize(data) / sizeof(wchar_t), max_chars + 1);
-    if (!capacity) return {};
-    const auto* text = static_cast<const wchar_t*>(GlobalLock(data));
-    if (!text) return {};
-    struct Unlock { HGLOBAL h; ~Unlock() { GlobalUnlock(h); } } unlock{data};
-    const auto end = std::find(text, text + capacity, L'\0');
-    if (end == text + capacity) return {};
-    const std::wstring_view raw(text, static_cast<size_t>(end - text));
-    if (raw.empty() || raw.size() > max_chars) return {};
-    return trim_terminal_selection_lines(raw);
 }
 
 void draw_selection_action_icon(Painter& pen, const SelectionResolvedAction& action, Point center, int dpi,
@@ -415,14 +379,20 @@ bool SelectionBubble::enable(HWND host, bool enabled) {
 LRESULT CALLBACK SelectionBubble::mouse_hook(int code, WPARAM event, LPARAM data) {
     if (code == HC_ACTION && listener_ && (event == WM_LBUTTONDOWN || event == WM_LBUTTONUP ||
                                            event == WM_RBUTTONDOWN || event == WM_MOUSEWHEEL)) {
-        const auto point = reinterpret_cast<const MSLLHOOKSTRUCT*>(data)->pt;
+        const auto& input = *reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
+        const auto point = input.pt;
+        const auto delivered = event | ((input.flags & LLMHF_INJECTED) ? injected_pointer : 0);
         const auto bits = uint64_t(static_cast<uint32_t>(point.x)) | (uint64_t(static_cast<uint32_t>(point.y)) << 32);
-        PostMessageW(listener_->host_, selection_bubble_pointer, event, std::bit_cast<LPARAM>(bits));
+        PostMessageW(listener_->host_, selection_bubble_pointer, delivered, std::bit_cast<LPARAM>(bits));
     }
     return CallNextHookEx(nullptr, code, event, data);
 }
 
 LRESULT CALLBACK SelectionBubble::keyboard_hook(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && listener_ && !listener_->window_ && (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN)) {
+        // Any further keyboard command supersedes a queued gesture, including a user's own Copy.
+        PostMessageW(listener_->host_, selection_bubble_pointer, WM_CANCELMODE, 0);
+    }
     if (code == HC_ACTION && listener_ && listener_->window_ && lp &&
         (wp == WM_KEYDOWN || wp == WM_KEYUP || wp == WM_SYSKEYDOWN || wp == WM_SYSKEYUP)) {
         const auto& kb = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
@@ -454,13 +424,49 @@ LRESULT CALLBACK SelectionBubble::keyboard_hook(int code, WPARAM wp, LPARAM lp) 
     return CallNextHookEx(nullptr, code, wp, lp);
 }
 
-void CALLBACK SelectionBubble::foreground_hook(HWINEVENTHOOK hook, DWORD, HWND window, LONG, LONG, DWORD, DWORD) {
-    if (listener_ && listener_->foreground_ == hook && listener_->source_ && listener_->source_ != window &&
-        !listener_->owns(window) && !listener_->menu_open_ && GetForegroundWindow() != listener_->source_) listener_->dismiss();
+void CALLBACK SelectionBubble::foreground_hook(HWINEVENTHOOK hook, DWORD, HWND window, LONG, LONG, DWORD, DWORD time) {
+    auto* bar = listener_;
+    if (!bar || bar->foreground_ != hook || !window || bar->owns(window) || bar->menu_open_) return;
+    const auto* pending = bar->down_ ? &*bar->down_ : bar->queued_ ? &*bar->queued_ : nullptr;
+    const auto source = pending ? pending->window : bar->source_;
+    if (!source || source == window) return;
+    // Ignore an event already in the queue before this press. A switch away and back during a
+    // gesture must still invalidate it even if GetForegroundWindow has returned to the source.
+    const auto began = pending ? pending->time : bar->inspecting_ ? bar->inspecting_->released : 0;
+    if (began && time - static_cast<DWORD>(began) > MAXDWORD / 2) return;
+    if (bar->window_ && GetForegroundWindow() == source) return;
+    bar->down_.reset();
+    bar->click_.reset();
+    bar->click_count_ = 0;
+    bar->dismiss();
+}
+
+void SelectionBubble::preflight(const Gesture& gesture) {
+    // At most one UIA read can be pending here. A busy provider must not block the tray thread
+    // or cause a later gesture to reuse another application's preflight.
+    before_ = {};
+    if (!gesture.focus || reading_before_.load()) return;
+    reading_before_ = true;
+    try {
+        std::promise<SelectionSample> promise;
+        before_ = promise.get_future();
+        before_worker_ = std::jthread([this, gesture, promise = std::move(promise)](std::stop_token stop) mutable {
+            SelectionSample sample;
+            try { sample = selection_before_gesture(gesture, stop); } catch (...) {}
+            promise.set_value(std::move(sample));
+            reading_before_ = false;
+        });
+    } catch (...) {
+        before_ = {};
+        reading_before_ = false;
+    }
 }
 
 void SelectionBubble::pointer(WPARAM event, LPARAM coordinates, bool suppressed) {
     if (!mouse_ || menu_open_) return;
+    if (event == WM_CANCELMODE) { dismiss(); down_.reset(); click_.reset(); click_count_ = 0; return; }
+    const bool injected = (event & injected_pointer) != 0;
+    event &= ~injected_pointer;
     const auto position = position_from(coordinates);
     const auto root = GetAncestor(WindowFromPoint(position), GA_ROOT);
     if (owns(root)) return;
@@ -479,26 +485,38 @@ void SelectionBubble::pointer(WPARAM event, LPARAM coordinates, bool suppressed)
             click_count_ = 0;
             return;
         }
-        RECT bounds{};
-        if (root && GetWindowRect(root, &bounds))
-            down_ = Gesture{root, position, position, bounds, GetTickCount64(), GetClipboardSequenceNumber()};
+        Gesture gesture;
+        gesture.window = root;
+        gesture.focus = foreground_text_focus(root);
+        if (root && GetWindowThreadProcessId(root, &gesture.process) && gesture.process != GetCurrentProcessId() &&
+            GetWindowRect(root, &gesture.bounds)) {
+            gesture.time = GetTickCount64();
+            gesture.start = gesture.end = position;
+            gesture.clipboard_sequence = GetClipboardSequenceNumber();
+            gesture.allow_clipboard = !injected && gesture.focus && gesture.clipboard_sequence;
+            down_ = gesture;
+            preflight(gesture);
+        }
         return;
     }
-    const auto down = std::exchange(down_, std::nullopt);
+    auto down = std::exchange(down_, std::nullopt);
     RECT bounds{};
-    if (!down || down->window != root || !focus_for(root) || !GetWindowRect(root, &bounds) ||
+    const auto focus = foreground_text_focus(root);
+    if (!down || down->window != root || !focus || !GetWindowRect(root, &bounds) ||
         !EqualRect(&bounds, &down->bounds) || modifier_suppressed() || GetTickCount64() - down->time > 20000) {
         click_.reset();
         click_count_ = 0;
+        before_worker_.request_stop();
+        before_ = {};
         return;
     }
     const auto dpi = monitor_dpi({position.x, position.y});
-    const auto distance = std::max(std::abs(position.x - down->position.x), std::abs(position.y - down->position.y));
+    const auto distance = std::max(std::abs(position.x - down->start.x), std::abs(position.y - down->start.y));
     const auto prior = click_;
     const bool drag = distance >= dip(6, dpi);
     const bool multi_click = !drag && prior && prior->window == root && down->time - prior->time <= GetDoubleClickTime() &&
-        std::abs(position.x - prior->position.x) <= GetSystemMetricsForDpi(SM_CXDOUBLECLK, dpi) &&
-        std::abs(position.y - prior->position.y) <= GetSystemMetricsForDpi(SM_CYDOUBLECLK, dpi);
+        std::abs(position.x - prior->start.x) <= GetSystemMetricsForDpi(SM_CXDOUBLECLK, dpi) &&
+        std::abs(position.y - prior->start.y) <= GetSystemMetricsForDpi(SM_CYDOUBLECLK, dpi);
     if (drag) {
         click_.reset();
         click_count_ = 0;
@@ -514,64 +532,72 @@ void SelectionBubble::pointer(WPARAM event, LPARAM coordinates, bool suppressed)
     } else {
         click_ = *down;
         click_count_ = 1;
+        before_worker_.request_stop();
+        before_ = {};
         return;
     }
-    queued_ = Gesture{root, position, down->position, bounds, down->time, down->clipboard_seq};
-    if (!SetTimer(host_, selection_bubble_probe_timer, 65, nullptr)) queued_.reset();
+    if (!keyboard_) keyboard_ = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_hook, GetModuleHandleW(nullptr), 0);
+    down->released = GetTickCount64();
+    down->multi_click = multi_click;
+    down->end = position;
+    down->release_sequence = GetClipboardSequenceNumber();
+    down->allow_clipboard = down->allow_clipboard && !injected && keyboard_ && down->focus == focus && down->release_sequence;
+    if (down->focus != focus) { before_worker_.request_stop(); before_ = {}; }
+    down->focus = focus;
+    const int radius = dip(16, dpi);
+    down->area = {std::min(down->start.x, position.x) - radius, std::min(down->start.y, position.y) - radius,
+                  std::max(down->start.x, position.x) + radius, std::max(down->start.y, position.y) + radius};
+    queued_ = *down;
+    if (!SetTimer(host_, selection_bubble_probe_timer, SelectionInspection::delays_ms.front(), nullptr)) dismiss();
 }
 
 void SelectionBubble::probe(bool suppressed) {
     KillTimer(host_, selection_bubble_probe_timer);
-    const auto gesture = std::exchange(queued_, std::nullopt);
-    if (!gesture || !mouse_ || suppressed || worker_.joinable()) return;
-    const auto focus = focus_for(gesture->window);
-    if (!focus) return;
-    source_ = gesture->window;
-    focus_ = focus;
-    anchor_ = {gesture->position.x, gesture->position.y};
-    DWORD source_pid{};
-    GetWindowThreadProcessId(source_, &source_pid);
-    const bool is_terminal = clipboard_target(source_, source_pid) == ClipboardTarget::Terminal;
-    const DWORD down_clipboard_seq = gesture->clipboard_seq;
-    const int radius = dip(16, monitor_dpi(anchor_));
-    const RECT required_area{
-        std::min(gesture->start.x, gesture->position.x) - radius,
-        std::min(gesture->start.y, gesture->position.y) - radius,
-        std::max(gesture->start.x, gesture->position.x) + radius,
-        std::max(gesture->start.y, gesture->position.y) + radius,
-    };
+    if (!queued_ || !mouse_ || suppressed) { dismiss(); return; }
+    if (worker_.joinable()) return; // An interrupted borrow restores the clipboard before finish() restarts us.
+    const auto gesture = *std::exchange(queued_, std::nullopt);
+    if (!current_selection_window(gesture) || GetTickCount64() - gesture.released > 600) { dismiss(); return; }
+    source_ = gesture.window;
+    focus_ = gesture.focus;
+    inspecting_ = gesture;
+    anchor_ = {gesture.end.x, gesture.end.y};
     disregard_result_ = false;
     result_path_.reset();
-    worker_ = std::jthread([this, host = host_, source = source_, required_area, is_terminal, down_clipboard_seq](std::stop_token stop) {
-        try {
-            if (!stop.stop_requested()) {
-                result_ = selected_text(source, &required_area);
-                if (is_terminal) {
-                    if (!result_.empty()) {
-                        result_ = trim_terminal_selection_lines(result_);
-                    } else if (!stop.stop_requested()) {
-                        result_ = passive_terminal_clipboard_text(source, down_clipboard_seq, stop);
-                    }
+    try {
+        worker_ = std::jthread([this, host = host_, gesture, prior = std::move(before_)](std::stop_token stop) mutable {
+            try {
+                std::optional<SelectionSample> sample;
+                if (prior.valid()) {
+                    while (!stop.stop_requested() && prior.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready &&
+                           GetTickCount64() - gesture.released < 245) {}
+                    if (!stop.stop_requested() && prior.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
+                        sample = prior.get();
                 }
-                if (!result_.empty() && !stop.stop_requested()) {
-                    result_path_ = revalidate_local_path(result_, source);
-                }
-            }
-        } catch (...) {}
-        PostMessageW(host, selection_bubble_ready, 0, 0);
-    });
+                result_ = selection_after_gesture(gesture, sample ? &*sample : nullptr, stop);
+                if (!result_.text.empty() && !stop.stop_requested())
+                    result_path_ = revalidate_local_path(result_.text, gesture.window);
+            } catch (...) { result_ = {}; }
+            PostMessageW(host, selection_bubble_ready, 0, 0);
+        });
+    } catch (...) { dismiss(); }
 }
 
 void SelectionBubble::finish(bool suppressed, const Preferences& prefs) {
     if (!worker_.joinable()) return;
     worker_.join();
-    auto text = std::exchange(result_, {});
+    auto result = std::exchange(result_, {});
     auto local_path = std::exchange(result_path_, std::nullopt);
-    if (disregard_result_) return;
-    if (!mouse_ || suppressed || focus_for(source_) != focus_) {
+    if (disregard_result_) {
+        if (queued_) probe(suppressed);
+        return;
+    }
+    if (!mouse_ || suppressed || !inspecting_ || !current_selection_window(*inspecting_) ||
+        (result.clipboard_sequence && result.clipboard_sequence != GetClipboardSequenceNumber())) {
         dismiss();
         return;
     }
+    verified_sequence_ = result.clipboard_sequence;
+    auto& text = result.text;
     auto resolved = resolve_selection_actions(text, prefs.selection_actions, local_path);
     const bool has_context = std::ranges::any_of(resolved, [](const SelectionResolvedAction& a) { return a.is_context_injected(); });
     if (resolved.empty() || (!has_context && !is_valid_bubble_selection(text))) {
@@ -608,7 +634,8 @@ void SelectionBubble::finish(bool suppressed, const Preferences& prefs) {
 
 std::optional<SelectionBubble::Source> SelectionBubble::take(WPARAM action_id) {
     std::optional<Source> value;
-    if (window_ && !pending_.empty() && (keyboard_nav_ || focus_for(source_) == focus_)) {
+    if (window_ && !pending_.empty() && (keyboard_nav_ || focus_for(source_) == focus_) &&
+        (!verified_sequence_ || GetClipboardSequenceNumber() == verified_sequence_)) {
         SelectionResolvedAction chosen{ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0, {}};
         SelectionCopyMode mode = SelectionCopyMode::Plain;
         if (action_id == CopyAppend || action_id == CopySingleLine) {
@@ -623,7 +650,7 @@ std::optional<SelectionBubble::Source> SelectionBubble::take(WPARAM action_id) {
             });
             chosen = it != actions_.end() ? *it : actions_.front();
         }
-        value = Source{source_, anchor_, std::move(pending_), std::move(chosen), process_name_for_window(source_), mode};
+        value = Source{source_, anchor_, std::move(pending_), std::move(chosen), process_name_for_window(source_), mode, verified_sequence_};
     }
     dismiss();
     return value;
@@ -636,6 +663,10 @@ void SelectionBubble::dismiss() {
     keyboard_nav_ = false;
     if (host_) KillTimer(host_, selection_bubble_probe_timer);
     queued_.reset();
+    before_worker_.request_stop();
+    before_ = {};
+    inspecting_.reset();
+    verified_sequence_ = 0;
     disregard_result_ = true;
     worker_.request_stop();
     if (window_) DestroyWindow(window_);

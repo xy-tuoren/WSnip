@@ -37,6 +37,7 @@ void TranslateWindow::finish_replacement() {
     job_ = Job::Idle;
     clear_edit_target();
     if (replacement_status_ == ReplaceSelectionStatus::Complete) { close(); return; }
+    pin_.watch_foreground();
     set_busy(false);
     refresh_result_status();
     switch (replacement_status_) {

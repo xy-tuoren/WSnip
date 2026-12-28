@@ -118,7 +118,6 @@ struct Apartment {
 };
 
 using Bstr = std::unique_ptr<wchar_t, decltype(&SysFreeString)>;
-using SafeArray = std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)>;
 
 std::wstring_view text_view(BSTR text) {
     return text ? std::wstring_view(text, SysStringLen(text)) : std::wstring_view{};
@@ -138,23 +137,6 @@ std::optional<Bstr> range_text(IUIAutomationTextRange& range) {
     Bstr text(raw, SysFreeString);
     if (FAILED(result) || SysStringLen(raw) > value_limit) return {};
     return text;
-}
-
-std::vector<int> runtime_id(IUIAutomationElement& element) {
-    SAFEARRAY* raw{};
-    const auto result = element.GetRuntimeId(&raw);
-    SafeArray array(raw, SafeArrayDestroy);
-    LONG first{}, last{};
-    if (FAILED(result) || !raw || SafeArrayGetDim(raw) != 1 || SafeArrayGetElemsize(raw) != sizeof(int) ||
-        FAILED(SafeArrayGetLBound(raw, 1, &first)) || FAILED(SafeArrayGetUBound(raw, 1, &last))) return {};
-    const auto length = static_cast<int64_t>(last) - first + 1;
-    if (length < 1 || length > 64) return {};
-    std::vector<int> id(static_cast<size_t>(length));
-    for (size_t i = 0; i < id.size(); ++i) {
-        LONG index = first + static_cast<LONG>(i);
-        if (FAILED(SafeArrayGetElement(raw, &index, &id[i]))) return {};
-    }
-    return id;
 }
 
 struct AutomationEdit {
@@ -189,7 +171,7 @@ std::optional<AutomationEdit> read_automation_edit(const EditableSelection& targ
         FAILED(element->get_CachedIsOffscreen(&offscreen)) || offscreen) return {};
 
     AutomationEdit edit;
-    edit.id = runtime_id(*element.Get());
+    edit.id = selection_runtime_id(*element.Get());
     if (edit.id.empty() || (!target.automation_runtime_id.empty() && target.automation_runtime_id != edit.id)) return {};
     BOOL read_only = TRUE;
     const bool has_writable_value =

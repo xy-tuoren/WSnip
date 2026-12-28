@@ -54,7 +54,7 @@ void paint_checkerboard(Painter& pen, Rect area, int cell, bool dark) {
 }
 } // namespace
 
-HistoryPreview::HistoryPreview(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, const Preferences& prefs,
+HistoryPreview::HistoryPreview(HWND host, CaptureHistory& history, CaptureClipboard& clipboard, Preferences& prefs,
                                Recognize recognize, PinImage pin, EditImage edit, StageImage stage)
     : host_(host), history_(history), clipboard_(clipboard), prefs_(prefs),
       recognize_(std::move(recognize)), pin_(std::move(pin)), edit_(std::move(edit)), stage_(std::move(stage)) {}
@@ -893,17 +893,13 @@ void HistoryPreview::update_preview_from_edited(std::shared_ptr<const Image> ful
 bool HistoryPreview::enter_inline_edit(std::shared_ptr<const Image> base, std::optional<AnnotationCanvas> existing) {
     if (closing_ || !window_ || annotator_ || !base || base->empty()) return false;
     clear_text();
-    editor_prefs_ = std::make_unique<Preferences>(prefs_);
     AnnotationCanvas canvas = existing && existing->base && !existing->base->empty()
         ? std::move(*existing)
         : AnnotationCanvas{base, base->bounds(), {}, 0, {}, false};
     const auto region = canvas.region;
     const bool transformed = canvas.transformed;
-    auto editor = std::make_unique<Overlay>(window_, *editor_prefs_, std::move(canvas));
-    if (!editor->open(region, {window_, false, transformed})) {
-        editor_prefs_.reset();
-        return false;
-    }
+    auto editor = std::make_unique<Overlay>(window_, prefs_, std::move(canvas));
+    if (!editor->open(region, {window_, false, transformed})) return false;
     annotator_ = std::move(editor);
     for (const auto btn : buttons_) ShowWindow(btn, SW_HIDE);
     ShowWindow(status_, SW_HIDE);
@@ -914,7 +910,6 @@ void HistoryPreview::settle_inline_edit() {
     if (!annotator_) return;
     auto edit = annotator_->take_edit();
     annotator_.reset();
-    editor_prefs_.reset();
     if (closing_) return;
 
     const auto restore_ui = [&] {
@@ -1009,7 +1004,6 @@ void HistoryPreview::close() {
     closing_ = true;
     session_edits_.clear();
     annotator_.reset();
-    editor_prefs_.reset();
     edited_canvas_.reset();
     edited_image_.reset();
     ShowWindow(window_, SW_HIDE);

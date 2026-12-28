@@ -14,7 +14,8 @@ public:
     UpdateChecker();
     ~UpdateChecker();
     void enter(HWND host);
-    bool show(HWND host, HWND owner, const Preferences& prefs, std::function<bool()> can_restart = {});
+    bool show(HWND host, HWND owner, const Preferences& prefs, std::function<bool()> can_restart = {}, bool check_now = false);
+    bool open_available_release(HWND owner) const;
     void finish();
     std::wstring_view available_tag() const;
 

@@ -66,6 +66,7 @@ void TranslateWindow::show_history() {
 }
 
 void TranslateWindow::restore_history(const TranslationHistoryEntry& entry) {
+    reset_selection_prompt();
     stop_speech();
     clear_edit_target();
     select_task(entry.task);

@@ -18,6 +18,7 @@ constexpr std::array brushes{Item::Pen, Item::Highlight, Item::Line};
 constexpr std::array masks{Item::Mosaic, Item::Blur};
 
 bool is_group(Item item) { return item >= Item::ShapeGroup && item <= Item::MaskGroup; }
+bool has_options(Item item) { return is_group(item) || item == Item::Arrow || item == Item::Text; }
 
 size_t group_index(Item group) { return static_cast<size_t>(group) - static_cast<size_t>(Item::ShapeGroup); }
 
@@ -45,55 +46,7 @@ void draw_tool_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F
     case Item::Pointer:
         line(-5, -7, -5, 6); line(-5, -7, 6, 2); line(-5, 6, -1, 2); line(-1, 2, 6, 2); line(-1, 2, 2, 7);
         break;
-    case Item::Rectangle: outline(area(-7, -5, 7, 5)); break;
-    case Item::Ellipse:
-        pen.target().DrawEllipse(D2D1::Ellipse(vector(middle), 7 * scale, 5.5f * scale), pen.brush(ink), 1.4f * scale);
-        break;
-    case Item::Arrow: line(-6, 6, 6, -6); line(0, -6, 6, -6); line(6, -6, 6, 0); break;
-    case Item::Line: line(-6, 6, 6, -6); break;
-    case Item::Pen: line(-6, 6, 5, -5); line(3, -7, 7, -3); line(-6, 6, -5, 1); break;
-    case Item::Highlight:
-        pen.line(at(-3, 2), at(5, -6), ink, 4 * scale); line(-5, 6, -1, 6); line(-5, 6, -3, 2);
-        break;
-    case Item::Text: line(-5, -5, 5, -5); line(0, -5, 0, 6); line(-2, 6, 2, 6); break;
     case Item::Number: ring(6.7f); pen.centered(area(-6, -7, 6, 6), L"1", 8 * scale, ink, true); break;
-    case Item::Mosaic:
-        outline(area(-7, -7, 7, 7));
-        for (int y = 0; y < 4; ++y)
-            for (int x = 0; x < 4; ++x)
-                if ((x + y) % 2 == 0) pen.fill(area(-6 + 3*x, -6 + 3*y, -3 + 3*x, -3 + 3*y), ink);
-        break;
-    case Item::Blur:
-        ring(6.4f);
-        for (int y : {-3, 0, 3}) for (int x : {-3, 0, 3}) pen.circle(at(x, y), 0.7f * scale, ink);
-        break;
-    case Item::Spotlight: ring(6.2f); pen.circle(middle, 2 * scale, ink); break;
-    case Item::Eraser:
-        line(-7, 1, 1, -7); line(1, -7, 7, -1); line(7, -1, 0, 6); line(0, 6, -3, 6);
-        line(-3, 6, -7, 1); line(-4, -2, 3, 3); line(0, 6, 7, 6);
-        break;
-    case Item::Undo:
-    case Item::Redo: {
-        const int direction = item == Item::Undo ? 1 : -1;
-        const auto stroke = [&](int ax, int ay, int bx, int by) { line(ax * direction, ay, bx * direction, by); };
-        stroke(-7, -2, -3, -6); stroke(-7, -2, -3, 2); stroke(-7, -2, 1, -2);
-        stroke(1, -2, 5, 0); stroke(5, 0, 5, 3); stroke(5, 3, 3, 5); stroke(3, 5, -1, 5);
-        break;
-    }
-    case Item::Pin:
-        line(-4, -6, 4, -6); line(-2, -6, -2, 0); line(2, -6, 2, 0); line(-5, 2, 5, 2);
-        line(-5, 2, -2, 0); line(5, 2, 2, 0); line(0, 2, 0, 7);
-        break;
-    case Item::Shelve:
-        // Clean bookmark ribbon icon (matches MSnip manual screenshot staging).
-        line(-4, -7, 4, -7); line(-4, -7, -4, 6); line(4, -7, 4, 6);
-        line(-4, 6, 0, 2); line(0, 2, 4, 6);
-        break;
-    case Item::Save:
-        line(0, -7, 0, 2); line(-3, -1, 0, 2); line(0, 2, 3, -1);
-        line(-6, 1, -6, 6); line(-6, 6, 6, 6); line(6, 1, 6, 6);
-        break;
-    case Item::Cancel: line(-5, -5, 5, 5); line(5, -5, -5, 5); break;
     case Item::Apply: case Item::Copy: line(-6, 0, -2, 4); line(-2, 4, 6, -5); break;
     case Item::Clipboard:
         outline(area(-3, -3, 6, 7)); line(-6, 3, -6, -7); line(-6, -7, 3, -7);
@@ -109,19 +62,6 @@ void draw_tool_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F
         line(0, -7, 0, 7); line(-2, -4, -7, 3); line(-7, 3, -2, 3);
         line(2, -4, 7, 3); line(7, 3, 2, 3);
         break;
-    case Item::Translate:
-        line(-8, 3, -4, -6); line(-4, -6, 0, 3); line(-6, -1, -2, -1);
-        line(1, -2, 8, -2); line(4, -5, 4, -2); line(2, 0, 7, 6); line(7, 0, 2, 6);
-        break;
-    case Item::Formula:
-        line(-7, 0, -5, 0); line(-5, 0, -3, 5); line(-3, 5, 0, -6); line(0, -6, 7, -6);
-        line(1, 3, 6, -2); line(1, -2, 6, 3);
-        break;
-    case Item::Ocr:
-        line(-7, -3, -7, -7); line(-7, -7, -3, -7); line(3, -7, 7, -7); line(7, -7, 7, -3);
-        line(-7, 3, -7, 7); line(-7, 7, -3, 7); line(3, 7, 7, 7); line(7, 7, 7, 3);
-        line(-4, -3, 4, -3); line(-4, 0, 4, 0); line(-4, 3, 2, 3);
-        break;
     case Item::Radius: pen.round_border(area(-6, -6, 6, 6), 4 * scale, ink, 1.4f * scale); break;
     case Item::Backdrop:
         outline(area(-7, -6, 7, 6));
@@ -135,40 +75,11 @@ void draw_tool_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F
         line(-4, 2, -1, -2); line(-1, -2, 1, 1); line(1, 1, 4, -3);
         pen.circle(at(-3, -3), 1.1f * scale, ink);
         break;
-    case Item::LongShot:
-        outline(area(-7, -7, 7, 7)); line(0, -4, 0, 4);
-        line(-2, -2, 0, -4); line(0, -4, 2, -2); line(-2, 2, 0, 4); line(0, 4, 2, 2);
-        break;
-    case Item::Record:
-        outline(area(-7, -5, 3, 5)); line(3, -1, 7, -4); line(7, -4, 7, 4); line(7, 4, 3, 1);
-        break;
     case Item::MatchWindow: outline(area(-7, -5, 7, 6)); line(-7, -1, 7, -1); break;
     case Item::Thinner: line(-5, 0, 5, 0); break;
     case Item::Thicker: line(-5, 0, 5, 0); line(0, -5, 0, 5); break;
     case Item::Capsule:
         outline(area(-8, -6, 8, 6)); pen.centered(area(-6, -7, 6, 6), L"T", 9 * scale, ink, true);
-        break;
-    case Item::ArrowClassic:
-        line(-6, 5, 4, -5);
-        pen.line(at(0, -6), at(6, -6), ink, 1.5f * scale);
-        pen.line(at(6, -6), at(6, 0), ink, 1.5f * scale);
-        pen.line(at(0, -6), at(6, 0), ink, 1.4f * scale);
-        break;
-    case Item::ArrowTapered:
-        // Tapered dart arrow emblem.
-        pen.line(at(-6, 6), at(5, -5), ink, 2.2f * scale);
-        line(-1, -5, 6, -6); line(6, -6, 5, 1); line(2, -2, -1, -5); line(2, -2, 5, 1);
-        break;
-    case Item::ArrowOpenV:
-        line(-6, 6, 6, -6); line(1, -6, 6, -6); line(6, -6, 6, -1);
-        break;
-    case Item::ArrowDouble:
-        line(-5, 5, 5, -5);
-        line(-6, 1, -6, 6); line(-6, 6, -1, 6);
-        line(1, -6, 6, -6); line(6, -6, 6, -1);
-        break;
-    case Item::DashedLine:
-        line(-7, 0, -3, 0); line(-1, 0, 2, 0); line(4, 0, 7, 0);
         break;
     case Item::ShapeStroke:
         outline(area(-6, -5, 6, 5));
@@ -186,7 +97,7 @@ void draw_tool_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F
         outline(area(-6, -5, 6, 5));
         break;
     }
-    default: break;
+    default: draw_capture_glyph(pen, item, middle, scale, ink); break;
     }
 }
 
@@ -305,6 +216,7 @@ std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKey
     case Item::ArrowTapered: return chinese ? L"渐宽燕尾箭头" : L"Tapered arrow";
     case Item::ArrowOpenV: return chinese ? L"开放 V 形箭头" : L"Open V arrow";
     case Item::ArrowDouble: return chinese ? L"双向箭头" : L"Double-headed arrow";
+    case Item::PolylineMode: return chinese ? L"折线模式" : L"Polyline mode";
     case Item::DashedLine: return chinese ? L"实线 / 虚线切换" : L"Solid / dashed toggle";
     case Item::ShapeStroke: return chinese ? L"实线空心框" : L"Solid outline";
     case Item::ShapeDashed: return chinese ? L"虚线空心框" : L"Dashed outline";
@@ -351,12 +263,15 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
     const int spacing = dip(gap, dpi);
     const int flexible = available.width() - 4 * pad - slots;
     if (flexible < 0 || available.height() < height) return layout;
-    constexpr int groups = 3;
+    constexpr int option_count = 5;
     const int grip_width = embedded ? 0 : std::min(dip(18, dpi), flexible / 3);
     const int remaining = flexible - grip_width;
-    const int chevron_width = std::min(dip(10, dpi), remaining / (groups * 2));
-    const int primary_extra = std::min(dip(40, dpi), remaining - groups * chevron_width);
-    const int gap_width = 4 * pad + grip_width + groups * chevron_width + primary_extra;
+    // The triangular corner shares the tool hit target. Give the space back to narrow buttons first.
+    const bool compact_primary = remaining < slots * (dip(19, dpi) - 1) + dip(40, dpi);
+    const int primary_extra = std::min(dip(compact_primary ? 9 : 40, dpi), remaining / 3);
+    const int option_extra = std::clamp((remaining - primary_extra - slots * (dip(23, dpi) - 1)) / option_count,
+                                        0, dip(6, dpi));
+    const int gap_width = 4 * pad + grip_width + option_count * option_extra + primary_extra;
     const int unit = std::min(dip(button, dpi), (available.width() - gap_width) / slots);
     const int width = unit * slots + gap_width;
     const int history_width = 2 * unit + pad;
@@ -385,7 +300,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
     const auto add = [&](Item item) {
         int size = unit;
         if (wide(item, pin_on_enter && !embedded && use != ToolbarUse::PinViewport)) size += primary_extra;
-        if (is_group(item)) size += chevron_width;
+        if (has_options(item)) size += option_extra;
         layout.buttons.push_back({item, {x, top + pad, x + size, top + height - pad}});
         x += size;
     };
@@ -410,9 +325,9 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         const bool arrow = active == Tool::Arrow;
         const bool line = active == Tool::Line;
         const bool shape = active == Tool::Rectangle || active == Tool::Ellipse;
-        const int extra_style_buttons = (text ? 1 : 0) + (arrow ? 5 : 0) + (line ? 1 : 0) + (shape ? 3 : 0);
+        const int extra_style_buttons = (text ? 1 : 0) + (arrow ? 6 : 0) + (line ? 2 : 0) + (shape ? 3 : 0);
         const int variant_gap = (variants.empty() && extra_style_buttons == 0) ? 0 : pad;
-        const int sub_divider_gap = ((shape && !variants.empty()) || arrow) ? pad : 0;
+        const int sub_divider_gap = (shape || arrow || line) ? pad : 0;
         const int thickness_readout = std::min(dip(22, dpi), available.width() / 6);
         const int redact_gap = redact ? dip(6, dpi) : 0;
         const int redact_button = redact ? std::min(dip(96, dpi), available.width() / 2) : 0;
@@ -420,7 +335,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         const bool show_colors = !redact && active != Tool::Spotlight && active != Tool::Eraser;
         const int style_slots = static_cast<int>(variants.size()) + 2 + extra_style_buttons +
             (show_colors ? static_cast<int>(annotation_colors.size()) : 0);
-        const int style_unit = std::max(1, std::min(unit, (available.width() - style_fixed) / style_slots));
+        const int style_unit = std::max(1, std::min(dip(button, dpi), (available.width() - style_fixed) / style_slots));
         const int style_width = style_slots * style_unit + style_fixed;
         const int style_top = style_above ? top - style_height : top + height + spacing;
         const int left = std::clamp(main_tools_left + grip_width, available.left, std::max(available.left, available.right - style_width));
@@ -438,6 +353,7 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
             add_style(Item::ShapeDashed, style_unit);
             add_style(Item::ShapeFilled, style_unit);
         } else if (arrow) {
+            add_style(Item::PolylineMode, style_unit);
             add_style(Item::ArrowClassic, style_unit);
             add_style(Item::ArrowTapered, style_unit);
             add_style(Item::ArrowOpenV, style_unit);
@@ -445,6 +361,8 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
             x += sub_divider_gap;
             add_style(Item::DashedLine, style_unit);
         } else if (line) {
+            x += sub_divider_gap;
+            add_style(Item::PolylineMode, style_unit);
             add_style(Item::DashedLine, style_unit);
         } else if (text) {
             add_style(Item::Capsule, style_unit);
@@ -463,39 +381,56 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
     }
     const int side_width = dip(30, dpi);
     const int side_slots = embedded ? 5 : use == ToolbarUse::Capture ? 7 : use == ToolbarUse::PinViewport ? 2 : 3;
-    const int side_unit = std::min(unit, std::max(1, (available.height() - 2 * pad) / side_slots));
+    const int side_unit = std::min(dip(button, dpi), std::max(1, (available.height() - 2 * pad) / side_slots));
     const int side_height = side_unit * side_slots + 2 * pad;
     x = selection.right + spacing;
     if (x + side_width > available.right) x = selection.left - spacing - side_width;
     int y = std::clamp(selection.top, available.top, std::max(available.top, available.bottom - side_height));
     if (x < available.left) {
         x = std::max(available.left, available.right - side_width - spacing);
-        y = std::max(available.top, y + spacing);
+        y = std::min(available.bottom - side_height, y + spacing);
     }
     layout.side = {x, y, x + side_width, y + side_height};
-    if (manual_top_right) {
-        // Keep the selection actions reachable even when the user parks the toolbar over them.
-        const Rect reserved = unite({right - width, top, right, top + height}, layout.style);
+    // Reserve the hidden Undo/Redo prefix too. Short selections can collide with the side panel
+    // even before a user drags the toolbar. Prefer the closest clear vertical position.
+    const Rect reserved = unite({right - width, top, right, top + height}, layout.style);
+    bool horizontal = false;
+    if (!intersect(reserved, layout.side).empty()) {
+        const auto side = layout.side;
+        int distance = std::numeric_limits<int>::max();
+        for (Point delta : {Point{0, reserved.top - spacing - side.bottom}, Point{0, reserved.bottom + spacing - side.top},
+                            Point{reserved.left - spacing - side.right, 0}, Point{reserved.right + spacing - side.left, 0}}) {
+            const Rect candidate = side.offset(delta.x, delta.y);
+            const int travel = std::abs(delta.x) + std::abs(delta.y);
+            if (intersect(candidate, available) == candidate && travel < distance) {
+                layout.side = candidate;
+                distance = travel;
+            }
+        }
         if (!intersect(reserved, layout.side).empty()) {
-            const auto side = layout.side;
-            int distance = std::numeric_limits<int>::max();
-            for (Point delta : {Point{0, reserved.top - spacing - side.bottom}, Point{0, reserved.bottom + spacing - side.top},
-                                Point{reserved.left - spacing - side.right, 0}, Point{reserved.right + spacing - side.left, 0}}) {
-                const Rect candidate = side.offset(delta.x, delta.y);
-                const int travel = std::abs(delta.x) + std::abs(delta.y);
-                if (intersect(candidate, available) == candidate && travel < distance) {
-                    layout.side = candidate;
-                    distance = travel;
-                }
+            const int above_room = reserved.top - available.top;
+            const int below_room = available.bottom - reserved.bottom;
+            const int room = std::max(above_room, below_room);
+            if (room > 2 * pad && available.width() >= side_height) {
+                horizontal = true;
+                const int thickness = std::min(side_width, room);
+                const int offset = std::min(spacing, room - thickness);
+                const int left = std::clamp(side.right - side_height, available.left, available.right - side_height);
+                const int row = above_room >= below_room ? reserved.top - offset - thickness : reserved.bottom + offset;
+                layout.side = {left, row, left + side_height, row + thickness};
             }
         }
     }
-    x = layout.side.left;
-    y = layout.side.top;
-    y += pad;
+    x = layout.side.left + pad;
+    y = layout.side.top + pad;
     const auto add_side = [&](Item item) {
-        layout.buttons.push_back({item, {x + pad, y, x + side_width - pad, y + side_unit}});
-        y += side_unit;
+        if (horizontal) {
+            layout.buttons.push_back({item, {x, y, x + side_unit, layout.side.bottom - pad}});
+            x += side_unit;
+        } else {
+            layout.buttons.push_back({item, {x, y, layout.side.right - pad, y + side_unit}});
+            y += side_unit;
+        }
     };
     add_side(Item::Radius);
     if (use == ToolbarUse::Capture) add_side(Item::Backdrop);
@@ -547,6 +482,7 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
                      palette.contrast ? palette.edge : theme.divider);
         };
         draw_style_divider(Item::Spotlight, Item::ShapeStroke);
+        draw_style_divider(Item::Line, Item::PolylineMode);
         draw_style_divider(Item::ArrowDouble, Item::DashedLine);
         draw_style_divider(Item::ShapeFilled, Item::Thinner);
         draw_style_divider(Item::DashedLine, Item::Thinner);
@@ -558,7 +494,8 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
         const bool disabled = !state.enabled(item);
         const auto icon = state.displayed_tool(item);
         const auto tool = tool_for(icon);
-        const bool active = (tool && *tool == state.active && *tool != Tool::Select) ||
+        const auto active_tool = layout.style.contains({r.left, r.top}) ? state.style_tool() : state.active;
+        const bool active = (tool && *tool == active_tool && *tool != Tool::Select) ||
             (item == Item::Radius && state.rounded) || (item == Item::Backdrop && state.backdrop != BackdropStyle::None) ||
             (item == Item::Watermark && state.watermark) || (item == Item::Crop && state.cropping) ||
             (item == Item::Capsule && state.capsule) || (item == Item::Translate && state.in_place) ||
@@ -566,7 +503,7 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
             (item == Item::ArrowTapered && state.arrow_style == ArrowStyle::Tapered) ||
             (item == Item::ArrowOpenV && state.arrow_style == ArrowStyle::OpenV) ||
             (item == Item::ArrowDouble && state.arrow_style == ArrowStyle::Double) ||
-            (item == Item::DashedLine && state.dashed) ||
+            (item == Item::DashedLine && state.dashed) || (item == Item::PolylineMode && state.polyline) ||
             (item == Item::ShapeStroke && state.shape_style == ShapeStyle::Stroke) ||
             (item == Item::ShapeDashed && state.shape_style == ShapeStyle::Dashed) ||
             (item == Item::ShapeFilled && state.shape_style == ShapeStyle::Filled);
@@ -608,18 +545,19 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
             const auto caption = state.redacting ? (chinese ? L"取消扫描" : L"Cancel scan")
                                                  : (chinese ? L"一键隐码" : L"Auto-redact");
             pen.centered(r, caption, 11.5f * scale, ink, true);
+        } else if (primary && r.width() < dip(51, layout.dpi)) {
+            draw_tool_icon(pen, item, center, layout.dpi, ink);
         } else if (primary) {
             const auto caption = editing_pin ? (chinese ? L"应用" : L"Apply") :
                 item == Item::Copy ? (chinese ? L"复制" : L"Copy") : (chinese ? L"贴图" : L"Pin");
             draw_tool_icon(pen, item, {r.left + dip(13, layout.dpi), center.y}, layout.dpi, ink);
             pen.centered({r.left + dip(22, layout.dpi), r.top, r.right - dip(3, layout.dpi), r.bottom},
                          caption, 11.5f * scale, ink, true);
-        } else if (is_group(item) && r.width() >= dip(22, layout.dpi)) {
-            const auto px = [&](int value) { return dip(value, layout.dpi); };
-            draw_tool_icon(pen, icon, {center.x - px(4), center.y}, layout.dpi, ink);
-            const int arrow = r.right - px(6);
-            pen.line({arrow - px(3), center.y - px(1)}, {arrow, center.y + px(2)}, ink, 1.2f * scale);
-            pen.line({arrow, center.y + px(2)}, {arrow + px(3), center.y - px(1)}, ink, 1.2f * scale);
+        } else if (has_options(item) && r.width() >= dip(24, layout.dpi)) {
+            draw_tool_icon(pen, icon, {center.x - dip(1, layout.dpi), center.y}, layout.dpi, ink);
+            auto corner = palette.contrast || active ? ink : theme.ink_secondary;
+            if (!palette.contrast) corner.a *= active || state.hover == item ? 0.90f : 0.58f;
+            draw_tool_corner(pen, {r.right - dip(3, layout.dpi), center.y + dip(8, layout.dpi)}, scale, corner);
         } else if (item == Item::Backdrop && state.backdrop != BackdropStyle::None && !palette.contrast) {
             const auto stops = backdrop_gradient_stops(state.backdrop);
             const auto pill = r.inflated(-dip(4, layout.dpi));
@@ -628,7 +566,8 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
             pen.round_border(pill.inflated(-dip(3, layout.dpi)), 1.5f * scale,
                              backdrop_is_light(state.backdrop) ? color(0xcc1f2937u) : color(0xeeffffffu), 1.1f * scale);
         } else {
-            draw_tool_icon(pen, icon, center, layout.dpi, ink);
+            const auto icon_dpi = std::min(layout.dpi, std::max(1, std::min(r.width(), r.height()) - 2) * 6);
+            draw_tool_icon(pen, icon, center, icon_dpi, ink);
         }
     }
     if (!layout.style.empty()) {

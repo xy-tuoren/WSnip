@@ -1,4 +1,5 @@
 #include "core/annotation_curve.hpp"
+#include "core/annotation_edit.hpp"
 #include "core/audio_timeline.hpp"
 #include "core/backdrop_beautifier.hpp"
 #include "core/clipboard_path.hpp"
@@ -503,6 +504,78 @@ void test_next_gen_annotations_core() {
           "Shift-move locks to dominant axis");
 }
 
+void test_annotation_defaults_and_polyline() {
+    using namespace wsnip;
+    AnnotationDefaults defaults;
+    defaults.select(Tool::Ellipse);
+    defaults.select(Tool::Line);
+    defaults.select(Tool::Blur);
+    defaults.select(Tool::Select);
+    check(defaults.valid() && defaults.last_tool == Tool::Blur && defaults.shape == Tool::Ellipse &&
+          defaults.brush == Tool::Line && defaults.mask == Tool::Blur, "Selection does not overwrite saved drawing tools");
+    AnnotationStyle older;
+    older.selected_color = 0xffacbcef;
+    older.thickness = 12;
+    older.polyline = true;
+    defaults.change(StyleField::Size, Tool::Mosaic, older);
+    older.thickness = 5;
+    defaults.change(StyleField::Size, Tool::Text, older);
+    check(defaults.style_for(Tool::Blur).thickness == 12 && defaults.style_for(Tool::Text).thickness == 5 &&
+          defaults.style_for(Tool::Arrow).thickness == 3 && defaults.stroke.selected_color != older.selected_color &&
+          !defaults.stroke.polyline, "Editing a selected mark remembers only the changed field and size family");
+    defaults.change(StyleField::Color, Tool::Text, older);
+    defaults.change(StyleField::Polyline, Tool::Line, older);
+    check(defaults.style_for(Tool::Arrow).polyline && defaults.style_for(Tool::Pen).selected_color == older.selected_color &&
+          annotation_text_size(5) == 25 && annotation_block_size(12) == 26, "Shared custom ink and per-tool steps");
+    defaults.brush = Tool::Mosaic;
+    check(!defaults.valid(), "Reject tools from an unrelated group");
+
+    const Rect bounds{-200, -100, 101, 101};
+    check(snap_45_degrees({100, 0}, {100, -70}, bounds) == Point{100,-70} &&
+          snap_45_degrees({50, 5}, {140, 100}, bounds) == Point{100, 55} &&
+          snap_45_degrees({-180, -75}, {-220, -110}, bounds) == Point{-200, -95},
+          "Snap along the entire ray, including negative coordinates and the last in-bounds pixel");
+    PolylineDraft draft;
+    draft.begin(Tool::Pen, {});
+    check(!draft.active(), "Only lines and arrows start polylines");
+    draft.begin(Tool::Arrow, {-150, -50});
+    draft.add({-149, -49}, false, bounds);
+    check(!draft.annotation({}) && draft.last() == Point{-150,-50}, "Reject one-pixel motion and one-point commits");
+    draft.add({50,-50}, false, bounds);
+    draft.add({50,50}, false, bounds);
+    auto preview = draft.annotation({}, Point{90, 90}, true, bounds);
+    auto mark = draft.annotation({});
+    check(preview && preview->anchors.size() == 2 && preview->to == Point{90,90} &&
+          mark && mark->anchors.size() == 1 && mark->to == Point{50,50} && mark->polyline &&
+          mark->tool == Tool::Arrow, "Hover endpoint never enters the saved mark");
+    if (!mark) return;
+    Document document;
+    document.push(*mark);
+    check(document.hit({-40, -50}, 1) && !document.hit({-40, -60}, 1) &&
+          mark->bounds() == Rect{-150, -50, 51, 51}, "Angular hit testing and bounds have no Catmull-Rom overshoot");
+    for (int i = 1; i <= 17; ++i) draft.add({50 - i * 8, 50}, false, bounds);
+    check(draft.annotation({})->anchors.size() == 18, "Polyline vertices are independent of the smooth insertion cap");
+    for (int i = 0; i < 19; ++i) draft.undo_vertex();
+    check(draft.active() && !draft.annotation({}) && document.marks().size() == 1, "Vertex undo leaves history alone");
+    draft.undo_vertex();
+    check(!draft.active(), "Undo removes the last point");
+    draft.begin(Tool::Line, {0,0});
+    draft.cancel();
+    check(!draft.annotation({}) && !draft.active(), "Cancel discards only the draft");
+
+    const std::array<PointF, 2> corners{{{60,0}, {60,4}}};
+    const auto segments = curve_segments({0,0}, {60,4}, corners, true);
+    const auto points = sample_curve_polyline({0,0}, {60,4}, corners, 16, true);
+    check(segments.size() == 3 && cubic_midpoint(segments[0]) == PointF{30,0} &&
+          cubic_midpoint(segments[1]) == PointF{60,2} && points.size() == 4 && polyline_arc_length(points) == 64,
+          "Corner insertion uses true segment midpoints");
+    const auto limit = endpoint_segment_length(points, false);
+    const auto arrow = build_tapered_arrow(points, 6, limit);
+    check(limit == 4 && endpoint_segment_length(points, true) == 60 && arrow &&
+          arrow->left_wing.y == 0 && arrow->right_wing.y == 0,
+          "Short arrow heads follow the final nonzero segment even when a vertex overlaps its tip");
+}
+
 } // namespace
 
 int main() {
@@ -516,6 +589,7 @@ int main() {
     test_pin_arrow_nudge();
     test_external_copy_guard_and_terminal_path();
     test_next_gen_annotations_core();
+    test_annotation_defaults_and_polyline();
     if (failures == 0) {
         std::cout << "WSnipParityCoreWaveTests: ALL PASSED\n";
     }

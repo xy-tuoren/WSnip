@@ -448,6 +448,7 @@ void OcrWindow::show_review() {
     layout();
     SetForegroundWindow(window_);
     SetFocus(text_);
+    pin_.watch_foreground();
 }
 
 void OcrWindow::reload_pin() {

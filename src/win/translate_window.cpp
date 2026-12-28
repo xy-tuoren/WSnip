@@ -1,4 +1,5 @@
 #include "win/translate_window.hpp"
+#include "win/clipboard_target.hpp"
 #include "win/language_picker.hpp"
 
 #include "win/messages.hpp"
@@ -42,6 +43,8 @@ TranslateWindow::~TranslateWindow() {
     if (pin_.control() && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
     speech_.stop();
     if (worker_.joinable()) { worker_.request_stop(); worker_.join(); }
+    selection_prompt_.reset();
+    if (tips_ && IsWindow(tips_)) DestroyWindow(tips_);
     if (window_) DestroyWindow(window_);
     if (font_) DeleteObject(font_);
     if (panel_) DeleteObject(panel_);
@@ -49,7 +52,8 @@ TranslateWindow::~TranslateWindow() {
     if (field_) DeleteObject(field_);
 }
 
-bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_selection, TextTask initial_task) {
+bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_selection, TextTask initial_task,
+                           DWORD verified_clipboard_sequence, std::optional<ShortcutCopy> user_copy) {
     const auto original_focus = foreground_text_focus(foreground);
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW registration{};
@@ -65,7 +69,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     const bool follow_cursor = prefs_.translate_window_position == TranslateWindowPosition::FollowCursor && !result_window_pinned(kind);
     const auto invocation_point = follow_cursor ? std::optional{anchor} : std::nullopt;
     const auto frame = resolve_result_window_frame(work_area(anchor), dpi_, {865, 480 + task_row_height},
-        {645, 300 + task_row_height + stacked_language_title}, load_result_window_frame(kind), invocation_point);
+        {minimum_width, 300 + task_row_height + stacked_language_title}, load_result_window_frame(kind), invocation_point);
     if (frame.empty()) return false;
     const auto title = prefs_.label(L"WSnip 划词与文本翻译", L"WSnip Text Translation");
     window_ = CreateWindowExW(0, window_class, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
@@ -108,7 +112,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     to_ = child(L"COMBOBOX", L"", combo, TargetLanguage);
     service_label_ = child(L"STATIC", prefs_.label(L"翻译服务", L"Translation service"), SS_CENTERIMAGE);
     services_ = child(L"COMBOBOX", L"", combo, ServicePicker);
-    original_label_ = child(L"STATIC", prefs_.label(L"原文", L"Source text"), SS_CENTERIMAGE);
+    original_label_ = child(L"STATIC", prefs_.label(L"原文", L"Source text"), SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOTIFY);
     source_ = child(L"EDIT", L"", edit, 0);
     merge_lines_ = child(L"BUTTON", prefs_.label(L"合并断行", L"Merge lines"), WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE, MergeLines);
     split_names_ = child(L"BUTTON", prefs_.label(L"拆分标识符", L"Split identifiers"), WS_TABSTOP, SplitNames);
@@ -136,7 +140,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     comparison_ = child(rich_class, L"", edit | ES_READONLY, 0);
     attach_result_richedit(comparison_);
     for (const auto comparison : {comparison_service_label_, comparison_services_, comparison_label_, comparison_}) ShowWindow(comparison, SW_HIDE);
-    status_ = child(L"STATIC", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS);
+    status_ = child(L"STATIC", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOTIFY);
     replace_ = child(L"BUTTON", prefs_.label(L"回填选区", L"Replace selection"), WS_TABSTOP | WS_DISABLED, Replace);
     if (!replace_) return false;
     ShowWindow(replace_, SW_HIDE);
@@ -166,6 +170,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
         install_modern_combo_subclass(combo_ctrl, prefs_.appearance, prefs_.surface_style, false);
     for (HWND box : {source_, translated_, comparison_, definition_})
         install_modern_edit_subclass(box, prefs_.appearance, prefs_.surface_style, true);
+    install_tooltips();
     appearance();
     reload_services();
     if (initial_task != TextTask::Translate) select_task(initial_task);
@@ -177,13 +182,32 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     } else {
         job_ = Job::Selection;
         translate_selection_on_open_ = !expected_selection.empty();
-        worker_ = std::jthread([this, foreground, original_focus, window = window_, expected = std::move(expected_selection)](std::stop_token stop) {
+        selection_window_ = foreground;
+        worker_ = std::jthread([this, foreground, original_focus, window = window_, expected = std::move(expected_selection),
+                                bar_enabled = prefs_.selection_bubble, verified_clipboard_sequence, user_copy](std::stop_token stop) {
             try {
-                if (!stop.stop_requested() && (!original_focus || foreground_text_focus(foreground) == original_focus))
-                    selection_ = expected.empty() ? explicit_selected_text(foreground, original_focus, stop) : selected_text(foreground);
-                if (!expected.empty() && selection_ != expected) selection_.clear();
-                if (!stop.stop_requested()) pending_edit_ = editable_selection(foreground, selection_);
-            } catch (...) {}
+                DWORD process{};
+                GetWindowThreadProcessId(foreground, &process);
+                if (!stop.stop_requested() && original_focus && foreground_text_focus(foreground) == original_focus) {
+                    if (expected.empty()) {
+                        selection_ = explicit_selected_text(foreground, original_focus, stop, &restored_menu_text_, user_copy);
+                    } else if (verified_clipboard_sequence) {
+                        // The gesture already restored a menu copy or verified a terminal's own write.
+                        // These custom controls need not support UIA selection or replacement.
+                        if (allows_external_text(process) && verified_clipboard_sequence == GetClipboardSequenceNumber())
+                            selection_ = expected;
+                    } else selection_ = selected_text(foreground);
+                    if (!expected.empty() && selection_ != expected) selection_.clear();
+                    if (!stop.stop_requested() && !verified_clipboard_sequence && !restored_menu_text_ && !user_copy)
+                        pending_edit_ = editable_selection(foreground, selection_);
+                    if (bar_enabled && !stop.stop_requested() && !selection_.empty() &&
+                        foreground_text_focus(foreground) == original_focus && clipboard_target(foreground, process) == ClipboardTarget::Image) {
+                        auto app = selection_app(process);
+                        if (app && (restored_menu_text_ || selection_rule(*app) == SelectionRule::Enabled))
+                            pending_selection_app_ = std::move(app);
+                    }
+                }
+            } catch (...) { selection_.clear(); pending_edit_.reset(); pending_selection_app_.reset(); }
             PostMessageW(window, worker_done, 0, 0);
         });
     }
@@ -200,6 +224,7 @@ void TranslateWindow::activate(std::optional<Point> anchor) {
     ShowWindow(window_, SW_SHOW);
     SetForegroundWindow(window_);
     SetFocus(IsChild(window_, focus) ? focus : source_);
+    pin_.watch_foreground();
 }
 
 void TranslateWindow::reload_services() {
@@ -237,214 +262,6 @@ void TranslateWindow::reload_services() {
     ShowWindow(service_label_, service_row_ ? SW_SHOWNA : SW_HIDE);
     ShowWindow(services_, service_row_ ? SW_SHOWNA : SW_HIDE);
     layout();
-}
-
-void TranslateWindow::layout() {
-    if (!close_) return;
-    RECT area{};
-    GetClientRect(window_, &area);
-    const int w = area.right, h = area.bottom;
-    const auto unit = [&](int n) { return dip(n, dpi_); };
-    const int edge = unit(14), gap = unit(12), height = unit(29);
-    const int column = std::max(1, (w - edge * 2 - gap) / 2);
-    const int second = edge + column + gap;
-    int language_row = edge;
-    if (task_buttons_.front()) {
-        const int count = static_cast<int>(task_buttons_.size());
-        const int spacing = unit(4);
-        const int history_width = history_button_ ? unit(138) : 0;
-        const int dictionary_width = unit(104);
-        const int dictionary_right = w - edge - history_width - (history_button_ ? gap : 0);
-        const int room = dictionary_right - edge - dictionary_width - gap - (count - 1) * spacing;
-        const int width = std::clamp(room / count, 1, unit(98));
-        for (int i = 0; i < count; ++i)
-            place(task_buttons_[i], edge + i * (width + spacing), edge, width, height);
-        task_track_ = {edge - unit(3), edge - unit(2), edge + count * width + (count - 1) * spacing + unit(3), edge + height + unit(2)};
-        place(dictionary_menu_, dictionary_right - dictionary_width, edge, dictionary_width, height);
-        if (history_button_) place(history_button_, std::max(edge, w - edge - history_width), edge, history_width, height);
-        language_row += unit(task_row_height);
-    }
-    const bool polish = task_ == TextTask::Polish;
-    const bool stacked = !polish && w < unit(740);
-    const int swap_width = unit(114);
-    const int group_width = polish ? column : (w - 2 * edge - 2 * gap - swap_width) / 2;
-    const int control_top = language_row + (stacked ? unit(stacked_language_title) : 0);
-    const int label_width = stacked ? group_width : unit(116) - unit(4);
-    const int indent = stacked ? 0 : unit(116);
-    const auto language_group = [&](HWND label, HWND picker, int left) {
-        place(label, left, language_row, label_width, stacked ? unit(stacked_language_title) : height);
-        place(picker, left + indent, control_top, group_width - indent, unit(252));
-    };
-    if (polish) {
-        const int spacing = unit(4);
-        const int width = std::max(1, (column - 2 * spacing) / 3);
-        for (int i = 0; i < static_cast<int>(tone_buttons_.size()); ++i)
-            place(tone_buttons_[i], edge + i * (width + spacing), control_top, width, height);
-        tone_track_ = {edge - unit(3), control_top - unit(2), edge + column + unit(3), control_top + height + unit(2)};
-    } else {
-        tone_track_ = {};
-        language_group(source_label_, from_, edge);
-        place(swap_languages_, edge + group_width + gap, control_top, swap_width, height);
-    }
-    language_group(target_label_, to_, w - edge - group_width);
-    const int next_row = control_top + height + gap;
-    if (service_row_) {
-        const int service_label_width = unit(136);
-        place(service_label_, edge, next_row, service_label_width - unit(4), height);
-        place(services_, edge + service_label_width, next_row, w - edge * 2 - service_label_width, unit(238));
-    }
-    const int panel_top = next_row + (service_row_ ? height + unit(5) : 0), input_top = panel_top + unit(26);
-    const int footer = h - edge - height, status_top = footer - height - unit(5);
-    const int content_bottom = status_top - unit(4);
-    const int speech_width = std::min(unit(178), column * 2 / 3);
-    const auto text_header = [&](HWND label, HWND button, int x, int y) {
-        place(label, x, y, column - speech_width - unit(6), unit(26));
-        place(button, x + column - speech_width, y, speech_width, unit(24));
-    };
-    const auto result_edit = [&](int top) {
-        if (result_service_row_) {
-            const int label_width = unit(107);
-            place(result_service_label_, second, top, label_width - unit(4), unit(28));
-            place(result_services_, second + label_width, top, column - label_width, unit(188));
-            top += unit(32);
-        }
-        const int available = content_bottom - top;
-        const bool compare = result_service_row_ && available >= unit(122);
-        if (compare != comparison_visible_) {
-            comparison_visible_ = compare;
-            if (!compare && (GetFocus() == comparison_ || GetFocus() == comparison_services_)) SetFocus(result_services_);
-            for (const auto control : {comparison_service_label_, comparison_services_, comparison_label_, comparison_})
-                ShowWindow(control, compare ? SW_SHOWNA : SW_HIDE);
-            if (compare && shown_comparison_ < responses_.size()) {
-                render_markdown_to_edit(comparison_, responses_[shown_comparison_].text,
-                                        UiTheme::load(prefs_.appearance, prefs_.surface_style), dpi_);
-            } else SetWindowTextW(comparison_, L"");
-        }
-        if (!compare) {
-            place(translated_, second, top, column, available);
-            return;
-        }
-        const int comparison_header = unit(54);
-        const int first_height = (available - comparison_header) / 2;
-        const int comparison_top = top + first_height + unit(5);
-        const int comparison_label_width = unit(135);
-        place(translated_, second, top, column, first_height);
-        place(comparison_service_label_, second, comparison_top, comparison_label_width - unit(4), unit(28));
-        place(comparison_services_, second + comparison_label_width, comparison_top, column - comparison_label_width, unit(188));
-        place(comparison_label_, second, comparison_top + unit(28), column, unit(19));
-        const int comparison_edit_top = top + first_height + comparison_header;
-        place(comparison_, second, comparison_edit_top, column, content_bottom - comparison_edit_top);
-    };
-    const int spacing = unit(4), merge_width = unit(90), split_width = unit(108), read_width = unit(145);
-    const bool wrap_tools = column < unit(76) + merge_width + split_width + read_width + 3 * spacing;
-    const int source_top = input_top + (wrap_tools ? unit(28) : 0);
-    if (wrap_tools) {
-        text_header(original_label_, read_source_, edge, panel_top);
-        place(merge_lines_, edge, input_top, merge_width, unit(24));
-        place(split_names_, edge + merge_width + spacing, input_top, split_width, unit(24));
-    } else {
-        const int read_x = edge + column - read_width;
-        const int split_x = read_x - spacing - split_width;
-        const int merge_x = split_x - spacing - merge_width;
-        place(original_label_, edge, panel_top, merge_x - spacing - edge, unit(26));
-        place(merge_lines_, merge_x, panel_top, merge_width, unit(24));
-        place(split_names_, split_x, panel_top, split_width, unit(24));
-        place(read_source_, read_x, panel_top, read_width, unit(24));
-    }
-    text_header(translated_label_, read_result_, second, panel_top);
-    const int content_height = content_bottom - source_top;
-    const bool has_definition = !dictionary_word_.empty();
-    const bool narrow = column < unit(276);
-    const int definition_header = unit(6) + (narrow ? unit(24) : 0) + unit(26);
-    const int source_height = has_definition ? std::clamp((content_height - definition_header) * 2 / 5, 1, unit(125)) : content_height;
-    place(source_, edge, source_top, column, source_height);
-    if (has_definition) {
-        const int top = source_top + source_height + unit(6);
-        const int word_button_width = narrow ? std::min(unit(98), (column - spacing) / 2) : unit(98);
-        const int hide_width = narrow ? std::min(unit(104), column - spacing - word_button_width) : unit(104);
-        place(definition_label_, edge, top, narrow ? column : column - word_button_width - hide_width - gap, unit(24));
-        const int buttons_top = top + (narrow ? unit(24) : 0);
-        place(read_word_, edge + column - word_button_width - hide_width - spacing, buttons_top, word_button_width, unit(24));
-        place(hide_definition_, edge + column - hide_width, buttons_top, hide_width, unit(24));
-        const int definition_top = buttons_top + unit(26);
-        place(definition_, edge, definition_top, column, content_bottom - definition_top);
-    }
-    result_edit(input_top);
-    const int card_pad = unit(6);
-    left_card_ = {std::max(2, edge - card_pad), std::max(2, panel_top - unit(4)),
-                  edge + column + card_pad, content_bottom + unit(4)};
-    right_card_ = {second - card_pad, std::max(2, panel_top - unit(4)),
-                   std::min(w - 2, second + column + card_pad), content_bottom + unit(4)};
-    left_divider_y_ = source_top - unit(2);
-    right_divider_y_ = input_top - unit(2);
-    footer_divider_y_ = status_top - unit(4);
-    const int pin_width = unit(112), dark_width = unit(96);
-    const int dark_left = w - edge - pin_width - gap - dark_width;
-    place(dark_appearance_, dark_left, status_top, dark_width, height);
-    place(pin_.control(), w - edge - pin_width, status_top, pin_width, height);
-    int status_right = dark_left - gap;
-    if (edit_target_) {
-        place(replace_, status_right - unit(145), status_top, unit(145), height);
-        status_right -= unit(145) + gap;
-    }
-    place(status_, edge, status_top, status_right - edge, height);
-    const int space = unit(6);
-    const int clear_width = std::min(unit(66), std::max(unit(48), (w - 2 * edge) / 10));
-    const int button = std::clamp((w - 2 * edge - clear_width - 5 * space) / 5, 1, unit(124));
-    place(paste_, edge, footer, button, height);
-    place(clear_, edge + button + space, footer, clear_width, height);
-    place(settings_, edge + button + space + clear_width + space, footer, button, height);
-    int right = w - edge;
-    for (const auto control : {close_, copy_, translate_}) {
-        place(control, right - button, footer, button, height);
-        right -= button + space;
-    }
-    InvalidateRect(window_, nullptr, TRUE);
-}
-
-void TranslateWindow::paint_chrome(HDC dc) {
-    RECT client{};
-    GetClientRect(window_, &client);
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
-    FillRect(dc, &client, panel_ ? panel_ : GetSysColorBrush(COLOR_WINDOW));
-    if (theme.contrast) return;
-    if (!task_track_.empty())
-        draw_themed_segmented_track(dc, native(task_track_), 8.5f, theme, dpi_, theme.canvas_bg, &ui_painter_);
-    if (!tone_track_.empty())
-        draw_themed_segmented_track(dc, native(tone_track_), 8.5f, theme, dpi_, theme.canvas_bg, &ui_painter_);
-    if (!left_card_.empty()) {
-        draw_themed_card(dc, native(left_card_), 10.0f, theme, dpi_, theme.canvas_bg, &ui_painter_, true);
-        if (left_divider_y_ > left_card_.top + dip(4, dpi_) && left_divider_y_ < left_card_.bottom - dip(4, dpi_)) {
-            const RECT line{left_card_.left + dip(8, dpi_), left_divider_y_, left_card_.right - dip(8, dpi_), left_divider_y_ + 1};
-            if (auto* target = ui_painter_.begin(dc, line)) {
-                target->Clear(theme.card_bg);
-                auto* br = ui_painter_.brush(theme.divider);
-                target->FillRectangle(D2D1::RectF(0.0f, 0.0f, static_cast<float>(line.right - line.left), 1.0f), br);
-                ui_painter_.end();
-            }
-        }
-    }
-    if (!right_card_.empty()) {
-        draw_themed_card(dc, native(right_card_), 10.0f, theme, dpi_, theme.canvas_bg, &ui_painter_, true);
-        if (right_divider_y_ > right_card_.top + dip(4, dpi_) && right_divider_y_ < right_card_.bottom - dip(4, dpi_)) {
-            const RECT line{right_card_.left + dip(8, dpi_), right_divider_y_, right_card_.right - dip(8, dpi_), right_divider_y_ + 1};
-            if (auto* target = ui_painter_.begin(dc, line)) {
-                target->Clear(theme.card_bg);
-                auto* br = ui_painter_.brush(theme.divider);
-                target->FillRectangle(D2D1::RectF(0.0f, 0.0f, static_cast<float>(line.right - line.left), 1.0f), br);
-                ui_painter_.end();
-            }
-        }
-    }
-    if (footer_divider_y_ > 0 && footer_divider_y_ < client.bottom) {
-        const RECT line{dip(14, dpi_), footer_divider_y_, client.right - dip(14, dpi_), footer_divider_y_ + 1};
-        if (auto* target = ui_painter_.begin(dc, line)) {
-            target->Clear(theme.canvas_bg);
-            auto* br = ui_painter_.brush(theme.divider);
-            target->FillRectangle(D2D1::RectF(0.0f, 0.0f, static_cast<float>(line.right - line.left), 1.0f), br);
-            ui_painter_.end();
-        }
-    }
 }
 
 const wchar_t* TranslateWindow::task_caption() const {
@@ -558,8 +375,36 @@ void TranslateWindow::appearance() {
 }
 
 void TranslateWindow::status(const wchar_t* zh, const wchar_t* en) {
-    SetWindowTextW(status_, prefs_.label(zh, en));
+    const auto text = prefs_.label(zh, en);
+    if (status_after_copy_) *status_after_copy_ = text;
+    else show_status(text);
+}
+
+void TranslateWindow::show_status(const wchar_t* text) {
+    SetWindowTextW(status_, text);
     NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status_, OBJID_CLIENT, CHILDID_SELF);
+}
+
+void TranslateWindow::end_copy_feedback() {
+    KillTimer(window_, copy_feedback_timer);
+    if (!status_after_copy_) return;
+    auto text = std::move(*status_after_copy_);
+    status_after_copy_.reset();
+    show_status(text.c_str());
+}
+
+void TranslateWindow::reset_selection_prompt() {
+    if (!selection_prompt_.active()) return;
+    end_copy_feedback();
+    const auto focused = GetFocus();
+    if (focused && GetParent(focused) == window_ && GetDlgCtrlID(focused) >= SelectionPrompt::Manage &&
+        GetDlgCtrlID(focused) <= SelectionPrompt::Dismiss) SetFocus(source_);
+    selection_prompt_.reset();
+    layout();
+}
+
+void TranslateWindow::refresh_selection_availability() {
+    if (!prefs_.selection_bubble && !closing_) reset_selection_prompt();
 }
 
 void TranslateWindow::close() {
@@ -568,6 +413,7 @@ void TranslateWindow::close() {
     closing_ = true;
     session_cache_.clear();
     pin_.await_activation();
+    selection_prompt_.reset();
     stop_speech();
     ShowWindow(window_, SW_HIDE);
     if (worker_.joinable()) worker_.request_stop();
@@ -596,6 +442,7 @@ bool TranslateWindow::route(MSG& message) {
         // Multiline edits request Tab themselves. Keep plain Tab for dialog navigation.
         if (const auto next = GetNextDlgTabItem(window_, message.hwnd, GetKeyState(VK_SHIFT) < 0)) {
             SetFocus(next);
+            reveal_focus();
             return true;
         }
     }
@@ -604,7 +451,12 @@ bool TranslateWindow::route(MSG& message) {
             SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
             return true;
         }
-        close();
+        if (selection_prompt_.expanded()) {
+            selection_prompt_.collapse();
+            layout();
+            SetFocus(GetDlgItem(window_, SelectionPrompt::Manage));
+            reveal_focus();
+        } else close();
         return true;
     }
     if (message.message == WM_SYSKEYDOWN && message.wParam == VK_RETURN && GetKeyState(VK_MENU) < 0 && edit_target_) {
@@ -616,7 +468,10 @@ bool TranslateWindow::route(MSG& message) {
         start_dictionary_lookup();
         return true;
     }
-    return IsDialogMessageW(window_, &message) != FALSE;
+    const auto prior = GetFocus();
+    const bool handled = IsDialogMessageW(window_, &message) != FALSE;
+    if (page_extent_ && prior != GetFocus()) reveal_focus();
+    return handled;
 }
 
 LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
@@ -628,12 +483,51 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (!wp && pin_.control() && !closing_) pin_.activation_changed(false);
         break;
     case WM_TIMER:
+        if (wp == copy_feedback_timer) {
+            end_copy_feedback();
+            layout();
+            return 0;
+        }
         if (wp == ResultWindowPin::dismiss_timer) {
             if (pin_.should_dismiss() && !dictionary_dialog_open_ && job_ != Job::Replacement) close();
             return 0;
         }
         break;
     case WM_SIZE: layout(); return 0;
+    case WM_VSCROLL: {
+        if (lp || !page_extent_) break;
+        SCROLLINFO info{};
+        info.cbSize = sizeof(info);
+        info.fMask = SIF_PAGE | SIF_TRACKPOS;
+        if (!GetScrollInfo(window_, SB_VERT, &info)) break;
+        const int line = dip(24, dpi_);
+        const int page = std::max(line, static_cast<int>(info.nPage) - line);
+        switch (LOWORD(wp)) {
+        case SB_TOP: scroll_to(0); break;
+        case SB_BOTTOM: scroll_to(page_extent_); break;
+        case SB_LINEDOWN: scroll_to(page_offset_ + line); break;
+        case SB_LINEUP: scroll_to(page_offset_ - line); break;
+        case SB_PAGEDOWN: scroll_to(page_offset_ + page); break;
+        case SB_PAGEUP: scroll_to(page_offset_ - page); break;
+        case SB_THUMBTRACK: case SB_THUMBPOSITION: scroll_to(info.nTrackPos); break;
+        }
+        return 0;
+    }
+    case WM_MOUSEWHEEL:
+        if (page_extent_ && !(LOWORD(wp) & MK_CONTROL)) {
+            wheel_delta_ += GET_WHEEL_DELTA_WPARAM(wp);
+            const int ticks = wheel_delta_ / WHEEL_DELTA;
+            wheel_delta_ %= WHEEL_DELTA;
+            if (ticks) {
+                UINT lines = 3;
+                SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+                const int jump = lines == WHEEL_PAGESCROLL ? page_extent_ :
+                                 dip(18, dpi_) * static_cast<int>(std::min(lines, 100u));
+                scroll_to(page_offset_ - ticks * jump);
+            }
+            return 0;
+        }
+        break;
     case WM_EXITSIZEMOVE:
         if (!closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
         return 0;
@@ -641,8 +535,11 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         RECT bounds{};
         GetWindowRect(window_, &bounds);
         const auto area = work_area(handle_point(rect(bounds), Handle::None));
-        const int minimum_height = 300 + task_row_height + stacked_language_title + (service_row_ ? 34 : 0) + (result_service_row_ ? 32 : 0);
-        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {std::min(area.width(), dip(645, dpi_)), std::min(area.height(), dip(minimum_height, dpi_))};
+        RECT client{};
+        GetClientRect(window_, &client);
+        const int frame = std::max(0, rect(bounds).height() - rect(client).height());
+        const int minimum_height = std::max(dip(300 + task_row_height + stacked_language_title, dpi_), minimum_client_height_ + frame);
+        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {std::min(area.width(), dip(minimum_width, dpi_)), std::min(area.height(), minimum_height)};
         return 0;
     }
     case WM_DPICHANGED: {
@@ -662,6 +559,9 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND:
         paint_chrome(reinterpret_cast<HDC>(wp));
         return 1;
+    case WM_PRINTCLIENT:
+        paint_chrome(reinterpret_cast<HDC>(wp));
+        return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         if (const auto dc = BeginPaint(window_, &ps)) {
@@ -675,26 +575,41 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         const auto control = reinterpret_cast<HWND>(lp);
         const auto dc = reinterpret_cast<HDC>(wp);
         const bool result = control == source_ || control == translated_ || control == comparison_ || control == definition_;
-        const bool on_card = control == original_label_ || control == translated_label_ || control == definition_label_ ||
+        const bool on_card = selection_prompt_.on_card(control) || control == original_label_ || control == translated_label_ || control == definition_label_ ||
             control == result_service_label_ || control == comparison_service_label_ || control == comparison_label_;
-        SetTextColor(dc, ink_);
+        SetTextColor(dc, selection_prompt_.detail(control) ?
+            to_colorref(UiTheme::load(prefs_.appearance, prefs_.surface_style).ink_secondary) : ink_);
         SetBkColor(dc, result ? field_color_ : (on_card && card_ ? card_color_ : panel_color_));
         return reinterpret_cast<LRESULT>(result ? field_ : (on_card && card_ ? card_ : panel_));
     }
     case WM_NOTIFY:
+        if (lp && tips_ && reinterpret_cast<const NMHDR*>(lp)->hwndFrom == tips_ &&
+            reinterpret_cast<const NMHDR*>(lp)->code == TTN_GETDISPINFOW) {
+            auto& tip = *reinterpret_cast<NMTTDISPINFOW*>(lp);
+            const auto control = reinterpret_cast<HWND>(tip.hdr.idFrom);
+            if (GetParent(control) == window_) {
+                tip_text_ = read_edit(control, 512);
+                tip.lpszText = tip_text_.data();
+            }
+            return 0;
+        }
         if (lp && reinterpret_cast<const NMHDR*>(lp)->code == NM_CUSTOMDRAW) {
             const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
             if (draw.dwDrawStage == CDDS_PREPAINT) {
                 const HWND ctrl = draw.hdr.hwndFrom;
                 const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+                if (selection_prompt_.draw_button(draw, theme, ui_painter_)) return CDRF_SKIPDEFAULT;
                 const bool is_task = std::ranges::find(task_buttons_, ctrl) != task_buttons_.end();
                 const bool is_tone = std::ranges::find(tone_buttons_, ctrl) != tone_buttons_.end();
                 const bool segmented = is_task || is_tone;
-                const bool on_card = ctrl == merge_lines_ || ctrl == split_names_ || ctrl == read_source_ ||
+                const bool on_card = ctrl == merge_lines_ || ctrl == split_names_ || ctrl == dictionary_menu_ || ctrl == read_source_ ||
                     ctrl == read_result_ || ctrl == read_word_ || ctrl == hide_definition_;
-                const bool primary = ctrl == translate_ || ctrl == replace_;
+                const bool primary = translated_ready_ ? ctrl == copy_ : ctrl == translate_;
+                const bool reading = (ctrl == read_source_ && speaking_ == SpeechPart::Source) ||
+                    (ctrl == read_result_ && speaking_ == SpeechPart::Result) ||
+                    (ctrl == read_word_ && speaking_ == SpeechPart::Headword);
                 const bool active = (ctrl == pin_.control() && pin_.pinned()) ||
-                    (ctrl == dark_appearance_ && theme.dark) ||
+                    reading ||
                     (ctrl == task_buttons_[static_cast<size_t>(task_)]) ||
                     (task_ == TextTask::Polish && ctrl == tone_buttons_[static_cast<size_t>(tone_)]);
                 UiGlyph glyph = UiGlyph::None;
@@ -703,12 +618,17 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
                 else if (ctrl == history_button_) glyph = UiGlyph::History;
                 else if (ctrl == pin_.control()) glyph = pin_.pinned() ? UiGlyph::PinFilled : UiGlyph::Pin;
                 else if (ctrl == dark_appearance_) glyph = theme.dark ? UiGlyph::Sun : UiGlyph::Moon;
-                else if (ctrl == read_source_ || ctrl == read_result_ || ctrl == read_word_) glyph = UiGlyph::VolumeOn;
+                else if (ctrl == read_source_ || ctrl == read_result_ || ctrl == read_word_)
+                    glyph = reading ? UiGlyph::VolumeOff : UiGlyph::VolumeOn;
                 else if (ctrl == settings_) glyph = UiGlyph::Settings;
                 else if (ctrl == copy_) glyph = UiGlyph::Copy;
                 else if (ctrl == replace_) glyph = UiGlyph::Check;
                 else if (ctrl == clear_) glyph = UiGlyph::Trash;
+                else if (ctrl == close_) glyph = UiGlyph::Close;
                 const D2D1_COLOR_F surface_bg = segmented ? theme.seg_track_bg : (on_card ? theme.card_bg : theme.canvas_bg);
+                if (glyph != UiGlyph::None && ctrl != copy_ && ctrl != replace_ &&
+                    (ctrl != swap_languages_ || draw.rc.right - draw.rc.left <= dip(32, dpi_)) &&
+                    draw_tool_glyph_cd(draw, theme, dpi_, surface_bg, glyph, active, ui_painter_)) return CDRF_SKIPDEFAULT;
                 if (draw_themed_button_cd(draw, font_, theme, dpi_, surface_bg, primary, active, glyph, &ui_painter_, segmented))
                     return CDRF_SKIPDEFAULT;
             }
@@ -716,7 +636,10 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         break;
     case WM_COMMAND: {
         const auto id = LOWORD(wp), event = HIWORD(wp);
+        if (page_extent_ && (event == EN_SETFOCUS || event == CBN_SETFOCUS || event == BN_SETFOCUS) &&
+            reinterpret_cast<HWND>(lp) == GetFocus()) reveal_focus();
         if (event == EN_CHANGE && reinterpret_cast<HWND>(lp) == source_ && job_ == Job::Idle && !writing_source_) {
+            reset_selection_prompt();
             source_before_merge_.reset();
             clear_edit_target();
             source_changed();
@@ -756,6 +679,20 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (event != BN_CLICKED || !lp) break;
+        if (id >= SelectionPrompt::Manage && id <= SelectionPrompt::Dismiss) {
+            if (!IsWindowVisible(window_)) return 0;
+            const auto result = selection_prompt_.click(reinterpret_cast<HWND>(lp), prefs_.selection_bubble);
+            if (result == SelectionPrompt::Action::SaveFailed) {
+                status(L"未能保存增强划词设置。", L"Couldn't save the enhanced selection setting.");
+            } else if (result == SelectionPrompt::Action::Changed) {
+                layout();
+                const auto next = selection_prompt_.expanded() ? SelectionPrompt::Toggle : SelectionPrompt::Manage;
+                if (const auto focus = GetDlgItem(window_, next)) SetFocus(focus);
+                else SetFocus(source_);
+                reveal_focus();
+            }
+            return 0;
+        }
         if (task_buttons_.front() && id >= FirstTask && id - FirstTask < static_cast<int>(task_buttons_.size())) {
             select_task(static_cast<TextTask>(id - FirstTask));
             return 0;
@@ -775,6 +712,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             if (text.size() > translation_text_limit) status(L"原文太长，请分段粘贴。", L"Source text is too long. Paste a shorter passage.");
             else if (text.empty()) status(L"剪贴板没有文本。", L"There is no text on the clipboard.");
             else if (load_source(std::move(text))) {
+                reset_selection_prompt();
                 clear_edit_target();
                 SetFocus(source_);
             }

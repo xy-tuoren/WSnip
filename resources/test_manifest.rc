@@ -1,0 +1,4 @@
+#include <windows.h>
+
+// MinGW links GetWindowSubclass by name. Load the same Common Controls v6 as the application.
+1 RT_MANIFEST "wsnip.manifest"

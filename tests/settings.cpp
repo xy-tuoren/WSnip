@@ -15,6 +15,7 @@ using namespace wsnip::tests;
 using namespace wsnip::win;
 
 void settings_presentation(bool chinese);
+void settings_header_tests(bool chinese);
 
 namespace {
 struct IsolatedPreferences {
@@ -646,6 +647,14 @@ int wmain(int argc, wchar_t** argv) {
     try {
         IsolatedPreferences isolation;
         isolation.open();
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--header-only") {
+            settings_header_tests(false);
+            settings_header_tests(true);
+            settings_presentation(false);
+            settings_presentation(true);
+            std::puts("Bilingual native settings header, page layouts and keyboard routing passed");
+            return 0;
+        }
         settings_presentation(false);
         settings_presentation(true);
         connection_status(false, desktop);

@@ -157,16 +157,19 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
         SendMessageW(list, LB_SETITEMHEIGHT, 0, units(44));
         apply_dark_scrollbars(list, prefs_.appearance, prefs_.surface_style);
     }
-    for (size_t i = 0; i < profiles.entries.size(); ++i) {
-        std::wstring title = profiles.entries[i].display_name(prefs_.chinese());
-        if (i == profiles.primary) title += prefs_.label(L"（默认）", L" (default)");
-        SendMessageW(selector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str()));
-        if (list) SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str()));
-    }
-    if (!saved_service) {
-        const auto draft_label = prefs_.label(L"新服务", L"New service");
-        SendMessageW(selector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(draft_label));
-        if (list) SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(draft_label));
+    // The selection denotes the item being edited. Only the stored default can be in use.
+    const auto count = profiles.entries.size() + (saved_service ? 0 : 1);
+    service_rows_.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        const auto& row = service_rows_.emplace_back(describe_service(i));
+        auto name = row.title;
+        if (i == profiles.primary) name += prefs_.label(L"（默认）", L" (default)");
+        SendMessageW(selector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+        if (list) {
+            name += L" · ";
+            name += row.state;
+            SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+        }
     }
     SendMessageW(selector, CB_SETCURSEL, static_cast<WPARAM>(selected_service_), 0);
     if (list) SendMessageW(list, LB_SETCURSEL, static_cast<WPARAM>(selected_service_), 0);

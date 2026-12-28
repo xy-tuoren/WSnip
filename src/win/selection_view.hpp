@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/annotation_edit.hpp"
 #include "core/backdrop_beautifier.hpp"
 #include "win/annotation_view.hpp"
 #include "win/canvas_shortcuts.hpp"
@@ -13,7 +14,7 @@ enum class Item {
     Pointer, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser,
     Undo, Redo, Pin, Shelve, Save, Cancel, Copy, Radius, Backdrop, Watermark, MatchWindow,
     Color0, Color1, Color2, Color3, Color4, Color5, Color6, Thinner, Thicker, Capsule,
-    ArrowClassic, ArrowTapered, ArrowOpenV, ArrowDouble, DashedLine, ShapeStroke, ShapeDashed, ShapeFilled,
+    ArrowClassic, ArrowTapered, ArrowOpenV, ArrowDouble, DashedLine, PolylineMode, ShapeStroke, ShapeDashed, ShapeFilled,
     LongShot, Record,
     Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, Formula, Translate,
     ShapeGroup, BrushGroup, MaskGroup, MoveToolbar, BarcodeFirst,
@@ -55,7 +56,8 @@ struct ToolbarLayout {
     Rect frame(Item item) const;
 };
 
-struct ToolbarState {
+struct ToolbarState : AnnotationStyle {
+    std::optional<Tool> selected_tool;
     Tool active{Tool::Select};
     bool pin_on_enter{};
     bool undo{};
@@ -64,17 +66,12 @@ struct ToolbarState {
     BackdropStyle backdrop{BackdropStyle::None};
     bool cropping{};
     bool watermark{};
-    bool capsule{};
-    ArrowStyle arrow_style{ArrowStyle::Classic};
-    ShapeStyle shape_style{ShapeStyle::Stroke};
-    bool dashed{};
     bool redacting{};
     bool in_place{}, translation_ready{};
-    uint32_t selected_color{annotation_colors.front()};
     std::optional<Item> hover;
     std::optional<Item> focus;
-    int thickness{3};
 
+    Tool style_tool() const { return selected_tool.value_or(active); }
     void select_tool(Tool tool);
     Item displayed_tool(Item item) const;
     bool enabled(Item item) const;
@@ -91,6 +88,8 @@ std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKey
 ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool active, bool pin_on_enter,
                              ToolbarUse use = ToolbarUse::Capture, bool has_history = false,
                              std::optional<Point> manual_top_right = {}, bool show_shelve = false);
+void draw_capture_glyph(Painter& pen, Item item, Point center, float scale, D2D1_COLOR_F ink);
+void draw_tool_corner(Painter& pen, Point corner, float scale, D2D1_COLOR_F ink);
 void draw_tool_icon(Painter& pen, Item item, Point center, int dpi, D2D1_COLOR_F ink);
 void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState& state,
                    const Palette& palette, bool chinese, bool editing_pin = false,

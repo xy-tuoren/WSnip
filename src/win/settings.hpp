@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win/hotkey_settings.hpp"
+#include "win/msaa_properties.hpp"
 #include "win/translation_credentials.hpp"
 #include "win/translation_models.hpp"
 
@@ -24,6 +25,7 @@ public:
     bool route(MSG& message);
     void refresh_selection_bubble();
     void refresh_shelf_trigger();
+    void set_available_update(std::wstring_view version);
     bool capture_registered_shortcut(Hotkey shortcut);
     bool commit_capture_number(HWND field, int step = 0);
     bool commit_ocr_limit(HWND control, bool choosing_preset = false);
@@ -34,7 +36,9 @@ private:
         HWND window{};
         Point origin{};
     };
-    static constexpr int form_width = 780, form_height = 612;
+    // Page controls share the same coordinate grid. Its content starts at 90 DIP.
+    static constexpr int header_height = 50, page_inset = 90 - header_height;
+    static constexpr int form_width = 780, form_height = 612 - page_inset;
     static constexpr DWORD frame_style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     Rect fit_form(Rect work, const RECT* suggested = nullptr) const;
     void place_form(const RECT& proposed);
@@ -54,12 +58,24 @@ private:
     void check(int id, const wchar_t* zh, const wchar_t* en, Rect area, bool selected);
     void button(int id, const wchar_t* zh, const wchar_t* en, Rect area);
     void capture_number(int id, int step_id, Rect area, const std::wstring& value, bool whole_number);
-    void paint();
+    void paint(HDC print_dc = nullptr);
     void refresh_appearance();
     LRESULT control_colors(HWND control, HDC dc, bool input) const;
     bool draw_button(const NMCUSTOMDRAW& draw) const;
+    struct ServiceRow {
+        std::wstring title, detail;
+        const wchar_t* state{};
+        bool active{}, enabled{};
+    };
+    ServiceRow describe_service(size_t index) const;
     void draw_service_row(const DRAWITEMSTRUCT& item) const;
     void draw_navigation(HWND control, HDC dc) const;
+    void build_header();
+    void release_header();
+    void layout_header();
+    void refresh_header();
+    bool header_command(int id);
+    bool draw_header_button(const NMCUSTOMDRAW& draw, const UiTheme& theme) const;
     void draw_option(HWND control, HDC dc) const;
     void draw_field_frame(HWND control) const;
     void draw_shortcut(HWND control, HDC dc) const;
@@ -137,6 +153,7 @@ private:
     void build_shortcuts();
     void refresh_shortcuts();
     bool shortcut_command(int id, int notice);
+    void refresh_shortcut_field(HWND field);
     void record_shortcut(HWND field, Hotkey shortcut);
     void schedule_single_shortcut_commit(HWND field, Hotkey shortcut);
     void cancel_pending_shortcut_commit();
@@ -154,6 +171,17 @@ private:
     HWND host_{};
     HWND hwnd_{};
     HWND tab_{};
+    struct Header {
+        HWND tips{};
+        HFONT navigation{}, brand{}, version{};
+        ComPtr<IAccPropServices> accessibility;
+        mutable ComPtr<ID2D1PathGeometry> project_mark;
+        std::array<std::wstring, 4> descriptions;
+        int base_width{}, padding{}, scroll_limit{};
+        bool icons{}, compact{};
+    } header_;
+    bool pinned_{};
+    std::wstring available_update_;
     HWND folder_{};
     HWND watermark_{};
     std::vector<std::wstring> ocr_engine_keys_;
@@ -164,11 +192,12 @@ private:
     ApplySettings apply_settings_;
     std::function<void()> retry_shortcuts_;
     std::vector<Control> children_;
+    std::vector<ServiceRow> service_rows_;
     Graphics graphics_;
     WindowSurface surface_;
     mutable UiControlPainter ui_painter_;
     Palette colors_{};
-    HFONT font_{};
+    HFONT font_{}, detail_font_{};
     int selected_tab_{};
     size_t selected_service_{};
     GUID translation_draft_scope_{};
@@ -192,7 +221,7 @@ private:
     HotKeyDoubleTapDetector shortcut_recorder_{350, 440};
     HWND shortcut_recorder_field_{};
     HWND pending_shortcut_field_{};
-    std::optional<Hotkey> pending_single_shortcut_;
+    std::optional<Hotkey> pending_shortcut_;
 };
 
 } // namespace wsnip::win

@@ -130,10 +130,7 @@ void stroke_open_v_head(Painter& pen, PointF tip, PointF anchor_back, float head
 }
 
 void draw_curved_line(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float opacity, float ui_scale) {
-    std::vector<PointF> anchors_f;
-    anchors_f.reserve(mark.anchors.size());
-    for (const auto a : mark.anchors) anchors_f.push_back(to_pt_f(a));
-    const auto segs = curve_segments(to_pt_f(mark.from), to_pt_f(mark.to), anchors_f);
+    const auto segs = curve_segments(mark);
     const auto geom = build_cubic_geometry(*pen.graphics().d2d.Get(), segs);
     if (!geom) return;
     const auto style = make_stroke_style(*pen.graphics().d2d.Get(), mark.dashed, mark.size, D2D1_CAP_STYLE_ROUND);
@@ -143,13 +140,13 @@ void draw_curved_line(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float op
 }
 
 void draw_arrow(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float opacity, float ui_scale) {
-    std::vector<PointF> anchors_f;
-    anchors_f.reserve(mark.anchors.size());
-    for (const auto a : mark.anchors) anchors_f.push_back(to_pt_f(a));
     const PointF from_f = to_pt_f(mark.from);
     const PointF to_f = to_pt_f(mark.to);
-    const auto segs = curve_segments(from_f, to_f, anchors_f);
-    const auto poly = mark.anchors.empty() ? std::vector<PointF>{from_f, to_f} : sample_curve_segments(segs, 16);
+    const auto segs = curve_segments(mark);
+    const auto poly = mark.anchors.empty() || mark.polyline
+        ? mark_curve_polyline(mark) : sample_curve_segments(segs);
+    const float start_limit = mark.polyline ? endpoint_segment_length(poly, true) : std::numeric_limits<float>::infinity();
+    const float end_limit = mark.polyline ? endpoint_segment_length(poly, false) : std::numeric_limits<float>::infinity();
     const float total_len = polyline_arc_length(poly);
     if (total_len < 1.5f) return;
 
@@ -159,7 +156,7 @@ void draw_arrow(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float opacity,
         switch (mark.arrow_style) {
         case ArrowStyle::Tapered:
             if (!mark.dashed) {
-                if (const auto tapered = build_tapered_arrow(poly, lw)) {
+                if (const auto tapered = build_tapered_arrow(poly, lw, end_limit)) {
                     ComPtr<ID2D1PathGeometry> geom;
                     ComPtr<ID2D1GeometrySink> sink;
                     if (SUCCEEDED(d2d.CreatePathGeometry(&geom)) && SUCCEEDED(geom->Open(&sink))) {
@@ -185,7 +182,7 @@ void draw_arrow(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float opacity,
                 }
             }
             {
-                const float head_len = std::min(total_len * 0.88f, std::max(13.0f, lw * 4.4f));
+                const float head_len = std::min({end_limit, total_len * 0.88f, std::max(13.0f, lw * 4.4f)});
                 const auto trimmed = trim_cubic_segments(segs, 0.0f, head_len * 0.65f);
                 if (const auto shaft = build_cubic_geometry(d2d, trimmed)) {
                     const auto style = make_stroke_style(d2d, mark.dashed, lw, D2D1_CAP_STYLE_ROUND);
@@ -195,8 +192,8 @@ void draw_arrow(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float opacity,
             }
             break;
         case ArrowStyle::OpenV: {
-            const float head_len = std::min(total_len * 0.85f, std::max(11.0f, lw * 3.8f));
-            const auto trimmed = trim_cubic_segments(segs, 0.0f, std::min(total_len * 0.25f, lw * 0.35f));
+            const float head_len = std::min({end_limit, total_len * 0.85f, std::max(11.0f, lw * 3.8f)});
+            const auto trimmed = trim_cubic_segments(segs, 0.0f, std::min({end_limit * 0.25f, total_len * 0.25f, lw * 0.35f}));
             if (const auto shaft = build_cubic_geometry(d2d, trimmed)) {
                 const auto style = make_stroke_style(d2d, mark.dashed, lw, D2D1_CAP_STYLE_ROUND);
                 pen.target().DrawGeometry(shaft.Get(), pen.brush(col), lw, style.Get());
@@ -205,7 +202,7 @@ void draw_arrow(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float opacity,
             break;
         }
         case ArrowStyle::Double: {
-            const float head_len = std::min(total_len * 0.44f, std::max(12.0f, lw * 4.0f));
+            const float head_len = std::min({start_limit, end_limit, total_len * 0.44f, std::max(12.0f, lw * 4.0f)});
             const float depth = std::min(head_len * 0.5f, std::max(1.0f, lw * 0.4f));
             const float trim = std::max(0.0f, head_len - depth);
             const auto trimmed = trim_cubic_segments(segs, trim, trim);
@@ -219,7 +216,7 @@ void draw_arrow(Painter& pen, const Mark& mark, D2D1_COLOR_F ink, float opacity,
         }
         case ArrowStyle::Classic:
         default: {
-            const float head_len = std::min(total_len, std::max(12.0f, lw * 4.2f));
+            const float head_len = std::min({end_limit, total_len, std::max(12.0f, lw * 4.2f)});
             const float depth = std::min(head_len * 0.5f, std::max(1.0f, lw * 0.4f));
             const auto trimmed = trim_cubic_segments(segs, 0.0f, std::max(0.0f, head_len - depth));
             if (const auto shaft = build_cubic_geometry(d2d, trimmed)) {
@@ -470,7 +467,24 @@ void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity, fl
             ink.a *= opacity;
             origin = {origin.x + px, origin.y + py};
         }
-        pen.text(origin, mark.text, mark.size, ink, true);
+        const auto layout = pen.graphics().layout(mark.text, mark.size, true);
+        if (!layout) break;
+        const auto draw = [&](float x, float y, D2D1_COLOR_F tint) {
+            pen.target().DrawTextLayout(D2D1::Point2F(origin.x + x, origin.y + y), layout.Get(),
+                                        pen.brush(tint), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+        };
+        if (!mark.capsule) {
+            // Offset the complete layout and fill last, so overlapping strokes and fallback glyphs
+            // have no internal outline seams. Reuse one layout for the shadow, rim and final fill.
+            const float luma = 0.299f * ink.r + 0.587f * ink.g + 0.114f * ink.b;
+            const float edge = std::max(0.75f * ui_scale, mark.size * 0.015f);
+            const auto rim = luma < 72.0f / 255.0f ? D2D1::ColorF(1, 1, 1, 0.58f * opacity)
+                                                    : D2D1::ColorF(0, 0, 0, 0.36f * opacity);
+            draw(0, 1.6f * edge, D2D1::ColorF(0, 0, 0, 0.28f * opacity));
+            draw(-edge, 0, rim); draw(edge, 0, rim);
+            draw(0, -edge, rim); draw(0, edge, rim);
+        }
+        draw(0, 0, ink);
         break;
     }
     case Tool::Number: {

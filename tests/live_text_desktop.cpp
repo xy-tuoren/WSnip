@@ -500,7 +500,7 @@ void pin_close_round(HWND host, const Image& input, const OcrResult& ocr, const 
     std::cout << "Pin close passes delayed input, text guards, drag cancellation, Alt override and keyboard focus\n";
 }
 
-void history_round(HWND host, const Image& input, const OcrResult& ocr, const Preferences& prefs) {
+void history_round(HWND host, const Image& input, const OcrResult& ocr, Preferences& prefs) {
     GUID guid{};
     wchar_t name[39]{};
     require(SUCCEEDED(CoCreateGuid(&guid)) && StringFromGUID2(guid, name, static_cast<int>(std::size(name))), "Name history fixture");

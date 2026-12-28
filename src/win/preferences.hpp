@@ -7,7 +7,7 @@
 #include "win/translation_profiles.hpp"
 #include "win/ui_theme.hpp"
 #include "core/color_text.hpp"
-#include "core/document.hpp"
+#include "core/annotation_edit.hpp"
 #include "core/formula.hpp"
 #include "core/hotkey_double_tap.hpp"
 #include "core/ocr.hpp"
@@ -105,9 +105,11 @@ struct Preferences {
     bool hotkeys_enabled{true};
     Hotkeys hotkeys{default_hotkeys};
     CanvasKeys canvas_keys{default_canvas_keys};
+    AnnotationDefaults annotations;
 
     void load();
     bool save() const;
+    bool remember_annotations(const AnnotationDefaults& value);
     bool remember_inspection_color_format(ColorFormat value);
     bool remember_recording_format(RecordingFormat value);
     int translation_target_choice() const;
@@ -126,22 +128,12 @@ bool checks_for_updates_on_open();
 bool set_checks_for_updates_on_open(bool enabled);
 bool result_window_pinned(ResultWindowKind kind);
 bool set_result_window_pinned(ResultWindowKind kind, bool pinned);
+bool settings_window_pinned();
+bool set_settings_window_pinned(bool pinned);
 inline constexpr int default_result_editor_size = 14;
 inline constexpr int min_result_editor_size = 11;
 constexpr int max_result_editor_size(ResultWindowKind kind) { return kind == ResultWindowKind::TextTranslation ? 22 : 24; }
 int result_editor_font_size(ResultWindowKind kind);
 bool set_result_editor_font_size(ResultWindowKind kind, int size);
-uint32_t annotation_default_color();
-bool set_annotation_default_color(uint32_t color);
-int annotation_default_thickness();
-bool set_annotation_default_thickness(int thickness);
-bool annotation_default_capsule();
-bool set_annotation_default_capsule(bool capsule);
-ArrowStyle annotation_default_arrow_style();
-bool set_annotation_default_arrow_style(ArrowStyle style);
-ShapeStyle annotation_default_shape_style();
-bool set_annotation_default_shape_style(ShapeStyle style);
-bool annotation_default_dashed();
-bool set_annotation_default_dashed(bool dashed);
 
 } // namespace wsnip::win

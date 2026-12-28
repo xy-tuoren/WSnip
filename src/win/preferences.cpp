@@ -63,6 +63,21 @@ bool remember_format(const Preferences& prefs, Format& current, Format value) {
 } // namespace
 
 void Preferences::load() {
+    // Pre-1.5.5 parity builds stored these separately, with one size shared by all tools.
+    // Decode the current record over this baseline so a missing field never couples sizes again.
+    annotations = {};
+    auto& stroke = annotations.stroke;
+    const auto ink = read_number(L"AnnotationColor", stroke.selected_color);
+    if ((ink >> 24) == 0xff) stroke.selected_color = ink;
+    const auto step = read_number(L"AnnotationThickness", 3);
+    if (step >= 1 && step <= 24) stroke.thickness = static_cast<int>(step);
+    annotations.text_step = annotations.mask_step = std::min(stroke.thickness, max_annotation_step(Tool::Text));
+    stroke.capsule = read_number(L"AnnotationCapsule", 0) == 1;
+    const auto arrow = read_number(L"AnnotationArrowStyle", 0);
+    if (arrow <= static_cast<DWORD>(ArrowStyle::Double)) stroke.arrow_style = static_cast<ArrowStyle>(arrow);
+    const auto shape = read_number(L"AnnotationShapeStyle", 0);
+    if (shape <= static_cast<DWORD>(ShapeStyle::Filled)) stroke.shape_style = static_cast<ShapeStyle>(shape);
+    stroke.dashed = read_number(L"AnnotationDashed", 0) == 1;
     if (!read_current(*this)) {
         // Before PreferencesV1, options were individual values under the product key.
         HKEY legacy{};
@@ -155,6 +170,10 @@ bool Preferences::remember_inspection_color_format(ColorFormat value) {
     return remember_format(*this, inspection_color_format, value);
 }
 
+bool Preferences::remember_annotations(const AnnotationDefaults& value) {
+    return value.valid() && remember_format(*this, annotations, value);
+}
+
 bool Preferences::remember_recording_format(RecordingFormat value) {
     return remember_format(*this, recording_format, value);
 }
@@ -182,6 +201,9 @@ bool set_checks_for_updates_on_open(bool enabled) {
     return write_number(L"CheckForUpdatesOnOpen", enabled ? 1 : 0);
 }
 
+bool settings_window_pinned() { return read_number(L"SettingsWindowPinned", 0) == 1; }
+bool set_settings_window_pinned(bool pinned) { return write_number(L"SettingsWindowPinned", pinned ? 1 : 0); }
+
 bool result_window_pinned(ResultWindowKind kind) {
     const bool default_pin = kind == ResultWindowKind::Formula;
     const auto value = read_number(result_pins[static_cast<size_t>(kind)], default_pin ? 1 : 0);
@@ -201,58 +223,6 @@ int result_editor_font_size(ResultWindowKind kind) {
 bool set_result_editor_font_size(ResultWindowKind kind, int size) {
     return size >= min_result_editor_size && size <= max_result_editor_size(kind) &&
         write_number(result_editor_sizes[static_cast<size_t>(kind)], static_cast<DWORD>(size));
-}
-
-uint32_t annotation_default_color() {
-    const auto value = read_number(L"AnnotationColor", 0xfffa414au);
-    return (value & 0xff000000u) == 0xff000000u ? static_cast<uint32_t>(value) : 0xfffa414au;
-}
-
-bool set_annotation_default_color(uint32_t color) {
-    return write_number(L"AnnotationColor", static_cast<DWORD>(color | 0xff000000u));
-}
-
-int annotation_default_thickness() {
-    const auto value = read_number(L"AnnotationThickness", 3);
-    return value >= 1 && value <= 24 ? static_cast<int>(value) : 3;
-}
-
-bool set_annotation_default_thickness(int thickness) {
-    return write_number(L"AnnotationThickness", static_cast<DWORD>(std::clamp(thickness, 1, 24)));
-}
-
-bool annotation_default_capsule() {
-    return read_number(L"AnnotationCapsule", 0) == 1;
-}
-
-bool set_annotation_default_capsule(bool capsule) {
-    return write_number(L"AnnotationCapsule", capsule ? 1 : 0);
-}
-
-ArrowStyle annotation_default_arrow_style() {
-    const auto value = read_number(L"AnnotationArrowStyle", 0);
-    return value <= static_cast<DWORD>(ArrowStyle::Double) ? static_cast<ArrowStyle>(value) : ArrowStyle::Classic;
-}
-
-bool set_annotation_default_arrow_style(ArrowStyle style) {
-    return write_number(L"AnnotationArrowStyle", static_cast<DWORD>(style));
-}
-
-ShapeStyle annotation_default_shape_style() {
-    const auto value = read_number(L"AnnotationShapeStyle", 0);
-    return value <= static_cast<DWORD>(ShapeStyle::Filled) ? static_cast<ShapeStyle>(value) : ShapeStyle::Stroke;
-}
-
-bool set_annotation_default_shape_style(ShapeStyle style) {
-    return write_number(L"AnnotationShapeStyle", static_cast<DWORD>(style));
-}
-
-bool annotation_default_dashed() {
-    return read_number(L"AnnotationDashed", 0) == 1;
-}
-
-bool set_annotation_default_dashed(bool dashed) {
-    return write_number(L"AnnotationDashed", dashed ? 1 : 0);
 }
 
 bool launches_at_sign_in() {

@@ -91,6 +91,7 @@ void Settings::update_viewport() {
     extent_ = {std::max(0, width - static_cast<int>(visible.right)), std::max(0, height - static_cast<int>(visible.bottom))};
     wheel_ = {};
     set_offset(offset_);
+    if (!building_) layout_header();
     updating_viewport_ = false;
 }
 
@@ -103,14 +104,18 @@ void Settings::set_offset(Point next) {
     SetScrollPos(hwnd_, SB_VERT, offset_.y, TRUE);
     // Always place from the original DIP layout. Moving a clipped child incrementally can leave stale fragments.
     constexpr UINT flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOCOPYBITS;
+    const auto left = [&](const Control& child) {
+        const auto shift = settings_header_item(GetDlgCtrlID(child.window)) ? std::min(next.x, header_.scroll_limit) : next.x;
+        return child.origin.x - shift;
+    };
     auto batch = BeginDeferWindowPos(static_cast<int>(children_.size()));
     for (const auto& child : children_) {
         if (!batch) break;
-        batch = DeferWindowPos(batch, child.window, nullptr, child.origin.x - next.x, child.origin.y - next.y, 0, 0, flags);
+        batch = DeferWindowPos(batch, child.window, nullptr, left(child), child.origin.y - next.y, 0, 0, flags);
     }
     if (!batch || !EndDeferWindowPos(batch)) {
         for (const auto& child : children_)
-            SetWindowPos(child.window, nullptr, child.origin.x - next.x, child.origin.y - next.y, 0, 0, flags);
+            SetWindowPos(child.window, nullptr, left(child), child.origin.y - next.y, 0, 0, flags);
     }
     RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
@@ -161,18 +166,24 @@ void Settings::reveal(HWND control) {
     if (building_ || updating_viewport_ || (!extent_.x && !extent_.y)) return;
     RECT bounds{}, area{};
     GetClientRect(hwnd_, &area);
-    if (control == tab_) {
-        const int selected = TabCtrl_GetCurSel(tab_);
-        if (selected <= 0 || !TabCtrl_GetItemRect(tab_, selected, &bounds)) { set_offset({}); return; }
-        MapWindowPoints(tab_, hwnd_, reinterpret_cast<POINT*>(&bounds), 2);
-        const int right = static_cast<int>(bounds.right) + offset_.x + units(6);
+    if (settings_header_item(GetDlgCtrlID(control))) {
+        if (control == tab_) {
+            const int selected = TabCtrl_GetCurSel(tab_);
+            if (selected <= 0 || !TabCtrl_GetItemRect(tab_, selected, &bounds)) { set_offset({}); return; }
+            MapWindowPoints(tab_, hwnd_, reinterpret_cast<POINT*>(&bounds), 2);
+        } else {
+            GetWindowRect(control, &bounds);
+            MapWindowPoints(nullptr, hwnd_, reinterpret_cast<POINT*>(&bounds), 2);
+        }
+        const int right = static_cast<int>(bounds.right) + std::min(header_.scroll_limit, offset_.x) + units(6);
         set_offset({right - static_cast<int>(area.right), 0});
         return;
     }
     GetWindowRect(control, &bounds);
     // Include the field's label when both fit. This matters after navigating back from the far-right buttons.
     if (extent_.x) {
-        if (const auto label = GetWindow(control, GW_HWNDPREV); label && IsWindowVisible(label)) {
+        // Layout may run before the top-level window is shown. Check the sibling's own visibility.
+        if (const auto label = GetWindow(control, GW_HWNDPREV); label && (GetWindowLongPtrW(label, GWL_STYLE) & WS_VISIBLE)) {
             RECT sibling{};
             wchar_t type[16]{};
             GetClassNameW(label, type, static_cast<int>(std::size(type)));

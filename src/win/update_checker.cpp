@@ -129,12 +129,13 @@ std::wstring_view UpdateChecker::available_tag() const {
     return status_ == ReleaseStatus::Available && stable_ ? std::wstring_view(stable_->tag) : std::wstring_view{};
 }
 
-bool UpdateChecker::show(HWND host, HWND owner, const Preferences& prefs, std::function<bool()> can_restart) {
+bool UpdateChecker::show(HWND host, HWND owner, const Preferences& prefs, std::function<bool()> can_restart, bool check_now) {
     if (dialog_) { SetForegroundWindow(dialog_); return false; }
     host_ = host;
     prefs_ = &prefs;
     can_restart_ = std::move(can_restart);
     install_status_.reset();
+    if (check_now) start(host, false);
     const auto closed = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_UPDATE_CHECK), owner,
                                        dialog_proc, reinterpret_cast<LPARAM>(this));
     dialog_ = nullptr;
@@ -232,9 +233,13 @@ void UpdateChecker::download_or_install() {
     render();
 }
 
+bool UpdateChecker::open_available_release(HWND owner) const {
+    return !pending_ && !available_tag().empty() &&
+        reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", stable_->page().c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+}
+
 void UpdateChecker::open_release() const {
-    if (pending_ || available_tag().empty()) return;
-    if (reinterpret_cast<INT_PTR>(ShellExecuteW(dialog_, L"open", stable_->page().c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32) return;
+    if (pending_ || available_tag().empty() || open_available_release(dialog_)) return;
     SetDlgItemTextW(dialog_, IDC_UPDATE_STATUS, prefs_->label(L"无法打开发布页。", L"Couldn't open the release page."));
 }
 

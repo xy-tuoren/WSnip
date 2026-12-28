@@ -4,6 +4,7 @@
 #include "win/result_editor_font.hpp"
 #include "win/result_window_pin.hpp"
 #include "win/speech_playback.hpp"
+#include "win/selection_prompt.hpp"
 #include "win/translation_history.hpp"
 #include "win/translation_selection.hpp"
 #include "win/ui_theme.hpp"
@@ -21,7 +22,9 @@ public:
     using RecordSourceLanguage = std::function<void(std::string_view app_key, std::string_view language_code)>;
     TranslateWindow(HWND host, Preferences& prefs, TranslationHistory* history = nullptr, RecordSourceLanguage recorder = {});
     ~TranslateWindow();
-    bool open(HWND foreground, Point anchor, std::wstring expected_selection = {}, TextTask initial_task = TextTask::Translate);
+    bool open(HWND foreground, Point anchor, std::wstring expected_selection = {}, TextTask initial_task = TextTask::Translate,
+              DWORD verified_clipboard_sequence = 0, std::optional<ShortcutCopy> user_copy = {});
+    void refresh_selection_availability();
     bool route(MSG& message);
     HWND window() const { return window_; }
     void activate(std::optional<Point> anchor = {});
@@ -49,6 +52,8 @@ private:
         std::wstring source;
         Response response;
     };
+    static constexpr UINT_PTR copy_feedback_timer = 18;
+    static constexpr int minimum_width = 410;
     static constexpr UINT worker_done = WM_APP + 53;
     static constexpr UINT new_text = WM_APP + 54;
     static constexpr UINT speech_event = WM_APP + 66;
@@ -57,6 +62,12 @@ private:
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(UINT, WPARAM, LPARAM);
     void layout();
+    bool layout_page();
+    void scroll_to(int offset);
+    void reveal_focus();
+    void install_tooltips();
+    int layout_header(int width, int edge, int height);
+    void layout_results(int left, int top, int width, int bottom);
     void paint_chrome(HDC dc);
     void appearance();
     void select_task(TextTask task);
@@ -101,12 +112,15 @@ private:
     void stop_speech();
     void update_source_speech();
     void clear_edit_target();
+    void reset_selection_prompt();
     void start_replacement();
     void finish_replacement();
     void receive_response(size_t index, TranslationRequestEvent event, bool chinese);
     void drain();
     void finished();
     void status(const wchar_t* zh, const wchar_t* en);
+    void show_status(const wchar_t* text);
+    void end_copy_feedback();
     void close();
 
     HWND host_{};
@@ -116,11 +130,17 @@ private:
     std::string source_app_key_;
     HWND window_{};
     ResultWindowPin pin_;
+    SelectionPrompt selection_prompt_;
+    std::optional<SelectionApp> pending_selection_app_;
+    HWND selection_window_{};
+    bool restored_menu_text_{};
+    std::optional<std::wstring> status_after_copy_;
     TextTask task_{TextTask::Translate};
     std::array<HWND, 4> task_buttons_{};
     PolishTone tone_{PolishTone::Natural};
     std::array<HWND, 3> tone_buttons_{};
-    HWND history_button_{}, dark_appearance_{};
+    HWND history_button_{}, dark_appearance_{}, tips_{};
+    std::wstring tip_text_;
     HWND dictionary_menu_{}, definition_label_{}, definition_{}, read_word_{}, hide_definition_{};
     HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};
     HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, clear_{}, settings_{}, translate_{}, copy_{}, close_{};
@@ -144,7 +164,9 @@ private:
     mutable UiControlPainter ui_painter_;
     Rect task_track_{}, tone_track_{}, left_card_{}, right_card_{};
     int left_divider_y_{}, right_divider_y_{};
-    int footer_divider_y_{};
+    int footer_divider_y_{}, minimum_client_height_{};
+    int page_offset_{}, page_extent_{}, wheel_delta_{};
+    bool laying_out_{};
     int dpi_{96};
     bool closing_{}, translated_ready_{}, translate_selection_on_open_{}, moving_to_anchor_{};
     bool dictionary_dialog_open_{};

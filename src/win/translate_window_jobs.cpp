@@ -37,6 +37,7 @@ void TranslateWindow::set_busy(bool running) {
 void TranslateWindow::invalidate_result() {
     if (speaking_ == SpeechPart::Result) stop_speech();
     translated_ready_ = false;
+    InvalidateRect(translate_, nullptr, TRUE);
     EnableWindow(copy_, FALSE);
     if (replace_) EnableWindow(replace_, FALSE);
     EnableWindow(read_result_, FALSE);
@@ -204,12 +205,19 @@ void TranslateWindow::start() {
 
 void TranslateWindow::copy() {
     if (!translated_ready_) return;
-    if (!copy_text(window_, responses_[shown_response_].text)) {
-        status(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.");
-    } else if (task_ == TextTask::Translate) status(L"已复制译文", L"Translation copied");
-    else if (task_ == TextTask::Polish) status(L"已复制润色结果", L"Polished text copied");
-    else if (task_ == TextTask::Correct) status(L"已复制纠错结果", L"Corrections copied");
-    else status(L"已复制解释", L"Explanation copied");
+    const bool copied = copy_text(window_, responses_[shown_response_].text);
+    const auto message = !copied ? prefs_.label(L"无法写入剪贴板，可再次复制。", L"Couldn't write to the clipboard. Try copying again.")
+                       : task_ == TextTask::Translate ? prefs_.label(L"已复制译文", L"Translation copied")
+                       : task_ == TextTask::Polish ? prefs_.label(L"已复制润色结果", L"Polished text copied")
+                       : task_ == TextTask::Correct ? prefs_.label(L"已复制纠错结果", L"Corrections copied")
+                       : prefs_.label(L"已复制解释", L"Explanation copied");
+    if (selection_prompt_.active() && !selection_prompt_.expanded()) {
+        if (SetTimer(window_, copy_feedback_timer, 1400, nullptr)) {
+            if (!status_after_copy_) status_after_copy_ = read_edit(status_, 512);
+        } else end_copy_feedback();
+        layout();
+    }
+    show_status(message);
 }
 
 void TranslateWindow::update_source_speech() {
@@ -389,6 +397,15 @@ void TranslateWindow::finished() {
         }
         pending_edit_.reset();
         activate();
+        if (loaded && !hint && pending_selection_app_ && prefs_.selection_bubble && IsWindowVisible(window_) &&
+            IsWindow(selection_window_)) {
+            DWORD process{};
+            GetWindowThreadProcessId(selection_window_, &process);
+            if (selection_app(process) == pending_selection_app_ &&
+                selection_prompt_.bind(window_, selection_window_, std::move(*pending_selection_app_),
+                                       restored_menu_text_, prefs_.chinese())) layout();
+        }
+        pending_selection_app_.reset();
         if (!loaded) return;
         if (hint && translate_selection_on_open_)
             status(L"选区已变化，请重新划词。", L"The selection changed. Select the text again.");
@@ -432,6 +449,7 @@ void TranslateWindow::refresh_result_status() {
     const auto& response = responses_[shown_response_];
     const auto result = response.result;
     translated_ready_ = result && result->status == TranslateStatus::Complete && response.text.find_first_not_of(L" \t\r\n") != response.text.npos;
+    InvalidateRect(translate_, nullptr, TRUE);
     EnableWindow(copy_, translated_ready_);
     if (replace_) EnableWindow(replace_, translated_ready_ && edit_target_ && job_ == Job::Idle);
     EnableWindow(read_result_, translated_ready_);
@@ -450,8 +468,7 @@ void TranslateWindow::refresh_result_status() {
             else if (elapsed > 0) swprintf_s(timing, L" · %llu ms", elapsed);
             base += timing;
         }
-        SetWindowTextW(status_, base.c_str());
-        NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status_, OBJID_CLIENT, CHILDID_SELF);
+        status(base.c_str(), base.c_str());
         return;
     }
     if (!result) {
@@ -470,8 +487,7 @@ void TranslateWindow::refresh_result_status() {
         status(L"请检查翻译服务设置。", L"Check the translation service settings."); break;
     case TranslateStatus::HttpError: {
         const auto caption = std::wstring(prefs_.label(L"服务返回 HTTP ", L"Service returned HTTP ")) + std::to_wstring(result->http_status);
-        SetWindowTextW(status_, caption.c_str());
-        NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, status_, OBJID_CLIENT, CHILDID_SELF);
+        status(caption.c_str(), caption.c_str());
         break;
     }
     case TranslateStatus::Limit: status(L"结果超出限制，请分段处理。", L"Result exceeded the size limit. Try a shorter passage."); break;

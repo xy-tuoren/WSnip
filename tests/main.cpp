@@ -1128,10 +1128,30 @@ void layout() {
                   !arrow_bar.frame(Item::ArrowOpenV).empty() && !arrow_bar.frame(Item::ArrowDouble).empty() &&
                   !arrow_bar.frame(Item::DashedLine).empty() && intersect(arrow_bar.style, narrow) == arrow_bar.style,
                   "Arrow style bar exposes all 4 arrow styles and dashed toggle cleanly on narrow screens");
+            for (const auto tool : {Tool::Line, Tool::Arrow}) {
+                const auto modes = layout_toolbar(left_selection, narrow, dpi, tool, true, use, true);
+                const auto toggle = modes.frame(Item::PolylineMode);
+                check(!toggle.empty() && modes.hit(handle_point(toggle, Handle::None)) == Item::PolylineMode &&
+                      intersect(toggle, modes.style) == toggle && toggle.right <= modes.frame(Item::DashedLine).left,
+                      "Polyline and dashed switches have distinct hit targets in every editor");
+                for (const auto& [item, frame] : modes.buttons)
+                    check(intersect(frame, narrow) == frame && modes.hit(handle_point(frame, Handle::None)) == item,
+                          "Narrow polyline controls stay inside a negative-coordinate work area");
+            }
             const auto rect_bar = layout_toolbar(left_selection, narrow, dpi, Tool::Rectangle, true, use);
             check(!rect_bar.frame(Item::ShapeStroke).empty() && !rect_bar.frame(Item::ShapeDashed).empty() &&
                   !rect_bar.frame(Item::ShapeFilled).empty() && intersect(rect_bar.style, narrow) == rect_bar.style,
                   "Shape style bar exposes solid, dashed, and tinted fill controls on narrow screens");
+        }
+        const Rect short_area{0, 0, dip(320, dpi), dip(190, dpi)};
+        const Rect short_capture{dip(13, dpi), dip(6, dpi), dip(199, dpi), dip(71, dpi)};
+        for (const auto tool : {Tool::Line, Tool::Arrow, Tool::Text, Tool::Rectangle}) {
+            const auto bar = layout_toolbar(short_capture, short_area, dpi, tool, false, ToolbarUse::Capture, true, {}, true);
+            check(intersect(bar.side, bar.main).empty() && intersect(bar.side, bar.style).empty() &&
+                  intersect(bar.side, short_area) == bar.side, "Short selections avoid both rows of the toolbar");
+            for (const auto& [item, frame] : bar.buttons)
+                check(!frame.empty() && bar.hit(handle_point(frame, Handle::None)) == item,
+                      "Every capture action remains reachable in a 320 by 190 DIP workspace");
         }
         const Rect work{-dip(1100, dpi), -dip(120, dpi), dip(120, dpi), dip(560, dpi)};
         const Rect region{-dip(680, dpi), dip(20, dpi), -dip(110, dpi), dip(240, dpi)};
@@ -1211,6 +1231,27 @@ void contrast_toolbar() {
     };
     check(line_has_ink(70), "Draw a visible hover outline on the high contrast panel");
     check(line_has_ink(116), "Draw a distinct keyboard focus ring around the highlighted primary action");
+
+    for (const bool dark : {false, true}) {
+        auto glass = UiTheme::load(dark ? Appearance::Dark : Appearance::Light, SurfaceStyle::Glass);
+        // Exercise the glass painter even when desktop transparency is disabled on the build agent.
+        glass.contrast = false;
+        glass.surface = SurfaceStyle::Glass;
+        glass.dark = dark;
+        glass.porcelain_top = glass.porcelain_bottom = color(dark ? 0xd9242a38 : 0xdcf0f5fc);
+        const auto channel = [&](uint32_t underneath) {
+            target->BeginDraw();
+            target->Clear(color(underneath));
+            Painter pen(*target.Get(), graphics);
+            paint_porcelain_panel(pen, toolbar.main, 9, glass, 1, false);
+            check(SUCCEEDED(target->EndDraw()), "Composite the rounded glass material");
+            check(GetRValue(GetPixel(pixels.dc(), 4, 4)) == GetRValue(underneath), "Do not fill the glass corners");
+            return GetRValue(GetPixel(pixels.dc(), 40, 24));
+        };
+        const auto black = channel(0xff000000), white = channel(0xffffffff);
+        check(white - black <= 15 && (dark ? white < 60 : black > 220),
+              "Stabilize light and dark toolbar contrast over opposing capture backgrounds");
+    }
 }
 
 void native_render() {
@@ -1255,6 +1296,21 @@ void native_render() {
     check(spot_img.row(5)[5] != 0xffffffff && spot_img.row(50)[40] == 0xffffffff &&
           spot_img.row(50)[75] == 0xffffffff && spot_img.row(50)[110] == 0xffffffff,
           "Overlapping spotlights illuminate their intersection without dark inversion");
+
+    for (const auto tool : {Tool::Line, Tool::Arrow}) {
+        for (const auto style : {ArrowStyle::Classic, ArrowStyle::Tapered, ArrowStyle::OpenV, ArrowStyle::Double}) {
+            Document angular;
+            auto elbow = line_mark(tool, {15, 25}, {140, 100}, 0xff113377, 4);
+            elbow.arrow_style = style;
+            elbow.polyline = true;
+            elbow.anchors = {{140, 25}};
+            angular.push(elbow);
+            const auto rendered_line = render_export(graphics, Image(160, 120, 0xffffffff), {0, 0, 160, 120}, angular);
+            check(!rendered_line.empty() && rendered_line.row(25)[75] != 0xffffffff &&
+                  rendered_line.row(60)[140] != 0xffffffff && rendered_line.row(17)[75] == 0xffffffff,
+                  "Polyline exports stay on both straight segments and never bow beyond a corner");
+        }
+    }
 
     // Verify curved tapered/double arrows, tinted filled shape, and text callout leader export cleanly.
     Document rich_doc;

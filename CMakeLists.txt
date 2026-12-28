@@ -29,6 +29,7 @@ FetchContent_MakeAvailable(ZXing)
 
 add_library(wsnip_core STATIC
     src/core/annotation_curve.cpp
+    src/core/annotation_edit.cpp
     src/core/audio_timeline.cpp
     src/core/backdrop_beautifier.cpp
     src/core/barcode.cpp
@@ -159,8 +160,11 @@ add_library(wsnip_win STATIC
     src/win/screen.cpp
     src/win/screenshot_translation.cpp
     src/win/scintilla_selection.cpp
+    src/win/selection_app.cpp
     src/win/selection_view.cpp
+    src/win/toolbar_glyph.cpp
     src/win/overlay.cpp
+    src/win/overlay_annotation.cpp
     src/win/overlay_barcode.cpp
     src/win/overlay_inspection.cpp
     src/win/overlay_radius.cpp
@@ -210,6 +214,7 @@ set(wsnip_settings_sources
     src/win/settings.cpp
     src/win/settings_canvas_shortcuts.cpp
     src/win/settings_controls.cpp
+    src/win/settings_header.cpp
     src/win/settings_ocr.cpp
     src/win/settings_recognition_test.cpp
     src/win/settings_shortcuts.cpp
@@ -219,10 +224,12 @@ set(wsnip_settings_sources
 )
 
 set(wsnip_translation_window_sources
+    src/win/selection_prompt.cpp
     src/win/translate_window.cpp
     src/win/translate_window_dictionary.cpp
     src/win/translate_window_history.cpp
     src/win/translate_window_jobs.cpp
+    src/win/translate_window_layout.cpp
     src/win/translate_window_replace.cpp
     src/win/translate_window_source.cpp
 )
@@ -291,6 +298,16 @@ if(BUILD_TESTING)
         target_link_options(WSnipImageExportTests PRIVATE -static)
     endif()
     add_test(NAME WSnipImageExportTests COMMAND WSnipImageExportTests)
+    add_executable(WSnipAnnotationEditorTests tests/annotation_editor.cpp resources/test_manifest.rc)
+    target_include_directories(WSnipAnnotationEditorTests PRIVATE resources)
+    target_link_libraries(WSnipAnnotationEditorTests PRIVATE wsnip_win comdlg32 imm32 oleacc)
+    if(MINGW)
+        target_link_options(WSnipAnnotationEditorTests PRIVATE -static)
+    elseif(MSVC)
+        target_link_options(WSnipAnnotationEditorTests PRIVATE /MANIFEST:NO)
+    endif()
+    add_test(NAME WSnipAnnotationEditorTests COMMAND WSnipAnnotationEditorTests)
+    set_tests_properties(WSnipAnnotationEditorTests PROPERTIES TIMEOUT 25)
     add_executable(WSnipTests tests/main.cpp)
     target_link_libraries(WSnipTests PRIVATE wsnip_win)
     if(MINGW)
@@ -462,8 +479,8 @@ if(BUILD_TESTING)
     add_test(NAME WSnipDiagnosticDesktopTests COMMAND WSnipDiagnosticTests --keyboard)
     set_tests_properties(WSnipDiagnosticTests PROPERTIES TIMEOUT 15)
     set_tests_properties(WSnipDiagnosticDesktopTests PROPERTIES TIMEOUT 15 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
-    add_executable(WSnipPreferencesTests tests/preferences.cpp)
-    target_link_libraries(WSnipPreferencesTests PRIVATE wsnip_win)
+    add_executable(WSnipPreferencesTests tests/preferences.cpp tests/selection_prompt.cpp src/win/selection_prompt.cpp)
+    target_link_libraries(WSnipPreferencesTests PRIVATE wsnip_win oleacc)
     if(MINGW)
         target_link_options(WSnipPreferencesTests PRIVATE -static)
     endif()
@@ -538,16 +555,20 @@ if(BUILD_TESTING)
         target_link_options(WSnipSelectionCopyTests PRIVATE -static)
     endif()
     add_test(NAME WSnipSelectionCopyTests COMMAND WSnipSelectionCopyTests)
+    add_test(NAME WSnipSelectionMenuTests COMMAND WSnipSelectionCopyTests --menu-only)
+    set_tests_properties(WSnipSelectionMenuTests PROPERTIES TIMEOUT 25)
     set_tests_properties(WSnipSelectionCopyTests PROPERTIES TIMEOUT 25 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipTextFormatTests tests/translation_source_window.cpp tests/translation_richedit.cpp resources/test_search_picker.rc ${wsnip_translation_window_sources}
+    add_executable(WSnipTextFormatTests tests/translation_source_window.cpp tests/translation_richedit.cpp tests/translation_window_layout.cpp
+        resources/test_search_picker.rc ${wsnip_translation_window_sources}
         src/win/result_window_pin.cpp src/win/brief_notice.cpp)
     target_link_libraries(WSnipTextFormatTests PRIVATE wsnip_win comctl32 comdlg32 oleacc ws2_32)
     if(MINGW)
         target_link_options(WSnipTextFormatTests PRIVATE -static)
     endif()
     add_test(NAME WSnipTextFormatTests COMMAND WSnipTextFormatTests)
+    add_test(NAME WSnipTranslationLayoutTests COMMAND WSnipTextFormatTests --layout-only)
     add_test(NAME WSnipTextFormatDesktopTests COMMAND WSnipTextFormatTests --keyboard)
-    set_tests_properties(WSnipTextFormatTests PROPERTIES TIMEOUT 45)
+    set_tests_properties(WSnipTextFormatTests WSnipTranslationLayoutTests PROPERTIES TIMEOUT 45)
     set_tests_properties(WSnipTextFormatDesktopTests PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 LABELS desktop)
     add_executable(WSnipSettingsTests tests/settings.cpp tests/settings_layout.cpp resources/test_search_picker.rc ${wsnip_settings_sources})
     target_link_libraries(WSnipSettingsTests PRIVATE wsnip_win comctl32 comdlg32 imm32 oleacc ws2_32)
@@ -555,7 +576,15 @@ if(BUILD_TESTING)
         target_link_options(WSnipSettingsTests PRIVATE -municode -static)
     endif()
     add_test(NAME WSnipSettingsTests COMMAND WSnipSettingsTests)
+    add_test(NAME WSnipSettingsHeaderTests COMMAND WSnipSettingsTests --header-only)
+    set_tests_properties(WSnipSettingsHeaderTests PROPERTIES TIMEOUT 30)
     set_tests_properties(WSnipSettingsTests PROPERTIES TIMEOUT 35)
+    if(MINGW)
+        foreach(target WSnipTests WSnipPreferencesTests WSnipDiagnosticTests WSnipRecordingAreaDesktopTests WSnipScrollDesktopTests)
+            target_sources(${target} PRIVATE resources/test_manifest.rc)
+            target_include_directories(${target} PRIVATE resources)
+        endforeach()
+    endif()
     foreach(target WSnipTextFormatTests WSnipOcrReviewTests WSnipSettingsTests WSnipCollageViewerDesktopTests WSnipLiveTextTests)
         target_include_directories(${target} PRIVATE resources)
         if(MSVC)
@@ -564,7 +593,7 @@ if(BUILD_TESTING)
     endforeach()
 endif()
 
-foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipImageExportTests WSnipScrollTests WSnipScrollExportTests WSnipScrollDesktopTests WSnipRecordingTests WSnipRecordingAreaDesktopTests WSnipAudioCaptureTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTextTaskTests WSnipSelectionActionBarTests WSnipMarkdownRunsTests WSnipParityCoreWaveTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipDiagnosticTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
+foreach(target wsnip_core wsnip_win WSnip WSnipTests WSnipAnnotationEditorTests WSnipImageExportTests WSnipScrollTests WSnipScrollExportTests WSnipScrollDesktopTests WSnipRecordingTests WSnipRecordingAreaDesktopTests WSnipAudioCaptureTests WSnipMp4Tests WSnipCollageTests WSnipCollageViewerDesktopTests WSnipOcrTests WSnipBarcodeTests WSnipTextTaskTests WSnipSelectionActionBarTests WSnipMarkdownRunsTests WSnipParityCoreWaveTests WSnipTranslationTests WSnipCloudOcrTests WSnipReleaseCheckTests WSnipDiagnosticTests WSnipPreferencesTests WSnipDictionaryTests WSnipVisualSnapTests WSnipHdrTests WSnipWindowCaptureTests WSnipLiveTextTests WSnipClipboardTests WSnipOcrReviewTests WSnipSettingsTests WSnipTextFormatTests WSnipSelectionCopyTests)
     if(TARGET ${target})
         if(MSVC)
             target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive-;/EHsc>")

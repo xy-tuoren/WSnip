@@ -33,6 +33,7 @@ void Overlay::start_translation(int language, std::wstring style) {
     if (selection_.empty() || language < 0 || language > automatic_translation_target || tools_.redacting || ended_) return;
     stop_translation(false);
     cancel_drag();
+    finish_polyline();
     end_text(true);
     auto image = render_export(graphics_, *frozen_, selection_, document_, {});
     if (image.empty()) {

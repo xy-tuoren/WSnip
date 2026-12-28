@@ -2,6 +2,10 @@
 
 #include "core/selection_action_bar.hpp"
 #include "win/preferences.hpp"
+#include "win/translation_selection.hpp"
+
+#include <atomic>
+#include <future>
 
 #include <optional>
 #include <string>
@@ -29,6 +33,7 @@ public:
         SelectionResolvedAction action{ResolvedActionKind::Standard, SelectionActionKind::Translate, {}, 0, {}};
         std::wstring source_process;
         SelectionCopyMode copy_mode{SelectionCopyMode::Plain};
+        DWORD verified_clipboard_sequence{};
     };
 
     ~SelectionBubble();
@@ -43,7 +48,8 @@ public:
     static std::optional<SelectionLocalPath> revalidate_local_path(std::wstring_view raw_path, HWND source_window = nullptr);
 
 private:
-    struct Gesture { HWND window{}; POINT position{}; POINT start{}; RECT bounds{}; ULONGLONG time{}; DWORD clipboard_seq{}; };
+    struct Gesture : SelectionGesture { ULONGLONG time{}; };
+    void preflight(const Gesture& gesture);
     struct SlotGeometry {
         Rect frame;
         int total_width{};
@@ -97,7 +103,12 @@ private:
     bool keyboard_nav_{};
     Point anchor_{};
     std::wstring pending_;
-    std::wstring result_;
+    GestureSelection result_;
+    DWORD verified_sequence_{};
+    std::optional<SelectionGesture> inspecting_;
+    std::atomic_bool reading_before_{};
+    std::future<SelectionSample> before_;
+    std::jthread before_worker_;
     std::optional<SelectionLocalPath> result_path_;
     std::vector<SelectionResolvedAction> actions_;
     std::vector<int> divider_xs_;

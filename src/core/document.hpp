@@ -45,6 +45,7 @@ struct Mark {
     ArrowStyle arrow_style{ArrowStyle::Classic};
     ShapeStyle shape_style{ShapeStyle::Stroke};
     bool dashed{};
+    bool polyline{};
     std::optional<Point> callout_tail;
     Point measured_text{};
 

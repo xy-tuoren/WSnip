@@ -1,4 +1,5 @@
 #include "core/selection_action_bar.hpp"
+#include "core/selection_inspection.hpp"
 
 #include <cstdio>
 #include <stdexcept>
@@ -239,6 +240,39 @@ void placement_compact_and_terminal_trim() {
               left2.actions[0].standard == SelectionActionKind::Copy,
           "2-action expansion left puts Copy on left side when near right edge");
 }
+void selection_inspection_policy() {
+    using enum SelectionReading;
+    using enum SelectionStep;
+    check(SelectionInspection::delays_ms == std::array{40, 120, 245}, "Retries are relative to release");
+    SelectionInspection by_default(Unavailable, false, false);
+    check(by_default.step(Unavailable, false, false, true) == Retry &&
+          by_default.step(Unavailable, false, false, true) == Retry &&
+          by_default.step(Unavailable, false, true, true) == Stop, "No default copy fallback");
+    SelectionInspection opted(Unavailable, false, true);
+    check(opted.step(Unavailable, false, false, true) == Retry &&
+          opted.step(Unavailable, false, false, true) == Retry &&
+          opted.step(Unavailable, false, true, true) == MenuCopy, "Only the final read may use an opted-in menu");
+    SelectionInspection late(Empty, false, true);
+    check(late.step(Empty, false, false, true) == Retry && late.step(Text, false, true, true) == Show,
+          "A delayed accessibility selection wins, including after an empty range");
+    for (auto prior : {Empty, Text, Blocked}) {
+        SelectionInspection missing(prior, false, true);
+        check(missing.step(Unavailable, false, true, true) == Stop, "Any previous selection answer precludes a menu copy");
+    }
+    SelectionInspection empty(Unavailable, false, true);
+    check(empty.step(Empty, false, false, true) == Retry &&
+          empty.step(Unavailable, false, true, true) == Stop, "An explicit empty range permanently vetoes menu copy");
+    SelectionInspection guarded(Unavailable, false, true);
+    check(guarded.step(Unavailable, false, false, false) == Retry &&
+          guarded.step(Unavailable, false, true, true) == Stop, "A changed clipboard or obscured point invalidates the whole gesture");
+    SelectionInspection protected_input(Unavailable, false, true);
+    check(protected_input.step(Blocked, false, false, true) == Stop, "A password or unverified focus stops immediately");
+    SelectionInspection terminal(Unavailable, true, true);
+    check(terminal.step(Empty, false, true, true) == Terminal, "Terminals must never dispatch the copy menu");
+    SelectionInspection stale(Text, true, true);
+    check(stale.step(Text, true, false, true) == Retry &&
+          stale.step(Unavailable, false, true, true) == Stop, "A stale selection cannot turn into a clipboard read");
+}
 } // namespace
 
 int main() {
@@ -248,6 +282,7 @@ int main() {
         paths_colors_and_resolution();
         shelf_copy_and_numeric_selections();
         placement_compact_and_terminal_trim();
+        selection_inspection_policy();
         std::puts("Selection action bar core tests passed");
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

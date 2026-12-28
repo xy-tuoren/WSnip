@@ -20,30 +20,6 @@ const wchar_t* shortcut_name(const Preferences& prefs, size_t index) {
     return prefs.chinese() ? shortcut_zh[index] : shortcut_en[index];
 }
 
-std::wstring shortcut_text(Hotkey shortcut) {
-    if (shortcut.is_modifier_only()) {
-        if (shortcut.modifiers == MOD_CONTROL) return L"Ctrl×2";
-        if (shortcut.modifiers == MOD_ALT) return L"Alt×2";
-        if (shortcut.modifiers == MOD_SHIFT) return L"Shift×2";
-        return L"";
-    }
-    std::wstring result;
-    if (shortcut.modifiers & MOD_CONTROL) result += L"Ctrl+";
-    if (shortcut.modifiers & MOD_ALT) result += L"Alt+";
-    if (shortcut.modifiers & MOD_SHIFT) result += L"Shift+";
-    if (shortcut.key >= VK_F1 && shortcut.key <= VK_F24) {
-        result += L"F" + std::to_wstring(shortcut.key - VK_F1 + 1);
-    } else {
-        const auto scan = MapVirtualKeyW(shortcut.key, MAPVK_VK_TO_VSC_EX);
-        const auto scan_bits = ((scan & 0xff) << 16) | ((scan & 0xff00) ? 0x01000000 : 0);
-        wchar_t name[64]{};
-        if (GetKeyNameTextW(static_cast<LONG>(scan_bits), name, static_cast<int>(std::size(name)))) result += name;
-        else result += std::to_wstring(shortcut.key);
-    }
-    if (shortcut.double_tap) result += L" ×2";
-    return result;
-}
-
 WORD native_hotkey(Hotkey key) {
     if (key.is_modifier_only()) return 0;
     UINT flags = 0;
@@ -58,6 +34,29 @@ bool shortcut_field(HWND window, HWND control) {
     if (!control || GetParent(control) != window) return false;
     const int index = GetDlgCtrlID(control) - ShortcutFirst;
     return index >= 0 && static_cast<size_t>(index) < default_hotkeys.size();
+}
+
+const wchar_t* shortcut_instructions(const Preferences& prefs) {
+    return prefs.label(L"选中输入框后按下快捷键，或连按两次修饰键 / 组合键设为双击热键。按退格键清除。",
+                       L"Focus a field and press a shortcut, or double-tap a modifier/chord. Press Backspace to clear.");
+}
+
+struct ShortcutCaption {
+    std::wstring text;
+    bool conflict{};
+};
+
+ShortcutCaption shortcut_caption(const Preferences& prefs, const HotkeyRegistrations& bindings, size_t index,
+                                 const std::optional<Hotkey>& pending) {
+    if (pending) {
+        auto value = shortcut_text(*pending);
+        if (pending->is_modifier_only() && value.ends_with(L"×2")) value.resize(value.size() - 2);
+        return {value + L" …"};
+    }
+    const auto key = prefs.hotkeys[index];
+    if (!key.key) return {prefs.label(L"未设置", L"None")};
+    const auto state = prefs.hotkeys_enabled ? shortcut_status(prefs.hotkeys, bindings, index) : ShortcutStatus::Unassigned;
+    return {shortcut_text(key), state == ShortcutStatus::Duplicate || state == ShortcutStatus::Unavailable};
 }
 } // namespace
 
@@ -78,7 +77,7 @@ void Settings::build_shortcuts() {
         const auto index = static_cast<size_t>(action);
         child(L"STATIC", shortcut_name(prefs_, index), {left, top, left + 174, top + 26}, SS_CENTERIMAGE);
         const auto control = child(HOTKEY_CLASSW, L"", {left + 178, top, left + 338, top + 26}, WS_TABSTOP,
-            ShortcutFirst + static_cast<int>(index), WS_EX_CLIENTEDGE);
+            ShortcutFirst + static_cast<int>(index));
         if (control) SetWindowSubclass(control, shortcut_input, 1, reinterpret_cast<DWORD_PTR>(this));
     };
     constexpr int left = 36, right = 406;
@@ -96,55 +95,85 @@ void Settings::build_shortcuts() {
     row(Shortcut::TogglePins, right, 438);
     row(Shortcut::Shelf, right, 470);
     button(SwitchShortcutPage, L"截图内按键…", L"Screenshot canvas keys…", {left, 448, left + 250, 476});
-    label(L"选中输入框后按下快捷键，或连按两次修饰键 / 组合键设为双击热键。按退格键清除。",
-        L"Focus a field and press a shortcut, or double-tap a modifier/chord. Press Backspace to clear.", {36, 512, 744, 538});
+    child(L"STATIC", shortcut_instructions(prefs_), {36, 512, 744, 538}, SS_CENTERIMAGE | SS_NOPREFIX, ShortcutHelpId);
     refresh_shortcuts();
 }
 
 void Settings::draw_shortcut(HWND control, HDC dc) const {
     if (!shortcut_field(hwnd_, control)) return;
     const auto index = static_cast<size_t>(GetDlgCtrlID(control) - ShortcutFirst);
-    const auto shortcut = prefs_.hotkeys[index];
-    const auto status = prefs_.hotkeys_enabled ? shortcut_status(prefs_.hotkeys, shortcut_registrations_, index)
-                                               : ShortcutStatus::Unassigned;
-    const bool conflict = shortcut.key != 0 && (status == ShortcutStatus::Unavailable || status == ShortcutStatus::Duplicate);
-    auto text = shortcut.key ? shortcut_text(shortcut) : std::wstring(prefs_.label(L"未设置", L"None"));
-    if (conflict) text += prefs_.label(L" · 冲突", L" · Conflict");
+    const auto pending = control == pending_shortcut_field_ ? pending_shortcut_ : std::nullopt;
+    auto [text, conflict] = shortcut_caption(prefs_, shortcut_registrations_, index, pending);
     const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     RECT r{};
     GetClientRect(control, &r);
     const bool focused = GetFocus() == control;
-    if (auto* target = ui_painter_.begin(dc, r)) {
-        target->Clear(theme.input_bg);
-        if (shortcut.key) {
-            const float scale = dpi_ / 96.0f;
-            const D2D1_RECT_F pill = D2D1::RectF(3.0f * scale, 2.0f * scale,
-                                                 static_cast<float>(r.right) - 3.0f * scale,
-                                                 static_cast<float>(r.bottom) - 2.0f * scale);
-            const float cr = 5.0f * scale;
-            const D2D1_COLOR_F conflict_fill = theme.dark ? D2D1::ColorF(0.28f, 0.14f, 0.15f, 1.0f)
-                                                          : D2D1::ColorF(0.99f, 0.92f, 0.92f, 1.0f);
-            auto* br = ui_painter_.brush(conflict ? conflict_fill : (focused ? theme.active_soft_fill : theme.seg_track_bg));
-            target->FillRoundedRectangle(D2D1::RoundedRect(pill, cr, cr), br);
-            br->SetColor(conflict ? theme.danger : (focused ? theme.accent : theme.border_hairline));
-            target->DrawRoundedRectangle(D2D1::RoundedRect(pill, cr, cr), br, std::max(0.9f, (conflict ? 1.15f : 0.9f) * scale));
+    const bool unset = !pending && !prefs_.hotkeys[index].key;
+    if (theme.contrast) {
+        FillRect(dc, &r, GetSysColorBrush(focused ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+        FrameRect(dc, &r, GetSysColorBrush(COLOR_WINDOWTEXT));
+        if (focused) {
+            RECT focus = r;
+            InflateRect(&focus, -units(2), -units(2));
+            DrawFocusRect(dc, &focus);
         }
+    } else if (auto* target = ui_painter_.begin(dc, r)) {
+        target->Clear(theme.card_bg);
+        const float scale = dpi_ / 96.0f;
+        const auto pill = D2D1::RoundedRect(D2D1::RectF(scale, scale, r.right - scale, r.bottom - scale),
+                                             6 * scale, 6 * scale);
+        const auto alert = theme.dark ? color(0xff472426) : color(0xfffceaea);
+        const auto fill = conflict ? alert : focused ? theme.active_soft_fill : theme.seg_track_bg;
+        target->FillRoundedRectangle(pill, ui_painter_.brush(fill));
+        if (focused || conflict)
+            target->DrawRoundedRectangle(pill, ui_painter_.brush(conflict ? theme.danger : theme.accent),
+                                         std::max(1.0f, 1.25f * scale));
         ui_painter_.end();
     } else {
-        const auto brush = reinterpret_cast<HBRUSH>(control_colors(control, dc, true));
-        FillRect(dc, &r, brush);
+        FillRect(dc, &r, reinterpret_cast<HBRUSH>(control_colors(control, dc, true)));
+        if (focused) DrawFocusRect(dc, &r);
     }
     SelectObject(dc, font_);
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, to_colorref(conflict ? theme.danger : (shortcut.key ? (focused ? theme.accent : theme.ink_primary) : theme.ink_muted)));
+    const auto ink = conflict ? theme.danger : focused ? theme.accent : unset ? theme.ink_muted : theme.ink_primary;
+    SetTextColor(dc, theme.contrast ? GetSysColor(focused ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT) : to_colorref(ink));
+    if (conflict) {
+        const auto full = text + prefs_.label(L" · 冲突", L" · Conflict");
+        SIZE size{};
+        GetTextExtentPoint32W(dc, full.data(), static_cast<int>(full.size()), &size);
+        text = size.cx + units(8) <= r.right ? full : L"!  " + text;
+    }
+    InflateRect(&r, -units(4), 0);
     DrawTextW(dc, text.c_str(), -1, &r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+}
+
+void Settings::refresh_shortcut_field(HWND field) {
+    if (!shortcut_field(hwnd_, field) || closing_) return;
+    const auto index = static_cast<size_t>(GetDlgCtrlID(field) - ShortcutFirst);
+    const auto pending = field == pending_shortcut_field_ ? pending_shortcut_ : std::nullopt;
+    auto [value, conflict] = shortcut_caption(prefs_, shortcut_registrations_, index, pending);
+    if (pending) value += prefs_.label(L" 再按一次设为双击", L" Tap again for a double-tap shortcut");
+    if (conflict) value += prefs_.label(L" · 快捷键冲突", L" · Shortcut conflict");
+    const auto name = shortcut_name(prefs_, index);
+    if (header_.accessibility) {
+        auto* acc = header_.accessibility.Get();
+        acc->SetHwndPropStr(field, msaa::client_id, CHILDID_SELF, msaa::name, name);
+        acc->SetHwndPropStr(field, msaa::client_id, CHILDID_SELF, msaa::value, value.c_str());
+        NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, field, OBJID_CLIENT, CHILDID_SELF);
+    }
+    if (GetFocus() == field) {
+        std::wstring hint = std::wstring(name) + L" · " + value;
+        if (!pending && !conflict) hint += prefs_.label(L"　按组合键更改，按退格键清除。", L"   Press a shortcut to change it. Backspace clears it.");
+        SetDlgItemTextW(hwnd_, ShortcutHelpId, hint.c_str());
+    }
+    InvalidateRect(field, nullptr, FALSE);
 }
 
 void Settings::refresh_shortcuts() {
     for (size_t i = 0; i < prefs_.hotkeys.size(); ++i) {
         if (const auto field = GetDlgItem(hwnd_, ShortcutFirst + static_cast<int>(i))) {
             SendMessageW(field, HKM_SETHOTKEY, native_hotkey(prefs_.hotkeys[i]), 0);
-            InvalidateRect(field, nullptr, FALSE);
+            refresh_shortcut_field(field);
         }
     }
     size_t selected = 0;
@@ -251,26 +280,25 @@ void Settings::record_shortcut(HWND field, Hotkey shortcut) {
 
 void Settings::schedule_single_shortcut_commit(HWND field, Hotkey shortcut) {
     pending_shortcut_field_ = field;
-    pending_single_shortcut_ = shortcut;
-    if (field) {
-        const auto preview = shortcut_text(shortcut) + prefs_.label(L"（再按一次设双击）", L" (tap again for ×2)");
-        SetWindowTextW(field, preview.c_str());
-    }
-    if (hwnd_) SetTimer(hwnd_, shortcut_commit_timer, 450, nullptr);
+    pending_shortcut_ = shortcut;
+    refresh_shortcut_field(field);
+    if (!SetTimer(hwnd_, shortcut_commit_timer, 450, nullptr)) flush_pending_shortcut_commit();
 }
 
 void Settings::cancel_pending_shortcut_commit() {
     if (hwnd_) KillTimer(hwnd_, shortcut_commit_timer);
-    pending_shortcut_field_ = nullptr;
-    pending_single_shortcut_.reset();
+    const auto field = std::exchange(pending_shortcut_field_, nullptr);
+    pending_shortcut_.reset();
+    if (field && IsWindow(field)) refresh_shortcut_field(field);
 }
 
 void Settings::flush_pending_shortcut_commit() {
-    if (hwnd_) KillTimer(hwnd_, shortcut_commit_timer);
-    const auto field = std::exchange(pending_shortcut_field_, nullptr);
-    const auto shortcut = std::exchange(pending_single_shortcut_, std::nullopt);
+    const auto field = pending_shortcut_field_;
+    const auto shortcut = pending_shortcut_;
+    cancel_pending_shortcut_commit();
     shortcut_recorder_.cancel_pending();
-    if (field && shortcut && IsWindow(field)) record_shortcut(field, *shortcut);
+    // A single modifier is only a preview. It can be committed by a completed pair of taps.
+    if (field && shortcut && !shortcut->is_modifier_only() && shortcut_field(hwnd_, field)) record_shortcut(field, *shortcut);
 }
 
 bool Settings::capture_registered_shortcut(Hotkey shortcut) {
@@ -314,7 +342,10 @@ LRESULT CALLBACK Settings::shortcut_input(HWND control, UINT message, WPARAM wp,
             }
             settings->shortcut_recorder_.cancel_pending();
             settings->shortcut_recorder_field_ = message == WM_SETFOCUS ? control : nullptr;
-            if (message == WM_KILLFOCUS) settings->refresh_shortcuts();
+            if (message == WM_KILLFOCUS) {
+                settings->refresh_shortcuts();
+                SetDlgItemTextW(settings->hwnd_, ShortcutHelpId, shortcut_instructions(settings->prefs_));
+            } else settings->refresh_shortcut_field(control);
         }
         return DefSubclassProc(control, message, wp, lp);
     }
@@ -339,9 +370,7 @@ LRESULT CALLBACK Settings::shortcut_input(HWND control, UINT message, WPARAM wp,
             if (GetKeyState(VK_MENU) < 0) active |= MOD_ALT;
             const auto step = settings->shortcut_recorder_.feed_modifier_event(phys_vk, is_down, active, GetTickCount64());
             if (step.kind == DoubleTapModifierResult::Kind::FirstTapCompleted) {
-                const auto preview = shortcut_text(Hotkey{step.modifier, DoubleTapCombo::modifier_only_vk, true}) +
-                    settings->prefs_.label(L"…（再按一次）", L"… (tap again)");
-                SetWindowTextW(control, preview.c_str());
+                settings->schedule_single_shortcut_commit(control, Hotkey{step.modifier, DoubleTapCombo::modifier_only_vk, true});
             } else if (step.kind == DoubleTapModifierResult::Kind::DoubleTapped) {
                 settings->cancel_pending_shortcut_commit();
                 try {

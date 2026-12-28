@@ -8,6 +8,7 @@
 #include "win/text_note.hpp"
 #include "win/ui_theme.hpp"
 
+#include <cmath>
 #include <fstream>
 #include <shellapi.h>
 #include <tuple>

@@ -1,10 +1,13 @@
 #include "core/annotation_curve.hpp"
+#include "core/document.hpp"
 
 #include <algorithm>
 #include <cmath>
 
 namespace wsnip {
 namespace {
+
+PointF as_float(Point p) { return {static_cast<float>(p.x), static_cast<float>(p.y)}; }
 
 PointF lerp(PointF a, PointF b, float t) {
     return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
@@ -70,15 +73,28 @@ float segment_dist_sq(PointF p, PointF a, PointF b) {
 
 } // namespace
 
-std::vector<CubicSegment> curve_segments(PointF from, PointF to, std::span<const PointF> anchors) {
-    if (anchors.empty()) {
-        return {CubicSegment{
-            from,
-            {from.x + (to.x - from.x) / 3.0f, from.y + (to.y - from.y) / 3.0f},
-            {from.x + (to.x - from.x) * (2.0f / 3.0f), from.y + (to.y - from.y) * (2.0f / 3.0f)},
-            to,
-        }};
-    }
+std::vector<CubicSegment> curve_segments(const Mark& mark) {
+    std::vector<PointF> anchors;
+    anchors.reserve(mark.anchors.size());
+    for (auto point : mark.anchors) anchors.push_back(as_float(point));
+    return curve_segments(as_float(mark.from), as_float(mark.to), anchors, mark.polyline);
+}
+
+std::vector<PointF> mark_curve_polyline(const Mark& mark, int steps_per_segment) {
+    if (!mark.anchors.empty() && !mark.polyline) return sample_curve_segments(curve_segments(mark), steps_per_segment);
+    std::vector<PointF> points;
+    points.reserve(mark.anchors.size() + 2);
+    points.push_back(as_float(mark.from));
+    for (auto point : mark.anchors) points.push_back(as_float(point));
+    points.push_back(as_float(mark.to));
+    return points;
+}
+
+std::vector<CubicSegment> curve_segments(PointF from, PointF to, std::span<const PointF> anchors, bool angular) {
+    const auto straight = [](PointF a, PointF b) {
+        return CubicSegment{a, lerp(a, b, 1.0f / 3), lerp(a, b, 2.0f / 3), b};
+    };
+    if (anchors.empty()) return {straight(from, to)};
     std::vector<PointF> pts;
     pts.reserve(anchors.size() + 2);
     pts.push_back(from);
@@ -91,6 +107,10 @@ std::vector<CubicSegment> curve_segments(PointF from, PointF to, std::span<const
     for (size_t i = 0; i + 1 < n; ++i) {
         const PointF q1 = pts[i];
         const PointF q2 = pts[i + 1];
+        if (angular) {
+            out.push_back(straight(q1, q2));
+            continue;
+        }
         const PointF q0 = i > 0 ? pts[i - 1] : PointF{2.0f * q1.x - q2.x, 2.0f * q1.y - q2.y};
         const PointF q3 = (i + 2 < n) ? pts[i + 2] : PointF{2.0f * q2.x - q1.x, 2.0f * q2.y - q1.y};
 
@@ -142,8 +162,16 @@ std::vector<PointF> sample_curve_segments(std::span<const CubicSegment> segments
 }
 
 std::vector<PointF> sample_curve_polyline(PointF from, PointF to, std::span<const PointF> anchors,
-                                          int steps_per_segment) {
+                                          int steps_per_segment, bool angular) {
     if (anchors.empty()) return {from, to};
+    if (angular) {
+        std::vector<PointF> points;
+        points.reserve(anchors.size() + 2);
+        points.push_back(from);
+        points.insert(points.end(), anchors.begin(), anchors.end());
+        points.push_back(to);
+        return points;
+    }
     const auto segs = curve_segments(from, to, anchors);
     return sample_curve_segments(segs, steps_per_segment);
 }
@@ -247,13 +275,24 @@ float point_to_polyline_distance_sq(PointF p, std::span<const PointF> polyline) 
     return best;
 }
 
-std::optional<TaperedArrowPolygon> build_tapered_arrow(std::span<const PointF> polyline, float line_width) {
+// An edited vertex may coincide with the tip. Skip duplicates, but never look past a real corner.
+float endpoint_segment_length(std::span<const PointF> points, bool start) {
+    for (size_t i = 1; i < points.size(); ++i) {
+        const float length = start ? dist(points.front(), points[i])
+                                   : dist(points.back(), points[points.size() - 1 - i]);
+        if (length > 1e-4f) return length;
+    }
+    return 0;
+}
+
+std::optional<TaperedArrowPolygon> build_tapered_arrow(std::span<const PointF> polyline, float line_width,
+                                                       float head_limit) {
     if (polyline.size() < 2) return std::nullopt;
     const float total_len = polyline_arc_length(polyline);
     if (total_len < 2.0f) return std::nullopt;
     const PointF tip = polyline.back();
 
-    const float head_len = std::min(total_len * 0.88f, std::max(13.0f, line_width * 4.4f));
+    const float head_len = std::min({head_limit, total_len * 0.88f, std::max(13.0f, line_width * 4.4f)});
     const float half_wing = head_len * 0.44f;
     const float notch_back = head_len * 0.72f;
     const float tail_half_w = std::max(0.85f, line_width * 0.24f);

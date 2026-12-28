@@ -229,11 +229,7 @@ bool Overlay::pick_annotation_color() {
     tools_.selected_color = pixel;
     eyedropper_ = false;
     announce_description();
-    if (selected_ && *selected_ < document_.marks().size()) {
-        auto mark = *document_.marks()[*selected_];
-        mark.color = pixel;
-        document_.replace(*selected_, std::move(mark));
-    }
+    change_style(StyleField::Color);
     annotation_changed();
     return true;
 }

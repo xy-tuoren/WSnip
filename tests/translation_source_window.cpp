@@ -9,9 +9,12 @@
 #include "win/translation_selection.hpp"
 
 #include <cstdio>
+#include <fstream>
 #include <oleacc.h>
 
 void rich_edit_undo_tests();
+void translation_window_layout_tests(HWND owner);
+void translation_parallel_layout_tests(HWND panel, HWND source, HWND output, HWND definition);
 
 namespace {
 using namespace wsnip;
@@ -515,7 +518,7 @@ void polish_in_window(HWND owner, bool keyboard) {
     check(text(to) == L"Auto translate" && server.request_count() == 4, "Restore the translation target without another request");
 }
 
-void swap_compared_result(HWND owner) {
+void swap_compared_result(HWND owner, bool check_compact_layout = false) {
     LoopbackHttp first(std::vector{directed(L"Compare", "", "Simplified Chinese", L"甲"), directed(L"乙", "Simplified Chinese", "English", L"First reverse")});
     LoopbackHttp second(std::vector{directed(L"Compare", "", "Simplified Chinese", L"乙"), directed(L"乙", "Simplified Chinese", "English", L"Second reverse")});
     Preferences prefs;
@@ -541,15 +544,37 @@ void swap_compared_result(HWND owner) {
     };
     choose(services, 2); edit(source, L"Compare"); SendMessageW(run, BM_CLICK, 0, 0);
     check(until(panel, [&] { return first.request_count() == 1 && second.request_count() == 1 && text(run) == L"Translate"; }), "Finish both initial translations");
+    if (check_compact_layout) {
+        const auto definition = FindWindowExW(window, source, L"EDIT", nullptr);
+        check(definition && text(definition).find(L"inspect differences") != std::wstring::npos,
+              "Display the test dictionary entry with both responses");
+        translation_parallel_layout_tests(window, source, GetNextDlgTabItem(window, results, FALSE), definition);
+    }
     choose(results, 1);
     SendMessageW(named_button(window, L"Swap languages"), BM_CLICK, 0, 0);
     check(until(panel, [&] { return first.request_count() == 2 && second.request_count() == 2 && text(run) == L"Translate" && text(source) == L"乙"; }),
           "Send the selected comparison result to both services for the reverse translation");
 }
+
+void parallel_with_dictionary(HWND owner) {
+    wchar_t directory[MAX_PATH]{}, name[MAX_PATH]{};
+    const auto length = GetTempPathW(MAX_PATH, directory);
+    check(length > 0 && length < MAX_PATH && GetTempFileNameW(directory, L"dic", 0, name), "Create the dictionary fixture");
+    struct Clean {
+        const wchar_t* file;
+        ~Clean() { store_local_dictionary_path({}); DeleteFileW(file); }
+    } clean{name};
+    std::ofstream file(std::filesystem::path{name}, std::ios::binary | std::ios::trunc);
+    file << "Compare\tinspect differences\n";
+    file.close();
+    check(file && store_local_dictionary_path(name), "Register the fixture in the isolated profile");
+    swap_compared_result(owner, true);
+}
 } // namespace
 
-int main(int argc, char**) {
-    const bool keyboard = argc > 1;
+int main(int argc, char** argv) {
+    const bool layout_only = argc == 2 && std::string_view(argv[1]) == "--layout-only";
+    const bool keyboard = !layout_only && argc > 1;
     if (keyboard && !GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (FAILED(OleInitialize(nullptr))) return 1;
@@ -562,6 +587,13 @@ int main(int argc, char**) {
         check(set_result_window_pinned(ResultWindowKind::TextTranslation, true), "Keep the isolated test panel open");
         const auto owner = CreateWindowExW(0, L"STATIC", L"WSnip test", WS_OVERLAPPED, 0, 0, 10, 10, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         check(owner != nullptr, "Create the test owner");
+        if (layout_only) {
+            translation_window_layout_tests(owner);
+            parallel_with_dictionary(owner);
+            DestroyWindow(owner);
+            std::puts("Text translation layouts, focus and localized controls passed");
+            return 0;
+        }
         if (!keyboard) {
             source_privacy_cases();
             rich_edit_undo_tests();

@@ -1,0 +1,319 @@
+#include "win/translate_window.hpp"
+
+#include "win/markdown_richedit.hpp"
+#include "win/screen.hpp"
+#include "win/selection_view.hpp"
+
+#include <algorithm>
+
+namespace wsnip::win {
+namespace {
+void place(HWND control, int x, int y, int width, int height) {
+    SetWindowPos(control, nullptr, x, y, std::max(1, width), std::max(1, height), SWP_NOACTIVATE | SWP_NOZORDER);
+}
+} // namespace
+
+void TranslateWindow::install_tooltips() {
+    tips_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                            0, 0, 0, 0, window_, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!tips_) return;
+    // Query captions on demand, so that "Stop reading" and translated task names stay current.
+    for (auto control : {settings_, history_button_, dark_appearance_, pin_.control(), dictionary_menu_, swap_languages_,
+                         read_source_, read_result_, read_word_, clear_, close_, status_, original_label_}) {
+        if (!control) continue;
+        TOOLINFOW info{};
+        info.cbSize = sizeof(info);
+        info.hwnd = window_;
+        info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        info.uId = reinterpret_cast<UINT_PTR>(control);
+        info.lpszText = LPSTR_TEXTCALLBACKW;
+        SendMessageW(tips_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
+    }
+}
+
+int TranslateWindow::layout_header(int width, int edge, int height) {
+    const auto u = [this](int n) { return dip(n, dpi_); };
+    const auto gap = u(3);
+    const int top = edge - page_offset_;
+    int right = width - edge;
+    for (auto control : {pin_.control(), dark_appearance_, history_button_, settings_}) {
+        if (!control) continue;
+        right -= height;
+        place(control, right, top, height, height);
+        right -= gap;
+    }
+
+    // Preserve the wider first English caption even on the narrowest window.
+    const auto dc = GetDC(window_);
+    const auto old = dc && font_ ? SelectObject(dc, font_) : nullptr;
+    int sum = 0;
+    std::array<int, 4> captions{};
+    for (size_t i = 0; i < captions.size(); ++i) {
+        wchar_t name[32]{};
+        const int length = GetWindowTextW(task_buttons_[i], name, static_cast<int>(std::size(name)));
+        SIZE extent{};
+        if (dc) GetTextExtentPoint32W(dc, name, length, &extent);
+        sum += captions[i] = std::max(u(20), static_cast<int>(extent.cx));
+    }
+    if (old) SelectObject(dc, old);
+    if (dc) ReleaseDC(window_, dc);
+    const int room = std::min(u(344), right - edge - u(6) - 3 * gap);
+    const int padding = (room - sum) / 4;
+    int x = edge;
+    for (size_t i = 0; i < captions.size(); ++i) {
+        const int size = captions[i] + padding;
+        place(task_buttons_[i], x, top, size, height);
+        x += size + gap;
+    }
+    task_track_ = {edge - u(3), top - u(2), x - gap + u(3), top + height + u(2)};
+    return top + height + u(7);
+}
+
+void TranslateWindow::layout_results(int left, int top, int width, int bottom) {
+    const auto unit = [this](int n) { return dip(n, dpi_); };
+    if (result_service_row_) {
+        const int label_width = unit(107);
+        place(result_service_label_, left, top, label_width - unit(4), unit(28));
+        place(result_services_, left + label_width, top, width - label_width, unit(188));
+        top += unit(32);
+    }
+    const int available = bottom - top;
+    const bool compare = result_service_row_ && available >= unit(122);
+    if (compare != comparison_visible_) {
+        comparison_visible_ = compare;
+        if (!compare && (GetFocus() == comparison_ || GetFocus() == comparison_services_)) SetFocus(result_services_);
+        for (const auto control : {comparison_service_label_, comparison_services_, comparison_label_, comparison_})
+            ShowWindow(control, compare ? SW_SHOWNA : SW_HIDE);
+        if (compare && shown_comparison_ < responses_.size()) {
+            render_markdown_to_edit(comparison_, responses_[shown_comparison_].text,
+                                    UiTheme::load(prefs_.appearance, prefs_.surface_style), dpi_);
+        } else SetWindowTextW(comparison_, L"");
+    }
+    if (!compare) {
+        place(translated_, left, top, width, available);
+        return;
+    }
+    const int comparison_header = unit(54);
+    const int first_height = (available - comparison_header) / 2;
+    const int comparison_top = top + first_height + unit(5);
+    const int comparison_label_width = unit(135);
+    place(translated_, left, top, width, first_height);
+    place(comparison_service_label_, left, comparison_top, comparison_label_width - unit(4), unit(28));
+    place(comparison_services_, left + comparison_label_width, comparison_top, width - comparison_label_width, unit(188));
+    place(comparison_label_, left, comparison_top + unit(28), width, unit(19));
+    const int comparison_edit_top = top + first_height + comparison_header;
+    place(comparison_, left, comparison_edit_top, width, bottom - comparison_edit_top);
+}
+
+void TranslateWindow::layout() {
+    if (!close_ || IsIconic(window_) || laying_out_) return;
+    // SetWindowPos and scrollbar changes can send WM_SIZE synchronously. Remeasure the client
+    // after resizing, adding the scrollbar, and wrapping captions at the new width.
+    laying_out_ = true;
+    for (int pass = 0; pass < 5; ++pass) if (layout_page()) break;
+    laying_out_ = false;
+}
+
+void TranslateWindow::scroll_to(int offset) {
+    const int next = std::clamp(offset, 0, page_extent_);
+    if (next == page_offset_) return;
+    page_offset_ = next;
+    SetScrollPos(window_, SB_VERT, next, TRUE);
+    layout();
+}
+
+void TranslateWindow::reveal_focus() {
+    if (!page_extent_ || laying_out_) return;
+    auto control = GetFocus();
+    while (control && control != window_ && GetParent(control) != window_) control = GetParent(control);
+    RECT area{}, child{};
+    if (!control || control == window_ || !GetClientRect(window_, &area) || !GetWindowRect(control, &child)) return;
+    MapWindowPoints(nullptr, window_, reinterpret_cast<POINT*>(&child), 2);
+    const int pad = dip(5, dpi_);
+    if (child.top < pad) scroll_to(page_offset_ + child.top - pad);
+    else if (child.bottom + pad > area.bottom) scroll_to(page_offset_ + child.bottom + pad - area.bottom);
+}
+
+bool TranslateWindow::layout_page() {
+    RECT area{};
+    if (!GetClientRect(window_, &area) || area.right < 1 || area.bottom < 1) return true;
+    const int w = area.right, page = area.bottom, h = page + page_extent_ - page_offset_;
+    const auto u = [this](int n) { return dip(n, dpi_); };
+    const int edge = u(10), height = u(29), gap = u(12), spacing = u(4);
+    const int full_width = w - edge * 2;
+    const bool vertical = w < u(610);
+    const int column = vertical ? full_width : (full_width - u(20)) / 2;
+    const int second = w - edge - column;
+    const int language_top = layout_header(w, edge, height);
+    if (tips_) SendMessageW(tips_, TTM_SETMAXTIPWIDTH, 0, u(350));
+
+    const bool polish = task_ == TextTask::Polish;
+    const bool above = !polish && w < u(740);
+    const int swap_width = w < u(500) ? u(30) : u(114);
+    const int group = (full_width - swap_width - 2 * gap) / 2;
+    const int control_top = language_top + (above ? u(20) : 0);
+    const auto language = [&](HWND label, HWND combo, int left, int top, int width) {
+        const int indent = above ? 0 : u(116);
+        place(label, left, top, above ? width : indent - spacing, above ? u(20) : height);
+        place(combo, left + indent, top + (above ? u(20) : 0), width - indent, u(252));
+    };
+    if (polish) {
+        // Three unequal English labels need more space than a third of a narrow half-window.
+        const int tone_gap = u(3);
+        const int third = (column - 2 * tone_gap) / 3;
+        const int side = prefs_.chinese() ? third : std::min(third, (column - u(101) - 2 * tone_gap) / 2);
+        for (int i = 0; i < static_cast<int>(tone_buttons_.size()); ++i)
+            place(tone_buttons_[i], edge + i * (side + tone_gap), control_top,
+                  i == 2 ? column - 2 * (side + tone_gap) : side, height);
+        tone_track_ = {edge - u(3), control_top - u(2), edge + column + u(3), control_top + height + u(2)};
+    } else {
+        tone_track_ = {};
+        language(source_label_, from_, edge, language_top, group);
+        place(swap_languages_, edge + group + gap, control_top, swap_width, height);
+    }
+    const int tone_offset = polish && vertical ? height + u(6) : 0;
+    const int target_width = polish ? column : group;
+    language(target_label_, to_, w - edge - target_width, language_top + tone_offset, target_width);
+    const int next_row = control_top + height + tone_offset + u(6);
+    if (service_row_) {
+        const int label = u(136);
+        place(service_label_, edge, next_row, label - spacing, height);
+        place(services_, edge + label, next_row, full_width - label, u(238));
+    }
+
+    // One row when all actions fit. In compact views keep the source app and feedback above
+    // the actions so the user can toggle the offer without moving the Copy button.
+    const int space = u(5);
+    const int run_width = u(85), copy_width = u(122), replace_width = u(132);
+    const int paste_width = std::min(u(80), full_width - 2 * height - run_width - copy_width - 4 * space);
+    const int footer = h - edge - height;
+    const int left_actions = edge + paste_width + height + 2 * space;
+    const int right_actions = w - edge - height - copy_width - run_width - 3 * space;
+    const int replace_space = edit_target_ ? replace_width + space : 0;
+    const bool two_rows = right_actions - replace_space - left_actions < u(206);
+    const int status_top = footer - (two_rows ? height + u(3) : 0);
+    const int status_left = two_rows ? edge : left_actions;
+    const int status_right = (two_rows ? w - edge : right_actions) - replace_space;
+    const int panel_top = next_row + (service_row_ ? height + u(6) : 0) + u(5);
+    const int card_end = status_top - u(12);
+    const int tool_width = u(28), merge_width = u(90), split_width = u(110);
+    const bool wrap = column < u(80) + merge_width + split_width + 2 * tool_width + 4 * spacing;
+    const int heading = u(29), tool_row = wrap ? u(28) : 0;
+    const int source_top = panel_top + heading + tool_row;
+    const bool definition = !dictionary_word_.empty();
+    const int source_min = heading + tool_row + u(definition ? 108 : 38);
+    const int result_min = heading + u(result_service_row_ ? 74 : 42);
+    const int between = vertical ? u(14) : 0;
+    const int minimum = vertical ? source_min + between + result_min : std::max(source_min, result_min);
+    const auto prompt = selection_prompt_.layout({edge, panel_top, w - edge, card_end},
+        {status_left, status_top, status_right, status_top + height}, second, result_service_row_ || choose_all_services_,
+        status_after_copy_.has_value(), dpi_, minimum);
+    minimum_client_height_ = h + page_offset_ + (prompt.missing_height ? prompt.missing_height :
+                                                panel_top + minimum - prompt.result_bottom);
+    const int extent = std::max(0, minimum_client_height_ - page);
+    if (extent > 0) {
+        RECT bounds{};
+        if (!IsZoomed(window_) && GetWindowRect(window_, &bounds)) {
+            const auto frame = rect(bounds);
+            const auto work = work_area(handle_point(frame, Handle::None));
+            const int new_height = std::min(frame.height() + extent, work.height());
+            if (new_height > frame.height() &&
+                SetWindowPos(window_, nullptr, frame.left, std::clamp(frame.bottom - new_height, work.top, work.bottom - new_height),
+                             frame.width(), new_height, SWP_NOACTIVATE | SWP_NOZORDER) &&
+                GetClientRect(window_, &area) && area.bottom > page) return false;
+        }
+    }
+    if (extent != page_extent_ || extent > 0) {
+        // On short work areas keep each editor readable and scroll the whole page. Bring a
+        // newly expanded disclosure into view before its one-time recommendation is recorded.
+        const int previous = page_extent_;
+        page_extent_ = extent;
+        if (extent > previous && selection_prompt_.expanded()) page_offset_ = extent;
+        page_offset_ = std::min(page_offset_, extent);
+        SCROLLINFO info{sizeof(info), SIF_PAGE | SIF_RANGE | SIF_POS, 0, page + extent - 1,
+                        static_cast<UINT>(page), page_offset_, 0};
+        SetScrollInfo(window_, SB_VERT, &info, TRUE);
+        if (previous != extent || (GetClientRect(window_, &area) && area.right != w)) return false;
+    }
+
+    int source_end = prompt.source_bottom;
+    int result_top = panel_top;
+    if (vertical) {
+        const int room = prompt.result_bottom - panel_top - between;
+        const int extra = std::max(0, room - source_min - result_min);
+        // Extra room goes primarily to the translation. A dictionary entry always keeps its own line.
+        const int source_height = source_min + extra * 2 / 5;
+        source_end = panel_top + source_height;
+        result_top = source_end + between;
+    }
+    const int source_right = edge + column;
+    const int read_x = source_right - tool_width;
+    const int book_x = read_x - spacing - tool_width;
+    const int merge_x = wrap ? edge : book_x - 2 * spacing - merge_width - split_width;
+    const int tools_y = wrap ? panel_top + heading : panel_top;
+    place(original_label_, edge, panel_top, (wrap ? book_x : merge_x) - edge - spacing, u(26));
+    place(merge_lines_, merge_x, tools_y, merge_width, u(25));
+    place(split_names_, merge_x + merge_width + spacing, tools_y, split_width, u(25));
+    place(dictionary_menu_, book_x, panel_top, tool_width, u(26));
+    place(read_source_, read_x, panel_top, tool_width, u(26));
+    place(translated_label_, second, result_top, column - tool_width - spacing, u(26));
+    place(read_result_, second + column - tool_width, result_top, tool_width, u(26));
+
+    const int content_height = source_end - source_top;
+    const int source_height = definition ? std::clamp((content_height - u(36)) * 2 / 5, 1, u(125)) : content_height;
+    place(source_, edge, source_top, column, source_height);
+    if (definition) {
+        const int top = source_top + source_height + u(6);
+        place(definition_label_, edge, top, column - u(154), u(26));
+        place(read_word_, source_right - u(146), top, tool_width, u(26));
+        place(hide_definition_, source_right - u(112), top, u(112), u(26));
+        place(definition_, edge, top + u(30), column, source_end - top - u(30));
+    }
+    layout_results(second, result_top + heading, column, prompt.result_bottom);
+
+    const int pad = u(6);
+    left_card_ = {edge - pad, panel_top - u(4), edge + column + pad, source_end + u(4)};
+    // An embedded disclosure shares the translation card background down to the footer.
+    right_card_ = {second - pad, result_top - u(4), second + column + pad, prompt.source_bottom + u(4)};
+    left_divider_y_ = source_top - u(2);
+    right_divider_y_ = result_top + heading - u(2);
+    footer_divider_y_ = status_top - u(5);
+    place(paste_, edge, footer, paste_width, height);
+    place(clear_, edge + paste_width + space, footer, height, height);
+    place(close_, w - edge - height, footer, height, height);
+    place(copy_, w - edge - height - space - copy_width, footer, copy_width, height);
+    place(translate_, right_actions + space, footer, run_width, height);
+    if (edit_target_) place(replace_, status_right + space, status_top, replace_width, height);
+    place(status_, prompt.status_left, status_top, status_right - prompt.status_left, height);
+    ShowWindow(status_, prompt.status_left >= status_right ? SW_HIDE : SW_SHOWNA);
+    InvalidateRect(window_, nullptr, TRUE);
+    return true;
+}
+
+void TranslateWindow::paint_chrome(HDC dc) {
+    RECT client{};
+    GetClientRect(window_, &client);
+    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    FillRect(dc, &client, panel_ ? panel_ : GetSysColorBrush(COLOR_WINDOW));
+    if (theme.contrast) { selection_prompt_.paint(dc, theme, ui_painter_); return; }
+    if (!task_track_.empty())
+        draw_themed_segmented_track(dc, native(task_track_), 8.5f, theme, dpi_, theme.canvas_bg, &ui_painter_);
+    if (!tone_track_.empty())
+        draw_themed_segmented_track(dc, native(tone_track_), 8.5f, theme, dpi_, theme.canvas_bg, &ui_painter_);
+    const auto card = [&](Rect bounds, int divider) {
+        if (bounds.empty()) return;
+        draw_themed_card(dc, native(bounds), 10.0f, theme, dpi_, theme.canvas_bg, &ui_painter_, true);
+        if (divider <= bounds.top + dip(4, dpi_) || divider >= bounds.bottom - dip(4, dpi_)) return;
+        const RECT line{bounds.left + dip(8, dpi_), divider, bounds.right - dip(8, dpi_), divider + 1};
+        draw_theme_divider(dc, line, theme, theme.card_bg);
+    };
+    card(left_card_, left_divider_y_);
+    card(right_card_, right_divider_y_);
+    selection_prompt_.paint(dc, theme, ui_painter_);
+    if (footer_divider_y_ > 0 && footer_divider_y_ < client.bottom) {
+        const RECT line{dip(14, dpi_), footer_divider_y_, client.right - dip(14, dpi_), footer_divider_y_ + 1};
+        draw_theme_divider(dc, line, theme, theme.canvas_bg);
+    }
+}
+
+} // namespace wsnip::win
