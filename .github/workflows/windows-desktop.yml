@@ -82,6 +82,7 @@ jobs:
           $code = $LASTEXITCODE
           if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
           if ($code -ne 0) { throw 'The hosted window fixtures did not finish.' }
+          Move-Item -LiteralPath foreground-tests.log -Destination settings-views.log
           $guides = (Resolve-Path 'build/Release/WSnipAnnotationEditorTests.exe').Path
           & $launcher $guides --hosted-guides
           $code = $LASTEXITCODE

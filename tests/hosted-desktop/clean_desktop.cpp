@@ -79,8 +79,9 @@ int wmain(int argc, wchar_t** argv) {
     SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
     const Handle log{CreateFileW(L"foreground-tests.log", GENERIC_WRITE, FILE_SHARE_READ, &inherit,
                                  CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)};
+    if (!log) return failure("Create the test log");
     const Handle input{CreateFileW(L"NUL", GENERIC_READ, 0, &inherit, OPEN_EXISTING, 0, nullptr)};
-    if (!log || !input) return failure("Open the test log and input");
+    if (!input) return failure("Open the test input");
 
     RestoreDesktop restore;
     const Handle job{CreateJobObjectW(nullptr, nullptr)};
