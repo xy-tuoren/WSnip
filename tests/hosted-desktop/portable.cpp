@@ -113,6 +113,56 @@ void dismiss(HWND window) {
     wait_for([&] { return !IsWindowVisible(window); }, "Dismissed window is still visible");
 }
 
+void require_input_desktop() {
+    BOOL active{};
+    check(hosted_fixture() && GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()),
+          UOI_IO, &active, sizeof(active), nullptr) && active, "Input must stay on the private test desktop");
+}
+
+void key_press(WORD key, bool shortcut = false) {
+    require_input_desktop();
+    INPUT events[6]{};
+    UINT count = 0;
+    const auto add = [&](WORD code, bool release = false) {
+        auto& event = events[count++];
+        event.type = INPUT_KEYBOARD;
+        event.ki.wVk = code;
+        event.ki.dwFlags = release ? KEYEVENTF_KEYUP : 0;
+    };
+    if (shortcut) { add(VK_CONTROL); add(VK_MENU); }
+    add(key);
+    add(key, true);
+    if (shortcut) { add(VK_MENU, true); add(VK_CONTROL, true); }
+    check(SendInput(count, events, sizeof(INPUT)) == count, "Deliver test keyboard input");
+}
+
+void drag_region(HWND overlay, LONG x, LONG y) {
+    require_input_desktop();
+    const auto thread = GetWindowThreadProcessId(overlay, nullptr);
+    const auto captured = [&] {
+        GUITHREADINFO info{};
+        info.cbSize = sizeof(info);
+        return GetGUIThreadInfo(thread, &info) && info.hwndCapture == overlay;
+    };
+    const auto button = [](DWORD flags) {
+        INPUT input{};
+        input.type = INPUT_MOUSE;
+        input.mi.dwFlags = flags;
+        return SendInput(1, &input, sizeof(input)) == 1;
+    };
+    check(SetCursorPos(x, y) && WindowFromPoint({x, y}) == overlay, "Locate the capture overlay");
+    check(button(MOUSEEVENTF_LEFTDOWN), "Start dragging the test region");
+    try {
+        wait_for(captured, "The overlay did not take mouse capture");
+        check(SetCursorPos(x + width, y + height), "Move to the end of the region");
+    } catch (...) {
+        button(MOUSEEVENTF_LEFTUP);
+        throw;
+    }
+    check(button(MOUSEEVENTF_LEFTUP), "Finish dragging the test region");
+    wait_for([&] { return !captured(); }, "The overlay retained mouse capture after release");
+}
+
 void cancel_recording(const wchar_t* file) {
     // The tray forks a second WSnip process for the recording session.
     HWND controls{};
@@ -144,20 +194,23 @@ void select_region(HWND overlay, LONG x, LONG y) {
     send(overlay, WM_LBUTTONUP, 0, b);
 }
 
-bool clipboard_matches(DWORD previous) {
+bool clipboard_matches(DWORD previous, int expected_width = width, int expected_height = height, POINT offset = {}) {
     if (GetClipboardSequenceNumber() == previous || !IsClipboardFormatAvailable(CF_DIBV5) || !OpenClipboard(nullptr))
         return false;
     struct Close { ~Close() { CloseClipboard(); } } close;
     const auto data = GetClipboardData(CF_DIBV5);
-    if (!data || GlobalSize(data) < sizeof(BITMAPV5HEADER) + width * height * sizeof(DWORD)) return false;
+    if (!data || GlobalSize(data) < sizeof(BITMAPV5HEADER) + static_cast<size_t>(expected_width) * expected_height * sizeof(DWORD))
+        return false;
     const auto header = static_cast<const BITMAPV5HEADER*>(GlobalLock(data));
     if (!header) return false;
     struct Unlock { HGLOBAL memory; ~Unlock() { GlobalUnlock(memory); } } unlock{data};
-    if (header->bV5Size != sizeof(*header) || header->bV5Width != width || header->bV5Height != -height ||
+    if (header->bV5Size != sizeof(*header) || header->bV5Width != expected_width || header->bV5Height != -expected_height ||
         header->bV5BitCount != 32) return false;
     const auto pixels = reinterpret_cast<const DWORD*>(header + 1);
     for (const auto p : {POINT{46, 40}, POINT{552, 45}, POINT{282, 267}}) {
-        const auto sample = pixels[p.y * width + p.x];
+        if (offset.x + p.x < 0 || offset.x + p.x >= expected_width || offset.y + p.y < 0 || offset.y + p.y >= expected_height)
+            return false;
+        const auto sample = pixels[static_cast<size_t>(offset.y + p.y) * expected_width + offset.x + p.x];
         if (std::abs(GetBValue(sample) - GetRValue(background)) > 3 ||
             std::abs(GetGValue(sample) - GetGValue(background)) > 3 ||
             std::abs(GetRValue(sample) - GetBValue(background)) > 3) return false;
@@ -276,6 +329,59 @@ void test(const wchar_t* file) {
     const auto settings = app.shown(L"WSnip.Settings");
     if (const auto tips = app.find(L"WSnip.QuickTips")) dismiss(tips);
     dismiss(settings);
+    send(host, WM_NULL);
+
+    std::puts("Check registered shortcuts via keyboard input and drag the real selection.");
+    check(SetWindowPos(panel, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW),
+          "Raise the test chart");
+    DwmFlush();
+    key_press('A', true);
+    const auto overlay = app.shown(selection);
+    wait_for([&] { return GetForegroundWindow() == overlay; }, "Focus the shortcut capture");
+    drag_region(overlay, x, y);
+    sequence = GetClipboardSequenceNumber();
+    key_press(VK_RETURN);
+    closed();
+    wait_for([&] { return clipboard_matches(sequence); }, "Check the mouse drag dimensions and pixels");
+
+    std::puts("Repeat with Ctrl+Alt+F and toggle the same clipboard pin twice.");
+    sequence = GetClipboardSequenceNumber();
+    key_press('F', true);
+    wait_for([&] { return clipboard_matches(sequence); }, "Repeat the mouse selection with the global shortcut");
+    key_press('T', true);
+    const auto hotkey_pin = app.shown(pin);
+    key_press('P', true);
+    wait_for([&] { return IsWindow(hotkey_pin) && !IsWindowVisible(hotkey_pin); }, "Hide the pin without deleting it");
+    key_press('P', true);
+    wait_for([&] { return IsWindowVisible(hotkey_pin); }, "Show the original pin");
+    dismiss(hotkey_pin);
+    send(host, WM_NULL);
+
+    std::puts("Toggle the shelf, cancel a countdown, capture the monitor and cancel a recording selection.");
+    key_press('Q', true);
+    app.shown(L"WSnip.Shelf");
+    key_press('Q', true);
+    wait_for([&] { return !app.find(L"WSnip.Shelf"); }, "Close the shelf with the same shortcut");
+    key_press('W', true);
+    app.shown(L"WSnip.Countdown");
+    key_press('W', true);
+    wait_for([&] { return !app.find(L"WSnip.Countdown"); }, "Cancel delayed capture");
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    check(SetCursorPos(x, y) && GetMonitorInfoW(MonitorFromPoint({x, y}, MONITOR_DEFAULTTONEAREST), &monitor),
+          "Measure the test monitor");
+    const auto bounds = monitor.rcMonitor;
+    sequence = GetClipboardSequenceNumber();
+    key_press('S', true);
+    wait_for([&] {
+        return clipboard_matches(sequence, bounds.right - bounds.left, bounds.bottom - bounds.top,
+                                 {x - bounds.left, y - bounds.top});
+    }, "Check the monitor capture size and chart pixels");
+    key_press('R', true);
+    const auto recording = app.shown(selection);
+    wait_for([&] { return GetForegroundWindow() == recording; }, "Focus recording selection");
+    key_press(VK_ESCAPE);
+    closed();
     check(PostMessageW(host, WM_CLOSE, 0, 0), "Close the test application");
     app.expect_exit();
     std::puts("Portable end-to-end checks passed.");
