@@ -70,8 +70,15 @@ Rect Settings::body_view() const {
 }
 
 int Settings::page_width() const {
-    // A 620 DIP window can show the complete form with the system scrollbar present.
-    return std::max(units(minimum_width - 20), body_view().width());
+    return std::max(units(minimum_page_width), body_view().width());
+}
+
+int Settings::extra_page_height() const {
+    // Keep the same native controls, tab order and drafts while resizing.
+    if (page_width() >= units(minimum_width - 20)) return 0;
+    if (selected_tab_ == 1 && !canvas_shortcuts_page_) return 40;
+    if (selected_tab_ == 3) return 512;
+    return 0;
 }
 
 int Settings::side_inset() const {
@@ -86,10 +93,28 @@ int Settings::sidebar_width() const {
 Rect Settings::position(Rect area, Column column) const {
     const auto view = body_view();
     const bool footer = column == Column::Footer;
-    int left = side_inset(), right = (footer ? view.width() : page_width()) - left;
-    if (column == Column::Services) right = left + sidebar_width();
-    if (column == Column::Details) left += sidebar_width() + units(14);
-    const auto x = [&](int edge) { return (edge < 0 ? right : left) + units(edge) - (footer ? 0 : offset_.x); };
+    const int width = page_width();
+    int left = side_inset(), right = (footer ? view.width() : width) - left;
+    const int extra = extra_page_height();
+    if (column == Column::Services && !extra) right = left + sidebar_width();
+    if (column == Column::Details) {
+        if (extra) area = area.offset(0, extra);
+        else left += sidebar_width() + units(14);
+    }
+    if (column == Column::Body && selected_tab_ == 1 && extra && area.top >= 26) {
+        // Preset, apply and reset share the second row under the page switch.
+        if (area.top == 26 && area.left > 0) area.left = 18;
+        area = area.offset(0, extra);
+    }
+    // Shorten the right-hand group as one unit, keeping adjacent button
+    // edges aligned. The outer 40 DIP include the fixed switch and stepper.
+    const bool small_picker = (area.left == -176 && area.right == -16) || area.right == -192;
+    const int shrink = !small_picker && column == Column::Body && (selected_tab_ == 0 || selected_tab_ == 2)
+        ? std::clamp(units(542) - width, 0, units(56)) : 0;
+    const auto x = [&](int edge) {
+        const auto inset = shrink ? MulDiv(shrink, std::clamp(-edge - 40, 0, 252), 252) : 0;
+        return (edge < 0 ? right : left) + units(edge) + inset - (footer ? 0 : offset_.x);
+    };
     const int top = footer ? view.bottom : view.top - offset_.y;
     return {x(area.left), top + units(area.top), x(area.right), top + units(area.bottom)};
 }
@@ -103,7 +128,7 @@ void Settings::update_viewport() {
     const auto view = body_view();
     const int dy = GetSystemMetricsForDpi(SM_CYHSCROLL, dpi_);
     const int full_height = view.height() + ((style & WS_HSCROLL) ? dy : 0);
-    const int width = units(minimum_width - 20), height = units(page_height_);
+    const int width = units(minimum_page_width), height = units(page_height_ + extra_page_height());
     const int page_x = std::max(1, view.width());
     const bool horizontal = width > page_x;
     const int page_y = std::max(1, full_height - (horizontal ? dy : 0));

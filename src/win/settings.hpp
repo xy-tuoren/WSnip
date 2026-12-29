@@ -49,8 +49,9 @@ private:
     };
     static constexpr int header_height = 50, footer_height = 42, row_height = 44;
     static constexpr int stacked_header_height = 74;
-    bool stacked_header(int width) const { return width < units(colors_.contrast ? 512 : 450); }
+    bool stacked_header(int width) const { return width < units(colors_.contrast ? 600 : 520); }
     static constexpr int form_width = 840, form_height = 620, minimum_width = 620, minimum_height = 460;
+    static constexpr int minimum_page_width = 470;
     HWND scrollbar_{};
     static LRESULT CALLBACK paint_scrollbar(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     int page_height_{};
@@ -62,6 +63,7 @@ private:
     std::array<Integration, 2> integrations_{};
     int section(const wchar_t* zh, const wchar_t* en, int rows);
     int page_width() const;
+    int extra_page_height() const;
     int side_inset() const;
     int sidebar_width() const;
     Rect body_view() const;
@@ -74,6 +76,13 @@ private:
     void build_recognition();
     void build_footer();
     void draw_page(ID2D1RenderTarget& target);
+    struct Segment {
+        std::wstring name;
+        RECT area{};
+        HFONT font{};
+        bool hot{}, icon{};
+    };
+    std::array<Segment, 3> measure_segments(HWND control, HDC dc, int count) const;
     void draw_segments(HWND control, HDC dc) const;
     bool draw_switch(const NMCUSTOMDRAW& draw) const;
     void build_shortcut_strip();

@@ -138,7 +138,90 @@ void check_selected_icon(HWND window, HWND tabs, int index, int dpi, const Prefe
     check(accent_pixels >= 3, "Keep the selected tab icon visible on a full-width settings page");
 }
 
-void shrink_and_scroll(Settings& settings) {
+void check_compact_form(Settings& settings, int dpi, bool chinese) {
+    const auto window = settings.window();
+    const auto u = [dpi](int n) { return MulDiv(n, dpi, 96); };
+    const auto bounds = [window](int id) { return client_bounds(GetDlgItem(window, id), window); };
+    RECT original{};
+    GetWindowRect(window, &original);
+    SetWindowPos(window, nullptr, 0, 0, u(500), u(340), SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
+    for (int page : {0, 1, 2, 3}) {
+        check(settings.open(page), "Open each page at minimum width");
+        RECT client{};
+        GetClientRect(window, &client);
+        check(!(GetWindowLongPtrW(window, GWL_STYLE) & WS_HSCROLL), "Show complete rows at the minimum track width");
+        const int limit = has_page_scrollbar(window) ? bounds(PageScrollbarId).left : static_cast<int>(client.right);
+        for (auto item = GetWindow(window, GW_CHILD); item; item = GetWindow(item, GW_HWNDNEXT)) {
+            const auto id = GetDlgCtrlID(item);
+            if (settings_header_item(id) || settings_footer_item(id) || id == PageScrollbarId ||
+                !(GetWindowLongPtrW(item, GWL_STYLE) & WS_VISIBLE)) continue;
+            const auto box = client_bounds(item, window);
+            check(box.left >= 0 && box.right <= limit && box.width() > 0, "Keep all settings rows beside the scrollbar");
+        }
+        if (page == 0) {
+            check(bounds(AppearanceId).width() >= u(200) && bounds(CaptureToolId).width() >= u(158) &&
+                  bounds(SelectionStatusId).right <= limit,
+                  "Keep choices and switches on screen");
+            if (!high_contrast() && !chinese) {
+                const auto preview = GetDlgItem(window, QuickPreviewId);
+                const int width = bounds(QuickPreviewId).width();
+                const auto pick = [&](int tenth, int expected) {
+                    SendMessageW(preview, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(width * tenth / 10, u(10)));
+                    check(SendMessageW(preview, CB_GETCURSEL, 0, 0) == expected,
+                          "The narrow Off segment leaves room for the two long English choices");
+                };
+                pick(1, 0);
+                pick(3, 1);
+                pick(9, 2);
+                pick(3, 1);
+            }
+        } else if (page == 1) {
+            check(bounds(ShortcutPresetChoice).width() >= u(128) &&
+                  bounds(ShortcutPresetChoice).top >= bounds(CurrentShortcutPage).bottom &&
+                  bounds(ShortcutPresetChoice).bottom <= bounds(GlobalShortcutsEnabled).top,
+                  "Reflow shortcut presets below the page switcher");
+        } else if (page == 2) {
+            const auto limit_field = GetDlgItem(window, OcrAutoLineLimit);
+            if (limit_field) check(client_bounds(GetWindow(limit_field, GW_HWNDPREV), window).right < bounds(OcrAutoLineLimit).left,
+                                   "Leave space between each threshold and its label");
+            check(bounds(CloudOcrSettings).right < bounds(TestOcr).left &&
+                  bounds(FormulaWrapId).right < bounds(TestFormula).left, "Separate narrow recognition actions");
+        } else {
+            check(bounds(TranslationName).top > bounds(TranslationServiceListId).bottom &&
+                  bounds(TranslationName).width() >= u(200), "Show the model editor below the service list");
+            const auto save = GetDlgItem(window, SaveTranslation);
+            SetFocus(save);
+            check(GetFocus() == save && visible_in_form(window, save) && bounds(SaveTranslation).bottom <= bounds(QuickTipsId).top,
+                  "Scroll to the lower service editor when focused");
+            const auto field = GetDlgItem(window, TranslationName);
+            SetFocus(field);
+            SetWindowTextW(field, L"Narrow layout draft");
+            SendMessageW(field, EM_SETSEL, 2, 7);
+            for (int width : {720, 500}) {
+                SetWindowPos(window, nullptr, 0, 0, u(width), u(340), SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
+                wchar_t name[32]{};
+                GetWindowTextW(field, name, static_cast<int>(std::size(name)));
+                check(GetFocus() == field && visible_in_form(window, field) &&
+                      bounds(TranslationName).top >= bounds(Tabs).bottom &&
+                      bounds(TranslationName).bottom <= bounds(QuickTipsId).top &&
+                      std::wstring_view(name) == L"Narrow layout draft" &&
+                      SendMessageW(field, EM_GETSEL, 0, 0) == MAKELONG(2, 7),
+                      "Resizing keeps the focused draft and its selection in the visible body");
+            }
+        }
+    }
+    check(settings.open(0), "Leave compact settings on the first page");
+    SetWindowPos(window, nullptr, 0, 0, original.right - original.left, original.bottom - original.top,
+                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
+}
+
+LRESULT CALLBACK small_display(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    const auto result = DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == WM_GETMINMAXINFO) reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize.x = 1;
+    return result;
+}
+
+void shrink_and_scroll(Settings& settings, int compact_dpi = 0) {
     const auto window = settings.window();
     const auto field = GetDlgItem(window, LanguageId);
     const auto close = GetDlgItem(window, CloseId);
@@ -148,9 +231,12 @@ void shrink_and_scroll(Settings& settings) {
     const auto start = client_bounds(close, window);
     RECT original{};
     GetWindowRect(window, &original);
-    SetWindowPos(window, nullptr, 0, 0, 560, 340, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
-    check((GetWindowLongPtrW(window, GWL_STYLE) & WS_HSCROLL) && has_page_scrollbar(window),
-          "Offer both scroll axes when the work area is smaller than the form");
+    if (compact_dpi) check(SetWindowSubclass(window, small_display, 9, 0), "Simulate a work area below minimum width");
+    const int width = compact_dpi ? MulDiv(440, compact_dpi, 96) : 560;
+    SetWindowPos(window, nullptr, 0, 0, width, 340, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
+    if (compact_dpi) RemoveWindowSubclass(window, small_display, 9);
+    check(!!(GetWindowLongPtrW(window, GWL_STYLE) & WS_HSCROLL) == (compact_dpi != 0) && has_page_scrollbar(window),
+          "Offer horizontal scrolling only below the compact form width");
     const auto pinned = client_bounds(close, window);
     check(visible_in_form(window, close) && !visible_in_form(window, last), "Only the page body scrolls past the fixed bars");
     const auto first = GetDlgItem(window, AppearanceId);
@@ -421,7 +507,9 @@ void settings_header_tests(bool chinese) {
         RECT frame{};
         GetWindowRect(window, &frame);
         SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&frame));
+        check_compact_form(settings, dpi, chinese);
         shrink_and_scroll(settings);
+        shrink_and_scroll(settings, dpi);
         GetWindowRect(window, &frame);
         SetWindowPos(window, nullptr, 0, 0, 560, 340, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
         for (bool update : {true, false}) {
@@ -467,7 +555,7 @@ void settings_header_tests(bool chinese) {
         RECT frame{};
         GetWindowRect(window, &frame);
         SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&frame));
-        for (const int width : {780, 680, 620, 540, 780}) {
+        for (const int width : {780, 680, 620, 540, 500, 780}) {
             RECT outer{0, 0, u(width), u(580)};
             AdjustWindowRectExForDpi(&outer, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0, dpi);
             SetWindowPos(window, nullptr, -10000, -10000, outer.right - outer.left, outer.bottom - outer.top,
@@ -483,14 +571,16 @@ void settings_header_tests(bool chinese) {
                 const auto minimize = client_bounds(button(HeaderMinimizeId), window);
                 const auto maximize = client_bounds(button(HeaderMaximizeId), window);
                 const auto close = client_bounds(button(CloseId), window);
-                check(brand.right <= nav.left && nav.right <= theme.left && theme.right <= project.left &&
+                const bool stacked = nav.top >= brand.bottom;
+                check((stacked ? (brand.right <= theme.left && nav.top >= theme.bottom && nav.top >= close.bottom) :
+                                  (brand.right <= nav.left && nav.right <= theme.left)) && theme.right <= project.left &&
                       project.right <= pin.left && pin.right <= minimize.left && minimize.right <= maximize.left &&
                       maximize.right <= close.left && close.right <= u(std::max(width, 780)), "Separate all header controls");
                 RECT client{};
                 GetClientRect(window, &client);
                 // Windows can cap even a programmatic resize to the work area of a small test display.
-                if (client.right >= u(600) && !high_contrast()) {
-                    check(close.right <= client.right, "Fit all actions at 620 DIP including the reserved scrollbar");
+                if (client.right >= u(470)) {
+                    check(close.right <= client.right && nav.right <= client.right, "Fit actions above the compact page");
                 } else if (close.right > client.right) {
                     SetFocus(button(CloseId));
                     check(visible_in_form(window, button(CloseId)), "Reveal the close button below the minimum width");
@@ -506,8 +596,9 @@ void settings_header_tests(bool chinese) {
                     const auto control = button(id);
                     const auto style = GetWindowLongPtrW(control, GWL_STYLE);
                     const auto box = client_bounds(control, window);
-                    check((style & WS_TABSTOP) && (style & WS_VISIBLE) && std::abs(box.top + box.bottom - u(50)) <= 1,
-                          "Keep all header keyboard entry points on the same centerline");
+                    const int center = !stacked ? u(50) : id == Tabs ? 2 * u(37) + u(34) : u(36);
+                    check((style & WS_TABSTOP) && (style & WS_VISIBLE) && std::abs(box.top + box.bottom - center) <= 1,
+                          "Keep keyboard entry points centered on each header row");
                 }
                 int shortest = nav.width(), longest = 0;
                 for (int i = 0; i < 4; ++i) {

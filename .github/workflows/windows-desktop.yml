@@ -1,5 +1,5 @@
 name: Windows 11 ARM64 desktop
-run-name: Windows 11 desktop · ${{ inputs.evaluation_client && 'x64 evaluation guests' || inputs.test_x64 && 'x64 on Arm' || 'native ARM64' }} · ${{ inputs.repeat_edge && 'rebound x10' || 'full suite' }}
+run-name: Windows 11 desktop · ${{ inputs.evaluation_client && 'x64 evaluation guests' || inputs.test_x64 && 'x64 on Arm' || 'native ARM64' }} · ${{ inputs.settings_views && 'settings views' || inputs.repeat_edge && 'rebound x10' || 'full suite' }}
 on:
   workflow_dispatch:
     inputs:
@@ -9,6 +9,10 @@ on:
         default: false
       test_x64:
         description: Exercise the x64 application on Windows 11 on Arm
+        type: boolean
+        default: false
+      settings_views:
+        description: Capture just the synthetic settings fixtures on a private hosted desktop
         type: boolean
         default: false
       repeat_edge:
@@ -51,7 +55,9 @@ jobs:
         shell: pwsh
         run: |
           $targets = @()
-          if ('${{ inputs.repeat_edge }}' -eq 'true') {
+          if ('${{ inputs.settings_views }}' -eq 'true') {
+            $targets = @('--target', 'WSnipSettingsTests')
+          } elseif ('${{ inputs.repeat_edge }}' -eq 'true') {
             $targets = @('--target', 'WSnipScrollDesktopTests')
           }
           cmake --build build --config Release --parallel @targets
@@ -66,7 +72,26 @@ jobs:
               throw "Unexpected architecture for $($exe.Name)."
             }
           }
+      - name: Inspect the settings and tips windows with fixed test data
+        if: ${{ inputs.settings_views }}
+        shell: pwsh
+        run: |
+          $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
+          $probe = (Resolve-Path 'build/Release/WSnipSettingsTests.exe').Path
+          & $launcher $probe --hosted-views
+          $code = $LASTEXITCODE
+          if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
+          if ($code -ne 0) { throw 'The hosted window fixtures did not finish.' }
+          if (@(Get-ChildItem window-views -Filter *.png -File).Count -ne 20) { throw 'Incomplete set of window views' }
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.settings_views }}
+        with:
+          name: settings-views-${{ env.WSNIP_ARCH }}
+          path: window-views/*.png
+          if-no-files-found: error
+          retention-days: 7
       - name: Execute the desktop tests with a clean input desktop
+        if: ${{ !inputs.settings_views }}
         shell: pwsh
         run: |
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path

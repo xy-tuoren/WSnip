@@ -264,7 +264,15 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
         refresh_appearance();
         break;
     case WM_SIZE:
-        if (wp != SIZE_MINIMIZED && !building_) update_viewport();
+        if (wp != SIZE_MINIMIZED && !building_ && !updating_viewport_) {
+            update_viewport();
+            // A resize may move the focused service editor below the list.
+            auto field = GetFocus();
+            if (field && IsChild(hwnd_, field)) {
+                while (GetParent(field) != hwnd_) field = GetParent(field);
+                if (!settings_header_item(GetDlgCtrlID(field))) reveal(field);
+            }
+        }
         return 0;
     case WM_VSCROLL: case WM_HSCROLL:
         if (!lp || reinterpret_cast<HWND>(lp) == scrollbar_) {

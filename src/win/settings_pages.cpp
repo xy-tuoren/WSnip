@@ -269,16 +269,18 @@ void Settings::draw_shortcut_page(Painter& pen, int left, int right) {
     const auto card = [&](int top, int bottom) {
         paint_surface_card(pen, {left, units(top), right, units(bottom)}, 11 * scale, t, scale);
     };
-    card(16, 64);
-    if (!canvas_shortcuts_page_) card(76, 120);
+    const int extra = extra_page_height();
+    card(16, 64 + extra);
+    if (!canvas_shortcuts_page_) card(76 + extra, 120 + extra);
     if (sections_.empty()) return;
-    card(sections_.front().top - 30, sections_.back().bottom + 6);
+    card(sections_.front().top + extra - 30, sections_.back().bottom + extra + 6);
     for (const auto& item : sections_) {
+        const int start = item.top + extra;
         if (item.top != sections_.front().top)
-            pen.line({left + units(16), units(item.top - 30)}, {right - units(16), units(item.top - 30)}, t.divider);
-        pen.text({left + units(18), units(item.top - 24)}, item.title, 12 * scale, t.accent, true);
+            pen.line({left + units(16), units(start - 30)}, {right - units(16), units(start - 30)}, t.divider);
+        pen.text({left + units(18), units(start - 24)}, item.title, 12 * scale, t.accent, true);
         for (int top = item.top + item.stride; top < item.bottom; top += item.stride)
-            pen.line({left + units(16), units(top)}, {right - units(16), units(top)}, t.divider);
+            pen.line({left + units(16), units(top + extra)}, {right - units(16), units(top + extra)}, t.divider);
     }
     constexpr std::array global_icons{
         Item::Crop, Item::Pin, Item::MatchWindow, Item::Undo, Item::Redo, Item::Pin, Item::Record, Item::Shelve,
@@ -294,7 +296,7 @@ void Settings::draw_shortcut_page(Painter& pen, int left, int right) {
         const int index = GetDlgCtrlID(field.window) - (canvas_shortcuts_page_ ? CanvasShortcutFirst : ShortcutFirst);
         const auto count = canvas_shortcuts_page_ ? canvas_icons.size() : global_icons.size();
         if (index < 0 || static_cast<size_t>(index) >= count) continue;
-        const int y = units((field.bounds.top + field.bounds.bottom) / 2);
+        const int y = units((field.bounds.top + field.bounds.bottom) / 2 + extra);
         if (y + units(14) <= offset_.y || y - units(14) >= offset_.y + view.height()) continue;
         const Point center{left + units(30), y};
         const Rect tile{center.x - units(14), y - units(14), center.x + units(14), y + units(14)};
@@ -336,14 +338,16 @@ void Settings::draw_page(ID2D1RenderTarget& target) {
     if (selected_tab_ == 1) {
         draw_shortcut_page(pen, left, right);
     } else if (selected_tab_ == 3) {
-        const int side_end = left + sidebar_width(), detail = side_end + units(14);
+        const int extra = extra_page_height();
+        const int side_end = extra ? right : left + sidebar_width();
+        const int detail = extra ? left : side_end + units(14);
         paint_surface_card(pen, {left, units(16), side_end, units(470)}, 11 * scale, t, scale);
-        paint_surface_card(pen, {detail, units(16), right, units(512)}, 11 * scale, t, scale);
+        paint_surface_card(pen, {detail, units(16 + extra), right, units(512 + extra)}, 11 * scale, t, scale);
         pen.text({left + units(14), units(28)}, prefs_.label(L"服务列表", L"Services"), 12 * scale, t.ink_secondary, true);
         line(left + units(10), side_end - units(10), 58);
         line(left + units(10), side_end - units(10), 370);
-        line(detail, right, 76);
-        line(detail, right, 452);
+        line(detail, right, 76 + extra);
+        line(detail, right, 452 + extra);
     } else {
         for (const auto& section : sections_) {
             if (units(section.bottom) < offset_.y || units(section.top - 28) > offset_.y + view.height()) continue;

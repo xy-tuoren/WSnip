@@ -333,14 +333,15 @@ LRESULT CALLBACK Settings::paint_control(HWND window, UINT msg, WPARAM wp, LPARA
             TrackMouseEvent(&leave);
         }
         if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
-            RECT area{};
-            GetClientRect(window, &area);
-            const int pad = owner.units(3);
-            const int width = static_cast<int>(area.right) - 2 * pad;
             const int count = static_cast<int>(SendMessageW(window, CB_GETCOUNT, 0, 0));
-            if (count <= 0 || width <= 0) return 0;
-            const int x = static_cast<short>(LOWORD(lp)) - pad;
-            const int next = std::clamp(x * count / width, 0, count - 1);
+            if (count < 2 || count > 3) return DefSubclassProc(window, msg, wp, lp);
+            const auto dc = GetDC(window);
+            if (!dc) return 0;
+            const auto segments = owner.measure_segments(window, dc, count);
+            ReleaseDC(window, dc);
+            const int x = static_cast<short>(LOWORD(lp));
+            int next = 0;
+            while (next + 1 < count && x >= segments[next].area.right) ++next;
             SetFocus(window);
             if (SendMessageW(window, CB_GETCURSEL, 0, 0) != next) {
                 SendMessageW(window, CB_SETCURSEL, next, 0);

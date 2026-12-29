@@ -2,3 +2,4 @@
 
 // The interactive tests use the same Common Controls version and DPI settings as WSnip.
 1 RT_MANIFEST "wsnip.manifest"
+101 ICON "wsnip.ico"

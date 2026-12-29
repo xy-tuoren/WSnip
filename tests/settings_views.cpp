@@ -1,0 +1,132 @@
+// Images are separate, opt-in test artifacts. Never sample a user's desktop.
+#include "loopback_http.hpp"
+#include "hosted-desktop/environment.hpp"
+#include "win/image_io.hpp"
+#include "win/quick_tips.hpp"
+#include "win/screen.hpp"
+#include "win/settings.hpp"
+#include "win/settings_control_ids.hpp"
+
+#include <dwmapi.h>
+#include <exception>
+
+using namespace wsnip;
+using namespace wsnip::tests;
+using namespace wsnip::win;
+
+namespace {
+bool hosted_view_desktop() {
+    wchar_t name[128]{}, runner[32]{};
+    DWORD bytes{};
+    BOOL active{};
+    const auto desktop = GetThreadDesktop(GetCurrentThreadId());
+    return desktop_test::hosted() &&
+           GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT", runner, static_cast<DWORD>(std::size(runner))) == 13 &&
+           !std::wcscmp(runner, L"github-hosted") &&
+           GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), &bytes) &&
+           std::wstring_view(name).starts_with(L"WSnipTest-") &&
+           GetUserObjectInformationW(desktop, UOI_IO, &active, sizeof(active), nullptr) && active;
+}
+
+void save_view(HWND window, const std::wstring& file) {
+    DWORD pid{};
+    GetWindowThreadProcessId(window, &pid);
+    check(window && pid == GetCurrentProcessId() && IsWindowVisible(window), "Require our own visible fixture window");
+    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    DwmFlush();
+    RECT bounds{};
+    check(GetClientRect(window, &bounds) != FALSE, "Measure the fixture client area");
+    MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&bounds), 2);
+    const auto box = rect(bounds);
+    const auto work = work_area({box.left, box.top});
+    check(!box.empty() && intersect(box, work) == box && box.width() <= 2200 && box.height() <= 1800,
+          "The entire fixture client must fit on screen");
+    const auto visible = [&] {
+        if (!hosted_view_desktop() || GetForegroundWindow() != window) return false;
+        for (const int x : {box.left + 10, (box.left + box.right) / 2, box.right - 11})
+            for (const int y : {box.top + 10, (box.top + box.bottom) / 2, box.bottom - 11})
+                if (GetAncestor(WindowFromPoint({x, y}), GA_ROOT) != window) return false;
+        return true;
+    };
+    check(visible(), "The fixture must own the unobscured foreground");
+    const auto pixels = capture_screen(box);
+    check(visible() && !pixels.empty(), "Read the fixture client on the private desktop");
+    check(save_image(pixels, ImageFormat::PNG, L"window-views\\" + file + L".png"), "Save the fixture client");
+}
+
+void settle() {
+    const auto until = GetTickCount64() + 320;
+    do {
+        MSG m{};
+        if (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        } else MsgWaitForMultipleObjects(0, nullptr, FALSE, 12, QS_ALLINPUT);
+    } while (GetTickCount64() < until);
+}
+
+struct TipsView {
+    std::wstring name;
+    bool visited{};
+    std::exception_ptr error;
+    static inline thread_local TipsView* active{};
+    static void CALLBACK capture(HWND, UINT, UINT_PTR timer, DWORD) {
+        KillTimer(nullptr, timer);
+        if (!active) return;
+        const auto tips = FindWindowW(L"WSnip.QuickTips", nullptr);
+        try {
+            save_view(tips, active->name);
+            active->visited = true;
+        } catch (...) {
+            active->error = std::current_exception();
+        }
+        if (tips) PostMessageW(tips, WM_CLOSE, 0, 0);
+    }
+};
+} // namespace
+
+void hosted_settings_views() {
+    check(hosted_view_desktop(), "Require a private input desktop on a hosted Windows runner");
+    check(CreateDirectoryW(L"window-views", nullptr) != FALSE, "Require a fresh output directory");
+    check(SetCursorPos(2, 2) != FALSE, "Move away from the synthetic controls");
+    for (bool chinese : {true, false}) {
+        Preferences prefs;
+        prefs.language = chinese ? Language::Chinese : Language::English;
+        prefs.appearance = chinese ? Appearance::Dark : Appearance::Light;
+        prefs.surface_style = SurfaceStyle::Classic;
+        prefs.folder = L"C:\\Pictures\\Screenshots";
+        HotkeyRegistrations active{};
+        active.fill(true);
+        Settings settings(nullptr, prefs, active, [](Preferences) { return PreferenceChange{}; }, [] {});
+        check(settings.open(0), "Show the synthetic settings fixture");
+        const auto window = settings.window();
+        const auto dpi = GetDpiForWindow(window);
+        const std::wstring locale = chinese ? L"zh-dark-" : L"en-light-";
+        for (bool compact : {false, true}) {
+            if (compact)
+                check(SetWindowPos(window, nullptr, 0, 0, MulDiv(500, dpi, 96), MulDiv(560, dpi, 96),
+                                   SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE) != FALSE, "Resize the fixture");
+            const auto prefix = locale + (compact ? L"compact-" : L"regular-");
+            const std::array pages{L"general", L"keys", L"ocr", L"models"};
+            for (int index = 0; index < static_cast<int>(pages.size()); ++index) {
+                check(settings.open(index), "Visit each settings page");
+                settle();
+                save_view(window, prefix + pages[index]);
+            }
+            if (compact) {
+                SetFocus(GetDlgItem(window, SaveTranslation));
+                settle();
+                save_view(window, prefix + L"editor");
+            }
+        }
+        TipsView tips{locale + L"tips", false, {}};
+        TipsView::active = &tips;
+        const auto timer = SetTimer(nullptr, 0, 750, TipsView::capture);
+        check(timer != 0, "Schedule a view of Quick Tips");
+        show_quick_tips(window, prefs);
+        KillTimer(nullptr, timer);
+        TipsView::active = nullptr;
+        if (tips.error) std::rethrow_exception(tips.error);
+        check(tips.visited, "Inspect Quick Tips");
+    }
+}

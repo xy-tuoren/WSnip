@@ -15,6 +15,7 @@ using namespace wsnip::tests;
 using namespace wsnip::win;
 
 void settings_presentation(bool chinese);
+void hosted_settings_views();
 void settings_header_tests(bool chinese);
 
 namespace {
@@ -688,6 +689,10 @@ int wmain(int argc, wchar_t** argv) {
         IsolatedPreferences isolation;
         isolation.open();
         const auto suite = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
+        if (suite == L"--hosted-views") {
+            hosted_settings_views();
+            return 0;
+        }
         if (suite == L"--header-only") {
             settings_header_tests(false);
             settings_header_tests(true);
