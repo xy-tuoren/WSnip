@@ -201,6 +201,7 @@ void Settings::set_offset(Point next) {
     next.x = std::clamp(next.x, 0, extent_.x);
     next.y = std::clamp(next.y, 0, extent_.y);
     if (next == offset_) return;
+    hide_selection_help();
     const bool vertical_only = next.x == offset_.x;
     const bool vertical_changed = next.y != offset_.y;
     offset_ = next;
@@ -210,6 +211,7 @@ void Settings::set_offset(Point next) {
 }
 
 void Settings::scroll(int axis, int action) {
+    hide_selection_help();
     SCROLLINFO info{};
     info.cbSize = sizeof(info);
     info.fMask = SIF_ALL;
@@ -289,6 +291,7 @@ LRESULT CALLBACK Settings::paint_scrollbar(HWND window, UINT msg, WPARAM wp, LPA
 }
 
 bool Settings::scroll_wheel(UINT message, WPARAM wp) {
+    hide_selection_help();
     const bool horizontal = message == WM_MOUSEHWHEEL || (extent_.x && (!extent_.y || (LOWORD(wp) & MK_SHIFT)));
     if (!(horizontal ? extent_.x : extent_.y)) return false;
     auto& remainder = horizontal ? wheel_.x : wheel_.y;
@@ -354,7 +357,20 @@ void Settings::reveal(HWND control) {
 
 LRESULT CALLBACK Settings::follow_focus(HWND window, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(window, follow_focus, id);
-    if (msg == WM_SETFOCUS) reinterpret_cast<Settings*>(data)->reveal(window);
+    auto& owner = *reinterpret_cast<Settings*>(data);
+    if (msg == WM_SETFOCUS) owner.reveal(window);
+    if (GetDlgCtrlID(window) == SelectionHelpId) {
+        auto& header = owner.header_;
+        if (msg == WM_MOUSEMOVE && !header.help_tracking) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_HOVER | TME_LEAVE, window, 300};
+            header.help_tracking = TrackMouseEvent(&track) != FALSE;
+        } else if (msg == WM_MOUSEHOVER && !header.help_window) {
+            owner.show_selection_help(false);
+        } else if (msg == WM_MOUSELEAVE) {
+            header.help_tracking = false;
+            if (!header.help_pinned) owner.hide_selection_help();
+        } else if (msg == WM_KILLFOCUS) owner.hide_selection_help();
+    }
     return DefSubclassProc(window, msg, wp, lp);
 }
 

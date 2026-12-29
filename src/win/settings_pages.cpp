@@ -157,9 +157,44 @@ void Settings::build_general() {
 }
 
 void Settings::refresh_selection_options() {
+    if (selected_tab_ != 2 || built_tab_ != 2 || selection_section_.index >= sections_.size()) return;
+    const bool enabled = prefs_.selection_bubble;
+    const bool search = enabled && std::ranges::find(prefs_.selection_actions, SelectionActionKind::Search) !=
+                                   prefs_.selection_actions.end();
+    const auto toggle = GetDlgItem(hwnd_, SelectionBubbleId);
+    SendMessageW(toggle, BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
     CheckDlgButton(hwnd_, SelectionCompactId, prefs_.selection_bubble_compact ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(hwnd_, SelectionPositionId, CB_SETCURSEL, static_cast<WPARAM>(prefs_.selection_bubble_position), 0);
     SendDlgItemMessageW(hwnd_, SelectionSearchId, CB_SETCURSEL, static_cast<WPARAM>(prefs_.selection_search_engine), 0);
+    const auto& range = selection_section_;
+    auto& section = sections_[range.index];
+    const int rows = !enabled ? 1 : search ? 5 : 4;
+    const int delta = section.top + rows * row_height - section.bottom;
+    if (!delta) return;
+    hide_selection_help();
+    const auto show = [&](HWND field, bool visible) {
+        if (!visible && GetFocus() == field) SetFocus(toggle);
+        ShowWindow(field, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+    };
+    show(GetDlgItem(hwnd_, SelectionHelpId), enabled);
+    for (size_t i = range.options; i < range.end; ++i)
+        show(children_[i].window, i < range.search ? enabled : search);
+    // Move the existing controls. Recreating the page would lose focus
+    // and any unfinished OCR or formula settings farther down the page.
+    section.bottom += delta;
+    for (size_t i = range.index + 1; i < sections_.size(); ++i) {
+        sections_[i].top += delta;
+        sections_[i].bottom += delta;
+    }
+    for (size_t i = range.end; i < children_.size(); ++i) {
+        auto& field = children_[i];
+        if (field.column == Column::Body) field.bounds = field.bounds.offset(0, delta);
+    }
+    page_height_ += delta;
+    if (!building_) {
+        update_viewport();
+        if (auto focus = GetFocus(); IsChild(hwnd_, focus)) reveal(focus);
+    }
 }
 
 void Settings::build_recognition() {
@@ -184,6 +219,7 @@ void Settings::build_recognition() {
            {prefs_.label(L"跟随鼠标", L"Follow cursor"), prefs_.label(L"固定位置", L"Fixed position")},
            static_cast<int>(prefs_.translate_window_position));
 
+    selection_section_.index = sections_.size();
     const int selection = section(L"划词", L"Text selection", 5);
     const auto key = prefs_.hotkeys[static_cast<size_t>(Shortcut::Translation)];
     std::wstring link = prefs_.label(L"划词快捷键", L"Selection shortcut");
@@ -198,16 +234,7 @@ void Settings::build_recognition() {
     check(SelectionBubbleId, L"选中文字后显示划词工具条", L"Show action bar after selection", toggle(selection), prefs_.selection_bubble);
     if (header_.accessibility && info)
         header_.accessibility->SetHwndPropStr(info, msaa::client_id, CHILDID_SELF, msaa::name, header_.selection_help.c_str());
-    if (header_.tips && info) {
-        TOOLINFOW tool{};
-        tool.cbSize = sizeof(tool);
-        tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
-        tool.hwnd = hwnd_;
-        tool.uId = reinterpret_cast<UINT_PTR>(info);
-        tool.lpszText = header_.selection_help.data();
-        SendMessageW(header_.tips, TTM_SETMAXTIPWIDTH, 0, units(340));
-        SendMessageW(header_.tips, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
-    }
+    selection_section_.options = children_.size();
     check(SelectionCompactId, L"工具条折叠为小图标", L"Collapse the bar to an icon", toggle(selection + 44),
           prefs_.selection_bubble_compact);
     label(L"划词工具条位置", L"Action bar position", row_title(selection + 88));
@@ -215,9 +242,11 @@ void Settings::build_recognition() {
            static_cast<int>(prefs_.selection_bubble_position));
     label(L"划词工具条动作", L"Selection actions", row_title(selection + 132));
     button(CustomizeSelectionActionsId, L"自定义…", L"Customize…", action(selection + 132, 108));
+    selection_section_.search = children_.size();
     label(L"划词搜索引擎", L"Search engine", row_title(selection + 176));
     choice(SelectionSearchId, picker(selection + 176), {L"Bing", L"Google", prefs_.label(L"百度", L"Baidu")},
            static_cast<int>(prefs_.selection_search_engine));
+    selection_section_.end = children_.size();
 
     const bool automatic = prefs_.ocr_presentation == OcrPresentation::Automatic;
     const int ocr = section(L"识字 (OCR)", L"Text recognition (OCR)", automatic ? 8 : 4);
@@ -250,6 +279,7 @@ void Settings::build_recognition() {
             selected_voice = static_cast<int>(i + 1);
     }
     SendMessageW(voice, CB_SETCURSEL, selected_voice, 0);
+    refresh_selection_options();
 }
 
 void Settings::build_footer() {

@@ -15,7 +15,7 @@ using namespace wsnip::tests;
 using namespace wsnip::win;
 
 namespace {
-void save_view(HWND window, const std::wstring& file) {
+void save_view(HWND window, const std::wstring& file, HWND help = nullptr) {
     DWORD pid{};
     GetWindowThreadProcessId(window, &pid);
     check(window && pid == GetCurrentProcessId() && IsWindowVisible(window), "Require our own visible fixture window");
@@ -30,9 +30,20 @@ void save_view(HWND window, const std::wstring& file) {
           "The entire fixture client must fit on screen");
     const auto visible = [&] {
         if (!desktop_test::hosted_view_desktop() || GetForegroundWindow() != window) return false;
+        if (help) {
+            RECT bubble{};
+            DWORD owner{};
+            GetWindowThreadProcessId(help, &owner);
+            if (owner != pid || GetWindow(help, GW_OWNER) != window || !IsWindowVisible(help) ||
+                !GetWindowRect(help, &bubble) || intersect(box, rect(bubble)) != rect(bubble) ||
+                WindowFromPoint({(bubble.left + bubble.right) / 2, (bubble.top + bubble.bottom) / 2}) != help)
+                return false;
+        }
         for (const int x : {box.left + 10, (box.left + box.right) / 2, box.right - 11})
-            for (const int y : {box.top + 10, (box.top + box.bottom) / 2, box.bottom - 11})
-                if (GetAncestor(WindowFromPoint({x, y}), GA_ROOT) != window) return false;
+            for (const int y : {box.top + 10, (box.top + box.bottom) / 2, box.bottom - 11}) {
+                const auto surface = GetAncestor(WindowFromPoint({x, y}), GA_ROOT);
+                if (surface != window && (!help || surface != help)) return false;
+            }
         return true;
     };
     check(visible(), "The fixture must own the unobscured foreground");
@@ -41,15 +52,32 @@ void save_view(HWND window, const std::wstring& file) {
     check(save_image(pixels, ImageFormat::PNG, L"window-views\\" + file + L".png"), "Save the fixture client");
 }
 
-void settle() {
+void settle(Settings* settings = nullptr) {
     const auto until = GetTickCount64() + 320;
     do {
         MSG m{};
         if (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            if (settings && settings->route(m)) continue;
             TranslateMessage(&m);
             DispatchMessageW(&m);
         } else MsgWaitForMultipleObjects(0, nullptr, FALSE, 12, QS_ALLINPUT);
     } while (GetTickCount64() < until);
+}
+
+void click_settings_button(Settings& settings, HWND button, bool right_edge = false) {
+    RECT box{};
+    check(desktop_test::hosted_view_desktop() && GetForegroundWindow() == settings.window() &&
+          GetParent(button) == settings.window() && GetWindowRect(button, &box),
+          "Use only controls of the active private fixture");
+    const int x = right_edge ? box.right - MulDiv(16, GetDpiForWindow(button), 96) : (box.left + box.right) / 2;
+    const int y = (box.top + box.bottom) / 2;
+    check(SetCursorPos(x, y) && WindowFromPoint({x, y}) == button, "The button must receive the first click");
+    INPUT events[2]{};
+    events[0].type = events[1].type = INPUT_MOUSE;
+    events[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+    events[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    check(SendInput(2, events, sizeof(INPUT)) == 2, "Click the native button on the private desktop");
+    settle(&settings);
 }
 
 struct TipsView {
@@ -99,6 +127,21 @@ void hosted_settings_views() {
                 check(settings.open(index), "Visit each settings page");
                 settle();
                 save_view(window, prefix + pages[index]);
+                if (index == 2) {
+                    const auto toggle = GetDlgItem(window, SelectionBubbleId);
+                    const auto help = GetDlgItem(window, SelectionHelpId);
+                    check(!IsWindowVisible(help), "No inactive selection guidance");
+                    click_settings_button(settings, toggle, true);
+                    click_settings_button(settings, help);
+                    check(SetCursorPos(2, 2) != FALSE, "Leave the help button");
+                    settle(&settings);
+                    const auto popup = FindWindowW(L"WSnip.SelectionHelp", nullptr);
+                    check(popup && GetFocus() == help, "Help leaves focus in the settings window");
+                    save_view(window, prefix + L"help", popup);
+                    click_settings_button(settings, toggle, true);
+                    check(!IsWindow(popup) && !IsWindowVisible(help), "Close the help with its section");
+                    check(SetCursorPos(2, 2) != FALSE, "Leave the action bar switch");
+                }
             }
             if (compact) {
                 SetFocus(GetDlgItem(window, SaveTranslation));

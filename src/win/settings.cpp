@@ -62,7 +62,7 @@ int Settings::units(int value) const { return dip(value, dpi_); }
 
 void Settings::refresh_selection_bubble() {
     if (hwnd_ && selected_tab_ == 0) refresh_integrations();
-    if (hwnd_) SendDlgItemMessageW(hwnd_, SelectionBubbleId, BM_SETCHECK, prefs_.selection_bubble ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (hwnd_ && selected_tab_ == 2 && !building_) refresh_selection_options();
 }
 
 void Settings::refresh_shelf_trigger() {
@@ -76,6 +76,7 @@ void Settings::refresh_appearance() {
         ~Guard() { active = false; }
     } guard{refreshing_appearance_};
     refreshing_appearance_ = true;
+    hide_selection_help();
     colors_ = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     colors_.bar_bg = colors_.opaque_bar();
     apply_window_chrome(hwnd_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
@@ -180,6 +181,7 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_COMMAND:
+        if (LOWORD(wp) != SelectionHelpId) hide_selection_help();
         if (!building_ && HIWORD(wp) == CBN_SETFOCUS && lp) reveal(reinterpret_cast<HWND>(lp));
         if (!building_) command(LOWORD(wp), HIWORD(wp), reinterpret_cast<HWND>(lp));
         return 0;
@@ -248,6 +250,7 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_ACTIVATE: {
         const bool active = LOWORD(wp) != WA_INACTIVE && !HIWORD(wp);
+        if (!active) hide_selection_help();
         update_level(active);
         if (active && watermark_) SetWindowTextW(watermark_, prefs_.watermark.c_str());
         break;
@@ -263,7 +266,11 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         refresh_appearance();
         break;
+    case WM_MOVE: case WM_CANCELMODE:
+        hide_selection_help();
+        break;
     case WM_SIZE:
+        hide_selection_help();
         if (wp != SIZE_MINIMIZED && !building_ && !updating_viewport_) {
             update_viewport();
             // A resize may move the focused service editor below the list.
@@ -569,8 +576,7 @@ void Settings::command(int id, WORD notice, HWND control) {
         return;
     }
     if (id == SelectionHelpId && notice == BN_CLICKED) {
-        const auto help = selection_bar_help(prefs_, shortcut_registrations_);
-        MessageBoxW(hwnd_, help.c_str(), prefs_.label(L"划词工具条", L"Selection action bar"), MB_ICONINFORMATION);
+        show_selection_help(true);
         return;
     }
     if (id == DefaultTargetId && (notice == CBN_SELCHANGE || notice == CBN_SELENDOK)) {
@@ -717,6 +723,7 @@ void Settings::command(int id, WORD notice, HWND control) {
     } else if (notice == BN_CLICKED) {
         if (id == SelectionBubbleId) {
             prefs_.selection_bubble = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            refresh_selection_options();
             PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
         } else if (id == SelectionCompactId) {
             prefs_.selection_bubble_compact = IsDlgButtonChecked(hwnd_, id) == BST_CHECKED;
@@ -784,6 +791,17 @@ void Settings::command(int id, WORD notice, HWND control) {
 
 bool Settings::route(MSG& message) {
     if (!hwnd_ || (message.hwnd != hwnd_ && !IsChild(hwnd_, message.hwnd))) return false;
+    const bool help = message.hwnd != hwnd_ && GetDlgCtrlID(message.hwnd) == SelectionHelpId;
+    if (help && message.message == WM_KEYDOWN && message.wParam == VK_RETURN) {
+        if (!(message.lParam & (1LL << 30))) show_selection_help(true);
+        return true;
+    }
+    if (header_.help_window) {
+        if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) return hide_selection_help();
+        if ((!help && (message.message == WM_LBUTTONDOWN || message.message == WM_NCLBUTTONDOWN)) ||
+            message.message == WM_MBUTTONDOWN || message.message == WM_RBUTTONDOWN ||
+            (message.message == WM_KEYDOWN && !(help && message.wParam == VK_SPACE))) hide_selection_help();
+    }
     if ((message.message == WM_MOUSEWHEEL || message.message == WM_MOUSEHWHEEL) && (extent_.x || extent_.y)) {
         // Keep an open list interactive. Otherwise the wheel scrolls the form without changing a preference.
         for (auto field = message.hwnd; field && field != hwnd_; field = GetParent(field)) {
@@ -812,6 +830,7 @@ bool Settings::route(MSG& message) {
 
 void Settings::close() {
     if (closing_) return;
+    hide_selection_help();
     closing_ = true;
     pending_recognition_test_.reset();
     pending_test_.reset();

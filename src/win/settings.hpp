@@ -73,6 +73,12 @@ private:
     void build_general();
     void refresh_integrations();
     void refresh_selection_options();
+    struct SelectionSection {
+        size_t index{}, options{}, search{}, end{};
+    } selection_section_;
+    void show_selection_help(bool clicked);
+    bool hide_selection_help();
+    static LRESULT CALLBACK selection_help_message(HWND, UINT, WPARAM, LPARAM);
     void build_recognition();
     void build_footer();
     void draw_page(ID2D1RenderTarget& target);
@@ -229,6 +235,8 @@ private:
         mutable ComPtr<ID2D1PathGeometry> project_mark;
         std::array<std::wstring, 7> descriptions;
         std::wstring selection_help;
+        HWND help_window{};
+        bool help_pinned{}, help_tracking{};
         int base_width{}, padding{}, scroll_limit{};
         bool icons{}, compact{}, short_names{}, brief{}, maximized{};
     } header_;

@@ -88,7 +88,7 @@ jobs:
           $code = $LASTEXITCODE
           if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
           if ($code -ne 0) { throw 'Alignment guide inspection failed.' }
-          if (@(Get-ChildItem window-views -Filter *.png -File).Count -ne 23) { throw 'Incomplete set of window views' }
+          if (@(Get-ChildItem window-views -Filter *.png -File).Count -ne 27) { throw 'Incomplete set of window views' }
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.settings_views }}
         with:

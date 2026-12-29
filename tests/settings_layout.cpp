@@ -665,8 +665,64 @@ void settings_header_tests(bool chinese) {
     check(caption(CaliperShortcutLabel).find(L"Shift+K") != std::wstring::npos, "Remapping the caliper updates its guide hint");
     SendMessageW(ruler, WM_KEYDOWN, VK_BACK, 1);
     check(caption(CaliperShortcutLabel).find(L"Shift+Z") != std::wstring::npos, "Reset both inspection shortcuts together");
-    check(settings.open(2) && caption(SelectionHelpId).find(prefs.label(L"增强划词", L"Enhanced Selection")) != std::wstring::npos &&
-          !caption(OcrCloudNotice).empty(), "Keep selection guidance and the cloud upload notice accessible");
+    check(settings.open(2) && !caption(OcrCloudNotice).empty(), "Keep the cloud upload notice accessible");
+    const auto shown = [](HWND control) { return (GetWindowLongPtrW(control, GWL_STYLE) & WS_VISIBLE) != 0; };
+    const auto toggle = button(SelectionBubbleId), help = button(SelectionHelpId), ocr = button(OcrPresentationId);
+    const auto span = [&] { return client_bounds(ocr, window).top - client_bounds(toggle, window).top; };
+    const int collapsed = span();
+    check(toggle && help && ocr && !prefs.selection_bubble && !shown(help) && !shown(button(SelectionCompactId)) &&
+          !shown(button(SelectionSearchId)) && !shown(button(CustomizeSelectionActionsId)),
+          "Collapse the inactive selection options and help");
+    SetFocus(toggle);
+    click(SelectionBubbleId);
+    check(prefs.selection_bubble && shown(help) && shown(button(SelectionSearchId)) &&
+          GetFocus() == toggle && button(OcrPresentationId) == ocr && span() > collapsed &&
+          caption(SelectionHelpId).find(prefs.label(L"增强划词", L"Enhanced Selection")) != std::wstring::npos,
+          "Expand the selection options without replacing the focused controls");
+    const int expanded = span();
+    const auto actions = prefs.selection_actions;
+    prefs.selection_actions = {SelectionActionKind::Translate};
+    settings.refresh_selection_bubble();
+    check(span() < expanded && span() > collapsed && !shown(button(SelectionSearchId)) &&
+          shown(button(CustomizeSelectionActionsId)), "Hide the engine when Search is not an action");
+    prefs.selection_actions = actions;
+    settings.refresh_selection_bubble();
+    check(span() == expanded && shown(button(SelectionSearchId)), "Restore Search without layout drift");
+    SetFocus(help);
+    const auto tip = [&] {
+        for (auto popup = GetWindow(window, GW_HWNDFIRST); popup; popup = GetWindow(popup, GW_HWNDNEXT)) {
+            if (GetWindow(popup, GW_OWNER) != window || !shown(popup)) continue;
+            wchar_t type[80]{};
+            GetClassNameW(popup, type, static_cast<int>(std::size(type)));
+            if (!std::wcscmp(type, L"WSnip.SelectionHelp")) return popup;
+        }
+        return HWND{};
+    };
+    SendMessageW(help, WM_MOUSEHOVER, 0, 0);
+    check(tip() && GetFocus() == help, "Hover explains how to get the selection bar");
+    SendMessageW(help, WM_MOUSELEAVE, 0, 0);
+    check(!tip(), "Dismiss hover guidance on leave");
+    click(SelectionHelpId);
+    SendMessageW(help, WM_MOUSELEAVE, 0, 0);
+    check(tip() && GetFocus() == help && IsWindowEnabled(window), "Clicked guidance stays visible and non-modal");
+    click(SelectionHelpId);
+    check(!tip(), "The second click dismisses the guidance");
+    MSG enter{};
+    enter.hwnd = help;
+    enter.message = WM_KEYDOWN;
+    enter.wParam = VK_RETURN;
+    auto escape = enter;
+    escape.wParam = VK_ESCAPE;
+    check(settings.route(enter) && tip() && settings.route(escape) && !tip() && shown(window) &&
+          GetFocus() == help, "Escape closes only the help, keeping keyboard focus");
+    click(SelectionHelpId);
+    SendMessageW(window, WM_VSCROLL, SB_LINEDOWN, 0);
+    check(!tip(), "Do not leave the help floating when scrolling");
+    click(SelectionHelpId);
+    prefs.selection_bubble = false;
+    settings.refresh_selection_bubble();
+    check(!tip() && !shown(help) && span() == collapsed && GetFocus() == toggle,
+          "An external change collapses the section and returns focus to the switch");
     click(SelectionShortcutId);
     while (PeekMessageW(&changed, window, WM_APP + 41, WM_APP + 41, PM_REMOVE)) DispatchMessageW(&changed);
     const auto shortcut = button(ShortcutFirst + static_cast<int>(Shortcut::Translation));

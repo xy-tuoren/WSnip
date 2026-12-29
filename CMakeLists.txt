@@ -215,6 +215,7 @@ set(wsnip_settings_sources
     src/win/settings_canvas_shortcuts.cpp
     src/win/settings_controls.cpp
     src/win/settings_header.cpp
+    src/win/settings_help.cpp
     src/win/settings_ocr.cpp
     src/win/settings_pages.cpp
     src/win/settings_segments.cpp

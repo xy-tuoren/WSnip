@@ -60,6 +60,7 @@ void tab_padding(HWND tabs, int pad, bool chinese, bool insert, bool compact = f
 } // namespace
 
 void Settings::release_header() {
+    hide_selection_help();
     if (header_.tips && IsWindow(header_.tips)) DestroyWindow(header_.tips);
     if (hwnd_ && header_.accessibility) {
         for (const int id : actions) {
