@@ -124,6 +124,9 @@ void PinGlow::reset_sides(Perimeter& sides) {
 void PinGlow::update(HWND pin, Rect image, int dpi, double corner_ratio, Mode mode, int percent, BYTE opacity) {
     if (image.empty()) { reset(); return; }
     const bool contrast = high_contrast();
+    // Click-through dims the image. The two system contrast colors on
+    // its separate outline must remain opaque over any background.
+    if (contrast) opacity = 255;
     const bool idle = mode == Mode::Idle;
     const auto outline = contrast ? GetSysColor(idle ? COLOR_WINDOWTEXT : COLOR_HIGHLIGHT) : COLORREF{};
     const auto backing = contrast ? GetSysColor(idle ? COLOR_WINDOW : COLOR_HIGHLIGHTTEXT) : COLORREF{};

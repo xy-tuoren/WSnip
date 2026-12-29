@@ -190,6 +190,34 @@ void test_double_tap_detector() {
     constexpr uint32_t mod_shift = DoubleTapCombo::mod_shift;
     constexpr uint32_t mod_ctrl = DoubleTapCombo::mod_control;
 
+    // The global hook gets the state BEFORE the event. The shortcut
+    // recorder receives ordinary window messages with the new state.
+    for (const auto key : {0xA0u, 0xA1u, 0xA2u, 0xA3u, 0xA4u, 0xA5u, 0x10u, 0x11u, 0x12u}) {
+        HotKeyDoubleTapDetector hook;
+        const auto mod = DoubleTapCombo::single_modifier_mask_for_vk(key);
+        uint64_t time = 0;
+        int count = 0;
+        for (const bool down : {true, false, true, false}) {
+            const auto after = DoubleTapCombo::modifiers_after_hook(key, down, [&](uint32_t vk) {
+                check(vk != key, "never poll the key being delivered to the hook");
+                return !down && (vk == key || (vk < 0xA0 && DoubleTapCombo::single_modifier_mask_for_vk(vk) == mod));
+            });
+            check(after == (down ? mod : 0u), "derive the new modifier state from the pending event");
+            const auto step = hook.feed_modifier_event(key, down, after, time);
+            if (step.kind == DoubleTapModifierResult::Kind::DoubleTapped) {
+                ++count;
+                check(!down && step.combo.modifiers == mod, "fire only on the final matching key release");
+            }
+            time += 50;
+        }
+        check(count == 1, "each supported left, right and generic modifier fires one global double tap");
+        if (key >= 0xA0) check(DoubleTapCombo::modifiers_after_hook(key, false, [key](uint32_t vk) {
+            return vk == (key ^ 1u);
+        }) == mod, "releasing one side keeps the other side held");
+    }
+    check(DoubleTapCombo::modifiers_after_hook('C', true, [](uint32_t vk) { return vk == 0x11 || vk == 0x5B; }) ==
+          (mod_ctrl | DoubleTapCombo::mod_win), "a Windows-key chord cannot trigger the Ctrl-only shortcut");
+
     // Clean double-tap Left Shift.
     auto r = det.feed_modifier_event(vk_lshift, true, mod_shift, 1000);
     check(r.kind == DoubleTapModifierResult::Kind::None, "first shift down");

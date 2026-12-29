@@ -65,7 +65,7 @@ void Settings::change_dpi(int dpi, const RECT& proposed) {
 Rect Settings::body_view() const {
     RECT client{};
     GetClientRect(hwnd_, &client);
-    const int top = units(header_height);
+    const int top = units(stacked_header(client.right) ? stacked_header_height : header_height);
     return {0, top, static_cast<int>(client.right), std::max(top + 1, static_cast<int>(client.bottom) - units(footer_height))};
 }
 

@@ -172,7 +172,7 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PRINTCLIENT: if (wp) paint(reinterpret_cast<HDC>(wp)); return 0;
     case WM_CLOSE: close(); return 0;
     case WM_NCCALCSIZE: return integrated_client(hwnd_, wp, lp);
-    case WM_NCHITTEST: return integrated_hit_test(hwnd_, lp, units(header_height), dpi_);
+    case WM_NCHITTEST: return integrated_hit_test(hwnd_, lp, body_view().top, dpi_);
     case WM_GETMINMAXINFO: {
         auto& info = *reinterpret_cast<MINMAXINFO*>(lp);
         const auto work = work_area(screen_cursor());

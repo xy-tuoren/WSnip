@@ -1145,10 +1145,9 @@ bool App::handle_double_tap_key(UINT vk, bool key_down) {
     if ((GetAsyncKeyState(VK_LBUTTON) < 0) || (GetAsyncKeyState(VK_RBUTTON) < 0)) {
         double_tap_detector_.cancel_pending();
     }
-    uint32_t active_mods = 0;
-    if (GetAsyncKeyState(VK_SHIFT) < 0) active_mods |= MOD_SHIFT;
-    if (GetAsyncKeyState(VK_CONTROL) < 0) active_mods |= MOD_CONTROL;
-    if (GetAsyncKeyState(VK_MENU) < 0) active_mods |= MOD_ALT;
+    const auto active_mods = DoubleTapCombo::modifiers_after_hook(vk, key_down, [](uint32_t key) {
+        return GetAsyncKeyState(static_cast<int>(key)) < 0;
+    });
 
     const ULONGLONG now = GetTickCount64();
     std::optional<DoubleTapCombo> triggered;

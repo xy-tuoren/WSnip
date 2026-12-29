@@ -8,10 +8,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <utility>
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-#include <cstdio>
-#include <cwchar>
-#endif
 
 namespace wsnip::win {
 namespace {
@@ -219,26 +215,12 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         stitch.cancel_edge_push();
     };
     const auto qualifying_push = [&] { return push && (push->visual || push->units >= edge_wheel_units); };
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-    const auto started = GetTickCount64();
-    const bool diagnostic = std::wcsstr(GetCommandLineW(), L"--whole-edge") != nullptr;
-    const auto trace = [&](const char* event) {
-        if (!diagnostic) return;
-        const auto quiet = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - changed_at).count();
-        std::printf("Edge +%llu %s pos=%d step=%d pending=%d armed=%d after=%d mark=%d failures=%d finishing=%d quiet=%lld\n",
-                    GetTickCount64() - started, event, stitch.position(), static_cast<int>(step), stitch.edge_push_pending(),
-                    qualifying_push(), push ? push->after_movement.value_or(-1) : -2, !!stitch.edge_mark(ScrollEdge::End),
-                    failures, finishing, static_cast<long long>(quiet));
-    };
-#endif
     const auto note_wheel = [&](std::optional<WheelBurst> wheel) {
         if (!wheel) return;
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-        trace("wheel");
-#endif
-        // A dropped readback does not invalidate the last aligned viewport.
-        // A retry must succeed before this push can ever confirm an edge.
-        if (wait_for_scroll || failures >= 3) { cancel_push(); return; }
+        // A capture warning does not invalidate the last aligned viewport.
+        // Keep its mark across failed reads. Confirmation below still needs
+        // a successful forced read and the original export deadline applies.
+        if (wait_for_scroll) { cancel_push(); return; }
         if (!push || push->visual || push->edge != wheel->edge || wheel->restarted || wheel->first - push->last >= edge_burst_ms) {
             if (stitch.begin_edge_push(wheel->edge)) {
                 push = EdgePush{wheel->edge, wheel->last + edge_settle_ms, wheel->last, wheel->units};
@@ -268,9 +250,6 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             }
             push->last = wheel->last;
         }
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-        trace("armed");
-#endif
     };
     for (;;) {
         bool undo = false, resumed = false;
@@ -333,9 +312,6 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             next_preview = Clock::now();
         }
         if (change || resized || undo) {
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-            trace("reset");
-#endif
             pending_repaint.reset();
             cancel_push();
             auto_request.reset();
@@ -365,6 +341,9 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         auto sample = !export_now || !has_frame || verify_export_edge || retry
             ? source->sample(frame, force, nullptr, request)
             : FrameState::Unchanged;
+#ifdef WSNIP_TEST_SCROLL_SAMPLES
+        if (interrupt_scroll_samples) sample = FrameState::Unavailable;
+#endif
         // Include gestures during readback. Input queued after this point
         // belongs to the next image, even when draining the hook below.
         const bool active = active_at_start || activity_.active() || push || verify_export_edge || retry;
@@ -402,9 +381,6 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             std::lock_guard lock(mutex_);
             if (!new_spec_ && !undo_) note_wheel(std::exchange(wheel_, std::nullopt));
         }
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-        if (finishing && export_now) trace("finish");
-#endif
         const auto previously_reached = stitch.reached_edge();
         const auto previous_size = stitch.output_size();
         const auto previous_fragments = stitch.fragment_revision();
@@ -419,10 +395,6 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 }
             }
             const auto observed = wait_for_scroll ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active, alignment);
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-            if (previous_position != stitch.position() || (push && !stitch.edge_push_pending()))
-                trace(stitch.position() > previous_position ? "extend" : stitch.position() < previous_position ? "return" : "still");
-#endif
             if (observed) {
                 auto sampled = *observed;
                 // Some context matches report a stationary, verified viewport after an ambiguous frame.
@@ -441,9 +413,6 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             failures = 0;
         } else if (sample == FrameState::Unavailable) {
             if (failures < 3 && ++failures == 3) preview_dirty = true;
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-            trace("unavailable");
-#endif
         }
         // A keyboard or drag can make the control stretch and return
         // without any wheel events. Only a stationary terminal scrollbar
@@ -479,9 +448,6 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                     stitch.edge_mark(push->edge) && stitch.begin_edge_push(push->edge))
                     push->after_movement.reset();
                 const auto check = stitch.check_edge_push();
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-                trace(check == ScrollStitcher::EdgeCheck::Stale ? "stale" : check == ScrollStitcher::EdgeCheck::Waiting ? "wait" : "confirmed");
-#endif
                 const bool continue_burst = check == ScrollStitcher::EdgeCheck::Stale && push->after_movement &&
                     now - push->last < edge_burst_ms && stitch.edge_mark(push->edge);
                 if (check == ScrollStitcher::EdgeCheck::Waiting || continue_burst) {
@@ -499,9 +465,6 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         preview_dirty |= stitch.reached_edge() != previously_reached || previous_size != stitch.output_size() ||
                          previous_fragments != stitch.fragment_revision();
         if (finishing && !qualifying_push()) {
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-            trace("export");
-#endif
             ScrollUpdate result;
             result.finished = true;
             source.reset();

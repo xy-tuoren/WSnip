@@ -37,6 +37,23 @@ struct DoubleTapCombo {
         }
     }
 
+    // WH_KEYBOARD_LL runs before the asynchronous state for the current
+    // key changes. Only use the snapshot for keys other than this one.
+    static constexpr uint32_t modifiers_after_hook(uint32_t vk, bool down, auto held) {
+        const auto pressed = [&](uint32_t key) { return key == vk ? down : held(key); };
+        const auto paired = [&](uint32_t generic, uint32_t left, uint32_t right) {
+            if (vk == generic) return down;
+            if (vk == left || vk == right) return pressed(left) || pressed(right);
+            return held(generic);
+        };
+        uint32_t mask{};
+        if (paired(0x10, 0xA0, 0xA1)) mask |= mod_shift;
+        if (paired(0x11, 0xA2, 0xA3)) mask |= mod_control;
+        if (paired(0x12, 0xA4, 0xA5)) mask |= mod_alt;
+        if (pressed(0x5B) || pressed(0x5C)) mask |= mod_win;
+        return mask;
+    }
+
     static constexpr std::optional<DoubleTapCombo> modifier_double_tap(uint32_t single_mod) {
         if (single_mod != mod_alt && single_mod != mod_control &&
             single_mod != mod_shift && single_mod != mod_win) {

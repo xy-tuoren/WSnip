@@ -185,6 +185,7 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
     };
     const auto pixel = composited_pixel;
     const auto backdrop = pixel(near_left);
+    const auto below_image = pixel(center(place));
     const auto near_target = window_at(near_left);
     const auto far_target = window_at(far_left);
     const auto corner_target = window_at({place.left, place.top});
@@ -256,7 +257,13 @@ void pin_glow_round(HWND host, const Graphics& graphics, Preferences prefs) {
 
     pin.set_passthrough(true);
     pump(60);
-    if (contrast) verify_contrast_border(pin.window(), near_left, -1, false);
+    if (contrast) {
+        const auto dimmed = pixel(center(place));
+        require(below_image == RGB(145, 70, 48) || dimmed != RGB(145, 70, 48),
+                "Click-through still dims the pinned image in high contrast");
+        verify_contrast_border(pin.window(), near_left, -1, false);
+        std::cout << "Click-through preserves both system contrast colors around a dimmed image\n";
+    }
     else await_composited_pixel(near_left, [=](COLORREF value) { return value != active && GetBValue(value) > GetRValue(value); },
                                 "Click-through mode keeps a softer blue outline");
     require(window_at(center(place)) == center_target && window_at(near_left) == near_target,

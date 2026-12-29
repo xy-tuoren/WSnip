@@ -414,6 +414,31 @@ void settings_header_tests(bool chinese) {
     }, [] {});
     check(!settings_window_pinned() && settings.open(0), "Open an unpinned settings window");
     const auto window = settings.window();
+    // Keep the small-display fixture in physical pixels. Windows clamps
+    // it to the current minimum track size at higher system scales.
+    const auto original_dpi = static_cast<int>(GetDpiForWindow(window));
+    for (const int dpi : {144, 192, original_dpi}) {
+        RECT frame{};
+        GetWindowRect(window, &frame);
+        SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&frame));
+        shrink_and_scroll(settings);
+        GetWindowRect(window, &frame);
+        SetWindowPos(window, nullptr, 0, 0, 560, 340, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
+        for (bool update : {true, false}) {
+            settings.set_available_update(update ? L"v9.8.7" : L"");
+            std::vector<Rect> used;
+            for (int id : {UpdateSettings, Tabs, HeaderThemeId, HeaderProjectId, HeaderPinId,
+                           HeaderMinimizeId, HeaderMaximizeId, CloseId}) {
+                const auto control = GetDlgItem(window, id);
+                const auto bounds = client_bounds(control, window);
+                check(visible_in_form(window, control) && !bounds.empty(), "Fit each header action on the narrow display");
+                for (const auto& prior : used) check(intersect(bounds, prior).empty(), "Separate narrow header actions");
+                used.push_back(bounds);
+            }
+        }
+        SetWindowPos(window, nullptr, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
+                     SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
+    }
     for (const auto style : {SurfaceStyle::Glass, SurfaceStyle::Frosted, SurfaceStyle::Classic}) {
         prefs.surface_style = style;
         for (const auto appearance : {Appearance::Dark, Appearance::Light}) {

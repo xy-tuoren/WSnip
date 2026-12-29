@@ -117,7 +117,16 @@ for ((i=0; i < 12; ++i)); do
 done
 tail -n +1 -f "$report_dir/serial.log" &
 serial_pid=$!
-for ((i=0; i < 552; ++i)); do
+ctrl_sent=false
+for ((i=0; i < 720; ++i)); do
+    if [[ $ctrl_sent == false ]] && grep -aq '^WSNIP_TEST_CTRL_PAIR$' "$report_dir/serial.log"; then
+        # The app ignores SendInput for double taps. Feed only this fixed
+        # pair to the disposable guest's virtual keyboard, once per boot.
+        ctrl_sent=true
+        vm_command 'sendkey ctrl 60'
+        sleep 0.17
+        vm_command 'sendkey ctrl 60'
+    fi
     if grep -q '^WSNIP_CLIENT_RESULT=' "$report_dir/serial.log"; then
         grep -q '^WSNIP_CLIENT_RESULT=0' "$report_dir/serial.log"
         exit

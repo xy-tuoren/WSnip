@@ -190,7 +190,7 @@ jobs:
       matrix:
         dpi: [96, 144, 192]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7
         with:

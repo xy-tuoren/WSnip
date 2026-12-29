@@ -126,8 +126,9 @@ void Settings::layout_header() {
     GetClientRect(hwnd_, &client);
     const int width = static_cast<int>(client.right);
     if (width <= 0) return;
+    const bool stacked = stacked_header(width);
     const bool short_names = !prefs_.chinese() && width < units(900);
-    const bool brief = colors_.contrast ? width < units(668) : short_names && width < units(576);
+    const bool brief = stacked || (colors_.contrast ? width < units(668) : short_names && width < units(576));
     if (header_.short_names != short_names || header_.brief != brief) {
         header_.short_names = short_names;
         header_.brief = brief;
@@ -139,35 +140,41 @@ void Settings::layout_header() {
     }
     const int edge = std::clamp((width - units(580)) / 6, units(6), units(14));
     const int gap = width < units(680) ? units(5) : units(10);
-    const int side = units(colors_.contrast ? 60 : width < units(640) ? 25 : 30);
-    const int stride = side + std::clamp((width - units(670)) / 16, 0, units(7));
+    const int compact_width = units(available_update_.empty() ? 54 : 70);
     const int caption = std::clamp((width - units(512)) / 6, units(23), units(34));
+    // At high zoom the system paints text buttons for all actions in
+    // contrast themes. Give navigation its own row before clipping Close.
+    const int max_side = (width - 2 * (edge + gap) - compact_width - 3 * caption) / 3;
+    const int side = colors_.contrast && stacked ? std::clamp(max_side, units(20), units(60))
+        : units(colors_.contrast ? 60 : width < units(640) ? 25 : 30);
+    const int stride = side + std::clamp((width - units(670)) / 16, 0, units(7));
     const int actions_width = 2 * stride + side + gap + 3 * caption;
     const int full = units(colors_.contrast ? 128 : available_update_.empty() ? 106 : 124);
-    const int compact_width = units(available_update_.empty() ? 54 : 70);
     const int room = width - 2 * (edge + gap) - actions_width;
-    header_.icons = !colors_.contrast && header_.base_width + 8 * units(18) <= room - full;
+    header_.icons = !stacked && !colors_.contrast && header_.base_width + 8 * units(18) <= room - full;
     int padding = units(header_.icons ? 18 : 8);
-    header_.compact = header_.base_width + 8 * padding > room - full;
+    header_.compact = stacked || header_.base_width + 8 * padding > room - full;
     const int brand_width = header_.compact ? compact_width : full;
+    const int nav_room = stacked ? width - 2 * edge : room - brand_width;
     if (header_.compact)
-        padding = std::clamp((room - brand_width - header_.base_width) / 8, units(4), padding);
+        padding = std::clamp((nav_room - header_.base_width) / 8, stacked ? 0 : units(4), padding);
     const int minimum = header_.base_width + 8 * padding;
-    const int available = std::max(minimum, room - brand_width);
+    const int available = std::max(minimum, nav_room);
     padding += std::max(0, std::min(available - minimum, std::max(units(372) - minimum, units(14)))) / 8;
     if (padding != header_.padding) {
         tab_padding(tab_, padding, prefs_.chinese(), false, header_.short_names, header_.brief);
         header_.padding = padding;
     }
     const int nav_width = header_.base_width + 8 * padding;
-    const int first = edge + brand_width + gap;
+    const int first = stacked ? edge : edge + brand_width + gap;
     const int nav_x = std::clamp((width - nav_width) / 2, first, first + available - nav_width);
-    const int right = edge + brand_width + 2 * gap + available;
-    header_.scroll_limit = std::max(0, right + actions_width + edge - width);
+    const int right = stacked ? width - edge - actions_width : edge + brand_width + 2 * gap + available;
+    header_.scroll_limit = stacked ? 0 : std::max(0, right + actions_width + edge - width);
     const auto place = [&](int id, int x, int w, int h) {
         const auto control = GetDlgItem(hwnd_, id);
         if (!control) return;
-        SetWindowPos(control, nullptr, x - std::min(header_.scroll_limit, offset_.x), (units(header_height) - h) / 2,
+        const int y = stacked ? (id == Tabs ? units(37) : (units(36) - h) / 2) : (units(header_height) - h) / 2;
+        SetWindowPos(control, nullptr, x - std::min(header_.scroll_limit, offset_.x), y,
                      w, h, SWP_NOACTIVATE | SWP_NOZORDER);
     };
     place(UpdateSettings, edge, brand_width, units(34));

@@ -14,6 +14,11 @@ namespace wsnip::win {
 
 inline constexpr UINT scroll_sample_ready = WM_APP + 21;
 
+#ifdef WSNIP_TEST_SCROLL_SAMPLES
+// Simulates a temporary readback outage in the foreground fixture only.
+inline std::atomic<bool> interrupt_scroll_samples{};
+#endif
+
 struct ScrollUpdate {
     ScrollStep step{ScrollStep::Unchanged};
     ScrollPreview preview;

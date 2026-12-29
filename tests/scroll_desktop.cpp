@@ -966,7 +966,7 @@ void run_late_footer(HWND window, Article& article, Point corner, bool menus, Fo
                 undo_dismissal ? "restored" : closed ? "closed" : "dismissed", result.width(), result.height());
 }
 
-enum class EdgeGesture { Fresh, Continuous, Repeated };
+enum class EdgeGesture { Fresh, Continuous, Repeated, Interrupted };
 
 void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, bool early, bool split = false,
                        EdgeGesture gesture = EdgeGesture::Fresh) {
@@ -1004,13 +1004,17 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     }
     // move_to has already pumped for 240 ms. Cover both a fresh wheel
     // gesture and another detent in the same 600 ms burst.
-    pump(gesture == EdgeGesture::Continuous ? 140 : 440);
+    if (gesture == EdgeGesture::Interrupted) {
+        interrupt_scroll_samples = true;
+        require(await([&] { return shot.capture_failed(); }, 1800), "report a sustained readback outage");
+    } else pump(gesture == EdgeGesture::Continuous ? 140 : 440);
     const auto reached = [&] { return status_starts_with(shot.window(), L"End of page · "); };
     require(!reached(), "reaching the last position alone does not confirm a whole-window edge");
     article.rebound_enabled = true;
     const auto pushed_at = GetTickCount64();
     user_wheel(false, WHEEL_DELTA);
     require(await([&] { return article.position > end; }, 800), "the source stretches past the last paragraph");
+    if (gesture == EdgeGesture::Interrupted) interrupt_scroll_samples = false;
     if (gesture == EdgeGesture::Repeated) {
         // One more detent while the page is stretched must retain the
         // original edge. The intermediate peak is not another page.
@@ -1036,7 +1040,8 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     require(settled, "the whole-window export waits for the last rebound frame");
     require(exact, "no pull-past rows or duplicate menus in a whole-window export");
     const auto kind = split ? "split scan " : gesture == EdgeGesture::Continuous ? "continuous " :
-                      gesture == EdgeGesture::Repeated ? "repeated " : "";
+                      gesture == EdgeGesture::Repeated ? "repeated " :
+                      gesture == EdgeGesture::Interrupted ? "interrupted " : "";
     std::printf("Whole rebound %s%s %s: %d x %d, zero differing pixels\n", kind, menus ? "with directories" : "alone",
                 early ? "early export" : "settled", result.width(), result.height());
 }
@@ -1638,6 +1643,15 @@ void wait_for_page_end(LongShot& shot, const Article& article, int origin) {
 }
 
 void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel, bool horizontal, bool remembered = false) {
+    const char* scenario = "pointer pause";
+    if (wheel == WheelPage::PageJump) scenario = "recovered page jump";
+    if (wheel == WheelPage::Detents) scenario = "whole-detent control";
+    if (wheel == WheelPage::Takeover) scenario = "manual takeover";
+    if (wheel == WheelPage::Keyboard) scenario = "keyboard takeover";
+    if (wheel == WheelPage::Split) scenario = "split view";
+    if (wheel == WheelPage::Inverted) scenario = remembered ? "remembered direction" : "inverted control";
+    const auto started = GetTickCount64();
+    std::printf("Start %s %s\n", horizontal ? "horizontal" : "vertical", scenario);
     article = {};
     article.wheel = wheel;
     article.horizontal = horizontal;
@@ -1805,21 +1819,16 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     const int at_export = article.partial + article.full;
     pump(220);
     require(article.partial + article.full == at_export, "no automatic input after export");
-    const char* scenario = "pointer pause";
-    if (wheel == WheelPage::PageJump) scenario = "recovered page jump";
-    if (wheel == WheelPage::Detents) scenario = "whole-detent control";
-    if (wheel == WheelPage::Takeover) scenario = "manual takeover";
-    if (wheel == WheelPage::Keyboard) scenario = "keyboard takeover";
-    if (split) scenario = "split view";
-    if (wheel == WheelPage::Inverted) scenario = remembered ? "remembered direction" : "inverted control";
-    std::printf("%s %s: %d partial, %d whole, %d reverse wheel messages, %d x %d, zero differing pixels\n",
+    std::printf("%s %s: %d partial, %d whole, %d reverse wheel messages, %d x %d, zero differing pixels in %llu ms\n",
                 horizontal ? "Horizontal" : "Vertical", scenario, article.partial, article.full, article.reverse,
-                actual.width(), actual.height());
+                actual.width(), actual.height(), GetTickCount64() - started);
 }
 } // namespace
 
 int main(int argc, char** argv) {
     if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
+    // A killed test must still report which scenario it last entered.
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto work = work_area({0, 0});
     if (work.width() < width + 50 || work.height() < height + 10) return 77;
@@ -1888,6 +1897,7 @@ int main(int argc, char** argv) {
             for (bool menus : {false, true})
                 run_whole_rebound(window, article, {x, y}, menus, true, false, EdgeGesture::Continuous);
             run_whole_rebound(window, article, {x, y}, false, true, false, EdgeGesture::Repeated);
+            run_whole_rebound(window, article, {x, y}, false, true, false, EdgeGesture::Interrupted);
         } else if (argc == 2 && std::string_view(argv[1]) == "--footer") {
             for (bool menus : {false, true})
                 for (auto action : {FooterAction::ScrollPast, FooterAction::Undo, FooterAction::Close})

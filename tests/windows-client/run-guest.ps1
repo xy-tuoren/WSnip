@@ -49,6 +49,15 @@ public static class TestInput {
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point p);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string name, string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint msg, IntPtr wp, IntPtr lp);
+    public static IntPtr OwnedWindow(string name, int pid) {
+        var w = FindWindow(name, null);
+        uint owner;
+        return w != IntPtr.Zero && GetWindowThreadProcessId(w, out owner) != 0 && owner == pid ? w : IntPtr.Zero;
+    }
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr info);
 }
 '@
@@ -88,6 +97,58 @@ function Enter-TestWindow {
     throw 'The test launcher did not acquire the foreground'
 }
 
+
+# Only the disposable guest has a virtual hardware keyboard. The portable
+# test has just created this guest account's local PreferencesV1 record.
+function Test-ModifierShortcut {
+    $reg = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\WSnip', $true)
+    if (!$reg) { throw 'Missing guest preferences' }
+    $prior = $null
+    $app = $null
+    $form = $null
+    try {
+        $prior = $reg.GetValue('PreferencesV1')
+        if (!($prior -is [byte[]])) { throw 'Missing portable test profile' }
+        $json = [Text.Encoding]::UTF8.GetString($prior)
+        $hotkey = [regex]::new('("hotkeys"\s*:\s*\[\s*)[0-9]+')
+        if (!$hotkey.IsMatch($json)) { throw 'Cannot set the region shortcut' }
+        # MOD_CONTROL | double-tap flag, modifier-only sentinel.
+        $changed = $hotkey.Replace($json, ('${1}' + [string]0x4002ffff), 1)
+        $reg.SetValue('PreferencesV1', [Text.Encoding]::UTF8.GetBytes($changed), [Microsoft.Win32.RegistryValueKind]::Binary)
+        $app = Start-Process -FilePath (Resolve-Path '.\WSnip.exe').Path -ArgumentList '--tray' -PassThru
+        $deadline = [DateTime]::UtcNow.AddSeconds(12)
+        while ([TestInput]::OwnedWindow('WSnip.TrayHost', $app.Id) -eq [IntPtr]::Zero) {
+            if ($app.HasExited -or [DateTime]::UtcNow -gt $deadline) { throw 'No tray' }
+            Start-Sleep -Milliseconds 40
+        }
+        $form = Enter-TestWindow
+        $form.KeyPreview = $true
+        $form.Tag = [int[]]@(0,0)
+        $form.add_KeyDown({ if ($_.KeyCode -eq 'ControlKey') { $this.Tag[0]++ } })
+        $form.add_KeyUp({ if ($_.KeyCode -eq 'ControlKey') { $this.Tag[1]++ } })
+        Write-Report 'WSNIP_TEST_CTRL_PAIR'
+        $deadline = [DateTime]::UtcNow.AddSeconds(18)
+        do {
+            [System.Windows.Forms.Application]::DoEvents()
+            $capture = [TestInput]::OwnedWindow('WSnip.Selection', $app.Id)
+            if ($capture -ne [IntPtr]::Zero -and [TestInput]::IsWindowVisible($capture)) { break }
+            Start-Sleep -Milliseconds 10
+        } while ([DateTime]::UtcNow -lt $deadline)
+        Write-Report "Guest modifier events down=$($form.Tag[0]) up=$($form.Tag[1])"
+        if ($capture -eq [IntPtr]::Zero -or ![TestInput]::IsWindowVisible($capture)) { throw 'Double tap did not open capture' }
+        if ($form.Tag[0] -ne 2 -or $form.Tag[1] -ne 2) { throw 'Modifier input did not pass through' }
+        [void][TestInput]::PostMessage($capture, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+    } finally {
+        if ($form) { $form.Dispose() }
+        if ($app -and !$app.HasExited) {
+            $tray = [TestInput]::OwnedWindow('WSnip.TrayHost', $app.Id)
+            if ($tray -ne [IntPtr]::Zero) { [void][TestInput]::PostMessage($tray, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
+            if (!$app.WaitForExit(4000)) { $app.Kill(); $app.WaitForExit() }
+        }
+        if ($prior -is [byte[]]) { $reg.SetValue('PreferencesV1', $prior, [Microsoft.Win32.RegistryValueKind]::Binary) }
+        $reg.Dispose()
+    }
+}
 
 function Invoke-GuestProcess([string] $exe, [string[]] $arguments, [int] $timeoutMs = 120000) {
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
@@ -250,6 +311,16 @@ try {
     }
     if ($results.Count -ne $ordered.Count) { throw 'Incomplete desktop or export results' }
     $expected = $ordered.Count
+    Write-Report 'Begin WSnipModifierShortcutTests'
+    try {
+        Test-ModifierShortcut
+        $results['WSnipModifierShortcutTests'] = 0
+    } catch {
+        Write-Report "Modifier test failed at line $($_.InvocationInfo.ScriptLineNumber), code=$($_.Exception.HResult)"
+        $results['WSnipModifierShortcutTests'] = 1
+    }
+    Write-Report "Exit WSnipModifierShortcutTests $($results['WSnipModifierShortcutTests'])"
+    $expected++
     $palette = ConvertFrom-Json -InputObject (Get-Content -LiteralPath 'contrast.json' -Raw)
     if ($palette.Count -ne 12) { throw 'Incomplete appearance list' }
     function Invoke-Appearance([string] $prefix, [bool] $contrast) {

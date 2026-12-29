@@ -48,6 +48,8 @@ private:
         int top{}, bottom{}, stride{};
     };
     static constexpr int header_height = 50, footer_height = 42, row_height = 44;
+    static constexpr int stacked_header_height = 74;
+    bool stacked_header(int width) const { return width < units(colors_.contrast ? 512 : 450); }
     static constexpr int form_width = 840, form_height = 620, minimum_width = 620, minimum_height = 460;
     HWND scrollbar_{};
     static LRESULT CALLBACK paint_scrollbar(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
