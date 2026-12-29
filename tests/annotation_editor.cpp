@@ -249,6 +249,26 @@ void exercise(HWND host) {
         result.document.undo();
         check(result.document.marks().front()->text == note.text, "Cancel and unchanged edits add no undo steps");
     }
+    {
+        Preferences mask_prefs;
+        mask_prefs.language = Language::English;
+        mask_prefs.capture_tool_id = 1;
+        mask_prefs.annotations.select(Tool::Mosaic);
+        Editor editor(host, mask_prefs, {base, base->bounds(), {}, 0, {}});
+        editor.button(Tool::Mosaic, Item::SolidRedaction);
+        editor.button(Tool::SolidRedaction, Item::Color4);
+        editor.drag(at(69, 80), at(375, 169));
+        editor.button(Tool::SolidRedaction, Item::Black);
+        auto result = editor.apply();
+        check(result.document.marks().size() == 1 &&
+              result.document.marks().front()->tool == Tool::SolidRedaction &&
+              result.document.marks().front()->color == 0xff000000u &&
+              mask_prefs.annotations.redaction_color == 0xff000000u &&
+              mask_prefs.annotations.stroke == AnnotationStyle{} && mask_prefs.capture_tool_id == 1,
+              "Edit the masking color without affecting ink, or applying the capture default in another editor");
+        result.document.undo();
+        check(result.document.marks().front()->color == annotation_colors[4], "Undo a solid masking color edit");
+    }
 }
 
 } // namespace

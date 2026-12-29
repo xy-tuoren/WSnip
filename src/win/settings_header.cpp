@@ -10,7 +10,10 @@ namespace wsnip::win {
 namespace {
 constexpr std::array tabs_zh{L"通用", L"快捷键", L"识字与翻译", L"模型与服务"};
 constexpr std::array tabs_en{L"General", L"Shortcuts", L"OCR and translation", L"Models and services"};
-constexpr std::array actions{UpdateSettings, HeaderThemeId, HeaderProjectId, HeaderPinId};
+constexpr std::array tabs_short{L"General", L"Shortcuts", L"OCR / Translate", L"Services"};
+constexpr std::array tabs_brief{L"General", L"Keys", L"OCR", L"Services"};
+constexpr std::array tabs_brief_zh{L"通用", L"快捷键", L"识字", L"服务"};
+constexpr std::array actions{UpdateSettings, HeaderThemeId, HeaderProjectId, HeaderPinId, HeaderMinimizeId, HeaderMaximizeId, CloseId};
 
 std::wstring version_text() { return L"v" + std::wstring(installed_release_version()); }
 
@@ -42,9 +45,9 @@ ComPtr<ID2D1PathGeometry> project_mark(ID2D1RenderTarget& target) {
     return geometry;
 }
 
-void tab_padding(HWND tabs, int pad, bool chinese, bool insert) {
+void tab_padding(HWND tabs, int pad, bool chinese, bool insert, bool compact = false, bool brief = false) {
     TabCtrl_SetPadding(tabs, pad, 0);
-    const auto& names = chinese ? tabs_zh : tabs_en;
+    const auto& names = brief ? (chinese ? tabs_brief_zh : tabs_brief) : chinese ? tabs_zh : compact ? tabs_short : tabs_en;
     for (int i = 0; i < static_cast<int>(names.size()); ++i) {
         TCITEMW item{};
         item.mask = TCIF_TEXT;
@@ -63,6 +66,10 @@ void Settings::release_header() {
             if (const auto button = GetDlgItem(hwnd_, id))
                 header_.accessibility->ClearHwndProps(button, msaa::client_id, CHILDID_SELF, &msaa::name, 1);
         }
+        for (const auto id : {HotkeyStatusId, SelectionStatusId, SelectionHelpId, QuickTipsId}) {
+            if (const auto button = GetDlgItem(hwnd_, id))
+                header_.accessibility->ClearHwndProps(button, msaa::client_id, CHILDID_SELF, &msaa::name, 1);
+        }
         constexpr std::array properties{msaa::name, msaa::value};
         for (size_t i = 0; i < prefs_.hotkeys.size(); ++i) {
             if (const auto field = GetDlgItem(hwnd_, ShortcutFirst + static_cast<int>(i)))
@@ -71,7 +78,7 @@ void Settings::release_header() {
         }
     }
     if (tab_ && IsWindow(tab_)) SendMessageW(tab_, WM_SETFONT, 0, FALSE);
-    for (const auto font : {header_.navigation, header_.brand, header_.version})
+    for (const auto font : {header_.navigation.normal, header_.navigation.selected, header_.brand, header_.version})
         if (font) DeleteObject(font);
     header_ = {};
 }
@@ -81,11 +88,16 @@ void Settings::build_header() {
         return CreateFontW(-units(size), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, family);
     };
-    header_.navigation = make_font(13, FW_NORMAL, L"Segoe UI");
+    const auto family = ui_font_family(prefs_.chinese());
+    header_.navigation.normal = make_font(13, FW_NORMAL, family);
+    // GDI can synthesize a wider weight for "Segoe UI" at 600. Use the named
+    // face so a long selected caption still fits alongside its icon.
+    header_.navigation.selected = prefs_.chinese() ? make_font(13, FW_BOLD, family)
+                                                   : make_font(13, FW_SEMIBOLD, L"Segoe UI Semibold");
     header_.brand = make_font(15, FW_BOLD, L"Segoe UI");
     header_.version = make_font(11, FW_NORMAL, L"Consolas");
     tab_ = child(WC_TABCONTROLW, L"", {0, 8, form_width, 42}, TCS_BUTTONS | TCS_FOCUSONBUTTONDOWN | WS_TABSTOP, Tabs);
-    SendMessageW(tab_, WM_SETFONT, reinterpret_cast<WPARAM>(header_.navigation), FALSE);
+    SendMessageW(tab_, WM_SETFONT, reinterpret_cast<WPARAM>(header_.navigation.normal), FALSE);
     TabCtrl_SetMinTabWidth(tab_, 0);
     TabCtrl_SetItemSize(tab_, 0, units(34));
     header_.padding = units(8);
@@ -114,13 +126,25 @@ void Settings::layout_header() {
     GetClientRect(hwnd_, &client);
     const int width = static_cast<int>(client.right);
     if (width <= 0) return;
-    const int edge = std::clamp((width - units(560)) / 5, units(8), units(14));
-    const int gap = width < units(640) ? units(8) : units(10);
-    const int side = units(colors_.contrast ? 62 : 30);
-    const int stride = side + std::clamp((width - units(620)) / 8, 0, units(9));
-    const int actions_width = 2 * stride + side;
+    const bool short_names = !prefs_.chinese() && width < units(900);
+    const bool brief = colors_.contrast ? width < units(668) : short_names && width < units(576);
+    if (header_.short_names != short_names || header_.brief != brief) {
+        header_.short_names = short_names;
+        header_.brief = brief;
+        tab_padding(tab_, header_.padding, prefs_.chinese(), false, short_names, brief);
+        RECT first{}, last{};
+        TabCtrl_GetItemRect(tab_, 0, &first);
+        TabCtrl_GetItemRect(tab_, 3, &last);
+        header_.base_width = static_cast<int>(last.right + first.left) - 8 * header_.padding;
+    }
+    const int edge = std::clamp((width - units(580)) / 6, units(6), units(14));
+    const int gap = width < units(680) ? units(5) : units(10);
+    const int side = units(colors_.contrast ? 60 : width < units(640) ? 25 : 30);
+    const int stride = side + std::clamp((width - units(670)) / 16, 0, units(7));
+    const int caption = std::clamp((width - units(512)) / 6, units(23), units(34));
+    const int actions_width = 2 * stride + side + gap + 3 * caption;
     const int full = units(colors_.contrast ? 128 : available_update_.empty() ? 106 : 124);
-    const int compact_width = units(available_update_.empty() ? 60 : 84);
+    const int compact_width = units(available_update_.empty() ? 54 : 70);
     const int room = width - 2 * (edge + gap) - actions_width;
     header_.icons = !colors_.contrast && header_.base_width + 8 * units(18) <= room - full;
     int padding = units(header_.icons ? 18 : 8);
@@ -132,19 +156,18 @@ void Settings::layout_header() {
     const int available = std::max(minimum, room - brand_width);
     padding += std::max(0, std::min(available - minimum, std::max(units(372) - minimum, units(14)))) / 8;
     if (padding != header_.padding) {
-        tab_padding(tab_, padding, prefs_.chinese(), false);
+        tab_padding(tab_, padding, prefs_.chinese(), false, header_.short_names, header_.brief);
         header_.padding = padding;
     }
     const int nav_width = header_.base_width + 8 * padding;
-    const int nav_x = edge + brand_width + gap + (available - nav_width) / 2;
+    const int first = edge + brand_width + gap;
+    const int nav_x = std::clamp((width - nav_width) / 2, first, first + available - nav_width);
     const int right = edge + brand_width + 2 * gap + available;
     header_.scroll_limit = std::max(0, right + actions_width + edge - width);
     const auto place = [&](int id, int x, int w, int h) {
         const auto control = GetDlgItem(hwnd_, id);
-        const auto entry = std::ranges::find(children_, control, &Control::window);
-        if (!control || entry == children_.end()) return;
-        entry->origin = {x, (units(header_height) - h) / 2};
-        SetWindowPos(control, nullptr, x - std::min(header_.scroll_limit, offset_.x), entry->origin.y - offset_.y,
+        if (!control) return;
+        SetWindowPos(control, nullptr, x - std::min(header_.scroll_limit, offset_.x), (units(header_height) - h) / 2,
                      w, h, SWP_NOACTIVATE | SWP_NOZORDER);
     };
     place(UpdateSettings, edge, brand_width, units(34));
@@ -152,6 +175,10 @@ void Settings::layout_header() {
     place(HeaderThemeId, right, side, units(30));
     place(HeaderProjectId, right + stride, side, units(30));
     place(HeaderPinId, right + 2 * stride, side, units(30));
+    const int end = right + actions_width;
+    place(HeaderMinimizeId, end - 3 * caption, caption, units(32));
+    place(HeaderMaximizeId, end - 2 * caption, caption, units(32));
+    place(CloseId, end - caption, caption, units(32));
     // Native button captions remain usable when Windows paints high-contrast controls.
     const auto title = header_.compact ? std::wstring(available_update_.empty() ? L"WSnip" : L"WSnip ↑")
                                        : L"WSnip " + version_text() + (available_update_.empty() ? L"" : L" ↑");
@@ -172,16 +199,23 @@ void Settings::refresh_header() {
     SetDlgItemTextW(hwnd_, HeaderThemeId, theme_label);
     SetDlgItemTextW(hwnd_, HeaderProjectId, L"GitHub");
     SetDlgItemTextW(hwnd_, HeaderPinId, pinned_ ? prefs_.label(L"取消置顶", L"Unpin") : prefs_.label(L"置顶", L"Pin"));
+    header_.maximized = IsZoomed(hwnd_) != FALSE;
+    SetDlgItemTextW(hwnd_, HeaderMinimizeId, L"−");
+    SetDlgItemTextW(hwnd_, HeaderMaximizeId, header_.maximized ? L"❐" : L"□");
+    SetDlgItemTextW(hwnd_, CloseId, L"×");
     CheckDlgButton(hwnd_, HeaderPinId, pinned_ ? BST_CHECKED : BST_UNCHECKED);
     layout_header();
     const auto version = available_update_.empty()
         ? L"WSnip " + version_text() + prefs_.label(L" · 检查更新", L" · Check for updates")
         : prefs_.label(L"有新版本，查看更新 ", L"View update ") + available_update_;
-    const std::array<std::wstring, 4> captions{
+    const std::array<std::wstring, actions.size()> captions{
         version, dark ? prefs_.label(L"切换到浅色外观", L"Switch to light appearance")
                       : prefs_.label(L"切换到深色外观", L"Switch to dark appearance"),
         prefs_.label(L"在浏览器打开 WSnip 的 GitHub 主页", L"Open the WSnip project on GitHub"),
-        pinned_ ? prefs_.label(L"取消设置窗口置顶", L"Unpin settings") : prefs_.label(L"设置窗口置顶", L"Keep settings on top")};
+        pinned_ ? prefs_.label(L"取消设置窗口置顶", L"Unpin settings") : prefs_.label(L"设置窗口置顶", L"Keep settings on top"),
+        prefs_.label(L"最小化", L"Minimize"),
+        header_.maximized ? prefs_.label(L"还原", L"Restore") : prefs_.label(L"最大化", L"Maximize"),
+        prefs_.label(L"关闭", L"Close")};
     for (size_t i = 0; i < actions.size(); ++i) {
         const auto control = GetDlgItem(hwnd_, actions[i]);
         if (!control || captions[i] == header_.descriptions[i]) continue;
@@ -202,6 +236,12 @@ void Settings::refresh_header() {
 
 bool Settings::header_command(int id) {
     switch (id) {
+    case HeaderMinimizeId:
+        SendMessageW(hwnd_, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        return true;
+    case HeaderMaximizeId:
+        SendMessageW(hwnd_, WM_SYSCOMMAND, IsZoomed(hwnd_) ? SC_RESTORE : SC_MAXIMIZE, 0);
+        return true;
     case UpdateSettings:
         PostMessageW(host_, show_release_check, !available_update_.empty(), reinterpret_cast<LPARAM>(hwnd_));
         return true;
@@ -234,7 +274,7 @@ bool Settings::draw_header_button(const NMCUSTOMDRAW& draw, const UiTheme& theme
     if (id == HeaderPinId || id == HeaderThemeId) {
         const auto icon = id == HeaderThemeId ? (theme.dark ? UiGlyph::Sun : UiGlyph::Moon)
                         : pinned_ ? UiGlyph::PinFilled : UiGlyph::Pin;
-        return draw_tool_glyph_cd(draw, theme, dpi_, theme.canvas_bg, icon, id == HeaderPinId && pinned_, ui_painter_);
+        return draw_tool_glyph_cd(draw, theme, dpi_, theme.bar_bg, icon, id == HeaderPinId && pinned_, ui_painter_);
     }
     RECT area{};
     GetClientRect(control, &area);
@@ -248,8 +288,30 @@ bool Settings::draw_header_button(const NMCUSTOMDRAW& draw, const UiTheme& theme
     const bool focus = (draw.uItemState & CDIS_FOCUS) != 0 ||
         (GetFocus() == control && !(SendMessageW(control, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS));
     const bool update = brand && !available_update_.empty();
-    target->Clear(theme.canvas_bg);
+    target->Clear(theme.bar_bg);
     auto* brush = ui_painter_.brush(theme.ink_secondary);
+    if (id == HeaderMinimizeId || id == HeaderMaximizeId || id == CloseId) {
+        const auto bg = hot && id == CloseId ? color(0xffc42b1c) : hot ? theme.hover_fill : theme.bar_bg;
+        const auto tile = D2D1::RoundedRect(D2D1::RectF(scale, scale, 2 * cx - scale, 2 * cy - scale), 6 * scale, 6 * scale);
+        target->FillRoundedRectangle(tile, ui_painter_.brush(bg));
+        if (focus) target->DrawRoundedRectangle(tile, ui_painter_.brush(theme.accent), scale);
+        brush->SetColor(hot && id == CloseId ? color(0xffffffff) : hot ? theme.ink_primary : theme.ink_secondary);
+        const float r = 5 * scale, stroke = std::max(1.1f, scale);
+        if (id == CloseId) {
+            target->DrawLine({cx - r, cy - r}, {cx + r, cy + r}, brush, stroke);
+            target->DrawLine({cx - r, cy + r}, {cx + r, cy - r}, brush, stroke);
+        } else if (id == HeaderMinimizeId) {
+            target->DrawLine({cx - r, cy}, {cx + r, cy}, brush, stroke);
+        } else if (header_.maximized) {
+            target->DrawRectangle(D2D1::RectF(cx - r, cy - 2 * scale, cx + 2 * scale, cy + r), brush, stroke);
+            target->DrawLine({cx - 2 * scale, cy - r}, {cx + r, cy - r}, brush, stroke);
+            target->DrawLine({cx + r, cy - r}, {cx + r, cy + 2 * scale}, brush, stroke);
+        } else {
+            target->DrawRectangle(D2D1::RectF(cx - r, cy - r, cx + r, cy + r), brush, stroke);
+        }
+        ui_painter_.end();
+        return true;
+    }
     const auto background = D2D1::RoundedRect(D2D1::RectF(scale, scale, 2 * cx - scale, 2 * cy - scale),
                                               7 * scale, 7 * scale);
     if (hot) {
@@ -271,7 +333,7 @@ bool Settings::draw_header_button(const NMCUSTOMDRAW& draw, const UiTheme& theme
                       D2D1::RectF(x - 6 * scale, cy - 6 * scale, x + 6 * scale, cy + 6 * scale),
                       theme.accent, 1.4f * scale);
         const auto dot = D2D1::Point2F(pill.rect.right - scale, pill.rect.top + scale);
-        brush->SetColor(theme.canvas_bg);
+        brush->SetColor(theme.bar_bg);
         target->FillEllipse(D2D1::Ellipse(dot, 3.8f * scale, 3.8f * scale), brush);
         brush->SetColor(color(0xffff6b38));
         target->FillEllipse(D2D1::Ellipse(dot, 2.5f * scale, 2.5f * scale), brush);

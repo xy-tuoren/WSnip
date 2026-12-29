@@ -5,7 +5,36 @@
 namespace wsnip {
 
 constexpr bool line_tool(Tool tool) { return tool == Tool::Line || tool == Tool::Arrow; }
-constexpr bool mask_tool(Tool tool) { return tool == Tool::Mosaic || tool == Tool::Blur; }
+constexpr bool pixel_mask_tool(Tool tool) { return tool == Tool::Mosaic || tool == Tool::Blur; }
+constexpr bool mask_tool(Tool tool) { return pixel_mask_tool(tool) || tool == Tool::SolidRedaction; }
+
+// These are MSnip's stable captureTool values, independent of Windows' Tool
+// numbering and the menu order. Eraser (10) has no use on an empty canvas.
+inline constexpr int no_capture_tool = -1, last_capture_tool = -2;
+struct CaptureToolChoice {
+    int id;
+    Tool tool;
+};
+inline constexpr CaptureToolChoice capture_tool_choices[]{
+    {no_capture_tool, Tool::Select}, {last_capture_tool, Tool::Select},
+    {1, Tool::Rectangle}, {2, Tool::Ellipse}, {3, Tool::Arrow}, {4, Tool::Line},
+    {5, Tool::Pen}, {6, Tool::Highlight}, {7, Tool::Number}, {8, Tool::Mosaic},
+    {9, Tool::Blur}, {0, Tool::Text}, {11, Tool::Spotlight}, {12, Tool::SolidRedaction},
+};
+constexpr const CaptureToolChoice* capture_tool_choice(int id) {
+    for (const auto& choice : capture_tool_choices)
+        if (choice.id == id) return &choice;
+    return nullptr;
+}
+constexpr Tool resolve_capture_tool(int id, Tool last) {
+    if (id == last_capture_tool) {
+        for (const auto& choice : capture_tool_choices)
+            if (choice.tool == last) return last;
+        return Tool::Select;
+    }
+    const auto choice = capture_tool_choice(id);
+    return choice ? choice->tool : Tool::Select;
+}
 
 enum class StyleField { Color, Size, Capsule, Arrow, Shape, Dashed, Polyline };
 
@@ -25,6 +54,7 @@ struct AnnotationDefaults {
     AnnotationStyle stroke;
     int text_step{3};
     int mask_step{3};
+    uint32_t redaction_color{0xff000000};
     Tool last_tool{Tool::Select};
     Tool shape{Tool::Rectangle};
     Tool brush{Tool::Pen};
@@ -38,7 +68,7 @@ struct AnnotationDefaults {
 };
 
 // Older Windows releases allowed up to 24 for strokes. Text and masking use MSnip's 18 steps.
-constexpr int max_annotation_step(Tool tool) { return tool == Tool::Text || mask_tool(tool) ? 18 : 24; }
+constexpr int max_annotation_step(Tool tool) { return tool == Tool::Text || pixel_mask_tool(tool) ? 18 : 24; }
 constexpr int annotation_text_size(int step) { return 10 + 3 * step; }
 constexpr int annotation_block_size(int step) { return 4 + (step * 9 + 2) / 5; }
 

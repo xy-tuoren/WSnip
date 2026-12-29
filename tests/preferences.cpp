@@ -71,6 +71,8 @@ void file_round_trip() {
     source.ocr_auto_review = {0, 640, false, false};
     source.delay_seconds = 42;
     source.auto_snap_mode = AutoSnapMode::WindowsOnly;
+    source.capture_tool_id = 3;
+    source.annotations.redaction_color = 0xff123456u;
     source.show_tray_icon = false;
     source.has_seen_quick_tips = true;
     source.translate_window_position = TranslateWindowPosition::FixedPosition;
@@ -132,7 +134,7 @@ void file_round_trip() {
         !target.hotkeys_enabled && target.delay_seconds == 42 &&
         target.shelf_trigger == ShelfTrigger::Hover && target.canvas_keys == source.canvas_keys &&
         target.capture_history_limit == 80 && target.notification_tenths == 15 && target.ocr_auto_review == source.ocr_auto_review &&
-        target.auto_snap_mode == AutoSnapMode::WindowsOnly && !target.show_tray_icon &&
+        target.auto_snap_mode == AutoSnapMode::WindowsOnly && target.capture_tool_id == 3 && !target.show_tray_icon &&
         target.surface_style == SurfaceStyle::Glass && !target.has_seen_quick_tips &&
         target.annotations == source.annotations &&
         target.selection_actions == source.selection_actions && target.selection_search_engine == wsnip::SelectionSearchEngine::Google &&
@@ -155,10 +157,32 @@ void file_round_trip() {
     check(!device_json.empty() && decode_preferences(device_json, PreferencesScope::Local, device_restored) &&
           device_restored.has_seen_quick_tips && device_restored.preferred_speech_voice == L"Microsoft Huihui Desktop",
           "Local preferences round trip quick-tips onboarding state and preferred speech voice");
+    for (const auto& option : wsnip::capture_tool_choices) {
+        auto variant = source;
+        variant.capture_tool_id = option.id;
+        variant.annotations.select(wsnip::Tool::SolidRedaction);
+        const auto snapshot = encode_preferences(variant, PreferencesScope::Local);
+        check(snapshot.find("\"annotationLastTool\":") == snapshot.npos && snapshot.find("\"annotationMaskTool\":") == snapshot.npos,
+              "Keep extended IDs out of the fields validated by older releases");
+        check(decode_preferences(snapshot, PreferencesScope::Local, device_restored) &&
+              device_restored.capture_tool_id == option.id && device_restored.annotations == variant.annotations,
+              "Store the capture tool separately from the editor tool and its solid mask color");
+    }
+    for (const auto code : {10, 99, -4}) {
+        auto imported = plain;
+        constexpr std::string_view field = "\"captureTool\": ";
+        const auto pos = imported.find(field);
+        check(pos != imported.npos, "Find the saved capture tool code");
+        imported.replace(pos + field.size(), 1, std::to_string(code));
+        Preferences fallback;
+        check(decode_preferences(imported, PreferencesScope::Portable, fallback) &&
+              fallback.capture_tool_id == wsnip::no_capture_tool && fallback.annotations == source.annotations,
+              "A removed or unknown capture tool disables preselection without losing other preferences");
+    }
     constexpr std::string_view shelf_field = "  \"shelfTrigger\": 1,\n";
     auto legacy = plain;
     legacy.erase(legacy.find(shelf_field), shelf_field.size());
-    for (const auto* field : {"surfaceStyle", "autoSnapMode", "showTrayIcon", "translateWindowPosition",
+    for (const auto* field : {"surfaceStyle", "autoSnapMode", "captureTool", "redactionColor", "showTrayIcon", "translateWindowPosition",
                               "selectionActions", "selectionSearchEngine", "selectionBubblePosition", "selectionBubbleCompact", "shelfIncludesRecent", "recordingAudioTracks",
                               "watermarkMode", "watermarkSizeLevel", "watermarkOpacity", "watermarkDate", "captureRadiusPercent", "pinGlowPercent",
                               "captureHistoryLimit", "notificationTenths", "ocrAutoLines", "ocrAutoCharacters", "ocrAutoTable",
@@ -185,6 +209,7 @@ void file_round_trip() {
     check(decode_preferences(legacy, PreferencesScope::Portable, fresh) && fresh.capture_history_limit == CaptureHistory::capacity &&
         fresh.notification_tenths == default_notification_tenths && fresh.ocr_auto_review == wsnip::OcrAutoReview{} &&
         fresh.auto_snap_mode == AutoSnapMode::WindowsAndControls && fresh.show_tray_icon &&
+        fresh.capture_tool_id == wsnip::no_capture_tool && fresh.annotations.redaction_color == 0xff000000u &&
         fresh.surface_style == SurfaceStyle::Classic &&
         fresh.selection_actions == wsnip::default_selection_actions() && fresh.selection_search_engine == wsnip::SelectionSearchEngine::Bing &&
         fresh.selection_bubble_position == wsnip::SelectionBubblePosition::Above && !fresh.selection_bubble_compact &&

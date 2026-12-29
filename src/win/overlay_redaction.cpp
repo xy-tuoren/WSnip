@@ -20,6 +20,7 @@ void Overlay::start_redaction() {
     end_text(true);
     redaction_selection_ = selection_;
     redaction_tool_ = tools_.style_tool();
+    redaction_color_ = tools_.selected_color | 0xff000000u;
     redaction_size_ = mark_size(redaction_tool_, tools_.thickness);
     const auto language = prefs_.ocr_language;
     const auto window = hwnd_;
@@ -82,12 +83,15 @@ void Overlay::complete_redaction() {
     for (const auto box : result.boxes) {
         Mark mark;
         mark.tool = redaction_tool_;
+        if (redaction_tool_ == Tool::SolidRedaction) mark.color = redaction_color_;
         mark.from = {box.left, box.top};
         mark.to = {box.right, box.bottom};
         mark.size = redaction_size_;
         masks.push_back(std::move(mark));
     }
+    const auto count = document_.marks().size();
     document_.push_batch(std::move(masks));
+    if (regular_capture() && document_.marks().size() > count) remember_tool(redaction_tool_);
     annotation_changed();
     set_redaction_status(std::to_wstring(result.boxes.size()) + prefs_.label(L" 处已遮盖，请核对 · Ctrl+Z 撤销",
                                                                            L" masked. Review the result · Ctrl+Z to undo"));

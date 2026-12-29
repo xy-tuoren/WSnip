@@ -37,16 +37,17 @@ int parse_threshold(const wchar_t* input, int maximum, int previous, const wchar
 } // namespace
 
 void Settings::build_formula_settings(int top) {
-    label(L"默认公式引擎", L"Default formula engine", {36, top, 248, top + 26});
-    child(WC_COMBOBOXW, L"", {254, top + 1, 534, top + 186}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, DefaultFormulaEngine);
+    label(L"默认公式引擎", L"Default formula engine", {18, top + 8, -304, top + 36});
+    child(WC_COMBOBOXW, L"", {-292, top + 8, -16, top + 208}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, DefaultFormulaEngine);
     load_recognition_engines(OcrMode::Formula);
-    button(SimpleTexSettings, L"SimpleTex…", L"SimpleTex…", {544, top, 644, top + 26});
-    button(MathpixSettings, L"Mathpix…", L"Mathpix…", {650, top, 744, top + 26});
-    label(L"默认复制格式", L"Default LaTeX copy format", {36, top + 37, 248, top + 63});
+    label(L"公式识别服务", L"Formula services", {18, top + 52, -304, top + 80});
+    button(SimpleTexSettings, L"SimpleTex…", L"SimpleTex…", {-292, top + 52, -158, top + 80});
+    button(MathpixSettings, L"Mathpix…", L"Mathpix…", {-150, top + 52, -16, top + 80});
+    label(L"默认复制格式", L"Default LaTeX copy format", {18, top + 96, -322, top + 124});
     const auto formats = formula_wrap_labels(prefs_);
-    choice(FormulaWrapId, {254, top + 38, 540, top + 188}, {formats[0], formats[1], formats[2], formats[3]},
+    choice(FormulaWrapId, {-310, top + 96, -140, top + 286}, {formats[0], formats[1], formats[2], formats[3]},
            static_cast<int>(prefs_.formula_wrap));
-    button(TestFormula, L"测试公式", L"Test formula", {552, top + 37, 744, top + 63});
+    button(TestFormula, L"测试公式", L"Test formula", {-132, top + 96, -16, top + 124});
 }
 
 void Settings::load_recognition_engines(OcrMode mode) {
@@ -111,11 +112,9 @@ bool Settings::recognition_option_command(int id, int notice, HWND control) {
 void Settings::build_ocr_rules(int top) {
     const auto& policy = prefs_.ocr_auto_review;
     const auto unlimited = prefs_.label(L"不限", L"Unlimited");
-    const auto threshold = [&](int id, const wchar_t* zh, const wchar_t* en, int label_left, int combo_left, int combo_right,
-                               int value, const auto& presets) {
-        label(zh, en, {label_left, top, combo_left - 4, top + 26});
-        const auto combo = child(WC_COMBOBOXW, L"", {combo_left, top + 1, combo_right, top + 151},
-                                 CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, id);
+    const auto threshold = [&](int id, const wchar_t* zh, const wchar_t* en, int y, int value, const auto& presets) {
+        label(zh, en, {18, y + 8, -192, y + 36});
+        const auto combo = child(WC_COMBOBOXW, L"", {-176, y + 8, -16, y + 190}, CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, id);
         SendMessageW(combo, CB_LIMITTEXT, 16, 0);
         for (const int preset : presets) {
             const auto text = preset ? std::to_wstring(preset) : std::wstring(unlimited);
@@ -123,11 +122,11 @@ void Settings::build_ocr_rules(int top) {
         }
         show_threshold(combo, value, unlimited);
     };
-    threshold(OcrAutoLineLimit, L"超过此行数打开双栏", L"Review above (lines)", 36, 216, 360, policy.max_silent_lines, line_presets);
-    threshold(OcrAutoCharacterLimit, L"超过此字数打开双栏", L"Review above (characters)", 384, 598, 744, policy.max_silent_characters, character_presets);
-    check(OcrAutoTable, L"识别到表格时打开双栏", L"Open review for tables", {36, top + 34, 360, top + 60}, policy.open_on_table);
+    threshold(OcrAutoLineLimit, L"超过此行数打开双栏", L"Review above (lines)", top, policy.max_silent_lines, line_presets);
+    threshold(OcrAutoCharacterLimit, L"超过此字数打开双栏", L"Review above (characters)", top + 44, policy.max_silent_characters, character_presets);
+    check(OcrAutoTable, L"识别到表格时打开双栏", L"Open review for tables", {18, top + 94, -16, top + 126}, policy.open_on_table);
     check(OcrAutoLargeRegion, L"大区域或长截图直接打开双栏", L"Open review for large or scrolling captures",
-          {384, top + 34, 744, top + 60}, policy.open_on_large_region);
+          {18, top + 138, -16, top + 170}, policy.open_on_large_region);
 }
 
 bool Settings::commit_ocr_limit(HWND control, bool choosing_preset) {

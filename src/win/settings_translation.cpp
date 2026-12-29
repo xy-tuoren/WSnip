@@ -19,14 +19,31 @@
 
 namespace wsnip::win {
 namespace {
+constexpr auto deepl_api = L"https://api-free.deepl.com/v2/translate";
+constexpr auto azure_api = L"https://api.cognitive.microsofttranslator.com/translate";
+struct ServiceTemplate {
+    const wchar_t* zh;
+    const wchar_t* en;
+    TranslationProtocol protocol;
+    const wchar_t* endpoint{L""};
+};
+constexpr ServiceTemplate templates[]{
+    {L"离线翻译", L"Offline translation", TranslationProtocol::Offline},
+    {L"Google 翻译", L"Google Translate", TranslationProtocol::GoogleDirect},
+    {L"腾讯云翻译", L"Tencent Cloud", TranslationProtocol::Tencent},
+    {L"百度翻译", L"Baidu Translate", TranslationProtocol::Baidu},
+    {L"微软翻译", L"Azure Translator", TranslationProtocol::Microsoft, azure_api},
+    {L"DeepL", L"DeepL", TranslationProtocol::DeepL, deepl_api},
+};
+static_assert(std::size(templates) == ServiceTemplateLast - ServiceTemplateFirst + 1);
+
 bool same_model_endpoint(const TranslationProfile& a, const TranslationProfile& b) {
     return a.protocol == b.protocol && a.endpoint == b.endpoint;
 }
 
 void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationProtocol protocol) {
     constexpr std::array hints{L"https://…/v1/chat/completions", L"https://…/v1/responses", L"https://…/v1/messages",
-                               L"https://generativelanguage.googleapis.com/v1beta", L"https://api-free.deepl.com/v2/translate",
-                               L"https://api.cognitive.microsofttranslator.com/translate", L"",
+                               L"https://generativelanguage.googleapis.com/v1beta", deepl_api, azure_api, L"",
                                L"https://fanyi-api.baidu.com/api/trans/vip/translate", L"https://openapi.youdao.com/v2/api",
                                L"https://tmt.tencentcloudapi.com/", caiyun_translation_endpoint, niutrans_translation_endpoint,
                                L"https://…/translate", google_direct_endpoint, L"https://…/translate"};
@@ -39,20 +56,20 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
     const bool google = protocol == TranslationProtocol::GoogleDirect;
     const bool deeplx = protocol == TranslationProtocol::DeepLX;
     const auto label = protocol == TranslationProtocol::Gemini ? prefs.label(L"API 基础地址", L"API base URL")
-        : (app_id || caiyun || niutrans || google) ? prefs.label(L"接口地址（可选）", L"Endpoint URL (optional)")
-        : prefs.label(L"完整接口地址", L"Full endpoint URL");
+        : (app_id || caiyun || niutrans || google) ? prefs.label(L"可选接口地址", L"Optional URL")
+        : prefs.label(L"接口地址", L"Endpoint");
     SetDlgItemTextW(settings, TranslationEndpointLabel, label);
     SetDlgItemTextW(settings, TranslationAppIdLabel, tencent ? L"SecretId" : prefs.label(L"应用 ID", L"App ID"));
     const auto key_label = tencent ? L"SecretKey" : app_id ? prefs.label(L"应用密钥", L"App secret")
-        : caiyun ? prefs.label(L"访问令牌（Token）", L"Access token")
-        : niutrans ? prefs.label(L"API 密钥", L"API key") : webhook ? prefs.label(L"令牌或 JSON 请求头", L"Token or JSON headers")
-        : deeplx ? prefs.label(L"Bearer 令牌（可选）", L"Bearer token (optional)")
-        : prefs.label(L"API Key（如需）", L"API key (if required)");
+        : caiyun ? prefs.label(L"访问令牌", L"Access token")
+        : niutrans ? prefs.label(L"API 密钥", L"API key") : webhook ? prefs.label(L"令牌或请求头", L"Token/headers")
+        : deeplx ? prefs.label(L"Bearer 令牌", L"Bearer token")
+        : prefs.label(L"API 密钥", L"API key");
     SetDlgItemTextW(settings, TranslationKeyLabel, key_label);
-    SetDlgItemTextW(settings, ClearTranslationKey, webhook ? prefs.label(L"清除已存凭据", L"Clear credentials")
-                                                         : prefs.label(L"清除已存密钥", L"Clear saved key"));
+    SetDlgItemTextW(settings, ClearTranslationKey, webhook ? prefs.label(L"清除已存凭据", L"Clear saved")
+                                                         : prefs.label(L"清除已存密钥", L"Clear key"));
     SendDlgItemMessageW(settings, TranslationKey, EM_SETCUEBANNER, FALSE,
-        reinterpret_cast<LPARAM>(prefs.label(L"留空保留该接口的凭据", L"Leave blank to keep saved credentials")));
+        reinterpret_cast<LPARAM>(prefs.label(L"留空保留该接口的凭据", L"Blank keeps key")));
     SendDlgItemMessageW(settings, TranslationEndpoint, EM_SETCUEBANNER, FALSE,
                         reinterpret_cast<LPARAM>(hints[static_cast<size_t>(protocol)]));
     const bool azure = protocol == TranslationProtocol::Microsoft;
@@ -143,25 +160,30 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     const bool saved_service = selected_service_ < profiles.entries.size();
     const auto& profile = service.connection;
 
+    page_height_ = 528;
+    column_ = Column::Services;
     // Hidden compatibility selector kept synchronized with the left service list for automated/accessibility consumers.
-    const auto selector = child(WC_COMBOBOXW, L"", {24, 112, 36, 130}, CBS_DROPDOWNLIST | WS_VSCROLL, TranslationServiceId);
+    const auto selector = child(WC_COMBOBOXW, L"", {8, 20, 20, 40}, CBS_DROPDOWNLIST | WS_VSCROLL, TranslationServiceId);
     ShowWindow(selector, SW_HIDE);
 
-    // Left sidebar card (x=18..238, y=102..492): MSnip-style service list + order/add/remove controls.
-    button(MoveTranslationServiceUp, L"↑", L"↑", {170, 110, 198, 136});
-    button(MoveTranslationServiceDown, L"↓", L"↓", {202, 110, 230, 136});
-    const auto list = child(L"LISTBOX", L"", {24, 144, 232, 446},
+    // Reordering and fallback selection stay in the service column.
+    button(MoveTranslationServiceUp, L"↑", L"↑", {-74, 23, -46, 51});
+    button(MoveTranslationServiceDown, L"↓", L"↓", {-40, 23, -12, 51});
+    const auto count = profiles.entries.size() + (saved_service ? 0 : 1);
+    // Presets occupy unused list space. They are actions, never entries in the
+    // saved-service, default or fallback selectors.
+    const int room = 298 - static_cast<int>(count) * 44;
+    const int presets = saved_service ? std::clamp((room - 32) / 36, 0, static_cast<int>(std::size(templates))) : 0;
+    const int list_bottom = presets ? 362 - presets * 36 - 32 : 362;
+    const auto list = child(L"LISTBOX", L"", {6, 64, -6, list_bottom},
                             LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP,
                             TranslationServiceListId);
-    if (list) {
-        SendMessageW(list, LB_SETITEMHEIGHT, 0, units(44));
-        apply_dark_scrollbars(list, prefs_.appearance, prefs_.surface_style);
-    }
+    if (list) SendMessageW(list, LB_SETITEMHEIGHT, 0, units(44));
     // The selection denotes the item being edited. Only the stored default can be in use.
-    const auto count = profiles.entries.size() + (saved_service ? 0 : 1);
     service_rows_.reserve(count);
     for (size_t i = 0; i < count; ++i) {
-        const auto& row = service_rows_.emplace_back(describe_service(i));
+        auto& row = service_rows_.emplace_back(describe_service(i));
+        if (!saved_service && i == selected_service_ && !service.name.empty()) row.title = service.name;
         auto name = row.title;
         if (i == profiles.primary) name += prefs_.label(L"（默认）", L" (default)");
         SendMessageW(selector, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
@@ -173,8 +195,16 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     }
     SendMessageW(selector, CB_SETCURSEL, static_cast<WPARAM>(selected_service_), 0);
     if (list) SendMessageW(list, LB_SETCURSEL, static_cast<WPARAM>(selected_service_), 0);
-    button(AddTranslationService, L"新增", L"Add", {26, 456, 124, 482});
-    button(RemoveTranslationService, L"移除", L"Remove", {132, 456, 230, 482});
+    if (presets) {
+        child(WC_STATICW, prefs_.label(L"快速添加", L"Quick setup"), {14, list_bottom, -12, list_bottom + 32},
+              SS_CENTERIMAGE | SS_NOPREFIX, FormDetailId);
+        for (int i = 0; i < presets; ++i) {
+            const int y = list_bottom + 32 + i * 36;
+            button(ServiceTemplateFirst + i, templates[i].zh, templates[i].en, {8, y + 1, -8, y + 35});
+        }
+    }
+    button(AddTranslationService, L"新增", L"Add", {0, 480, -84, 512});
+    button(RemoveTranslationService, L"移除", L"Remove", {-76, 480, -1, 512});
     EnableWindow(GetDlgItem(hwnd_, MoveTranslationServiceUp), saved_service && selected_service_ > 0);
     EnableWindow(GetDlgItem(hwnd_, MoveTranslationServiceDown), saved_service && selected_service_ + 1 < profiles.entries.size());
     EnableWindow(GetDlgItem(hwnd_, AddTranslationService), saved_service && profiles.entries.size() < translation_service_limit);
@@ -188,17 +218,23 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
             acc->SetHwndPropStr(dn, msaa::client_id, CHILDID_SELF, msaa::name, prefs_.label(L"下移服务", L"Move service down"));
     }
 
-    // Right detail card (x=248..762, y=102..492).
-    label(L"服务名称", L"Service name", {264, 114, 402, 140});
-    const auto name_edit = child(L"EDIT", service.name.c_str(), {406, 115, 622, 140}, WS_TABSTOP | ES_AUTOHSCROLL,
+    column_ = Column::Details;
+    const auto& current = service_rows_.at(selected_service_);
+    const auto heading = child(WC_STATICW, current.title.c_str(), {18, 20, -142, 47},
+                               SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS);
+    SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(label_font_), FALSE);
+    const auto subtitle = current.detail + L"  ·  " + current.state;
+    child(WC_STATICW, subtitle.c_str(), {18, 49, -142, 70}, SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, FormDetailId);
+    label(L"服务名称", L"Service name", {16, 88, 110, 116});
+    const auto name_edit = child(L"EDIT", service.name.c_str(), {116, 88, -16, 116}, WS_TABSTOP | ES_AUTOHSCROLL,
         TranslationName, WS_EX_CLIENTEDGE);
     SendMessageW(name_edit, EM_SETLIMITTEXT, translation_name_limit, 0);
     SendMessageW(name_edit, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(prefs_.label(L"为服务命名", L"Name this service")));
-    button(DefaultTranslationService, L"设为默认", L"Set as default", {630, 114, 746, 140});
+    button(DefaultTranslationService, L"设为默认", L"Set as default", {-134, 31, -16, 61});
     EnableWindow(GetDlgItem(hwnd_, DefaultTranslationService), saved_service && selected_service_ != profiles.primary);
 
-    label(L"翻译协议", L"Translation protocol", {264, 154, 402, 180});
-    choice(TranslationProtocolId, {406, 155, 746, 286},
+    label(L"接口格式", L"API format", {16, 128, 110, 156});
+    choice(TranslationProtocolId, {116, 128, -16, 362},
            {L"OpenAI Chat Completions", L"OpenAI Responses", L"Anthropic Messages", L"Google Gemini", L"DeepL", L"Azure Translator",
             prefs_.label(L"离线翻译", L"Offline translation"), prefs_.label(L"百度翻译", L"Baidu Translate"),
             prefs_.label(L"有道批量翻译", L"Youdao Batch Translation"), prefs_.label(L"腾讯云机器翻译 TMT", L"Tencent Cloud TMT"),
@@ -207,71 +243,72 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
             prefs_.label(L"Google 翻译（网页直连）", L"Google Translate (web)"),
             prefs_.label(L"DeepLX（自建服务）", L"DeepLX (self-hosted)")},
            static_cast<int>(profile.protocol));
-    check(TranslationEnabled, L"启用此服务", L"Enable this service", {264, 188, 476, 214}, profile.enabled);
-    button(LlmPresetMenu, L"常用预设…", L"Presets…", {486, 188, 610, 214});
-    button(OpenProviderConsole, L"获取 API Key", L"Get API key", {618, 188, 746, 214});
+    check(TranslationEnabled, L"启用此服务", L"Enabled", {16, 166, -224, 198}, profile.enabled);
+    button(LlmPresetMenu, L"常用预设…", L"Presets…", {-216, 168, -124, 196});
+    button(OpenProviderConsole, L"获取 API Key", L"Get API key", {-116, 168, -16, 196});
 
-    child(L"STATIC", L"", {264, 230, 402, 256}, SS_CENTERIMAGE, TranslationEndpointLabel);
-    const auto url = child(L"EDIT", profile.endpoint.c_str(), {406, 231, 746, 256}, WS_TABSTOP | ES_AUTOHSCROLL,
+    child(L"STATIC", L"", {16, 208, 110, 236}, SS_CENTERIMAGE, TranslationEndpointLabel);
+    const auto url = child(L"EDIT", profile.endpoint.c_str(), {116, 208, -16, 236}, WS_TABSTOP | ES_AUTOHSCROLL,
         TranslationEndpoint, WS_EX_CLIENTEDGE);
     SendMessageW(url, EM_SETLIMITTEXT, translation_endpoint_limit, 0);
     refresh_provider_console_button();
-    child(L"STATIC", prefs_.label(L"模型名称", L"Model"), {264, 266, 402, 292}, SS_CENTERIMAGE, TranslationModelLabel);
-    const auto model_edit = child(L"EDIT", profile.model.c_str(), {406, 267, 514, 292}, WS_TABSTOP | ES_AUTOHSCROLL,
+    child(L"STATIC", prefs_.label(L"模型名称", L"Model"), {16, 248, 110, 276}, SS_CENTERIMAGE, TranslationModelLabel);
+    const auto model_edit = child(L"EDIT", profile.model.c_str(), {116, 248, -172, 276}, WS_TABSTOP | ES_AUTOHSCROLL,
         TranslationModel, WS_EX_CLIENTEDGE);
     SendMessageW(model_edit, EM_SETLIMITTEXT, translation_model_limit, 0);
-    button(FetchTranslationModels, L"拉取模型", L"Fetch models", {520, 266, 622, 292});
-    button(PickTranslationModel, L"选择模型…", L"Choose model…", {626, 266, 746, 292});
-    child(L"STATIC", prefs_.label(L"Azure 区域（可选）", L"Azure region (optional)"), {264, 266, 402, 292}, SS_CENTERIMAGE, TranslationRegionLabel);
+    button(FetchTranslationModels, L"拉取", L"Fetch", {-164, 248, -96, 276});
+    button(PickTranslationModel, L"选择…", L"Pick…", {-88, 248, -16, 276});
+    child(L"STATIC", prefs_.label(L"Azure 区域", L"Azure region"), {16, 248, 110, 276}, SS_CENTERIMAGE, TranslationRegionLabel);
     const auto region = child(L"EDIT", profile.protocol == TranslationProtocol::Microsoft ? profile.region.c_str() : L"",
-        {406, 267, 746, 292}, WS_TABSTOP | ES_AUTOHSCROLL,
+        {116, 248, -16, 276}, WS_TABSTOP | ES_AUTOHSCROLL,
         TranslationRegion, WS_EX_CLIENTEDGE);
     SendMessageW(region, EM_SETLIMITTEXT, translation_region_limit, 0);
     SendMessageW(region, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"eastus"));
-    child(L"STATIC", prefs_.label(L"应用 ID", L"App ID"), {264, 266, 402, 292}, SS_CENTERIMAGE, TranslationAppIdLabel);
-    const auto app_id = child(L"EDIT", profile.app_id.c_str(), {406, 267, 560, 292}, WS_TABSTOP | ES_AUTOHSCROLL,
+    child(L"STATIC", prefs_.label(L"应用 ID", L"App ID"), {16, 248, 110, 276}, SS_CENTERIMAGE, TranslationAppIdLabel);
+    const auto app_id = child(L"EDIT", profile.app_id.c_str(), {116, 248, -180, 276}, WS_TABSTOP | ES_AUTOHSCROLL,
         TranslationAppId, WS_EX_CLIENTEDGE);
     SendMessageW(app_id, EM_SETLIMITTEXT, translation_app_id_limit, 0);
-    child(L"STATIC", prefs_.label(L"地域", L"Region"), {568, 266, 622, 292}, SS_CENTERIMAGE, TranslationTmtRegionLabel);
+    child(L"STATIC", prefs_.label(L"地域", L"Region"), {-172, 248, -122, 276}, SS_CENTERIMAGE, TranslationTmtRegionLabel);
     const auto tmt_region = child(L"EDIT", profile.protocol == TranslationProtocol::Tencent ? profile.region.c_str() : L"",
-        {626, 267, 746, 292}, WS_TABSTOP | ES_AUTOHSCROLL, TranslationTmtRegion, WS_EX_CLIENTEDGE);
+        {-118, 248, -16, 276}, WS_TABSTOP | ES_AUTOHSCROLL, TranslationTmtRegion, WS_EX_CLIENTEDGE);
     SendMessageW(tmt_region, EM_SETLIMITTEXT, translation_region_limit, 0);
     SendMessageW(tmt_region, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"ap-guangzhou"));
-    child(L"STATIC", prefs_.label(L"JSON 请求模板", L"JSON request template"), {264, 266, 402, 292}, SS_CENTERIMAGE, WebhookBodyLabel);
-    const auto body = child(L"EDIT", profile.webhook_body.c_str(), {406, 267, 746, 292}, WS_TABSTOP | ES_AUTOHSCROLL,
+    child(L"STATIC", prefs_.label(L"JSON 模板", L"JSON template"), {16, 248, 110, 276}, SS_CENTERIMAGE, WebhookBodyLabel);
+    const auto body = child(L"EDIT", profile.webhook_body.c_str(), {116, 248, -16, 276}, WS_TABSTOP | ES_AUTOHSCROLL,
         WebhookBody, WS_EX_CLIENTEDGE);
     SendMessageW(body, EM_SETLIMITTEXT, webhook_body_limit, 0);
     SendMessageW(body, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(webhook_default_body));
-    child(L"STATIC", prefs_.label(L"API Key（如需）", L"API key (if required)"),
-          {264, 302, 402, 328}, SS_CENTERIMAGE, TranslationKeyLabel);
-    const auto key_edit = child(L"EDIT", key, {406, 303, 610, 328}, WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+    child(L"STATIC", prefs_.label(L"API 密钥", L"API key"),
+          {16, 288, 110, 316}, SS_CENTERIMAGE, TranslationKeyLabel);
+    const auto key_edit = child(L"EDIT", key, {116, 288, -124, 316}, WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
         TranslationKey, WS_EX_CLIENTEDGE);
     SendMessageW(key_edit, EM_SETLIMITTEXT, translation_key_limit, 0);
-    button(ClearTranslationKey, L"清除已存密钥", L"Clear saved key", {618, 302, 746, 328});
+    button(ClearTranslationKey, L"清除已存密钥", L"Clear key", {-116, 288, -16, 316});
     EnableWindow(GetDlgItem(hwnd_, ClearTranslationKey), saved_service);
     child(L"STATIC", prefs_.label(L"支持简体中文、英语、日语和韩语。将离线组件解压到 WSnip 程序旁，再安装所需语言包。",
           L"Supports English, Simplified Chinese, Japanese, and Korean. Extract the component beside WSnip and install the language packs you need."),
-          {264, 230, 746, 304}, SS_LEFT, OfflineSetupHint);
-    child(L"STATIC", L"", {264, 338, 746, 364}, SS_CENTERIMAGE, TranslationPrivacy);
-    child(L"STATIC", prefs_.label(L"响应路径（可选）", L"Response path (optional)"), {264, 338, 402, 364}, SS_CENTERIMAGE, WebhookPathLabel);
-    const auto path = child(L"EDIT", profile.webhook_path.c_str(), {406, 339, 746, 364}, WS_TABSTOP | ES_AUTOHSCROLL,
+          {16, 208, -16, 310}, SS_LEFT, OfflineSetupHint);
+    child(L"STATIC", L"", {16, 328, -16, 374}, SS_CENTERIMAGE, TranslationPrivacy);
+    child(L"STATIC", prefs_.label(L"响应路径", L"Response path"), {16, 328, 110, 356}, SS_CENTERIMAGE, WebhookPathLabel);
+    const auto path = child(L"EDIT", profile.webhook_path.c_str(), {116, 328, -16, 356}, WS_TABSTOP | ES_AUTOHSCROLL,
         WebhookPath, WS_EX_CLIENTEDGE);
     SendMessageW(path, EM_SETLIMITTEXT, webhook_path_limit, 0);
     SendMessageW(path, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"data.*.text"));
     child(L"STATIC", prefs_.label(L"翻译时会发送原文。{{texts}} 将每段作为数组元素提交。",
         L"Translation sends source text. {{texts}} submits the blocks as a JSON array."),
-        {264, 424, 746, 476}, SS_CENTERIMAGE, WebhookPrivacy);
+        {16, 376, -16, 444}, SS_LEFT | SS_NOPREFIX, WebhookPrivacy);
     set_protocol_fields(hwnd_, prefs_, profile.protocol);
-    button(TestTranslation, L"测试连接", L"Test connection", {446, 388, 592, 416});
-    button(SaveTranslation, L"保存服务", L"Save service", {600, 388, 746, 416});
-    child(L"STATIC", L"", {264, 424, 746, 476}, SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX, TranslationStatus);
+    button(TestTranslation, L"测试连接", L"Test connection", {16, 467, 166, 497});
+    button(SaveTranslation, L"保存服务", L"Save service", {-154, 467, -16, 497});
+    child(L"STATIC", L"", {16, 376, -16, 444}, SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX, TranslationStatus);
 
-    // Bottom backup card (x=18..762, y=502..548).
-    label(L"备用翻译服务", L"Backup translation service", {36, 512, 222, 538});
-    const auto backup = child(WC_COMBOBOXW, L"", {226, 513, 512, 700}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+    column_ = Column::Services;
+    label(L"备用翻译服务", L"Backup service", {14, 376, -12, 400});
+    const auto backup = child(WC_COMBOBOXW, L"", {12, 402, -12, 582}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
                               TranslationBackupId);
     populate_backup_choice(backup, prefs_);
-    label(L"首选服务失败时接收原文", L"Receives source on failure", {522, 512, 746, 538});
+    child(WC_STATICW, prefs_.label(L"首选服务失败时接收原文", L"Receives source on failure"),
+          {14, 434, -10, 462}, SS_CENTERIMAGE | SS_ENDELLIPSIS, FormDetailId);
     if (saved_service) {
         const auto& saved = profiles.entries[selected_service_].connection;
         if (!saved_models_.matches(saved)) saved_models_ = {saved, read_cached_translation_models(saved)};
@@ -346,7 +383,7 @@ void Settings::translation_command(int id) {
         translation_status(L"已更新翻译服务顺序。", L"Translation service order updated.");
         return;
     }
-    if (id == AddTranslationService) {
+    if (id == AddTranslationService || service_template_button(id)) {
         if (!existing || count >= translation_service_limit) return;
         if (FAILED(CoCreateGuid(&translation_draft_scope_))) {
             translation_status(L"无法新增翻译服务。", L"Couldn't add the translation service.");
@@ -354,7 +391,14 @@ void Settings::translation_command(int id) {
         }
         selected_service_ = count;
         clear_key_edit(hwnd_);
-        build(false);
+        NamedTranslationProfile draft;
+        if (service_template_button(id)) {
+            const auto& preset = templates[id - ServiceTemplateFirst];
+            draft.name = prefs_.label(preset.zh, preset.en);
+            draft.connection.protocol = preset.protocol;
+            draft.connection.endpoint = preset.endpoint;
+        }
+        build(false, &draft);
         SetFocus(GetDlgItem(hwnd_, TranslationName));
         return;
     }
@@ -841,6 +885,7 @@ bool Settings::model_settings_command(int id, int notice) {
     }
     if (id == TranslationBackupId && notice == CBN_SELCHANGE) { translation_command(id); return true; }
     if (notice != BN_CLICKED) return false;
+    if (service_template_button(id)) { translation_command(id); return true; }
     switch (id) {
     case TestTranslation:
         if (pending_test_) {

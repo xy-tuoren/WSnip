@@ -60,42 +60,66 @@ ShortcutCaption shortcut_caption(const Preferences& prefs, const HotkeyRegistrat
 }
 } // namespace
 
+void Settings::build_shortcut_strip() {
+    const auto first = prefs_.label(L"全局热键", L"Global") + std::wstring(L" (") + std::to_wstring(default_hotkeys.size()) + L")";
+    const auto second = prefs_.label(L"截图内按键", L"In capture") + std::wstring(L" (") + std::to_wstring(default_canvas_keys.size()) + L")";
+    const auto option = [&](int left, int right, const std::wstring& name, bool selected) {
+        const auto field = child(WC_BUTTONW, name.c_str(), {left, 24, right, 56}, BS_RADIOBUTTON | BS_PUSHLIKE | WS_TABSTOP,
+                                 selected ? CurrentShortcutPage : SwitchShortcutPage);
+        SendMessageW(field, BM_SETCHECK, selected ? BST_CHECKED : BST_UNCHECKED, 0);
+    };
+    option(18, 119, first, !canvas_shortcuts_page_);
+    option(119, 233, second, canvas_shortcuts_page_);
+}
+
+void Settings::shortcut_section(const wchar_t* zh, const wchar_t* en, int top, int count, int stride) {
+    sections_.push_back({prefs_.label(zh, en), top, top + stride * count, stride});
+    page_height_ = sections_.back().bottom + 30;
+}
+
 void Settings::build_shortcuts() {
+    build_shortcut_strip();
     if (canvas_shortcuts_page_) {
         build_canvas_shortcuts();
         return;
     }
-    label(L"快捷键预设", L"Shortcut preset", {36, 112, 144, 138});
-    choice(ShortcutPresetChoice, {148, 113, 358, 265}, {
+    choice(ShortcutPresetChoice, {243, 26, -188, 198}, {
         prefs_.label(L"自定义", L"Custom"), prefs_.label(L"Ctrl+Alt（默认）", L"Ctrl+Alt (default)"),
         prefs_.label(L"Alt + 字母", L"Alt + letters"), prefs_.label(L"Ctrl + 数字", L"Ctrl + digits"), L"F1–F10"}, 0);
-    button(ApplyShortcutPreset, L"应用预设", L"Apply preset", {368, 112, 476, 138});
-    button(ResetId, L"恢复默认", L"Reset defaults", {486, 112, 600, 138});
-    button(ShortcutAudit, L"冲突体检…", L"Check conflicts…", {610, 112, 744, 138});
-
-    const auto row = [&](Shortcut action, int left, int top) {
-        const auto index = static_cast<size_t>(action);
-        child(L"STATIC", shortcut_name(prefs_, index), {left, top, left + 174, top + 26}, SS_CENTERIMAGE);
-        const auto control = child(HOTKEY_CLASSW, L"", {left + 178, top, left + 338, top + 26}, WS_TABSTOP,
-            ShortcutFirst + static_cast<int>(index));
-        if (control) SetWindowSubclass(control, shortcut_input, 1, reinterpret_cast<DWORD_PTR>(this));
-    };
-    constexpr int left = 36, right = 406;
-    label(L"截图与录屏", L"Capture and recording", {left, 172, left + 338, 196});
-    label(L"识别与翻译", L"Recognition and translation", {right, 172, right + 338, 196});
-    constexpr std::array capture{Shortcut::Region, Shortcut::Fullscreen, Shortcut::Scroll, Shortcut::Delay,
-        Shortcut::LastRegion, Shortcut::Recording};
+    SendDlgItemMessageW(hwnd_, ShortcutPresetChoice, CB_SETDROPPEDWIDTH, units(200), 0);
+    button(ApplyShortcutPreset, L"应用", L"Apply", {-180, 26, -118, 54});
+    button(ResetId, L"恢复默认", L"Reset", {-110, 26, -16, 54});
+    check(GlobalShortcutsEnabled, L"启用全局热键", L"Enable global shortcuts", {18, 82, -16, 114}, prefs_.hotkeys_enabled);
+    child(WC_STATICW, shortcut_instructions(prefs_), {18, 131, -168, 169}, SS_LEFT | SS_NOPREFIX, ShortcutHelpId);
+    button(ShortcutAudit, L"冲突体检…", L"Check conflicts…", {-158, 132, -16, 162});
+    constexpr std::array capture{Shortcut::Region, Shortcut::Fullscreen, Shortcut::Scroll, Shortcut::Delay, Shortcut::LastRegion, Shortcut::Recording};
     constexpr std::array recognize{Shortcut::Ocr, Shortcut::ScreenshotTranslation, Shortcut::Translation,
-        Shortcut::TranslateReplace, Shortcut::Formula};
-    for (int i = 0; i < static_cast<int>(capture.size()); ++i) row(capture[i], left, 202 + 32 * i);
-    check(GlobalShortcutsEnabled, L"启用全局快捷键", L"Enable global shortcuts", {left, 412, left + 338, 438}, prefs_.hotkeys_enabled);
-    for (int i = 0; i < static_cast<int>(recognize.size()); ++i) row(recognize[i], right, 202 + 32 * i);
-    label(L"贴图与整理", L"Pins and organization", {right, 376, right + 338, 400});
-    row(Shortcut::Pin, right, 406);
-    row(Shortcut::TogglePins, right, 438);
-    row(Shortcut::Shelf, right, 470);
-    button(SwitchShortcutPage, L"截图内按键…", L"Screenshot canvas keys…", {left, 448, left + 250, 476});
-    child(L"STATIC", shortcut_instructions(prefs_), {36, 512, 744, 538}, SS_CENTERIMAGE | SS_NOPREFIX, ShortcutHelpId);
+                                   Shortcut::TranslateReplace, Shortcut::Formula};
+    constexpr std::array pin{Shortcut::Pin, Shortcut::TogglePins, Shortcut::Shelf};
+    int y = 204;
+    const auto group = [&](const wchar_t* zh, const wchar_t* en, const auto& items) {
+        shortcut_section(zh, en, y, static_cast<int>(items.size()), 38);
+        for (const auto action : items) {
+            const auto index = static_cast<size_t>(action);
+            child(WC_STATICW, shortcut_name(prefs_, index), {56, y + 5, -206, y + 33}, SS_CENTERIMAGE);
+            const auto control = child(HOTKEY_CLASSW, L"", {-192, y + 4, -16, y + 34}, WS_TABSTOP, ShortcutFirst + static_cast<int>(index));
+            if (control) {
+                // The hotkey class adds a client edge on creation. The keycap
+                // already has its own focus border in both themes.
+                const auto style = GetWindowLongPtrW(control, GWL_EXSTYLE);
+                if (style & WS_EX_CLIENTEDGE) {
+                    SetWindowLongPtrW(control, GWL_EXSTYLE, style & ~WS_EX_CLIENTEDGE);
+                    SetWindowPos(control, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
+                }
+                SetWindowSubclass(control, shortcut_input, 1, reinterpret_cast<DWORD_PTR>(this));
+            }
+            y += 38;
+        }
+        y += 32;
+    };
+    group(L"截图与录屏", L"Capture and recording", capture);
+    group(L"识别与翻译", L"Recognition and translation", recognize);
+    group(L"贴图与整理", L"Pins and organization", pin);
     refresh_shortcuts();
 }
 
@@ -104,7 +128,7 @@ void Settings::draw_shortcut(HWND control, HDC dc) const {
     const auto index = static_cast<size_t>(GetDlgCtrlID(control) - ShortcutFirst);
     const auto pending = control == pending_shortcut_field_ ? pending_shortcut_ : std::nullopt;
     auto [text, conflict] = shortcut_caption(prefs_, shortcut_registrations_, index, pending);
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const auto& theme = colors_;
     RECT r{};
     GetClientRect(control, &r);
     const bool focused = GetFocus() == control;
@@ -123,11 +147,10 @@ void Settings::draw_shortcut(HWND control, HDC dc) const {
         const auto pill = D2D1::RoundedRect(D2D1::RectF(scale, scale, r.right - scale, r.bottom - scale),
                                              6 * scale, 6 * scale);
         const auto alert = theme.dark ? color(0xff472426) : color(0xfffceaea);
-        const auto fill = conflict ? alert : focused ? theme.active_soft_fill : theme.seg_track_bg;
+        const auto fill = conflict ? alert : focused ? theme.active_soft_fill : unset ? theme.control_bg : theme.seg_track_bg;
         target->FillRoundedRectangle(pill, ui_painter_.brush(fill));
-        if (focused || conflict)
-            target->DrawRoundedRectangle(pill, ui_painter_.brush(conflict ? theme.danger : theme.accent),
-                                         std::max(1.0f, 1.25f * scale));
+        const auto border = conflict ? theme.danger : focused ? theme.accent : theme.border_hairline;
+        target->DrawRoundedRectangle(pill, ui_painter_.brush(border), std::max(1.0f, (focused ? 1.25f : 1) * scale));
         ui_painter_.end();
     } else {
         FillRect(dc, &r, reinterpret_cast<HBRUSH>(control_colors(control, dc, true)));
@@ -190,7 +213,7 @@ bool Settings::shortcut_command(int id, int notice) {
     case SwitchShortcutPage:
         canvas_shortcuts_page_ = !canvas_shortcuts_page_;
         build();
-        SetFocus(GetDlgItem(hwnd_, SwitchShortcutPage));
+        SetFocus(GetDlgItem(hwnd_, CurrentShortcutPage));
         return true;
     case ResetCanvasShortcuts: apply_canvas_shortcuts(default_canvas_keys); return true;
     case ResetId: apply_shortcuts(default_hotkeys, prefs_.hotkeys_enabled); return true;

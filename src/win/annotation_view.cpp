@@ -1,5 +1,6 @@
 #include "win/annotation_view.hpp"
 #include "core/annotation_curve.hpp"
+#include "core/annotation_edit.hpp"
 
 #include <array>
 #include <cmath>
@@ -8,12 +9,10 @@
 
 namespace wsnip::win {
 namespace {
-bool pixel_effect(Tool tool) { return tool == Tool::Mosaic || tool == Tool::Blur; }
-
 int mosaic_block(const Mark& mark) { return std::clamp(static_cast<int>(mark.size * 3), 5, 128); }
 int blur_radius(const Mark& mark) { return std::clamp(static_cast<int>(mark.size * 1.5f), 3, 40); }
 
-Image effect_patch(const Image& source, const Mark& mark, Rect bounds, Rect visible) {
+Image effect_patch(const Image& source, const Mark& mark, Rect bounds, Rect visible, std::span<const SolidMask> masks) {
     Rect sampled;
     if (mark.tool == Tool::Mosaic) {
         const int block = mosaic_block(mark);
@@ -26,7 +25,8 @@ Image effect_patch(const Image& source, const Mark& mark, Rect bounds, Rect visi
         sampled = visible.inflated(3 * blur_radius(mark));
     }
     sampled = intersect(sampled, bounds);
-    auto result = mark.tool == Tool::Mosaic ? mosaic(source, sampled, mosaic_block(mark)) : blur(source, sampled, blur_radius(mark));
+    auto result = mark.tool == Tool::Mosaic ? mosaic(source, sampled, mosaic_block(mark), masks)
+                                            : blur(source, sampled, blur_radius(mark), masks);
     if (sampled == visible) return result;
     return result.crop(visible.offset(-sampled.left, -sampled.top));
 }
@@ -359,6 +359,13 @@ void apply_rounding(Image& output, int radius) {
 }
 } // namespace
 
+void EffectBitmaps::set_masks(std::vector<SolidMask> masks) {
+    if (masks_ == masks) return;
+    // A cached blur or mosaic may overlap the previous mask location.
+    clear();
+    masks_ = std::move(masks);
+}
+
 ID2D1Bitmap* EffectBitmaps::get(Painter& pen, const std::shared_ptr<const Mark>& mark,
                                 const Image& source, Rect placement, float image_scale) {
     if (placement.empty()) return nullptr;
@@ -370,10 +377,13 @@ ID2D1Bitmap* EffectBitmaps::get(Painter& pen, const std::shared_ptr<const Mark>&
     }
     const auto bytes = static_cast<size_t>(placement.width()) * placement.height() * sizeof(uint32_t);
     if (static_cast<UINT32>(std::max(placement.width(), placement.height())) > pen.target().GetMaximumBitmapSize()) return nullptr;
-    if (bytes_ + bytes > 48ull * 1024 * 1024 || cache_.size() >= 64) clear();
+    if (bytes_ + bytes > 48ull * 1024 * 1024 || cache_.size() >= 64) {
+        cache_.clear();
+        bytes_ = 0;
+    }
     const auto patch = mark->tool == Tool::Mosaic
-        ? mosaic(source, placement, std::max(2, static_cast<int>(std::round(mosaic_block(*mark) * image_scale))))
-        : blur(source, placement, std::max(1, static_cast<int>(std::round(blur_radius(*mark) * image_scale))));
+        ? mosaic(source, placement, std::max(2, static_cast<int>(std::round(mosaic_block(*mark) * image_scale))), masks_)
+        : blur(source, placement, std::max(1, static_cast<int>(std::round(blur_radius(*mark) * image_scale))), masks_);
     auto bitmap = make_bitmap(pen.target(), patch);
     if (!bitmap) return nullptr;
     const auto result = bitmap.Get();
@@ -532,6 +542,9 @@ void draw_mark(Painter& pen, const Mark& mark, Rect selection, float opacity, fl
         draw_spotlights(pen, selection, single, opacity);
         break;
     }
+    case Tool::SolidRedaction:
+        pen.fill(b, color(mark.color | 0xff000000u));
+        break;
     case Tool::Mosaic:
     case Tool::Blur:
         pen.fill(b, color(0x552765dd));
@@ -551,19 +564,26 @@ void draw_marks(Painter& pen, const Document& document, const Image& source, Rec
     // Combine all Spotlight annotations into a single even-odd union cutout so 2+ spotlights
     // illuminate together instead of darkening each other (matching MSnip).
     std::vector<Rect> spotlights;
+    std::vector<SolidMask> masks;
+    const auto collect = [&](const Mark& mark) {
+        if (mark.tool == Tool::Spotlight) spotlights.push_back(mark.bounds());
+        if (mark.tool != Tool::SolidRedaction || !mark.has_shape()) return;
+        const auto area = intersect(mark.bounds(), source.bounds());
+        if (!area.empty()) masks.push_back({source_preview ? preview_patch(area, source, raster) : area, mark.color});
+    };
     for (size_t i = 0; i < document.marks().size(); ++i) {
         if (skip == i) continue;
-        const auto& item = document.marks()[i];
-        if (item->tool == Tool::Spotlight) spotlights.push_back(item->bounds());
+        collect(*document.marks()[i]);
     }
-    if (pending && pending->tool == Tool::Spotlight) spotlights.push_back(pending->bounds());
+    if (pending) collect(*pending);
+    effects.set_masks(std::move(masks));
     if (!spotlights.empty()) draw_spotlights(pen, selection, spotlights);
 
     for (size_t i = 0; i < document.marks().size(); ++i) {
         if (skip == i) continue;
         const auto& item = document.marks()[i];
-        if (item->tool == Tool::Spotlight) continue;
-        if (!pixel_effect(item->tool)) draw_mark(pen, *item, selection);
+        if (item->tool == Tool::Spotlight || item->tool == Tool::SolidRedaction) continue;
+        if (!pixel_mask_tool(item->tool)) draw_mark(pen, *item, selection);
         else {
             const auto patch = intersect(item->bounds(), source.bounds());
             const auto visible = visible_source.empty() ? patch : intersect(patch, visible_source);
@@ -575,13 +595,21 @@ void draw_marks(Painter& pen, const Document& document, const Image& source, Rec
             } else draw_mark(pen, *item, selection);
         }
     }
-    if (pending && pending->tool != Tool::Spotlight) draw_mark(pen, *pending, selection);
+    if (pending && pending->tool != Tool::Spotlight && pending->tool != Tool::SolidRedaction)
+        draw_mark(pen, *pending, selection);
+    // Draw solid masks last, even when a later effect samples the same area.
+    for (size_t i = 0; i < document.marks().size(); ++i) {
+        if (skip != i && document.marks()[i]->tool == Tool::SolidRedaction)
+            draw_mark(pen, *document.marks()[i], selection);
+    }
+    if (pending && pending->tool == Tool::SolidRedaction) draw_mark(pen, *pending, selection);
     pen.target().PopAxisAlignedClip();
 }
 
 namespace {
 bool render_tile(const Graphics& graphics, IWICImagingFactory& wic, const Image& source, Rect selection,
-                 Rect tile, const Document& document, const WatermarkLayout& watermark, Image& output, std::stop_token stop) {
+                 Rect tile, const Document& document, std::span<const SolidMask> masks,
+                 const WatermarkLayout& watermark, Image& output, std::stop_token stop) {
     ComPtr<IWICBitmap> canvas;
     ComPtr<ID2D1RenderTarget> target;
     if (FAILED(wic.CreateBitmap(static_cast<UINT>(tile.width()), static_cast<UINT>(tile.height()),
@@ -607,15 +635,15 @@ bool render_tile(const Graphics& graphics, IWICImagingFactory& wic, const Image&
     if (!spotlights.empty()) draw_spotlights(pen, selection, spotlights);
     for (const auto& mark : document.marks()) {
         if (stop.stop_requested()) { rendered = false; break; }
-        if (mark->tool == Tool::Spotlight) continue;
-        if (!pixel_effect(mark->tool)) {
+        if (mark->tool == Tool::Spotlight || mark->tool == Tool::SolidRedaction) continue;
+        if (!pixel_mask_tool(mark->tool)) {
             draw_mark(pen, *mark, selection);
             continue;
         }
         const auto bounds = intersect(mark->bounds(), source.bounds());
         const auto visible = intersect(bounds, tile);
         if (visible.empty()) continue;
-        auto effect = make_bitmap(*target.Get(), effect_patch(source, *mark, bounds, visible));
+        auto effect = make_bitmap(*target.Get(), effect_patch(source, *mark, bounds, visible, masks));
         // A missing pixel effect must fail export, especially when the mark hides sensitive text.
         if (!effect) { rendered = false; break; }
         target->DrawBitmap(effect.Get(), box(visible), 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
@@ -649,15 +677,20 @@ Image render_export(const Graphics& graphics, const Image& frozen, Rect selectio
     const auto watermark = layout_watermark(graphics, frozen, selection, style.watermark, style.radius);
     if (!style.watermark.empty() && !watermark.text) return {};
     Image result(selection.width(), selection.height());
+    std::vector<SolidMask> masks;
+    for (const auto& mark : document.marks())
+        if (mark->tool == Tool::SolidRedaction) masks.push_back({mark->bounds(), mark->color});
     // Keep each WIC target within the Direct2D bitmap limit, including extra-wide collages.
     constexpr int tile_edge = 4096;
     for (int y = selection.top; y < selection.bottom; y += tile_edge) {
         for (int x = selection.left; x < selection.right; x += tile_edge) {
             const auto tile = intersect(selection, {x, y, x + tile_edge, y + tile_edge});
-            if (stop.stop_requested() || !render_tile(graphics, *wic.Get(), frozen, selection, tile, document, watermark, result, stop))
+            if (stop.stop_requested() || !render_tile(graphics, *wic.Get(), frozen, selection, tile, document, masks, watermark, result, stop))
                 return {};
         }
     }
+    // Write whole physical pixels over all tiles without anti-aliased edges.
+    apply_solid_masks(result, {selection.left, selection.top}, masks);
     apply_rounding(result, style.radius);
     return result;
 }

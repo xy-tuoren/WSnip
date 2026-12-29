@@ -216,6 +216,8 @@ set(wsnip_settings_sources
     src/win/settings_controls.cpp
     src/win/settings_header.cpp
     src/win/settings_ocr.cpp
+    src/win/settings_pages.cpp
+    src/win/settings_segments.cpp
     src/win/settings_recognition_test.cpp
     src/win/settings_shortcuts.cpp
     src/win/settings_tools.cpp
@@ -249,6 +251,7 @@ add_executable(WSnip WIN32
     src/win/long_shot.cpp
     src/win/long_shot_guidance.cpp
     src/win/ocr_window.cpp
+    src/win/ocr_window_layout.cpp
     src/win/ocr_window_recognition.cpp
     src/win/ocr_window_translation.cpp
     src/win/result_window_pin.cpp
@@ -539,7 +542,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME WSnipClipboardTests COMMAND WSnipClipboardTests)
     set_tests_properties(WSnipClipboardTests PROPERTIES TIMEOUT 25 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipOcrReviewTests tests/ocr_review_desktop.cpp resources/test_search_picker.rc src/win/ocr_window.cpp
+    add_executable(WSnipOcrReviewTests tests/ocr_review_desktop.cpp resources/test_search_picker.rc src/win/ocr_window.cpp src/win/ocr_window_layout.cpp
         src/win/ocr_window_recognition.cpp src/win/ocr_window_translation.cpp src/win/brief_notice.cpp src/win/result_window_pin.cpp)
     target_link_libraries(WSnipOcrReviewTests PRIVATE wsnip_win comctl32 oleacc ws2_32)
     if(MINGW)
@@ -577,7 +580,8 @@ if(BUILD_TESTING)
     if(MINGW)
         target_link_options(WSnipSettingsTests PRIVATE -municode -static)
     endif()
-    add_test(NAME WSnipSettingsTests COMMAND WSnipSettingsTests)
+    # The header test already checks every settings page in both languages.
+    add_test(NAME WSnipSettingsTests COMMAND WSnipSettingsTests --services-only)
     add_test(NAME WSnipSettingsHeaderTests COMMAND WSnipSettingsTests --header-only)
     set_tests_properties(WSnipSettingsHeaderTests PROPERTIES TIMEOUT 30)
     set_tests_properties(WSnipSettingsTests PROPERTIES TIMEOUT 35)

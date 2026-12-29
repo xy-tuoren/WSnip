@@ -56,18 +56,24 @@ void read_dictionary() {
                "café\tcoffeehouse\n海洋\tocean");
     const auto apple = lookup_dictionary(file.path, L"aPpLe");
     check(apple.status == DictionaryStatus::Match && apple.entry.word == L"Apple" &&
-        apple.entry.definition == L"/ˈæpəl/\r\n苹果\r\n\r\nfruit\r\n\r\nfruit tree\r\n\r\napple wood",
+        apple.entry.pronunciation == L"/ˈæpəl/" &&
+        apple.entry.definition == L"苹果\r\n\r\nfruit\r\n\r\nfruit tree\r\n\r\napple wood",
         "Skip malformed lines and combine up to four definitions with Unicode phonetics");
     check(lookup_dictionary(file.path, L"CAFÉ").entry.definition == L"coffeehouse" &&
         lookup_dictionary(file.path, L"海洋").entry.definition == L"ocean" &&
         lookup_dictionary(file.path, L"not found").status == DictionaryStatus::NoMatch,
         "Match accented headwords case-insensitively and read a final Chinese entry without a newline");
 
+    file.write("lead\t/liːd/\tguide\nlead\t/led/\tmetal\n");
+    const auto lead = lookup_dictionary(file.path, L"lead");
+    check(lead.entry.pronunciation == L"/liːd/" && lead.entry.definition == L"guide\r\n\r\n/led/\r\nmetal",
+        "Keep the first pronunciation in the header and subsequent readings with their definitions");
+
     const auto oversized = "Apple\t" + std::string(32760, 'a') + '\n';
     constexpr char embedded_nul[] = "Apple\tbad\0data\n";
     file.write(oversized + "Apple\tvalid\n" + std::string(embedded_nul, sizeof(embedded_nul) - 1));
     const auto bounded = lookup_dictionary(file.path, L"apple");
-    check(bounded.status == DictionaryStatus::Match && bounded.entry.definition == L"valid",
+    check(bounded.status == DictionaryStatus::Match && bounded.entry.pronunciation.empty() && bounded.entry.definition == L"valid",
         "Skip oversized and NUL-containing lines and reassemble a split entry");
 
     std::stop_source cancel;

@@ -10,7 +10,7 @@
 namespace wsnip {
 
 enum class Tool {
-    Select, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser,
+    Select, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser, SolidRedaction,
 };
 
 enum class ArrowStyle : uint8_t {
@@ -28,7 +28,7 @@ enum class ShapeStyle : uint8_t {
 
 inline constexpr std::array drawing_tools{
     Tool::Rectangle, Tool::Ellipse, Tool::Arrow, Tool::Line, Tool::Pen, Tool::Highlight,
-    Tool::Text, Tool::Number, Tool::Mosaic, Tool::Blur, Tool::Spotlight, Tool::Eraser,
+    Tool::Text, Tool::Number, Tool::Mosaic, Tool::Blur, Tool::Spotlight, Tool::Eraser, Tool::SolidRedaction,
 };
 
 struct Mark {

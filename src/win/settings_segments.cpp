@@ -1,0 +1,127 @@
+#include "win/settings.hpp"
+#include "win/settings_control_ids.hpp"
+
+#include <commctrl.h>
+
+namespace wsnip::win {
+
+bool Settings::draw_switch(const NMCUSTOMDRAW& draw) const {
+    const auto control = draw.hdr.hwndFrom;
+    const auto& theme = colors_;
+    RECT r{};
+    GetClientRect(control, &r);
+    const auto width = static_cast<int>(r.right), height = static_cast<int>(r.bottom);
+    const auto top = (height - units(22)) / 2;
+    const bool on = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const bool focused = GetFocus() == control && !(SendMessageW(control, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+    const auto scale = dpi_ / 96.0f;
+    const auto dc = draw.hdc;
+    auto* target = ui_painter_.begin(dc, r);
+    if (!target) return false;
+    target->Clear(theme.card_bg);
+    Painter pen(*target, graphics_);
+    paint_toggle_switch(pen, {width - units(40), top, width - units(2), top + units(22)}, on,
+                        (draw.uItemState & (CDIS_HOT | CDIS_SELECTED)) != 0, focused, theme, scale);
+    ui_painter_.end();
+    const int saved = SaveDC(dc);
+    SelectObject(dc, label_font_);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, to_colorref(IsWindowEnabled(control) ? theme.ink_primary : theme.ink_muted));
+    wchar_t caption[160]{};
+    GetWindowTextW(control, caption, static_cast<int>(std::size(caption)));
+    r.right -= units(52);
+    DrawTextW(dc, caption, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    RestoreDC(dc, saved);
+    return true;
+}
+
+// A segmented setting keeps the Win32 combo as its only focus stop, value and
+// accessibility object. Alt+Down and F4 can still open its native list.
+void Settings::draw_segments(HWND control, HDC dc) const {
+    const int count = static_cast<int>(SendMessageW(control, CB_GETCOUNT, 0, 0));
+    const int selected = static_cast<int>(SendMessageW(control, CB_GETCURSEL, 0, 0));
+    RECT client{};
+    GetClientRect(control, &client);
+    const int width = static_cast<int>(client.right), height = static_cast<int>(client.bottom);
+    if (count < 2 || count > 3 || width <= 0 || height <= 0) {
+        draw_themed_combo(control, dc, font_, colors_, dpi_, colors_.card_bg, &ui_painter_);
+        return;
+    }
+    const auto scale = dpi_ / 96.0f;
+    const bool icons = GetDlgCtrlID(control) == AppearanceId;
+    constexpr UiGlyph symbols[]{UiGlyph::SystemTheme, UiGlyph::Sun, UiGlyph::Moon};
+    const bool focus = GetFocus() == control && !(SendMessageW(control, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+    const auto cursor = client_cursor(control);
+    const auto& t = colors_;
+    struct Item {
+        std::wstring name;
+        RECT area{};
+        HFONT font{};
+        bool hot{}, icon{};
+    };
+    std::array<Item, 3> items{};
+    const auto saved = SaveDC(dc);
+    const int pad = units(3);
+    for (int i = 0; i < count; ++i) {
+        auto& item = items[i];
+        item.area = {pad + (width - 2 * pad) * i / count, 0, pad + (width - 2 * pad) * (i + 1) / count, height};
+        item.hot = cursor.x >= item.area.left && cursor.x < item.area.right && cursor.y >= 0 && cursor.y < height;
+        const auto length = SendMessageW(control, CB_GETLBTEXTLEN, i, 0);
+        if (length < 0 || length > 256) continue;
+        item.name.resize(static_cast<size_t>(length) + 1);
+        SendMessageW(control, CB_GETLBTEXT, i, reinterpret_cast<LPARAM>(item.name.data()));
+        item.name.resize(static_cast<size_t>(length));
+        const auto font = i == selected ? header_.navigation.selected : font_;
+        SelectObject(dc, font);
+        SIZE size{};
+        GetTextExtentPoint32W(dc, item.name.c_str(), static_cast<int>(length), &size);
+        const int avail = static_cast<int>(item.area.right - item.area.left) - units(6);
+        item.font = size.cx <= avail ? font : detail_font_;
+        item.icon = icons && size.cx + units(17) <= avail;
+        if (item.icon) item.area.left += units(16);
+    }
+    if (auto* target = ui_painter_.begin(dc, client)) {
+        target->Clear(t.card_bg);
+        const auto strip = D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, width - 0.5f, height - 0.5f), 8 * scale, 8 * scale);
+        target->FillRoundedRectangle(strip, ui_painter_.brush(t.seg_track_bg));
+        target->DrawRoundedRectangle(strip, ui_painter_.brush(focus ? t.accent : t.border_hairline), std::max(1.0f, scale));
+        for (int i = 0; i < count; ++i) {
+            const auto& item = items[i];
+            const float left = static_cast<float>(item.area.left - (item.icon ? units(16) : 0));
+            const float right = static_cast<float>(item.area.right);
+            if (selected == i || item.hot) {
+                const auto fill = D2D1::RoundedRect(D2D1::RectF(left, pad, right, height - pad), 5 * scale, 5 * scale);
+                target->FillRoundedRectangle(fill, ui_painter_.brush(i == selected ? t.seg_active_bg : t.hover_fill));
+                if (selected == i) {
+                    const auto line = D2D1::Point2F(left + 5 * scale, pad + .5f);
+                    target->DrawLine(line, {right - 5 * scale, line.y}, ui_painter_.brush(t.porcelain_specular), 1);
+                }
+            }
+            if (item.icon) {
+                SelectObject(dc, item.font);
+                SIZE sz{};
+                GetTextExtentPoint32W(dc, item.name.c_str(), static_cast<int>(item.name.size()), &sz);
+                const float x = (left + right - sz.cx - units(16)) * 0.5f;
+                const float y = (height - units(12)) * 0.5f;
+                draw_ui_glyph(*target, ui_painter_.brush(t.ink_secondary), ui_painter_.round_stroke(), symbols[i],
+                              D2D1::RectF(x, y, x + units(12), y + units(12)),
+                              i == selected ? t.accent : t.ink_secondary, std::max(1.1f, scale * 1.25f));
+            }
+        }
+        ui_painter_.end();
+    } else {
+        RestoreDC(dc, saved);
+        draw_themed_combo(control, dc, font_, t, dpi_, t.card_bg, &ui_painter_);
+        return;
+    }
+    SetBkMode(dc, TRANSPARENT);
+    for (int i = 0; i < count; ++i) {
+        auto& item = items[i];
+        SelectObject(dc, item.font);
+        SetTextColor(dc, to_colorref(i == selected || item.hot ? t.ink_primary : t.ink_secondary));
+        DrawTextW(dc, item.name.c_str(), -1, &item.area, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    RestoreDC(dc, saved);
+}
+
+} // namespace wsnip::win

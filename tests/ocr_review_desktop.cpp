@@ -160,11 +160,15 @@ void verify_controls(OcrWindow& panel, bool chinese, int simulate_dpi = 0) {
     RECT bounds{};
     GetClientRect(window, &bounds);
     MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&bounds), 2);
+    std::vector<Rect> frames;
     for (auto control = GetWindow(window, GW_CHILD); control; control = GetWindow(control, GW_HWNDNEXT)) {
         if (!IsWindowVisible(control)) continue;
         RECT box{};
         GetWindowRect(control, &box);
         check(intersect(rect(bounds), rect(box)) == rect(box) && !rect(box).empty(), "Keep visible controls inside the client at each tested scale");
+        for (const auto prior : frames)
+            check(intersect(prior, rect(box)).empty(), "Keep every visible OCR command, edit and selector separate");
+        frames.push_back(rect(box));
     }
     const auto source = child(window, L"Edit");
     const auto result = child(window, L"Edit", nullptr, source);
@@ -176,8 +180,16 @@ void verify_controls(OcrWindow& panel, bool chinese, int simulate_dpi = 0) {
     GetWindowRect(pin_image, &pin_box);
     GetWindowRect(latex, &latex_box);
     GetWindowRect(child(window, L"Static", chinese ? L"原图预览" : L"Source preview"), &preview_box);
-    check(preview_box.bottom < pin_box.top && (pin_box.right < latex_box.left || pin_box.bottom < latex_box.top),
-          "Fit the source actions under the preview as the window narrows or DPI changes");
+    check(preview_box.bottom < pin_box.top && latex_box.bottom < preview_box.top,
+          "Place the pin action below the preview and the LaTeX command in the top bar");
+    RECT source_box{}, result_box{}, copy_box{}, close_box{};
+    GetWindowRect(source, &source_box);
+    GetWindowRect(result, &result_box);
+    GetWindowRect(child(window, L"Button", chinese ? L"复制译文" : L"Copy translation"), &copy_box);
+    GetWindowRect(child(window, L"Button", chinese ? L"关闭" : L"Close"), &close_box);
+    check(preview_box.right < source_box.left && source_box.bottom < result_box.top &&
+          result_box.bottom < copy_box.top && close_box.top == latex_box.top && copy_box.top == pin_box.top,
+          "Keep the image on the left, translation below the source and both copy and pin actions in the footer");
     const auto from = child(window, L"ComboBox", nullptr, child(window, L"ComboBox"));
     const auto swap = child(window, L"Button", chinese ? L"互换语种" : L"Swap languages");
     const auto to = child(window, L"ComboBox", nullptr, from);
@@ -617,9 +629,16 @@ void reflow_translation(HWND owner, Point anchor, bool keyboard) {
                     request.find("into " + to + ".") != request.npos));
         }};
     };
+    // Each new OCR window runs recognition before it can reach the test server.
+    // The second also checks manual mode and loads a cached review. Keep the listeners
+    // alive through setup without changing the UI response deadlines.
+    auto initial = response(merged, "Merged result");
+    auto preserved = response(original, "Preserved result");
+    initial.accept_timeout = 30s;
+    preserved.accept_timeout = 30s;
     LoopbackHttp server(std::vector<LoopbackHttp::Exchange>{
-        response(merged, "Merged result"), response(original, "Old layout", true),
-        response(merged, "Current layout"), response(original, "Preserved result"),
+        std::move(initial), response(original, "Old layout", true),
+        response(merged, "Current layout"), std::move(preserved),
         response(original, "Reversed result", false, "English", "Simplified Chinese"),
         response(L"Corrected draft", "Old direction", true, "Simplified Chinese", "English"),
         response(L"Corrected draft", "Current direction", false, "English", "Simplified Chinese"),

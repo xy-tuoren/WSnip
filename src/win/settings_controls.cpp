@@ -23,17 +23,10 @@ D2D1_COLOR_F field_background(const UiTheme& theme) {
     return theme.input_bg;
 }
 
-bool is_footer_control(int id) {
-    return id == QuickTipsId || id == ImportSettings ||
-           id == ExportSettings || id == DiagnosticSettings || id == CloseId ||
-           id == RecognitionTestStatus;
-}
-
 UiGlyph button_glyph_for_id(int id) {
     switch (id) {
-    case QuickTipsId: return UiGlyph::Sparkle;
     case LlmPresetMenu: return UiGlyph::Sparkle;
-    case OpenFolderId: return UiGlyph::Folder;
+    case FooterFolderId: return UiGlyph::Folder;
     case ResetId: return UiGlyph::Reset;
     case RemoveTranslationService: return UiGlyph::Trash;
     case AddTranslationService: return UiGlyph::Plus;
@@ -46,14 +39,16 @@ UiGlyph button_glyph_for_id(int id) {
 } // namespace
 
 LRESULT Settings::control_colors(HWND control, HDC dc, bool input) const {
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const auto& theme = colors_;
     const auto id = GetDlgCtrlID(control);
     // Read-only edits ask for the static brush too; the sidebar service list sits directly on card_bg.
-    const bool is_edit = (input && id != TranslationServiceListId) || class_is(control, WC_EDITW);
+    const bool is_edit = id != FolderId && ((input && id != TranslationServiceListId) || class_is(control, WC_EDITW));
     const auto background = is_edit ? field_background(theme)
-                          : is_footer_control(id) || id == OcrCloudNotice ? theme.canvas_bg
+                          : settings_footer_item(id) ? theme.bar_bg
+                          : id == ShortcutHelpId || id == CanvasShortcutStatus || id == OcrCloudNotice ? theme.canvas_bg
                           : theme.card_bg;
-    const bool secondary = id == SelectionHelpId || id == OcrCloudNotice;
+    const bool secondary = id == FolderId || id == FormDetailId || id == OcrCloudNotice || id == RecognitionTestStatus ||
+                           id == ShortcutHelpId || id == CanvasShortcutStatus || id == TranslationPrivacy;
     SetTextColor(dc, rgb(!IsWindowEnabled(control) ? theme.ink_muted : secondary ? theme.ink_secondary : theme.ink_primary));
     SetBkColor(dc, rgb(background));
     SetDCBrushColor(dc, rgb(background));
@@ -61,11 +56,55 @@ LRESULT Settings::control_colors(HWND control, HDC dc, bool input) const {
 }
 
 bool Settings::draw_button(const NMCUSTOMDRAW& draw) const {
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const auto& theme = colors_;
     const auto id = GetDlgCtrlID(draw.hdr.hwndFrom);
     if (settings_header_item(id)) return id != Tabs && draw_header_button(draw, theme);
-    const auto surface_bg = is_footer_control(id) ? theme.canvas_bg : theme.card_bg;
-    const bool primary = id == CloseId || id == SaveTranslation;
+    if (service_template_button(id)) return draw_service_template(draw);
+    if ((GetWindowLongPtrW(draw.hdr.hwndFrom, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX)
+        return draw_switch(draw);
+    if (id == SelectionHelpId) return draw_tool_glyph_cd(draw, theme, dpi_, theme.card_bg, UiGlyph::Help, false, ui_painter_);
+    if (id == QuickTipsId) return draw_tool_glyph_cd(draw, theme, dpi_, theme.bar_bg, UiGlyph::Help, false, ui_painter_);
+    if (id == SelectionShortcutId || id == SelectionStatusId || id == HotkeyStatusId || id == FooterFolderId) {
+        const bool footer = id == FooterFolderId;
+        const bool status = id == SelectionStatusId || id == HotkeyStatusId;
+        const auto control = draw.hdr.hwndFrom;
+        RECT r{};
+        GetClientRect(control, &r);
+        const bool hot = (draw.uItemState & CDIS_HOT) != 0;
+        const auto bg = footer ? theme.bar_bg : status ? theme.card_bg : theme.canvas_bg;
+        auto* target = ui_painter_.begin(draw.hdc, r);
+        if (!target) return false;
+        target->Clear(bg);
+        if (footer) {
+            const float y = (r.bottom - units(15)) * .5f;
+            draw_ui_glyph(*target, ui_painter_.brush(theme.ink_secondary), ui_painter_.round_stroke(), UiGlyph::Folder,
+                          D2D1::RectF(1, y, 1 + units(15), y + units(15)), hot ? theme.accent : theme.ink_secondary,
+                          std::max(1.1f, 1.25f * dpi_ / 96));
+            r.left += units(20);
+        }
+        ui_painter_.end();
+        wchar_t text[160]{};
+        GetWindowTextW(control, text, static_cast<int>(std::size(text)));
+        const auto saved = SaveDC(draw.hdc);
+        SelectObject(draw.hdc, status ? font_ : detail_font_);
+        SetBkMode(draw.hdc, TRANSPARENT);
+        auto ink = theme.ink_secondary;
+        if (status) {
+            const auto state = integrations_[id == HotkeyStatusId ? 0 : 1];
+            if (state == Integration::On) ink = theme.success;
+            if (state == Integration::Conflict) ink = theme.warning;
+        }
+        SetTextColor(draw.hdc, to_colorref(hot ? theme.accent : ink));
+        DrawTextW(draw.hdc, text, -1, &r, (footer ? DT_LEFT : DT_RIGHT) | DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        if (GetFocus() == control && !(SendMessageW(control, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) DrawFocusRect(draw.hdc, &r);
+        RestoreDC(draw.hdc, saved);
+        return true;
+    }
+    if (id == CurrentShortcutPage || id == SwitchShortcutPage)
+        return draw_themed_button_cd(draw, font_, theme, dpi_, theme.seg_track_bg, false, id == CurrentShortcutPage,
+                                     UiGlyph::None, &ui_painter_, true);
+    const auto surface_bg = settings_footer_item(id) ? theme.bar_bg : id == ShortcutAudit ? theme.canvas_bg : theme.card_bg;
+    const bool primary = id == SaveTranslation;
     return draw_themed_button_cd(draw, font_, theme, dpi_, surface_bg, primary, false,
                                  button_glyph_for_id(id), &ui_painter_);
 }
@@ -81,7 +120,8 @@ Settings::ServiceRow Settings::describe_service(size_t index) const {
     const bool primary = index == profiles.primary;
     const bool configured = valid_translation_profile(conn);
     ServiceRow row;
-    row.title = service.display_name(prefs_.chinese());
+    row.title = service.name.empty() && !configured ? prefs_.label(L"自定义接口", L"Custom API") :
+                                                     service.display_name(prefs_.chinese());
     row.enabled = conn.enabled;
     row.active = primary && conn.enabled && configured;
     row.state = !conn.enabled ? prefs_.label(L"已停用", L"Disabled")
@@ -110,10 +150,43 @@ Settings::ServiceRow Settings::describe_service(size_t index) const {
     return row;
 }
 
+bool Settings::draw_service_template(const NMCUSTOMDRAW& draw) const {
+    const auto button = draw.hdr.hwndFrom;
+    RECT r{};
+    GetClientRect(button, &r);
+    const bool hot = (draw.uItemState & (CDIS_HOT | CDIS_SELECTED)) != 0;
+    const bool focus = GetFocus() == button && !(SendMessageW(button, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+    auto* target = ui_painter_.begin(draw.hdc, r);
+    if (!target) return false;
+    const float scale = dpi_ / 96.f;
+    target->Clear(colors_.card_bg);
+    const auto row = D2D1::RoundedRect(D2D1::RectF(1, 1, r.right - 1.f, r.bottom - 1.f), 6 * scale, 6 * scale);
+    if (hot) target->FillRoundedRectangle(row, ui_painter_.brush(colors_.hover_fill));
+    if (focus) target->DrawRoundedRectangle(row, ui_painter_.brush(colors_.accent), scale);
+    const auto ink = hot ? colors_.accent : colors_.ink_secondary;
+    const auto cy = r.bottom * .5f;
+    target->FillEllipse(D2D1::Ellipse({10 * scale, cy}, 3 * scale, 3 * scale), ui_painter_.brush(colors_.ink_muted));
+    draw_ui_glyph(*target, ui_painter_.brush(ink), ui_painter_.round_stroke(), UiGlyph::Plus,
+                  D2D1::RectF(r.right - 23 * scale, cy - 7 * scale, r.right - 9 * scale, cy + 7 * scale),
+                  ink, 1.35f * scale);
+    ui_painter_.end();
+    const auto saved = SaveDC(draw.hdc);
+    wchar_t caption[80]{};
+    GetWindowTextW(button, caption, static_cast<int>(std::size(caption)));
+    SelectObject(draw.hdc, font_);
+    SetBkMode(draw.hdc, TRANSPARENT);
+    SetTextColor(draw.hdc, to_colorref(ink));
+    r.left += units(19);
+    r.right -= units(24);
+    DrawTextW(draw.hdc, caption, -1, &r, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    RestoreDC(draw.hdc, saved);
+    return true;
+}
+
 void Settings::draw_service_row(const DRAWITEMSTRUCT& item) const {
     if (item.itemID >= service_rows_.size()) return;
     const auto& row = service_rows_[item.itemID];
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const auto& theme = colors_;
     const bool selected = (item.itemState & ODS_SELECTED) != 0;
     const bool focused = (item.itemState & ODS_FOCUS) != 0;
     const RECT rc = item.rcItem;
@@ -170,26 +243,58 @@ void Settings::draw_service_row(const DRAWITEMSTRUCT& item) const {
 }
 
 void Settings::draw_navigation(HWND control, HDC dc) const {
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const auto& theme = colors_;
     constexpr std::array<UiGlyph, 4> glyphs{UiGlyph::Sliders, UiGlyph::Keyboard, UiGlyph::ScanText, UiGlyph::Processor};
-    draw_themed_tab_strip(control, dc, header_.navigation, theme, dpi_, theme.canvas_bg,
-                          header_.icons ? std::span<const UiGlyph>(glyphs) : std::span<const UiGlyph>{}, &ui_painter_);
+    draw_themed_tab_strip(control, dc, header_.navigation, theme, dpi_, theme.bar_bg,
+                          header_.icons ? std::span<const UiGlyph>(glyphs) : std::span<const UiGlyph>{}, ui_painter_);
 }
 
 void Settings::draw_option(HWND control, HDC dc) const {
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
-    draw_themed_combo(control, dc, font_, theme, dpi_, theme.card_bg, &ui_painter_);
+    const int id = GetDlgCtrlID(control);
+    if (settings_segmented(id)) return draw_segments(control, dc);
+    const bool language = id == LanguageId || id == DefaultTargetId || id == InputTranslationTarget || id == OcrLanguageId;
+    auto theme = colors_;
+    if ((GetWindowLongPtrW(control, GWL_STYLE) & CBS_DROPDOWNLIST) == CBS_DROPDOWNLIST) {
+        theme.input_bg = theme.control_bg;
+        theme.border_strong = theme.border_hairline;
+    }
+    const auto glyph = language ? UiGlyph::Globe : id == CaptureToolId ? UiGlyph::Edit : UiGlyph::None;
+    draw_themed_combo(control, dc, glyph != UiGlyph::None ? label_font_ : font_, theme, dpi_, theme.card_bg, &ui_painter_, glyph);
 }
 
 void Settings::draw_field_frame(HWND control) const {
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const auto& theme = colors_;
     draw_themed_edit_frame(control, theme, dpi_, theme.card_bg, &ui_painter_);
 }
 
 // Keep native editing, MSAA, selection and popup lists. The OS still paints all controls in high contrast.
 LRESULT CALLBACK Settings::paint_control(HWND window, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
-    const auto& owner = *reinterpret_cast<Settings*>(data);
+    auto& owner = *reinterpret_cast<Settings*>(data);
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(window, paint_control, id);
+    if (window == owner.tab_ && !owner.colors_.contrast &&
+        (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_MOUSELEAVE ||
+         msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE || msg == WM_KEYDOWN || msg == WM_KILLFOCUS)) {
+        auto& state = owner.header_.navigation;
+        int hover = -1, pressed = -1;
+        if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) {
+            TCHITTESTINFO hit{};
+            hit.pt = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            hover = TabCtrl_HitTest(window, &hit);
+            if (msg == WM_LBUTTONDOWN) pressed = hover;
+            else if (msg == WM_MOUSEMOVE && (wp & MK_LBUTTON)) pressed = state.pressed;
+            if (hover >= 0 && state.hover < 0) {
+                TRACKMOUSEEVENT leave{sizeof(leave), TME_LEAVE, window, 0};
+                TrackMouseEvent(&leave);
+            }
+        } else if (msg == WM_MOUSELEAVE && GetCapture() == window) {
+            pressed = state.pressed;
+        }
+        if (hover != state.hover || pressed != state.pressed) {
+            state.hover = hover;
+            state.pressed = pressed;
+            InvalidateRect(window, nullptr, FALSE);
+        }
+    }
     if (msg == WM_KEYDOWN && GetDlgCtrlID(window) == Tabs &&
         (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END)) {
         // TCS_BUTTONS natively moves focus without selecting. Keep the former tab-strip shortcut.
@@ -203,9 +308,44 @@ LRESULT CALLBACK Settings::paint_control(HWND window, UINT msg, WPARAM wp, LPARA
         return result;
     }
     if (owner.colors_.contrast && !class_is(window, HOTKEY_CLASSW)) return DefSubclassProc(window, msg, wp, lp);
+    // Checkboxes and radio buttons do not consistently send NM_CUSTOMDRAW on
+    // classic Windows themes and when printing. Keep their native input and state.
+    const bool toggle = class_is(window, WC_BUTTONW);
+    if (toggle && (msg == BM_SETCHECK || msg == BM_SETSTATE || msg == WM_MOUSEMOVE || msg == WM_MOUSELEAVE)) {
+        if (msg == WM_MOUSEMOVE) {
+            TRACKMOUSEEVENT leave{sizeof(leave), TME_LEAVE, window, 0};
+            TrackMouseEvent(&leave);
+        }
+        const auto result = DefSubclassProc(window, msg, wp, lp);
+        if (IsWindow(window)) InvalidateRect(window, nullptr, FALSE);
+        return result;
+    }
     const bool is_combo = class_is(window, WC_COMBOBOXW);
     const bool is_updown = class_is(window, UPDOWN_CLASSW);
-    if ((is_combo || is_updown) && msg == WM_ERASEBKGND) return 1;
+    if (is_combo && settings_segmented(GetDlgCtrlID(window))) {
+        if (msg == WM_MOUSEMOVE) {
+            TRACKMOUSEEVENT leave{sizeof(leave), TME_LEAVE, window, 0};
+            TrackMouseEvent(&leave);
+        }
+        if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
+            RECT area{};
+            GetClientRect(window, &area);
+            const int pad = owner.units(3);
+            const int width = static_cast<int>(area.right) - 2 * pad;
+            const int count = static_cast<int>(SendMessageW(window, CB_GETCOUNT, 0, 0));
+            if (count <= 0 || width <= 0) return 0;
+            const int x = static_cast<short>(LOWORD(lp)) - pad;
+            const int next = std::clamp(x * count / width, 0, count - 1);
+            SetFocus(window);
+            if (SendMessageW(window, CB_GETCURSEL, 0, 0) != next) {
+                SendMessageW(window, CB_SETCURSEL, next, 0);
+                SendMessageW(GetParent(window), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(window), CBN_SELCHANGE),
+                             reinterpret_cast<LPARAM>(window));
+            }
+            return 0;
+        }
+    }
+    if ((is_combo || is_updown || toggle) && msg == WM_ERASEBKGND) return 1;
     if (msg == WM_NCPAINT && (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_CLIENTEDGE)) {
         owner.draw_field_frame(window);
         return 0;
@@ -241,8 +381,17 @@ LRESULT CALLBACK Settings::paint_control(HWND window, UINT msg, WPARAM wp, LPARA
     PAINTSTRUCT state{};
     const auto dc = msg == WM_PAINT ? BeginPaint(window, &state) : reinterpret_cast<HDC>(wp);
     if (dc) {
-        if (edit) {
-            const auto theme = UiTheme::load(owner.prefs_.appearance, owner.prefs_.surface_style);
+        if (toggle) {
+            NMCUSTOMDRAW draw{};
+            draw.hdr.hwndFrom = window;
+            draw.hdc = dc;
+            GetClientRect(window, &draw.rc);
+            const auto point = client_cursor(window);
+            if (PtInRect(&draw.rc, {point.x, point.y})) draw.uItemState |= CDIS_HOT;
+            if (SendMessageW(window, BM_GETSTATE, 0, 0) & BST_PUSHED) draw.uItemState |= CDIS_SELECTED;
+            if (!owner.draw_button(draw)) DefSubclassProc(window, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
+        } else if (edit) {
+            const auto& theme = owner.colors_;
             const int saved = SaveDC(dc);
             RECT r{};
             GetClientRect(window, &r);
@@ -262,7 +411,7 @@ LRESULT CALLBACK Settings::paint_control(HWND window, UINT msg, WPARAM wp, LPARA
             catch (...) { DefSubclassProc(window, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT); }
             RestoreDC(dc, saved);
         } else if (is_updown) {
-            const auto theme = UiTheme::load(owner.prefs_.appearance, owner.prefs_.surface_style);
+            const auto& theme = owner.colors_;
             draw_themed_updown(window, dc, theme, owner.dpi_, theme.card_bg, &owner.ui_painter_);
         } else {
             owner.draw_option(window, dc);

@@ -7,7 +7,8 @@ namespace wsnip::win {
 float Overlay::mark_size(Tool tool, int step) const {
     if (tool == Tool::Text) return static_cast<float>(image_units(annotation_text_size(step)));
     // Mark::size stores a third of the physical mosaic block width, including in existing pin documents.
-    if (mask_tool(tool)) return image_units(annotation_block_size(step)) / 3.0f;
+    if (pixel_mask_tool(tool)) return image_units(annotation_block_size(step)) / 3.0f;
+    if (tool == Tool::SolidRedaction) return 1;
     const float width = static_cast<float>(image_units(step));
     if (tool == Tool::Highlight) return width * 4;
     if (tool == Tool::Number) return width * 4.5f;
@@ -39,7 +40,8 @@ void Overlay::select_mark(std::optional<size_t> index) {
     if (!index) return;
 
     const auto& mark = *document_.marks()[*index];
-    if (!mask_tool(mark.tool) && mark.tool != Tool::Spotlight) style.selected_color = mark.color;
+    if (!pixel_mask_tool(mark.tool) && mark.tool != Tool::Spotlight) style.selected_color = mark.color;
+    if (mark.tool == Tool::SolidRedaction) return;
     if (mark.tool == Tool::Text) style.capsule = mark.capsule;
     if (mark.tool == Tool::Arrow) style.arrow_style = mark.arrow_style;
     if (line_tool(mark.tool)) {
@@ -59,14 +61,38 @@ void Overlay::select_mark(std::optional<size_t> index) {
     }
 }
 
+void Overlay::activate_capture_tool() {
+    if (!regular_capture() || tools_.active != Tool::Select || selection_.empty()) return;
+    const auto tool = resolve_capture_tool(prefs_.capture_tool_id, prefs_.annotations.last_tool);
+    if (tool == Tool::Select) return;
+    // Preselection changes this canvas only. A canceled selection must leave the
+    // last tool and the shared shape, brush and redaction groups untouched.
+    tools_.select_tool(tool);
+    select_mark({});
+}
+
+void Overlay::remember_tool(Tool tool) {
+    if (tool == Tool::Select) return;
+    auto defaults = prefs_.annotations;
+    defaults.select(tool);
+    prefs_.remember_annotations(defaults);
+}
+
+void Overlay::commit_mark(Mark mark, bool select) {
+    const size_t before = document_.marks().size();
+    const auto tool = mark.tool;
+    document_.push(std::move(mark));
+    if (document_.marks().size() == before) return;
+    if (regular_capture()) remember_tool(tool);
+    if (select) select_mark(before);
+}
+
 void Overlay::switch_tool(Tool tool) {
     finish_polyline();
     const auto focus = tools_.focus;
     const auto old_icon = focus ? tools_.displayed_tool(*focus) : Item::Pointer;
     if (tools_.redacting && tools_.active != tool) cancel_redaction();
-    auto defaults = prefs_.annotations;
-    defaults.select(tool);
-    prefs_.remember_annotations(defaults);
+    remember_tool(tool);
     tools_.select_tool(tool);
     select_mark(tool == Tool::Select ? selected_ : std::nullopt);
     refresh_layout();
@@ -75,6 +101,7 @@ void Overlay::switch_tool(Tool tool) {
 }
 
 void Overlay::adjust_thickness(int delta) {
+    if (tools_.style_tool() == Tool::SolidRedaction) return;
     const auto next = std::clamp(tools_.thickness + delta, 1, max_annotation_step(tools_.style_tool()));
     if (next == tools_.thickness) return;
     tools_.thickness = next;
@@ -103,7 +130,7 @@ void Overlay::change_style(StyleField field) {
     auto mark = *document_.marks()[*selected_];
     switch (field) {
     case StyleField::Color:
-        if (mask_tool(tool) || tool == Tool::Spotlight || mark.color == tools_.selected_color) return;
+        if (pixel_mask_tool(tool) || tool == Tool::Spotlight || mark.color == tools_.selected_color) return;
         mark.color = tools_.selected_color;
         break;
     case StyleField::Size: {
@@ -151,10 +178,7 @@ void Overlay::finish_polyline(bool select, bool cancel) {
     if (!polyline_.active()) return;
     selection_click_ = {};
     if (!cancel) {
-        if (auto mark = polyline_.annotation(new_mark({}))) {
-            document_.push(std::move(*mark));
-            if (select) select_mark(document_.marks().size() - 1);
-        }
+        if (auto mark = polyline_.annotation(new_mark({}))) commit_mark(std::move(*mark), select);
     }
     polyline_.cancel();
     draft_.reset();

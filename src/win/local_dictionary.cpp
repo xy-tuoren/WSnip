@@ -27,10 +27,13 @@ bool append_match(DictionaryEntry& entry, std::string_view line, std::wstring_vi
     const auto tab = line.find('\t');
     const auto definition = wide(tab == line.npos ? line : line.substr(tab + 1));
     if (definition.find_first_not_of(query_space) == definition.npos) return false;
-    if (entry.word.empty()) entry.word.assign(headword.data(), length);
-    if (!entry.definition.empty()) entry.definition += L"\r\n\r\n";
-    if (tab != line.npos) {
-        const auto phonetic = wide(line.substr(0, tab));
+    const auto phonetic = tab == line.npos ? std::wstring{} : wide(line.substr(0, tab));
+    if (entry.word.empty()) {
+        entry.word.assign(headword.data(), length);
+        entry.pronunciation = phonetic;
+    } else {
+        // Additional senses can have a different reading. Keep it with its own text.
+        entry.definition += L"\r\n\r\n";
         if (!phonetic.empty()) entry.definition += phonetic + L"\r\n";
     }
     entry.definition += definition;

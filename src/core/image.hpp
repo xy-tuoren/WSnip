@@ -68,7 +68,15 @@ private:
     size_t count() const { return buffer_ ? static_cast<size_t>(width_) * height_ : pixels_.size(); }
 };
 
-Image mosaic(const Image& source, Rect bounds, int block_size);
-Image blur(const Image& source, Rect bounds, int radius);
+struct SolidMask {
+    Rect bounds;
+    uint32_t color;
+    bool operator==(const SolidMask&) const = default;
+};
+
+// Both the mask and the origin of this image are in full-resolution source pixels.
+void apply_solid_masks(Image& image, Point origin, std::span<const SolidMask> masks);
+Image mosaic(const Image& source, Rect bounds, int block_size, std::span<const SolidMask> masks = {});
+Image blur(const Image& source, Rect bounds, int radius, std::span<const SolidMask> masks = {});
 
 } // namespace wsnip

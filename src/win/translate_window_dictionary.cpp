@@ -132,9 +132,16 @@ void TranslateWindow::drain_dictionary() {
 
 void TranslateWindow::show_definition(const DictionaryEntry& entry, bool focus) {
     dictionary_word_ = entry.word;
-    SetWindowTextW(definition_, (entry.word + L"\r\n\r\n" + entry.definition).c_str());
+    // Compact windows can show only two lines of the definition. Keep the headword
+    // above the editor so even a long word leaves the first definition line visible.
+    SetWindowTextW(definition_label_, dictionary_word_.c_str());
+    SetWindowTextW(pronunciation_, entry.pronunciation.c_str());
+    SetWindowTextW(definition_, entry.definition.c_str());
+    SendMessageW(definition_, EM_SETSEL, 0, 0);
+    SendMessageW(definition_, EM_SCROLLCARET, 0, 0);
     layout();
     for (auto control : {definition_label_, definition_, read_word_, hide_definition_}) ShowWindow(control, SW_SHOWNA);
+    ShowWindow(pronunciation_, entry.pronunciation.empty() ? SW_HIDE : SW_SHOWNA);
     if (focus && GetActiveWindow() == window_ && GetFocus() == source_) SetFocus(definition_);
 }
 
@@ -143,7 +150,9 @@ void TranslateWindow::hide_definition() {
     if (speaking_ == SpeechPart::Headword) stop_speech();
     const auto focus = GetFocus();
     if (focus == definition_ || focus == read_word_ || focus == hide_definition_) SetFocus(source_);
-    for (auto control : {definition_label_, definition_, read_word_, hide_definition_}) ShowWindow(control, SW_HIDE);
+    for (auto control : {definition_label_, pronunciation_, definition_, read_word_, hide_definition_}) ShowWindow(control, SW_HIDE);
+    SetWindowTextW(definition_label_, L"");
+    SetWindowTextW(pronunciation_, L"");
     SetWindowTextW(definition_, L"");
     dictionary_word_.clear();
     layout();

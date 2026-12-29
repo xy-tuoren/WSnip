@@ -11,9 +11,9 @@
 namespace wsnip::win {
 
 enum class Item {
-    Pointer, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser,
+    Pointer, Rectangle, Ellipse, Arrow, Line, Pen, Highlight, Text, Number, Mosaic, Blur, Spotlight, Eraser, SolidRedaction,
     Undo, Redo, Pin, Shelve, Save, Cancel, Copy, Radius, Backdrop, Watermark, MatchWindow,
-    Color0, Color1, Color2, Color3, Color4, Color5, Color6, Thinner, Thicker, Capsule,
+    Color0, Color1, Color2, Color3, Color4, Color5, Color6, Black, Thinner, Thicker, Capsule,
     ArrowClassic, ArrowTapered, ArrowOpenV, ArrowDouble, DashedLine, PolylineMode, ShapeStroke, ShapeDashed, ShapeFilled,
     LongShot, Record,
     Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, Formula, Translate,
@@ -39,6 +39,9 @@ enum class ToolbarUse { Capture, Pin, PinViewport, CollageSource, CollageResult 
 
 inline constexpr std::array annotation_colors{0xfffa414a, 0xffff962e, 0xffffda38, 0xff22c884,
                                                0xff2383ff, 0xffffffff, 0xff1f2633};
+constexpr uint32_t annotation_swatch(Item item) {
+    return item == Item::Black ? 0xff000000u : annotation_colors[static_cast<size_t>(item) - static_cast<size_t>(Item::Color0)];
+}
 
 struct ToolButton {
     Item item;

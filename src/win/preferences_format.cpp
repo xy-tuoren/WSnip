@@ -5,6 +5,7 @@
 #include "win/service_json.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <span>
 #include <utility>
@@ -203,7 +204,8 @@ bool read_selection_actions(json::IJsonObject& object, std::vector<SelectionActi
 } // namespace
 
 std::string encode_preferences(const Preferences& settings, PreferencesScope scope) {
-    if (!settings.annotations.valid() || settings.formula_wrap < FormulaWrap::Raw || settings.formula_wrap > FormulaWrap::DisplayBrackets ||
+    if (!settings.annotations.valid() || !capture_tool_choice(settings.capture_tool_id) ||
+        settings.formula_wrap < FormulaWrap::Raw || settings.formula_wrap > FormulaWrap::DisplayBrackets ||
         settings.surface_style < SurfaceStyle::Classic || settings.surface_style > SurfaceStyle::Glass ||
         settings.auto_snap_mode < AutoSnapMode::Off || settings.auto_snap_mode > AutoSnapMode::WindowsAndControls ||
         settings.translate_window_position < TranslateWindowPosition::FollowCursor || settings.translate_window_position > TranslateWindowPosition::FixedPosition ||
@@ -227,6 +229,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("language", settings.language);
     output.boolean("autoSnap", settings.auto_snap_enabled());
     output.number("autoSnapMode", settings.auto_snap_mode);
+    output.number("captureTool", settings.capture_tool_id);
     output.boolean("showTrayIcon", settings.show_tray_icon);
     output.boolean("hints", settings.hints);
     output.boolean("captureHistory", settings.capture_history);
@@ -254,6 +257,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     if (!settings.input_translation_style.empty()) output.string("inputTranslationStyle", settings.input_translation_style);
     const auto& annotations = settings.annotations;
     output.number("annotationColor", annotations.stroke.selected_color & 0xffffffu);
+    output.number("redactionColor", annotations.redaction_color & 0xffffffu);
     output.number("annotationThickness", annotations.stroke.thickness);
     output.number("annotationTextStep", annotations.text_step);
     output.number("annotationMaskStep", annotations.mask_step);
@@ -262,10 +266,13 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("annotationShapeStyle", annotations.stroke.shape_style);
     output.boolean("annotationDashed", annotations.stroke.dashed);
     output.boolean("annotationPolyline", annotations.stroke.polyline);
-    output.number("annotationLastTool", annotations.last_tool);
+    // v0.2.3 rejects the entire preferences record if a legacy tool ID is above
+    // Eraser. Only emit an extended field for a variant it cannot represent.
+    output.number(annotations.last_tool == Tool::SolidRedaction ? "annotationLastToolV2" : "annotationLastTool",
+                  annotations.last_tool);
     output.number("annotationShapeTool", annotations.shape);
     output.number("annotationBrushTool", annotations.brush);
-    output.number("annotationMaskTool", annotations.mask);
+    output.number(annotations.mask == Tool::SolidRedaction ? "annotationMaskToolV2" : "annotationMaskTool", annotations.mask);
     output.boolean("selectionBubble", settings.selection_bubble);
     write_selection_actions(output, settings.selection_actions);
     output.number("selectionSearchEngine", settings.selection_search_engine);
@@ -365,8 +372,13 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
     const auto flag = [&](const wchar_t* name, bool& field) {
         return optional(name, [&] { return input.boolean(name, field); });
     };
-    constexpr int last_tool = static_cast<int>(Tool::Eraser);
+    // A previous tool in an older profile does not opt the user into drawing.
+    draft.capture_tool_id = no_capture_tool;
+    if (!number(L"captureTool", INT_MIN, INT_MAX, draft.capture_tool_id)) return false;
+    if (!capture_tool_choice(draft.capture_tool_id)) draft.capture_tool_id = no_capture_tool;
+    constexpr int last_tool = static_cast<int>(Tool::SolidRedaction);
     if (!number(L"annotationColor", 0, 0xffffff, stroke.selected_color) ||
+        !number(L"redactionColor", 0, 0xffffff, annotations.redaction_color) ||
         !number(L"annotationThickness", 1, max_annotation_step(Tool::Line), stroke.thickness) ||
         !number(L"annotationTextStep", 1, max_annotation_step(Tool::Text), annotations.text_step) ||
         !number(L"annotationMaskStep", 1, max_annotation_step(Tool::Mosaic), annotations.mask_step) ||
@@ -375,10 +387,13 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         !number(L"annotationShapeStyle", 0, static_cast<int>(ShapeStyle::Filled), stroke.shape_style) ||
         !flag(L"annotationDashed", stroke.dashed) || !flag(L"annotationPolyline", stroke.polyline) ||
         !number(L"annotationLastTool", 0, last_tool, annotations.last_tool) ||
+        !number(L"annotationLastToolV2", 0, last_tool, annotations.last_tool) ||
         !number(L"annotationShapeTool", 1, last_tool, annotations.shape) ||
         !number(L"annotationBrushTool", 1, last_tool, annotations.brush) ||
-        !number(L"annotationMaskTool", 1, last_tool, annotations.mask)) return false;
+        !number(L"annotationMaskTool", 1, last_tool, annotations.mask) ||
+        !number(L"annotationMaskToolV2", 1, last_tool, annotations.mask)) return false;
     stroke.selected_color |= 0xff000000u;
+    annotations.redaction_color |= 0xff000000u;
     if (!annotations.valid()) return false;
     draft.input_translation_style.clear(); // Every supported schema stores the replacement target.
     draft.shelf_trigger = ShelfTrigger::Manual;

@@ -18,7 +18,7 @@ std::wstring TranslateWindow::read_edit(HWND window, int limit) const {
 }
 
 void TranslateWindow::set_busy(bool running) {
-    for (auto control : {services_, paste_, clear_, settings_}) if (control) EnableWindow(control, !running);
+    for (auto control : {services_, paste_, clear_, settings_, configure_service_}) if (control) EnableWindow(control, !running);
     for (auto control : {from_, to_, swap_languages_, merge_lines_, split_names_}) EnableWindow(control, !running || job_ == Job::Translation);
     for (const auto control : tone_buttons_) EnableWindow(control, !running || job_ == Job::Translation);
     for (const auto control : task_buttons_) if (control) EnableWindow(control, !running);
@@ -69,7 +69,7 @@ void TranslateWindow::rebuild_result_picker() {
 }
 
 void TranslateWindow::render_visible_results() {
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const auto theme = window_theme();
     if (shown_response_ < responses_.size()) {
         render_markdown_to_edit(translated_, responses_[shown_response_].text, theme, dpi_);
     } else if (translated_) {
@@ -108,7 +108,7 @@ void TranslateWindow::show_result(size_t index) {
     shown_response_ = index;
     if (shown_comparison_ == index) show_comparison(previous);
     SendMessageW(result_services_, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
-    render_markdown_to_edit(translated_, responses_[index].text, UiTheme::load(prefs_.appearance, prefs_.surface_style), dpi_);
+    render_markdown_to_edit(translated_, responses_[index].text, window_theme(), dpi_);
     refresh_result_status();
 }
 
@@ -117,7 +117,7 @@ void TranslateWindow::show_comparison(size_t index) {
     shown_comparison_ = index;
     SendMessageW(comparison_services_, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
     if (comparison_visible_)
-        render_markdown_to_edit(comparison_, responses_[index].text, UiTheme::load(prefs_.appearance, prefs_.surface_style), dpi_);
+        render_markdown_to_edit(comparison_, responses_[index].text, window_theme(), dpi_);
 }
 
 void TranslateWindow::start() {
@@ -319,7 +319,7 @@ void TranslateWindow::drain() {
                 const ULONGLONG now = GetTickCount64();
                 if (has_markdown && now - last_stream_markdown_ >= 120) {
                     last_stream_markdown_ = now;
-                    render_markdown_to_edit(edit, response.text, UiTheme::load(prefs_.appearance, prefs_.surface_style), dpi_);
+                    render_markdown_to_edit(edit, response.text, window_theme(), dpi_);
                 } else {
                     const auto end = GetWindowTextLengthW(edit);
                     SendMessageW(edit, EM_SETSEL, end, end);

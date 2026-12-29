@@ -506,6 +506,23 @@ void test_next_gen_annotations_core() {
 
 void test_annotation_defaults_and_polyline() {
     using namespace wsnip;
+    check(resolve_capture_tool(no_capture_tool, Tool::Ellipse) == Tool::Select &&
+          resolve_capture_tool(last_capture_tool, Tool::Select) == Tool::Select &&
+          resolve_capture_tool(last_capture_tool, Tool::Eraser) == Tool::Select &&
+          resolve_capture_tool(last_capture_tool, Tool::SolidRedaction) == Tool::SolidRedaction &&
+          resolve_capture_tool(10, Tool::Line) == Tool::Select &&
+          resolve_capture_tool(99, Tool::Line) == Tool::Select &&
+          resolve_capture_tool(0, Tool::Line) == Tool::Text &&
+          resolve_capture_tool(7, Tool::Line) == Tool::Number &&
+          resolve_capture_tool(12, Tool::Line) == Tool::SolidRedaction,
+          "Restore explicit capture tools by stable ID, never restore eraser on an empty canvas");
+    for (const auto& option : capture_tool_choices) {
+        check(capture_tool_choice(option.id) == &option && option.tool != Tool::Eraser,
+              "Capture tool choices have distinct stable IDs and exclude eraser");
+        if (option.tool != Tool::Select)
+            check(resolve_capture_tool(last_capture_tool, option.tool) == option.tool,
+                  "Recall each supported drawing tool");
+    }
     AnnotationDefaults defaults;
     defaults.select(Tool::Ellipse);
     defaults.select(Tool::Line);
@@ -527,6 +544,14 @@ void test_annotation_defaults_and_polyline() {
     defaults.change(StyleField::Polyline, Tool::Line, older);
     check(defaults.style_for(Tool::Arrow).polyline && defaults.style_for(Tool::Pen).selected_color == older.selected_color &&
           annotation_text_size(5) == 25 && annotation_block_size(12) == 26, "Shared custom ink and per-tool steps");
+    const auto normal = defaults.stroke;
+    defaults.select(Tool::SolidRedaction);
+    older.selected_color = 0x22223344u;
+    defaults.change(StyleField::Color, Tool::SolidRedaction, older);
+    defaults.change(StyleField::Size, Tool::SolidRedaction, older);
+    check(defaults.valid() && defaults.mask == Tool::SolidRedaction && defaults.mask_step == 12 &&
+          defaults.style_for(Tool::SolidRedaction).selected_color == 0xff223344u && defaults.stroke == normal,
+          "Keep the solid masking color opaque and independent of ink and pixel effect size");
     defaults.brush = Tool::Mosaic;
     check(!defaults.valid(), "Reject tools from an unrelated group");
 

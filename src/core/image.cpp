@@ -219,8 +219,20 @@ void box_pass(const Image& source, Image& dest, int radius, bool horizontal) {
 }
 } // namespace
 
-Image mosaic(const Image& source, Rect bounds, int block_size) {
+void apply_solid_masks(Image& image, Point origin, std::span<const SolidMask> masks) {
+    const auto area = image.bounds().offset(origin.x, origin.y);
+    for (const auto& mask : masks) {
+        const auto covered = intersect(area, mask.bounds);
+        for (int y = covered.top; y < covered.bottom; ++y)
+            std::fill_n(image.row(y - origin.y) + (covered.left - origin.x), covered.width(), mask.color | 0xff000000u);
+    }
+}
+
+Image mosaic(const Image& source, Rect bounds, int block_size, std::span<const SolidMask> masks) {
+    bounds = intersect(bounds, source.bounds());
     auto out = source.crop(bounds);
+    // Mask before filtering so a block straddling a mask cannot sample hidden pixels.
+    apply_solid_masks(out, {bounds.left, bounds.top}, masks);
     block_size = std::clamp(block_size, 2, 128);
     for (int y = 0; y < out.height(); y += block_size) {
         for (int x = 0; x < out.width(); x += block_size) {
@@ -237,9 +249,11 @@ Image mosaic(const Image& source, Rect bounds, int block_size) {
     return out;
 }
 
-Image blur(const Image& source, Rect bounds, int radius) {
+Image blur(const Image& source, Rect bounds, int radius, std::span<const SolidMask> masks) {
+    bounds = intersect(bounds, source.bounds());
     auto out = source.crop(bounds);
     if (out.empty()) return out;
+    apply_solid_masks(out, {bounds.left, bounds.top}, masks);
     radius = std::clamp(radius, 1, 40);
     Image scratch(out.width(), out.height());
     // Three separable box passes approximate a Gaussian in linear time.

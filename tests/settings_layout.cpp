@@ -19,6 +19,16 @@ Rect client_bounds(HWND target, HWND window) {
     return rect(bounds);
 }
 
+int vertical_offset(HWND window) {
+    return GetScrollPos(GetDlgItem(window, PageScrollbarId), SB_CTL);
+}
+
+bool has_page_scrollbar(HWND window) {
+    const auto bar = GetDlgItem(window, PageScrollbarId);
+    return bar && (GetWindowLongPtrW(bar, GWL_STYLE) & WS_VISIBLE) &&
+           !(GetWindowLongPtrW(window, GWL_STYLE) & WS_VSCROLL);
+}
+
 bool visible_in_form(HWND window, HWND control) {
     RECT client{};
     GetClientRect(window, &client);
@@ -26,22 +36,83 @@ bool visible_in_form(HWND window, HWND control) {
     return !bounds.empty() && intersect(rect(client), bounds) == bounds;
 }
 
+// Native STATIC children paint with GDI on top of a Direct2D card. Compare both surfaces at
+// the same client position, including when this test runs without an input desktop.
+void check_card_background(HWND window, const Preferences& prefs) {
+    if (high_contrast()) return;
+    const auto label = FindWindowExW(window, nullptr, L"STATIC", prefs.label(L"外观模式", L"Appearance"));
+    check(label != nullptr, "Find the first label on the appearance card");
+    const auto bounds = client_bounds(label, window);
+    RECT client{};
+    GetClientRect(window, &client);
+    BgraDib buffer;
+    check(buffer.resize({static_cast<int>(client.right), static_cast<int>(client.bottom)}), "Allocate a page image");
+    const auto image = buffer.dc();
+    SendMessageW(window, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(image), PRF_CLIENT);
+    const auto card = GetPixel(image, bounds.left + bounds.width() / 2, bounds.top + bounds.height() / 2);
+    SendMessageW(window, WM_CTLCOLORSTATIC, reinterpret_cast<WPARAM>(image), reinterpret_cast<LPARAM>(label));
+    const auto background = GetBkColor(image);
+    check(card != CLR_INVALID && std::abs(GetRValue(card) - GetRValue(background)) <= 1 &&
+          std::abs(GetGValue(card) - GetGValue(background)) <= 1 && std::abs(GetBValue(card) - GetBValue(background)) <= 1,
+          "Native label backgrounds must match the painted card");
+}
+
+void check_selected_icon(HWND window, HWND tabs, int index, int dpi, const Preferences& prefs) {
+    const auto u = [dpi](int n) { return MulDiv(n, dpi, 96); };
+    RECT form{}, strip{}, tab{};
+    GetClientRect(window, &form);
+    if (high_contrast() || form.right < u(780)) return;
+    GetClientRect(tabs, &strip);
+    check(TabCtrl_GetItemRect(tabs, index, &tab), "Read the selected tab bounds");
+    BgraDib buffer;
+    check(buffer.resize({static_cast<int>(strip.right), static_cast<int>(strip.bottom)}), "Allocate a tab image");
+    SendMessageW(tabs, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(buffer.dc()), PRF_CLIENT);
+    // Look inside the pill, away from the blue keyboard focus outline. A long caption
+    // must not displace the icon when its font weight changes on selection.
+    const int middle = static_cast<int>(strip.bottom) / 2;
+    const auto accent = to_colorref(UiTheme::load(prefs.appearance, prefs.surface_style).accent);
+    int accent_pixels = 0;
+    for (int y = middle - u(6); y <= middle + u(6); ++y) {
+        for (int x = static_cast<int>(tab.left) + u(5); x < tab.left + u(30); ++x) {
+            const auto pixel = GetPixel(buffer.dc(), x, y);
+            if (std::abs(GetRValue(pixel) - GetRValue(accent)) <= 40 &&
+                std::abs(GetGValue(pixel) - GetGValue(accent)) <= 40 &&
+                std::abs(GetBValue(pixel) - GetBValue(accent)) <= 40)
+                ++accent_pixels;
+        }
+    }
+    check(accent_pixels >= 3, "Keep the selected tab icon visible on a full-width settings page");
+}
+
 void shrink_and_scroll(Settings& settings) {
     const auto window = settings.window();
     const auto field = GetDlgItem(window, LanguageId);
     const auto close = GetDlgItem(window, CloseId);
-    const auto originally_scrolled = Point{GetScrollPos(window, SB_HORZ), GetScrollPos(window, SB_VERT)};
+    const auto last = GetDlgItem(window, DiagnosticSettings);
+    const auto originally_scrolled = Point{GetScrollPos(window, SB_HORZ), vertical_offset(window)};
     const auto tabs = GetDlgItem(window, Tabs);
     const auto start = client_bounds(close, window);
     RECT original{};
     GetWindowRect(window, &original);
     SetWindowPos(window, nullptr, 0, 0, 560, 340, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
-    const auto scroll_style = WS_HSCROLL | WS_VSCROLL;
-    check((GetWindowLongPtrW(window, GWL_STYLE) & scroll_style) == scroll_style,
+    check((GetWindowLongPtrW(window, GWL_STYLE) & WS_HSCROLL) && has_page_scrollbar(window),
           "Offer both scroll axes when the work area is smaller than the form");
-    check(!visible_in_form(window, close), "Exercise a footer initially outside the client area");
-    SetFocus(close);
-    check(GetFocus() == close && visible_in_form(window, close), "Keyboard focus reveals the whole Close button");
+    const auto pinned = client_bounds(close, window);
+    check(visible_in_form(window, close) && !visible_in_form(window, last), "Only the page body scrolls past the fixed bars");
+    const auto first = GetDlgItem(window, AppearanceId);
+    const auto before = client_bounds(first, window);
+    const auto bar = client_bounds(GetDlgItem(window, PageScrollbarId), window);
+    check(bar.top >= client_bounds(tabs, window).bottom && bar.bottom <= client_bounds(GetDlgItem(window, QuickTipsId), window).top,
+          "The page scrollbar stays between the two pinned bars");
+    SetFocus(last);
+    check(GetFocus() == last && visible_in_form(window, last) &&
+          client_bounds(last, window).bottom <= client_bounds(GetDlgItem(window, QuickTipsId), window).top,
+          "Keyboard focus reveals the last action above the footer");
+    const auto region = CreateRectRgn(0, 0, 1, 1);
+    const bool clipped = region && GetWindowRgn(first, region) == NULLREGION;
+    if (region) DeleteObject(region);
+    check(clipped && (GetWindowLongPtrW(first, GWL_STYLE) & WS_CLIPSIBLINGS),
+          "Clip off-screen settings so native child controls cannot paint over the fixed bars");
     SetFocus(field);
     const auto label = GetWindow(field, GW_HWNDPREV);
     const auto pair = client_bounds(field, window).right - client_bounds(label, window).left;
@@ -50,7 +121,8 @@ void shrink_and_scroll(Settings& settings) {
     if (pair + MulDiv(12, static_cast<int>(GetDpiForWindow(window)), 96) <= available.right)
         check(visible_in_form(window, field) && visible_in_form(window, label), "Keep the focused field and its label together");
     SetFocus(tabs);
-    check(GetScrollPos(window, SB_VERT) == 0 && GetScrollPos(window, SB_HORZ) == 0, "Focusing the tab strip returns to the start");
+    check(vertical_offset(window) == 0 && GetScrollPos(window, SB_HORZ) == 0, "Focusing the tab strip returns to the start");
+    check(client_bounds(first, window) == before, "Return scrolled controls to their original positions");
     const auto selected = SendMessageW(field, CB_GETCURSEL, 0, 0);
     MSG wheel{};
     wheel.hwnd = field;
@@ -59,14 +131,15 @@ void shrink_and_scroll(Settings& settings) {
     check(settings.route(wheel) && settings.route(wheel), "Scroll the page over a closed selector");
     UINT lines{};
     SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
-    check(!lines || GetScrollPos(window, SB_VERT) > 0, "Honor partial wheel input on the clipped page");
+    check(!lines || vertical_offset(window) > 0, "Honor partial wheel input on the clipped page");
     check(SendMessageW(field, CB_GETCURSEL, 0, 0) == selected, "Scrolling cannot edit the interface language");
     SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
     SendMessageW(window, WM_HSCROLL, SB_RIGHT, 0);
-    check(visible_in_form(window, close), "Reach the last action with native scrollbars");
+    check(visible_in_form(window, last) && client_bounds(close, window) == pinned,
+          "Reach the last action with native scrollbars without moving Close");
     SendMessageW(window, WM_HSCROLL, SB_LINELEFT, 0);
     SendMessageW(window, WM_VSCROLL, SB_PAGEUP, 0);
-    check(!visible_in_form(window, close), "Respond to native page and line requests");
+    check(!visible_in_form(window, last) && client_bounds(close, window) == pinned, "Respond to native page and line requests");
     SendMessageW(window, WM_VSCROLL, SB_BOTTOM, 0);
     check(settings.open(3), "Open the last service tab in a narrow window");
     const auto strip = GetDlgItem(window, Tabs);
@@ -79,8 +152,37 @@ void shrink_and_scroll(Settings& settings) {
     SetWindowPos(window, nullptr, 0, 0, original.right - original.left, original.bottom - original.top,
                  SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
     check(client_bounds(GetDlgItem(window, CloseId), window) == start &&
-          Point{GetScrollPos(window, SB_HORZ), GetScrollPos(window, SB_VERT)} == originally_scrolled,
+          Point{GetScrollPos(window, SB_HORZ), vertical_offset(window)} == originally_scrolled,
           "Restore the exact layout without accumulating scroll drift");
+}
+
+void check_service_templates(HWND window, const Preferences& prefs) {
+    const auto service_count = prefs.translation_profiles.entries.size();
+    const auto backup_count = SendDlgItemMessageW(window, TranslationBackupId, CB_GETCOUNT, 0, 0);
+    const auto saved = prefs.translation_profiles.primary;
+    const auto button = [&](int id) { return GetDlgItem(window, id); };
+    const auto choose = [&](int id) {
+        check(button(id) && IsWindowEnabled(button(id)), "Expose the service action on an empty profile");
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), reinterpret_cast<LPARAM>(button(id)));
+    };
+    constexpr TranslationProtocol protocols[]{TranslationProtocol::Offline, TranslationProtocol::GoogleDirect,
+        TranslationProtocol::Tencent, TranslationProtocol::Baidu, TranslationProtocol::Microsoft, TranslationProtocol::DeepL};
+    for (size_t i = 0; i < std::size(protocols); ++i) {
+        SetDlgItemTextW(window, TranslationKey, L"fixture-only");
+        choose(ServiceTemplateFirst + static_cast<int>(i));
+        const auto protocol = protocols[i];
+        check(SendDlgItemMessageW(window, TranslationProtocolId, CB_GETCURSEL, 0, 0) == static_cast<LRESULT>(protocol) &&
+              GetWindowTextLengthW(button(TranslationName)) && !GetWindowTextLengthW(button(TranslationKey)) &&
+              IsDlgButtonChecked(window, TranslationEnabled) == BST_UNCHECKED, "Start an independent, disabled draft without credentials");
+        check(SendDlgItemMessageW(window, TranslationBackupId, CB_GETCOUNT, 0, 0) == backup_count &&
+              !IsWindowEnabled(button(DefaultTranslationService)), "Keep drafts outside the default and backup choices");
+        if (protocol == TranslationProtocol::DeepL || protocol == TranslationProtocol::Microsoft)
+            check(GetWindowTextLengthW(button(TranslationEndpoint)) > 0, "Populate the provider's required endpoint");
+        choose(RemoveTranslationService);
+        check(prefs.translation_profiles.entries.size() == service_count && prefs.translation_profiles.primary == saved &&
+              SendDlgItemMessageW(window, TranslationServiceListId, LB_GETCOUNT, 0, 0) == static_cast<LRESULT>(service_count),
+              "Canceling a template keeps the original service list");
+    }
 }
 
 void scale_while_editing(Settings& settings, Preferences& prefs) {
@@ -97,7 +199,7 @@ void scale_while_editing(Settings& settings, Preferences& prefs) {
     SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&proposed));
     RECT expanded{};
     GetWindowRect(window, &expanded);
-    check(rect(expanded) == intersect(rect(expanded), work) && (GetWindowLongPtrW(window, GWL_STYLE) & WS_VSCROLL),
+    check(rect(expanded) == intersect(rect(expanded), work) && has_page_scrollbar(window),
           "Constrain the window to the target monitor while keeping the requested DPI");
     const auto after = GetDlgItem(window, WatermarkId);
     wchar_t value[32]{};
@@ -137,10 +239,24 @@ void settings_presentation(bool chinese) {
     check(settings.open(0), "Open the native settings form");
     const auto window = settings.window();
     const auto dpi = static_cast<int>(GetDpiForWindow(window));
+    const auto capture = GetDlgItem(window, CaptureToolId);
+    check(capture && (GetWindowLongPtrW(capture, GWL_STYLE) & WS_TABSTOP) &&
+          SendMessageW(capture, CB_GETCOUNT, 0, 0) == static_cast<LRESULT>(std::size(capture_tool_choices)) &&
+          SendMessageW(capture, CB_GETCURSEL, 0, 0) == 0, "Provide a keyboard accessible, initially disabled capture tool choice");
+    const auto original = prefs.annotations;
+    for (int index = static_cast<int>(std::size(capture_tool_choices)) - 1; index >= 0; --index) {
+        check(SendMessageW(capture, CB_SETCURSEL, index, 0) == index, "Choose a capture tool");
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(CaptureToolId, CBN_SELCHANGE), reinterpret_cast<LPARAM>(capture));
+        Preferences saved;
+        saved.load();
+        check(prefs.capture_tool_id == capture_tool_choices[index].id && saved.capture_tool_id == prefs.capture_tool_id &&
+              saved.annotations == original, "Persist each capture tool without changing annotation history");
+    }
     for (int page = 0; page < 4; ++page) {
         check(settings.open(page), "Select a native settings page");
         const auto tabs = GetDlgItem(window, Tabs);
         check(TabCtrl_GetItemCount(tabs) == 4 && TabCtrl_GetCurSel(tabs) == page, "Retain the four native tabs");
+        check_selected_icon(window, tabs, page, dpi, prefs);
         wchar_t name[80]{};
         TCITEMW item{};
         item.mask = TCIF_TEXT;
@@ -175,8 +291,22 @@ void settings_presentation(bool chinese) {
         }
     }
     check(settings.open(3), "Open Models and services page");
+    const auto key = GetDlgItem(window, TranslationKey);
+    wchar_t cue[128]{};
+    check(Edit_GetCueBannerText(key, cue, static_cast<int>(std::size(cue))) && cue[0],
+          "Explain what an empty credential field does");
+    RECT edit_area{};
+    SendMessageW(key, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&edit_area));
+    const auto dc = GetDC(key);
+    const auto saved = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(key, WM_GETFONT, 0, 0)));
+    SIZE hint{};
+    const auto measured = GetTextExtentPoint32W(dc, cue, static_cast<int>(std::wcslen(cue)), &hint);
+    SelectObject(dc, saved);
+    ReleaseDC(key, dc);
+    check(measured && hint.cx <= edit_area.right - edit_area.left, "Keep the complete credential hint visible");
     check(GetDlgItem(window, MoveTranslationServiceUp) != nullptr && GetDlgItem(window, MoveTranslationServiceDown) != nullptr,
           "Expose service reorder buttons on the Models and services page");
+    check_service_templates(window, prefs);
     check(settings.open(2), "Open OCR and translation page");
     check(GetDlgItem(window, CustomizeSelectionActionsId) != nullptr && GetDlgItem(window, SpeechVoiceId) != nullptr,
           "Expose the selection action bar customize button and preferred speech voice selector");
@@ -222,6 +352,14 @@ void settings_header_tests(bool chinese) {
     }, [] {});
     check(!settings_window_pinned() && settings.open(0), "Open an unpinned settings window");
     const auto window = settings.window();
+    for (const auto style : {SurfaceStyle::Glass, SurfaceStyle::Frosted, SurfaceStyle::Classic}) {
+        prefs.surface_style = style;
+        for (const auto appearance : {Appearance::Dark, Appearance::Light}) {
+            prefs.appearance = appearance;
+            SendMessageW(window, WM_THEMECHANGED, 0, 0);
+            check_card_background(window, prefs);
+        }
+    }
     const auto button = [&](int id) { return GetDlgItem(window, id); };
     const auto click = [&](int id) { SendMessageW(button(id), BM_CLICK, 0, 0); };
     const auto caption = [&](int id, LONG child = CHILDID_SELF) {
@@ -255,28 +393,34 @@ void settings_header_tests(bool chinese) {
                 const auto theme = client_bounds(button(HeaderThemeId), window);
                 const auto project = client_bounds(button(HeaderProjectId), window);
                 const auto pin = client_bounds(button(HeaderPinId), window);
+                const auto minimize = client_bounds(button(HeaderMinimizeId), window);
+                const auto maximize = client_bounds(button(HeaderMaximizeId), window);
+                const auto close = client_bounds(button(CloseId), window);
                 check(brand.right <= nav.left && nav.right <= theme.left && theme.right <= project.left &&
-                      project.right <= pin.left && pin.right <= u(std::max(width, 780)), "Separate all header controls");
+                      project.right <= pin.left && pin.right <= minimize.left && minimize.right <= maximize.left &&
+                      maximize.right <= close.left && close.right <= u(std::max(width, 780)), "Separate all header controls");
                 RECT client{};
                 GetClientRect(window, &client);
                 // Windows can cap even a programmatic resize to the work area of a small test display.
                 if (client.right >= u(600) && !high_contrast()) {
-                    check(pin.right <= client.right, "Fit all actions at 620 DIP including the reserved scrollbar");
-                } else if (pin.right > client.right) {
-                    SetFocus(button(HeaderPinId));
-                    check(visible_in_form(window, button(HeaderPinId)), "Reveal the pin button below the minimum width");
+                    check(close.right <= client.right, "Fit all actions at 620 DIP including the reserved scrollbar");
+                } else if (close.right > client.right) {
+                    SetFocus(button(CloseId));
+                    check(visible_in_form(window, button(CloseId)), "Reveal the close button below the minimum width");
                     SetFocus(button(UpdateSettings));
                     check(visible_in_form(window, button(UpdateSettings)) && GetScrollPos(window, SB_HORZ) == 0,
                           "Return to the version action on an extremely small display");
                 }
-                check(nav.height() == u(34) && std::abs(nav.left - brand.right - (theme.left - nav.right)) <= 1,
-                      "Center the 34 DIP native hit strip in the remaining space");
-                for (int id : {UpdateSettings, Tabs, HeaderThemeId, HeaderProjectId, HeaderPinId}) {
+                check(nav.height() == u(34) &&
+                      (std::abs(nav.left + nav.right - client.right) <= 1 ||
+                       std::min(nav.left - brand.right, theme.left - nav.right) <= u(10)),
+                      "Center the native hit strip until it reaches the brand or the window actions");
+                for (int id : {UpdateSettings, Tabs, HeaderThemeId, HeaderProjectId, HeaderPinId, HeaderMinimizeId, HeaderMaximizeId, CloseId}) {
                     const auto control = button(id);
                     const auto style = GetWindowLongPtrW(control, GWL_STYLE);
                     const auto box = client_bounds(control, window);
                     check((style & WS_TABSTOP) && (style & WS_VISIBLE) && std::abs(box.top + box.bottom - u(50)) <= 1,
-                          "Keep all five keyboard entry points on the same centerline");
+                          "Keep all header keyboard entry points on the same centerline");
                 }
                 int shortest = nav.width(), longest = 0;
                 for (int i = 0; i < 4; ++i) {

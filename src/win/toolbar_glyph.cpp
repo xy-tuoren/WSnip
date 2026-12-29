@@ -217,7 +217,9 @@ void draw_capture_glyph(Painter& pen, Item item, Point center, float scale, D2D1
     const float sx = item == Item::Redo ? -scale : scale;
     target.SetTransform(D2D1::Matrix3x2F::Scale(sx, scale) *
         D2D1::Matrix3x2F::Translation(center.x - 8 * sx, center.y - 8 * scale) * saved);
-    if (item == Item::Mosaic) {
+    if (item == Item::SolidRedaction) {
+        target.FillRoundedRectangle(D2D1::RoundedRect({0.9f, 4.3f, 15.1f, 11.7f}, 1.7f, 1.7f), pen.brush(ink));
+    } else if (item == Item::Mosaic) {
         for (int row = 0; row < 3; ++row) {
             for (int col = 0; col < 3; ++col) {
                 const float x = 1.25f + col * 5, y = 1.25f + row * 5;

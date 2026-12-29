@@ -32,14 +32,51 @@ public:
     HWND window() const { return hwnd_; }
 
 private:
+    // Controls stay native siblings so tab order, accessibility and dialog commands
+    // continue to work. In a column, positive x values anchor left and negative ones right.
+    enum class Column { Body, Services, Details, Footer };
     struct Control {
         HWND window{};
-        Point origin{};
+        Rect bounds{};
+        Column column{};
+        bool themed_scrollbars{};
+        int field_height{};
+        Rect clip{};
     };
-    // Page controls share the same coordinate grid. Its content starts at 90 DIP.
-    static constexpr int header_height = 50, page_inset = 90 - header_height;
-    static constexpr int form_width = 780, form_height = 612 - page_inset;
-    static constexpr DWORD frame_style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    struct Section {
+        const wchar_t* title{};
+        int top{}, bottom{}, stride{};
+    };
+    static constexpr int header_height = 50, footer_height = 42, row_height = 44;
+    static constexpr int form_width = 840, form_height = 620, minimum_width = 620, minimum_height = 460;
+    HWND scrollbar_{};
+    static LRESULT CALLBACK paint_scrollbar(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    int page_height_{};
+    int built_tab_{-1};
+    bool built_canvas_{};
+    Column column_{};
+    std::vector<Section> sections_;
+    enum class Integration { Off, On, Conflict };
+    std::array<Integration, 2> integrations_{};
+    int section(const wchar_t* zh, const wchar_t* en, int rows);
+    int page_width() const;
+    int side_inset() const;
+    int sidebar_width() const;
+    Rect body_view() const;
+    Rect position(Rect bounds, Column column) const;
+    void layout_controls(bool body_only = false);
+    static std::wstring duration_field_text(int tenths);
+    void build_general();
+    void refresh_integrations();
+    void refresh_selection_options();
+    void build_recognition();
+    void build_footer();
+    void draw_page(ID2D1RenderTarget& target);
+    void draw_segments(HWND control, HDC dc) const;
+    bool draw_switch(const NMCUSTOMDRAW& draw) const;
+    void build_shortcut_strip();
+    void draw_shortcut_page(Painter& pen, int left, int right);
+    void shortcut_section(const wchar_t* zh, const wchar_t* en, int top, int count, int stride);
     Rect fit_form(Rect work, const RECT* suggested = nullptr) const;
     void place_form(const RECT& proposed);
     void change_dpi(int dpi, const RECT& proposed);
@@ -51,7 +88,7 @@ private:
     static LRESULT CALLBACK follow_focus(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
-    void build(bool keep_draft = true);
+    void build(bool keep_draft = true, const NamedTranslationProfile* fresh_service = nullptr);
     HWND child(const wchar_t* type, const wchar_t* text, Rect area, DWORD style, int id = 0, DWORD extended = 0);
     void label(const wchar_t* zh, const wchar_t* en, Rect area);
     void choice(int id, Rect area, std::initializer_list<const wchar_t*> names, int selected);
@@ -62,6 +99,7 @@ private:
     void refresh_appearance();
     LRESULT control_colors(HWND control, HDC dc, bool input) const;
     bool draw_button(const NMCUSTOMDRAW& draw) const;
+    bool draw_service_template(const NMCUSTOMDRAW& draw) const;
     struct ServiceRow {
         std::wstring title, detail;
         const wchar_t* state{};
@@ -173,12 +211,14 @@ private:
     HWND tab_{};
     struct Header {
         HWND tips{};
-        HFONT navigation{}, brand{}, version{};
+        TabStripState navigation;
+        HFONT brand{}, version{};
         ComPtr<IAccPropServices> accessibility;
         mutable ComPtr<ID2D1PathGeometry> project_mark;
-        std::array<std::wstring, 4> descriptions;
+        std::array<std::wstring, 7> descriptions;
+        std::wstring selection_help;
         int base_width{}, padding{}, scroll_limit{};
-        bool icons{}, compact{};
+        bool icons{}, compact{}, short_names{}, brief{}, maximized{};
     } header_;
     bool pinned_{};
     std::wstring available_update_;
@@ -196,8 +236,8 @@ private:
     Graphics graphics_;
     WindowSurface surface_;
     mutable UiControlPainter ui_painter_;
-    Palette colors_{};
-    HFONT font_{}, detail_font_{};
+    UiTheme colors_{};
+    HFONT font_{}, detail_font_{}, label_font_{};
     int selected_tab_{};
     size_t selected_service_{};
     GUID translation_draft_scope_{};

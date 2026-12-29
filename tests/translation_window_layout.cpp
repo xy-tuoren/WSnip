@@ -36,6 +36,20 @@ Rect frame(HWND parent, HWND child) {
     return rect(pixels);
 }
 
+void check_task_hint(HWND panel, HWND hint) {
+    wchar_t caption[128]{};
+    const int length = GetWindowTextW(hint, caption, static_cast<int>(std::size(caption)));
+    const auto dc = GetDC(hint);
+    const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(hint, WM_GETFONT, 0, 0)));
+    SIZE extent{};
+    const bool measured = GetTextExtentPoint32W(dc, caption, length, &extent);
+    SelectObject(dc, old);
+    ReleaseDC(hint, dc);
+    const auto box = frame(panel, hint);
+    check(length && measured && extent.cx <= box.width() && extent.cy <= box.height(),
+          "Keep the task guidance readable next to or above the footer actions");
+}
+
 void check_controls(HWND panel, int dpi) {
     RECT client{};
     GetClientRect(panel, &client);
@@ -87,7 +101,10 @@ void translation_parallel_layout_tests(HWND panel, HWND source, HWND output, HWN
             check_controls(panel, dpi);
             for (const auto edit : {source, definition, output})
                 check(frame(panel, edit).height() >= dip(26, dpi), "Keep at least a line in each of the three editors");
-            check(frame(panel, source).bottom < frame(panel, definition).top, "The dictionary sits below the source");
+            const auto dismiss = button(panel, L"Hide definition");
+            check(frame(panel, source).bottom + dip(12, dpi) <= frame(panel, dismiss).top &&
+                  frame(panel, dismiss).bottom <= frame(panel, definition).top,
+                  "Keep the dictionary in a separate card below the source");
             if (GetWindowLongPtrW(panel, GWL_STYLE) & WS_VSCROLL) {
                 SendMessageW(panel, WM_VSCROLL, SB_BOTTOM, 0);
                 RECT area{};
@@ -116,17 +133,38 @@ void translation_window_layout_tests(HWND owner) {
         const auto pin = button(panel, prefs.label(L"窗口置顶", L"Keep on top"));
         const auto copy = button(panel, prefs.label(L"复制译文", L"Copy translation"));
         const auto clear = button(panel, prefs.label(L"清空", L"Clear"));
+        const auto paste = button(panel, prefs.label(L"粘贴原文", L"Paste text"));
+        const auto close = button(panel, prefs.label(L"关闭", L"Close"));
         button(panel, prefs.label(L"翻译历史", L"Translation history"));
         button(panel, prefs.label(L"深色外观", L"Dark mode"));
         button(panel, prefs.label(L"离线词典", L"Dictionary"));
-        check(SetWindowTextW(source, L"Local layout fixture"), "Supply a short, local source");
-        for (int mode = 0; mode < 3; ++mode) {
+        const auto ready = prefs.label(L"按 Ctrl+Enter 翻译。", L"Press Ctrl+Enter to translate.");
+        const auto has_scrollbar = [&] { return (GetWindowLongPtrW(source, GWL_STYLE) & WS_VSCROLL) != 0; };
+        SendMessageW(source, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"Local layout fixture"));
+        const auto hint = FindWindowExW(panel, nullptr, L"STATIC", ready);
+        check(hint != nullptr, "Typing replaces the empty-source prompt");
+        check(!has_scrollbar(), "Keep a short source free of an inactive scrollbar");
+        std::wstring long_text;
+        for (int i = 0; i < 100; ++i) long_text += L"\r\nAnother line";
+        SendMessageW(source, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(long_text.c_str()));
+        check(has_scrollbar(), "Show a scrollbar for a source that overflows the editor");
+        SendMessageW(source, EM_SETSEL, 0, -1);
+        SendMessageW(source, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L""));
+        check(!FindWindowExW(panel, nullptr, L"STATIC", ready), "Deleting the last character restores the empty state");
+        check(!has_scrollbar(), "Clearing the source also clears its scrollbar");
+        SendMessageW(source, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"Local layout fixture"));
+        const wchar_t* tasks[]{prefs.label(L"润色", L"Polish"), prefs.label(L"纠错", L"Correct"), prefs.label(L"解释", L"Explain")};
+        for (int mode = 0; mode < 5; ++mode) {
             if (mode == 1) {
                 prefs.translation_profiles.entries.push_back({L"Second", {}});
                 window.reload_services();
             }
-            if (mode == 2)
-                SendMessageW(FindWindowExW(panel, nullptr, L"BUTTON", prefs.label(L"润色", L"Polish")), BM_CLICK, 0, 0);
+            if (mode >= 2) {
+                const auto task = FindWindowExW(panel, nullptr, L"BUTTON", tasks[mode - 2]);
+                check(task && IsWindowEnabled(task), "Find an available task in the radio group");
+                SendMessageW(task, BM_CLICK, 0, 0);
+                check(SendMessageW(task, BM_GETCHECK, 0, 0) == BST_CHECKED, "Select the requested text task");
+            }
             SetFocus(source);
             check(GetFocus() == source, "Focus the source editor before resizing");
             for (int dpi : {96, 144, 120, 192, 96}) {
@@ -136,6 +174,7 @@ void translation_window_layout_tests(HWND owner) {
                     RECT client{};
                     GetClientRect(panel, &client);
                     check_controls(panel, dpi);
+                    check_task_hint(panel, hint);
                     const auto input = frame(panel, source), output = frame(panel, results);
                     check(input.height() >= dip(30, dpi) && output.height() >= dip(30, dpi), "Retain usable source and result text");
                     if (client.right < dip(610, dpi))
@@ -147,8 +186,10 @@ void translation_window_layout_tests(HWND owner) {
                     }
                     check(frame(panel, settings).left < frame(panel, pin).left && frame(panel, pin).bottom < input.top,
                           "Keep tools together in the top row");
-                    check(frame(panel, copy).left > frame(panel, clear).right && frame(panel, copy).top > output.bottom,
-                          "Keep the action row below the result");
+                    check(frame(panel, paste).right <= frame(panel, clear).left && frame(panel, clear).bottom <= input.top &&
+                          frame(panel, copy).top > output.bottom, "Keep source actions with the input and copy below the result");
+                    check(frame(panel, pin).right <= frame(panel, close).left && frame(panel, pin).top == frame(panel, close).top,
+                          "Keep the close action last in the integrated title bar");
                     check(GetFocus() == source, "A DPI change must not steal focus");
                     if (GetWindowLongPtrW(panel, GWL_STYLE) & WS_VSCROLL) {
                         SendMessageW(panel, WM_VSCROLL, SB_BOTTOM, 0);

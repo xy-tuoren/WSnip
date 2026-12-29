@@ -50,7 +50,13 @@ OcrWindow::~OcrWindow() {
         worker_.join();
     }
     if (translation_worker_.joinable()) translation_worker_.join();
+    if (accessibility_) {
+        for (const auto control : {engine_, text_, from_, to_, services_, translation_edit_})
+            if (control) accessibility_->ClearHwndProps(control, msaa::client_id, CHILDID_SELF, &msaa::name, 1);
+    }
+    if (tips_ && IsWindow(tips_)) DestroyWindow(tips_);
     if (window_) DestroyWindow(window_);
+    if (heading_font_) DeleteObject(heading_font_);
     if (font_) DeleteObject(font_);
     if (background_) DeleteObject(background_);
     if (field_) DeleteObject(field_);
@@ -128,6 +134,8 @@ bool OcrWindow::create(Point anchor) {
         frame.left, frame.top, frame.width(), frame.height(),
         host_, nullptr, instance, this);
     if (!window_) return false;
+    review_title_ = create_child(WC_STATICW, L"", SS_CENTERIMAGE | SS_ENDELLIPSIS);
+    if (!review_title_) return false;
     engine_label_ = create_child(L"STATIC", prefs_.label(L"引擎", L"Engine"), SS_CENTERIMAGE);
     engine_ = create_child(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS, Button::Engine);
     recognize_ = create_child(L"BUTTON", prefs_.label(L"重识", L"Recognize again"), WS_TABSTOP, Button::Recognize);
@@ -161,7 +169,7 @@ bool OcrWindow::create(Point anchor) {
         for (const auto format : formula_wrap_labels(prefs_))
             SendMessageW(formula_format_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(format));
     } else SendMessageW(text_, EM_SETLIMITTEXT, 2 * 1024 * 1024, 0);
-    status_ = create_child(L"STATIC", L"", WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS);
+    status_ = create_child(L"STATIC", L"", WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOTIFY | SS_NOPREFIX);
     copy_ = create_child(L"BUTTON", formula ? prefs_.label(L"复制 LaTeX", L"Copy LaTeX")
                                     : prefs_.label(L"复制全文", L"Copy all"), WS_TABSTOP, Button::Copy);
     copy_table_ = create_child(L"BUTTON", prefs_.label(L"复制表格", L"Copy table"), WS_TABSTOP, Button::CopyTable);
@@ -174,9 +182,15 @@ bool OcrWindow::create(Point anchor) {
                  : (!recognize_formula_ || !merge_paragraphs_ || !translation_toggle_)) ||
         !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this)) ||
         !SetWindowSubclass(text_, text_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
-    install_modern_combo_subclass(engine_, prefs_.appearance, prefs_.surface_style, false);
-    if (formula_format_) install_modern_combo_subclass(formula_format_, prefs_.appearance, prefs_.surface_style, false);
-    install_modern_edit_subclass(text_, prefs_.appearance, prefs_.surface_style, false);
+    tips_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                            0, 0, 0, 0, window_, nullptr, instance, nullptr);
+    for (const auto control : {review_settings_, dark_appearance_, pin_.control(), close_, status_, pin_image_}) add_tip(control);
+    msaa::create(accessibility_.GetAddressOf());
+    name_selector(engine_, engine_label_);
+    name_selector(text_, text_label_);
+    install_modern_combo_subclass(engine_, prefs_.appearance, prefs_.surface_style, true, ControlPalette::Result);
+    if (formula_format_) install_modern_combo_subclass(formula_format_, prefs_.appearance, prefs_.surface_style, true, ControlPalette::Result);
+    install_modern_edit_subclass(text_, prefs_.appearance, prefs_.surface_style, true, ControlPalette::Result);
     appearance();
     return true;
 }
@@ -284,7 +298,7 @@ void OcrWindow::review_from(OcrWindow& compact) {
 
 void OcrWindow::appearance() {
     palette_ = Palette::load(prefs_.appearance);
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const auto theme = UiTheme::result(prefs_.appearance, prefs_.surface_style);
     if (background_) DeleteObject(background_);
     if (field_) DeleteObject(field_);
     const bool contrast = theme.contrast;
@@ -295,16 +309,22 @@ void OcrWindow::appearance() {
     field_ = CreateSolidBrush(field);
     apply_window_chrome(window_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
     for (HWND combo : {engine_, formula_format_, from_, to_, services_, result_services_, comparison_services_})
-        update_modern_control_theme(combo, prefs_.appearance, prefs_.surface_style, false);
+        update_modern_control_theme(combo, prefs_.appearance, prefs_.surface_style, true);
     for (HWND box : {text_, translation_edit_, comparison_edit_})
-        update_modern_control_theme(box, prefs_.appearance, prefs_.surface_style, false);
+        update_modern_control_theme(box, prefs_.appearance, prefs_.surface_style, true);
     if (formula_preview_) apply_dark_scrollbars(formula_preview_, prefs_.appearance, prefs_.surface_style);
     SendMessageW(dark_appearance_, BM_SETCHECK, dark ? BST_CHECKED : BST_UNCHECKED, 0);
     const bool losing_focus = contrast && GetFocus() == dark_appearance_;
     EnableWindow(dark_appearance_, !contrast);
     if (losing_focus) SetFocus(GetNextDlgTabItem(window_, dark_appearance_, FALSE));
-    const auto font = CreateFontW(-dip(14, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    const auto font = CreateFontW(-dip(12, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, ui_font_family(prefs_.chinese()));
+    const auto heading = CreateFontW(-dip(13, dpi_), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, ui_font_family(prefs_.chinese()));
+    SendMessageW(review_title_, WM_SETFONT, reinterpret_cast<WPARAM>(heading), FALSE);
+    if (heading_font_) DeleteObject(heading_font_);
+    heading_font_ = heading;
+    if (tips_) SendMessageW(tips_, TTM_SETMAXTIPWIDTH, 0, dip(430, dpi_));
     for (auto control : {engine_label_, engine_, recognize_, review_settings_, dark_appearance_, source_label_, preview_, pin_image_, recognize_formula_,
                          text_label_, merge_paragraphs_, status_,
                          copy_, copy_table_, codes_button_, review_, close_, pin_.control(), translation_toggle_,
@@ -325,84 +345,6 @@ void OcrWindow::appearance() {
     InvalidateRect(preview_, nullptr, FALSE);
 }
 
-void OcrWindow::layout() {
-    if (!status_) return;
-    RECT area{};
-    GetClientRect(window_, &area);
-    const int edge = dip(12, dpi_), gap = dip(8, dpi_), height = dip(28, dpi_);
-    const int controls = 2 + (reviewing_ && table_ready_ ? 1 : 0) + (codes_ready_ ? 1 : 0);
-    const int right = area.right - edge;
-    const int button = std::clamp((right - edge - gap * (controls - 1)) / controls, 1, dip(104, dpi_));
-    const int footer = area.bottom - edge - height;
-    int next_right = right;
-    const auto action = [&](HWND control) {
-        place(control, {next_right - button, footer, next_right, footer + height});
-        next_right -= button + gap;
-    };
-    action(close_);
-    action(reviewing_ ? copy_ : review_);
-    if (reviewing_ && table_ready_) action(copy_table_);
-    if (codes_ready_) action(codes_button_);
-    const bool formula = mode_ == OcrMode::Formula;
-    const bool footer_row = reviewing_ && !formula && next_right - edge >= dip(330, dpi_);
-    const int status_top = footer_row ? footer : reviewing_ ? footer - gap - height : edge;
-    place(status_, {edge, status_top, footer_row ? next_right : right, status_top + height});
-    if (!reviewing_) return;
-    const int middle = translation_visible_ ? std::min<int>(area.right / 2, std::max(edge + gap + dip(110, dpi_), right - gap - dip(240, dpi_)))
-                                            : area.right / 2;
-    const int engine_left = edge + dip(58, dpi_);
-    const int pin_width = dip(110, dpi_), dark_width = dip(96, dpi_), settings_width = dip(82, dpi_);
-    const int recognize_width = dip(138, dpi_);
-    const int command_width = pin_width + dark_width + settings_width + gap * 2;
-    const bool wrap_commands = right - engine_left < dip(140, dpi_) + recognize_width + command_width + gap * 2;
-    const int command_top = wrap_commands ? edge + height + gap : edge;
-    const int command_left = right - command_width;
-    const int recognize_right = wrap_commands ? right : command_left - gap;
-    const int recognize_left = recognize_right - recognize_width;
-    place(engine_label_, {edge, edge, engine_left - gap, edge + height});
-    place(engine_, {engine_left, edge, std::max(engine_left + 1, recognize_left - gap), edge + dip(245, dpi_)});
-    place(recognize_, {recognize_left, edge, recognize_right, edge + height});
-    place(review_settings_, {command_left, command_top, command_left + settings_width, command_top + height});
-    place(dark_appearance_, {right - pin_width - gap - dark_width, command_top, right - pin_width - gap, command_top + height});
-    place(pin_.control(), {right - pin_width, command_top, right, command_top + height});
-    const int labels = command_top + height + gap;
-    const int top = labels + dip(24, dpi_);
-    const int bottom = (footer_row ? footer : status_top) - gap;
-    const int source_right = middle - gap;
-    const int pin_image_width = std::min(dip(92, dpi_), source_right - edge);
-    const int latex_width = std::min(dip(74, dpi_), source_right - edge);
-    const bool stack = !formula && pin_image_width + gap + latex_width > source_right - edge;
-    const int action_top = bottom - height - (stack ? height + gap : 0);
-    place(source_label_, {edge, labels, source_right, top});
-    place(preview_, {edge, top, source_right, action_top - gap});
-    place(pin_image_, {edge, action_top, edge + pin_image_width, action_top + height});
-    if (!formula) {
-        const int latex_left = stack ? edge : edge + pin_image_width + gap;
-        const int latex_top = stack ? bottom - height : action_top;
-        place(recognize_formula_, {latex_left, latex_top, latex_left + latex_width, latex_top + height});
-    }
-    int code_top = labels;
-    const auto card_inset = [this](Rect r) {
-        const int pad = dip(5, dpi_);
-        return (r.width() > pad * 2 + 4 && r.height() > pad * 2 + 4) ? r.inflated(-pad) : r;
-    };
-    if (formula) {
-        const int preview_bottom = top + std::max(dip(35, dpi_), (bottom - top) * 2 / 5);
-        const int format_left = edge + dip(90, dpi_);
-        place(formula_format_label_, {edge, footer, format_left - gap, footer + height});
-        place(formula_format_, {format_left, footer, std::max(format_left + 1, std::min(next_right, format_left + dip(132, dpi_))),
-                                footer + dip(145, dpi_)});
-        place(formula_label_, {middle + gap, labels, right, top});
-        place(formula_preview_, card_inset({middle + gap, top, right, preview_bottom}));
-        code_top = preview_bottom + gap;
-    }
-    if (formula) {
-        place(text_label_, {middle + gap, code_top, right, code_top + dip(24, dpi_)});
-        place(text_, card_inset({middle + gap, code_top + dip(24, dpi_), right, bottom}));
-    } else layout_translation({middle + gap, code_top, right, bottom});
-    layout_preview();
-}
-
 void OcrWindow::show_review() {
     const bool was_reviewing = reviewing_;
     const bool visible_review = reviewing_ && IsWindowVisible(window_);
@@ -413,9 +355,10 @@ void OcrWindow::show_review() {
     if (visible_review) {
         follow_result_window_screen(window_, anchor_, pin_.kind(), dpi_, placement_frame_, moving_to_anchor_);
     } else {
-        const auto frame = resolve_result_window_frame(work_area(anchor_), monitor_dpi(anchor_), {920, 565}, {455, review_minimum_height},
+        const auto frame = resolve_result_window_frame(work_area(anchor_), monitor_dpi(anchor_), {854, 527}, {455, review_minimum_height},
                                                        load_result_window_frame(pin_.kind()));
-        SetWindowLongPtrW(window_, GWL_STYLE, GetWindowLongPtrW(window_, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
+        const auto style = GetWindowLongPtrW(window_, GWL_STYLE);
+        SetWindowLongPtrW(window_, GWL_STYLE, (style & ~WS_CAPTION) | (integrated_frame & ~WS_MINIMIZEBOX));
         moving_to_anchor_ = true;
         SetWindowPos(window_, nullptr, frame.left, frame.top, frame.width(), frame.height(),
                      SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
@@ -424,6 +367,7 @@ void OcrWindow::show_review() {
         placement_frame_ = GetWindowRect(window_, &current) ? rect(current) : frame;
     }
     ShowWindow(review_, SW_HIDE);
+    ShowWindow(review_title_, SW_SHOWNA);
     refresh_engines();
     for (auto control : {engine_label_, engine_, recognize_, review_settings_, dark_appearance_, pin_.control(),
                          source_label_, preview_, pin_image_, text_label_, text_, copy_})
@@ -477,16 +421,16 @@ void OcrWindow::paint_preview() {
     }
     auto& target = *surface_.target.Get();
     if (!surface_.bitmap && !proxy_.empty()) surface_.bitmap = make_bitmap(target, proxy_);
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const auto theme = UiTheme::result(prefs_.appearance, prefs_.surface_style);
     const float scale = dpi_ / 96.0f;
     RECT client_r{};
     GetClientRect(preview_, &client_r);
     const Rect stage = rect(client_r).inflated(-1);
     Painter pen(target, graphics_);
     target.BeginDraw();
-    target.Clear(theme.canvas_bg);
+    target.Clear(theme.card_bg);
     const D2D1_COLOR_F stage_bg = theme.contrast ? theme.card_bg
-                                : (theme.dark ? color(0xff0b0d11) : color(0xffe7ebf3));
+                                : (theme.dark ? color(0xff1d222b) : color(0xfff1f4f9));
     pen.round(stage, 8.0f * scale, stage_bg);
     pen.round_border(stage, 8.0f * scale, theme.border_hairline, std::max(1.0f, 1.0f * scale));
     if (surface_.bitmap) {
@@ -528,32 +472,13 @@ void OcrWindow::paint_chrome(HDC dc) {
     RECT area{};
     GetClientRect(window_, &area);
     FillRect(dc, &area, background_ ? background_ : GetSysColorBrush(COLOR_WINDOW));
-    const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    const auto theme = UiTheme::result(prefs_.appearance, prefs_.surface_style);
     if (!reviewing_) return;
-    const int pad = dip(5, dpi_);
-    for (HWND box : {formula_preview_, text_, translation_edit_, comparison_edit_}) {
-        if (!box || !IsWindowVisible(box)) continue;
-        RECT r{};
-        if (!GetWindowRect(box, &r)) continue;
-        MapWindowPoints(nullptr, window_, reinterpret_cast<POINT*>(&r), 2);
-        InflateRect(&r, pad, pad);
-        if (theme.contrast) {
-            FrameRect(dc, &r, GetSysColorBrush(COLOR_WINDOWFRAME));
-        } else {
-            draw_themed_card(dc, r, 8.0f, theme, dpi_, theme.canvas_bg, &ui_painter_, false);
-        }
-    }
-    if (theme.contrast) return;
-    const int edge = dip(12, dpi_);
-    const int footer_line_y = area.bottom - edge - dip(28, dpi_) - dip(5, dpi_);
-    if (footer_line_y > edge && footer_line_y < area.bottom) {
-        const RECT line{edge, footer_line_y, area.right - edge, footer_line_y + 1};
-        if (auto* target = ui_painter_.begin(dc, line)) {
-            target->Clear(theme.canvas_bg);
-            auto* br = ui_painter_.brush(theme.divider);
-            target->FillRectangle(D2D1::RectF(0.0f, 0.0f, static_cast<float>(line.right - line.left), 1.0f), br);
-            ui_painter_.end();
-        }
+    for (const auto bounds : {image_card_, source_card_, result_card_}) {
+        if (bounds.empty()) continue;
+        const auto r = native(bounds);
+        if (theme.contrast) FrameRect(dc, &r, GetSysColorBrush(COLOR_WINDOWFRAME));
+        else draw_themed_card(dc, r, 9.0f, theme, dpi_, theme.canvas_bg, &ui_painter_, false);
     }
 }
 
@@ -838,6 +763,12 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (wp == progress_timer) show_progress();
         if (wp == ResultWindowPin::dismiss_timer && pin_.should_dismiss()) close();
         return 0;
+    case WM_NCCALCSIZE:
+        if (reviewing_) return integrated_client(window_, wp, lp);
+        break;
+    case WM_NCHITTEST:
+        if (reviewing_) return integrated_hit_test(window_, lp, dip(38, dpi_), dpi_);
+        break;
     case WM_SIZE: layout(); return 0;
     case WM_EXITSIZEMOVE:
         if (reviewing_ && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
@@ -858,7 +789,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         layout();
         return 0;
     case appearance_changed: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED: case WM_SETTINGCHANGE:
-        if (status_ && !closing_) appearance();
+        if (status_ && !closing_) { appearance(); layout(); }
         break;
     case WM_ERASEBKGND:
         paint_chrome(reinterpret_cast<HDC>(wp));
@@ -874,23 +805,37 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: {
         auto dc = reinterpret_cast<HDC>(wp);
         const auto control = reinterpret_cast<HWND>(lp);
-        auto brush = control == text_ || control == translation_edit_ || control == comparison_edit_ ? field_ : background_;
+        const bool on_card = reviewing_ && control != status_ && control != review_title_;
+        auto brush = on_card ? field_ : background_;
         if (!brush) break;
         LOGBRUSH details{};
         GetObjectW(brush, sizeof(details), &details);
-        SetTextColor(dc, rgb(palette_.ink));
+        const bool secondary = control == status_ || control == source_label_ || control == engine_label_;
+        SetTextColor(dc, rgb(secondary ? palette_.muted : palette_.ink));
         SetBkColor(dc, details.lbColor);
         return reinterpret_cast<LRESULT>(brush);
     }
     case WM_NOTIFY:
+        if (lp && tips_ && reinterpret_cast<const NMHDR*>(lp)->hwndFrom == tips_ &&
+            reinterpret_cast<const NMHDR*>(lp)->code == TTN_GETDISPINFOW) {
+            auto& tip = *reinterpret_cast<NMTTDISPINFOW*>(lp);
+            const auto control = reinterpret_cast<HWND>(tip.hdr.idFrom);
+            if (GetParent(control) == window_) {
+                wchar_t text[512]{};
+                GetWindowTextW(control, text, static_cast<int>(std::size(text)));
+                tip_text_ = text;
+                tip.lpszText = tip_text_.data();
+            }
+            return 0;
+        }
         if (lp && reinterpret_cast<const NMHDR*>(lp)->code == NM_CUSTOMDRAW) {
             const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lp);
             if (draw.dwDrawStage == CDDS_PREPAINT) {
                 const HWND ctrl = draw.hdr.hwndFrom;
-                const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
-                const bool primary = ctrl == copy_ || ctrl == translate_;
+                const auto theme = UiTheme::result(prefs_.appearance, prefs_.surface_style);
+                const bool primary = translation_visible_ ? ctrl == copy_translation_ : ctrl == copy_;
                 const bool active = (ctrl == pin_.control() && pin_.pinned()) ||
-                    (ctrl == dark_appearance_ && theme.dark) ||
+                    (ctrl == merge_paragraphs_ && SendMessageW(ctrl, BM_GETCHECK, 0, 0) == BST_CHECKED) ||
                     (ctrl == translation_toggle_ && translation_visible_);
                 UiGlyph glyph = UiGlyph::None;
                 if (ctrl == pin_.control()) glyph = pin_.pinned() ? UiGlyph::PinFilled : UiGlyph::Pin;
@@ -899,9 +844,16 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
                 else if (ctrl == recognize_) glyph = UiGlyph::Refresh;
                 else if (ctrl == pin_image_) glyph = UiGlyph::Pin;
                 else if (ctrl == copy_ || ctrl == copy_translation_) glyph = UiGlyph::Copy;
+                else if (ctrl == close_ && reviewing_) glyph = UiGlyph::Close;
                 else if (ctrl == swap_languages_) glyph = UiGlyph::Swap;
                 else if (ctrl == read_source_ || ctrl == read_translation_) glyph = UiGlyph::VolumeOn;
-                if (draw_themed_button_cd(draw, font_, theme, dpi_, theme.canvas_bg, primary, active, glyph, &ui_painter_))
+                const bool on_card = ctrl == recognize_ || ctrl == merge_paragraphs_ || ctrl == translate_ ||
+                                     ctrl == swap_languages_ || ctrl == translation_settings_ ||
+                                     ctrl == read_source_ || ctrl == read_translation_;
+                const auto bg = on_card ? theme.card_bg : theme.canvas_bg;
+                if (glyph != UiGlyph::None && draw.rc.right - draw.rc.left <= dip(30, dpi_) &&
+                    draw_tool_glyph_cd(draw, theme, dpi_, bg, glyph, active, ui_painter_)) return CDRF_SKIPDEFAULT;
+                if (draw_themed_button_cd(draw, font_, theme, dpi_, bg, primary, active, glyph, &ui_painter_))
                     return CDRF_SKIPDEFAULT;
             }
         }
@@ -911,7 +863,10 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             if (HIWORD(wp) == CBN_DROPDOWN) refresh_engines();
             if (HIWORD(wp) == CBN_SELCHANGE || HIWORD(wp) == CBN_SELENDCANCEL) engine_changed();
         }
-        if (reinterpret_cast<HWND>(lp) == text_ && HIWORD(wp) == EN_CHANGE) text_changed();
+        if (reinterpret_cast<HWND>(lp) == text_ && HIWORD(wp) == EN_CHANGE) {
+            update_editor_scrollbar(text_);
+            text_changed();
+        }
         if (lp && (HIWORD(wp) == CBN_SELCHANGE || HIWORD(wp) == CBN_SELENDOK) &&
             (reinterpret_cast<HWND>(lp) == from_ || reinterpret_cast<HWND>(lp) == to_ || reinterpret_cast<HWND>(lp) == services_)) {
             const auto combo = reinterpret_cast<HWND>(lp);
@@ -1030,6 +985,8 @@ LRESULT CALLBACK OcrWindow::text_proc(HWND window, UINT message, WPARAM wp, LPAR
     if ((window == self.translation_edit_ || window == self.comparison_edit_) && !self.translation_ready(window == self.comparison_edit_) &&
         (message == WM_COPY || (message == WM_KEYDOWN && wp == VK_INSERT && GetKeyState(VK_CONTROL) < 0))) return 0;
     const auto result = DefSubclassProc(window, message, wp, lp);
+    if (message == WM_SIZE || message == WM_SETTEXT || message == WM_SETFONT || message == EM_REPLACESEL)
+        update_editor_scrollbar(window);
     if (window == self.text_ && (message == WM_KEYUP || message == WM_LBUTTONUP)) self.select_text_line();
     return result;
 }

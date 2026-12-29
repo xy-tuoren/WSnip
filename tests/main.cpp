@@ -1055,17 +1055,27 @@ void layout() {
         check(bar.hit(handle_point(bar.frame(Item::Copy), Handle::None)) == Item::Copy, "painted primary button hit target");
         check(bar.hit(handle_point(bar.frame(Item::Color4), Handle::None)) == Item::Color4, "style palette hit target");
         check(bar.frame(Item::Redact).empty(), "Redaction action appears only in a pixel effect toolbar");
-        const auto translate = bar.frame(Item::Translate);
-        check(!translate.empty() && intersect(translate, monitor) == translate &&
-              bar.hit(handle_point(translate, Handle::None)) == Item::Translate,
-              "Screenshot translation stays reachable from the side toolbar at each DPI");
-        for (const auto tool : {Tool::Mosaic, Tool::Blur}) {
+        auto prior = bar.frame(Item::Record);
+        for (const auto item : {Item::Ocr, Item::Formula, Item::Translate, Item::Pin}) {
+            const auto action = bar.frame(item);
+            check(!action.empty() && intersect(action, bar.main) == action && prior.right <= action.left &&
+                  bar.hit(handle_point(action, Handle::None)) == item &&
+                  std::ranges::count(bar.buttons, item, &ToolButton::item) == 1,
+                  "Place OCR, formula and translation between recording and pinning on the main toolbar");
+            prior = action;
+        }
+        if (dpi == 96) check(bar.main.width() == 588, "Match the default MSnip capture toolbar width");
+        for (const auto tool : {Tool::Mosaic, Tool::Blur, Tool::SolidRedaction}) {
             const auto redact = layout_toolbar(selection, monitor, dpi, tool, false);
             const auto button = redact.frame(Item::Redact);
             check(button.width() == dip(96, dpi) && intersect(button, redact.style) == button &&
-                  intersect(redact.style, monitor) == redact.style && redact.frame(Item::Color4).empty() &&
+                  intersect(redact.style, monitor) == redact.style && !redact.frame(Item::SolidRedaction).empty() &&
                   redact.hit(handle_point(button, Handle::None)) == Item::Redact,
-                  "Both privacy toolbar variants expose a labeled action within the monitor");
+                  "All masking modes expose a labeled action and the solid variant within the monitor");
+            const bool solid = tool == Tool::SolidRedaction;
+            check(redact.frame(Item::Thinner).empty() == solid && redact.frame(Item::Thicker).empty() == solid &&
+                  redact.frame(Item::Black).empty() != solid && redact.frame(Item::Color4).empty() != solid,
+                  "Solid redaction uses opaque colors instead of a pixel-effect size");
         }
         const Rect studio{0, 0, dip(640, dpi), dip(450, dpi)};
         const Rect fitted{dip(28, dpi), dip(16, dpi), dip(600, dpi), dip(340, dpi)};
@@ -1086,7 +1096,7 @@ void layout() {
         const Rect left_selection{narrow.left, dip(20, dpi), narrow.left + dip(140, dpi), dip(180, dpi)};
         for (const auto use : {ToolbarUse::Capture, ToolbarUse::Pin, ToolbarUse::PinViewport,
                                ToolbarUse::CollageSource, ToolbarUse::CollageResult}) {
-            for (const auto active : {Tool::Select, Tool::Ellipse, Tool::Highlight, Tool::Mosaic, Tool::Text}) {
+            for (const auto active : {Tool::Select, Tool::Ellipse, Tool::Highlight, Tool::Mosaic, Tool::SolidRedaction, Tool::Text}) {
                 const bool pin = use == ToolbarUse::Capture;
                 const auto clean = layout_toolbar(left_selection, narrow, dpi, active, pin, use);
                 const auto edited = layout_toolbar(left_selection, narrow, dpi, active, pin, use, true);
@@ -1147,6 +1157,11 @@ void layout() {
         const Rect short_capture{dip(13, dpi), dip(6, dpi), dip(199, dpi), dip(71, dpi)};
         for (const auto tool : {Tool::Line, Tool::Arrow, Tool::Text, Tool::Rectangle}) {
             const auto short_bar = layout_toolbar(short_capture, short_area, dpi, tool, false, ToolbarUse::Capture, true, {}, true);
+            for (const auto item : {Item::Ocr, Item::Formula, Item::Translate}) {
+                const auto action = short_bar.frame(item);
+                check(!action.empty() && intersect(action, short_bar.side) == action,
+                      "Move the three recognition actions to the side on a narrow workspace");
+            }
             check(intersect(short_bar.side, short_bar.main).empty() && intersect(short_bar.side, short_bar.style).empty() &&
                   intersect(short_bar.side, short_area) == short_bar.side, "Short selections avoid both rows of the toolbar");
             for (const auto& [item, frame] : short_bar.buttons)
@@ -1185,6 +1200,9 @@ void layout() {
     state.select_tool(Tool::Select);
     check(state.displayed_tool(Item::ShapeGroup) == Item::Spotlight && state.displayed_tool(Item::BrushGroup) == Item::Line &&
           state.displayed_tool(Item::MaskGroup) == Item::Blur, "Every group retains its most recently selected variant");
+    state.select_tool(Tool::SolidRedaction);
+    check(tool_for(state.displayed_tool(Item::MaskGroup)) == Tool::SolidRedaction &&
+          annotation_swatch(Item::Black) == 0xff000000u, "Remember the solid variant and expose an opaque black swatch");
 }
 
 void contrast_toolbar() {
@@ -1370,6 +1388,34 @@ void tiled_annotation_export() {
     check(render_export(graphics, wide, clip, document, {}, cancel.get_token()).empty(), "Canceled export has no partial image");
 }
 
+void solid_redaction_export() {
+    Graphics graphics;
+    check(graphics.open(), "Open the renderer for solid redaction");
+    const Rect selection{13, 2, 4221, 64};
+    const Rect mask{4098, 8, 4117, 52}; // Cross the 4096-pixel tile edge at x = 4109.
+    Image first(4230, 68, 0xffe8f0f2u);
+    auto second = first;
+    for (int y = mask.top; y < mask.bottom; ++y)
+        std::fill_n(second.row(y) + mask.left, mask.width(), 0xff042738u);
+    Document document;
+    document.push(line_mark(Tool::SolidRedaction, {mask.right, mask.bottom}, {mask.left, mask.top}, 0x00123456u));
+    document.push(line_mark(Tool::Mosaic, {4023, 5}, {4211, 26}, 0, 9));
+    document.push(line_mark(Tool::Blur, {4031, 27}, {4211, 55}, 0, 4));
+    document.push(line_mark(Tool::Line, {4070, 29}, {4150, 29}, 0xffff0000u, 3));
+    document.push(line_mark(Tool::SolidRedaction, {0, 0}, {18, 11}, 0x11000000u));
+    const auto a = render_export(graphics, first, selection, document);
+    const auto b = render_export(graphics, second, selection, document);
+    check(a.width() == selection.width() && a.height() == selection.height() &&
+          std::ranges::equal(a.pixels(), b.pixels()), "Overlapping effects never sample pixels hidden by solid redaction");
+    for (int y = mask.top; y < mask.bottom; ++y)
+        for (int x = mask.left; x < mask.right; ++x)
+            check(a.row(y - selection.top)[x - selection.left] == 0xff123456u,
+                  "Opaque coverage survives later marks, transparent input colors and tile seams");
+    check(a.row(0)[0] == 0xff000000u && a.row(8)[4] == 0xff000000u &&
+          a.row(9)[4] == 0xffe8f0f2u && a.row(0)[5] == 0xffe8f0f2u &&
+          second.row(mask.top)[mask.left] == 0xff042738u, "Clip solid coverage to half-open pixels and keep the source intact");
+}
+
 void capture_watermark() {
     SYSTEMTIME date{};
     date.wYear = 2026;
@@ -1467,6 +1513,7 @@ int main(int argc, char** argv) {
         contrast_toolbar();
         native_render();
         tiled_annotation_export();
+        solid_redaction_export();
         capture_watermark();
         std::cout << "WSnip tests passed\n";
         return 0;

@@ -446,7 +446,7 @@ bool edit_selection_actions(HWND owner, Preferences& prefs) {
     if (!hwnd) return false;
 
     state.font = CreateFontW(-u(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, ui_font_family(zh));
     const auto make = [&](const wchar_t* cls_name, const wchar_t* text, int cx, int cy, int cw, int ch,
                           DWORD child_style, int id = 0) {
         HWND ctrl = CreateWindowExW(0, cls_name, text, WS_CHILD | WS_VISIBLE | child_style,

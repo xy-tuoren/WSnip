@@ -10,9 +10,10 @@ namespace wsnip::win {
 
 class EffectBitmaps {
 public:
+    void set_masks(std::vector<SolidMask> masks);
     ID2D1Bitmap* get(Painter& pen, const std::shared_ptr<const Mark>& mark, const Image& source,
                       Rect placement, float image_scale);
-    void clear() { cache_.clear(); bytes_ = 0; }
+    void clear() { cache_.clear(); masks_.clear(); bytes_ = 0; }
 private:
     struct Entry {
         std::weak_ptr<const Mark> key;
@@ -20,6 +21,7 @@ private:
         size_t bytes{};
     };
     std::unordered_map<const Mark*, Entry> cache_;
+    std::vector<SolidMask> masks_;
     size_t bytes_{};
 };
 

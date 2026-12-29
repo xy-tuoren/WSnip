@@ -49,7 +49,7 @@ void TranslateWindow::source_changed() {
     hide_definition();
     invalidate_result();
     update_source_speech();
-    update_source_counter();
+    update_editor_scrollbar(source_);
 }
 
 void TranslateWindow::write_source(const std::wstring& text) {

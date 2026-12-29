@@ -59,11 +59,28 @@ enum class UiGlyph {
     Processor,
     Folder,
     Edit,
+    SystemTheme,
+    Help,
+    Globe,
+    Clipboard,
+    Braces,
 };
 
 bool system_transparency_enabled();
 bool windows_11_backdrop_supported();
 SurfaceStyle effective_surface_style(SurfaceStyle configured);
+
+// A resizable frame with its title and actions inside the client area.
+inline constexpr DWORD integrated_frame = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
+                                          WS_SYSMENU | WS_CLIPCHILDREN;
+LRESULT integrated_client(HWND window, WPARAM wp, LPARAM lp);
+LRESULT integrated_hit_test(HWND window, LPARAM lp, int header_height, int dpi);
+int integrated_top_inset(int dpi);
+
+// At small sizes GDI's fallback from Segoe UI can select bitmap Chinese glyphs.
+constexpr const wchar_t* ui_font_family(bool chinese) {
+    return chinese ? L"Microsoft YaHei UI" : L"Segoe UI";
+}
 
 struct UiTheme {
     D2D1_COLOR_F canvas_bg{};
@@ -98,6 +115,8 @@ struct UiTheme {
     SurfaceStyle surface{SurfaceStyle::Classic};
 
     static UiTheme load(Appearance appearance, SurfaceStyle style = SurfaceStyle::Classic);
+    static UiTheme result(Appearance appearance, SurfaceStyle style);
+    D2D1_COLOR_F opaque_bar() const;
 };
 
 // Lightweight on-demand Direct2D-on-HDC painter owned per window/dialog (zero global/idle footprint).
@@ -126,6 +145,7 @@ void apply_window_chrome(HWND window, Appearance appearance, SurfaceStyle style,
 
 // Apply dark/light native explorer scrollbars & popup list themes (Win10 1903+ / Win11).
 void apply_dark_scrollbars(HWND control, Appearance appearance, SurfaceStyle style = SurfaceStyle::Classic);
+void apply_dark_scrollbars(HWND control, const UiTheme& theme);
 
 // Direct2D surface primitives matching MSnip's Daylight Porcelain / Carbon Dark & Frosted / Glass aesthetics.
 void paint_porcelain_panel(Painter& pen, Rect bounds, float radius, const UiTheme& theme, float scale, bool draw_shadow = true);
@@ -154,7 +174,7 @@ LRESULT draw_themed_trackbar_cd(const NMCUSTOMDRAW& draw, const UiTheme& theme, 
                                 D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr);
 
 void draw_themed_combo(HWND control, HDC dc, HFONT font, const UiTheme& theme, int dpi,
-                       D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr);
+                       D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr, UiGlyph leading = UiGlyph::None);
 
 void draw_themed_edit_frame(HWND control, const UiTheme& theme, int dpi,
                             D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr);
@@ -162,9 +182,14 @@ void draw_themed_edit_frame(HWND control, const UiTheme& theme, int dpi,
 void draw_themed_updown(HWND control, HDC dc, const UiTheme& theme, int dpi,
                         D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr);
 
-void draw_themed_tab_strip(HWND control, HDC dc, HFONT font, const UiTheme& theme, int dpi,
-                           D2D1_COLOR_F surface_bg, std::span<const UiGlyph> glyphs = {},
-                           UiControlPainter* painter = nullptr);
+struct TabStripState {
+    HFONT normal{}, selected{};
+    int hover{-1}, pressed{-1};
+};
+
+void draw_themed_tab_strip(HWND control, HDC dc, const TabStripState& state, const UiTheme& theme, int dpi,
+                           D2D1_COLOR_F surface_bg, std::span<const UiGlyph> glyphs,
+                           UiControlPainter& painter);
 
 void draw_themed_card(HDC dc, RECT bounds, float radius_dip, const UiTheme& theme, int dpi,
                       D2D1_COLOR_F outer_bg, UiControlPainter* painter = nullptr, bool draw_shadow = true);
@@ -173,8 +198,11 @@ void draw_themed_segmented_track(HDC dc, RECT bounds, float radius_dip, const Ui
                                  D2D1_COLOR_F outer_bg, UiControlPainter* painter = nullptr);
 
 // Subclass individual ComboBox / Edit controls or entire Win32 DialogBox windows with modern Win11 styling.
-void install_modern_combo_subclass(HWND combo, Appearance appearance, SurfaceStyle style, bool on_card = false);
-void install_modern_edit_subclass(HWND edit, Appearance appearance, SurfaceStyle style, bool on_card = false);
+enum class ControlPalette { Standard, Result };
+void install_modern_combo_subclass(HWND combo, Appearance appearance, SurfaceStyle style, bool on_card = false,
+                                   ControlPalette palette = ControlPalette::Standard);
+void install_modern_edit_subclass(HWND edit, Appearance appearance, SurfaceStyle style, bool on_card = false,
+                                  ControlPalette palette = ControlPalette::Standard);
 void update_modern_control_theme(HWND control, Appearance appearance, SurfaceStyle style, bool on_card = false);
 void install_modern_dialog_theme(HWND dialog, Appearance appearance, SurfaceStyle style, int primary_button_id = IDOK);
 

@@ -163,7 +163,7 @@ void rebuild(HWND combo, const Combo& state, int choice) {
         if (id == (state.custom_selected ? custom_item : choice)) SendMessageW(combo, CB_SETCURSEL, row, 0);
     };
     const bool target = state.menu == LanguageMenu::Target;
-    if (state.menu == LanguageMenu::Source) add(state.chinese ? L"自动检测" : L"Detect automatically", 0);
+    if (state.menu == LanguageMenu::Source) add(state.chinese ? L"自动检测" : L"Auto-detect", 0);
     if (state.menu == LanguageMenu::InputTarget) add(state.chinese ? L"自动（中英互译）" : L"Auto (Chinese and English)", 0);
     const auto add_language = [&](int index) {
         const auto& lang = translation_languages[index];

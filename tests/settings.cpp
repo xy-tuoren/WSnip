@@ -382,9 +382,12 @@ void default_formula_settings(bool chinese, bool desktop) {
           "Use offline by default and show all four LaTeX formats");
     const auto test = GetDlgItem(window, TestFormula);
     const auto presentation = GetDlgItem(window, ScreenshotTranslationReviewId);
+    const auto replace = GetDlgItem(window, InputTranslationTarget);
     check(test && GetNextDlgTabItem(window, format, FALSE) == test &&
-          presentation && GetNextDlgTabItem(window, test, FALSE) == presentation &&
-          GetNextDlgTabItem(window, presentation, FALSE) == GetDlgItem(window, InputTranslationTarget),
+          GetNextDlgTabItem(window, test, FALSE) == GetDlgItem(window, SpeechVoiceId) &&
+          replace && GetNextDlgTabItem(window, GetDlgItem(window, DefaultTargetId), FALSE) == replace &&
+          presentation && GetNextDlgTabItem(window, replace, FALSE) == presentation &&
+          GetNextDlgTabItem(window, presentation, FALSE) == GetDlgItem(window, TranslateWindowPositionId),
           "Keep the formula and translation settings in the native Tab order");
     check(accessible_name(presentation) == (chinese ? L"截图翻译展示方式" : L"Screenshot translation") &&
           SendMessageW(presentation, CB_GETCOUNT, 0, 0) == 2 && SendMessageW(presentation, CB_GETCURSEL, 0, 0) == 0,
@@ -517,9 +520,11 @@ void recognition_samples(bool chinese, bool desktop) {
     }
     const auto ocr = GetDlgItem(window, TestOcr);
     const auto formula = GetDlgItem(window, TestFormula);
+    const auto services = GetDlgItem(window, CloudOcrSettings);
     check(ocr && formula && accessible_name(ocr) == (chinese ? L"测试识字" : L"Test OCR") &&
           accessible_name(formula) == (chinese ? L"测试公式" : L"Test formula") &&
-          GetNextDlgTabItem(window, GetDlgItem(window, OcrLanguageId), FALSE) == ocr,
+          services && GetNextDlgTabItem(window, GetDlgItem(window, OcrLanguageId), FALSE) == services &&
+          GetNextDlgTabItem(window, services, FALSE) == ocr,
           "Expose localized sample tests and include OCR in the native Tab order");
     const auto status = [&] { return caption(GetDlgItem(window, RecognitionTestStatus)); };
     const auto see = [&](std::wstring_view text) {
@@ -647,16 +652,19 @@ int wmain(int argc, wchar_t** argv) {
     try {
         IsolatedPreferences isolation;
         isolation.open();
-        if (argc == 2 && std::wstring_view(argv[1]) == L"--header-only") {
+        const auto suite = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
+        if (suite == L"--header-only") {
             settings_header_tests(false);
             settings_header_tests(true);
+        }
+        if (suite != L"--services-only") {
             settings_presentation(false);
             settings_presentation(true);
+        }
+        if (suite == L"--header-only") {
             std::puts("Bilingual native settings header, page layouts and keyboard routing passed");
             return 0;
         }
-        settings_presentation(false);
-        settings_presentation(true);
         connection_status(false, desktop);
         connection_status(true, desktop);
         cancel_connection_test();

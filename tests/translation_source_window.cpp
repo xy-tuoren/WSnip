@@ -552,8 +552,14 @@ void swap_compared_result(HWND owner, bool check_compact_layout = false) {
     check(until(panel, [&] { return first.request_count() == 1 && second.request_count() == 1 && text(run) == L"Translate"; }), "Finish both initial translations");
     if (check_compact_layout) {
         const auto definition = FindWindowExW(window, source, L"EDIT", nullptr);
-        check(definition && text(definition).find(L"inspect differences") != std::wstring::npos,
-              "Display the test dictionary entry with both responses");
+        const auto headword = FindWindowExW(window, nullptr, L"STATIC", L"Compare");
+        const auto reading = FindWindowExW(window, nullptr, L"STATIC", L"/kəmˈpeə/");
+        // The entire top-level window may be hidden on a non-interactive build worker.
+        check(headword && (GetWindowLongPtrW(headword, GWL_STYLE) & WS_VISIBLE), "Show the dictionary headword as the card caption");
+        check(reading && (GetWindowLongPtrW(reading, GWL_STYLE) & WS_VISIBLE), "Keep the pronunciation next to the headword");
+        check(GetWindowLongPtrW(headword, GWL_STYLE) & SS_NOPREFIX, "Display literal ampersands in the headword");
+        check(definition && text(definition) == L"inspect differences", "Start the dictionary editor with the definition");
+        check(SendMessageW(definition, EM_GETFIRSTVISIBLELINE, 0, 0) == 0, "Show the first definition line with both responses");
         translation_parallel_layout_tests(window, source, GetNextDlgTabItem(window, results, FALSE), definition);
     }
     choose(results, 1);
@@ -571,7 +577,7 @@ void parallel_with_dictionary(HWND owner) {
         ~Clean() { store_local_dictionary_path({}); DeleteFileW(file); }
     } clean{name};
     std::ofstream file(std::filesystem::path{name}, std::ios::binary | std::ios::trunc);
-    file << "Compare\tinspect differences\n";
+    file << "Compare\t/kəmˈpeə/\tinspect differences\n";
     file.close();
     check(file && store_local_dictionary_path(name), "Register the fixture in the isolated profile");
     swap_compared_result(owner, true);

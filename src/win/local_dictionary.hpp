@@ -11,6 +11,7 @@ enum class DictionaryStatus { Match, NoMatch, Unavailable, Canceled };
 
 struct DictionaryEntry {
     std::wstring word;
+    std::wstring pronunciation;
     std::wstring definition;
 };
 

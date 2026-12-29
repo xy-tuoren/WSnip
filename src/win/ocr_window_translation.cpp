@@ -75,9 +75,14 @@ bool OcrWindow::create_translation() {
     SendMessageW(translation_edit_, EM_SETLIMITTEXT, result_limit, 0);
     SendMessageW(comparison_edit_, EM_SETLIMITTEXT, result_limit, 0);
     for (HWND combo_ctrl : {from_, to_, services_, result_services_, comparison_services_})
-        install_modern_combo_subclass(combo_ctrl, prefs_.appearance, prefs_.surface_style, false);
+        install_modern_combo_subclass(combo_ctrl, prefs_.appearance, prefs_.surface_style, true, ControlPalette::Result);
     for (HWND box : {translation_edit_, comparison_edit_})
-        install_modern_edit_subclass(box, prefs_.appearance, prefs_.surface_style, false);
+        install_modern_edit_subclass(box, prefs_.appearance, prefs_.surface_style, true, ControlPalette::Result);
+    for (const auto control : {swap_languages_, read_source_, read_translation_, translation_settings_}) add_tip(control);
+    name_selector(from_, from_label_);
+    name_selector(to_, to_label_);
+    name_selector(services_, service_label_);
+    name_selector(translation_edit_, translation_label_);
     reload_translation_services();
     return true;
 }
@@ -91,7 +96,7 @@ void OcrWindow::reload_translation_services() {
     const bool all = current > 0 && static_cast<size_t>(current) == translation_services_.size() + 1;
     translation_services_.clear();
     SendMessageW(services_, CB_RESETCONTENT, 0, 0);
-    SendMessageW(services_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"选择服务", L"Choose a service")));
+    SendMessageW(services_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"选择服务", L"Pick service")));
     size_t selected = 0;
     const auto& profiles = prefs_.translation_profiles;
     for (size_t i = 0; i < profiles.entries.size(); ++i) {
@@ -154,65 +159,54 @@ void OcrWindow::toggle_translation() {
 }
 
 void OcrWindow::layout_translation(Rect area) {
-    const int gap = dip(6, dpi_), row = dip(27, dpi_);
-    const int toggle_width = std::min(dip(126, dpi_), area.width() * 3 / 5);
-    const int merge_width = std::min(dip(139, dpi_), area.width() * 3 / 5);
-    const bool stack_header = area.width() < dip(84, dpi_) + merge_width + toggle_width + gap * 2;
-    const int merge_right = stack_header ? area.right : area.right - toggle_width - gap;
-    place(text_label_, {area.left, area.top, merge_right - merge_width - gap, area.top + row});
-    place(merge_paragraphs_, {merge_right - merge_width, area.top, merge_right, area.top + row});
-    if (stack_header) area.top += row + gap;
-    place(translation_toggle_, {area.right - toggle_width, area.top, area.right, area.top + row});
-    area.top += row + gap;
-    const auto card_inset = [this](Rect r) {
-        const int pad = dip(5, dpi_);
-        return (r.width() > pad * 2 + 4 && r.height() > pad * 2 + 4) ? r.inflated(-pad) : r;
-    };
-    if (!translation_visible_) { place(text_, card_inset(area)); return; }
-
-    const int swap_width = dip(prefs_.chinese() ? 76 : 110, dpi_);
-    const bool stack_languages = area.width() < dip(400, dpi_) + swap_width;
-    const bool stack_submit = area.width() < dip(300, dpi_);
+    const auto u = [this](int n) { return dip(n, dpi_); };
+    const bool zh = prefs_.chinese();
+    const int gap = u(5), row = u(25), step = row + gap;
     const bool multiple = translation_responses_.size() > 1;
-    const bool stack_result = area.width() < dip(330, dpi_);
-    const int rows = 4 + stack_languages + stack_submit + multiple + stack_result;
-    const int source_height = std::max(1, (area.height() - rows * row - (rows + 2) * gap) / 2);
-    place(text_, card_inset({area.left, area.top, area.right, area.top + source_height}));
-    int y = area.top + source_height + gap * 2;
-    const auto option = [&](HWND label, HWND combo, int left, int right, int label_width = 64) {
-        const int label_right = left + dip(label_width, dpi_);
-        place(label, {left, y, label_right, y + row});
-        place(combo, {label_right, y, right, y + dip(204, dpi_)});
-        SendMessageW(combo, CB_SETDROPPEDWIDTH, dip(185, dpi_), 0);
+    const bool labels = !accessibility_ || high_contrast();
+    const int intro = u(zh ? 34 : 74);
+    const int run = u(zh ? 44 : 75);
+    const int tools = run + step * 2;
+    const int service_width = u(zh ? 92 : 126);
+    const int language_min = u(zh ? 86 : 149);
+    const bool one_row = !labels && area.width() >= intro + 2 * language_min + row + 4 * gap + service_width + tools;
+    const int rows = (one_row ? 1 : 2) + (multiple ? 1 : 0);
+    const int separation = u(24);
+    const int available = area.height() - separation - rows * step;
+    const int source_height = std::max(1, available * 2 / 5);
+    source_card_.bottom = area.top + source_height + u(8);
+    result_card_ = {source_card_.left, source_card_.bottom + u(8), source_card_.right, area.bottom + u(8)};
+    place(text_, {area.left, area.top, area.right, area.top + source_height});
+    int y = result_card_.top + u(5);
+    const int language_end = one_row ? area.right - tools - gap * 2 - service_width : area.right;
+    const int language_start = area.left + (one_row ? intro : 0);
+    const int width = (language_end - language_start - row - gap * 2) / 2;
+    const auto selector = [&](HWND label, HWND combo, int left, int right, int label_width) {
+        ShowWindow(label, labels ? SW_SHOWNA : SW_HIDE);
+        if (labels) {
+            place(label, {left, y, left + label_width, y + row});
+            left += label_width + gap;
+        }
+        place(combo, {left, y, right, y + u(220)});
+        SendMessageW(combo, CB_SETDROPPEDWIDTH, u(220), 0);
     };
+    const int swap = language_start + width + gap;
+    selector(from_label_, from_, language_start, swap - gap, u(zh ? 39 : 34));
+    place(swap_languages_, {swap, y, swap + row, y + row});
+    selector(to_label_, to_, swap + step, language_end, u(zh ? 50 : 20));
+    if (!one_row) y += step;
+    // On narrow screens the service label replaces the result heading in this row.
+    const bool heading = one_row || (!labels && area.width() >= u(340));
+    ShowWindow(translation_label_, heading ? SW_SHOWNA : SW_HIDE);
+    if (heading) place(translation_label_, {area.left, y, area.left + intro - gap, y + row});
+    selector(service_label_, services_, one_row ? language_end + gap : area.left + (heading ? intro : 0),
+             area.right - tools - gap, u(zh ? 32 : 45));
+    place(translate_, {area.right - tools, y, area.right - 2 * step, y + row});
+    place(translation_settings_, {area.right - 2 * step + gap, y, area.right - step, y + row});
+    place(read_translation_, {area.right - row, y, area.right, y + row});
+    y += step;
     const int half = area.left + area.width() / 2;
-    const int swap_left = stack_languages ? area.left : half - swap_width / 2;
-    option(from_label_, from_, area.left, stack_languages ? area.right : swap_left - gap, 50);
-    if (stack_languages) y += row + gap;
-    place(swap_languages_, {swap_left, y, swap_left + swap_width, y + row});
-    option(to_label_, to_, swap_left + swap_width + gap, area.right, prefs_.chinese() ? 48 : 25);
-    y += row + gap;
-    const int translate_width = std::min(dip(100, dpi_), area.width() / 2);
-    option(service_label_, services_, area.left, stack_submit ? area.right : area.right - translate_width - gap);
-    if (stack_submit) y += row + gap;
-    place(translate_, {area.right - translate_width, y, area.right, y + row});
-    y += row + gap;
-    const int action_width = std::min(dip(118, dpi_), (area.width() - gap) / 2);
-    place(read_source_, {area.left, y, area.left + action_width, y + row});
-    place(translation_settings_, {area.left + action_width + gap, y, area.left + action_width * 2 + gap, y + row});
-    y += row + gap;
-    if (multiple) {
-        option(result_label_, result_services_, area.left, area.right, 99);
-        y += row + gap;
-    }
-    const int copy_width = std::min(dip(132, dpi_), area.width() - action_width - gap);
-    const int label_right = stack_result ? area.right : area.right - copy_width - action_width - gap * 2;
-    place(translation_label_, {area.left, y, label_right, y + row});
-    if (stack_result) y += row + gap;
-    place(read_translation_, {area.right - copy_width - action_width - gap, y, area.right - copy_width - gap, y + row});
-    place(copy_translation_, {area.right - copy_width, y, area.right, y + row});
-    y += row + gap;
-    const bool compare = multiple && area.width() >= dip(416, dpi_) && area.bottom - y >= row * 4;
+    const bool compare = multiple && area.width() >= u(414) && area.bottom - y >= 4 * row;
     if (compare != comparison_visible_) {
         comparison_visible_ = compare;
         if (!compare && (GetFocus() == comparison_services_ || GetFocus() == comparison_edit_)) SetFocus(result_services_);
@@ -220,11 +214,22 @@ void OcrWindow::layout_translation(Rect area) {
             ShowWindow(control, compare ? SW_SHOWNA : SW_HIDE);
         SetWindowTextW(comparison_edit_, compare ? translation_responses_[comparison_selected_].text.c_str() : L"");
     }
-    place(translation_edit_, card_inset({area.left, y, compare ? half - gap : area.right, area.bottom}));
+    const int end = compare ? half - gap : area.right;
+    if (multiple) {
+        const int title = u(zh ? 65 : 94);
+        place(result_label_, {area.left, y, area.left + title, y + row});
+        place(result_services_, {area.left + title + gap, y, end, y + u(190)});
+        if (compare) {
+            const int comparison_title = u(zh ? 65 : 116);
+            place(comparison_label_, {half + gap, y, half + gap + comparison_title, y + row});
+            place(comparison_services_, {half + 2 * gap + comparison_title, y, area.right, y + u(190)});
+        }
+        y += step;
+    }
+    place(translation_edit_, {area.left, y, end, area.bottom});
     if (compare) {
-        option(comparison_label_, comparison_services_, half + gap, area.right, 130);
-        place(comparison_text_label_, {half + gap, y + row, area.right, y + row * 2});
-        place(comparison_edit_, card_inset({half + gap, y + row * 2 + gap, area.right, area.bottom}));
+        place(comparison_text_label_, {half + gap, y, area.right, y + row});
+        place(comparison_edit_, {half + gap, y + step, area.right, area.bottom});
     }
 }
 

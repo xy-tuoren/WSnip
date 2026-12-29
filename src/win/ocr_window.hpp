@@ -6,6 +6,7 @@
 #include "win/ocr_engine_options.hpp"
 #include "win/result_editor_font.hpp"
 #include "win/result_window_pin.hpp"
+#include "win/msaa_properties.hpp"
 #include "win/screenshot_translation.hpp"
 #include "win/speech_playback.hpp"
 #include "win/ui_theme.hpp"
@@ -95,6 +96,11 @@ private:
     void clear_result();
     OcrWindow& request_review();
     void layout();
+    void add_tip(HWND control);
+    void name_selector(HWND combo, HWND label);
+    void layout_commands(int right, int top, int& card_top);
+    void layout_footer(int right, int top);
+    void layout_editor(Rect area);
     void paint_chrome(HDC dc);
     void appearance();
     void layout_preview();
@@ -160,6 +166,10 @@ private:
     ReviewAction review_action_;
     ResultWindowPin pin_;
     HWND window_{};
+    HWND review_title_{}, tips_{};
+    std::wstring tip_text_;
+    ComPtr<IAccPropServices> accessibility_;
+    Rect image_card_{}, source_card_{}, result_card_{};
     HWND engine_label_{};
     HWND engine_{};
     HWND recognize_{};
@@ -185,7 +195,7 @@ private:
     HWND service_label_{}, services_{}, translate_{}, translation_label_{}, translation_edit_{}, copy_translation_{};
     HWND translation_settings_{}, read_source_{}, read_translation_{};
     HWND result_label_{}, result_services_{}, comparison_label_{}, comparison_services_{}, comparison_text_label_{}, comparison_edit_{};
-    HFONT font_{};
+    HFONT font_{}, heading_font_{};
     ResultEditorFont editor_font_;
     HBRUSH background_{};
     HBRUSH field_{};

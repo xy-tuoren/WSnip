@@ -218,7 +218,7 @@ bool Overlay::select_caliper_region() {
     if (!measuring_ || !regular_capture()) return false;
     const auto measure = measure_pixels(*frozen_, inspection_screen_, cursor_);
     if (!measure || measure->bounds.width() < dip(8, inspection_dpi_) || measure->bounds.height() < dip(8, inspection_dpi_)) return false;
-    update_selection(measure->bounds);
+    update_selection(measure->bounds, true);
     return true;
 }
 

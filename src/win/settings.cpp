@@ -29,12 +29,13 @@ namespace {
 constexpr auto settings_class = L"WSnip.Settings";
 constexpr UINT choose_translation_service = WM_APP + 67;
 
-std::wstring duration_field_text(int tenths) {
+} // namespace
+
+std::wstring Settings::duration_field_text(int tenths) {
     auto text = std::to_wstring(tenths / 10);
     if (tenths % 10) text += L"." + std::to_wstring(tenths % 10);
     return text;
 }
-} // namespace
 
 Settings::Settings(HWND host, Preferences& preferences, const HotkeyRegistrations& registered,
                    ApplySettings apply_settings, std::function<void()> retry_shortcuts)
@@ -54,11 +55,13 @@ Settings::~Settings() {
     if (hwnd_) DestroyWindow(hwnd_);
     if (font_) DeleteObject(font_);
     if (detail_font_) DeleteObject(detail_font_);
+    if (label_font_) DeleteObject(label_font_);
 }
 
 int Settings::units(int value) const { return dip(value, dpi_); }
 
 void Settings::refresh_selection_bubble() {
+    if (hwnd_ && selected_tab_ == 0) refresh_integrations();
     if (hwnd_) SendDlgItemMessageW(hwnd_, SelectionBubbleId, BM_SETCHECK, prefs_.selection_bubble ? BST_CHECKED : BST_UNCHECKED, 0);
 }
 
@@ -73,10 +76,12 @@ void Settings::refresh_appearance() {
         ~Guard() { active = false; }
     } guard{refreshing_appearance_};
     refreshing_appearance_ = true;
-    colors_ = Palette::load(prefs_.appearance);
+    colors_ = UiTheme::load(prefs_.appearance, prefs_.surface_style);
+    colors_.bar_bg = colors_.opaque_bar();
     apply_window_chrome(hwnd_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
-    apply_dark_scrollbars(hwnd_, prefs_.appearance, prefs_.surface_style);
-    for (const auto& entry : children_) apply_dark_scrollbars(entry.window, prefs_.appearance, prefs_.surface_style);
+    apply_dark_scrollbars(hwnd_, colors_);
+    for (const auto& entry : children_)
+        if (entry.themed_scrollbars) apply_dark_scrollbars(entry.window, colors_);
     if (const auto choice = GetDlgItem(hwnd_, AppearanceId); choice &&
         SendMessageW(choice, CB_GETCURSEL, 0, 0) != static_cast<LRESULT>(prefs_.appearance))
         SendMessageW(choice, CB_SETCURSEL, static_cast<WPARAM>(prefs_.appearance), 0);
@@ -124,9 +129,13 @@ bool Settings::open(int tab, bool above_results) {
     const auto mouse = screen_cursor();
     dpi_ = monitor_dpi(mouse);
     const auto frame = fit_form(work_area(mouse));
-    hwnd_ = CreateWindowExW(0, settings_class, prefs_.label(L"WSnip 设置", L"WSnip settings"), frame_style,
+    hwnd_ = CreateWindowExW(0, settings_class, prefs_.label(L"WSnip 设置", L"WSnip settings"), integrated_frame,
                             frame.left, frame.top, frame.width(), frame.height(), nullptr, nullptr, cls.hInstance, this);
     if (!hwnd_) return false;
+    scrollbar_ = CreateWindowExW(0, WC_SCROLLBARW, L"", WS_CHILD | WS_CLIPSIBLINGS | SBS_VERT, 0, 0, 1, 1, hwnd_,
+                                 reinterpret_cast<HMENU>(PageScrollbarId), cls.hInstance, nullptr);
+    if (scrollbar_) SetWindowSubclass(scrollbar_, paint_scrollbar, 1, reinterpret_cast<DWORD_PTR>(this));
+    refresh_appearance();
     build();
     ShowWindow(hwnd_, SW_SHOWNORMAL);
     SetForegroundWindow(hwnd_);
@@ -162,6 +171,14 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: paint(); return 0;
     case WM_PRINTCLIENT: if (wp) paint(reinterpret_cast<HDC>(wp)); return 0;
     case WM_CLOSE: close(); return 0;
+    case WM_NCCALCSIZE: return integrated_client(hwnd_, wp, lp);
+    case WM_NCHITTEST: return integrated_hit_test(hwnd_, lp, units(header_height), dpi_);
+    case WM_GETMINMAXINFO: {
+        auto& info = *reinterpret_cast<MINMAXINFO*>(lp);
+        const auto work = work_area(screen_cursor());
+        info.ptMinTrackSize = {std::min(units(500), work.width()), std::min(units(290), work.height())};
+        return 0;
+    }
     case WM_COMMAND:
         if (!building_ && HIWORD(wp) == CBN_SETFOCUS && lp) reveal(reinterpret_cast<HWND>(lp));
         if (!building_) command(LOWORD(wp), HIWORD(wp), reinterpret_cast<HWND>(lp));
@@ -247,10 +264,13 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
         refresh_appearance();
         break;
     case WM_SIZE:
-        if (wp != SIZE_MINIMIZED) update_viewport();
+        if (wp != SIZE_MINIMIZED && !building_) update_viewport();
         return 0;
     case WM_VSCROLL: case WM_HSCROLL:
-        if (!lp) { scroll(msg == WM_HSCROLL ? SB_HORZ : SB_VERT, LOWORD(wp)); return 0; }
+        if (!lp || reinterpret_cast<HWND>(lp) == scrollbar_) {
+            scroll(msg == WM_HSCROLL ? SB_HORZ : SB_VERT, LOWORD(wp));
+            return 0;
+        }
         break;
     case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
         if (scroll_wheel(msg, wp)) return 0;
@@ -269,22 +289,44 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 HWND Settings::child(const wchar_t* type, const wchar_t* text, Rect area, DWORD style, int id, DWORD extended) {
-    const Point origin{units(area.left), units(area.top) - (settings_header_item(id) ? 0 : units(page_inset))};
-    const auto control = CreateWindowExW(extended, type, text, WS_CHILD | WS_VISIBLE | style,
-                                          origin.x - offset_.x, origin.y - offset_.y, units(area.width()), units(area.height()),
+    const auto initial = settings_header_item(id)
+        ? Rect{units(area.left), units(area.top), units(area.right), units(area.bottom)}
+        : position(area, column_);
+    // Win32 otherwise permits a sibling to paint outside its own window region.
+    // This matters where a scrolling row meets the fixed header or footer.
+    const auto control = CreateWindowExW(extended, type, text, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style,
+                                          initial.left, initial.top, initial.width(), initial.height(),
                                           hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                           GetModuleHandleW(nullptr), nullptr);
     if (!control) return nullptr;
-    SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
-    if (id == Tabs || _wcsicmp(type, WC_COMBOBOXW) == 0 || _wcsicmp(type, HOTKEY_CLASSW) == 0 ||
+    const bool detail = id == FormDetailId || id == OcrCloudNotice || id == FolderId || id == ShortcutHelpId ||
+                        id == CanvasShortcutStatus || id == TranslationPrivacy || id == RecognitionTestStatus;
+    const bool label = _wcsicmp(type, WC_STATICW) == 0 && selected_tab_ != 3;
+    SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(detail ? detail_font_ : label ? label_font_ : font_), FALSE);
+    const bool toggle = _wcsicmp(type, WC_BUTTONW) == 0 && !settings_header_item(id) &&
+                        ((style & BS_TYPEMASK) == BS_AUTOCHECKBOX || (style & BS_TYPEMASK) == BS_RADIOBUTTON);
+    if (id == Tabs || toggle || _wcsicmp(type, WC_COMBOBOXW) == 0 || _wcsicmp(type, HOTKEY_CLASSW) == 0 ||
         _wcsicmp(type, WC_EDITW) == 0 || _wcsicmp(type, UPDOWN_CLASSW) == 0)
         SetWindowSubclass(control, paint_control, 1, reinterpret_cast<DWORD_PTR>(this));
-    if (_wcsicmp(type, WC_COMBOBOXW) == 0 || _wcsicmp(type, WC_EDITW) == 0)
-        apply_dark_scrollbars(control, prefs_.appearance, prefs_.surface_style);
+    // Combo boxes keep their scrollbar on a separate popup, even when WS_VSCROLL is absent.
+    const bool themed_scrollbars = _wcsicmp(type, WC_COMBOBOXW) == 0 || _wcsicmp(type, WC_EDITW) == 0 ||
+                                  _wcsicmp(type, WC_LISTBOXW) == 0;
+    if (themed_scrollbars) apply_dark_scrollbars(control, colors_);
     if (_wcsicmp(type, WC_EDITW) == 0 && !(style & ES_CENTER))
         SendMessageW(control, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(units(5), units(3)));
     if (style & WS_TABSTOP) SetWindowSubclass(control, follow_focus, 1, reinterpret_cast<DWORD_PTR>(this));
-    children_.push_back({control, origin});
+    int field_height = 0;
+    if (_wcsicmp(type, WC_COMBOBOXW) == 0) {
+        RECT rect{};
+        GetWindowRect(control, &rect);
+        const int item = static_cast<int>(SendMessageW(control, CB_GETITEMHEIGHT, -1, 0));
+        const int chrome = static_cast<int>(rect.bottom - rect.top) - item;
+        if (item > 0 && chrome >= 0 && chrome < units(14))
+            SendMessageW(control, CB_SETITEMHEIGHT, -1, units(28) - chrome);
+        GetWindowRect(control, &rect);
+        field_height = static_cast<int>(rect.bottom - rect.top);
+    }
+    children_.push_back({control, area, column_, themed_scrollbars, field_height});
     return control;
 }
 
@@ -348,7 +390,7 @@ bool Settings::commit_capture_number(HWND field, int step) {
     return true;
 }
 
-void Settings::build(bool keep_draft) {
+void Settings::build(bool keep_draft, const NamedTranslationProfile* fresh_service) {
     building_ = true;
     if (selected_tab_ != 2) cancel_recognition_test();
     const bool keep_translation_draft = keep_draft && selected_tab_ == 3 && GetDlgItem(hwnd_, TranslationEndpoint);
@@ -359,8 +401,10 @@ void Settings::build(bool keep_draft) {
         saved_models_ = {};
     }
     const auto& profiles = prefs_.translation_profiles;
+    selected_service_ = std::min(selected_service_, profiles.entries.size());
     const bool saved_service = selected_service_ < profiles.entries.size();
-    auto service = saved_service ? profiles.entries[selected_service_] : NamedTranslationProfile{};
+    auto service = saved_service ? profiles.entries[selected_service_] :
+                   fresh_service ? *fresh_service : NamedTranslationProfile{};
     auto& profile = service.connection;
     wchar_t endpoint[translation_endpoint_limit + 1]{}, model[translation_model_limit + 1]{}, key[translation_key_limit + 1]{};
     if (keep_translation_draft) {
@@ -382,265 +426,67 @@ void Settings::build(bool keep_draft) {
         profile.enabled = IsDlgButtonChecked(hwnd_, TranslationEnabled) == BST_CHECKED;
         service.name = name;
     }
+    // Replacing visible native controls can repaint the entire page for each child.
+    // WM_SETREDRAW(TRUE) makes a hidden window visible, so skip it on first construction.
+    struct PageRedraw {
+        HWND window;
+        bool visible;
+        ~PageRedraw() {
+            if (!visible) return;
+            SendMessageW(window, WM_SETREDRAW, TRUE, 0);
+            RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
+        }
+    } redraw{hwnd_, IsWindowVisible(hwnd_) != FALSE};
+    if (redraw.visible) SendMessageW(hwnd_, WM_SETREDRAW, FALSE, 0);
     release_header();
     for (auto it = children_.rbegin(); it != children_.rend(); ++it) DestroyWindow(it->window);
     children_.clear();
+    sections_.clear();
+    page_height_ = 0;
+    column_ = Column::Body;
+    if (built_tab_ != selected_tab_ || (selected_tab_ == 1 && built_canvas_ != canvas_shortcuts_page_)) offset_ = {};
+    built_tab_ = selected_tab_;
+    built_canvas_ = canvas_shortcuts_page_;
     service_rows_.clear();
     tab_ = folder_ = watermark_ = nullptr;
     if (font_) DeleteObject(font_);
     if (detail_font_) DeleteObject(detail_font_);
-    font_ = CreateFontW(-units(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    if (label_font_) DeleteObject(label_font_);
+    const auto family = ui_font_family(prefs_.chinese());
+    label_font_ = CreateFontW(-units(13), 0, 0, 0, prefs_.chinese() ? FW_BOLD : FW_SEMIBOLD,
+                              FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                              CLEARTYPE_QUALITY, 0, prefs_.chinese() ? family : L"Segoe UI Semibold");
+    font_ = CreateFontW(-units(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, family);
     detail_font_ = CreateFontW(-units(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, family);
     SetWindowTextW(hwnd_, prefs_.label(L"WSnip 设置", L"WSnip settings"));
-    refresh_appearance();
     build_header();
-    // Controls are siblings of the tab, ordered after it for dialog navigation.
-    if (selected_tab_ == 0) {
-        // Card 1: Appearance & basics (y=116..220)
-        label(L"外观模式", L"Appearance", {36, 122, 186, 148});
-        choice(AppearanceId, {190, 123, 376, 258}, {prefs_.label(L"跟随系统", L"System"), prefs_.label(L"明亮", L"Light"),
-               prefs_.label(L"暗黑", L"Dark")}, static_cast<int>(prefs_.appearance));
-        label(L"界面质感", L"Surface style", {400, 122, 536, 148});
-        choice(SurfaceStyleId, {540, 123, 744, 258}, {prefs_.label(L"经典", L"Classic"), prefs_.label(L"磨砂", L"Frosted"),
-               prefs_.label(L"晶透", L"Glass")}, static_cast<int>(prefs_.surface_style));
-        label(L"界面语言", L"Language", {36, 156, 186, 182});
-        choice(LanguageId, {190, 157, 376, 292}, {prefs_.label(L"跟随系统", L"System"), L"简体中文", L"English"}, static_cast<int>(prefs_.language));
-        label(L"自动识别", L"Auto-detect", {400, 156, 536, 182});
-        choice(SnapId, {540, 157, 744, 292}, {prefs_.label(L"关闭", L"Off"), prefs_.label(L"仅窗口", L"Windows only"),
-               prefs_.label(L"窗口与控件", L"Windows & controls")}, static_cast<int>(prefs_.auto_snap_mode));
-        check(ShowTrayIconId, L"在系统托盘中显示", L"Show in system tray", {36, 190, 266, 216}, prefs_.show_tray_icon);
-        check(HintsId, L"显示快捷键提示", L"Show shortcut hints", {284, 190, 514, 216}, prefs_.hints);
-        check(LaunchId, L"登录时启动", L"Start at sign-in", {540, 190, 744, 216}, launches_at_sign_in());
-
-        // Card 2: Capture & saving (y=244..384)
-        label(L"截图保存位置", L"Screenshot folder", {36, 250, 188, 276});
-        folder_ = child(L"EDIT", prefs_.folder.c_str(), {190, 251, 578, 276}, ES_READONLY | ES_AUTOHSCROLL | WS_TABSTOP, FolderId, WS_EX_CLIENTEDGE);
-        button(BrowseId, L"更改…", L"Change…", {586, 250, 666, 276});
-        button(OpenFolderId, L"打开", L"Open", {672, 250, 744, 276});
-        label(L"截图保存格式", L"Image format", {36, 285, 248, 311});
-        const auto format = child(WC_COMBOBOXW, L"", {254, 286, 540, 450}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, FormatId);
-        const auto selected = effective_image_format(prefs_.format);
-        for (const auto& item : image_export_formats()) {
-            const auto index = SendMessageW(format, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item.name));
-            if (index < 0) continue;
-            SendMessageW(format, CB_SETITEMDATA, index, static_cast<LPARAM>(item.format));
-            if (item.format == selected) SendMessageW(format, CB_SETCURSEL, index, 0);
-        }
-        button(FilenameTemplateId, L"文件名模板…", L"Filename template…", {552, 285, 744, 311});
-        label(L"截取当前显示器后", L"After capturing the display", {36, 320, 248, 346});
-        choice(FullscreenActionId, {254, 321, 540, 458}, {prefs_.label(L"仅复制", L"Copy only"), prefs_.label(L"仅保存", L"Save only"),
-            prefs_.label(L"复制并保存", L"Copy and save")}, static_cast<int>(prefs_.fullscreen_action));
-        check(ShelfIncludesRecentId, L"截图自动入暂存架", L"Auto-shelve shots", {552, 320, 744, 346}, prefs_.shelf_includes_recent);
-        label(L"快捷水印", L"Watermark", {36, 355, 248, 381});
-        watermark_ = child(L"EDIT", prefs_.watermark.c_str(), {254, 356, 540, 381}, ES_AUTOHSCROLL | WS_TABSTOP,
-                           WatermarkId, WS_EX_CLIENTEDGE);
-        SendMessageW(watermark_, EM_SETLIMITTEXT, watermark_text_limit, 0);
-        button(PinGlowId, L"贴图光晕…", L"Pin glow…", {552, 355, 744, 381});
-
-        // Card 3: Recording, shelf & history (y=408..548)
-        label(L"延时截图倒计时", L"Capture delay", {36, 414, 188, 440});
-        const auto delay = child(L"EDIT", std::to_wstring(prefs_.delay_seconds).c_str(), {190, 415, 254, 440},
-                                 ES_NUMBER | WS_TABSTOP, DelayId, WS_EX_CLIENTEDGE);
-        SendMessageW(delay, EM_SETLIMITTEXT, 2, 0);
-        label(L"秒（1–60）", L"seconds (1–60)", {264, 414, 386, 440});
-        label(L"顶部暂存架", L"Capture shelf", {400, 414, 536, 440});
-        choice(ShelfTriggerId, {540, 415, 744, 545}, {prefs_.label(L"快捷键切换", L"Manual"),
-            prefs_.label(L"悬停展开", L"Top-edge hover"), prefs_.label(L"常驻显示", L"Always shown")}, static_cast<int>(prefs_.shelf_trigger));
-        check(SaveAt100PercentId, L"按 100% 缩放尺寸保存截图", L"Save at 100% display scale", {36, 449, 276, 475}, prefs_.save_at_100_percent);
-        check(RecordingCursorId, L"录屏显示鼠标光标", L"Show cursor in recordings", {284, 449, 514, 475}, prefs_.recording_cursor);
-        check(RecordingAudioTracksId, L"MP4 双音轨分轨", L"Separate MP4 audio tracks", {522, 449, 746, 475},
-              prefs_.recording_audio_tracks == RecordingAudioTrackMode::SeparateTracks);
-        label(L"右下角速览卡", L"Quick preview", {36, 484, 248, 510});
-        choice(QuickPreviewId, {254, 485, 540, 615}, {prefs_.label(L"关闭", L"Off"),
-            prefs_.label(L"保存、整屏与录屏", L"Saves, full screen and recordings"),
-            prefs_.label(L"全部截图", L"All captures")}, static_cast<int>(prefs_.quick_preview));
-        check(ClipboardPathsId, L"终端粘贴路径", L"Terminal paste paths", {552, 484, 744, 510}, prefs_.adaptive_image_clipboard);
-        label(L"保留历史截图数量", L"Captures to keep", {36, 519, 200, 545});
-        capture_number(HistoryLimitId, HistoryLimitStepId, {204, 520, 286, 545}, std::to_wstring(prefs_.capture_history_limit), true);
-        label(L"0 清空", L"0 clears", {294, 519, 376, 545});
-        label(L"通知停留时间", L"Notification duration", {396, 519, 554, 545});
-        capture_number(NotificationDurationId, NotificationDurationStepId, {558, 520, 640, 545}, duration_field_text(prefs_.notification_tenths), false);
-        label(L"秒（0 关闭）", L"s (0 off)", {648, 519, 746, 545});
-    } else if (selected_tab_ == 1) {
-        build_shortcuts();
-    } else if (selected_tab_ == 2) {
-        child(L"STATIC", prefs_.label(L"默认云引擎会自动上传当前图片。", L"Cloud defaults auto-upload images."),
-              {268, 95, 752, 115}, SS_RIGHT | SS_CENTERIMAGE | SS_NOPREFIX, OcrCloudNotice);
-        // Card 1: Text recognition (OCR) (y=116..294 when automatic, else 116..228)
-        label(L"识字结果", L"OCR presentation", {36, 122, 248, 148});
-        choice(OcrPresentationId, {254, 123, 540, 248}, {prefs_.label(L"自动", L"Automatic"),
-            prefs_.label(L"静默直拷", L"Copy text directly"), prefs_.label(L"双栏对照", L"Side-by-side review")},
-            static_cast<int>(prefs_.ocr_presentation));
-        label(L"按住 Alt 临时切换", L"Hold Alt to switch", {552, 122, 744, 148});
-        label(L"默认识字引擎", L"Default OCR engine", {36, 155, 248, 181});
-        child(WC_COMBOBOXW, L"", {254, 156, 540, 340}, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, DefaultOcrEngine);
-        load_recognition_engines(OcrMode::Text);
-        button(CloudOcrSettings, L"云识字服务…", L"Cloud OCR services…", {552, 155, 744, 181});
-        label(L"离线识字语言", L"Offline OCR language", {36, 188, 248, 214});
-        choice(OcrLanguageId, {254, 189, 540, 315}, {prefs_.label(L"跟随 Windows", L"Follow Windows"),
-            prefs_.label(L"简体中文", L"Chinese (Simplified)"), L"English"}, static_cast<int>(prefs_.ocr_language));
-        button(TestOcr, L"测试识字", L"Test OCR", {552, 188, 744, 214});
-        const bool automatic = prefs_.ocr_presentation == OcrPresentation::Automatic;
-        if (automatic) build_ocr_rules(228);
-
-        // Card 2: Formula (LaTeX)
-        const int c2_top = automatic ? 319 : 253;
-        build_formula_settings(c2_top + 6);
-
-        // Card 3: Translation & selection bar
-        const int c3_top = c2_top + 100;
-        label(L"截图翻译展示方式", L"Screenshot translation", {36, c3_top + 6, 248, c3_top + 32});
-        choice(ScreenshotTranslationReviewId, {254, c3_top + 7, 540, c3_top + 132},
-            {prefs_.label(L"原位译文", L"In-place translation"), prefs_.label(L"双栏对照", L"Side-by-side review")},
-            prefs_.screenshot_translation_review ? 1 : 0);
-        label(L"按住 Alt 临时切换", L"Hold Alt to switch", {552, c3_top + 6, 744, c3_top + 32});
-        label(L"快捷回填目标语言", L"Replace target language", {36, c3_top + 40, 216, c3_top + 66});
-        const auto target = child(WC_COMBOBOXW, L"", {220, c3_top + 41, 466, c3_top + 231},
-                                  CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, InputTranslationTarget);
-        initialize_language_combo(target, prefs_.chinese(), LanguageMenu::InputTarget, prefs_.input_translation_target, prefs_.input_translation_style);
-        label(L"译窗位置", L"Window position", {480, c3_top + 40, 594, c3_top + 66});
-        choice(TranslateWindowPositionId, {598, c3_top + 41, 744, c3_top + 165},
-               {prefs_.label(L"跟随光标", L"Follow cursor"), prefs_.label(L"固定位置", L"Fixed position")},
-               static_cast<int>(prefs_.translate_window_position));
-        label(L"朗读语音", L"Speech voice", {36, c3_top + 74, 130, c3_top + 100});
-        const auto voice_combo = child(WC_COMBOBOXW, L"", {134, c3_top + 75, 360, c3_top + 240},
-                                       CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, SpeechVoiceId);
-        speech_voices_ = enumerate_speech_voices();
-        SendMessageW(voice_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(prefs_.label(L"自动（按语种）", L"Auto (by language)")));
-        int selected_voice = 0;
-        for (size_t i = 0; i < speech_voices_.size(); ++i) {
-            SendMessageW(voice_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(speech_voices_[i].c_str()));
-            if (!prefs_.preferred_speech_voice.empty() &&
-                _wcsicmp(speech_voices_[i].c_str(), prefs_.preferred_speech_voice.c_str()) == 0) {
-                selected_voice = static_cast<int>(i + 1);
-            }
-        }
-        SendMessageW(voice_combo, CB_SETCURSEL, static_cast<WPARAM>(selected_voice), 0);
-        check(SelectionBubbleId, L"划词后显示动作条", L"Selection action bar",
-              {374, c3_top + 74, 590, c3_top + 100}, prefs_.selection_bubble);
-        button(CustomizeSelectionActionsId, L"自定义动作…", L"Customize…", {598, c3_top + 74, 744, c3_top + 100});
-        const auto help = selection_bar_help(prefs_, shortcut_registrations_);
-        child(L"STATIC", help.c_str(), {36, c3_top + 104, 590, c3_top + 130}, SS_CENTERIMAGE | SS_NOPREFIX, SelectionHelpId);
-        button(SelectionShortcutId, L"划词快捷键…", L"Edit shortcut…", {598, c3_top + 104, 744, c3_top + 130});
-        build_recognition_test_status();
-    } else {
-        build_translation_form(service, key);
+    switch (selected_tab_) {
+    case 0: build_general(); break;
+    case 1: build_shortcuts(); break;
+    case 2: build_recognition(); break;
+    default: build_translation_form(service, key); break;
     }
     SecureZeroMemory(key, sizeof(key));
-    if (selected_tab_ == 0) {
-        button(QuickTipsId, L"使用提示", L"Quick tips", {18, 568, 114, 598});
-        button(ImportSettings, L"导入设置…", L"Import…", {122, 568, 234, 598});
-        button(ExportSettings, L"导出设置…", L"Export…", {242, 568, 354, 598});
-        button(DiagnosticSettings, L"诊断报告…", L"Diagnostics…", {362, 568, 498, 598});
-    }
-    button(CloseId, L"关闭", L"Close", {656, 568, 762, 598});
+    build_footer();
     building_ = false;
-    RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
+    update_viewport();
 }
 
 void Settings::paint(HDC print_dc) {
-    const auto draw = [&](ID2D1RenderTarget& target) {
-        const auto theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
-        const float scale = dpi_ / 96.0f;
-        target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        target.Clear(theme.canvas_bg);
-        Painter pen(target, graphics_);
-        target.SetTransform(D2D1::Matrix3x2F::Translation(-static_cast<float>(offset_.x), -static_cast<float>(offset_.y)));
-        pen.line({0, units(header_height)}, {units(form_width), units(header_height)}, theme.divider, 1.0f);
-        target.SetTransform(D2D1::Matrix3x2F::Translation(-static_cast<float>(offset_.x),
-                            -static_cast<float>(offset_.y + units(page_inset))));
-        if (selected_tab_ == 0 || selected_tab_ == 1)
-            pen.centered({units(502), units(568), units(650), units(598)}, prefs_.label(L"设置自动保存", L"Saves automatically"),
-                         11.5f * scale, theme.ink_secondary, false);
-
-        const auto section_heading = [&](int y_dip, const wchar_t* zh, const wchar_t* en) {
-            pen.text({units(26), units(y_dip)}, prefs_.label(zh, en), 11.5f * scale, theme.ink_secondary, true);
-        };
-        const auto hairline = [&](int x1, int x2, int y_dip) {
-            if (!theme.contrast) pen.line({units(x1), units(y_dip)}, {units(x2), units(y_dip)}, theme.divider, 1.0f);
-        };
-
-        // MSnip-aligned multi-card grouped surfaces & split view.
-        if (selected_tab_ == 0) {
-            section_heading(98, L"基础与外观", L"Appearance & basics");
-            paint_surface_card(pen, {units(18), units(116), units(762), units(220)}, 11.0f * scale, theme, scale);
-            hairline(34, 746, 152);
-            hairline(34, 746, 186);
-
-            section_heading(226, L"截图与保存", L"Capture & saving");
-            paint_surface_card(pen, {units(18), units(244), units(762), units(384)}, 11.0f * scale, theme, scale);
-            hairline(34, 746, 281);
-            hairline(34, 746, 316);
-            hairline(34, 746, 351);
-
-            section_heading(390, L"录屏、暂存架与历史", L"Recording, shelf & history");
-            paint_surface_card(pen, {units(18), units(408), units(762), units(548)}, 11.0f * scale, theme, scale);
-            hairline(34, 746, 445);
-            hairline(34, 746, 480);
-            hairline(34, 746, 515);
-        } else if (selected_tab_ == 1) {
-            paint_surface_card(pen, {units(18), units(102), units(762), units(148)}, 11.0f * scale, theme, scale);
-            paint_surface_card(pen, {units(18), units(160), units(762), units(548)}, 11.0f * scale, theme, scale);
-            if (!canvas_shortcuts_page_ && !theme.contrast) {
-                pen.line({units(390), units(174)}, {units(390), units(502)}, theme.divider, 1.0f);
-                hairline(34, 376, 402);
-                hairline(404, 746, 368);
-                hairline(34, 746, 506);
-            } else if (canvas_shortcuts_page_ && !theme.contrast) {
-                pen.line({units(262), units(174)}, {units(262), units(502)}, theme.divider, 1.0f);
-                pen.line({units(504), units(174)}, {units(504), units(502)}, theme.divider, 1.0f);
-                hairline(34, 746, 506);
-            }
-        } else if (selected_tab_ == 2) {
-            const bool automatic = prefs_.ocr_presentation == OcrPresentation::Automatic;
-            const int c1_bot = automatic ? 294 : 228;
-            const int c2_hdr = c1_bot + 8;
-            const int c2_top = c2_hdr + 17;
-            const int c2_bot = c2_top + 76;
-            const int c3_hdr = c2_bot + 7;
-            const int c3_top = c3_hdr + 17;
-            const int c3_bot = c3_top + 134;
-
-            section_heading(98, L"识字 (OCR)", L"Text recognition (OCR)");
-            paint_surface_card(pen, {units(18), units(116), units(762), units(c1_bot)}, 11.0f * scale, theme, scale);
-            hairline(34, 746, 151);
-            hairline(34, 746, 184);
-            if (automatic) hairline(34, 746, 222);
-
-            section_heading(c2_hdr, L"公式 (LaTeX)", L"Formula (LaTeX)");
-            paint_surface_card(pen, {units(18), units(c2_top), units(762), units(c2_bot)}, 11.0f * scale, theme, scale);
-            hairline(34, 746, c2_top + 38);
-
-            section_heading(c3_hdr, L"翻译与划词", L"Translation & selection bar");
-            paint_surface_card(pen, {units(18), units(c3_top), units(762), units(c3_bot)}, 11.0f * scale, theme, scale);
-            hairline(34, 746, c3_top + 36);
-            hairline(34, 746, c3_top + 70);
-        } else {
-            // Split View: Left service list card + Right detail card + Bottom backup card.
-            paint_surface_card(pen, {units(18), units(102), units(238), units(492)}, 11.0f * scale, theme, scale);
-            pen.text({units(28), units(115)}, prefs_.label(L"服务列表", L"Services"), 12.0f * scale, theme.ink_secondary, true);
-            hairline(26, 230, 141);
-            hairline(26, 230, 450);
-
-            paint_surface_card(pen, {units(248), units(102), units(762), units(492)}, 11.0f * scale, theme, scale);
-            hairline(264, 746, 147);
-            hairline(264, 746, 222);
-            hairline(264, 746, 378);
-
-            paint_surface_card(pen, {units(18), units(502), units(762), units(548)}, 11.0f * scale, theme, scale);
-        }
-        if (!theme.contrast) {
-            pen.line({units(18), units(559)}, {units(762), units(559)}, theme.divider, 1.0f);
-        }
-    };
     PAINTSTRUCT state{};
     const auto dc = print_dc ? print_dc : BeginPaint(hwnd_, &state);
+    const auto previous = surface_.target ? surface_.target->GetPixelSize() : D2D1::SizeU();
     if (!print_dc && surface_.open(graphics_, hwnd_, {}, false)) {
         auto& target = *surface_.target.Get();
+        const auto size = target.GetPixelSize();
+        // WindowSurface retains the back buffer until a resize or target loss.
+        const bool partial = previous.width == size.width && previous.height == size.height;
         target.BeginDraw();
-        draw(target);
+        if (partial) target.PushAxisAlignedClip(box(rect(state.rcPaint)), D2D1_ANTIALIAS_MODE_ALIASED);
+        draw_page(target);
+        if (partial) target.PopAxisAlignedClip();
         if (FAILED(target.EndDraw())) surface_.reset();
     } else {
         // The same page can be printed to a DC when no swap chain is available.
@@ -648,7 +494,7 @@ void Settings::paint(HDC print_dc) {
         RECT bounds{};
         GetClientRect(hwnd_, &bounds);
         if (auto* target = fallback.begin(dc, bounds, graphics_.d2d.Get())) {
-            draw(*target);
+            draw_page(*target);
             fallback.end();
         }
     }
@@ -707,6 +553,24 @@ void Settings::transfer_preferences(bool exporting) try {
 void Settings::command(int id, WORD notice, HWND control) {
     if (id == IDCANCEL || (id == CloseId && notice == BN_CLICKED)) { close(); return; }
     if (notice == BN_CLICKED && header_command(id)) return;
+    if (notice == BN_CLICKED && (id == HotkeyStatusId || id == SelectionStatusId || id == ServiceSettingsId)) {
+        const int next = id == HotkeyStatusId ? 1 : id == SelectionStatusId ? 2 : 3;
+        if (next == 1) canvas_shortcuts_page_ = false;
+        open(next, above_results_);
+        if (id == SelectionStatusId) SetFocus(GetDlgItem(hwnd_, SelectionBubbleId));
+        return;
+    }
+    if (id == SelectionHelpId && notice == BN_CLICKED) {
+        const auto help = selection_bar_help(prefs_, shortcut_registrations_);
+        MessageBoxW(hwnd_, help.c_str(), prefs_.label(L"划词工具条", L"Selection action bar"), MB_ICONINFORMATION);
+        return;
+    }
+    if (id == DefaultTargetId && (notice == CBN_SELCHANGE || notice == CBN_SELENDOK)) {
+        if (accept_language_notification(control, notice) &&
+            !prefs_.remember_translation_target(language_choice(control), std::wstring(language_style(control))))
+            set_language_choice(control, prefs_.translation_target_choice(), prefs_.translation_style);
+        return;
+    }
     if (notice == EN_KILLFOCUS && commit_capture_number(control)) return;
     if (selected_tab_ == 1 && shortcut_command(id, notice)) return;
     if (notice == BN_CLICKED && (id == TestOcr || id == TestFormula)) {
@@ -799,9 +663,19 @@ void Settings::command(int id, WORD notice, HWND control) {
         } else if (id == SnapId) {
             if (selection <= static_cast<int>(AutoSnapMode::WindowsAndControls))
                 prefs_.auto_snap_mode = static_cast<AutoSnapMode>(selection);
+        } else if (id == CaptureToolId) {
+            const auto code = static_cast<int>(SendMessageW(control, CB_GETITEMDATA, selection, 0));
+            if (!capture_tool_choice(code)) return;
+            prefs_.capture_tool_id = code;
         } else if (id == TranslateWindowPositionId) {
             if (selection <= static_cast<int>(TranslateWindowPosition::FixedPosition))
                 prefs_.translate_window_position = static_cast<TranslateWindowPosition>(selection);
+        } else if (id == SelectionPositionId || id == SelectionSearchId) {
+            if (id == SelectionPositionId && selection <= 1)
+                prefs_.selection_bubble_position = static_cast<SelectionBubblePosition>(selection);
+            if (id == SelectionSearchId && selection < static_cast<int>(SelectionSearchEngine::Count))
+                prefs_.selection_search_engine = static_cast<SelectionSearchEngine>(selection);
+            PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
         } else if (id == LanguageId) {
             prefs_.language = static_cast<Language>(selection);
             PostMessageW(hwnd_, WM_APP + 41, 0, 0);
@@ -836,8 +710,15 @@ void Settings::command(int id, WORD notice, HWND control) {
         if (id == SelectionBubbleId) {
             prefs_.selection_bubble = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
             PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
+        } else if (id == SelectionCompactId) {
+            prefs_.selection_bubble_compact = IsDlgButtonChecked(hwnd_, id) == BST_CHECKED;
+            PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
         } else if (id == CustomizeSelectionActionsId) {
-            if (edit_selection_actions(hwnd_, prefs_)) prefs_.save();
+            if (edit_selection_actions(hwnd_, prefs_)) {
+                prefs_.save();
+                refresh_selection_options();
+                PostMessageW(host_, selection_bubble_preference_changed, 0, 0);
+            }
             return;
         } else if (id == SelectionShortcutId && selected_tab_ == 2) {
             cancel_recognition_test();
@@ -873,7 +754,7 @@ void Settings::command(int id, WORD notice, HWND control) {
             if (path.empty()) return;
             prefs_.folder = std::move(path);
             SetWindowTextW(folder_, prefs_.folder.c_str());
-        } else if (id == OpenFolderId) {
+        } else if (id == OpenFolderId || id == FooterFolderId) {
             std::error_code error;
             std::filesystem::create_directories(prefs_.folder, error);
             if (!error) ShellExecuteW(hwnd_, L"open", prefs_.folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);

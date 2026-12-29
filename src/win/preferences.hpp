@@ -59,6 +59,7 @@ struct Preferences {
     SurfaceStyle surface_style{SurfaceStyle::Classic};
     Language language{Language::System};
     AutoSnapMode auto_snap_mode{AutoSnapMode::WindowsAndControls};
+    int capture_tool_id{no_capture_tool};
     bool show_tray_icon{true};
     bool has_seen_quick_tips{};
     bool hints{true};

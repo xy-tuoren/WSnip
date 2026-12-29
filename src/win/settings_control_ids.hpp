@@ -22,11 +22,33 @@ enum ControlId {
     MoveTranslationServiceUp, MoveTranslationServiceDown, RecordingAudioTracksId, SpeechVoiceId,
     LlmPresetMenu, OpenProviderConsole, ShelfIncludesRecentId, TranslationServiceListId,
     HeaderThemeId, HeaderProjectId, HeaderPinId, SelectionHelpId, SelectionShortcutId, OcrCloudNotice, ShortcutHelpId,
+    FooterFolderId, CurrentShortcutPage, HotkeyStatusId, SelectionStatusId, ServiceSettingsId, DefaultTargetId,
+    SelectionCompactId, SelectionPositionId, SelectionSearchId, FormDetailId, HeaderMinimizeId, HeaderMaximizeId, PageScrollbarId,
+    ServiceTemplateFirst, ServiceTemplateLast = ServiceTemplateFirst + 5, CaptureToolId,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 
+constexpr bool service_template_button(int id) {
+    return id >= ServiceTemplateFirst && id <= ServiceTemplateLast;
+}
+
 constexpr bool settings_header_item(int id) {
-    return id == Tabs || id == UpdateSettings || id == HeaderThemeId || id == HeaderProjectId || id == HeaderPinId;
+    return id == Tabs || id == UpdateSettings || id == HeaderThemeId || id == HeaderProjectId || id == HeaderPinId ||
+           id == HeaderMinimizeId || id == HeaderMaximizeId || id == CloseId;
+}
+
+constexpr bool settings_footer_item(int id) {
+    return id == QuickTipsId || id == FooterFolderId || id == RecognitionTestStatus;
+}
+
+constexpr bool settings_segmented(int id) {
+    switch (id) {
+    case AppearanceId: case SurfaceStyleId: case SnapId: case FullscreenActionId:
+    case QuickPreviewId: case ShelfTriggerId: case ScreenshotTranslationReviewId:
+    case TranslateWindowPositionId: case OcrPresentationId: case SelectionPositionId: case SelectionSearchId:
+        return true;
+    default: return false;
+    }
 }
 
 } // namespace wsnip::win

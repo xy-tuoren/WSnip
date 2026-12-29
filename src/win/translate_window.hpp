@@ -1,6 +1,7 @@
 #pragma once
 
 #include "win/local_dictionary.hpp"
+#include "win/msaa_properties.hpp"
 #include "win/result_editor_font.hpp"
 #include "win/result_window_pin.hpp"
 #include "win/speech_playback.hpp"
@@ -54,6 +55,7 @@ private:
     };
     static constexpr UINT_PTR copy_feedback_timer = 18;
     static constexpr int minimum_width = 410;
+    static constexpr int minimum_height = 316;
     static constexpr UINT worker_done = WM_APP + 53;
     static constexpr UINT new_text = WM_APP + 54;
     static constexpr UINT speech_event = WM_APP + 66;
@@ -62,6 +64,9 @@ private:
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     LRESULT message(UINT, WPARAM, LPARAM);
     void layout();
+    int layout_languages(int width, int top, int edge, int height, int column);
+    void name_selectors();
+    UiTheme window_theme() const;
     bool layout_page();
     void scroll_to(int offset);
     void reveal_focus();
@@ -141,10 +146,11 @@ private:
     std::array<HWND, 3> tone_buttons_{};
     HWND history_button_{}, dark_appearance_{}, tips_{};
     std::wstring tip_text_;
-    HWND dictionary_menu_{}, definition_label_{}, definition_{}, read_word_{}, hide_definition_{};
+    HWND dictionary_menu_{}, definition_label_{}, pronunciation_{}, definition_{}, read_word_{}, hide_definition_{};
     HWND source_label_{}, target_label_{}, original_label_{}, translated_label_{};
     HWND from_{}, to_{}, source_{}, translated_{}, status_{}, paste_{}, clear_{}, settings_{}, translate_{}, copy_{}, close_{};
-    HWND service_label_{}, services_{};
+    HWND service_label_{}, services_{}, configure_service_{};
+    ComPtr<IAccPropServices> accessibility_;
     HWND result_service_label_{}, result_services_{};
     HWND comparison_service_label_{}, comparison_services_{}, comparison_label_{}, comparison_{};
     HWND read_source_{}, read_result_{}, replace_{};
@@ -156,13 +162,13 @@ private:
     Rect placement_frame_;
     bool service_row_{}, choose_all_services_{}, result_service_row_{}, comparison_visible_{};
     std::optional<GUID> chosen_service_;
-    HFONT font_{};
+    HFONT font_{}, heading_font_{};
     ResultEditorFont editor_font_;
     HBRUSH panel_{}, field_{};
     HBRUSH card_{};
     COLORREF ink_{}, panel_color_{}, card_color_{}, field_color_{};
     mutable UiControlPainter ui_painter_;
-    Rect task_track_{}, tone_track_{}, left_card_{}, right_card_{};
+    Rect task_track_{}, tone_track_{}, left_card_{}, definition_card_{}, right_card_{};
     int left_divider_y_{}, right_divider_y_{};
     int footer_divider_y_{}, minimum_client_height_{};
     int page_offset_{}, page_extent_{}, wheel_delta_{};

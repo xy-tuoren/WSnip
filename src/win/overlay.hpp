@@ -132,7 +132,7 @@ private:
     bool viewport_key(UINT key);
     void finish_pin_output(Output action);
     void complete_viewport_render();
-    void update_selection(Rect value);
+    void update_selection(Rect value, bool confirm_capture = false);
     void update_snap(Point local, bool verify = false, bool tier_change = false);
     void stop_snap_timer();
     void stop_snap_glide();
@@ -171,6 +171,9 @@ private:
     void key(UINT key, bool repeated, std::optional<UINT> registered_modifiers = {});
     void act(Item item, bool from_toolbar = false);
     void switch_tool(Tool tool);
+    void activate_capture_tool();
+    void remember_tool(Tool tool);
+    void commit_mark(Mark mark, bool select);
     void adjust_thickness(int delta);
     void select_mark(std::optional<size_t> index);
     float mark_size(Tool tool, int step) const;
@@ -344,6 +347,7 @@ private:
     std::optional<AnnotationEdit> edit_;
     Rect redaction_selection_;
     Tool redaction_tool_{Tool::Mosaic};
+    uint32_t redaction_color_{0xff000000};
     float redaction_size_{};
     SensitiveScanResult redaction_result_;
     std::wstring redaction_status_;

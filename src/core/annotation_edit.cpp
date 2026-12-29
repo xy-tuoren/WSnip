@@ -5,12 +5,12 @@
 namespace wsnip {
 
 bool AnnotationDefaults::valid() const {
-    return (stroke.selected_color >> 24) == 0xff &&
+    return (stroke.selected_color >> 24) == 0xff && (redaction_color >> 24) == 0xff &&
         stroke.thickness >= 1 && stroke.thickness <= max_annotation_step(Tool::Line) &&
         text_step >= 1 && text_step <= max_annotation_step(Tool::Text) &&
         mask_step >= 1 && mask_step <= max_annotation_step(Tool::Mosaic) &&
         stroke.arrow_style <= ArrowStyle::Double && stroke.shape_style <= ShapeStyle::Filled &&
-        last_tool >= Tool::Select && last_tool <= Tool::Eraser &&
+        last_tool >= Tool::Select && last_tool <= Tool::SolidRedaction &&
         (shape == Tool::Rectangle || shape == Tool::Ellipse || shape == Tool::Spotlight) &&
         (brush == Tool::Pen || brush == Tool::Highlight || brush == Tool::Line) && mask_tool(mask);
 }
@@ -21,7 +21,7 @@ void AnnotationDefaults::select(Tool tool) {
     switch (tool) {
     case Tool::Rectangle: case Tool::Ellipse: case Tool::Spotlight: shape = tool; break;
     case Tool::Pen: case Tool::Highlight: case Tool::Line: brush = tool; break;
-    case Tool::Mosaic: case Tool::Blur: mask = tool; break;
+    case Tool::Mosaic: case Tool::Blur: case Tool::SolidRedaction: mask = tool; break;
     default: break;
     }
 }
@@ -29,17 +29,22 @@ void AnnotationDefaults::select(Tool tool) {
 AnnotationStyle AnnotationDefaults::style_for(Tool tool) const {
     auto result = stroke;
     if (tool == Tool::Text) result.thickness = text_step;
-    if (mask_tool(tool)) result.thickness = mask_step;
+    if (pixel_mask_tool(tool)) result.thickness = mask_step;
+    if (tool == Tool::SolidRedaction) result.selected_color = redaction_color;
     return result;
 }
 
 void AnnotationDefaults::change(StyleField field, Tool tool, const AnnotationStyle& shown) {
     switch (field) {
-    case StyleField::Color: stroke.selected_color = shown.selected_color; break;
+    case StyleField::Color:
+        if (tool == Tool::SolidRedaction) redaction_color = shown.selected_color | 0xff000000u;
+        else stroke.selected_color = shown.selected_color;
+        break;
     case StyleField::Size: {
+        if (tool == Tool::SolidRedaction) break;
         const int step = std::clamp(shown.thickness, 1, max_annotation_step(tool));
         if (tool == Tool::Text) text_step = step;
-        else if (mask_tool(tool)) mask_step = step;
+        else if (pixel_mask_tool(tool)) mask_step = step;
         else stroke.thickness = step;
         break;
     }
