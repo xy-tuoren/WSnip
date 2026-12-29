@@ -64,6 +64,8 @@ enum class UiGlyph {
     Globe,
     Clipboard,
     Braces,
+    Eye,
+    EyeOff,
 };
 
 bool system_transparency_enabled();

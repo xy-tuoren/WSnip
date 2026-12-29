@@ -6,6 +6,7 @@
 #include "win/screen.hpp"
 #include "win/settings.hpp"
 #include "win/settings_control_ids.hpp"
+#include "win/shelf_items.hpp"
 
 #include <dwmapi.h>
 #include <exception>
@@ -80,6 +81,36 @@ void click_settings_button(Settings& settings, HWND button, bool right_edge = fa
     settle(&settings);
 }
 
+void inspect_model_form(Settings& settings, const std::wstring& prefix, bool compact) {
+    const auto window = settings.window();
+    const auto button = [&](int id) { return GetDlgItem(window, id); };
+    const auto key = button(TranslationKey);
+    SetFocus(button(SaveTranslation));
+    settle(&settings);
+    if (!compact) {
+        constexpr std::wstring_view draft = L"fixture-only";
+        check(desktop_test::hosted_view_desktop() && !GetWindowTextLengthW(key) &&
+              GetForegroundWindow() == window && copy_text(window, draft), "Stage the fixed key sample");
+        click_settings_button(settings, button(PasteTranslationKey));
+        check(GetFocus() == key && GetWindowTextLengthW(key) == static_cast<int>(draft.size()) &&
+              SendMessageW(key, EM_GETPASSWORDCHAR, 0, 0), "A paste enters only a masked draft");
+        click_settings_button(settings, button(RevealTranslationKey));
+        check(!SendMessageW(key, EM_GETPASSWORDCHAR, 0, 0), "Read the typed draft on request");
+        SetFocus(button(ModelAdvanced));
+        check(SendMessageW(key, EM_GETPASSWORDCHAR, 0, 0), "Mask the draft on focus change");
+        SetWindowTextW(key, L"");
+        SendMessageW(key, EM_EMPTYUNDOBUFFER, 0, 0);
+    }
+    check(!IsWindowVisible(button(ModelHeaders)), "Keep optional fields collapsed");
+    click_settings_button(settings, button(ModelAdvanced));
+    check(IsWindowVisible(button(ModelHeaders)) && IsWindowVisible(button(TranslationName)) &&
+          !GetWindowTextLengthW(key) && !GetWindowTextLengthW(button(ModelHeaders)),
+          "Only capture an empty, expanded model form");
+    check(SetCursorPos(2, 2) != FALSE, "Leave the model controls");
+    settle(&settings);
+    save_view(window, prefix + L"editor");
+}
+
 struct TipsView {
     std::wstring name;
     bool visited{};
@@ -143,16 +174,22 @@ void hosted_settings_views() {
                           bubble.top >= row.top - MulDiv(14, dpi, 96) && bubble.bottom >= icon.bottom,
                           "Keep the shortcut and the selection switch clear of the help bubble at both widths");
                     save_view(window, prefix + L"help", popup);
+                    click_settings_button(settings, help);
+                    check(!IsWindow(popup), "Dismiss the pinned guidance with its anchor");
+                    SetFocus(GetDlgItem(window, CustomizeSelectionActionsId));
+                    check(SetCursorPos(2, 2) != FALSE, "Leave the selection controls");
+                    settle(&settings);
+                    check(IsWindowVisible(GetDlgItem(window, SelectionActionsSummaryId)), "Show a preview of selected actions");
+                    save_view(window, prefix + L"actions");
+                    click_settings_button(settings, help);
+                    const auto reopened = FindWindowW(L"WSnip.SelectionHelp", nullptr);
+                    check(reopened && GetWindow(reopened, GW_OWNER) == window, "Show help again after keyboard navigation");
                     click_settings_button(settings, toggle, true);
-                    check(!IsWindow(popup) && !IsWindowVisible(help), "Close the help with its section");
+                    check(!IsWindow(reopened) && !IsWindowVisible(help), "Close the help with its section");
                     check(SetCursorPos(2, 2) != FALSE, "Leave the action bar switch");
                 }
             }
-            if (compact) {
-                SetFocus(GetDlgItem(window, SaveTranslation));
-                settle();
-                save_view(window, prefix + L"editor");
-            }
+            inspect_model_form(settings, prefix, compact);
         }
         TipsView tips{locale + L"tips", false, {}};
         TipsView::active = &tips;

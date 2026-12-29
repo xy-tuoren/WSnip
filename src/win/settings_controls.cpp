@@ -48,7 +48,8 @@ LRESULT Settings::control_colors(HWND control, HDC dc, bool input) const {
                           : id == ShortcutHelpId || id == CanvasShortcutStatus || id == OcrCloudNotice ? theme.canvas_bg
                           : theme.card_bg;
     const bool secondary = id == FolderId || id == FormDetailId || id == OcrCloudNotice || id == RecognitionTestStatus ||
-                           id == ShortcutHelpId || id == CanvasShortcutStatus || id == TranslationPrivacy;
+                           id == ShortcutHelpId || id == CanvasShortcutStatus || id == TranslationPrivacy ||
+                           id == SelectionActionsSummaryId;
     SetTextColor(dc, rgb(!IsWindowEnabled(control) ? theme.ink_muted : secondary ? theme.ink_secondary : theme.ink_primary));
     SetBkColor(dc, rgb(background));
     SetDCBrushColor(dc, rgb(background));
@@ -63,6 +64,11 @@ bool Settings::draw_button(const NMCUSTOMDRAW& draw) const {
     if ((GetWindowLongPtrW(draw.hdr.hwndFrom, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX)
         return draw_switch(draw);
     if (id == SelectionHelpId) return draw_tool_glyph_cd(draw, theme, dpi_, theme.card_bg, UiGlyph::Help, false, ui_painter_);
+    if (id == RevealTranslationKey) {
+        const bool masked = SendDlgItemMessageW(hwnd_, TranslationKey, EM_GETPASSWORDCHAR, 0, 0) != 0;
+        return draw_tool_glyph_cd(draw, theme, dpi_, theme.card_bg, masked ? UiGlyph::Eye : UiGlyph::EyeOff,
+                                  !masked, ui_painter_);
+    }
     if (id == QuickTipsId) return draw_tool_glyph_cd(draw, theme, dpi_, theme.bar_bg, UiGlyph::Help, false, ui_painter_);
     if (id == SelectionShortcutId || id == SelectionStatusId || id == HotkeyStatusId || id == FooterFolderId) {
         const bool footer = id == FooterFolderId;

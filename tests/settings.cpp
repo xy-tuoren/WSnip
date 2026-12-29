@@ -188,12 +188,22 @@ void connection_status(bool chinese, bool desktop) {
     const auto test = GetDlgItem(window, TestTranslation);
     check(accessible_name(test) == (chinese ? L"测试并启用" : L"Test and enable"), "Expose the localized test action");
     use_draft(window);
+    const auto advanced = GetDlgItem(window, ModelAdvanced);
+    const auto name = GetDlgItem(window, TranslationName);
     const auto headers = GetDlgItem(window, ModelHeaders);
-    check(GetNextDlgTabItem(window, GetDlgItem(window, ClearTranslationKey), FALSE) == headers &&
-          GetNextDlgTabItem(window, headers, FALSE) == test, "Reach custom headers and connection test in tab order");
+    check(advanced && !(GetWindowLongPtrW(headers, GWL_STYLE) & WS_VISIBLE) && !accessible_name(advanced).empty(),
+          "Collapse optional model details initially and name their disclosure");
     if (desktop) {
         SetForegroundWindow(window);
-        SetFocus(GetDlgItem(window, ClearTranslationKey));
+        SetFocus(advanced);
+        press(VK_SPACE);
+        check(until([&] { return IsWindowVisible(headers); }, window), "Expand model details with Space");
+    } else click(window, ModelAdvanced);
+    check((GetWindowLongPtrW(name, GWL_STYLE) & WS_VISIBLE) && (GetWindowLongPtrW(headers, GWL_STYLE) & WS_VISIBLE) &&
+          GetNextDlgTabItem(window, name, FALSE) == headers &&
+          GetNextDlgTabItem(window, headers, FALSE) == test, "Reach custom headers and connection test in tab order");
+    if (desktop) {
+        SetFocus(name);
         press(VK_TAB);
         check(until([&] { return GetFocus() == headers; }, window), "Tab reaches the model headers edit");
         press(VK_TAB);
@@ -254,19 +264,40 @@ void model_headers() {
     wait_for_service(window);
     const auto status = [&] { return caption(GetDlgItem(window, TranslationStatus)); };
     check((GetWindowLongPtrW(GetDlgItem(window, ModelHeaders), GWL_STYLE) & ES_PASSWORD) != 0, "Mask custom headers");
+    const auto key_edit = GetDlgItem(window, TranslationKey);
+    const auto reveal = GetDlgItem(window, RevealTranslationKey);
+    const auto paste = GetDlgItem(window, PasteTranslationKey);
+    check(reveal && paste && !IsWindowEnabled(reveal) && !GetWindowTextLengthW(key_edit) &&
+          !accessible_name(reveal).empty() && !accessible_name(paste).empty() &&
+          GetNextDlgTabItem(window, key_edit, FALSE) == paste, "Never expose a stored credential in the edit");
+    SetWindowTextW(key_edit, L"test-only");
+    const auto masked = [&] { return SendMessageW(key_edit, EM_GETPASSWORDCHAR, 0, 0) != 0; };
+    const auto masked_title = accessible_name(reveal);
+    check(masked() && IsWindowEnabled(reveal), "Mask a new draft until the explicit reveal action");
+    click(window, RevealTranslationKey);
+    check(!masked() && accessible_name(reveal) != masked_title, "Reveal only the typed draft and update the action");
+    SendMessageW(window, WM_ACTIVATE, WA_INACTIVE, 0);
+    check(masked() && caption(key_edit) == L"test-only" && credentials.key_is(L"saved-key"),
+          "Mask the uncommitted draft on deactivation without touching stored credentials");
     SetDlgItemTextW(window, TranslationKey, std::wstring(translation_key_limit + 1, L'a').c_str());
     click(window, SaveTranslation);
     check(credentials.key_is(L"saved-key"), "Never save the truncated prefix of an oversized key");
     SetDlgItemTextW(window, TranslationKey, L"");
+    click(window, ModelAdvanced);
     SetDlgItemTextW(window, ModelHeaders, LR"({"Host":"wrong.invalid"})");
+    click(window, ModelAdvanced);
+    check(!(GetWindowLongPtrW(GetDlgItem(window, ModelHeaders), GWL_STYLE) & WS_VISIBLE),
+          "Collapse the edited model details without erasing the draft");
     click(window, TestTranslation);
-    check(status().find(L"JSON") != std::wstring::npos && !server.request_count() && credentials.key_is(L"saved-key"),
+    check((GetWindowLongPtrW(GetDlgItem(window, ModelHeaders), GWL_STYLE) & WS_VISIBLE) &&
+          status().find(L"JSON") != std::wstring::npos && !server.request_count() && credentials.key_is(L"saved-key"),
           "Reject a forbidden header before sending or saving a sample");
     SetDlgItemTextW(window, ModelHeaders, LR"({"X-Project":"sample-tenant"})");
     RECT bounds{};
     GetWindowRect(window, &bounds);
     SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&bounds));
-    check(GetWindowTextLengthW(GetDlgItem(window, ModelHeaders)) != 0, "Keep unsaved headers across DPI changes");
+    check((GetWindowLongPtrW(GetDlgItem(window, ModelHeaders), GWL_STYLE) & WS_VISIBLE) &&
+          GetWindowTextLengthW(GetDlgItem(window, ModelHeaders)) != 0, "Keep unsaved headers across DPI changes");
     click(window, FetchTranslationModels);
     check(until([&] { return server.request_count() == 1 && IsWindowEnabled(GetDlgItem(window, PickTranslationModel)); }),
           "Fetch the model list with saved key and draft headers");

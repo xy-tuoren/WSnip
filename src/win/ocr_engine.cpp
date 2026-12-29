@@ -231,22 +231,8 @@ ComPtr<imaging::ISoftwareBitmap> tile_bitmap(imaging::ISoftwareBitmapFactory& fa
 void recover_fields(std::vector<OcrLine>& lines, Engine& engine, imaging::ISoftwareBitmapFactory& factory,
                      Pixels image, Rect region, int limit, std::stop_token stop) {
     const auto deadline = GetTickCount64() + 1200;
-    int remaining = 4 * 1024 * 1024;
-    for (auto crop : redaction_field_tiles(lines, region, limit)) {
+    for (const auto& crop : redaction_field_tiles(lines, region, limit, image, stop)) {
         if (stop.stop_requested() || GetTickCount64() >= deadline) break;
-        // Keep the retry bounded even for densely packed tables.
-        const auto ink = ocr_ink_bounds(image, crop.sample);
-        if (!ink.empty()) {
-            const auto scale = std::clamp(144 / ink.height(), 2, 6);
-            const Point size{ink.width() * scale, ink.height() * scale};
-            if (std::max(size.x, size.y) + 2 * crop.border <= std::min(4096, limit) &&
-                size.x * size.y <= 512 * 1024) {
-                crop.sample = crop.owned = ink;
-                crop.raster = size;
-            }
-        }
-        if (crop.raster.x * crop.raster.y > remaining) continue;
-        remaining -= crop.raster.x * crop.raster.y;
         const auto bitmap = tile_bitmap(factory, image, crop, stop, Filter::Enlarge);
         const auto now = GetTickCount64();
         if (now >= deadline) break;

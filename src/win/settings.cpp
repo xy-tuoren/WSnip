@@ -250,7 +250,10 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_ACTIVATE: {
         const bool active = LOWORD(wp) != WA_INACTIVE && !HIWORD(wp);
-        if (!active) hide_selection_help();
+        if (!active) {
+            hide_selection_help();
+            reveal_translation_key(false);
+        }
         update_level(active);
         if (active && watermark_) SetWindowTextW(watermark_, prefs_.watermark.c_str());
         break;
@@ -315,7 +318,8 @@ HWND Settings::child(const wchar_t* type, const wchar_t* text, Rect area, DWORD 
                                           GetModuleHandleW(nullptr), nullptr);
     if (!control) return nullptr;
     const bool detail = id == FormDetailId || id == OcrCloudNotice || id == FolderId || id == ShortcutHelpId ||
-                        id == CanvasShortcutStatus || id == TranslationPrivacy || id == RecognitionTestStatus;
+                        id == CanvasShortcutStatus || id == TranslationPrivacy || id == RecognitionTestStatus ||
+                        id == SelectionActionsSummaryId;
     const bool label = _wcsicmp(type, WC_STATICW) == 0 && selected_tab_ != 3;
     SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(detail ? detail_font_ : label ? label_font_ : font_), FALSE);
     const bool toggle = _wcsicmp(type, WC_BUTTONW) == 0 && !settings_header_item(id) &&
@@ -410,6 +414,7 @@ void Settings::build(bool keep_draft, const NamedTranslationProfile* fresh_servi
     if (selected_tab_ != 2) cancel_recognition_test();
     const bool keep_translation_draft = keep_draft && selected_tab_ == 3 && GetDlgItem(hwnd_, TranslationEndpoint);
     if (!keep_translation_draft) {
+        model_details_ = selected_tab_ == 3 && selected_service_ >= prefs_.translation_profiles.entries.size();
         pending_test_.reset();
         pending_models_.reset();
         draft_models_ = {};

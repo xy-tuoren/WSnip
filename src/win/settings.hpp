@@ -175,6 +175,8 @@ private:
     static void read_webhook_fields(HWND settings, TranslationProfile& profile);
     TranslationProfile translation_form_connection() const;
     void build_translation_form(const NamedTranslationProfile& service, const wchar_t* key, const wchar_t* headers);
+    void layout_translation_form(TranslationProtocol protocol);
+    void reveal_translation_key(bool visible);
     bool read_translation_credential(const TranslationProfile& connection, TranslationSecret& credential);
     bool persist_translation_profiles(TranslationProfiles profiles);
     std::optional<NamedTranslationProfile> read_translation_form(bool enable);
@@ -262,6 +264,7 @@ private:
     int selected_tab_{};
     size_t selected_service_{};
     GUID translation_draft_scope_{};
+    bool model_details_{};
     ModelChoices saved_models_, draft_models_;
     std::unique_ptr<PendingModels> pending_models_;
     std::unique_ptr<PendingTranslationTest> pending_test_;

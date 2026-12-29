@@ -46,7 +46,14 @@ void Settings::show_selection_help(bool clicked) {
     const bool inline_help = beside >= limit.left && available >= units(96);
     const int text_limit = std::min(units(460), inline_help ? available : limit.width() - 2 * (shadow + pad_x + gap));
     if (text_limit <= 0) return;
-    const auto layout = graphics_.layout(header_.selection_help, 12.5f * scale, false,
+    // Keep a keyboard chord on one line whenever it fits. The accessible
+    // description and the popup title retain the ordinary shortcut text.
+    std::wstring display;
+    for (const auto c : header_.selection_help) {
+        if (c == L'+') display += L"\u2060+\u2060";
+        else display += c;
+    }
+    const auto layout = graphics_.layout(display, 12.5f * scale, false,
                                          static_cast<float>(text_limit), static_cast<float>(work.height()));
     if (!layout) return;
     layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);

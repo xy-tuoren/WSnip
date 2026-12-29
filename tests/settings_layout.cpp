@@ -187,6 +187,14 @@ void check_compact_form(Settings& settings, int dpi, bool chinese) {
             check(bounds(CloudOcrSettings).right < bounds(TestOcr).left &&
                   bounds(FormulaWrapId).right < bounds(TestFormula).left, "Separate narrow recognition actions");
         } else {
+            const auto details = GetDlgItem(window, ModelAdvanced);
+            check(details && bounds(LlmPresetMenu).bottom <= bounds(TranslationProtocolId).top &&
+                  bounds(TranslationEndpoint).bottom <= bounds(TranslationKey).top &&
+                  bounds(TranslationKey).bottom <= bounds(TranslationModel).top &&
+                  bounds(TranslationModel).bottom <= bounds(ModelAdvanced).top,
+                  "Order preset, protocol, endpoint, key and model before the optional settings");
+            if (!(GetWindowLongPtrW(GetDlgItem(window, TranslationName), GWL_STYLE) & WS_VISIBLE))
+                SendMessageW(details, BM_CLICK, 0, 0);
             check(bounds(TranslationName).top > bounds(TranslationServiceListId).bottom &&
                   bounds(TranslationName).width() >= u(200), "Show the model editor below the service list");
             const auto save = GetDlgItem(window, SaveTranslation);
@@ -325,6 +333,47 @@ void check_service_templates(HWND window, const Preferences& prefs) {
     }
 }
 
+void check_service_protocols(HWND window) {
+    const auto combo = GetDlgItem(window, TranslationProtocolId);
+    const auto chooser = [&](int index) {
+        check(SendMessageW(combo, CB_SETCURSEL, index, 0) == index, "Select a translation protocol");
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(TranslationProtocolId, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+    };
+    const int initial = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
+    const auto shown = [&](int id) {
+        const auto control = GetDlgItem(window, id);
+        return control && (GetWindowLongPtrW(control, GWL_STYLE) & WS_VISIBLE);
+    };
+    for (int index = 0; index < static_cast<int>(TranslationProtocol::Count); ++index) {
+        chooser(index);
+        const auto protocol = static_cast<TranslationProtocol>(index);
+        const bool model = translation_uses_model(protocol);
+        const bool key = protocol != TranslationProtocol::Offline && protocol != TranslationProtocol::GoogleDirect;
+        check(shown(TranslationModel) == model && shown(ModelAdvanced) == model && shown(LlmPresetMenu) == model &&
+              shown(TranslationKey) == key && shown(PasteTranslationKey) == key && shown(RevealTranslationKey) == key,
+              "Show model and credential actions only for applicable protocols");
+        check(!GetWindowTextLengthW(GetDlgItem(window, TranslationKey)) && !IsWindowEnabled(GetDlgItem(window, RevealTranslationKey)),
+              "Changing protocol clears and masks the draft");
+        std::vector<Rect> placed;
+        for (const auto id : {ModelPresetLabel, LlmPresetMenu, OpenProviderConsole, TranslationProtocolId,
+                 TranslationEndpointLabel, TranslationEndpoint, TranslationNameLabel, TranslationName, TranslationRegion,
+                 TranslationAppId, TranslationTmtRegion, TranslationKeyLabel, TranslationKey, PasteTranslationKey,
+                 RevealTranslationKey, ClearTranslationKey, TranslationModelLabel, TranslationModel, FetchTranslationModels,
+                 PickTranslationModel, ModelAdvanced, ModelHeadersLabel, ModelHeaders, WebhookBody, WebhookPath,
+                 OfflineSetupHint, TranslationPrivacy, WebhookPrivacy, TranslationStatus, TestTranslation,
+                 TranslationEnabled, SaveTranslation}) {
+            if (!shown(id)) continue;
+            const auto bounds = client_bounds(GetDlgItem(window, id), window);
+            check(!bounds.empty(), "Give each visible service field a usable area");
+            for (auto previous : placed)
+                check(intersect(previous, bounds).empty(), "Keep every provider's controls in separate rows and columns");
+            placed.push_back(bounds);
+        }
+        if (key) SetDlgItemTextW(window, TranslationKey, L"test-only");
+    }
+    chooser(initial);
+}
+
 void scale_while_editing(Settings& settings, Preferences& prefs) {
     const auto window = settings.window();
     const auto before = prefs.watermark;
@@ -446,6 +495,7 @@ void settings_presentation(bool chinese) {
     check(measured && hint.cx <= edit_area.right - edit_area.left, "Keep the complete credential hint visible");
     check(GetDlgItem(window, MoveTranslationServiceUp) != nullptr && GetDlgItem(window, MoveTranslationServiceDown) != nullptr,
           "Expose service reorder buttons on the Models and services page");
+    check_service_protocols(window);
     check_service_templates(window, prefs);
     check(settings.open(2), "Open OCR and translation page");
     check(GetDlgItem(window, CustomizeSelectionActionsId) != nullptr && GetDlgItem(window, SpeechVoiceId) != nullptr,
@@ -538,7 +588,7 @@ void settings_header_tests(bool chinese) {
     }
     const auto button = [&](int id) { return GetDlgItem(window, id); };
     const auto click = [&](int id) { SendMessageW(button(id), BM_CLICK, 0, 0); };
-    const auto caption = [&](int id, LONG child = CHILDID_SELF) {
+    const auto caption = [&](int id, LONG child = CHILDID_SELF, bool description = false) {
         ComPtr<IAccessible> accessible;
         check(SUCCEEDED(AccessibleObjectFromWindow(button(id), msaa::client_id, IID_IAccessible,
             reinterpret_cast<void**>(accessible.GetAddressOf()))), "Get the accessible header control");
@@ -546,7 +596,8 @@ void settings_header_tests(bool chinese) {
         self.vt = VT_I4;
         self.lVal = child;
         BSTR value{};
-        accessible->get_accName(self, &value);
+        if (description) accessible->get_accDescription(self, &value);
+        else accessible->get_accName(self, &value);
         std::wstring text = value ? value : L"";
         SysFreeString(value);
         return text;
@@ -681,9 +732,20 @@ void settings_header_tests(bool chinese) {
           "Expand the selection options without replacing the focused controls");
     const int expanded = span();
     const auto actions = prefs.selection_actions;
+    const auto summary = button(SelectionActionsSummaryId);
+    check(summary && shown(summary) &&
+          caption(SelectionActionsSummaryId) == prefs.label(L"翻译 · 搜索 等 5 项", L"Translate · Search +3") &&
+          caption(CustomizeSelectionActionsId, CHILDID_SELF, true) == caption(SelectionActionsSummaryId),
+          "Preview primary actions and expose the summary on the keyboard-accessible button");
+    prefs.selection_actions = {SelectionActionKind::Pin, SelectionActionKind::Copy, SelectionActionKind::Search};
+    settings.refresh_selection_bubble();
+    check(span() == expanded && button(SelectionActionsSummaryId) == summary &&
+          caption(SelectionActionsSummaryId) == prefs.label(L"贴图 · 复制 · 搜索", L"Pin · Copy · Search"),
+          "Reflect the new order even if the number of visible rows is unchanged");
     prefs.selection_actions = {SelectionActionKind::Translate};
     settings.refresh_selection_bubble();
     check(span() < expanded && span() > collapsed && !shown(button(SelectionSearchId)) &&
+          caption(SelectionActionsSummaryId) == prefs.label(L"翻译", L"Translate") &&
           shown(button(CustomizeSelectionActionsId)), "Hide the engine when Search is not an action");
     prefs.selection_actions = actions;
     settings.refresh_selection_bubble();
@@ -733,7 +795,7 @@ void settings_header_tests(bool chinese) {
     click(SelectionHelpId);
     prefs.selection_bubble = false;
     settings.refresh_selection_bubble();
-    check(!tip() && !shown(help) && span() == collapsed && GetFocus() == toggle,
+    check(!tip() && !shown(help) && !shown(summary) && span() == collapsed && GetFocus() == toggle,
           "An external change collapses the section and returns focus to the switch");
     click(SelectionShortcutId);
     while (PeekMessageW(&changed, window, WM_APP + 41, WM_APP + 41, PM_REMOVE)) DispatchMessageW(&changed);

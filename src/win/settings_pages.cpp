@@ -3,6 +3,7 @@
 #include "win/image_io.hpp"
 #include "win/language_picker.hpp"
 #include "win/ocr_engine.hpp"
+#include "win/selection_action_settings.hpp"
 #include "win/selection_view.hpp"
 #include "win/settings_control_ids.hpp"
 #include "win/speech_playback.hpp"
@@ -16,6 +17,23 @@ constexpr Rect row_title(int y) { return {18, y + 8, -304, y + 36}; }
 constexpr Rect toggle(int y) { return {18, y + 6, -16, y + 38}; }
 constexpr Rect picker(int y, int width = 276) { return {-16 - width, y + 8, -16, y + 210}; }
 constexpr Rect action(int y, int width = 128) { return {-16 - width, y + 8, -16, y + 36}; }
+
+std::wstring selection_summary(const Preferences& prefs) {
+    const auto actions = sanitize_selection_actions(prefs.selection_actions);
+    const bool short_list = actions.size() <= 3;
+    std::wstring summary;
+    size_t shown = 0;
+    for (const auto action : actions) {
+        if (!short_list && selection_action_is_context_only(action)) continue;
+        if (shown) summary += L" · ";
+        summary += selection_action_title(action, prefs.chinese());
+        if (++shown == 2 && !short_list) break;
+    }
+    if (!short_list)
+        summary += prefs.chinese() ? L" 等 " + std::to_wstring(actions.size()) + L" 项"
+                                   : L" +" + std::to_wstring(actions.size() - shown);
+    return summary;
+}
 } // namespace
 
 int Settings::section(const wchar_t* zh, const wchar_t* en, int rows) {
@@ -166,6 +184,10 @@ void Settings::refresh_selection_options() {
     CheckDlgButton(hwnd_, SelectionCompactId, prefs_.selection_bubble_compact ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(hwnd_, SelectionPositionId, CB_SETCURSEL, static_cast<WPARAM>(prefs_.selection_bubble_position), 0);
     SendDlgItemMessageW(hwnd_, SelectionSearchId, CB_SETCURSEL, static_cast<WPARAM>(prefs_.selection_search_engine), 0);
+    const auto summary = selection_summary(prefs_);
+    SetDlgItemTextW(hwnd_, SelectionActionsSummaryId, summary.c_str());
+    if (const auto button = GetDlgItem(hwnd_, CustomizeSelectionActionsId); header_.accessibility && button)
+        header_.accessibility->SetHwndPropStr(button, msaa::client_id, CHILDID_SELF, msaa::description, summary.c_str());
     const auto& range = selection_section_;
     auto& section = sections_[range.index];
     const int rows = !enabled ? 1 : search ? 5 : 4;
@@ -241,6 +263,8 @@ void Settings::build_recognition() {
     choice(SelectionPositionId, picker(selection + 88), {prefs_.label(L"上方", L"Above"), prefs_.label(L"下方", L"Below")},
            static_cast<int>(prefs_.selection_bubble_position));
     label(L"划词工具条动作", L"Selection actions", row_title(selection + 132));
+    child(WC_STATICW, L"", {-292, selection + 140, -134, selection + 168},
+          SS_RIGHT | SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX, SelectionActionsSummaryId);
     button(CustomizeSelectionActionsId, L"自定义…", L"Customize…", action(selection + 132, 108));
     selection_section_.search = children_.size();
     label(L"划词搜索引擎", L"Search engine", row_title(selection + 176));

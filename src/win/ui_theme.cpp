@@ -585,6 +585,22 @@ void draw_ui_glyph(ID2D1RenderTarget& target, ID2D1SolidColorBrush* brush, ID2D1
         target.PopAxisAlignedClip();
         break;
     }
+    case UiGlyph::Eye:
+    case UiGlyph::EyeOff: {
+        ComPtr<ID2D1Factory> factory;
+        target.GetFactory(&factory);
+        ComPtr<ID2D1PathGeometry> path;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (!factory || FAILED(factory->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) break;
+        sink->BeginFigure(pt(.04f, .5f), D2D1_FIGURE_BEGIN_HOLLOW);
+        sink->AddBezier(D2D1::BezierSegment(pt(.28f, .08f), pt(.72f, .08f), pt(.96f, .5f)));
+        sink->AddBezier(D2D1::BezierSegment(pt(.72f, .92f), pt(.28f, .92f), pt(.04f, .5f)));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (SUCCEEDED(sink->Close())) target.DrawGeometry(path.Get(), brush, sw, stroke);
+        target.DrawEllipse(D2D1::Ellipse({cx, cy}, .14f * u, .14f * u), brush, sw);
+        if (glyph == UiGlyph::EyeOff) target.DrawLine(pt(.14f, .1f), pt(.86f, .9f), brush, sw, stroke);
+        break;
+    }
     case UiGlyph::Clipboard:
         target.DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - u * .32f, cy - u * .31f,
                                     cx + u * .32f, cy + u * .42f), .10f * u, .10f * u), brush, sw);

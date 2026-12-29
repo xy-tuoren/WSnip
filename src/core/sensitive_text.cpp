@@ -141,6 +141,17 @@ bool compact_field(Inspection& line, const Rules& rules) {
         return std::regex_match(token, rules.email);
     }
     if (std::regex_match(token, rules.key) || std::regex_match(token, rules.id)) return true;
+    // Accept OCR letter substitutions only with the full structure of a
+    // printed card or identity number, never inside general prose.
+    const bool card = token.size() == 19 && token[4] == L'-' && token[9] == L'-' && token[14] == L'-';
+    if ((card || token.size() == 18) && std::ranges::count_if(token, digit) >= (card ? 10 : 13)) {
+        auto corrected = token;
+        for (auto& c : corrected) {
+            if (c == L'o') c = L'0';
+            else if (c == L'i' || c == L'l') c = L'1';
+        }
+        if (corrected != token && std::regex_match(corrected, card ? rules.card : rules.id)) return true;
+    }
     if (!std::ranges::all_of(token, [](wchar_t c) { return digit(c) || c == L'.' || c == L',' || c == L'-'; }))
         return false;
     if (std::regex_match(token, rules.ipv4)) {
@@ -169,7 +180,10 @@ std::vector<OcrLine> join_field_fragments(std::span<const OcrLine> lines, std::s
         if (row.empty() || row.height() > 60 || row.width() > 900 || line.text.size() > 60) continue;
         auto text = compact_text(normalize(line.text));
         const bool card = text.size() == 4 && std::ranges::all_of(text, digit);
-        if (!card && (!key_prefix(text) || text.size() >= 17)) continue;
+        const auto at = text.find(L'@');
+        const bool email = at != text.npos && at > 0 && at + 2 < text.size() && text.find(L'.', at) == text.npos &&
+                           std::ranges::all_of(text, email_character);
+        if (!card && !email && (!key_prefix(text) || text.size() >= 17)) continue;
         --budget;
         Rect field = row;
         for (int piece = 1; piece < (card ? 4 : 6); ++piece) {
@@ -188,6 +202,13 @@ std::vector<OcrLine> join_field_fragments(std::span<const OcrLine> lines, std::s
             if (!next || next->text.size() > 60) break;
             auto part = compact_text(normalize(next->text));
             if (part.empty() || text.size() + part.size() > 80) break;
+            if (email) {
+                // A detached top-level domain still needs a visible dot.
+                if (distance <= row.height() / 2 && part.size() >= 3 && part.size() <= 8 && part.front() == L'.' &&
+                    std::ranges::all_of(std::wstring_view(part).substr(1), letter))
+                    joined.push_back({unite(field, next->bounds), text + part});
+                break;
+            }
             if (card && (part.size() != 4 || !std::ranges::all_of(part, digit))) break;
             if (!card && !std::ranges::all_of(part, [](wchar_t c) {
                     return digit(c) || letter(c) || c == L'-' || c == L'_';
@@ -195,7 +216,7 @@ std::vector<OcrLine> join_field_fragments(std::span<const OcrLine> lines, std::s
             text += part;
             field = unite(field, next->bounds);
         }
-        if ((card && text.size() == 16) || (!card && text.size() >= 17))
+        if ((card && text.size() == 16) || (!email && !card && text.size() >= 17))
             joined.push_back({field, std::move(text)});
     }
     return joined;
@@ -315,28 +336,8 @@ Rect field_search(Rect line, Rect selection) {
     return intersect({line.left - 36, line.top - margin, line.right + 36, line.bottom + margin}, selection);
 }
 
-// A missing period can merge two address groups into one number. For a
-// short, isolated field require three visible baseline dots and four valid
-// groups in the source pixels before trusting an imperfect transcript.
-Rect address_from_pixels(OcrPixels image, Rect selection, Rect line, std::wstring_view text, int& budget) {
-    if (line.empty() || line.height() > 60 || line.width() > 900 || text.size() > 48) return {};
-    int separators = 0, unknown = 0;
-    std::wstring digits;
-    for (const auto c : text) {
-        if (digit(c)) digits.push_back(c);
-        else if (c == L'.' || c == L'。' || c == L'·') ++separators;
-        else if (!std::iswspace(c)) {
-            ++unknown;
-            if (letter(c) || c == L'&' || c > 255) digits.push_back(L'?');
-        }
-    }
-    if (digits.size() < 7 || digits.size() > 12 || separators > 3 || unknown > 3 ||
-        (separators == 3 && !unknown && text.find(L' ') == text.npos)) return {};
-
-    --budget;
-    const auto search = field_search(line, selection);
-    const auto frame = ocr_ink_bounds(image, search);
-    if (frame.empty() || frame.height() > 95 || frame.width() < frame.height() * 2) return {};
+Rect address_glyphs(OcrPixels image, Rect selection, Rect line, Rect frame,
+                    std::wstring_view digits, int threshold) {
     const int base = OcrPixels::gray(image.row(frame.top)[frame.left]);
     std::array<Rect, 15> glyphs{};
     size_t count = 0;
@@ -344,7 +345,7 @@ Rect address_from_pixels(OcrPixels image, Rect selection, Rect line, std::wstrin
     for (int x = frame.left; x < frame.right; ++x) {
         Rect column;
         for (int y = frame.top; y < frame.bottom; ++y) {
-            if (std::abs(OcrPixels::gray(image.row(y)[x]) - base) >= 100)
+            if (std::abs(OcrPixels::gray(image.row(y)[x]) - base) >= threshold)
                 column = unite(column, {x, y, x + 1, y + 1});
         }
         if (column.empty()) continue;
@@ -357,10 +358,14 @@ Rect address_from_pixels(OcrPixels image, Rect selection, Rect line, std::wstrin
     size_t first = 0;
     const auto valid = [&](size_t length) {
         if (!length || length > 3 || first + length > digits.size()) return false;
-        const auto group = std::wstring_view(digits).substr(first, length);
+        const auto group = digits.substr(first, length);
         first += length;
         if (length > 1 && group.front() == L'0') return false;
-        return length < 3 || group.find(L'?') != group.npos || group <= L"255";
+        // Even with a dropped or confused character the octet has to
+        // admit at least one valid reading. For example, 9?9 never does.
+        int smallest = 0;
+        for (const auto c : group) smallest = smallest * 10 + (c == L'?' ? 0 : c - L'0');
+        return smallest <= 255;
     };
     size_t length = 0;
     int dots = 0;
@@ -375,6 +380,58 @@ Rect address_from_pixels(OcrPixels image, Rect selection, Rect line, std::wstrin
         else return {};
     }
     return dots == 3 && valid(length) ? intersect(ink.inflated(3), selection) : Rect{};
+}
+
+// A missing period can merge two address groups into one number. For a
+// short, isolated field require three visible baseline dots and four valid
+// groups in the source pixels before trusting an imperfect transcript.
+Rect address_from_pixels(OcrPixels image, Rect selection, Rect line, std::wstring_view text, int& budget) {
+    if (line.empty() || line.height() > 60 || line.width() > 900 || text.size() > 48) return {};
+    int separators = 0, unknown = 0;
+    std::wstring digits;
+    for (const auto c : text) {
+        if (digit(c)) digits.push_back(c);
+        else if (c == L'.' || c == L'。' || c == L'·') ++separators;
+        else if (!std::iswspace(c)) {
+            ++unknown;
+            if (c == L'o') digits.push_back(L'0');
+            else if (c == L'i' || c == L'l') digits.push_back(L'1');
+            else if (letter(c) || c == L'&' || c > 255) digits.push_back(L'?');
+        }
+    }
+    if (digits.size() < 7 || digits.size() > 12 || separators > 3 || unknown > 3 ||
+        (separators == 3 && !unknown && text.find(L' ') == text.npos)) return {};
+
+    --budget;
+    const auto search = field_search(line, selection);
+    const auto frame = ocr_ink_bounds(image, search);
+    if (frame.empty() || frame.height() > 95 || frame.width() < frame.height() * 2) return {};
+    // A light edge can hide punctuation or connect two adjacent digits.
+    // Recheck the same bounded field at both contrasts. Each reading must
+    // independently account for all glyphs, three dots and four octets.
+    for (const int threshold : {100, 72, 128}) {
+        const auto box = address_glyphs(image, selection, line, frame, digits, threshold);
+        if (!box.empty()) return box;
+    }
+    return {};
+}
+
+bool padded_number(std::wstring_view text) {
+    if (text.size() < 8 || text.size() > 48) return false;
+    int separators = 0, length = 0;
+    bool padded = false, zero = false;
+    for (auto c : text) {
+        if (c == L' ') continue;
+        if (digit(c)) {
+            if (!length) zero = c == L'0';
+            else if (zero) padded = true;
+            ++length;
+        } else if (length && (c == L'.' || c == L'。' || c == L'·' || c == L',')) {
+            ++separators;
+            length = 0;
+        } else return false;
+    }
+    return padded && length && separators == 3;
 }
 
 void add_box(std::vector<Rect>& boxes, Rect candidate) {
@@ -403,15 +460,19 @@ OcrTile redaction_detail_tile(OcrTile tile, int engine_limit) {
     return tile;
 }
 
-std::vector<OcrTile> redaction_field_tiles(std::span<const OcrLine> lines, Rect selection, int engine_limit) {
-    // A tiny separator can be lost in both full-image passes. Give each
-    // candidate line a single close-up, with a fixed budget even on tables.
+std::vector<OcrTile> redaction_field_tiles(std::span<const OcrLine> lines, Rect selection, int engine_limit,
+                                           OcrPixels pixels, std::stop_token stop) {
+    // A tiny separator can be lost in both full-image passes. Plan every
+    // retry against the same time, count and pixel limits.
+    if (pixels.data) selection = intersect(selection, pixels.bounds());
     constexpr int border = 12;
+    constexpr size_t max_fields = 8;
     const int limit = std::min(4096, engine_limit) - 2 * border;
     int budget = 4 * 1024 * 1024;
-    std::vector<OcrTile> result;
+    std::vector<OcrTile> fields;
     for (const auto& line : lines) {
-        if (result.size() == 8) break;
+        if (stop.stop_requested()) return {};
+        if (fields.size() == max_fields) break;
         const auto row = intersect(line.bounds, selection);
         if (row.empty() || row.height() > 48 || row.width() > 1100) continue;
         const auto text = normalize(line.text);
@@ -422,14 +483,52 @@ std::vector<OcrTile> redaction_field_tiles(std::span<const OcrLine> lines, Rect 
                 return c == L'.' || c == L',' || c == L'。' || c == L'·';
             }) < 2)) continue;
         const auto center = handle_point(row, Handle::None);
-        if (std::ranges::any_of(result, [&](const OcrTile& tile) { return tile.sample.contains(center); })) continue;
+        if (std::ranges::any_of(fields, [&](const OcrTile& tile) { return tile.sample.contains(center); })) continue;
         const auto crop = field_search(row, selection);
         const int scale = std::clamp(64 / row.height(), 2, 4);
         const Point raster{crop.width() * scale, crop.height() * scale};
         if (std::max(raster.x, raster.y) > limit || raster.x * raster.y > budget) continue;
         budget -= raster.x * raster.y;
-        result.push_back({crop, crop, raster, border});
+        fields.push_back({crop, crop, raster, border});
     }
+    if (!pixels.data || fields.empty()) return fields;
+
+    // Large tables keep a single bounded pass. On small forms, reuse the
+    // budget of fields already covered end-to-end for a second text size.
+    const bool small = lines.size() <= 128;
+    const auto covered = small ? sensitive_text_boxes(lines, selection, stop) : std::vector<Rect>{};
+    std::vector<OcrTile> result, alternatives;
+    budget = 4 * 1024 * 1024;
+    const auto schedule = [&](const OcrTile& tile) {
+        const int area = tile.raster.x * tile.raster.y;
+        if (area > budget || result.size() == max_fields) return;
+        budget -= area;
+        result.push_back(tile);
+    };
+    for (auto field : fields) {
+        if (stop.stop_requested()) return {};
+        const auto ink = ocr_ink_bounds(pixels, field.sample);
+        if (!ink.empty()) {
+            // ocr_ink_bounds adds at least four pixels of padding unless
+            // clipped. Keep clipped edges and one pixel around every stroke.
+            const auto inner = intersect(ink.inflated(-3), ink);
+            if (!inner.empty() && intersect(ink.inflated(1), field.sample) == ink.inflated(1) &&
+                std::ranges::any_of(covered, [&](Rect box) { return intersect(inner, box) == inner; })) continue;
+            const auto close_up = [&](int target) {
+                const int scale = std::clamp(target / ink.height(), 2, 6);
+                const Point size{ink.width() * scale, ink.height() * scale};
+                if (std::max(size.x, size.y) > limit || size.x * size.y > 512 * 1024) return field;
+                return OcrTile{ink, ink, size, border};
+            };
+            const auto primary = close_up(144);
+            const auto alternate = close_up(72);
+            if (small && alternate.sample == primary.sample && alternate.raster != primary.raster)
+                alternatives.push_back(alternate);
+            field = primary;
+        }
+        schedule(field);
+    }
+    for (const auto& alternate : alternatives) schedule(alternate);
     return result;
 }
 
@@ -443,13 +542,15 @@ std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect imag
     };
     std::unordered_set<std::wstring> emails;
     std::vector<Inspection> inspections;
-    std::vector<Rect> localhost;
+    std::vector<Rect> localhost, padded;
     inspections.reserve(count);
     for (size_t i = 0; i < count; ++i) {
         if (stop.stop_requested()) return {};
         const auto& line = field(i);
         inspections.push_back(inspect(line, emails));
         if (inspections.back().localhost) localhost.push_back(line.bounds);
+        if (pixels.data && inspections.back().hits.empty() && padded_number(inspections.back().text))
+            padded.push_back(line.bounds);
     }
     std::vector<Rect> boxes;
     for (size_t index = 0; index < count; ++index) {
@@ -503,6 +604,11 @@ std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect imag
         if (std::ranges::any_of(boxes, [&](Rect box) { return box.contains(center); })) continue;
         auto box = address_from_pixels(pixels, image, row, inspections[i].text, budget);
         if (box.empty()) continue;
+        // A second pass that read all four groups with leading zeroes is
+        // stronger evidence than guessed characters at the same location.
+        if (std::ranges::any_of(padded, [&](Rect field_bounds) {
+                return field_bounds.contains(center) && row.contains(handle_point(field_bounds, Handle::None));
+            })) continue;
         cover_small_text(box, pixels, image);
         add_box(boxes, box);
     }

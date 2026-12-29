@@ -220,6 +220,22 @@ void sensitive_regions() {
     };
     check(sensitive_text_boxes(split_fields, region).size() == split_fields.size(),
           "Recover a segmented key, phone punctuation and four printed groups of card digits");
+    const std::array numeric_confusions{
+        OcrLine{{43, 35, 295, 53}, L"52I4 - l1O2 - 5029 - 4I86"},
+        OcrLine{{43, 84, 311, 108}, L"11O101199OO1O1001X"},
+        OcrLine{{43, 120, 210, 140}, L"mail.tag@domain"}, OcrLine{{216, 120, 262, 140}, L". net"},
+    };
+    const auto restored_fields = sensitive_text_boxes(numeric_confusions, region);
+    check(restored_fields.size() == 3 && restored_fields.back().contains({43, 121}) &&
+          restored_fields.back().contains({261, 138}),
+          "Recover OCR lookalikes in full numeric fields and nearby email suffixes");
+    const std::array not_fields{
+        OcrLine{{43, 35, 285, 53}, L"IIOO-IIIO-0012-8900"},
+        OcrLine{{43, 63, 295, 81}, L"01I4017502953486"},
+        OcrLine{{43, 85, 280, 104}, L"test@host"}, OcrLine{{315, 85, 354, 104}, L".net"},
+        OcrLine{{43, 121, 225, 142}, L"mail@domain"}, OcrLine{{227, 121, 282, 142}, L"org"},
+    };
+    check(sensitive_text_boxes(not_fields, region).empty(), "Reject ambiguous codes and unrelated neighboring words");
     const OcrLine identity{{40, 45, 293, 67}, L"11010119900101123 X", {
         {{40, 45, 273, 67}, L"11010119900101123"}, {{277, 45, 293, 67}, L"X"}}};
     const auto identity_boxes = sensitive_text_boxes(std::span(&identity, 1), region);
@@ -263,26 +279,41 @@ void sensitive_regions() {
     };
     check(sensitive_text_boxes(public_numbers, region).empty(),
           "Keep local addresses, comma lists, dates and invalid addresses out of the masks");
-    const auto number_from_pixels = [&](std::wstring text, std::wstring_view visible, bool dark) {
+    const auto number_from_pixels = [&](std::wstring text, std::wstring_view visible, bool dark,
+                                        bool faint_dots = false, bool touching = false, std::wstring detail = {}) {
         const uint32_t paper = dark ? 0xff101010 : 0xfffafafa;
         const uint32_t color = dark ? 0xfffafafa : 0xff101010;
+        const uint32_t faint = dark ? 0xff606060 : 0xffaaaaaa;
+        const uint32_t fringe = dark ? 0xff808080 : 0xff8a8a8a;
         Image source(310, 98, paper);
         int x = 73;
         for (const auto c : visible) {
             const bool dot = c == L'.';
             for (int y = dot ? 58 : 44; y < 61; ++y)
-                std::fill_n(source.row(y) + x, dot ? 3 : 7, color);
+                std::fill_n(source.row(y) + x, dot ? 3 : 7, dot && faint_dots ? faint : color);
+            if (!dot && touching) std::fill_n(source.row(57) + x + 7, 3, fringe);
             x += dot ? 6 : 10;
         }
-        const OcrLine line{{75, 46, x - 6, 63}, std::move(text)};
-        return sensitive_text_boxes(std::span(&line, 1), region, {},
+        std::vector<OcrLine> reads{{{75, 46, x - 6, 63}, std::move(text)}};
+        if (!detail.empty()) reads.push_back({{74, 45, x - 5, 63}, std::move(detail)});
+        return sensitive_text_boxes(reads, region, {},
                                     {source.width(), source.height(), source.pixels().data()});
     };
     for (const auto dark : {true, false}) {
         const auto restored = number_from_pixels(L"10 . 23 . 30142", L"10.23.30.142", dark);
         check(restored.size() == 1 && restored[0].contains({73, 44}) && restored[0].contains({177, 60}),
               "Verify a lost address separator against the original light or dark image");
+        check(number_from_pixels(L"10 . 23 . 30142", L"10.23.30.142", dark, true).size() == 1 &&
+              number_from_pixels(L"10 . 23 . 30142", L"10.23.30.142", dark, false, true).size() == 1 &&
+              number_from_pixels(L"2B3 . 0 113 157", L"203.0.113.157", dark).size() == 1,
+              "Recover faint periods and separate anti-aliased digits before checking address groups");
         check(number_from_pixels(L"10 . 23 . 30142", L"10.23.30142", dark).empty() &&
+              number_from_pixels(L"10 . 23 . 30142", L"10.23.30142", dark, true, true).empty() &&
+              number_from_pixels(L"312 . 5 . 51204", L"312.5.5.1204", dark, true).empty() &&
+              number_from_pixels(L"134 O9 O07.53", L"134.09.007.53", dark).empty() &&
+              number_from_pixels(L"134 B9 Q07.53", L"134.09.007.53", dark, false, false, L"134.09.007,53").empty() &&
+              number_from_pixels(L"99O.512 . 50 12", L"990.512.50.12", dark).empty() &&
+              number_from_pixels(L"99O . 23 . 30142", L"990.23.30.142", dark).empty() &&
               number_from_pixels(L"512 . 512 . 512512", L"512.512.512.512", dark).empty() &&
               number_from_pixels(L"127 . 0 . 01", L"127.0.0.1", dark).empty(),
               "Do not infer an address with missing dots, out-of-range groups or a loopback number");
@@ -313,8 +344,27 @@ void sensitive_regions() {
           crops[1].sample.contains({60, 176}) && crops[0].raster.x > crops[0].sample.width() &&
           redaction_field_tiles(numeric_rows, region, 300).empty(),
           "Reread small numeric regions once without crossing the selection or the engine bounds");
+    Image form(620, 790, 0xffffffff);
+    std::vector<OcrLine> candidates;
+    for (int i = 0; i < 12; ++i) {
+        const int y = 38 + i * 58;
+        for (int j = y; j < y + 15; ++j) std::fill_n(form.row(j) + 62, 170, 0xff222222);
+        candidates.push_back({{60, y - 2, 235, y + 17}, i ? L"192 . 0 . 212" : L"192.0.2.12"});
+    }
+    const OcrPixels pixels{form.width(), form.height(), form.pixels().data()};
+    const auto small = redaction_field_tiles(std::span(candidates).first(3), form.bounds(), 2600, pixels);
+    check(small.size() == 4 && small[0].sample.contains({62, 96}) && small[1].sample.contains({62, 154}) &&
+          small[0].sample == small[2].sample && small[1].sample == small[3].sample &&
+          small[0].raster.y > small[2].raster.y,
+          "Skip a fully covered field and read distinct candidates before trying a different scale");
+    const auto dense = redaction_field_tiles(candidates, form.bounds(), 2600, pixels);
+    int raster_area = 0;
+    for (const auto& tile : dense) raster_area += tile.raster.x * tile.raster.y;
+    check(dense.size() <= 8 && raster_area <= 4 * 1024 * 1024, "Cap all close-ups together");
     std::stop_source stopped;
     stopped.request_stop();
+    check(redaction_field_tiles(candidates, form.bounds(), 2600, pixels, stopped.get_token()).empty(),
+          "Do not schedule further field OCR when canceled");
     check(sensitive_text_boxes(lines, region, stopped.get_token()).empty(), "Canceled analysis yields no masks");
 
     Document document;

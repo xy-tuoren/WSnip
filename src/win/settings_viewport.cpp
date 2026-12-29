@@ -359,6 +359,8 @@ LRESULT CALLBACK Settings::follow_focus(HWND window, UINT msg, WPARAM wp, LPARAM
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(window, follow_focus, id);
     auto& owner = *reinterpret_cast<Settings*>(data);
     if (msg == WM_SETFOCUS) owner.reveal(window);
+    if (msg == WM_KILLFOCUS && GetDlgCtrlID(window) == RevealTranslationKey)
+        owner.reveal_translation_key(false);
     if (GetDlgCtrlID(window) == SelectionHelpId) {
         auto& header = owner.header_;
         if (msg == WM_MOUSEMOVE && !header.help_tracking) {
