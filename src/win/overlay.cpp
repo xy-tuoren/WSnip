@@ -722,6 +722,11 @@ void Overlay::announce_description() const {
             description += L" · " + toolbar_label(static_cast<Item>(tools_.active));
             description += prefs_.label(L"。按住空格拖动选区。", L". Hold Space and drag to move the region.");
         }
+        if (regular_capture()) {
+            description += crosshair_ ? prefs_.label(L" 十字线已开启。Shift+", L" Crosshair on. Shift+") : L" Shift+";
+            description += canvas_key_name(canvas_keys()[canvas_index(CanvasAction::Caliper)]);
+            description += prefs_.label(L" 开关十字辅助线。", L" toggles the crosshair.");
+        }
         if (measuring_)
             description += prefs_.label(L" 像素卡尺已开启。未框选时按回车可选中测量区域。",
                 L" Pixel caliper on. Press Enter before selecting a region to select the measured area.");
@@ -962,6 +967,30 @@ void Overlay::paint() {
     update_all_ = false;
     if (clip.empty()) return;
     target.BeginDraw();
+    paint_area(target, clip);
+    if (painted_guides_ != guides_) {
+        const auto redraw = [&](Rect band) {
+            if (band.empty()) return;
+            const auto pixels = intersect(frozen_->bounds(), band.inflated(1));
+            if (intersect(pixels, clip) != pixels) paint_area(target, pixels);
+        };
+        for (size_t i = 0; i < guides_.size(); ++i) {
+            if (guides_[i] == painted_guides_[i]) continue;
+            redraw(painted_guides_[i]);
+            redraw(guides_[i]);
+        }
+        painted_guides_ = guides_;
+    }
+    if (FAILED(target.EndDraw())) {
+        translation_bitmaps_.clear();
+        effects_.clear();
+        surface_.reset();
+        update_all_ = true;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void Overlay::paint_area(ID2D1HwndRenderTarget& target, Rect clip) {
     target.PushAxisAlignedClip(box(clip), D2D1_ANTIALIAS_MODE_ALIASED);
     if (scaled_canvas()) {
         const auto stage_theme = UiTheme::load(prefs_.appearance, prefs_.surface_style);
@@ -1102,6 +1131,7 @@ void Overlay::paint() {
                           prefs_.chinese(), selection_.empty() ? Point{tentative_.width(), tentative_.height()} : Point{},
                           selection_.empty() ? snap_layer_label() : L"", rounding,
                           prefs_.appearance, prefs_.surface_style, regular_capture() ? backdrop_ : BackdropStyle::None);
+    paint_crosshair(pen);
     tools_.rounded = effective_radius() != 0 || radius_dialog_;
     tools_.backdrop = regular_capture() ? backdrop_ : BackdropStyle::None;
     tools_.cropping = crop_before_.has_value();
@@ -1110,13 +1140,6 @@ void Overlay::paint() {
     paint_tip(pen, window_point(cursor_));
     paint_inspection(pen, clip);
     target.PopAxisAlignedClip();
-    if (FAILED(target.EndDraw())) {
-        translation_bitmaps_.clear();
-        effects_.clear();
-        surface_.reset();
-        update_all_ = true;
-        InvalidateRect(hwnd_, nullptr, FALSE);
-    }
 }
 
 Point Overlay::clamped_to_selection(Point p) const {
@@ -1895,6 +1918,23 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
             *action == CanvasAction::Watermark || *action == CanvasAction::Radius)))));
     if (pre_selection_quick_lock)
         update_selection(snap_at(cursor_, true));
+    if (selection_.empty() && regular_capture() && !control && !alt && drag_ == Drag::None &&
+        key_code >= VK_LEFT && key_code <= VK_DOWN && GetForegroundWindow() == hwnd_) {
+        const int step = shift ? 5 : 1;
+        auto point = client_cursor(hwnd_);
+        if (key_code == VK_LEFT) point.x -= step;
+        if (key_code == VK_RIGHT) point.x += step;
+        if (key_code == VK_UP) point.y -= step;
+        if (key_code == VK_DOWN) point.y += step;
+        point.x = std::clamp(point.x, 0, frozen_->width() - 1);
+        point.y = std::clamp(point.y, 0, frozen_->height() - 1);
+        const auto screen = global(point);
+        if (MonitorFromPoint({screen.x, screen.y}, MONITOR_DEFAULTTONULL) && SetCursorPos(screen.x, screen.y)) {
+            pointer_on_canvas_ = true;
+            move(client_cursor(hwnd_));
+        }
+        return;
+    }
     if (selection_.empty()) return;
     if (!control && !alt && !start_action_ && !crop_before_ && drag_ == Drag::None) {
         const int step = shift ? 3 : 1;

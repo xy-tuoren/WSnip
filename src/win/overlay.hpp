@@ -106,6 +106,7 @@ private:
     void remove_copy_guard();
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
     void paint();
+    void paint_area(ID2D1HwndRenderTarget& target, Rect clip);
     void paint_tip(Painter& pen, Point cursor);
     std::wstring toolbar_label(Item item) const;
     void announce_focus() const;
@@ -189,6 +190,7 @@ private:
     void end_text(bool accept);
     bool regular_capture() const { return screenshot_canvas() && !start_action_; }
     void refresh_inspection(bool content_changed = false);
+    void paint_crosshair(Painter& pen) const;
     void paint_inspection(Painter& pen, Rect clip);
     bool inspection_key(CanvasAction action, bool shift, bool repeated);
     bool escape_inspection();
@@ -284,6 +286,8 @@ private:
     std::optional<bool> show_hints_;
     std::optional<bool> magnifier_override_;
     Rect inspection_screen_, magnifier_;
+    std::array<Rect, 2> guides_{}, painted_guides_{};
+    bool crosshair_{};
     Point inspected_cursor_;
     std::optional<PixelMeasure> ruler_;
     Rect ruler_dirty_;

@@ -24,7 +24,7 @@ enum ControlId {
     HeaderThemeId, HeaderProjectId, HeaderPinId, SelectionHelpId, SelectionShortcutId, OcrCloudNotice, ShortcutHelpId,
     FooterFolderId, CurrentShortcutPage, HotkeyStatusId, SelectionStatusId, ServiceSettingsId, DefaultTargetId,
     SelectionCompactId, SelectionPositionId, SelectionSearchId, FormDetailId, HeaderMinimizeId, HeaderMaximizeId, PageScrollbarId,
-    ServiceTemplateFirst, ServiceTemplateLast = ServiceTemplateFirst + 5, CaptureToolId,
+    ServiceTemplateFirst, ServiceTemplateLast = ServiceTemplateFirst + 5, CaptureToolId, CaliperShortcutLabel,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 

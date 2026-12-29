@@ -37,7 +37,8 @@ void Settings::build_canvas_shortcuts() {
     const auto group = [&](Caption heading, CanvasAction start, CanvasAction end) {
         shortcut_section(heading.zh, heading.en, y, static_cast<int>(canvas_index(end) - canvas_index(start)), 44);
         for (auto index = canvas_index(start); index < canvas_index(end); ++index) {
-            label(names[index].zh, names[index].en, {56, y + 8, -128, y + 36});
+            child(WC_STATICW, prefs_.label(names[index].zh, names[index].en), {56, y + 8, -128, y + 36}, SS_CENTERIMAGE,
+                  index == canvas_index(CanvasAction::Caliper) ? CaliperShortcutLabel : 0);
             const auto field = child(WC_EDITW, L"", {-108, y + 8, -16, y + 36},
                 ES_READONLY | ES_CENTER | WS_TABSTOP, CanvasShortcutFirst + static_cast<int>(index), WS_EX_CLIENTEDGE);
             if (field) {
@@ -55,6 +56,10 @@ void Settings::build_canvas_shortcuts() {
 }
 
 void Settings::refresh_canvas_shortcuts() {
+    const auto ruler = canvas_index(CanvasAction::Caliper);
+    const auto help = std::wstring(prefs_.label(L"像素卡尺  ·  十字线 Shift+", L"Caliper  ·  Crosshair Shift+")) +
+                      canvas_key_name(prefs_.canvas_keys[ruler]);
+    SetDlgItemTextW(hwnd_, CaliperShortcutLabel, help.c_str());
     for (size_t i = 0; i < prefs_.canvas_keys.size(); ++i) {
         const auto field = GetDlgItem(hwnd_, CanvasShortcutFirst + static_cast<int>(i));
         if (!field) continue;

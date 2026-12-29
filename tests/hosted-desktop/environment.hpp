@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <cwchar>
 #include <iterator>
 #include <string>
 #include <string_view>
@@ -24,4 +25,18 @@ inline bool hosted() {
     const auto marker = std::wstring(value) + L"wsnip-client\\boot-baseline";
     return GetFileAttributesW(marker.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
+
+inline bool hosted_view_desktop() {
+    wchar_t name[128]{}, runner[32]{};
+    DWORD bytes{};
+    BOOL active{};
+    const auto desktop = GetThreadDesktop(GetCurrentThreadId());
+    return hosted() &&
+           GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT", runner, static_cast<DWORD>(std::size(runner))) == std::size(L"github-hosted") - 1 &&
+           !std::wcscmp(runner, L"github-hosted") &&
+           GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), &bytes) &&
+           std::wstring_view(name).starts_with(L"WSnipTest-") &&
+           GetUserObjectInformationW(desktop, UOI_IO, &active, sizeof(active), nullptr) && active;
+}
+
 } // namespace desktop_test

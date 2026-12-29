@@ -15,19 +15,6 @@ using namespace wsnip::tests;
 using namespace wsnip::win;
 
 namespace {
-bool hosted_view_desktop() {
-    wchar_t name[128]{}, runner[32]{};
-    DWORD bytes{};
-    BOOL active{};
-    const auto desktop = GetThreadDesktop(GetCurrentThreadId());
-    return desktop_test::hosted() &&
-           GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT", runner, static_cast<DWORD>(std::size(runner))) == 13 &&
-           !std::wcscmp(runner, L"github-hosted") &&
-           GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), &bytes) &&
-           std::wstring_view(name).starts_with(L"WSnipTest-") &&
-           GetUserObjectInformationW(desktop, UOI_IO, &active, sizeof(active), nullptr) && active;
-}
-
 void save_view(HWND window, const std::wstring& file) {
     DWORD pid{};
     GetWindowThreadProcessId(window, &pid);
@@ -42,7 +29,7 @@ void save_view(HWND window, const std::wstring& file) {
     check(!box.empty() && intersect(box, work) == box && box.width() <= 2200 && box.height() <= 1800,
           "The entire fixture client must fit on screen");
     const auto visible = [&] {
-        if (!hosted_view_desktop() || GetForegroundWindow() != window) return false;
+        if (!desktop_test::hosted_view_desktop() || GetForegroundWindow() != window) return false;
         for (const int x : {box.left + 10, (box.left + box.right) / 2, box.right - 11})
             for (const int y : {box.top + 10, (box.top + box.bottom) / 2, box.bottom - 11})
                 if (GetAncestor(WindowFromPoint({x, y}), GA_ROOT) != window) return false;
@@ -86,7 +73,7 @@ struct TipsView {
 } // namespace
 
 void hosted_settings_views() {
-    check(hosted_view_desktop(), "Require a private input desktop on a hosted Windows runner");
+    check(desktop_test::hosted_view_desktop(), "Require a private input desktop on a hosted Windows runner");
     check(CreateDirectoryW(L"window-views", nullptr) != FALSE, "Require a fresh output directory");
     check(SetCursorPos(2, 2) != FALSE, "Move away from the synthetic controls");
     for (bool chinese : {true, false}) {

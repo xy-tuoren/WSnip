@@ -494,8 +494,9 @@ void settings_header_tests(bool chinese) {
     check(tips.compact && tips.scrollable, "All tips remain reachable with the keyboard on short displays");
     check(tips.readable, "Expose drawn tips to the focused control's accessible description");
     Settings settings(host, prefs, registered, [&](Preferences next) {
+        if (prefs.hotkeys != next.hotkeys) registered.fill(true);
         prefs.hotkeys = next.hotkeys;
-        registered.fill(true);
+        prefs.canvas_keys = next.canvas_keys;
         return PreferenceChange{ApplyPreferences::Saved};
     }, [] {});
     check(!settings_window_pinned() && settings.open(0), "Open an unpinned settings window");
@@ -658,6 +659,12 @@ void settings_header_tests(bool chinese) {
     check(TabCtrl_GetCurSel(button(Tabs)) == 1 && GetFocus() == button(Tabs),
           "Right arrow switches the page and returns focus to the rebuilt tab control");
     click(SwitchShortcutPage);
+    const auto ruler = button(CanvasShortcutFirst + static_cast<int>(CanvasAction::Caliper));
+    check(caption(CaliperShortcutLabel).find(L"Shift+Z") != std::wstring::npos, "Name the default alignment key");
+    SendMessageW(ruler, WM_KEYDOWN, 'K', 1);
+    check(caption(CaliperShortcutLabel).find(L"Shift+K") != std::wstring::npos, "Remapping the caliper updates its guide hint");
+    SendMessageW(ruler, WM_KEYDOWN, VK_BACK, 1);
+    check(caption(CaliperShortcutLabel).find(L"Shift+Z") != std::wstring::npos, "Reset both inspection shortcuts together");
     check(settings.open(2) && caption(SelectionHelpId).find(prefs.label(L"增强划词", L"Enhanced Selection")) != std::wstring::npos &&
           !caption(OcrCloudNotice).empty(), "Keep selection guidance and the cloud upload notice accessible");
     click(SelectionShortcutId);

@@ -1,4 +1,5 @@
 #include "loopback_http.hpp"
+#include "hosted-desktop/environment.hpp"
 #include "win/overlay.hpp"
 #include "win/image_io.hpp"
 
@@ -42,13 +43,13 @@ struct TestRegistry {
 // Exercise the actual editor without sending input to the user's desktop or using the clipboard.
 struct CanvasInput {
     HWND window{};
-    void key(UINT code, bool control = false, bool shift = false) const {
+    void key(UINT code, bool control = false, bool shift = false, bool repeated = false) const {
         std::array<BYTE, 256> previous{}, current{};
         check(GetKeyboardState(previous.data()), "Read fixture keyboard state");
         current[VK_CONTROL] = control ? 0x80 : 0;
         current[VK_SHIFT] = shift ? 0x80 : 0;
         check(SetKeyboardState(current.data()), "Set fixture keyboard state");
-        SendMessageW(window, WM_KEYDOWN, code, 1);
+        SendMessageW(window, WM_KEYDOWN, code, repeated ? (1LL << 30) | 1 : 1);
         SetKeyboardState(previous.data());
     }
     void mouse(UINT message, Point p) const {
@@ -426,7 +427,131 @@ void test_translated_keys(HWND host, Rect frame) {
     }
 }
 
+// Only the disposable input desktop exercises the physical cursor and
+// compositor. The ordinary fixture still checks state and output pixels.
+void inspect_guide_pixels(const CanvasInput& input, Rect frame, bool views) {
+    check(GetForegroundWindow() == input.window, "The test canvas has the foreground");
+    check(SetWindowDisplayAffinity(input.window, WDA_NONE) != FALSE, "Inspect this synthetic overlay");
+    const auto rendered = [&] {
+        UpdateWindow(input.window);
+        DwmFlush();
+        auto view = capture_screen(frame);
+        check(view.width() == frame.width() && view.height() == frame.height(), "Read the test chart");
+        return view;
+    };
+    const auto view = [&](const wchar_t* name) {
+        if (!views) return;
+        const auto window = input.window;
+        DWORD pid{};
+        GetWindowThreadProcessId(window, &pid);
+        const auto image = rendered();
+        check(pid == GetCurrentProcessId() && GetForegroundWindow() == window && desktop_test::hosted_view_desktop(),
+              "Only retain our own foreground test window");
+        check(save_image(image, ImageFormat::PNG, std::wstring(L"window-views\\en-light-") + name + L".png"),
+              "Save a synthetic guide test view");
+    };
+    const auto verify = [&](Point p) {
+        const auto image = rendered();
+        const auto line = image.row(p.y)[4];
+        const int right = image.width() - 5, bottom = image.height() - 5;
+        check(line == image.row(p.y)[right] && line == image.row(4)[p.x] && line == image.row(bottom)[p.x] &&
+              line != image.row(p.y - 1)[4] && line != image.row(p.y + 1)[4] &&
+              line != image.row(4)[p.x - 1] && line != image.row(4)[p.x + 1],
+              "A single physical pixel reaches each edge of the current screen");
+        return line;
+    };
+    check(SetCursorPos(frame.left + 294, frame.top + 240) != FALSE, "Position the guest cursor over the chart");
+    input.mouse(WM_MOUSEMOVE, {294, 240});
+    const auto ink = verify({294, 240});
+    input.key(VK_RIGHT);
+    input.key(VK_DOWN, false, true);
+    check(client_cursor(input.window) == Point{295, 245} && verify({295, 245}) == ink,
+          "Arrows advance by one pixel and Shift+arrow by five pixels");
+    view(L"guides");
+    input.mouse(WM_LBUTTONDOWN, {60, 35});
+    input.mouse(WM_MOUSEMOVE, {640, 375});
+    check(verify({640, 375}) == ink, "The guides follow a new selection while dragging");
+    view(L"drag");
+    input.mouse(WM_LBUTTONUP, {640, 375});
+    const auto end = rendered();
+    check(end.row(245)[4] != ink && end.row(4)[295] != ink, "Clear both old guide bands");
+    input.drag({60, 35}, {40, 15});
+    input.drag({333, 211}, {383, 251});
+    input.mouse(WM_MOUSEMOVE, {295, 245});
+    view(L"toolbar");
+}
+
+void test_crosshair(HWND host, Rect frame, const Image& panel, bool views) {
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.auto_snap_mode = AutoSnapMode::Off;
+    prefs.hints = false;
+    const auto original = prefs.inspection_color_format;
+    struct Shortcut { UINT key; Output output; };
+    for (const auto test : {Shortcut{'C', Output::Copy}, {'P', Output::Pin}, {'S', Output::Save}, {'T', Output::Ocr}}) {
+        const bool first = test.output == Output::Copy;
+        if (!first) bind_canvas_key(prefs.canvas_keys, CanvasAction::Caliper, 'K');
+        const auto key = first ? 'Z' : 'K';
+        DwmFlush();
+        Overlay overlay(host, frame, {}, prefs, false);
+        check(overlay.open_capture() == Overlay::CaptureResult::Ready, "Freeze the crosshair chart");
+        const CanvasInput input{overlay.window()};
+        const auto describes = [&](const wchar_t* text) { return accessible_text(input.window, true).find(text) != std::wstring::npos; };
+        input.mouse(WM_MOUSEMOVE, {310, 122});
+        check(!describes(L"Crosshair on"), "A new selection starts without alignment guides");
+        input.key(VK_SHIFT);
+        input.key(key, false, true);
+        SendMessageW(input.window, WM_KEYUP, VK_SHIFT, 1);
+        check(describes(L"Crosshair on") && describes(first ? L"Shift+Z" : L"Shift+K") && !describes(L"caliper on"),
+              "The current Shift+caliper key enables only the full crosshair");
+        input.key(key, false, true, true);
+        input.key('Z', true, true);
+        check(describes(L"Crosshair on") && prefs.inspection_color_format == original,
+              "Auto-repeat, Ctrl+Shift+Z and the Shift release leave guides and color format intact");
+        input.key(key);
+        check(!describes(L"Crosshair on") && describes(L"caliper on"), "Switch back to measuring edges");
+        input.key(key, false, true);
+        check(describes(L"Crosshair on") && !describes(L"caliper on"), "Switch from measuring to alignment");
+        input.key(key, false, true);
+        check(!describes(L"Crosshair on") && !describes(L"caliper on"), "Toggle alignment off");
+        input.key(key, false, true);
+        if (first && desktop_test::hosted()) inspect_guide_pixels(input, frame, views);
+        else {
+            input.drag({60, 35}, {640, 375});
+            input.drag({60, 35}, {40, 15});
+            input.drag({333, 211}, {383, 251});
+        }
+        input.mouse(WM_MOUSEMOVE, {320, 170});
+        check(describes(L"Crosshair on"), "Alignment stays enabled after dragging a selection");
+        input.key(test.key);
+        const auto result = overlay.take_result();
+        const auto clean = panel.crop({90, 55, 690, 415});
+        check(result && result->action == test.output && result->image.bounds() == clean.bounds() &&
+              std::ranges::equal(result->image.pixels(), clean.pixels()),
+              "Copy, pin, save and OCR use only the original physical pixels");
+    }
+}
+
+void alignment_fixture(HWND host, bool views) {
+    Image alignment(850, 570, 0xffedf1fb);
+    // Align columns and rows across large gaps. The thin guides must
+    // continue through every color edge, unlike measured pixel spans.
+    for (int y : {72, 245, 418}) for (int x : {60, 295, 530}) {
+        for (int dy = 0; dy < 106; ++dy) {
+            auto row = alignment.row(y + dy) + x;
+            std::fill_n(row, 198, 0xffffffffu);
+            if (dy < 4) std::fill_n(row, 198, 0xff516b96u);
+            if (dy >= 22 && dy < 36) std::fill_n(row + 16, 58 + x % 63, 0xff253e63u);
+            if (dy >= 58 && dy < 69) std::fill_n(row + 16, 162, 0xffdee6f2u);
+            if (dy >= 58 && dy < 69) std::fill_n(row + 16, 56 + (x + y) % 98, 0xff26a48eu);
+            if (dy >= 79 && dy < 85) std::fill_n(row + 16, 122, 0xffcdd8e9u);
+        }
+    }
+    with_test_image(alignment, [&](Rect frame) { test_crosshair(host, frame, alignment, views); });
+}
+
 void capture_tools(HWND host) {
+    alignment_fixture(host, false);
     // Show just the QR tile from the test chart. The overlay reads actual
     // desktop pixels, and the result is intercepted before any clipboard I/O.
     const auto chart = load_image(L"barcodes.png");
@@ -464,9 +589,14 @@ int main(int argc, char** argv) try {
                                        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     check(host != nullptr, "Create a hidden parent for the editor");
     struct Window { HWND host; ~Window() { DestroyWindow(host); } } cleanup{host};
+    if (argc == 2 && std::string_view(argv[1]) == "--hosted-guides") {
+        check(desktop_test::hosted_view_desktop(), "Require an isolated hosted input desktop for visual fixtures");
+        alignment_fixture(host, true);
+        return 0;
+    }
     if (capture) {
         capture_tools(host);
-        std::cout << "Default tools, code actions, undo, OCR source and in-place keys passed\n";
+        std::cout << "Crosshair, default tools, code actions, undo, OCR source and in-place keys passed\n";
         return 0;
     }
     const auto dpi = static_cast<int>(GetDpiForWindow(host));

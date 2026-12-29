@@ -98,6 +98,14 @@ void Overlay::refresh_inspection(bool content_changed) {
         inspection_dpi_ = monitor_dpi(global(cursor_));
         ruler_.reset();
     }
+    const auto next = crosshair_pixels(available && crosshair_ ? inspection_screen_ : Rect{}, cursor_);
+    if (next != guides_) {
+        // Schedule a paint even with the magnifier off. The retained surface
+        // restores just the old and new bands, not their full-screen union.
+        const auto tick = native(next[0].empty() ? intersect(guides_[0], guides_[1]) : intersect(next[0], next[1]));
+        guides_ = next;
+        InvalidateRect(hwnd_, &tick, FALSE);
+    }
     magnifier_ = {};
     const bool inspect = available && inspection_screen_.contains(cursor_) && !layout_.hit(cursor_);
     if (inspect) {
@@ -105,7 +113,7 @@ void Overlay::refresh_inspection(bool content_changed) {
         const bool show = eyedropper_ || alt_down() || magnifier_override_.value_or(selection_.empty() || selecting || measuring_);
         if (show && (drag_ == Drag::None || selecting || alt_down())) {
             const auto limit = inspection_screen_.inflated(-dip(8, inspection_dpi_));
-            magnifier_ = near_cursor(limit, cursor_, {dip(206, inspection_dpi_), dip(168, inspection_dpi_)},
+            magnifier_ = near_cursor(limit, cursor_, {dip(206, inspection_dpi_), dip(184, inspection_dpi_)},
                 dip(17, inspection_dpi_), layout_);
         }
     }
@@ -120,6 +128,13 @@ void Overlay::refresh_inspection(bool content_changed) {
         }
         invalidate(unite(old_ruler_dirty, ruler_dirty_));
     }
+}
+
+void Overlay::paint_crosshair(Painter& pen) const {
+    if (guides_[0].empty()) return;
+    const auto halo = palette_.contrast ? palette_.panel : color(0x47ffffffu);
+    for (const auto band : guides_) pen.fill(intersect(inspection_screen_, band.inflated(1)), halo);
+    for (const auto band : guides_) pen.fill(band, palette_.contrast ? palette_.ink : palette_.blue);
 }
 
 void Overlay::paint_inspection(Painter& pen, Rect clip) {
@@ -169,9 +184,12 @@ void Overlay::paint_inspection(Painter& pen, Rect clip) {
     const auto key = [this](CanvasAction action) { return canvas_key_name(canvas_keys()[canvas_index(action)]); };
     const auto legend = eyedropper_ ? std::wstring(prefs_.label(L"点击画面取作标注颜色", L"Click a pixel to set the mark color"))
         : key(CanvasAction::ToggleMagnifier) + prefs_.label(L" 放大镜  ·  ", L" Loupe  ·  ") +
-          key(CanvasAction::Caliper) + prefs_.label(L" 卡尺  ·  ", L" Measure  ·  ") +
           key(CanvasAction::RelativePosition) + prefs_.label(L" 相对坐标", L" Relative");
     pen.text({left, second_y + units(19)}, legend, static_cast<float>(units(11)), palette_.muted);
+    const auto ruler = key(CanvasAction::Caliper);
+    const auto shortcuts = ruler + prefs_.label(L" 卡尺  ·  Shift+", L" Measure  ·  Shift+") +
+                           ruler + prefs_.label(L" 十字线", L" Guides");
+    pen.text({left, second_y + units(35)}, shortcuts, static_cast<float>(units(11)), crosshair_ ? palette_.blue : palette_.muted);
 }
 
 bool Overlay::inspection_key(CanvasAction action, bool shift, bool repeated) {
@@ -181,7 +199,10 @@ bool Overlay::inspection_key(CanvasAction action, bool shift, bool repeated) {
         if (!repeated) magnifier_override_ = magnifier_.empty();
         break;
     case CanvasAction::Caliper:
-        if (!repeated) measuring_ = !measuring_;
+        if (!repeated) {
+            crosshair_ = shift && !crosshair_;
+            measuring_ = !shift && !measuring_;
+        }
         break;
     case CanvasAction::RelativePosition:
         if (!repeated) relative_position_ = !relative_position_;

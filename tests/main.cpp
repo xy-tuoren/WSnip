@@ -1103,6 +1103,14 @@ void pixels() {
 }
 
 void pixel_caliper() {
+    const Rect left_screen{-1920, -128, 0, 952}, right_screen{0, 0, 2560, 1440};
+    const auto lines = crosshair_pixels(left_screen, {-1, -128});
+    check(lines[0] == Rect{-1920, -128, 0, -127} && lines[1] == Rect{-1, -128, 0, 952},
+          "One-pixel alignment guides reach the physical edges of the negative display");
+    check(crosshair_pixels(left_screen, {0, 12}) == std::array<Rect, 2>{} &&
+          crosshair_pixels(right_screen, {0, 12})[1] == Rect{0, 0, 1, 1440} &&
+          crosshair_pixels(right_screen, {2559, 1439})[0] == Rect{0, 1439, 2560, 1440},
+          "Only the display containing the pixel draws the guides, including the final row and column");
     Image sample(40, 32, 0xff293649);
     for (int y = 7; y < 26; ++y) std::fill_n(sample.row(y) + 8, 21, 0xffe6e6e6u);
     const auto center = Point{15, 13};
