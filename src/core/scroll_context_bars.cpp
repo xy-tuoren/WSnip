@@ -10,7 +10,7 @@ constexpr int max_shadow_rows = 16;
 // A borderless bar can be present outside the crop. Only exclude a
 // contiguous run of identical rows from the window edge, with actual
 // lettering or icons spanning the bar. A blank margin is not a toolbar.
-int stationary_toolbar(const ContextRows& a, const ContextRows& b, int available, bool bottom) {
+int stationary_toolbar(const ContextRows& a, const ContextRows& b, int available, bool bottom, int min_marks = 8) {
     const int w = a.width(), h = a.height();
     const auto row = [=](int i) { return bottom ? h - 1 - i : i; };
     int still = 0, marked = 0, left = w, right = 0;
@@ -29,7 +29,29 @@ int stationary_toolbar(const ContextRows& a, const ContextRows& b, int available
         right = std::max(right, last);
         ++marked;
     }
-    return marked >= 8 && right - left >= w / 8 ? still : 0;
+    return marked >= min_marks && right - left >= w / 8 ? still : 0;
+}
+
+int bordered_toolbar(const ContextRows& a, const ContextRows& b, int available, bool bottom, int stretch) {
+    const int w = a.width(), h = a.height();
+    const auto row = [=](int i) { return bottom ? h - 1 - i : i; };
+    // Sparse captions are evidence only in combination with a wide,
+    // stationary color break and an independently verified article.
+    const int still = stationary_toolbar(a, b, available, bottom, 3);
+    if (still < 12 || stretch >= h - still) return 0;
+    // Both views may start with the same run of white space or a
+    // repeated glyph row. Keep that run on the article side.
+    const auto* last = a.row(row(still - 1));
+    for (int i = still; i >= std::max(12, still - 16); --i) {
+        const auto* bar = a.row(row(i - 1));
+        const auto* before = a.row(row(i + stretch));
+        const auto* after = b.row(row(i));
+        int border = 0;
+        for (int x = 0; x < w; ++x) border += bar[x] != before[x] && bar[x] != after[x];
+        if (border * 4 >= w * 3) return i;
+        if (!std::equal(bar, bar + w, last)) break;
+    }
+    return 0;
 }
 
 // A shallow shadow may end with several rows rounded to the same
@@ -515,6 +537,76 @@ std::optional<ContextTravel> past_outer_bar(const ContextView& previous, const C
     if (check.dy != motion.dy || !check.spans_overlap || !check.spans_article || !check.touches_selection ||
         !moving_article_sides(a, b, left, right, 0, dy)) return {};
     return ContextTravel{dy, panels, context_gap(prior, next, crop, dy, end), {}};
+}
+
+namespace {
+// After a jump longer than half a page, some screen rows have no
+// counterpart in the other frame. Only extend through plain, evenly
+// spaced lines with the same paper and line spacing as the exact overlap.
+bool continuous_lines(const ContextRows& upper, const ContextRows& lower, int step) {
+    const int h = upper.height(), w = upper.width(), inset = w / 32;
+    if (w < 96) return false;
+    const auto paper = upper.row(step)[0];
+    std::vector<unsigned char> lines(h + step);
+    for (int y = 0; y < h + step; ++y) {
+        const auto* row = y < h ? upper.row(y) : lower.row(y - step);
+        if (row[0] != paper || row[w - 1] != paper) return false;
+        const int blank = static_cast<int>(std::count(row + inset, row + w - inset, paper));
+        if (blank < w / 3) return false;
+        lines[y] = blank < w - 2 * inset;
+    }
+    // A stationary caption or button in the unshared area invalidates
+    // the inferred extent even when it sits on a regular text line.
+    for (int y = h - step; y < step; ++y) {
+        const auto* a = upper.row(y);
+        const auto* b = lower.row(y);
+        int same = 0, ink = 0;
+        for (int x = 0; x < w; ++x) {
+            if (a[x] != b[x]) { same = ink = 0; continue; }
+            ink += a[x] != paper;
+            if (++same >= 16 && ink >= 3) return false;
+        }
+    }
+    for (int pitch = 8; pitch <= std::min(96, (h - step) / 3); ++pitch) {
+        const auto ink = std::count(lines.begin(), lines.begin() + pitch, 1);
+        if (ink >= 3 && ink <= pitch - 2 && std::equal(lines.begin() + pitch, lines.end(), lines.begin())) return true;
+    }
+    return false;
+}
+} // namespace
+
+// A short crop can skip entirely past its previous position. The full
+// window can identify a title bar or composer cut by the alignment band,
+// but only rows in that band may prove the step or fill a gap.
+Rect article_between_bars(const ContextView& previous, const ContextRows& next, int dy, Rect covered, bool returning) {
+    const auto& prior = previous.image;
+    const auto crop = previous.selection;
+    const int w = prior.width(), h = prior.height();
+    if (!dy || w < 32 || prior.source_band() != next.source_band() ||
+        prior.source.bounds() != next.source.bounds() || h > ContextKeyCache::max_rows || crop.height() < 48 ||
+        intersect(prior.bounds(), crop) != crop || dy <= -h || dy >= h) return {};
+    const int step = std::abs(dy);
+    const int full = prior.source.height(), offset = prior.top;
+    const int top = bordered_toolbar(prior.source, next.source, offset + crop.top, false, returning && dy > 0 ? step : 0);
+    const int bottom = bordered_toolbar(prior.source, next.source, full - offset - crop.bottom, true,
+                                        returning && dy < 0 ? step : 0);
+    const int first = std::max(0, top - offset), end = std::min(h, full - bottom - offset);
+    if ((!first && end == h) || end - first - step < std::max(96, (end - first) / 4)) return {};
+    const bool start = (dy < 0) != returning;
+    if (!covered.empty() && (start ? (!first || first >= covered.top) : (end == h || end <= covered.bottom))) return {};
+    const Rect band{0, offset + first, w, offset + end};
+    const ContextRows a(prior.source, band), b(next.source, band);
+    const auto& upper = dy > 0 ? a : b;
+    const auto& lower = dy > 0 ? b : a;
+    for (int y = step; y < a.height(); ++y) {
+        const auto* row = upper.row(y);
+        if (!std::equal(row, row + w, lower.row(y - step))) return {};
+    }
+    const auto checked = measure_motion(a, b, crop.offset(0, -first));
+    if (checked.dy != dy || !checked.spans_overlap || !checked.spans_article) return {};
+    if (!covered.empty() && 2 * step > a.height() &&
+        (!first || end == h || !continuous_lines(upper, lower, step))) return {};
+    return {0, first, w, end};
 }
 
 // The active chapter can cover more than half of a short selection.

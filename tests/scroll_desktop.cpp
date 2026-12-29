@@ -604,10 +604,13 @@ void run_initial_edge(HWND window, Article& article, Point origin, bool top, boo
             "the initial edge includes only verified article rows and excludes both fixed bars");
 }
 
-enum class PageEnd { Top, Bottom, EarlyExport, Automatic, Inverted, Rebound, EarlyRebound, Continuous, DelayedRebound };
+enum class PageEnd { Top, Bottom, EarlyExport, Automatic, Inverted, Rebound, EarlyRebound, Continuous, DelayedRebound,
+                     NearTitle };
 
 void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     const bool top = mode == PageEnd::Top;
+    const bool near_title = mode == PageEnd::NearTitle;
+    if (near_title) article = {};
     const bool automatic = mode == PageEnd::Automatic || mode == PageEnd::Inverted;
     const bool rebound = mode == PageEnd::Rebound || mode == PageEnd::EarlyRebound || mode == PageEnd::DelayedRebound;
     article.rebound_enabled = false;
@@ -623,10 +626,11 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     article.position = article.lowest = start;
     // Add a per-row marker, including in typographic whitespace, to check the
     // exact splice coordinates from the toolbar through to the chat composer.
-    for (int y = 0; y < article.pixels.height(); ++y) article.pixels.row(y)[4] = 0xff000000u | (0x31c5u * (y + 1));
+    if (!near_title)
+        for (int y = 0; y < article.pixels.height(); ++y) article.pixels.row(y)[4] = 0xff000000u | (0x31c5u * (y + 1));
     repaint(window);
     point_at_article(window);
-    constexpr int strip_top = 214, strip_height = 84;
+    const int strip_top = near_title ? edge_header + 2 : 214, strip_height = 84;
     const Rect selected{origin.x, origin.y + strip_top, origin.x + width, origin.y + strip_top + strip_height};
     Preferences prefs;
     prefs.language = top ? Language::Chinese : Language::English;
@@ -663,7 +667,12 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     } else {
         const int edge = top ? 0 : article.scroll_end;
         const int sign = top ? -1 : 1;
-        for (int step : {100, 200, 300}) move_to(window, article, start + sign * step);
+        for (int step : {100, 200, 300}) {
+            move_to(window, article, start + sign * step);
+            if (near_title)
+                require(await([&] { return shot.viewport_position() == step; }, 1600),
+                        "each unmarked line reaches the strip next to the title");
+        }
         require(article.position == edge && await([&] { return IsWindowEnabled(undo); }, 1200),
                 "the cropped capture reaches the requested page end and receives a stitched frame");
         pump(440);
@@ -686,7 +695,7 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
             require(await(reached, 1800), "outward wheel input confirms the edge after the view settles");
         }
     }
-    constexpr int crop_first = strip_top - edge_header, crop_end = crop_first + strip_height;
+    const int crop_first = strip_top - edge_header, crop_end = crop_first + strip_height;
     const int first = top ? 0 : article.lowest + crop_first;
     // An export requested during the final outward gesture keeps the confirmed end rows.
     const int end = top ? start + crop_end : article.pixels.height();
@@ -2027,7 +2036,8 @@ int main(int argc, char** argv) {
             for (bool early : {false, true}) run_whole_rebound(window, article, {x, y}, false, early, true);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
             for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted,
-                                    PageEnd::Rebound, PageEnd::EarlyRebound, PageEnd::Continuous, PageEnd::DelayedRebound})
+                                    PageEnd::Rebound, PageEnd::EarlyRebound, PageEnd::Continuous, PageEnd::DelayedRebound,
+                                    PageEnd::NearTitle})
                 run_page_end(window, article, {x, y}, mode);
         } else if (idle) {
             for (bool short_band : {false, true}) for (auto change : {IdleChange::TransientAd, IdleChange::PersistentAd, IdleChange::Modal})

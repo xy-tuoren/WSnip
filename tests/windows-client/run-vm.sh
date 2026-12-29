@@ -146,6 +146,7 @@ for ((i=0; i < 720; ++i)); do
         if grep -aq '^Begin WSnip' "$report_dir/serial.log" &&
             (( $(date +%s) - $(stat -c%Y "$report_dir/serial.log") > 180 )); then
             echo 'No guest heartbeat for three minutes.'
+            vm_command 'info status' || echo 'Could not query the VM state.'
             exit 1
         fi
     fi

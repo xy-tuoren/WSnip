@@ -21,6 +21,34 @@ void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+// A short strip next to a plain title bar can move completely out of
+// view. Sparse labels in the bars have few distinct row transitions.
+void short_strip_between_bars() {
+    const scroll_fixture::RepaintPage page;
+    constexpr int w = page.w, head = page.top, first = page.start;
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool reverse : {false, true}) {
+        const auto orient = [=](Image image) { return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image); };
+        for (auto [top, step] : {std::pair{72, 100}, {154, 200}, {214, 300}, {406, 100}}) {
+            const Rect box{0, top, w, top + 84};
+            const auto selected = scroll_axes(box, axis);
+            auto a = page.frame(0), b = page.frame(step);
+            if (reverse) std::swap(a, b);
+            ScrollStitcher stitch(axis);
+            check(stitch.ingest_capture(orient(a), selected) == ScrollStep::Started, "start between the fixed bars");
+            auto dirty = b;
+            dirty.row(head + 30 + (reverse ? step : 0))[100] ^= 1u;
+            check(stitch.ingest_capture(orient(std::move(dirty)), selected) == ScrollStep::LostOverlap &&
+                  stitch.position() == 0, "reject a changed pixel in the shared article");
+            check(stitch.ingest_capture(orient(b), selected) == ScrollStep::Extended &&
+                  stitch.position() == (reverse ? -step : step), "bridge the short strip between sparse toolbars");
+            const auto expected = orient(page.text.crop({0, first + top - head, w, first + box.bottom - head + step}));
+            check(std::ranges::equal(stitch.finish().pixels(), expected.pixels()), "exclude both bars from the splice");
+            check(stitch.undo() && stitch.position() == 0 &&
+                  std::ranges::equal(stitch.finish().pixels(), orient(a.crop(box)).pixels()), "undo the full gap");
+        }
+    }
+}
+
 void stopping_sidebar_with_footer() {
     using Page = scroll_fixture::StoppingSidebar;
     for (bool glass : {false, true}) for (bool left : {false, true}) {
@@ -465,6 +493,48 @@ auto repaint_orientation(ScrollAxis axis, bool up) {
     };
 }
 
+// No row tags here. Letter strokes may repeat across adjacent rows
+// and the last line ends in unmarked white space above the composer.
+void last_line_between_bars() {
+    const scroll_fixture::RepaintPage page(false);
+    const Rect crop{0, page.top + 2, page.w, page.top + 86};
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool up : {false, true}) {
+        const auto orient = repaint_orientation(axis, up);
+        const auto box = scroll_axes(up ? crop.offset(0, page.h - crop.top - crop.bottom) : crop, axis);
+        const auto expected = orient(page.text.crop({0, page.start + 2, page.w, page.text.height()}));
+        const auto edge = up ? ScrollEdge::Start : ScrollEdge::End;
+        for (const auto [jump, rebound] : {std::pair{100, false}, {300, true}, {300, false}}) {
+            ScrollStitcher stitch(axis);
+            const auto feed = [&](int pos) { stitch.observe_capture(orient(page.frame(pos)), box, true); };
+            for (int pos = 0; pos <= page.end; pos += jump) feed(pos);
+            check(stitch.position() == (up ? -page.end : page.end) && stitch.begin_edge_push(edge),
+                  "reach the last short selection under the title");
+            if (rebound) {
+                for (int offset : {8, 20, 32, 26, 14, 4, 0}) feed(page.end + offset);
+            }
+            check(stitch.check_edge_push() == ScrollStitcher::EdgeCheck::Waiting &&
+                  stitch.check_edge_push() == ScrollStitcher::EdgeCheck::Reached &&
+                  std::ranges::equal(stitch.finish().pixels(), expected.pixels()),
+                  "keep the final glyphs and spaces up to the fixed bar");
+        }
+        // A single long step leaves a central area with no common
+        // pixels. A floating notice in that area must stop completion.
+        for (bool stationary : {true, false}) {
+            ScrollStitcher stitch(axis);
+            for (int offset : {0, page.end}) {
+                auto frame = page.frame(offset);
+                if (stationary || offset)
+                    for (int y = 257; y < 287; ++y) std::fill_n(frame.row(y) + 32, 208, 0xff2c3558);
+                stitch.observe_capture(orient(std::move(frame)), box, true);
+            }
+            const auto mark = stitch.edge_mark(edge);
+            if (mark) stitch.confirm_edge(*mark);
+            check(stitch.finish().pixels().size() <= size_t(page.w) * (257 - crop.top + page.end),
+                  "do not extend through a floating notice between the two crops");
+        }
+    }
+}
+
 void staggered_article_refresh() {
     using scroll_fixture::SplitRefresh;
     // The extra read can still contain the same two screen positions.
@@ -696,6 +766,8 @@ void clipped_header_conflicts() {
 } // namespace
 
 void verify_article_edges() {
+    short_strip_between_bars();
+    last_line_between_bars();
     stopping_sidebar_with_footer();
     disputed_sidebar();
     shadow_below_fixed_header();

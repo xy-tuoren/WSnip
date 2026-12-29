@@ -569,8 +569,25 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
                         recovered_movement(context_->image, capture, selected, position_ - prior_position)))) {
                 const auto panels = panels_.repair_insets(width_, position_ + fixed_.top, position_ + height_ - fixed_.bottom);
                 const scroll_detail::PanelInsets excluded{std::max(panels.left, gutters.left), std::max(panels.right, gutters.right)};
-                moving_rows = scroll_detail::moving_context_rows(context_->view(), capture, position_ - prior_position, excluded,
+                const int dy = position_ - prior_position;
+                moving_rows = scroll_detail::moving_context_rows(context_->view(), capture, dy, excluded,
                                                                  continued ? alignment : Rect{});
+                // A blank line or repeated text can stop the row scan
+                // just inside a toolbar. Prove the whole article now,
+                // before any later repaint can hide conflicting pixels.
+                const bool returned = edge_push_ && position_ == edge_push_->start.position &&
+                                      (dy > 0) == (edge_push_->start.edge == ScrollEdge::Start);
+                const bool start = returned ? edge_push_->start.edge == ScrollEdge::Start : dy < 0;
+                if ((step == ScrollStep::Extended || returned) && !moving_rows.empty() &&
+                    !excluded.left && !excluded.right && can_verify_context && !fragment_ &&
+                    !previous_is_reconstructed_ && obscured_.empty() && corner_notice_.empty() &&
+                    (start ? moving_rows.top > 12 : capture.height() - moving_rows.bottom > 12)) {
+                    const auto body = scroll_detail::article_between_bars(context_->view(), capture, dy, moving_rows, returned);
+                    if (!body.empty()) {
+                        if (start) moving_rows.top = body.top;
+                        else moving_rows.bottom = body.bottom;
+                    }
+                }
                 if (!moving_rows.empty()) {
                     edge_body = {excluded.left, moving_rows.top, width_ - excluded.right, moving_rows.bottom};
                 }
@@ -724,10 +741,19 @@ std::optional<scroll_detail::ContextBarTravel> ScrollStitcher::check_context(
         return {};
     };
     if (auto travel = verify(fixed_)) return travel;
-    if (!proposed && !conflicting && !fixed_.top && !fixed_.bottom && !fragment_ &&
-        obscured_.empty() && corner_notice_.empty() && original_view()) {
-        if (auto travel = panels_.between_directories(anchor, band, motion, insets))
-            return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
+    if (!fixed_.top && !fixed_.bottom && !fragment_ && obscured_.empty() && corner_notice_.empty() && original_view()) {
+        if (!insets.left && !insets.right && ((!proposed && !conflicting) || proposed == motion.dy) &&
+            motion.spans_article && std::abs(*motion.dy) >= std::max(48, anchor.selection.height() / 2)) {
+            const auto article = scroll_detail::article_between_bars(anchor, band, *motion.dy);
+            if (!article.empty()) {
+                auto gap = scroll_detail::context_gap(anchor.image, band, anchor.selection, *motion.dy, article.bottom);
+                return scroll_detail::ContextBarTravel{{}, {*motion.dy, {}, std::move(gap), {}}};
+            }
+        }
+        if (!proposed && !conflicting) {
+            if (auto travel = panels_.between_directories(anchor, band, motion, insets))
+                return scroll_detail::ContextBarTravel{{}, std::move(*travel)};
+        }
     }
     // On a short selection the first wider line can enter in a single
     // step. Validate the new estimate without altering the saved menu.

@@ -11,13 +11,14 @@ struct RepaintPage {
     wsnip::Image text = article(w, start + end + bottom - top, 1337);
     wsnip::Image tools = article(w, h + 64, 7653);
 
-    RepaintPage() {
+    explicit RepaintPage(bool mark_rows = true) {
+        if (!mark_rows) return;
         for (int y = 0; y < text.height(); ++y) text.row(y)[4] = 0xff000000u | (0x31c5u * (y + 1));
     }
 
     wsnip::Image frame(int offset) const {
         wsnip::Image image(w, h, 0xff526070);
-        for (int y = top; y < bottom; ++y)
+        for (int y = top; y < bottom && start + offset + y - top < text.height(); ++y)
             std::copy_n(text.row(start + offset + y - top), w, image.row(y));
         for (int y = 8; y < h - 8; ++y) if (y < top - 8 || y >= bottom + 8)
             std::copy_n(tools.row(y), w - 48, image.row(y) + 24);
