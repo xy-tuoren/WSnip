@@ -1326,7 +1326,8 @@ void run_directory_steps(HWND window, Article& article, Point corner, const Page
     std::printf("%s: %d x %d pin, zero differing pixels\n", label, actual.width(), actual.height());
 }
 
-void run_split_page(HWND window, Article& article, Point origin, bool horizontal, bool reconnect, bool multiple) {
+void run_split_page(HWND window, Article& article, Point origin, bool horizontal, bool reconnect, bool multiple,
+                    bool skip_refresh = false) {
     constexpr int cross = 220, along = 260;
     const int end = multiple ? 1400 : 780;
     const Rect box = horizontal ? Rect{30, 170, 290, 390} : Rect{50, 150, 270, 410};
@@ -1359,11 +1360,13 @@ void run_split_page(HWND window, Article& article, Point origin, bool horizontal
     const auto split = [&] { return status_starts_with(shot.window(), horizontal ? L"中间缺一段" : L"Gap in capture"); };
     for (int pos : {80, 160, 500, 570}) move_to(window, article, pos);
     require(!split(), "one unplaced movement does not split the page");
-    for (int pos : {670, 780}) move_to(window, article, pos);
+    if (!skip_refresh) move_to(window, article, 670);
+    move_to(window, article, 780);
     require(await(split, 1800) && IsWindowEnabled(undo), "report a verified gap and allow undo");
     const auto two = [&] { return status_starts_with(shot.window(), horizontal ? L"中间缺 2 段" : L"2 gaps in capture"); };
     if (multiple) {
-        for (int pos : {1120, 1190, 1290, 1400}) move_to(window, article, pos);
+        for (int pos : {1120, 1190, 1290, 1400})
+            if (!skip_refresh || pos != 1290) move_to(window, article, pos);
         require(await(two, 1800), "announce both gaps through the native status label");
     }
     if (reconnect) {
@@ -1391,8 +1394,8 @@ void run_split_page(HWND window, Article& article, Point origin, bool horizontal
             require(std::equal(row, row + cross, expected), "pin the original article without a repeated row or capture hint");
         }
     }
-    std::printf("%s %s: %d pixels along axis, zero differing pixels\n", horizontal ? "Horizontal" : "Vertical",
-                reconnect ? "rejoined" : "split", actual.height());
+    std::printf("%s %s%s: %d pixels along axis, zero differing pixels\n", horizontal ? "Horizontal" : "Vertical",
+                reconnect ? "rejoined" : "split", skip_refresh ? " skipped refresh" : "", actual.height());
 }
 
 void run_late_side(HWND window, Article& article, Point origin, int prior, int tile_shift = 0) {
@@ -1993,6 +1996,10 @@ int main(int argc, char** argv) {
             const bool multiple = std::string_view(argv[1]) == "--multiple-gaps";
             for (bool horizontal : {false, true}) for (bool reconnect : {false, true})
                 run_split_page(window, article, {x, y}, horizontal, reconnect, multiple);
+            if (multiple) {
+                run_split_page(window, article, {x, y}, false, false, true, true);
+                run_split_page(window, article, {x, y}, true, true, true, true);
+            }
         } else if (argc == 2 && std::string_view(argv[1]) == "--late-side") {
             for (int prior : {296, 280}) run_late_side(window, article, {x, y}, prior);
             for (int shift : {1, -16}) run_late_side(window, article, {x, y}, 245, shift);

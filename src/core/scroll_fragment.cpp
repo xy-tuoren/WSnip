@@ -162,9 +162,14 @@ std::optional<ScrollStep> ScrollStitcher::extend_fragment(const Frame& next, int
     const bool above = dy < 0;
     const int distance = std::abs(dy);
     const Rect band{0, fixed_.top, width_, height_ - fixed_.bottom};
-    if (span_.first == span_.last || distance * 4 > band.height() * 3 || !floating_overlays_.empty() ||
-        (above ? reached_start_ : reached_end_).confirmed) return {};
     const bool pending = fragment_ && fragment_->candidate;
+    // A missed repaint can leave less than a quarter of the viewport.
+    // Only continue an already aligned candidate, with extra independent
+    // row evidence and a byte-for-byte check of the entire overlap below.
+    const bool narrow = distance * 4 > band.height() * 3;
+    if (narrow && (!pending || band.height() - distance < std::max(32, band.height() / 6))) return {};
+    if (span_.first == span_.last || !floating_overlays_.empty() ||
+        (above ? reached_start_ : reached_end_).confirmed) return {};
     if (pending) {
         if ((fragment_->candidate->tip < 0) != above) return {};
     } else if (fragment_length(above)) {
@@ -179,7 +184,7 @@ std::optional<ScrollStep> ScrollStitcher::extend_fragment(const Frame& next, int
     const auto incoming = landmarks(next.image, band);
     LandmarkIndex latest(incoming);
     const auto match = latest.from(first);
-    if (!match.reliable() || match.shift != dy) return {};
+    if (!match.reliable() || match.shift != dy || (narrow && match.votes < 3)) return {};
     const auto revisits_part = [&](const LandmarkIndex& index) {
         if (fragment_) {
             for (const auto* side : {&fragment_->upper, &fragment_->lower})

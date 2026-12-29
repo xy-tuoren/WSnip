@@ -52,6 +52,7 @@ jobs:
         run: |
           $targets = @()
           if ('${{ inputs.repeat_edge }}' -eq 'true') {
+            $env:CL = '/DWSNIP_TEST_SCROLL_EVENTS'
             $targets = @('--target', 'WSnipScrollDesktopTests')
           }
           cmake --build build --config Release --parallel @targets
@@ -78,7 +79,8 @@ jobs:
             foreach ($round in 1..10) {
               if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
               Write-Host "::group::Whole-window rebound $round"
-              & $launcher $ctest @common -R '^WSnipWholeEdgeDesktopTests$' --verbose
+              $filter = if ($env:WSNIP_ARCH -eq 'x64') { '^WSnip(WholeEdge|MultipleGaps)DesktopTests$' } else { '^WSnipWholeEdgeDesktopTests$' }
+              & $launcher $ctest @common -R $filter --verbose
               $code = $LASTEXITCODE
               if (Test-Path -LiteralPath foreground-tests.log) {
                 Get-Content -LiteralPath foreground-tests.log

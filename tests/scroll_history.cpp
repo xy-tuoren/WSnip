@@ -408,6 +408,31 @@ void verify_multiple_gaps() {
         const auto split = expected({{0, 160}, {500, 780}, {1120, 1400}});
         const auto first = expected({{0, 160}, {500, 780}});
         const auto whole = expected({{0, 1400}});
+        // When capture misses one refresh there can still be 50 exact rows
+        // between consecutive observations on the far side of the jump.
+        for (int omitted : {670, 1290}) {
+            ScrollStitcher quick(axis);
+            for (int x : {0, 80, 160, 500, 570, 670, 780, 1120, 1190, 1290, 1400}) {
+                if (x == omitted) continue;
+                quick.ingest(frame(x));
+                quick.ingest(frame(x));
+            }
+            require(quick.preview(0, 0).gap_count == 2 && equal(quick.finish(), split),
+                    "a skipped intermediate frame preserves both gaps and the exact separators");
+            quick.ingest(frame(950));
+            quick.ingest(frame(330));
+            require(!quick.preview(0, 0).gap_count && equal(quick.finish(), whole),
+                    "bridge both gaps after a skipped intermediate frame");
+        }
+        for (bool damage : {false, true}) {
+            ScrollStitcher unsafe(axis);
+            for (int x : {0, 80, 160, 500, 570}) unsafe.ingest(frame(x));
+            auto bad = turn(frame(damage ? 780 : 810));
+            if (damage) bad.row(above ? h - 1 : 0)[width - 1] ^= 1;
+            unsafe.ingest(turn(std::move(bad)));
+            require(!unsafe.preview(0, 0).gap_count && equal(unsafe.finish(), expected({{0, 160}})),
+                    "short or damaged overlaps cannot confirm a new section");
+        }
         const auto preview = st.preview(width, 2500);
         require(equal(st.finish(), split) && equal(preview.image, split) && preview.gap_count == 2 &&
                 scroll_axes(preview.viewport, axis).top == (above ? 0 : 1244),
