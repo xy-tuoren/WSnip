@@ -37,6 +37,36 @@ constexpr int edge_header = 70, edge_footer = 68;
 constexpr UINT_PTR rebound_timer = 1;
 constexpr std::array rebound_offsets{8, 20, 32, 26, 14, 4, 0};
 
+// One sampler runs at a time. LongShot joins it before the failure handler runs.
+std::array<ScrollSampleEvent, 24> samples;
+std::size_t sample_sequence{};
+
+void show_last_samples() {
+    const auto n = std::min(sample_sequence, samples.size());
+    for (std::size_t i = sample_sequence - n; i < sample_sequence; ++i) {
+        const auto& e = samples[i % samples.size()];
+        std::fprintf(stderr, "t=%llu step=%d pos=%d len=%d wheel=%d pending=%d>%d return=%d finish=%d failed=%d\n",
+                     e.time - samples[(sample_sequence - n) % samples.size()].time, static_cast<int>(e.step),
+                     e.position, e.length, e.units, e.pending_before, e.pending_after, e.returning, e.finishing, e.unavailable);
+    }
+}
+
+std::pair<int, Rect> pixel_difference(const Image& actual, const Image& expected) {
+    const auto shared = intersect(actual.bounds(), expected.bounds());
+    Rect changed{shared.right, shared.bottom, 0, 0};
+    int count = 0;
+    for (int y = 0; y < shared.bottom; ++y) for (int x = 0; x < shared.right; ++x) {
+        if (actual.row(y)[x] == expected.row(y)[x]) continue;
+        changed.left = std::min(changed.left, x);
+        changed.top = std::min(changed.top, y);
+        changed.right = std::max(changed.right, x + 1);
+        changed.bottom = std::max(changed.bottom, y + 1);
+        ++count;
+    }
+    if (!count) changed = {};
+    return {count, changed};
+}
+
 void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -629,9 +659,11 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     if (!near_title)
         for (int y = 0; y < article.pixels.height(); ++y) article.pixels.row(y)[4] = 0xff000000u | (0x31c5u * (y + 1));
     repaint(window);
-    point_at_article(window);
     const int strip_top = near_title ? edge_header + 2 : 214, strip_height = 84;
     const Rect selected{origin.x, origin.y + strip_top, origin.x + width, origin.y + strip_top + strip_height};
+    // The strip is only 84 physical pixels high. At 150% and 200% the
+    // toolbar below a near-title strip covers the article's center.
+    point_at_article(window, selected);
     Preferences prefs;
     prefs.language = top ? Language::Chinese : Language::English;
     LongShot shot(window, selected, prefs);
@@ -639,7 +671,7 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
     const auto prefix = top ? L"已滚动到顶部 · " : L"End of page · ";
     const auto reached = [&] { return status_starts_with(shot.window(), prefix); };
     if (mode == PageEnd::Continuous) {
-        for (int step : {100, 200, 300}) move_to(window, article, start + step);
+        for (int step : {100, 200, 300}) move_to(window, article, start + step, selected);
         require(article.position == article.scroll_end && !reached(), "the last moving sample alone cannot pad the page");
         user_wheel(false, 44);
         pump(80);
@@ -668,7 +700,7 @@ void run_page_end(HWND window, Article& article, Point origin, PageEnd mode) {
         const int edge = top ? 0 : article.scroll_end;
         const int sign = top ? -1 : 1;
         for (int step : {100, 200, 300}) {
-            move_to(window, article, start + sign * step);
+            move_to(window, article, start + sign * step, selected);
             if (near_title)
                 require(await([&] { return shot.viewport_position() == step; }, 1600),
                         "each unmarked line reaches the strip next to the title");
@@ -969,8 +1001,14 @@ void run_late_footer(HWND window, Article& article, Point corner, bool menus, Fo
     const auto result = pin(shot, article, selection);
     article.custom_frame = {};
     const auto expected = page.expected(undo_dismissal || closed ? 512 : 567, undo_dismissal);
-    require(result.bounds() == expected.bounds() && std::ranges::equal(result.pixels(), expected.pixels()),
-            "export the whole article with the visible footer exactly once");
+    if (result.bounds() != expected.bounds() || !std::ranges::equal(result.pixels(), expected.pixels())) {
+        const auto [count, changed] = pixel_difference(result, expected);
+        std::fprintf(stderr, "Late footer menus=%d undo=%d closed=%d output=%dx%d expected=%dx%d "
+                     "different=%d in [%d,%d,%d,%d]\n", menus, undo_dismissal, closed, result.width(),
+                     result.height(), expected.width(), expected.height(), count, changed.left, changed.top,
+                     changed.right, changed.bottom);
+        throw std::runtime_error("export the whole article with the visible footer exactly once");
+    }
     std::printf("Late footer %s %s: %d x %d, zero differing pixels\n", menus ? "with directories" : "alone",
                 undo_dismissal ? "restored" : closed ? "closed" : "dismissed", result.width(), result.height());
 }
@@ -1817,18 +1855,7 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
     }
     const auto expected = article.pixels.crop(span);
     if (actual.bounds() != expected.bounds() || !std::ranges::equal(actual.pixels(), expected.pixels())) {
-        const auto shared = intersect(actual.bounds(), expected.bounds());
-        Rect changed{shared.right, shared.bottom, 0, 0};
-        int count = 0;
-        for (int y = 0; y < shared.bottom; ++y) for (int x = 0; x < shared.right; ++x) {
-            if (actual.row(y)[x] == expected.row(y)[x]) continue;
-            changed.left = std::min(changed.left, x);
-            changed.top = std::min(changed.top, y);
-            changed.right = std::max(changed.right, x + 1);
-            changed.bottom = std::max(changed.bottom, y + 1);
-            ++count;
-        }
-        if (!count) changed = {};
+        const auto [count, changed] = pixel_difference(actual, expected);
         std::fprintf(stderr, "Wheel case %d %s: output %dx%d expected %dx%d, different %d in [%d,%d,%d,%d], "
                      "source %d/%d, partial %d, whole %d, reverse %d\n",
                      static_cast<int>(wheel), horizontal ? "horizontal" : "vertical", actual.width(), actual.height(),
@@ -1861,6 +1888,10 @@ int main(int argc, char** argv) {
     Article article;
     const int x = work.left + (work.width() - width) / 2, y = work.top + (work.height() - height) / 2;
     const bool direction = argc == 2 && std::string_view(argv[1]) == "--wheel-direction";
+    if (argc == 2 && (direction || std::string_view(argv[1]) == "--whole-edge" ||
+                      std::string_view(argv[1]) == "--footer" || std::string_view(argv[1]) == "--page-ends")) {
+        observe_scroll_sample = [](ScrollSampleEvent event) { samples[sample_sequence++ % samples.size()] = event; };
+    }
     const bool automatic = direction || (argc == 2 && std::string_view(argv[1]) == "--auto-scroll");
     const bool guidance = argc == 2 && std::string_view(argv[1]) == "--pause-guidance";
     const bool idle = argc == 2 && std::string_view(argv[1]) == "--idle-refresh";
@@ -2094,7 +2125,11 @@ int main(int argc, char** argv) {
             run_playback(window, article, {x, y}, {100, 0, 189, 220}, -65);
             run_history(window, article, {x, y});
         }
-    } catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); code = 1; }
+    } catch (const std::exception& error) {
+        show_last_samples();
+        std::fprintf(stderr, "%s\n", error.what());
+        code = 1;
+    }
     DestroyWindow(window);
     if (restore_cursor) SetCursorPos(cursor.x, cursor.y);
     return code;

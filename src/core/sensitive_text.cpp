@@ -495,8 +495,8 @@ std::vector<OcrTile> redaction_field_tiles(std::span<const OcrLine> lines, Rect 
 
     // Large tables keep a single bounded pass. On small forms, reuse the
     // budget of fields already covered end-to-end for a second text size.
-    const bool small = lines.size() <= 128;
-    const auto covered = small ? sensitive_text_boxes(lines, selection, stop) : std::vector<Rect>{};
+    const bool small_form = lines.size() <= 128;
+    const auto covered = small_form ? sensitive_text_boxes(lines, selection, stop) : std::vector<Rect>{};
     std::vector<OcrTile> result, alternatives;
     budget = 4 * 1024 * 1024;
     const auto schedule = [&](const OcrTile& tile) {
@@ -522,7 +522,7 @@ std::vector<OcrTile> redaction_field_tiles(std::span<const OcrLine> lines, Rect 
             };
             const auto primary = close_up(144);
             const auto alternate = close_up(72);
-            if (small && alternate.sample == primary.sample && alternate.raster != primary.raster)
+            if (small_form && alternate.sample == primary.sample && alternate.raster != primary.raster)
                 alternatives.push_back(alternate);
             field = primary;
         }

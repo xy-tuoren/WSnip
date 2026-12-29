@@ -352,10 +352,10 @@ void sensitive_regions() {
         candidates.push_back({{60, y - 2, 235, y + 17}, i ? L"192 . 0 . 212" : L"192.0.2.12"});
     }
     const OcrPixels pixels{form.width(), form.height(), form.pixels().data()};
-    const auto small = redaction_field_tiles(std::span(candidates).first(3), form.bounds(), 2600, pixels);
-    check(small.size() == 4 && small[0].sample.contains({62, 96}) && small[1].sample.contains({62, 154}) &&
-          small[0].sample == small[2].sample && small[1].sample == small[3].sample &&
-          small[0].raster.y > small[2].raster.y,
+    const auto field_plan = redaction_field_tiles(std::span(candidates).first(3), form.bounds(), 2600, pixels);
+    check(field_plan.size() == 4 && field_plan[0].sample.contains({62, 96}) && field_plan[1].sample.contains({62, 154}) &&
+          field_plan[0].sample == field_plan[2].sample && field_plan[1].sample == field_plan[3].sample &&
+          field_plan[0].raster.y > field_plan[2].raster.y,
           "Skip a fully covered field and read distinct candidates before trying a different scale");
     const auto dense = redaction_field_tiles(candidates, form.bounds(), 2600, pixels);
     int raster_area = 0;

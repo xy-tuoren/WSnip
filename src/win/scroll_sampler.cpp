@@ -385,6 +385,10 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         const auto previous_size = stitch.output_size();
         const auto previous_fragments = stitch.fragment_revision();
         const int previous_position = stitch.position();
+#ifdef WSNIP_TEST_SCROLL_SAMPLES
+        const auto pending_before = stitch.edge_push_pending();
+        const int wheel_units = push ? push->units : 0;
+#endif
         if (sample == FrameState::Changed) {
             if (wait_for_scroll && (active || undo_frame.empty())) {
                 auto view = frame.crop(selected);
@@ -464,6 +468,13 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         }
         preview_dirty |= stitch.reached_edge() != previously_reached || previous_size != stitch.output_size() ||
                          previous_fragments != stitch.fragment_revision();
+#ifdef WSNIP_TEST_SCROLL_SAMPLES
+        if (observe_scroll_sample && (sample != FrameState::Unchanged || wheel || finishing ||
+                                     pending_before != stitch.edge_push_pending()))
+            observe_scroll_sample({before_capture, step, stitch.position(), stitch.content_length(), wheel_units,
+                                   pending_before, stitch.edge_push_pending(), stitch.edge_return_pending(),
+                                   finishing, sample == FrameState::Unavailable});
+#endif
         if (finishing && !qualifying_push()) {
             ScrollUpdate result;
             result.finished = true;

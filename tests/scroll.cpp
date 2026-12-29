@@ -1162,6 +1162,12 @@ void revisit_with_side_panels() {
 void long_shot_layout() {
     for (int dpi : {96, 144, 192}) {
         const Rect monitor{-1920, -130, 0, 930};
+        const Rect article{-1120, 120, -800, 680};
+        const Rect near_title{article.left, article.top + 72, article.right, article.top + 156};
+        const auto panels = win::layout_long_shot(near_title, monitor, dpi, false);
+        const auto cursor = handle_point(near_title, Handle::None);
+        require(article.contains(cursor) && !panels.controls.contains(cursor) && !panels.preview.contains(cursor),
+                "keep the manual wheel target inside a shallow near-title selection at every DPI");
         for (auto area : {Rect{-1630, 60, -580, 620}, Rect{-1920, 5, -980, 930}, Rect{-850, -130, 0, 830}}) {
             for (bool sideways : {false, true}) {
                 const auto ui = win::layout_long_shot(area, monitor, dpi, sideways);

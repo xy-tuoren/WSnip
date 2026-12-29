@@ -17,6 +17,14 @@ inline constexpr UINT scroll_sample_ready = WM_APP + 21;
 #ifdef WSNIP_TEST_SCROLL_SAMPLES
 // Simulates a temporary readback outage in the foreground fixture only.
 inline std::atomic<bool> interrupt_scroll_samples{};
+// The synthetic foreground fixture reports a short state history only on failure.
+struct ScrollSampleEvent {
+    ULONGLONG time;
+    ScrollStep step;
+    int position, length, units;
+    bool pending_before, pending_after, returning, finishing, unavailable;
+};
+inline void (*observe_scroll_sample)(ScrollSampleEvent){};
 #endif
 
 struct ScrollUpdate {
