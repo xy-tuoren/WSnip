@@ -466,6 +466,22 @@ void footer_during_manual_repaint() {
     const auto expected = page.expected(last, false);
     check(std::ranges::equal(stitch.finish().pixels(), expected.pixels()),
           "the restored footer area contains all of the last paragraph");
+
+    // A shallow selection relies on rows outside the crop both to
+    // align the next step and to supply the final rows on export.
+    const Rect strip{0, 214, page.w, 298};
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        const auto orient = [axis](Image im) { return axis == ScrollAxis::Horizontal ? transpose(im) : std::move(im); };
+        const auto selected = scroll_axes(strip, axis);
+        ScrollStitcher narrow(axis);
+        auto start = view(0);
+        auto changed = view(96);
+        std::copy_n(start.row(398), page.w * (page.h - 398), changed.row(398));
+        narrow.ingest_capture(orient(start), selected);
+        check(!narrow.needs_border_resample(orient(start), selected, true) &&
+              narrow.needs_border_resample(orient(changed), selected, true),
+              "reread the first changed narrow selection before using its still-repainting margins");
+    }
 }
 
 void scan_during_rebound() {
@@ -494,6 +510,25 @@ void scan_during_rebound() {
             check(stitch.uncertain_edge_frame(tile, box), "do not stitch a stale tile straight into the article");
             stitch.cancel_edge_push();
             check(!stitch.uncertain_edge_frame(tile, box), "release the extra check on cancellation");
+        }
+        for (bool peak : {true, false}) {
+            ScrollStitcher stitch(axis);
+            const auto feed = [&](int pos) { stitch.observe_capture(view(pos), box, true); };
+            for (int pos : {0, 96, page.before, page.first, 408, 512}) feed(pos);
+            check(stitch.begin_edge_push(ScrollEdge::End), "mark the last aligned page before a repaint");
+            if (peak) { feed(520); feed(532); feed(544); }
+            const auto before = stitch.position();
+            auto blank = Image(box.width(), box.height(), 0xff737373);
+            check(stitch.observe_capture(std::move(blank), box, true) == ScrollStep::LostOverlap &&
+                  stitch.position() == before && stitch.edge_push_pending() && !stitch.reached_edge(),
+                  "one unreadable refresh keeps a pending mark without confirming any page");
+            if (!peak) { feed(532); feed(544); }
+            feed(538);
+            feed(516);
+            feed(512);
+            check(stitch.check_edge_push() == Check::Waiting && stitch.check_edge_push() == Check::Reached &&
+                  std::ranges::equal(stitch.finish().pixels(), orient(page.expected(512, true)).pixels()),
+                  "the verified return after a lost frame removes every overscroll row");
         }
         for (bool peak : {true, false}) {
             ScrollStitcher stitch(axis);

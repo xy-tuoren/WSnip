@@ -20,7 +20,8 @@ void TranslateWindow::install_tooltips() {
     // Query captions on demand, so that "Stop reading" and translated task names stay current.
     for (auto control : {settings_, history_button_, dark_appearance_, pin_.control(), dictionary_menu_, swap_languages_,
                          read_source_, read_result_, read_word_, hide_definition_, clear_, close_, paste_, split_names_, status_,
-                         original_label_, definition_label_, pronunciation_}) {
+                         original_label_, definition_label_, pronunciation_, from_, to_, services_,
+                         result_services_, comparison_services_}) {
         if (!control) continue;
         TOOLINFOW info{};
         info.cbSize = sizeof(info);
@@ -83,9 +84,29 @@ int TranslateWindow::layout_languages(int width, int top, int edge, int height, 
     const int full = width - 2 * outer;
     const int swap = compact && !named ? u(26) : u(114);
     const int selector_space = full - swap - 3 * gap;
-    const int group = !inline_service ? (full - swap - 2 * gap) / 2
-                    : compact ? std::min(u(prefs_.chinese() ? 102 : 131), (selector_space - u(118)) / 2)
-                              : selector_space / 3;
+    int group = !inline_service ? (full - swap - 2 * gap) / 2
+              : compact ? std::min(u(prefs_.chinese() ? 102 : 131), (selector_space - u(118)) / 2)
+                        : selector_space / 3;
+    if (inline_service && service_row_) {
+        // Share spare width with the current service before eliding its name.
+        // Keep the language controls balanced and reserve the painted chevron.
+        const auto width_needed = [&](HWND control) {
+            const auto dc = GetDC(control);
+            if (!dc) return 0;
+            const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0)));
+            wchar_t caption[256]{};
+            const int count = GetWindowTextW(control, caption, static_cast<int>(std::size(caption)));
+            SIZE extent{};
+            GetTextExtentPoint32W(dc, caption, count, &extent);
+            if (old) SelectObject(dc, old);
+            ReleaseDC(control, dc);
+            return static_cast<int>(extent.cx) + u(9) + u(24) + u(2);
+        };
+        const int language_min = std::min(std::max(width_needed(from_), width_needed(to_)),
+                                          (selector_space - u(118)) / 2);
+        const int service = std::max(u(118), width_needed(services_));
+        group = std::max(language_min, std::min(group, (selector_space - service) / 2));
+    }
     const bool labels = named || (!compact && !inline_service);
     const bool above = labels && width < u(755);
     const int indent = labels && !above ? u(106) : 0;

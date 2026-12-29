@@ -156,6 +156,10 @@ bool ScrollStitcher::edge_return_pending() const {
 
 ScrollStitcher::EdgeCheck ScrollStitcher::check_edge_push() {
     if (!edge_push_) return EdgeCheck::Stale;
+    if (!edge_aligned_) {
+        cancel_edge_push();
+        return EdgeCheck::Stale;
+    }
     auto& push = *edge_push_;
     const auto edge = push.start.edge;
     const bool start = edge == ScrollEdge::Start;

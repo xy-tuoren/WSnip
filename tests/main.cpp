@@ -220,6 +220,19 @@ void sensitive_regions() {
     };
     check(sensitive_text_boxes(split_fields, region).size() == split_fields.size(),
           "Recover a segmented key, phone punctuation and four printed groups of card digits");
+    const std::array distorted_keys{
+        OcrLine{{42, 22, 427, 46}, L"ghp — 01234 SAMPLE WORD 98765"},
+        OcrLine{{42, 85, 427, 109}, L"ghr_01234 sam口le wo口d 98765"},
+        OcrLine{{42, 145, 427, 168}, L"sk-test-ABCD 1234 口 xyZ 56"},
+    };
+    check(sensitive_text_boxes(distorted_keys, region).size() == distorted_keys.size(),
+          "Recover isolated long mixed keys with a misread separator or glyph");
+    const std::array plain_titles{
+        OcrLine{{42, 22, 427, 46}, L"ghp-2026-12-30-documentation"},
+        OcrLine{{42, 85, 427, 109}, L"ghp: 0123456789 document"},
+        OcrLine{{42, 145, 427, 168}, L"ghp-abcde public release"},
+    };
+    check(sensitive_text_boxes(plain_titles, region).empty(), "Keep dated titles and short keys out of the masks");
     const std::array numeric_confusions{
         OcrLine{{43, 35, 295, 53}, L"52I4 - l1O2 - 5029 - 4I86"},
         OcrLine{{43, 84, 311, 108}, L"11O101199OO1O1001X"},
@@ -279,8 +292,9 @@ void sensitive_regions() {
     };
     check(sensitive_text_boxes(public_numbers, region).empty(),
           "Keep local addresses, comma lists, dates and invalid addresses out of the masks");
-    const auto number_from_pixels = [&](std::wstring text, std::wstring_view visible, bool dark,
-                                        bool faint_dots = false, bool touching = false, std::wstring detail = {}) {
+    const auto field_from_pixels = [&](std::wstring text, std::wstring_view visible, bool dark,
+                                       bool faint_dots = false, bool touching = false, std::wstring detail = {},
+                                       bool cropped = false) {
         const uint32_t paper = dark ? 0xff101010 : 0xfffafafa;
         const uint32_t color = dark ? 0xfffafafa : 0xff101010;
         const uint32_t faint = dark ? 0xff606060 : 0xffaaaaaa;
@@ -289,33 +303,59 @@ void sensitive_regions() {
         int x = 73;
         for (const auto c : visible) {
             const bool dot = c == L'.';
-            for (int y = dot ? 58 : 44; y < 61; ++y)
+            for (int y = dot ? 58 : 44; y < 61; ++y) {
                 std::fill_n(source.row(y) + x, dot ? 3 : 7, dot && faint_dots ? faint : color);
+                if ((c == L'ø' || c == L'8') && y > 45 && y < 59) {
+                    std::fill_n(source.row(y) + x + 1, 5, paper);
+                    if (y == 52) std::fill_n(source.row(y) + x + (c == L'ø' ? 3 : 1), c == L'ø' ? 1 : 5, color);
+                }
+            }
             if (!dot && touching) std::fill_n(source.row(57) + x + 7, 3, fringe);
             x += dot ? 6 : 10;
         }
         std::vector<OcrLine> reads{{{75, 46, x - 6, 63}, std::move(text)}};
         if (!detail.empty()) reads.push_back({{74, 45, x - 5, 63}, std::move(detail)});
-        return sensitive_text_boxes(reads, region, {},
+        auto selection = region;
+        if (cropped) selection.bottom = 61;
+        return sensitive_text_boxes(reads, selection, {},
                                     {source.width(), source.height(), source.pixels().data()});
     };
     for (const auto dark : {true, false}) {
-        const auto restored = number_from_pixels(L"10 . 23 . 30142", L"10.23.30.142", dark);
+        const auto email = field_from_pixels(L"team@samplenet", L"team@sample.net", dark);
+        check(email.size() == 1 && email.front().contains({73, 44}) && email.front().contains({214, 60}) &&
+              field_from_pixels(L"team@samplenet", L"team@sample.net", dark, true).size() == 1,
+              "Verify an omitted email dot against both light and dark source pixels");
+        check(field_from_pixels(L"team@samplenet", L"team@samplenet", dark).empty() &&
+              field_from_pixels(L"dev.team@server", L"dev.team@server", dark).empty() &&
+              field_from_pixels(L"dev@work, here", L"dev@work.here", dark).empty() &&
+              field_from_pixels(L"team@sample1", L"team@sample.1", dark).empty(),
+              "Require a visible domain dot with a close alphabetic suffix and reject comma-separated prose");
+        check(field_from_pixels(L"192 . 02 . 8", L"192.0.2.8", dark).size() == 1 &&
+              field_from_pixels(L"12 . 70 . 01", L"12.70.0.1", dark).size() == 1 &&
+              field_from_pixels(L"192028", L"192.0.2.8", dark).empty(),
+              "Recover a short address only with all digits and some punctuation in the reading");
+        check(field_from_pixels(L"127.9.9.1", L"127.ø.ø.1", dark).empty() &&
+              field_from_pixels(L"127.9.9.1", L"127.ø.ø.1", dark, false, false, {}, true).size() == 1 &&
+              field_from_pixels(L"127.9.9.1", L"127.8.8.1", dark).size() == 1 &&
+              field_from_pixels(L"127.9.9.1", L"127.ø.8.1", dark).size() == 1 &&
+              field_from_pixels(L"192.9.9.1", L"192.ø.ø.1", dark).size() == 1,
+              "Require two visibly dotted zeroes at the localhost field before overriding an OCR guess");
+        const auto restored = field_from_pixels(L"10 . 23 . 30142", L"10.23.30.142", dark);
         check(restored.size() == 1 && restored[0].contains({73, 44}) && restored[0].contains({177, 60}),
               "Verify a lost address separator against the original light or dark image");
-        check(number_from_pixels(L"10 . 23 . 30142", L"10.23.30.142", dark, true).size() == 1 &&
-              number_from_pixels(L"10 . 23 . 30142", L"10.23.30.142", dark, false, true).size() == 1 &&
-              number_from_pixels(L"2B3 . 0 113 157", L"203.0.113.157", dark).size() == 1,
+        check(field_from_pixels(L"10 . 23 . 30142", L"10.23.30.142", dark, true).size() == 1 &&
+              field_from_pixels(L"10 . 23 . 30142", L"10.23.30.142", dark, false, true).size() == 1 &&
+              field_from_pixels(L"2B3 . 0 113 157", L"203.0.113.157", dark).size() == 1,
               "Recover faint periods and separate anti-aliased digits before checking address groups");
-        check(number_from_pixels(L"10 . 23 . 30142", L"10.23.30142", dark).empty() &&
-              number_from_pixels(L"10 . 23 . 30142", L"10.23.30142", dark, true, true).empty() &&
-              number_from_pixels(L"312 . 5 . 51204", L"312.5.5.1204", dark, true).empty() &&
-              number_from_pixels(L"134 O9 O07.53", L"134.09.007.53", dark).empty() &&
-              number_from_pixels(L"134 B9 Q07.53", L"134.09.007.53", dark, false, false, L"134.09.007,53").empty() &&
-              number_from_pixels(L"99O.512 . 50 12", L"990.512.50.12", dark).empty() &&
-              number_from_pixels(L"99O . 23 . 30142", L"990.23.30.142", dark).empty() &&
-              number_from_pixels(L"512 . 512 . 512512", L"512.512.512.512", dark).empty() &&
-              number_from_pixels(L"127 . 0 . 01", L"127.0.0.1", dark).empty(),
+        check(field_from_pixels(L"10 . 23 . 30142", L"10.23.30142", dark).empty() &&
+              field_from_pixels(L"10 . 23 . 30142", L"10.23.30142", dark, true, true).empty() &&
+              field_from_pixels(L"312 . 5 . 51204", L"312.5.5.1204", dark, true).empty() &&
+              field_from_pixels(L"134 O9 O07.53", L"134.09.007.53", dark).empty() &&
+              field_from_pixels(L"134 B9 Q07.53", L"134.09.007.53", dark, false, false, L"134.09.007,53").empty() &&
+              field_from_pixels(L"99O.512 . 50 12", L"990.512.50.12", dark).empty() &&
+              field_from_pixels(L"99O . 23 . 30142", L"990.23.30.142", dark).empty() &&
+              field_from_pixels(L"512 . 512 . 512512", L"512.512.512.512", dark).empty() &&
+              field_from_pixels(L"127 . 0 . 01", L"127.0.0.1", dark).empty(),
               "Do not infer an address with missing dots, out-of-range groups or a loopback number");
     }
     const std::array neighbors{

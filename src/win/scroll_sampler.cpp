@@ -221,8 +221,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         // A capture warning does not invalidate the last aligned viewport.
         // Keep its mark across failed reads. Confirmation below still needs
         // a successful forced read and the original export deadline applies.
-        if (wait_for_scroll) { cancel_push(); return; }
         manual_refresh_until = wheel->last + edge_settle_ms;
+        if (wait_for_scroll) { cancel_push(); return; }
         if (!push || push->visual || push->edge != wheel->edge || wheel->restarted || wheel->first - push->last >= edge_burst_ms) {
             if (stitch.begin_edge_push(wheel->edge)) {
                 push = EdgePush{wheel->edge, wheel->last + edge_settle_ms, wheel->last, wheel->units};
@@ -358,8 +358,14 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         drain_wheel();
         const bool active = active_at_start || activity_.active() || push || verify_export_edge || retry;
         if (manual_refresh_until && before_capture >= *manual_refresh_until) manual_refresh_until.reset();
-        if (sample == FrameState::Changed && has_frame && !wait_for_scroll && active &&
-            stitch.needs_border_resample(frame, selected, manual_refresh_until.has_value())) {
+        // After undo the screen is still showing the discarded viewport.
+        // Compare against that image until the target actually scrolls, so
+        // an unchanged read cannot consume the first refresh of the gesture.
+        const auto needs_resample = [&] {
+            if (!wait_for_scroll) return stitch.needs_border_resample(frame, selected, manual_refresh_until.has_value());
+            return manual_refresh_until && !undo_frame.empty() && selected == frame.bounds() && !same_frame(frame, undo_frame);
+        };
+        if (sample == FrameState::Changed && has_frame && active && needs_resample()) {
             // Both DXGI and a GDI fallback can see the outline and
             // the article in different compositions. A forced read
             // can also switch backends while a repaint is pending.
@@ -392,6 +398,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         const auto previous_size = stitch.output_size();
         const auto previous_fragments = stitch.fragment_revision();
         const int previous_position = stitch.position();
+        const bool was_lost = step == ScrollStep::LostOverlap;
         if (sample == FrameState::Changed && active && !wait_for_scroll && stitch.uncertain_edge_frame(frame, selected)) {
             // A partly drawn view can invalidate the mark before the
             // article has even started to return. A real sticky panel
@@ -457,6 +464,19 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             else push->after_movement.reset();
         }
         if (push && !stitch.edge_push_pending() && !(push->after_movement && stitch.edge_mark(push->edge))) push.reset();
+        if (!failures && step == ScrollStep::LostOverlap && qualifying_push() && stitch.edge_push_pending()) {
+            // One mixed or blank read must not end the gesture at the
+            // stretched position. Wait only for a short forced reread,
+            // within the original export and wheel deadlines.
+            const auto now = GetTickCount64();
+            const auto until = was_lost && retry ? *retry : now + edge_recheck_ms;
+            if (now < until && (!export_deadline || now < *export_deadline)) {
+                pending_repaint = until;
+                next_sample = Clock::now() + 16ms;
+                continue;
+            }
+            cancel_push();
+        }
         if (!failures && (!export_now || verify_export_edge)) {
             if (auto_request && stitch.position() == auto_request->position) {
                 if (const auto mark = stitch.edge_mark(auto_request->edge)) stitch.confirm_edge(*mark);

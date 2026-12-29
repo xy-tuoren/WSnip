@@ -38,7 +38,7 @@ constexpr UINT_PTR rebound_timer = 1;
 constexpr std::array rebound_offsets{8, 20, 32, 26, 14, 4, 0};
 
 // One sampler runs at a time. LongShot joins it before the failure handler runs.
-std::array<ScrollSampleEvent, 24> samples;
+std::array<ScrollSampleEvent, 64> samples;
 std::size_t sample_sequence{};
 
 void show_last_samples() {
@@ -1013,7 +1013,7 @@ void run_late_footer(HWND window, Article& article, Point corner, bool menus, Fo
                 undo_dismissal ? "restored" : closed ? "closed" : "dismissed", result.width(), result.height());
 }
 
-enum class EdgeGesture { Fresh, Continuous, Repeated, Paused, Interrupted };
+enum class EdgeGesture { Fresh, Continuous, Repeated, Paused, Interrupted, BlankStart, BlankPeak };
 
 void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, bool early, bool split = false,
                        EdgeGesture gesture = EdgeGesture::Fresh) {
@@ -1030,8 +1030,16 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     } else if (gesture == EdgeGesture::Paused) {
         article.repeat_frame = 2;
         article.repeat_ticks = 4;
+    } else if (gesture == EdgeGesture::BlankStart || gesture == EdgeGesture::BlankPeak) {
+        article.repeat_frame = gesture == EdgeGesture::BlankStart ? 1 : 3;
+        article.repeat_ticks = 1;
     }
     article.custom_frame = [&](int pos) {
+        // The desktop read succeeds, but the target has cleared its surface
+        // before painting the next viewport. Cover both sides of the peak.
+        if ((gesture == EdgeGesture::BlankStart && pos == end + 8) ||
+            (gesture == EdgeGesture::BlankPeak && pos == end + 32))
+            return Image(width, height, 0xff737373);
         auto current = page.frame(pos, pos >= page.first);
         if (split && pos == (early ? 520 : 544)) {
             const auto next = page.frame(early ? 532 : 538, true);
@@ -1099,6 +1107,8 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     const auto kind = split ? "split scan " : gesture == EdgeGesture::Continuous ? "continuous " :
                       gesture == EdgeGesture::Repeated ? "repeated " :
                       gesture == EdgeGesture::Paused ? "paused " :
+                      gesture == EdgeGesture::BlankStart ? "blank start " :
+                      gesture == EdgeGesture::BlankPeak ? "blank peak " :
                       gesture == EdgeGesture::Interrupted ? "interrupted " : "";
     std::printf("Whole rebound %s%s %s: %d x %d, zero differing pixels\n", kind, menus ? "with directories" : "alone",
                 early ? "early export" : "settled", result.width(), result.height());
@@ -1384,8 +1394,12 @@ void run_directory_steps(HWND window, Article& article, Point corner, const Page
     const auto actual = pin(shot, article, selected);
     const auto expected = page.expected(0, page.end);
     require(actual.bounds() == expected.bounds(), "the pinned result spans the entire document");
-    require(std::equal(expected.pixels().begin(), expected.pixels().end(), actual.pixels().begin()),
-            "the pinned result contains every expected article and directory pixel");
+    const auto [count, bounds] = pixel_difference(actual, expected);
+    if (count) {
+        std::fprintf(stderr, "%s: %d differing pixels in [%d,%d,%d,%d)\n",
+                     label, count, bounds.left, bounds.top, bounds.right, bounds.bottom);
+        throw std::runtime_error("the pinned result contains every expected article and directory pixel");
+    }
     std::printf("%s: %d x %d pin, zero differing pixels\n", label, actual.width(), actual.height());
 }
 
@@ -1889,6 +1903,7 @@ int main(int argc, char** argv) {
     const int x = work.left + (work.width() - width) / 2, y = work.top + (work.height() - height) / 2;
     const bool direction = argc == 2 && std::string_view(argv[1]) == "--wheel-direction";
     if (argc == 2 && (direction || std::string_view(argv[1]) == "--whole-edge" ||
+                      std::string_view(argv[1]) == "--patterned-window" || std::string_view(argv[1]) == "--short-repaint" ||
                       std::string_view(argv[1]) == "--footer" || std::string_view(argv[1]) == "--page-ends")) {
         observe_scroll_sample = [](ScrollSampleEvent event) { samples[sample_sequence++ % samples.size()] = event; };
     }
@@ -2077,6 +2092,8 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--short-repaint") {
             for (bool on_last : {false, true}) run_short_repaint(window, article, {x, y}, on_last);
             for (bool early : {false, true}) run_whole_rebound(window, article, {x, y}, false, early, true);
+            for (auto gesture : {EdgeGesture::BlankStart, EdgeGesture::BlankPeak})
+                run_whole_rebound(window, article, {x, y}, false, true, false, gesture);
         } else if (argc == 2 && std::string_view(argv[1]) == "--page-ends") {
             for (const auto mode : {PageEnd::Top, PageEnd::Bottom, PageEnd::EarlyExport, PageEnd::Automatic, PageEnd::Inverted,
                                     PageEnd::Rebound, PageEnd::EarlyRebound, PageEnd::Continuous, PageEnd::DelayedRebound,

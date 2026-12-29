@@ -408,7 +408,11 @@ void ScrollStitcher::note_edge_alignment(ScrollStep step) {
     if (!aligned) {
         scrollbar_edge_.reset();
         initial_edge_.reset();
-        cancel_edge_push();
+        // A read during a whole-window repaint can be unplaceable even
+        // though the next frame returns to the original edge. Preserve
+        // only the manual mark, never treat this frame as aligned.
+        if (step != ScrollStep::LostOverlap || !whole_view_ || !lost_ || fragment_ ||
+            !edge_push_ || edge_push_->visual) cancel_edge_push();
     }
     edge_aligned_ = aligned;
 }

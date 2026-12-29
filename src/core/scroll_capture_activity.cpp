@@ -582,6 +582,11 @@ bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected, bo
         return false;
 
     const auto& prior = *source;
+    // When the crop uses less than half the viewport, the unseen rows
+    // can contribute more to the final page than the selection itself.
+    // Verify those margins on the first changed view of a manual gesture.
+    if (first_after_wheel && context_ && box.height() < prior.height() / 2 &&
+        !matches(prior, frame, selected, {}, horizontal)) return true;
     if (!horizontal && context_ && !undo_context_ && delayed_scan(*context_, nullptr, frame, true)) return true;
     const int w = box.width(), h = box.height();
     const auto pixel = [&](int x, int y) {

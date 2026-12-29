@@ -2,6 +2,7 @@
 #include "win/selection_view.hpp"
 
 #include <algorithm>
+#include <commctrl.h>
 #include <oleacc.h>
 #include <stdexcept>
 
@@ -52,6 +53,35 @@ void check_task_hint(HWND panel, HWND hint) {
     const auto box = frame(panel, hint);
     check(length && measured && extent.cx <= box.width() && extent.cy <= box.height(),
           "Keep the task guidance readable next to or above the footer actions");
+}
+
+void check_selection(HWND panel, HWND combo, int dpi) {
+    wchar_t text[128]{};
+    const int length = GetWindowTextW(combo, text, static_cast<int>(std::size(text)));
+    const auto dc = GetDC(combo);
+    const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(combo, WM_GETFONT, 0, 0)));
+    SIZE size{};
+    const bool measured = GetTextExtentPoint32W(dc, text, length, &size);
+    SelectObject(dc, old);
+    ReleaseDC(combo, dc);
+    check(length && measured && frame(panel, combo).width() >= size.cx + dip(9, dpi) + dip(24, dpi),
+          "Keep the selected language and default service readable beside the chevron");
+}
+
+void check_picker_tip(HWND panel, HWND combo) {
+    HWND tips{};
+    while ((tips = FindWindowExW(nullptr, tips, TOOLTIPS_CLASSW, nullptr)) && GetWindow(tips, GW_OWNER) != panel) {}
+    check(tips != nullptr, "Find the translation panel's tooltip window");
+    wchar_t current[256]{}, label[256]{};
+    TOOLINFOW tool{};
+    tool.cbSize = sizeof(tool);
+    tool.hwnd = panel;
+    tool.uId = reinterpret_cast<UINT_PTR>(combo);
+    tool.uFlags = TTF_IDISHWND;
+    tool.lpszText = label;
+    SendMessageW(tips, TTM_GETTEXTW, std::size(label), reinterpret_cast<LPARAM>(&tool));
+    check(GetWindowTextW(combo, current, static_cast<int>(std::size(current))) &&
+          std::wstring_view(label) == current, "Show the complete current picker value on hover");
 }
 
 void check_controls(HWND panel, int dpi) {
@@ -179,6 +209,9 @@ void translation_window_layout_tests(HWND owner) {
         const wchar_t* tasks[]{prefs.label(L"润色", L"Polish"), prefs.label(L"纠错", L"Correct"), prefs.label(L"解释", L"Explain")};
         for (int mode = 0; mode < 5; ++mode) {
             if (mode == 1) {
+                auto& first = prefs.translation_profiles.entries.front();
+                first.name = prefs.label(L"本地示例", L"Local sample");
+                first.connection = {true, L"http://127.0.0.1:1/v1/chat/completions", L"fixture"};
                 prefs.translation_profiles.entries.push_back({L"Second", {}});
                 window.reload_services();
             }
@@ -203,7 +236,14 @@ void translation_window_layout_tests(HWND owner) {
                         const auto left = frame(panel, from), right = frame(panel, to), picker = frame(panel, services);
                         check(left.top == right.top && right.top == picker.top && right.right < picker.left &&
                               picker.width() >= dip(116, dpi), "Fit the three selectors in one row without clipping the service");
+                        for (auto combo : {from, to, services}) check_selection(panel, combo, dpi);
                         if (width == 865) {
+                            if (dpi == 96) {
+                                for (auto combo : {from, to, services}) check_picker_tip(panel, combo);
+                                SendMessageW(services, CB_SETCURSEL, 1, 0);
+                                check_picker_tip(panel, services);
+                                SendMessageW(services, CB_SETCURSEL, 0, 0);
+                            }
                             check_control_name(from, prefs.label(L"源语言", L"Source language"));
                             check_control_name(to, prefs.label(L"译文语言", L"Target language"));
                             check_control_name(services, prefs.label(L"翻译服务", L"Translation service"));

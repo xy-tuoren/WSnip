@@ -718,6 +718,11 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         const auto id = LOWORD(wp), event = HIWORD(wp);
         if (page_extent_ && (event == EN_SETFOCUS || event == CBN_SETFOCUS || event == BN_SETFOCUS) &&
             reinterpret_cast<HWND>(lp) == GetFocus()) reveal_focus();
+        if (id == SourceLanguage || id == TargetLanguage || id == ServicePicker) {
+            const auto picker = id == SourceLanguage ? from_ : id == TargetLanguage ? to_ : services_;
+            if (event == CBN_CLOSEUP || (event == CBN_SELCHANGE && !SendMessageW(picker, CB_GETDROPPEDSTATE, 0, 0)))
+                layout();
+        }
         if (event == EN_CHANGE && reinterpret_cast<HWND>(lp) == source_ && job_ == Job::Idle && !writing_source_) {
             reset_selection_prompt();
             source_before_merge_.reset();
