@@ -380,8 +380,8 @@ void sensitive_regions() {
                                     {source.width(), source.height(), source.pixels().data()});
     };
     for (const auto dark : {true, false}) {
-        const auto recovered = field_from_pixels(L"team.sample.net", L"team＠sample.net", dark);
-        check(recovered.size() == 1 && recovered[0].contains({73, 44}) && recovered[0].contains({223, 60}),
+        const auto recovered_mail = field_from_pixels(L"team.sample.net", L"team＠sample.net", dark);
+        check(recovered_mail.size() == 1 && recovered_mail[0].contains({73, 44}) && recovered_mail[0].contains({223, 60}),
               "Recover an at sign misread as punctuation when the original glyph and suffix agree");
         check(field_from_pixels(L"team.sample.net", L"team○sample.net", dark).empty() &&
               field_from_pixels(L"team.sample.net", L"team.sample.net", dark).empty() &&

@@ -554,6 +554,15 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
                 travel = scroll_detail::fixed_panel_travel(reference, incoming, *insets);
         }
     }
+    // A torn read can lose the crop even though the last aligned window
+    // still proves the fixed pane. Check both stationary sides and the
+    // exposed article again. Use this travel to retain the recovered
+    // body for subsequent wheel steps.
+    if (can_measure && can_recover && !continued && !travel && lost_ && !context_->edge_body.empty()) {
+        const auto sides = panels_.insets(width_, position_, position_ + height_);
+        if ((sides.left || sides.right) && panels_.context_insets(context_->image, selected, position_))
+            travel = panels_.beside_fixed_pane(*context_, incoming, sides);
+    }
     const bool at_edge = position_ == span_.first || position_ == span_.last;
     const bool may_stick = at_edge && can_measure && !continued && !fragment_;
     if (may_stick && !travel) travel = join_sticky_context(incoming);
@@ -591,7 +600,14 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
     // available for edge completion. Scan them only once per sample.
     const auto unchanged_band = [&](Rect extent) {
         auto rows = selected;
-        const auto unchanged = [&](int y) { return std::equal(capture.row(y), capture.row(y) + width_, context_->image.row(y)); };
+        // A wider paragraph can repaint the gutter on its own. Trim
+        // only where the previously moving body itself has changed.
+        const auto pane = context_->edge_body;
+        const auto unchanged = [&](int y) {
+            const bool body = pane.top <= y && y < pane.bottom;
+            const int left = body ? pane.left : 0, right = body ? pane.right : width_;
+            return std::equal(capture.row(y) + left, capture.row(y) + right, context_->image.row(y) + left);
+        };
         while (rows.top > extent.top && unchanged(rows.top - 1)) --rows.top;
         while (rows.bottom < extent.bottom && unchanged(rows.bottom)) ++rows.bottom;
         return rows;

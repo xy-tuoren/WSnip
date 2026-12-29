@@ -417,7 +417,8 @@ bool ScrollStitcher::retain_sidebar_fling(Image* capture, Rect alignment) {
         sidebar_fling_.emplace(SidebarFling{*motion, alignment, {}, {}});
     }
     // A whole-view capture is already in lost_. Never duplicate it.
-    if (capture) sidebar_fling_->previous = std::move(*capture);
+    // A split repaint cannot replace the last verified article/menu pair.
+    if (capture && sidebar_fling_->previous.empty()) sidebar_fling_->previous = std::move(*capture);
     return true;
 }
 
@@ -438,21 +439,27 @@ std::optional<scroll_detail::ContextTravel> ScrollStitcher::join_sidebar_fling(c
     if (std::equal(prior.row(0), prior.row(0) + count, next.row(0))) return {};
     const auto& start = saved.first;
     const auto movement = scroll_detail::sidebar_motion(prior, next, area, &start);
+    // The cropped path retains an independent verified view. An incomplete
+    // read can be ignored until a new displacement proves both regions.
+    // Whole-window capture instead reuses lost_, which the next read replaces.
+    if (!movement && !whole_view_) return {};
     if (!movement || movement->article >= start.article) return discard();
     const int bottom = start.bottom, top = start.top;
     if (saved.gap.empty()) {
         // The menu must have retreated while the article kept advancing.
         // Reconcile its net travel directly against the original labels.
         const int shift = start.menu + movement->menu;
-        if (movement->menu >= 0 || shift <= 0) return discard();
+        if (movement->menu >= 0) return whole_view_ ? discard() : std::nullopt;
+        if (shift <= 0) return discard();
         const auto paper = scroll_detail::sidebar_origin(initial, next, start, shift);
-        if (!paper) return discard();
+        if (!paper) return whole_view_ ? discard() : std::nullopt;
         const int from = bottom - start.article, end = movement->article + top;
         if (from >= end || next.source.pixels().size() + static_cast<size_t>(width_) * (end - from) > sidebar_budget)
             return discard();
         // Only these rows occur in neither of the other unobscured
         // views. The previous capture is released after this step.
         saved.gap = prior.crop({0, from, width_, end});
+        saved.previous = {};
         saved.distance = start.article + movement->article;
         saved.shift = shift;
         saved.paper = *paper;

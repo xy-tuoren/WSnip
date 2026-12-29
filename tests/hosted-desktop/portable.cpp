@@ -3,8 +3,10 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include "environment.hpp"
+#include "../../src/win/messages.hpp"
 #include "../../src/win/settings_control_ids.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <iterator>
@@ -243,17 +245,28 @@ bool clipboard_matches(DWORD previous, int expected_width = width, int expected_
 void check_rectangle(const std::vector<DWORD>& clean, const std::vector<DWORD>& drawn) {
     check(clean.size() == width * height && drawn.size() == clean.size(), "A mark changed the crop bounds");
     int left{}, right{}, top{}, bottom{};
+    int outside{}, x0 = width, x1{}, y0 = height, y1{};
     for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
         const auto index = static_cast<size_t>(y) * width + x;
         if (clean[index] == drawn[index]) continue;
         // The controlled chart is flat here. Allow the antialiased outline
         // at every target DPI but never another selection or toolbar.
-        check(x >= 126 && x <= 464 && y >= 28 && y <= 112, "A mark changed pixels outside its bounding box");
+        if (x < 126 || x > 464 || y < 28 || y > 112) {
+            ++outside;
+            x0 = std::min(x0, x);
+            x1 = std::max(x1, x + 1);
+            y0 = std::min(y0, y);
+            y1 = std::max(y1, y + 1);
+        }
         left += std::abs(x - 140) < 8;
         right += std::abs(x - 450) < 8;
         top += std::abs(y - 42) < 8;
         bottom += std::abs(y - 98) < 8;
     }
+    if (outside)
+        std::fprintf(stderr, "Synthetic chart: %d unexpected pixels in [%d,%d,%d,%d), edges %d/%d/%d/%d\n",
+                     outside, x0, y0, x1, y1, left, right, top, bottom);
+    check(!outside, "A mark changed pixels outside its bounding box");
     check(left >= 32 && right >= 32 && top >= 240 && bottom >= 240, "Expected four restored rectangle edges");
 }
 
@@ -308,6 +321,23 @@ void test(const wchar_t* file) {
     std::puts("Tray ready. Verify hotkey routing and cancellation.");
     check(PostMessageW(host, WM_HOTKEY, 100, MAKELPARAM(MOD_ALT | MOD_CONTROL, 'A')), "Post a region hotkey");
     dismiss(app.shown(selection));
+    closed();
+
+    std::puts("Open the tray popup and start region capture from its first command with the keyboard.");
+    require_input_desktop();
+    check(SetCursorPos(work.left + 52, work.top + 48) != FALSE, "Place the tray menu inside the test desktop");
+    check(PostMessageW(host, wsnip::win::tray_event, 0, MAKELPARAM(WM_CONTEXTMENU, 1)) != FALSE, "Open the tray popup");
+    const auto menu = app.shown(L"#32768");
+    GUITHREADINFO thread_info{};
+    thread_info.cbSize = sizeof(thread_info);
+    const DWORD menu_thread = GetWindowThreadProcessId(menu, nullptr);
+    wait_for([&] { return GetGUIThreadInfo(menu_thread, &thread_info) && (thread_info.flags & GUI_INMENUMODE); },
+             "The application must own a live menu");
+    key_press(VK_HOME);
+    key_press(VK_RETURN);
+    const auto from_tray = app.shown(selection);
+    check(!IsWindowVisible(menu), "Dismiss the menu before selecting a region");
+    dismiss(from_tray);
     closed();
 
     std::puts("Forward --capture, select, copy and verify bitmap dimensions and colors.");
@@ -431,7 +461,7 @@ void test(const wchar_t* file) {
     key_press(VK_ESCAPE);
     closed();
 
-    for (const bool redo : {false, true}) {
+    for (const bool redo : {false, true, false, true, false, true}) {
         std::puts(redo ? "Restore the rectangle and check all four edges." : "Ignore early Enter and undo the rectangle.");
         check(SetWindowPos(panel, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW),
               "Expose the same test chart");

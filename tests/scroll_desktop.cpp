@@ -1903,6 +1903,8 @@ int main(int argc, char** argv) {
     const int x = work.left + (work.width() - width) / 2, y = work.top + (work.height() - height) / 2;
     const bool direction = argc == 2 && std::string_view(argv[1]) == "--wheel-direction";
     if (argc == 2 && (direction || std::string_view(argv[1]) == "--whole-edge" ||
+                      std::string_view(argv[1]) == "--corner-notice" || std::string_view(argv[1]) == "--wider-article" ||
+                      std::string_view(argv[1]) == "--stopping-sidebar" ||
                       std::string_view(argv[1]) == "--multiple-gaps" ||
                       std::string_view(argv[1]) == "--patterned-window" || std::string_view(argv[1]) == "--short-repaint" ||
                       std::string_view(argv[1]) == "--footer" || std::string_view(argv[1]) == "--page-ends")) {

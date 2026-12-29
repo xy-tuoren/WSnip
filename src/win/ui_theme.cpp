@@ -1902,6 +1902,7 @@ namespace {
 
 struct ThemedMenuItem {
     uint32_t magic{themed_menu_magic};
+    UINT command{};
     std::wstring label;
     std::wstring shortcut;
     bool separator{};
@@ -1913,6 +1914,8 @@ struct ThemedMenuItem {
 
 struct ThemedMenuContext {
     UiTheme theme{};
+    PopupMenuGlyph glyph{};
+    Graphics glyph_graphics;
     int dpi{96};
     HFONT font{};
     HFONT shortcut_font{};
@@ -1971,6 +1974,7 @@ struct ThemedMenuContext {
             }
 
             ThemedMenuItem entry{};
+            entry.command = probe.wID;
             entry.separator = (probe.fType & MFT_SEPARATOR) != 0;
             entry.submenu = probe.hSubMenu != nullptr;
             if (!entry.separator) {
@@ -2034,7 +2038,7 @@ struct ThemedMenuContext {
             SelectObject(dc, old);
             ReleaseDC(nullptr, dc);
         }
-        const int left_pad = item.bitmap ? (u(10) + item.bitmap_w + u(10)) : u(26);
+        const int left_pad = item.bitmap ? (u(10) + item.bitmap_w + u(10)) : u(glyph ? 34 : 26);
         const int shortcut_pad = shortcut_sz.cx > 0 ? (u(22) + shortcut_sz.cx) : 0;
         const int right_pad = item.submenu ? u(16) : u(6);
         mis.itemWidth = static_cast<UINT>(std::max(u(120), left_pad + static_cast<int>(label_sz.cx) + shortcut_pad + right_pad));
@@ -2052,7 +2056,7 @@ struct ThemedMenuContext {
         const bool selected = !disabled && !item.separator && (dis.itemState & ODS_SELECTED) != 0;
         const bool checked = !item.separator && (dis.itemState & ODS_CHECKED) != 0;
 
-        if (auto* target = painter.begin(dc, rc)) {
+        if (auto* target = painter.begin(dc, rc, glyph_graphics.d2d.Get())) {
             target->Clear(bg);
             auto* br = painter.brush(bg);
             const float w = static_cast<float>(rc.right - rc.left);
@@ -2074,11 +2078,22 @@ struct ThemedMenuContext {
                 }
                 if (checked && !item.bitmap) {
                     const float sz = 11.0f * scale;
-                    const float cx = 14.0f * scale;
+                    const float cx = (glyph ? 18.0f : 14.0f) * scale;
                     const float cy = h * 0.5f;
                     draw_ui_glyph(*target, br, painter.round_stroke(), UiGlyph::Check,
                                   D2D1::RectF(cx - sz * 0.5f, cy - sz * 0.5f, cx + sz * 0.5f, cy + sz * 0.5f),
                                   disabled ? theme.ink_muted : theme.accent, std::max(1.4f, 1.5f * scale));
+                } else if (glyph && !item.bitmap && (item.command || item.submenu)) {
+                    // Keep one geometry cache only for the lifetime of this popup.
+                    if (!glyph_graphics.d2d) target->GetFactory(glyph_graphics.d2d.GetAddressOf());
+                    try {
+                        Painter pen(*target, glyph_graphics);
+                        glyph(pen, painter.round_stroke(), item.command, item.submenu,
+                              {u(18), static_cast<int>((rc.bottom - rc.top) / 2)}, scale,
+                              disabled ? theme.ink_muted : (selected ? theme.ink_primary : theme.ink_secondary));
+                    } catch (...) {
+                        // A failed brush/path allocation must leave the native command operable.
+                    }
                 }
                 if (item.submenu) {
                     const float cx = w - 12.0f * scale;
@@ -2100,7 +2115,7 @@ struct ThemedMenuContext {
 
         const int saved = SaveDC(dc);
         SetBkMode(dc, TRANSPARENT);
-        int text_left = rc.left + u(28);
+        int text_left = rc.left + u(glyph ? 36 : 28);
         if (item.bitmap) {
             const HDC mem = CreateCompatibleDC(dc);
             if (mem) {
@@ -2180,7 +2195,7 @@ LRESULT CALLBACK themed_menu_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UIN
 } // namespace
 
 UINT track_themed_popup_menu(HMENU menu, UINT flags, int x, int y, HWND owner,
-                             Appearance appearance, SurfaceStyle style) {
+                             Appearance appearance, SurfaceStyle style, PopupMenuOptions options) {
     if (!menu || !owner) return 0;
     const auto theme = UiTheme::load(appearance, style);
     if (theme.contrast) {
@@ -2188,11 +2203,12 @@ UINT track_themed_popup_menu(HMENU menu, UINT flags, int x, int y, HWND owner,
     }
     ThemedMenuContext ctx{};
     ctx.theme = theme;
+    ctx.glyph = options.glyph;
     const int pt_dpi = monitor_dpi({x, y});
     if (pt_dpi > 0) ctx.dpi = pt_dpi;
     else if (const UINT w_dpi = GetDpiForWindow(owner); w_dpi > 0) ctx.dpi = static_cast<int>(w_dpi);
     ctx.font = CreateFontW(-ctx.u(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, ui_font_family(options.chinese));
     ctx.shortcut_font = CreateFontW(-ctx.u(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                     OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     ctx.bg_brush = CreateSolidBrush(to_colorref(composite_over(theme.card_bg, theme.canvas_bg)));

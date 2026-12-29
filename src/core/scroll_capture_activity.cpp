@@ -275,11 +275,49 @@ bool blank_corner(const scroll_detail::ContextSample& prior, const Image& frame,
     return false;
 }
 
-// Between the peak and the original mark a short crop can stay unchanged
-// while the surrounding rows begin to return. Verify the overlap through
-// the body known before the stretch. The sampler bounds the repaint wait.
-bool uncertain_return(const scroll_detail::ContextSample& prior, const scroll_detail::ContextSample& origin,
-                      const Image& frame, ScrollAxis axis) {
+// Ignore the fixed pane or notice itself. Two disjoint areas of the
+// previously moving article should not stop in different compositions.
+// A real change in layout is admitted after the bounded repaint check.
+bool split_panel_frame(const scroll_detail::ContextSample& prior, const Image& frame, ScrollAxis axis, Rect notice) {
+    auto body = prior.edge_body;
+    if (body.left == 0 && body.right == prior.image.width() && notice.empty()) return false;
+    auto columns = body;
+    if (!notice.empty()) {
+        columns.bottom = std::min(columns.bottom, notice.top);
+        if (notice.left < body.left + body.width() / 2) body.left = std::max(body.left, notice.right);
+        else body.right = std::min(body.right, notice.left);
+    }
+    if (body.width() < 96 || body.height() < 96 || intersect(prior.image.bounds(), body) != body) return false;
+    const auto same = [&](Rect area) {
+        return matches(prior.image, frame, scroll_axes(area, axis), {}, axis == ScrollAxis::Horizontal);
+    };
+    // Compare the first textured line on each side independently so a
+    // margin of plain paper, however wide, cannot imply a stationary edge.
+    const auto stationary = [&](Rect line, Point step) -> std::optional<bool> {
+        for (int depth = 0; depth < 24; ++depth, line = line.offset(step.x, step.y)) {
+            if (!same(line)) return false;
+            const auto paper = prior.image.row(line.top)[line.left];
+            for (int y = line.top; y < line.bottom; ++y) {
+                const auto* row = prior.image.row(y);
+                if (std::any_of(row + line.left, row + line.right, [paper](auto c) { return c != paper; })) return true;
+            }
+        }
+        return {};
+    };
+    const auto top = stationary({body.left, body.top, body.right, body.top + 1}, {0, 1});
+    const auto bottom = stationary({body.left, body.bottom - 1, body.right, body.bottom}, {0, -1});
+    if (top && bottom && *top != *bottom) return true;
+    if (columns.height() < 32) return false;
+    const auto left = stationary({columns.left, columns.top, columns.left + 1, columns.bottom}, {1, 0});
+    const auto right = stationary({columns.right - 1, columns.top, columns.right, columns.bottom}, {-1, 0});
+    return left && right && *left != *right;
+}
+
+// A short crop can stay unchanged while the surrounding rows move, both
+// on the way out and on the return. Verify the overlap through the body
+// known before the stretch. The sampler bounds the repaint wait.
+bool uncertain_stretch(const scroll_detail::ContextSample& prior, const scroll_detail::ContextSample& origin,
+                       const Image& frame, ScrollAxis axis) {
     const auto body = origin.edge_body;
     if (body.width() < 96 || body.height() < std::max(96, 2 * prior.selection.height()) ||
         intersect(body, prior.selection) != prior.selection || intersect(body, prior.image.bounds()) != body) return false;
@@ -290,7 +328,7 @@ bool uncertain_return(const scroll_detail::ContextSample& prior, const scroll_de
     };
     if (aligned(body, 0)) return false;
     const int mid = body.top + body.height() / 2;
-    const int reach = std::min(64, body.height() / 3);
+    const int reach = std::min(192, body.height() / 3);
     const auto dy = candidate_offset({body.left, mid - 12, body.right, mid + 12}, reach, aligned);
     if (!dy) return true;
     const auto overlap = intersect(body, body.offset(0, -*dy));
@@ -314,16 +352,16 @@ bool ScrollStitcher::uncertain_edge_frame(const Image& frame, Rect selected) con
         if (!undo_context_ || fixed_.top || fixed_.bottom || context_->position != position_ ||
             context_->selection != scroll_axes(selected, axis_) || context_->image.bounds() != scroll_axes(frame.bounds(), axis_))
             return false;
-        if (blank_corner(*context_, frame, axis_)) return true;
+        if (blank_corner(*context_, frame, axis_) || split_panel_frame(*context_, frame, axis_, corner_notice_)) return true;
         if (!edge_push_ || edge_push_->visual) return false;
         const auto& push = *edge_push_;
         const bool top = push.start.edge == ScrollEdge::Start;
         const int remaining = top ? push.extent - position_ : position_ - push.extent;
         const int retreat = top ? position_ - span_.first : span_.last - position_;
         const auto& origin = push.return_context ? *push.return_context : *undo_context_;
-        return remaining > 0 && retreat > 0 && remaining + retreat <= edge_allowance() &&
+        return remaining > 0 && retreat >= 0 && remaining + retreat <= edge_allowance() &&
                origin.position == push.extent && origin.image.bounds() == context_->image.bounds() &&
-               uncertain_return(*context_, origin, frame, axis_);
+               uncertain_stretch(*context_, origin, frame, axis_);
     }
     if (!edge_push_ || !whole_view_ || selected != frame.bounds() ||
         scroll_axes(selected, axis_) != previous_->image.bounds()) return false;
@@ -527,9 +565,56 @@ std::optional<int> ScrollStitcher::repair_delayed_side(const Image& image) {
     return offset;
 }
 
-// A small tile can refresh before its neighbours without splitting an
-// entire edge. Only revisit the strip exposed two steps ago, while the
-// original read and two independent overlapping views are still available.
+// Blank paper can travel with the document before the ink is drawn.
+// Only fill it where text continues from adjacent columns and all the
+// recently added strips still contain the same paper. Check all rows
+// before writing any of them, including when undo has shortened a strip.
+void ScrollStitcher::repair_corner_text(Rect tile, const scroll_detail::ContextSample& prior,
+                                        const scroll_detail::ContextSample& settled) {
+    constexpr int max_rows = 96;
+    if (tile.height() > max_rows || (tile.left > 2 && tile.right < width_ - 2)) return;
+    const int side = tile.left <= 2 ? tile.right : tile.left - tile.width();
+    const auto paper = prior.image.row(prior.selection.top + tile.top)[tile.left];
+    const auto clean = [&](int y) {
+        return settled.image.row(settled.selection.top + y + prior.position - settled.position);
+    };
+    std::array<uint32_t*, max_rows> target{};
+    int bands = 0, ink = 0;
+    bool previous = false;
+    for (int y = tile.top; y < tile.bottom; ++y) {
+        const int row = prior.position + y;
+        const auto strip = strips_.upper_bound(row);
+        if (strip == strips_.begin() || !std::ranges::any_of(recent_strips_, [&](const CapturedStrip& s) {
+                return s.added.top <= row && row < s.added.bottom;
+            })) return;
+        auto& [start, pixels] = *std::prev(strip);
+        if (row - start >= pixels.height()) return;
+        const auto original = prior.image.row(prior.selection.top + y);
+        auto* output = pixels.row(row - start);
+        target[y - tile.top] = output + tile.left;
+        const auto* line = clean(y);
+        bool printed = false;
+        for (int x = tile.left; x < tile.right; ++x) {
+            if (original[x] != paper || output[x] != paper) return;
+            if (line[x] == paper) continue;
+            printed = true;
+            ++ink;
+        }
+        if (printed) {
+            const auto* neighbor = line + side;
+            if (std::none_of(neighbor, neighbor + tile.width(), [paper](uint32_t pixel) { return pixel != paper; }))
+                return;
+            if (!previous) ++bands;
+        }
+        previous = printed;
+    }
+    if (bands < 2 || ink * 2 > tile.height() * tile.width()) return;
+    for (int y = tile.top; y < tile.bottom; ++y)
+        std::copy_n(clean(y) + tile.left, tile.width(), target[y - tile.top]);
+}
+
+// Two independently aligned later views must agree on all shared pixels
+// before replacing a shifted tile or delayed text near the advancing edge.
 void ScrollStitcher::repair_shifted_tile(const Image& latest, Rect crop) {
     if (!undo_context_ || undo_.size() < 3 || fixed_.top || fixed_.bottom || fragment_ ||
         !corner_notice_.empty() || !floating_overlays_.empty() || !obscured_.empty() ||
@@ -552,8 +637,9 @@ void ScrollStitcher::repair_shifted_tile(const Image& latest, Rect crop) {
     const auto old = [&](int y) { return line(a.image, y); };
     const auto clean = [&](int y) { return line(b.image, y - first); };
     const auto bytes = static_cast<size_t>(width_) * sizeof(uint32_t);
-    const int edge = down ? height_ - std::min(length, 3) : 0;
-    if (!std::memcmp(old(edge), clean(edge), 3 * bytes)) return;
+    constexpr int edge_depth = 24;
+    const int edge = down ? height_ - edge_depth : 0;
+    if (!std::memcmp(old(edge), clean(edge), edge_depth * bytes)) return;
 
     // Exclude any saved illustration, menu, or scrollbar repairs. Both
     // later views must independently agree on every shared pixel.
@@ -563,13 +649,15 @@ void ScrollStitcher::repair_shifted_tile(const Image& latest, Rect crop) {
     const auto insets = panels_.repair_insets(width_, a.position, a.position + height_);
     if (insets.left || insets.right) return;
     const int top = std::max(0, total), bottom = height_ + std::min(0, total);
-    const int unchanged = down ? top : length;
+    const int depth = std::min(bottom - top, std::max(length, 96));
+    const int unchanged = down ? top : depth;
     if (std::memcmp(clean(top), line(latest, top - total), (bottom - top) * bytes) ||
-        std::memcmp(old(unchanged), clean(unchanged), (bottom - top - length) * bytes)) return;
+        std::memcmp(old(unchanged), clean(unchanged), (bottom - top - depth) * bytes)) return;
 
     Rect tile{width_, height_, 0, 0};
     int changed = 0;
-    for (int y = start; y < start + length; ++y) {
+    const int begin = down ? height_ - depth : 0;
+    for (int y = begin; y < begin + depth; ++y) {
         const auto* original = old(y);
         const auto* newer = clean(y);
         if (!std::memcmp(original, newer, bytes)) continue;
@@ -581,9 +669,12 @@ void ScrollStitcher::repair_shifted_tile(const Image& latest, Rect crop) {
             ++changed;
         }
     }
-    if (changed < 12 || tile.left < 4 || tile.right > scroll_detail::scrollbar_start(width_) ||
-        tile.width() < 4 || tile.height() < 4 || tile.width() > std::min(96, width_ / 4) ||
-        tile.height() > std::min(64, height_ / 4)) return;
+    if (changed < 12 || tile.width() < 4 || tile.height() < 4 || tile.width() > std::min(96, width_ / 4)) return;
+    if (tile.left < 4 || tile.right > scroll_detail::scrollbar_start(width_)) {
+        repair_corner_text(tile, a, b);
+        return;
+    }
+    if (tile.top < start || tile.bottom > start + length || tile.height() > std::min(64, height_ / 4)) return;
     // A blinking caret or a new graphic is insufficient. Require exactly
     // one other translation of the entire rectangle, including its paper.
     bool found = false;

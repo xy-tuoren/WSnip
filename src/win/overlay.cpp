@@ -7,6 +7,7 @@
 #include "win/messages.hpp"
 
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <imm.h>
 #include <windowsx.h>
 #include <cmath>
@@ -2320,6 +2321,11 @@ void Overlay::dismiss() {
     clear_barcode_scan();
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();
+    if (screenshot_canvas()) {
+        // Another capture can begin as soon as this selection closes.
+        const BOOL disable = TRUE;
+        DwmSetWindowAttribute(hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable));
+    }
     ShowWindow(hwnd_, SW_HIDE);
     PostMessageW(host_, overlay_done, 0, reinterpret_cast<LPARAM>(hwnd_));
 }

@@ -482,6 +482,52 @@ void shifted_edge_tile() {
     }
 }
 
+void delayed_corner_text() {
+    constexpr Rect crop{0, 16, 220, 304};
+    const auto page = scroll_fixture::article(560, 800, 9876);
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool reverse : {false, true})
+    for (bool left : {false, true}) for (bool graphic : {false, true}) {
+        const auto orient = [=](Image image) {
+            if (reverse) {
+                for (int y = 0; y < image.height() / 2; ++y)
+                    std::swap_ranges(image.row(y), image.row(y) + image.width(), image.row(image.height() - 1 - y));
+            }
+            return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+        };
+        const auto selection = scroll_axes(crop, axis);
+        ScrollStitcher stitch(axis);
+        // One unfinished region spans three newly exposed strips. It moves
+        // with the page, so even the first overlap can look consistent.
+        const auto view = [&](int pos, int length, bool unfinished) {
+            auto image = page.crop({150, pos, 370, pos + length});
+            for (int y = std::max(394, pos); y < std::min(pos + length, 454); ++y) {
+                auto* row = image.row(y - pos) + (left ? 0 : 196);
+                if (unfinished) std::fill_n(row, 24, 0xfff7f4e8);
+                else if (graphic) std::fill_n(row, 24, 0xff3069a4);
+            }
+            return orient(std::move(image));
+        };
+        const auto feed = [&](int pos) { stitch.observe_capture(view(pos, 320, pos <= 150), selection, true); };
+        for (int pos : {0, 24, 72, 96, 132, 150, 168}) feed(pos);
+        const auto pending = view(16, 456, true);
+        check(same(stitch.finish(), pending), "wait for a second overlapping view before replacing blank paper");
+        if (!left && !graphic) {
+            const auto clean = view(16, 456, false);
+            int missed = 0;
+            for (size_t i = 0; i < clean.pixels().size(); ++i) missed += clean.pixels()[i] != pending.pixels()[i];
+            check(missed == 423, "reproduce the missing ink in the Windows 11 horizontal takeover");
+        }
+        feed(198);
+        check(same(stitch.finish(), view(16, 486, graphic)), "restore only confirmed text across the three strips");
+        check(stitch.undo() && stitch.undo() && same(stitch.finish(), view(16, 438, graphic)),
+              "undo keeps the confirmed corner text");
+        for (int pos : {168, 198, 228, 240, 256, 272, 302, 332, 362, 368, 383, 413, 458, 480, 420, 440}) feed(pos);
+        const auto expected = view(16, 768, graphic);
+        check(same(stitch.finish(), expected) && same(stitch.preview(900, 900).image, expected),
+              "the corner survives takeover, reversal and export without adding a graphic");
+    }
+}
+
 void delayed_outline() {
     // A scrolling capture must not clip new rows to a stale
     // rectangle. Give the sampler a fresh read only when it asks for one.
@@ -651,6 +697,7 @@ void verify_scroll_capture_activity() {
     delayed_outline();
     delayed_side_after_takeover();
     blank_corner_during_takeover();
+    delayed_corner_text();
     shifted_edge_tile();
     recovered_page_edge();
     stationary_reflow();

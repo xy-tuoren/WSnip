@@ -195,6 +195,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     bool was_active = false;
     std::optional<ULONGLONG> pending_repaint;
     std::optional<ULONGLONG> manual_refresh_until;
+    ULONGLONG verify_pause_until{};
     bool finishing = false;
     auto step = ScrollStep::Unchanged;
     auto next_sample = Clock::now();
@@ -320,6 +321,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         if (change || resized || undo) {
             pending_repaint.reset();
             manual_refresh_until.reset();
+            verify_pause_until = 0;
             cancel_push();
             auto_request.reset();
         } else note_wheel(wheel);
@@ -376,6 +378,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             const bool verify_gap = manual_refresh_until && step == ScrollStep::LostOverlap &&
                                     !stitch.edge_push_pending() && !finishing && !retry;
             frame = {};
+            if (manual_refresh_until) verify_pause_until = GetTickCount64() + edge_quiet_ms;
             manual_refresh_until.reset();
             DwmFlush();
             sample = source->sample(frame, true);
@@ -556,7 +559,12 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         }
         // A frame already being captured when the wheel was sent is stale.
         // Wait for any changed preview to reach the UI before acknowledging it.
-        if (has_frame && !preview_dirty && !failures) {
+        // Two unsettled steps can display the same pause message. A read
+        // of the old viewport or a partial first repaint cannot confirm
+        // the new wheel input. Aligned previews are acknowledged at once.
+        const bool confirming_pause = step == ScrollStep::LostOverlap &&
+                                      (manual_refresh_until || before_capture < verify_pause_until);
+        if (has_frame && !preview_dirty && !failures && !confirming_pause) {
             std::lock_guard lock(mutex_);
             sampled_at_ = before_capture;
         }
@@ -565,7 +573,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         if (resumed) changed_at = now;
         const bool idle_start = has_frame && stitch.needs_idle_capture() && !push && !auto_request &&
                                 !finishing && !failures && !activity_.active();
-        const auto interval = manual_refresh_until ? 12ms :
+        const auto interval = (manual_refresh_until || confirming_pause) ? 12ms :
             (now - changed_at < 650ms ? 32ms : (idle_start ? 160ms : 65ms));
         next_sample = now + interval;
     }

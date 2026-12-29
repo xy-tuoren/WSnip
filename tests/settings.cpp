@@ -18,6 +18,7 @@ using namespace wsnip::win;
 void settings_presentation(bool chinese);
 void hosted_settings_views();
 void settings_header_tests(bool chinese);
+void tray_glyph_tests();
 
 namespace {
 struct IsolatedPreferences {
@@ -837,6 +838,7 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         if (suite == L"--header-only") {
+            tray_glyph_tests();
             settings_header_tests(false);
             settings_header_tests(true);
             std::puts("Bilingual native settings header and keyboard routing passed");

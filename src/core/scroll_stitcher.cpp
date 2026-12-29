@@ -22,6 +22,35 @@ bool equal_rows(const uint32_t* a, const uint32_t* b, int count) {
     return std::memcmp(a, b, static_cast<size_t>(count) * sizeof(uint32_t)) == 0;
 }
 
+// A blank patch filling in at the leading corner can look like a newly
+// pinned header. Require the extra rows above the crop to scroll with it,
+// and every change in the overlap to be confined to one patch of paper.
+bool revealed_corner(const scroll_detail::ContextView& prior, const scroll_detail::ContextRows& next,
+                     int distance, int header) {
+    const auto box = prior.selection;
+    const int w = box.width();
+    if (box.top < 8 || w < 96 || distance < 1 || distance > box.height() / 3 ||
+        header < 4 || header > std::min(96, box.height() / 3) || prior.image.bounds() != next.bounds()) return false;
+    const int limit = std::min(96, w / 4);
+    int left = w, right = 0;
+    uint32_t paper{};
+    for (int y = 0; y < prior.image.height() - distance; ++y) {
+        const auto* before = prior.image.row(y);
+        const auto* after = next.row(y + distance);
+        if (equal_rows(before, after, w)) continue;
+        if (y < box.top || y >= box.top + header) return false;
+        for (int x = 0; x < w; ++x) {
+            if (before[x] == after[x]) continue;
+            if (!right) paper = before[x];
+            if (before[x] != paper) return false;
+            left = std::min(left, x);
+            right = std::max(right, x + 1);
+            if (right - left > limit || (left >= limit && right <= w - limit)) return false;
+        }
+    }
+    return right - left >= 4 && (left <= 2 || right >= w - 2);
+}
+
 // A divider may be counted with the toolbar on its first appearance
 // and with the article once it stops. Never skip a disputed text row.
 int shared_header_rows(const Image& previous, const Image& current, int body_start, int before, int after) {
@@ -312,6 +341,14 @@ ScrollStep ScrollStitcher::ingest_selection(Image pixels, ContextProbe* probe) {
             lost_.reset();
             return recovered ? ScrollStep::Revisited : ScrollStep::Unchanged;
         }
+        if (narrow && next->incoming_top && next->displacement < 0 && motion_ < 0 && position_ == span_.first &&
+            edge_aligned_ && !lost_ && !fragment_ && !previous_is_reconstructed_ && !fixed_.top && !fixed_.bottom &&
+            !insets.left && !insets.right && !next->panels[0] && !next->panels[1] &&
+            floating_overlays_.empty() && obscured_.empty() && corner_notice_.empty() &&
+            probe->motion.dy == next->displacement && probe->motion.spans_article && probe->motion.spans_overlap &&
+            probe->motion.touches_selection && revealed_corner(context_->view(band->source_band()), *band,
+                                                              -next->displacement, next->incoming_top))
+            next->incoming_top = 0;
         if (initial_span && next->displacement && (next->fixed.top || next->fixed.bottom)) configure_margins(next->fixed);
         const auto offset = position_ + next->displacement;
         lost_.reset();

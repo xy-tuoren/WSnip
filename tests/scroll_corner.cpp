@@ -16,6 +16,31 @@ void check(const Image& result, const Image& expected, int pos) {
             throw std::runtime_error(message + " differs at " + std::to_string(x) + "," + std::to_string(y));
 }
 
+void split_notice_crop() {
+    const scroll_fixture::CornerCrop page{true, 114};
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        const auto orient = [axis](Image image) { return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image); };
+        const auto box = scroll_axes(page.crop, axis);
+        ScrollStitcher stitch(axis);
+        for (int pos : page.offsets) {
+            if (pos == 151) for (int cut : {88, 139, 207, 375}) {
+                auto partial = page.frame(pos);
+                const auto old = page.frame(69);
+                if (cut < page.height)
+                    std::copy_n(old.row(cut), page.width * (page.height - cut), partial.row(cut));
+                else for (int y = 0; y < page.height; ++y)
+                    std::copy_n(old.row(y) + cut, page.width - cut, partial.row(y) + cut);
+                if (!stitch.uncertain_edge_frame(orient(std::move(partial)), box))
+                    throw std::runtime_error("Recheck the printed edge of a split notice frame");
+            }
+            auto image = orient(page.frame(pos));
+            if (stitch.uncertain_edge_frame(image, box)) throw std::runtime_error("Do not stall a complete notice frame");
+            stitch.observe_capture(std::move(image), box, true);
+        }
+        check(stitch.finish(), orient(page.expected(0, page.end)), page.end);
+    }
+}
+
 void scroll_notice(bool mirror, bool prepend, ScrollAxis axis) {
     const Page page{mirror};
     ScrollStitcher stitch(axis);
@@ -185,6 +210,7 @@ void changing_title() {
 }
 
 void verify_scroll_corner() {
+    split_notice_crop();
     stationary_crop();
     for (bool mirror : {false, true}) {
         exposed_corner(mirror);

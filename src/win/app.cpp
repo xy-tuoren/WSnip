@@ -7,6 +7,7 @@
 #include "win/file_clipboard.hpp"
 #include "win/image_clipboard.hpp"
 #include "win/history_menu.hpp"
+#include "win/tray_glyph.hpp"
 #include "win/history_preview.hpp"
 #include "win/input_translation.hpp"
 #include "win/launch_command.hpp"
@@ -53,7 +54,6 @@ constexpr auto countdown_class = L"WSnip.Countdown";
 constexpr UINT_PTR delay_timer = 1;
 constexpr UINT_PTR recording_close_timer = 5;
 constexpr UINT double_tap_key_event = WM_APP + 82;
-constexpr UINT tray_open_collage = 248;
 constexpr int shortcut_base = 100;
 constexpr size_t max_pins = 32;
 constexpr size_t pin_byte_budget = 256ull * 1024 * 1024;
@@ -734,7 +734,7 @@ void App::menu(Point location) {
     const auto before_focus = foreground_text_focus(before_menu);
     SetForegroundWindow(host_);
     const auto selected = track_themed_popup_menu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, location.x, location.y,
-                                                  host_, prefs_.appearance, prefs_.surface_style);
+                                                  host_, prefs_.appearance, prefs_.surface_style, {draw_tray_glyph, prefs_.chinese()});
     const bool pin = GetKeyState(VK_CONTROL) < 0;
     const bool preview = GetKeyState(VK_SHIFT) < 0;
     history_menu_ = nullptr;

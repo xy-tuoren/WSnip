@@ -147,6 +147,31 @@ void follow_fling(ScrollAxis axis, bool left, Rect crop) {
     compare(stitch.take_output(), orient(page.expected(0, page.end)), page.end);
 }
 
+void partial_fling() {
+    const Fling page{false, Fling::bottom};
+    for (int target : {page.second, page.settled}) for (bool columns : {true, false}) {
+        ScrollStitcher stitch;
+        int previous = 0;
+        for (int pos : page.offsets) {
+            if (pos == target) {
+                auto partial = page.frame(pos);
+                const auto prior = page.frame(previous);
+                const int rows = columns ? page.height : page.height / 2;
+                const int cols = columns ? page.width / 2 : page.width;
+                for (int y = 0; y < rows; ++y) std::copy_n(prior.row(y), cols, partial.row(y));
+                for (int retry = 0; retry < 2; ++retry)
+                    stitch.observe_capture(partial, page.crop, true);
+                check(stitch.position() == 0 && !stitch.can_undo(), "do not commit a half-painted sidebar");
+            }
+            stitch.observe_capture(page.frame(pos), page.crop, true);
+            const int confirmed = page.expects_pause(pos) ? 0 : pos;
+            check(stitch.position() == confirmed, "resume a provisional sidebar after the complete repaint");
+            compare(stitch.finish(), page.expected(0, confirmed), pos);
+            previous = pos;
+        }
+    }
+}
+
 void disputed_fling() {
     const Fling page{false, scroll_fixture::CenteredArticle::crop};
     const auto before = page.frame(0).crop(page.crop);
@@ -283,6 +308,7 @@ void verify_header_shadow() {
         for (bool left : {false, true})
             for (auto crop : {Fling::whole, Page::crop, scroll_fixture::CenteredArticle::crop, Fling::bottom})
                 follow_fling(axis, left, crop);
+    partial_fling();
     disputed_fling();
     changed_after_undo();
     dark_article();

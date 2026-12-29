@@ -163,6 +163,7 @@ add_library(wsnip_win STATIC
     src/win/selection_app.cpp
     src/win/selection_view.cpp
     src/win/toolbar_glyph.cpp
+    src/win/tray_glyph.cpp
     src/win/overlay.cpp
     src/win/overlay_annotation.cpp
     src/win/overlay_barcode.cpp
@@ -580,7 +581,7 @@ if(BUILD_TESTING)
     # The layout matrix performs 256 native window resizes, including DPI and focus changes.
     set_tests_properties(WSnipTranslationLayoutTests PROPERTIES TIMEOUT 120)
     set_tests_properties(WSnipTextFormatDesktopTests PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 LABELS desktop)
-    add_executable(WSnipSettingsTests tests/settings.cpp tests/settings_layout.cpp tests/settings_views.cpp resources/test_search_picker.rc ${wsnip_settings_sources})
+    add_executable(WSnipSettingsTests tests/settings.cpp tests/settings_layout.cpp tests/settings_views.cpp tests/tray_glyph.cpp resources/test_search_picker.rc ${wsnip_settings_sources})
     target_link_libraries(WSnipSettingsTests PRIVATE wsnip_win comctl32 comdlg32 imm32 oleacc ws2_32)
     if(MINGW)
         target_link_options(WSnipSettingsTests PRIVATE -municode -static)

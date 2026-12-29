@@ -724,6 +724,47 @@ void fixed_pane_witnesses() {
     check(!retry(), "an unverified area outside the selected rows cannot justify trimming the window");
 }
 
+void fixed_pane_after_partial_refresh() {
+    for (bool right : {false, true}) for (bool columns : {false, true}) {
+        const scroll_fixture::ArticleAbovePane page{{right}, 384};
+        ScrollStitcher stitch;
+        for (int offset : page.offsets) {
+            if (offset == 344) {
+                auto split = page.frame(offset);
+                const auto earlier = page.frame(264);
+                const int rows = columns ? page.height : page.height / 2;
+                const int cols = columns ? page.width / 2 : page.width;
+                for (int y = 0; y < rows; ++y) std::copy_n(earlier.row(y), cols, split.row(y));
+                stitch.observe_capture(std::move(split), page.crop, true);
+                check(stitch.position() == 264, "a partial refresh cannot establish a step above a fixed pane");
+            }
+            stitch.observe_capture(page.frame(offset), page.crop, true);
+            check(stitch.position() == offset, "keep the recovered article boundary for subsequent steps");
+        }
+        check(std::ranges::equal(stitch.finish().pixels(), page.expected(0, page.end).pixels()),
+              "retain the wider lines after a partial refresh above a fixed pane");
+    }
+}
+
+void fixed_pane_margin() {
+    const scroll_fixture::ArticleAbovePane page{{false}, 384};
+    for (int cut : {73, 80}) for (bool earlier : {true, false}) {
+        ScrollStitcher stitch;
+        for (int pos : page.offsets) {
+            if (pos == 344) {
+                auto partial = page.frame(earlier ? 264 : 344);
+                const auto other = page.frame(earlier ? 344 : 264);
+                for (int y = 0; y < page.height; ++y) std::copy_n(other.row(y), cut, partial.row(y));
+                stitch.observe_capture(std::move(partial), page.crop, true);
+            }
+            stitch.observe_capture(page.frame(pos), page.crop, true);
+            check(stitch.position() == pos, "a late gutter must not shorten the confirmed moving body");
+        }
+        check(std::ranges::equal(stitch.finish().pixels(), page.expected(0, page.end).pixels()),
+              "a wider paragraph retains its first visible pixels beside a delayed gutter");
+    }
+}
+
 void repaint_near_selection() {
     const scroll_fixture::RepaintPage page;
     for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool up : {false, true}) {
@@ -767,7 +808,18 @@ void delayed_return_outside_crop() {
         for (int pos : {0, 100, 200, 300}) move(pos);
         const auto edge = up ? ScrollEdge::Start : ScrollEdge::End;
         check(stitch.begin_edge_push(edge), "Watch the outward gesture on a short crop");
-        // The first two frames of a delayed stretch may never be sampled.
+        // Either the middle of the stretch or the beginning of the return
+        // can be the first frame delivered by the desktop compositor.
+        move(320);
+        const auto peak = page.frame(332);
+        for (Rect area : {Rect{0, 70, 320, 199}, Rect{0, 70, 137, 492}, Rect{0, 298, 320, 492}}) {
+            auto split = page.frame(320);
+            for (int y = area.top; y < area.bottom; ++y)
+                std::copy_n(peak.row(y) + area.left, area.width(), split.row(y) + area.left);
+            check(stitch.uncertain_edge_frame(orient(std::move(split)), selected),
+                  "A split while moving towards the peak must not consume the pending edge");
+        }
+        check(!stitch.uncertain_edge_frame(orient(peak), selected), "A complete outward frame needs no extra delay");
         move(332);
         move(326);
         const auto earlier = page.frame(326), next = page.frame(314);
@@ -950,6 +1002,8 @@ void verify_article_edges() {
     repaint_near_selection();
     staggered_article_refresh();
     fixed_pane_witnesses();
+    fixed_pane_after_partial_refresh();
+    fixed_pane_margin();
     paired_rim_repaint();
     footer_during_manual_repaint();
     scan_during_rebound();
