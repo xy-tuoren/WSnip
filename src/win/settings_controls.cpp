@@ -25,7 +25,7 @@ D2D1_COLOR_F field_background(const UiTheme& theme) {
 
 UiGlyph button_glyph_for_id(int id) {
     switch (id) {
-    case LlmPresetMenu: return UiGlyph::Sparkle;
+    case FetchTranslationModels: return UiGlyph::Refresh;
     case FooterFolderId: return UiGlyph::Folder;
     case ResetId: return UiGlyph::Reset;
     case RemoveTranslationService: return UiGlyph::Trash;
@@ -49,7 +49,9 @@ LRESULT Settings::control_colors(HWND control, HDC dc, bool input) const {
                           : theme.card_bg;
     const bool secondary = id == FolderId || id == FormDetailId || id == OcrCloudNotice || id == RecognitionTestStatus ||
                            id == ShortcutHelpId || id == CanvasShortcutStatus || id == TranslationPrivacy ||
-                           id == SelectionActionsSummaryId;
+                           id == SelectionActionsSummaryId ||
+                           (selected_tab_ == 3 && class_is(control, WC_STATICW) &&
+                            (GetWindowLongPtrW(control, GWL_STYLE) & SS_CENTERIMAGE) && id != TranslationServiceHeading);
     SetTextColor(dc, rgb(!IsWindowEnabled(control) ? theme.ink_muted : secondary ? theme.ink_secondary : theme.ink_primary));
     SetBkColor(dc, rgb(background));
     SetDCBrushColor(dc, rgb(background));
@@ -60,7 +62,11 @@ bool Settings::draw_button(const NMCUSTOMDRAW& draw) const {
     const auto& theme = colors_;
     const auto id = GetDlgCtrlID(draw.hdr.hwndFrom);
     if (settings_header_item(id)) return id != Tabs && draw_header_button(draw, theme);
-    if (service_template_button(id)) return draw_service_template(draw);
+    if (service_template_button(id) || id == ModelAdvanced) return draw_service_action(draw);
+    if (id == LlmPresetMenu) {
+        draw_option(draw.hdr.hwndFrom, draw.hdc);
+        return true;
+    }
     if ((GetWindowLongPtrW(draw.hdr.hwndFrom, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX)
         return draw_switch(draw);
     if (id == SelectionHelpId) return draw_tool_glyph_cd(draw, theme, dpi_, theme.card_bg, UiGlyph::Help, false, ui_painter_);
@@ -130,8 +136,9 @@ Settings::ServiceRow Settings::describe_service(size_t index) const {
     row.title = service.name.empty() && !configured ? prefs_.label(L"自定义接口", L"Custom API") :
                                                      service.display_name(prefs_.chinese());
     const auto access = configured ? model_access(conn) : ModelAccess::Ready;
-    row.enabled = conn.enabled && access == ModelAccess::Ready;
-    row.active = primary && row.enabled && configured;
+    row.needs_setup = access != ModelAccess::Ready || (conn.enabled && !configured);
+    row.enabled = conn.enabled && !row.needs_setup;
+    row.active = primary && row.enabled;
     row.state = access == ModelAccess::NeedsTest ? prefs_.label(L"待验证", L"Needs test")
               : access == ModelAccess::RequiresKey ? prefs_.label(L"需密钥", L"Key required")
               : access == ModelAccess::CredentialsUnavailable ? prefs_.label(L"凭据不可用", L"Check key")
@@ -161,8 +168,9 @@ Settings::ServiceRow Settings::describe_service(size_t index) const {
     return row;
 }
 
-bool Settings::draw_service_template(const NMCUSTOMDRAW& draw) const {
+bool Settings::draw_service_action(const NMCUSTOMDRAW& draw) const {
     const auto button = draw.hdr.hwndFrom;
+    const bool disclosure = GetDlgCtrlID(button) == ModelAdvanced;
     RECT r{};
     GetClientRect(button, &r);
     const bool hot = (draw.uItemState & (CDIS_HOT | CDIS_SELECTED)) != 0;
@@ -176,19 +184,28 @@ bool Settings::draw_service_template(const NMCUSTOMDRAW& draw) const {
     if (focus) target->DrawRoundedRectangle(row, ui_painter_.brush(colors_.accent), scale);
     const auto ink = hot ? colors_.accent : colors_.ink_secondary;
     const auto cy = r.bottom * .5f;
-    target->FillEllipse(D2D1::Ellipse({10 * scale, cy}, 3 * scale, 3 * scale), ui_painter_.brush(colors_.ink_muted));
-    draw_ui_glyph(*target, ui_painter_.brush(ink), ui_painter_.round_stroke(), UiGlyph::Plus,
-                  D2D1::RectF(r.right - 23 * scale, cy - 7 * scale, r.right - 9 * scale, cy + 7 * scale),
-                  ink, 1.35f * scale);
+    if (disclosure) {
+        const auto point = [&](float x, float y) {
+            return D2D1::Point2F((10 + (model_details_ ? y : x)) * scale, cy + (model_details_ ? x : y) * scale);
+        };
+        auto* brush = ui_painter_.brush(ink);
+        for (float sign : {-1.f, 1.f})
+            target->DrawLine(point(-2, sign * 3.5f), point(1.5f, 0), brush, 1.5f * scale, ui_painter_.round_stroke());
+    } else {
+        target->FillEllipse(D2D1::Ellipse({10 * scale, cy}, 3 * scale, 3 * scale), ui_painter_.brush(colors_.ink_muted));
+        draw_ui_glyph(*target, ui_painter_.brush(ink), ui_painter_.round_stroke(), UiGlyph::Plus,
+                      D2D1::RectF(r.right - 23 * scale, cy - 7 * scale, r.right - 9 * scale, cy + 7 * scale),
+                      ink, 1.35f * scale);
+    }
     ui_painter_.end();
     const auto saved = SaveDC(draw.hdc);
     wchar_t caption[80]{};
     GetWindowTextW(button, caption, static_cast<int>(std::size(caption)));
-    SelectObject(draw.hdc, font_);
+    SelectObject(draw.hdc, disclosure ? detail_font_ : label_font_);
     SetBkMode(draw.hdc, TRANSPARENT);
     SetTextColor(draw.hdc, to_colorref(ink));
     r.left += units(19);
-    r.right -= units(24);
+    r.right -= units(disclosure ? 4 : 24);
     DrawTextW(draw.hdc, caption, -1, &r, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     RestoreDC(draw.hdc, saved);
     return true;
@@ -213,6 +230,8 @@ void Settings::draw_service_row(const DRAWITEMSTRUCT& item) const {
     const int badge_width = static_cast<int>(measured.cx) + units(14);
     const int badge_left = w - units(8) - badge_width;
     const auto ink = theme.dark ? color(0xff88e3b5) : color(0xff116443);
+    const auto dot = row.active ? theme.success : row.needs_setup ? theme.warning :
+                     row.enabled ? theme.accent : theme.ink_muted;
     if (theme.contrast) {
         FillRect(dc, &rc, GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_WINDOW));
     } else if (auto* target = ui_painter_.begin(dc, rc)) {
@@ -224,6 +243,7 @@ void Settings::draw_service_row(const DRAWITEMSTRUCT& item) const {
             if (selected) target->FillRoundedRectangle(surface, ui_painter_.brush(theme.active_soft_fill));
             if (focused) target->DrawRoundedRectangle(surface, ui_painter_.brush(theme.accent), 1.4f * scale);
         }
+        target->FillEllipse(D2D1::Ellipse({10 * scale, h * .5f}, 3.5f * scale, 3.5f * scale), ui_painter_.brush(dot));
         const auto badge = D2D1::RoundedRect(D2D1::RectF(static_cast<float>(badge_left), 5 * scale,
                                             w - 8 * scale, 23 * scale), 6 * scale, 6 * scale);
         const auto tint = row.active ? (theme.dark ? color(0xff1c4539) : color(0xffdff5e9)) : theme.seg_track_bg;
@@ -239,14 +259,15 @@ void Settings::draw_service_row(const DRAWITEMSTRUCT& item) const {
         SetTextColor(dc, theme.contrast ? GetSysColor(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT) : to_colorref(value));
     };
     RECT badge{rc.left + badge_left, rc.top + units(5), rc.right - units(8), rc.top + units(23)};
-    RECT title{rc.left + units(10), rc.top + units(4), badge.left - units(5), rc.top + units(23)};
-    RECT detail{rc.left + units(10), rc.top + units(23), rc.right - units(8), rc.bottom - units(4)};
+    const auto text_left = rc.left + units(theme.contrast ? 10 : 20);
+    RECT title{text_left, rc.top + units(4), badge.left - units(5), rc.top + units(23)};
+    RECT detail{text_left, rc.top + units(23), rc.right - units(8), rc.bottom - units(4)};
     constexpr auto format = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
     set_ink(row.active ? ink : theme.ink_secondary);
     DrawTextW(dc, row.state, -1, &badge, format | DT_CENTER);
     set_ink(theme.ink_secondary);
     DrawTextW(dc, row.detail.c_str(), -1, &detail, format | DT_LEFT);
-    SelectObject(dc, font_);
+    SelectObject(dc, label_font_);
     set_ink(row.enabled || selected ? theme.ink_primary : theme.ink_secondary);
     DrawTextW(dc, row.title.c_str(), -1, &title, format | DT_LEFT);
     if (focused && theme.contrast) DrawFocusRect(dc, &rc);
@@ -265,11 +286,12 @@ void Settings::draw_option(HWND control, HDC dc) const {
     if (settings_segmented(id)) return draw_segments(control, dc);
     const bool language = id == LanguageId || id == DefaultTargetId || id == InputTranslationTarget || id == OcrLanguageId;
     auto theme = colors_;
-    if ((GetWindowLongPtrW(control, GWL_STYLE) & CBS_DROPDOWNLIST) == CBS_DROPDOWNLIST) {
+    if (id == LlmPresetMenu || (GetWindowLongPtrW(control, GWL_STYLE) & CBS_DROPDOWNLIST) == CBS_DROPDOWNLIST) {
         theme.input_bg = theme.control_bg;
         theme.border_strong = theme.border_hairline;
     }
-    const auto glyph = language ? UiGlyph::Globe : id == CaptureToolId ? UiGlyph::Edit : UiGlyph::None;
+    const auto glyph = id == LlmPresetMenu ? UiGlyph::Sparkle : language || id == TranslationProtocolId
+        ? UiGlyph::Globe : id == CaptureToolId ? UiGlyph::Edit : UiGlyph::None;
     draw_themed_combo(control, dc, glyph != UiGlyph::None ? label_font_ : font_, theme, dpi_, theme.card_bg, &ui_painter_, glyph);
 }
 

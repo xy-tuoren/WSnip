@@ -48,8 +48,11 @@ public:
     // A skipped idle capture supplies no alignment evidence, including after a lost overlap.
     std::optional<ScrollStep> observe_capture(Image frame, Rect selection_in_capture, bool user_scrolling,
                                               Rect alignment = {});
-    bool needs_border_resample(const Image& frame, Rect selected) const;
+    bool needs_border_resample(const Image& frame, Rect selected, bool first_after_wheel = false) const;
     bool mixed_scroll_positions(const Image& frame, Rect selected) const;
+    // A sticky pane and a partially presented frame can look alike. Only
+    // request a short second look, never reject this frame indefinitely.
+    bool uncertain_edge_frame(const Image& frame, Rect selected) const;
     struct CaptureReference { const Image* image{}; bool transposed{}; };
     // Borrow until the next mutation. A match can skip processing this
     // sample, including allocation of a full-sized copy of the desktop.

@@ -322,7 +322,7 @@ try {
     Write-Report "Exit WSnipModifierShortcutTests $($results['WSnipModifierShortcutTests'])"
     $expected++
     $palette = ConvertFrom-Json -InputObject (Get-Content -LiteralPath 'contrast.json' -Raw)
-    if ($palette.Count -ne 12) { throw 'Incomplete appearance list' }
+    if ($palette.Count -ne 13) { throw 'Incomplete appearance list' }
     function Invoke-Appearance([string] $prefix, [bool] $contrast) {
         foreach ($test in $palette) {
             $caseName = "$prefix`_$($test.name)"

@@ -75,14 +75,18 @@ int TranslateWindow::layout_languages(int width, int top, int edge, int height, 
     const bool polish = task_ == TextTask::Polish;
     const bool compact = width < u(610);
     const bool named = !accessibility_ || high_contrast();
-    const bool inline_service = compact && !named && !polish && (prefs_.chinese() || width >= u(480));
+    // MSAA supplies the three labels when the selectors share a row.
+    // Keep explicit labels in high contrast and when that service is unavailable.
+    const bool inline_service = !named && !polish && (prefs_.chinese() || width >= u(460));
     const int gap = u(5);
-    const int outer = compact ? u(12) : edge;
+    const int outer = compact || inline_service ? u(12) : edge;
     const int full = width - 2 * outer;
     const int swap = compact && !named ? u(26) : u(114);
-    const int group = inline_service ? std::min(u(prefs_.chinese() ? 102 : 131), (full - swap - 3 * gap - u(118)) / 2)
-                                     : (full - swap - 2 * gap) / 2;
-    const bool labels = named || !compact;
+    const int selector_space = full - swap - 3 * gap;
+    const int group = !inline_service ? (full - swap - 2 * gap) / 2
+                    : compact ? std::min(u(prefs_.chinese() ? 102 : 131), (selector_space - u(118)) / 2)
+                              : selector_space / 3;
+    const bool labels = named || (!compact && !inline_service);
     const bool above = labels && width < u(755);
     const int indent = labels && !above ? u(106) : 0;
     const int label_height = above ? u(20) : 0;
@@ -213,7 +217,7 @@ bool TranslateWindow::layout_page() {
     const int status_right = (two_rows ? w - outer : right_actions) - replace_space;
     const int card_end = status_top - u(11);
     const int tool_width = u(25), merge_width = u(prefs_.chinese() ? 72 : 86);
-    const int split_width = vertical && !high_contrast() ? tool_width : u(110);
+    const int split_width = vertical && !high_contrast() ? tool_width : u(prefs_.chinese() ? 86 : 110);
     const bool wrap = column < u(92) + merge_width + split_width + 4 * tool_width + 6 * spacing;
     const int heading = u(27), tool_row = wrap ? u(28) : 0;
     const int source_top = panel_top + heading + tool_row;

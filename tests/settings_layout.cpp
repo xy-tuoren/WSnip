@@ -551,6 +551,15 @@ void settings_header_tests(bool chinese) {
     }, [] {});
     check(!settings_window_pinned() && settings.open(0), "Open an unpinned settings window");
     const auto window = settings.window();
+    ShowWindow(window, SW_MAXIMIZE);
+    check(IsZoomed(window), "Maximize the settings window");
+    check(settings.open(1) && IsZoomed(window) && settings.open(0) && IsZoomed(window),
+          "Opening a different settings page must preserve maximization");
+    ShowWindow(window, SW_MINIMIZE);
+    check(IsIconic(window) && settings.open(0) && !IsIconic(window) && IsZoomed(window),
+          "Reopen minimized settings at the last maximized size");
+    ShowWindow(window, SW_RESTORE);
+    check(!IsZoomed(window), "Restore the original settings window bounds");
     // Keep the small-display fixture in physical pixels. Windows clamps
     // it to the current minimum track size at higher system scales.
     const auto original_dpi = static_cast<int>(GetDpiForWindow(window));

@@ -194,6 +194,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
     bool awaiting_confirmation = false;
     bool was_active = false;
     std::optional<ULONGLONG> pending_repaint;
+    std::optional<ULONGLONG> manual_refresh_until;
     bool finishing = false;
     auto step = ScrollStep::Unchanged;
     auto next_sample = Clock::now();
@@ -221,6 +222,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         // Keep its mark across failed reads. Confirmation below still needs
         // a successful forced read and the original export deadline applies.
         if (wait_for_scroll) { cancel_push(); return; }
+        manual_refresh_until = wheel->last + edge_settle_ms;
         if (!push || push->visual || push->edge != wheel->edge || wheel->restarted || wheel->first - push->last >= edge_burst_ms) {
             if (stitch.begin_edge_push(wheel->edge)) {
                 push = EdgePush{wheel->edge, wheel->last + edge_settle_ms, wheel->last, wheel->units};
@@ -313,6 +315,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         }
         if (change || resized || undo) {
             pending_repaint.reset();
+            manual_refresh_until.reset();
             cancel_push();
             auto_request.reset();
         } else note_wheel(wheel);
@@ -344,17 +347,27 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
 #ifdef WSNIP_TEST_SCROLL_SAMPLES
         if (interrupt_scroll_samples) sample = FrameState::Unavailable;
 #endif
-        // Include gestures during readback. Input queued after this point
-        // belongs to the next image, even when draining the hook below.
+        // The wheel hook runs before the target repaints. A gesture
+        // delivered during readback must protect this image, not the
+        // next one. A DWM resample below can also span another gesture.
+        const auto drain_wheel = [&] {
+            if (export_now) return;
+            std::lock_guard lock(mutex_);
+            if (!new_spec_ && !undo_) note_wheel(std::exchange(wheel_, std::nullopt));
+        };
+        drain_wheel();
         const bool active = active_at_start || activity_.active() || push || verify_export_edge || retry;
+        if (manual_refresh_until && before_capture >= *manual_refresh_until) manual_refresh_until.reset();
         if (sample == FrameState::Changed && has_frame && !wait_for_scroll && active &&
-            stitch.needs_border_resample(frame, selected)) {
+            stitch.needs_border_resample(frame, selected, manual_refresh_until.has_value())) {
             // Both DXGI and a GDI fallback can see the outline and
             // the article in different compositions. A forced read
             // can also switch backends while a repaint is pending.
             frame = {};
+            manual_refresh_until.reset();
             DwmFlush();
             sample = source->sample(frame, true);
+            drain_wheel();
             if (sample == FrameState::Changed && stitch.mixed_scroll_positions(frame, selected)) {
                 // A partial refresh cannot confirm a stationary page.
                 // A slow compositor can hold it across several checks.
@@ -375,16 +388,22 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 auto_request.reset();
             }
         }
-        // The wheel hook observes input before delivery. Drain again before using
-        // this sample so the mark belongs to the viewport before that input.
-        if (!export_now) {
-            std::lock_guard lock(mutex_);
-            if (!new_spec_ && !undo_) note_wheel(std::exchange(wheel_, std::nullopt));
-        }
         const auto previously_reached = stitch.reached_edge();
         const auto previous_size = stitch.output_size();
         const auto previous_fragments = stitch.fragment_revision();
         const int previous_position = stitch.position();
+        if (sample == FrameState::Changed && active && !wait_for_scroll && stitch.uncertain_edge_frame(frame, selected)) {
+            // A partly drawn view can invalidate the mark before the
+            // article has even started to return. A real sticky panel
+            // must still be admitted after one short confirmation window.
+            const auto now = GetTickCount64();
+            const auto until = retry.value_or(now + edge_quiet_ms);
+            if (now < until && (!export_deadline || now < *export_deadline)) {
+                pending_repaint = until;
+                next_sample = Clock::now() + 16ms;
+                continue;
+            }
+        }
 #ifdef WSNIP_TEST_SCROLL_SAMPLES
         const auto pending_before = stitch.edge_push_pending();
         const int wheel_units = push ? push->units : 0;

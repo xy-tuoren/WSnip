@@ -209,8 +209,8 @@ jobs:
             }
           }
           $cases = foreach ($test in $catalog.tests) { Test-Entry $test }
-          $contrast = & $ctest --test-dir build -C Release -R '^WSnip(Settings|SettingsHeader|TranslationLayout|TextFormat|TextFormatDesktop|DiagnosticDesktop|LiveText|PinViewDesktop|OcrReview|OcrReviewMessage|CollageViewerDesktop|RecordingAreaDesktop)Tests$' --show-only=json-v1 | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $contrast.tests.Count -ne 12) { throw 'Expected all twelve appearance tests' }
+          $contrast = & $ctest --test-dir build -C Release -R '^WSnip(Settings|SettingsHeader|SettingsLayout|TranslationLayout|TextFormat|TextFormatDesktop|DiagnosticDesktop|LiveText|PinViewDesktop|OcrReview|OcrReviewMessage|CollageViewerDesktop|RecordingAreaDesktop)Tests$' --show-only=json-v1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $contrast.tests.Count -ne 13) { throw 'Expected all thirteen appearance tests' }
           $palette = foreach ($test in $contrast.tests) { Test-Entry $test }
           ConvertTo-Json -InputObject @($palette) -Depth 6 | Set-Content payload/contrast.json -Encoding utf8
           ConvertTo-Json -InputObject @($cases) -Depth 6 | Set-Content payload/cases.json -Encoding utf8

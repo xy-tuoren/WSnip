@@ -249,15 +249,21 @@ void hosted_ocr_views(HWND owner, Point anchor) {
         const std::wstring prefix = chinese ? L"zh-dark-" : L"en-light-";
         desktop_test::save_view(window, prefix + L"regular-review");
         constexpr auto translated = L"核对时，Windows 会保留选中的文本。";
-        ScreenshotTranslationReview cached{recognized, translated, service.connection.credential_scope, service.name, 1};
+        constexpr int simplified_chinese = 0; // Target choices use zero-based catalog indices.
+        ScreenshotTranslationReview cached{recognized, translated, service.connection.credential_scope, service.name,
+                                            simplified_chinese};
         check(panel.open_translation(image, anchor, std::move(cached)) && panel.window() == window,
               "Reuse the OCR review with a cached translation");
         const auto result = child(window, L"Edit", nullptr, editor);
+        const auto engine = child(window, L"ComboBox");
+        const auto from = child(window, L"ComboBox", nullptr, engine);
+        const auto to = child(window, L"ComboBox", nullptr, from);
         for (bool narrow : {false, true}) {
             desktop_test::size_view(window, narrow ? 530 : 900, narrow ? 570 : 530);
             const auto after = GetTickCount64() + 250;
             check(wait_for(panel, [&] { return GetTickCount64() > after && caption(result) == translated; }) &&
-                  !server.request_count(), "Review the cached result without uploading the sample");
+                  language_choice(to) == simplified_chinese && !server.request_count(),
+                  "Review the cached result and its target language without uploading the sample");
             desktop_test::save_view(window, prefix + (narrow ? L"compact-review" : L"translated-review"));
         }
         SendMessageW(window, WM_CLOSE, 0, 0);

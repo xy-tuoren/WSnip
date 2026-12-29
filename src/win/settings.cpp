@@ -110,7 +110,8 @@ bool Settings::open(int tab, bool above_results) {
     }
     if (hwnd_) {
         if (change_tab) build();
-        ShowWindow(hwnd_, SW_RESTORE);
+        if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+        else if (!IsWindowVisible(hwnd_)) ShowWindow(hwnd_, SW_SHOW);
         SetForegroundWindow(hwnd_);
         update_level(GetActiveWindow() == hwnd_);
         if (change_tab) SetFocus(tab_);
@@ -320,7 +321,7 @@ HWND Settings::child(const wchar_t* type, const wchar_t* text, Rect area, DWORD 
     const bool detail = id == FormDetailId || id == OcrCloudNotice || id == FolderId || id == ShortcutHelpId ||
                         id == CanvasShortcutStatus || id == TranslationPrivacy || id == RecognitionTestStatus ||
                         id == SelectionActionsSummaryId;
-    const bool label = _wcsicmp(type, WC_STATICW) == 0 && selected_tab_ != 3;
+    const bool label = _wcsicmp(type, WC_STATICW) == 0 && (selected_tab_ != 3 || (style & SS_CENTERIMAGE));
     SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(detail ? detail_font_ : label ? label_font_ : font_), FALSE);
     const bool toggle = _wcsicmp(type, WC_BUTTONW) == 0 && !settings_header_item(id) &&
                         ((style & BS_TYPEMASK) == BS_AUTOCHECKBOX || (style & BS_TYPEMASK) == BS_RADIOBUTTON);

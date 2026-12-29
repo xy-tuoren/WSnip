@@ -445,6 +445,29 @@ void paired_rim_repaint() {
     }
 }
 
+void footer_during_manual_repaint() {
+    const scroll_fixture::LateFooterPage page{true, false};
+    const auto view = [&](int pos) { return page.frame(pos, pos >= page.first && pos < 550); };
+    const Rect box{0, 0, page.w, page.h};
+    ScrollStitcher stitch;
+    int last = 0;
+    stitch.observe_capture(view(0), box, true);
+    for (int pos : {96, 192, 332, 408, 451, 512, 567}) {
+        auto before = view(last);
+        auto after = view(pos);
+        auto split = after;
+        std::copy_n(before.row(481), page.w * (page.h - 481), split.row(481));
+        if (!std::ranges::equal(split.pixels(), before.pixels()))
+            check(stitch.needs_border_resample(split, box, true), "verify the first manual frame before adding a footer");
+        check(!stitch.needs_border_resample(before, box, true), "an untouched viewport is not the first changed frame");
+        stitch.observe_capture(std::move(after), box, true);
+        last = pos;
+    }
+    const auto expected = page.expected(last, false);
+    check(std::ranges::equal(stitch.finish().pixels(), expected.pixels()),
+          "the restored footer area contains all of the last paragraph");
+}
+
 void scan_during_rebound() {
     using Check = ScrollStitcher::EdgeCheck;
     for (bool menus : {false, true}) for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
@@ -460,6 +483,17 @@ void scan_during_rebound() {
             ScrollStitcher stitch(axis);
             for (int pos : {0, 96, 192, 332, 408, 512}) stitch.observe_capture(view(pos), box, true);
             check(!stitch.mixed_scroll_positions(partly_still, box), "a sticky region alone cannot veto a capture");
+            check(!stitch.uncertain_edge_frame(partly_still, box), "ordinary sticky content has no edge delay");
+            check(stitch.begin_edge_push(ScrollEdge::End), "start a whole-window edge check");
+            const auto clean = view(520);
+            check(!stitch.uncertain_edge_frame(clean, box), "skip the extra check for a fully drawn frame");
+            check(stitch.uncertain_edge_frame(partly_still, box), "recheck a stationary half during an edge push");
+            auto tile = view(532);
+            const auto old = view(512);
+            for (int y = 186; y < 250; ++y) std::copy_n(old.row(y) + 131, 42, tile.row(y) + 131);
+            check(stitch.uncertain_edge_frame(tile, box), "do not stitch a stale tile straight into the article");
+            stitch.cancel_edge_push();
+            check(!stitch.uncertain_edge_frame(tile, box), "release the extra check on cancellation");
         }
         for (bool peak : {true, false}) {
             ScrollStitcher stitch(axis);
@@ -781,6 +815,7 @@ void verify_article_edges() {
     staggered_article_refresh();
     fixed_pane_witnesses();
     paired_rim_repaint();
+    footer_during_manual_repaint();
     scan_during_rebound();
     repaint_before_fixed_bar();
     cropped_header_round_trip();

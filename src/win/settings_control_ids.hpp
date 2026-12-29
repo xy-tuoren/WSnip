@@ -26,7 +26,7 @@ enum ControlId {
     SelectionCompactId, SelectionPositionId, SelectionSearchId, FormDetailId, HeaderMinimizeId, HeaderMaximizeId, PageScrollbarId,
     ServiceTemplateFirst, ServiceTemplateLast = ServiceTemplateFirst + 5, CaptureToolId, CaliperShortcutLabel,
     ModelHeadersLabel, ModelHeaders, SelectionActionsSummaryId,
-    ModelPresetLabel, ModelAdvanced, TranslationNameLabel, PasteTranslationKey, RevealTranslationKey,
+    ModelPresetLabel, ModelAdvanced, TranslationNameLabel, PasteTranslationKey, RevealTranslationKey, TranslationServiceHeading,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 

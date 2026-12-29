@@ -13,19 +13,23 @@ void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
-HWND button(HWND panel, LPCWSTR name) {
-    auto control = FindWindowExW(panel, nullptr, L"BUTTON", name);
-    check(control && (GetWindowLongPtrW(control, GWL_STYLE) & WS_TABSTOP), "Keep the toolbar actions keyboard reachable");
+void check_control_name(HWND control, LPCWSTR name) {
     ComPtr<IAccessible> accessible;
     check(SUCCEEDED(AccessibleObjectFromWindow(control, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
-                    reinterpret_cast<void**>(accessible.GetAddressOf()))), "Read the icon button through MSAA");
+                    reinterpret_cast<void**>(accessible.GetAddressOf()))), "Read the control through MSAA");
     VARIANT self{};
     self.vt = VT_I4;
     self.lVal = CHILDID_SELF;
     BSTR label{};
     const bool matches = SUCCEEDED(accessible->get_accName(self, &label)) && label && std::wstring_view(label) == name;
     SysFreeString(label);
-    check(matches, "Keep the complete localized accessible name of an icon");
+    check(matches, "Keep the complete localized accessible name of a control");
+}
+
+HWND button(HWND panel, LPCWSTR name) {
+    auto control = FindWindowExW(panel, nullptr, L"BUTTON", name);
+    check(control && (GetWindowLongPtrW(control, GWL_STYLE) & WS_TABSTOP), "Keep the toolbar actions keyboard reachable");
+    check_control_name(control, name);
     return control;
 }
 
@@ -127,6 +131,10 @@ void translation_window_layout_tests(HWND owner) {
         check(window.open(nullptr, {80, 80}), "Create a native translation layout");
         const auto panel = window.window();
         const auto source = FindWindowExW(panel, nullptr, L"EDIT", nullptr);
+        const auto from = FindWindowExW(panel, nullptr, L"COMBOBOX", nullptr);
+        const auto to = FindWindowExW(panel, from, L"COMBOBOX", nullptr);
+        const auto services = FindWindowExW(panel, to, L"COMBOBOX", nullptr);
+        check(from && to && services, "Build the language and service selectors");
         const auto speak = button(panel, prefs.label(L"朗读原文", L"Read source"));
         const auto results = GetNextDlgTabItem(panel, speak, FALSE);
         const auto settings = button(panel, prefs.label(L"服务设置", L"Service settings"));
@@ -191,6 +199,16 @@ void translation_window_layout_tests(HWND owner) {
                     check_controls(panel, dpi);
                     check_task_hint(panel, hint);
                     const auto input = frame(panel, source), output = frame(panel, results);
+                    if (mode == 1 && !high_contrast() && client.right >= dip(460, dpi)) {
+                        const auto left = frame(panel, from), right = frame(panel, to), picker = frame(panel, services);
+                        check(left.top == right.top && right.top == picker.top && right.right < picker.left &&
+                              picker.width() >= dip(116, dpi), "Fit the three selectors in one row without clipping the service");
+                        if (width == 865) {
+                            check_control_name(from, prefs.label(L"源语言", L"Source language"));
+                            check_control_name(to, prefs.label(L"译文语言", L"Target language"));
+                            check_control_name(services, prefs.label(L"翻译服务", L"Translation service"));
+                        }
+                    }
                     check(input.height() >= dip(30, dpi) && output.height() >= dip(30, dpi), "Retain usable source and result text");
                     if (client.right < dip(610, dpi))
                         check(input.bottom < output.top && input.left == output.left, "Stack the cards in a narrow client area");

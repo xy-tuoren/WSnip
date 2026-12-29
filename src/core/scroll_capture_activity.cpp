@@ -227,7 +227,89 @@ Rect changed_bounds(const Image& a, const Image& b) {
     }
     return changed;
 }
+// During automatic scrolling the newly exposed corner can be painted
+// with only the page background. Check the extra rows beyond the old
+// selection before accepting a blank patch in the new strip.
+bool blank_corner(const scroll_detail::ContextSample& prior, const Image& frame, ScrollAxis axis) {
+    const auto box = prior.selection;
+    if (box.width() < 96 || box.height() < 144) return false;
+    const bool horizontal = axis == ScrollAxis::Horizontal;
+    const auto aligned = [&](Rect area, int dy) {
+        return matches(prior.image, frame, scroll_axes(area, axis),
+                       horizontal ? Point{dy, 0} : Point{0, dy}, horizontal);
+    };
+    const auto pixel = [&](int x, int y) { return horizontal ? frame.row(x)[y] : frame.row(y)[x]; };
+    const int cx = box.left + box.width() / 2, cy = box.top + box.height() / 2;
+    const Rect center{cx - 16, cy - 16, cx + 16, cy + 16};
+    constexpr int side = 16;
+    for (bool end : {false, true}) {
+        const int outside = end ? prior.image.height() - box.bottom : box.top;
+        if (outside < 8) continue;
+        const int edge = end ? box.bottom - 1 : box.top;
+        for (int x : {box.left, box.right - side}) {
+            const auto paper = pixel(x, edge);
+            const auto blank = [&](int first, int last) {
+                for (int y = first; y < last; ++y)
+                    for (int i = x; i < x + side; ++i) if (pixel(i, y) != paper) return false;
+                return true;
+            };
+            if (!blank(end ? box.bottom - side : box.top, end ? box.bottom : box.top + side)) continue;
+            const auto dy = candidate_offset(center, std::min(96, box.height() / 3), aligned);
+            if (!dy || std::abs(*dy) < 8 || !aligned(center, *dy)) return false;
+            if (end != (*dy > 0)) break;
+            const int first = end ? box.bottom - *dy : box.top;
+            const int last = end ? box.bottom : box.top - *dy;
+            if (!blank(first, last)) continue;
+            const int depth = std::min({side, outside, std::abs(*dy)});
+            const int y = end ? box.bottom : box.top - depth;
+            if (!aligned({cx - 16, y - *dy, cx + 16, y - *dy + depth}, *dy)) continue;
+            int ink = 0;
+            for (int row = y; row < y + depth; ++row)
+                for (int i = x; i < x + side; ++i) ink += prior.image.row(row)[i] != paper;
+            if (ink >= 12 && ink < depth * side / 2) return true;
+        }
+    }
+    return false;
+}
 } // namespace
+
+bool ScrollStitcher::uncertain_edge_frame(const Image& frame, Rect selected) const {
+    if (!edge_aligned_ || !previous_ || previous_is_reconstructed_ || fragment_ ||
+        intersect(frame.bounds(), selected) != selected) return false;
+    if (context_) {
+        if (!undo_context_ || fixed_.top || fixed_.bottom || context_->position != position_ ||
+            context_->selection != scroll_axes(selected, axis_) || context_->image.bounds() != scroll_axes(frame.bounds(), axis_))
+            return false;
+        return blank_corner(*context_, frame, axis_);
+    }
+    if (!edge_push_ || !whole_view_ || selected != frame.bounds() ||
+        scroll_axes(selected, axis_) != previous_->image.bounds()) return false;
+    const auto sides = panels_.repair_insets(width_, position_, position_ + height_);
+    // Stay inside the moving body, away from the shadow of a fixed bar.
+    const Rect body{sides.left + 4, std::max(previous_visible_top_, fixed_.top) + 4,
+                    width_ - sides.right - 4, height_ - fixed_.bottom - 4};
+    if (body.width() < 96 || body.height() < 144) return false;
+    const bool horizontal = axis_ == ScrollAxis::Horizontal;
+    const auto aligned = [&](Rect area, int dy) {
+        return matches(previous_->image, frame, scroll_axes(area, axis_),
+                       horizontal ? Point{dy, 0} : Point{0, dy}, horizontal);
+    };
+    // A partial refresh may leave a stationary half or just one stale
+    // tile. Find a short, unique displacement and verify its overlap.
+    // Stop at the first usable probe, even on a full-screen selection.
+    const int reach = std::min(40, body.height() / 5);
+    const int inset = std::clamp(body.width() / 8, 12, 24);
+    for (int y : {body.top + reach, body.bottom - reach - 24}) {
+        for (int x : {body.left + inset, body.right - inset}) {
+            const Rect probe{x - 12, y, x + 12, y + 24};
+            if (aligned(probe, 0)) continue;
+            const auto shift = candidate_offset(probe, reach, aligned);
+            if (!shift || !*shift || !aligned(probe, *shift)) continue;
+            return !aligned(intersect(body, body.offset(0, -*shift)), *shift);
+        }
+    }
+    return false;
+}
 
 // Two different updates can both be newer than the last read. A narrow
 // strip that was previously moving with the article must not be processed
@@ -483,10 +565,14 @@ void ScrollStitcher::repair_shifted_tile(const Image& latest, Rect crop) {
 
 // A desktop read can present an excluded outline or one side of
 // the viewport before the rest. Request a fresh read before committing.
-bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected) const {
+bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected, bool first_after_wheel) const {
     constexpr int rim = 8;
     const bool horizontal = axis_ == ScrollAxis::Horizontal;
     const Rect box = scroll_axes(selected, axis_);
+    // A whole-window crop has no surrounding rows to verify a newly
+    // exposed footer. Ask the compositor for the first changed view again.
+    if (first_after_wheel && whole_view_ && previous_ && selected == frame.bounds() && previous_->image.bounds() == box)
+        return !matches(previous_->image, frame, selected, {}, horizontal);
     if (!previous_ || previous_is_reconstructed_ || !edge_aligned_ || fragment_ ||
         std::min(box.width(), box.height()) < 48 || intersect(frame.bounds(), selected) != selected) return false;
     const Image* source = nullptr;

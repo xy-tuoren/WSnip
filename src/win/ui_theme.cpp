@@ -1254,8 +1254,10 @@ void draw_themed_combo(HWND control, HDC dc, HFONT font, const UiTheme& theme, i
     const auto u = [dpi](int v) { return MulDiv(v, dpi, 96); };
     const float scale = dpi / 96.0f;
     const bool enabled = IsWindowEnabled(control) != FALSE;
-    const bool open = SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0) != 0;
-    const bool editable = (GetWindowLongPtrW(control, GWL_STYLE) & CBS_DROPDOWNLIST) == CBS_DROPDOWN;
+    const bool menu = class_is(control, WC_BUTTONW);
+    const bool open = menu ? (SendMessageW(control, BM_GETSTATE, 0, 0) & BST_PUSHED) != 0
+                           : SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0) != 0;
+    const bool editable = !menu && (GetWindowLongPtrW(control, GWL_STYLE) & CBS_DROPDOWNLIST) == CBS_DROPDOWN;
     const bool focused = GetFocus() == control || (editable && IsChild(control, GetFocus()));
     const D2D1_COLOR_F opaque_bg = composite_over(surface_bg, theme.canvas_bg);
 

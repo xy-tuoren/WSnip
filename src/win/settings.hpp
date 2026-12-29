@@ -116,11 +116,11 @@ private:
     void refresh_appearance();
     LRESULT control_colors(HWND control, HDC dc, bool input) const;
     bool draw_button(const NMCUSTOMDRAW& draw) const;
-    bool draw_service_template(const NMCUSTOMDRAW& draw) const;
+    bool draw_service_action(const NMCUSTOMDRAW& draw) const;
     struct ServiceRow {
         std::wstring title, detail;
         const wchar_t* state{};
-        bool active{}, enabled{};
+        bool active{}, enabled{}, needs_setup{};
     };
     ServiceRow describe_service(size_t index) const;
     void draw_service_row(const DRAWITEMSTRUCT& item) const;
@@ -174,6 +174,7 @@ private:
     static TranslationProtocol chosen_translation_protocol(HWND settings);
     static void read_webhook_fields(HWND settings, TranslationProfile& profile);
     TranslationProfile translation_form_connection() const;
+    bool can_clear_translation_key(const TranslationProfile& profile) const;
     void build_translation_form(const NamedTranslationProfile& service, const wchar_t* key, const wchar_t* headers);
     void layout_translation_form(TranslationProtocol protocol);
     void reveal_translation_key(bool visible);
@@ -265,6 +266,7 @@ private:
     size_t selected_service_{};
     GUID translation_draft_scope_{};
     bool model_details_{};
+    bool saved_service_has_key_{};
     ModelChoices saved_models_, draft_models_;
     std::unique_ptr<PendingModels> pending_models_;
     std::unique_ptr<PendingTranslationTest> pending_test_;

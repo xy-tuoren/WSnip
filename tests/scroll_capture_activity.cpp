@@ -397,6 +397,42 @@ void delayed_side_after_takeover() {
     }
 }
 
+void blank_corner_during_takeover() {
+    constexpr Rect crop{0, 16, 220, 304};
+    for (bool genuine : {false, true}) for (bool reverse : {false, true})
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        auto page = scroll_fixture::article(560, 711, 9876);
+        const auto erase = [](Image& image, int x, int y) {
+            for (int row = y; row < y + 43; ++row) std::fill_n(image.row(row) + x, 22, 0xfff7f4e8);
+        };
+        if (genuine) erase(page, 348, 564);
+        const auto orient = [=](Image image) {
+            if (reverse) {
+                for (int y = 0; y < image.height() / 2; ++y)
+                    std::swap_ranges(image.row(y), image.row(y) + image.width(), image.row(image.height() - 1 - y));
+            }
+            return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+        };
+        const auto view = [&](int pos) { return page.crop({150, pos, 370, pos + 320}); };
+        const auto selected = scroll_axes(crop, axis);
+        ScrollStitcher stitch(axis);
+        const auto feed = [&](int pos) { stitch.observe_capture(orient(view(pos)), selected, true); };
+        for (int pos : {0, 84, 164, 202, 241, 260}) feed(pos);
+        auto redraw = view(303);
+        erase(redraw, 198, 261);
+        const auto clean = view(303);
+        int missing = 0;
+        for (size_t i = 0; i < clean.pixels().size(); ++i) missing += clean.pixels()[i] != redraw.pixels()[i];
+        check(missing == (genuine ? 0 : 297), "reproduce the blank corner seen before Page Up");
+        check(stitch.uncertain_edge_frame(orient(redraw), selected) == !genuine,
+              "only recheck a blank corner that contradicts the earlier article");
+        check(!stitch.uncertain_edge_frame(orient(clean), selected), "accept an intact corner immediately");
+        for (int pos : {303, 341, 371, 391, 211, 187}) feed(pos);
+        check(same(stitch.finish(), orient(page.crop({150, 16, 370, 695}))),
+              "preserve both printed text and genuine whitespace through keyboard takeover");
+    }
+}
+
 void shifted_edge_tile() {
     const auto page = scroll_fixture::article(560, 711, 9876);
     constexpr Rect crop{0, 16, 220, 304};
@@ -614,6 +650,7 @@ void verify_scroll_capture_activity() {
     partial_composition();
     delayed_outline();
     delayed_side_after_takeover();
+    blank_corner_during_takeover();
     shifted_edge_tile();
     recovered_page_edge();
     stationary_reflow();

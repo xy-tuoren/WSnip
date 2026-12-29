@@ -107,7 +107,9 @@ void use_draft(HWND window) {
 
 struct ScopedCredential {
     TranslationProfile profile;
-    explicit ScopedCredential(const std::wstring& origin) : profile{false, origin + L"/v1/chat/completions", L"saved-model"} {
+    explicit ScopedCredential(const std::wstring& origin)
+        : ScopedCredential(TranslationProfile{false, origin + L"/v1/chat/completions", L"saved-model"}) {}
+    explicit ScopedCredential(TranslationProfile connection) : profile(std::move(connection)) {
         check(SUCCEEDED(CoCreateGuid(&profile.credential_scope)), "Generate an isolated credential scope");
         check(save_translation_key(profile, L"saved-key"), "Store an isolated test credential");
     }
@@ -136,6 +138,7 @@ void pending_model_service(bool chinese) {
     check(settings.open(3), "Open the service editor");
     const auto window = settings.window();
     wait_for_service(window);
+    check(!IsWindowEnabled(GetDlgItem(window, ClearTranslationKey)), "A blank service has no saved key to clear");
     CheckDlgButton(window, TranslationEnabled, BST_CHECKED);
     click(window, SaveTranslation);
     const auto saved = load_translation_profiles();
@@ -309,6 +312,17 @@ void model_headers() {
     check(!GetWindowTextLengthW(GetDlgItem(window, ModelHeaders)) && add_model_auth_headers(credentials.profile, {}, active) &&
           active.value.find(L"x-project: sample-tenant\r\n") != std::wstring::npos &&
           !read_cached_translation_models(credentials.profile).empty(), "Persist the tested credential and model list");
+    const auto can_clear = [&] { return IsWindowEnabled(GetDlgItem(window, ClearTranslationKey)); };
+    check(can_clear(), "Allow clearing the saved model credential");
+    SetDlgItemTextW(window, TranslationEndpoint, (server.origin() + L"/unrelated").c_str());
+    const bool protected_draft = !can_clear();
+    click(window, ClearTranslationKey); // Even a queued command must check its target.
+    check(!read_cached_translation_models(credentials.profile).empty() &&
+          status().find(L"cleared") == std::wstring::npos && protected_draft,
+          "An edited endpoint must not invalidate the saved cache or report a successful deletion");
+    SetDlgItemTextW(window, TranslationEndpoint, credentials.profile.endpoint.c_str());
+    check(can_clear() && IsWindowEnabled(GetDlgItem(window, PickTranslationModel)),
+          "Restoring the saved endpoint restores its model list and clear action");
     SetDlgItemTextW(window, TranslationKey, L"new-key");
     check(!IsWindowEnabled(GetDlgItem(window, PickTranslationModel)), "Do not show the saved list to an edited account");
     click(window, SaveTranslation);
@@ -323,6 +337,32 @@ void model_headers() {
     SetDlgItemTextW(window, TranslationEndpoint, (server.origin() + L"/other").c_str());
     check(!GetWindowTextLengthW(GetDlgItem(window, ModelHeaders)) &&
           !SendDlgItemMessageW(window, ModelHeaders, EM_CANUNDO, 0, 0), "Do not migrate a secret to a different endpoint");
+    SetDlgItemTextW(window, TranslationEndpoint, credentials.profile.endpoint.c_str());
+    click(window, ClearTranslationKey);
+    check(credentials.key_is(L"") && !can_clear(), "Disable the action once the saved credential is gone");
+}
+
+void clear_signed_credential() {
+    TranslationProfile service;
+    service.protocol = TranslationProtocol::Baidu;
+    service.app_id = L"sample-id";
+    ScopedCredential credentials(service);
+    Preferences prefs;
+    prefs.translation_profiles.entries.push_back({L"Fixture", credentials.profile});
+    const HotkeyRegistrations registered{};
+    Settings settings(nullptr, prefs, registered, [](Preferences) { return PreferenceChange{}; }, [] {});
+    check(settings.open(3), "Edit a signed service in isolation");
+    const auto window = settings.window();
+    wait_for_service(window);
+    const auto can_clear = [&] { return IsWindowEnabled(GetDlgItem(window, ClearTranslationKey)); };
+    check(can_clear(), "An account with a saved key has a clear action");
+    SetDlgItemTextW(window, TranslationAppId, L"another-id");
+    click(window, ClearTranslationKey);
+    check(!can_clear() && credentials.key_is(L"saved-key"), "Changing app ID protects the saved key");
+    SetDlgItemTextW(window, TranslationAppId, service.app_id.c_str());
+    check(can_clear(), "Restoring the saved account restores its clear action");
+    click(window, ClearTranslationKey);
+    check(!can_clear() && credentials.key_is(L""), "Clear the saved key only once");
 }
 
 void cancel_connection_test() {
@@ -799,20 +839,23 @@ int wmain(int argc, wchar_t** argv) {
         if (suite == L"--header-only") {
             settings_header_tests(false);
             settings_header_tests(true);
+            std::puts("Bilingual native settings header and keyboard routing passed");
+            return 0;
         }
         if (suite != L"--services-only") {
             settings_presentation(false);
             settings_presentation(true);
         }
-        if (suite == L"--header-only") {
-            std::puts("Bilingual native settings header, page layouts and keyboard routing passed");
+        if (suite == L"--layout-only") {
+            std::puts("Bilingual settings page layouts and service forms passed");
             return 0;
         }
+        model_headers();
+        clear_signed_credential();
         pending_model_service(false);
         pending_model_service(true);
         connection_status(false, desktop);
         connection_status(true, desktop);
-        model_headers();
         cancel_connection_test();
         ocr_rules(false, desktop);
         ocr_rules(true, desktop);

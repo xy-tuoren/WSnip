@@ -168,12 +168,13 @@ void Settings::reveal_translation_key(bool visible) {
     // Only the uncommitted edit can be shown. Do not fetch a saved secret.
     const bool entered = GetWindowTextLengthW(edit) > 0;
     visible = visible && entered;
-    if (visible != (SendMessageW(edit, EM_GETPASSWORDCHAR, 0, 0) == 0)) {
+    const bool changed = visible != (SendMessageW(edit, EM_GETPASSWORDCHAR, 0, 0) == 0);
+    if (changed) {
         SendMessageW(edit, EM_SETPASSWORDCHAR, visible ? 0 : L'\u25cf', 0);
         InvalidateRect(edit, nullptr, TRUE);
         SetWindowTextW(toggle, visible ? prefs_.label(L"隐藏", L"Hide") : prefs_.label(L"显示", L"Show"));
     }
-    if (header_.accessibility) {
+    if (header_.accessibility && (building_ || changed)) {
         const auto action = visible ? prefs_.label(L"隐藏输入的密钥", L"Hide typed key")
                                     : prefs_.label(L"显示输入的密钥", L"Show typed key");
         header_.accessibility->SetHwndPropStr(toggle, msaa::client_id, CHILDID_SELF, msaa::name, action);
@@ -285,7 +286,7 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     column_ = Column::Details;
     const auto& current = service_rows_.at(selected_service_);
     const auto heading = child(WC_STATICW, current.title.c_str(), {18, 20, -142, 47},
-                               SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS);
+                               SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, TranslationServiceHeading);
     SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(label_font_), FALSE);
     const auto subtitle = current.detail + L"  ·  " + current.state;
     child(WC_STATICW, subtitle.c_str(), {18, 49, -142, 70}, SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, FormDetailId);
@@ -344,9 +345,8 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     SendMessageW(model_edit, EM_SETLIMITTEXT, translation_model_limit, 0);
     button(FetchTranslationModels, L"拉取", L"Fetch", {-164, 236, -96, 264});
     button(PickTranslationModel, L"选择…", L"Pick…", {-88, 236, -16, 264});
-    button(ModelAdvanced, L"高级设置", L"Advanced", {16, 273, -128, 301});
+    button(ModelAdvanced, L"高级设置", L"Advanced", {106, 273, -128, 301});
     button(ClearTranslationKey, L"清除已存密钥", L"Clear key", {-116, 273, -16, 301});
-    EnableWindow(GetDlgItem(hwnd_, ClearTranslationKey), saved_service);
     child(WC_STATICW, prefs_.label(L"服务名称", L"Service name"), {16, 310, 110, 338}, SS_CENTERIMAGE, TranslationNameLabel);
     const auto name_edit = child(L"EDIT", service.name.c_str(), {116, 310, -16, 338}, WS_TABSTOP | ES_AUTOHSCROLL,
         TranslationName, WS_EX_CLIENTEDGE);
@@ -383,8 +383,12 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     populate_backup_choice(backup, prefs_);
     child(WC_STATICW, prefs_.label(L"首选服务失败时接收原文", L"Receives source on failure"),
           {14, 434, -10, 462}, SS_CENTERIMAGE | SS_ENDELLIPSIS, FormDetailId);
+    saved_service_has_key_ = false;
     if (saved_service) {
         const auto& saved = profiles.entries[selected_service_].connection;
+        // Read once when opening the form, never on each edit or to prefill a field.
+        TranslationSecret secret;
+        saved_service_has_key_ = load_translation_key(saved, secret) && !secret.value.empty();
         if (!saved_models_.matches(saved)) saved_models_ = {saved, read_cached_translation_models(saved)};
     }
     refresh_translation_model_controls();
@@ -412,6 +416,7 @@ bool Settings::persist_translation_profiles(TranslationProfiles profiles) {
 
 void Settings::translation_command(int id) {
     if (selected_tab_ != 3 || closing_) return;
+    if (id == ClearTranslationKey && !can_clear_translation_key(translation_form_connection())) return;
     cancel_translation_test();
     if (id == SaveTranslation) {
         if (auto service = read_translation_form(false)) {
@@ -515,13 +520,9 @@ void Settings::translation_command(int id) {
     }
 
     if (id != ClearTranslationKey || !existing) return;
-    auto connection = translation_form_connection();
-    if (translation_uses_app_id(connection.protocol)) {
-        wchar_t app_id[translation_app_id_limit + 1]{};
-        GetDlgItemTextW(hwnd_, TranslationAppId, app_id, static_cast<int>(std::size(app_id)));
-        connection.app_id = app_id;
-    }
+    const auto& connection = profiles.entries[selected_service_].connection;
     if (clear_translation_key(connection)) {
+        saved_service_has_key_ = false;
         pending_models_.reset();
         clear_key_edit(hwnd_);
         if (translation_uses_model(connection.protocol)) {
@@ -545,12 +546,6 @@ std::optional<NamedTranslationProfile> Settings::read_translation_form(bool enab
     auto connection = translation_form_connection();
     if (connection.protocol == TranslationProtocol::Offline) connection.endpoint.clear();
     if (connection.protocol == TranslationProtocol::Webhook) read_webhook_fields(hwnd_, connection);
-    if (translation_uses_app_id(connection.protocol)) {
-        wchar_t app_id[translation_app_id_limit + 1]{};
-        GetDlgItemTextW(hwnd_, TranslationAppId, app_id, static_cast<int>(std::size(app_id)));
-        connection.app_id = app_id;
-    }
-
     wchar_t name[translation_name_limit + 1]{};
     GetDlgItemTextW(hwnd_, TranslationName, name, static_cast<int>(std::size(name)));
     const std::wstring_view caption(name);
@@ -715,6 +710,11 @@ TranslationProfile Settings::translation_form_connection() const {
     const auto& services = prefs_.translation_profiles.entries;
     connection.credential_scope = selected_service_ < services.size()
         ? services[selected_service_].connection.credential_scope : translation_draft_scope_;
+    if (translation_uses_app_id(connection.protocol)) {
+        wchar_t app_id[translation_app_id_limit + 1]{};
+        GetDlgItemTextW(hwnd_, TranslationAppId, app_id, static_cast<int>(std::size(app_id)));
+        connection.app_id = app_id;
+    }
     if (translation_uses_model(connection.protocol)) {
         wchar_t model[translation_model_limit + 1]{};
         GetDlgItemTextW(hwnd_, TranslationModel, model, static_cast<int>(std::size(model)));
@@ -728,6 +728,15 @@ TranslationProfile Settings::translation_form_connection() const {
     return connection;
 }
 
+bool Settings::can_clear_translation_key(const TranslationProfile& profile) const {
+    const auto& services = prefs_.translation_profiles.entries;
+    if (!saved_service_has_key_ || selected_service_ >= services.size()) return false;
+    const auto& saved = services[selected_service_].connection;
+    return saved.protocol == profile.protocol && IsEqualGUID(saved.credential_scope, profile.credential_scope) &&
+           effective_translation_endpoint(saved) == effective_translation_endpoint(profile) &&
+           (!translation_uses_app_id(saved.protocol) || saved.app_id == profile.app_id);
+}
+
 const std::vector<std::wstring>* Settings::translation_model_choices(const TranslationProfile& profile) const {
     if (draft_models_.matches(profile) && !draft_models_.models.empty()) return &draft_models_.models;
     if (has_credential_edits(hwnd_)) return nullptr;
@@ -737,6 +746,7 @@ const std::vector<std::wstring>* Settings::translation_model_choices(const Trans
 
 void Settings::refresh_translation_model_controls() {
     const auto profile = translation_form_connection();
+    EnableWindow(GetDlgItem(hwnd_, ClearTranslationKey), can_clear_translation_key(profile));
     const bool supports_models = translation_uses_model(profile.protocol);
     const bool busy = pending_models_ || pending_test_;
     EnableWindow(GetDlgItem(hwnd_, FetchTranslationModels), supports_models && !busy);
