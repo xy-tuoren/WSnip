@@ -19,7 +19,8 @@ struct LlmPreset {
     const wchar_t* endpoint;
     const wchar_t* default_model;
     const wchar_t* console_url; // nullptr for local engines
-    const wchar_t* host_hint;   // substring match for reverse lookup
+    const wchar_t* host_hint;   // DNS suffix or local port including the colon
+    const wchar_t* alternate_host{};
 };
 
 // All 28 curated LLM presets matching MSnip's LLMQuickPreset catalog.

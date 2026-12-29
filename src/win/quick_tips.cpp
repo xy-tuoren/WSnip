@@ -1,10 +1,12 @@
 #include "win/quick_tips.hpp"
 
+#include "win/msaa_properties.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
 #include "win/ui_theme.hpp"
 
 #include <commctrl.h>
+#include <dwmapi.h>
 
 #include <algorithm>
 #include <array>
@@ -31,8 +33,8 @@ struct TipEntry {
 constexpr std::array<TipEntry, 7> quick_tips_entries{{
     {0, 0xffff9f0a, 0xffe67e00,
      L"窗口固定", L"Pin windows",
-     L"结果与预览窗口支持置顶固定，避免切换应用时被遮挡或自动收起。",
-     L"Pin result and preview windows to keep them floating above other apps."},
+     L"点右上角的图钉即可固定设置或预览窗口，切换应用时仍然可见。",
+     L"Use the pin at the top right to keep Settings or a preview above other apps."},
     {1, 0xff4da3ff, 0xff0a6ef0,
      L"贴图选字", L"Live text on pins",
      L"悬停贴图即可直接划选复制文字；按住 Alt 拖动或用工具栏移动贴图。",
@@ -42,21 +44,21 @@ constexpr std::array<TipEntry, 7> quick_tips_entries{{
      L"选中暂存架图片按 Space 或右键即可暗房预览，支持滚轮缩放与 ← → 翻页。",
      L"Press Space or right-click an item on the shelf to zoom, pan, and browse."},
     {3, 0xffa78bfa, 0xff6d4aff,
-     L"终端粘贴路径", L"Paste paths in terminal",
+     L"终端粘贴", L"Paste paths in terminal",
      L"截图后在 Windows 终端按 Ctrl+V，可自动粘贴临时 PNG 文件的绝对路径。",
      L"Press Ctrl+V in Windows Terminal to paste the temporary PNG path automatically."},
     {4, 0xffff6b81, 0xffe03e52,
-     L"逐级退出截图", L"Layered capture exit",
+     L"退出截图", L"Exit capture",
      L"截图中按 Esc 或右键逐级退回，按 Q 直接退出截图覆盖层。",
      L"Press Esc or right-click to step back, or press Q to exit capture immediately."},
     {5, 0xff34d399, 0xff0d9468,
      L"识字直拷", L"Smart OCR copy",
-     L"短文默认静默复制，长文或表格打开双栏；确认时按住 Alt 可临时切换。",
+     L"短文直接复制，长文或表格打开双栏。确认时按住 Alt 可临时切换。",
      L"Short text copies silently while long text or tables open review. Hold Alt to flip."},
     {6, 0xff64d2ff, 0xff087eab,
-     L"划词动作条与提示", L"Selection bar & notices",
-     L"可在「设置 › 识字与翻译」启用 10 项划词动作条，或在通用页将通知时长设为 0 关闭提示。",
-     L"Enable the 10-action selection bar in OCR & Translation, or set notices to 0s in General."},
+     L"操作提示", L"Notifications",
+     L"在「设置 › 通用」将通知停留时间设为 0 秒，即可关闭日常提示。",
+     L"Set the notification duration to 0 seconds in General settings to turn off routine notifications."},
 }};
 
 void draw_tip_badge_icon(Painter& pen, int kind, Point center, int dpi, D2D1_COLOR_F ink) {
@@ -116,81 +118,173 @@ struct TipsState {
 
     int u(int v) const { return dip(v, dpi); }
 
-    void paint() {
-        PAINTSTRUCT ps{};
-        BeginPaint(window, &ps);
-        struct End { HWND w; PAINTSTRUCT& p; ~End() { EndPaint(w, &p); } } end{window, ps};
-        if (!surface.open(graphics, window, {}, false)) return;
-        auto& target = *surface.target.Get();
+    void close() {
+        done = true;
+        if (!window) return;
+        // A shortcut can freeze the desktop while DWM is still fading
+        // this modal out, even after its HWND has been destroyed.
+        const BOOL disable = TRUE;
+        DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable));
+        DestroyWindow(window);
+    }
+
+    struct Row {
+        ComPtr<IDWriteTextLayout> title, detail;
+        int top{}, height{};
+    };
+    std::array<Row, quick_tips_entries.size()> rows;
+    ComPtr<IAccPropServices> accessibility;
+    ComPtr<IWICBitmapSource> icon;
+    int total{}, offset{}, page{}, remainder{};
+    bool arranging{};
+    static constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    static constexpr DWORD ex_style = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+
+    void measure(int width) {
+        const float scale = dpi / 96.0f;
+        const auto text_width = static_cast<float>(std::max(1, width - u(22) * 2 - u(42)));
+        int y = u(96);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            auto& row = rows[i];
+            const auto& tip = quick_tips_entries[i];
+            row.title = graphics.layout(prefs.label(tip.title_zh, tip.title_en), 12.8f * scale, true, text_width);
+            row.detail = graphics.layout(prefs.label(tip.detail_zh, tip.detail_en), 11.4f * scale, false, text_width);
+            DWRITE_TEXT_METRICS metrics{};
+            if (row.detail) {
+                row.detail->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                row.detail->GetMetrics(&metrics);
+            }
+            row.top = y;
+            row.height = u(18) + std::max(u(14), static_cast<int>(std::ceil(metrics.height)));
+            y += row.height + u(12);
+        }
+        total = y + u(6); // 18 DIP between the last row and the footer.
+    }
+
+    Rect frame(Point center) {
+        const auto area = work_area(center);
+        RECT border{};
+        AdjustWindowRectExForDpi(&border, style, FALSE, ex_style, static_cast<UINT>(dpi));
+        const int extra = rect(border).width();
+        const int width = std::min(area.width(), u(480) + extra);
+        measure(width - extra);
+        const int height = std::min(area.height(), total + u(66) + rect(border).height());
+        const int x = std::clamp(center.x - width / 2, area.left, area.right - width);
+        const int y = std::clamp(center.y - height / 2, area.top, area.bottom - height);
+        return {x, y, x + width, y + height};
+    }
+
+    void arrange() {
+        if (!ok_button || arranging) return;
+        arranging = true;
+        RECT client{};
+        GetClientRect(window, &client);
+        const int width = client.right;
+        const int gutter = (GetWindowLongPtrW(window, GWL_STYLE) & WS_VSCROLL)
+            ? GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(window)) : 0;
+        measure(width + gutter);
+        page = std::max(1, static_cast<int>(client.bottom) - u(66));
+        if (total > page) measure(width + gutter - GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(window)));
+        SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS, 0, total - 1, static_cast<UINT>(page), offset, 0};
+        offset = SetScrollInfo(window, SB_VERT, &info, TRUE);
+        GetClientRect(window, &client);
+        const int button_w = std::min(u(168), std::max(1, static_cast<int>(client.right) - u(24)));
+        SetWindowPos(ok_button, nullptr, (client.right - button_w) / 2, page, button_w, u(30),
+                     SWP_NOACTIVATE | SWP_NOZORDER);
+        InvalidateRect(window, nullptr, FALSE);
+        arranging = false;
+    }
+
+    void scroll_to(int value) {
+        const int next = std::clamp(value, 0, std::max(0, total - page));
+        if (next == offset) return;
+        offset = next;
+        SetScrollPos(window, SB_VERT, offset, TRUE);
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
+    bool navigate(WPARAM key) {
+        switch (key) {
+        case VK_HOME: scroll_to(0); break;
+        case VK_END: scroll_to(total); break;
+        case VK_PRIOR: scroll_to(offset - page); break;
+        case VK_NEXT: scroll_to(offset + page); break;
+        case VK_UP: scroll_to(offset - u(32)); break;
+        case VK_DOWN: scroll_to(offset + u(32)); break;
+        default: return false;
+        }
+        return true;
+    }
+
+    void describe() {
+        if (FAILED(msaa::create(accessibility.GetAddressOf()))) return;
+        std::wstring text;
+        for (const auto& item : quick_tips_entries) {
+            text.append(prefs.label(item.title_zh, item.title_en)).append(L"  ");
+            text.append(prefs.label(item.detail_zh, item.detail_en)).append(L"\r\n");
+        }
+        accessibility->SetHwndPropStr(ok_button, msaa::client_id, CHILDID_SELF, msaa::description, text.c_str());
+    }
+
+    void draw(ID2D1RenderTarget& target) {
         const auto size = target.GetPixelSize();
         const auto theme = UiTheme::load(prefs.appearance, prefs.surface_style);
         const float scale = dpi / 96.0f;
-        const bool zh = prefs.chinese();
-
+        const int width = static_cast<int>(size.width);
         target.BeginDraw();
         target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         target.Clear(theme.canvas_bg);
         Painter pen(target, graphics);
-
-        const int w = static_cast<int>(size.width);
-        const int pad_x = u(22);
-
-        // Header badge & title
-        const Rect badge{w / 2 - u(20), u(16), w / 2 + u(20), u(56)};
-        paint_primary_cta(pen, badge, 11.0f * scale, theme, false, false, scale);
-        pen.centered(badge, L"W", 20.0f * scale, theme.on_accent, true);
-
-        pen.centered({pad_x, u(62), w - pad_x, u(88)}, prefs.label(L"使用提示", L"Quick Tips"),
-                     17.0f * scale, theme.ink_primary, true);
-
-        // Tip cards container
-        const int card_top = u(96);
-        const int row_h = u(48);
-        const int row_gap = u(6);
-        const int card_h = static_cast<int>(quick_tips_entries.size()) * (row_h + row_gap) + u(10);
-        const Rect card{pad_x, card_top, w - pad_x, card_top + card_h};
-        paint_surface_card(pen, card, 12.0f * scale, theme, scale);
-
-        int y = card.top + u(8);
-        for (size_t i = 0; i < quick_tips_entries.size(); ++i) {
-            const auto& entry = quick_tips_entries[i];
-            const int icon_size = u(32);
-            const Rect icon_box{card.left + u(12), y + (row_h - icon_size) / 2,
-                                card.left + u(12) + icon_size, y + (row_h - icon_size) / 2 + icon_size};
-            D2D1_COLOR_F accent = theme.contrast ? theme.ink_primary : color(theme.dark ? entry.dark_accent : entry.light_accent);
-            D2D1_COLOR_F tint = accent;
-            tint.a = theme.contrast ? 0.0f : (theme.dark ? 0.16f : 0.12f);
-            if (!theme.contrast) pen.round(icon_box, 8.5f * scale, tint);
-            else pen.round_border(icon_box, 8.5f * scale, theme.border_strong, 1.0f * scale);
-            draw_tip_badge_icon(pen, entry.icon, {icon_box.left + icon_box.width() / 2, icon_box.top + icon_box.height() / 2}, dpi, accent);
-
-            const int text_x = icon_box.right + u(12);
-            const int text_w = std::max(u(80), card.right - u(12) - text_x);
-            if (const auto t_layout = graphics.layout(zh ? entry.title_zh : entry.title_en, 13.0f * scale, true,
-                                                      static_cast<float>(text_w), static_cast<float>(u(20)))) {
-                target.DrawTextLayout(D2D1::Point2F(static_cast<float>(text_x), static_cast<float>(y + u(2))),
-                                      t_layout.Get(), pen.brush(theme.ink_primary));
-            }
-            if (const auto d_layout = graphics.layout(zh ? entry.detail_zh : entry.detail_en, 11.4f * scale, false,
-                                                      static_cast<float>(text_w), static_cast<float>(u(30)))) {
-                d_layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-                target.DrawTextLayout(D2D1::Point2F(static_cast<float>(text_x), static_cast<float>(y + u(19))),
-                                      d_layout.Get(), pen.brush(theme.ink_secondary));
-            }
-            if (i + 1 < quick_tips_entries.size()) {
-                const int div_y = y + row_h + row_gap / 2;
-                pen.line({text_x, div_y}, {card.right - u(14), div_y}, theme.divider, 1.0f);
-            }
-            y += row_h + row_gap;
+        target.PushAxisAlignedClip(box({0, 0, width, page}), D2D1_ANTIALIAS_MODE_ALIASED);
+        const Rect badge{width / 2 - u(22), u(18) - offset, width / 2 + u(22), u(62) - offset};
+        ComPtr<ID2D1Bitmap> bitmap;
+        if (icon && SUCCEEDED(target.CreateBitmapFromWicBitmap(icon.Get(), nullptr, &bitmap))) {
+            target.DrawBitmap(bitmap.Get(), box(badge));
+        } else {
+            paint_primary_cta(pen, badge, 11.0f * scale, theme, false, false, scale);
+            pen.centered(badge, L"W", 20.0f * scale, theme.on_accent, true);
         }
-
-        const int hint_y = card.bottom + u(52);
-        pen.centered({pad_x, hint_y, w - pad_x, hint_y + u(18)},
-                     prefs.label(L"随时可在「设置 › 通用」左下角点「使用提示」重新查看",
-                                 L"Reopen anytime via \"Quick tips\" in General settings"),
-                     11.0f * scale, theme.ink_muted, false);
-
+        pen.centered({0, u(66) - offset, width, u(88) - offset}, prefs.label(L"使用提示", L"Quick Tips"),
+                     16.5f * scale, theme.ink_primary, true);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto& row = rows[i];
+            const int y = row.top - offset;
+            if (y + row.height <= 0 || y >= page) continue;
+            const auto& entry = quick_tips_entries[i];
+            const int top = y + (row.height - u(30)) / 2;
+            const Rect icon_box{u(22), top, u(22) + u(30), top + u(30)};
+            const auto accent = theme.contrast ? theme.ink_primary : color(theme.dark ? entry.dark_accent : entry.light_accent);
+            auto tint = accent;
+            tint.a = theme.dark ? 0.16f : 0.11f;
+            if (theme.contrast) pen.round_border(icon_box, 8.5f * scale, theme.border_strong, scale);
+            else pen.round(icon_box, 8.5f * scale, tint);
+            draw_tip_badge_icon(pen, entry.icon, {icon_box.left + icon_box.width() / 2, top + icon_box.height() / 2}, dpi, accent);
+            const int left = u(22) + u(42);
+            if (row.title) target.DrawTextLayout(vector({left, y}), row.title.Get(), pen.brush(theme.ink_primary));
+            if (row.detail) target.DrawTextLayout(vector({left, y + u(18)}), row.detail.Get(), pen.brush(theme.ink_secondary));
+        }
+        target.PopAxisAlignedClip();
+        pen.centered({0, page + u(38), width, page + u(56)},
+                     prefs.label(L"点设置右下角的「?」可重新查看", L"Reopen with ? at the bottom right of Settings"),
+                     10.8f * scale, theme.ink_muted, false);
         if (FAILED(target.EndDraw())) surface.reset();
+    }
+
+    void paint(HDC print = nullptr) {
+        if (print) {
+            RECT area{};
+            GetClientRect(window, &area);
+            const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+            ComPtr<ID2D1DCRenderTarget> dc;
+            if (SUCCEEDED(graphics.d2d->CreateDCRenderTarget(&props, &dc)) && SUCCEEDED(dc->BindDC(print, &area)))
+                draw(*dc.Get());
+            return;
+        }
+        PAINTSTRUCT ps{};
+        BeginPaint(window, &ps);
+        struct End { HWND w; PAINTSTRUCT& p; ~End() { EndPaint(w, &p); } } end{window, ps};
+        if (surface.open(graphics, window, {}, false)) draw(*surface.target.Get());
     }
 
     void draw_ok_button(const DRAWITEMSTRUCT& item) {
@@ -240,6 +334,10 @@ LRESULT CALLBACK ok_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
         if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
         break;
     case WM_NCDESTROY:
+        if (state->accessibility) {
+            auto property = msaa::description;
+            state->accessibility->ClearHwndProps(hwnd, msaa::client_id, CHILDID_SELF, &property, 1);
+        }
         RemoveWindowSubclass(hwnd, ok_proc, id);
         break;
     }
@@ -258,6 +356,37 @@ LRESULT CALLBACK tips_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: state->paint(); return 0;
+    case WM_PRINTCLIENT: if (wp) state->paint(reinterpret_cast<HDC>(wp)); return 0;
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) state->arrange();
+        return 0;
+    case WM_DPICHANGED: {
+        const auto proposed = rect(*reinterpret_cast<const RECT*>(lp));
+        state->dpi = HIWORD(wp);
+        const auto frame = state->frame({proposed.left + proposed.width() / 2, proposed.top + proposed.height() / 2});
+        SetWindowPos(hwnd, nullptr, frame.left, frame.top, frame.width(), frame.height(), SWP_NOACTIVATE | SWP_NOZORDER);
+        state->arrange();
+        return 0;
+    }
+    case WM_KEYDOWN:
+        if (state->navigate(wp)) return 0;
+        break;
+    case WM_MOUSEWHEEL:
+        state->remainder += GET_WHEEL_DELTA_WPARAM(wp);
+        state->scroll_to(state->offset - state->remainder / WHEEL_DELTA * state->u(48));
+        state->remainder %= WHEEL_DELTA;
+        return 0;
+    case WM_VSCROLL:
+        switch (LOWORD(wp)) {
+        case SB_LINEUP: state->navigate(VK_UP); break;
+        case SB_LINEDOWN: state->navigate(VK_DOWN); break;
+        case SB_PAGEUP: state->navigate(VK_PRIOR); break;
+        case SB_PAGEDOWN: state->navigate(VK_NEXT); break;
+        case SB_TOP: state->navigate(VK_HOME); break;
+        case SB_BOTTOM: state->navigate(VK_END); break;
+        case SB_THUMBTRACK: case SB_THUMBPOSITION: state->scroll_to(HIWORD(wp)); break;
+        }
+        return 0;
     case WM_DRAWITEM:
         if (lp && wp == ok_button_id) {
             try { state->draw_ok_button(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp)); }
@@ -267,8 +396,7 @@ LRESULT CALLBACK tips_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_COMMAND:
         if (HIWORD(wp) == BN_CLICKED && (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL)) {
-            state->done = true;
-            DestroyWindow(hwnd);
+            state->close();
             return 0;
         }
         break;
@@ -279,10 +407,10 @@ LRESULT CALLBACK tips_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
         break;
     case WM_CLOSE:
-        state->done = true;
-        DestroyWindow(hwnd);
+        state->close();
         return 0;
     case WM_NCDESTROY:
+        state->done = true;
         state->surface.reset();
         state->button_target.Reset();
         state->window = nullptr;
@@ -313,32 +441,27 @@ void show_quick_tips(HWND owner, const Preferences& prefs) {
         return screen_cursor();
     }();
     state.dpi = monitor_dpi(anchor);
-    const auto u = [&](int v) { return dip(v, state.dpi); };
-
-    const int client_w = u(496);
-    const int client_h = u(558);
-    RECT window_rc{0, 0, client_w, client_h};
-    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-    const DWORD ex_style = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
-    AdjustWindowRectExForDpi(&window_rc, style, FALSE, ex_style, static_cast<UINT>(state.dpi));
-    const int total_w = window_rc.right - window_rc.left;
-    const int total_h = window_rc.bottom - window_rc.top;
-    const auto area = work_area(anchor);
-    const int x = std::clamp(anchor.x - total_w / 2, area.left, std::max(area.left, area.right - total_w));
-    const int y = std::clamp(anchor.y - total_h / 2, area.top, std::max(area.top, area.bottom - total_h));
-
-    HWND hwnd = CreateWindowExW(ex_style, tips_class, prefs.label(L"WSnip 使用提示", L"WSnip Quick Tips"),
-                                style, x, y, total_w, total_h, owner, nullptr, instance, &state);
+    const auto frame = state.frame(anchor);
+    HWND hwnd = CreateWindowExW(TipsState::ex_style, tips_class, prefs.label(L"WSnip 使用提示", L"WSnip Quick Tips"),
+                                TipsState::style, frame.left, frame.top, frame.width(), frame.height(), owner, nullptr, instance, &state);
     if (!hwnd) return;
     apply_window_chrome(hwnd, prefs.appearance, prefs.surface_style, SurfaceRole::Window);
-
-    const int btn_w = u(168), btn_h = u(32);
-    const int btn_y = client_h - u(66);
+    if (const auto factory = imaging_factory()) {
+        const auto icon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(101), IMAGE_ICON, 128, 128, 0));
+        if (icon) {
+            ComPtr<IWICBitmap> bitmap;
+            if (SUCCEEDED(factory->CreateBitmapFromHICON(icon, &bitmap)))
+                WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA, bitmap.Get(), &state.icon);
+            DestroyIcon(icon);
+        }
+    }
     state.ok_button = CreateWindowExW(0, L"BUTTON", prefs.label(L"知道了", L"Got it"),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-        (client_w - btn_w) / 2, btn_y, btn_w, btn_h, hwnd,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(ok_button_id)), instance, nullptr);
-    if (state.ok_button) SetWindowSubclass(state.ok_button, ok_proc, 1, reinterpret_cast<DWORD_PTR>(&state));
+    if (!state.ok_button) { state.close(); return; }
+    SetWindowSubclass(state.ok_button, ok_proc, 1, reinterpret_cast<DWORD_PTR>(&state));
+    state.describe();
+    state.arrange();
 
     const bool owner_was_enabled = owner && IsWindowEnabled(owner);
     if (owner_was_enabled) EnableWindow(owner, FALSE);
@@ -349,9 +472,9 @@ void show_quick_tips(HWND owner, const Preferences& prefs) {
     MSG msg{};
     BOOL ret{};
     while (!state.done && (ret = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
+        if (msg.message == WM_KEYDOWN && state.navigate(msg.wParam)) continue;
         if (msg.message == WM_KEYDOWN && (msg.wParam == VK_ESCAPE || msg.wParam == VK_RETURN)) {
-            state.done = true;
-            DestroyWindow(hwnd);
+            state.close();
             break;
         }
         if (state.window && IsDialogMessageW(state.window, &msg)) continue;
@@ -359,7 +482,7 @@ void show_quick_tips(HWND owner, const Preferences& prefs) {
         DispatchMessageW(&msg);
     }
     if (ret == 0) PostQuitMessage(static_cast<int>(msg.wParam));
-    if (state.window) DestroyWindow(state.window);
+    if (state.window) state.close();
     if (owner_was_enabled && IsWindow(owner)) {
         EnableWindow(owner, TRUE);
         SetForegroundWindow(owner);

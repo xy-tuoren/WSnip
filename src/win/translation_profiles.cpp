@@ -1,4 +1,5 @@
 #include "win/translation_profiles.hpp"
+#include "win/translation_credentials.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,7 +10,7 @@ namespace wsnip::win {
 namespace {
 constexpr auto path = L"Software\\WSnip";
 constexpr auto value_name = L"TranslationProfiles";
-constexpr DWORD version = 5;
+constexpr DWORD version = 6;
 constexpr DWORD max_bytes = 128 * 1024;
 
 class Reader {
@@ -55,7 +56,7 @@ bool valid_entry(const NamedTranslationProfile& entry) {
         profile.model.size() <= translation_model_limit && profile.region.size() <= translation_region_limit &&
         profile.app_id.size() <= translation_app_id_limit &&
         profile.webhook_body.size() <= webhook_body_limit && profile.webhook_path.size() <= webhook_path_limit &&
-        profile.protocol < TranslationProtocol::Count &&
+        profile.keyless_check.size() <= 64 && profile.protocol < TranslationProtocol::Count &&
         entry.name.find_first_of(L"\r\n") == entry.name.npos &&
         (entry.name.empty() || entry.name.find_first_not_of(L" \t") != entry.name.npos) &&
         (!profile.enabled || valid_translation_profile(profile));
@@ -93,7 +94,8 @@ std::optional<TranslationProfiles> load_translation_profiles() {
             !input.read(profile.endpoint, translation_endpoint_limit) || !input.read(profile.model, translation_model_limit) ||
             (format >= 2 && !input.read(profile.region, translation_region_limit)) ||
             (format >= 3 && !input.read(profile.app_id, translation_app_id_limit)) ||
-            (format >= 4 && (!input.read(profile.webhook_body, webhook_body_limit) || !input.read(profile.webhook_path, webhook_path_limit))))
+            (format >= 4 && (!input.read(profile.webhook_body, webhook_body_limit) || !input.read(profile.webhook_path, webhook_path_limit))) ||
+            (format >= 6 && !input.read(profile.keyless_check, 64)))
             return TranslationProfiles{};
         if (std::ranges::any_of(profiles.entries, [&](const auto& saved) {
                 return IsEqualGUID(saved.connection.credential_scope, profile.credential_scope);
@@ -115,7 +117,11 @@ bool save_translation_profiles(const TranslationProfiles& profiles) {
     if (profiles.entries.empty() || profiles.entries.size() > translation_service_limit || profiles.primary >= profiles.entries.size())
         return false;
     std::vector<BYTE> data;
-    append(data, version);
+    // Keep profiles without keyless approvals readable by older builds.
+    const DWORD format = std::ranges::any_of(profiles.entries, [](const auto& entry) {
+        return !entry.connection.keyless_check.empty();
+    }) ? version : 5;
+    append(data, format);
     append(data, static_cast<DWORD>(profiles.entries.size()));
     append(data, static_cast<DWORD>(profiles.primary));
     append(data, profiles.backup ? DWORD{1} : DWORD{0});
@@ -133,8 +139,10 @@ bool save_translation_profiles(const TranslationProfiles& profiles) {
         append(data, profile.app_id);
         append(data, profile.webhook_body);
         append(data, profile.webhook_path);
+        if (format >= 6) append(data, profile.keyless_check);
     }
 
+    if (data.size() > max_bytes) return false;
     HKEY key{};
     if (RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS) return false;
     const bool saved = RegSetValueExW(key, value_name, 0, REG_BINARY, data.data(), static_cast<DWORD>(data.size())) == ERROR_SUCCESS;
@@ -142,13 +150,17 @@ bool save_translation_profiles(const TranslationProfiles& profiles) {
     return saved;
 }
 
+bool translation_profile_ready(const TranslationProfile& profile) {
+    return profile.enabled && valid_translation_profile(profile) && model_access(profile) == ModelAccess::Ready;
+}
+
 const NamedTranslationProfile* TranslationProfiles::backup_for(const NamedTranslationProfile& service, TextTask task) const {
     if (!backup || IsEqualGUID(service.connection.credential_scope, *backup)) return nullptr;
     const auto match = std::ranges::find_if(entries, [&](const auto& entry) {
         return IsEqualGUID(entry.connection.credential_scope, *backup);
     });
-    if (match == entries.end() || !match->connection.enabled || !supports_text_task(match->connection.protocol, task) ||
-        !valid_translation_profile(match->connection)) return nullptr;
+    if (match == entries.end() || !supports_text_task(match->connection.protocol, task) ||
+        !translation_profile_ready(match->connection)) return nullptr;
     return &*match;
 }
 
@@ -232,6 +244,18 @@ std::optional<std::wstring> unready_default_service_reason(const TranslationProf
         }
         return chinese ? (L"默认服务「" + name + L"」配置不完整（请核对接口地址或参数）。")
                        : (L"Default service \"" + name + L"\" is incomplete. Check its endpoint and settings.");
+    }
+    switch (model_access(profile)) {
+    case ModelAccess::NeedsTest:
+        return chinese ? L"默认接口尚未验证，请在「模型与服务」中点击“测试并启用”。"
+                       : L"Choose Test and enable in Models and services to verify the default API.";
+    case ModelAccess::RequiresKey:
+        return chinese ? L"默认服务需要 API 密钥，请在「模型与服务」中填写。"
+                       : L"Add an API key for the default service in Models and services.";
+    case ModelAccess::CredentialsUnavailable:
+        return chinese ? L"无法读取默认服务的凭据，请检查凭据管理器。"
+                       : L"Couldn't read the default service credentials. Check Credential Manager.";
+    case ModelAccess::Ready: break;
     }
     return std::nullopt;
 }

@@ -181,6 +181,7 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
         install_modern_combo_subclass(combo_ctrl, prefs_.appearance, prefs_.surface_style, false, ControlPalette::Result);
     for (HWND box : {source_, translated_, comparison_, definition_})
         install_modern_edit_subclass(box, prefs_.appearance, prefs_.surface_style, true, ControlPalette::Result);
+    if (!SetWindowSubclass(source_, source_input, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
     install_tooltips();
     appearance();
     reload_services();
@@ -248,7 +249,8 @@ void TranslateWindow::reload_services() {
     for (size_t i = 0; i < profiles.entries.size(); ++i) {
         const auto& entry = profiles.entries[i];
         const bool supports = supports_text_task(entry.connection.protocol, task_);
-        if (supports && entry.connection.enabled && valid_translation_profile(entry.connection)) ++enabled;
+        const bool ready = translation_profile_ready(entry.connection);
+        if (supports && ready) ++enabled;
         if (chosen_service_ && IsEqualGUID(entry.connection.credential_scope, *chosen_service_)) {
             selected = i;
             found = true;
@@ -256,6 +258,7 @@ void TranslateWindow::reload_services() {
         std::wstring title = entry.display_name(prefs_.chinese());
         if (i == profiles.primary) title += prefs_.label(L"（默认）", L" (default)");
         if (!entry.connection.enabled) title += prefs_.label(L"（已停用）", L" (disabled)");
+        else if (!ready) title += prefs_.label(L"（未就绪）", L" (not ready)");
         else if (!supports) title += prefs_.label(L"（仅翻译）", L" (translation only)");
         SendMessageW(services_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str()));
     }
@@ -325,6 +328,7 @@ void TranslateWindow::select_task(TextTask task) {
 }
 
 void TranslateWindow::task_hint() {
+    if (composing_) return;
     if (choose_all_services_) {
         if (task_ == TextTask::Translate)
             status(L"执行时会将原文发送给所有已启用的服务。", L"All enabled services will receive the source text.");
@@ -458,11 +462,11 @@ void TranslateWindow::close() {
     if (closing_) return;
     remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
     closing_ = true;
+    ShowWindow(window_, SW_HIDE);
     session_cache_.clear();
     pin_.await_activation();
     selection_prompt_.reset();
     stop_speech();
-    ShowWindow(window_, SW_HIDE);
     if (worker_.joinable()) worker_.request_stop();
     else if (!dictionary_dialog_open_) PostMessageW(host_, translate_window_closed, 0, reinterpret_cast<LPARAM>(window_));
 }
@@ -471,8 +475,29 @@ void TranslateWindow::reload_pin() {
     if (pin_.control() && !closing_) pin_.reload();
 }
 
+LRESULT CALLBACK TranslateWindow::source_input(HWND edit, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    auto& owner = *reinterpret_cast<TranslateWindow*>(data);
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(edit, source_input, id);
+    if (!owner.closing_ && msg == WM_IME_STARTCOMPOSITION) {
+        owner.composing_ = true;
+        const auto empty = owner.prefs_.label(L"输入或粘贴原文。", L"Enter or paste source text.");
+        wchar_t current[64]{};
+        GetWindowTextW(owner.status_, current, static_cast<int>(std::size(current)));
+        if (!GetWindowTextLengthW(edit) && std::wstring_view(current) == empty)
+            SetWindowTextW(owner.status_, L"");
+    } else if (!owner.closing_ && owner.composing_ && (msg == WM_IME_ENDCOMPOSITION || msg == WM_KILLFOCUS)) {
+        owner.composing_ = false;
+        if (owner.job_ == Job::Idle && !GetWindowTextLengthW(owner.status_)) owner.task_hint();
+    }
+    return DefSubclassProc(edit, msg, wp, lp);
+}
+
 bool TranslateWindow::route(MSG& message) {
     if (closing_ || (message.hwnd != window_ && !IsChild(window_, message.hwnd))) return false;
+    // An IME owns candidate navigation, cancellation and confirmation
+    // until the edit control commits or abandons the composition.
+    if (composing_ && message.hwnd == source_ && message.message >= WM_KEYFIRST && message.message <= WM_KEYLAST)
+        return false;
     if (const auto zoom = result_font_zoom(message)) {
         if (!editor_font_.adjust(*zoom, dpi_, {source_, translated_, comparison_, definition_}))
             status(L"无法更改字号。", L"Couldn't change the text size.");

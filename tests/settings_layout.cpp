@@ -1,6 +1,7 @@
 #include "loopback_http.hpp"
 #include "win/screen.hpp"
 #include "win/messages.hpp"
+#include "win/quick_tips.hpp"
 #include "win/settings.hpp"
 #include "win/settings_control_ids.hpp"
 
@@ -35,6 +36,59 @@ bool visible_in_form(HWND window, HWND control) {
     const auto bounds = client_bounds(control, window);
     return !bounds.empty() && intersect(rect(client), bounds) == bounds;
 }
+
+struct TipsCheck {
+    static constexpr UINT inspect = WM_APP + 301;
+    bool found{}, responsive{true}, readable{}, compact{true}, scrollable{true};
+    static LRESULT CALLBACK callback(HWND host, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
+        if (msg != inspect) return DefSubclassProc(host, msg, wp, lp);
+        auto& test = *reinterpret_cast<TipsCheck*>(ref);
+        HWND window{};
+        EnumThreadWindows(GetCurrentThreadId(), [](HWND item, LPARAM data) -> BOOL {
+            wchar_t name[32]{};
+            GetClassNameW(item, name, static_cast<int>(std::size(name)));
+            if (std::wcscmp(name, L"WSnip.QuickTips")) return TRUE;
+            *reinterpret_cast<HWND*>(data) = item;
+            return FALSE;
+        }, reinterpret_cast<LPARAM>(&window));
+        if (!window) { PostQuitMessage(1); return 0; }
+        const auto ok = GetDlgItem(window, IDOK);
+        // The regular test suite can run on a noninteractive desktop.
+        // The hosted portable test separately waits for the visible modal.
+        test.found = ok && (GetWindowLongPtrW(ok, GWL_STYLE) & WS_VISIBLE);
+        for (int dpi : {96, 144, 192, 96}) {
+            const auto u = [dpi](int n) { return MulDiv(n, dpi, 96); };
+            RECT proposed{};
+            GetWindowRect(window, &proposed);
+            SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&proposed));
+            const auto button = client_bounds(ok, window);
+            test.responsive &= button.height() == u(30) && visible_in_form(window, ok);
+            RECT outer{0, 0, u(362), u(350)};
+            AdjustWindowRectExForDpi(&outer, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
+                                     static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)), GetDpiForWindow(window));
+            SetWindowPos(window, nullptr, 0, 0, outer.right - outer.left, outer.bottom - outer.top,
+                         SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE);
+            test.compact &= visible_in_form(window, ok);
+            SendMessageW(window, WM_KEYDOWN, VK_END, 1);
+            test.scrollable &= GetScrollPos(window, SB_VERT) > 0;
+            SendMessageW(window, WM_KEYDOWN, VK_HOME, 1);
+            test.scrollable &= GetScrollPos(window, SB_VERT) == 0;
+        }
+        ComPtr<IAccessible> accessible;
+        if (SUCCEEDED(AccessibleObjectFromWindow(ok, msaa::client_id, IID_IAccessible,
+                    reinterpret_cast<void**>(accessible.GetAddressOf())))) {
+            VARIANT self{};
+            self.vt = VT_I4;
+            self.lVal = CHILDID_SELF;
+            BSTR text{};
+            accessible->get_accDescription(self, &text);
+            test.readable = text && std::wcsstr(text, L"Esc") && std::wcsstr(text, L"Ctrl+V");
+            SysFreeString(text);
+        }
+        PostMessageW(window, WM_CLOSE, 0, 0);
+        return 0;
+    }
+};
 
 // Native STATIC children paint with GDI on top of a Direct2D card. Compare both surfaces at
 // the same client position, including when this test runs without an input desktop.
@@ -345,6 +399,14 @@ void settings_header_tests(bool chinese) {
     const auto host = CreateWindowW(L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
     check(host != nullptr, "Create a private host for update messages");
     struct Close { HWND host; ~Close() { DestroyWindow(host); } } cleanup{host};
+    TipsCheck tips;
+    check(SetWindowSubclass(host, TipsCheck::callback, 1, reinterpret_cast<DWORD_PTR>(&tips)) &&
+          PostMessageW(host, TipsCheck::inspect, 0, 0), "Prepare the Quick Tips dialog check");
+    show_quick_tips(nullptr, prefs);
+    RemoveWindowSubclass(host, TipsCheck::callback, 1);
+    check(tips.found && tips.responsive, "Quick Tips resizes its confirmation button for each DPI");
+    check(tips.compact && tips.scrollable, "All tips remain reachable with the keyboard on short displays");
+    check(tips.readable, "Expose drawn tips to the focused control's accessible description");
     Settings settings(host, prefs, registered, [&](Preferences next) {
         prefs.hotkeys = next.hotkeys;
         registered.fill(true);

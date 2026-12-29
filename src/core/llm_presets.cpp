@@ -14,34 +14,34 @@ constexpr std::array<LlmPreset, 28> kPresets{{
      L"deepseek-chat", L"https://platform.deepseek.com/api_keys", L"deepseek.com"},
     {LlmPresetGroup::Domestic, LlmPresetProtocol::ChatCompletions,
      L"智谱 BigModel · GLM", L"Zhipu BigModel (GLM)", L"https://open.bigmodel.cn/api/paas/v4/chat/completions",
-     L"glm-4-flash", L"https://open.bigmodel.cn/usercenter/apikeys", L"bigmodel.cn"},
+     L"glm-4-flash", L"https://open.bigmodel.cn/usercenter/apikeys", L"bigmodel.cn", L"api.z.ai"},
     {LlmPresetGroup::Domestic, LlmPresetProtocol::ChatCompletions,
      L"阿里云百炼 · 通义千问", L"Alibaba DashScope (Qwen)", L"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
-     L"qwen-turbo", L"https://bailian.console.aliyun.com/?apiKey=1", L"dashscope"},
+     L"qwen-turbo", L"https://bailian.console.aliyun.com/?apiKey=1", L"aliyuncs.com"},
     {LlmPresetGroup::Domestic, LlmPresetProtocol::ChatCompletions,
      L"火山方舟 · 豆包", L"Volcengine Ark (Doubao)", L"https://ark.cn-beijing.volces.com/api/v3/chat/completions",
      L"doubao-1-5-lite-32k-250115", L"https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey", L"volces.com"},
     {LlmPresetGroup::Domestic, LlmPresetProtocol::ChatCompletions,
      L"Kimi · 月之暗面", L"Kimi (Moonshot)", L"https://api.moonshot.cn/v1/chat/completions",
-     L"moonshot-v1-8k", L"https://platform.moonshot.cn/console/api-keys", L"moonshot."},
+     L"moonshot-v1-8k", L"https://platform.moonshot.cn/console/api-keys", L"moonshot.cn", L"moonshot.ai"},
     {LlmPresetGroup::Domestic, LlmPresetProtocol::ChatCompletions,
      L"腾讯混元大模型", L"Tencent Hunyuan", L"https://api.hunyuan.cloud.tencent.com/v1/chat/completions",
-     L"hunyuan-lite", L"https://console.cloud.tencent.com/hunyuan/api-key", L"hunyuan"},
+     L"hunyuan-lite", L"https://console.cloud.tencent.com/hunyuan/api-key", L"hunyuan.cloud.tencent.com", L"hunyuan.tencentcloudapi.com"},
     {LlmPresetGroup::Domestic, LlmPresetProtocol::ChatCompletions,
      L"百度千帆 · 文心", L"Baidu Qianfan (ERNIE)", L"https://qianfan.baidubce.com/v2/chat/completions",
-     L"ernie-speed-128k", L"https://console.bce.baidu.com/iam/#/iam/apikey/list", L"qianfan.baidubce"},
+     L"ernie-speed-128k", L"https://console.bce.baidu.com/iam/#/iam/apikey/list", L"qianfan.baidubce.com"},
     {LlmPresetGroup::Domestic, LlmPresetProtocol::ChatCompletions,
      L"MiniMax · 海螺 AI", L"MiniMax", L"https://api.minimaxi.com/v1/chat/completions",
-     L"MiniMax-Text-01", L"https://platform.minimaxi.com/user-center/basic-information/interface-key", L"minimax"},
+     L"MiniMax-Text-01", L"https://platform.minimaxi.com/user-center/basic-information/interface-key", L"minimaxi.com", L"minimax.io"},
     {LlmPresetGroup::Domestic, LlmPresetProtocol::ChatCompletions,
      L"讯飞星火大模型", L"iFlytek Spark", L"https://spark-api-open.xf-yun.com/v1/chat/completions",
      L"lite", L"https://console.xfyun.cn/services/bm35", L"xf-yun.com"},
     {LlmPresetGroup::Domestic, LlmPresetProtocol::ChatCompletions,
      L"阶跃星辰 StepFun", L"StepFun", L"https://api.stepfun.com/v1/chat/completions",
-     L"step-2-mini", L"https://platform.stepfun.com/interface-key", L"stepfun"},
+     L"step-2-mini", L"https://platform.stepfun.com/interface-key", L"stepfun.com"},
     {LlmPresetGroup::Domestic, LlmPresetProtocol::ChatCompletions,
      L"硅基流动 SiliconFlow", L"SiliconFlow", L"https://api.siliconflow.cn/v1/chat/completions",
-     L"Qwen/Qwen3-8B", L"https://cloud.siliconflow.cn/account/ak", L"siliconflow"},
+     L"Qwen/Qwen3-8B", L"https://cloud.siliconflow.cn/account/ak", L"siliconflow.cn", L"siliconflow.com"},
     {LlmPresetGroup::Domestic, LlmPresetProtocol::ChatCompletions,
      L"魔搭社区 ModelScope", L"ModelScope", L"https://api-inference.modelscope.cn/v1/chat/completions",
      L"Qwen/Qwen2.5-72B-Instruct", L"https://modelscope.cn/my/myaccesstoken", L"modelscope.cn"},
@@ -166,11 +166,37 @@ std::wstring trim_leading_ws(std::wstring_view text) {
 std::span<const LlmPreset> llm_presets() { return kPresets; }
 
 const LlmPreset* match_llm_preset(std::wstring_view endpoint) {
-    if (endpoint.empty()) return nullptr;
-    const auto low = lower_ascii(endpoint);
+    const auto value = lower_ascii(endpoint);
+    std::wstring_view url(value);
+    while (!url.empty() && std::iswspace(url.front())) url.remove_prefix(1);
+    while (!url.empty() && std::iswspace(url.back())) url.remove_suffix(1);
+    if (url.starts_with(L"https://")) url.remove_prefix(8);
+    else if (url.starts_with(L"http://")) url.remove_prefix(7);
+    const auto authority = url.substr(0, url.find_first_of(L"/?#"));
+    if (authority.empty() || authority.find_first_of(L"@\\ \t\r\n") != authority.npos) return nullptr;
+    const auto close = authority.starts_with(L'[') ? authority.find(L']') : 0;
+    if (close == authority.npos) return nullptr;
+    const auto colon = authority.find(L':', close);
+    auto host = authority.substr(0, colon);
+    if (host.ends_with(L'.')) host.remove_suffix(1);
+    if (host.empty() || host.starts_with(L'.') || host.find(L"..") != host.npos) return nullptr;
+    std::wstring_view local_port;
+    if (colon != authority.npos) {
+        const auto port = authority.substr(colon + 1);
+        if (port.empty() || port.size() > 5 ||
+            !std::ranges::all_of(port, [](wchar_t c) { return c >= L'0' && c <= L'9'; }) ||
+            (port.size() == 5 && port > L"65535")) return nullptr;
+        if (is_private_lan_host(host)) local_port = authority.substr(colon);
+    }
+    const auto matches = [&](std::wstring_view suffix) {
+        return host == suffix || (host.size() > suffix.size() && host.ends_with(suffix) &&
+            host[host.size() - suffix.size() - 1] == L'.');
+    };
     for (const auto& preset : kPresets) {
         if (!preset.host_hint || !*preset.host_hint) continue;
-        if (low.find(preset.host_hint) != std::wstring::npos) return &preset;
+        if (preset.group == LlmPresetGroup::Local) {
+            if (local_port == preset.host_hint) return &preset;
+        } else if (matches(preset.host_hint) || (preset.alternate_host && matches(preset.alternate_host))) return &preset;
     }
     return nullptr;
 }

@@ -160,6 +160,7 @@ private:
     void build_translation_form(const NamedTranslationProfile& service, const wchar_t* key);
     bool persist_translation_profiles(TranslationProfiles profiles);
     std::optional<NamedTranslationProfile> read_translation_form(bool enable);
+    bool check_model_access(TranslationProfile& connection, std::wstring_view key = {}, bool sample = false);
     void save_translation_service(NamedTranslationProfile service, std::wstring_view key, std::wstring test_summary = {});
     void translation_command(int id);
     void start_translation_test();

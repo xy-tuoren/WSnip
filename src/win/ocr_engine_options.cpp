@@ -32,7 +32,7 @@ std::vector<OcrEngineOption> ocr_engine_options(const Preferences& prefs, OcrMod
     std::vector<OcrEngineOption> options;
     for (const auto& entry : prefs.translation_profiles.entries) {
         const auto& profile = entry.connection;
-        if (!profile.enabled || !translation_uses_model(profile.protocol) || !valid_translation_profile(profile)) continue;
+        if (!translation_uses_model(profile.protocol) || !translation_profile_ready(profile)) continue;
         wchar_t id[ocr_engine_key_limit + 1]{};
         if (!StringFromGUID2(profile.credential_scope, id, static_cast<int>(std::size(id)))) continue;
         options.push_back({id, std::wstring(prefs.label(L"模型 · ", L"Model · ")) + entry.display_name(prefs.chinese()), profile});

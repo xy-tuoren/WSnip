@@ -70,11 +70,14 @@ struct TranslationProfile {
     std::wstring region{};
     std::wstring app_id{};
     std::wstring webhook_body{}, webhook_path{};
+    // A successful keyless sample is scoped to this exact model configuration.
+    std::wstring keyless_check{};
 };
 
 std::string_view translation_language_code(std::wstring_view name, TranslationProtocol protocol, bool source);
 
 bool valid_translation_profile(const TranslationProfile& profile);
+bool translation_profile_ready(const TranslationProfile& profile);
 std::wstring_view effective_translation_endpoint(const TranslationProfile& profile);
 bool save_translation_key(const TranslationProfile& profile, std::wstring_view key);
 bool clear_translation_key(const TranslationProfile& profile);

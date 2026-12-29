@@ -136,7 +136,7 @@ void TranslateWindow::start() {
     std::vector<NamedTranslationProfile> services;
     if (choose_all_services_) {
         for (const auto& entry : profiles.entries)
-            if (supports_text_task(entry.connection.protocol, task_) && entry.connection.enabled && valid_translation_profile(entry.connection))
+            if (supports_text_task(entry.connection.protocol, task_) && translation_profile_ready(entry.connection))
                 services.push_back(entry);
     } else {
         const auto chosen = std::ranges::find_if(profiles.entries, [&](const auto& entry) {
@@ -147,7 +147,7 @@ void TranslateWindow::start() {
             status(L"此服务只支持翻译，请选择模型服务。", L"This service only translates. Choose a model service.");
             return;
         }
-        if (selected.connection.enabled && valid_translation_profile(selected.connection)) services.push_back(selected);
+        if (translation_profile_ready(selected.connection)) services.push_back(selected);
     }
     if (services.empty()) {
         if (!dictionary.empty()) { lookup_word(std::move(dictionary), std::move(query)); return; }

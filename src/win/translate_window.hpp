@@ -62,6 +62,7 @@ private:
     static constexpr UINT dictionary_ready = WM_APP + 67;
     static constexpr int result_edit_limit = 100000;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK source_input(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT message(UINT, WPARAM, LPARAM);
     void layout();
     int layout_languages(int width, int top, int edge, int height, int column);
@@ -156,7 +157,7 @@ private:
     HWND read_source_{}, read_result_{}, replace_{};
     HWND merge_lines_{}, split_names_{}, swap_languages_{};
     std::optional<std::wstring> source_before_merge_;
-    bool writing_source_{}, rerun_pending_{};
+    bool writing_source_{}, rerun_pending_{}, composing_{};
     SpeechPlayback speech_;
     SpeechPart speaking_{SpeechPart::None};
     Rect placement_frame_;

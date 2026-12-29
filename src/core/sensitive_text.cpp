@@ -106,17 +106,40 @@ void find_numbers(Inspection& line, const Rules& rules) {
     add(rules.ipv4, true);
 }
 
-// Word breaks can occur in the middle of a digit group or domain. Only
-// rejoin a single field. The ordinary rules still handle inline labels.
-bool compact_field(Inspection& line, const Rules& rules) {
-    if (line.text.size() > 80) return false;
-    auto token = line.text;
+std::wstring compact_text(std::wstring token) {
     std::erase(token, L' ');
     for (auto& c : token) {
         if (c == L'。' || c == L'·') c = L'.';
         if (c == L'−' || c == L'—' || c == L'–' || c == L'一') c = L'-';
     }
-    if (token.find(L'@') != token.npos) return std::regex_match(token, rules.email);
+    return token;
+}
+
+bool key_prefix(std::wstring_view token) {
+    return token.starts_with(L"sk-") || token.starts_with(L"ghp_") || token.starts_with(L"github_pat_") ||
+           token.starts_with(L"akia") || token.starts_with(L"aiza") || token.starts_with(L"xox");
+}
+
+// Word breaks can occur in the middle of a digit group or domain. Only
+// rejoin a single field. The ordinary rules still handle inline labels.
+bool compact_field(Inspection& line, const Rules& rules) {
+    if (line.text.size() > 80) return false;
+    auto token = compact_text(line.text);
+    if (token.find(L'@') != token.npos) {
+        // In a short alphabetic suffix, accept a single OCR substitution
+        // only if the resulting address still passes the whole-field rule.
+        const auto dot = token.rfind(L'.');
+        if (dot != token.npos && token.size() - dot <= 7) {
+            const auto suffix = std::wstring_view(token).substr(dot + 1);
+            if (std::ranges::count_if(suffix, digit) == 1 && std::ranges::any_of(suffix, letter)) {
+                for (size_t i = dot + 1; i < token.size(); ++i) {
+                    if (token[i] == L'0') token[i] = L'o';
+                    if (token[i] == L'1') token[i] = L'l';
+                }
+            }
+        }
+        return std::regex_match(token, rules.email);
+    }
     if (std::regex_match(token, rules.key) || std::regex_match(token, rules.id)) return true;
     if (!std::ranges::all_of(token, [](wchar_t c) { return digit(c) || c == L'.' || c == L',' || c == L'-'; }))
         return false;
@@ -134,12 +157,60 @@ bool compact_field(Inspection& line, const Rules& rules) {
     return std::regex_match(token, rules.phone) || std::regex_match(token, rules.card);
 }
 
+// In monospace fonts the OCR engine sometimes returns four independent
+// lines for a single printed card. Retain the original observations. Only
+// add a complete field with matching baselines and small horizontal gaps.
+std::vector<OcrLine> join_field_fragments(std::span<const OcrLine> lines, std::stop_token stop) {
+    std::vector<OcrLine> joined;
+    int budget = 64;
+    for (const auto& line : lines) {
+        if (stop.stop_requested() || !budget) break;
+        const auto row = line.bounds;
+        if (row.empty() || row.height() > 60 || row.width() > 900 || line.text.size() > 60) continue;
+        auto text = compact_text(normalize(line.text));
+        const bool card = text.size() == 4 && std::ranges::all_of(text, digit);
+        if (!card && (!key_prefix(text) || text.size() >= 17)) continue;
+        --budget;
+        Rect field = row;
+        for (int piece = 1; piece < (card ? 4 : 6); ++piece) {
+            const OcrLine* next = nullptr;
+            int distance = row.height() * 3 / 2 + 1;
+            for (const auto& candidate : lines) {
+                const auto box = candidate.bounds;
+                const int gap = box.left - field.right;
+                if (box.empty() || gap < -row.height() / 4 || gap >= distance ||
+                    box.height() * 2 < row.height() || box.height() > row.height() * 2 ||
+                    std::abs((box.top - row.top) + (box.bottom - row.bottom)) > row.height() * 2 / 3 ||
+                    box.right <= field.right || box.right - row.left > 1100) continue;
+                next = &candidate;
+                distance = gap;
+            }
+            if (!next || next->text.size() > 60) break;
+            auto part = compact_text(normalize(next->text));
+            if (part.empty() || text.size() + part.size() > 80) break;
+            if (card && (part.size() != 4 || !std::ranges::all_of(part, digit))) break;
+            if (!card && !std::ranges::all_of(part, [](wchar_t c) {
+                    return digit(c) || letter(c) || c == L'-' || c == L'_';
+                })) break;
+            text += part;
+            field = unite(field, next->bounds);
+        }
+        if ((card && text.size() == 16) || (!card && text.size() >= 17))
+            joined.push_back({field, std::move(text)});
+    }
+    return joined;
+}
+
 bool column_gap(const OcrLine& line, size_t a, size_t b) {
     const auto& left = line.words[a];
     const auto& right = line.words[b];
     // Printed cards use a larger gap between groups of four.
     const bool group = std::ranges::all_of(left.text, digit) && std::ranges::all_of(right.text, digit);
     return right.bounds.left - left.bounds.right > std::max(6, line.bounds.height() * (group ? 2 : 1));
+}
+
+bool email_separator(wchar_t c) {
+    return std::wstring_view(L".。·．+＋-－_＿@＠").find(c) != std::wstring_view::npos;
 }
 
 Inspection inspect(const OcrLine& line, std::unordered_set<std::wstring>& email_names) {
@@ -151,7 +222,11 @@ Inspection inspect(const OcrLine& line, std::unordered_set<std::wstring>& email_
     bool single = true;
     for (size_t i = 1; i < line.words.size(); ++i) {
         const int gap = line.words[i].bounds.left - line.words[i - 1].bounds.right;
-        if (email ? gap > std::max(3, line.bounds.height() / 4) : column_gap(line, i - 1, i)) {
+        const auto& before = line.words[i - 1].text;
+        const auto& after = line.words[i].text;
+        const bool separated = email && gap > std::max(3, line.bounds.height() / 4) &&
+            (before.empty() || !email_separator(before.back())) && (after.empty() || !email_separator(after.front()));
+        if (separated || column_gap(line, i - 1, i)) {
             single = false;
             break;
         }
@@ -216,10 +291,9 @@ void cover_small_text(Rect& box, OcrPixels image, Rect selection) {
         box = unite(box, ink);
 }
 
-// A 17-digit card match may be an ID whose final check character was
-// omitted by OCR. Follow ink for at most two character widths and stop at
-// the first column gap, including on an image cropped at the right edge.
-void cover_number_end(Rect& box, OcrPixels image, Rect selection) {
+// A long number or key can lose its last glyphs in OCR. Follow ink for
+// at most two character widths and stop at the first column gap.
+void cover_field_end(Rect& box, OcrPixels image, Rect selection) {
     if (box.empty() || box.height() > 64 || box.width() < 4 * box.height() || box.right >= selection.right) return;
     const int limit = std::min(selection.right, box.right + std::min(64, 2 * box.height()));
     const int gap = std::max(4, box.height() / 3);
@@ -233,7 +307,7 @@ void cover_number_end(Rect& box, OcrPixels image, Rect selection) {
             }
         }
     }
-    if (end > box.right && end < limit) box.right = std::min(limit, end + 2);
+    if (end > box.right && (end < limit || limit == selection.right)) box.right = std::min(limit, end + 2);
 }
 
 Rect field_search(Rect line, Rect selection) {
@@ -343,8 +417,7 @@ std::vector<OcrTile> redaction_field_tiles(std::span<const OcrLine> lines, Rect 
         const auto text = normalize(line.text);
         const auto digits = std::ranges::count_if(text, digit);
         if (digits > 22) continue;
-        const bool possible_key = text.starts_with(L"sk") || text.starts_with(L"gh") || text.starts_with(L"akia") ||
-                                  text.starts_with(L"bearer") || text.starts_with(L"xox");
+        const bool possible_key = key_prefix(compact_text(text)) || text.starts_with(L"bearer");
         if (digits < 6 && !possible_key && text.find(L'@') == text.npos && (digits < 4 || std::ranges::count_if(text, [](wchar_t c) {
                 return c == L'.' || c == L',' || c == L'。' || c == L'·';
             }) < 2)) continue;
@@ -363,22 +436,28 @@ std::vector<OcrTile> redaction_field_tiles(std::span<const OcrLine> lines, Rect 
 std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect image,
                                        std::stop_token stop, OcrPixels pixels) {
     if (pixels.data) image = intersect(image, pixels.bounds());
+    const auto joined = join_field_fragments(lines, stop);
+    const size_t count = lines.size() + joined.size();
+    const auto field = [&](size_t i) -> const OcrLine& {
+        return i < lines.size() ? lines[i] : joined[i - lines.size()];
+    };
     std::unordered_set<std::wstring> emails;
     std::vector<Inspection> inspections;
     std::vector<Rect> localhost;
-    inspections.reserve(lines.size());
-    for (const auto& line : lines) {
+    inspections.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
         if (stop.stop_requested()) return {};
+        const auto& line = field(i);
         inspections.push_back(inspect(line, emails));
         if (inspections.back().localhost) localhost.push_back(line.bounds);
     }
     std::vector<Rect> boxes;
-    for (size_t index = 0; index < lines.size(); ++index) {
+    for (size_t index = 0; index < count; ++index) {
         if (stop.stop_requested()) return {};
         auto& inspection = inspections[index];
         if (!emails.empty()) find_email_echoes(inspection, emails);
         if (inspection.hits.empty()) continue;
-        const auto& line = lines[index];
+        const auto& line = field(index);
         // On fonts with a dotted zero the high-contrast pass can read a
         // different loopback address. Require an explicit local reading at
         // this exact field, never ignore another column or a nonlocal IP.
@@ -408,9 +487,9 @@ std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect imag
             if (pixels.data && !box.empty()) {
                 cover_small_text(box, pixels, image);
                 const auto token = std::wstring_view(inspection.text).substr(match.first, match.end - match.first);
-                if (std::ranges::count_if(token, digit) >= 15 &&
-                    line.bounds.right - box.right <= 2 * box.height())
-                    cover_number_end(box, pixels, image);
+                if (line.bounds.right - box.right <= 2 * box.height() &&
+                    (std::ranges::count_if(token, digit) >= 15 || key_prefix(token)))
+                    cover_field_end(box, pixels, image);
             }
             add_box(boxes, box);
         }

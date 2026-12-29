@@ -150,7 +150,7 @@ TranslationModelList fetch_translation_models(const TranslationProfile& profile,
     const auto base = model_list_url(profile);
     if (base.host.empty()) return {{ServiceStatus::InvalidProfile}, {}};
     TranslationSecret headers{L"Accept: application/json\r\n"};
-    if (!add_model_auth_headers(profile, unsaved_key, headers)) return {{ServiceStatus::InvalidProfile}, {}};
+    if (!add_model_auth_headers(profile, unsaved_key, headers, ModelRequest::ListModels)) return {{ServiceStatus::InvalidProfile}, {}};
     if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return {{ServiceStatus::InvalidResponse}, {}};
     struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
     const auto factory = service_json_factory();

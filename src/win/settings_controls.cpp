@@ -123,9 +123,13 @@ Settings::ServiceRow Settings::describe_service(size_t index) const {
     ServiceRow row;
     row.title = service.name.empty() && !configured ? prefs_.label(L"自定义接口", L"Custom API") :
                                                      service.display_name(prefs_.chinese());
-    row.enabled = conn.enabled;
-    row.active = primary && conn.enabled && configured;
-    row.state = !conn.enabled ? prefs_.label(L"已停用", L"Disabled")
+    const auto access = configured ? model_access(conn) : ModelAccess::Ready;
+    row.enabled = conn.enabled && access == ModelAccess::Ready;
+    row.active = primary && row.enabled && configured;
+    row.state = access == ModelAccess::NeedsTest ? prefs_.label(L"待验证", L"Needs test")
+              : access == ModelAccess::RequiresKey ? prefs_.label(L"需密钥", L"Key required")
+              : access == ModelAccess::CredentialsUnavailable ? prefs_.label(L"凭据不可用", L"Check key")
+              : !conn.enabled ? prefs_.label(L"已停用", L"Disabled")
               : !configured ? prefs_.label(L"待配置", L"Needs setup")
               : primary ? prefs_.label(L"使用中", L"In use") : prefs_.label(L"已启用", L"Enabled");
     switch (conn.protocol) {

@@ -21,7 +21,7 @@ void Overlay::toggle_translation(bool alternate) {
     if (review) { finish(Output::Translate); return; }
     if (tools_.in_place) { stop_translation(); return; }
     const auto& profile = prefs_.translation_profiles.default_service().connection;
-    if (!profile.enabled || !valid_translation_profile(profile)) {
+    if (!translation_profile_ready(profile)) {
         finish(Output::Translate);
         return;
     }

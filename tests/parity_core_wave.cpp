@@ -245,6 +245,21 @@ void test_llm_presets_and_thinking_filter() {
     check(ollama != nullptr && ollama->group == LlmPresetGroup::Local,
           "reverse match Ollama preset by port");
     check(match_llm_preset(L"https://example.invalid/v1") == nullptr, "unknown host returns null preset");
+    for (const auto endpoint : {L"https://relay.example:11434", L"https://api.openai.com.example/v1",
+                                L"https://relay.example/api.openai.com", L"https://10.0.0.1.example:1234/v1",
+                                L"https://relay.example/path?port=:8080", L"https://minimax-proxy.example",
+                                L"https://notdeepseek.com", L"https://api.openai.com@relay.example/v1",
+                                L"http://localhost:114340/", L"file:///tmp/api.openai.com"})
+        check(!match_llm_preset(endpoint), "Never classify a relay from a provider substring, path or public port");
+    for (const auto& preset : presets) {
+        if (!*preset.endpoint) continue;
+        check(match_llm_preset(preset.endpoint) == &preset, "Each provider matches its own canonical endpoint");
+    }
+    check(match_llm_preset(L"https://API.DEEPSEEK.COM.:443/v1") == deepseek &&
+          match_llm_preset(L"api.deepseek.com/v1") == deepseek &&
+          match_llm_preset(L"http://[::1]:11434/v1") == ollama &&
+          match_llm_preset(L"https://api.moonshot.ai") == match_llm_preset(L"https://api.moonshot.cn"),
+          "Respect host boundaries, IPv6 loopback, alternate provider hosts and explicit ports");
 
     check(is_private_lan_host(L"localhost"), "localhost is private");
     check(is_private_lan_host(L"127.0.0.1"), "127.0.0.1 is private");

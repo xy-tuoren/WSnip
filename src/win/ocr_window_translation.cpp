@@ -102,7 +102,7 @@ void OcrWindow::reload_translation_services() {
     for (size_t i = 0; i < profiles.entries.size(); ++i) {
         const auto& entry = profiles.entries[i];
         const auto& profile = entry.connection;
-        if (!profile.enabled || !valid_translation_profile(profile)) continue;
+        if (!translation_profile_ready(profile)) continue;
         if (SendMessageW(services_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(entry.display_name(prefs_.chinese()))) < 0) continue;
         translation_services_.push_back(profile.credential_scope);
         if ((chosen && IsEqualGUID(*chosen, profile.credential_scope)) || (first && i == profiles.primary))
@@ -294,7 +294,7 @@ void OcrWindow::start_automatic_translation() {
     const auto service = std::ranges::find_if(translation_services_, [&](const GUID& id) {
         return IsEqualGUID(id, profile.credential_scope);
     });
-    if (!profile.enabled || !valid_translation_profile(profile) || service == translation_services_.end()) {
+    if (!translation_profile_ready(profile) || service == translation_services_.end()) {
         SendMessageW(services_, CB_SETCURSEL, 0, 0);
         return;
     }
@@ -349,7 +349,7 @@ void OcrWindow::start_translation() {
             const auto& profile = entry.connection;
             const bool chosen = all || (static_cast<size_t>(selection) <= translation_services_.size() &&
                 IsEqualGUID(translation_services_[selection - 1], profile.credential_scope));
-            if (chosen && profile.enabled && valid_translation_profile(profile)) services.push_back(entry);
+            if (chosen && translation_profile_ready(profile)) services.push_back(entry);
         }
     }
     if (services.empty()) {

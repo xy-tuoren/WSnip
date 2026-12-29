@@ -122,6 +122,41 @@ void wait_for_service(HWND window) {
     check(until([&] { return caption(GetDlgItem(window, TranslationName)) == L"Fixture"; }), "Show the selected service form");
 }
 
+void pending_model_service(bool chinese) {
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    TranslationProfile draft{false, L"https://relay.example:11434/api.openai.com/v1", L"sample"};
+    check(SUCCEEDED(CoCreateGuid(&draft.credential_scope)), "Isolate the draft service identity");
+    prefs.translation_profiles.entries.push_back({L"Fixture", draft});
+    check(save_translation_profiles(prefs.translation_profiles), "Store a disabled custom service");
+    const HotkeyRegistrations registered{};
+    Settings settings(nullptr, prefs, registered, [](Preferences) { return PreferenceChange{}; }, [] {});
+    check(settings.open(3), "Open the service editor");
+    const auto window = settings.window();
+    wait_for_service(window);
+    CheckDlgButton(window, TranslationEnabled, BST_CHECKED);
+    click(window, SaveTranslation);
+    const auto saved = load_translation_profiles();
+    check(saved && !saved->entries.at(1).connection.enabled &&
+          !prefs.translation_profiles.entries.at(1).connection.enabled,
+          "Saving a blank key must not activate an untested public relay");
+    check(caption(GetDlgItem(window, TranslationStatus)).find(prefs.label(L"测试并启用", L"Test and enable")) !=
+          std::wstring::npos, "Offer the verification action instead of requesting a key from every relay");
+    click(window, DefaultTranslationService);
+    check(prefs.translation_profiles.primary == 0, "A pending profile cannot replace the current service");
+    SetDlgItemTextW(window, TranslationEndpoint, L"https://api.openai.com/v1");
+    CheckDlgButton(window, TranslationEnabled, BST_CHECKED);
+    click(window, SaveTranslation);
+    check(!prefs.translation_profiles.entries.at(1).connection.enabled &&
+          caption(GetDlgItem(window, TranslationStatus)).find(prefs.label(L"密钥", L"key")) != std::wstring::npos,
+          "Require credentials for the official provider");
+    SetDlgItemTextW(window, TranslationEndpoint, L"http://127.0.0.1:11434/v1");
+    CheckDlgButton(window, TranslationEnabled, BST_CHECKED);
+    click(window, SaveTranslation);
+    check(prefs.translation_profiles.entries.at(1).connection.enabled && prefs.translation_profiles.primary == 0,
+          "An existing local model can be enabled without a network test");
+}
+
 void connection_status(bool chinese, bool desktop) {
     LoopbackHttp server({
         {[](SOCKET client) { write_all(client, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); }, sample_request},
@@ -665,6 +700,8 @@ int wmain(int argc, wchar_t** argv) {
             std::puts("Bilingual native settings header, page layouts and keyboard routing passed");
             return 0;
         }
+        pending_model_service(false);
+        pending_model_service(true);
         connection_status(false, desktop);
         connection_status(true, desktop);
         cancel_connection_test();

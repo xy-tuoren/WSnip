@@ -204,6 +204,13 @@ void sensitive_regions() {
     const auto email_only = sensitive_text_boxes(std::span(&inline_address, 1), region);
     check(email_only.size() == 1 && email_only[0].left > 50 && email_only[0].right < 233,
           "Preserve adjacent words around an intact email address");
+    const OcrLine interrupted_email{{20, 19, 294, 39}, L"qa 。 box + 17@example . org", {
+        {{20, 19, 40, 39}, L"qa"}, {{44, 33, 50, 39}, L"。"}, {{53, 19, 79, 39}, L"box"},
+        {{86, 20, 95, 35}, L"+"}, {{102, 19, 229, 39}, L"17@example"},
+        {{231, 33, 239, 39}, L"."}, {{246, 19, 294, 39}, L"org"}}};
+    const auto whole_email = sensitive_text_boxes(std::span(&interrupted_email, 1), region);
+    check(whole_email.size() == 1 && whole_email[0].contains({20, 19}) && whole_email[0].contains({293, 38}),
+          "Retain the mailbox prefix and plus tag when OCR separates the punctuation");
     const std::array split_fields{
         OcrLine{{42, 22, 427, 46}, L"sk 一 test - abcde 12345 fghij 6789"},
         OcrLine{{42, 85, 247, 109}, L"186 。 0000 — 1234"},
@@ -228,6 +235,26 @@ void sensitive_regions() {
         {small_id.width(), small_id.height(), small_id.pixels().data()});
     check(complete_id.size() == 1 && complete_id[0].contains({305, 51}) && complete_id[0].right <= 325,
           "Cover a final glyph lost by OCR while keeping the next column intact");
+    const std::array fragments{
+        OcrLine{{210, 48, 250, 63}, L"0002"},
+        OcrLine{{40, 122, 129, 140}, L"sk-test-ab"},
+        OcrLine{{96, 48, 137, 63}, L"0000"},
+        OcrLine{{40, 48, 82, 63}, L"4000"},
+        OcrLine{{151, 47, 192, 63}, L"0000"},
+        OcrLine{{140, 121, 217, 141}, L"cdefg_hij"},
+        OcrLine{{222, 122, 297, 140}, L"klmn_5678"},
+        OcrLine{{336, 120, 400, 144}, L"public"},
+    };
+    const auto assembled = sensitive_text_boxes(fragments, region);
+    check(assembled.size() == 2 && std::ranges::any_of(assembled, [](Rect mask) {
+              return mask.contains({40, 48}) && mask.contains({249, 62});
+          }) && std::ranges::any_of(assembled, [](Rect mask) {
+              return mask.contains({40, 122}) && mask.contains({296, 139}) && mask.right < 336;
+          }), "Reassemble neighboring groups returned as separate OCR lines in column order");
+    auto unrelated = fragments;
+    unrelated[2].bounds = unrelated[2].bounds.offset(0, 39);
+    unrelated[5].bounds = unrelated[5].bounds.offset(289, 0);
+    check(sensitive_text_boxes(unrelated, region).empty(), "Never assemble a key or card across a different row or column");
     const std::array public_numbers{
         OcrLine{{20, 14, 300, 33}, L"127 . 0 . 0 . 1   0 。 0 。 0 。 0"},
         OcrLine{{20, 47, 300, 68}, L"version 3.5.2   999 . 1 . 2 . 3"},

@@ -3,6 +3,7 @@
 #include "win/formula_service.hpp"
 #include "win/screenshot_translation.hpp"
 #include "win/service_json.hpp"
+#include "win/translation_credentials.hpp"
 #include "win/translation_history.hpp"
 #include "win/translation_model_cache.hpp"
 #include "win/translation_profiles.hpp"
@@ -867,6 +868,55 @@ void translation_history() {
     check(history.entries().empty(), "Cleared history must be empty");
 }
 
+void model_activation() {
+    for (const auto protocol : {TranslationProtocol::ChatCompletions, TranslationProtocol::Responses,
+                                TranslationProtocol::Anthropic, TranslationProtocol::Gemini}) {
+        TranslationProfile custom{true, L"https://relay.invalid:11434/api.openai.com/v1", L"model", protocol};
+        check(SUCCEEDED(CoCreateGuid(&custom.credential_scope)), "Create an isolated model service");
+        TranslationSecret headers;
+        check(model_access(custom) == ModelAccess::NeedsTest && !add_model_auth_headers(custom, {}, headers) &&
+              headers.value.empty(), "Refuse user content on a new keyless relay before building a request");
+        check(add_model_auth_headers(custom, {}, headers, ModelRequest::ListModels) &&
+              model_access(custom) == ModelAccess::NeedsTest, "Listing models cannot activate a service");
+        TranslationProfiles services;
+        services.entries.push_back({L"Pending", custom});
+        services.backup = custom.credential_scope;
+        check(!services.backup_for(services.default_service()), "Exclude unverified backup services");
+        services.primary = 1;
+        for (bool chinese : {false, true}) {
+            const auto reason = unready_default_service_reason(services, chinese);
+            check(reason && reason->find(chinese ? L"测试并启用" : L"Test and enable") != reason->npos,
+                  "An unverified default offers the activation action");
+        }
+        custom.keyless_check = keyless_model_check(custom);
+        TranslationSecret verified;
+        check(custom.keyless_check.size() == 64 && model_access(custom) == ModelAccess::Ready &&
+              add_model_auth_headers(custom, {}, verified) &&
+              verified.value == (protocol == TranslationProtocol::Anthropic ? L"anthropic-version: 2023-06-01\r\n" : L""),
+              "Use only protocol headers on a verified keyless connection");
+        for (int edit = 0; edit < 4; ++edit) {
+            auto changed = custom;
+            if (!edit) changed.endpoint += L"/other";
+            if (edit == 1) changed.model += L"-new";
+            if (edit == 2) changed.protocol = protocol == TranslationProtocol::Responses ?
+                TranslationProtocol::ChatCompletions : TranslationProtocol::Responses;
+            if (edit == 3) check(SUCCEEDED(CoCreateGuid(&changed.credential_scope)), "Change the service identity");
+            TranslationSecret rejected;
+            check(model_access(changed) == ModelAccess::NeedsTest && !add_model_auth_headers(changed, {}, rejected),
+                  "A keyless approval cannot migrate to another model, protocol, endpoint or account");
+        }
+        custom.endpoint = L"https://api.openai.com/v1";
+        custom.keyless_check = keyless_model_check(custom);
+        check(model_access(custom) == ModelAccess::RequiresKey && model_access(custom, L"fixture") == ModelAccess::Ready &&
+              !add_model_auth_headers(custom, {}, headers), "Official services require a credential even with a matching check");
+        custom.keyless_check.clear();
+        for (const auto url : {L"http://127.0.0.1:11434/v1", L"http://192.168.2.1/v1", L"https://server.lan/v1"}) {
+            custom.endpoint = url;
+            check(model_access(custom) == ModelAccess::Ready, "Local model services need no prior sample");
+        }
+    }
+}
+
 void stored_profiles() {
     struct IsolatedRegistry {
         std::wstring path;
@@ -1045,6 +1095,16 @@ void stored_profiles() {
     clear_cached_translation_models(model_profile.credential_scope);
     check(read_cached_translation_models(model_profile).empty(), "Removing a service clears its model list");
 
+    auto& verified = profiles.entries[1];
+    verified.connection.enabled = true;
+    verified.connection.keyless_check = keyless_model_check(verified.connection);
+    verified.name = L"Renamed";
+    check(save_translation_profiles(profiles), "Save a tested keyless model");
+    const auto saved = load_translation_profiles();
+    check(saved && saved->entries.size() == profiles.entries.size() && saved->default_service().name == verified.name &&
+          saved->default_service().connection.keyless_check == verified.connection.keyless_check &&
+          saved->entries[2].connection.keyless_check.empty() &&
+          model_access(saved->default_service().connection) == ModelAccess::Ready, "Keep approval on rename and reload");
     check(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\WSnip", 0, KEY_SET_VALUE, &settings) == ERROR_SUCCESS,
           "Couldn't open the fixture settings key");
     constexpr DWORD truncated_header = 1;
@@ -1166,6 +1226,7 @@ int main() {
         model_list_tests();
         offline_translation();
         patch_rendering();
+        model_activation();
         stored_profiles();
         translation_history();
         std::cout << "Translation, vision recognition, formula services, screenshot rendering, profile storage and in-memory history passed\n";
