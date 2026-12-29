@@ -1192,6 +1192,13 @@ void layout() {
     }
     ToolbarState state;
     check(!state.enabled(Item::Undo) && !state.enabled(Item::Redo), "Unusable history controls are disabled");
+    state.redacting = true;
+    for (const auto output : {Item::Copy, Item::Pin, Item::Shelve, Item::Save, Item::Apply, Item::Clipboard,
+                              Item::Ocr, Item::Formula, Item::Translate, Item::LongShot, Item::Record}) {
+        check(!state.enabled(output), "While scanning, never offer an action that exports the unmasked image");
+    }
+    check(state.enabled(Item::Redact) && state.enabled(Item::Cancel), "Cancel remains available during scanning");
+    state.redacting = false;
     state.undo = true;
     check(state.enabled(Item::Undo) && !state.enabled(Item::Redo), "Only available history can take keyboard focus");
     state.select_tool(Tool::Spotlight);

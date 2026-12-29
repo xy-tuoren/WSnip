@@ -5,7 +5,8 @@
 namespace wsnip::win {
 
 void Overlay::start_isolated_window(Point probe, bool pin) {
-    if (ended_ || embedded_ || editing_pin_ || start_action_ || drag_ != Drag::None || window_worker_.joinable()) return;
+    if (ended_ || embedded_ || editing_pin_ || start_action_ || tools_.redacting ||
+        drag_ != Drag::None || window_worker_.joinable()) return;
     const auto* candidate = selected_window_ ? selected_window_ : candidate_at(probe);
     if (!candidate) {
         set_window_status(prefs_.label(L"请将指针移到要截取的窗口。", L"Point at the window to capture."));

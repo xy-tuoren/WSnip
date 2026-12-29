@@ -108,16 +108,36 @@ void Overlay::advance_barcode_scan() {
     SetTimer(hwnd_, barcode_scan_timer, worker_poll_ms, nullptr);
 }
 
+bool Overlay::dragging_mask() const {
+    return (drag_ == Drag::Draw || drag_ == Drag::ResizeMark || drag_ == Drag::MoveMark) &&
+           mask_tool(tools_.style_tool());
+}
+
+bool Overlay::has_barcode_actions() const {
+    return !barcodes_.empty() && std::any_of(layout_.buttons.begin(), layout_.buttons.end(),
+        [](const ToolButton& button) { return is_barcode_item(button.item); });
+}
+
 void Overlay::layout_barcodes() {
-    if (barcodes_.empty() || selecting_region()) return;
+    if (barcodes_.empty() || selecting_region() || dragging_mask()) return;
     std::vector<Rect> blocked{layout_.main, layout_.style, layout_.side,
                              selection_label_bounds(selection_, available_, dpi(), false)};
     blocked.reserve(blocked.size() + 2 * barcodes_.size());
-    for (const auto& code : barcodes_)
-        if (!code.dismissed) blocked.push_back(code.hit.bounds.inflated(3));
+    // Decoding uses the frozen image. Never offer its original payload under
+    // a mask, including when a late scan arrives after the mark was drawn.
+    // Keep explicit dismissals separate so undoing a mask restores only its codes.
+    std::array<bool, max_barcode_hits> visible{};
     for (size_t index = 0; index < barcodes_.size(); ++index) {
         const auto& code = barcodes_[index];
-        if (code.dismissed) continue;
+        if (code.dismissed || std::any_of(document_.marks().begin(), document_.marks().end(), [&](const auto& mark) {
+                return mask_tool(mark->tool) && !intersect(mark->bounds(), code.hit.bounds).empty();
+            })) continue;
+        visible[index] = true;
+        blocked.push_back(code.hit.bounds.inflated(3));
+    }
+    for (size_t index = 0; index < barcodes_.size(); ++index) {
+        const auto& code = barcodes_[index];
+        if (!visible[index]) continue;
         const auto& bounds = code.hit.bounds;
         const auto center = global(handle_point(bounds, Handle::None));
         const auto work = intersect(frozen_->bounds(), local(work_area(center)));
@@ -247,7 +267,8 @@ void Overlay::show_barcode_menu(Item item) {
 
 void Overlay::apply_barcode_choice(const BarcodeChoice& choice) {
     const auto index = choice.index;
-    if (index >= barcodes_.size() || barcodes_[index].dismissed) return;
+    if (index >= barcodes_.size() || barcodes_[index].dismissed ||
+        layout_.frame(barcode_item(index, BarcodeButton::Primary)).empty()) return;
     if (choice.command == BarcodeCommand::Dismiss) {
         const auto same_code = [index](std::optional<Item> item) {
             return item && is_barcode_item(*item) && barcode_index(*item) == index;

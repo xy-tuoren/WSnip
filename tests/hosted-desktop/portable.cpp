@@ -1,0 +1,293 @@
+// A real portable, an ephemeral hosted Windows profile and a private test desktop.
+// This test deliberately exercises clipboard interoperability across processes.
+#include <windows.h>
+#include <dwmapi.h>
+
+#include <cmath>
+#include <cstdio>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace {
+constexpr auto tray = L"WSnip.TrayHost";
+constexpr auto selection = L"WSnip.Selection";
+constexpr auto pin = L"WSnip.Pin";
+constexpr int width = 600, height = 316;
+COLORREF background = RGB(32, 98, 182);
+
+void check(bool ok, const char* error) {
+    if (!ok) throw std::runtime_error(error);
+}
+
+bool hosted_fixture() {
+    wchar_t value[128]{};
+    DWORD bytes{};
+    return GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT", value, static_cast<DWORD>(std::size(value))) == 13 &&
+           std::wstring_view(value) == L"github-hosted" &&
+           GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, value, sizeof(value), &bytes) &&
+           std::wstring_view(value).starts_with(L"WSnipTest-");
+}
+
+template<class Condition>
+void wait_for(Condition ready, const char* error, DWORD limit = 5000) {
+    const auto deadline = GetTickCount64() + limit;
+    do {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if (ready()) return;
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 15, QS_ALLINPUT);
+    } while (GetTickCount64() < deadline);
+    throw std::runtime_error(error);
+}
+
+void send(HWND target, UINT message, WPARAM wp = 0, LPARAM lp = 0) {
+    DWORD_PTR unused{};
+    check(SendMessageTimeoutW(target, message, wp, lp, SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000, &unused) != 0,
+          "Application stopped responding");
+}
+
+LRESULT CALLBACK paint_source(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    if (message != WM_PAINT) return DefWindowProcW(window, message, wp, lp);
+    PAINTSTRUCT paint{};
+    const auto dc = BeginPaint(window, &paint);
+    SetDCBrushColor(dc, background);
+    FillRect(dc, &paint.rcPaint, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    const auto font = CreateFontW(-40, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    const auto old = SelectObject(dc, font);
+    TextOutW(dc, 120, 118, L"DESKTOP TOOLS", 13);
+    SelectObject(dc, old);
+    DeleteObject(font);
+    EndPaint(window, &paint);
+    return 0;
+}
+
+struct Process {
+    HANDLE handle{};
+    DWORD pid{};
+    Process(const wchar_t* file, const wchar_t* flag) {
+        auto args = L"\"" + std::wstring(file) + L"\" " + flag;
+        STARTUPINFOW info{};
+        info.cb = sizeof(info);
+        PROCESS_INFORMATION process{};
+        check(CreateProcessW(file, args.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &info, &process) != FALSE,
+              "Launch the portable application");
+        handle = process.hProcess;
+        pid = process.dwProcessId;
+        CloseHandle(process.hThread);
+    }
+    ~Process() { CloseHandle(handle); }
+    Process(const Process&) = delete;
+    Process& operator=(const Process&) = delete;
+    void expect_exit() const {
+        DWORD code{};
+        wait_for([&] { return WaitForSingleObject(handle, 0) == WAIT_OBJECT_0; }, "Wait for portable process exit");
+        check(GetExitCodeProcess(handle, &code) && !code, "Application returned a failure status");
+    }
+    HWND find(const wchar_t* name, bool visible = true) const {
+        HWND item{};
+        while ((item = FindWindowExW(nullptr, item, name, nullptr))) {
+            DWORD owner{};
+            GetWindowThreadProcessId(item, &owner);
+            if (owner == pid && (!visible || IsWindowVisible(item))) return item;
+        }
+        return nullptr;
+    }
+    HWND shown(const wchar_t* name, bool visible = true) const {
+        HWND window{};
+        wait_for([&] { window = find(name, visible); return window != nullptr; }, "Expected window did not appear");
+        send(window, WM_NULL);
+        return window;
+    }
+};
+
+void dismiss(HWND window) {
+    check(PostMessageW(window, WM_CLOSE, 0, 0) != FALSE, "Dismiss the test window");
+    wait_for([&] { return !IsWindowVisible(window); }, "Dismissed window is still visible");
+}
+
+void cancel_recording(const wchar_t* file) {
+    // The tray forks a second WSnip process for the recording session.
+    HWND controls{};
+    wait_for([&] {
+        controls = FindWindowW(L"WSnip.RecordingArea", nullptr);
+        if (!controls) controls = FindWindowW(L"WSnip.Recording", nullptr);
+        return controls && IsWindowVisible(controls);
+    }, "Open recording controls");
+    DWORD pid{};
+    GetWindowThreadProcessId(controls, &pid);
+    const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+    check(process != nullptr, "Find the recording worker");
+    struct Close { HANDLE handle; ~Close() { CloseHandle(handle); } } close{process};
+    wchar_t image[32768]{};
+    DWORD length = static_cast<DWORD>(std::size(image));
+    check(QueryFullProcessImageNameW(process, 0, image, &length) && !_wcsicmp(image, file),
+          "Recording controls should belong to this portable");
+    dismiss(controls);
+    wait_for([&] { return WaitForSingleObject(process, 0) == WAIT_OBJECT_0; }, "Release the recording worker");
+}
+
+void select_region(HWND overlay, LONG x, LONG y) {
+    POINT start{x, y};
+    check(ScreenToClient(overlay, &start) != FALSE, "Convert the selection to display pixels");
+    const auto a = MAKELPARAM(start.x, start.y);
+    const auto b = MAKELPARAM(start.x + width, start.y + height);
+    send(overlay, WM_LBUTTONDOWN, MK_LBUTTON, a);
+    send(overlay, WM_MOUSEMOVE, MK_LBUTTON, b);
+    send(overlay, WM_LBUTTONUP, 0, b);
+}
+
+bool clipboard_matches(DWORD previous) {
+    if (GetClipboardSequenceNumber() == previous || !IsClipboardFormatAvailable(CF_DIBV5) || !OpenClipboard(nullptr))
+        return false;
+    struct Close { ~Close() { CloseClipboard(); } } close;
+    const auto data = GetClipboardData(CF_DIBV5);
+    if (!data || GlobalSize(data) < sizeof(BITMAPV5HEADER) + width * height * sizeof(DWORD)) return false;
+    const auto header = static_cast<const BITMAPV5HEADER*>(GlobalLock(data));
+    if (!header) return false;
+    struct Unlock { HGLOBAL memory; ~Unlock() { GlobalUnlock(memory); } } unlock{data};
+    if (header->bV5Size != sizeof(*header) || header->bV5Width != width || header->bV5Height != -height ||
+        header->bV5BitCount != 32) return false;
+    const auto pixels = reinterpret_cast<const DWORD*>(header + 1);
+    for (const auto p : {POINT{46, 40}, POINT{552, 45}, POINT{282, 267}}) {
+        const auto sample = pixels[p.y * width + p.x];
+        if (std::abs(GetBValue(sample) - GetRValue(background)) > 3 ||
+            std::abs(GetGValue(sample) - GetGValue(background)) > 3 ||
+            std::abs(GetRValue(sample) - GetBValue(background)) > 3) return false;
+    }
+    return true;
+}
+
+bool recognized_chart(DWORD previous) {
+    if (GetClipboardSequenceNumber() == previous || !IsClipboardFormatAvailable(CF_UNICODETEXT) ||
+        !OpenClipboard(nullptr)) return false;
+    struct Close { ~Close() { CloseClipboard(); } } close;
+    const auto data = GetClipboardData(CF_UNICODETEXT);
+    if (!data) return false;
+    const auto text = static_cast<const wchar_t*>(GlobalLock(data));
+    if (!text) return false;
+    struct Unlock { HGLOBAL memory; ~Unlock() { GlobalUnlock(memory); } } unlock{data};
+    std::wstring letters;
+    const auto limit = GlobalSize(data) / sizeof(wchar_t);
+    for (size_t i = 0; i < limit && text[i] && letters.size() < 128; ++i) {
+        if (text[i] >= L'A' && text[i] <= L'Z') letters.push_back(text[i]);
+        if (text[i] >= L'a' && text[i] <= L'z') letters.push_back(static_cast<wchar_t>(text[i] - L'a' + L'A'));
+    }
+    return letters.find(L"DESKTOP") != letters.npos || letters.find(L"TOOLS") != letters.npos;
+}
+
+void test(const wchar_t* file) {
+    check(!FindWindowW(tray, nullptr), "Expected a clean desktop without another instance");
+    RECT work{};
+    check(SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0) && work.right - work.left >= 820 && work.bottom - work.top >= 560,
+          "Fit the portable test chart");
+    const auto x = (work.left + work.right - width) / 2, y = (work.top + work.bottom - height) / 2;
+    WNDCLASSW cls{};
+    cls.hInstance = GetModuleHandleW(nullptr);
+    cls.lpfnWndProc = paint_source;
+    cls.lpszClassName = L"WSnip.PortableFixture";
+    check(RegisterClassW(&cls) != 0, "Register portable fixture");
+    const auto panel = CreateWindowExW(WS_EX_TOOLWINDOW, cls.lpszClassName, L"", WS_POPUP | WS_VISIBLE,
+        x - 64, y - 64, width + 128, height + 128, nullptr, nullptr, cls.hInstance, nullptr);
+    check(panel != nullptr, "Create portable fixture");
+    struct Panel { HWND window; ~Panel() { DestroyWindow(window); } } source{panel};
+    UpdateWindow(panel);
+    DwmFlush();
+    const Process app(file, L"--tray");
+    const auto host = app.shown(tray, false);
+    const auto invoke = [&](const wchar_t* command) {
+        Process(file, command).expect_exit();
+        check(app.find(tray, false) == host, "Existing tray should receive forwarded commands");
+    };
+    const auto selected = [&] {
+        select_region(app.shown(selection), x, y);
+    };
+    const auto closed = [&] {
+        wait_for([&] { return !app.find(selection, false); }, "Selection window did not close");
+        send(host, WM_NULL);
+    };
+    std::puts("Tray ready. Verify hotkey routing and cancellation.");
+    check(PostMessageW(host, WM_HOTKEY, 100, MAKELPARAM(MOD_ALT | MOD_CONTROL, 'A')), "Post a region hotkey");
+    dismiss(app.shown(selection));
+    closed();
+
+    std::puts("Forward --capture, select, copy and verify bitmap dimensions and colors.");
+    invoke(L"--capture");
+    selected();
+    auto sequence = GetClipboardSequenceNumber();
+    send(app.shown(selection), WM_KEYDOWN, VK_RETURN, 1);
+    closed();
+    wait_for([&] { return clipboard_matches(sequence); }, "Expected the selected bitmap on the clipboard");
+
+    std::puts("Repaint the source and verify --repeat reads the new pixels.");
+    background = RGB(64, 151, 79);
+    RedrawWindow(panel, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    DwmFlush();
+    sequence = GetClipboardSequenceNumber();
+    invoke(L"--repeat");
+    wait_for([&] { return clipboard_matches(sequence); }, "Repeat should read fresh pixels at the same coordinates");
+
+    std::puts("Open a clipboard pin and a new selection pin.");
+    invoke(L"--pin-clipboard");
+    dismiss(app.shown(pin));
+    invoke(L"--pin");
+    selected();
+    send(app.shown(selection), WM_KEYDOWN, VK_RETURN, 1);
+    closed();
+    dismiss(app.shown(pin));
+
+    std::puts("Launch and cancel long capture and recording before encoding.");
+    invoke(L"--scroll");
+    selected();
+    closed();
+    dismiss(app.shown(L"WSnip.LongShot"));
+    invoke(L"--record");
+    selected();
+    closed();
+    cancel_recording(file);
+    send(host, WM_NULL);
+
+    std::puts("Recognize the test chart with silent OCR.");
+    sequence = GetClipboardSequenceNumber();
+    invoke(L"--silent-ocr");
+    selected();
+    closed();
+    wait_for([&] { return recognized_chart(sequence); }, "Read the test chart from the OCR clipboard result", 12000);
+
+    std::puts("Open the formula review and cancel.");
+    invoke(L"--latex");
+    selected();
+    closed();
+    dismiss(app.shown(L"WSnip.Ocr"));
+
+    std::puts("Open shelf, text translation and settings on the same tray process.");
+    invoke(L"--shelf");
+    dismiss(app.shown(L"WSnip.Shelf"));
+    invoke(L"--text-translate");
+    dismiss(app.shown(L"WSnip.Translate"));
+    invoke(L"--settings");
+    const auto settings = app.shown(L"WSnip.Settings");
+    if (const auto tips = app.find(L"WSnip.QuickTips")) dismiss(tips);
+    dismiss(settings);
+    check(PostMessageW(host, WM_CLOSE, 0, 0), "Close the test application");
+    app.expect_exit();
+    std::puts("Portable end-to-end checks passed.");
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) try {
+    if (argc != 2 || !hosted_fixture()) return 77;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    test(argv[1]);
+    return 0;
+} catch (const std::exception& error) {
+    std::fprintf(stderr, "Portable check failed: %s\n", error.what());
+    return 1;
+}

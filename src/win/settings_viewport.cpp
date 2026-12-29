@@ -229,7 +229,7 @@ LRESULT CALLBACK Settings::paint_scrollbar(HWND window, UINT msg, WPARAM wp, LPA
         const auto& theme = owner.colors_;
         if (auto* target = owner.ui_painter_.begin(dc, area)) {
             target->Clear(theme.canvas_bg);
-            const float radius = owner.units(hot ? 4 : 2);
+            const float radius = static_cast<float>(owner.units(hot ? 4 : 2));
             const float cx = area.right * .5f;
             // GetScrollBarInfo can report the previous page's thumb until a
             // native paint. Use the same range and offset as the page itself.
@@ -247,7 +247,7 @@ LRESULT CALLBACK Settings::paint_scrollbar(HWND window, UINT msg, WPARAM wp, LPA
                 target->FillRoundedRectangle(D2D1::RoundedRect(box, radius, radius), owner.ui_painter_.brush(ink));
             }
             if (hot) {
-                const float arm = owner.units(3);
+                const float arm = static_cast<float>(owner.units(3));
                 for (const int direction : {-1, 1}) {
                     const float y = direction < 0 ? arrow * .5f : area.bottom - arrow * .5f;
                     auto* brush = owner.ui_painter_.brush(theme.ink_secondary);

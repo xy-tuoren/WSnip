@@ -66,5 +66,15 @@ jobs:
             }
             Write-Host "::endgroup::"
           }
+          $probe = (Resolve-Path 'desktop-build/Release/WSnipPortableDesktopTests.exe').Path
+          $portable = (Resolve-Path 'build/Release/WSnip.exe').Path
+          if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
+          Write-Host '::group::WSnipPortableDesktopTests'
+          & $launcher $probe $portable
+          $report['WSnipPortableDesktopTests'] = $LASTEXITCODE
+          if (Test-Path -LiteralPath foreground-tests.log) {
+            Get-Content -LiteralPath foreground-tests.log
+          } else { $report['WSnipPortableDesktopTests'] = -1 }
+          Write-Host '::endgroup::'
           $report | ConvertTo-Json
           if ($report.Values -ne 0) { throw 'The full foreground matrix contains failed or skipped tests.' }

@@ -76,9 +76,10 @@ bool Settings::draw_button(const NMCUSTOMDRAW& draw) const {
         if (!target) return false;
         target->Clear(bg);
         if (footer) {
-            const float y = (r.bottom - units(15)) * .5f;
+            const auto side = static_cast<float>(units(15));
+            const float y = (r.bottom - side) * .5f;
             draw_ui_glyph(*target, ui_painter_.brush(theme.ink_secondary), ui_painter_.round_stroke(), UiGlyph::Folder,
-                          D2D1::RectF(1, y, 1 + units(15), y + units(15)), hot ? theme.accent : theme.ink_secondary,
+                          D2D1::RectF(1, y, 1 + side, y + side), hot ? theme.accent : theme.ink_secondary,
                           std::max(1.1f, 1.25f * dpi_ / 96));
             r.left += units(20);
         }

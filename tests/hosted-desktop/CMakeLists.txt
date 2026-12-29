@@ -5,3 +5,9 @@ add_executable(WSnipCleanDesktop clean_desktop.cpp)
 target_compile_features(WSnipCleanDesktop PRIVATE cxx_std_20)
 target_compile_definitions(WSnipCleanDesktop PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_link_libraries(WSnipCleanDesktop PRIVATE user32)
+
+add_executable(WSnipPortableDesktopTests portable.cpp)
+target_compile_features(WSnipPortableDesktopTests PRIVATE cxx_std_20)
+target_compile_definitions(WSnipPortableDesktopTests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN
+    WINVER=0x0A00 _WIN32_WINNT=0x0A00)
+target_link_libraries(WSnipPortableDesktopTests PRIVATE user32 gdi32 dwmapi)

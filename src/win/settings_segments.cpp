@@ -90,7 +90,8 @@ void Settings::draw_segments(HWND control, HDC dc) const {
             const float left = static_cast<float>(item.area.left - (item.icon ? units(16) : 0));
             const float right = static_cast<float>(item.area.right);
             if (selected == i || item.hot) {
-                const auto fill = D2D1::RoundedRect(D2D1::RectF(left, pad, right, height - pad), 5 * scale, 5 * scale);
+                const auto area = D2D1::RectF(left, static_cast<float>(pad), right, static_cast<float>(height - pad));
+                const auto fill = D2D1::RoundedRect(area, 5 * scale, 5 * scale);
                 target->FillRoundedRectangle(fill, ui_painter_.brush(i == selected ? t.seg_active_bg : t.hover_fill));
                 if (selected == i) {
                     const auto line = D2D1::Point2F(left + 5 * scale, pad + .5f);

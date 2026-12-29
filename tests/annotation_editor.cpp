@@ -1,4 +1,9 @@
+#include "loopback_http.hpp"
 #include "win/overlay.hpp"
+#include "win/image_io.hpp"
+
+#include <dwmapi.h>
+#include <oleacc.h>
 
 #include <iostream>
 #include <stdexcept>
@@ -35,27 +40,13 @@ struct TestRegistry {
 };
 
 // Exercise the actual editor without sending input to the user's desktop or using the clipboard.
-struct Editor {
-    Overlay overlay;
+struct CanvasInput {
     HWND window{};
-    Rect client{}, image{};
-    int dpi{};
-
-    Editor(HWND parent, Preferences& prefs, AnnotationCanvas canvas)
-        : overlay(parent, prefs, canvas) {
-        check(overlay.open(canvas.region, {parent, true, canvas.transformed}), "Open the inline editor");
-        window = overlay.window();
-        dpi = static_cast<int>(GetDpiForWindow(window));
-        RECT bounds{};
-        GetClientRect(parent, &bounds);
-        client = rect(bounds);
-        image = aspect_fit_rect({dip(20, dpi), dip(20, dpi), client.right - dip(47, dpi), client.bottom - dip(103, dpi)},
-                                {canvas.base->width(), canvas.base->height()});
-    }
-    void key(UINT code, bool control = false) const {
+    void key(UINT code, bool control = false, bool shift = false) const {
         std::array<BYTE, 256> previous{}, current{};
         check(GetKeyboardState(previous.data()), "Read fixture keyboard state");
         current[VK_CONTROL] = control ? 0x80 : 0;
+        current[VK_SHIFT] = shift ? 0x80 : 0;
         check(SetKeyboardState(current.data()), "Set fixture keyboard state");
         SendMessageW(window, WM_KEYDOWN, code, 1);
         SetKeyboardState(previous.data());
@@ -71,6 +62,24 @@ struct Editor {
         mouse(WM_LBUTTONDOWN, from);
         mouse(WM_MOUSEMOVE, to);
         mouse(WM_LBUTTONUP, to);
+    }
+};
+
+struct Editor : CanvasInput {
+    Overlay overlay;
+    Rect client{}, image{};
+    int dpi{};
+
+    Editor(HWND parent, Preferences& prefs, AnnotationCanvas canvas)
+        : overlay(parent, prefs, canvas) {
+        check(overlay.open(canvas.region, {parent, true, canvas.transformed}), "Open the inline editor");
+        window = overlay.window();
+        dpi = static_cast<int>(GetDpiForWindow(window));
+        RECT bounds{};
+        GetClientRect(parent, &bounds);
+        client = rect(bounds);
+        image = aspect_fit_rect({dip(20, dpi), dip(20, dpi), client.right - dip(47, dpi), client.bottom - dip(103, dpi)},
+                                {canvas.base->width(), canvas.base->height()});
     }
     HWND edit(Point at) const {
         mouse(WM_LBUTTONDBLCLK, at);
@@ -271,9 +280,182 @@ void exercise(HWND host) {
     }
 }
 
+std::wstring accessible_text(HWND window, bool description) {
+    ComPtr<IAccessible> control;
+    check(SUCCEEDED(AccessibleObjectFromWindow(window, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
+        reinterpret_cast<void**>(control.GetAddressOf()))), "Read the screenshot selection through MSAA");
+    VARIANT self{};
+    self.vt = VT_I4;
+    self.lVal = CHILDID_SELF;
+    BSTR text{};
+    if (description) control->get_accDescription(self, &text);
+    else control->get_accName(self, &text);
+    const std::wstring value = text ? text : L"";
+    SysFreeString(text);
+    return value;
+}
+
+bool await_description(HWND window, std::wstring_view part, int timeout_ms = 5000) {
+    const auto deadline = GetTickCount64() + timeout_ms;
+    while (GetTickCount64() < deadline) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (accessible_text(window, true).find(part) != std::wstring::npos) return true;
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+    }
+    return false;
+}
+
+void with_test_image(const Image& panel, const auto& exercise_window) {
+    const auto work = work_area(screen_cursor());
+    const auto frame = panel.bounds().offset(work.left + (work.width() - panel.width()) / 2,
+                                             work.top + (work.height() - panel.height()) / 2);
+    check(intersect(frame, work) == frame, "Fit the chart on the test desktop");
+    struct Source {
+        HBITMAP image{};
+        HWND window{};
+        ~Source() {
+            if (window) DestroyWindow(window);
+            if (image) DeleteObject(image);
+        }
+    } source;
+    source.image = create_clipboard_bitmap(panel);
+    source.window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP | SS_BITMAP,
+        frame.left, frame.top, frame.width(), frame.height(), nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    check(source.image && source.window, "Create the test chart window");
+    SendMessageW(source.window, STM_SETIMAGE, IMAGE_BITMAP, reinterpret_cast<LPARAM>(source.image));
+    ShowWindow(source.window, SW_SHOWNOACTIVATE);
+    UpdateWindow(source.window);
+
+    exercise_window(frame);
+}
+
+void test_masks(HWND host, Rect frame) {
+    for (const auto [preset, tool] : {CaptureToolChoice{12, Tool::SolidRedaction}, {8, Tool::Mosaic}, {9, Tool::Blur}}) {
+        DwmFlush();
+        Preferences prefs;
+        prefs.auto_snap_mode = AutoSnapMode::Off;
+        prefs.language = Language::English;
+        prefs.capture_tool_id = preset;
+        Overlay overlay(host, frame, {}, prefs, false);
+        check(overlay.open_capture() == Overlay::CaptureResult::Ready, "Start a regular screenshot");
+        const CanvasInput input{overlay.window()};
+        input.drag({57, 41}, {782, 490});
+        check(prefs.annotations.last_tool == Tool::Select, "Preselection alone leaves the last tool unchanged");
+        const auto has_code = [&] { return accessible_text(input.window, true).find(L"Codes found") != std::wstring::npos; };
+        check(await_description(input.window, L"Codes found"), "The unmasked QR offers actions");
+        if (tool == Tool::SolidRedaction) {
+            const auto toolbar = layout_toolbar({57, 41, 782, 490}, {0, 0, frame.width(), frame.height()},
+                static_cast<int>(GetDpiForWindow(input.window)), tool, false, ToolbarUse::Capture,
+                false, {}, !prefs.shelf_includes_recent);
+            const auto scan = toolbar.frame(Item::Redact);
+            check(!scan.empty(), "Find automatic redaction");
+            input.click(handle_point(scan, Handle::None));
+            check(accessible_text(input.window, true).find(L"Scanning") != std::wstring::npos, "Start the offline scan");
+            input.key(VK_RETURN);
+            check(!overlay.take_result(), "Never output the pre-scan image while the mask job is pending");
+            input.key(VK_ESCAPE);
+        }
+        input.mouse(WM_LBUTTONDOWN, {212, 87});
+        input.mouse(WM_MOUSEMOVE, {570, 408});
+        for (UINT key : {VK_RETURN, int('C'), int('S'), int('P'), int('T'), int('Y')}) {
+            input.key(key);
+            check(!overlay.take_result(), "Do not submit an uncommitted mask");
+        }
+        input.mouse(WM_LBUTTONUP, {570, 408});
+        check(prefs.annotations.last_tool == tool && !has_code(), "A mask hides the original code and records the tool");
+        input.key(VK_TAB, false, true);
+        check(accessible_text(input.window, false).find(L"Hide code") == std::wstring::npos,
+              "Shift+Tab must not reach a masked code");
+        input.key('Z', true);
+        check(has_code(), "Undo restores the QR actions");
+        input.key('Y', true);
+        check(!has_code(), "Redo hides the QR actions");
+        input.key('T');
+        auto result = overlay.take_result();
+        check(result && result->action == Output::Ocr && result->image.bounds() == Rect{0, 0, 725, 449},
+              "Pass the selected physical pixels to recognition");
+        if (tool == Tool::SolidRedaction) {
+            for (int y = 46; y < 367; ++y) {
+                const auto row = result->image.row(y);
+                check(std::all_of(row + 155, row + 513, [](uint32_t pixel) { return pixel == 0xff000000; }),
+                      "The recognition image includes every masked pixel");
+            }
+        }
+    }
+}
+
+void test_translated_keys(HWND host, Rect frame) {
+    WSADATA data{};
+    check(WSAStartup(MAKEWORD(2, 2), &data) == 0, "Start the local test service");
+    struct Network { ~Network() { WSACleanup(); } } network;
+    const auto respond = [](SOCKET socket) {
+        tests::write_all(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+            R"(data: {"choices":[{"delta":{"content":"{\"0\":\"Test\"}"}}]})" "\n\ndata: [DONE]\n\n");
+    };
+    using tests::LoopbackHttp;
+    LoopbackHttp server(std::vector<LoopbackHttp::Exchange>(3,
+        LoopbackHttp::Exchange{respond, {}, std::chrono::seconds(8)}));
+    Preferences prefs;
+    prefs.auto_snap_mode = AutoSnapMode::Off;
+    prefs.language = Language::English;
+    prefs.screenshot_translation_review = false;
+    prefs.translation_profiles.entries = {
+        {L"Test", {true, server.origin() + L"/v1", L"fixture", TranslationProtocol::ChatCompletions, {1, 0, 0, {}}}}};
+    bind_canvas_key(prefs.canvas_keys, CanvasAction::Copy, 'R');
+    bind_canvas_key(prefs.canvas_keys, CanvasAction::Pin, 'A');
+    bind_canvas_key(prefs.canvas_keys, CanvasAction::Save, 'D');
+    struct Shortcut { UINT original, current; Output expected; };
+    for (const auto command : {Shortcut{'C', 'R', Output::Copy}, {'P', 'A', Output::Pin}, {'S', 'D', Output::Save}}) {
+        DwmFlush();
+        Overlay overlay(host, frame, {}, prefs, false);
+        check(overlay.open_capture() == Overlay::CaptureResult::Ready, "Freeze the text chart");
+        const CanvasInput input{overlay.window()};
+        input.drag({57, 41}, {782, 490});
+        input.key('Y');
+        check(await_description(input.window, L"Hold to compare", 8000), "Complete an in-place translation");
+        input.key(command.original);
+        check(!overlay.take_result(), "An old binding must not export a translated screenshot");
+        input.key(command.current);
+        auto result = overlay.take_result();
+        check(result && result->action == command.expected && !result->image.empty(),
+              "Translated images follow the same copy, pin and save keys as regular screenshots");
+    }
+}
+
+void capture_tools(HWND host) {
+    // Show just the QR tile from the test chart. The overlay reads actual
+    // desktop pixels, and the result is intercepted before any clipboard I/O.
+    const auto chart = load_image(L"barcodes.png");
+    check(chart.width() >= 333 && chart.height() >= 300, "Load the barcode chart");
+    Image panel(850, 570, 0xffedf1fb);
+    for (int y = 0; y < 300; ++y) std::copy_n(chart.row(y), 333, panel.row(y + 96) + 230);
+    with_test_image(panel, [&](Rect frame) { test_masks(host, frame); });
+
+    Image paper(850, 570, 0xffffffff);
+    Graphics graphics;
+    check(graphics.open(), "Create a text chart");
+    Document page;
+    Mark label;
+    label.tool = Tool::Text;
+    label.text = L"DESKTOP TOOLS";
+    label.from = label.to = {120, 116};
+    label.color = 0xff141414;
+    label.size = 36;
+    page.push(std::move(label));
+    const auto text = render_export(graphics, paper, paper.bounds(), page);
+    check(!text.empty(), "Render the text chart");
+    with_test_image(text, [&](Rect frame) { test_translated_keys(host, frame); });
+}
+
 } // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
+    const bool capture = argc == 2 && std::string_view(argv[1]) == "--capture";
+    if (capture && !GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "Initialize COM");
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
     TestRegistry registry;
@@ -282,6 +464,11 @@ int main() try {
                                        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     check(host != nullptr, "Create a hidden parent for the editor");
     struct Window { HWND host; ~Window() { DestroyWindow(host); } } cleanup{host};
+    if (capture) {
+        capture_tools(host);
+        std::cout << "Default tools, code actions, undo, OCR source and in-place keys passed\n";
+        return 0;
+    }
     const auto dpi = static_cast<int>(GetDpiForWindow(host));
     SetWindowPos(host, nullptr, 0, 0, 760 + dip(20, dpi) + dip(47, dpi), 400 + dip(20, dpi) + dip(103, dpi),
                  SWP_NOACTIVATE | SWP_NOZORDER);

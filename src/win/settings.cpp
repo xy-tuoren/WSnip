@@ -319,10 +319,10 @@ HWND Settings::child(const wchar_t* type, const wchar_t* text, Rect area, DWORD 
     if (_wcsicmp(type, WC_COMBOBOXW) == 0) {
         RECT rect{};
         GetWindowRect(control, &rect);
-        const int item = static_cast<int>(SendMessageW(control, CB_GETITEMHEIGHT, -1, 0));
+        const int item = static_cast<int>(SendMessageW(control, CB_GETITEMHEIGHT, static_cast<WPARAM>(-1), 0));
         const int chrome = static_cast<int>(rect.bottom - rect.top) - item;
         if (item > 0 && chrome >= 0 && chrome < units(14))
-            SendMessageW(control, CB_SETITEMHEIGHT, -1, units(28) - chrome);
+            SendMessageW(control, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), units(28) - chrome);
         GetWindowRect(control, &rect);
         field_height = static_cast<int>(rect.bottom - rect.top);
     }

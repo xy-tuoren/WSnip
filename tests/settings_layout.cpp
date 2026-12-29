@@ -297,12 +297,12 @@ void settings_presentation(bool chinese) {
           "Explain what an empty credential field does");
     RECT edit_area{};
     SendMessageW(key, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&edit_area));
-    const auto dc = GetDC(key);
-    const auto saved = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(key, WM_GETFONT, 0, 0)));
+    const auto key_dc = GetDC(key);
+    const auto saved = SelectObject(key_dc, reinterpret_cast<HFONT>(SendMessageW(key, WM_GETFONT, 0, 0)));
     SIZE hint{};
-    const auto measured = GetTextExtentPoint32W(dc, cue, static_cast<int>(std::wcslen(cue)), &hint);
-    SelectObject(dc, saved);
-    ReleaseDC(key, dc);
+    const auto measured = GetTextExtentPoint32W(key_dc, cue, static_cast<int>(std::wcslen(cue)), &hint);
+    SelectObject(key_dc, saved);
+    ReleaseDC(key, key_dc);
     check(measured && hint.cx <= edit_area.right - edit_area.left, "Keep the complete credential hint visible");
     check(GetDlgItem(window, MoveTranslationServiceUp) != nullptr && GetDlgItem(window, MoveTranslationServiceDown) != nullptr,
           "Expose service reorder buttons on the Models and services page");
@@ -344,7 +344,7 @@ void settings_header_tests(bool chinese) {
     HotkeyRegistrations registered{};
     const auto host = CreateWindowW(L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
     check(host != nullptr, "Create a private host for update messages");
-    struct Close { HWND host; ~Close() { DestroyWindow(host); } } close{host};
+    struct Close { HWND host; ~Close() { DestroyWindow(host); } } cleanup{host};
     Settings settings(host, prefs, registered, [&](Preferences next) {
         prefs.hotkeys = next.hotkeys;
         registered.fill(true);

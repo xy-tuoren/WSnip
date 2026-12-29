@@ -140,6 +140,15 @@ Item ToolbarState::displayed_tool(Item item) const {
 bool ToolbarState::enabled(Item item) const {
     if (item == Item::Undo && !undo) return false;
     if (item == Item::Redo && !redo) return false;
+    if (redacting) {
+        switch (item) {
+        case Item::Copy: case Item::Pin: case Item::Shelve: case Item::Save:
+        case Item::Apply: case Item::Clipboard: case Item::Rotate: case Item::Flip:
+        case Item::Ocr: case Item::Formula: case Item::Translate: case Item::LongShot: case Item::Record:
+            return false;
+        default: break;
+        }
+    }
     return !in_place || in_place_tool_enabled(item, translation_ready);
 }
 

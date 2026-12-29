@@ -736,7 +736,7 @@ void Overlay::announce_description() const {
             description += prefs_.label(L" 吸附层级为", L" Snap layer is ");
             description += snap_layer_label();
         }
-        if (std::any_of(layout_.buttons.begin(), layout_.buttons.end(), [](const ToolButton& b) { return is_barcode_item(b.item); }))
+        if (has_barcode_actions())
             description += prefs_.label(L" 已找到二维码或条码，可按 Shift+Tab 选中。",
                                         L" Codes found. Press Shift+Tab to reach them.");
     }
@@ -794,6 +794,7 @@ bool Overlay::selecting_region() const {
 }
 
 void Overlay::refresh_layout() {
+    const bool had_codes = has_barcode_actions();
     tools_.undo = polyline_.active() || document_.can_undo();
     tools_.redo = !polyline_.active() && document_.can_redo();
     const bool has_history = tools_.undo || tools_.redo;
@@ -826,6 +827,7 @@ void Overlay::refresh_layout() {
         layout_barcodes();
     }
     refresh_toolbar_focus();
+    if (had_codes != has_barcode_actions()) announce_description();
 }
 
 void Overlay::position_toolbar(std::optional<Point> top_right) {
@@ -1303,7 +1305,7 @@ void Overlay::press(Point mouse, bool double_click) {
         clear_barcode_scan();
         refresh_layout();
         invalidate(unite(selection_, old_bounds));
-    }
+    } else if (!barcodes_.empty() && dragging_mask()) annotation_changed();
     if (drag_ != Drag::None) SetCapture(hwnd_);
 }
 
@@ -1520,7 +1522,10 @@ void Overlay::cancel_drag() {
         update_selection(before_);
         if (selection_.empty()) update_snap(cursor_);
         schedule_barcode_scan();
-    } else InvalidateRect(hwnd_, nullptr, FALSE);
+    } else {
+        if (!barcodes_.empty()) refresh_layout();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
 }
 
 void Overlay::step_back() {
@@ -1741,8 +1746,12 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
     const auto action = canvas_action(canvas_keys(), key_code);
     // A held Enter may have just committed text or the last polyline. Never also export the canvas.
     if (key_code == VK_RETURN && repeated) return;
-    if (drag_ == Drag::MoveToolbar) {
-        if (key_code == VK_ESCAPE) cancel_drag();
+    if (drag_ == Drag::MoveToolbar || drag_ == Drag::Draw || drag_ == Drag::MoveMark ||
+        drag_ == Drag::ResizeMark || drag_ == Drag::Erase) {
+        // The preview is not in the document until button-up. Never submit
+        // the previous image or replace the mark under the active drag.
+        if (key_code == VK_ESCAPE && !repeated) cancel_drag();
+        else if (!control && !alt && screenshot_canvas() && action == CanvasAction::Cancel) finish({});
         return;
     }
     if (tools_.focus == Item::MoveToolbar && !control && !alt && key_code >= VK_LEFT && key_code <= VK_DOWN) {
@@ -2188,7 +2197,12 @@ void Overlay::pin_current_selection() {
 }
 
 void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate) {
-    if (ended_ || (action && (selection_.empty() || viewport_worker_.joinable()))) return;
+    if (ended_ || (action && (selection_.empty() || viewport_worker_.joinable() || drag_ != Drag::None))) return;
+    if (action && tools_.redacting) {
+        set_redaction_status(prefs_.label(L"扫描中，请等遮挡完成后再操作 · Esc 取消扫描",
+                                           L"Wait for masking to finish · Esc cancels the scan"));
+        return;
+    }
     finish_polyline(false, !action);
     redaction_worker_.request_stop();
     if (action == Output::Scroll || action == Output::Record) {

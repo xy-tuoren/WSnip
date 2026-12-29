@@ -205,6 +205,8 @@ private:
     void schedule_barcode_scan();
     void clear_barcode_scan();
     void advance_barcode_scan();
+    bool dragging_mask() const;
+    bool has_barcode_actions() const;
     void layout_barcodes();
     void paint_barcodes(Painter& pen) const;
     void activate_barcode(Item item);

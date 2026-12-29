@@ -399,10 +399,10 @@ void TranslateWindow::appearance() {
     for (const auto combo : {from_, to_, services_}) {
         RECT bounds{};
         GetWindowRect(combo, &bounds);
-        const int item = static_cast<int>(SendMessageW(combo, CB_GETITEMHEIGHT, -1, 0));
+        const int item = static_cast<int>(SendMessageW(combo, CB_GETITEMHEIGHT, static_cast<WPARAM>(-1), 0));
         const int chrome = static_cast<int>(bounds.bottom - bounds.top) - item;
         if (item > 0 && chrome >= 0 && chrome < dip(14, dpi_))
-            SendMessageW(combo, CB_SETITEMHEIGHT, -1, dip(25, dpi_) - chrome);
+            SendMessageW(combo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), dip(25, dpi_) - chrome);
         SendMessageW(combo, CB_SETDROPPEDWIDTH, dip(combo == services_ ? 300 : 225, dpi_), 0);
     }
     editor_font_.apply(dpi_, {source_, translated_, comparison_, definition_});

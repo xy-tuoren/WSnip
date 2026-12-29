@@ -1284,7 +1284,7 @@ void draw_themed_combo(HWND control, HDC dc, HFONT font, const UiTheme& theme, i
                          br, std::max(1.25f, 1.3f * scale), d2d.round_stroke());
         if (!editable && leading != UiGlyph::None) {
             draw_ui_glyph(*target, br, d2d.round_stroke(), leading,
-                          D2D1::RectF(u(10), cy - u(7), u(24), cy + u(7)),
+                          D2D1::RectF(static_cast<float>(u(10)), cy - u(7), static_cast<float>(u(24)), cy + u(7)),
                           enabled ? theme.ink_secondary : theme.ink_muted, std::max(1.0f, scale));
         }
         d2d.end();

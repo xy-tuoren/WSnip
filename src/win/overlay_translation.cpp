@@ -30,9 +30,9 @@ void Overlay::toggle_translation(bool alternate) {
 }
 
 void Overlay::start_translation(int language, std::wstring style) {
-    if (selection_.empty() || language < 0 || language > automatic_translation_target || tools_.redacting || ended_) return;
+    if (selection_.empty() || language < 0 || language > automatic_translation_target ||
+        tools_.redacting || drag_ != Drag::None || ended_) return;
     stop_translation(false);
-    cancel_drag();
     finish_polyline();
     end_text(true);
     auto image = render_export(graphics_, *frozen_, selection_, document_, {});
@@ -280,10 +280,12 @@ void Overlay::translation_key(UINT key, std::optional<CanvasAction> action, bool
         act(*tools_.focus);
     } else if (key == VK_SPACE) {
         compare_original(true);
-    } else if (tools_.translation_ready) {
-        if (key == VK_RETURN || key == 'C') finish(Output::Copy);
-        else if (key == 'P' && !control) finish(Output::Pin);
-        else if (key == 'S') finish(shift ? Output::SaveAs : Output::Save);
+    } else if (tools_.translation_ready && !alt) {
+        // Plain keys follow the user's canvas bindings. Keep the standard
+        // Ctrl+C and Ctrl+S accelerators even if those letters were reassigned.
+        if (key == VK_RETURN || (control ? key == 'C' : action == CanvasAction::Copy)) finish(Output::Copy);
+        else if (!control && action == CanvasAction::Pin) finish(Output::Pin);
+        else if (control ? key == 'S' : action == CanvasAction::Save) finish(shift ? Output::SaveAs : Output::Save);
     }
 }
 
