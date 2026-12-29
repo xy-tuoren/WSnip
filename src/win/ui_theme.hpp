@@ -201,6 +201,8 @@ void draw_themed_segmented_track(HDC dc, RECT bounds, float radius_dip, const Ui
 
 // Subclass individual ComboBox / Edit controls or entire Win32 DialogBox windows with modern Win11 styling.
 enum class ControlPalette { Standard, Result };
+// Width of a closed text-only combo, including the inset and chevron.
+int combo_caption_width(HWND combo, int dpi);
 void install_modern_combo_subclass(HWND combo, Appearance appearance, SurfaceStyle style, bool on_card = false,
                                    ControlPalette palette = ControlPalette::Standard);
 void install_modern_edit_subclass(HWND edit, Appearance appearance, SurfaceStyle style, bool on_card = false,

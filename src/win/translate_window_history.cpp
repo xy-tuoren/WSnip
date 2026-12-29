@@ -75,6 +75,7 @@ void TranslateWindow::restore_history(const TranslationHistoryEntry& entry) {
     set_language_choice(to_, entry.to, entry.style);
     source_before_merge_.reset();
     write_source(entry.source);
+    layout();
 
     const auto& profiles = prefs_.translation_profiles;
     const auto wanted = chosen_service_.value_or(profiles.default_service().connection.credential_scope);

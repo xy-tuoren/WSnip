@@ -1805,6 +1805,21 @@ LRESULT CALLBACK modern_dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, U
 
 } // namespace
 
+int combo_caption_width(HWND combo, int dpi) {
+    if (!combo) return 0;
+    const auto dc = GetDC(combo);
+    if (!dc) return 0;
+    const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(combo, WM_GETFONT, 0, 0)));
+    wchar_t caption[512]{};
+    const int count = GetWindowTextW(combo, caption, static_cast<int>(std::size(caption)));
+    SIZE extent{};
+    GetTextExtentPoint32W(dc, caption, count, &extent);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(combo, dc);
+    const auto u = [dpi](int v) { return MulDiv(v, dpi, 96); };
+    return static_cast<int>(extent.cx) + u(9) + u(24) + u(2);
+}
+
 void install_modern_combo_subclass(HWND combo, Appearance appearance, SurfaceStyle style, bool on_card, ControlPalette palette) {
     if (!combo) return;
     DWORD_PTR existing{};

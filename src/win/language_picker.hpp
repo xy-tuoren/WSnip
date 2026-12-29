@@ -11,6 +11,7 @@ enum class LanguageMenu { Source, Target, InputTarget };
 // Source and input use 0 = automatic; the text/OCR target uses automatic_translation_target.
 struct LanguagePick { int language; std::wstring style{}; };
 
+int source_picker_width(int available, int source, int target, int minimum);
 bool initialize_language_combo(HWND combo, bool chinese, LanguageMenu menu, int choice, std::wstring style = {});
 void set_automatic_target_label(HWND combo, std::wstring label);
 int language_choice(HWND combo);

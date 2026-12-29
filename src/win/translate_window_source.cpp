@@ -143,6 +143,7 @@ void TranslateWindow::swap_languages() {
         source_before_merge_.reset();
         write_source(*promoted);
     } else source_changed();
+    layout();
     rerun_current_source();
 }
 

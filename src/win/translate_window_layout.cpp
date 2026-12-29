@@ -1,5 +1,6 @@
 #include "win/translate_window.hpp"
 
+#include "win/language_picker.hpp"
 #include "win/markdown_richedit.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
@@ -84,28 +85,20 @@ int TranslateWindow::layout_languages(int width, int top, int edge, int height, 
     const int full = width - 2 * outer;
     const int swap = compact && !named ? u(26) : u(114);
     const int selector_space = full - swap - 3 * gap;
-    int group = !inline_service ? (full - swap - 2 * gap) / 2
+    const int group = !inline_service ? (full - swap - 2 * gap) / 2
               : compact ? std::min(u(prefs_.chinese() ? 102 : 131), (selector_space - u(118)) / 2)
                         : selector_space / 3;
-    if (inline_service && service_row_) {
-        // Share spare width with the current service before eliding its name.
-        // Keep the language controls balanced and reserve the painted chevron.
-        const auto width_needed = [&](HWND control) {
-            const auto dc = GetDC(control);
-            if (!dc) return 0;
-            const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0)));
-            wchar_t caption[256]{};
-            const int count = GetWindowTextW(control, caption, static_cast<int>(std::size(caption)));
-            SIZE extent{};
-            GetTextExtentPoint32W(dc, caption, count, &extent);
-            if (old) SelectObject(dc, old);
-            ReleaseDC(control, dc);
-            return static_cast<int>(extent.cx) + u(9) + u(24) + u(2);
-        };
-        const int language_min = std::min(std::max(width_needed(from_), width_needed(to_)),
-                                          (selector_space - u(118)) / 2);
-        const int service = std::max(u(118), width_needed(services_));
-        group = std::max(language_min, std::min(group, (selector_space - service) / 2));
+    int pair = 2 * group, first = group;
+    if (inline_service) {
+        const int source = combo_caption_width(from_, dpi_), target = combo_caption_width(to_, dpi_);
+        if (service_row_) {
+            // The two names need their combined width, not twice the longer
+            // name. Leave the remainder for the selected service.
+            const int minimum = std::min(source + target, selector_space - u(118));
+            const int service = std::max(u(118), combo_caption_width(services_, dpi_));
+            pair = std::max(minimum, std::min(pair, selector_space - service));
+        }
+        first = source_picker_width(pair, source, target, u(75));
     }
     const bool labels = named || (!compact && !inline_service);
     const bool above = labels && width < u(755);
@@ -129,12 +122,12 @@ int TranslateWindow::layout_languages(int width, int top, int edge, int height, 
         language(target_label_, to_, width - edge - column, top, column);
     } else {
         tone_track_ = {};
-        language(source_label_, from_, outer, top, group);
-        place(swap_languages_, outer + group + gap, top + label_height, swap, height);
-        language(target_label_, to_, outer + group + swap + 2 * gap, top, group);
+        language(source_label_, from_, outer, top, first);
+        place(swap_languages_, outer + first + gap, top + label_height, swap, height);
+        language(target_label_, to_, outer + first + swap + 2 * gap, top, pair - first);
     }
     const int next = top + label_height + height + u(6);
-    const int service_x = inline_service ? outer + 2 * group + swap + 3 * gap : outer + u(121);
+    const int service_x = inline_service ? outer + pair + swap + 3 * gap : outer + u(121);
     const int service_y = inline_service ? top : next;
     ShowWindow(service_label_, inline_service ? SW_HIDE : SW_SHOWNA);
     if (!inline_service) place(service_label_, outer, service_y, u(116), height);

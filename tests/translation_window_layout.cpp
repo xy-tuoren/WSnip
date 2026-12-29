@@ -1,14 +1,17 @@
 #include "win/translate_window.hpp"
+#include "result_picker_layout.hpp"
+#include "win/language_picker.hpp"
 #include "win/selection_view.hpp"
 
 #include <algorithm>
-#include <commctrl.h>
 #include <oleacc.h>
 #include <stdexcept>
 
 namespace {
 using namespace wsnip;
 using namespace wsnip::win;
+using wsnip::tests::check_picker_tip;
+using wsnip::tests::check_picker_width;
 
 void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -53,35 +56,6 @@ void check_task_hint(HWND panel, HWND hint) {
     const auto box = frame(panel, hint);
     check(length && measured && extent.cx <= box.width() && extent.cy <= box.height(),
           "Keep the task guidance readable next to or above the footer actions");
-}
-
-void check_selection(HWND panel, HWND combo, int dpi) {
-    wchar_t text[128]{};
-    const int length = GetWindowTextW(combo, text, static_cast<int>(std::size(text)));
-    const auto dc = GetDC(combo);
-    const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(combo, WM_GETFONT, 0, 0)));
-    SIZE size{};
-    const bool measured = GetTextExtentPoint32W(dc, text, length, &size);
-    SelectObject(dc, old);
-    ReleaseDC(combo, dc);
-    check(length && measured && frame(panel, combo).width() >= size.cx + dip(9, dpi) + dip(24, dpi),
-          "Keep the selected language and default service readable beside the chevron");
-}
-
-void check_picker_tip(HWND panel, HWND combo) {
-    HWND tips{};
-    while ((tips = FindWindowExW(nullptr, tips, TOOLTIPS_CLASSW, nullptr)) && GetWindow(tips, GW_OWNER) != panel) {}
-    check(tips != nullptr, "Find the translation panel's tooltip window");
-    wchar_t current[256]{}, label[256]{};
-    TOOLINFOW tool{};
-    tool.cbSize = sizeof(tool);
-    tool.hwnd = panel;
-    tool.uId = reinterpret_cast<UINT_PTR>(combo);
-    tool.uFlags = TTF_IDISHWND;
-    tool.lpszText = label;
-    SendMessageW(tips, TTM_GETTEXTW, std::size(label), reinterpret_cast<LPARAM>(&tool));
-    check(GetWindowTextW(combo, current, static_cast<int>(std::size(current))) &&
-          std::wstring_view(label) == current, "Show the complete current picker value on hover");
 }
 
 void check_controls(HWND panel, int dpi) {
@@ -236,7 +210,7 @@ void translation_window_layout_tests(HWND owner) {
                         const auto left = frame(panel, from), right = frame(panel, to), picker = frame(panel, services);
                         check(left.top == right.top && right.top == picker.top && right.right < picker.left &&
                               picker.width() >= dip(116, dpi), "Fit the three selectors in one row without clipping the service");
-                        for (auto combo : {from, to, services}) check_selection(panel, combo, dpi);
+                        for (auto combo : {from, to, services}) check_picker_width(combo, dpi);
                         if (width == 865) {
                             if (dpi == 96) {
                                 for (auto combo : {from, to, services}) check_picker_tip(panel, combo);
@@ -276,6 +250,39 @@ void translation_window_layout_tests(HWND owner) {
                         SetFocus(source);
                     }
                 }
+            }
+            if (mode == 1 && !high_contrast()) {
+                // Change the selected language while the compact window
+                // stays open. An empty draft must not trigger a request.
+                SendMessageW(source, EM_SETSEL, 0, -1);
+                SendMessageW(source, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L""));
+                const auto choose = [&](HWND combo, int row) {
+                    check(SendMessageW(combo, CB_SETCURSEL, row, 0) == row, "Select a common language");
+                    SendMessageW(panel, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(combo), CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+                };
+                const int automatic = static_cast<int>(SendMessageW(to, CB_GETCURSEL, 0, 0));
+                for (int dpi : {96, 120, 144, 192, 96}) {
+                    const RECT bounds{30, 30, 30 + dip(488, dpi), 30 + dip(612, dpi)};
+                    SendMessageW(panel, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&bounds));
+                    choose(to, 0);
+                    check(language_choice(to) == 0, "Select Simplified Chinese in the text window");
+                    for (auto combo : {from, to, services}) check_picker_width(combo, dpi);
+                    choose(to, 1);
+                    choose(from, 1);
+                    check(language_choice(from) == 1, "Move Simplified Chinese to the source picker");
+                    for (auto combo : {from, to, services}) check_picker_width(combo, dpi);
+                    choose(from, 0);
+                    choose(to, automatic);
+                }
+                prefs.translation_profiles.entries[1].name = L"Localization and editorial review for international projects";
+                window.reload_services();
+                choose(services, 1);
+                check_picker_tip(panel, services);
+                for (auto combo : {from, to}) check_picker_width(combo, 96);
+                choose(services, 0);
+                check_picker_width(services, 96);
+                check_picker_tip(panel, services);
+                SendMessageW(source, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"Local layout fixture"));
             }
         }
     }

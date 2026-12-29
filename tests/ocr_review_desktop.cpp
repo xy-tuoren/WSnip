@@ -1,4 +1,5 @@
 #include "loopback_http.hpp"
+#include "result_picker_layout.hpp"
 #include "hosted-desktop/synthetic_view.hpp"
 
 #include "win/messages.hpp"
@@ -220,6 +221,43 @@ void verify_controls(OcrWindow& panel, bool chinese, int simulate_dpi = 0) {
           "Fit both localized header buttons and the source label without overlap");
 }
 
+void review_language_layout(HWND owner, Point anchor) {
+    for (bool zh : {false, true}) {
+        Preferences prefs;
+        prefs.language = zh ? Language::Chinese : Language::English;
+        prefs.translation_profiles.entries.front().connection.enabled = false;
+        BriefNotice notice;
+        OcrTextFlow flow = OcrTextFlow::Lines;
+        OcrWindow panel(owner, prefs, notice, flow);
+        const auto image = sample(L"Review sample");
+        const OcrResult source{OcrStatus::Complete, {{image.bounds(), L"Review sample"}}};
+        const ScreenshotTranslationReview cached{source, L"识字样例", {}, L"Fixture", 0};
+        check(panel.open_translation(image, anchor, cached), "Open cached review for the language width check");
+        const auto window = panel.window();
+        const auto from = child(window, L"ComboBox", nullptr, child(window, L"ComboBox"));
+        const auto to = child(window, L"ComboBox", nullptr, from);
+        const auto swap = child(window, L"Button", zh ? L"互换语种" : L"Swap languages");
+        for (int dpi : {96, 120, 144, 192}) for (int width : {530, 455}) {
+            const auto work = work_area(anchor);
+            const auto target = native({work.left, work.top, work.left + dip(width, dpi), work.top + dip(528, dpi)});
+            check(panel.open_translation(image, anchor, cached), "Reuse the review with the original direction");
+            SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&target));
+            for (bool reverse : {false, true}) {
+                if (reverse) SendMessageW(swap, BM_CLICK, 0, 0);
+                check(reverse ? language_choice(from) == 1 : language_choice(to) == 0,
+                      "Put Simplified Chinese in the expected picker");
+                for (auto combo : {from, to}) check_picker_width(combo, dpi);
+            }
+        }
+        const auto service = child(window, L"ComboBox", nullptr, to);
+        for (auto combo : {from, to, service}) check_picker_tip(window, combo);
+        const auto row = SendMessageW(service, CB_ADDSTRING, 0,
+            reinterpret_cast<LPARAM>(L"Localization and editorial review for international projects (fixture)"));
+        check(row >= 0 && SendMessageW(service, CB_SETCURSEL, row, 0) == row, "Choose a long review service name");
+        check_picker_tip(window, service);
+    }
+}
+
 void hosted_ocr_views(HWND owner, Point anchor) {
     check(desktop_test::hosted_view_desktop() && SetCursorPos(2, 2), "Require the hosted review fixture desktop");
     const auto image = wrapped_sample();
@@ -264,6 +302,7 @@ void hosted_ocr_views(HWND owner, Point anchor) {
             check(wait_for(panel, [&] { return GetTickCount64() > after && caption(result) == translated; }) &&
                   language_choice(to) == simplified_chinese && !server.request_count(),
                   "Review the cached result and its target language without uploading the sample");
+            for (auto control : {from, to}) check_picker_width(control, static_cast<int>(GetDpiForWindow(window)));
             desktop_test::save_view(window, prefix + (narrow ? L"compact-review" : L"translated-review"));
         }
         SendMessageW(window, WM_CLOSE, 0, 0);
@@ -1179,6 +1218,7 @@ int wmain(int argc, wchar_t** argv) {
             screenshot_translation_review(owner, anchor);
             automatic_review_rules(owner, anchor);
         }
+        review_language_layout(owner, anchor);
         reflow_translation(owner, anchor, !messages_only);
         backup_translation_review(owner, anchor);
         default_cloud_ocr(owner, anchor, !messages_only);

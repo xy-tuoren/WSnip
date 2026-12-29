@@ -735,6 +735,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             if (!accept_language_notification(reinterpret_cast<HWND>(lp), event)) return 0;
             const bool saved = id != TargetLanguage || prefs_.remember_translation_target(language_choice(to_), std::wstring(language_style(to_)));
             source_changed();
+            layout();
             rerun_current_source();
             if (!saved) status(L"已在本窗切换语种，无法保存到设置。", L"Language changed for this window. Couldn't save the preference.");
             return 0;
@@ -747,6 +748,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
                 chosen_service_ = entries[static_cast<size_t>(chosen)].connection.credential_scope;
             } else chosen_service_.reset();
             invalidate_result();
+            layout();
             if (!choose_all_services_ && chosen_service_ && restore_cached_service(*chosen_service_)) return 0;
             task_hint();
             return 0;

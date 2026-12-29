@@ -218,6 +218,17 @@ LRESULT CALLBACK combo_proc(HWND combo, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR
 }
 } // namespace
 
+int source_picker_width(int available, int source, int target, int minimum) {
+    // Keep the swap button centered when possible. Give the longer
+    // caption unused space without squeezing a short name off screen.
+    if (available <= 0) return 0;
+    const int half = available / 2;
+    const int limit = std::min(minimum, half);
+    if (source <= half) return std::clamp(available - target, std::max(source, limit), half);
+    if (target <= half) return available - std::clamp(available - source, std::max(target, limit), half);
+    return half;
+}
+
 std::optional<LanguagePick> search_translation_languages(HWND owner, bool chinese, int current, bool allow_style, std::wstring_view style) {
     Search state{chinese, current, allow_style, std::wstring(style), {}, {}};
     return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_SEARCH_PICKER), owner, search_proc,

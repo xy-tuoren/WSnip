@@ -78,7 +78,8 @@ bool OcrWindow::create_translation() {
         install_modern_combo_subclass(combo_ctrl, prefs_.appearance, prefs_.surface_style, true, ControlPalette::Result);
     for (HWND box : {translation_edit_, comparison_edit_})
         install_modern_edit_subclass(box, prefs_.appearance, prefs_.surface_style, true, ControlPalette::Result);
-    for (const auto control : {swap_languages_, read_source_, read_translation_, translation_settings_}) add_tip(control);
+    for (const auto control : {swap_languages_, read_source_, read_translation_, translation_settings_,
+                               from_, to_, services_, result_services_, comparison_services_}) add_tip(control);
     name_selector(from_, from_label_);
     name_selector(to_, to_label_);
     name_selector(services_, service_label_);
@@ -170,20 +171,27 @@ void OcrWindow::layout_translation(Rect area) {
     const int service_width = u(zh ? 92 : 126);
     const int language_min = u(zh ? 86 : 149);
     const bool one_row = !labels && area.width() >= intro + 2 * language_min + row + 4 * gap + service_width + tools;
-    const int rows = (one_row ? 1 : 2) + (multiple ? 1 : 0);
+    const int language_end = one_row ? area.right - tools - gap * 2 - service_width : area.right;
+    const int language_start = area.left + (one_row ? intro : 0);
+    const int pair = std::max(0, language_end - language_start - row - gap * 2);
+    const int from_width = combo_caption_width(from_, dpi_), to_width = combo_caption_width(to_, dpi_);
+    const int from_label = u(zh ? 39 : 34), to_label = u(zh ? 50 : 20);
+    const bool above = labels && pair < from_width + to_width + from_label + to_label + 2 * gap;
+    const int rows = (one_row ? 1 : 2) + (multiple ? 1 : 0) + (above ? 1 : 0);
     const int separation = u(24);
     const int available = area.height() - separation - rows * step;
     const int source_height = std::max(1, available * 2 / 5);
     source_card_.bottom = area.top + source_height + u(8);
     result_card_ = {source_card_.left, source_card_.bottom + u(8), source_card_.right, area.bottom + u(8)};
     place(text_, {area.left, area.top, area.right, area.top + source_height});
-    int y = result_card_.top + u(5);
-    const int language_end = one_row ? area.right - tools - gap * 2 - service_width : area.right;
-    const int language_start = area.left + (one_row ? intro : 0);
-    const int width = (language_end - language_start - row - gap * 2) / 2;
-    const auto selector = [&](HWND label, HWND combo, int left, int right, int label_width) {
+    int y = result_card_.top + u(5) + (above ? step : 0);
+    const int first = from_width + (labels && !above ? from_label + gap : 0);
+    const int second = to_width + (labels && !above ? to_label + gap : 0);
+    const int width = source_picker_width(pair, first, second, u(75));
+    const auto selector = [&](HWND label, HWND combo, int left, int right, int label_width, bool stacked = false) {
         ShowWindow(label, labels ? SW_SHOWNA : SW_HIDE);
-        if (labels) {
+        if (stacked) place(label, {left, y - step, right, y - gap});
+        else if (labels) {
             place(label, {left, y, left + label_width, y + row});
             left += label_width + gap;
         }
@@ -191,9 +199,9 @@ void OcrWindow::layout_translation(Rect area) {
         SendMessageW(combo, CB_SETDROPPEDWIDTH, u(220), 0);
     };
     const int swap = language_start + width + gap;
-    selector(from_label_, from_, language_start, swap - gap, u(zh ? 39 : 34));
+    selector(from_label_, from_, language_start, swap - gap, from_label, above);
     place(swap_languages_, {swap, y, swap + row, y + row});
-    selector(to_label_, to_, swap + step, language_end, u(zh ? 50 : 20));
+    selector(to_label_, to_, swap + step, language_end, to_label, above);
     if (!one_row) y += step;
     // On narrow screens the service label replaces the result heading in this row.
     const bool heading = one_row || (!labels && area.width() >= u(340));
@@ -268,6 +276,7 @@ void OcrWindow::seed_translation(ScreenshotTranslationReview seed) {
     SendMessageW(services_, CB_SETCURSEL, selected, 0);
     set_language_choice(from_, 0);
     set_language_choice(to_, seed.target, std::move(seed.style));
+    layout();
     auto translated = native_line_breaks(seed.translated);
     if (translated.find_first_not_of(whitespace) == translated.npos) return;
     if (translated.size() > result_limit) {
@@ -323,6 +332,7 @@ void OcrWindow::swap_translation_languages() {
     set_language_choice(to_, reverse.target);
     stop_speech();
     invalidate_translation();
+    layout();
     // Keep the editable OCR text, its selection and its native undo buffer.
     automatic_translation_ = AutomaticTranslation::ReadySelected;
     if (translation_worker_.joinable()) status(L"正在按当前语种重新翻译…", L"Restarting with the selected languages…");

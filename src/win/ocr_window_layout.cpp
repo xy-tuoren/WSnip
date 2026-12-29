@@ -101,7 +101,10 @@ void OcrWindow::layout() {
     layout_footer(right, footer);
     const int gap = u(10), bottom = footer - u(8);
     const int usable = right - edge - gap;
-    const int image_width = std::max(u(112), std::min(usable * 42 / 100, usable - u(267)));
+    // Keep the preview stable across swaps. English language names need
+    // room for both "Auto-detect" and "Simplified Chinese" in a narrow window.
+    const int editor_min = u(translation_visible_ && !prefs_.chinese() ? 296 : 267);
+    const int image_width = std::max(u(112), std::min(usable * 42 / 100, usable - editor_min));
     image_card_ = {edge, top, edge + image_width, bottom};
     source_card_ = {image_card_.right + gap, top, right, bottom};
     result_card_ = {};
