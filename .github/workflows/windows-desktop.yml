@@ -61,9 +61,11 @@ jobs:
           $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
           $probe = (Resolve-Path 'desktop-build/Release/WSnipPortableDesktopTests.exe').Path
           $failed = 0
-          foreach ($arch in 'ARM64','x64','ARM64') {
+          foreach ($mode in '1','0','1','2','3','4','1','2','4') {
+            $arch = if ($mode -eq '3') { 'x64' } else { 'ARM64' }
+            $env:WSNIP_TEST_MODAL = $mode
             $exe = (Resolve-Path "$arch/WSnip.exe").Path
-            Write-Host "::group::Portable $arch"
+            Write-Host "::group::Portable $arch mode=$mode"
             if (Test-Path foreground-tests.log) { Remove-Item foreground-tests.log }
             & $launcher $probe $exe
             if ($LASTEXITCODE -ne 0) { $failed++ }

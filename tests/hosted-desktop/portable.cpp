@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include "environment.hpp"
+#include "../../src/win/settings_control_ids.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -340,7 +341,25 @@ void test(const wchar_t* file) {
     dismiss(app.shown(L"WSnip.Translate"));
     invoke(L"--settings");
     const auto settings = app.shown(L"WSnip.Settings");
-    if (const auto tips = app.find(L"WSnip.QuickTips")) dismiss(tips);
+    wchar_t option[12]{};
+    GetEnvironmentVariableW(L"WSNIP_TEST_MODAL", option, 12);
+    const auto mode = option[0];
+    auto tips = app.find(L"WSnip.QuickTips");
+    const bool first_show = tips != nullptr;
+    if (!tips && mode != L'0') {
+        check(PostMessageW(settings, WM_COMMAND, MAKEWPARAM(wsnip::win::QuickTipsId, BN_CLICKED), 0),
+              "Ask the settings editor to show Quick Tips");
+        tips = app.shown(L"WSnip.QuickTips");
+    }
+    const BOOL disable = TRUE;
+    const auto suppress = [&](HWND target) {
+        return SUCCEEDED(DwmSetWindowAttribute(target, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable)));
+    };
+    const bool skip_tips = tips && (mode == L'2' || mode == L'4') && suppress(tips);
+    const bool skip_settings = (mode == L'3' || mode == L'4') && suppress(settings);
+    std::printf("First=%d tips=%d skipTips=%d skipSettings=%d\n", first_show, !!tips, skip_tips, skip_settings);
+    const auto closing = GetTickCount64();
+    if (tips) dismiss(tips);
     dismiss(settings);
     send(host, WM_NULL);
 
@@ -350,6 +369,15 @@ void test(const wchar_t* file) {
     DwmFlush();
     std::printf("Source ready: %d %d %d\n", WindowFromPoint({x + 46, y + 40}) == panel,
                 WindowFromPoint({x + 552, y + 45}) == panel, WindowFromPoint({x + 282, y + 267}) == panel);
+    const auto ready = [&] {
+        HDC dc = GetDC(nullptr);
+        int same{};
+        for (const auto p : {POINT{46, 40}, POINT{552, 45}, POINT{282, 267}})
+            same += GetPixel(dc, x + p.x, y + p.y) == background;
+        ReleaseDC(nullptr, dc);
+        return same;
+    };
+    std::printf("Chart before shortcut, visible points=%d elapsed=%llu ms\n", ready(), GetTickCount64() - closing);
     key_press('A', true);
     const auto overlay = app.shown(selection);
     wait_for([&] { return GetForegroundWindow() == overlay; }, "Focus the shortcut capture");
@@ -359,7 +387,8 @@ void test(const wchar_t* file) {
     closed();
     std::printf("Capture closed, changed=%d bitmap=%d\n", GetClipboardSequenceNumber() != sequence,
                 !!IsClipboardFormatAvailable(CF_DIBV5));
-    wait_for([&] { return clipboard_matches(sequence); }, "Check the mouse drag dimensions and pixels");
+    std::printf("Chart after shortcut, visible points=%d elapsed=%llu ms\n", ready(), GetTickCount64() - closing);
+    wait_for([&] { return clipboard_matches(sequence); }, "Check the mouse drag dimensions and pixels", 1400);
 
     std::puts("Repeat with Ctrl+Alt+F and toggle the same clipboard pin twice.");
     sequence = GetClipboardSequenceNumber();
