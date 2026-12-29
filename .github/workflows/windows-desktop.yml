@@ -1,12 +1,17 @@
 name: Windows 11 ARM64 desktop
 on:
   workflow_dispatch:
+    inputs:
+      repeat_edge:
+        description: Run only the whole-window rebound regression ten times
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   foreground:
     runs-on: windows-11-vs2026-arm
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
@@ -32,7 +37,12 @@ jobs:
       - name: Build WSnip, tests, and the foreground launcher
         shell: pwsh
         run: |
-          cmake --build build --config Release --parallel
+          $targets = @()
+          if ('${{ inputs.repeat_edge }}' -eq 'true') {
+            $targets = @('--target', 'WSnipScrollDesktopTests')
+            $env:CL = '/DWSNIP_TEST_SCROLL_EVENTS'
+          }
+          cmake --build build --config Release --parallel @targets
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
@@ -43,6 +53,24 @@ jobs:
           $ctest = (Get-Command ctest.exe).Source
           $env:WSNIP_DESKTOP_TESTS = '1'
           $common = @('--test-dir', 'build', '--build-config', 'Release', '--parallel', '1', '--no-tests=error')
+          if ('${{ inputs.repeat_edge }}' -eq 'true') {
+            $failed = 0
+            foreach ($round in 1..10) {
+              if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
+              Write-Host "::group::Whole-window rebound $round"
+              & $launcher $ctest @common -R '^WSnipWholeEdgeDesktopTests$' --verbose
+              $code = $LASTEXITCODE
+              if (Test-Path -LiteralPath foreground-tests.log) {
+                Get-Content -LiteralPath foreground-tests.log
+                if (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped') { $code = 77 }
+              } else { $code = -1 }
+              Write-Host "::endgroup::"
+              if ($code -ne 0) { $failed++ }
+            }
+            Write-Host "Whole-window rebound failures $failed of 10"
+            if ($failed) { throw 'At least one foreground run failed or was skipped.' }
+            exit 0
+          }
           $catalog = & $ctest @common -L desktop --show-only=json-v1 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $catalog.tests.Count -eq 0) { throw 'No desktop tests registered.' }
           $report = [ordered]@{}

@@ -343,6 +343,11 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
   - **Milestone 7（提交 `1e5fa35`）**：[Windows 双架构构建（`50715623982`）](https://github.com/xy-tuoren/WSnip/actions/runs/50715623982) · [离线翻译（`50715631148`）](https://github.com/xy-tuoren/WSnip/actions/runs/50715631148) · [便携包占用（`50717391626`）](https://github.com/xy-tuoren/WSnip/actions/runs/50717391626) · [ARM64 前台矩阵 41/41（`50715626092`）](https://github.com/xy-tuoren/WSnip/actions/runs/50715626092)。
 - **待实体机验收**：物理双屏与 150% 混合 DPI 实拍缩放、原生 HDR 显示器色彩对照、实体扬声器+麦克风双音轨录屏、Windows 11 实机磨砂/晶透材质与高对比度巡检、Windows 11 Narrator 旁白全流程、第三方输入法候选栏兼容性，以及真实云服务账号网络请求。
 
+## Windows 11 前台功能回归
+
+- 自动单测与 CI 编译。测试分支 `1edb9f29` 的 [x64 和 Arm64 常规测试](https://github.com/xy-tuoren/WSnip/actions/runs/52480008484) 各通过 31 项，[离线翻译](https://github.com/xy-tuoren/WSnip/actions/runs/52480008615) 在两种架构均通过。常规测试中跳过的桌面用例另行统计。
+- 交互实测。[Windows 11 Arm64 前台](https://github.com/xy-tuoren/WSnip/actions/runs/52480010504) 通过 42/43 项，包括截图工具和便携版进程。整窗长截图在回弹过程中提前导出，多出 32 行。为此增加可独立运行十遍的整窗回弹检查，逐次保留失败状态和像素断言。
+
 ## 便携版实测
 
 ### 单侧画面迟一两帧刷新
