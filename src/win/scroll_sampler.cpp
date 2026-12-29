@@ -129,7 +129,7 @@ void ScrollSampler::observe_wheel(int delta, bool unmodified) {
         wheel_->units = std::min(WHEEL_DELTA, wheel_->units + units);
         wheel_->last = now;
     }
-    if (waiting_) changed_.notify_one();
+    changed_.notify_one();
 }
 
 void ScrollSampler::confirm_auto_edge(ScrollEdge edge, int position) {
@@ -276,7 +276,11 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 }
                 waiting_.store(false);
             } else {
-                changed_.wait_until(lock, next_sample, requested);
+                // A new detent may arrive during the normal 32/65 ms delay.
+                // Coalesce high-rate input while the first repaint is due.
+                changed_.wait_until(lock, next_sample, [&] {
+                    return requested() || (wheel_ && !manual_refresh_until && !pending_repaint);
+                });
             }
             if (stop_) return;
             finishing = finish_;
@@ -369,11 +373,22 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             // Both DXGI and a GDI fallback can see the outline and
             // the article in different compositions. A forced read
             // can also switch backends while a repaint is pending.
+            const bool verify_gap = manual_refresh_until && step == ScrollStep::LostOverlap &&
+                                    !stitch.edge_push_pending() && !finishing && !retry;
             frame = {};
             manual_refresh_until.reset();
             DwmFlush();
             sample = source->sample(frame, true);
             drain_wheel();
+            // While recording a detached fragment there is no aligned
+            // viewport to detect a torn frame. Two consecutive reads can
+            // share the same unfinished paint. Force one more read, unless
+            // a newer wheel event has already started another movement.
+            if (verify_gap && !manual_refresh_until && sample == FrameState::Changed) {
+                pending_repaint = GetTickCount64() + edge_quiet_ms;
+                next_sample = Clock::now() + 4ms;
+                continue;
+            }
             if (sample == FrameState::Changed && stitch.mixed_scroll_positions(frame, selected)) {
                 // A partial refresh cannot confirm a stationary page.
                 // A slow compositor can hold it across several checks.
@@ -550,7 +565,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         if (resumed) changed_at = now;
         const bool idle_start = has_frame && stitch.needs_idle_capture() && !push && !auto_request &&
                                 !finishing && !failures && !activity_.active();
-        const auto interval = now - changed_at < 650ms ? 32ms : (idle_start ? 160ms : 65ms);
+        const auto interval = manual_refresh_until ? 12ms :
+            (now - changed_at < 650ms ? 32ms : (idle_start ? 160ms : 65ms));
         next_sample = now + interval;
     }
 }

@@ -424,6 +424,36 @@ void verify_multiple_gaps() {
             require(!quick.preview(0, 0).gap_count && equal(quick.finish(), whole),
                     "bridge both gaps after a skipped intermediate frame");
         }
+        {
+            // The first changed read can be half old. While following
+            // a detached section the current screen is the unplaced
+            // viewport, not the last frame in the original article.
+            const Rect crop = scroll_axes({0, 30, width, h + 30}, axis);
+            const auto display = [&](int pos) {
+                Image out(width, h + 60, 0xff405762u);
+                std::copy_n(source.row(base + (above ? -pos : pos)), width * h, out.row(30));
+                return turn(std::move(out));
+            };
+            ScrollStitcher moving(axis);
+            auto previous = display(0);
+            moving.observe_capture(previous, crop, true, previous.bounds());
+            for (int pos : {80, 160, 500, 570, 780, 1120, 1190, 1400, 330, 950}) {
+                const auto current = display(pos);
+                auto split_read = current;
+                std::copy_n(previous.row(0), previous.pixels().size() / 2, split_read.row(0));
+                require(!moving.needs_border_resample(previous, crop, true),
+                        "do not consume a new wheel gesture on the unchanged detached viewport");
+                require(moving.needs_border_resample(split_read, crop, true),
+                        "recheck a partially repainted viewport before confirming another gap");
+                moving.observe_capture(current, crop, true, current.bounds());
+                if (pos == 1400)
+                    require(moving.preview(0, 0).gap_count == 2 && equal(moving.finish(), split),
+                            "preserve both gaps when both intermediate frames are missing");
+                previous = current;
+            }
+            require(!moving.preview(0, 0).gap_count && equal(moving.finish(), whole),
+                    "restore the original page from both bridges after a mixed read");
+        }
         for (bool damage : {false, true}) {
             ScrollStitcher unsafe(axis);
             for (int x : {0, 80, 160, 500, 570}) unsafe.ingest(frame(x));

@@ -15,18 +15,21 @@ bool same_image(const Image& a, const Image& b) {
 }
 
 // Compare the indicated pixels in screen coordinates. The stitcher stores horizontal selections transposed.
-bool matches(const Image& reference, const Image& live, Rect area, Point shift, bool transposed = false) {
-    const Rect source = transposed ? Rect{0, 0, reference.height(), reference.width()} : reference.bounds();
-    if (source != live.bounds() || area.empty()) return false;
+bool matching_pixels(const Image& reference, const Image& live, Rect area, Point shift, bool transposed) {
     for (int y = area.top; y < area.bottom; ++y) {
         const auto* row = live.row(y);
         if (transposed) {
             for (int x = area.left; x < area.right; ++x)
                 if (reference.row(x + shift.x)[y + shift.y] != row[x]) return false;
-        } else if (std::memcmp(reference.row(y + shift.y) + area.left + shift.x, row + area.left,
+        } else if (std::memcmp(reference.row(y + shift.y) + (area.left + shift.x), row + area.left,
                                static_cast<size_t>(area.width()) * sizeof(uint32_t))) return false;
     }
     return true;
+}
+
+bool matches(const Image& reference, const Image& live, Rect area, Point shift, bool transposed = false) {
+    const Rect source = transposed ? Rect{0, 0, reference.height(), reference.width()} : reference.bounds();
+    return source == live.bounds() && !area.empty() && matching_pixels(reference, live, area, shift, transposed);
 }
 
 // A unique translation of a narrow probe rules out all other
@@ -569,10 +572,14 @@ bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected, bo
     constexpr int rim = 8;
     const bool horizontal = axis_ == ScrollAxis::Horizontal;
     const Rect box = scroll_axes(selected, axis_);
-    // A whole-window crop has no surrounding rows to verify a newly
-    // exposed footer. Ask the compositor for the first changed view again.
-    if (first_after_wheel && whole_view_ && previous_ && selected == frame.bounds() && previous_->image.bounds() == box)
-        return !matches(previous_->image, frame, selected, {}, horizontal);
+    // A torn first read can replace the only evidence of a new section.
+    // During a gap compare with the latest unplaced viewport, not the old
+    // anchor. An identical read must not consume the gesture's resample.
+    if (first_after_wheel && previous_ && !selected.empty() && intersect(frame.bounds(), selected) == selected) {
+        const auto& last = lost_ ? lost_->frame.image : previous_->image;
+        if (last.width() == box.width() && last.height() == box.height() &&
+            !matching_pixels(last, frame, selected, {-selected.left, -selected.top}, horizontal)) return true;
+    }
     if (!previous_ || previous_is_reconstructed_ || !edge_aligned_ || fragment_ ||
         std::min(box.width(), box.height()) < 48 || intersect(frame.bounds(), selected) != selected) return false;
     const Image* source = nullptr;
@@ -582,11 +589,6 @@ bool ScrollStitcher::needs_border_resample(const Image& frame, Rect selected, bo
         return false;
 
     const auto& prior = *source;
-    // When the crop uses less than half the viewport, the unseen rows
-    // can contribute more to the final page than the selection itself.
-    // Verify those margins on the first changed view of a manual gesture.
-    if (first_after_wheel && context_ && box.height() < prior.height() / 2 &&
-        !matches(prior, frame, selected, {}, horizontal)) return true;
     if (!horizontal && context_ && !undo_context_ && delayed_scan(*context_, nullptr, frame, true)) return true;
     const int w = box.width(), h = box.height();
     const auto pixel = [&](int x, int y) {

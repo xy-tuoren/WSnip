@@ -45,6 +45,26 @@ bool outside_motion_possible(const Image& first, const Image& next, Rect band, R
     return false;
 }
 
+// A repaint can start at the far end of the article, outside the selected
+// rows. Require changes on both sides there and unchanged full-width bars
+// above and below. A caret, a single sidebar or a moving bar is insufficient.
+bool repainted_margin(const Image& prior, const Image& live, Rect body, Rect unchanged) {
+    constexpr int depth = 8;
+    if (body.left || body.right != live.width() || !body.top || body.bottom == live.height() ||
+        body.height() < depth || (unchanged.top <= body.top && unchanged.bottom >= body.bottom)) return false;
+    const int first = unchanged.top > body.top ? body.top : body.bottom - depth;
+    const int side = body.width() / 4;
+    bool left = false, right = false;
+    for (int y = first; y < first + depth; ++y) {
+        const auto a = prior.row(y), b = live.row(y);
+        left |= !std::equal(a, a + side, b);
+        right |= !std::equal(a + body.right - side, a + body.right, b + body.right - side);
+        if (left && right) break;
+    }
+    return left && right && std::equal(prior.row(0), prior.row(body.top), live.row(0)) &&
+           std::equal(prior.row(body.bottom), prior.row(prior.height()), live.row(body.bottom));
+}
+
 // When exactly one side of a stationary crop changes, the desktop may
 // be presenting the next view early or completing the last one late.
 // Only the last verified displacement can distinguish those two cases.
@@ -57,7 +77,15 @@ bool resolve_partial_context(const scroll_detail::ContextSample& before, scroll_
         before.image.bounds() != live.bounds() || body.width() < box.width() / 3 ||
         intersect(body, live.bounds()) != body || intersect(body, box).height() != box.height() ||
         (unchanged.top > band.top) == (unchanged.bottom < band.bottom)) return false;
-    const int first = std::max(band.top, -step), last = std::min(band.bottom, live.height() - step);
+    // A step longer than the crop needs the surrounding rows to align
+    // the next frame. Exclude stationary bars from that overlap. Both
+    // readings can agree inside it when a new repaint starts beyond it.
+    // Short steps still use the crop itself to correct delayed margins.
+    const bool bars = std::abs(step) >= box.height() && body.height() >= box.height() * 3 &&
+                      repainted_margin(reference.image, live, body, unchanged);
+    const int first = bars ? std::max({band.top, body.top, body.top - step}) : std::max(band.top, -step);
+    const int last = bars ? std::min({band.bottom, body.bottom, body.bottom - step})
+                          : std::min(band.bottom, live.height() - step);
     if (first > box.top || last < box.bottom) return false;
 
     bool stored = true, incoming = true;
@@ -74,7 +102,7 @@ bool resolve_partial_context(const scroll_detail::ContextSample& before, scroll_
         }
         if (!stored && !incoming) return false;
     }
-    if (stored == incoming) return false;
+    if (stored && incoming && !bars) return false;
     if (stored) {
         // Only the rows still on screen can complete an edge.
         reference.moving_rows = intersect(reference.moving_rows, unchanged);
@@ -106,6 +134,65 @@ bool recovered_movement(const scroll_detail::ContextRows& before, const scroll_d
     const auto* start = upper.row(crop.top + distance);
     return std::equal(start, start + count, lower.row(crop.top)) &&
            scroll_detail::moving_article_sides(before, after, 0, before.width(), 0, dy);
+}
+
+// The selected rows have stopped but a tile next to a fixed bar may
+// still show an older position. Only accept the new margin if the two
+// clean frames agree over their entire overlap and the old tile has
+// exactly one match in the new article, in the direction of travel.
+bool restore_margin_tile(const scroll_detail::ContextSample& before, scroll_detail::ContextSample& partial,
+                         Image& live, Rect unchanged) {
+    constexpr int limit = 192;
+    const auto box = partial.selection, body = before.edge_body;
+    const int step = partial.position - before.position;
+    const int h = live.height(), w = live.width();
+    if (!step || before.selection != box || before.image.bounds() != live.bounds() ||
+        body.left || body.right != w || body.top < 8 || h - body.bottom < 8 ||
+        body.height() < std::abs(step) + 64 || intersect(body, box) != box ||
+        partial.gutters.left || partial.gutters.right) return false;
+    const bool down = step > 0;
+    const int depth = down ? body.bottom - unchanged.bottom : unchanged.top - body.top;
+    if (depth <= 0 || depth > limit || (down ? unchanged.top > body.top : unchanged.bottom < body.bottom)) return false;
+    const auto fixed = [&](int first, int last) {
+        return std::equal(before.image.row(first), before.image.row(last), live.row(first)) &&
+               std::equal(partial.image.row(first), partial.image.row(last), live.row(first));
+    };
+    if (!fixed(0, body.top) || !fixed(body.bottom, h)) return false;
+    if (!recovered_movement({before.image, body}, {live, body}, {0, 0, w, body.height()}, step)) return false;
+
+    Rect tile{w, down ? unchanged.bottom : body.top, 0, down ? body.bottom : unchanged.top};
+    for (int y = tile.top; y < tile.bottom; ++y) {
+        const auto old = partial.image.row(y), current = live.row(y);
+        for (int x = 0; x < w; ++x) if (old[x] != current[x]) {
+            tile.left = std::min(tile.left, x);
+            tile.right = std::max(tile.right, x + 1);
+        }
+    }
+    if (tile.empty()) return false;
+    // A thin stroke by itself cannot prove a shift. Verify the full row.
+    if (tile.width() < 8) { tile.left = 0; tile.right = w; }
+    int matches = 0, budget = 8 * 1024 * 1024;
+    for (int lag = 1; lag <= limit; ++lag) {
+        const int dy = down ? -lag : lag;
+        if (tile.top + dy < body.top || tile.bottom + dy > body.bottom) break;
+        int y = tile.top;
+        for (; y < tile.bottom; ++y) {
+            if (tile.width() > budget) return false;
+            budget -= tile.width();
+            const auto old = partial.image.row(y);
+            if (!std::equal(old + tile.left, old + tile.right, live.row(y + dy) + tile.left)) break;
+        }
+        if (y == tile.bottom && ++matches > 1) return false;
+    }
+    if (matches != 1) return false;
+    const auto rows = scroll_detail::moving_context_rows(before.view(), live, step, {});
+    if (intersect(rows, box) != box || (down ? rows.bottom : rows.top) != (down ? body.bottom : body.top)) return false;
+    partial.image = std::move(live);
+    partial.keys = {};
+    partial.moving_rows = rows;
+    partial.edge_body = body;
+    partial.blank = {};
+    return true;
 }
 
 // A thin band immediately next to a fixed bar can be one composition
@@ -515,14 +602,17 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
         identical = unchanged_band(unite(context_->moving_rows, alignment));
         return outside_motion_possible(context_->image, capture, alignment, identical);
     };
-    if (same_geometry && alignment != selected && step == ScrollStep::Unchanged && has_scrolled_ && may_have_moved()) {
-        if (same_selection && prior_aligned && at_edge && !fragment_ && !previous_is_reconstructed_ &&
-            undo_context_ && motion_ == position_ - undo_context_->position &&
-            resolve_partial_context(*undo_context_, *context_, capture, alignment, identical)) {
-            ++edge_revision_;
-            cancel_edge_push();
-            return step;
-        }
+    const bool stationary = same_geometry && alignment != selected && step == ScrollStep::Unchanged && has_scrolled_;
+    const bool outside_motion = stationary && may_have_moved();
+    if (stationary && same_selection && prior_aligned && at_edge && !fragment_ && !previous_is_reconstructed_ &&
+        undo_context_ && motion_ == position_ - undo_context_->position &&
+        ((obscured_.empty() && corner_notice_.empty() && restore_margin_tile(*undo_context_, *context_, capture, identical)) ||
+         (outside_motion && resolve_partial_context(*undo_context_, *context_, capture, alignment, identical)))) {
+        ++edge_revision_;
+        cancel_edge_push();
+        return step;
+    }
+    if (outside_motion) {
         const auto view = context_->view(alignment);
         const auto motion = scroll_detail::measure_motion(view.image, incoming, view.selection);
         // A small animation above or below a stationary crop can have a

@@ -562,6 +562,45 @@ auto repaint_orientation(ScrollAxis axis, bool up) {
     };
 }
 
+void repaint_outside_strip() {
+    const scroll_fixture::RepaintPage page;
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool up : {false, true}) {
+        const auto orient = repaint_orientation(axis, up);
+        const auto crop = page.crop;
+        const auto box = scroll_axes(up ? crop.offset(0, page.h - crop.top - crop.bottom) : crop, axis);
+        const auto client = scroll_axes({0, 0, page.w, page.h}, axis);
+        const auto band = scroll_capture_plan(box, client, 96, axis).alignment;
+        const auto edge = up ? ScrollEdge::Start : ScrollEdge::End;
+        const auto expected = orient(page.expected());
+        for (int offset : {200, 300}) for (int cut : {346, 392, 415, 461}) {
+            ScrollStitcher stitch(axis);
+            const auto feed = [&](int pos) { stitch.observe_capture(orient(page.frame(pos)), box, true, band); };
+            feed(0);
+            for (int pos : {100, 200, 300}) {
+                stitch.begin_edge_push(edge);
+                if (pos == offset) {
+                    const auto old = page.frame(pos - 100);
+                    auto partial = page.frame(pos);
+                    std::copy_n(old.row(0), page.w * cut + 27, partial.row(0));
+                    const auto frame = orient(std::move(partial));
+                    const auto before = stitch.position();
+                    // A second composition may still contain the same split.
+                    for (int i = 0; i < 2; ++i) stitch.observe_capture(frame, box, true, band);
+                    check(stitch.position() == before, "a repaint outside the strip cannot move the selection");
+                }
+                feed(pos);
+                check(stitch.position() == (up ? -pos : pos), "recover a narrow strip after the margin moves first");
+            }
+            check(stitch.begin_edge_push(edge), "reach the end after a margin repaint");
+            for (int extra : {8, 20, 32, 26, 14, 4, 0}) feed(page.end + extra);
+            using Check = ScrollStitcher::EdgeCheck;
+            check(stitch.check_edge_push() == Check::Waiting && stitch.check_edge_push() == Check::Reached &&
+                  std::ranges::equal(stitch.finish().pixels(), expected.pixels()),
+                  "exclude fixed bars and retain the full page after the strip catches up");
+        }
+    }
+}
+
 // No row tags here. Letter strokes may repeat across adjacent rows
 // and the last line ends in unmarked white space above the composer.
 void last_line_between_bars() {
@@ -723,6 +762,23 @@ void repaint_before_fixed_bar() {
         const auto area = page.crop;
         const auto selected = scroll_axes(up ? area.offset(0, page.h - area.bottom - area.top) : area, axis);
         const auto expected = orient(page.expected());
+        // A wheel step can exceed the crop. In that case the crop alone
+        // cannot prove a correction in the last screenful of the article.
+        for (int width : {90, page.w}) for (int depth : {1, 16, 100}) for (int lag : {15, 100, 120}) {
+            ScrollStitcher stitch(axis);
+            const auto plan = scroll_capture_plan(selected, scroll_axes({0, 0, page.w, page.h}, axis), 96, axis);
+            const auto sample = [&](Image frame) {
+                stitch.observe_capture(orient(std::move(frame)), selected, true, plan.alignment);
+            };
+            for (int pos : {0, 96, 200}) sample(page.frame(pos));
+            const auto partial = page.delayed(300, lag, {0, page.bottom - depth, width, page.bottom});
+            sample(partial);
+            sample(partial);
+            sample(page.frame(300));
+            const auto mark = stitch.edge_mark(up ? ScrollEdge::Start : ScrollEdge::End);
+            check(mark && stitch.confirm_edge(*mark) && std::ranges::equal(stitch.finish().pixels(), expected.pixels()),
+                  "restore the verified margin after two stale reads without a rebound");
+        }
         for (bool last : {false, true}) for (int lag : {5, 15, 23}) for (int depth : {1, 16}) {
             ScrollStitcher stitch(axis);
             const auto sample = [&](Image image) { stitch.observe_capture(orient(std::move(image)), selected, true); };
@@ -734,10 +790,14 @@ void repaint_before_fixed_bar() {
             check(mark && stitch.confirm_edge(*mark) && std::ranges::equal(stitch.finish().pixels(), expected.pixels()),
                   "the repainted end must include the last rows next to a stationary bar");
         }
-        for (int fault : {0, 1, 2}) {
+        for (bool large_step : {false, true}) for (int fault : {0, 1, 2}) {
             ScrollStitcher stitch(axis);
-            for (int pos : {0, 60, 120, 180, 240, 270, 285}) stitch.observe_capture(orient(page.frame(pos)), selected, true);
-            auto partial = page.delayed(300, 15, {0, page.bottom - 8, page.w, page.bottom});
+            if (large_step) {
+                for (int pos : {0, 96, 200}) stitch.observe_capture(orient(page.frame(pos)), selected, true);
+            } else {
+                for (int pos : {0, 60, 120, 180, 240, 270, 285}) stitch.observe_capture(orient(page.frame(pos)), selected, true);
+            }
+            auto partial = page.delayed(300, 15, {0, page.bottom - 8, large_step ? 90 : page.w, page.bottom});
             if (fault == 0) partial.row(page.bottom - 2)[23] ^= 1;
             stitch.observe_capture(orient(std::move(partial)), selected, true);
             auto latest = page.frame(300);
@@ -852,6 +912,7 @@ void verify_article_edges() {
     paired_rim_repaint();
     footer_during_manual_repaint();
     scan_during_rebound();
+    repaint_outside_strip();
     repaint_before_fixed_bar();
     cropped_header_round_trip();
     highlighted_directory_evidence();
