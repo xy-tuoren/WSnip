@@ -1,8 +1,12 @@
 name: Windows 11 ARM64 desktop
-run-name: Windows 11 desktop · ${{ inputs.evaluation_client && 'x64 evaluation guests' || inputs.test_x64 && 'x64 on Arm' || 'native ARM64' }} · ${{ inputs.settings_views && 'settings views' || inputs.repeat_edge && 'rebound x10' || 'full suite' }}
+run-name: Windows 11 desktop · ${{ inputs.evaluation_client && 'x64 evaluation guests' || inputs.test_x64 && 'x64 on Arm' || 'native ARM64' }} · ${{ inputs.portable_baseline && 'portable undo and redo' || inputs.settings_views && 'settings views' || inputs.repeat_edge && 'rebound x10' || 'full suite' }}
 on:
   workflow_dispatch:
     inputs:
+      portable_baseline:
+        description: Check registered shortcuts against both 17efab6b portables
+        type: boolean
+        default: false
       evaluation_client:
         description: Install disposable x64 guests and accept the Windows 11 Enterprise Evaluation terms
         type: boolean
@@ -22,8 +26,57 @@ on:
 permissions:
   contents: read
 jobs:
+  portable:
+    if: ${{ inputs.portable_baseline }}
+    permissions:
+      actions: read
+      contents: read
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify existing WSnip test binaries from 17efab6b
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $packages = @(
+            @('ARM64','18135359774','1d0c1e235450c1a28474ce6b484a198f6e3b537531ff60336468fe4ec507f481'),
+            @('x64','18136113316','423b1782e4f6e1f0e6f88f54e9392e54a84e72545ac00805146d34167856c32f')
+          )
+          foreach ($package in $packages) {
+            $arch, $id, $sum = $package
+            gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$arch.zip"
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash "$arch.zip").Hash -ne $sum) { throw 'Unexpected test artifact' }
+            Expand-Archive "$arch.zip" -DestinationPath $arch
+          }
+      - name: Build the input test and check both portables
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[18,19)' -property installationPath
+          $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+          & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+          & $cmake --build desktop-build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
+          $probe = (Resolve-Path 'desktop-build/Release/WSnipPortableDesktopTests.exe').Path
+          $failed = 0
+          foreach ($arch in 'ARM64','x64','ARM64','x64') {
+            $exe = (Resolve-Path "$arch/WSnip.exe").Path
+            Write-Host "::group::Portable $arch"
+            if (Test-Path foreground-tests.log) { Remove-Item foreground-tests.log }
+            & $launcher $probe $exe
+            if ($LASTEXITCODE -ne 0) { $failed++ }
+            Get-Content foreground-tests.log
+            Write-Host "::endgroup::"
+          }
+          if ($failed) { throw "Failed $failed launches" }
   foreground:
-    if: ${{ !inputs.evaluation_client }}
+    if: ${{ !inputs.evaluation_client && !inputs.portable_baseline }}
     runs-on: windows-11-vs2026-arm
     timeout-minutes: 35
     env:

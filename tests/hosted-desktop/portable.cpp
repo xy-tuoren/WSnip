@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 constexpr auto tray = L"WSnip.TrayHost";
@@ -120,7 +121,9 @@ void require_input_desktop() {
           UOI_IO, &active, sizeof(active), nullptr) && active, "Input must stay on the private test desktop");
 }
 
-void key_press(WORD key, bool shortcut = false) {
+enum class Chord { Plain, Ctrl, CtrlAlt };
+
+void key_press(WORD key, Chord chord = Chord::Plain) {
     require_input_desktop();
     INPUT events[6]{};
     UINT count = 0;
@@ -130,14 +133,16 @@ void key_press(WORD key, bool shortcut = false) {
         event.ki.wVk = code;
         event.ki.dwFlags = release ? KEYEVENTF_KEYUP : 0;
     };
-    if (shortcut) { add(VK_CONTROL); add(VK_MENU); }
+    if (chord != Chord::Plain) add(VK_CONTROL);
+    if (chord == Chord::CtrlAlt) add(VK_MENU);
     add(key);
     add(key, true);
-    if (shortcut) { add(VK_MENU, true); add(VK_CONTROL, true); }
+    if (chord == Chord::CtrlAlt) add(VK_MENU, true);
+    if (chord != Chord::Plain) add(VK_CONTROL, true);
     check(SendInput(count, events, sizeof(INPUT)) == count, "Deliver test keyboard input");
 }
 
-void drag_region(HWND overlay, LONG x, LONG y) {
+void drag_region(HWND overlay, LONG x, LONG y, int dx = width, int dy = height, bool submit_during_drag = false) {
     require_input_desktop();
     const auto thread = GetWindowThreadProcessId(overlay, nullptr);
     const auto captured = [&] {
@@ -155,9 +160,10 @@ void drag_region(HWND overlay, LONG x, LONG y) {
     check(button(MOUSEEVENTF_LEFTDOWN), "Start dragging the test region");
     try {
         wait_for(captured, "The overlay did not take mouse capture");
-        check(SetCursorPos(x + width, y + height), "Move to the end of the region");
+        check(SetCursorPos(x + dx, y + dy), "Move to the end of the region");
         POINT end{};
-        check(GetCursorPos(&end) && end.x == x + width && end.y == y + height, "Unexpected final cursor position");
+        check(GetCursorPos(&end) && end.x == x + dx && end.y == y + dy, "Unexpected final cursor position");
+        if (submit_during_drag) key_press(VK_RETURN);
     } catch (...) {
         button(MOUSEEVENTF_LEFTUP);
         throw;
@@ -197,7 +203,8 @@ void select_region(HWND overlay, LONG x, LONG y) {
     send(overlay, WM_LBUTTONUP, 0, b);
 }
 
-bool clipboard_matches(DWORD previous, int expected_width = width, int expected_height = height, POINT offset = {}) {
+bool clipboard_matches(DWORD previous, int expected_width = width, int expected_height = height, POINT offset = {},
+                       std::vector<DWORD>* fixture = nullptr) {
     if (GetClipboardSequenceNumber() == previous || !IsClipboardFormatAvailable(CF_DIBV5) || !OpenClipboard(nullptr))
         return false;
     struct Close { ~Close() { CloseClipboard(); } } close;
@@ -229,7 +236,25 @@ bool clipboard_matches(DWORD previous, int expected_width = width, int expected_
             std::abs(GetGValue(sample) - GetGValue(background)) > 3 ||
             std::abs(GetRValue(sample) - GetBValue(background)) > 3) return failed("chart");
     }
+    if (fixture) fixture->assign(pixels, pixels + static_cast<size_t>(expected_width) * expected_height);
     return true;
+}
+
+void check_rectangle(const std::vector<DWORD>& clean, const std::vector<DWORD>& drawn) {
+    check(clean.size() == width * height && drawn.size() == clean.size(), "A mark changed the crop bounds");
+    int left{}, right{}, top{}, bottom{};
+    for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
+        const auto index = static_cast<size_t>(y) * width + x;
+        if (clean[index] == drawn[index]) continue;
+        // The controlled chart is flat here. Allow the antialiased outline
+        // at every target DPI but never another selection or toolbar.
+        check(x >= 126 && x <= 464 && y >= 28 && y <= 112, "A mark changed pixels outside its bounding box");
+        left += std::abs(x - 140) < 8;
+        right += std::abs(x - 450) < 8;
+        top += std::abs(y - 42) < 8;
+        bottom += std::abs(y - 98) < 8;
+    }
+    check(left >= 32 && right >= 32 && top >= 240 && bottom >= 240, "Expected four restored rectangle edges");
 }
 
 bool recognized_chart(DWORD previous) {
@@ -357,36 +382,37 @@ void test(const wchar_t* file) {
     DwmFlush();
     // No settling delay here. A fading tips window must never show up in
     // the pixels captured by a shortcut immediately after closing it.
-    key_press('A', true);
+    key_press('A', Chord::CtrlAlt);
     const auto overlay = app.shown(selection);
     wait_for([&] { return GetForegroundWindow() == overlay; }, "Focus the shortcut capture");
     drag_region(overlay, x, y);
     sequence = GetClipboardSequenceNumber();
     key_press(VK_RETURN);
     closed();
-    wait_for([&] { return clipboard_matches(sequence); }, "Check the mouse drag dimensions and pixels");
+    std::vector<DWORD> clean;
+    wait_for([&] { return clipboard_matches(sequence, width, height, {}, &clean); }, "Check the mouse drag dimensions and pixels");
 
     std::puts("Repeat with Ctrl+Alt+F and toggle the same clipboard pin twice.");
     sequence = GetClipboardSequenceNumber();
-    key_press('F', true);
+    key_press('F', Chord::CtrlAlt);
     wait_for([&] { return clipboard_matches(sequence); }, "Repeat the mouse selection with the global shortcut");
-    key_press('T', true);
+    key_press('T', Chord::CtrlAlt);
     const auto hotkey_pin = app.shown(pin);
-    key_press('P', true);
+    key_press('P', Chord::CtrlAlt);
     wait_for([&] { return IsWindow(hotkey_pin) && !IsWindowVisible(hotkey_pin); }, "Hide the pin without deleting it");
-    key_press('P', true);
+    key_press('P', Chord::CtrlAlt);
     wait_for([&] { return IsWindowVisible(hotkey_pin); }, "Show the original pin");
     dismiss(hotkey_pin);
     send(host, WM_NULL);
 
     std::puts("Toggle the shelf, cancel a countdown, capture the monitor and cancel a recording selection.");
-    key_press('Q', true);
+    key_press('Q', Chord::CtrlAlt);
     app.shown(L"WSnip.Shelf");
-    key_press('Q', true);
+    key_press('Q', Chord::CtrlAlt);
     wait_for([&] { return !app.find(L"WSnip.Shelf"); }, "Close the shelf with the same shortcut");
-    key_press('W', true);
+    key_press('W', Chord::CtrlAlt);
     app.shown(L"WSnip.Countdown");
-    key_press('W', true);
+    key_press('W', Chord::CtrlAlt);
     wait_for([&] { return !app.find(L"WSnip.Countdown"); }, "Cancel delayed capture");
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
@@ -394,16 +420,40 @@ void test(const wchar_t* file) {
           "Measure the test monitor");
     const auto bounds = monitor.rcMonitor;
     sequence = GetClipboardSequenceNumber();
-    key_press('S', true);
+    key_press('S', Chord::CtrlAlt);
     wait_for([&] {
         return clipboard_matches(sequence, bounds.right - bounds.left, bounds.bottom - bounds.top,
                                  {x - bounds.left, y - bounds.top});
     }, "Check the monitor capture size and chart pixels");
-    key_press('R', true);
+    key_press('R', Chord::CtrlAlt);
     const auto recording = app.shown(selection);
     wait_for([&] { return GetForegroundWindow() == recording; }, "Focus recording selection");
     key_press(VK_ESCAPE);
     closed();
+
+    for (const bool redo : {false, true}) {
+        std::puts(redo ? "Restore the rectangle and check all four edges." : "Ignore early Enter and undo the rectangle.");
+        check(SetWindowPos(panel, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW),
+              "Expose the same test chart");
+        DwmFlush();
+        key_press('A', Chord::CtrlAlt);
+        const auto canvas = app.shown(selection);
+        wait_for([&] { return GetForegroundWindow() == canvas; }, "Focus the annotation canvas");
+        drag_region(canvas, x, y);
+        sequence = GetClipboardSequenceNumber();
+        key_press('R');
+        drag_region(canvas, x + 140, y + 42, 310, 56, true);
+        check(app.find(selection) == canvas && GetClipboardSequenceNumber() == sequence,
+              "Enter during an unfinished mark must not export the clean chart");
+        key_press('Z', Chord::Ctrl);
+        if (redo) key_press('Y', Chord::Ctrl);
+        key_press('C');
+        closed();
+        std::vector<DWORD> copy;
+        wait_for([&] { return clipboard_matches(sequence, width, height, {}, &copy); }, "Copy the annotated chart");
+        if (redo) check_rectangle(clean, copy);
+        else check(copy == clean, "Undo must restore every original chart pixel");
+    }
     check(PostMessageW(host, WM_CLOSE, 0, 0), "Close the test application");
     app.expect_exit();
     std::puts("Portable end-to-end checks passed.");
