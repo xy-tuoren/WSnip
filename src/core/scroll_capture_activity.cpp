@@ -274,6 +274,37 @@ bool blank_corner(const scroll_detail::ContextSample& prior, const Image& frame,
     }
     return false;
 }
+
+// Between the peak and the original mark a short crop can stay unchanged
+// while the surrounding rows begin to return. Verify the overlap through
+// the body known before the stretch. The sampler bounds the repaint wait.
+bool uncertain_return(const scroll_detail::ContextSample& prior, const scroll_detail::ContextSample& origin,
+                      const Image& frame, ScrollAxis axis) {
+    const auto body = origin.edge_body;
+    if (body.width() < 96 || body.height() < std::max(96, 2 * prior.selection.height()) ||
+        intersect(body, prior.selection) != prior.selection || intersect(body, prior.image.bounds()) != body) return false;
+    const bool horizontal = axis == ScrollAxis::Horizontal;
+    const auto aligned = [&](Rect area, int dy) {
+        return matches(prior.image, frame, scroll_axes(area, axis),
+                       horizontal ? Point{dy, 0} : Point{0, dy}, horizontal);
+    };
+    if (aligned(body, 0)) return false;
+    const int mid = body.top + body.height() / 2;
+    const int reach = std::min(64, body.height() / 3);
+    const auto dy = candidate_offset({body.left, mid - 12, body.right, mid + 12}, reach, aligned);
+    if (!dy) return true;
+    const auto overlap = intersect(body, body.offset(0, -*dy));
+    if (!aligned(overlap, *dy)) return true;
+    // Rows just revealed during the return are outside the previous
+    // viewport, but may still be visible in the pre-gesture frame.
+    const int shift = prior.position - origin.position + *dy;
+    auto exposed = body;
+    if (*dy < 0) exposed.bottom = overlap.top;
+    else exposed.top = overlap.bottom;
+    exposed = intersect(exposed, body.offset(0, -shift));
+    return !exposed.empty() && !matches(origin.image, frame, scroll_axes(exposed, axis),
+                                        horizontal ? Point{shift, 0} : Point{0, shift}, horizontal);
+}
 } // namespace
 
 bool ScrollStitcher::uncertain_edge_frame(const Image& frame, Rect selected) const {
@@ -283,7 +314,16 @@ bool ScrollStitcher::uncertain_edge_frame(const Image& frame, Rect selected) con
         if (!undo_context_ || fixed_.top || fixed_.bottom || context_->position != position_ ||
             context_->selection != scroll_axes(selected, axis_) || context_->image.bounds() != scroll_axes(frame.bounds(), axis_))
             return false;
-        return blank_corner(*context_, frame, axis_);
+        if (blank_corner(*context_, frame, axis_)) return true;
+        if (!edge_push_ || edge_push_->visual) return false;
+        const auto& push = *edge_push_;
+        const bool top = push.start.edge == ScrollEdge::Start;
+        const int remaining = top ? push.extent - position_ : position_ - push.extent;
+        const int retreat = top ? position_ - span_.first : span_.last - position_;
+        const auto& origin = push.return_context ? *push.return_context : *undo_context_;
+        return remaining > 0 && retreat > 0 && remaining + retreat <= edge_allowance() &&
+               origin.position == push.extent && origin.image.bounds() == context_->image.bounds() &&
+               uncertain_return(*context_, origin, frame, axis_);
     }
     if (!edge_push_ || !whole_view_ || selected != frame.bounds() ||
         scroll_axes(selected, axis_) != previous_->image.bounds()) return false;

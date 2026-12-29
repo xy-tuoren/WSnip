@@ -1,5 +1,6 @@
 #include "core/sensitive_text.hpp"
 
+#include <array>
 #include <cwctype>
 #include <regex>
 #include <string_view>
@@ -48,6 +49,7 @@ struct Inspection {
     std::vector<Match> hits;
     bool localhost{};
     bool loopback_reading{};
+    bool printed_local{};
 };
 
 // Windows OCR sometimes emits each dot or dash as a separate word. Fold
@@ -320,6 +322,59 @@ std::vector<Match> word_spans(const OcrLine& line, std::wstring_view text) {
     return spans;
 }
 
+// The recognizer sometimes drops an underscore altogether. Reconnect a
+// mailbox prefix only when the gap contains a thin, low horizontal stroke
+// with blank space above and below. A nearby word on its own is not enough.
+Rect mailbox_prefix(OcrPixels image, Rect selection, const OcrLine& line, size_t word, int& budget) {
+    const auto prior = line.words[word - 1].bounds, next = line.words[word].bounds;
+    const auto area = unite(prior, next);
+    const int h = area.height(), gap = next.left - prior.right;
+    if (!budget || prior.empty() || next.empty() || h < 7 || h > 64 || gap < 2 || gap > h || gap * 4 < h ||
+        intersect(selection, area) != area || prior.bottom <= next.top || next.bottom <= prior.top) return {};
+    const auto fragment = [](const OcrWord& part) {
+        return !part.text.empty() && part.text.size() <= 64 && std::ranges::all_of(normalize(part.text), [](wchar_t c) {
+            return c != L'@' && email_character(c);
+        });
+    };
+    if (!fragment(line.words[word - 1])) return {};
+    --budget;
+    const int margin = std::max(3, h / 4);
+    const int left = std::max(selection.left, prior.right - margin), right = std::min(selection.right, next.left + margin);
+    const int top = std::max(selection.top, area.top - h / 3), bottom = std::min(selection.bottom, area.bottom + h / 3 + 1);
+    const int base = OcrPixels::gray(image.row(top)[prior.right + gap / 2]);
+    for (int threshold : {100, 72, 128}) {
+        const auto ink = [&](int x, int y) { return std::abs(OcrPixels::gray(image.row(y)[x]) - base) >= threshold; };
+        for (int y = area.top + h * 2 / 3; y < bottom; ++y) {
+            for (int x = left; x < right;) {
+                if (!ink(x, y)) { ++x; continue; }
+                const int start = x;
+                while (x < right && ink(x, y)) ++x;
+                if (x - start < std::max(3, h / 4) || x - start > h + 1 ||
+                    std::abs(x - next.left) > margin || std::abs(start - prior.right) > margin) continue;
+                bool thin = true;
+                int end = y + 1;
+                for (int col = start + 1; col < x - 1; ++col) {
+                    if (ink(col, y - 1)) { thin = false; break; }
+                    int last = y + 1;
+                    while (last < bottom && ink(col, last)) ++last;
+                    if (last == bottom || last - y > std::max(2, h / 5)) { thin = false; break; }
+                    end = std::max(end, last);
+                }
+                if (!thin) continue;
+                Rect prefix = prior;
+                for (size_t i = word - 1; i > 0; --i) {
+                    const auto& part = line.words[i - 1];
+                    if (prefix.left - part.bounds.right > std::max(2, h / 6) || part.bounds.left >= prefix.left ||
+                        part.bounds.bottom <= prior.top || part.bounds.top >= prior.bottom || !fragment(part)) break;
+                    prefix = unite(prefix, part.bounds);
+                }
+                return unite(prefix, {start, y, x, end});
+            }
+        }
+    }
+    return {};
+}
+
 // On small type Windows may return a word box shifted down by half a
 // character. Widen it only when the surrounding pixels fit a single line.
 void cover_small_text(Rect& box, OcrPixels image, Rect selection) {
@@ -373,6 +428,69 @@ size_t read_glyphs(OcrPixels image, Rect frame, int threshold, std::span<Rect> g
     return count;
 }
 
+// An at sign has a rounded outline, single arcs above and below, and
+// several distinct strokes across the middle. A hollow ring, dot or
+// pair of touching letters is insufficient evidence for a mailbox.
+bool printed_at(OcrPixels image, Rect glyph, int background, int threshold) {
+    const int w = glyph.width(), h = glyph.height();
+    if (w < 8 || h < 8 || w * 4 < h * 3 || w * 2 > h * 3) return false;
+    const auto filled = [&](int x, int y) {
+        return std::abs(OcrPixels::gray(image.row(glyph.top + y)[glyph.left + x]) - background) >= threshold;
+    };
+    const int inset = std::min(w, h) / 6;
+    for (int y = 0; y < inset; ++y) for (int x = 0; x < inset; ++x)
+        if (filled(x, y) || filled(w - 1 - x, y) || filled(x, h - 1 - y) || filled(w - 1 - x, h - 1 - y)) return false;
+    bool above = false, below = false;
+    int middle = 0;
+    for (int y = 0; y < h; ++y) {
+        int strokes = 0, left = w, right = 0;
+        bool previous = false;
+        for (int x = 0; x < w; ++x) {
+            const bool ink = filled(x, y);
+            if (ink) {
+                left = std::min(left, x);
+                right = x + 1;
+                if (!previous) ++strokes;
+            }
+            previous = ink;
+        }
+        if (strokes >= 4 && y >= h / 4 && y < 3 * h / 4 && left <= w / 5 && right >= w - w / 5) ++middle;
+        if (strokes != 1 || (right - left) * 4 < w || left >= 3 * w / 4 || right < w / 4) continue;
+        if (y <= h / 6) above = true;
+        if (y >= h - 1 - h / 6) below = true;
+    }
+    return above && below && middle >= std::max(1, h / 9);
+}
+
+Rect mailbox_from_glyphs(OcrPixels image, Rect selection, const OcrLine& line) {
+    const auto row = intersect(line.bounds, selection);
+    if (row.empty() || row.width() > 1100 || row.height() > 60) return {};
+    for (size_t i = 1; i < line.words.size(); ++i)
+        if (column_gap(line, i - 1, i)) return {};
+    const auto frame = ocr_ink_bounds(image, field_search(row, selection));
+    if (frame.empty() || frame.height() > 95 || frame.width() < frame.height() * 3) return {};
+    const int background = OcrPixels::gray(image.row(frame.top)[frame.left]);
+    for (int threshold : {100, 72, 128}) {
+        std::array<Rect, 82> glyphs{};
+        Rect ink;
+        const int count = static_cast<int>(read_glyphs(image, frame, threshold, glyphs, ink));
+        const int h = ink.height();
+        if (count < 7 || intersect(ink, row).empty() || h > row.height() * 2) continue;
+        int at = -1, dot = -1;
+        bool separated = false;
+        for (int i = 1; i < count; ++i) {
+            const auto glyph = glyphs[i];
+            if (glyph.left - glyphs[i - 1].right > std::max(3, h / 3)) { separated = true; break; }
+            if (glyph.height() * 5 >= h * 4 && printed_at(image, glyph, background, threshold)) at = i;
+            if (glyph.height() * 3 <= h && glyph.width() * 3 <= h &&
+                glyph.top >= ink.top + h / 2 && glyph.bottom >= ink.bottom - h / 3) dot = i;
+        }
+        if (!separated && at > 0 && dot >= at + 2 && dot + 2 < count && dot + 8 >= count)
+            return intersect(ink.inflated(3), selection);
+    }
+    return {};
+}
+
 // An @ without a suffix is also common in ordinary text. Only recover a
 // dropped period when the source has a small baseline dot inside the domain,
 // with two to seven close letters after it and no separate text column.
@@ -417,25 +535,67 @@ Rect email_from_pixels(OcrPixels image, Rect selection, const OcrLine& line, con
     return {};
 }
 
-// A dotted zero in a monospace font can be read as a nine in every
-// pass. Only reconsider a 127.x.x.1 reading when both middle digits
-// have two separate sides and a detached dot between them.
-bool printed_localhost(OcrPixels image, Rect selection, Rect line) {
+// A thin stroke can disappear at a given contrast threshold and split
+// a nine into two glyphs. Its left half is taller than a pair of dots.
+bool printed_colon(OcrPixels image, Rect glyph, Rect ink, int base, int threshold) {
+    const int h = ink.height();
+    if (glyph.width() * 3 > h || glyph.height() * 3 < h || glyph.top >= ink.top + h / 2) return false;
+    std::array<Rect, 2> marks{};
+    size_t count = 0;
+    for (int y = glyph.top; y < glyph.bottom; ++y) {
+        Rect row;
+        for (int x = glyph.left; x < glyph.right; ++x) {
+            if (std::abs(OcrPixels::gray(image.row(y)[x]) - base) >= threshold)
+                row = unite(row, {x, y, x + 1, y + 1});
+        }
+        if (row.empty()) continue;
+        if (!count || marks[count - 1].bottom < y) {
+            if (count == marks.size()) return false;
+            ++count;
+        }
+        auto& mark = marks[count - 1];
+        mark = unite(mark, row);
+        if (mark.height() * 3 > h) return false;
+    }
+    const auto [upper, lower] = marks;
+    return count == 2 && (lower.top - upper.bottom) * 6 >= h &&
+           std::max(upper.left, lower.left) < std::min(upper.right, lower.right) &&
+           std::abs(upper.height() - lower.height()) <= 1;
+}
+
+// A dotted zero in a monospace font can be read as an eight or nine
+// in every pass. Check every zero in 127.0.0.1 or 0.0.0.0, including
+// the outline and detached dot, before excluding a recognized address.
+bool printed_local_address(OcrPixels image, Rect selection, Rect line, const std::wstring& text, int& budget) {
     line = intersect(line, selection);
-    if (line.empty() || line.height() > 60 || line.width() > 700) return false;
+    if (!budget || line.empty() || line.height() > 60 || line.width() > 700 || text.size() > 40) return false;
+    auto value = compact_text(text);
+    std::replace(value.begin(), value.end(), L',', L'.');
+    const bool loopback = value.size() >= 9 && value.starts_with(L"127.") && digit(value[4]) && value[5] == L'.' &&
+                          digit(value[6]) && value[7] == L'.' && value[8] == L'1';
+    const bool wildcard = value.size() >= 7 && digit(value[0]) && digit(value[2]) && digit(value[4]) && digit(value[6]) &&
+                          value[1] == L'.' && value[3] == L'.' && value[5] == L'.';
+    if (!loopback && !wildcard) return false;
+    const size_t host = loopback ? 9 : 7;
+    const bool port = value.size() > host;
+    const auto suffix = std::wstring_view(value).substr(host + (port && value[host] == L':'));
+    if (port && (suffix.empty() || suffix.size() > 5 || !std::ranges::all_of(suffix, digit))) return false;
+    --budget;
     const auto frame = ocr_ink_bounds(image, field_search(line, selection));
     if (frame.empty() || frame.height() > 95) return false;
     const int base = OcrPixels::gray(image.row(frame.top)[frame.left]);
     for (int threshold : {78, 103, 128}) {
-        std::array<Rect, 9> glyphs{};
+        std::array<Rect, 15> glyphs{};
         Rect ink;
-        if (read_glyphs(image, frame, threshold, glyphs, ink) != glyphs.size() || intersect(ink, line).empty() ||
+        if (read_glyphs(image, frame, threshold, glyphs, ink) != host + port + suffix.size() || intersect(ink, line).empty() ||
             intersect(frame, ink.inflated(1)) != ink.inflated(1))
             continue;
         const auto period = [&](Rect dot) {
             return dot.height() * 3 <= ink.height() && dot.top >= ink.top + ink.height() / 2;
         };
-        if (!period(glyphs[3]) || !period(glyphs[5]) || !period(glyphs[7])) continue;
+        if (!period(glyphs[3]) || !period(glyphs[5]) || !period(glyphs[loopback ? 7 : 1])) continue;
+        // OCR can omit the port separator. Verify it in the source image.
+        if (port && !printed_colon(image, glyphs[host], ink, base, threshold)) continue;
         const auto dotted_zero = [&](Rect digit_box) {
             if (digit_box.height() < 8 || digit_box.width() < 5 || digit_box.width() > digit_box.height() ||
                 digit_box.height() * 4 < ink.height() * 3) return false;
@@ -454,7 +614,8 @@ bool printed_localhost(OcrPixels image, Rect selection, Rect line) {
             }
             return dot;
         };
-        if (dotted_zero(glyphs[4]) && dotted_zero(glyphs[6])) return true;
+        if (dotted_zero(glyphs[4]) && dotted_zero(glyphs[6]) &&
+            (loopback || (dotted_zero(glyphs[0]) && dotted_zero(glyphs[2])))) return true;
     }
     return false;
 }
@@ -580,12 +741,16 @@ std::vector<OcrTile> redaction_field_tiles(std::span<const OcrLine> lines, Rect 
     if (pixels.data) selection = intersect(selection, pixels.bounds());
     constexpr int border = 12;
     constexpr size_t max_fields = 8;
+    // A short form may start with fields that are already fully covered.
+    // Look ahead by at most one batch without increasing the OCR budget.
+    const bool small_form = pixels.data && lines.size() <= 128;
+    const size_t candidates = small_form ? 2 * max_fields : max_fields;
     const int limit = std::min(4096, engine_limit) - 2 * border;
     int budget = 4 * 1024 * 1024;
     std::vector<OcrTile> fields;
     for (const auto& line : lines) {
         if (stop.stop_requested()) return {};
-        if (fields.size() == max_fields) break;
+        if (fields.size() == candidates) break;
         const auto row = intersect(line.bounds, selection);
         if (row.empty() || row.height() > 48 || row.width() > 1100) continue;
         const auto text = normalize(line.text);
@@ -608,7 +773,6 @@ std::vector<OcrTile> redaction_field_tiles(std::span<const OcrLine> lines, Rect 
 
     // Large tables keep a single bounded pass. On small forms, reuse the
     // budget of fields already covered end-to-end for a second text size.
-    const bool small_form = lines.size() <= 128;
     const auto covered = small_form ? sensitive_text_boxes(lines, selection, stop) : std::vector<Rect>{};
     std::vector<OcrTile> result, alternatives;
     budget = 4 * 1024 * 1024;
@@ -618,8 +782,17 @@ std::vector<OcrTile> redaction_field_tiles(std::span<const OcrLine> lines, Rect 
         budget -= area;
         result.push_back(tile);
     };
-    for (auto field : fields) {
+    const auto finish_batch = [&] {
+        for (const auto& alternate : alternatives) schedule(alternate);
+        alternatives.clear();
+    };
+    for (size_t i = 0; i < fields.size(); ++i) {
         if (stop.stop_requested()) return {};
+        // Keep both sizes for the original candidates. Later rows only
+        // consume slots left over after skipping verified fields.
+        if (i == max_fields) finish_batch();
+        if (result.size() == max_fields) break;
+        auto field = fields[i];
         const auto ink = ocr_ink_bounds(pixels, field.sample);
         if (!ink.empty()) {
             // ocr_ink_bounds adds at least four pixels of padding unless
@@ -641,7 +814,7 @@ std::vector<OcrTile> redaction_field_tiles(std::span<const OcrLine> lines, Rect 
         }
         schedule(field);
     }
-    for (const auto& alternate : alternatives) schedule(alternate);
+    finish_batch();
     return result;
 }
 
@@ -657,16 +830,18 @@ std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect imag
     std::vector<Inspection> inspections;
     std::vector<Rect> localhost, padded;
     inspections.reserve(count);
-    int budget = pixels.data ? 32 : 0;
+    constexpr size_t max_inspections = 32;
+    int budget = pixels.data ? static_cast<int>(max_inspections) : 0;
+    int prefix_budget = pixels.data ? 16 : 0;
     for (size_t i = 0; i < count; ++i) {
         if (stop.stop_requested()) return {};
         const auto& line = field(i);
         inspections.push_back(inspect(line, emails));
-        const auto& reading = inspections.back();
+        auto& reading = inspections.back();
         if (reading.localhost) localhost.push_back(line.bounds);
-        else if (budget && reading.loopback_reading && !reading.hits.empty() && compact_text(reading.text).size() == 9) {
-            --budget;
-            if (printed_localhost(pixels, image, line.bounds)) localhost.push_back(line.bounds);
+        else if (!reading.hits.empty() && printed_local_address(pixels, image, line.bounds, reading.text, budget)) {
+            reading.printed_local = true;
+            if (reading.loopback_reading) localhost.push_back(line.bounds);
         }
         if (pixels.data && inspections.back().hits.empty() && padded_number(inspections.back().text))
             padded.push_back(line.bounds);
@@ -676,7 +851,7 @@ std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect imag
         if (stop.stop_requested()) return {};
         auto& inspection = inspections[index];
         if (!emails.empty()) find_email_echoes(inspection, emails);
-        if (inspection.hits.empty()) continue;
+        if (inspection.printed_local || inspection.hits.empty()) continue;
         const auto& line = field(index);
         // On fonts with a dotted zero the high-contrast pass can read a
         // different loopback address. Require an explicit local reading at
@@ -687,11 +862,15 @@ std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect imag
             })) continue;
         const auto spans = word_spans(line, inspection.text);
         for (const auto match : inspection.hits) {
+            const auto token = std::wstring_view(inspection.text).substr(match.first, match.end - match.first);
+            const bool mailbox = token.find(L'@') != token.npos;
             Rect ink;
             bool crosses_columns = false;
             for (size_t word = 0; word < spans.size(); ++word) {
                 if (spans[word].first < match.end && match.first < spans[word].end) {
                     if (word && !ink.empty() && column_gap(line, word - 1, word)) crosses_columns = true;
+                    if (prefix_budget && mailbox && word && ink.empty())
+                        ink = mailbox_prefix(pixels, image, line, word, prefix_budget);
                     ink = unite(ink, line.words[word].bounds);
                 }
             }
@@ -705,26 +884,40 @@ std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect imag
             const int dy = ink.height() < 20 ? 2 : std::min(12, (ink.height() + 3) / 4);
             auto box = intersect({ink.left - dx, ink.top - dy, ink.right + dx, ink.bottom + dy}, image);
             if (pixels.data && !box.empty()) {
+                // The mailbox already includes a verified prefix and safety
+                // padding. Do not pull a preceding label into the mask when
+                // correcting a vertically shifted line of small type.
+                const int left = box.left;
                 cover_small_text(box, pixels, image);
-                const auto token = std::wstring_view(inspection.text).substr(match.first, match.end - match.first);
-                const bool mailbox = token.size() == inspection.text.size() && token.find(L'@') != token.npos;
+                if (mailbox) box.left = left;
                 if (line.bounds.right - box.right <= 2 * box.height() &&
-                    (std::ranges::count_if(token, digit) >= 15 || key_prefix(token) || mailbox))
+                    (std::ranges::count_if(token, digit) >= 15 || key_prefix(token) ||
+                     (mailbox && token.size() == inspection.text.size())))
                     cover_field_end(box, pixels, image);
             }
             add_box(boxes, box);
         }
     }
+    std::array<size_t, max_inspections> unresolved{};
+    size_t pending = 0;
+    const auto already_covered = [&](Point center) {
+        return std::ranges::any_of(boxes, [&](Rect box) { return box.contains(center); });
+    };
     for (size_t i = 0; budget && i < lines.size(); ++i) {
         if (stop.stop_requested()) return {};
         if (!inspections[i].hits.empty()) continue;
         const auto row = intersect(lines[i].bounds, image);
         const auto center = handle_point(row, Handle::None);
-        if (std::ranges::any_of(boxes, [&](Rect box) { return box.contains(center); })) continue;
+        if (already_covered(center)) continue;
         const auto& text = inspections[i].text;
         auto box = text.find(L'@') != text.npos ? email_from_pixels(pixels, image, lines[i], text, budget)
                                                : address_from_pixels(pixels, image, row, text, budget);
-        if (box.empty()) continue;
+        if (box.empty()) {
+            if (pending < unresolved.size() && text.size() >= 7 && text.size() <= 80 &&
+                text.find_first_of(L".。·") != text.npos && std::ranges::count_if(text, letter) >= 5)
+                unresolved[pending++] = i;
+            continue;
+        }
         // A second pass that read all four groups with leading zeroes is
         // stronger evidence than guessed characters at the same location.
         const auto same_field = [&](Rect bounds) {
@@ -735,6 +928,15 @@ std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect imag
              std::ranges::any_of(localhost, same_field))) continue;
         cover_small_text(box, pixels, image);
         add_box(boxes, box);
+    }
+    // When OCR missed the @ itself, only spend the remaining pixel checks.
+    // A filename or bare domain must never suffice without the printed sign.
+    for (size_t i = 0; budget && i < pending; ++i) {
+        if (stop.stop_requested()) return {};
+        const auto& line = lines[unresolved[i]];
+        if (already_covered(handle_point(intersect(line.bounds, image), Handle::None))) continue;
+        --budget;
+        add_box(boxes, mailbox_from_glyphs(pixels, image, line));
     }
     return boxes;
 }

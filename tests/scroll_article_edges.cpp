@@ -755,6 +755,47 @@ void repaint_near_selection() {
     }
 }
 
+void delayed_return_outside_crop() {
+    const scroll_fixture::RepaintPage page;
+    for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool up : {false, true}) {
+        const auto orient = repaint_orientation(axis, up);
+        const auto box = page.crop;
+        const auto selected = scroll_axes(up ? box.offset(0, page.h - box.bottom - box.top) : box, axis);
+        const auto plan = scroll_capture_plan(selected, scroll_axes({0, 0, page.w, page.h}, axis), 96, axis);
+        ScrollStitcher stitch(axis);
+        const auto move = [&](int pos) { stitch.observe_capture(orient(page.frame(pos)), selected, true, plan.alignment); };
+        for (int pos : {0, 100, 200, 300}) move(pos);
+        const auto edge = up ? ScrollEdge::Start : ScrollEdge::End;
+        check(stitch.begin_edge_push(edge), "Watch the outward gesture on a short crop");
+        // The first two frames of a delayed stretch may never be sampled.
+        move(332);
+        move(326);
+        const auto earlier = page.frame(326), next = page.frame(314);
+        for (Rect area : {Rect{0, 70, 320, 150}, Rect{0, 453, 320, 492}, Rect{0, 70, 137, 492},
+                          Rect{0, 70, 320, 214}, Rect{58, 102, 224, 207}}) {
+            auto split = earlier;
+            for (int y = area.top; y < area.bottom; ++y)
+                std::copy_n(next.row(y) + area.left, area.width(), split.row(y) + area.left);
+            check(stitch.uncertain_edge_frame(orient(std::move(split)), selected),
+                  "Keep the pending return when only part of the article has refreshed outside the crop");
+        }
+        for (int rows : {1, 6, 12}) {
+            auto incomplete = next;
+            std::copy_n(earlier.row(page.top), rows * page.w, incomplete.row(page.top));
+            check(stitch.uncertain_edge_frame(orient(std::move(incomplete)), selected),
+                  "Verify newly exposed rows against the original unstrained page");
+        }
+        for (int pos : {326, 314, 304, 300}) {
+            check(!stitch.uncertain_edge_frame(orient(page.frame(pos)), selected), "A clean return needs no extra delay");
+            move(pos);
+        }
+        check(stitch.check_edge_push() == ScrollStitcher::EdgeCheck::Waiting &&
+              stitch.check_edge_push() == ScrollStitcher::EdgeCheck::Reached &&
+              std::ranges::equal(stitch.finish().pixels(), orient(page.expected()).pixels()),
+              "Recover the complete article after the end animation returns");
+    }
+}
+
 void repaint_before_fixed_bar() {
     const scroll_fixture::RepaintPage page;
     for (const auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) for (bool up : {false, true}) {
@@ -914,6 +955,7 @@ void verify_article_edges() {
     scan_during_rebound();
     repaint_outside_strip();
     repaint_before_fixed_bar();
+    delayed_return_outside_crop();
     cropped_header_round_trip();
     highlighted_directory_evidence();
     clipped_header_conflicts();

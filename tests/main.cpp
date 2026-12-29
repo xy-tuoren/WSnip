@@ -292,6 +292,32 @@ void sensitive_regions() {
     };
     check(sensitive_text_boxes(public_numbers, region).empty(),
           "Keep local addresses, comma lists, dates and invalid addresses out of the masks");
+    // The system OCR can return the two parts of a mailbox as separate
+    // words and completely omit the low horizontal stroke between them.
+    for (bool dark : {false, true}) {
+        const auto read_mailbox = [&](Rect separator) {
+            const uint32_t ink = dark ? 0xfffafafa : 0xff141414;
+            Image paper(376, 96, dark ? 0xff141414 : 0xfffafafa);
+            const OcrLine row{{14, 31, 338, 51}, L"via nam e 17@service.example", {
+                {{14, 31, 43, 51}, L"via"}, {{70, 31, 92, 51}, L"nam"}, {{94, 31, 103, 51}, L"e"},
+                {{114, 31, 338, 51}, L"17@service.example"}}};
+            const auto draw = [&](Rect stroke) {
+                for (int y = stroke.top; y < stroke.bottom; ++y)
+                    std::fill_n(paper.row(y) + stroke.left, stroke.width(), ink);
+            };
+            for (const auto& word : row.words) draw(word.bounds);
+            draw(separator);
+            const auto masks = sensitive_text_boxes(std::span(&row, 1), paper.bounds(), {},
+                                                    {paper.width(), paper.height(), paper.pixels().data()});
+            check(masks.size() == 1 && masks[0].right >= 338, "Find the email separated from its prefix");
+            return masks.front();
+        };
+        const auto joined = read_mailbox({103, 52, 114, 54});
+        check(joined.left > 43 && joined.left <= 70 && joined.bottom >= 54,
+              "Restore an omitted underscore and the entire split mailbox without hiding the label");
+        for (Rect mark : {Rect{}, Rect{103, 39, 114, 41}, Rect{107, 52, 109, 54}, Rect{103, 46, 114, 54}})
+            check(read_mailbox(mark).left > 103, "A space, dash, dot or block cannot connect an ordinary word to a mailbox");
+    }
     const auto field_from_pixels = [&](std::wstring text, std::wstring_view visible, bool dark,
                                        bool faint_dots = false, bool touching = false, std::wstring detail = {},
                                        bool cropped = false) {
@@ -302,6 +328,39 @@ void sensitive_regions() {
         Image source(310, 98, paper);
         int x = 73;
         for (const auto c : visible) {
+            if (c == L'Ⅸ') {
+                // An antialiased nine can split into two columns of ink.
+                // Its left half has one tall stroke and a short tail.
+                for (int y = 44; y < 61; ++y) {
+                    if (y < 53 || y >= 59) std::fill_n(source.row(y) + x, 3, color);
+                    std::fill_n(source.row(y) + x + 4, 3, color);
+                }
+                x += 10;
+                continue;
+            }
+            if (c == L':') {
+                for (int y : {48, 49, 57, 58}) std::fill_n(source.row(y) + x, 3, color);
+                x += 6;
+                continue;
+            }
+            if (c == L'＠' || c == L'○') {
+                // A ring with and without the inner strokes of an at sign.
+                for (int row = 0; row < 17; ++row) {
+                    const int edge = std::min(row, 16 - row);
+                    const int inset = std::max(0, 5 - edge);
+                    auto* p = source.row(44 + row) + x;
+                    if (!edge) std::fill(p + inset, p + 17 - inset, color);
+                    else {
+                        p[inset] = p[16 - inset] = color;
+                        if (c == L'＠' && row >= 5 && row <= 11) {
+                            p[5] = p[11] = color;
+                            if (row == 5 || row == 11) std::fill(p + 5, p + 12, color);
+                        }
+                    }
+                }
+                x += 20;
+                continue;
+            }
             const bool dot = c == L'.';
             for (int y = dot ? 58 : 44; y < 61; ++y) {
                 std::fill_n(source.row(y) + x, dot ? 3 : 7, dot && faint_dots ? faint : color);
@@ -321,6 +380,13 @@ void sensitive_regions() {
                                     {source.width(), source.height(), source.pixels().data()});
     };
     for (const auto dark : {true, false}) {
+        const auto recovered = field_from_pixels(L"team.sample.net", L"team＠sample.net", dark);
+        check(recovered.size() == 1 && recovered[0].contains({73, 44}) && recovered[0].contains({223, 60}),
+              "Recover an at sign misread as punctuation when the original glyph and suffix agree");
+        check(field_from_pixels(L"team.sample.net", L"team○sample.net", dark).empty() &&
+              field_from_pixels(L"team.sample.net", L"team.sample.net", dark).empty() &&
+              field_from_pixels(L"team.sample.net", L"team＠samplenet", dark).empty(),
+              "A ring, a domain name or a missing suffix cannot recover a mailbox from pixels");
         const auto email = field_from_pixels(L"team@samplenet", L"team@sample.net", dark);
         check(email.size() == 1 && email.front().contains({73, 44}) && email.front().contains({214, 60}) &&
               field_from_pixels(L"team@samplenet", L"team@sample.net", dark, true).size() == 1,
@@ -340,6 +406,19 @@ void sensitive_regions() {
               field_from_pixels(L"127.9.9.1", L"127.ø.8.1", dark).size() == 1 &&
               field_from_pixels(L"192.9.9.1", L"192.ø.ø.1", dark).size() == 1,
               "Require two visibly dotted zeroes at the localhost field before overriding an OCR guess");
+        check(field_from_pixels(L"127.9.9.1:80", L"127.ø.ø.1:80", dark).empty() &&
+              field_from_pixels(L"127.0.0.180", L"127.ø.ø.1:80", dark).empty() &&
+              field_from_pixels(L"8.9.9.8", L"ø.ø.ø.ø", dark).empty() &&
+              field_from_pixels(L"9.9.9.9:8080", L"ø.ø.ø.ø:8080", dark).empty(),
+              "Verify dotted zeros and the printed port separator on loopback and wildcard fields");
+        check(field_from_pixels(L"127.0.0.180", L"127.ø.ø.180", dark).size() == 1 &&
+              field_from_pixels(L"127.0.0.180", L"127.ø.ø.1Ⅸ0", dark).size() == 1 &&
+              field_from_pixels(L"127.8.8.1:80", L"127.ø.ø.1Ⅸ0", dark).size() == 1 &&
+              field_from_pixels(L"127.8.8.1:80", L"127.8.8.1:80", dark).size() == 1 &&
+              field_from_pixels(L"127.9.9.1:80", L"127.ø.ø.1.80", dark).size() == 1 &&
+              field_from_pixels(L"127.9.9.1:80", L"127.ø.ø.1:80", dark, false, false, {}, true).size() == 1 &&
+              field_from_pixels(L"8.9.9.8:80", L"8.ø.ø.8:80", dark).size() == 1,
+              "Preserve nearby nonlocal addresses with similar digits, cropped glyphs and ambiguous separators");
         const auto restored = field_from_pixels(L"10 . 23 . 30142", L"10.23.30.142", dark);
         check(restored.size() == 1 && restored[0].contains({73, 44}) && restored[0].contains({177, 60}),
               "Verify a lost address separator against the original light or dark image");
@@ -401,6 +480,11 @@ void sensitive_regions() {
     int raster_area = 0;
     for (const auto& tile : dense) raster_area += tile.raster.x * tile.raster.y;
     check(dense.size() <= 8 && raster_area <= 4 * 1024 * 1024, "Cap all close-ups together");
+    auto late = candidates;
+    for (size_t i = 0; i < 8; ++i) late[i].text = L"192.0.2.12";
+    const auto remaining = redaction_field_tiles(late, form.bounds(), 2600, pixels);
+    check(!remaining.empty() && remaining.front().sample.contains({62, 38 + 8 * 58}) && remaining.size() <= 8,
+          "Fully recognized initial rows must leave room for unresolved fields farther down the form");
     std::stop_source stopped;
     stopped.request_stop();
     check(redaction_field_tiles(candidates, form.bounds(), 2600, pixels, stopped.get_token()).empty(),
