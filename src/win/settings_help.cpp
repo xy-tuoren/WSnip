@@ -37,7 +37,14 @@ void Settings::show_selection_help(bool clicked) {
     if (!GetWindowRect(hwnd_, &frame)) return;
     const auto horizontal = intersect(work, rect(frame));
     const auto limit = horizontal.width() > units(200) ? horizontal : work;
-    const int text_limit = std::min(units(460), limit.width() - 2 * (shadow + pad_x + gap));
+    // The switch spans the row. Place the bubble in the free space before
+    // its track so both the heading and the shortcut above stay usable.
+    RECT row{};
+    const int beside = static_cast<int>(anchor.right);
+    const int available = GetWindowRect(GetDlgItem(hwnd_, SelectionBubbleId), &row)
+        ? std::min(limit.right, static_cast<int>(row.right) - units(40)) - beside - 2 * (shadow + pad_x) : 0;
+    const bool inline_help = beside >= limit.left && available >= units(96);
+    const int text_limit = std::min(units(460), inline_help ? available : limit.width() - 2 * (shadow + pad_x + gap));
     if (text_limit <= 0) return;
     const auto layout = graphics_.layout(header_.selection_help, 12.5f * scale, false,
                                          static_cast<float>(text_limit), static_cast<float>(work.height()));
@@ -48,10 +55,12 @@ void Settings::show_selection_help(bool clicked) {
     const int width = static_cast<int>(std::ceil(metrics.width)) + 2 * (shadow + pad_x);
     const int height = static_cast<int>(std::ceil(metrics.height)) + 2 * (shadow + pad_y);
     if (height > work.height() || width > limit.width()) return;
-    const int left = std::clamp(center.x - width / 2, limit.left, limit.right - width);
+    const int left = std::clamp(inline_help ? beside : center.x - width / 2, limit.left, limit.right - width);
     const int above = static_cast<int>(anchor.top) - height - gap + shadow;
     const int below = static_cast<int>(anchor.bottom) + gap - shadow;
-    const int top = std::clamp(above >= work.top ? above : below, work.top, work.bottom - height);
+    const int aligned = center.y - std::min(height / 2, units(20) + shadow);
+    const int preferred = inline_help ? aligned : (above >= work.top ? above : below);
+    const int top = std::clamp(preferred, work.top, work.bottom - height);
 
     BgraDib dib;
     if (!dib.resize({width, height})) return;

@@ -688,6 +688,12 @@ void settings_header_tests(bool chinese) {
     prefs.selection_actions = actions;
     settings.refresh_selection_bubble();
     check(span() == expanded && shown(button(SelectionSearchId)), "Restore Search without layout drift");
+    // The DPI checks position the form off screen. Return it to the work
+    // area before testing the owned popup's screen coordinates.
+    RECT work{};
+    check(SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0) &&
+          SetWindowPos(window, nullptr, work.left, work.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER),
+          "Position the help fixture on the test display");
     SetFocus(help);
     const auto tip = [&] {
         for (auto popup = GetWindow(window, GW_HWNDFIRST); popup; popup = GetWindow(popup, GW_HWNDNEXT)) {
@@ -705,6 +711,12 @@ void settings_header_tests(bool chinese) {
     click(SelectionHelpId);
     SendMessageW(help, WM_MOUSELEAVE, 0, 0);
     check(tip() && GetFocus() == help && IsWindowEnabled(window), "Clicked guidance stays visible and non-modal");
+    const auto guidance = client_bounds(tip(), window);
+    const auto anchor = client_bounds(help, window);
+    const auto row = client_bounds(toggle, window);
+    check(guidance.left >= anchor.right && guidance.right <= row.right - 38 &&
+          guidance.top <= anchor.top && guidance.bottom >= anchor.bottom,
+          "Keep selection guidance between the help button and the switch, clear of the section header");
     click(SelectionHelpId);
     check(!tip(), "The second click dismisses the guidance");
     MSG enter{};

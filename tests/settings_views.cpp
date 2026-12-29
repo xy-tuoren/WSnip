@@ -137,6 +137,11 @@ void hosted_settings_views() {
                     settle(&settings);
                     const auto popup = FindWindowW(L"WSnip.SelectionHelp", nullptr);
                     check(popup && GetFocus() == help, "Help leaves focus in the settings window");
+                    RECT bubble{}, icon{}, row{};
+                    check(GetWindowRect(popup, &bubble) && GetWindowRect(help, &icon) && GetWindowRect(toggle, &row) &&
+                          bubble.left >= icon.right && bubble.right <= row.right - MulDiv(38, dpi, 96) &&
+                          bubble.top >= row.top - MulDiv(14, dpi, 96) && bubble.bottom >= icon.bottom,
+                          "Keep the shortcut and the selection switch clear of the help bubble at both widths");
                     save_view(window, prefix + L"help", popup);
                     click_settings_button(settings, toggle, true);
                     check(!IsWindow(popup) && !IsWindowVisible(help), "Close the help with its section");
