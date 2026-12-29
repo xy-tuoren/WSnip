@@ -975,7 +975,7 @@ void run_late_footer(HWND window, Article& article, Point corner, bool menus, Fo
                 undo_dismissal ? "restored" : closed ? "closed" : "dismissed", result.width(), result.height());
 }
 
-enum class EdgeGesture { Fresh, Continuous, Repeated, Interrupted };
+enum class EdgeGesture { Fresh, Continuous, Repeated, Paused, Interrupted };
 
 void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, bool early, bool split = false,
                        EdgeGesture gesture = EdgeGesture::Fresh) {
@@ -989,6 +989,9 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     if (split) {
         article.repeat_frame = early ? 1 : 3;
         article.repeat_ticks = early ? 6 : 1; // Cover a partial refresh lasting beyond the first edge check.
+    } else if (gesture == EdgeGesture::Paused) {
+        article.repeat_frame = 2;
+        article.repeat_ticks = 4;
     }
     article.custom_frame = [&](int pos) {
         auto current = page.frame(pos, pos >= page.first);
@@ -1024,7 +1027,14 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     user_wheel(false, WHEEL_DELTA);
     require(await([&] { return article.position > end; }, 800), "the source stretches past the last paragraph");
     if (gesture == EdgeGesture::Interrupted) interrupt_scroll_samples = false;
-    if (gesture == EdgeGesture::Repeated) {
+    if (gesture == EdgeGesture::Paused) {
+        // The first two frames advanced. Hold the second until the
+        // sampler could mistake a temporary peak for a stable edge.
+        require(await([&] { return article.rebound_frame == 2; }, 800), "reach the second stretch frame");
+        pump(150);
+        require(article.rebound_frame == 2, "deliver the extra wheel during the repaint pause");
+        user_wheel(false, WHEEL_DELTA);
+    } else if (gesture == EdgeGesture::Repeated) {
         // One more detent while the page is stretched must retain the
         // original edge. The intermediate peak is not another page.
         pump(120);
@@ -1050,6 +1060,7 @@ void run_whole_rebound(HWND window, Article& article, Point corner, bool menus, 
     require(exact, "no pull-past rows or duplicate menus in a whole-window export");
     const auto kind = split ? "split scan " : gesture == EdgeGesture::Continuous ? "continuous " :
                       gesture == EdgeGesture::Repeated ? "repeated " :
+                      gesture == EdgeGesture::Paused ? "paused " :
                       gesture == EdgeGesture::Interrupted ? "interrupted " : "";
     std::printf("Whole rebound %s%s %s: %d x %d, zero differing pixels\n", kind, menus ? "with directories" : "alone",
                 early ? "early export" : "settled", result.width(), result.height());
@@ -1907,6 +1918,7 @@ int main(int argc, char** argv) {
                 run_whole_rebound(window, article, {x, y}, menus, true, false, EdgeGesture::Continuous);
             run_whole_rebound(window, article, {x, y}, false, true, false, EdgeGesture::Repeated);
             run_whole_rebound(window, article, {x, y}, false, true, false, EdgeGesture::Interrupted);
+            run_whole_rebound(window, article, {x, y}, false, true, false, EdgeGesture::Paused);
         } else if (argc == 2 && std::string_view(argv[1]) == "--footer") {
             for (bool menus : {false, true})
                 for (auto action : {FooterAction::ScrollPast, FooterAction::Undo, FooterAction::Close})

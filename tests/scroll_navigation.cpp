@@ -548,8 +548,10 @@ void verify_long_rebound() {
         feed(0);
         for (int offset = 24; offset <= 120; offset += 24) feed(offset);
         insist(stitch.position() == 120 && stitch.begin_edge_push(ScrollEdge::End), "start a long touchpad gesture");
-        for (int y = 121; y <= 245; ++y)
+        for (int y = 121; y <= 245; ++y) {
             insist(feed(y) == ScrollStep::Extended && stitch.position() == y, "track the individual rebound pixels");
+            if (y % 30 == 0) insist(stitch.renew_edge_push(ScrollEdge::End), "repeat the detent without evicting undo");
+        }
         if (drop) {
             stitch.cancel_edge_push();
             int count = 0;
@@ -618,6 +620,42 @@ void verify_full_window_edges() {
             const int prior = settled == 451 ? 408 : 451;
             insist(stitch.undo() && same(stitch.finish(), orient(page.expected(prior, true))),
                    "undo skips every fully discarded stretch");
+        }
+        for (int peak : {520, 532, 544}) {
+            ScrollStitcher repeated(axis);
+            warm(repeated);
+            feed(repeated, 512);
+            insist(repeated.renew_edge_push(ScrollEdge::End), "rearm at the real page end");
+            for (int pos : {520, 532, 544}) {
+                feed(repeated, pos);
+                if (pos <= peak)
+                    insist(repeated.renew_edge_push(ScrollEdge::End), "another detent during a stalled stretch");
+            }
+            for (int pos : {538, 526, 516}) {
+                feed(repeated, pos);
+                insist(!repeated.edge_return_pending() && repeated.check_edge_push() == Check::Waiting,
+                       "an intermediate retreat must not invalidate the original page end");
+            }
+            feed(repeated, 512);
+            insist(repeated.edge_return_pending() && repeated.check_edge_push() == Check::Waiting &&
+                   repeated.check_edge_push() == Check::Reached && same(repeated.finish(), orient(page.expected(512, true))),
+                   "discard every pull-past row on the verified return after multiple detents");
+            insist(repeated.undo() && same(repeated.finish(), orient(page.expected(451, true))),
+                   "keep the last real undo step after a stretched page was rearmed");
+        }
+        for (bool fresh : {false, true}) {
+            ScrollStitcher reversal(axis);
+            warm(reversal);
+            feed(reversal, 512);
+            insist(fresh ? reversal.begin_edge_push(ScrollEdge::End) : reversal.renew_edge_push(ScrollEdge::End),
+                   "distinguish a new gesture from a repeated detent");
+            feed(reversal, 532);
+            feed(reversal, fresh ? 451 : 485);
+            insist(!reversal.edge_return_pending(), "only a known edge within the current gesture is a full return");
+            if (!fresh) insist(reversal.check_edge_push() == Check::Waiting, "allow a return to continue past a pause");
+            insist(reversal.check_edge_push() == Check::Stale && !reversal.reached_edge() &&
+                   same(reversal.finish(), orient(page.expected(532, true))),
+                   "never trim a normal reversal past the mark in a fresh gesture or between prior marks");
         }
         ScrollStitcher moving(axis);
         warm(moving);

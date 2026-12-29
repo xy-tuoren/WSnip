@@ -66,6 +66,7 @@ public:
     bool confirm_edge(EdgeMark mark);
     enum class EdgeCheck { Waiting, Reached, Stale };
     bool begin_edge_push(ScrollEdge edge);
+    bool renew_edge_push(ScrollEdge edge);
     std::optional<ScrollEdge> begin_visual_rebound();
     EdgeCheck check_edge_push();
     bool edge_return_pending() const;
@@ -306,6 +307,7 @@ private:
         std::vector<std::array<uint32_t, scroll_detail::bands>> rows{};
         Margins fixed{};
         bool visual{};
+        std::vector<int> prior_extents{};
     };
     std::optional<EdgePush> edge_push_;
     std::optional<ScrollEdge> initial_edge_;

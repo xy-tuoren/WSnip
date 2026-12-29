@@ -79,6 +79,27 @@ void ScrollStitcher::cancel_edge_push() {
     limit_undo();
 }
 
+bool ScrollStitcher::renew_edge_push(ScrollEdge edge) {
+    if (!whole_view_ || !edge_push_ || edge_push_->visual || edge_push_->start.edge != edge || !edge_mark(edge))
+        return begin_edge_push(edge);
+    // A second detent can arrive while the application holds a stretched
+    // frame. Remember only actual edge positions from this same burst,
+    // never additional screenshots, and keep the normal travel bound.
+    auto previous = std::move(edge_push_->prior_extents);
+    if (edge_push_->start.position == edge_push_->extent && position_ != edge_push_->extent)
+        previous.push_back(edge_push_->extent);
+    const auto allowance = edge_allowance();
+    std::erase_if(previous, [&](int pos) { return std::abs(pos - position_) > allowance; });
+    // Keep pre-gesture undo history until we accept or cancel this push.
+    edge_push_.reset();
+    if (!begin_edge_push(edge)) {
+        limit_undo();
+        return false;
+    }
+    edge_push_->prior_extents = std::move(previous);
+    return true;
+}
+
 bool ScrollStitcher::begin_edge_push(ScrollEdge edge) {
     cancel_edge_push();
     if (context_ && !has_scrolled_ && edge_aligned_ && context_->position == 0) {
@@ -127,8 +148,9 @@ bool ScrollStitcher::push_body_changed() const {
 bool ScrollStitcher::edge_return_pending() const {
     if (!edge_aligned_ || !edge_push_ || edge_push_->visual) return false;
     const auto& push = *edge_push_;
-    if (push.start.position != push.extent || position_ != push.extent || push.settled_revision == edge_revision_)
-        return false;
+    if (push.settled_revision == edge_revision_) return false;
+    if (std::ranges::find(push.prior_extents, position_) != push.prior_extents.end()) return true;
+    if (push.start.position != push.extent || position_ != push.extent) return false;
     return push.start.edge == ScrollEdge::Start ? span_.first < push.extent : span_.last > push.extent;
 }
 
@@ -144,12 +166,23 @@ ScrollStitcher::EdgeCheck ScrollStitcher::check_edge_push() {
     const int opposite = start ? span_.last : span_.first;
     const int allowance = edge_allowance();
     const bool began_at_edge = push.start.position == push.extent;
+    const bool past_mark = began_at_edge && retreat > growth;
+    const bool earlier = past_mark && std::ranges::find(push.prior_extents, position_) != push.prior_extents.end();
+    // While the viewport is moving back past a provisional mark, one
+    // observation between marks cannot establish a new end or a reversal.
+    if (past_mark && !earlier && retreat <= allowance && opposite == push.opposite_extent &&
+        push.settled_revision != edge_revision_ && std::ranges::any_of(push.prior_extents, [&](int prior) {
+            return start ? position_ < prior : position_ > prior;
+        })) {
+        push.settled_revision = edge_revision_;
+        return EdgeCheck::Waiting;
+    }
     // A real reversal can pass the pre-gesture edge. Trimming there
     // would discard article rows confirmed before this input began.
     if (!allowance || opposite != push.opposite_extent || travel > allowance || retreat > allowance ||
-        (growth && retreat > growth) ||
+        (growth && retreat > growth && !earlier) ||
         (start ? reached_start_ : reached_end_).confirmed ||
-        (began_at_edge && !growth && edge_revision_ != push.start.revision)) {
+        (began_at_edge && !growth && !earlier && edge_revision_ != push.start.revision)) {
         cancel_edge_push();
         return EdgeCheck::Stale;
     }

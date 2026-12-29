@@ -243,7 +243,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 // the original mark for ticks within a single inertial push.
                 const bool still = Clock::now() - changed_at >= std::chrono::milliseconds(edge_quiet_ms);
                 if (*push->after_movement >= edge_wheel_units && (!stitch.edge_push_pending() || still) &&
-                    stitch.edge_mark(push->edge) && stitch.begin_edge_push(push->edge)) {
+                    stitch.edge_mark(push->edge) && stitch.renew_edge_push(push->edge)) {
                     push->after_movement.reset();
                     push->next_check = wheel->last + edge_settle_ms;
                 }
@@ -445,7 +445,7 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             if (push_ready() || returned) {
                 const auto now = GetTickCount64();
                 if (push->after_movement.value_or(0) >= edge_wheel_units && now - push->last >= edge_quiet_ms &&
-                    stitch.edge_mark(push->edge) && stitch.begin_edge_push(push->edge))
+                    stitch.edge_mark(push->edge) && stitch.renew_edge_push(push->edge))
                     push->after_movement.reset();
                 const auto check = stitch.check_edge_push();
                 const bool continue_burst = check == ScrollStitcher::EdgeCheck::Stale && push->after_movement &&
