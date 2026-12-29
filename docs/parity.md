@@ -347,6 +347,7 @@ Windows 10 x64 交互桌面上，英文浅色截图和中文深色贴图编辑�
 
 - 自动单测与 CI 编译。测试分支 `1edb9f29` 的 [x64 和 Arm64 常规测试](https://github.com/xy-tuoren/WSnip/actions/runs/52480008484) 各通过 31 项，[离线翻译](https://github.com/xy-tuoren/WSnip/actions/runs/52480008615) 在两种架构均通过。常规测试中跳过的桌面用例另行统计。
 - 交互实测。[Windows 11 Arm64 前台](https://github.com/xy-tuoren/WSnip/actions/runs/52480010504) 通过 42/43 项，包括截图工具和便携版进程。整窗长截图在回弹过程中提前导出，多出 32 行。为此增加可独立运行十遍的整窗回弹检查，逐次保留失败状态和像素断言。
+- [原场景专项复测](https://github.com/xy-tuoren/WSnip/actions/runs/52484375960) 在 Arm64 上十轮共 40 次逐像素通过。最后两次滚轮事件间隔均超过 600 毫秒，尚未覆盖连续滚动。这次保留全部原场景，增加同一段滚动中再次下推并提前贴图的有、无侧栏两例。
 
 ## 便携版实测
 

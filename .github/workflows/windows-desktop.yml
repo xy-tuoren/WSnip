@@ -1,7 +1,12 @@
 name: Windows 11 ARM64 desktop
+run-name: Windows 11 desktop · ${{ inputs.test_x64 && 'x64 on Arm' || 'native ARM64' }} · ${{ inputs.repeat_edge && 'rebound x10' || 'full suite' }}
 on:
   workflow_dispatch:
     inputs:
+      test_x64:
+        description: Exercise the x64 application on Windows 11 on Arm
+        type: boolean
+        default: false
       repeat_edge:
         description: Run only the whole-window rebound regression ten times
         type: boolean
@@ -12,27 +17,30 @@ jobs:
   foreground:
     runs-on: windows-11-vs2026-arm
     timeout-minutes: 35
+    env:
+      WSNIP_ARCH: ${{ inputs.test_x64 && 'x64' || 'ARM64' }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Configure native ARM64 builds
+      - name: Configure Windows 11 desktop builds
         shell: pwsh
         run: |
           $os = Get-CimInstance Win32_OperatingSystem
           $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
           Write-Host "Windows $($os.Caption) build=$($os.BuildNumber) arch=$arch session=$((Get-Process -Id $PID).SessionId)"
           if ([int]$os.BuildNumber -lt 22000 -or $arch -ne 'Arm64') {
-            throw 'This verification requires native Windows 11 ARM64.'
+            throw 'This verification requires a Windows 11 ARM64 host.'
           }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -products '*' -version '[18,19)' -property installationPath
           if (-not $vs) { throw 'Visual Studio 2026 was not found' }
           $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
           Split-Path $cmake >> $env:GITHUB_PATH
-          & $cmake -S . -B build -G 'Visual Studio 18 2026' -A ARM64
+          Write-Host "Application architecture $env:WSNIP_ARCH"
+          & $cmake -S . -B build -G 'Visual Studio 18 2026' -A $env:WSNIP_ARCH
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure WSnip.' }
-          & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64
+          & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A $env:WSNIP_ARCH
           if ($LASTEXITCODE -ne 0) { throw 'Could not configure the foreground test launcher.' }
       - name: Build WSnip, tests, and the foreground launcher
         shell: pwsh
@@ -46,6 +54,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
           cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the foreground test launcher.' }
+          $machine = if ($env:WSNIP_ARCH -eq 'x64') { 0x8664 } else { 0xaa64 }
+          foreach ($exe in Get-ChildItem build/Release,desktop-build/Release -Filter *.exe) {
+            $bytes = [IO.File]::ReadAllBytes($exe.FullName)
+            $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+            if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne $machine) {
+              throw "Unexpected architecture for $($exe.Name)."
+            }
+          }
       - name: Execute the desktop tests with a clean input desktop
         shell: pwsh
         run: |
