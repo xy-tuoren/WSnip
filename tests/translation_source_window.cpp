@@ -1,4 +1,5 @@
 #include "language_picker_fixture.hpp"
+#include "hosted-desktop/synthetic_view.hpp"
 
 #include "win/screen.hpp"
 #include "win/language_picker.hpp"
@@ -153,6 +154,46 @@ LoopbackHttp::Exchange translation(std::wstring_view source, std::atomic<bool>* 
             write_all(client, body);
         }
     }, [expected](std::string_view request) { return request.find(expected) != request.npos; }};
+}
+
+void hosted_translation_views(HWND owner) {
+    check(desktop_test::hosted_view_desktop() && SetCursorPos(2, 2), "Require the hosted translation fixture desktop");
+    constexpr auto sentence = L"The library closes at six on Friday. You can return books at the side entrance.";
+    constexpr auto translated = L"图书馆本周五下午六点闭馆。你可以在侧门还书。";
+    for (const bool chinese : {true, false}) {
+        LoopbackHttp server(std::vector{translation(sentence, nullptr, translated)});
+        Preferences prefs;
+        prefs.language = chinese ? Language::Chinese : Language::English;
+        prefs.appearance = chinese ? Appearance::Dark : Appearance::Light;
+        prefs.surface_style = SurfaceStyle::Classic;
+        auto& service = prefs.translation_profiles.entries.front();
+        service.name = prefs.label(L"本地示例", L"Local sample");
+        service.connection = {true, server.origin() + L"/v1/chat/completions", L"fixture"};
+        TranslationHistory history;
+        TranslateWindow panel(owner, prefs, &history);
+        check(panel.open(nullptr, {140, 140}), "Open the text translation fixture");
+        const auto window = panel.window();
+        desktop_test::size_view(window, 840, 482);
+        const auto source = FindWindowExW(window, nullptr, L"EDIT", nullptr);
+        const auto result = GetNextDlgTabItem(window, named_button(window, prefs.label(L"朗读原文", L"Read source")), FALSE);
+        check(source && result && until(panel, [&] { return GetForegroundWindow() == window; }), "Focus text translation");
+        SetFocus(source);
+        edit(source, sentence);
+        check(GetFocus() == source && desktop_test::hosted_view_desktop(), "Send the shortcut only to our edit");
+        key(VK_RETURN, VK_CONTROL);
+        check(until(panel, [&] { return server.request_count() == 1 && text(result) == translated; }),
+              "Ctrl+Enter translates through the isolated sample server");
+        const std::wstring prefix = chinese ? L"zh-dark-" : L"en-light-";
+        for (bool narrow : {false, true}) {
+            if (narrow) desktop_test::size_view(window, 490, 565);
+            const auto after = GetTickCount64() + 250;
+            check(until(panel, [&] { return GetTickCount64() > after; }) && text(source) == sentence &&
+                  text(result) == translated && server.request_count() == 1,
+                  "Retain both texts at the new width without a second request");
+            desktop_test::save_view(window, prefix + (narrow ? L"compact-text" : L"regular-text"));
+        }
+        SendMessageW(window, WM_CLOSE, 0, 0);
+    }
 }
 
 void exercise(HWND owner, bool keyboard) {
@@ -586,7 +627,9 @@ void parallel_with_dictionary(HWND owner) {
 
 int main(int argc, char** argv) {
     const bool layout_only = argc == 2 && std::string_view(argv[1]) == "--layout-only";
-    const bool keyboard = !layout_only && argc > 1;
+    const bool views = argc == 2 && std::string_view(argv[1]) == "--hosted-views";
+    if (views && !desktop_test::hosted_view_desktop()) return 77;
+    const bool keyboard = !views && !layout_only && argc > 1;
     if (keyboard && !GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (FAILED(OleInitialize(nullptr))) return 1;
@@ -599,6 +642,11 @@ int main(int argc, char** argv) {
         check(set_result_window_pinned(ResultWindowKind::TextTranslation, true), "Keep the isolated test panel open");
         const auto owner = CreateWindowExW(0, L"STATIC", L"WSnip test", WS_OVERLAPPED, 0, 0, 10, 10, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         check(owner != nullptr, "Create the test owner");
+        if (views) {
+            hosted_translation_views(owner);
+            DestroyWindow(owner);
+            return 0;
+        }
         if (layout_only) {
             translation_window_layout_tests(owner);
             parallel_with_dictionary(owner);

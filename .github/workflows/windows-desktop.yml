@@ -56,7 +56,7 @@ jobs:
         run: |
           $targets = @()
           if ('${{ inputs.settings_views }}' -eq 'true') {
-            $targets = @('--target', 'WSnipSettingsTests', 'WSnipAnnotationEditorTests')
+            $targets = @('--target', 'WSnipSettingsTests', 'WSnipAnnotationEditorTests', 'WSnipTextFormatTests', 'WSnipOcrReviewTests')
           } elseif ('${{ inputs.repeat_edge }}' -eq 'true') {
             $targets = @('--target', 'WSnipScrollDesktopTests')
           }
@@ -88,7 +88,15 @@ jobs:
           $code = $LASTEXITCODE
           if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
           if ($code -ne 0) { throw 'Alignment guide inspection failed.' }
-          if (@(Get-ChildItem window-views -Filter *.png -File).Count -ne 33) { throw 'Incomplete set of window views' }
+          foreach ($target in @('WSnipTextFormatTests', 'WSnipOcrReviewTests')) {
+            Move-Item -LiteralPath foreground-tests.log -Destination "before-$target.log"
+            $probe = (Resolve-Path "build/Release/$target.exe").Path
+            & $launcher $probe --hosted-views
+            $code = $LASTEXITCODE
+            if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
+            if ($code -ne 0) { throw "The $target view check did not finish." }
+          }
+          if (@(Get-ChildItem window-views -Filter *.png -File).Count -ne 43) { throw 'Incomplete set of window views' }
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.settings_views }}
         with:

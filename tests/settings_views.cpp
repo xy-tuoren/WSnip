@@ -1,14 +1,11 @@
 // Images are separate, opt-in test artifacts. Never sample a user's desktop.
 #include "loopback_http.hpp"
-#include "hosted-desktop/environment.hpp"
-#include "win/image_io.hpp"
+#include "hosted-desktop/synthetic_view.hpp"
 #include "win/quick_tips.hpp"
-#include "win/screen.hpp"
 #include "win/settings.hpp"
 #include "win/settings_control_ids.hpp"
 #include "win/shelf_items.hpp"
 
-#include <dwmapi.h>
 #include <exception>
 
 using namespace wsnip;
@@ -16,42 +13,7 @@ using namespace wsnip::tests;
 using namespace wsnip::win;
 
 namespace {
-void save_view(HWND window, const std::wstring& file, HWND help = nullptr) {
-    DWORD pid{};
-    GetWindowThreadProcessId(window, &pid);
-    check(window && pid == GetCurrentProcessId() && IsWindowVisible(window), "Require our own visible fixture window");
-    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-    DwmFlush();
-    RECT bounds{};
-    check(GetClientRect(window, &bounds) != FALSE, "Measure the fixture client area");
-    MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&bounds), 2);
-    const auto box = rect(bounds);
-    const auto work = work_area({box.left, box.top});
-    check(!box.empty() && intersect(box, work) == box && box.width() <= 2200 && box.height() <= 1800,
-          "The entire fixture client must fit on screen");
-    const auto visible = [&] {
-        if (!desktop_test::hosted_view_desktop() || GetForegroundWindow() != window) return false;
-        if (help) {
-            RECT bubble{};
-            DWORD owner{};
-            GetWindowThreadProcessId(help, &owner);
-            if (owner != pid || GetWindow(help, GW_OWNER) != window || !IsWindowVisible(help) ||
-                !GetWindowRect(help, &bubble) || intersect(box, rect(bubble)) != rect(bubble) ||
-                WindowFromPoint({(bubble.left + bubble.right) / 2, (bubble.top + bubble.bottom) / 2}) != help)
-                return false;
-        }
-        for (const int x : {box.left + 10, (box.left + box.right) / 2, box.right - 11})
-            for (const int y : {box.top + 10, (box.top + box.bottom) / 2, box.bottom - 11}) {
-                const auto surface = GetAncestor(WindowFromPoint({x, y}), GA_ROOT);
-                if (surface != window && (!help || surface != help)) return false;
-            }
-        return true;
-    };
-    check(visible(), "The fixture must own the unobscured foreground");
-    const auto pixels = capture_screen(box);
-    check(visible() && !pixels.empty(), "Read the fixture client on the private desktop");
-    check(save_image(pixels, ImageFormat::PNG, L"window-views\\" + file + L".png"), "Save the fixture client");
-}
+using desktop_test::save_view;
 
 void settle(Settings* settings = nullptr) {
     const auto until = GetTickCount64() + 320;

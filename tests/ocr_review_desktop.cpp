@@ -1,4 +1,5 @@
 #include "loopback_http.hpp"
+#include "hosted-desktop/synthetic_view.hpp"
 
 #include "win/messages.hpp"
 #include "win/ocr_worker.hpp"
@@ -217,6 +218,50 @@ void verify_controls(OcrWindow& panel, bool chinese, int simulate_dpi = 0) {
     check(intersect(merge_box, bounds_of(toggle)).empty() && intersect(merge_box, bounds_of(source)).empty() &&
           intersect(merge_box, bounds_of(child(window, L"Static", chinese ? L"识字结果" : L"Source text"))).empty(),
           "Fit both localized header buttons and the source label without overlap");
+}
+
+void hosted_ocr_views(HWND owner, Point anchor) {
+    check(desktop_test::hosted_view_desktop() && SetCursorPos(2, 2), "Require the hosted review fixture desktop");
+    const auto image = wrapped_sample();
+    const auto recognized = std::async(std::launch::async, [&] { return recognize_text(image); }).get();
+    const auto original = join_ocr_lines(recognized.lines);
+    check(!original.empty(), "Recognize the synthetic review sample offline");
+    for (bool chinese : {true, false}) {
+        Preferences prefs;
+        prefs.language = chinese ? Language::Chinese : Language::English;
+        prefs.appearance = chinese ? Appearance::Dark : Appearance::Light;
+        prefs.surface_style = SurfaceStyle::Classic;
+        prefs.ocr_presentation = OcrPresentation::Review;
+        prefs.ocr_language = OcrLanguage::Profile;
+        LoopbackHttp server([](SOCKET) {}, [](std::string_view) { return true; });
+        auto& service = prefs.translation_profiles.entries.front();
+        service.name = prefs.label(L"本地示例", L"Local sample");
+        service.connection = {true, server.origin() + L"/v1/chat/completions", L"fixture"};
+        BriefNotice notice;
+        OcrTextFlow flow = OcrTextFlow::Lines;
+        OcrWindow panel(owner, prefs, notice, flow);
+        check(panel.open(image, anchor, false), "Open offline review");
+        const auto window = panel.window();
+        const auto editor = child(window, L"Edit");
+        desktop_test::size_view(window, 900, 530);
+        check(wait_for(panel, [&] { return caption(editor) == original && GetForegroundWindow() == window; }, 8000),
+              "Wait for live offline OCR before inspecting the window");
+        const std::wstring prefix = chinese ? L"zh-dark-" : L"en-light-";
+        desktop_test::save_view(window, prefix + L"regular-review");
+        constexpr auto translated = L"核对时，Windows 会保留选中的文本。";
+        ScreenshotTranslationReview cached{recognized, translated, service.connection.credential_scope, service.name, 1};
+        check(panel.open_translation(image, anchor, std::move(cached)) && panel.window() == window,
+              "Reuse the OCR review with a cached translation");
+        const auto result = child(window, L"Edit", nullptr, editor);
+        for (bool narrow : {false, true}) {
+            desktop_test::size_view(window, narrow ? 530 : 900, narrow ? 570 : 530);
+            const auto after = GetTickCount64() + 250;
+            check(wait_for(panel, [&] { return GetTickCount64() > after && caption(result) == translated; }) &&
+                  !server.request_count(), "Review the cached result without uploading the sample");
+            desktop_test::save_view(window, prefix + (narrow ? L"compact-review" : L"translated-review"));
+        }
+        SendMessageW(window, WM_CLOSE, 0, 0);
+    }
 }
 
 void review(HWND owner, Point anchor, bool chinese) {
@@ -1093,7 +1138,9 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 3) return run_ocr_worker(std::wstring(argv[1]) + L" " + argv[2]).value_or(2);
     enable_ocr_worker();
     const bool messages_only = argc == 2 && std::wstring_view(argv[1]) == L"--messages-only";
-    if (!messages_only && !GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
+    const bool views = argc == 2 && std::wstring_view(argv[1]) == L"--hosted-views";
+    if (views && !desktop_test::hosted_view_desktop()) return 77;
+    if (!messages_only && !views && !GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     if (!messages_only && !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
         std::fputs("The test manifest must enable per-monitor DPI awareness V2\n", stderr);
         return 1;
@@ -1115,6 +1162,11 @@ int wmain(int argc, wchar_t** argv) {
         check(owner != nullptr, "Create the test owner window");
         const auto anchor = handle_point(work_area(screen_cursor()), Handle::None);
         check(set_result_window_pinned(ResultWindowKind::Ocr, true), "Keep the test review open when copying");
+        if (views) {
+            hosted_ocr_views(owner, anchor);
+            DestroyWindow(owner);
+            return 0;
+        }
         if (!messages_only) {
             review(owner, anchor, false);
             review(owner, anchor, true);
