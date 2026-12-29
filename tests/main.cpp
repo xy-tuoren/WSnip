@@ -165,6 +165,127 @@ void sensitive_regions() {
         OcrLine{{20, 120, 119, 136}, L"192.0.2.88"},
     };
     check(sensitive_text_boxes(categorized, region).size() == categorized.size(), "All documented sensitive field types are recognized");
+    const std::array fragmented{
+        OcrLine{{18, 24, 412, 48}, L"host 192 . 0 , 2 。 17 public", {
+            {{18, 24, 70, 48}, L"host"}, {{85, 24, 138, 48}, L"192"}, {{139, 41, 145, 48}, L"."},
+            {{147, 24, 161, 48}, L"0"}, {{163, 41, 170, 48}, L","}, {{171, 24, 188, 48}, L"2"},
+            {{189, 41, 196, 48}, L"。"}, {{197, 24, 223, 48}, L"17"}, {{249, 24, 412, 48}, L"public"}}},
+        OcrLine{{20, 82, 436, 108}, L"4111 - 1111 — 1111 - 1111"},
+        OcrLine{{20, 142, 250, 166}, L"１９８ ． ５１ ． １００ ． ４２"},
+    };
+    const auto recovered = sensitive_text_boxes(fragmented, region);
+    check(recovered.size() == 3 && recovered[0].left > 70 && recovered[0].left <= 85 &&
+          recovered[0].right >= 223 && recovered[0].right < 249,
+          "Cover every split word of a numeric field without including neighboring labels");
+    const std::array spaced{
+        OcrLine{{90, 17, 291, 34}, L"dev 。 user 52 @ example 。 net"},
+        OcrLine{{90, 67, 234, 85}, L"19 2 . 1 68 . 2 0 . 24"},
+        OcrLine{{90, 107, 274, 131}, L"1 38 00 00 12 34"},
+        OcrLine{{90, 151, 274, 176}, L"127 . 0 . 0 . 1"},
+        OcrLine{{91, 152, 276, 174}, L"127 . 8 . 8 . 1"},
+        OcrLine{{363, 153, 518, 174}, L"127 . 8 . 8 . 1"},
+    };
+    const auto rejoined = sensitive_text_boxes(spaced, region);
+    check(rejoined.size() == 4 && rejoined[0].contains({90, 17}) && rejoined[1].contains({90, 67}) &&
+          rejoined[2].contains({90, 107}) && rejoined[3].left > 300,
+          "Recover fragmented fields without turning another reading of localhost into a mask");
+    const std::array columns{
+        OcrLine{{10, 24, 316, 45}, L"build 2 311 324 2211"},
+        OcrLine{{10, 72, 316, 93}, L"abc @ example"},
+        OcrLine{{10, 126, 316, 147}, L"192 168 2 4"},
+        OcrLine{{20, 178, 511, 202}, L"138 0000 0000", {
+            {{20, 178, 78, 202}, L"138"}, {{246, 178, 308, 202}, L"0000"}, {{449, 178, 511, 202}, L"0000"}}},
+    };
+    check(sensitive_text_boxes(columns, region).empty(),
+          "Do not join unrelated numeric columns, versions or incomplete email fragments");
+    const OcrLine inline_address{{20, 19, 294, 39}, L"via alice@example.org today", {
+        {{20, 19, 50, 39}, L"via"}, {{58, 19, 225, 39}, L"alice@example.org"},
+        {{233, 19, 294, 39}, L"today"}}};
+    const auto email_only = sensitive_text_boxes(std::span(&inline_address, 1), region);
+    check(email_only.size() == 1 && email_only[0].left > 50 && email_only[0].right < 233,
+          "Preserve adjacent words around an intact email address");
+    const std::array split_fields{
+        OcrLine{{42, 22, 427, 46}, L"sk 一 test - abcde 12345 fghij 6789"},
+        OcrLine{{42, 85, 247, 109}, L"186 。 0000 — 1234"},
+        OcrLine{{42, 145, 425, 168}, L"4111 1111 1111 1111", {
+            {{42, 145, 106, 168}, L"4111"}, {{125, 145, 189, 168}, L"1111"},
+            {{221, 145, 285, 168}, L"1111"}, {{320, 145, 384, 168}, L"1111"}}},
+    };
+    check(sensitive_text_boxes(split_fields, region).size() == split_fields.size(),
+          "Recover a segmented key, phone punctuation and four printed groups of card digits");
+    const OcrLine identity{{40, 45, 293, 67}, L"11010119900101123 X", {
+        {{40, 45, 273, 67}, L"11010119900101123"}, {{277, 45, 293, 67}, L"X"}}};
+    const auto identity_boxes = sensitive_text_boxes(std::span(&identity, 1), region);
+    check(identity_boxes.size() == 1 && identity_boxes[0].contains({292, 66}),
+          "Include a detached ID check character even if the numeric prefix matched another rule");
+    Image small_id(354, 82, 0xffffffffu);
+    for (int y = 34; y < 52; ++y) {
+        for (int i = 0; i < 18; ++i) std::fill_n(small_id.row(y) + 40 + i * 15, 11, 0xff101010u);
+        std::fill_n(small_id.row(y) + 325, 14, 0xff101010u);
+    }
+    const OcrLine dropped_end{{42, 34, 288, 51}, L"11010119900101123"};
+    const auto complete_id = sensitive_text_boxes(std::span(&dropped_end, 1), region, {},
+        {small_id.width(), small_id.height(), small_id.pixels().data()});
+    check(complete_id.size() == 1 && complete_id[0].contains({305, 51}) && complete_id[0].right <= 325,
+          "Cover a final glyph lost by OCR while keeping the next column intact");
+    const std::array public_numbers{
+        OcrLine{{20, 14, 300, 33}, L"127 . 0 . 0 . 1   0 。 0 。 0 。 0"},
+        OcrLine{{20, 47, 300, 68}, L"version 3.5.2   999 . 1 . 2 . 3"},
+        OcrLine{{20, 82, 300, 108}, L"1, 2, 3, 4    2026 - 12 - 29"},
+        OcrLine{{20, 143, 300, 165}, L"12345 . 12 . 25 . 19 . 11"},
+    };
+    check(sensitive_text_boxes(public_numbers, region).empty(),
+          "Keep local addresses, comma lists, dates and invalid addresses out of the masks");
+    const auto number_from_pixels = [&](std::wstring text, std::wstring_view visible, bool dark) {
+        const uint32_t paper = dark ? 0xff101010 : 0xfffafafa;
+        const uint32_t color = dark ? 0xfffafafa : 0xff101010;
+        Image source(310, 98, paper);
+        int x = 73;
+        for (const auto c : visible) {
+            const bool dot = c == L'.';
+            for (int y = dot ? 58 : 44; y < 61; ++y)
+                std::fill_n(source.row(y) + x, dot ? 3 : 7, color);
+            x += dot ? 6 : 10;
+        }
+        const OcrLine line{{75, 46, x - 6, 63}, std::move(text)};
+        return sensitive_text_boxes(std::span(&line, 1), region, {},
+                                    {source.width(), source.height(), source.pixels().data()});
+    };
+    for (const auto dark : {true, false}) {
+        const auto restored = number_from_pixels(L"10 . 23 . 30142", L"10.23.30.142", dark);
+        check(restored.size() == 1 && restored[0].contains({73, 44}) && restored[0].contains({177, 60}),
+              "Verify a lost address separator against the original light or dark image");
+        check(number_from_pixels(L"10 . 23 . 30142", L"10.23.30142", dark).empty() &&
+              number_from_pixels(L"512 . 512 . 512512", L"512.512.512.512", dark).empty() &&
+              number_from_pixels(L"127 . 0 . 01", L"127.0.0.1", dark).empty(),
+              "Do not infer an address with missing dots, out-of-range groups or a loopback number");
+    }
+    const std::array neighbors{
+        OcrLine{{20, 18, 515, 50}, L"192.0.2.3, 198.51.100.6", {
+            {{20, 18, 206, 50}, L"192.0.2.3"}, {{258, 18, 515, 50}, L"198.51.100.6"}}},
+        OcrLine{{43, 106, 501, 138}, L"4111 · 1111 · 1111 · 1111"},
+        OcrLine{{43, 167, 501, 199}, L"4111 - 1111 ． 1111 - 1111"},
+    };
+    const auto guarded = sensitive_text_boxes(neighbors, region);
+    check(guarded.size() == 4 && guarded[0].right < guarded[1].left &&
+          guarded[2].top <= 98 && guarded[2].right >= 508,
+          "Separate adjacent addresses and cover large digit strokes beyond the Windows OCR boxes");
+    const auto plain = plan_ocr_tiles({725, 449}, 2600).front();
+    const auto detailed = redaction_detail_tile(plain, 2600);
+    check(detailed.raster == Point{1450, 898} && detailed.sample == plain.sample &&
+          detailed.owned == plain.owned && redaction_detail_tile(plain, 1100).raster == plain.raster,
+          "Keep the sharpened redaction pass in the original coordinates and within the engine limit");
+    const std::array numeric_rows{
+        OcrLine{{60, 76, 242, 94}, L"192 . 0 . 212"},
+        OcrLine{{61, 74, 241, 95}, L"192 . 0 . 2 . 12"},
+        OcrLine{{55, 164, 318, 182}, L"138 0000 1234"},
+        OcrLine{{55, 205, 318, 218}, L"ordinary text"},
+    };
+    const auto crops = redaction_field_tiles(numeric_rows, region, 2600);
+    check(crops.size() == 2 && intersect(crops[0].sample, region) == crops[0].sample &&
+          crops[1].sample.contains({60, 176}) && crops[0].raster.x > crops[0].sample.width() &&
+          redaction_field_tiles(numeric_rows, region, 300).empty(),
+          "Reread small numeric regions once without crossing the selection or the engine bounds");
     std::stop_source stopped;
     stopped.request_stop();
     check(sensitive_text_boxes(lines, region, stopped.get_token()).empty(), "Canceled analysis yields no masks");

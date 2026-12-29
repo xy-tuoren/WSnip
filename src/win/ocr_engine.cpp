@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <windows.globalization.h>
 
@@ -74,13 +75,22 @@ ComPtr<Result> read_result(Engine& engine, imaging::ISoftwareBitmap& bitmap, std
     return result;
 }
 
-int gray(uint32_t pixel) {
-    const auto b = pixel & 255u, g = (pixel >> 8) & 255u, r = (pixel >> 16) & 255u;
-    return static_cast<int>(std::min(255u, 255u - (pixel >> 24) + ((77 * r + 150 * g + 29 * b + 128) >> 8)));
+enum class Filter { Original, Sharpen, Enlarge };
+
+struct SamplePair {
+    int first, second;
+    double fraction;
+};
+
+SamplePair sample_pair(int i, int border, int origin, int size, int scaled) {
+    const auto position = (std::clamp(i - border, 0, scaled - 1) + 0.5) * size / scaled - 0.5;
+    const auto left = static_cast<int>(std::floor(position));
+    return {origin + std::max(0, left), origin + std::min(size - 1, left + 1), position - left};
 }
 
 bool fill_bitmap(imaging::ISoftwareBitmap& bitmap, Pixels input, const OcrTile& tile, std::stop_token stop,
-                 bool sharpen) {
+                 Filter filter) {
+    constexpr auto gray = Pixels::gray;
     ComPtr<imaging::IBitmapBuffer> buffer;
     ComPtr<foundation::IMemoryBuffer> memory;
     ComPtr<foundation::IMemoryBufferReference> reference;
@@ -96,6 +106,27 @@ bool fill_bitmap(imaging::ISoftwareBitmap& bitmap, Pixels input, const OcrTile& 
     const int height = tile.raster.y + 2 * tile.border;
     const auto end = static_cast<int64_t>(plane.StartIndex) + static_cast<int64_t>(plane.Stride) * (height - 1) + width;
     if (!base || plane.StartIndex < 0 || plane.Stride < width || end > capacity) return false;
+    // Use the same pixel centers for scaling and mapping the word boxes
+    // back. Nearest-neighbor steps can turn a tiny period into a comma.
+    if (filter == Filter::Enlarge) {
+        std::vector<SamplePair> samples(width);
+        for (int x = 0; x < width; ++x)
+            samples[x] = sample_pair(x, tile.border, tile.sample.left, tile.sample.width(), tile.raster.x);
+        for (int y = 0; y < height; ++y) {
+            if (stop.stop_requested()) return false;
+            const auto v = sample_pair(y, tile.border, tile.sample.top, tile.sample.height(), tile.raster.y);
+            const auto* a = input.row(v.first);
+            const auto* b = input.row(v.second);
+            auto* row = base + static_cast<size_t>(plane.StartIndex) + static_cast<size_t>(plane.Stride) * y;
+            for (int x = 0; x < width; ++x) {
+                const auto u = samples[x];
+                const auto top = std::lerp(double(gray(a[u.first])), double(gray(a[u.second])), u.fraction);
+                const auto bottom = std::lerp(double(gray(b[u.first])), double(gray(b[u.second])), u.fraction);
+                row[x] = static_cast<BYTE>(std::lerp(top, bottom, v.fraction));
+            }
+        }
+        return true;
+    }
     std::vector<int> columns(width);
     for (int x = 0; x < width; ++x) {
         columns[x] = tile.sample.left + static_cast<int>(std::clamp(x - tile.border, 0, tile.raster.x - 1) *
@@ -106,7 +137,7 @@ bool fill_bitmap(imaging::ISoftwareBitmap& bitmap, Pixels input, const OcrTile& 
         const auto sy = tile.sample.top + std::clamp(y - tile.border, 0, tile.raster.y - 1) * static_cast<int64_t>(tile.sample.height()) / tile.raster.y;
         const auto* source = input.row(static_cast<int>(sy));
         auto* row = base + static_cast<size_t>(plane.StartIndex) + static_cast<size_t>(plane.Stride) * y;
-        if (!sharpen) {
+        if (filter == Filter::Original) {
             for (int x = 0; x < width; ++x) row[x] = static_cast<BYTE>(gray(source[columns[x]]));
             continue;
         }
@@ -189,37 +220,42 @@ bool append_lines(Result& result, const OcrTile& tile, std::vector<OcrLine>& out
 }
 
 ComPtr<imaging::ISoftwareBitmap> tile_bitmap(imaging::ISoftwareBitmapFactory& factory, Pixels image,
-                                            const OcrTile& tile, std::stop_token stop, bool sharpen = false) {
+                                            const OcrTile& tile, std::stop_token stop, Filter filter = Filter::Original) {
     ComPtr<imaging::ISoftwareBitmap> bitmap;
     if (FAILED(factory.Create(imaging::BitmapPixelFormat_Gray8, tile.raster.x + 2 * tile.border,
                              tile.raster.y + 2 * tile.border, &bitmap)) ||
-        !bitmap || !fill_bitmap(*bitmap.Get(), image, tile, stop, sharpen)) return {};
+        !bitmap || !fill_bitmap(*bitmap.Get(), image, tile, stop, filter)) return {};
     return bitmap;
 }
 
-Rect ink_bounds(Pixels image, Rect box) {
-    const auto luma = [&](int x, int y) {
-        const auto pixel = image.row(y)[x];
-        return static_cast<int>((77 * ((pixel >> 16) & 255u) + 150 * ((pixel >> 8) & 255u) + 29 * (pixel & 255u)) >> 8);
-    };
-    const auto center = handle_point(box, Handle::None);
-    const int right = box.right - 1, bottom = box.bottom - 1;
-    std::array background{luma(box.left, box.top), luma(right, box.top), luma(box.left, bottom), luma(right, bottom),
-        luma(center.x, box.top), luma(center.x, bottom), luma(box.left, center.y), luma(right, center.y)};
-    std::ranges::sort(background);
-    const int base = background[background.size() / 2];
-    const int y_step = std::max(1, box.height() / 64), x_step = std::max(1, box.width() / 128);
-    int hits = 0;
-    Rect ink;
-    for (int y = box.top + 1; y < bottom; y += y_step) {
-        for (int x = box.left + 1; x < right; x += x_step) {
-            if (std::abs(luma(x, y) - base) <= 48) continue;
-            ink = unite(ink, {x, y, x + x_step, y + y_step});
-            ++hits;
+void recover_fields(std::vector<OcrLine>& lines, Engine& engine, imaging::ISoftwareBitmapFactory& factory,
+                     Pixels image, Rect region, int limit, std::stop_token stop) {
+    const auto deadline = GetTickCount64() + 1200;
+    int remaining = 4 * 1024 * 1024;
+    for (auto crop : redaction_field_tiles(lines, region, limit)) {
+        if (stop.stop_requested() || GetTickCount64() >= deadline) break;
+        // Keep the retry bounded even for densely packed tables.
+        const auto ink = ocr_ink_bounds(image, crop.sample);
+        if (!ink.empty()) {
+            const auto scale = std::clamp(144 / ink.height(), 2, 6);
+            const Point size{ink.width() * scale, ink.height() * scale};
+            if (std::max(size.x, size.y) + 2 * crop.border <= std::min(4096, limit) &&
+                size.x * size.y <= 512 * 1024) {
+                crop.sample = crop.owned = ink;
+                crop.raster = size;
+            }
         }
+        if (crop.raster.x * crop.raster.y > remaining) continue;
+        remaining -= crop.raster.x * crop.raster.y;
+        const auto bitmap = tile_bitmap(factory, image, crop, stop, Filter::Enlarge);
+        const auto now = GetTickCount64();
+        if (now >= deadline) break;
+        if (!bitmap) continue;
+        const auto result = read_result(engine, *bitmap.Get(), stop, static_cast<DWORD>(deadline - now));
+        const auto previous = lines.size();
+        if (!result || !append_lines(*result.Get(), crop, lines, stop) || lines.size() > 4096)
+            lines.resize(previous);
     }
-    if (hits < 5 || ink.height() <= y_step) return {};
-    return intersect(ink.inflated(std::max(4, ink.height() / 3)), box);
 }
 
 void recover_table_cells(OcrTable& table, Engine& engine, imaging::ISoftwareBitmapFactory& factory,
@@ -230,7 +266,7 @@ void recover_table_cells(OcrTable& table, Engine& engine, imaging::ISoftwareBitm
         if (stop.stop_requested() || now >= deadline) break;
         const auto search = intersect(gap.search_bounds, image.bounds());
         if (search.empty()) continue;
-        const auto crop = ink_bounds(image, search);
+        const auto crop = ocr_ink_bounds(image, search);
         if (crop.empty()) continue;
         const auto tiles = plan_ocr_tiles({crop.width(), crop.height()}, engine_limit);
         if (tiles.size() != 1) continue;
@@ -281,15 +317,20 @@ OcrResult recognize_region(Pixels image, Rect region, std::stop_token stop, std:
         for (int pass = 0; pass < (sensitive ? 2 : 1); ++pass) {
             if (stop.stop_requested()) return {OcrStatus::Canceled};
             const auto checkpoint = output.lines.size();
-            const auto bitmap = tile_bitmap(*factory.Get(), image, tile, stop, pass == 1);
+            const auto sample = pass == 1 ? redaction_detail_tile(tile, limit) : tile;
+            const auto filter = !pass ? Filter::Original :
+                (sample.raster.x > sample.sample.width() ? Filter::Enlarge : Filter::Sharpen);
+            const auto bitmap = tile_bitmap(*factory.Get(), image, sample, stop, filter);
             const auto result = bitmap ? read_result(*engine.Get(), *bitmap.Get(), stop) : ComPtr<Result>{};
-            if (result && append_lines(*result.Get(), tile, output.lines, stop)) found = true;
+            if (result && append_lines(*result.Get(), sample, output.lines, stop)) found = true;
             else output.lines.resize(checkpoint);
         }
         if (!found) return {stop.stop_requested() ? OcrStatus::Canceled : OcrStatus::Failed};
         if (sensitive && output.lines.size() > 4096) return {OcrStatus::InputTooLarge};
     }
-    if (!sensitive && table) {
+    if (sensitive) {
+        recover_fields(output.lines, *engine.Get(), *factory.Get(), image, region, limit, stop);
+    } else if (table) {
         output.table = extract_ocr_table(output.lines);
         if (output.table && !output.table->gaps.empty())
             recover_table_cells(*output.table, *engine.Get(), *factory.Get(), image, limit, stop);
@@ -305,7 +346,8 @@ Response ocr_worker_detail::recognize_in_process(Pixels image, Rect area, Operat
     auto result = recognize_region(image, area, stop, language, sensitive, operation == Operation::Text);
     if (!sensitive) return {std::move(result), {}};
     if (result.status != OcrStatus::Complete) return {{result.status}, {}};
-    auto boxes = sensitive_text_boxes(result.lines, intersect(area, image.bounds()), stop);
+    const auto selection = intersect(area, image.bounds());
+    auto boxes = sensitive_text_boxes(result.lines, selection, stop, image);
     if (stop.stop_requested()) return {{OcrStatus::Canceled}, {}};
     return {{OcrStatus::Complete}, std::move(boxes)};
 }

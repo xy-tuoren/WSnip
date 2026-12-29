@@ -39,6 +39,33 @@ std::vector<OcrTile> plan_ocr_tiles(Point image, int engine_limit) {
     return tiles;
 }
 
+Rect ocr_ink_bounds(OcrPixels image, Rect box) {
+    box = intersect(box, image.bounds());
+    if (!image.data || box.empty()) return {};
+    const auto luma = [&](int x, int y) {
+        const auto pixel = image.row(y)[x];
+        return static_cast<int>((77 * ((pixel >> 16) & 255u) + 150 * ((pixel >> 8) & 255u) + 29 * (pixel & 255u)) >> 8);
+    };
+    const auto center = handle_point(box, Handle::None);
+    const int right = box.right - 1, bottom = box.bottom - 1;
+    std::array background{luma(box.left, box.top), luma(right, box.top), luma(box.left, bottom), luma(right, bottom),
+        luma(center.x, box.top), luma(center.x, bottom), luma(box.left, center.y), luma(right, center.y)};
+    std::ranges::sort(background);
+    const int base = background[background.size() / 2];
+    const int y_step = std::max(1, box.height() / 64), x_step = std::max(1, box.width() / 128);
+    int hits = 0;
+    Rect ink;
+    for (int y = box.top + 1; y < bottom; y += y_step) {
+        for (int x = box.left + 1; x < right; x += x_step) {
+            if (std::abs(luma(x, y) - base) <= 48) continue;
+            ink = unite(ink, {x, y, x + x_step, y + y_step});
+            ++hits;
+        }
+    }
+    if (hits < 5 || ink.height() <= y_step) return {};
+    return intersect(ink.inflated(std::max(4, ink.height() / 3)), box);
+}
+
 Rect ocr_preview_region(Point image, Point viewport, Point center) {
     if (image.x <= 0 || image.y <= 0 || viewport.x <= 0 || viewport.y <= 0) return {};
     const auto visible = [](int length, int cross, int view_length, int view_cross) {

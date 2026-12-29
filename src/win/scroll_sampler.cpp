@@ -8,9 +8,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <utility>
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-#include <cstdio>
-#endif
 
 namespace wsnip::win {
 namespace {
@@ -218,20 +215,11 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         stitch.cancel_edge_push();
     };
     const auto qualifying_push = [&] { return push && (push->visual || push->units >= edge_wheel_units); };
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-    const auto started = GetTickCount64();
-    const auto trace = [&](const char* event) {
-        std::printf("Edge +%llu %s, step=%d pending=%d qualified=%d movement=%d mark=%d failures=%d finishing=%d\n",
-                    GetTickCount64() - started, event, static_cast<int>(step), stitch.edge_push_pending(),
-                    qualifying_push(), push && push->after_movement, !!stitch.edge_mark(ScrollEdge::End), failures, finishing);
-    };
-#endif
     const auto note_wheel = [&](std::optional<WheelBurst> wheel) {
         if (!wheel) return;
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-        trace("wheel");
-#endif
-        if (wait_for_scroll || failures) { cancel_push(); return; }
+        // A dropped readback does not invalidate the last aligned viewport.
+        // A retry must succeed before this push can ever confirm an edge.
+        if (wait_for_scroll || failures >= 3) { cancel_push(); return; }
         if (!push || push->visual || push->edge != wheel->edge || wheel->restarted || wheel->first - push->last >= edge_burst_ms) {
             if (stitch.begin_edge_push(wheel->edge)) {
                 push = EdgePush{wheel->edge, wheel->last + edge_settle_ms, wheel->last, wheel->units};
@@ -246,12 +234,21 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 if (crossed) push->next_check = wheel->last + edge_settle_ms;
             };
             accumulate(push->units);
-            if (push->after_movement) accumulate(*push->after_movement);
+            if (push->after_movement) {
+                accumulate(*push->after_movement);
+                // The previous mark may belong to the start of a long scroll,
+                // or already be stale. Save the new edge BEFORE the first
+                // stretched frame can overwrite the movement counter. Keep
+                // the original mark for ticks within a single inertial push.
+                const bool still = Clock::now() - changed_at >= std::chrono::milliseconds(edge_quiet_ms);
+                if (*push->after_movement >= edge_wheel_units && (!stitch.edge_push_pending() || still) &&
+                    stitch.edge_mark(push->edge) && stitch.begin_edge_push(push->edge)) {
+                    push->after_movement.reset();
+                    push->next_check = wheel->last + edge_settle_ms;
+                }
+            }
             push->last = wheel->last;
         }
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-        trace("armed");
-#endif
     };
     for (;;) {
         bool undo = false, resumed = false;
@@ -314,9 +311,6 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
             next_preview = Clock::now();
         }
         if (change || resized || undo) {
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-            trace("reset");
-#endif
             pending_repaint.reset();
             cancel_push();
             auto_request.reset();
@@ -335,7 +329,8 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         const auto retry = std::exchange(pending_repaint, std::nullopt);
         const bool recheck = resumed || retry || (active_at_start && !was_active && step == ScrollStep::LostOverlap);
         was_active = active_at_start;
-        const bool force = recheck || resized || !has_frame || verify_export_edge || (wait_for_scroll && undo_frame.empty());
+        const bool force = recheck || resized || !has_frame || verify_export_edge || (failures && qualifying_push()) ||
+                           (wait_for_scroll && undo_frame.empty());
         FrameReadback request;
         if (!force && !wait_for_scroll && !failures && !push && !auto_request && !awaiting_confirmation) {
             const auto reference = stitch.capture_reference(selected);
@@ -396,10 +391,6 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                 }
             }
             const auto observed = wait_for_scroll ? std::nullopt : stitch.observe_capture(std::move(frame), selected, active, alignment);
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-            if (previous_position != stitch.position() || (push && !stitch.edge_push_pending()))
-                trace(stitch.position() > previous_position ? "extend" : stitch.position() < previous_position ? "return" : "still");
-#endif
             if (observed) {
                 auto sampled = *observed;
                 // Some context matches report a stationary, verified viewport after an ambiguous frame.
@@ -453,10 +444,6 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
                     stitch.edge_mark(push->edge) && stitch.begin_edge_push(push->edge))
                     push->after_movement.reset();
                 const auto check = stitch.check_edge_push();
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-                trace(check == ScrollStitcher::EdgeCheck::Stale ? "stale" :
-                      check == ScrollStitcher::EdgeCheck::Waiting ? "wait" : "confirmed");
-#endif
                 const bool continue_burst = check == ScrollStitcher::EdgeCheck::Stale && push->after_movement &&
                     now - push->last < edge_burst_ms && stitch.edge_mark(push->edge);
                 if (check == ScrollStitcher::EdgeCheck::Waiting || continue_burst) {
@@ -474,9 +461,6 @@ void ScrollSampler::run(HWND recipient, Rect region, Spec spec) {
         preview_dirty |= stitch.reached_edge() != previously_reached || previous_size != stitch.output_size() ||
                          previous_fragments != stitch.fragment_revision();
         if (finishing && !qualifying_push()) {
-#ifdef WSNIP_TEST_SCROLL_EVENTS
-            trace("export");
-#endif
             ScrollUpdate result;
             result.finished = true;
             source.reset();

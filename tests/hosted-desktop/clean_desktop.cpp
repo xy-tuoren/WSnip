@@ -1,4 +1,5 @@
 #include <windows.h>
+#include "environment.hpp"
 
 #include <cstdio>
 #include <iterator>
@@ -59,9 +60,7 @@ int failure(const char* action) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
-    wchar_t hosted[16]{};
-    if (GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT", hosted, std::size(hosted)) != 13 ||
-        std::wstring_view(hosted) != L"github-hosted") return 3;
+    if (!desktop_test::hosted()) return 3;
     const auto station = object_name(GetProcessWindowStation());
     const auto thread_desktop = object_name(GetThreadDesktop(GetCurrentThreadId()));
     const Desktop original{OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS | DESKTOP_SWITCHDESKTOP)};

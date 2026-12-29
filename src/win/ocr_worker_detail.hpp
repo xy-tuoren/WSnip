@@ -8,14 +8,7 @@ namespace wsnip::win::ocr_worker_detail {
 
 enum class Operation : uint32_t { Text, Words, Sensitive };
 
-struct Pixels {
-    int width;
-    int height;
-    const uint32_t* data;
-
-    Rect bounds() const { return {0, 0, width, height}; }
-    const uint32_t* row(int y) const { return data + static_cast<size_t>(y) * width; }
-};
+using Pixels = OcrPixels;
 
 struct Response {
     OcrResult text;

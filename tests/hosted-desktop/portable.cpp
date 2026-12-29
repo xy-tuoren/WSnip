@@ -2,6 +2,7 @@
 // This test deliberately exercises clipboard interoperability across processes.
 #include <windows.h>
 #include <dwmapi.h>
+#include "environment.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -24,8 +25,7 @@ void check(bool ok, const char* error) {
 bool hosted_fixture() {
     wchar_t value[128]{};
     DWORD bytes{};
-    return GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT", value, static_cast<DWORD>(std::size(value))) == 13 &&
-           std::wstring_view(value) == L"github-hosted" &&
+    return desktop_test::hosted() &&
            GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, value, sizeof(value), &bytes) &&
            std::wstring_view(value).starts_with(L"WSnipTest-");
 }

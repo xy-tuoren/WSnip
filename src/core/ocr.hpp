@@ -27,6 +27,22 @@ struct OcrReviewDecision {
     bool review_result{};
 };
 
+// Non-owning view over tightly packed physical pixels, including mapped worker input.
+struct OcrPixels {
+    int width{};
+    int height{};
+    const uint32_t* data{};
+
+    Rect bounds() const { return {0, 0, width, height}; }
+    const uint32_t* row(int y) const { return data + static_cast<size_t>(y) * width; }
+    static int gray(uint32_t pixel) {
+        const auto b = pixel & 255u, g = (pixel >> 8) & 255u, r = (pixel >> 16) & 255u;
+        return static_cast<int>(std::min(255u, 255u - (pixel >> 24) + ((77 * r + 150 * g + 29 * b + 128) >> 8)));
+    }
+};
+
+Rect ocr_ink_bounds(OcrPixels image, Rect search);
+
 struct OcrTile {
     Rect sample;
     Rect owned;
