@@ -155,6 +155,8 @@ void drag_region(HWND overlay, LONG x, LONG y) {
     try {
         wait_for(captured, "The overlay did not take mouse capture");
         check(SetCursorPos(x + width, y + height), "Move to the end of the region");
+        POINT end{};
+        check(GetCursorPos(&end) && end.x == x + width && end.y == y + height, "Unexpected final cursor position");
     } catch (...) {
         button(MOUSEEVENTF_LEFTUP);
         throw;
@@ -199,13 +201,24 @@ bool clipboard_matches(DWORD previous, int expected_width = width, int expected_
         return false;
     struct Close { ~Close() { CloseClipboard(); } } close;
     const auto data = GetClipboardData(CF_DIBV5);
-    if (!data || GlobalSize(data) < sizeof(BITMAPV5HEADER) + static_cast<size_t>(expected_width) * expected_height * sizeof(DWORD))
-        return false;
+    if (!data || GlobalSize(data) < sizeof(BITMAPV5HEADER)) return false;
     const auto header = static_cast<const BITMAPV5HEADER*>(GlobalLock(data));
     if (!header) return false;
     struct Unlock { HGLOBAL memory; ~Unlock() { GlobalUnlock(memory); } } unlock{data};
+    // Diagnostics are limited to the fixture's size and failed checkpoints.
+    static DWORD last_report{};
+    const auto failed = [&](const char* reason) {
+        if (last_report != GetClipboardSequenceNumber()) {
+            last_report = GetClipboardSequenceNumber();
+            std::printf("Fixture check %s, expected %dx%d, measured %ldx%ld\n", reason, expected_width,
+                        expected_height, header->bV5Width, header->bV5Height);
+        }
+        return false;
+    };
     if (header->bV5Size != sizeof(*header) || header->bV5Width != expected_width || header->bV5Height != -expected_height ||
-        header->bV5BitCount != 32) return false;
+        header->bV5BitCount != 32) return failed("dimensions");
+    if (GlobalSize(data) < sizeof(BITMAPV5HEADER) + static_cast<size_t>(expected_width) * expected_height * sizeof(DWORD))
+        return failed("buffer");
     const auto pixels = reinterpret_cast<const DWORD*>(header + 1);
     for (const auto p : {POINT{46, 40}, POINT{552, 45}, POINT{282, 267}}) {
         if (offset.x + p.x < 0 || offset.x + p.x >= expected_width || offset.y + p.y < 0 || offset.y + p.y >= expected_height)
@@ -213,7 +226,7 @@ bool clipboard_matches(DWORD previous, int expected_width = width, int expected_
         const auto sample = pixels[static_cast<size_t>(offset.y + p.y) * expected_width + offset.x + p.x];
         if (std::abs(GetBValue(sample) - GetRValue(background)) > 3 ||
             std::abs(GetGValue(sample) - GetGValue(background)) > 3 ||
-            std::abs(GetRValue(sample) - GetBValue(background)) > 3) return false;
+            std::abs(GetRValue(sample) - GetBValue(background)) > 3) return failed("chart");
     }
     return true;
 }
@@ -335,6 +348,8 @@ void test(const wchar_t* file) {
     check(SetWindowPos(panel, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW),
           "Raise the test chart");
     DwmFlush();
+    std::printf("Source ready: %d %d %d\n", WindowFromPoint({x + 46, y + 40}) == panel,
+                WindowFromPoint({x + 552, y + 45}) == panel, WindowFromPoint({x + 282, y + 267}) == panel);
     key_press('A', true);
     const auto overlay = app.shown(selection);
     wait_for([&] { return GetForegroundWindow() == overlay; }, "Focus the shortcut capture");
@@ -342,6 +357,8 @@ void test(const wchar_t* file) {
     sequence = GetClipboardSequenceNumber();
     key_press(VK_RETURN);
     closed();
+    std::printf("Capture closed, changed=%d bitmap=%d\n", GetClipboardSequenceNumber() != sequence,
+                !!IsClipboardFormatAvailable(CF_DIBV5));
     wait_for([&] { return clipboard_matches(sequence); }, "Check the mouse drag dimensions and pixels");
 
     std::puts("Repeat with Ctrl+Alt+F and toggle the same clipboard pin twice.");

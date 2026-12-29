@@ -1,8 +1,12 @@
 name: Windows 11 ARM64 desktop
-run-name: Windows 11 desktop · ${{ inputs.evaluation_client && 'x64 evaluation guests' || inputs.test_x64 && 'x64 on Arm' || 'native ARM64' }} · ${{ inputs.repeat_edge && 'rebound x10' || 'full suite' }}
+run-name: Windows 11 desktop · ${{ inputs.portable_baseline && 'portable keyboard and mouse' || inputs.evaluation_client && 'x64 evaluation guests' || inputs.test_x64 && 'x64 on Arm' || 'native ARM64' }} · ${{ inputs.repeat_edge && 'rebound x10' || 'full suite' }}
 on:
   workflow_dispatch:
     inputs:
+      portable_baseline:
+        description: Check registered shortcuts against both c43f4137 portables
+        type: boolean
+        default: false
       evaluation_client:
         description: Install disposable x64 guests and accept the Windows 11 Enterprise Evaluation terms
         type: boolean
@@ -18,8 +22,57 @@ on:
 permissions:
   contents: read
 jobs:
+  portable:
+    if: ${{ inputs.portable_baseline }}
+    permissions:
+      actions: read
+      contents: read
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify existing WSnip test binaries from c43f4137
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $packages = @(
+            @('ARM64','18131249341','8df1f13681c44821344d53b4fae5feef7f2d87f8353464f804ba4bd4cffc4a5f'),
+            @('x64','18131458875','11110e6ec8490aaec2ed3205384892d3580f739714fc15eb19b5a09639433115')
+          )
+          foreach ($package in $packages) {
+            $arch, $id, $sum = $package
+            gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$arch.zip"
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash "$arch.zip").Hash -ne $sum) { throw 'Unexpected test artifact' }
+            Expand-Archive "$arch.zip" -DestinationPath $arch
+          }
+      - name: Build the input test and check both portables
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[18,19)' -property installationPath
+          $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+          & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A ARM64
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+          & $cmake --build desktop-build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          $launcher = (Resolve-Path 'desktop-build/Release/WSnipCleanDesktop.exe').Path
+          $probe = (Resolve-Path 'desktop-build/Release/WSnipPortableDesktopTests.exe').Path
+          $failed = 0
+          foreach ($arch in 'ARM64','x64','ARM64') {
+            $exe = (Resolve-Path "$arch/WSnip.exe").Path
+            Write-Host "::group::Portable $arch"
+            if (Test-Path foreground-tests.log) { Remove-Item foreground-tests.log }
+            & $launcher $probe $exe
+            if ($LASTEXITCODE -ne 0) { $failed++ }
+            Get-Content foreground-tests.log
+            Write-Host "::endgroup::"
+          }
+          if ($failed) { throw "Failed $failed launches" }
   foreground:
-    if: ${{ !inputs.evaluation_client }}
+    if: ${{ !inputs.evaluation_client && !inputs.portable_baseline }}
     runs-on: windows-11-vs2026-arm
     timeout-minutes: 35
     env:
@@ -52,7 +105,6 @@ jobs:
         run: |
           $targets = @()
           if ('${{ inputs.repeat_edge }}' -eq 'true') {
-            $env:CL = '/DWSNIP_TEST_SCROLL_EVENTS'
             $targets = @('--target', 'WSnipScrollDesktopTests')
           }
           cmake --build build --config Release --parallel @targets
@@ -79,8 +131,7 @@ jobs:
             foreach ($round in 1..10) {
               if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
               Write-Host "::group::Whole-window rebound $round"
-              $filter = if ($env:WSNIP_ARCH -eq 'x64') { '^WSnip(WholeEdge|MultipleGaps)DesktopTests$' } else { '^WSnipWholeEdgeDesktopTests$' }
-              & $launcher $ctest @common -R $filter --verbose
+              & $launcher $ctest @common -R '^WSnipWholeEdgeDesktopTests$' --verbose
               $code = $LASTEXITCODE
               if (Test-Path -LiteralPath foreground-tests.log) {
                 Get-Content -LiteralPath foreground-tests.log
