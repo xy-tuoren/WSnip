@@ -186,6 +186,17 @@ bool append_json_service_headers(json::IJsonValueStatics& factory, std::wstring_
     boolean more{};
     if (FAILED(iterator->get_HasCurrent(&more))) return false;
 
+    // Windows.Data.Json keeps only the last value for identical keys,
+    // even when one spelling uses a Unicode escape. In this flat object
+    // every value must be a string, so each unquoted colon names a field.
+    size_t fields = 0;
+    bool quoted = false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (quoted && text[i] == L'\\') ++i;
+        else if (text[i] == L'"') quoted = !quoted;
+        else if (!quoted && text[i] == L':') ++fields;
+    }
+
     constexpr std::array<std::wstring_view, 11> reserved{
         L"connection", L"content-length", L"expect", L"host", L"keep-alive", L"proxy-authorization",
         L"proxy-connection", L"te", L"trailer", L"transfer-encoding", L"upgrade"
@@ -210,6 +221,7 @@ bool append_json_service_headers(json::IJsonValueStatics& factory, std::wstring_
         names.push_back(std::move(header));
         if (FAILED(iterator->MoveNext(&more))) return false;
     }
+    if (fields != names.size()) return false;
     if (!default_content_type.empty() && std::ranges::find(names, L"content-type") == names.end())
         output.append(L"Content-Type: ").append(default_content_type).append(L"\r\n");
     if (!default_accept.empty() && std::ranges::find(names, L"accept") == names.end())

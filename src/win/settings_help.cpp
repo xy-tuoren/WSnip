@@ -2,10 +2,11 @@
 #include "win/screen.hpp"
 #include "win/settings_control_ids.hpp"
 
+#include <cmath>
+
 namespace wsnip::win {
 namespace {
 constexpr auto help_class = L"WSnip.SelectionHelp";
-constexpr UINT help_format = DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
 }
 
 bool Settings::hide_selection_help() {
@@ -30,22 +31,50 @@ void Settings::show_selection_help(bool clicked) {
     if (!GetWindowRect(button, &anchor)) return;
     const Point center{(anchor.left + anchor.right) / 2, (anchor.top + anchor.bottom) / 2};
     const auto work = work_area(center);
-    const int pad = units(12), gap = units(6);
-    const int width = std::min(units(324), work.width() - gap * 2);
-    if (width <= pad * 2) return;
-    RECT box{0, 0, width - pad * 2, 0};
-    const auto dc = GetDC(button);
-    if (!dc) return;
-    const auto saved = SelectObject(dc, font_);
-    const int text_height = DrawTextW(dc, header_.selection_help.c_str(), -1, &box, help_format | DT_CALCRECT);
-    SelectObject(dc, saved);
-    ReleaseDC(button, dc);
-    const int height = text_height + pad * 2;
-    if (!text_height || height > work.height()) return;
-    const int left = std::clamp(center.x - width / 2, work.left + gap, work.right - gap - width);
-    const int below = anchor.bottom + gap;
-    const int top = std::clamp(below + height <= work.bottom ? below : int(anchor.top) - height - gap,
-                               work.top, work.bottom - height);
+    const float scale = dpi_ / 96.0f;
+    const int pad_x = units(10), pad_y = units(6), shadow = units(8), gap = units(6);
+    RECT frame{};
+    if (!GetWindowRect(hwnd_, &frame)) return;
+    const auto horizontal = intersect(work, rect(frame));
+    const auto limit = horizontal.width() > units(200) ? horizontal : work;
+    const int text_limit = std::min(units(460), limit.width() - 2 * (shadow + pad_x + gap));
+    if (text_limit <= 0) return;
+    const auto layout = graphics_.layout(header_.selection_help, 12.5f * scale, false,
+                                         static_cast<float>(text_limit), static_cast<float>(work.height()));
+    if (!layout) return;
+    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    DWRITE_TEXT_METRICS metrics{};
+    if (FAILED(layout->GetMetrics(&metrics))) return;
+    const int width = static_cast<int>(std::ceil(metrics.width)) + 2 * (shadow + pad_x);
+    const int height = static_cast<int>(std::ceil(metrics.height)) + 2 * (shadow + pad_y);
+    if (height > work.height() || width > limit.width()) return;
+    const int left = std::clamp(center.x - width / 2, limit.left, limit.right - width);
+    const int above = static_cast<int>(anchor.top) - height - gap + shadow;
+    const int below = static_cast<int>(anchor.bottom) + gap - shadow;
+    const int top = std::clamp(above >= work.top ? above : below, work.top, work.bottom - height);
+
+    BgraDib dib;
+    if (!dib.resize({width, height})) return;
+    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+    ComPtr<ID2D1DCRenderTarget> target;
+    const RECT full{0, 0, width, height};
+    if (FAILED(graphics_.d2d->CreateDCRenderTarget(&props, &target)) || FAILED(target->BindDC(dib.dc(), &full))) return;
+    target->BeginDraw();
+    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    target->Clear(D2D1::ColorF(0, 0, 0, 0));
+    Painter pen(*target.Get(), graphics_);
+    const Rect card{shadow, shadow, width - shadow, height - shadow};
+    const float radius = 7.5f * scale;
+    if (!colors_.contrast) {
+        for (int i = 5; i > 0; --i)
+            pen.round(card.inflated(units(i)).offset(0, units(2)), radius + i * scale, color(0x0a000000));
+    }
+    pen.round(card, radius, colors_.contrast ? colors_.card_bg : color(0xf71a1f29));
+    pen.round_border(card, radius, colors_.contrast ? colors_.ink_primary : color(0x30ffffff), scale);
+    target->DrawTextLayout(D2D1::Point2F(float(shadow + pad_x), float(shadow + pad_y)), layout.Get(),
+                           pen.brush(colors_.contrast ? colors_.ink_primary : color(0xfff6f8fb)));
+    if (FAILED(target->EndDraw())) return;
 
     WNDCLASSW type{};
     type.hInstance = GetModuleHandleW(nullptr);
@@ -53,11 +82,17 @@ void Settings::show_selection_help(bool clicked) {
     type.lpfnWndProc = selection_help_message;
     type.lpszClassName = help_class;
     if (!RegisterClassW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
-    header_.help_window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, help_class,
+    header_.help_window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED, help_class,
         header_.selection_help.c_str(), WS_POPUP, left, top, width, height, hwnd_, nullptr, type.hInstance, this);
     if (!header_.help_window) return;
     header_.help_pinned = clicked;
-    apply_window_chrome(header_.help_window, prefs_.appearance, prefs_.surface_style, SurfaceRole::FloatingPanel, true);
+    POINT dest{left, top}, origin{};
+    SIZE size{width, height};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    if (!UpdateLayeredWindow(header_.help_window, nullptr, &dest, &size, dib.dc(), &origin, 0, &blend, ULW_ALPHA)) {
+        hide_selection_help();
+        return;
+    }
     ShowWindow(header_.help_window, SW_SHOWNOACTIVATE);
 }
 
@@ -76,28 +111,6 @@ LRESULT CALLBACK Settings::selection_help_message(HWND window, UINT msg, WPARAM 
         owner->header_.help_pinned = false;
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
         break;
-    case WM_ERASEBKGND: return 1;
-    case WM_PRINTCLIENT: case WM_PAINT: {
-        PAINTSTRUCT state{};
-        const auto dc = msg == WM_PAINT ? BeginPaint(window, &state) : reinterpret_cast<HDC>(wp);
-        const auto& theme = owner->colors_;
-        RECT area{};
-        GetClientRect(window, &area);
-        const auto saved = SaveDC(dc);
-        auto brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-        SetDCBrushColor(dc, theme.contrast ? GetSysColor(COLOR_WINDOW) : to_colorref(theme.card_bg));
-        FillRect(dc, &area, brush);
-        SetDCBrushColor(dc, theme.contrast ? GetSysColor(COLOR_WINDOWTEXT) : to_colorref(theme.border_strong));
-        FrameRect(dc, &area, brush);
-        SelectObject(dc, owner->font_);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, theme.contrast ? GetSysColor(COLOR_WINDOWTEXT) : to_colorref(theme.ink_primary));
-        InflateRect(&area, -owner->units(12), -owner->units(12));
-        DrawTextW(dc, owner->header_.selection_help.c_str(), -1, &area, help_format);
-        RestoreDC(dc, saved);
-        if (msg == WM_PAINT) EndPaint(window, &state);
-        return 0;
-    }
     }
     return DefWindowProcW(window, msg, wp, lp);
 }

@@ -66,8 +66,9 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
         : deeplx ? prefs.label(L"Bearer 令牌", L"Bearer token")
         : prefs.label(L"API 密钥", L"API key");
     SetDlgItemTextW(settings, TranslationKeyLabel, key_label);
-    SetDlgItemTextW(settings, ClearTranslationKey, webhook ? prefs.label(L"清除已存凭据", L"Clear saved")
-                                                         : prefs.label(L"清除已存密钥", L"Clear key"));
+    const bool model = translation_uses_model(protocol);
+    SetDlgItemTextW(settings, ClearTranslationKey, webhook || model ? prefs.label(L"清除已存凭据", L"Clear saved")
+                                                                  : prefs.label(L"清除已存密钥", L"Clear key"));
     const auto key_hint = translation_uses_model(protocol)
         ? prefs.label(L"接口无需密钥时可留空", L"Optional for keyless APIs")
         : prefs.label(L"留空保留该接口的凭据", L"Blank keeps key");
@@ -88,12 +89,14 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
     for (const auto id : {TranslationTmtRegionLabel, TranslationTmtRegion}) ShowWindow(GetDlgItem(settings, id), tencent ? SW_SHOWNA : SW_HIDE);
     for (const auto id : {TranslationAppIdLabel, TranslationAppId}) ShowWindow(GetDlgItem(settings, id), app_id ? SW_SHOWNA : SW_HIDE);
     ShowWindow(GetDlgItem(settings, OfflineSetupHint), offline ? SW_SHOWNA : SW_HIDE);
+    for (const auto id : {ModelHeadersLabel, ModelHeaders})
+        ShowWindow(GetDlgItem(settings, id), model ? SW_SHOWNA : SW_HIDE);
     for (const auto id : {WebhookBodyLabel, WebhookBody, WebhookPathLabel, WebhookPath, WebhookPrivacy})
         ShowWindow(GetDlgItem(settings, id), webhook ? SW_SHOWNA : SW_HIDE);
     ShowWindow(GetDlgItem(settings, TranslationPrivacy), webhook ? SW_HIDE : SW_SHOWNA);
     const auto privacy = offline ? prefs.label(L"翻译在本机完成。", L"Translation runs on this PC.")
-        : translation_uses_model(protocol) ? prefs.label(L"翻译会向服务提交原文。拉取模型只查询列表。",
-             L"Translation sends source text. Fetch models only requests the list.")
+        : model ? prefs.label(L"查询模型、翻译原文或图片时，请求头会发给此服务。",
+             L"This API gets headers with model queries, text and images.")
         : prefs.label(L"翻译时会将原文发送给选中的服务。", L"Translation sends source text to the selected service.");
     SetDlgItemTextW(settings, TranslationPrivacy, privacy);
     EnableWindow(GetDlgItem(settings, TranslationModel), translation_uses_model(protocol));
@@ -102,13 +105,15 @@ void set_protocol_fields(HWND settings, const Preferences& prefs, TranslationPro
 }
 
 void clear_key_edit(HWND settings) {
-    SetDlgItemTextW(settings, TranslationKey, L"");
-    SendDlgItemMessageW(settings, TranslationKey, EM_EMPTYUNDOBUFFER, 0, 0);
+    for (const auto id : {TranslationKey, ModelHeaders}) {
+        SetDlgItemTextW(settings, id, L"");
+        SendDlgItemMessageW(settings, id, EM_EMPTYUNDOBUFFER, 0, 0);
+    }
 }
 
-void read_key_edit(HWND settings, TranslationSecret& key) {
-    key.value.resize(translation_key_limit + 1);
-    key.value.resize(GetDlgItemTextW(settings, TranslationKey, key.value.data(), static_cast<int>(key.value.size())));
+bool has_credential_edits(HWND settings) {
+    return GetWindowTextLengthW(GetDlgItem(settings, TranslationKey)) ||
+           GetWindowTextLengthW(GetDlgItem(settings, ModelHeaders));
 }
 
 void populate_backup_choice(HWND combo, const Preferences& prefs) {
@@ -157,7 +162,7 @@ void Settings::read_webhook_fields(HWND settings, TranslationProfile& profile) {
     read(WebhookPath, profile.webhook_path, webhook_path_limit);
 }
 
-void Settings::build_translation_form(const NamedTranslationProfile& service, const wchar_t* key) {
+void Settings::build_translation_form(const NamedTranslationProfile& service, const wchar_t* key, const wchar_t* headers) {
     const auto& profiles = prefs_.translation_profiles;
     const bool saved_service = selected_service_ < profiles.entries.size();
     const auto& profile = service.connection;
@@ -284,13 +289,21 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
           {16, 288, 110, 316}, SS_CENTERIMAGE, TranslationKeyLabel);
     const auto key_edit = child(L"EDIT", key, {116, 288, -124, 316}, WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
         TranslationKey, WS_EX_CLIENTEDGE);
-    SendMessageW(key_edit, EM_SETLIMITTEXT, translation_key_limit, 0);
+    // Keep an overflow character so a long paste cannot turn into a
+    // truncated but otherwise valid credential.
+    SendMessageW(key_edit, EM_SETLIMITTEXT, translation_key_limit + 1, 0);
     button(ClearTranslationKey, L"清除已存密钥", L"Clear key", {-116, 288, -16, 316});
     EnableWindow(GetDlgItem(hwnd_, ClearTranslationKey), saved_service);
+    child(WC_STATICW, prefs_.label(L"请求头 JSON", L"JSON headers"), {16, 328, 114, 356}, SS_CENTERIMAGE, ModelHeadersLabel);
+    const auto extra = child(WC_EDITW, headers, {116, 328, -16, 356}, WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+                             ModelHeaders, WS_EX_CLIENTEDGE);
+    SendMessageW(extra, EM_SETLIMITTEXT, translation_key_limit + 1, 0);
+    SendMessageW(extra, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(
+        prefs_.label(L"留空保留，输入 {} 清除", L"Blank keeps headers, {} clears them")));
     child(L"STATIC", prefs_.label(L"支持简体中文、英语、日语和韩语。将离线组件解压到 WSnip 程序旁，再安装所需语言包。",
           L"Supports English, Simplified Chinese, Japanese, and Korean. Extract the component beside WSnip and install the language packs you need."),
           {16, 208, -16, 310}, SS_LEFT, OfflineSetupHint);
-    child(L"STATIC", L"", {16, 328, -16, 374}, SS_CENTERIMAGE, TranslationPrivacy);
+    child(L"STATIC", L"", {16, 362, -16, 391}, SS_CENTERIMAGE, TranslationPrivacy);
     child(L"STATIC", prefs_.label(L"响应路径", L"Response path"), {16, 328, 110, 356}, SS_CENTERIMAGE, WebhookPathLabel);
     const auto path = child(L"EDIT", profile.webhook_path.c_str(), {116, 328, -16, 356}, WS_TABSTOP | ES_AUTOHSCROLL,
         WebhookPath, WS_EX_CLIENTEDGE);
@@ -302,7 +315,7 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     set_protocol_fields(hwnd_, prefs_, profile.protocol);
     button(TestTranslation, L"测试连接", L"Test connection", {16, 467, 166, 497});
     button(SaveTranslation, L"保存服务", L"Save service", {-154, 467, -16, 497});
-    child(L"STATIC", L"", {16, 376, -16, 444}, SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX, TranslationStatus);
+    child(L"STATIC", L"", {16, 394, -16, 446}, SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX, TranslationStatus);
 
     column_ = Column::Services;
     label(L"备用翻译服务", L"Backup service", {14, 376, -12, 400});
@@ -344,8 +357,8 @@ void Settings::translation_command(int id) {
     if (id == SaveTranslation) {
         if (auto service = read_translation_form(false)) {
             TranslationSecret key;
-            read_key_edit(hwnd_, key);
-            save_translation_service(std::move(*service), key.value);
+            if (read_translation_credential(service->connection, key))
+                save_translation_service(std::move(*service), key.value);
         }
         return;
     }
@@ -453,12 +466,16 @@ void Settings::translation_command(int id) {
         pending_models_.reset();
         clear_key_edit(hwnd_);
         if (translation_uses_model(connection.protocol)) {
+            clear_cached_translation_models(connection.credential_scope);
+            draft_models_ = saved_models_ = {};
             // Refresh the list, subtitle and accessible names without
             // discarding model and endpoint edits.
             build(true);
             SetFocus(GetDlgItem(hwnd_, TranslationKey));
         } else refresh_translation_model_controls();
-        translation_status(L"已清除翻译密钥。", L"The saved translation key was cleared.");
+        if (translation_uses_model(connection.protocol))
+            translation_status(L"已清除保存的密钥和请求头。", L"Saved key and headers cleared.");
+        else translation_status(L"已清除翻译密钥。", L"The saved translation key was cleared.");
     } else translation_status(L"无法从凭据管理器清除密钥。", L"Couldn't clear the key from Credential Manager.");
 }
 
@@ -522,12 +539,32 @@ std::optional<NamedTranslationProfile> Settings::read_translation_form(bool enab
     return NamedTranslationProfile{title, std::move(connection)};
 }
 
-bool Settings::check_model_access(TranslationProfile& connection, std::wstring_view key, bool sample) {
-    if (!translation_uses_model(connection.protocol)) return true;
-    if (!key.empty() && !valid_translation_key(key)) {
+bool Settings::read_translation_credential(const TranslationProfile& connection, TranslationSecret& credential) {
+    const auto read = [&](int id, TranslationSecret& field) {
+        field.value.resize(translation_key_limit + 2);
+        field.value.resize(GetDlgItemTextW(hwnd_, id, field.value.data(), static_cast<int>(field.value.size())));
+    };
+    if (!translation_uses_model(connection.protocol)) {
+        read(TranslationKey, credential);
+        if (credential.value.size() <= translation_key_limit) return true;
+        translation_status(L"凭据过长，请核对后再试。", L"The credential is too long.");
+        return false;
+    }
+    TranslationSecret key, extra;
+    read(TranslationKey, key);
+    if (!valid_translation_key(key.value)) {
         translation_status(L"请核对 API 密钥。", L"Check the API key.");
         return false;
     }
+    read(ModelHeaders, extra);
+    if (compose_model_credential(connection, key.value, extra.value, credential)) return true;
+    translation_status(L"请核对已存凭据和请求头 JSON。键和值须为字符串，密钥和请求头合计最多 1199 个字符。",
+                       L"Check saved credentials and JSON headers. Use string values and up to 1199 characters with the key.");
+    return false;
+}
+
+bool Settings::check_model_access(TranslationProfile& connection, std::wstring_view key, bool sample) {
+    if (!translation_uses_model(connection.protocol)) return true;
     switch (model_access(connection, key)) {
     case ModelAccess::Ready:
         return true;
@@ -542,7 +579,7 @@ bool Settings::check_model_access(TranslationProfile& connection, std::wstring_v
         }
         // This copy belongs only to the pending fixed-text request. It is
         // stored only after a usable reply and a successful profile save.
-        connection.keyless_check = keyless_model_check(connection);
+        connection.keyless_check = keyless_model_check(connection, key);
         if (!connection.keyless_check.empty()) return true;
         break;
     case ModelAccess::CredentialsUnavailable: break;
@@ -553,7 +590,9 @@ bool Settings::check_model_access(TranslationProfile& connection, std::wstring_v
 
 void Settings::save_translation_service(NamedTranslationProfile service, std::wstring_view key, std::wstring test_summary) {
     const bool make_primary = !test_summary.empty();
-    if (!key.empty()) service.connection.keyless_check.clear();
+    if (!key.empty() && !service.connection.keyless_check.empty() &&
+        service.connection.keyless_check != keyless_model_check(service.connection, key))
+        service.connection.keyless_check.clear();
     if (service.connection.enabled && !check_model_access(service.connection, key)) return;
     auto profiles = prefs_.translation_profiles;
     const auto connection = service.connection;
@@ -584,7 +623,10 @@ void Settings::save_translation_service(NamedTranslationProfile service, std::ws
         return;
     }
     const bool had_draft_models = draft_models_.matches(connection) && !draft_models_.models.empty();
-    if (connection_changed) clear_cached_translation_models(connection.credential_scope);
+    if (connection_changed || (!key.empty() && previous_key.value != key)) {
+        clear_cached_translation_models(connection.credential_scope);
+        saved_models_ = {};
+    }
     const bool models_saved = !had_draft_models || store_cached_translation_models(connection, draft_models_.models);
     const auto focus = GetFocus();
     const auto focus_id = focus && GetParent(focus) == hwnd_ ? GetDlgCtrlID(focus) : 0;
@@ -624,6 +666,7 @@ TranslationProfile Settings::translation_form_connection() const {
 
 const std::vector<std::wstring>* Settings::translation_model_choices(const TranslationProfile& profile) const {
     if (draft_models_.matches(profile) && !draft_models_.models.empty()) return &draft_models_.models;
+    if (has_credential_edits(hwnd_)) return nullptr;
     if (saved_models_.matches(profile) && !saved_models_.models.empty()) return &saved_models_.models;
     return nullptr;
 }
@@ -637,7 +680,7 @@ void Settings::refresh_translation_model_controls() {
     const auto& profiles = prefs_.translation_profiles;
     const auto& saved = profiles.default_service().connection;
     const bool active = selected_service_ == profiles.primary && saved.enabled &&
-        (!supports_models || (same_model_endpoint(saved, profile) && saved.model == profile.model &&
+        (!supports_models || (!has_credential_edits(hwnd_) && same_model_endpoint(saved, profile) && saved.model == profile.model &&
                               model_access(profile) == ModelAccess::Ready));
     const auto title = pending_test_ ? prefs_.label(L"取消测试", L"Cancel test") : active
         ? prefs_.label(L"测试连接", L"Test connection") : prefs_.label(L"测试并启用", L"Test and enable");
@@ -665,7 +708,7 @@ void Settings::start_translation_test() {
     try {
         auto job = std::make_unique<PendingTranslationTest>();
         job->service = std::move(*service);
-        read_key_edit(hwnd_, job->key);
+        if (!read_translation_credential(job->service.connection, job->key)) return;
         if (!check_model_access(job->service.connection, job->key.value, true)) return;
         const auto generation = ++translation_test_generation_;
         job->worker = std::jthread([window = hwnd_, state = job.get(), generation](std::stop_token stop) {
@@ -718,7 +761,7 @@ void Settings::finish_translation_test(WPARAM generation) {
         const auto& tested = job->service.connection;
         if (translation_uses_model(tested.protocol)) {
             TranslationSecret key;
-            read_key_edit(hwnd_, key);
+            if (!read_translation_credential(current, key)) return;
             if (!same_model_endpoint(current, tested) || current.model != tested.model ||
                 !IsEqualGUID(current.credential_scope, tested.credential_scope) || key.value != job->key.value) {
                 translation_status(L"配置已更改，请重新测试。", L"Settings changed. Test again.");
@@ -779,7 +822,7 @@ void Settings::start_translation_model_fetch() {
     auto connection = translation_form_connection();
     if (!translation_uses_model(connection.protocol)) return;
     auto key = std::make_unique<TranslationSecret>();
-    read_key_edit(hwnd_, *key);
+    if (!read_translation_credential(connection, *key)) return;
     try {
         auto job = std::make_unique<PendingModels>();
         job->connection = std::move(connection);
@@ -821,7 +864,10 @@ void Settings::finish_translation_model_fetch() {
     bool cached = true;
     if (outcome.result.status == ServiceStatus::Complete) {
         const auto& services = prefs_.translation_profiles.entries;
-        if (selected_service_ < services.size() && same_model_endpoint(connection, services[selected_service_].connection)) {
+        // An unsaved header or key may select a different account on
+        // the same server. Its list stays in the draft until Save.
+        if (!has_credential_edits(hwnd_) && selected_service_ < services.size() &&
+            same_model_endpoint(connection, services[selected_service_].connection)) {
             cached = store_cached_translation_models(connection, outcome.models);
             if (draft_models_.matches(connection)) draft_models_ = {};
             saved_models_ = {std::move(connection), std::move(outcome.models)};
@@ -933,7 +979,7 @@ void Settings::pick_translation_model() {
 bool Settings::model_settings_command(int id, int notice) {
     if (selected_tab_ != 3 || closing_) return false;
     switch (id) {
-    case TranslationName: case TranslationEndpoint: case TranslationModel: case TranslationKey:
+    case TranslationName: case TranslationEndpoint: case TranslationModel: case TranslationKey: case ModelHeaders:
     case TranslationAppId: case TranslationRegion: case TranslationTmtRegion: case WebhookBody: case WebhookPath:
         if (notice == EN_CHANGE) cancel_translation_test();
         break;
@@ -946,12 +992,13 @@ bool Settings::model_settings_command(int id, int notice) {
     default: break;
     }
     if ((id == TranslationEndpoint || id == TranslationAppId) && notice == EN_CHANGE) {
-        if (GetWindowTextLengthW(GetDlgItem(hwnd_, TranslationKey))) clear_key_edit(hwnd_);
+        clear_key_edit(hwnd_);
         edit_translation_model_connection();
         if (id == TranslationEndpoint) refresh_provider_console_button();
         return true;
     }
-    if (id == TranslationKey && notice == EN_CHANGE && pending_models_) {
+    if ((id == TranslationKey || id == ModelHeaders) && notice == EN_CHANGE) {
+        draft_models_ = {};
         edit_translation_model_connection();
         return true;
     }

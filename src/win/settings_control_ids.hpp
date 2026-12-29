@@ -25,6 +25,7 @@ enum ControlId {
     FooterFolderId, CurrentShortcutPage, HotkeyStatusId, SelectionStatusId, ServiceSettingsId, DefaultTargetId,
     SelectionCompactId, SelectionPositionId, SelectionSearchId, FormDetailId, HeaderMinimizeId, HeaderMaximizeId, PageScrollbarId,
     ServiceTemplateFirst, ServiceTemplateLast = ServiceTemplateFirst + 5, CaptureToolId, CaliperShortcutLabel,
+    ModelHeadersLabel, ModelHeaders,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 

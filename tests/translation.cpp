@@ -873,6 +873,40 @@ void model_activation() {
                                 TranslationProtocol::Anthropic, TranslationProtocol::Gemini}) {
         TranslationProfile custom{true, L"https://relay.invalid:11434/api.openai.com/v1", L"model", protocol};
         check(SUCCEEDED(CoCreateGuid(&custom.credential_scope)), "Create an isolated model service");
+        const auto combined = [](std::wstring token, std::wstring_view json) {
+            token.push_back(L'\0');
+            return token.append(json);
+        };
+        const auto credential = combined(L"sample-key", LR"({"X-Project":"sample-header","X-Meta":"a:\"b:c\""})");
+        for (const auto request : {ModelRequest::ListModels, ModelRequest::Content}) {
+            TranslationSecret actual;
+            check(add_model_auth_headers(custom, credential, actual, request) &&
+                  actual.value.find(L"sample-key\r\n") != std::wstring::npos &&
+                  actual.value.find(L"x-project: sample-header\r\n") != std::wstring::npos &&
+                  actual.value.find(L"x-meta: a:\"b:c\"\r\n") != std::wstring::npos,
+                  "Combine a per-service header with the protocol key for model lists and content");
+        }
+        for (const auto json : {LR"({"X-Project":1})", LR"({"X-Test":"one\r\ntwo"})",
+                                LR"({"Host":"other.invalid"})", LR"({"X":"first","x":"second"})",
+                                LR"({"x":"first","x":"second"})", LR"({"x":"first","\u0078":"second"})",
+                                LR"({"Content-Type":"text/plain"})", LR"({"Authorization":"extra"})"}) {
+            TranslationSecret invalid;
+            check(!add_model_auth_headers(custom, combined(L"sample-key", json), invalid) && invalid.value.empty(),
+                  "Reject unsafe or conflicting model headers without leaving partial authentication");
+        }
+        TranslationSecret relay;
+        check(compose_model_credential(custom, {}, LR"({"X-Project":"a"})", relay) &&
+              model_access(custom, relay.value) == ModelAccess::NeedsTest,
+              "A custom field alone cannot activate a public relay");
+        auto approved = custom;
+        approved.keyless_check = keyless_model_check(custom, relay.value);
+        check(model_access(approved, relay.value) == ModelAccess::Ready &&
+              model_access(approved, combined({}, LR"({"X-Project":"b"})")) == ModelAccess::NeedsTest &&
+              model_access(approved) == ModelAccess::NeedsTest,
+              "A keyless check covers only the tested headers, including when they are removed");
+        TranslationSecret oversized;
+        check(!compose_model_credential(custom, L"fixture", std::wstring(translation_key_limit, L' '), oversized),
+              "Reject an oversized credential before storage");
         TranslationSecret headers;
         check(model_access(custom) == ModelAccess::NeedsTest && !add_model_auth_headers(custom, {}, headers) &&
               headers.value.empty(), "Refuse user content on a new keyless relay before building a request");
@@ -907,7 +941,8 @@ void model_activation() {
         }
         custom.endpoint = L"https://api.openai.com/v1";
         custom.keyless_check = keyless_model_check(custom);
-        check(model_access(custom) == ModelAccess::RequiresKey && model_access(custom, L"fixture") == ModelAccess::Ready &&
+        check(model_access(custom) == ModelAccess::RequiresKey && model_access(custom, relay.value) == ModelAccess::RequiresKey &&
+              model_access(custom, L"fixture") == ModelAccess::Ready &&
               !add_model_auth_headers(custom, {}, headers), "Official services require a credential even with a matching check");
         custom.keyless_check.clear();
         for (const auto url : {L"http://127.0.0.1:11434/v1", L"http://192.168.2.1/v1", L"https://server.lan/v1"}) {

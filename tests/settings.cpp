@@ -4,6 +4,7 @@
 #include "win/ocr_service.hpp"
 #include "win/settings.hpp"
 #include "win/settings_control_ids.hpp"
+#include "win/translation_model_cache.hpp"
 
 #include <commctrl.h>
 #include <oleacc.h>
@@ -187,9 +188,14 @@ void connection_status(bool chinese, bool desktop) {
     const auto test = GetDlgItem(window, TestTranslation);
     check(accessible_name(test) == (chinese ? L"测试并启用" : L"Test and enable"), "Expose the localized test action");
     use_draft(window);
+    const auto headers = GetDlgItem(window, ModelHeaders);
+    check(GetNextDlgTabItem(window, GetDlgItem(window, ClearTranslationKey), FALSE) == headers &&
+          GetNextDlgTabItem(window, headers, FALSE) == test, "Reach custom headers and connection test in tab order");
     if (desktop) {
         SetForegroundWindow(window);
         SetFocus(GetDlgItem(window, ClearTranslationKey));
+        press(VK_TAB);
+        check(until([&] { return GetFocus() == headers; }, window), "Tab reaches the model headers edit");
         press(VK_TAB);
         check(until([&] { return GetFocus() == test; }, window), "Tab reaches the test button");
         press(VK_SPACE);
@@ -220,6 +226,72 @@ void connection_status(bool chinese, bool desktop) {
     check(accessible_name(GetDlgItem(window, TestTranslation)) == (chinese ? L"测试连接" : L"Test connection") &&
           caption(GetDlgItem(window, TranslationStatus)).find(L" ms") != std::wstring::npos &&
           !GetWindowTextLengthW(GetDlgItem(window, TranslationKey)), "Refresh the default action, include latency and clear the key edit");
+}
+
+void model_headers() {
+    const auto authenticated = [](std::string_view request) {
+        return request.find("\r\nAuthorization: Bearer saved-key\r\n") != request.npos &&
+               request.find("\r\nx-project: sample-tenant\r\n") != request.npos;
+    };
+    LoopbackHttp server({
+        {[](SOCKET client) {
+            write_all(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n");
+            write_all(client, R"({"data":[{"id":"saved-model"}]})");
+        }, [=](auto request) { return request.starts_with("GET /v1/models HTTP/") && authenticated(request); }},
+        {reply_sample, [=](auto request) {
+            return request.starts_with("POST /v1/chat/completions HTTP/") && authenticated(request) &&
+                   request.find("Screenshot translation is ready.") != request.npos;
+        }},
+    });
+    ScopedCredential credentials(server.origin());
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.translation_profiles.entries.push_back({L"Fixture", credentials.profile});
+    const HotkeyRegistrations registered{};
+    Settings settings(nullptr, prefs, registered, [](Preferences) { return PreferenceChange{}; }, [] {});
+    check(settings.open(3), "Edit the model credentials");
+    const auto window = settings.window();
+    wait_for_service(window);
+    const auto status = [&] { return caption(GetDlgItem(window, TranslationStatus)); };
+    check((GetWindowLongPtrW(GetDlgItem(window, ModelHeaders), GWL_STYLE) & ES_PASSWORD) != 0, "Mask custom headers");
+    SetDlgItemTextW(window, TranslationKey, std::wstring(translation_key_limit + 1, L'a').c_str());
+    click(window, SaveTranslation);
+    check(credentials.key_is(L"saved-key"), "Never save the truncated prefix of an oversized key");
+    SetDlgItemTextW(window, TranslationKey, L"");
+    SetDlgItemTextW(window, ModelHeaders, LR"({"Host":"wrong.invalid"})");
+    click(window, TestTranslation);
+    check(status().find(L"JSON") != std::wstring::npos && !server.request_count() && credentials.key_is(L"saved-key"),
+          "Reject a forbidden header before sending or saving a sample");
+    SetDlgItemTextW(window, ModelHeaders, LR"({"X-Project":"sample-tenant"})");
+    RECT bounds{};
+    GetWindowRect(window, &bounds);
+    SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&bounds));
+    check(GetWindowTextLengthW(GetDlgItem(window, ModelHeaders)) != 0, "Keep unsaved headers across DPI changes");
+    click(window, FetchTranslationModels);
+    check(until([&] { return server.request_count() == 1 && IsWindowEnabled(GetDlgItem(window, PickTranslationModel)); }),
+          "Fetch the model list with saved key and draft headers");
+    check(read_cached_translation_models(credentials.profile).empty(), "Keep unsaved account models out of the saved cache");
+    click(window, TestTranslation);
+    check(until([&] { return server.request_count() == 2 && prefs.translation_profiles.primary == 1; }),
+          "Test and save the combined model credential");
+    TranslationSecret active;
+    check(!GetWindowTextLengthW(GetDlgItem(window, ModelHeaders)) && add_model_auth_headers(credentials.profile, {}, active) &&
+          active.value.find(L"x-project: sample-tenant\r\n") != std::wstring::npos &&
+          !read_cached_translation_models(credentials.profile).empty(), "Persist the tested credential and model list");
+    SetDlgItemTextW(window, TranslationKey, L"new-key");
+    check(!IsWindowEnabled(GetDlgItem(window, PickTranslationModel)), "Do not show the saved list to an edited account");
+    click(window, SaveTranslation);
+    TranslationSecret replaced;
+    check(add_model_auth_headers(credentials.profile, {}, replaced) && replaced.value.find(L"new-key") != replaced.value.npos &&
+          replaced.value.find(L"sample-tenant") != replaced.value.npos && read_cached_translation_models(credentials.profile).empty(),
+          "Keep headers on a key-only edit and expire the previous account's model list");
+    SetDlgItemTextW(window, ModelHeaders, L"{}");
+    click(window, SaveTranslation);
+    check(credentials.key_is(L"new-key"), "Remove headers independently of a saved key");
+    SetDlgItemTextW(window, ModelHeaders, LR"({"X-Project":"draft"})");
+    SetDlgItemTextW(window, TranslationEndpoint, (server.origin() + L"/other").c_str());
+    check(!GetWindowTextLengthW(GetDlgItem(window, ModelHeaders)) &&
+          !SendDlgItemMessageW(window, ModelHeaders, EM_CANUNDO, 0, 0), "Do not migrate a secret to a different endpoint");
 }
 
 void cancel_connection_test() {
@@ -709,6 +781,7 @@ int wmain(int argc, wchar_t** argv) {
         pending_model_service(true);
         connection_status(false, desktop);
         connection_status(true, desktop);
+        model_headers();
         cancel_connection_test();
         ocr_rules(false, desktop);
         ocr_rules(true, desktop);

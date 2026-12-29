@@ -421,7 +421,8 @@ void Settings::build(bool keep_draft, const NamedTranslationProfile* fresh_servi
     auto service = saved_service ? profiles.entries[selected_service_] :
                    fresh_service ? *fresh_service : NamedTranslationProfile{};
     auto& profile = service.connection;
-    wchar_t endpoint[translation_endpoint_limit + 1]{}, model[translation_model_limit + 1]{}, key[translation_key_limit + 1]{};
+    wchar_t endpoint[translation_endpoint_limit + 1]{}, model[translation_model_limit + 1]{};
+    wchar_t key[translation_key_limit + 2]{}, headers[translation_key_limit + 2]{};
     if (keep_translation_draft) {
         wchar_t name[translation_name_limit + 1]{};
         GetDlgItemTextW(hwnd_, TranslationName, name, static_cast<int>(std::size(name)));
@@ -433,6 +434,8 @@ void Settings::build(bool keep_draft, const NamedTranslationProfile* fresh_servi
         GetDlgItemTextW(hwnd_, region_id, region, static_cast<int>(std::size(region)));
         GetDlgItemTextW(hwnd_, TranslationAppId, app_id, static_cast<int>(std::size(app_id)));
         GetDlgItemTextW(hwnd_, TranslationKey, key, static_cast<int>(std::size(key)));
+        if (translation_uses_model(profile.protocol))
+            GetDlgItemTextW(hwnd_, ModelHeaders, headers, static_cast<int>(std::size(headers)));
         profile.endpoint = endpoint;
         profile.model = model;
         profile.region = region;
@@ -481,9 +484,10 @@ void Settings::build(bool keep_draft, const NamedTranslationProfile* fresh_servi
     case 0: build_general(); break;
     case 1: build_shortcuts(); break;
     case 2: build_recognition(); break;
-    default: build_translation_form(service, key); break;
+    default: build_translation_form(service, key, headers); break;
     }
     SecureZeroMemory(key, sizeof(key));
+    SecureZeroMemory(headers, sizeof(headers));
     build_footer();
     building_ = false;
     update_viewport();

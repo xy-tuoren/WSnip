@@ -174,7 +174,8 @@ private:
     static TranslationProtocol chosen_translation_protocol(HWND settings);
     static void read_webhook_fields(HWND settings, TranslationProfile& profile);
     TranslationProfile translation_form_connection() const;
-    void build_translation_form(const NamedTranslationProfile& service, const wchar_t* key);
+    void build_translation_form(const NamedTranslationProfile& service, const wchar_t* key, const wchar_t* headers);
+    bool read_translation_credential(const TranslationProfile& connection, TranslationSecret& credential);
     bool persist_translation_profiles(TranslationProfiles profiles);
     std::optional<NamedTranslationProfile> read_translation_form(bool enable);
     bool check_model_access(TranslationProfile& connection, std::wstring_view key = {}, bool sample = false);
