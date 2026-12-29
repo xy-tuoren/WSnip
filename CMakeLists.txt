@@ -145,6 +145,7 @@ add_library(wsnip_win STATIC
     src/win/preferences.cpp
     src/win/preferences_file.cpp
     src/win/preferences_format.cpp
+    src/win/save_folders.cpp
     src/win/recording_compositor.cpp
     src/win/audio_capture.cpp
     src/win/recording_worker.cpp
@@ -375,12 +376,14 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipCornerNoticeDesktopTests PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipAutoScrollDesktopTests COMMAND WSnipScrollDesktopTests --auto-scroll)
     set_tests_properties(WSnipAutoScrollDesktopTests PROPERTIES TIMEOUT 75 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
+    add_test(NAME WSnipWheelTakeoverDesktopTests COMMAND WSnipScrollDesktopTests --wheel-takeover)
     add_test(NAME WSnipWheelDirectionDesktopTests COMMAND WSnipScrollDesktopTests --wheel-direction)
+    set_tests_properties(WSnipWheelTakeoverDesktopTests WSnipWheelDirectionDesktopTests
+        PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipLateSideDesktopTests COMMAND WSnipScrollDesktopTests --late-side)
     set_tests_properties(WSnipLateSideDesktopTests PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipShortRepaintDesktopTests COMMAND WSnipScrollDesktopTests --short-repaint)
     set_tests_properties(WSnipShortRepaintDesktopTests PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
-    set_tests_properties(WSnipWheelDirectionDesktopTests PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipEdgeFlingDesktopTests COMMAND WSnipScrollDesktopTests --edge-fling)
     set_tests_properties(WSnipEdgeFlingDesktopTests PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS desktop)
     add_test(NAME WSnipSplitPageDesktopTests COMMAND WSnipScrollDesktopTests --split-page)

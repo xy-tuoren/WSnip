@@ -35,6 +35,7 @@ struct SelectionResult {
     bool scrolling_capture{};
     std::optional<AnnotationCanvas> pin_canvas{};
     Rect pin_crop{}; // Source pixels, independent of the editor window and scroll position.
+    std::filesystem::path save_folder{}; // Per-capture choice, never replaces the default folder.
 };
 
 struct AnnotationEdit {
@@ -142,6 +143,7 @@ private:
     bool reduce_motion_enabled() const;
     void cycle_backdrop(bool reverse = false);
     void show_backdrop_menu(Point anchor);
+    void show_save_menu();
     void stop_control_dwell();
     void schedule_control_dwell(const ControlProbeRequest& request);
     void start_control_probe();
@@ -236,7 +238,7 @@ private:
     std::wstring_view status_caption() const;
     void update_watermark(bool enabled, std::wstring_view text, WatermarkPreset preset, const SYSTEMTIME& date);
     void edit_watermark();
-    void finish(std::optional<Output> action, std::optional<bool> alternate = {});
+    void finish(std::optional<Output> action, std::optional<bool> alternate = {}, std::filesystem::path save_folder = {});
     void dismiss();
     int dpi() const { return layout_.dpi; }
     Rect local(Rect global) const { return global.offset(-screen_.left, -screen_.top); }

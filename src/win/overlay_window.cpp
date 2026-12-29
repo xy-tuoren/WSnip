@@ -97,6 +97,34 @@ void Overlay::cycle_backdrop(bool reverse) {
     invalidate(unite(selection_.inflated(dip(12, dpi())), ui_bounds()));
 }
 
+void Overlay::show_save_menu() {
+    const auto button = layout_.frame(Item::SaveMenu);
+    if (!regular_capture() || ended_ || selection_.empty() || button.empty() ||
+        drag_ != Drag::None || !tools_.enabled(Item::SaveMenu)) return;
+    const auto folders = save_folder_options(prefs_.folder, prefs_.recent_save_folders, prefs_.chinese());
+    const std::unique_ptr<std::remove_pointer_t<HMENU>, decltype(&DestroyMenu)> menu(CreatePopupMenu(), DestroyMenu);
+    if (!menu) return;
+    constexpr UINT save_as = 100;
+    for (size_t i = 0; i < folders.size(); ++i) {
+        auto label = folders[i].label;
+        // The system high-contrast menu processes accelerator prefixes.
+        if (palette_.contrast) {
+            for (size_t pos = 0; (pos = label.find(L'&', pos)) != std::wstring::npos; pos += 2)
+                label.insert(pos, 1, L'&');
+        }
+        AppendMenuW(menu.get(), MF_STRING, i + 1, label.c_str());
+    }
+    if (!folders.empty()) AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu.get(), MF_STRING, save_as, prefs_.label(L"另存为…\tCtrl+Shift+S", L"Save as…\tCtrl+Shift+S"));
+    const auto anchor = global({button.right, button.bottom});
+    const UINT choice = track_themed_popup_menu(menu.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_RIGHTALIGN,
+                                                 anchor.x, anchor.y, hwnd_, prefs_.appearance, prefs_.surface_style,
+                                                 {nullptr, prefs_.chinese()});
+    if (ended_ || !tools_.enabled(Item::SaveMenu)) return;
+    if (choice == save_as) finish(Output::SaveAs);
+    else if (choice && choice <= folders.size()) finish(Output::Save, {}, folders[choice - 1].path);
+}
+
 void Overlay::show_backdrop_menu(Point anchor) {
     if (!regular_capture() || ended_) return;
     HMENU menu = CreatePopupMenu();

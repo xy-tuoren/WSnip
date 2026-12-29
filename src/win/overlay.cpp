@@ -446,6 +446,10 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_RBUTTONUP:
         selection_click_ = {};
         if (drag_ == Drag::MoveToolbar) { cancel_drag(); return 0; }
+        if (regular_capture() && drag_ == Drag::None && !radius_dialog_ && !editor_ && !measuring_ && !eyedropper_) {
+            const auto item = layout_.hit(mouse_position());
+            if (item == Item::Save || item == Item::SaveMenu) { show_save_menu(); return 0; }
+        }
         if (tools_.in_place) { translation_menu(screen_cursor()); return 0; }
         if (!radius_dialog_ && !editor_ && !measuring_ && !eyedropper_ && drag_ == Drag::None && !selection_.empty()) {
             if (const auto item = layout_.hit(mouse_position())) {
@@ -531,7 +535,8 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         const auto action = canvas_action(canvas_keys(), static_cast<UINT>(wp));
         // Windows delivers Shift+F10 here even when Alt is up.
         const bool context_menu = wp == VK_F10 && down(VK_SHIFT) && !down(VK_MENU) &&
-            (tools_.in_place || (tools_.focus && (is_barcode_item(*tools_.focus) || *tools_.focus == Item::Backdrop)));
+            (tools_.in_place || (tools_.focus && (is_barcode_item(*tools_.focus) || *tools_.focus == Item::Backdrop ||
+              *tools_.focus == Item::Save || *tools_.focus == Item::SaveMenu)));
         if (wp == VK_RETURN || context_menu || accepts_alt_canvas_shortcut(action)) {
             key(static_cast<UINT>(wp), (lp & (1LL << 30)) != 0);
             refresh_inspection();
@@ -1671,6 +1676,7 @@ void Overlay::act(Item item, bool from_toolbar) {
         case Item::Translate: if (!editing_pin_) toggle_translation(down(VK_MENU)); return;
         case Item::Redact: start_redaction(); return;
         case Item::Save: finish(down(VK_SHIFT) ? Output::SaveAs : Output::Save); return;
+        case Item::SaveMenu: show_save_menu(); return;
         case Item::Cancel: finish({}); return;
         case Item::MatchWindow:
             if (!selection_.empty() && !editing_pin_) {
@@ -1802,6 +1808,11 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
             return;
         }
         if (control && key_code == 'V') finish_polyline();
+    }
+    if ((tools_.focus == Item::Save || tools_.focus == Item::SaveMenu) && regular_capture() &&
+        (key_code == VK_APPS || (shift && key_code == VK_F10) || (!alt && !shift && !control && key_code == VK_DOWN))) {
+        if (!repeated) show_save_menu();
+        return;
     }
     if (tools_.in_place) {
         translation_key(key_code, action, alt);
@@ -2237,7 +2248,7 @@ void Overlay::pin_current_selection() {
     finish(Output::Pin);
 }
 
-void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate) {
+void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate, std::filesystem::path save_folder) {
     if (ended_ || (action && (selection_.empty() || viewport_worker_.joinable() || drag_ != Drag::None))) return;
     if (action && tools_.redacting) {
         set_redaction_status(prefs_.label(L"扫描中，请等遮挡完成后再操作 · Esc 取消扫描",
@@ -2295,6 +2306,7 @@ void Overlay::finish(std::optional<Output> action, std::optional<bool> alternate
                 }
                 result_ = SelectionResult{*action, std::move(image), selection_.offset(screen_.left, screen_.top),
                                           alternate.value_or(down(VK_MENU))};
+                if (*action == Output::Save) result_->save_folder = std::move(save_folder);
                 if (*action == Output::Translate && tools_.in_place && !translation_pending_ &&
                     translation_result_.service.status == TranslateStatus::Complete && !translation_result_.text.empty()) {
                     result_->translation = ScreenshotTranslationReview{std::move(translation_result_.source),

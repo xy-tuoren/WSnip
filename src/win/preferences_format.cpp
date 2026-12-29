@@ -294,6 +294,12 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("pinGlowPercent", settings.pin_glow_percent);
     if (scope == PreferencesScope::Local) {
         output.string("folder", settings.folder.native());
+        for (size_t i = 0; i < settings.recent_save_folders.size(); ++i) {
+            const auto& path = settings.recent_save_folders[i];
+            if (path.empty()) continue;
+            if (!path.is_absolute() || !valid_string(path.native(), 32767)) return {};
+            output.string("recentSaveFolder" + std::to_string(i), path.native());
+        }
         output.string("defaultOcrEngine", settings.default_ocr_engine);
         output.string("defaultFormulaEngine", settings.default_formula_engine);
         output.boolean("hasSeenQuickTips", settings.has_seen_quick_tips);
@@ -482,6 +488,16 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
         if (!input.string(L"folder", 32767, folder)) return false;
         const std::filesystem::path path(folder);
         if (path.is_absolute()) draft.folder = path;
+        draft.recent_save_folders = {};
+        for (size_t i = draft.recent_save_folders.size(); i > 0; --i) {
+            const auto key = L"recentSaveFolder" + std::to_wstring(i - 1);
+            if (!optional(key.c_str(), [&] {
+                std::wstring value;
+                if (!input.string(key.c_str(), 32767, value)) return false;
+                record_save_folder(draft.recent_save_folders, value);
+                return true;
+            })) return false;
+        }
         if (!optional(L"defaultOcrEngine", [&] {
             return input.string(L"defaultOcrEngine", ocr_engine_key_limit, draft.default_ocr_engine) &&
                    valid_recognition_engine_key(draft.default_ocr_engine, OcrMode::Text);

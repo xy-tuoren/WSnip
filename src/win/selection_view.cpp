@@ -142,7 +142,7 @@ bool ToolbarState::enabled(Item item) const {
     if (item == Item::Redo && !redo) return false;
     if (redacting) {
         switch (item) {
-        case Item::Copy: case Item::Pin: case Item::Shelve: case Item::Save:
+        case Item::Copy: case Item::Pin: case Item::Shelve: case Item::Save: case Item::SaveMenu:
         case Item::Apply: case Item::Clipboard: case Item::Rotate: case Item::Flip:
         case Item::Ocr: case Item::Formula: case Item::Translate: case Item::LongShot: case Item::Record:
             return false;
@@ -188,6 +188,7 @@ std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKey
     case Item::Save:
         return caption(chinese ? L"保存" : L"Save", key(CanvasAction::Save)) +
             (chinese ? L" / 另存为 · Shift+" : L" / Save as · Shift+") + key(CanvasAction::Save);
+    case Item::SaveMenu: return chinese ? L"选择保存目录或另存为…" : L"Choose save folder or save as…";
     case Item::Cancel: return caption(chinese ? L"取消" : L"Cancel", keys ? key(CanvasAction::Cancel) + L" / Esc" : L"Esc");
     case Item::Copy: return caption(chinese ? L"复制" : L"Copy", keys ? key(CanvasAction::Copy) : L"Enter");
     case Item::Apply: return chinese ? L"应用修改 · Enter" : L"Apply edits · Enter";
@@ -282,15 +283,18 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
     if (flexible < 0 || available.height() < height) return layout;
     constexpr int option_count = 5;
     const int grip_width = embedded ? 0 : std::min(dip(inline_recognition ? 14 : 18, dpi), flexible / 3);
-    const int remaining = flexible - grip_width;
+    // A second hit target opens the save menu. Reserve its width before
+    // fitting buttons so it cannot extend past the toolbar on a narrow screen.
+    const int save_menu = use == ToolbarUse::Capture ? std::min(dip(13, dpi), (flexible - grip_width) / 3) : 0;
+    const int remaining = flexible - grip_width - save_menu;
     // The triangular corner shares the tool hit target. Give the space back to narrow buttons first.
-    const int extra = dip(inline_recognition ? 35 : 40, dpi);
+    const int extra = dip(inline_recognition ? 39 : 40, dpi);
     const bool compact_primary = remaining < slots * (dip(19, dpi) - 1) + extra;
     const int primary_extra = std::min(compact_primary ? dip(9, dpi) : extra, remaining / 3);
     const int option_extra = std::clamp((remaining - primary_extra - slots * (dip(23, dpi) - 1)) / option_count,
                                         0, dip(6, dpi));
-    const int gap_width = dividers + grip_width + option_count * option_extra + primary_extra;
-    const int unit = std::min(dip(inline_recognition ? 29 : button, dpi), (available.width() - gap_width) / slots);
+    const int gap_width = dividers + grip_width + save_menu + option_count * option_extra + primary_extra;
+    const int unit = std::min(dip(inline_recognition ? 28 : button, dpi), (available.width() - gap_width) / slots);
     const int width = unit * slots + gap_width;
     const int history_width = 2 * unit + pad;
     const bool redact = mask_tool(active);
@@ -336,6 +340,10 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
             if (use == ToolbarUse::CollageResult) add(Item::Clipboard);
             add(Item::Apply);
         } else add(use == ToolbarUse::PinViewport && item == Item::Copy ? Item::Apply : item);
+        if (item == Item::Save && save_menu) {
+            layout.buttons.push_back({Item::SaveMenu, {x, top + pad, x + save_menu, top + height - pad}});
+            x += save_menu;
+        }
         if (item == Item::Translate) x += pad;
     }
     if (style_height) {
@@ -583,6 +591,9 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
             auto corner = palette.contrast || active ? ink : theme.ink_secondary;
             if (!palette.contrast) corner.a *= active || state.hover == item ? 0.90f : 0.58f;
             draw_tool_corner(pen, {r.right - dip(3, layout.dpi), center.y + dip(8, layout.dpi)}, scale, corner);
+        } else if (item == Item::SaveMenu) {
+            draw_tool_icon(pen, item, center, layout.dpi,
+                           palette.contrast || disabled || state.hover == item ? ink : theme.ink_secondary);
         } else if (item == Item::Backdrop && state.backdrop != BackdropStyle::None && !palette.contrast) {
             const auto stops = backdrop_gradient_stops(state.backdrop);
             const auto pill = r.inflated(-dip(4, layout.dpi));

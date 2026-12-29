@@ -17,12 +17,13 @@ enum class Item {
     ArrowClassic, ArrowTapered, ArrowOpenV, ArrowDouble, DashedLine, PolylineMode, ShapeStroke, ShapeDashed, ShapeFilled,
     LongShot, Record,
     Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, Formula, Translate,
-    ShapeGroup, BrushGroup, MaskGroup, MoveToolbar, BarcodeFirst,
+    ShapeGroup, BrushGroup, MaskGroup, MoveToolbar, SaveMenu, BarcodeFirst,
 };
 
 constexpr bool in_place_tool_enabled(Item item, bool ready) {
     return item == Item::Translate || item == Item::Cancel || item == Item::MoveToolbar ||
-           (ready && (item == Item::Pin || item == Item::Shelve || item == Item::Save || item == Item::Copy));
+           (ready && (item == Item::Pin || item == Item::Shelve || item == Item::Save ||
+                      item == Item::SaveMenu || item == Item::Copy));
 }
 
 enum class BarcodeButton { Primary, Copy, Dismiss, Count };

@@ -96,7 +96,7 @@ jobs:
             if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
             if ($code -ne 0) { throw "The $target view check did not finish." }
           }
-          if (@(Get-ChildItem window-views -Filter *.png -File).Count -ne 43) { throw 'Incomplete set of window views' }
+          if (@(Get-ChildItem window-views -Filter *.png -File).Count -ne 47) { throw 'Incomplete set of window views' }
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.settings_views }}
         with:
@@ -190,7 +190,7 @@ jobs:
           & $cmake --build desktop-build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Cannot build the launcher' }
           $catalog = & $ctest --test-dir build -C Release -L desktop --show-only=json-v1 | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $catalog.tests.Count -lt 42) { throw 'No desktop cases found' }
+          if ($LASTEXITCODE -ne 0 -or $catalog.tests.Count -lt 43) { throw 'Incomplete foreground test list' }
           New-Item -ItemType Directory -Path payload | Out-Null
           Copy-Item build/Release/WSnip.exe payload
           Copy-Item desktop-build/Release/WSnip*Tests.exe,desktop-build/Release/WSnipCleanDesktop.exe payload

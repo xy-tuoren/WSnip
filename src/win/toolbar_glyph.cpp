@@ -130,6 +130,10 @@ Glyph build_glyph(ID2D1Factory& factory, Item item) {
         p.line(12.85f, 14.4f); p.bend(14.65f, 14.4f, 14.65f, 12.6f); p.line(14.65f, 9.8f);
         p.move(8, 1.3f); p.line(8, 10); p.move(4.5f, 6.55f); p.line(8, 10); p.line(11.5f, 6.55f);
         break;
+    case Item::SaveMenu:
+        glyph.width = 1.4f;
+        p.move(5.5f, 6.8f); p.line(8, 9.3f); p.line(10.5f, 6.8f);
+        break;
     case Item::Cancel:
         p.move(2.4f, 2.4f); p.line(13.6f, 13.6f); p.move(2.4f, 13.6f); p.line(13.6f, 2.4f);
         break;

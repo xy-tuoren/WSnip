@@ -3,6 +3,7 @@
 #include "win/canvas_shortcuts.hpp"
 #include "win/capture_history.hpp"
 #include "win/image_io.hpp"
+#include "win/save_folders.hpp"
 #include "win/capture_watermark.hpp"
 #include "win/translation_profiles.hpp"
 #include "win/ui_theme.hpp"
@@ -98,6 +99,7 @@ struct Preferences {
     QuickPreviewMode quick_preview{QuickPreviewMode::SavesAndDisplay};
     ImageFormat format{ImageFormat::PNG};
     std::filesystem::path folder;
+    RecentSaveFolders recent_save_folders{};
     std::wstring image_template{default_image_template};
     std::wstring watermark{L"WSnip"};
     WatermarkPreset watermark_preset;

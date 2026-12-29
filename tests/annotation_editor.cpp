@@ -6,6 +6,7 @@
 #include <dwmapi.h>
 #include <oleacc.h>
 
+#include <future>
 #include <iostream>
 #include <stdexcept>
 
@@ -532,6 +533,124 @@ void test_crosshair(HWND host, Rect frame, const Image& panel, bool views) {
     }
 }
 
+// These captures contain only the private overlay, the fixed chart and its own
+// popup. Do not collect a desktop or any fixture outside the hosted runner.
+bool save_toolbar_view(HWND window, Rect frame, const wchar_t* name, HWND popup = nullptr) {
+    const auto owns_view = [&] {
+        DWORD process{};
+        GetWindowThreadProcessId(window, &process);
+        RECT client{};
+        if (!desktop_test::hosted_view_desktop() || process != GetCurrentProcessId() ||
+            GetForegroundWindow() != window || !GetClientRect(window, &client)) return false;
+        MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&client), 2);
+        if (rect(client) != frame) return false;
+        if (popup) {
+            RECT bounds{};
+            GetWindowThreadProcessId(popup, &process);
+            if (process != GetCurrentProcessId() || !IsWindowVisible(popup) || !GetWindowRect(popup, &bounds) ||
+                intersect(frame, rect(bounds)) != rect(bounds)) return false;
+        }
+        for (int y : {frame.top + 4, (frame.top + frame.bottom) / 2, frame.bottom - 5})
+            for (int x : {frame.left + 4, (frame.left + frame.right) / 2, frame.right - 5}) {
+                const auto top = WindowFromPoint({x, y});
+                if (top != window && (!popup || top != popup)) return false;
+            }
+        return true;
+    };
+    DwmFlush();
+    if (!owns_view()) return false;
+    const auto pixels = capture_screen(frame);
+    return owns_view() && !pixels.empty() &&
+           save_image(pixels, ImageFormat::PNG, std::wstring(L"window-views\\") + name + L".png");
+}
+
+void test_save_menu(HWND host, Rect frame, const Image& panel, bool views) {
+    if (!desktop_test::hosted()) return;
+    constexpr Rect selection{104, 42, 752, 176};
+    const auto original = panel.crop(selection);
+    for (bool chinese : {false, true}) {
+        Preferences prefs;
+        prefs.language = chinese ? Language::Chinese : Language::English;
+        prefs.appearance = chinese ? Appearance::Dark : Appearance::Light;
+        prefs.auto_snap_mode = AutoSnapMode::Off;
+        prefs.hints = false;
+        prefs.folder = LR"(C:\WSnip-Fixture)";
+        DwmFlush();
+        Overlay overlay(host, frame, {}, prefs, false);
+        check(overlay.open_capture() == Overlay::CaptureResult::Ready, "Open the save menu chart");
+        const CanvasInput input{overlay.window()};
+        if (views) check(SetWindowDisplayAffinity(input.window, WDA_NONE), "Inspect the synthetic save toolbar");
+        input.drag({selection.left, selection.top}, {selection.right, selection.bottom});
+        const auto dpi = static_cast<int>(GetDpiForWindow(input.window));
+        const auto layout = layout_toolbar(selection, panel.bounds(), dpi, Tool::Select, false);
+        const auto button = handle_point(layout.frame(Item::SaveMenu), Handle::None);
+        const auto choose = [&](bool cancel, const auto& open) {
+            const auto thread = GetCurrentThreadId();
+            check(SetCursorPos(frame.left + 10, frame.top + 10), "Park the pointer outside the save menu");
+            auto driver = std::async(std::launch::async, [=] {
+                const auto until = GetTickCount64() + 3500;
+                do {
+                    Sleep(20);
+                    for (HWND popup{}; (popup = FindWindowExW(nullptr, popup, L"#32768", nullptr));) {
+                        if (!IsWindowVisible(popup) || GetWindowThreadProcessId(popup, nullptr) != thread) continue;
+                        MENUBARINFO info{};
+                        info.cbSize = sizeof(info);
+                        if (!GetMenuBarInfo(popup, OBJID_CLIENT, 0, &info) || !info.hMenu) continue;
+                        const auto count = GetMenuItemCount(info.hMenu);
+                        if (count < 3 || GetMenuItemID(info.hMenu, 0) != 1 ||
+                            GetMenuItemID(info.hMenu, count - 1) != 100) continue;
+                        bool captured = true;
+                        if (cancel && views) {
+                            Sleep(300); // Let the system menu animation finish.
+                            captured = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+                            if (captured) {
+                                struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+                                captured = save_toolbar_view(input.window, frame, chinese ? L"zh-dark-save" : L"en-light-save", popup);
+                            }
+                        }
+                        if (GetForegroundWindow() != input.window || !IsWindowVisible(popup)) continue;
+                        INPUT keys[4]{};
+                        for (auto& key : keys) key.type = INPUT_KEYBOARD;
+                        keys[0].ki.wVk = keys[1].ki.wVk = cancel ? VK_ESCAPE : chinese ? VK_END : VK_HOME;
+                        keys[2].ki.wVk = keys[3].ki.wVk = VK_RETURN;
+                        keys[1].ki.dwFlags = keys[3].ki.dwFlags = KEYEVENTF_KEYUP;
+                        const UINT entries = cancel ? 2 : 4;
+                        if (SendInput(entries, keys, sizeof(INPUT)) == entries) return captured;
+                    }
+                } while (GetTickCount64() < until);
+                PostMessageW(input.window, WM_CANCELMODE, 0, 0);
+                return false;
+            });
+            open();
+            check(driver.get(), "Inspect the live menu on the test desktop and select by keyboard");
+        };
+        choose(true, [&] { input.click(button); });
+        check(IsWindowVisible(input.window) && !overlay.take_result(), "Escape closes the folder menu without exporting");
+        if (views && !chinese) {
+            input.click(handle_point(layout.frame(Item::ShapeGroup), Handle::None));
+            input.drag({152, 67}, {340, 142});
+            UpdateWindow(input.window);
+            check(save_toolbar_view(input.window, frame, L"en-light-rectangle"), "Inspect the rectangle and undo controls");
+            input.click(handle_point(layout.frame(Item::MaskGroup), Handle::None));
+            UpdateWindow(input.window);
+            check(save_toolbar_view(input.window, frame, L"en-light-mosaic"), "Inspect the masking toolbar");
+            input.key('Z', true);
+            input.key('0');
+        }
+        const auto label = item_label(Item::SaveMenu, chinese, false, nullptr, false);
+        for (int i = 0; i < 64 && accessible_text(input.window, false) != label; ++i) input.key(VK_TAB);
+        check(accessible_text(input.window, false) == label, "Reach the localized folder menu with Tab");
+        choose(false, [&] { input.key(chinese ? VK_RETURN : VK_DOWN); });
+        const auto result = overlay.take_result();
+        check(result && result->action == (chinese ? Output::SaveAs : Output::Save) &&
+              (chinese ? result->save_folder.empty() : result->save_folder == prefs.folder) &&
+              result->image.bounds() == original.bounds() &&
+              std::ranges::equal(result->image.pixels(), original.pixels()),
+              "Return the chosen destination and unchanged pixels without writing any user file");
+    }
+    std::puts("Bilingual save menu passed Escape, Tab, default folder and Save as checks.");
+}
+
 void alignment_fixture(HWND host, bool views) {
     Image alignment(850, 570, 0xffedf1fb);
     // Align columns and rows across large gaps. The thin guides must
@@ -547,7 +666,10 @@ void alignment_fixture(HWND host, bool views) {
             if (dy >= 79 && dy < 85) std::fill_n(row + 16, 122, 0xffcdd8e9u);
         }
     }
-    with_test_image(alignment, [&](Rect frame) { test_crosshair(host, frame, alignment, views); });
+    with_test_image(alignment, [&](Rect frame) {
+        test_crosshair(host, frame, alignment, views);
+        test_save_menu(host, frame, alignment, views);
+    });
 }
 
 void capture_tools(HWND host) {

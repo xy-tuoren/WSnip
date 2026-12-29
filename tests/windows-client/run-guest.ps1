@@ -262,11 +262,13 @@ try {
     $ordered = @(foreach ($name in $early) { $cases | Where-Object name -eq $name })
     $ordered += @($cases | Where-Object { $early -notcontains $_.name })
     if ($ordered.Count -ne $cases.Count) { throw 'Incomplete test list' }
-    if ($cases.Count -lt 42) { throw 'Incomplete foreground test list' }
+    if ($cases.Count -lt 43) { throw 'Incomplete foreground test list' }
     $index = 0
-    foreach ($name in @('WSnipLateSideDesktopTests', 'WSnipColumnEndsDesktopTests', 'WSnipWheelDirectionDesktopTests',
+    foreach ($name in @('WSnipLateSideDesktopTests', 'WSnipColumnEndsDesktopTests',
+                        'WSnipWheelTakeoverDesktopTests', 'WSnipWheelDirectionDesktopTests',
                         'WSnipColumnEndsDesktopTests', 'WSnipLateSideDesktopTests', 'WSnipWholeEdgeDesktopTests',
-                        'WSnipShortRepaintDesktopTests', 'WSnipPageEndsDesktopTests', 'WSnipWheelDirectionDesktopTests',
+                        'WSnipShortRepaintDesktopTests', 'WSnipPageEndsDesktopTests',
+                        'WSnipWheelTakeoverDesktopTests', 'WSnipWheelDirectionDesktopTests',
                         'WSnipIdleRefreshDesktopTests', 'WSnipFoldbackDirectoryDesktopTests',
                         'WSnipClipboardTests', 'WSnipStoppingSidebarDesktopTests', 'WSnipClipboardTests',
                         'WSnipMultipleGapsDesktopTests')) {

@@ -1395,6 +1395,15 @@ void layout() {
             prior = action;
         }
         if (dpi == 96) check(bar.main.width() == 588, "Match the default MSnip capture toolbar width");
+        const auto save = bar.frame(Item::Save), cancel = bar.frame(Item::Cancel);
+        const auto menu = bar.hit({save.right, handle_point(save, Handle::None).y});
+        check(cancel.left - save.right == dip(13, dpi) && menu == Item::SaveMenu &&
+              bar.hit({cancel.left - 1, save.top}) == menu && bar.hit({save.right - 1, save.top}) == Item::Save,
+              "Reserve an independent dropdown next to quick save without moving the rest of the toolbar");
+        check(!in_place_tool_enabled(*menu, false) && in_place_tool_enabled(*menu, true) &&
+              item_label(*menu, true, false, nullptr, false).find(L"另存为") != std::wstring::npos &&
+              item_label(*menu, false, false, nullptr, false).find(L"save as") != std::wstring::npos,
+              "Give the save menu a bilingual name and keep it unavailable while translating");
         for (const auto tool : {Tool::Mosaic, Tool::Blur, Tool::SolidRedaction}) {
             const auto redact = layout_toolbar(selection, monitor, dpi, tool, false);
             const auto button = redact.frame(Item::Redact);
@@ -1432,6 +1441,8 @@ void layout() {
                 const auto edited = layout_toolbar(left_selection, narrow, dpi, active, pin, use, true);
                 const auto undo = edited.frame(Item::Undo);
                 const auto redo = edited.frame(Item::Redo);
+                check(clean.frame(Item::SaveMenu).empty() == (use != ToolbarUse::Capture),
+                      "Only the screenshot toolbar offers a destination picker");
                 check(clean.frame(Item::Undo).empty() && clean.frame(Item::Redo).empty() &&
                       edited.main.left < clean.main.left && !undo.empty() && undo.right == redo.left &&
                       redo.right < edited.frame(Item::Pointer).left &&
@@ -1523,7 +1534,7 @@ void layout() {
     ToolbarState state;
     check(!state.enabled(Item::Undo) && !state.enabled(Item::Redo), "Unusable history controls are disabled");
     state.redacting = true;
-    for (const auto output : {Item::Copy, Item::Pin, Item::Shelve, Item::Save, Item::Apply, Item::Clipboard,
+    for (const auto output : {Item::Copy, Item::Pin, Item::Shelve, Item::Save, Item::SaveMenu, Item::Apply, Item::Clipboard,
                               Item::Ocr, Item::Formula, Item::Translate, Item::LongShot, Item::Record}) {
         check(!state.enabled(output), "While scanning, never offer an action that exports the unmasked image");
     }

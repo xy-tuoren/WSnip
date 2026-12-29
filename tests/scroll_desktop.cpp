@@ -1901,8 +1901,9 @@ int main(int argc, char** argv) {
     if (!RegisterClassW(&cls)) return 1;
     Article article;
     const int x = work.left + (work.width() - width) / 2, y = work.top + (work.height() - height) / 2;
+    const bool takeover = argc == 2 && std::string_view(argv[1]) == "--wheel-takeover";
     const bool direction = argc == 2 && std::string_view(argv[1]) == "--wheel-direction";
-    if (argc == 2 && (direction || std::string_view(argv[1]) == "--whole-edge" ||
+    if (argc == 2 && (takeover || direction || std::string_view(argv[1]) == "--whole-edge" ||
                       std::string_view(argv[1]) == "--corner-notice" || std::string_view(argv[1]) == "--wider-article" ||
                       std::string_view(argv[1]) == "--stopping-sidebar" ||
                       std::string_view(argv[1]) == "--multiple-gaps" ||
@@ -1910,7 +1911,7 @@ int main(int argc, char** argv) {
                       std::string_view(argv[1]) == "--footer" || std::string_view(argv[1]) == "--page-ends")) {
         observe_scroll_sample = [](ScrollSampleEvent event) { samples[sample_sequence++ % samples.size()] = event; };
     }
-    const bool automatic = direction || (argc == 2 && std::string_view(argv[1]) == "--auto-scroll");
+    const bool automatic = takeover || direction || (argc == 2 && std::string_view(argv[1]) == "--auto-scroll");
     const bool guidance = argc == 2 && std::string_view(argv[1]) == "--pause-guidance";
     const bool idle = argc == 2 && std::string_view(argv[1]) == "--idle-refresh";
     const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
@@ -2112,9 +2113,11 @@ int main(int argc, char** argv) {
         } else if (guidance) {
             for (bool horizontal : {false, true}) for (bool prepend : {false, true})
                 run_guidance(window, article, {x, y}, horizontal, prepend);
-        } else if (direction) {
+        } else if (takeover) {
             for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Takeover, horizontal);
             for (bool horizontal : {false, true}) run_automatic(window, article, {x, y}, WheelPage::Keyboard, horizontal);
+        } else if (direction) {
+            // Learning and reuse must run in the same process, on both axes.
             for (bool remembered : {false, true}) for (bool horizontal : {false, true})
                 run_automatic(window, article, {x, y}, WheelPage::Inverted, horizontal, remembered);
         } else if (automatic) {

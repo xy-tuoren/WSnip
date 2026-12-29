@@ -1550,7 +1550,7 @@ void App::track_recording_file(const std::filesystem::path& file, bool copied, b
 }
 
 void App::output_selection(SelectionResult result, Pin* pin) {
-    auto& [action, image, region, alternate, translation, scrolling_capture, pin_canvas, pin_crop] = result;
+    auto& [action, image, region, alternate, translation, scrolling_capture, pin_canvas, pin_crop, save_folder] = result;
     if (action == Output::Apply && pin_canvas) {
         if (pin) {
             const auto bytes = pin_canvas->base->pixels().size_bytes() + image.pixels().size_bytes();
@@ -1599,11 +1599,15 @@ void App::output_selection(SelectionResult result, Pin* pin) {
         std::filesystem::path path;
         const int resize_from_dpi = prefs_.save_at_100_percent ? dpi : 96;
         const bool saved = action == Output::Save
-            ? quick_save_image(image, prefs_.format, prefs_.folder, prefs_.image_template, resize_from_dpi, &path)
-            : save_dialog(host_, image, prefs_.folder, prefs_.format, prefs_.chinese(), prefs_.image_template, resize_from_dpi, &path);
+            ? quick_save_image(image, prefs_.format, save_folder.empty() ? prefs_.folder : save_folder,
+                               prefs_.image_template, resize_from_dpi, &path)
+            : save_dialog(host_, image, save_dialog_folder(prefs_.folder, prefs_.recent_save_folders),
+                          prefs_.format, prefs_.chinese(), prefs_.image_template, resize_from_dpi, &path);
         if (!saved) {
             log_diagnostic_event(DiagnosticEvent::ImageSaveFailed);
             report(L"无法保存截图。", L"Couldn't save the screenshot.");
+        } else if (!path.empty() && (action == Output::SaveAs || !save_folder.empty())) {
+            if (record_save_folder(prefs_.recent_save_folders, path.parent_path())) prefs_.save();
         }
         finish_image_output(std::make_shared<const Image>(std::move(image)), region, dpi, 0, std::move(path), false);
         return;

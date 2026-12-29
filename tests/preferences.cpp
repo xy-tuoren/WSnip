@@ -56,6 +56,30 @@ void file_round_trip() {
         std::filesystem::temp_directory_path() / unique_name()};
     std::filesystem::create_directory(scratch.path);
     const auto file = scratch.path / L"backup.json";
+    {
+        RecentSaveFolders recent{};
+        const auto preferred = scratch.path / L"Default";
+        check(save_dialog_folder(preferred, recent) == preferred, "Save as starts at the default folder");
+        for (const auto name : {L"four", L"three", L"two", L"one"}) {
+            const auto path = scratch.path / name;
+            std::filesystem::create_directory(path);
+            record_save_folder(recent, path);
+        }
+        for (bool chinese : {true, false}) {
+            const auto choices = save_folder_options(preferred, recent, chinese);
+            check(choices.size() >= 4 && choices.size() <= 8 && choices.front().path == preferred &&
+                  choices.front().label.starts_with(chinese ? L"默认" : L"Default") &&
+                  choices[choices.size() - 3].path == recent[0] && choices.back().path == recent[2],
+                  "Offer a new default, available system folders and only the three latest additional folders");
+        }
+        std::filesystem::remove(recent.front());
+        const auto choices = save_folder_options(recent[1], recent, false);
+        check(save_dialog_folder(preferred, recent) == recent[1] && choices.front().path == recent[1] &&
+              std::ranges::count(choices, recent[1], &SaveFolder::path) == 1 &&
+              std::ranges::none_of(choices, [&](const auto& item) { return item.path == recent.front(); }) &&
+              choices.back().path == recent.back(), "Skip deleted folders and avoid duplicating the quick-save target");
+        for (const auto& path : recent) std::filesystem::remove(path);
+    }
     Preferences source;
     source.appearance = Appearance::Dark;
     source.surface_style = SurfaceStyle::Glass;
@@ -120,10 +144,16 @@ void file_round_trip() {
     source.canvas_keys = keys;
     source.format = ImageFormat::TIFF;
     source.folder = LR"(C:\private-source-folder)";
+    for (const auto path : {LR"(C:\first)", LR"(C:\private-recent)", LR"(C:\two)", LR"(C:\three)", LR"(C:\four)",
+                           LR"(c:\private-recent\.\)", LR"(C:\three\)", LR"(relative)"})
+        record_save_folder(source.recent_save_folders, path);
+    check(source.recent_save_folders == RecentSaveFolders{LR"(C:\three)", LR"(c:\private-recent)", LR"(C:\four)", LR"(C:\two)"} &&
+          source.folder == LR"(C:\private-source-folder)", "Keep the last four distinct absolute folders without changing quick save");
     source.translation_profiles.entries.front().connection.endpoint = L"https://private-source.example/recognize";
     check(export_preferences_file(file, source), "Export portable preferences in UTF-8");
     Preferences target;
     target.folder = LR"(C:\current-screenshots)";
+    record_save_folder(target.recent_save_folders, LR"(C:\current-recent)");
     target.default_ocr_engine = L"baidu";
     target.default_formula_engine = L"simpletex";
     target.translation_profiles.entries.front().connection.endpoint = L"https://current.example/models";
@@ -144,19 +174,22 @@ void file_round_trip() {
         target.translate_window_position == TranslateWindowPosition::FixedPosition &&
         target.formula_wrap == FormulaWrap::InlineDollar && target.screenshot_translation_review && target.merge_translation_line_breaks && target.translation_target == 4,
         "Portable preferences round trip native Unicode, formats, settings and hotkeys");
-    check(target.folder == LR"(C:\current-screenshots)" && target.default_ocr_engine == L"baidu" &&
+    check(target.folder == LR"(C:\current-screenshots)" && target.recent_save_folders.front() == LR"(C:\current-recent)" &&
+          target.default_ocr_engine == L"baidu" &&
           target.default_formula_engine == L"simpletex" && target.translation_profiles.entries.front().connection.endpoint == L"https://current.example/models",
         "Backup preserves the destination's local folder and unrelated service configuration");
     const auto plain = encode_preferences(source, PreferencesScope::Portable);
     check(plain.find("private-source") == plain.npos && plain.find("folder") == plain.npos &&
+          plain.find("private-recent") == plain.npos && plain.find("recentSaveFolder") == plain.npos &&
           plain.find("defaultOcrEngine") == plain.npos && plain.find("defaultFormulaEngine") == plain.npos &&
           plain.find("hasSeenQuickTips") == plain.npos && plain.find("preferredSpeechVoice") == plain.npos,
           "Portable data contains no machine paths, local onboarding state, or service opt-ins");
     const auto device_json = encode_preferences(source, PreferencesScope::Local);
     Preferences device_restored;
     check(!device_json.empty() && decode_preferences(device_json, PreferencesScope::Local, device_restored) &&
+          device_restored.recent_save_folders == source.recent_save_folders &&
           device_restored.has_seen_quick_tips && device_restored.preferred_speech_voice == L"Microsoft Huihui Desktop",
-          "Local preferences round trip quick-tips onboarding state and preferred speech voice");
+          "Local preferences round trip recent folders, onboarding state and preferred speech voice");
     for (const auto& option : wsnip::capture_tool_choices) {
         auto variant = source;
         variant.capture_tool_id = option.id;
@@ -470,6 +503,7 @@ void registry_round_trip() {
     }
     prefs.delay_seconds = 27;
     prefs.folder = LR"(C:\new-folder)";
+    record_save_folder(prefs.recent_save_folders, LR"(C:\recent-only)");
     prefs.hotkeys[4] = {MOD_SHIFT | MOD_CONTROL, VK_F24};
     bind_canvas_key(prefs.canvas_keys, CanvasAction::Translate, VK_OEM_COMMA);
     prefs.shelf_trigger = ShelfTrigger::Always;
@@ -484,6 +518,7 @@ void registry_round_trip() {
     Preferences reloaded;
     reloaded.load();
     check(reloaded.delay_seconds == 27 && reloaded.folder == prefs.folder && reloaded.hotkeys == prefs.hotkeys &&
+        reloaded.recent_save_folders == prefs.recent_save_folders &&
         reloaded.shelf_trigger == ShelfTrigger::Always && reloaded.watermark_preset == prefs.watermark_preset &&
         reloaded.canvas_keys == prefs.canvas_keys && reloaded.capture_history_limit == 0 && reloaded.notification_tenths == 0 &&
         reloaded.ocr_auto_review == prefs.ocr_auto_review && reloaded.default_ocr_engine == prefs.default_ocr_engine &&
@@ -500,7 +535,8 @@ void registry_round_trip() {
         "Saving ordinary preferences preserves the independent network opt-in");
     const auto report = build_diagnostic_report(reloaded, {});
     check(report.find(L"App architecture:") != report.npos && report.find(L"Windows:") != report.npos && report.find(L"Displays:") != report.npos &&
-        report.find(L"GDI objects:") != report.npos && report.find(L"new-folder") == report.npos, "Diagnostics include system data without the local path");
+        report.find(L"GDI objects:") != report.npos && report.find(L"new-folder") == report.npos &&
+        report.find(L"recent-only") == report.npos, "Diagnostics omit the default and recent save directories");
     reloaded.language = Language::Chinese;
     const auto chinese_report = build_diagnostic_report(reloaded, {});
     check(chinese_report.starts_with(L"WSnip 诊断报告") && chinese_report.find(L"显示器：") != chinese_report.npos &&
