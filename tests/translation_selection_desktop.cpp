@@ -349,7 +349,13 @@ int run_tests() {
     const auto owner = CreateWindowW(type.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, nullptr);
     check(owner != nullptr, "Create isolated clipboard owner");
     TextClipboardSnapshot old;
-    { OpenedClipboard lock(owner); if (!lock.open || !old.capture(16 * 1024 * 1024)) return 77; }
+    {
+        OpenedClipboard lock(owner);
+        if (!lock.open || !old.capture(16 * 1024 * 1024)) {
+            std::cerr << (lock.open ? "Cannot safely restore the initial clipboard." : "Cannot open the initial clipboard.") << '\n';
+            return 77;
+        }
+    }
     struct Restore { HWND owner; TextClipboardSnapshot& old; ~Restore() { OpenedClipboard lock(owner); if (lock.open) old.restore(); } } restore{owner, old};
     wchar_t executable[MAX_PATH]{};
     check(GetModuleFileNameW(nullptr, executable, MAX_PATH), "Locate child fixture");
