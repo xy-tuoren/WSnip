@@ -1,12 +1,16 @@
 // Images are separate, opt-in test artifacts. Never sample a user's desktop.
 #include "loopback_http.hpp"
 #include "hosted-desktop/synthetic_view.hpp"
+#include "win/clipboard_memory.hpp"
 #include "win/quick_tips.hpp"
 #include "win/settings.hpp"
 #include "win/settings_control_ids.hpp"
 #include "win/shelf_items.hpp"
+#include "win/translation_credentials.hpp"
 
 #include <exception>
+#include <future>
+#include <thread>
 
 using namespace wsnip;
 using namespace wsnip::tests;
@@ -54,8 +58,31 @@ void inspect_model_form(Settings& settings, const std::wstring& prefix, bool com
         check(desktop_test::hosted_view_desktop() && !GetWindowTextLengthW(key) &&
               GetForegroundWindow() == window && copy_text(window, draft), "Stage the fixed key sample");
         click_settings_button(settings, button(PasteTranslationKey));
-        check(GetFocus() == key && GetWindowTextLengthW(key) == static_cast<int>(draft.size()) &&
-              SendMessageW(key, EM_GETPASSWORDCHAR, 0, 0), "A paste enters only a masked draft");
+        const auto check_draft = [&](std::wstring_view expected) {
+            check(GetFocus() == key, "Keep the pasted draft focused");
+            check(SendMessageW(key, EM_GETPASSWORDCHAR, 0, 0) != 0, "Keep the pasted draft masked");
+            TranslationSecret pasted;
+            pasted.value.resize(expected.size() + 1);
+            const int length = GetWindowTextW(key, pasted.value.data(), static_cast<int>(pasted.value.size()));
+            check(GetWindowTextLengthW(key) == static_cast<int>(expected.size()) &&
+                  std::wstring_view(pasted.value.data(), static_cast<size_t>(length)) == expected, "Paste the entire fixed draft");
+        };
+        check_draft(draft);
+        // Simulate a clipboard manager briefly opening the freshly copied text.
+        // Keep this on the private hosted desktop with fixed test data only.
+        constexpr std::wstring_view replacement = L"next-fixture";
+        check(copy_text(window, replacement), "Stage the second fixed draft");
+        std::promise<bool> opened;
+        auto ready = opened.get_future();
+        std::jthread reader([&] {
+            const OpenedClipboard clipboard(nullptr, OpenedClipboard::Access::Read);
+            opened.set_value(clipboard.open);
+            if (clipboard.open) Sleep(20);
+        });
+        check(ready.get(), "Open the fixed sample from the concurrent reader");
+        SendMessageW(button(PasteTranslationKey), BM_CLICK, 0, 0);
+        reader.join();
+        check_draft(replacement);
         click_settings_button(settings, button(RevealTranslationKey));
         check(!SendMessageW(key, EM_GETPASSWORDCHAR, 0, 0), "Read the typed draft on request");
         SetFocus(button(ModelAdvanced));
