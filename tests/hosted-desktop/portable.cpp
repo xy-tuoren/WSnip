@@ -207,7 +207,7 @@ void select_region(HWND overlay, LONG x, LONG y) {
 }
 
 bool clipboard_matches(DWORD previous, int expected_width = width, int expected_height = height, POINT offset = {},
-                       std::vector<DWORD>* fixture = nullptr, DWORD* verified_sequence = nullptr) {
+                       std::vector<DWORD>* fixture = nullptr, const std::vector<DWORD>* release = nullptr) {
     if (GetClipboardSequenceNumber() == previous || !IsClipboardFormatAvailable(CF_DIBV5) || !OpenClipboard(nullptr))
         return false;
     struct Close { ~Close() { CloseClipboard(); } } close;
@@ -215,7 +215,12 @@ bool clipboard_matches(DWORD previous, int expected_width = width, int expected_
     if (!data || GlobalSize(data) < sizeof(BITMAPV5HEADER)) return false;
     const auto header = static_cast<const BITMAPV5HEADER*>(GlobalLock(data));
     if (!header) return false;
-    struct Unlock { HGLOBAL memory; ~Unlock() { GlobalUnlock(memory); } } unlock{data};
+    struct Unlock {
+        HGLOBAL memory;
+        void reset() { if (memory) GlobalUnlock(memory); memory = nullptr; }
+        ~Unlock() { reset(); }
+    } unlock{data};
+    const auto sequence = GetClipboardSequenceNumber();
     // Diagnostics are limited to the fixture's size and failed checkpoints.
     static DWORD last_report{};
     const auto failed = [&](const char* reason) {
@@ -239,8 +244,17 @@ bool clipboard_matches(DWORD previous, int expected_width = width, int expected_
             std::abs(GetGValue(sample) - GetGValue(background)) > 3 ||
             std::abs(GetRValue(sample) - GetBValue(background)) > 3) return failed("chart");
     }
-    if (fixture) fixture->assign(pixels, pixels + static_cast<size_t>(expected_width) * expected_height);
-    if (verified_sequence) *verified_sequence = GetClipboardSequenceNumber();
+    const auto count = static_cast<size_t>(expected_width) * expected_height;
+    if (fixture) fixture->assign(pixels, pixels + count);
+    if (release) {
+        // The owner can change the clipboard sequence at exit. Recheck the
+        // complete, previously verified DIB under this lock before releasing it.
+        check(!fixture && release->size() == count && std::equal(release->begin(), release->end(), pixels),
+              "Refuse to clear a replacement bitmap");
+        unlock.reset();
+        check(sequence && sequence == GetClipboardSequenceNumber() && EmptyClipboard(),
+              "Release only the unchanged hosted test bitmap");
+    }
     return true;
 }
 
@@ -465,7 +479,7 @@ void test(const wchar_t* file) {
     key_press(VK_ESCAPE);
     closed();
 
-    DWORD verified_sequence{};
+    std::vector<DWORD> copy;
     for (const bool redo : {false, true, false, true, false, true}) {
         std::puts(redo ? "Restore the rectangle and check all four edges." : "Ignore early Enter and undo the rectangle.");
         check(SetWindowPos(panel, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW),
@@ -484,24 +498,16 @@ void test(const wchar_t* file) {
         if (redo) key_press('Y', Chord::Ctrl);
         key_press('C');
         closed();
-        std::vector<DWORD> copy;
-        wait_for([&] { return clipboard_matches(sequence, width, height, {}, &copy, &verified_sequence); },
-                 "Copy the annotated chart");
+        wait_for([&] { return clipboard_matches(sequence, width, height, {}, &copy); }, "Copy the annotated chart");
         if (redo) check_rectangle(clean, copy);
         else check(copy == clean, "Undo must restore every original chart pixel");
     }
+    // A fresh desktop on this window station will inherit the same clipboard.
+    wait_for([&] { return clipboard_matches(sequence, width, height, {}, nullptr, &copy); },
+             "Recheck the final chart before closing its owner");
+    std::puts("Released the verified hosted bitmap.");
     check(PostMessageW(host, WM_CLOSE, 0, 0), "Close the test application");
     app.expect_exit();
-    // Separate desktops on the same window station share a clipboard. Leave
-    // no bitmap for the next text-only Copy test, and never clear a replacement.
-    wait_for([&] {
-        if (!OpenClipboard(nullptr)) return false;
-        struct Close { ~Close() { CloseClipboard(); } } close;
-        check(verified_sequence && verified_sequence == GetClipboardSequenceNumber() &&
-              IsClipboardFormatAvailable(CF_DIBV5), "Refuse to clear an unverified clipboard");
-        return EmptyClipboard() != FALSE;
-    }, "Release the verified hosted chart");
-    std::puts("Released the verified hosted bitmap.");
     std::puts("Portable end-to-end checks passed.");
 }
 } // namespace
