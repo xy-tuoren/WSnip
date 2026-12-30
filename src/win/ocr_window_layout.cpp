@@ -108,35 +108,71 @@ void OcrWindow::layout() {
     image_card_ = {edge, top, edge + image_width, bottom};
     source_card_ = {image_card_.right + gap, top, right, bottom};
     result_card_ = {};
-    place(source_label_, {edge + u(12), top + u(2), image_card_.right - u(12), top + u(28)});
+    layout_image_heading();
     place(preview_, {edge + u(6), top + u(33), image_card_.right - u(6), bottom - u(6)});
     layout_editor(source_card_.inflated(-u(8)));
     layout_preview();
     RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
+void OcrWindow::layout_image_heading() {
+    if (image_card_.empty()) return;
+    const auto u = [this](int n) { return dip(n, dpi_); };
+    const int left = image_card_.left + u(12), right = image_card_.right - u(12);
+    const int top = image_card_.top + u(2), bottom = image_card_.top + u(28);
+    const bool hint = source_hint_ && !panoramic_ && draft_matches_recognition_ && !line_offsets_.empty() &&
+                      right - left >= u(prefs_.chinese() ? 190 : 268);
+    const int split = hint ? left + u(prefs_.chinese() ? 43 : 92) : right;
+    place(source_label_, {left, top, split, bottom});
+    if (hint) place(source_hint_, {split, top, right, bottom});
+    if (source_hint_) ShowWindow(source_hint_, hint ? SW_SHOWNA : SW_HIDE);
+}
+
 void OcrWindow::layout_editor(Rect area) {
     const auto u = [this](int n) { return dip(n, dpi_); };
     const bool formula = mode_ == OcrMode::Formula, zh = prefs_.chinese();
-    const int row = u(25), gap = u(5);
-    const int merge = formula ? 0 : u(zh ? 78 : 125);
-    const int speak = translation_visible_ ? row + gap : 0;
-    const int run = u(zh ? 75 : 118), engine_label = u(zh ? 32 : 48);
-    const int name = u(zh ? 63 : 83);
+    const int row = u(25), gap = u(3);
+    const int merge = formula ? 0 : u(zh ? 76 : high_contrast() ? 112 : 62);
+    const int actions = formula ? 0 : 2 * (row + gap);
+    const int run_text = u(zh ? 75 : 118), engine_label = u(zh ? 32 : 48);
+    const int name = u(formula ? (zh ? 63 : 110) : (zh ? 34 : 52));
     const int line = area.top - u(4);
-    const bool wrap = area.width() < name + run + merge + speak + u(122) + 4 * gap;
-    const int commands = line + (wrap ? row + gap : 0);
-    const int end = area.right - (wrap ? 0 : merge + speak + gap);
-    const int start = wrap ? area.left : area.left + name + gap;
-    const bool label = !accessibility_ || end - start >= engine_label + run + u(123);
+    const bool labels = !accessibility_ || high_contrast();
+    const int engine = std::max(u(90), combo_caption_width(engine_, dpi_));
+    const int details = formula ? 0 : u(zh ? 78 : 100);
+    const int room = area.width() - name - merge - actions - engine - 4 * gap;
+    // Keep "Send image" explicit for a remote service. Local recognition
+    // can use its named refresh button between the engine and text flow.
+    const bool compact = !formula && !labels && !selected_engine() && room < run_text + details;
+    const bool wrap = labels || room < (compact ? row : run_text) + details;
+    const int run = compact && !wrap ? row : run_text;
+    const int end = area.right - (wrap ? 0 : merge + actions + gap);
+    const int label_end = wrap ? area.right - merge - actions - gap : end - run - engine - gap * 2;
+    const int start = wrap ? area.left : std::min(label_end, area.left + name + u(122)) + gap;
+    const bool label = labels || (wrap && area.width() >= engine_label + run + engine + 2 * gap);
+    // The high-contrast Merge button uses its full name. When the counts
+    // would clip, share the engine's label row instead of squeezing either.
+    const bool move_counts = labels && !formula && label_end - area.left < name + gap + details;
+    const bool above = label && (move_counts || end - start < engine_label + run + engine + 2 * gap);
+    const int commands = line + (wrap ? row + gap : 0) + (above ? row : 0);
     ShowWindow(engine_label_, label ? SW_SHOWNA : SW_HIDE);
-    if (label) place(engine_label_, {start, commands, start + engine_label, commands + row});
-    place(engine_, {start + (label ? engine_label + gap : 0), commands, end - run - gap, commands + u(245)});
+    if (label) {
+        const auto y = commands - (above ? row : 0);
+        place(engine_label_, {start, y, start + engine_label, y + row});
+    }
+    place(engine_, {start + (label && !above ? engine_label + gap : 0), commands, end - run - gap, commands + u(245)});
     SendMessageW(engine_, CB_SETDROPPEDWIDTH, u(245), 0);
     place(recognize_, {end - run, commands, end, commands + row});
-    const int label_right = wrap ? area.right - merge - speak - gap : start - gap;
-    place(formula ? formula_label_ : text_label_, {area.left + u(3), line, label_right, line + row});
-    area.top = commands + row + gap;
+    const int limit = wrap ? label_end : start - gap;
+    const int right = std::min(limit, area.left + name);
+    place(formula ? formula_label_ : text_label_, {area.left + u(3), line, right, line + row});
+    if (source_counts_) {
+        const bool show = move_counts || limit - right - gap >= u(50);
+        if (move_counts) place(source_counts_, {start + engine_label + gap, commands - row, end, commands});
+        else if (show) place(source_counts_, {right + gap, line, limit, line + row});
+        ShowWindow(source_counts_, show ? SW_SHOWNA : SW_HIDE);
+    }
+    area.top = commands + row + u(5);
     if (formula) {
         const int height = std::max(u(32), (area.height() - row * 2) * 2 / 5);
         place(formula_preview_, {area.left, area.top, area.right, area.top + height});
@@ -147,8 +183,9 @@ void OcrWindow::layout_editor(Rect area) {
         place(formula_format_label_, {area.left, area.bottom - row, format - gap, area.bottom});
         place(formula_format_, {format, area.bottom - row, area.right, area.bottom + u(140)});
     } else {
-        place(merge_paragraphs_, {area.right - speak - merge, line, area.right - speak, line + row});
-        if (translation_visible_) place(read_source_, {area.right - row, line, area.right, line + row});
+        place(merge_paragraphs_, {area.right - actions - merge, line, area.right - actions, line + row});
+        place(read_source_, {area.right - actions + gap, line, area.right - row - gap, line + row});
+        place(copy_source_part_, {area.right - row, line, area.right, line + row});
         if (translation_visible_) layout_translation(area);
         else place(text_, area);
     }

@@ -776,6 +776,12 @@ void translation_source_text() {
 }
 
 void ocr_geometry() {
+    const auto draft = ocr_source_counts(L"A\r\n\r\n B\n\u4e2d\u6587\rC\u2028\u2029");
+    check(draft.lines == 4 && draft.characters == 12,
+          "Count the current OCR draft including spaces and one character per line break");
+    const auto emoji = ocr_source_counts({L"\xd83d\xde00\r\n\n", 5});
+    check(emoji.lines == 1 && emoji.characters == 3 && ocr_source_counts({}).characters == 0,
+          "Allow a UTF-16 pair and empty trailing lines in source counts");
     const auto tiles = plan_ocr_tiles({800, 8200}, 2600);
     check(tiles.size() > 1, "long text images are split to fit the engine");
     int bottom = 0;

@@ -32,6 +32,7 @@ enum class UiGlyph {
     Swap,
     Play,
     Pause,
+    Stop,
     StepBack,
     StepForward,
     Undo,
@@ -171,7 +172,7 @@ bool draw_tool_glyph_cd(const NMCUSTOMDRAW& draw, const UiTheme& theme, int dpi,
 bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& theme, int dpi,
                            D2D1_COLOR_F surface_bg, bool primary = false, bool active = false,
                            UiGlyph glyph = UiGlyph::None, UiControlPainter* painter = nullptr,
-                           bool segmented_item = false);
+                           bool segmented_item = false, const wchar_t* display_title = nullptr);
 
 LRESULT draw_themed_trackbar_cd(const NMCUSTOMDRAW& draw, const UiTheme& theme, int dpi,
                                 D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr);

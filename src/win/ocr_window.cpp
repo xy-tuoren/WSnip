@@ -56,6 +56,8 @@ OcrWindow::~OcrWindow() {
     }
     if (tips_ && IsWindow(tips_)) DestroyWindow(tips_);
     if (window_) DestroyWindow(window_);
+    if (detail_font_) DeleteObject(detail_font_);
+    if (card_font_) DeleteObject(card_font_);
     if (heading_font_) DeleteObject(heading_font_);
     if (font_) DeleteObject(font_);
     if (background_) DeleteObject(background_);
@@ -151,14 +153,20 @@ bool OcrWindow::create(Point anchor) {
         formula_preview_ = create_child(L"STATIC", prefs_.label(L"公式预览 · 方向键滚动", L"Formula preview · arrow keys scroll"),
             SS_NOTIFY | WS_TABSTOP | WS_HSCROLL | WS_VSCROLL);
     } else {
+        source_hint_ = create_child(L"STATIC", prefs_.label(L"点选文字行后按 Ctrl+C 复制", L"Click a line, then press Ctrl+C"),
+                                    SS_CENTERIMAGE | SS_RIGHT | SS_NOPREFIX);
+        source_counts_ = create_child(L"STATIC", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX | SS_NOTIFY);
         recognize_formula_ = create_child(L"BUTTON", L"LaTeX…", WS_TABSTOP, Button::RecognizeFormula);
         merge_paragraphs_ = create_child(L"BUTTON", prefs_.label(L"合并段落", L"Merge paragraphs"),
                                         WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE, Button::MergeParagraphs);
         translation_toggle_ = create_child(L"BUTTON", prefs_.label(L"翻译对照", L"Translation pane"),
                                            WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE, Button::TranslationPane);
+        read_source_ = create_child(L"BUTTON", prefs_.label(L"朗读原文", L"Read source"), WS_TABSTOP, Button::ReadSource);
+        copy_source_part_ = create_child(L"BUTTON", prefs_.label(L"复制识别原文", L"Copy recognized text"),
+                                         WS_TABSTOP, Button::CopySourcePart);
     }
     text_label_ = create_child(L"STATIC", formula ? prefs_.label(L"LaTeX 源码", L"LaTeX source")
-                                         : prefs_.label(L"识字结果", L"Source text"), SS_CENTERIMAGE);
+                                         : prefs_.label(L"原文", L"Source"), SS_CENTERIMAGE);
     text_ = create_child(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
                          (formula ? 0 : ES_WANTRETURN));
     if (formula) {
@@ -179,15 +187,19 @@ bool OcrWindow::create(Point anchor) {
     if (!engine_label_ || !engine_ || !recognize_ || !review_settings_ || !dark_appearance_ || !source_label_ || !preview_ || !pin_image_ || !text_label_ || !text_ ||
         !status_ || !copy_ || !copy_table_ || !codes_button_ || !review_ || !close_ ||
         (formula ? (!formula_label_ || !formula_format_label_ || !formula_format_ || !math_.attach(formula_preview_, graphics_))
-                 : (!recognize_formula_ || !merge_paragraphs_ || !translation_toggle_)) ||
+                 : (!recognize_formula_ || !merge_paragraphs_ || !translation_toggle_ || !source_hint_ || !source_counts_ ||
+                    !read_source_ || !copy_source_part_)) ||
         !SetWindowSubclass(preview_, preview_proc, 1, reinterpret_cast<DWORD_PTR>(this)) ||
         !SetWindowSubclass(text_, text_proc, 1, reinterpret_cast<DWORD_PTR>(this))) return false;
     tips_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
                             0, 0, 0, 0, window_, nullptr, instance, nullptr);
-    for (const auto control : {review_settings_, dark_appearance_, pin_.control(), close_, status_, pin_image_}) add_tip(control);
+    for (const auto control : {review_settings_, dark_appearance_, pin_.control(), close_, status_, pin_image_,
+                               recognize_, source_counts_, merge_paragraphs_, read_source_, copy_source_part_}) add_tip(control);
     msaa::create(accessibility_.GetAddressOf());
     name_selector(engine_, engine_label_);
-    name_selector(text_, text_label_);
+    if (formula) name_selector(text_, text_label_);
+    else if (accessibility_) accessibility_->SetHwndPropStr(text_, msaa::client_id, CHILDID_SELF, msaa::name,
+                                                           prefs_.label(L"识字结果", L"Source text"));
     install_modern_combo_subclass(engine_, prefs_.appearance, prefs_.surface_style, true, ControlPalette::Result);
     if (formula_format_) install_modern_combo_subclass(formula_format_, prefs_.appearance, prefs_.surface_style, true, ControlPalette::Result);
     install_modern_edit_subclass(text_, prefs_.appearance, prefs_.surface_style, true, ControlPalette::Result);
@@ -258,7 +270,9 @@ void OcrWindow::clear_result() {
     codes_.clear();
     codes_scanned_ = codes_ready_ = table_ready_ = false;
     SendMessageW(engine_, CB_SETCURSEL, 0, 0);
+    setting_recognized_text_ = true;
     SetWindowTextW(text_, L"");
+    setting_recognized_text_ = false;
     SendMessageW(text_, EM_EMPTYUNDOBUFFER, 0, 0);
     invalidate_translation();
     sync_text_flow_control();
@@ -318,19 +332,31 @@ void OcrWindow::appearance() {
     const bool losing_focus = contrast && GetFocus() == dark_appearance_;
     EnableWindow(dark_appearance_, !contrast);
     if (losing_focus) SetFocus(GetNextDlgTabItem(window_, dark_appearance_, FALSE));
-    const auto font = CreateFontW(-dip(12, dpi_), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, ui_font_family(prefs_.chinese()));
-    const auto heading = CreateFontW(-dip(13, dpi_), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, ui_font_family(prefs_.chinese()));
+    const auto make_font = [&](int height, int weight) {
+        return CreateFontW(-dip(height, dpi_), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, ui_font_family(prefs_.chinese()));
+    };
+    const auto font = make_font(12, FW_NORMAL);
+    const auto heading = make_font(13, FW_BOLD);
+    const auto card = make_font(12, FW_SEMIBOLD);
+    const auto detail = make_font(contrast ? 12 : 11, FW_NORMAL);
     SendMessageW(review_title_, WM_SETFONT, reinterpret_cast<WPARAM>(heading), FALSE);
+    for (auto control : {source_label_, text_label_, translation_label_})
+        if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(card), FALSE);
+    for (auto control : {source_hint_, source_counts_})
+        if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(detail), FALSE);
+    if (detail_font_) DeleteObject(detail_font_);
+    if (card_font_) DeleteObject(card_font_);
     if (heading_font_) DeleteObject(heading_font_);
     heading_font_ = heading;
+    card_font_ = card;
+    detail_font_ = detail;
     if (tips_) SendMessageW(tips_, TTM_SETMAXTIPWIDTH, 0, dip(430, dpi_));
-    for (auto control : {engine_label_, engine_, recognize_, review_settings_, dark_appearance_, source_label_, preview_, pin_image_, recognize_formula_,
-                         text_label_, merge_paragraphs_, status_,
+    for (auto control : {engine_label_, engine_, recognize_, review_settings_, dark_appearance_, preview_, pin_image_, recognize_formula_,
+                         merge_paragraphs_, status_,
                          copy_, copy_table_, codes_button_, review_, close_, pin_.control(), translation_toggle_,
-                         from_label_, from_, swap_languages_, to_label_, to_, service_label_, services_, translate_, translation_label_,
-                         copy_translation_, read_source_, read_translation_, translation_settings_,
+                         from_label_, from_, swap_languages_, to_label_, to_, service_label_, services_, translate_,
+                         copy_translation_, read_source_, read_translation_, translation_settings_, copy_source_part_, copy_result_part_,
                          result_label_, result_services_, comparison_label_, comparison_services_, comparison_text_label_})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     editor_font_.apply(dpi_, {text_, translation_edit_, comparison_edit_});
@@ -356,7 +382,7 @@ void OcrWindow::show_review() {
     if (visible_review) {
         follow_result_window_screen(window_, anchor_, pin_.kind(), dpi_, placement_frame_, moving_to_anchor_);
     } else {
-        const auto frame = resolve_result_window_frame(work_area(anchor_), monitor_dpi(anchor_), {854, 527}, {455, review_minimum_height},
+        const auto frame = resolve_result_window_frame(work_area(anchor_), monitor_dpi(anchor_), {854, 528}, {455, review_minimum_height},
                                                        load_result_window_frame(pin_.kind()));
         const auto style = GetWindowLongPtrW(window_, GWL_STYLE);
         SetWindowLongPtrW(window_, GWL_STYLE, (style & ~WS_CAPTION) | (integrated_frame & ~WS_MINIMIZEBOX));
@@ -376,6 +402,7 @@ void OcrWindow::show_review() {
     if (mode_ == OcrMode::Formula) {
         for (auto control : {formula_label_, formula_preview_, formula_format_label_, formula_format_}) ShowWindow(control, SW_SHOWNA);
     } else {
+        show_source_counts(recognized_);
         SendMessageW(text_, EM_SETREADONLY, worker_.joinable(), 0);
         if (!was_reviewing && !screenshot_translation_entry_) {
             text_flow_ = preferred_flow_;
@@ -383,6 +410,8 @@ void OcrWindow::show_review() {
         }
         sync_text_flow_control();
         ShowWindow(merge_paragraphs_, SW_SHOWNA);
+        ShowWindow(read_source_, SW_SHOWNA);
+        ShowWindow(copy_source_part_, SW_SHOWNA);
         ShowWindow(translation_toggle_, SW_SHOWNA);
         ShowWindow(recognize_formula_, SW_SHOWNA);
     }
@@ -530,8 +559,12 @@ void OcrWindow::text_changed() {
     if (!reviewing_ || setting_recognized_text_) return;
     const auto length = static_cast<size_t>(GetWindowTextLengthW(text_));
     EnableWindow(copy_, length != 0);
+    // Coalesce rapid edits, especially pastes into a long transcript.
+    if (!length) show_source_counts({});
+    else if (!SetTimer(window_, counts_timer, 100, nullptr)) show_source_counts(read_text(text_));
     const bool matches = !recognized_.empty() && length == recognized_.size() && read_text(text_) == recognized_;
-    if (std::exchange(draft_matches_recognition_, matches) && !matches) {
+    if (std::exchange(draft_matches_recognition_, matches) != matches) {
+        layout_image_heading();
         active_line_.reset();
         InvalidateRect(preview_, nullptr, FALSE);
     }
@@ -683,6 +716,7 @@ void OcrWindow::close() {
     stop_speech();
     cancel_fade();
     KillTimer(window_, progress_timer);
+    KillTimer(window_, counts_timer);
     if (reviewing_) pin_.activation_changed(false);
     pin_.await_activation();
     ShowWindow(window_, SW_HIDE);
@@ -762,6 +796,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == fade_timer && fade_deadline_ && GetTickCount64() >= fade_deadline_) close();
         if (wp == progress_timer) show_progress();
+        if (wp == counts_timer && !closing_) show_source_counts(read_text(text_));
         if (wp == ResultWindowPin::dismiss_timer && pin_.should_dismiss()) close();
         return 0;
     case WM_NCCALCSIZE:
@@ -783,12 +818,14 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             std::min(dip(height, dpi_), work.height())};
         return 0;
     }
-    case WM_DPICHANGED:
+    case WM_DPICHANGED: {
+        const bool changed = dpi_ != HIWORD(wp);
         dpi_ = HIWORD(wp);
         if (!moving_to_anchor_) place(window_, rect(*reinterpret_cast<const RECT*>(lp)));
-        appearance();
+        if (changed) appearance();
         layout();
         return 0;
+    }
     case appearance_changed: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED: case WM_SETTINGCHANGE:
         if (status_ && !closing_) { appearance(); layout(); }
         break;
@@ -811,8 +848,11 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (!brush) break;
         LOGBRUSH details{};
         GetObjectW(brush, sizeof(details), &details);
-        const bool secondary = control == status_ || control == source_label_ || control == engine_label_;
-        SetTextColor(dc, rgb(secondary ? palette_.muted : palette_.ink));
+        const bool secondary = control == status_ || control == source_hint_ || control == source_counts_ || control == engine_label_;
+        auto color = rgb(secondary ? palette_.muted : palette_.ink);
+        if (control == translation_label_ && !high_contrast())
+            color = to_colorref(UiTheme::result(prefs_.appearance, prefs_.surface_style).accent);
+        SetTextColor(dc, color);
         SetBkColor(dc, details.lbColor);
         return reinterpret_cast<LRESULT>(brush);
     }
@@ -842,19 +882,27 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
                 if (ctrl == pin_.control()) glyph = pin_.pinned() ? UiGlyph::PinFilled : UiGlyph::Pin;
                 else if (ctrl == dark_appearance_) glyph = theme.dark ? UiGlyph::Sun : UiGlyph::Moon;
                 else if (ctrl == review_settings_ || ctrl == translation_settings_) glyph = UiGlyph::Settings;
-                else if (ctrl == recognize_) glyph = UiGlyph::Refresh;
+                else if (ctrl == recognize_) glyph = worker_.joinable() ? UiGlyph::Stop : UiGlyph::Refresh;
+                else if (ctrl == translate_ && draw.rc.right - draw.rc.left <= dip(30, dpi_))
+                    glyph = translation_worker_.joinable() ? UiGlyph::Stop : translation_ready() ? UiGlyph::Refresh : UiGlyph::Globe;
                 else if (ctrl == pin_image_) glyph = UiGlyph::Pin;
-                else if (ctrl == copy_ || ctrl == copy_translation_) glyph = UiGlyph::Copy;
+                else if (ctrl == copy_ || ctrl == copy_translation_ || ctrl == copy_source_part_ || ctrl == copy_result_part_)
+                    glyph = UiGlyph::Copy;
                 else if (ctrl == close_ && reviewing_) glyph = UiGlyph::Close;
                 else if (ctrl == swap_languages_) glyph = UiGlyph::Swap;
-                else if (ctrl == read_source_ || ctrl == read_translation_) glyph = UiGlyph::VolumeOn;
+                else if (ctrl == read_source_ || ctrl == read_translation_) {
+                    const bool playing = speaking_ == (ctrl == read_source_ ? SpeechPart::Source : SpeechPart::Translation);
+                    glyph = playing ? UiGlyph::Stop : UiGlyph::VolumeOn;
+                }
                 const bool on_card = ctrl == recognize_ || ctrl == merge_paragraphs_ || ctrl == translate_ ||
                                      ctrl == swap_languages_ || ctrl == translation_settings_ ||
-                                     ctrl == read_source_ || ctrl == read_translation_;
+                                     ctrl == read_source_ || ctrl == read_translation_ ||
+                                     ctrl == copy_source_part_ || ctrl == copy_result_part_;
                 const auto bg = on_card ? theme.card_bg : theme.canvas_bg;
                 if (glyph != UiGlyph::None && draw.rc.right - draw.rc.left <= dip(30, dpi_) &&
                     draw_tool_glyph_cd(draw, theme, dpi_, bg, glyph, active, ui_painter_)) return CDRF_SKIPDEFAULT;
-                if (draw_themed_button_cd(draw, font_, theme, dpi_, bg, primary, active, glyph, &ui_painter_))
+                const auto compact_title = ctrl == merge_paragraphs_ && !prefs_.chinese() ? L"Merge" : nullptr;
+                if (draw_themed_button_cd(draw, font_, theme, dpi_, bg, primary, active, glyph, &ui_painter_, false, compact_title))
                     return CDRF_SKIPDEFAULT;
             }
         }
@@ -874,7 +922,7 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
             if (combo == services_ ? HIWORD(wp) != CBN_SELCHANGE : !accept_language_notification(combo, HIWORD(wp))) return 0;
             stop_speech();
             invalidate_translation();
-            if (combo != services_) layout();
+            layout();
             if (reinterpret_cast<HWND>(lp) == to_ && !prefs_.remember_translation_target(language_choice(to_), std::wstring(language_style(to_))))
                 status(L"已在本窗切换语种，无法保存到设置。", L"Language changed for this window. Couldn't save the preference.");
             else status(L"翻译选项已更改。", L"Translation options changed.");
@@ -887,6 +935,8 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (HIWORD(wp) == BN_CLICKED && lp) {
             switch (LOWORD(wp)) {
             case Button::Copy: copy_result(false); return 0;
+            case Button::CopySourcePart: copy_result(true); return 0;
+            case Button::CopyResultPart: copy_translation(true); return 0;
             case Button::CopyTable: copy_table(); return 0;
             case Button::Codes: show_codes(); return 0;
             case Button::PinImage: case Button::RecognizeFormula: {
@@ -987,6 +1037,10 @@ LRESULT CALLBACK OcrWindow::text_proc(HWND window, UINT message, WPARAM wp, LPAR
     if ((window == self.translation_edit_ || window == self.comparison_edit_) && !self.translation_ready(window == self.comparison_edit_) &&
         (message == WM_COPY || (message == WM_KEYDOWN && wp == VK_INSERT && GetKeyState(VK_CONTROL) < 0))) return 0;
     const auto result = DefSubclassProc(window, message, wp, lp);
+    // A multiline EDIT does not send EN_CHANGE for WM_SETTEXT. Treat a
+    // successful replacement like typing, except while loading OCR data.
+    if (message == WM_SETTEXT && result && window == self.text_ && self.mode_ == OcrMode::Text &&
+        !self.setting_recognized_text_ && !self.closing_) self.text_changed();
     if (message == WM_SIZE || message == WM_SETTEXT || message == WM_SETFONT || message == EM_REPLACESEL)
         update_editor_scrollbar(window);
     if (window == self.text_ && (message == WM_KEYUP || message == WM_LBUTTONUP)) self.select_text_line();

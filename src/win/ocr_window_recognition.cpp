@@ -4,6 +4,7 @@
 #include "win/diagnostic_log.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <type_traits>
 #include <utility>
 
@@ -14,39 +15,54 @@ bool same_model(const TranslationProfile& a, const TranslationProfile& b) {
         a.endpoint == b.endpoint && a.model == b.model;
 }
 
-std::wstring format_ocr_stats(const Preferences& prefs, std::wstring_view text, size_t line_hint, ULONGLONG started_tick) {
-    size_t chars = 0, lines = 0;
-    bool line_has_content = false;
-    for (wchar_t ch : text) {
-        if (ch == L'\r') continue;
-        if (ch == L'\n') {
-            if (line_has_content) ++lines;
-            line_has_content = false;
-        } else {
-            ++chars;
-            if (ch != L' ' && ch != L'\t') line_has_content = true;
-        }
-    }
-    if (line_has_content) ++lines;
-    if (line_hint > lines) lines = line_hint;
-    const ULONGLONG elapsed = started_tick ? (GetTickCount64() - started_tick) : 0;
-    wchar_t time_buf[32]{};
-    if (elapsed >= 1000) swprintf_s(time_buf, L"%.1fs", static_cast<double>(elapsed) / 1000.0);
-    else if (elapsed > 0) swprintf_s(time_buf, L"%llu ms", elapsed);
-    std::wstring out;
-    if (prefs.chinese()) {
-        out = std::to_wstring(lines) + L" 行 · " + std::to_wstring(chars) + L" 字";
-    } else {
-        out = std::to_wstring(lines) + (lines == 1 ? L" line · " : L" lines · ") +
-              std::to_wstring(chars) + (chars == 1 ? L" char" : L" chars");
-    }
-    if (time_buf[0]) {
-        out += L" · ";
-        out += time_buf;
-    }
-    return out;
+// Load the system ICU character iterator only when the user is reviewing
+// non-ASCII text. A missing iterator leaves the Unicode scalar count intact.
+// https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-
+size_t visible_characters(std::wstring_view text, size_t fallback) {
+    if (text.empty() || std::ranges::all_of(text, [](wchar_t c) { return c < 128; })) return fallback;
+    struct Library {
+        HMODULE handle{LoadLibraryExW(L"icu.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)};
+        ~Library() { if (handle) FreeLibrary(handle); }
+    } library;
+    if (!library.handle) return fallback;
+    using Open = void* (__cdecl*)(int32_t, const char*, const wchar_t*, int32_t, int32_t*);
+    using Next = int32_t (__cdecl*)(void*);
+    using Close = void (__cdecl*)(void*);
+    const auto open = std::bit_cast<Open>(GetProcAddress(library.handle, "ubrk_open"));
+    const auto next = std::bit_cast<Next>(GetProcAddress(library.handle, "ubrk_next"));
+    const auto close = std::bit_cast<Close>(GetProcAddress(library.handle, "ubrk_close"));
+    if (!open || !next || !close) return fallback;
+    constexpr int32_t character_break = 0;
+    int32_t error = 0;
+    auto* iterator = open(character_break, "", text.data(), static_cast<int32_t>(text.size()), &error);
+    if (!iterator) return fallback;
+    size_t count = 0;
+    if (error <= 0) while (next(iterator) != -1) ++count;
+    close(iterator);
+    return count ? count : fallback;
+}
+
+std::wstring recognition_duration(ULONGLONG started_tick) {
+    const auto elapsed = started_tick ? GetTickCount64() - started_tick : 0;
+    if (!elapsed) return {};
+    wchar_t time[32]{};
+    if (elapsed >= 1000) swprintf_s(time, L" · %.1f s", static_cast<double>(elapsed) / 1000.0);
+    else swprintf_s(time, L" · %llu ms", elapsed);
+    return time;
 }
 } // namespace
+
+void OcrWindow::show_source_counts(std::wstring_view draft) {
+    if (!source_counts_ || !reviewing_) return;
+    KillTimer(window_, counts_timer);
+    const auto counts = ocr_source_counts(draft);
+    const auto characters = visible_characters(draft, counts.characters);
+    std::wstring caption = std::to_wstring(counts.lines);
+    caption += prefs_.label(L" 行 · ", counts.lines == 1 ? L" line · " : L" lines · ");
+    caption += std::to_wstring(characters);
+    caption += prefs_.label(L" 字", characters == 1 ? L" char" : L" chars");
+    SetWindowTextW(source_counts_, caption.c_str());
+}
 
 void OcrWindow::refresh_engines(std::optional<std::wstring_view> preferred_key) {
     if (!engine_) return;
@@ -82,6 +98,7 @@ const RemoteOcrEngine* OcrWindow::selected_engine() const {
 void OcrWindow::engine_changed() {
     if (worker_.joinable()) return;
     update_engine_button();
+    if (reviewing_) layout();
     if (selected_engine()) status(L"可将图片发送到所选服务识别。", L"Send this image to the selected service.");
     else status(L"已选择 Windows 离线引擎。", L"Windows offline OCR selected.");
 }
@@ -324,6 +341,7 @@ void OcrWindow::set_text_result(std::wstring text, std::vector<size_t> line_offs
     setting_recognized_text_ = true;
     SetWindowTextW(text_, recognized_.c_str());
     setting_recognized_text_ = false;
+    show_source_counts(recognized_);
     SendMessageW(text_, EM_EMPTYUNDOBUFFER, 0, 0);
     draft_matches_recognition_ = !recognized_.empty() && static_cast<size_t>(GetWindowTextLengthW(text_)) == recognized_.size();
     EnableWindow(copy_, !recognized_.empty());
@@ -370,15 +388,15 @@ void OcrWindow::finish_offline(OcrResult result, bool used_offline_fallback) {
     result_ = std::move(result);
     set_text_result(std::move(text), std::move(offsets));
     if (reviewing_) {
-        const auto stats = format_ocr_stats(prefs_, recognized_, result_.lines.size(), started_);
+        const auto duration = recognition_duration(started_);
         if (table_ready_) {
-            const auto msg = std::wstring(prefs_.label(L"已识别表格 · Alt 复制 TSV · ", L"Table · Alt for TSV · ")) + stats;
+            const auto msg = std::wstring(prefs_.label(L"已识别表格 · Alt 复制 TSV", L"Table · Alt for TSV")) + duration;
             status(msg.c_str(), msg.c_str());
         } else if (used_offline_fallback) {
-            const auto msg = std::wstring(prefs_.label(L"已回退离线 · ", L"Offline fallback · ")) + stats;
+            const auto msg = std::wstring(prefs_.label(L"已回退离线", L"Offline fallback")) + duration;
             status(msg.c_str(), msg.c_str());
         } else {
-            const auto msg = std::wstring(prefs_.label(L"离线识字完成 · ", L"Offline OCR · ")) + stats;
+            const auto msg = std::wstring(prefs_.label(L"离线识字完成", L"Offline OCR")) + duration;
             status(msg.c_str(), msg.c_str());
         }
     } else if (copy_result(false, used_offline_fallback) && review_result_ &&
@@ -399,8 +417,8 @@ void OcrWindow::finish_remote(VisionResult result) {
             set_text_result(std::move(text));
         }
         if (reviewing_) {
-            const auto stats = format_ocr_stats(prefs_, recognized_, 0, started_);
-            const auto msg = std::wstring(prefs_.label(L"识别完成 · ", L"Recognized · ")) + stats;
+            const auto duration = recognition_duration(started_);
+            const auto msg = std::wstring(prefs_.label(L"识别完成", L"Recognized")) + duration;
             status(msg.c_str(), msg.c_str());
         } else if (copy_result(false) && review_result_ && ocr_transcript_needs_review(remote_transcript_, prefs_.ocr_auto_review)) request_review();
         return;

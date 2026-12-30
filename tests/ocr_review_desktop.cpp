@@ -217,8 +217,112 @@ void verify_controls(OcrWindow& panel, bool chinese, int simulate_dpi = 0) {
           "Keep the language pickers and swap button visible in reading and keyboard order");
     const auto merge_box = bounds_of(merge);
     check(intersect(merge_box, bounds_of(toggle)).empty() && intersect(merge_box, bounds_of(source)).empty() &&
-          intersect(merge_box, bounds_of(child(window, L"Static", chinese ? L"识字结果" : L"Source text"))).empty(),
+          intersect(merge_box, bounds_of(child(window, L"Static", chinese ? L"原文" : L"Source"))).empty(),
           "Fit both localized header buttons and the source label without overlap");
+}
+
+void check_heading_width(HWND label) {
+    const auto value = caption(label);
+    auto dc = GetDC(label);
+    check(dc != nullptr, "Measure the visible review heading");
+    const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(label, WM_GETFONT, 0, 0)));
+    SIZE size{};
+    const auto measured = GetTextExtentPoint32W(dc, value.c_str(), static_cast<int>(value.size()), &size);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(label, dc);
+    RECT area{};
+    check(measured && IsWindowVisible(label) && GetClientRect(label, &area) && area.right >= size.cx && area.bottom >= size.cy,
+          "Show the full OCR heading and counts at the selected scale");
+}
+
+void review_header(HWND owner, Point anchor) {
+    for (const bool zh : {false, true}) {
+        Preferences prefs;
+        prefs.language = zh ? Language::Chinese : Language::English;
+        LoopbackHttp server([](SOCKET) {}, [](std::string_view) { return true; });
+        auto& profile = prefs.translation_profiles.entries.front();
+        profile.name = prefs.label(L"本地示例", L"Local sample");
+        profile.connection = {true, server.origin() + L"/v1/chat/completions", L"fixture"};
+        BriefNotice notice;
+        OcrTextFlow flow = OcrTextFlow::Lines;
+        OcrWindow panel(owner, prefs, notice, flow);
+        const auto image = sample(L"Review sample");
+        const OcrResult source{OcrStatus::Complete, {{image.bounds(), L"Review sample"}}};
+        const ScreenshotTranslationReview cached{source, L"识字样例", profile.connection.credential_scope, profile.name, 0};
+        check(panel.open_translation(image, anchor, cached), "Open a fixed review without sending a request");
+        const auto window = panel.window();
+        const auto editor = child(window, L"Edit");
+        const auto title = child(window, L"Static", zh ? L"原文" : L"Source");
+        const auto engine = child(window, L"ComboBox");
+        const auto from = child(window, L"ComboBox", nullptr, engine);
+        const auto to = child(window, L"ComboBox", nullptr, from);
+        const auto service = child(window, L"ComboBox", nullptr, to);
+        const auto run = child(window, L"Button", zh ? L"重识" : L"Recognize again");
+        const auto bounds = [](HWND control) { RECT r{}; GetWindowRect(control, &r); return rect(r); };
+        const auto same_row = [&](HWND first, HWND second) {
+            const auto a = bounds(first), b = bounds(second);
+            return a.right <= b.left && a.top < b.bottom && b.top < a.bottom;
+        };
+        const auto work = work_area(anchor);
+        const auto resize = [&](int width, int dpi) {
+            const auto target = native({work.left, work.top, work.left + dip(width, dpi), work.top + dip(528, dpi)});
+            SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&target));
+        };
+        for (int dpi : {96, 120, 144, 192}) {
+            resize(900, dpi);
+            if (!high_contrast()) {
+                check(same_row(title, engine) && same_row(engine, run), "Keep the offline source header on one row");
+                check(same_row(from, to) && same_row(to, service), "Keep the measured language and service names on one row");
+            }
+            for (auto combo : {engine, from, to, service}) check_picker_width(combo, dpi);
+        }
+        resize(854, 96);
+        const auto stats = FindWindowExW(window, nullptr, L"Static", zh ? L"1 行 · 13 字" : L"1 line · 13 chars");
+        check(stats && IsWindowVisible(stats) && same_row(title, stats), "Show a live source count beside the header");
+        const auto hint = FindWindowExW(window, nullptr, L"Static", zh ? L"点选文字行后按 Ctrl+C 复制" : L"Click a line, then press Ctrl+C");
+        check(hint && IsWindowVisible(hint), "Offer the line-copy hint for recognized image text");
+        check_heading_width(hint);
+        for (const auto dpi : {96, 144}) for (const auto width : {455, 620, 740, 854}) {
+            resize(width, dpi);
+            check_heading_width(title);
+            check_heading_width(stats);
+            for (auto combo : {engine, from, to, service}) check_picker_width(combo, dpi);
+        }
+        set_text(editor, L"A\r\n\r\ne\u0301 \U0001f600\U0001f1e8\U0001f1f3\U0001f469\u200d\U0001f4bb");
+        check(wait_for(panel, [&] { return caption(stats) == (zh ? L"2 行 · 8 字" : L"2 lines · 8 chars"); }),
+              "Count nonempty lines, CRLF, combining marks, flags and joined emoji as displayed");
+        check(!IsWindowVisible(hint), "Hide the line-copy hint once edits invalidate image positions");
+        set_text(editor, L"");
+        check(wait_for(panel, [&] { return caption(stats) == (zh ? L"0 行 · 0 字" : L"0 lines · 0 chars"); }),
+              "Clear source counts on an empty edit");
+        set_text(editor, L"Review sample");
+        check(wait_for(panel, [&] { return IsWindowVisible(hint); }), "Restore the hint with the recognized source");
+        check(panel.open_translation(image, anchor, cached), "Restore the cached translation before a full replacement");
+        const auto result = child(window, L"Edit", nullptr, editor);
+        const auto copy = child(window, L"Button", zh ? L"复制译文" : L"Copy translation");
+        check(IsWindowEnabled(copy) && caption(result) == cached.translated, "Cache is available for copying");
+        SetWindowTextW(editor, L"Replacement");
+        check(!IsWindowEnabled(copy) && !GetWindowTextLengthW(result) && !IsWindowVisible(hint),
+              "A full source replacement must invalidate the previous translation and image mapping");
+        check(wait_for(panel, [&] { return caption(stats) == (zh ? L"1 行 · 11 字" : L"1 line · 11 chars"); }),
+              "Refresh counts after a full replacement");
+        resize(455, 144);
+        check(!IsWindowVisible(hint) && bounds(from).bottom <= bounds(service).top,
+              "Wrap selectors and remove a cramped preview hint in compact review");
+        const auto toggle = child(window, L"Button", zh ? L"翻译对照" : L"Translation pane");
+        SendMessageW(toggle, BM_CLICK, 0, 0);
+        const auto read = FindWindowExW(window, nullptr, L"Button", zh ? L"朗读原文" : L"Read source");
+        check(read && IsWindowVisible(read) && IsWindowEnabled(read), "Read the source without expanding translation");
+        const auto excerpt = child(window, L"Button", zh ? L"复制识别原文" : L"Copy recognized text");
+        check(IsWindowVisible(excerpt) && IsWindowEnabled(excerpt) && same_row(read, excerpt),
+              "Keep source reading and copying together on the card");
+        set_text(editor, L"");
+        check(!IsWindowEnabled(read) && !IsWindowEnabled(excerpt), "Disable both actions for an empty source");
+        set_text(editor, L"Selectable text");
+        check(IsWindowEnabled(read) && IsWindowEnabled(excerpt), "Reenable both actions on editing without translation");
+        check(!server.request_count(), "Editing the count and resizing never submit text or images");
+        SendMessageW(window, WM_CLOSE, 0, 0);
+    }
 }
 
 void review_language_layout(HWND owner, Point anchor) {
@@ -281,7 +385,7 @@ void hosted_ocr_views(HWND owner, Point anchor) {
         check(panel.open(image, anchor, false), "Open offline review");
         const auto window = panel.window();
         const auto editor = child(window, L"Edit");
-        desktop_test::size_view(window, 900, 530);
+        desktop_test::size_view(window, 854, 528);
         check(wait_for(panel, [&] { return caption(editor) == original && GetForegroundWindow() == window; }, 8000),
               "Wait for live offline OCR before inspecting the window");
         const std::wstring prefix = chinese ? L"zh-dark-" : L"en-light-";
@@ -297,7 +401,7 @@ void hosted_ocr_views(HWND owner, Point anchor) {
         const auto from = child(window, L"ComboBox", nullptr, engine);
         const auto to = child(window, L"ComboBox", nullptr, from);
         for (bool narrow : {false, true}) {
-            desktop_test::size_view(window, narrow ? 530 : 900, narrow ? 570 : 530);
+            desktop_test::size_view(window, narrow ? 530 : 854, narrow ? 570 : 528);
             const auto after = GetTickCount64() + 250;
             check(wait_for(panel, [&] { return GetTickCount64() > after && caption(result) == translated; }) &&
                   language_choice(to) == simplified_chinese && !server.request_count(),
@@ -437,6 +541,13 @@ void review(HWND owner, Point anchor, bool chinese) {
     SetFocus(editor);
     set_text(editor, L"Edited draft");
     check(caption(editor) == L"Edited draft", "Use the live edited text");
+    const auto source_action = child(window, L"Button", language(L"复制识别原文", L"Copy recognized text"));
+    check(IsWindowVisible(source_action) && IsWindowEnabled(source_action), "Expose source controls before first translation");
+    name(source_action, language(L"复制识别原文", L"Copy recognized text"));
+    SendMessageW(editor, EM_SETSEL, 7, 12);
+    SetFocus(source_action);
+    key(VK_SPACE);
+    check(wait_for(panel, [&] { return clipboard_text(window) == L"draft"; }), "Copy only the selected source by keyboard");
     SendMessageW(child(window, L"Button", language(L"复制全文", L"Copy all")), BM_CLICK, 0, 0);
     check(clipboard_text(window) == L"Edited draft", "Copy the edited source");
     SetFocus(editor);
@@ -469,7 +580,9 @@ void review(HWND owner, Point anchor, bool chinese) {
     }
     key(VK_SPACE);
     check(wait_for(panel, [&] { return caption(result) == L"First line"; }), "Display the first streamed piece before completion");
-    check(!IsWindowEnabled(copy), "Disable copy while a translation is partial");
+    const auto result_action = child(window, L"Button", language(L"复制此条译文", L"Copy this translation"));
+    name(result_action, language(L"复制此条译文", L"Copy this translation"));
+    check(!IsWindowEnabled(copy) && !IsWindowEnabled(result_action), "Disable copy while a translation is partial");
     if (!high_contrast()) {
         const auto dark = child(window, L"Button", language(L"深色外观", L"Dark mode"));
         SendMessageW(editor, EM_SETSEL, 2, 8);
@@ -500,6 +613,10 @@ void review(HWND owner, Point anchor, bool chinese) {
     check(wait_for(panel, [&] { return IsWindowEnabled(copy); }) && caption(result) == L"First line\r\nSecond line", "Finish streaming with native line breaks");
     SendMessageW(copy, BM_CLICK, 0, 0);
     check(clipboard_text(window) == L"First line\r\nSecond line", "Copy completed translation");
+    check(IsWindowEnabled(result_action) && IsWindowVisible(result_action), "Enable the completed result action");
+    SendMessageW(result, EM_SETSEL, 12, 18);
+    SendMessageW(result_action, BM_CLICK, 0, 0);
+    check(clipboard_text(window) == L"Second", "Copy the selected part of a translated result from the card");
     SendMessageW(submit, BM_CLICK, 0, 0);
     check(wait_for(panel, [&] { return caption(result) == L"First line"; }), "Start a second streaming request");
     set_text(editor, L"Changed during translation");
@@ -520,7 +637,9 @@ void review(HWND owner, Point anchor, bool chinese) {
         const auto engine = child(window, L"ComboBox");
         check(SendMessageW(engine, CB_SETCURSEL, 1, 0) == 1, "Select the loopback image recognition model");
         SendMessageW(window, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(engine), CBN_SELCHANGE), reinterpret_cast<LPARAM>(engine));
-        SendMessageW(child(window, L"Button", L"Send image"), BM_CLICK, 0, 0);
+        const auto upload = child(window, L"Button", L"Send image");
+        check_heading_width(upload);
+        SendMessageW(upload, BM_CLICK, 0, 0);
         constexpr auto transcript = L"Cloud recognition wraps\r\nthis source line.";
         check(wait_for(panel, [&] { return caption(editor) == transcript; }), "Display the cloud OCR transcript as original lines");
         SendMessageW(merge, BM_CLICK, 0, 0);
@@ -1218,6 +1337,7 @@ int wmain(int argc, wchar_t** argv) {
             screenshot_translation_review(owner, anchor);
             automatic_review_rules(owner, anchor);
         }
+        review_header(owner, anchor);
         review_language_layout(owner, anchor);
         reflow_translation(owner, anchor, !messages_only);
         backup_translation_review(owner, anchor);

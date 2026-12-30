@@ -680,6 +680,11 @@ void draw_ui_glyph(ID2D1RenderTarget& target, ID2D1SolidColorBrush* brush, ID2D1
         target.DrawLine(pt(0.65f, 0.20f), pt(0.65f, 0.80f), brush, sw * 1.4f, stroke);
         break;
     }
+    case UiGlyph::Stop: {
+        const auto first = pt(0.23f, 0.23f), last = pt(0.77f, 0.77f);
+        target.FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(first.x, first.y, last.x, last.y), sw, sw), brush);
+        break;
+    }
     case UiGlyph::StepBack: {
         target.DrawLine(pt(0.24f, 0.22f), pt(0.24f, 0.78f), brush, sw, stroke);
         target.DrawLine(pt(0.74f, 0.22f), pt(0.38f, 0.50f), brush, sw, stroke);
@@ -925,7 +930,7 @@ bool draw_tool_glyph_cd(const NMCUSTOMDRAW& draw, const UiTheme& theme, int dpi,
 
 bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& theme, int dpi,
                            D2D1_COLOR_F surface_bg, bool primary, bool active,
-                           UiGlyph glyph, UiControlPainter* painter, bool segmented_item) {
+                           UiGlyph glyph, UiControlPainter* painter, bool segmented_item, const wchar_t* display_title) {
     if (theme.contrast) return false;
     const HWND control = draw.hdr.hwndFrom;
     if (!class_is(control, WC_BUTTONW)) return false;
@@ -949,8 +954,11 @@ bool draw_themed_button_cd(const NMCUSTOMDRAW& draw, HFONT font, const UiTheme& 
     const bool is_active = !disabled && (active || (pushlike && checked));
     const bool is_primary = !disabled && primary;
 
-    wchar_t label[256]{};
-    GetWindowTextW(control, label, static_cast<int>(std::size(label)));
+    // A compact title affects only the visible label. Keep the control's
+    // complete name for keyboard navigation, tooltips and assistive clients.
+    wchar_t caption[256]{};
+    if (!display_title) GetWindowTextW(control, caption, static_cast<int>(std::size(caption)));
+    const auto label = display_title ? display_title : caption;
     RECT r{};
     GetClientRect(control, &r);
     if (r.right <= r.left || r.bottom <= r.top) return true;

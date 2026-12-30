@@ -58,12 +58,13 @@ private:
     static constexpr UINT translation_chunk = WM_APP + 73;
     static constexpr UINT translation_speech_event = WM_APP + 75;
     static constexpr UINT_PTR progress_timer = 2;
+    static constexpr UINT_PTR counts_timer = 4;
     static constexpr int review_minimum_height = 336;
     static constexpr int translation_minimum_height = 506;
     enum Button { Copy = 1, Review, Close, CopyTable, Codes, FormulaFormat, Engine, Recognize, PinWindow,
                   TranslationPane, Translate, CopyTranslation, TranslationFrom, TranslationTo, TranslationService,
                   TranslationSettings, ReadSource, ReadTranslation, ResultService, ComparisonService, MergeParagraphs,
-                  SwapLanguages, PinImage, RecognizeFormula, ReviewSettings, DarkAppearance };
+                  SwapLanguages, PinImage, RecognizeFormula, ReviewSettings, DarkAppearance, CopySourcePart, CopyResultPart };
     enum class SpeechPart { None, Source, Translation };
     enum class AutomaticTranslation { None, AfterRecognition, ReadyDefault, ReadySelected };
     struct RecognitionResult {
@@ -100,6 +101,8 @@ private:
     void name_selector(HWND combo, HWND label);
     void layout_commands(int right, int top, int& card_top);
     void layout_footer(int right, int top);
+    void layout_image_heading();
+    void show_source_counts(std::wstring_view draft);
     void layout_editor(Rect area);
     void paint_chrome(HDC dc);
     void appearance();
@@ -174,7 +177,7 @@ private:
     HWND engine_{};
     HWND recognize_{};
     HWND review_settings_{}, dark_appearance_{};
-    HWND source_label_{};
+    HWND source_label_{}, source_hint_{}, source_counts_{};
     HWND preview_{};
     HWND pin_image_{};
     HWND recognize_formula_{};
@@ -194,8 +197,9 @@ private:
     HWND translation_toggle_{}, from_label_{}, from_{}, swap_languages_{}, to_label_{}, to_{};
     HWND service_label_{}, services_{}, translate_{}, translation_label_{}, translation_edit_{}, copy_translation_{};
     HWND translation_settings_{}, read_source_{}, read_translation_{};
+    HWND copy_source_part_{}, copy_result_part_{};
     HWND result_label_{}, result_services_{}, comparison_label_{}, comparison_services_{}, comparison_text_label_{}, comparison_edit_{};
-    HFONT font_{}, heading_font_{};
+    HFONT font_{}, heading_font_{}, card_font_{}, detail_font_{};
     ResultEditorFont editor_font_;
     HBRUSH background_{};
     HBRUSH field_{};

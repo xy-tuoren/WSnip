@@ -563,6 +563,19 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
         if ((sides.left || sides.right) && panels_.context_insets(context_->image, selected, position_))
             travel = panels_.beside_fixed_pane(*context_, incoming, sides);
     }
+    // A short crop above a fixed footer may contain less article than a
+    // wheel step. Keep its last verified page through a split repaint.
+    const bool footer_sidebar = same_geometry && has_scrolled_ && alignment != selected && !fixed_.top &&
+        fixed_.bottom * 2 >= height_ && position_ == span_.last && motion_ > 0 && !fragment_ &&
+        !previous_is_reconstructed_ && floating_overlays_.empty() && obscured_.empty() && corner_notice_.empty() &&
+        (panels_.confirmed_header(false) || panels_.confirmed_header(true));
+    if (footer_sidebar && !prior_aligned && lost_ && lost_->ambiguous && !travel) {
+        // Recheck the complete overlap using the established header,
+        // directory and footer. Never stitch through the partial read.
+        const auto sides = panels_.insets(width_, position_, position_ + height_ - fixed_.bottom);
+        if ((sides.left > 0) != (sides.right > 0))
+            travel = past_sidebar(context_->view(alignment), incoming, sides);
+    }
     const bool at_edge = position_ == span_.first || position_ == span_.last;
     const bool may_stick = at_edge && can_measure && !continued && !fragment_;
     if (may_stick && !travel) travel = join_sticky_context(incoming);
@@ -670,6 +683,14 @@ ScrollStep ScrollStitcher::ingest_capture(Image capture, Rect selected, Rect ali
                 // The strip can stay put while a menu or a loading indicator changes
                 // the pixels outside it. Keep only the extension still visible.
                 moving_rows = identical.empty() ? unchanged_band(context_->moving_rows) : intersect(identical, context_->moving_rows);
+                if (footer_sidebar && stationary && prior_aligned &&
+                    std::equal(capture.row(selected.top), capture.row(selected.top) + static_cast<size_t>(width_) * height_,
+                               context_->image.row(selected.top))) {
+                    // Only the surrounding rows changed. Limit edge repair
+                    // to the common rows but keep the full matching anchor.
+                    context_->moving_rows = moving_rows;
+                    return step;
+                }
             } else if (position_ != prior_position && floating_overlays_.empty() &&
                        (prior_aligned || travel || (can_recover && step == ScrollStep::Extended &&
                         recovered_movement(context_->image, capture, selected, position_ - prior_position)))) {

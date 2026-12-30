@@ -172,6 +172,44 @@ void partial_fling() {
     }
 }
 
+void repaint_above_footer(ScrollAxis axis, bool left, bool unchanged_crop) {
+    const Fling page{left, Fling::bottom};
+    const auto orient = [axis](Image image) {
+        return axis == ScrollAxis::Vertical ? std::move(image) : transpose(image);
+    };
+    const auto selection = scroll_axes(page.crop, axis);
+    ScrollStitcher stitch(axis);
+    for (const int pos : page.offsets) {
+        if (pos == page.end) break;
+        stitch.observe_capture(orient(page.frame(pos)), selection, true);
+    }
+    const auto check_previous = [&] {
+        check(stitch.position() == page.last, "Keep the verified position through a split repaint");
+        compare(stitch.finish(), orient(page.expected(0, page.last)), page.last);
+    };
+    check_previous();
+    check(stitch.begin_edge_push(ScrollEdge::End), "Start a wheel step at the last confirmed edge");
+    auto partial = page.frame(page.end);
+    const auto prior = page.frame(page.last);
+    const int first = unchanged_crop ? page.height / 2 : 0;
+    std::copy_n(prior.row(first), page.width * (page.height / 2), partial.row(first));
+    for (int i = 0; i < 2; ++i) {
+        stitch.observe_capture(orient(partial), selection, true);
+        check_previous();
+    }
+    // A mismatch in a shared article row must still prevent the jump.
+    auto disputed = page.frame(page.end);
+    disputed.row(136)[page.width / 2] ^= 0x00000080u;
+    stitch.observe_capture(orient(std::move(disputed)), selection, true);
+    check_previous();
+    stitch.observe_capture(orient(page.frame(page.end)), selection, true);
+    check(stitch.position() == page.end, "Recover a large sidebar step after the footer crop repaints");
+    compare(stitch.finish(), orient(page.expected(0, page.end)), page.end);
+    check(stitch.undo(), "The recovered sidebar step is one edit");
+    check_previous();
+    check(stitch.undo() && stitch.position() == page.settled, "A torn image must not add another undo entry");
+}
+
 void disputed_fling() {
     const Fling page{false, scroll_fixture::CenteredArticle::crop};
     const auto before = page.frame(0).crop(page.crop);
@@ -309,6 +347,9 @@ void verify_header_shadow() {
             for (auto crop : {Fling::whole, Page::crop, scroll_fixture::CenteredArticle::crop, Fling::bottom})
                 follow_fling(axis, left, crop);
     partial_fling();
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal})
+        for (bool left : {false, true}) for (bool unchanged_crop : {false, true})
+            repaint_above_footer(axis, left, unchanged_crop);
     disputed_fling();
     changed_after_undo();
     dark_article();

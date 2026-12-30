@@ -220,6 +220,25 @@ std::wstring merge_ocr_transcript(std::wstring_view transcript) {
     return merged;
 }
 
+OcrSourceCounts ocr_source_counts(std::wstring_view draft) {
+    // The editor counts the text as entered, including spaces. Automatic
+    // review thresholds below intentionally ignore whitespace.
+    OcrSourceCounts counts;
+    bool in_line = false;
+    for (size_t i = 0; i < draft.size(); ++i) {
+        const auto c = draft[i];
+        const bool newline = (c >= L'\n' && c <= L'\r') || c == 0x85 || c == 0x2028 || c == 0x2029;
+        if (!newline && !in_line) ++counts.lines;
+        in_line = !newline;
+        ++counts.characters;
+        if (i + 1 == draft.size()) continue;
+        const auto next = draft[i + 1];
+        if ((c == L'\r' && next == L'\n') ||
+            (c >= 0xd800 && c <= 0xdbff && next >= 0xdc00 && next <= 0xdfff)) ++i;
+    }
+    return counts;
+}
+
 OcrReviewDecision review_ocr(OcrPresentation presentation, Point image, int image_dpi, Point monitor, int monitor_dpi,
                              bool scrolling_capture, bool alternate, const OcrAutoReview& policy) {
     const bool automatic = presentation == OcrPresentation::Automatic;
