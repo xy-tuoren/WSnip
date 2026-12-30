@@ -102,7 +102,29 @@ jobs:
             if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
             if ($code -ne 0) { throw "The $target view check did not finish." }
           }
-          if (@(Get-ChildItem window-views -Filter *.png -File).Count -ne 75) { throw 'Incomplete set of window views' }
+          $paired = @(
+            'compact-actions', 'compact-delay', 'compact-editor', 'compact-general',
+            'compact-help', 'compact-keys', 'compact-models', 'compact-numbers',
+            'compact-ocr', 'compact-recording', 'compact-review', 'compact-text',
+            'eraser', 'first-text', 'gif-panel', 'long-result',
+            'long-source', 'mosaic', 'picker', 'rectangle',
+            'regular-actions', 'regular-editor', 'regular-general', 'regular-help',
+            'regular-keys', 'regular-local', 'regular-models', 'regular-ocr',
+            'regular-review', 'regular-text', 'save', 'text-style',
+            'tips', 'translated-review', 'video-panel', 'word-text',
+            'longshot', 'longshot-horizontal', 'record-countdown', 'record-live',
+            'record-paused', 'record-draw'
+          )
+          $expected = @('en-light-drag', 'en-light-guides', 'en-light-toolbar')
+          foreach ($prefix in @('zh-dark-', 'en-light-')) {
+            $expected += @($paired | ForEach-Object { $prefix + $_ })
+          }
+          $actual = @(Get-ChildItem window-views -Filter *.png -File | ForEach-Object { $_.BaseName })
+          $difference = Compare-Object $expected $actual
+          if ($difference) {
+            $difference | Format-Table
+            throw 'The captured windows did not match the bilingual view list.'
+          }
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.settings_views }}
         with:

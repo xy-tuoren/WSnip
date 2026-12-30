@@ -39,6 +39,14 @@ private:
     static LRESULT CALLBACK dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     bool build_controls();
+    bool position_panel(Rect area);
+    void layout_controls();
+    bool is_recording() const { return stage_ == Stage::Active || stage_ == Stage::Paused; }
+    static LRESULT CALLBACK track_action(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    void install_tips();
+    const wchar_t* tooltip(HWND control) const;
+    void paint_recording_status(const DRAWITEMSTRUCT& item) const;
+    void paint_recording_action(HWND control, HDC dc, RECT area, bool pressed, bool focused) const;
     bool build_drawing_controls();
     void refresh_drawing_controls();
     void set_drawing_accessibility(bool enabled);
@@ -85,7 +93,7 @@ private:
     Rect source_monitor_{}, source_work_{}, drag_region_{};
     Point drag_origin_{};
     Handle drag_grip_{Handle::None};
-    HWND status_label_{};
+    HWND status_label_{}, tips_{}, hovered_{};
     std::array<HWND, 4> labels_{};
     std::array<HWND, 4> combos_{};
     std::array<HWND, ButtonCount> buttons_{};
@@ -99,6 +107,8 @@ private:
     int display_rate_{60};
     Palette palette_;
     UiTheme theme_;
+    Graphics graphics_;
+    mutable UiControlPainter bar_painter_;
     mutable UiControlPainter ui_painter_;
     const Preferences& prefs_;
     std::function<bool(RecordingFormat)> remember_format_;
@@ -122,7 +132,7 @@ private:
     bool drawing_failed_{};
     std::filesystem::path staging_;
     std::filesystem::path temporary_;
-    std::wstring displayed_status_;
+    std::wstring displayed_status_, clock_text_, source_text_, tip_text_;
     RecordingAudio audio_alert_{RecordingAudio::None};
     HRESULT status_{S_FALSE};
     ULONGLONG deadline_{};

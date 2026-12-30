@@ -40,11 +40,6 @@ bool RecordingSession::build_drawing_controls() {
         return create(L"BUTTON", prefs_.label(words.zh, words.en), style, area, id);
     };
     constexpr DWORD toggle = WS_TABSTOP | BS_AUTOCHECKBOX | BS_PUSHLIKE;
-    hud_[0] = button({L"点击波纹", L"Click ripples"}, toggle | WS_GROUP, {198, 12, 304, 42}, ClickHud);
-    hud_[1] = button({L"快捷键提示", L"Shortcut badges"}, toggle, {310, 12, 422, 42}, KeyHud);
-    if (!hud_[0] || !hud_[1]) return false;
-    SendMessageW(hud_[0], BM_SETCHECK, BST_CHECKED, 0);
-
     for (size_t i = 0; i < tools_.size(); ++i) {
         const int x = 10 + static_cast<int>(i) * 52;
         tools_[i] = button(tool_labels[i], BS_AUTORADIOBUTTON | BS_PUSHLIKE | (i == 0 ? WS_TABSTOP | WS_GROUP : 0),
@@ -64,7 +59,7 @@ bool RecordingSession::build_drawing_controls() {
     };
     for (auto label : color_labels) add(styles_[0], label);
     add(styles_[1], {L"细线", L"Thin"});
-    add(styles_[1], {L"标准线宽", L"Medium"});
+    add(styles_[1], {L"标准", L"Medium"});
     add(styles_[1], {L"粗线", L"Thick"});
     SendMessageW(styles_[0], CB_SETCURSEL, 0, 0);
     SendMessageW(styles_[1], CB_SETCURSEL, 1, 0);
@@ -98,7 +93,6 @@ void RecordingSession::set_drawing_accessibility(bool enabled) {
 void RecordingSession::refresh_drawing_controls() {
     const bool recording = stage_ == Stage::Active || stage_ == Stage::Paused;
     const bool drawing = recording && ink_ && ink_->drawing();
-    for (const auto control : hud_) ShowWindow(control, recording && !drawing ? SW_SHOWNA : SW_HIDE);
     for (const auto tool : tools_) ShowWindow(tool, drawing ? SW_SHOWNA : SW_HIDE);
     for (const auto style : styles_) ShowWindow(style, drawing && !editing_text_ ? SW_SHOWNA : SW_HIDE);
     for (const auto edit : text_controls_) ShowWindow(edit, drawing && editing_text_ ? SW_SHOWNA : SW_HIDE);

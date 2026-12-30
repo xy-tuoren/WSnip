@@ -84,12 +84,20 @@ bool RecordingSession::layout_region(Rect next, bool reshape) {
     }
     if (!SetWindowPos(frame_, nullptr, outer.left, outer.top, outer.width(), outer.height(), position_only)) return false;
     if (adjust_window_ && !SetWindowPos(adjust_window_, nullptr, outer.left, outer.top, outer.width(), outer.height(), position_only)) return false;
+    if (!position_panel(bounds)) return false;
+    region_ = next;
+    if (resized || reshape) InvalidateRect(frame_, nullptr, FALSE);
+    if (stage_ == Stage::Adjust) tick();
+    return true;
+}
+
+bool RecordingSession::position_panel(Rect bounds) {
     RECT current{};
     if (!GetWindowRect(panel_, &current)) return false;
     const auto previous = rect(current);
     if (bounds != previous) {
         if (!SetWindowPos(panel_, nullptr, bounds.left, bounds.top, bounds.width(), bounds.height(), position_only)) return false;
-        if (bounds.height() != previous.height()) {
+        if (bounds.height() != previous.height() || bounds.width() != previous.width()) {
             const auto corners = CreateRoundRectRgn(0, 0, bounds.width() + 1, bounds.height() + 1, dip(15, dpi_), dip(15, dpi_));
             if (!corners || !SetWindowRgn(panel_, corners, TRUE)) {
                 if (corners) DeleteObject(corners);
@@ -97,9 +105,6 @@ bool RecordingSession::layout_region(Rect next, bool reshape) {
             }
         }
     }
-    region_ = next;
-    if (resized || reshape) InvalidateRect(frame_, nullptr, FALSE);
-    if (stage_ == Stage::Adjust) tick();
     return true;
 }
 

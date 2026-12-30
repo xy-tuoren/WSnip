@@ -59,7 +59,8 @@ void LongShot::install_tips() {
     SendMessageW(tips_, TTM_SETMAXTIPWIDTH, 0, dip(330, dpi_));
     SendMessageW(tips_, TTM_SETDELAYTIME, TTDT_INITIAL, 350);
     TOOLINFOW info{};
-    info.cbSize = sizeof(info);
+    // No reserved fields needed. The v2 prefix also works on a legacy common-controls host.
+    info.cbSize = TTTOOLINFOW_V2_SIZE;
     info.hwnd = controls_.hwnd;
     info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
     info.lpszText = LPSTR_TEXTCALLBACKW;

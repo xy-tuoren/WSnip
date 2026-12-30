@@ -164,6 +164,7 @@ add_library(wsnip_win STATIC
     src/win/audio_capture.cpp
     src/win/recording_worker.cpp
     src/win/recording_session.cpp
+    src/win/recording_bar.cpp
     src/win/recording_region.cpp
     src/win/recording_drawing_controls.cpp
     src/win/recording_ink.cpp
@@ -612,12 +613,16 @@ if(BUILD_TESTING)
     set_tests_properties(WSnipSettingsHeaderTests WSnipSettingsLayoutTests PROPERTIES TIMEOUT 30)
     set_tests_properties(WSnipSettingsTests PROPERTIES TIMEOUT 35)
     if(MINGW)
-        foreach(target WSnipTests WSnipPreferencesTests WSnipDiagnosticTests WSnipRecordingAreaDesktopTests WSnipScrollDesktopTests)
+        foreach(target WSnipTests WSnipPreferencesTests WSnipDiagnosticTests)
             target_sources(${target} PRIVATE resources/test_manifest.rc)
             target_include_directories(${target} PRIVATE resources)
         endforeach()
     endif()
-    foreach(target WSnipTextFormatTests WSnipOcrReviewTests WSnipSettingsTests WSnipCollageViewerDesktopTests WSnipLiveTextTests)
+    # Use the same DPI awareness and Common Controls v6 as the shipped capture panels on both toolchains.
+    foreach(target WSnipRecordingAreaDesktopTests WSnipScrollDesktopTests)
+        target_sources(${target} PRIVATE resources/test_manifest.rc)
+    endforeach()
+    foreach(target WSnipTextFormatTests WSnipOcrReviewTests WSnipSettingsTests WSnipCollageViewerDesktopTests WSnipLiveTextTests WSnipRecordingAreaDesktopTests WSnipScrollDesktopTests)
         target_include_directories(${target} PRIVATE resources)
         if(MSVC)
             target_link_options(${target} PRIVATE /MANIFEST:NO)

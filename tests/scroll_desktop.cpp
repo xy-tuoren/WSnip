@@ -352,11 +352,12 @@ void hosted_long_shot(HWND window, Article& article, Point origin) {
                 "Keep native names, disabled Undo and tab order on the icon bar");
         HWND tips{};
         while ((tips = FindWindowExW(nullptr, tips, TOOLTIPS_CLASSW, nullptr)) && GetWindow(tips, GW_OWNER) != panel) {}
-        require(tips != nullptr, "Expose the scrolling toolbar help");
+        require(tips && SendMessageW(tips, TTM_GETTOOLCOUNT, 0, 0) == scroll_button_count + 1,
+                "Register every scrolling action and the status with the native tooltip");
         const auto tip = [&](HWND button) {
             wchar_t description[256]{};
             TOOLINFOW info{};
-            info.cbSize = sizeof(info);
+            info.cbSize = TTTOOLINFOW_V2_SIZE;
             info.hwnd = panel;
             info.uId = reinterpret_cast<UINT_PTR>(button);
             info.uFlags = TTF_IDISHWND;
@@ -368,8 +369,9 @@ void hosted_long_shot(HWND window, Article& article, Point origin) {
         for (int i = 0; i < scroll_button_count; ++i) {
             const auto button = GetDlgItem(panel, GetDlgCtrlID(automatic) + i);
             RECT bounds{};
-            require(button && GetWindowTextLengthW(button) > 0 && !tip(button).empty() && GetWindowRect(button, &bounds),
-                    "Each scrolling action has a name and a tooltip");
+            require(button && GetWindowTextLengthW(button) > 0 && GetWindowRect(button, &bounds),
+                    "Each scrolling action has a name and target");
+            require(!tip(button).empty(), "Read the native scrolling action help");
             MapWindowPoints(nullptr, panel, reinterpret_cast<POINT*>(&bounds), 2);
             require(rect(bounds) == layout.buttons[i], "The native hit targets follow the measured layout");
         }

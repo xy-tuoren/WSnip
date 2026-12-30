@@ -136,9 +136,9 @@ void choose_option(HWND panel, int id, int row) {
     SendMessageW(panel, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
 }
 
-void check_choice_widths(HWND panel) {
+void check_choice_widths(HWND panel, bool drawing = false) {
     const auto dpi = static_cast<int>(GetDpiForWindow(panel));
-    for (const int id : {330, 331, 332, 333}) {
+    for (int id = drawing ? 528 : 330; id <= (drawing ? 529 : 333); ++id) {
         const auto control = GetDlgItem(panel, id);
         RECT area{};
         check(GetClientRect(control, &area) != FALSE, "Measure the recording picker");
@@ -150,11 +150,11 @@ void check_choice_widths(HWND panel) {
         for (int index = 0; index < count && fits; ++index) {
             const auto length = SendMessageW(control, CB_GETLBTEXTLEN, index, 0);
             wchar_t value[64]{};
-            SIZE text{};
+            RECT text{};
             fits = length > 0 && length < static_cast<LRESULT>(std::size(value)) &&
                    SendMessageW(control, CB_GETLBTEXT, index, reinterpret_cast<LPARAM>(value)) == length &&
-                   GetTextExtentPoint32W(dc, value, static_cast<int>(length), &text) &&
-                   text.cx + MulDiv(9, dpi, 96) + MulDiv(24, dpi, 96) <= area.right;
+                   DrawTextW(dc, value, static_cast<int>(length), &text, DT_CALCRECT | DT_NOPREFIX | DT_SINGLELINE) &&
+                   text.right + MulDiv(9, dpi, 96) + MulDiv(24, dpi, 96) <= area.right;
         }
         if (old) SelectObject(dc, old);
         ReleaseDC(control, dc);
@@ -209,6 +209,115 @@ void verify_options(HWND host, Point origin, bool chinese, bool views) {
     check(row(331) == 2 && row(332) == 2 && row(333) == 2 && IsWindowEnabled(field(332)) && IsWindowEnabled(field(333)),
           "Keep MP4 choices separate from the GIF options in this session");
     check(session.temporary().empty(), "Inspect options without opening an output file");
+}
+
+void check_live_bar(HWND panel, Rect region, const Preferences& prefs, bool paused, bool drawing) {
+    if (drawing) check_choice_widths(panel, true);
+    RECT client{}, bounds{};
+    const int dpi = static_cast<int>(GetDpiForWindow(panel));
+    check(GetClientRect(panel, &client) && GetWindowRect(panel, &bounds) &&
+          client.right == dip(432, dpi) && client.bottom == dip(drawing ? 98 : 44, dpi) && intersect(region, rect(bounds)).empty(),
+          "Keep the live bar outside the selected pixels, including when opening the drawing tools");
+    const auto start = paused ? prefs.label(L"继续", L"Resume") : prefs.label(L"暂停", L"Pause");
+    const auto draw = drawing ? prefs.label(L"退出标注", L"Exit drawing") : prefs.label(L"实时标注", L"Draw");
+    const std::array actions{prefs.label(L"点击波纹", L"Click ripples"), prefs.label(L"快捷键提示", L"Shortcut badges"),
+                             draw, start, prefs.label(L"裁剪…", L"Trim…"), prefs.label(L"保存…", L"Save…"),
+                             prefs.label(L"取消", L"Cancel"), prefs.label(L"复制", L"Copy")};
+    HWND previous{};
+    int last = 0;
+    for (const auto name : actions) {
+        const auto button = FindWindowExW(panel, nullptr, L"BUTTON", name);
+        RECT target{};
+        check(button && IsWindowVisible(button) && IsWindowEnabled(button) && GetWindowRect(button, &target) &&
+              accessible_name(button) == name, "Each recording action is visible, enabled and named");
+        MapWindowPoints(nullptr, panel, reinterpret_cast<POINT*>(&target), 2);
+        check(target.left >= last && target.right <= client.right && target.top >= 0 && target.bottom <= client.bottom &&
+              rect(target).height() >= dip(29, dpi), "No overlapping or clipped recording actions");
+        if (previous) check(GetNextDlgTabItem(panel, previous, FALSE) == button, "Tab follows the visual recording actions");
+        previous = button;
+        last = target.right;
+    }
+    HWND status{};
+    while ((status = FindWindowExW(panel, status, L"STATIC", nullptr)) && !IsWindowVisible(status)) {}
+    const auto state = paused ? prefs.label(L"已暂停", L"Paused") : prefs.label(L"录制中", L"Recording");
+    check(status && caption(status).find(state) != std::wstring::npos && caption(status).find(L"GIF") != std::wstring::npos,
+          "Keep the current state, timer and GIF format accessible while recording");
+}
+
+void hosted_recording(HWND host, Point origin, const std::filesystem::path& staging, bool chinese) {
+    check(desktop_test::hosted_view_desktop(), "Only exercise the recording bar on the disposable desktop");
+    const Rect region{origin.x + 60, origin.y + 60, origin.x + 320, origin.y + 212};
+    SetForegroundWindow(host);
+    DwmFlush();
+    check(matches_pattern(capture_screen(region), region, origin), "Only record the fixture pixels");
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    prefs.appearance = chinese ? Appearance::Dark : Appearance::Light;
+    prefs.recording_format = RecordingFormat::Gif;
+    prefs.recording_cursor = false;
+    const std::wstring prefix = chinese ? L"zh-dark-record-" : L"en-light-record-";
+    RecordingSession session(host, region, prefs, staging, [](RecordingFormat) { return true; });
+    check(session.open(), "Open a silent GIF session for the synthetic panel");
+    const auto panel = session.window();
+    const auto button = [&](const wchar_t* zh, const wchar_t* en) {
+        return FindWindowExW(panel, nullptr, L"BUTTON", prefs.label(zh, en));
+    };
+    const auto click = [&](HWND action) {
+        RECT r{};
+        check(action && GetWindowRect(action, &r), "Locate the recording action");
+        const auto at = handle_point(rect(r), Handle::None);
+        check(SetCursorPos(at.x, at.y) && WindowFromPoint({at.x, at.y}) == action, "Hit the recording action");
+        INPUT clicks[2]{};
+        clicks[0].type = clicks[1].type = INPUT_MOUSE;
+        clicks[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        clicks[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        check(SendInput(2, clicks, sizeof(INPUT)) == 2, "Press a recording action");
+    };
+    const auto view = [&](const wchar_t* name) {
+        check(SetCursorPos(origin.x + 2, origin.y + 2) != FALSE, "Move away from recorded pixels and controls");
+        session.focus_controls();
+        check(until(session, [&] { return GetForegroundWindow() == panel; }), "Focus the recording fixture");
+        SetFocus(panel);
+        pump(session);
+        desktop_test::save_view(panel, prefix + name);
+    };
+    session.focus_controls();
+    check(session.format() == RecordingFormat::Gif && !IsWindowEnabled(GetDlgItem(panel, 333)), "Never open audio for a view");
+    const auto start = button(L"录制", L"Record");
+    click(start);
+    check(until(session, [&] { return button(L"立即录制", L"Start now") == start; }), "Expose Start now during countdown");
+    view(L"countdown");
+    click(start);
+    check(until(session, [&] { return button(L"暂停", L"Pause") == start; }, 8000), "Start immediately");
+    check_live_bar(panel, region, prefs, false, false);
+    view(L"live");
+    const auto ripple = button(L"点击波纹", L"Click ripples");
+    const auto keys = button(L"快捷键提示", L"Shortcut badges");
+    const auto checked = [](HWND child) { return SendMessageW(child, BM_GETCHECK, 0, 0) == BST_CHECKED; };
+    check(checked(ripple) && !checked(keys), "Start with separate ripple and badge toggles");
+    click(ripple);
+    check(until(session, [&] { return !checked(ripple); }), "Toggle ripples with the pointer");
+    SetFocus(keys);
+    key(session, VK_SPACE);
+    check(until(session, [&] { return checked(keys) && !checked(ripple); }), "Enable only shortcut badges with Space");
+    click(button(L"实时标注", L"Draw"));
+    check(until(session, [&] { return button(L"退出标注", L"Exit drawing") != nullptr; }), "Expand the recording tools");
+    check_live_bar(panel, region, prefs, false, true);
+    view(L"draw");
+    click(start);
+    check(until(session, [&] { return button(L"继续", L"Resume") == start; }), "Pause and leave drawing");
+    check_live_bar(panel, region, prefs, true, false);
+    view(L"paused");
+    key(session, VK_SPACE);
+    check(until(session, [&] { return button(L"暂停", L"Pause") == start; }), "Resume by keyboard");
+    check(!checked(ripple) && checked(keys), "Restore independent HUD switches after resume");
+    click(chinese ? button(L"复制", L"Copy") : button(L"裁剪…", L"Trim…"));
+    check(until(session, [&] { return !IsWindowVisible(panel); }, 8000) && session.status() == S_OK &&
+          session.output() == (chinese ? RecordingSession::Output::Copy : RecordingSession::Output::Edit),
+          "Route the real GIF to the copy or editing handoff without touching the clipboard");
+    Image frame;
+    check(SUCCEEDED(read_clip_frame(session.temporary(), RecordingFormat::Gif, 0, frame)) && matches_pattern(frame, region, origin),
+          "Reopen the recorded synthetic region after the handoff");
 }
 
 void run(HWND host, Point origin, bool record, const std::filesystem::path& staging) {
@@ -273,9 +382,11 @@ void run(HWND host, Point origin, bool record, const std::filesystem::path& stag
         const auto begin = GetTickCount64();
         check(until(session, [&] { return GetTickCount64() - begin >= ms; }), "Allow the recording worker to sample");
     };
+    check_live_bar(panel, expected, prefs, false, false);
     hold(400);
     SendMessageW(start, BM_CLICK, 0, 0);
     check(until(session, [&] { return caption(start) == L"Resume"; }), "Pause the static recording");
+    check_live_bar(panel, expected, prefs, true, false);
     const Point corner{expected.right - origin.x - 1, expected.bottom - origin.y - 1};
     const auto update = [&](uint32_t color) {
         marker = Marker{corner, color};
@@ -335,12 +446,17 @@ int main(int argc, char** argv) {
         verify_options(host, origin, true, views);
         verify_options(host, origin, false, views);
         std::puts("Bilingual GIF and MP4 options, frame rates and format rollback passed");
+        const auto staging = std::filesystem::temp_directory_path() / (L"WSnip-area-test-" + std::to_wstring(GetCurrentProcessId()));
         if (views) {
+            for (bool chinese : {false, true}) {
+                hosted_recording(host, origin, staging, chinese);
+                check(!std::filesystem::exists(staging.wstring() + L".gif"), "Remove the hosted GIF");
+            }
+            std::puts("Bilingual recording bar, HUD switches, drawing, pause, resume and both handoffs passed");
             DestroyWindow(host);
             OleUninitialize();
             return 0;
         }
-        const auto staging = std::filesystem::temp_directory_path() / (L"WSnip-area-test-" + std::to_wstring(GetCurrentProcessId()));
         run(host, origin, false, staging);
         run(host, origin, true, staging);
         check(!std::filesystem::exists(staging.wstring() + L".gif"), "Remove the test recording on session teardown");
