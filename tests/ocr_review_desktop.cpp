@@ -1,4 +1,3 @@
-#include "win/ui_theme.hpp"
 #include "loopback_http.hpp"
 #include "result_picker_layout.hpp"
 #include "hosted-desktop/synthetic_view.hpp"
@@ -237,7 +236,6 @@ void check_heading_width(HWND label) {
 }
 
 void review_header(HWND owner, Point anchor) {
-    bool combined = true;
     for (const bool zh : {false, true}) {
         Preferences prefs;
         prefs.language = zh ? Language::Chinese : Language::English;
@@ -271,26 +269,12 @@ void review_header(HWND owner, Point anchor) {
             SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&target));
         };
         for (int dpi : {96, 120, 144, 192}) {
-            for (int target : {854, 900, 960, 1120}) {
-                resize(target, dpi);
-                RECT area{};
-                GetClientRect(window, &area);
-                const int room = bounds(service).right - bounds(from).left;
-                const auto one = same_row(from, to) && same_row(to, service);
-                const auto two = same_row(title, engine) && same_row(engine, run);
-                std::printf("Review geometry lang=%d hc=%d scale=%d requested=%d client=%ldx%ld work=%dx%d "
-                            "source=%d together=%d group=%d needed=%d,%d,%d actual=%d,%d,%d\n",
-                            int(zh), int(high_contrast()), dpi, target, area.right, area.bottom, work.width(), work.height(),
-                            int(two), int(one), room, combo_caption_width(from, dpi), combo_caption_width(to, dpi),
-                            combo_caption_width(service, dpi), bounds(from).width(), bounds(to).width(), bounds(service).width());
-                if (target == 900) {
-                    if (!high_contrast()) {
-                        check(two, "Keep the offline source header on one row");
-                        combined = combined && one;
-                    }
-                    for (auto combo : {engine, from, to, service}) check_picker_width(combo, dpi);
-                }
+            resize(900, dpi);
+            if (!high_contrast()) {
+                check(same_row(title, engine) && same_row(engine, run), "Keep the offline source header on one row");
+                check(same_row(from, to) && same_row(to, service), "Keep the measured language and service names on one row");
             }
+            for (auto combo : {engine, from, to, service}) check_picker_width(combo, dpi);
         }
         resize(854, 96);
         const auto stats = FindWindowExW(window, nullptr, L"Static", zh ? L"1 行 · 13 字" : L"1 line · 13 chars");
@@ -339,7 +323,6 @@ void review_header(HWND owner, Point anchor) {
         check(!server.request_count(), "Editing the count and resizing never submit text or images");
         SendMessageW(window, WM_CLOSE, 0, 0);
     }
-    check(combined, "Keep the measured language and service names on one row");
 }
 
 void review_language_layout(HWND owner, Point anchor) {

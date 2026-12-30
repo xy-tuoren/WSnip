@@ -705,6 +705,14 @@ void OcrWindow::cancel_fade() {
     KillTimer(window_, fade_timer);
 }
 
+bool OcrWindow::dismiss_copy_notice() {
+    // Only a successful compact copy arms the timer. A new request, an
+    // explicit review or an open code menu disarms it.
+    if (!fade_deadline_ || reviewing_ || closing_ || worker_.joinable()) return false;
+    close();
+    return true;
+}
+
 void OcrWindow::close() {
     if (closing_) return;
     if (reviewing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
@@ -719,6 +727,12 @@ void OcrWindow::close() {
     KillTimer(window_, counts_timer);
     if (reviewing_) pin_.activation_changed(false);
     pin_.await_activation();
+    if (!reviewing_) {
+        // The shadow can extend beyond the compact notice and remain on
+        // screen through the first frame of the next capture.
+        const BOOL disable = TRUE;
+        DwmSetWindowAttribute(window_, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable));
+    }
     ShowWindow(window_, SW_HIDE);
     worker_.request_stop();
     translation_worker_.request_stop();

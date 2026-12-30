@@ -249,6 +249,25 @@ try {
     Copy-Item -Path "$PSScriptRoot\*" -Destination $work -Force
     Set-Location $work
     $env:WSNIP_DESKTOP_TESTS = '1'
+    if (Test-Path -LiteralPath 'repeat-portable') {
+        if ($measured -ne 192 -or $targetDpi -ne 192) { throw 'Expected a 200 percent portable replay' }
+        $launcher = (Resolve-Path -LiteralPath 'WSnipCleanDesktop.exe').Path
+        $launchArgs = @("$work\WSnipPortableDesktopTests.exe", "$work\WSnip.exe", '--chart-replay')
+        $runs = [ordered]@{}
+        foreach ($round in 1..4) {
+            $launchArgs[2] = "--chart-replay$round"
+            $caseName = "WSnipPortableReplay$round"
+            Write-Report "Begin $caseName"
+            $runs[$caseName] = Invoke-GuestProcess $launcher $launchArgs 240000
+            if (!(Test-Path -LiteralPath 'foreground-tests.log')) { throw 'Expected a fresh replay log' }
+            Get-Content -LiteralPath 'foreground-tests.log' | ForEach-Object { Write-Report $_ }
+            Move-Item -LiteralPath 'foreground-tests.log' -Destination "portable-$round.log"
+            Write-Report "Exit $caseName $($runs[$caseName])"
+        }
+        if ($runs.Count -ne 4 -or ($runs.Values -ne 0)) { throw 'A portable replay failed or skipped' }
+        Write-Report 'WSNIP_CLIENT_RESULT=0'
+        return
+    }
     # Windows PowerShell 5.1 emits a JSON array as one pipeline object.
     $cases = ConvertFrom-Json -InputObject (Get-Content -LiteralPath 'cases.json' -Raw)
     if (!$cases) { throw 'No tests in payload' }

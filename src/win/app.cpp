@@ -1884,7 +1884,8 @@ void App::notice(const wchar_t* zh, const wchar_t* en, Point anchor) {
 }
 
 void App::dismiss_capture_feedback() {
-    if (!quick_preview_.visible() && !notice_.visible()) return;
+    const bool dismissed_ocr = silent_ocr_ && silent_ocr_->dismiss_copy_notice();
+    if (!dismissed_ocr && !quick_preview_.visible() && !notice_.visible()) return;
     notice_.close();
     quick_preview_.close();
     DwmFlush();

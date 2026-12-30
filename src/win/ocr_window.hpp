@@ -48,6 +48,7 @@ public:
     void show_review();
     void review_from(OcrWindow& compact);
     bool route(MSG& message);
+    bool dismiss_copy_notice();
     HWND window() const { return window_; }
     bool ready_to_release() const { return closing_ && !worker_.joinable() && !translation_worker_.joinable(); }
     void reload_pin();
