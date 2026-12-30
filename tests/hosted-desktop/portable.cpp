@@ -258,6 +258,79 @@ bool clipboard_matches(DWORD previous, int expected_width = width, int expected_
     return true;
 }
 
+// Probe only the lower margin of the generated chart on the read-only evaluation guest.
+// Never emit an image, window title, process name, clipboard contents or raw color.
+constexpr int strip = 32;
+constexpr int margin = height - strip;
+bool matches_chart(DWORD value) {
+    return std::abs(GetBValue(value) - GetRValue(background)) <= 3 &&
+           std::abs(GetGValue(value) - GetGValue(background)) <= 3 &&
+           std::abs(GetRValue(value) - GetBValue(background)) <= 3;
+}
+struct MarginCounts {
+    int different{}, first{width}, last{}, row{height}, darker{}, lighter{}, neutral{}, accent{};
+    void add(int x, int y, DWORD value) {
+        if (matches_chart(value)) return;
+        ++different;
+        first = std::min(first, x);
+        last = std::max(last, x + 1);
+        row = std::min(row, y);
+        const int r = GetBValue(value), g = GetGValue(value), b = GetRValue(value);
+        darker += r <= GetRValue(background) && g <= GetGValue(background) && b <= GetBValue(background);
+        lighter += r >= GetRValue(background) && g >= GetGValue(background) && b >= GetBValue(background);
+        neutral += std::max({r, g, b}) - std::min({r, g, b}) < 6;
+        accent += r - g > 45 && r - b > 45;
+    }
+    void report(const char* phase, int round) const {
+        std::printf("Fixed margin %s round=%d different=%d x=%d..%d start=%d dark=%d light=%d neutral=%d accent=%d\n",
+                    phase, round, different, first, last, row, darker, lighter, neutral, accent);
+    }
+};
+MarginCounts chart_bytes(const std::vector<DWORD>& image) {
+    check(image.size() == width * height, "Expected only the generated chart");
+    MarginCounts result;
+    for (int y = margin; y < height; ++y)
+        for (int x = 0; x < width; ++x) result.add(x, y, image[static_cast<size_t>(y) * width + x]);
+    return result;
+}
+MarginCounts chart_desktop(HWND panel, int x, int y, int round) {
+    require_input_desktop();
+    RECT frame{};
+    check(GetWindowRect(panel, &frame) && x >= frame.left && x + width <= frame.right &&
+          y >= frame.top && y + height <= frame.bottom, "Read only the test panel's margin");
+    int occluded = 0;
+    for (int dx : {4, width / 2, width - 6}) for (int dy : {margin, height - 4})
+        if (WindowFromPoint({x + dx, y + dy}) != panel) ++occluded;
+    if (occluded) std::printf("Margin with another hit target, round=%d probes=%d\n", round, occluded);
+    auto screen = GetDC(nullptr);
+    auto dc = CreateCompatibleDC(screen);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -strip;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* bits{};
+    auto image = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    auto prior = image && dc ? SelectObject(dc, image) : nullptr;
+    MarginCounts result;
+    bool ok = screen && prior && bits && BitBlt(dc, 0, 0, width, strip, screen, x, y + margin, SRCCOPY | CAPTUREBLT);
+    if (ok) {
+        GdiFlush();
+        const auto buffer = static_cast<const DWORD*>(bits);
+        for (int dy = 0; dy < strip; ++dy)
+            for (int dx = 0; dx < width; ++dx) result.add(dx, margin + dy, buffer[dy * width + dx]);
+    }
+    if (prior) SelectObject(dc, prior);
+    if (image) DeleteObject(image);
+    if (dc) DeleteDC(dc);
+    if (screen) ReleaseDC(nullptr, screen);
+    check(ok, "Read the synthetic margin");
+    if (result.different) result.report("before", round);
+    return result;
+}
+
 void check_rectangle(const std::vector<DWORD>& clean, const std::vector<DWORD>& drawn) {
     check(clean.size() == width * height && drawn.size() == clean.size(), "A mark changed the crop bounds");
     int left{}, right{}, top{}, bottom{};
@@ -304,7 +377,7 @@ bool recognized_chart(DWORD previous) {
     return letters.find(L"DESKTOP") != letters.npos || letters.find(L"TOOLS") != letters.npos;
 }
 
-void test(const wchar_t* file) {
+void test(const wchar_t* file, bool replay) {
     check(!FindWindowW(tray, nullptr), "Expected a clean desktop without another instance");
     RECT work{};
     check(SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0) && work.right - work.left >= 820 && work.bottom - work.top >= 560,
@@ -480,11 +553,21 @@ void test(const wchar_t* file) {
     closed();
 
     std::vector<DWORD> copy;
-    for (const bool redo : {false, true, false, true, false, true}) {
+    if (replay) {
+        chart_bytes(clean).report("reference", -1);
+        std::printf("Replay chart origin=%ld,%ld work=%ldx%ld dpi=%u\n", x, y, work.right-work.left, work.bottom-work.top, GetDpiForWindow(panel));
+    }
+    const int rounds = replay ? 48 : 6;
+    int problems = 0;
+    for (int round = 0; round < rounds; ++round) {
+        const bool redo = round % 2 == 1;
         std::puts(redo ? "Restore the rectangle and check all four edges." : "Ignore early Enter and undo the rectangle.");
         check(SetWindowPos(panel, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW),
               "Expose the same test chart");
         DwmFlush();
+        // Read only on alternate pairs. Keep half the captures at the original timing.
+        const bool inspect = replay && round % 4 >= 2;
+        if (inspect) chart_desktop(panel, x, y, round);
         key_press('A', Chord::CtrlAlt);
         const auto canvas = app.shown(selection);
         wait_for([&] { return GetForegroundWindow() == canvas; }, "Focus the annotation canvas");
@@ -499,9 +582,21 @@ void test(const wchar_t* file) {
         key_press('C');
         closed();
         wait_for([&] { return clipboard_matches(sequence, width, height, {}, &copy); }, "Copy the annotated chart");
-        if (redo) check_rectangle(clean, copy);
-        else check(copy == clean, "Undo must restore every original chart pixel");
+        try {
+            if (redo) check_rectangle(clean, copy);
+            else check(copy == clean, "Undo must restore every original chart pixel");
+            if (replay) check(!chart_bytes(copy).different, "Only the fixed chart may appear at the bottom edge");
+        } catch (const std::runtime_error& error) {
+            chart_bytes(clean).report("reference", round);
+            chart_bytes(copy).report("export", round);
+            if (!replay) throw;
+            std::fprintf(stderr, "Replay mismatch round=%d preflight=%d: %s\n", round, static_cast<int>(inspect), error.what());
+            chart_desktop(panel, x, y, round).report("after", round);
+            ++problems;
+        }
     }
+    if (replay) std::printf("Chart replay checks=%d issues=%d\n", rounds, problems);
+    check(!problems, "Unexpected pixels in portable replay");
     // A fresh desktop on this window station will inherit the same clipboard.
     wait_for([&] { return clipboard_matches(sequence, width, height, {}, nullptr, &copy); },
              "Recheck the final chart before closing its owner");
@@ -513,9 +608,10 @@ void test(const wchar_t* file) {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) try {
-    if (argc != 2 || !hosted_fixture()) return 77;
+    const bool replay = argc == 3 && std::wstring_view(argv[2]) == L"--chart-replay";
+    if ((argc != 2 && !replay) || !hosted_fixture()) return 77;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    test(argv[1]);
+    test(argv[1], replay);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Portable check failed: %s\n", error.what());
