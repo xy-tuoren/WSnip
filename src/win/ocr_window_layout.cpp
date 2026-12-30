@@ -97,13 +97,17 @@ void OcrWindow::layout() {
     int top{};
     layout_commands(right, u(6), top);
     layout_footer(right, footer);
-    const int gap = u(10), bottom = footer - u(8);
-    const int usable = right - edge - gap;
+    const int bottom = footer - u(8);
     // Keep the preview stable across swaps. English language names need
     // room for both "Auto-detect" and "Simplified Chinese" in a narrow window.
     const int editor_min = u(translation_visible_ && !prefs_.chinese() ? 296 : 267);
+    // A wide non-client frame during a DPI change can leave less than
+    // the requested client width. Spend the gutter before clipping a name.
+    const int preview_min = u(112);
+    const int gap = translation_visible_ ? std::clamp(right - edge - preview_min - editor_min, u(6), u(10)) : u(10);
+    const int usable = right - edge - gap;
     const auto widths = translation_widths();
-    int image_width = std::max(u(112), std::min(usable * 42 / 100, usable - editor_min));
+    int image_width = std::max(preview_min, std::min(usable * 42 / 100, usable - editor_min));
     if (widths.single_row && accessibility_ && !high_contrast()) {
         // Keep the 42% preview where possible. At fractional scales even
         // one rounded divider can otherwise force a second row. Share up

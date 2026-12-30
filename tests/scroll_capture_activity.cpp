@@ -349,6 +349,52 @@ void reflow_above_and_below_selection() {
     }
 }
 
+void split_horizontal_scan() {
+    const auto article = scroll_fixture::article(560, 711, 9876);
+    const auto view = [&](int pos) { return transpose(article.crop({150, pos, 370, pos + 320})); };
+    constexpr Rect selection{16, 0, 304, 220};
+    ScrollStitcher stitch(ScrollAxis::Horizontal);
+    for (int pos : {0, 30, 51, 81, 102, 132, 162})
+        stitch.observe_capture(view(pos), selection, true);
+    // A scan of the first 34 desktop rows can be three pixels ahead of
+    // the rest. Both these positions are newer than the previous capture.
+    for (const int depth : {34, 1, 9, 16, 22, 31, 39, 40, 70}) {
+        for (const bool bottom : {false, true}) for (const int delta : {3, -3}) {
+            auto split = view(192);
+            const auto other = view(192 + delta);
+            const int top = bottom ? split.height() - depth : 0;
+            for (int y = top; y < top + depth; ++y)
+                std::copy_n(other.row(y), split.width(), split.row(y));
+            check(stitch.needs_border_resample(split, selection) && stitch.mixed_scroll_positions(split, selection),
+                  "Reject both reads of an advancing band at either end of a horizontal scan");
+        }
+    }
+    for (int pos : {195, 212, 229, 259, 289, 319, 331, 347, 363, 391, 211, 241}) {
+        auto frame = view(pos);
+        check(!stitch.mixed_scroll_positions(frame, selection), "Accept the complete scan and keyboard reversal");
+        stitch.observe_capture(std::move(frame), selection, true);
+    }
+    check(same(stitch.finish(), transpose(article.crop({150, 16, 370, 695}))),
+          "Keep all 679 by 220 pixels after a partial repaint and keyboard takeover");
+    // With 24 rows of blank padding the next row contains repeated strokes.
+    // The narrow probe admits both -57 and +45. Widening resolves the tie.
+    const auto padded = [&](int pos) {
+        auto frame = view(pos);
+        std::fill_n(frame.row(0), 24 * frame.width(), 0xffeef1eeu);
+        return frame;
+    };
+    ScrollStitcher margin(ScrollAxis::Horizontal);
+    for (int pos : {0, 30, 51, 81, 102, 132, 162}) margin.observe_capture(padded(pos), selection, true);
+    for (int offset : {45, 63}) {
+        auto split = padded(192);
+        const auto edge = padded(162 + offset);
+        std::copy_n(edge.row(24), edge.width(), split.row(24));
+        check(margin.needs_border_resample(split, selection) && margin.mixed_scroll_positions(split, selection),
+              "Resolve a one-row horizontal repaint beside a blank margin");
+    }
+    check(!margin.mixed_scroll_positions(padded(207), selection), "A stable blank margin is not a split scan");
+}
+
 void delayed_side_after_takeover() {
     const auto article = scroll_fixture::article(560, 711, 9876);
     constexpr Rect strip{0, 16, 220, 304};
@@ -812,6 +858,7 @@ void verify_scroll_capture_activity() {
     partial_border_update();
     partial_composition();
     delayed_outline();
+    split_horizontal_scan();
     delayed_side_after_takeover();
     sparse_repaint_after_small_step();
     repeated_pattern_on_repainting_edge();

@@ -302,6 +302,34 @@ void review_header(HWND owner, Point anchor) {
             check_heading_width(stats);
             for (auto combo : {engine, from, to, service}) check_picker_width(combo, dpi);
         }
+        // On a 200% desktop a change to 96 DPI can retain a wide native
+        // frame during layout. Exercise the resulting client widths even
+        // on systems whose normal non-client frame is much thinner.
+        resize(455, 96);
+        const auto narrow = [](HWND w, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) -> LRESULT {
+            const auto result = DefSubclassProc(w, message, wp, lp);
+            if (message == WM_GETMINMAXINFO) reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize.x = 1;
+            return result;
+        };
+        RECT client{};
+        const auto outer = bounds(window);
+        check(GetClientRect(window, &client) && SetWindowSubclass(window, narrow, 1, 0), "Simulate a wide window frame");
+        const auto frame_width = outer.width() - client.right;
+        for (int width : {435, 431, 415}) {
+            check(SetWindowPos(window, nullptr, 0, 0, width + frame_width, outer.height(),
+                               SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER) &&
+                  GetClientRect(window, &client) && client.right == width, "Set the review client width");
+            for (auto combo : {engine, from, to, service}) check_picker_width(combo, 96);
+            check(same_row(from, to) && same_row(service, child(window, L"Button", zh ? L"翻译" : L"Translate")),
+                  "Keep service and translation controls separate at the narrowest width");
+            if (high_contrast()) {
+                const auto label = child(window, L"Static", zh ? L"服务" : L"Service");
+                check_heading_width(label);
+                check(intersect(bounds(label), bounds(service)).empty() && intersect(bounds(label), bounds(from)).empty(),
+                      "Keep the high-contrast service label visible beside or above the picker");
+            }
+        }
+        RemoveWindowSubclass(window, narrow, 1);
         // Check the text-to-image association with enough room for the hint
         // even on systems that capped the preceding 150% resize.
         resize(854, 96);

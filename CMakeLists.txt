@@ -27,6 +27,19 @@ FetchContent_Declare(ZXing
 )
 FetchContent_MakeAvailable(ZXing)
 
+# WIC can decode very long PNGs but its encoder rejects an axis over 65535.
+set(ZLIB_BUILD_SHARED OFF)
+set(ZLIB_BUILD_STATIC ON)
+set(ZLIB_BUILD_TESTING OFF)
+set(ZLIB_INSTALL OFF)
+FetchContent_Declare(zlib
+    URL https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
+        https://zlib.net/fossils/zlib-1.4.tar.gz
+    URL_HASH SHA256=02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(zlib)
+
 add_library(wsnip_core STATIC
     src/core/annotation_curve.cpp
     src/core/annotation_edit.cpp
@@ -51,6 +64,7 @@ add_library(wsnip_core STATIC
     src/core/ocr_table.cpp
     src/core/gif_writer.cpp
     src/core/pixel_caliper.cpp
+    src/core/png_stream.cpp
     src/core/recording.cpp
     src/core/recording_overlay.cpp
     src/core/selection_action_bar.cpp
@@ -85,7 +99,7 @@ add_library(wsnip_core STATIC
     src/core/window_shadow.cpp
 )
 target_include_directories(wsnip_core PUBLIC src)
-target_link_libraries(wsnip_core PRIVATE ZXing::ZXing)
+target_link_libraries(wsnip_core PRIVATE ZXing::ZXing ZLIB::ZLIBSTATIC)
 
 add_library(wsnip_win STATIC
     src/win/canvas_shortcuts.cpp

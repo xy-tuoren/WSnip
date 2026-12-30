@@ -59,7 +59,7 @@ std::optional<int> candidate_offset(Rect band, int reach, const Align& aligned) 
 bool split_scan(const Image& prior, const Image& live, Rect article, ScrollAxis axis) {
     if (article.width() < 96 || article.height() < 144 || intersect(prior.bounds(), article) != article) return false;
     const bool horizontal = axis == ScrollAxis::Horizontal;
-    const int reach = std::min(64, article.height() / 5);
+    const int reach = std::min(64, article.height() / (horizontal ? 4 : 5));
     article.top += reach;
     article.bottom -= reach;
     auto scan = scroll_axes(article, axis);
@@ -69,14 +69,32 @@ bool split_scan(const Image& prior, const Image& live, Rect article, ScrollAxis 
     const auto aligned = [&](Rect area, int dy) {
         return matches(prior, live, area, horizontal ? Point{dy, 0} : Point{0, dy}, horizontal);
     };
-    const Rect head{scan.left, scan.top, scan.right, scan.top + depth};
-    const Rect tail{scan.left, scan.bottom - depth, scan.right, scan.bottom};
+    Rect head{scan.left, scan.top, scan.right, scan.top + depth};
+    Rect tail{scan.left, scan.bottom - depth, scan.right, scan.bottom};
     // One stationary region can be a real sticky header or split
     // pane. Only two independently moving views can veto a frame.
     if (aligned(head, 0) || aligned(tail, 0)) return false;
-    const auto first = candidate_offset(head, reach, aligned);
+    const auto distance = [&](Rect& band, bool leading) -> std::optional<int> {
+        if (!horizontal) return candidate_offset(band, reach, aligned);
+        // A horizontal scroll can change position after just one screen
+        // row. Probe the first changed row, keeping any blank margin in
+        // the final comparison. A deeper probe could span both positions.
+        for (int i = 0; i < depth; ++i) {
+            const int y = leading ? band.top + i : band.bottom - 1 - i;
+            const Rect row{band.left, y, band.right, y + 1};
+            if (aligned(row, 0)) continue;
+            if (leading) band.bottom = y + 1;
+            else band.top = y;
+            if (const auto offset = candidate_offset(row, reach, aligned)) return offset;
+            // Repeated strokes in the center can match multiple offsets.
+            // Widen to the full row that is safe at every candidate offset.
+            return candidate_offset({article.top, y, article.bottom, y + 1}, reach, aligned);
+        }
+        return {};
+    };
+    const auto first = distance(head, true);
     if (!first || !*first) return false;
-    const auto last = candidate_offset(tail, reach, aligned);
+    const auto last = distance(tail, false);
     if (!last || !*last || *last == *first || !aligned(head, *first) || !aligned(tail, *last)) return false;
     // Require both translations to explain the entire shared strip.
     // The scan can change mid-row, but a second transition or a

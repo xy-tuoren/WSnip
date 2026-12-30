@@ -294,6 +294,8 @@ OpenAI Chat Completions、OpenAI Responses、Anthropic 和 Gemini 可先点「�
 
 当前构建的功能覆盖范围见 [麦截功能对照](docs/parity.md)。导出支持 PNG、JPEG、BMP 和 TIFF。系统能写出对应格式时，设置和另存为还会提供 HEIC 或 AVIF。更换电脑后若缺少已选的系统编码器，快存自动保存为 PNG。设置存放在当前 Windows 用户的注册表中。开启登录启动会写入同一用户的启动项。
 
+长截图按最终保存尺寸选择格式。JPEG 的长边超过 65,500 像素时改存 PNG。开启「按 100% 缩放尺寸保存截图」后，只要缩小后的尺寸符合限制，便保留 JPEG。另存为时若改存的 PNG 与已有文件同名，自动追加编号。超过 65,535 像素的 PNG 分块写入，保留透明度，仍受原有总像素上限约束。
+
 在「设置 → 通用」可导出 JSON 备份或导入设置。备份包含界面、截图、录屏和快捷键等偏好。服务与凭据、截图保存目录和登录启动选项保留在当前电脑。如果文件中的快捷键被占用，WSnip 会取消导入并恢复原绑定。
 
 在「设置 → 通用 → 诊断报告」可查看和复制应用版本、系统、显示器、资源计数及最近 120 条运行事件。报告还会读取 Windows 为 WSnip 记录的崩溃和卡死，最多显示 14 天内最近 5 条的时间与类型。点击「打开日志」可在资源管理器查看日志文件。
@@ -342,7 +344,7 @@ Google 网页直连发送原文与所选语种，默认接收方为 Google。Dee
 
 ## 构建
 
-使用 Visual Studio 2022 的 **Desktop development with C++** 和 Windows SDK。CMake 首次配置时下载并校验指定版本的 ZXing-C++ 源码。扫码解码器静态编入 `WSnip.exe`，运行时无需额外安装。
+使用 Visual Studio 2022 的 **Desktop development with C++** 和 Windows SDK。CMake 首次配置时下载并校验指定版本的 ZXing-C++ 和 [zlib 1.4](https://github.com/madler/zlib/releases/tag/v1.4) 源码。扫码解码器和超长 PNG 使用的压缩库均静态编入 `WSnip.exe`。运行时无需额外安装，图片编码在本地完成。
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -352,4 +354,4 @@ ctest --test-dir build -C Release --output-on-failure
 
 输出位于 `build/Release/WSnip.exe`。Arm64 构建用 `-A ARM64` 并选择不同的构建目录。GitHub Actions 在 x64 和 Windows 11 ARM64 运行器上分别构建并运行常规测试。可手动运行 **Windows 11 ARM64 desktop**，在 Windows 11 ARM64 的输入桌面上跑截图、标注、贴图等前台回归。正式版按[签名发布流程](docs/releasing.md)打包。
 
-使用 [PolyForm Noncommercial License 1.0.0](LICENSE)，沿用麦截的许可和署名。扫码解码器与字符编码模块的许可见 [第三方许可](licenses)。
+使用 [PolyForm Noncommercial License 1.0.0](LICENSE)，沿用麦截的许可和署名。扫码解码器、字符编码模块和压缩库的许可见 [第三方许可](licenses)。

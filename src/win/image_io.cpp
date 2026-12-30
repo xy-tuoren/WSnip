@@ -1,5 +1,6 @@
 #include "win/image_io.hpp"
 #include "win/wic_image_source.hpp"
+#include "core/png_stream.hpp"
 
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -201,10 +202,29 @@ uint32_t straight_bgra(uint32_t pixel) {
     return (alpha << 24) | (straight(16) << 16) | (straight(8) << 8) | straight(0);
 }
 
+constexpr int jpeg_limit = 65500;
+constexpr int wic_png_limit = 65535;
+
+Point export_size(const Image& image, int resize_from_dpi) {
+    const auto scale = [resize_from_dpi](int length) {
+        return resize_from_dpi > 96 ? std::max(1, MulDiv(length, 96, resize_from_dpi)) : length;
+    };
+    return {scale(image.width()), scale(image.height())};
+}
+
 bool encode_at_display_scale(const Image& image, ImageFormat format, IStream& stream, int resize_from_dpi) {
     if (image.empty()) return false;
     const auto wic = imaging_factory();
     if (!wic) return false;
+    const auto size = export_size(image, resize_from_dpi);
+    if (format == ImageFormat::PNG && std::max(size.x, size.y) > wic_png_limit) {
+        const auto write = [&](std::span<const uint8_t> bytes) {
+            ULONG written{};
+            return SUCCEEDED(stream.Write(bytes.data(), static_cast<ULONG>(bytes.size()), &written)) &&
+                   written == bytes.size();
+        };
+        return write_png(image, size, write);
+    }
     ComPtr<IWICBitmapEncoder> encoder;
     ComPtr<IWICBitmapFrameEncode> frame;
     ComPtr<IPropertyBag2> options;
@@ -233,14 +253,8 @@ bool encode_at_display_scale(const Image& image, ImageFormat format, IStream& st
         value.bVal = format == ImageFormat::HEIC ? hevc : av1;
         if (!options || FAILED(options->Write(1, &property, &value))) return false;
     }
-    UINT output_width = w;
-    UINT output_height = h;
-    if (resize_from_dpi > 96) {
-        output_width = static_cast<UINT>(std::max(1, MulDiv(image.width(), 96, resize_from_dpi)));
-        output_height = static_cast<UINT>(std::max(1, MulDiv(image.height(), 96, resize_from_dpi)));
-    }
-    const bool resizing = output_width != w || output_height != h;
-    if (FAILED(frame->Initialize(options.Get())) || FAILED(frame->SetSize(output_width, output_height)) ||
+    const bool resizing = size != Point{image.width(), image.height()};
+    if (FAILED(frame->Initialize(options.Get())) || FAILED(frame->SetSize(size.x, size.y)) ||
         (resizing && FAILED(frame->SetResolution(96, 96)))) return false;
     auto pixel_format = format == ImageFormat::JPEG ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
     if (FAILED(frame->SetPixelFormat(&pixel_format))) return false;
@@ -287,7 +301,7 @@ bool encode_at_display_scale(const Image& image, ImageFormat format, IStream& st
         // Filter premultiplied pixels before the format conversion so that a
         // translucent edge does not pick up the color of invisible pixels.
         if (FAILED(wic->CreateBitmapScaler(&scaler)) ||
-            FAILED(scaler->Initialize(pixels, output_width, output_height, WICBitmapInterpolationModeFant))) return false;
+            FAILED(scaler->Initialize(pixels, size.x, size.y, WICBitmapInterpolationModeFant))) return false;
         pixels = scaler.Get();
     }
     ComPtr<IWICFormatConverter> converter;
@@ -350,8 +364,10 @@ bool save_image(const Image& image, ImageFormat format, const Path& path, Existi
         ~RemoveStage() { if (!moved) DeleteFileW(path.c_str()); }
     } stage{temporary};
 
-    const bool lossy_oversized = (format == ImageFormat::JPEG || heif_format(format)) &&
-        (image.width() > 65535 || image.height() > 65535);
+    const auto size = export_size(image, resize_from_dpi);
+    const int longest = std::max(size.x, size.y);
+    const bool lossy_oversized = (format == ImageFormat::JPEG && longest > jpeg_limit) ||
+                                 (heif_format(format) && longest > 65535);
     const ImageFormat active_format = lossy_oversized ? ImageFormat::PNG : format;
 
     const auto try_encode = [&](ImageFormat target_format) {
@@ -400,8 +416,6 @@ bool quick_save_image(const Image& image, ImageFormat format, const Path& folder
                       Path* saved) {
     if (!folder.is_absolute()) return false;
     format = effective_image_format(format);
-    if ((format == ImageFormat::JPEG || heif_format(format)) && (image.width() > 65535 || image.height() > 65535))
-        format = ImageFormat::PNG;
     return save_image(image, format, default_image_path(folder, image, format, pattern), ExistingImage::KeepBoth, resize_from_dpi,
                       saved);
 }

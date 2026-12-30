@@ -200,7 +200,8 @@ void OcrWindow::layout_translation(Rect area, const TranslationWidths& widths) {
     const int pair = std::max(0, language_end - language_start - tool - gap * 2);
     const int from_label = u(zh ? 39 : 34), to_label = u(zh ? 50 : 20);
     const bool above = labels && pair < from_width + to_width + from_label + to_label + 2 * gap;
-    const int rows = (one_row ? 1 : 2) + (multiple ? 1 : 0) + (above ? 1 : 0);
+    const bool service_above = labels && area.width() < service_label + service_width + tools + 2 * gap;
+    const int rows = (one_row ? 1 : 2) + (multiple ? 1 : 0) + (above ? 1 : 0) + (service_above ? 1 : 0);
     const int separation = u(24);
     const int available = area.height() - separation - rows * step;
     const int source_height = std::max(1, available * 2 / 5);
@@ -226,11 +227,12 @@ void OcrWindow::layout_translation(Rect area, const TranslationWidths& widths) {
     place(swap_languages_, {swap, y, swap + tool, y + row});
     selector(to_label_, to_, swap + advance, language_end, to_label, above);
     if (!one_row) y += step;
+    if (service_above) y += step;
     // On narrow screens the service label replaces the result heading in this row.
     ShowWindow(translation_label_, heading ? SW_SHOWNA : SW_HIDE);
     if (heading) place(translation_label_, {area.left, y, area.left + intro - gap, y + row});
     selector(service_label_, services_, one_row ? language_end + gap : area.left + (heading ? intro : 0),
-             area.right - tools - gap, service_label);
+             area.right - tools - gap, service_label, service_above);
     place(translate_, {area.right - tools, y, area.right - 3 * advance, y + row});
     place(translation_settings_, {area.right - 3 * advance + gap, y, area.right - 2 * advance, y + row});
     place(read_translation_, {area.right - 2 * advance + gap, y, area.right - advance, y + row});

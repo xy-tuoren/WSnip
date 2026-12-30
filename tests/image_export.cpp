@@ -1,5 +1,6 @@
 #include "win/image_clipboard.hpp"
 #include "win/wic_image_source.hpp"
+#include "core/png_stream.hpp"
 
 #include <psapi.h>
 #include <shlobj.h>
@@ -237,6 +238,73 @@ void check_clipboard() {
     check_offer(std::move(noise), true);
 }
 
+void check_long_images() {
+    namespace fs = std::filesystem;
+    GUID id{};
+    wchar_t name[40]{};
+    check(SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, name, static_cast<int>(std::size(name))),
+          "Create a unique image export test name");
+    const auto folder = fs::temp_directory_path() / name;
+    check(fs::create_directory(folder), "Create a private image export directory");
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code error; fs::remove_all(path, error); }
+    } cleanup{folder};
+
+    const auto jpg = folder / L"capture.jpg";
+    const auto png = folder / L"capture.png";
+    fs::path saved;
+    check(save_image(Image(2, 3, 0xff123456u), ImageFormat::PNG, png), "Seed an existing PNG");
+    check(save_image(Image(5, 65500, 0xff2568a9u), ImageFormat::JPEG, jpg, ExistingImage::Replace, 96, &saved) &&
+          saved == jpg && load_image(saved).height() == 65500, "Keep the last supported JPEG size");
+    check(save_image(Image(5, 65501, 0xffc65e73u), ImageFormat::JPEG, jpg, ExistingImage::Replace, 96, &saved) &&
+          saved == folder / L"capture-2.png" && load_image(saved).height() == 65501 &&
+          load_image(jpg).height() == 65500 && load_image(png).height() == 3,
+          "An oversized JPEG must keep both the original JPEG and the unconfirmed PNG");
+    check(quick_save_image(Image(131000, 7, 0xffa46f1eu), ImageFormat::JPEG, folder, L"scaled", 192, &saved) &&
+          saved.extension() == L".jpg" && load_image(saved).width() == 65500,
+          "Use the final display-scaled dimensions when choosing the file format");
+    for (const bool tall : {false, true}) {
+        auto image = fixture(tall ? 7 : 65537, tall ? 65537 : 7, true);
+        check(save_image(image, ImageFormat::PNG, folder / L"long.png", ExistingImage::Replace, 96, &saved),
+              "Export a long PNG in either orientation");
+        const auto copy = load_image(saved);
+        check(copy.width() == image.width() && copy.height() == image.height() &&
+              std::ranges::equal(copy.pixels(), image.pixels()), "Every premultiplied pixel survives a long PNG round trip");
+        const auto preview = load_image(saved, {320, 320});
+        check(std::max(preview.width(), preview.height()) == 320, "Reopen a scaled preview of a long capture");
+        const auto stream = encode_clipboard_png(image);
+        check(stream && Payload(stream.Get()).bytes.size() == fs::file_size(saved),
+              "The delayed clipboard encoder also supports long PNG images");
+        const Image scaled(tall ? 8 : 131072, tall ? 131072 : 8, 0x80604020u);
+        check(quick_save_image(scaled, ImageFormat::JPEG, folder, L"scaled", 192, &saved) &&
+              saved.extension() == L".png", "Save an oversized JPEG as PNG after scaling");
+        const auto fallback = load_image(saved);
+        check(fallback.width() == scaled.width() / 2 && fallback.height() == scaled.height() / 2 &&
+              std::ranges::all_of(fallback.pixels(), [](uint32_t pixel) { return pixel == 0x80604020u; }),
+              "The PNG fallback retains alpha and the requested dimensions");
+    }
+    for (const auto& file : fs::directory_iterator(folder))
+        check(file.path().extension() != L".tmp", "No staging files remain after export");
+}
+
+void check_png_stream() {
+    const auto image = fixture(193, 217, true);
+    size_t blocks{};
+    const auto count = [&](std::span<const uint8_t> bytes) {
+        ++blocks;
+        return !bytes.empty() && bytes.size() <= 65536;
+    };
+    check(!write_png({}, {1, 1}, count) && !write_png(image, {1, 0}, count) &&
+          !write_png(image, {194, 1}, count) && !blocks, "Reject invalid output sizes before writing the PNG header");
+    check(write_png(image, {129, 145}, count) && blocks > 3, "Encode a fractionally scaled PNG in bounded blocks");
+    for (size_t stop = 0; stop < blocks; ++stop) {
+        size_t calls{};
+        check(!write_png(image, {129, 145}, [&](std::span<const uint8_t>) { return calls++ < stop; }) &&
+              calls == stop + 1, "Stop immediately if the destination rejects a PNG block");
+    }
+}
+
 void benchmark(IWICImagingFactory& wic, bool translucent, bool copied) {
     auto image = fixture(2560, 21600, translucent);
     const auto peak = [] {
@@ -273,6 +341,8 @@ int main(int argc, char** argv) {
         if (argc != 1) return 2;
         check_source(*wic.Get());
         check_alpha();
+        check_png_stream();
+        check_long_images();
         check_clipboard();
         for (auto size : {Point{1, 533}, Point{1297, 1}, Point{509, 569}, Point{97, 3251}, Point{4049, 103}}) {
             for (bool alpha : {false, true}) {
