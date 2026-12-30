@@ -21,6 +21,15 @@ struct LlmPreset {
     const wchar_t* console_url; // nullptr for local engines
     const wchar_t* host_hint;   // DNS suffix or local port including the colon
     const wchar_t* alternate_host{};
+    const wchar_t* short_zh{};
+    const wchar_t* short_en{};
+
+    // The preset picker is narrower than the menu. Never shorten a saved
+    // service name, the menu entry or the accessible name.
+    constexpr const wchar_t* short_name(bool chinese) const {
+        if (chinese) return short_zh ? short_zh : name_zh;
+        return short_en ? short_en : name_en;
+    }
 };
 
 // All 28 curated LLM presets matching MSnip's LLMQuickPreset catalog.

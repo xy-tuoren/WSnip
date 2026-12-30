@@ -67,12 +67,14 @@ void Settings::release_header() {
             if (const auto button = GetDlgItem(hwnd_, id))
                 header_.accessibility->ClearHwndProps(button, msaa::client_id, CHILDID_SELF, &msaa::name, 1);
         }
-        for (const auto id : {HotkeyStatusId, SelectionStatusId, SelectionHelpId, QuickTipsId, RevealTranslationKey}) {
+        for (const auto id : {HotkeyStatusId, SelectionStatusId, SelectionHelpId, QuickTipsId, RevealTranslationKey, LlmPresetMenu}) {
             if (const auto button = GetDlgItem(hwnd_, id))
                 header_.accessibility->ClearHwndProps(button, msaa::client_id, CHILDID_SELF, &msaa::name, 1);
         }
-        if (const auto button = GetDlgItem(hwnd_, CustomizeSelectionActionsId))
-            header_.accessibility->ClearHwndProps(button, msaa::client_id, CHILDID_SELF, &msaa::description, 1);
+        for (const auto id : {CustomizeSelectionActionsId, ModelAdvanced}) {
+            if (const auto button = GetDlgItem(hwnd_, id))
+                header_.accessibility->ClearHwndProps(button, msaa::client_id, CHILDID_SELF, &msaa::description, 1);
+        }
         constexpr std::array properties{msaa::name, msaa::value};
         for (size_t i = 0; i < prefs_.hotkeys.size(); ++i) {
             if (const auto field = GetDlgItem(hwnd_, ShortcutFirst + static_cast<int>(i)))

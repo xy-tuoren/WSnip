@@ -102,7 +102,7 @@ jobs:
             if (Test-Path -LiteralPath foreground-tests.log) { Get-Content -LiteralPath foreground-tests.log }
             if ($code -ne 0) { throw "The $target view check did not finish." }
           }
-          if (@(Get-ChildItem window-views -Filter *.png -File).Count -ne 63) { throw 'Incomplete set of window views' }
+          if (@(Get-ChildItem window-views -Filter *.png -File).Count -ne 65) { throw 'Incomplete set of window views' }
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.settings_views }}
         with:
@@ -199,18 +199,6 @@ jobs:
           $ctest = Join-Path (Split-Path $cmake) 'ctest.exe'
           & $cmake -S . -B build -G 'Visual Studio 18 2026' -A x64
           if ($LASTEXITCODE -ne 0) { throw 'Cannot configure WSnip' }
-          if ('${{ inputs.menu_checks }}' -eq 'true') {
-            & $cmake --build build --config Release --target WSnip --parallel
-            if ($LASTEXITCODE -ne 0) { throw 'Cannot build the portable app' }
-            & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A x64
-            if ($LASTEXITCODE -ne 0) { throw 'Cannot configure the desktop replay' }
-            & $cmake --build desktop-build --config Release --parallel
-            if ($LASTEXITCODE -ne 0) { throw 'Cannot build the desktop replay' }
-            New-Item -ItemType Directory -Path payload | Out-Null
-            Copy-Item build/Release/WSnip.exe,desktop-build/Release/WSnipPortableDesktopTests.exe,desktop-build/Release/WSnipCleanDesktop.exe payload
-            New-Item -ItemType File -Path payload/repeat-portable | Out-Null
-            return
-          }
           & $cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Cannot build the x64 binaries' }
           & $cmake -S tests/hosted-desktop -B desktop-build -G 'Visual Studio 18 2026' -A x64
@@ -255,7 +243,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dpi: ${{ fromJSON(inputs.menu_checks && '[192]' || '[96,144,192]') }}
+        dpi: [96, 144, 192]
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     steps:

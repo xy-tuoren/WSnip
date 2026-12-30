@@ -189,6 +189,7 @@ private:
     void cancel_translation_test();
     bool model_settings_command(int id, int notice);
     const std::vector<std::wstring>* translation_model_choices(const TranslationProfile& profile) const;
+    void refresh_service_heading(const TranslationProfile& profile);
     void refresh_translation_model_controls();
     void edit_translation_model_connection();
     void start_translation_model_fetch();

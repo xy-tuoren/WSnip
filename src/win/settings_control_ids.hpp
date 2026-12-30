@@ -27,6 +27,7 @@ enum ControlId {
     ServiceTemplateFirst, ServiceTemplateLast = ServiceTemplateFirst + 5, CaptureToolId, CaliperShortcutLabel,
     ModelHeadersLabel, ModelHeaders, SelectionActionsSummaryId,
     ModelPresetLabel, ModelAdvanced, TranslationNameLabel, PasteTranslationKey, RevealTranslationKey, TranslationServiceHeading,
+    TranslationServiceSubtitle,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 

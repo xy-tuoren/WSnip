@@ -318,7 +318,7 @@ HWND Settings::child(const wchar_t* type, const wchar_t* text, Rect area, DWORD 
                                           hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                           GetModuleHandleW(nullptr), nullptr);
     if (!control) return nullptr;
-    const bool detail = id == FormDetailId || id == OcrCloudNotice || id == FolderId || id == ShortcutHelpId ||
+    const bool detail = id == FormDetailId || id == TranslationServiceSubtitle || id == OcrCloudNotice || id == FolderId || id == ShortcutHelpId ||
                         id == CanvasShortcutStatus || id == TranslationPrivacy || id == RecognitionTestStatus ||
                         id == SelectionActionsSummaryId;
     const bool label = _wcsicmp(type, WC_STATICW) == 0 && (selected_tab_ != 3 || (style & SS_CENTERIMAGE));

@@ -93,8 +93,6 @@ void OcrWindow::layout() {
         place(status_, {edge, edge, right, edge + height});
         return;
     }
-    // Reserve a stable 42% image column at normal widths. The text commands
-    // wrap before the preview gives up space on a small display.
     const int footer = area.bottom - u(34);
     int top{};
     layout_commands(right, u(6), top);
@@ -104,13 +102,21 @@ void OcrWindow::layout() {
     // Keep the preview stable across swaps. English language names need
     // room for both "Auto-detect" and "Simplified Chinese" in a narrow window.
     const int editor_min = u(translation_visible_ && !prefs_.chinese() ? 296 : 267);
-    const int image_width = std::max(u(112), std::min(usable * 42 / 100, usable - editor_min));
+    const auto widths = translation_widths();
+    int image_width = std::max(u(112), std::min(usable * 42 / 100, usable - editor_min));
+    if (widths.single_row && accessibility_ && !high_contrast()) {
+        // Keep the 42% preview where possible. At fractional scales even
+        // one rounded divider can otherwise force a second row. Share up
+        // to four percentage points without crowding the image heading.
+        const int minimum = std::max(usable * 38 / 100, u(prefs_.chinese() ? 214 : 292));
+        image_width = std::min(image_width, std::max(minimum, usable - widths.single_row - 2 * u(8)));
+    }
     image_card_ = {edge, top, edge + image_width, bottom};
     source_card_ = {image_card_.right + gap, top, right, bottom};
     result_card_ = {};
     layout_image_heading();
     place(preview_, {edge + u(6), top + u(33), image_card_.right - u(6), bottom - u(6)});
-    layout_editor(source_card_.inflated(-u(8)));
+    layout_editor(source_card_.inflated(-u(8)), widths);
     layout_preview();
     RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
@@ -128,7 +134,7 @@ void OcrWindow::layout_image_heading() {
     if (source_hint_) ShowWindow(source_hint_, hint ? SW_SHOWNA : SW_HIDE);
 }
 
-void OcrWindow::layout_editor(Rect area) {
+void OcrWindow::layout_editor(Rect area, const TranslationWidths& widths) {
     const auto u = [this](int n) { return dip(n, dpi_); };
     const bool formula = mode_ == OcrMode::Formula, zh = prefs_.chinese();
     const int row = u(25), gap = u(3);
@@ -186,7 +192,7 @@ void OcrWindow::layout_editor(Rect area) {
         place(merge_paragraphs_, {area.right - actions - merge, line, area.right - actions, line + row});
         place(read_source_, {area.right - actions + gap, line, area.right - row - gap, line + row});
         place(copy_source_part_, {area.right - row, line, area.right, line + row});
-        if (translation_visible_) layout_translation(area);
+        if (translation_visible_) layout_translation(area, widths);
         else place(text_, area);
     }
 }

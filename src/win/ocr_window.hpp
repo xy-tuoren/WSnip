@@ -104,7 +104,11 @@ private:
     void layout_footer(int right, int top);
     void layout_image_heading();
     void show_source_counts(std::wstring_view draft);
-    void layout_editor(Rect area);
+    struct TranslationWidths {
+        int from{}, to{}, service{}, names{}, single_row{};
+    };
+    TranslationWidths translation_widths() const;
+    void layout_editor(Rect area, const TranslationWidths& widths);
     void paint_chrome(HDC dc);
     void appearance();
     void layout_preview();
@@ -141,7 +145,7 @@ private:
     void status(const wchar_t* zh, const wchar_t* en);
     bool create_translation();
     void toggle_translation();
-    void layout_translation(Rect area);
+    void layout_translation(Rect area, const TranslationWidths& widths);
     void update_translation_controls();
     void invalidate_translation();
     void start_automatic_translation();

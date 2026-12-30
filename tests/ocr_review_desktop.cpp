@@ -268,14 +268,28 @@ void review_header(HWND owner, Point anchor) {
             const auto target = native({work.left, work.top, work.left + dip(width, dpi), work.top + dip(528, dpi)});
             SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&target));
         };
-        for (int dpi : {96, 120, 144, 192}) {
-            resize(900, dpi);
-            if (!high_contrast()) {
+        bool tested_wide = false;
+        for (int dpi : {96, 120, 144, 168, 192}) for (int width : {854, 900}) {
+            resize(width, dpi);
+            // Windows caps the actual client width on small screens. At
+            // 200% on a 1024-pixel desktop even a 900 DIP request is narrow.
+            RECT client{};
+            GetClientRect(window, &client);
+            const auto stacked = [&](HWND first, HWND second) { return bounds(first).bottom <= bounds(second).top; };
+            check(same_row(from, to) && same_row(engine, run), "Keep paired controls together at every effective width");
+            if (!high_contrast() && client.right >= dip(820, dpi)) {
+                tested_wide = true;
                 check(same_row(title, engine) && same_row(engine, run), "Keep the offline source header on one row");
-                check(same_row(from, to) && same_row(to, service), "Keep the measured language and service names on one row");
+                check(same_row(to, service), "Keep the measured language and service names on one row");
+            } else {
+                check((same_row(title, engine) || stacked(title, engine)) &&
+                      (same_row(to, service) || stacked(to, service)), "Wrap the review rows without overlap");
+                if (high_contrast() || client.right <= dip(560, dpi))
+                    check(stacked(title, engine) && stacked(to, service), "Give narrow and labeled controls a second row");
             }
             for (auto combo : {engine, from, to, service}) check_picker_width(combo, dpi);
         }
+        check(high_contrast() || tested_wide, "Exercise the full review header at least once");
         resize(854, 96);
         const auto stats = FindWindowExW(window, nullptr, L"Static", zh ? L"1 行 · 13 字" : L"1 line · 13 chars");
         check(stats && IsWindowVisible(stats) && same_row(title, stats), "Show a live source count beside the header");
@@ -288,6 +302,10 @@ void review_header(HWND owner, Point anchor) {
             check_heading_width(stats);
             for (auto combo : {engine, from, to, service}) check_picker_width(combo, dpi);
         }
+        // Check the text-to-image association with enough room for the hint
+        // even on systems that capped the preceding 150% resize.
+        resize(854, 96);
+        check(IsWindowVisible(hint), "Restore the line-copy hint after widening the image pane");
         set_text(editor, L"A\r\n\r\ne\u0301 \U0001f600\U0001f1e8\U0001f1f3\U0001f469\u200d\U0001f4bb");
         check(wait_for(panel, [&] { return caption(stats) == (zh ? L"2 行 · 8 字" : L"2 lines · 8 chars"); }),
               "Count nonempty lines, CRLF, combining marks, flags and joined emoji as displayed");
@@ -1063,9 +1081,12 @@ void automatic_review_rules(HWND owner, Point anchor) {
         check(panel.open(image, anchor, alternate, monitor_dpi(anchor), scrolling, force_copy), "Start the automatic OCR workflow");
         const auto window = panel.window();
         check((GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME) == 0, "Start as a compact OCR notice");
+        check(!panel.dismiss_copy_notice() && IsWindowVisible(window), "A new capture must not cancel OCR in progress");
         check(wait_for(panel, copied, 8000), "Copy successful OCR results in automatic and forced silent modes");
         check(opened_review == promote && ((GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME) != 0) == promote,
               "Promote only when an enabled threshold is exceeded in automatic mode");
+        check(panel.dismiss_copy_notice() == !promote && !!IsWindowVisible(window) == promote &&
+              !panel.dismiss_copy_notice() && copied(), "Dismiss only finished copy notices and preserve the clipboard and review");
     }
 }
 

@@ -161,21 +161,30 @@ void OcrWindow::toggle_translation() {
     update_translation_controls();
 }
 
-void OcrWindow::layout_translation(Rect area) {
+OcrWindow::TranslationWidths OcrWindow::translation_widths() const {
+    if (!translation_visible_) return {};
+    const auto u = [this](int n) { return dip(n, dpi_); };
+    const int from = combo_caption_width(from_, dpi_);
+    const int to = combo_caption_width(to_, dpi_);
+    const int service = std::max(u(75), combo_caption_width(services_, dpi_));
+    const int names = std::max(u(75), from) + std::max(u(75), to) + service;
+    return {from, to, service, names, names + 5 * u(20) + 7 * u(2)};
+}
+
+void OcrWindow::layout_translation(Rect area, const TranslationWidths& widths) {
     const auto u = [this](int n) { return dip(n, dpi_); };
     const bool zh = prefs_.chinese();
     const int row = u(25);
     const bool multiple = translation_responses_.size() > 1;
     const bool labels = !accessibility_ || high_contrast();
     const int intro = u(zh ? 34 : 74);
-    const int from_width = combo_caption_width(from_, dpi_), to_width = combo_caption_width(to_, dpi_);
-    const int service_width = std::max(u(75), combo_caption_width(services_, dpi_));
+    const auto [from_width, to_width, service_width, names, single_row] = widths;
     // Measure all three names before spending any remaining space on
     // the heading, the translation caption and larger tool buttons.
     const int service_label = u(zh ? 32 : 43);
     const int full_run = u(zh ? 44 : 75);
-    const int room = area.width() - std::max(u(75), from_width) - std::max(u(75), to_width) - service_width;
-    const bool one_row = !labels && room >= 5 * u(20) + 7 * u(2);
+    const int room = area.width() - names;
+    const bool one_row = !labels && area.width() >= single_row;
     const int service_row = service_width + full_run + 3 * row + 4 * u(4) + (labels ? service_label + u(4) : 0);
     const bool compact = one_row ? room < 5 * row + 7 * u(4) : area.width() < service_row;
     const int gap = u(compact ? 2 : 4), tool = compact ? u(20) : row;

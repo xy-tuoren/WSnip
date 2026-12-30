@@ -1,5 +1,6 @@
 #include "language_picker_fixture.hpp"
 
+#include "core/llm_presets.hpp"
 #include "win/ocr_worker.hpp"
 #include "win/ocr_service.hpp"
 #include "win/settings.hpp"
@@ -125,6 +126,81 @@ struct ScopedCredential {
 void wait_for_service(HWND window) {
     choose_service(window, 1);
     check(until([&] { return caption(GetDlgItem(window, TranslationName)) == L"Fixture"; }), "Show the selected service form");
+}
+
+void service_editor_feedback(bool chinese) {
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    prefs.translation_profiles.entries.front().name = L"Fixture";
+    const HotkeyRegistrations registered{};
+    Settings settings(nullptr, prefs, registered, [](Preferences) { return PreferenceChange{}; }, [] {});
+    check(settings.open(3), "Open a model editor with one saved service");
+    const auto window = settings.window();
+    const auto field = [window](int id) { return GetDlgItem(window, id); };
+    const auto saved_status = caption(field(TranslationServiceSubtitle));
+    SetDlgItemTextW(window, TranslationName, L"Changed");
+    check(caption(field(TranslationServiceHeading)) == L"Changed" && prefs.translation_profiles.entries.front().name == L"Fixture" &&
+          caption(field(TranslationServiceSubtitle)).starts_with(prefs.label(L"未保存", L"Unsaved")),
+          "Preview the current draft title without changing the saved service");
+    SetDlgItemTextW(window, TranslationName, L"Fixture");
+    check(caption(field(TranslationServiceSubtitle)) == saved_status, "Restore the original status after a reverted edit");
+    RECT frame{}, client{};
+    GetWindowRect(window, &frame);
+    GetClientRect(window, &client);
+    const auto dpi = static_cast<int>(GetDpiForWindow(window));
+    const auto u = [dpi](int n) { return MulDiv(n, dpi, 96); };
+    check(SetWindowPos(window, nullptr, 0, 0, frame.right - frame.left - client.right + u(600), frame.bottom - frame.top,
+                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE, "Use the narrowest side-by-side service editor");
+    const auto fits = [&](int id, int font_id, int padding) {
+        const auto value = caption(field(id));
+        const auto dc = GetDC(field(id));
+        check(dc != nullptr, "Measure the service label");
+        const auto font = reinterpret_cast<HFONT>(SendMessageW(field(font_id), WM_GETFONT, 0, 0));
+        const auto old = SelectObject(dc, font);
+        SIZE size{};
+        const auto ok = GetTextExtentPoint32W(dc, value.c_str(), static_cast<int>(value.size()), &size);
+        if (old) SelectObject(dc, old);
+        ReleaseDC(field(id), dc);
+        RECT area{};
+        return !value.empty() && ok && GetClientRect(field(id), &area) && size.cx + padding <= area.right;
+    };
+    check(fits(ServiceTemplateFirst, TranslationServiceHeading, u(19) + u(24)), "Fit the offline shortcut between its icons");
+    check(fits(ModelAdvanced, TranslationPrivacy, u(19) + u(4)), "Fit the collapsed disclosure beside the credential action");
+    click(window, AddTranslationService);
+    const auto name = field(TranslationName);
+    check(name && IsWindowVisible(name), "Start a named model draft");
+    SetWindowTextW(name, L" fixture ");
+    for (const int action : {SaveTranslation, TestTranslation}) {
+        click(window, ModelAdvanced);
+        check(!IsWindowVisible(name), "Collapse the duplicate service name");
+        click(window, action);
+        check(IsWindowVisible(name) && GetFocus() == name && caption(name) == L" fixture " &&
+              prefs.translation_profiles.entries.size() == 1, "Reveal an invalid name without dropping the service draft");
+    }
+
+    const auto preset = field(LlmPresetMenu), console = field(OpenProviderConsole);
+    SetWindowTextW(name, L"New alias");
+    check(caption(field(TranslationServiceHeading)) == L"New alias", "Use the edited name in the new service heading");
+    const auto endpoint = field(TranslationEndpoint);
+    const auto right = [](HWND control) { RECT r{}; GetWindowRect(control, &r); return r.right; };
+    const auto full_right = right(endpoint);
+    for (const auto& service : llm_presets()) {
+        SetWindowTextW(endpoint, service.endpoint);
+        const bool has_console = service.console_url && *service.console_url;
+        check(fits(LlmPresetMenu, TranslationServiceHeading, u(30) + u(24)), "Fit the provider title between its icons");
+        check(!!IsWindowVisible(console) == has_console && !!IsWindowEnabled(console) == has_console &&
+              (has_console ? right(preset) < full_right : right(preset) == full_right),
+              "Reserve key-console space only for providers with a console");
+        if (*service.endpoint)
+            check(caption(preset) == service.short_name(chinese) &&
+                  accessible_name(preset) == prefs.label(service.name_zh, service.name_en),
+                  "Expose the full provider name for a compact preset");
+    }
+    SetWindowTextW(endpoint, L"https://relay.example/api.openai.com/v1");
+    check(!IsWindowVisible(console) && right(preset) == full_right &&
+          accessible_name(preset) == caption(preset), "Remove stale provider actions and names when returning to a relay");
+    check(prefs.translation_profiles.entries.size() == 1 && !IsWindowEnabled(field(DefaultTranslationService)),
+          "Editing a preset must never activate the draft");
 }
 
 void pending_model_service(bool chinese) {
@@ -852,6 +928,8 @@ int wmain(int argc, wchar_t** argv) {
             std::puts("Bilingual settings page layouts and service forms passed");
             return 0;
         }
+        service_editor_feedback(false);
+        service_editor_feedback(true);
         model_headers();
         clear_signed_credential();
         pending_model_service(false);

@@ -1,5 +1,7 @@
 // Images are separate, opt-in test artifacts. Never sample a user's desktop.
 #include "loopback_http.hpp"
+#include "core/llm_presets.hpp"
+#include "hosted-desktop/menu_input.hpp"
 #include "hosted-desktop/synthetic_view.hpp"
 #include "win/clipboard_memory.hpp"
 #include "win/quick_tips.hpp"
@@ -46,6 +48,57 @@ void click_settings_button(Settings& settings, HWND button, bool right_edge = fa
     events[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
     check(SendInput(2, events, sizeof(INPUT)) == 2, "Click the native button on the private desktop");
     settle(&settings);
+}
+
+// Exercise both nested menus on the private runner. The form is discarded
+// without saving, testing, fetching models or following a provider link.
+void inspect_preset(Settings& settings, bool local) {
+    const auto window = settings.window();
+    const auto thread = GetCurrentThreadId();
+    const auto catalog = llm_presets();
+    const auto& selected = local ? catalog.back() : catalog.front();
+    const auto command = local ? static_cast<UINT>(catalog.size()) : 1u;
+    check(selected.group == (local ? LlmPresetGroup::Local : LlmPresetGroup::Domestic),
+          "Use the expected endpoints of the preset menu");
+    const auto picker = GetDlgItem(window, LlmPresetMenu);
+    SetFocus(picker);
+    settle(&settings);
+    auto driver = std::async(std::launch::async, [=] {
+        const auto deadline = GetTickCount64() + 4000;
+        HMENU submenu{};
+        while (GetTickCount64() < deadline && desktop_test::hosted_view_desktop()) {
+            Sleep(15);
+            for (HWND popup{}; (popup = FindWindowExW(nullptr, popup, L"#32768", nullptr));) {
+                if (!IsWindowVisible(popup) || GetWindowThreadProcessId(popup, nullptr) != thread) continue;
+                MENUBARINFO info{};
+                info.cbSize = sizeof(info);
+                if (!GetMenuBarInfo(popup, OBJID_CLIENT, 0, &info) || !info.hMenu) continue;
+                if (!submenu) {
+                    if (GetMenuItemCount(info.hMenu) != 3) continue;
+                    const auto child = GetSubMenu(info.hMenu, local ? 2 : 0);
+                    if (child && desktop_test::choose_menu_edge(window, popup, local, static_cast<UINT>(-1)))
+                        submenu = child;
+                    break;
+                }
+                if (info.hMenu == submenu && desktop_test::choose_menu_edge(window, popup, local, command)) return true;
+            }
+        }
+        PostMessageW(window, WM_CANCELMODE, 0, 0);
+        return false;
+    });
+    click_settings_button(settings, picker);
+    check(driver.get(), "Choose a provider in the live preset submenu");
+    const auto matches = [window](int id, const wchar_t* expected) {
+        wchar_t text[256]{};
+        GetDlgItemTextW(window, id, text, static_cast<int>(std::size(text)));
+        return std::wstring_view(text) == expected;
+    };
+    check(matches(TranslationModel, selected.default_model) &&
+          (matches(TranslationServiceHeading, selected.name_en) || matches(TranslationServiceHeading, selected.name_zh)) &&
+          GetFocus() == GetDlgItem(window, local ? TranslationModel : TranslationKey) &&
+          !!IsWindowVisible(GetDlgItem(window, OpenProviderConsole)) == !local &&
+          !GetWindowTextLengthW(GetDlgItem(window, TranslationKey)) && !GetWindowTextLengthW(GetDlgItem(window, ModelHeaders)),
+          "Reflect the preset, focus the relevant field and keep credentials empty");
 }
 
 void inspect_model_form(Settings& settings, const std::wstring& prefix, bool compact) {
@@ -116,6 +169,14 @@ void inspect_model_form(Settings& settings, const std::wstring& prefix, bool com
     check(SetCursorPos(2, 2) != FALSE, "Leave the model controls");
     settle(&settings);
     save_view(window, prefix + L"editor");
+    if (!compact) {
+        click_settings_button(settings, button(ModelAdvanced));
+        inspect_preset(settings, false);
+        inspect_preset(settings, true);
+        check(SetCursorPos(2, 2) != FALSE, "Leave the local model draft");
+        settle(&settings);
+        save_view(window, prefix + L"local");
+    }
 }
 
 struct TipsView {
