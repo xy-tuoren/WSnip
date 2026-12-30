@@ -251,6 +251,7 @@ void review_header(HWND owner, Point anchor) {
         const ScreenshotTranslationReview cached{source, L"识字样例", profile.connection.credential_scope, profile.name, 0};
         check(panel.open_translation(image, anchor, cached), "Open a fixed review without sending a request");
         const auto window = panel.window();
+        check_result_paint(window);
         const auto editor = child(window, L"Edit");
         const auto title = child(window, L"Static", zh ? L"原文" : L"Source");
         const auto engine = child(window, L"ComboBox");

@@ -134,6 +134,7 @@ void translation_window_layout_tests(HWND owner) {
         TranslateWindow window(owner, prefs, &history);
         check(window.open(nullptr, {80, 80}), "Create a native translation layout");
         const auto panel = window.window();
+        wsnip::tests::check_result_paint(panel);
         const auto source = FindWindowExW(panel, nullptr, L"EDIT", nullptr);
         const auto from = FindWindowExW(panel, nullptr, L"COMBOBOX", nullptr);
         const auto to = FindWindowExW(panel, from, L"COMBOBOX", nullptr);

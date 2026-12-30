@@ -9,6 +9,7 @@ inline constexpr int scroll_button_count = 10;
 struct LongShotLayout {
     Rect controls;
     Rect preview;
+    Rect bar;
     std::array<Rect, scroll_button_count> buttons{};
     Rect status;
     Rect thumb;

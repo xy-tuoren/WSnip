@@ -10,6 +10,26 @@
 
 namespace wsnip::tests {
 
+// Resizing many child controls sends repeated erase requests before the
+// next WM_PAINT. They must not each redraw the entire results window.
+inline void check_result_paint(HWND window) {
+    RECT client{};
+    win::BgraDib buffer;
+    if (!GetClientRect(window, &client) || !buffer.resize({client.right, client.bottom}))
+        throw std::runtime_error("Allocate a result window drawing surface");
+    const auto dc = buffer.dc();
+    const auto wp = reinterpret_cast<WPARAM>(dc);
+    SendMessageW(window, WM_PRINTCLIENT, wp, PRF_CLIENT);
+    const auto background = GetPixel(dc, 2, 2);
+    const auto marker = background ^ 0x00ffffffu;
+    if (background == CLR_INVALID || !SetPixelV(dc, 2, 2, marker) ||
+        !SendMessageW(window, WM_ERASEBKGND, wp, 0) || GetPixel(dc, 2, 2) != marker)
+        throw std::runtime_error("Defer background drawing until the client is painted");
+    SendMessageW(window, WM_PRINTCLIENT, wp, PRF_CLIENT);
+    if (GetPixel(dc, 2, 2) != background)
+        throw std::runtime_error("Repaint the full result window background on request");
+}
+
 // Use the control's font and client area, independently of the layout code.
 inline void check_picker_width(HWND combo, int dpi) {
     wchar_t value[512]{};

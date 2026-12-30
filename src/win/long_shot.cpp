@@ -2,11 +2,11 @@
 #include "win/messages.hpp"
 
 #include <dwmapi.h>
+#include <commctrl.h>
 
 namespace wsnip::win {
 namespace {
 constexpr auto window_class = L"WSnip.LongShot";
-constexpr int button_base = 400;
 constexpr UINT_PTR wheel_timer = 1, aligned_timer = 2;
 constexpr int focus_hotkey = 1;
 constexpr ULONG_PTR automatic_wheel_tag = 0x57536e70; // WSnip, on both 32- and 64-bit input paths.
@@ -64,7 +64,6 @@ LongShot::~LongShot() {
     for (const auto* panel : {&controls_, &preview_panel_, &frame_})
         if (panel->hwnd) DestroyWindow(panel->hwnd);
     if (font_) DeleteObject(font_);
-    if (panel_brush_) DeleteObject(panel_brush_);
 }
 
 bool LongShot::create_panel(Panel& panel, Rect bounds, const wchar_t* title) {
@@ -91,8 +90,6 @@ bool LongShot::open() {
     if (layout_.controls.empty() || !graphics_.open()) return false;
     palette_ = Palette::load(prefs_.appearance);
     theme_ = UiTheme::load(prefs_.appearance, prefs_.surface_style);
-    panel_brush_ = CreateSolidBrush(to_colorref(theme_.bar_bg));
-    if (!panel_brush_) return false;
 
     WNDCLASSEXW cls{};
     cls.cbSize = sizeof(cls);
@@ -115,11 +112,11 @@ bool LongShot::open() {
     set_excluded_from_capture(frame_.hwnd);
 
     font_ = CreateFontW(-dip(12, dpi_), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, ui_font_family(prefs_.chinese()));
     const auto font = font_ ? reinterpret_cast<WPARAM>(font_) : reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT));
     prepare_hint();
     const auto label = layout_.status;
-    status_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+    status_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW | SS_NOTIFY | SS_NOPREFIX,
         label.left, label.top, label.width(), label.height(), controls_.hwnd, nullptr, cls.hInstance, nullptr);
     if (!status_) return false;
     SendMessageW(status_, WM_SETFONT, font, FALSE);
@@ -131,7 +128,9 @@ bool LongShot::open() {
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(button_base + i)), cls.hInstance, nullptr);
         if (!buttons_[i]) return false;
         SendMessageW(buttons_[i], WM_SETFONT, font, FALSE);
+        SetWindowSubclass(buttons_[i], track_button, 1, reinterpret_cast<DWORD_PTR>(this));
     }
+    install_tips();
     hotkey_registered_ = RegisterHotKey(controls_.hwnd, focus_hotkey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'L') != FALSE;
     EnableWindow(buttons_[static_cast<size_t>(Action::Auto)], FALSE);
     EnableWindow(buttons_[static_cast<size_t>(Action::Undo)], FALSE);
@@ -162,7 +161,16 @@ bool LongShot::route(MSG& msg) {
         if (msg.wParam == VK_ESCAPE) { act(Action::Cancel); return true; }
         if (GetKeyState(VK_CONTROL) & 0x8000) {
             if (msg.wParam == 'Z') { act(Action::Undo); return true; }
+            if (msg.wParam == 'S') { act(Action::Save); return true; }
             if (msg.wParam == VK_RETURN) { act(Action::Copy); return true; }
+        } else if (msg.wParam == VK_RETURN) {
+            const auto focus = GetFocus();
+            for (const auto button : buttons_) {
+                if (button == focus && IsWindowEnabled(button)) {
+                    SendMessageW(button, BM_CLICK, 0, 0);
+                    return true;
+                }
+            }
         }
     }
     return IsDialogMessageW(controls_.hwnd, &msg) != FALSE;
@@ -204,24 +212,26 @@ LRESULT LongShot::message(Panel& panel, UINT msg, WPARAM wp, LPARAM lp) {
         if (panel.kind == Part::Controls) {
             palette_ = Palette::load(prefs_.appearance);
             theme_ = UiTheme::load(prefs_.appearance, prefs_.surface_style);
-            if (const auto brush = CreateSolidBrush(to_colorref(theme_.bar_bg))) {
-                if (panel_brush_) DeleteObject(panel_brush_);
-                panel_brush_ = brush;
-            }
             for (const auto window : {frame_.hwnd, controls_.hwnd, preview_panel_.hwnd})
                 if (window) RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
         }
         break;
-    case WM_CTLCOLORSTATIC: {
-        const auto dc = reinterpret_cast<HDC>(wp);
-        SetBkMode(dc, OPAQUE);
-        SetBkColor(dc, to_colorref(theme_.bar_bg));
-        SetTextColor(dc, to_colorref(theme_.ink_primary));
-        return reinterpret_cast<LRESULT>(panel_brush_);
-    }
+    case WM_NOTIFY:
+        if (auto* info = reinterpret_cast<NMTTDISPINFOW*>(lp); tips_ && info && info->hdr.hwndFrom == tips_ &&
+            info->hdr.code == TTN_GETDISPINFOW) {
+            const auto child = reinterpret_cast<HWND>(info->hdr.idFrom);
+            if (GetParent(child) != controls_.hwnd) break;
+            tip_text_ = tooltip(child);
+            info->lpszText = tip_text_.data();
+            return 0;
+        }
+        break;
     case WM_DRAWITEM:
-        if (const auto* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lp); item && item->CtlType == ODT_BUTTON) {
-            paint_button(*item);
+        if (const auto* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lp); item) {
+            if (item->CtlType == ODT_STATIC && item->hwndItem == status_) paint_status(*item);
+            else if (item->CtlType == ODT_BUTTON && item->CtlID >= button_base &&
+                     item->CtlID < button_base + scroll_button_count) paint_button(*item);
+            else break;
             return TRUE;
         }
         break;
@@ -254,7 +264,11 @@ void LongShot::paint(Panel& panel) {
         if (!visible_hint_.empty()) paint_hint(painting.dc());
         return;
     }
-    if (panel.kind == Part::Controls || !preview_surface_.open(graphics_, panel.hwnd, {}, false)) {
+    if (panel.kind == Part::Controls) {
+        paint_bar(painting.dc());
+        return;
+    }
+    if (!preview_surface_.open(graphics_, panel.hwnd, {}, false)) {
         fill_color(painting.dc(), painting.dirty(), theme_.bar_bg);
         return;
     }
@@ -284,50 +298,6 @@ void LongShot::paint(Panel& panel) {
     if (FAILED(target.EndDraw())) preview_surface_.reset();
 }
 
-void LongShot::paint_button(const DRAWITEMSTRUCT& item) {
-    auto area = item.rcItem;
-    const auto button = static_cast<Action>(item.CtlID - button_base);
-    const bool disabled = (item.itemState & ODS_DISABLED) != 0;
-    const bool pressed = (item.itemState & ODS_SELECTED) != 0;
-    const bool focused = (item.itemState & ODS_FOCUS) != 0;
-    const bool primary = button == Action::Copy && !disabled;
-    if (!theme_.contrast) {
-        const float scale = dpi_ / 96.0f;
-        if (auto* target = ui_painter_.begin(item.hDC, area)) {
-            target->Clear(theme_.bar_bg);
-            const Rect pill{1, 1, std::max(2, static_cast<int>(area.right - area.left) - 1),
-                            std::max(2, static_cast<int>(area.bottom - area.top) - 1)};
-            const float radius = 6.0f * scale;
-            Painter pen(*target, graphics_);
-            if (primary) {
-                paint_primary_cta(pen, pill, radius, theme_, false, pressed, scale);
-            } else {
-                const auto bg = disabled ? theme_.bar_bg : pressed ? theme_.active_soft_fill : theme_.control_bg;
-                pen.round(pill, radius, bg);
-                pen.round_border(pill, radius, focused ? theme_.accent : theme_.border_hairline,
-                                 std::max(1.0f, (focused ? 1.5f : 1.0f) * scale));
-            }
-            auto ink = primary ? theme_.on_accent : disabled ? theme_.ink_muted : theme_.ink_primary;
-            if (disabled) ink.a = 0.48f;
-            pen.centered(pill, caption(button), 11.5f * scale, ink, primary);
-            ui_painter_.end();
-            return;
-        }
-    }
-    const bool system_selected = pressed && palette_.contrast;
-    const auto bg = disabled ? palette_.panel : primary && !pressed ? palette_.blue_fill :
-        system_selected ? palette_.blue : pressed ? palette_.selected : palette_.hover;
-    const auto foreground = (primary && !pressed) || system_selected ? palette_.on_blue :
-        disabled ? palette_.muted : palette_.ink;
-    fill_color(item.hDC, area, bg);
-    SetBkMode(item.hDC, TRANSPARENT);
-    SetTextColor(item.hDC, rgb(foreground));
-    const auto font = font_ ? SelectObject(item.hDC, font_) : nullptr;
-    DrawTextW(item.hDC, caption(button), -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    if (font && font != HGDI_ERROR) SelectObject(item.hDC, font);
-    if (focused) { InflateRect(&area, -2, -2); DrawFocusRect(item.hDC, &area); }
-}
-
 const wchar_t* LongShot::caption(Action action) const {
     switch (action) {
     case Action::Auto: return auto_pilot_ ? prefs_.label(L"暂停滚动", L"Pause") : prefs_.label(L"自动滚动", L"Auto scroll");
@@ -335,11 +305,11 @@ const wchar_t* LongShot::caption(Action action) const {
     case Action::Undo: return prefs_.label(L"撤回一段", L"Undo strip");
     case Action::Annotate: return prefs_.label(L"标注 · E", L"Annotate · E");
     case Action::Pin: return prefs_.label(L"贴图", L"Pin");
-    case Action::Save: return prefs_.label(L"另存为", L"Save as");
+    case Action::Save: return prefs_.label(L"保存长截图", L"Save scrolling capture");
     case Action::Ocr: return prefs_.label(L"识字", L"OCR");
     case Action::Translate: return prefs_.label(L"翻译", L"Translate");
     case Action::Cancel: return prefs_.label(L"取消", L"Cancel");
-    case Action::Copy: return prefs_.label(L"完成", L"Copy");
+    case Action::Copy: return prefs_.label(L"完成并复制长图", L"Done and copy scrolling capture");
     }
     return L"";
 }
@@ -395,8 +365,8 @@ void LongShot::update_labels() {
     if (text != displayed_status_) {
         displayed_status_ = std::move(text);
         SetWindowTextW(status_, displayed_status_.c_str());
-        const auto area = native(layout_.status);
-        InvalidateRect(controls_.hwnd, &area, FALSE);
+        shape_controls();
+        InvalidateRect(status_, nullptr, FALSE);
     }
 }
 
@@ -490,7 +460,7 @@ void LongShot::act(Action action) {
         break;
     case Action::Annotate: finish(Output::PinAndEdit); break;
     case Action::Pin: finish(Output::Pin); break;
-    case Action::Save: finish(Output::SaveAs); break;
+    case Action::Save: finish(GetKeyState(VK_SHIFT) < 0 || GetKeyState(VK_MENU) < 0 ? Output::SaveAs : Output::Save); break;
     case Action::Ocr: finish(Output::Ocr); break;
     case Action::Translate: finish(Output::Translate); break;
     case Action::Cancel: finish({}); break;

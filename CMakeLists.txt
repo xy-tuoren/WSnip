@@ -266,6 +266,7 @@ add_executable(WSnip WIN32
     src/win/history_preview.cpp
     src/win/input_translation.cpp
     src/win/long_shot.cpp
+    src/win/long_shot_bar.cpp
     src/win/long_shot_guidance.cpp
     src/win/ocr_window.cpp
     src/win/ocr_window_layout.cpp
@@ -352,7 +353,8 @@ if(BUILD_TESTING)
         target_link_options(WSnipScrollExportTests PRIVATE -static)
     endif()
     add_test(NAME WSnipScrollExportTests COMMAND WSnipScrollExportTests)
-    add_executable(WSnipScrollDesktopTests tests/scroll_desktop.cpp src/win/long_shot.cpp src/win/long_shot_guidance.cpp src/win/scroll_sampler.cpp)
+    add_executable(WSnipScrollDesktopTests tests/scroll_desktop.cpp src/win/long_shot.cpp src/win/long_shot_bar.cpp
+        src/win/long_shot_guidance.cpp src/win/scroll_sampler.cpp)
     target_link_libraries(WSnipScrollDesktopTests PRIVATE wsnip_win)
     target_compile_definitions(WSnipScrollDesktopTests PRIVATE WSNIP_TEST_SCROLL_SAMPLES)
     if(MINGW)

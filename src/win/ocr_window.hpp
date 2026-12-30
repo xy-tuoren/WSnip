@@ -261,6 +261,7 @@ private:
     bool using_remote_{};
     bool restart_pending_{};
     bool moving_to_anchor_{};
+    bool applying_dpi_frame_{};
     bool review_result_{};
     bool review_when_ready_{};
     bool reviewing_{};

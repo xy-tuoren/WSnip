@@ -1160,6 +1160,37 @@ void revisit_with_side_panels() {
 }
 
 void long_shot_layout() {
+    for (int dpi : {96, 120, 144, 168, 192, 216, 240}) {
+        const auto u = [dpi](int n) { return (n * dpi + 48) / 96; };
+        const Rect desktop{-u(1000), -u(520), u(400), u(480)};
+        const Rect page{-u(700), -u(280), -u(100), u(260)};
+        const auto regular = win::layout_long_shot(page, desktop, dpi, false);
+        require(regular.controls.width() == u(447) && regular.controls.height() - regular.status.bottom == u(45),
+                "Fit the 447 by 40 DIP long capture bar below its own status pill");
+        for (int i = 0; i < win::scroll_button_count; ++i) {
+            const auto item = regular.buttons[i];
+            const int x = i == 0 ? 7 : i == 9 ? 361 : 111 + (i - 1) * 31;
+            const int width = i == 0 ? 96 : i == 9 ? 76 : 28;
+            require(item.left == u(x) && item.right == u(x + width) &&
+                    item.top == regular.status.bottom + u(10) && item.bottom == regular.status.bottom + u(40),
+                    "Keep the automatic action, eight glyphs and Done at the reference positions");
+        }
+        for (int room : {170, 198, 260, 400, 500}) {
+            const Rect selected{desktop.left, desktop.top, desktop.right - u(room), desktop.bottom};
+            const auto compact = win::layout_long_shot(selected, desktop, dpi, true);
+            require(!compact.controls.empty() && intersect(compact.controls, selected).empty() &&
+                    intersect(compact.controls, desktop) == compact.controls,
+                    "Wrap all long capture actions in the free strip beside the selection");
+            const Rect dock{0, 0, compact.controls.width(), compact.controls.height()};
+            for (int i = 0; i < win::scroll_button_count; ++i) {
+                const auto item = compact.buttons[i];
+                require(intersect(item, dock) == item && item.width() >= u(28) - 1 && item.height() >= u(30) - 1 &&
+                        intersect(item, compact.status).empty(), "Keep wrapped buttons visible below the status");
+                for (int j = 0; j < i; ++j)
+                    require(intersect(item, compact.buttons[j]).empty(), "Avoid overlapping actions on a narrow display");
+            }
+        }
+    }
     for (int dpi : {96, 144, 192}) {
         const Rect monitor{-1920, -130, 0, 930};
         const Rect article{-1120, 120, -800, 680};

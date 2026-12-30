@@ -15,6 +15,7 @@
 #include <dwmapi.h>
 #include <oleacc.h>
 #include <richedit.h>
+#include <utility>
 
 namespace wsnip::win {
 namespace {
@@ -638,7 +639,10 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         // A move to the invocation display already supplies a scaled work-area frame.
         if (!moving_to_anchor_) {
             const auto bounds = rect(*reinterpret_cast<const RECT*>(lp));
+            // Skip the synchronous WM_SIZE pass with the old DPI's fonts.
+            const bool previous = std::exchange(laying_out_, true);
             place(window_, bounds.left, bounds.top, bounds.width(), bounds.height());
+            laying_out_ = previous;
         }
         appearance();
         layout(track);
@@ -649,10 +653,10 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (!closing_) { appearance(); layout(); }
         return 0;
     case WM_ERASEBKGND:
-        paint_chrome(reinterpret_cast<HDC>(wp));
+        // WM_PAINT redraws all cards after child positioning is complete.
         return 1;
     case WM_PRINTCLIENT:
-        paint_chrome(reinterpret_cast<HDC>(wp));
+        if (wp) paint_chrome(reinterpret_cast<HDC>(wp));
         return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps{};

@@ -1,5 +1,6 @@
 #include "win/long_shot.hpp"
 #include "win/messages.hpp"
+#include "hosted-desktop/synthetic_view.hpp"
 #include "scroll_article_fixture.hpp"
 #include "scroll_bounded_directory_fixture.hpp"
 #include "scroll_centered_fixture.hpp"
@@ -18,6 +19,7 @@
 
 #include <array>
 #include <atomic>
+#include <commctrl.h>
 #include <cstdio>
 #include <cstdlib>
 #include <dwmapi.h>
@@ -305,6 +307,136 @@ void point_at_article(HWND window, Rect selection = {}) {
     require(!target.empty() && SetCursorPos(p.x, p.y) && WindowFromPoint({p.x, p.y}) == window,
             "aim the real input at the test article");
     if (GetForegroundWindow() != window) SetForegroundWindow(window);
+}
+
+void hosted_long_shot(HWND window, Article& article, Point origin) {
+    require(desktop_test::hosted_view_desktop(), "Use the hosted input desktop for the scrolling toolbar");
+    INITCOMMONCONTROLSEX common{sizeof(common), ICC_WIN95_CLASSES};
+    require(InitCommonControlsEx(&common), "Initialize toolbar and tooltip controls");
+    const Rect crop{16, 150, 304, 370};
+    const auto area = crop.offset(origin.x, origin.y);
+    const auto target = handle_point(area, Handle::None);
+    const auto dpi = monitor_dpi(target);
+    const auto layout = layout_long_shot(area, work_area(target), dpi, false);
+    const auto click = [](HWND button, bool shift) {
+        RECT bounds{};
+        require(GetWindowRect(button, &bounds), "Measure the target control");
+        const auto center = handle_point(rect(bounds), Handle::None);
+        require(SetCursorPos(center.x, center.y) && WindowFromPoint({center.x, center.y}) == button,
+                "Hit the center of the real scrolling toolbar button");
+        INPUT events[4]{};
+        events[0].type = events[3].type = INPUT_KEYBOARD;
+        events[0].ki.wVk = events[3].ki.wVk = VK_SHIFT;
+        events[3].ki.dwFlags = KEYEVENTF_KEYUP;
+        events[1].type = events[2].type = INPUT_MOUSE;
+        events[1].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        events[2].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        const UINT count = shift ? 4 : 2;
+        require(SendInput(count, events + (shift ? 0 : 1), sizeof(INPUT)) == count, "Click a scrolling action");
+    };
+    for (const bool chinese : {false, true}) {
+        Preferences prefs;
+        prefs.language = chinese ? Language::Chinese : Language::English;
+        prefs.appearance = chinese ? Appearance::Dark : Appearance::Light;
+        const std::wstring prefix = chinese ? L"zh-dark-" : L"en-light-";
+        article.finished = false;
+        SetForegroundWindow(window);
+        point_at_article(window, area);
+        repaint(window);
+        LongShot shot(window, area, prefs);
+        const auto [automatic, undo] = open_capture(shot, chinese);
+        const auto panel = shot.window();
+        const auto axis = FindWindowExW(panel, nullptr, L"BUTTON", chinese ? L"纵向" : L"Vertical");
+        const auto save = FindWindowExW(panel, nullptr, L"BUTTON", chinese ? L"保存长截图" : L"Save scrolling capture");
+        require(axis && save && !IsWindowEnabled(undo) && GetNextDlgTabItem(panel, automatic, FALSE) == axis,
+                "Keep native names, disabled Undo and tab order on the icon bar");
+        HWND tips{};
+        while ((tips = FindWindowExW(nullptr, tips, TOOLTIPS_CLASSW, nullptr)) && GetWindow(tips, GW_OWNER) != panel) {}
+        require(tips != nullptr, "Expose the scrolling toolbar help");
+        const auto tip = [&](HWND button) {
+            wchar_t description[256]{};
+            TOOLINFOW info{};
+            info.cbSize = sizeof(info);
+            info.hwnd = panel;
+            info.uId = reinterpret_cast<UINT_PTR>(button);
+            info.uFlags = TTF_IDISHWND;
+            info.lpszText = description;
+            SendMessageW(tips, TTM_GETTEXTW, std::size(description), reinterpret_cast<LPARAM>(&info));
+            return std::wstring(description);
+        };
+        const auto before = tip(axis);
+        for (int i = 0; i < scroll_button_count; ++i) {
+            const auto button = GetDlgItem(panel, GetDlgCtrlID(automatic) + i);
+            RECT bounds{};
+            require(button && GetWindowTextLengthW(button) > 0 && !tip(button).empty() && GetWindowRect(button, &bounds),
+                    "Each scrolling action has a name and a tooltip");
+            MapWindowPoints(nullptr, panel, reinterpret_cast<POINT*>(&bounds), 2);
+            require(rect(bounds) == layout.buttons[i], "The native hit targets follow the measured layout");
+        }
+        const auto view = [&](const wchar_t* suffix) {
+            require(SetCursorPos(target.x, target.y), "Move off the action being inspected");
+            shot.focus_controls();
+            require(GetForegroundWindow() == panel && GetFocus() == GetDlgItem(panel, GetDlgCtrlID(automatic) + 9),
+                    "Keyboard entry starts on Done");
+            SetFocus(panel);
+            pump(80);
+            desktop_test::save_view(panel, prefix + suffix, nullptr, layout.bar);
+        };
+        view(L"longshot");
+        click(axis, false);
+        require(await([&] {
+            return IsWindowEnabled(automatic) &&
+                   FindWindowExW(panel, nullptr, L"BUTTON", chinese ? L"横向" : L"Horizontal") == axis;
+        }, 4000) && tip(axis) != before, "Update direction and help after a real click");
+        view(L"longshot-horizontal");
+        click(save, chinese);
+        require(await([&] { return article.finished; }, 5000), "Complete the requested long capture");
+        const auto result = shot.take_result();
+        const auto expected = article.view().crop(crop);
+        require(result && result->action == (chinese ? Output::SaveAs : Output::Save) && result->scrolling_capture &&
+                result->image.bounds() == expected.bounds() && std::ranges::equal(result->image.pixels(), expected.pixels()),
+                "Quick save and Shift+Save must route the original pixels without writing a user file");
+    }
+    for (const auto action : {Output::Copy, Output::Save, Output::SaveAs}) {
+        article.finished = false;
+        Preferences prefs;
+        prefs.language = Language::English;
+        SetForegroundWindow(window);
+        point_at_article(window, area);
+        repaint(window);
+        LongShot shot(window, area, prefs);
+        open_capture(shot);
+        shot.focus_controls();
+        require(GetForegroundWindow() == shot.window() && IsChild(shot.window(), GetFocus()),
+                "Only type into the scrolling capture commands");
+        INPUT input[6]{};
+        UINT count = 0;
+        const auto key = [&](WORD code, bool up) {
+            auto& event = input[count++];
+            event.type = INPUT_KEYBOARD;
+            event.ki.wVk = code;
+            event.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+        };
+        if (action != Output::Copy) key(VK_CONTROL, false);
+        if (action == Output::SaveAs) key(VK_SHIFT, false);
+        key(action == Output::Copy ? VK_RETURN : 'S', false);
+        key(action == Output::Copy ? VK_RETURN : 'S', true);
+        if (action == Output::SaveAs) key(VK_SHIFT, true);
+        if (action != Output::Copy) key(VK_CONTROL, true);
+        require(SendInput(count, input, sizeof(INPUT)) == count, "Deliver the scrolling shortcut");
+        const auto deadline = GetTickCount64() + 5000;
+        while (!article.finished && GetTickCount64() < deadline) {
+            MSG message{};
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+                if (!shot.route(message)) DispatchMessageW(&message);
+            Sleep(5);
+        }
+        const auto result = shot.take_result();
+        require(article.finished && result && result->action == action && result->region == area &&
+                result->scrolling_capture && !result->image.empty(),
+                "Enter, Ctrl+S and Ctrl+Shift+S choose the expected scrolling capture output");
+    }
+    std::puts("Bilingual long capture bars, tooltips, axis, quick save, Shift+Save and keyboard outputs passed");
 }
 
 void click_article(HWND window) {
@@ -1887,7 +2019,10 @@ void run_automatic(HWND window, Article& article, Point corner, WheelPage wheel,
 } // namespace
 
 int main(int argc, char** argv) {
-    if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
+    const bool views = argc == 2 && std::string_view(argv[1]) == "--hosted-views";
+    if (views) {
+        if (!desktop_test::hosted_view_desktop() || !SetEnvironmentVariableW(L"WSNIP_QA_ALLOW_CAPTURE", L"1")) return 2;
+    } else if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     // A killed test must still report which scenario it last entered.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1922,7 +2057,11 @@ int main(int argc, char** argv) {
     POINT cursor{};
     const bool restore_cursor = GetCursorPos(&cursor) != FALSE;
     try {
-        if (argc == 2 && std::string_view(argv[1]) == "--late-directory") {
+        if (views) {
+            require(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "Start the hosted PNG encoder");
+            struct Com { ~Com() { CoUninitialize(); } } com;
+            hosted_long_shot(window, article, {x, y});
+        } else if (argc == 2 && std::string_view(argv[1]) == "--late-directory") {
             run_sticky_directory(window, article, {x, y + 160}, false);
             run_sticky_directory(window, article, {x, y + 160}, true);
             run_directory_flings(window, article, {x, y}, scroll_fixture::FirstFlingDirectory{}, false);

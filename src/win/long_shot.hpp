@@ -23,7 +23,9 @@ public:
     bool waiting_for_input() const { return sampler_.waiting_for_input(); }
 
 private:
-    enum class Action { Auto, Axis, Undo, Annotate, Pin, Save, Ocr, Translate, Cancel, Copy };
+    enum class Action { Auto, Axis, Undo, Annotate, Ocr, Translate, Pin, Save, Cancel, Copy };
+    static_assert(static_cast<int>(Action::Copy) + 1 == scroll_button_count);
+    static constexpr int button_base = 400;
     enum class Part { Frame, Preview, Controls };
     struct Panel { LongShot* owner; Part kind; HWND hwnd{}; };
 
@@ -35,6 +37,12 @@ private:
     bool start_wheel_watch();
     void stop_wheel_watch();
     void paint(Panel& panel);
+    static LRESULT CALLBACK track_button(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    void install_tips();
+    const wchar_t* tooltip(HWND child) const;
+    void shape_controls();
+    void paint_bar(HDC dc);
+    void paint_status(const DRAWITEMSTRUCT& item);
     void paint_button(const DRAWITEMSTRUCT& item);
     bool shape_frame(Rect badge);
     void prepare_hint();
@@ -70,9 +78,10 @@ private:
     Panel controls_{this, Part::Controls};
     std::array<HWND, scroll_button_count> buttons_{};
     HWND status_{};
-    std::wstring displayed_status_;
+    HWND tips_{}, hovered_{};
+    Rect status_box_{};
+    std::wstring displayed_status_, tip_text_;
     HFONT font_{};
-    HBRUSH panel_brush_{};
     Palette palette_;
     UiTheme theme_{};
     UiControlPainter ui_painter_;

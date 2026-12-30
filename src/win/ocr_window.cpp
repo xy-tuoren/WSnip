@@ -819,7 +819,9 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_NCHITTEST:
         if (reviewing_) return integrated_hit_test(window_, lp, dip(38, dpi_), dpi_);
         break;
-    case WM_SIZE: layout(); return 0;
+    case WM_SIZE:
+        if (!applying_dpi_frame_) layout();
+        return 0;
     case WM_EXITSIZEMOVE:
         if (reviewing_ && !closing_) remember_result_window_frame(pin_.kind(), window_, dpi_, placement_frame_);
         return 0;
@@ -835,7 +837,12 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     case WM_DPICHANGED: {
         const bool changed = dpi_ != HIWORD(wp);
         dpi_ = HIWORD(wp);
-        if (!moving_to_anchor_) place(window_, rect(*reinterpret_cast<const RECT*>(lp)));
+        if (!moving_to_anchor_) {
+            // SetWindowPos sends WM_SIZE before the new fonts are ready.
+            const bool previous = std::exchange(applying_dpi_frame_, true);
+            place(window_, rect(*reinterpret_cast<const RECT*>(lp)));
+            applying_dpi_frame_ = previous;
+        }
         if (changed) appearance();
         layout();
         return 0;
@@ -844,8 +851,12 @@ LRESULT OcrWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (status_ && !closing_) { appearance(); layout(); }
         break;
     case WM_ERASEBKGND:
-        paint_chrome(reinterpret_cast<HDC>(wp));
+        // One layout can move dozens of children. WM_PAINT already fills
+        // the background and cards once for the resulting invalid region.
         return 1;
+    case WM_PRINTCLIENT:
+        if (wp) paint_chrome(reinterpret_cast<HDC>(wp));
+        return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         if (const auto dc = BeginPaint(window_, &ps)) {

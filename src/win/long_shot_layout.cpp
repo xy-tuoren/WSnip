@@ -66,29 +66,47 @@ LongShotLayout layout_long_shot(Rect selection, Rect work, int dpi, bool horizon
     const Placement right{{std::max(work.left, frame.right), work.top, work.right, work.bottom}, frame, false, false};
     const Placement left{{work.left, work.top, std::min(work.right, frame.left), work.bottom}, frame, true, false};
     const std::array parts{below, above, right, left};
-    const int pad = scale(6), status_h = scale(38), button_h = scale(29), unit = scale(79), gap = scale(3);
-    int columns = 0;
-    for (int count = scroll_button_count; count >= 1 && !columns; --count) {
-        const int rows = (scroll_button_count + count - 1) / count;
-        const int width = std::max(scale(160), count * unit + (count - 1) * gap + 2 * pad);
-        const int height = rows * button_h + (rows - 1) * gap + status_h + 2 * pad;
+    // MSnip uses two labeled actions around eight icons. Wrap whole
+    // actions beside tall selections, retaining the same keyboard order.
+    struct Bar { int width, status_height, rows; std::array<int, 4> ends; };
+    constexpr Bar forms[]{
+        {447, 24, 1, {10}},
+        {239, 42, 2, {5, 10}},
+        {177, 58, 3, {3, 7, 10}},
+        {154, 72, 4, {2, 5, 8, 10}},
+    };
+    for (const auto& form : forms) {
+        const int width = scale(form.width);
+        const int status = scale(form.status_height);
+        const int height = status + scale(45 + (form.rows - 1) * 34);
         for (const auto& part : parts) {
             if (const auto located = place(part, width, height); !located.empty()) {
                 layout.controls = located;
-                columns = count;
                 break;
             }
         }
+        if (layout.controls.empty()) continue;
+        layout.status = {0, 0, width, status};
+        layout.bar = {0, status + scale(5), width, height};
+        const auto item_width = [](int i) { return i == 0 ? 96 : i == scroll_button_count - 1 ? 76 : 28; };
+        const auto gap_before = [](int i) { return i == 1 ? 8 : i == scroll_button_count - 1 ? 5 : 3; };
+        int start = 0;
+        for (int row = 0; row < form.rows; ++row) {
+            const int end = form.ends[row], y = 10 + row * 34;
+            int used = 0;
+            for (int i = start; i < end; ++i) used += item_width(i) + (i == start ? 0 : gap_before(i));
+            int x = form.rows == 1 ? 7 : (form.width - used) / 2;
+            for (int i = start; i < end; ++i) {
+                if (i != start) x += gap_before(i);
+                layout.buttons[i] = {scale(x), status + scale(y), scale(x + item_width(i)), status + scale(y + 30)};
+                x += item_width(i);
+            }
+            start = end;
+        }
+        break;
     }
-    if (!columns) return layout;
-    const int width = layout.controls.width();
-    const int button_w = (width - 2 * pad - (columns - 1) * gap) / columns;
-    layout.status = {pad + scale(3), pad, width - pad - scale(3), pad + status_h};
-    for (int i = 0; i < scroll_button_count; ++i) {
-        const int x = pad + i % columns * (button_w + gap);
-        const int y = pad + status_h + i / columns * (button_h + gap);
-        layout.buttons[i] = {x, y, x + button_w, y + button_h};
-    }
+    if (layout.controls.empty()) return layout;
+    const int pad = scale(6);
     const std::array preferred = horizontal ? std::array{below, above, right, left} : std::array{right, left, below, above};
     for (auto part : preferred) {
         if (!intersect(part.area, layout.controls).empty()) {

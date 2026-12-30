@@ -9,7 +9,7 @@
 #include <stdexcept>
 
 namespace desktop_test {
-inline void save_view(HWND window, const std::wstring& file, HWND help = nullptr) {
+inline void save_view(HWND window, const std::wstring& file, HWND help = nullptr, wsnip::Rect part = {}) {
     using namespace wsnip;
     using namespace wsnip::win;
     const auto require = [](bool ok, const char* reason) { if (!ok) throw std::runtime_error(reason); };
@@ -20,6 +20,10 @@ inline void save_view(HWND window, const std::wstring& file, HWND help = nullptr
     DwmFlush();
     RECT bounds{};
     require(GetClientRect(window, &bounds) != FALSE, "Measure the fixture client area");
+    if (!part.empty()) {
+        require(intersect(part, rect(bounds)) == part, "Limit the requested surface to the fixture client");
+        bounds = native(part);
+    }
     MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&bounds), 2);
     const auto box = rect(bounds);
     const auto work = work_area({box.left, box.top});
