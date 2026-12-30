@@ -2,6 +2,7 @@
 #include "core/hdr_tone_map.hpp"
 #include "win/capture_worker.hpp"
 #include "win/clip_reader.hpp"
+#include "win/graphics_capture.hpp"
 #include "win/hdr_recording_capture.hpp"
 #include "win/hdr_screen.hpp"
 #include "win/mp4_writer.hpp"
@@ -12,11 +13,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <dwmapi.h>
 #include <fstream>
 #include <limits>
 #include <objbase.h>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -29,6 +32,37 @@ constexpr uint32_t untouched = 0xff012345;
 bool require(bool condition, const char* message) {
     if (!condition) std::fprintf(stderr, "%s\n", message);
     return condition;
+}
+
+bool test_recording_rows(const ScrgbToneMapper& mapper) {
+    // Odd row count, a partial last batch and padding that is not a whole FP16 pixel.
+    constexpr Point size{2049, 1003};
+    constexpr size_t row_bytes = sizeof(HalfPixel) * size.x;
+    constexpr size_t pitch = row_bytes + 5;
+    constexpr size_t output_pitch = size.x * sizeof(uint32_t);
+    std::vector<std::byte> source(pitch * (size.y - 1) + row_bytes, std::byte{0xff});
+    for (int y = 0; y < size.y; ++y) {
+        for (int x = 0; x < size.x; ++x) {
+            const auto code = static_cast<uint16_t>(y * size.x + x);
+            const HalfPixel sample{code, static_cast<uint16_t>(code ^ 0xc451),
+                                   static_cast<uint16_t>(0x3400 + (code & 0xfff)), 0x3c00};
+            std::memcpy(source.data() + pitch * y + sizeof(sample) * x, &sample, sizeof(sample));
+        }
+    }
+    const MappedGraphicsFrame frame{size, source, pitch};
+    std::vector<std::byte> serial(output_pitch * size.y), output(serial.size());
+    if (!require(mapper.map(source, pitch, serial, output_pitch, size, ScrgbAlpha::Opaque, ScrgbShoulder::Fixed),
+                 "Convert a complete reference image")) return false;
+    for (int i = 0; i < 3; ++i) {
+        std::ranges::fill(output, std::byte{0});
+        if (!require(map_recording_frame(mapper, frame, output) && output == serial,
+                     "Recording row batches must preserve every byte and include the last row")) return false;
+    }
+    const auto short_input = frame.bytes.first(frame.bytes.size() - 1);
+    return require(!map_recording_frame(mapper, {size, short_input, pitch}, output) &&
+                   !map_recording_frame(mapper, {size, source, row_bytes - 1}, output) &&
+                   !map_recording_frame(mapper, frame, std::span(output).first(output.size() - 1)) && output == serial,
+                   "Reject short input, pitch or output before writing any rows");
 }
 
 int test_tone_map() {
@@ -91,6 +125,7 @@ int test_tone_map() {
         !require(mapped[0] < mapped[1] && mapped[1] <= 0x80808080 && (mapped[0] >> 24) == 128 && (mapped[1] >> 24) == 128,
                  "Translucent highlights stay distinct and retain opacity")) return 1;
     const ScrgbToneMapper recording_map(2.0f);
+    if (!test_recording_rows(recording_map)) return 1;
     std::array<uint32_t, 3> with_hdr{}, without_hdr{};
     const auto record = [&](std::span<const HalfPixel> input, std::span<uint32_t> out) {
         return recording_map.map(std::as_bytes(input), input.size_bytes(), std::as_writable_bytes(out),

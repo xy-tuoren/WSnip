@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/hdr_tone_map.hpp"
 #include "win/desktop_duplication.hpp"
 #include "win/hdr_screen.hpp"
 
@@ -8,6 +9,11 @@
 #include <string_view>
 
 namespace wsnip::win {
+
+struct MappedGraphicsFrame;
+
+// Synchronous conversion. The caller may unmap the D3D surface as soon as this returns.
+bool map_recording_frame(const ScrgbToneMapper& mapper, const MappedGraphicsFrame& frame, std::span<std::byte> pixels);
 
 // The recording worker pulls at most one frame at a time from a capture
 // process. That process owns the WGC session, including WinRT driver handles.

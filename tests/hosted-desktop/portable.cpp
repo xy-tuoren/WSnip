@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <stdexcept>
 #include <string>
@@ -175,13 +177,106 @@ void drag_region(HWND overlay, LONG x, LONG y, int dx = width, int dy = height, 
     wait_for([&] { return !captured(); }, "The overlay retained mouse capture after release");
 }
 
-void cancel_recording(const wchar_t* file) {
+HWND recording_dialog(DWORD pid, bool confirm) {
+    HWND dialog{};
+    wait_for([&] {
+        dialog = nullptr;
+        while ((dialog = FindWindowExW(nullptr, dialog, L"#32770", nullptr))) {
+            DWORD owner{};
+            GetWindowThreadProcessId(dialog, &owner);
+            if (owner != pid || !IsWindowVisible(dialog) || !IsWindowEnabled(dialog)) continue;
+            if (GetDlgItem(dialog, confirm ? IDYES : IDOK) && GetDlgItem(dialog, confirm ? IDNO : IDCANCEL))
+                return true;
+        }
+        return false;
+    }, confirm ? "Show the discard confirmation" : "Show the recording Save As dialog", 12000);
+    return dialog;
+}
+
+void retry_recording_save(HWND panel, DWORD pid) {
+    require_input_desktop();
+    const auto format = GetDlgItem(panel, 330);
+    const auto audio = GetDlgItem(panel, 333);
+    const auto start = GetDlgItem(panel, 481);
+    const auto save = GetDlgItem(panel, 484);
+    check(format && audio && start && save && IsWindowVisible(start), "Locate the recording controls");
+    send(format, CB_SETCURSEL, 1);
+    send(panel, WM_COMMAND, MAKEWPARAM(330, CBN_SELENDOK), reinterpret_cast<LPARAM>(format));
+    check(SendMessageW(format, CB_GETCURSEL, 0, 0) == 1 && !IsWindowEnabled(audio) &&
+          SendMessageW(audio, CB_GETCURSEL, 0, 0) == 0, "Limit portable recording to a silent GIF");
+    send(start, BM_CLICK);
+    check(!IsWindowVisible(format) && IsWindowVisible(start), "Start the portable countdown");
+    send(start, BM_CLICK);
+    wait_for([&] { return IsWindowVisible(save); }, "Reach the recording stage", 10000);
+    RECT r{};
+    check(GetWindowRect(save, &r) != FALSE, "Find the save target");
+    POINT target{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+    check(SetCursorPos(target.x, target.y) && WindowFromPoint(target) == save, "Hit the live save button");
+    INPUT click[4]{};
+    click[0].type = click[3].type = INPUT_KEYBOARD;
+    click[0].ki.wVk = click[3].ki.wVk = VK_SHIFT;
+    click[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    click[1].type = click[2].type = INPUT_MOUSE;
+    click[1].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+    click[2].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    check(SendInput(4, click, sizeof(INPUT)) == 4, "Shift-click Save");
+    const auto choose = [](HWND dialog, int id) {
+        const auto button = GetDlgItem(dialog, id);
+        check(button && PostMessageW(button, BM_CLICK, 0, 0), "Select an action in the recording dialog");
+    };
+    choose(recording_dialog(pid, false), IDCANCEL);
+    const auto confirmation = recording_dialog(pid, true);
+    check(LOWORD(SendMessageW(confirmation, DM_GETDEFID, 0, 0)) == IDNO,
+          "The default action must not discard the recording");
+    choose(confirmation, IDNO);
+    const auto dialog = recording_dialog(pid, false);
+    HWND filename{};
+    wait_for([&] {
+        // Only inspect visible filename fields belonging to this worker's private dialog.
+        EnumChildWindows(dialog, [](HWND child, LPARAM arg) -> BOOL {
+            wchar_t type[32]{};
+            if (!IsWindowVisible(child) || !IsWindowEnabled(child) ||
+                !GetClassNameW(child, type, static_cast<int>(std::size(type))) || _wcsicmp(type, L"Edit")) return TRUE;
+            wchar_t value[96]{};
+            DWORD_PTR length{};
+            if (!SendMessageTimeoutW(child, WM_GETTEXT, std::size(value), reinterpret_cast<LPARAM>(value),
+                                     SMTO_ABORTIFHUNG, 500, &length) || !std::wstring_view(value).starts_with(L"WSnip-")) return TRUE;
+            *reinterpret_cast<HWND*>(arg) = child;
+            return FALSE;
+        }, reinterpret_cast<LPARAM>(&filename));
+        return filename != nullptr;
+    }, "Find the prefilled recording filename");
+    namespace fs = std::filesystem;
+    const auto folder = fs::temp_directory_path() / (L"WSnip-Retry-" + std::to_wstring(pid) + L"-" + std::to_wstring(GetTickCount64()));
+    check(fs::create_directory(folder), "Reserve a private recording destination");
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code error; fs::remove_all(path, error); }
+    } cleanup{folder};
+    const auto path = folder / L"retried.gif";
+    send(filename, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(path.c_str()));
+    choose(dialog, IDOK);
+    wait_for([&] { return fs::is_regular_file(path) && !IsWindow(dialog); }, "Save the retained recording after cancelling once", 10000);
+    std::ifstream stream(path, std::ios::binary);
+    unsigned char header[10]{};
+    stream.read(reinterpret_cast<char*>(header), sizeof(header));
+    check(stream.good() && std::string_view(reinterpret_cast<char*>(header), 3) == "GIF" &&
+          header[6] + 256 * header[7] == width && header[8] + 256 * header[9] == height,
+          "Check the saved GIF dimensions after a cancelled Save As");
+    stream.seekg(-1, std::ios::end);
+    check(stream.get() == 0x3b, "Keep the complete GIF trailer");
+    std::puts("Portable recording Save As, cancel, decline discard and save again passed.");
+}
+
+void exercise_recording(const wchar_t* file, bool retry) {
     // The tray forks a second WSnip process for the recording session.
     HWND controls{};
     wait_for([&] {
-        controls = FindWindowW(L"WSnip.RecordingArea", nullptr);
-        if (!controls) controls = FindWindowW(L"WSnip.Recording", nullptr);
-        return controls && IsWindowVisible(controls);
+        controls = nullptr;
+        while ((controls = FindWindowExW(nullptr, controls, L"WSnip.Recording", nullptr))) {
+            if (IsWindowVisible(controls) && GetDlgItem(controls, 330)) return true;
+        }
+        return false;
     }, "Open recording controls");
     DWORD pid{};
     GetWindowThreadProcessId(controls, &pid);
@@ -192,7 +287,8 @@ void cancel_recording(const wchar_t* file) {
     DWORD length = static_cast<DWORD>(std::size(image));
     check(QueryFullProcessImageNameW(process, 0, image, &length) && !_wcsicmp(image, file),
           "Recording controls should belong to this portable");
-    dismiss(controls);
+    if (retry) retry_recording_save(controls, pid);
+    else dismiss(controls);
     wait_for([&] { return WaitForSingleObject(process, 0) == WAIT_OBJECT_0; }, "Release the recording worker");
 }
 
@@ -315,7 +411,7 @@ bool recognized_chart(DWORD previous) {
     return letters.find(L"DESKTOP") != letters.npos || letters.find(L"TOOLS") != letters.npos;
 }
 
-void test(const wchar_t* file) {
+void test(const wchar_t* file, bool retry) {
     check(!FindWindowW(tray, nullptr), "Expected a clean desktop without another instance");
     RECT work{};
     check(SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0) && work.right - work.left >= 820 && work.bottom - work.top >= 560,
@@ -402,7 +498,7 @@ void test(const wchar_t* file) {
     invoke(L"--record");
     selected();
     closed();
-    cancel_recording(file);
+    exercise_recording(file, false);
     send(host, WM_NULL);
 
     std::puts("Recognize the test chart with silent OCR.");
@@ -521,6 +617,13 @@ void test(const wchar_t* file) {
     wait_for([&] { return clipboard_matches(sequence, width, height, {}, nullptr, &copy); },
              "Recheck the final chart before closing its owner");
     std::puts("Released the verified hosted bitmap.");
+    if (retry) {
+        invoke(L"--record");
+        selected();
+        closed();
+        exercise_recording(file, true);
+        send(host, WM_NULL);
+    }
     check(PostMessageW(host, WM_CLOSE, 0, 0), "Close the test application");
     app.expect_exit();
     std::puts("Portable end-to-end checks passed.");
@@ -528,9 +631,10 @@ void test(const wchar_t* file) {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) try {
-    if (argc != 2 || !hosted_fixture()) return 77;
+    const bool retry = argc == 3 && std::wstring_view(argv[2]) == L"--retry-save";
+    if ((argc != 2 && !retry) || !hosted_fixture()) return 77;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    test(argv[1]);
+    test(argv[1], retry);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Portable check failed: %s\n", error.what());

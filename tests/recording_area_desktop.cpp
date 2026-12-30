@@ -100,8 +100,8 @@ std::wstring accessible_name(HWND window) {
     return result;
 }
 
-void key(RecordingSession& session, WORD vk, bool shift = false) {
-    std::array<INPUT, 4> sequence{};
+void key(RecordingSession& session, WORD vk, bool shift = false, bool control = false) {
+    std::array<INPUT, 6> sequence{};
     UINT count{};
     const auto append = [&](WORD code, bool up) {
         auto& event = sequence[count++];
@@ -109,10 +109,12 @@ void key(RecordingSession& session, WORD vk, bool shift = false) {
         event.ki.wVk = code;
         event.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
     };
+    if (control) append(VK_CONTROL, false);
     if (shift) append(VK_SHIFT, false);
     append(vk, false);
     append(vk, true);
     if (shift) append(VK_SHIFT, true);
+    if (control) append(VK_CONTROL, true);
     check(SendInput(count, sequence.data(), sizeof(INPUT)) == count, "Send native keyboard input");
     MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_INPUT);
     pump(session);
@@ -221,7 +223,7 @@ void check_live_bar(HWND panel, Rect region, const Preferences& prefs, bool paus
     const auto start = paused ? prefs.label(L"继续", L"Resume") : prefs.label(L"暂停", L"Pause");
     const auto draw = drawing ? prefs.label(L"退出标注", L"Exit drawing") : prefs.label(L"实时标注", L"Draw");
     const std::array actions{prefs.label(L"点击波纹", L"Click ripples"), prefs.label(L"快捷键提示", L"Shortcut badges"),
-                             draw, start, prefs.label(L"裁剪…", L"Trim…"), prefs.label(L"保存…", L"Save…"),
+                             draw, start, prefs.label(L"裁剪…", L"Trim…"), prefs.label(L"保存", L"Save"),
                              prefs.label(L"取消", L"Cancel"), prefs.label(L"复制", L"Copy")};
     HWND previous{};
     int last = 0;
@@ -244,7 +246,9 @@ void check_live_bar(HWND panel, Rect region, const Preferences& prefs, bool paus
           "Keep the current state, timer and GIF format accessible while recording");
 }
 
-void hosted_recording(HWND host, Point origin, const std::filesystem::path& staging, bool chinese) {
+enum class BarRoute { Inspect, QuickKey, AsKey, AsShift, AsAlt };
+
+void hosted_recording(HWND host, Point origin, const std::filesystem::path& staging, bool chinese, BarRoute route) {
     check(desktop_test::hosted_view_desktop(), "Only exercise the recording bar on the disposable desktop");
     const Rect region{origin.x + 60, origin.y + 60, origin.x + 320, origin.y + 212};
     SetForegroundWindow(host);
@@ -255,6 +259,7 @@ void hosted_recording(HWND host, Point origin, const std::filesystem::path& stag
     prefs.appearance = chinese ? Appearance::Dark : Appearance::Light;
     prefs.recording_format = RecordingFormat::Gif;
     prefs.recording_cursor = false;
+    prefs.folder = staging.parent_path() / L"clips";
     const std::wstring prefix = chinese ? L"zh-dark-record-" : L"en-light-record-";
     RecordingSession session(host, region, prefs, staging, [](RecordingFormat) { return true; });
     check(session.open(), "Open a silent GIF session for the synthetic panel");
@@ -262,16 +267,20 @@ void hosted_recording(HWND host, Point origin, const std::filesystem::path& stag
     const auto button = [&](const wchar_t* zh, const wchar_t* en) {
         return FindWindowExW(panel, nullptr, L"BUTTON", prefs.label(zh, en));
     };
-    const auto click = [&](HWND action) {
+    const auto click = [&](HWND action, WORD modifier = 0) {
         RECT r{};
         check(action && GetWindowRect(action, &r), "Locate the recording action");
         const auto at = handle_point(rect(r), Handle::None);
         check(SetCursorPos(at.x, at.y) && WindowFromPoint({at.x, at.y}) == action, "Hit the recording action");
-        INPUT clicks[2]{};
-        clicks[0].type = clicks[1].type = INPUT_MOUSE;
-        clicks[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-        clicks[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-        check(SendInput(2, clicks, sizeof(INPUT)) == 2, "Press a recording action");
+        INPUT clicks[4]{};
+        clicks[0].type = clicks[3].type = INPUT_KEYBOARD;
+        clicks[0].ki.wVk = clicks[3].ki.wVk = modifier;
+        clicks[3].ki.dwFlags = KEYEVENTF_KEYUP;
+        clicks[1].type = clicks[2].type = INPUT_MOUSE;
+        clicks[1].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        clicks[2].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        const UINT count = modifier ? 4 : 2;
+        check(SendInput(count, clicks + (modifier ? 0 : 1), sizeof(INPUT)) == count, "Press a recording action");
     };
     const auto view = [&](const wchar_t* name) {
         check(SetCursorPos(origin.x + 2, origin.y + 2) != FALSE, "Move away from recorded pixels and controls");
@@ -286,10 +295,28 @@ void hosted_recording(HWND host, Point origin, const std::filesystem::path& stag
     const auto start = button(L"录制", L"Record");
     click(start);
     check(until(session, [&] { return button(L"立即录制", L"Start now") == start; }), "Expose Start now during countdown");
-    view(L"countdown");
+    if (route == BarRoute::Inspect) view(L"countdown");
     click(start);
     check(until(session, [&] { return button(L"暂停", L"Pause") == start; }, 8000), "Start immediately");
     check_live_bar(panel, region, prefs, false, false);
+    if (route != BarRoute::Inspect) {
+        session.focus_controls();
+        check(GetForegroundWindow() == panel, "Focus the panel for save commands");
+        if (route == BarRoute::QuickKey || route == BarRoute::AsKey)
+            key(session, 'S', route == BarRoute::AsKey, true);
+        else click(button(L"保存", L"Save"), route == BarRoute::AsAlt ? VK_MENU : VK_SHIFT);
+        const bool quick = route == BarRoute::QuickKey;
+        check(until(session, [&] { return !IsWindowVisible(panel); }, 8000) && session.status() == S_OK &&
+              session.output() == (quick ? RecordingSession::Output::Save : RecordingSession::Output::SaveAs),
+              "Route keyboard and modified pointer saves separately");
+        std::filesystem::path file;
+        check(session.quick_save(file) == quick && (quick ? file.parent_path() == prefs.folder :
+              file.empty() && std::filesystem::exists(session.temporary())), "Only quick save may write to the default folder");
+        Image decoded;
+        check(SUCCEEDED(read_clip_frame(quick ? file : session.temporary(), RecordingFormat::Gif, 0, decoded)) &&
+              matches_pattern(decoded, region, origin), "Reopen the complete recording after the save action");
+        return;
+    }
     view(L"live");
     const auto ripple = button(L"点击波纹", L"Click ripples");
     const auto keys = button(L"快捷键提示", L"Shortcut badges");
@@ -330,6 +357,7 @@ void run(HWND host, Point origin, bool record, const std::filesystem::path& stag
     prefs.language = record ? Language::English : Language::Chinese;
     prefs.recording_format = RecordingFormat::Mp4;
     prefs.recording_cursor = false;
+    prefs.folder = staging.parent_path() / L"clips";
     RecordingSession session(host, initial, prefs, staging, [](RecordingFormat) { return true; });
     check(session.open(), "Open the native recording session");
     const auto panel = session.window();
@@ -399,16 +427,19 @@ void run(HWND host, Point origin, bool record, const std::filesystem::path& stag
     SendMessageW(start, BM_CLICK, 0, 0);
     check(until(session, [&] { return caption(start) == L"Pause"; }), "Resume after changing one bit");
     hold(600);
-    const auto finish = FindWindowExW(panel, nullptr, L"Button", L"Save…");
+    const auto finish = FindWindowExW(panel, nullptr, L"Button", L"Save");
     check(finish && IsWindowVisible(finish), "Find the recording finish action");
     SendMessageW(finish, BM_CLICK, 0, 0);
     check(until(session, [&] { return !IsWindowVisible(panel); }) && session.status() == S_OK, "Finish the adjusted recording");
+    std::filesystem::path saved;
+    check(session.quick_save(saved) && saved.parent_path() == prefs.folder && saved.extension() == L".gif",
+          "Save the final GIF in the configured folder");
     Image frame;
-    check(SUCCEEDED(read_clip_frame(session.temporary(), RecordingFormat::Gif, 0, frame)) &&
+    check(SUCCEEDED(read_clip_frame(saved, RecordingFormat::Gif, 0, frame)) &&
           frame.width() == expected.width() && frame.height() == expected.height(), "Decode a GIF with the adjusted dimensions");
     check(matches_pattern(frame, expected, origin), "Every exported pixel matches its final screen coordinates");
     GifClipReader decoded;
-    check(SUCCEEDED(decoded.open(session.temporary())) && decoded.count() == 2 && decoded.frame(1),
+    check(SUCCEEDED(decoded.open(saved)) && decoded.count() == 2 && decoded.frame(1),
           "Keep only the initial frame and the one-pixel change after resume");
     frame.pixels().back() ^= 1;
     check(std::ranges::equal(decoded.image().pixels(), frame.pixels()),
@@ -446,12 +477,22 @@ int main(int argc, char** argv) {
         verify_options(host, origin, true, views);
         verify_options(host, origin, false, views);
         std::puts("Bilingual GIF and MP4 options, frame rates and format rollback passed");
-        const auto staging = std::filesystem::temp_directory_path() / (L"WSnip-area-test-" + std::to_wstring(GetCurrentProcessId()));
+        const auto folder = std::filesystem::temp_directory_path() / (L"WSnip-area-test-" +
+                            std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        check(std::filesystem::create_directory(folder), "Create the isolated test export directory");
+        struct Cleanup {
+            std::filesystem::path folder;
+            ~Cleanup() { std::error_code error; std::filesystem::remove_all(folder, error); }
+        } cleanup{folder};
+        const auto staging = folder / L"session";
         if (views) {
             for (bool chinese : {false, true}) {
-                hosted_recording(host, origin, staging, chinese);
+                hosted_recording(host, origin, staging, chinese, BarRoute::Inspect);
                 check(!std::filesystem::exists(staging.wstring() + L".gif"), "Remove the hosted GIF");
             }
+            for (auto route : {BarRoute::QuickKey, BarRoute::AsKey, BarRoute::AsShift, BarRoute::AsAlt})
+                hosted_recording(host, origin, staging, route == BarRoute::AsAlt, route);
+            std::puts("Recording Ctrl+S, Ctrl+Shift+S, Shift-click and Alt-click passed");
             std::puts("Bilingual recording bar, HUD switches, drawing, pause, resume and both handoffs passed");
             DestroyWindow(host);
             OleUninitialize();

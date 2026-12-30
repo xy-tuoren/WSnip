@@ -198,10 +198,16 @@ private:
             report(L"写入剪贴板失败。请选择保存位置。", L"Couldn't copy the recording. Choose a location to save it.");
         }
         std::filesystem::path saved;
-        while (!closing_ && !session_->save(window_, saved)) {
-            const auto answer = MessageBoxW(window_, prefs_.label(L"无法保存录屏。可以重试并选择其他位置。",
-                L"Couldn't save the recording. Retry to choose another location."), L"WSnip", MB_RETRYCANCEL | MB_ICONWARNING);
-            if (answer != IDRETRY) break;
+        if (!closing_ && session_->output() == RecordingSession::Output::Save && !session_->quick_save(saved))
+            report(L"无法保存到默认目录。请选择其他位置。", L"Couldn't save to the default folder. Choose another location.");
+        while (!closing_ && saved.empty()) {
+            const bool completed = session_->save_as(window_, saved);
+            if (!saved.empty() || closing_) break;
+            const auto question = completed ?
+                prefs_.label(L"录屏尚未保存。要放弃这段录制吗？", L"The recording is unsaved. Discard it?") :
+                prefs_.label(L"保存失败。要放弃录屏吗？选择“否”可重选保存位置。",
+                             L"Saving failed. Discard the recording? Choose No to try another location.");
+            if (MessageBoxW(window_, question, L"WSnip", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES) break;
         }
         session_.reset();
         if (!saved.empty()) send_path(Request::Saved, saved);

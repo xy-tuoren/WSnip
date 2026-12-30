@@ -286,6 +286,11 @@ bool RecordingSession::route(MSG& msg) {
         finish(Output::Copy);
         return true;
     }
+    if (!text_editing && is_recording() && msg.message == WM_KEYDOWN && msg.wParam == 'S' &&
+        GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
+        if (!(msg.lParam & (1L << 30))) finish(GetKeyState(VK_SHIFT) < 0 ? Output::SaveAs : Output::Save);
+        return true;
+    }
     if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && (GetKeyState(VK_CONTROL) & 0x8000)) {
         finish();
         return true;
@@ -392,7 +397,9 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             switch (LOWORD(wp) - button_base) {
             case AdjustArea: toggle_adjustment(); break;
             case StartPause: primary_action(); break;
-            case Finish: finish(); break;
+            case Finish:
+                finish(GetKeyState(VK_SHIFT) < 0 || GetKeyState(VK_MENU) < 0 ? Output::SaveAs : Output::Save);
+                break;
             case Trim: finish(Output::Edit); break;
             case Copy: finish(Output::Copy); break;
             case Cancel: cancel(); break;
@@ -701,7 +708,14 @@ void RecordingSession::tick() {
     }
 }
 
-bool RecordingSession::save(HWND owner, std::filesystem::path& saved) const {
+bool RecordingSession::quick_save(std::filesystem::path& saved) const {
+    saved.clear();
+    if (status_ != S_OK || output_ != Output::Save) return false;
+    const auto file = default_recording_path(prefs_.folder, options_.format == RecordingFormat::Gif);
+    return save_new_recording(temporary_, file, saved);
+}
+
+bool RecordingSession::save_as(HWND owner, std::filesystem::path& saved) const {
     saved.clear();
     return status_ != S_OK || save_recording_dialog(owner, temporary_, prefs_.folder, options_.format == RecordingFormat::Gif, prefs_.chinese(), saved);
 }

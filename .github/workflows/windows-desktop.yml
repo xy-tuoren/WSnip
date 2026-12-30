@@ -194,7 +194,11 @@ jobs:
             if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
             $key = $prefix + 'WSnipPortableDesktopTests'
             Write-Host "::group::$key"
-            & $launcher $probe $portable
+            if ('${{ inputs.menu_checks }}' -eq 'true' -and $round -eq 1) {
+              & $launcher $probe $portable --retry-save
+            } else {
+              & $launcher $probe $portable
+            }
             $report[$key] = $LASTEXITCODE
             if (Test-Path -LiteralPath foreground-tests.log) {
               Get-Content -LiteralPath foreground-tests.log

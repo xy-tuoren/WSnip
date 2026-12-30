@@ -13,7 +13,7 @@ Rect recording_controls_bounds(Rect region, Rect work, int dpi);
 
 class RecordingSession {
 public:
-    enum class Output { Save, Edit, Copy };
+    enum class Output { Save, SaveAs, Edit, Copy };
     RecordingSession(HWND host, Rect region, const Preferences& prefs, std::filesystem::path staging,
                      std::function<bool(RecordingFormat)> remember_format);
     ~RecordingSession();
@@ -27,7 +27,8 @@ public:
     const std::filesystem::path& temporary() const { return temporary_; }
     RecordingFormat format() const { return options_.format; }
     void release_file() { temporary_.clear(); }
-    bool save(HWND owner, std::filesystem::path& saved) const;
+    bool quick_save(std::filesystem::path& saved) const;
+    bool save_as(HWND owner, std::filesystem::path& saved) const;
 
 private:
     enum class Stage { Configure, Adjust, Countdown, Starting, Active, Paused, Encoding, Closing, Closed };

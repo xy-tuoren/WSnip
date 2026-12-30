@@ -1,9 +1,9 @@
 #include "win/hdr_recording_capture.hpp"
 
-#include "core/hdr_tone_map.hpp"
 #include "win/graphics_capture.hpp"
 #include "win/worker_process.hpp"
 
+#include <atomic>
 #include <cstring>
 
 namespace wsnip::win {
@@ -50,9 +50,8 @@ int capture_frames(std::byte* view, size_t bytes) {
     if (!capture.open_hdr_monitor(args.display.monitor, crop, {bounds.width(), bounds.height()})) return 1;
     const ScrgbToneMapper tone_map(args.display.sdr_white);
     const std::span pixels(view + sizeof(args), count * sizeof(uint32_t));
-    const auto pitch = static_cast<size_t>(crop.width()) * sizeof(uint32_t);
     const auto convert = [&](const MappedGraphicsFrame& frame) {
-        return tone_map.map(frame.bytes, frame.pitch, pixels, pitch, frame.size, ScrgbAlpha::Opaque, ScrgbShoulder::Fixed);
+        return map_recording_frame(tone_map, frame, pixels);
     };
 
     bool first = true;
@@ -70,6 +69,61 @@ int capture_frames(std::byte* view, size_t bytes) {
 }
 
 } // namespace
+
+bool map_recording_frame(const ScrgbToneMapper& mapper, const MappedGraphicsFrame& frame, std::span<std::byte> pixels) {
+    const auto [width, height] = frame.size;
+    const auto count = capture_pixel_count({0, 0, width, height});
+    if (!count) return false;
+    const auto pitch = static_cast<size_t>(width) * sizeof(uint32_t);
+    const auto input_bytes = static_cast<size_t>(width) * 4 * sizeof(uint16_t);
+    if (frame.pitch < input_bytes || pixels.size() / pitch < static_cast<size_t>(height) ||
+        frame.bytes.size() < input_bytes || (frame.bytes.size() - input_bytes) / frame.pitch < static_cast<size_t>(height - 1)) return false;
+    // Leave small selections on the calling thread. Reserve roughly half a megapixel per participant.
+    const auto slots = static_cast<unsigned>(count / 500'000);
+    const auto threads = slots < 2 ? 1u :
+        std::min({4u, static_cast<unsigned>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)), slots});
+    if (threads < 2)
+        return mapper.map(frame.bytes, frame.pitch, pixels, pitch, frame.size, ScrgbAlpha::Opaque, ScrgbShoulder::Fixed);
+
+    // Fixed mapping is independent of neighboring rows. Keep the mapped surface alive until all work returns.
+    struct Rows {
+        const ScrgbToneMapper& mapper;
+        const MappedGraphicsFrame& frame;
+        std::span<std::byte> pixels;
+        size_t pitch;
+        std::atomic<int> next{0};
+        std::atomic<bool> ok{true};
+
+        void process() {
+            constexpr int batch = 32;
+            for (;;) {
+                const int y = next.fetch_add(batch, std::memory_order_relaxed);
+                if (y >= frame.size.y) return;
+                const int rows = std::min(batch, frame.size.y - y);
+                if (!mapper.map(frame.bytes.subspan(static_cast<size_t>(y) * frame.pitch), frame.pitch,
+                                pixels.subspan(static_cast<size_t>(y) * pitch), pitch,
+                                {frame.size.x, rows}, ScrgbAlpha::Opaque, ScrgbShoulder::Fixed)) {
+                    ok.store(false);
+                    return;
+                }
+            }
+        }
+
+        static void CALLBACK run(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
+            static_cast<Rows*>(context)->process();
+        }
+    } rows{mapper, frame, pixels, pitch};
+    const auto work = CreateThreadpoolWork(Rows::run, &rows, nullptr);
+    if (work) {
+        for (unsigned i = 1; i < threads; ++i) SubmitThreadpoolWork(work);
+    }
+    rows.process();
+    if (work) {
+        WaitForThreadpoolWorkCallbacks(work, TRUE);
+        CloseThreadpoolWork(work);
+    }
+    return rows.ok.load();
+}
 
 struct HdrRecordingCapture::Stream {
     Handle request, ready;

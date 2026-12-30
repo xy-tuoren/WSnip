@@ -3,7 +3,6 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <vector>
 
 namespace wsnip {
 namespace {
@@ -41,29 +40,42 @@ float opacity(uint16_t sample) {
     return positive_half(sample);
 }
 
+float highlight_factor(float peak) {
+    if (peak <= shoulder_start) return 1.0f;
+    constexpr float headroom = 1.0f - shoulder_start;
+    const auto excess = peak - shoulder_start;
+    const auto mapped = shoulder_start + headroom * excess / (headroom + excess);
+    return mapped / peak;
+}
+
 uint8_t srgb(float linear) {
     linear = std::min(linear, 1.0f);
     const auto encoded = linear <= 0.0031308f ? 12.92f * linear : 1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
     return static_cast<uint8_t>(encoded * 255.0f + 0.5f);
 }
 
-struct ToneTable {
-    float linear;
-    uint8_t encoded;
-};
-
 bool has_highlights(std::span<const std::byte> source, size_t pitch, Point size, uint16_t threshold,
-                    std::span<const ToneTable> table, bool preserve_alpha) {
+                    std::span<const float> table, bool preserve_alpha) {
     for (int y = 0; y < size.y; ++y) {
         const auto* row = source.data() + static_cast<size_t>(y) * pitch;
+        if (!preserve_alpha) {
+            // Reduce one row at a time so the compiler can vectorize the opaque monitor scan.
+            uint16_t row_peak = 0;
+            for (int x = 0; x < size.x; ++x) {
+                const auto pixel = read_pixel(row, static_cast<size_t>(x));
+                row_peak = std::max({row_peak, pixel.red, pixel.green, pixel.blue});
+            }
+            if (row_peak >= threshold) return true;
+            continue;
+        }
         for (int x = 0; x < size.x; ++x) {
             const auto pixel = read_pixel(row, static_cast<size_t>(x));
             const auto peak = std::max({pixel.red, pixel.green, pixel.blue});
-            if (!preserve_alpha || pixel.alpha == 0x3c00) {
+            if (pixel.alpha == 0x3c00) {
                 if (peak >= threshold) return true;
             } else {
                 const auto alpha = opacity(pixel.alpha);
-                if (alpha > 0.0f && table[peak].linear > highlight_threshold * alpha) return true;
+                if (alpha > 0.0f && table[peak] > highlight_threshold * alpha) return true;
             }
         }
     }
@@ -87,7 +99,10 @@ uint32_t bgra(uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha = 255) {
 } // namespace
 
 struct ScrgbToneMapper::Tables {
-    std::vector<ToneTable> half = std::vector<ToneTable>(half_infinity);
+    std::array<float, half_infinity> linear{};
+    std::array<float, half_infinity> factors{};
+    // The other half-float bit patterns (negative, infinite or NaN) all encode to black.
+    std::array<uint8_t, 1u << 16> encoded{};
     uint16_t threshold = half_infinity;
 };
 
@@ -97,7 +112,9 @@ ScrgbToneMapper::ScrgbToneMapper(float sdr_white) {
     const auto relative = 1.0f / sdr_white;
     for (uint16_t code = 0; code < half_infinity; ++code) {
         const auto linear = positive_half(code) * relative;
-        tables_->half[code] = {linear, srgb(linear)};
+        tables_->linear[code] = linear;
+        tables_->encoded[code] = srgb(linear);
+        tables_->factors[code] = highlight_factor(linear);
         if (tables_->threshold == half_infinity && linear > highlight_threshold) tables_->threshold = code;
     }
 }
@@ -114,11 +131,26 @@ bool ScrgbToneMapper::map(std::span<const std::byte> source, size_t source_pitch
     if (!rows_fit(source.size(), source_pitch, sizeof(HalfPixel)) ||
         !rows_fit(destination.size(), destination_pitch, sizeof(uint32_t))) return false;
 
-    const auto& table = tables_->half;
+    const auto& table = tables_->linear;
+    const auto& channel = tables_->encoded;
     const bool preserve_alpha = alpha_mode == ScrgbAlpha::Premultiplied;
     const bool compress = shoulder == ScrgbShoulder::Fixed ||
         has_highlights(source, source_pitch, size, tables_->threshold, table, preserve_alpha);
-    const auto* encoded = compress || preserve_alpha ? srgb_lookup().data() : nullptr;
+    if (!compress && !preserve_alpha) {
+        // No per-pixel alpha or shoulder calculation for an ordinary opaque monitor frame.
+        for (int y = 0; y < size.y; ++y) {
+            const auto* row = source.data() + static_cast<size_t>(y) * source_pitch;
+            auto* output = destination.data() + static_cast<size_t>(y) * destination_pitch;
+            for (int x = 0; x < size.x; ++x) {
+                HalfPixel pixel;
+                std::memcpy(&pixel, row + static_cast<size_t>(x) * sizeof(pixel), sizeof(pixel));
+                const auto value = bgra(channel[pixel.red], channel[pixel.green], channel[pixel.blue]);
+                std::memcpy(output + static_cast<size_t>(x) * sizeof(value), &value, sizeof(value));
+            }
+        }
+        return true;
+    }
+    const auto* encoded = srgb_lookup().data();
     const auto quantize = [encoded](float linear) {
         return encoded[static_cast<size_t>(std::min(linear, 1.0f) * srgb_steps + 0.5f)];
     };
@@ -131,26 +163,26 @@ bool ScrgbToneMapper::map(std::span<const std::byte> source, size_t source_pitch
             const float alpha = preserve_alpha ? opacity(pixel.alpha) : 1.0f;
             uint32_t mapped_pixel{};
             if (alpha > 0.0f) {
-                const auto& red = table[pixel.red];
-                const auto& green = table[pixel.green];
-                const auto& blue = table[pixel.blue];
+                const float red = table[pixel.red];
+                const float green = table[pixel.green];
+                const float blue = table[pixel.blue];
                 // Half floats carry linear premultiplied RGB. The SDR conversion and highlight
                 // shoulder operate on the color independently of the window edge opacity.
-                float scale = alpha == 1.0f ? 1.0f : 1.0f / alpha;
-                const auto peak = std::max({red.linear, green.linear, blue.linear}) * scale;
-                if (compress && peak > shoulder_start) {
-                    constexpr float headroom = 1.0f - shoulder_start;
-                    const auto excess = peak - shoulder_start;
-                    const auto mapped = shoulder_start + headroom * excess / (headroom + excess);
-                    scale *= mapped / peak;
+                const auto peak = std::max({pixel.red, pixel.green, pixel.blue});
+                float scale = 1.0f;
+                if (alpha == 1.0f) {
+                    if (compress) scale = tables_->factors[peak];
+                } else {
+                    scale = 1.0f / alpha;
+                    if (compress) scale *= highlight_factor(table[peak] * scale);
                 }
                 if (alpha == 1.0f && scale == 1.0f) {
-                    mapped_pixel = bgra(red.encoded, green.encoded, blue.encoded);
+                    mapped_pixel = bgra(channel[pixel.red], channel[pixel.green], channel[pixel.blue]);
                 } else {
                     const auto premultiply = [&](float linear) {
                         return static_cast<uint8_t>(quantize(linear * scale) * alpha + 0.5f);
                     };
-                    mapped_pixel = bgra(premultiply(red.linear), premultiply(green.linear), premultiply(blue.linear),
+                    mapped_pixel = bgra(premultiply(red), premultiply(green), premultiply(blue),
                                         static_cast<uint8_t>(alpha * 255.0f + 0.5f));
                 }
             }

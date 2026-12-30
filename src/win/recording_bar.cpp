@@ -70,7 +70,7 @@ void RecordingSession::layout_controls() {
     place(buttons_[StartPause], setup ? Rect{263, 58, 341, 87} : countdown ? slot(188, 94) : slot(227),
           start, setup || countdown || running);
     place(buttons_[Trim], slot(260), prefs_.label(L"裁剪…", L"Trim…"), running);
-    place(buttons_[Finish], slot(293), prefs_.label(L"保存…", L"Save…"), running);
+    place(buttons_[Finish], slot(293), prefs_.label(L"保存", L"Save"), running);
     place(buttons_[Cancel], setup ? Rect{352, 58, 421, 87} : slot(countdown ? 288 : running ? 326 : 187),
           prefs_.label(L"取消", L"Cancel"), setup || countdown || running || starting);
     place(buttons_[Copy], slot(359, 66), prefs_.label(L"复制", L"Copy"), running);
@@ -162,7 +162,9 @@ const wchar_t* RecordingSession::tooltip(HWND control) const {
     if (control == buttons_[AdjustArea]) return stage_ == Stage::Adjust ? prefs_.label(L"完成微调", L"Done adjusting")
                                                                         : prefs_.label(L"微调录屏范围", L"Adjust recording area");
     if (control == buttons_[Trim]) return prefs_.label(L"结束录制并剪辑", L"Finish and edit recording");
-    if (control == buttons_[Finish]) return prefs_.label(L"结束并保存 · Ctrl+Enter", L"Finish and save · Ctrl+Enter");
+    if (control == buttons_[Finish]) return prefs_.label(
+        L"结束并保存到默认目录 · Ctrl+S。按住 Shift 或 Alt 点击另存为 · Ctrl+Shift+S",
+        L"Save to the default folder · Ctrl+S. Shift or Alt + click to Save As · Ctrl+Shift+S");
     if (control == buttons_[Copy]) return prefs_.label(L"结束并复制 · Ctrl+Shift+C", L"Finish and copy · Ctrl+Shift+C");
     if (control == buttons_[Cancel]) return prefs_.label(L"放弃录制 · Esc", L"Discard recording · Esc");
     return L"";

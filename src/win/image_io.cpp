@@ -59,6 +59,49 @@ bool matches_heif_brand(IStream& stream, ImageFormat format) {
     return false;
 }
 
+// Move a completed file, reserving the final name atomically. Return the Win32 error
+// so a recording from another volume can be staged there without touching the destination.
+DWORD publish_file(const Path& source, const Path& preferred, bool replace, Path* saved) {
+    auto candidate = preferred;
+    const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
+    for (unsigned index = 2;; ++index) {
+        if (MoveFileExW(source.c_str(), candidate.c_str(), flags)) {
+            if (saved) *saved = std::move(candidate);
+            return ERROR_SUCCESS;
+        }
+        const auto error = GetLastError();
+        if (replace || index > 1000 || (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)) return error;
+        candidate = preferred.parent_path() / (preferred.stem().native() + L"-" + std::to_wstring(index) + preferred.extension().native());
+    }
+}
+
+bool publish_recording(const Path& source, const Path& destination, bool replace, Path& saved) {
+    if (source.empty() || !source.is_absolute() || !destination.is_absolute() || destination.filename().empty()) return false;
+    std::error_code error;
+    if (source == destination || std::filesystem::equivalent(source, destination, error)) return false;
+    if (!std::filesystem::is_regular_file(source, error) || !std::filesystem::file_size(source, error) || error) return false;
+    if (!replace) {
+        std::filesystem::create_directories(destination.parent_path(), error);
+        if (error) return false;
+    }
+    const auto result = publish_file(source, destination, replace, &saved);
+    if (result == ERROR_SUCCESS) return true;
+    if (result != ERROR_NOT_SAME_DEVICE) return false;
+    // Cross-volume moves must not leave a partially written movie at the final name.
+    GUID id{};
+    wchar_t suffix[39]{};
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, static_cast<int>(std::size(suffix)))) return false;
+    const auto staging = destination.parent_path() / (std::wstring(L".wsnip-") + suffix + L".tmp");
+    if (!CopyFileW(source.c_str(), staging.c_str(), TRUE)) {
+        const auto code = GetLastError();
+        if (code != ERROR_FILE_EXISTS && code != ERROR_ALREADY_EXISTS) DeleteFileW(staging.c_str());
+        return false;
+    }
+    if (publish_file(staging, destination, replace, &saved) == ERROR_SUCCESS) return true;
+    DeleteFileW(staging.c_str());
+    return false;
+}
+
 std::wstring timestamp() {
     SYSTEMTIME time{};
     GetLocalTime(&time);
@@ -391,25 +434,8 @@ bool save_image(const Image& image, ImageFormat format, const Path& path, Existi
         if (target_path != path) target_existing = ExistingImage::KeepBoth;
     }
 
-    const auto publish = [&](const Path& destination, DWORD flags) {
-        stage.moved = MoveFileExW(temporary.c_str(), destination.c_str(), flags | MOVEFILE_WRITE_THROUGH) != FALSE;
-        return stage.moved;
-    };
-    auto candidate = target_path;
-    const auto committed = [&](DWORD flags) {
-        if (!publish(candidate, flags)) return false;
-        if (saved) *saved = std::move(candidate);
-        return true;
-    };
-    if (target_existing == ExistingImage::Replace) return committed(MOVEFILE_REPLACE_EXISTING);
-
-    // Encode once and try another name if a prior capture already used this one.
-    for (unsigned index = 2;; ++index) {
-        if (committed(0)) return true;
-        const auto publish_error = GetLastError();
-        if (index > 1000 || (publish_error != ERROR_ALREADY_EXISTS && publish_error != ERROR_FILE_EXISTS)) return false;
-        candidate = target_path.parent_path() / (target_path.stem().native() + L"-" + std::to_wstring(index) + target_path.extension().native());
-    }
+    stage.moved = publish_file(temporary, target_path, target_existing == ExistingImage::Replace, saved) == ERROR_SUCCESS;
+    return stage.moved;
 }
 
 bool quick_save_image(const Image& image, ImageFormat format, const Path& folder, std::wstring_view pattern, int resize_from_dpi,
@@ -499,34 +525,22 @@ Path choose_recording_destination(HWND owner, const Path& folder, bool gif, bool
     return SUCCEEDED(status) ? dialog_result(*dialog.Get(), &status) : Path{};
 }
 
+Path default_recording_path(const Path& folder, bool gif) {
+    return folder / (L"WSnip-" + timestamp() + (gif ? L".gif" : L".mp4"));
+}
+
+bool save_new_recording(const Path& recording, const Path& preferred, Path& saved) {
+    saved.clear();
+    return publish_recording(recording, preferred, false, saved);
+}
+
 bool save_recording_dialog(HWND owner, const Path& recording, const Path& folder, bool gif, bool chinese, Path& saved) {
     saved.clear();
     if (recording.empty()) return false;
     HRESULT status{};
     auto path = choose_recording_destination(owner, folder, gif, chinese, status);
     if (path.empty()) return status == HRESULT_FROM_WIN32(ERROR_CANCELLED);
-    if (MoveFileExW(recording.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        saved = std::move(path);
-        return true;
-    }
-    if (GetLastError() != ERROR_NOT_SAME_DEVICE) return false;
-    // Stage a copy on the destination volume before replacing an existing file.
-    GUID id{};
-    wchar_t suffix[39]{};
-    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, static_cast<int>(std::size(suffix)))) return false;
-    auto staging = path;
-    staging += suffix;
-    staging += L".tmp";
-    if (!CopyFileW(recording.c_str(), staging.c_str(), TRUE)) {
-        if (GetLastError() != ERROR_FILE_EXISTS) DeleteFileW(staging.c_str());
-        return false;
-    }
-    if (MoveFileExW(staging.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        saved = std::move(path);
-        return true;
-    }
-    DeleteFileW(staging.c_str());
-    return false;
+    return publish_recording(recording, path, true, saved);
 }
 
 ComPtr<IStream> encode_clipboard_png(const Image& image) {

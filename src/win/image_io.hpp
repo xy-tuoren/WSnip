@@ -37,6 +37,9 @@ std::filesystem::path choose_image_destination(HWND owner, const std::filesystem
 bool save_dialog(HWND owner, const Image& image, const std::filesystem::path& folder, ImageFormat format, bool chinese,
                  std::wstring_view pattern = {}, int resize_from_dpi = 96, std::filesystem::path* saved = nullptr);
 std::filesystem::path choose_recording_destination(HWND owner, const std::filesystem::path& folder, bool gif, bool chinese, HRESULT& status);
+std::filesystem::path default_recording_path(const std::filesystem::path& folder, bool gif);
+bool save_new_recording(const std::filesystem::path& recording, const std::filesystem::path& preferred,
+                        std::filesystem::path& saved);
 bool save_recording_dialog(HWND owner, const std::filesystem::path& recording, const std::filesystem::path& folder,
                            bool gif, bool chinese, std::filesystem::path& saved);
 std::filesystem::path choose_folder(HWND owner, const std::filesystem::path& initial, bool chinese);

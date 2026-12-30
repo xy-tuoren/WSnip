@@ -9,8 +9,11 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 namespace {
 using namespace wsnip;
@@ -238,6 +241,59 @@ void check_clipboard() {
     check_offer(std::move(noise), true);
 }
 
+void check_recording_files(const std::filesystem::path& folder) {
+    namespace fs = std::filesystem;
+    const auto put = [](const fs::path& file, const std::string& data) {
+        std::ofstream out(file, std::ios::binary);
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+        out.close();
+        check(out.good(), "Create an isolated recording payload");
+    };
+    const auto read = [](const fs::path& file) {
+        std::ifstream input(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    for (bool gif : {true, false}) {
+        const auto ext = gif ? L".gif" : L".mp4";
+        const auto source = folder / (std::wstring(L"session") + ext);
+        const auto album = folder / L"测试保存" / L"clips";
+        const auto target = default_recording_path(album, gif);
+        check(target.parent_path() == album && target.extension() == ext, "Use the selected recording folder and format");
+        fs::path saved;
+        for (int i = 1; i <= 3; ++i) {
+            const auto body = std::string("frame\0", 6) + std::to_string(i);
+            put(source, body);
+            const auto expected = i == 1 ? target : album / (target.stem().native() + L"-" + std::to_wstring(i) + ext);
+            check(save_new_recording(source, target, saved) && saved == expected && !fs::exists(source) && read(saved) == body,
+                  "Publish complete recordings using unique names on collisions");
+        }
+        check(read(target) == std::string("frame\0" "1", 7), "Preserve the earlier recording");
+        std::array<fs::path, 8> results{};
+        {
+            std::vector<std::jthread> threads;
+            for (size_t i = 0; i < results.size(); ++i) {
+                const auto file = folder / (std::to_wstring(i) + ext);
+                put(file, std::to_string(i));
+                threads.emplace_back([&, file, i] { save_new_recording(file, target, results[i]); });
+            }
+        }
+        for (size_t i = 0; i < results.size(); ++i)
+            check(!results[i].empty() && read(results[i]) == std::to_string(i),
+                  "Concurrent saves cannot replace one another");
+        check(read(target) == std::string("frame\0" "1", 7), "Concurrent saves preserve the original");
+        put(source, "keep");
+        check(!save_new_recording(source, target / L"bad.mp4", saved) && saved.empty() && read(source) == "keep",
+              "An unavailable folder leaves the source intact for Save As");
+        check(!save_new_recording(source, target.filename(), saved) && saved.empty() && read(source) == "keep",
+              "Never publish to the process working directory");
+        check(!save_new_recording(source, source, saved) && saved.empty() && read(source) == "keep",
+              "Never treat the temporary file as its own export");
+        put(source, {});
+        check(!save_new_recording(source, target, saved) && saved.empty() && fs::exists(source),
+              "Do not publish an empty recording");
+    }
+}
+
 void check_long_images() {
     namespace fs = std::filesystem;
     GUID id{};
@@ -251,6 +307,7 @@ void check_long_images() {
         ~Cleanup() { std::error_code error; fs::remove_all(path, error); }
     } cleanup{folder};
 
+    check_recording_files(folder);
     const auto jpg = folder / L"capture.jpg";
     const auto png = folder / L"capture.png";
     fs::path saved;
