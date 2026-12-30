@@ -2,6 +2,7 @@
 #include "win/settings_tools.hpp"
 
 #include "core/llm_presets.hpp"
+#include "win/clipboard_memory.hpp"
 #include "win/messages.hpp"
 #include "win/model_picker.hpp"
 #include "win/msaa_properties.hpp"
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <commctrl.h>
+#include <cwchar>
 #include <objbase.h>
 #include <oleacc.h>
 #include <shellapi.h>
@@ -19,6 +21,33 @@
 
 namespace wsnip::win {
 namespace {
+enum class PasteResult { Ready, Busy, Invalid };
+
+PasteResult read_key_draft(HWND owner, TranslationSecret& draft) {
+    // A reader may briefly have the clipboard open immediately after a copy.
+    // Wait only for that same offer. Do not modify the edit while waiting.
+    const auto sequence = GetClipboardSequenceNumber();
+    const OpenedClipboard clipboard(owner, OpenedClipboard::Access::Read);
+    if (!clipboard.open || !ClipboardRetry::unchanged(sequence)) return PasteResult::Busy;
+    const auto handle = GetClipboardData(CF_UNICODETEXT);
+    if (!handle) return PasteResult::Invalid;
+    const auto text = static_cast<const wchar_t*>(GlobalLock(handle));
+    if (!text) return PasteResult::Invalid;
+    struct Unlock { HGLOBAL handle; ~Unlock() { GlobalUnlock(handle); } } unlock{handle};
+    // Allow a final CRLF copied from a text file, but never truncate a
+    // credential or accidentally combine lines from different fields.
+    const size_t units = std::min<size_t>(GlobalSize(handle) / sizeof(wchar_t), translation_key_limit + 3);
+    const auto end = std::wmemchr(text, L'\0', units);
+    if (!end) return PasteResult::Invalid;
+    std::wstring_view value(text, static_cast<size_t>(end - text));
+    if (value.ends_with(L'\n')) value.remove_suffix(1);
+    if (value.ends_with(L'\r')) value.remove_suffix(1);
+    if (value.empty() || value.size() > translation_key_limit || value.find_first_of(L"\r\n") != value.npos)
+        return PasteResult::Invalid;
+    draft.value.assign(value);
+    return PasteResult::Ready;
+}
+
 constexpr auto deepl_api = L"https://api-free.deepl.com/v2/translate";
 constexpr auto azure_api = L"https://api.cognitive.microsofttranslator.com/translate";
 struct ServiceTemplate {
@@ -1102,9 +1131,18 @@ bool Settings::model_settings_command(int id, int notice) {
         const auto edit = GetDlgItem(hwnd_, TranslationKey);
         reveal_translation_key(false);
         SetFocus(edit);
-        if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        TranslationSecret draft;
+        switch (read_key_draft(hwnd_, draft)) {
+        case PasteResult::Busy:
+            translation_status(L"剪贴板正忙或内容已变，请重试。", L"Clipboard busy or changed. Try again.");
+            break;
+        case PasteResult::Invalid:
+            translation_status(L"请复制一行长度合适的密钥。", L"Copy a single key within the length limit.");
+            break;
+        case PasteResult::Ready:
             SendMessageW(edit, EM_SETSEL, 0, -1);
-            SendMessageW(edit, WM_PASTE, 0, 0);
+            SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(draft.value.c_str()));
+            break;
         }
         return true;
     }

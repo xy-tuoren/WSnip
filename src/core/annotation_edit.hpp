@@ -67,8 +67,10 @@ struct AnnotationDefaults {
     void change(StyleField field, Tool tool, const AnnotationStyle& shown);
 };
 
-// Older Windows releases allowed up to 24 for strokes. Text and masking use MSnip's 18 steps.
-constexpr int max_annotation_step(Tool tool) { return tool == Tool::Text || pixel_mask_tool(tool) ? 18 : 24; }
+// Preserve the 24 steps of existing pens. Text, erasers and pixel masks use 18.
+constexpr int max_annotation_step(Tool tool) {
+    return tool == Tool::Text || tool == Tool::Eraser || pixel_mask_tool(tool) ? 18 : 24;
+}
 constexpr int annotation_text_size(int step) { return 10 + 3 * step; }
 constexpr int annotation_block_size(int step) { return 4 + (step * 9 + 2) / 5; }
 

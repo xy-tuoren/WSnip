@@ -17,7 +17,8 @@ enum class Item {
     ArrowClassic, ArrowTapered, ArrowOpenV, ArrowDouble, DashedLine, PolylineMode, ShapeStroke, ShapeDashed, ShapeFilled,
     LongShot, Record,
     Apply, Clipboard, Crop, Rotate, Flip, Ocr, Redact, Formula, Translate,
-    ShapeGroup, BrushGroup, MaskGroup, MoveToolbar, SaveMenu, BarcodeFirst,
+    ShapeGroup, BrushGroup, MaskGroup, MoveToolbar, SaveMenu,
+    StrokeSmall, StrokeMedium, StrokeLarge, Thickness, Eyedropper, ClearAnnotations, BarcodeFirst,
 };
 
 constexpr bool in_place_tool_enabled(Item item, bool ready) {
@@ -44,6 +45,17 @@ constexpr uint32_t annotation_swatch(Item item) {
     return item == Item::Black ? 0xff000000u : annotation_colors[static_cast<size_t>(item) - static_cast<size_t>(Item::Color0)];
 }
 
+constexpr int stroke_preset(Item item) {
+    return item == Item::StrokeSmall ? 2 : item == Item::StrokeMedium ? 5 : item == Item::StrokeLarge ? 10 : 0;
+}
+constexpr int toolbar_size_value(Tool tool, int step) {
+    if (tool == Tool::Text) return annotation_text_size(step);
+    if (pixel_mask_tool(tool) || tool == Tool::Eraser) return annotation_block_size(step);
+    return step;
+}
+int slider_thumb(Rect slider, int dpi, Tool tool, int step);
+int slider_step(Rect slider, int dpi, Tool tool, int x);
+
 struct ToolButton {
     Item item;
     Rect frame;
@@ -66,11 +78,13 @@ struct ToolbarState : AnnotationStyle {
     bool pin_on_enter{};
     bool undo{};
     bool redo{};
+    bool can_clear{};
     bool rounded{};
     BackdropStyle backdrop{BackdropStyle::None};
     bool cropping{};
     bool watermark{};
     bool redacting{};
+    bool eyedropper{};
     bool in_place{}, translation_ready{};
     std::optional<Item> hover;
     std::optional<Item> focus;

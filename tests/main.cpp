@@ -1412,6 +1412,41 @@ void layout() {
         check(bar.hit(handle_point(bar.frame(Item::Copy), Handle::None)) == Item::Copy, "painted primary button hit target");
         check(bar.hit(handle_point(bar.frame(Item::Color4), Handle::None)) == Item::Color4, "style palette hit target");
         check(bar.frame(Item::Redact).empty(), "Redaction action appears only in a pixel effect toolbar");
+        check(!bar.frame(Item::Eyedropper).empty() && bar.frame(Item::Thinner).empty() &&
+              !bar.frame(Item::StrokeSmall).empty() && !bar.frame(Item::StrokeMedium).empty() &&
+              !bar.frame(Item::StrokeLarge).empty(), "Show the three brush stops and the screen color picker");
+        for (const auto item : {Item::StrokeSmall, Item::StrokeMedium, Item::StrokeLarge, Item::Thickness, Item::Eyedropper}) {
+            const auto hit = bar.frame(item);
+            check(!hit.empty() && intersect(hit, bar.style) == hit && bar.hit(handle_point(hit, Handle::None)) == item &&
+                  !item_label(item, true, false, nullptr, false).empty() &&
+                  item_label(item, true, false, nullptr, false) != item_label(item, false, false, nullptr, false),
+                  "Every size control and eyedropper has a hit target and distinct localized name");
+        }
+        for (auto tool : {Tool::Pen, Tool::Rectangle, Tool::Mosaic, Tool::Blur, Tool::Text, Tool::Number}) {
+            auto slider = layout_toolbar(selection, monitor, dpi, tool, false).frame(Item::Thickness);
+            check(slider.width() == dip(86, dpi), "Use the reference size slider width on a wide display");
+            slider = slider.offset(-3000, 0);
+            const int limit = max_annotation_step(tool);
+            check(slider_step(slider, dpi, tool, slider.left - 99) == 1 &&
+                  slider_step(slider, dpi, tool, slider.right + 99) == limit,
+                  "Clamp a drag outside the slider in either direction on a negative-coordinate display");
+            for (int step = 1; step <= limit; ++step)
+                check(slider_step(slider, dpi, tool, slider_thumb(slider, dpi, tool, step)) == step,
+                      "Map each painted thumb back to the original size with no rounding drift");
+        }
+        check(toolbar_size_value(Tool::Mosaic, 3) == 9 && toolbar_size_value(Tool::Blur, 18) == 36 &&
+              toolbar_size_value(Tool::Text, 18) == 64 && toolbar_size_value(Tool::Rectangle, 3) == 3,
+              "Display the effective block and text sizes");
+        const auto eraser = layout_toolbar(selection, monitor, dpi, Tool::Eraser, false);
+        check(toolbar_size_value(Tool::Eraser, 3) == 9 && toolbar_size_value(Tool::Eraser, 18) == 36 &&
+              max_annotation_step(Tool::Eraser) == 18 && !eraser.frame(Item::ClearAnnotations).empty() &&
+              eraser.frame(Item::Color0).empty() && eraser.frame(Item::Eyedropper).empty() &&
+              eraser.hit(handle_point(eraser.frame(Item::ClearAnnotations), Handle::None)) == Item::ClearAnnotations,
+              "Give the eraser its own size and reversible clear action");
+        AnnotationDefaults old;
+        old.stroke.thickness = 24;
+        check(old.style_for(Tool::Eraser).thickness == 18 && old.style_for(Tool::Pen).thickness == 24,
+              "Showing an old wide stroke as an eraser keeps the pen setting intact");
         auto prior = bar.frame(Item::Record);
         for (const auto item : {Item::Ocr, Item::Formula, Item::Translate, Item::Pin}) {
             const auto action = bar.frame(item);
@@ -1439,13 +1474,18 @@ void layout() {
                   redact.hit(handle_point(button, Handle::None)) == Item::Redact,
                   "All masking modes expose a labeled action and the solid variant within the monitor");
             const bool solid = tool == Tool::SolidRedaction;
-            check(redact.frame(Item::Thinner).empty() == solid && redact.frame(Item::Thicker).empty() == solid &&
+            check(redact.frame(Item::Thickness).empty() == solid && redact.frame(Item::StrokeMedium).empty() == solid &&
+                  redact.frame(Item::Eyedropper).empty() != solid &&
                   redact.frame(Item::Black).empty() != solid && redact.frame(Item::Color4).empty() != solid,
                   "Solid redaction uses opaque colors instead of a pixel-effect size");
         }
         const Rect studio{0, 0, dip(640, dpi), dip(450, dpi)};
         const Rect fitted{dip(28, dpi), dip(16, dpi), dip(600, dpi), dip(340, dpi)};
         const auto inline_bar = layout_toolbar(fitted, studio, dpi, Tool::Pen, false, ToolbarUse::CollageSource);
+        check(!inline_bar.frame(Item::Thickness).empty() && inline_bar.frame(Item::StrokeSmall).empty() &&
+              inline_bar.frame(Item::Eyedropper).empty() &&
+              layout_toolbar(fitted, studio, dpi, Tool::Text, false, ToolbarUse::Pin).frame(Item::Eyedropper).empty(),
+              "Keep the embedded size control compact and reserve screen picking for the capture canvas");
         check(intersect(inline_bar.main, studio) == inline_bar.main && intersect(inline_bar.style, studio) == inline_bar.style &&
               !inline_bar.frame(Item::Apply).empty() && !inline_bar.frame(Item::Cancel).empty() &&
               !inline_bar.frame(Item::Crop).empty() && !inline_bar.frame(Item::Rotate).empty() && !inline_bar.frame(Item::Flip).empty() &&
@@ -1462,7 +1502,8 @@ void layout() {
         const Rect left_selection{narrow.left, dip(20, dpi), narrow.left + dip(140, dpi), dip(180, dpi)};
         for (const auto use : {ToolbarUse::Capture, ToolbarUse::Pin, ToolbarUse::PinViewport,
                                ToolbarUse::CollageSource, ToolbarUse::CollageResult}) {
-            for (const auto active : {Tool::Select, Tool::Ellipse, Tool::Highlight, Tool::Mosaic, Tool::SolidRedaction, Tool::Text}) {
+            for (const auto active : {Tool::Select, Tool::Ellipse, Tool::Highlight, Tool::Mosaic, Tool::SolidRedaction,
+                                      Tool::Text, Tool::Eraser}) {
                 const bool pin = use == ToolbarUse::Capture;
                 const auto clean = layout_toolbar(left_selection, narrow, dpi, active, pin, use);
                 const auto edited = layout_toolbar(left_selection, narrow, dpi, active, pin, use, true);
@@ -1560,6 +1601,7 @@ void layout() {
     }
     ToolbarState state;
     check(!state.enabled(Item::Undo) && !state.enabled(Item::Redo), "Unusable history controls are disabled");
+    check(!state.enabled(Item::ClearAnnotations), "Do not offer to clear an empty canvas");
     state.redacting = true;
     for (const auto output : {Item::Copy, Item::Pin, Item::Shelve, Item::Save, Item::SaveMenu, Item::Apply, Item::Clipboard,
                               Item::Ocr, Item::Formula, Item::Translate, Item::LongShot, Item::Record}) {

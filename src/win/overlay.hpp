@@ -77,7 +77,7 @@ private:
     Rect create_window(InlineEditor inline_editor);
     void present(Rect frame, Rect initial);
     enum class SnapLayer { Control, Window, Display, Desktop, Count };
-    enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase, MoveToolbar };
+    enum class Drag { None, MakeSelection, MoveSelection, ResizeSelection, Draw, MoveMark, ResizeMark, Erase, MoveToolbar, Thickness };
     enum class EndpointHandle { None, From, To, CurveAnchor, CurveInsert, TextTail };
     static constexpr UINT redaction_done = WM_APP + 21;
     static constexpr UINT translation_done = WM_APP + 56;
@@ -178,6 +178,8 @@ private:
     void remember_tool(Tool tool);
     void commit_mark(Mark mark, bool select);
     void adjust_thickness(int delta);
+    void preview_thickness(int x);
+    void finish_thickness(bool commit);
     void select_mark(std::optional<size_t> index);
     float mark_size(Tool tool, int step) const;
     Mark new_mark(Point origin) const;
@@ -273,6 +275,7 @@ private:
     ToolbarLayout layout_;
     std::optional<Point> toolbar_top_right_, toolbar_before_drag_;
     Point toolbar_grab_offset_{};
+    int thickness_before_drag_{}, thickness_wheel_{};
     ToolbarState tools_;
     Document document_;
     Rect selection_;
@@ -296,7 +299,7 @@ private:
     std::array<Rect, 2> ruler_badges_;
     int inspection_dpi_{96};
     std::optional<ULONGLONG> color_shift_pressed_;
-    bool measuring_{}, eyedropper_{}, relative_position_{}, pointer_on_canvas_{}, tracking_pointer_{};
+    bool measuring_{}, relative_position_{}, pointer_on_canvas_{}, tracking_pointer_{};
     SnapLayer snap_layer_{SnapLayer::Control};
     VisualSnapTrail snap_trail_;
     std::optional<SnapProbeResult> snap_probe_;

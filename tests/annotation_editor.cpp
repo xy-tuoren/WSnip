@@ -262,6 +262,89 @@ void exercise(HWND host) {
         check(result.document.marks().front()->text == note.text, "Cancel and unchanged edits add no undo steps");
     }
     {
+        Preferences size_prefs;
+        size_prefs.annotations.select(Tool::Arrow);
+        size_prefs.annotations.stroke.thickness = 3;
+        AnnotationCanvas edit{base, base->bounds(), {}, 0, {}};
+        Mark arrow;
+        arrow.tool = Tool::Arrow;
+        arrow.from = {90, 310};
+        arrow.to = {300, 310};
+        arrow.size = 8;
+        edit.document.push(arrow);
+        Editor editor(host, size_prefs, edit);
+        editor.click(at(140, 310));
+        const auto slider = layout_toolbar(editor.image, editor.client, editor.dpi, Tool::Arrow, false,
+                                           ToolbarUse::CollageSource).frame(Item::Thickness);
+        check(!slider.empty(), "Reach the embedded size slider");
+        const auto point = [&](int step) {
+            return Point{slider_thumb(slider, editor.dpi, Tool::Arrow, step), (slider.top + slider.bottom) / 2};
+        };
+        editor.mouse(WM_LBUTTONDOWN, point(2));
+        editor.mouse(WM_MOUSEMOVE, point(14));
+        editor.key(VK_ESCAPE);
+        editor.mouse(WM_LBUTTONUP, point(14));
+        check(size_prefs.annotations.stroke.thickness == 3, "Escape discards the live preview without saving a default");
+        editor.mouse(WM_LBUTTONDOWN, point(7));
+        SendMessageW(editor.window, WM_CANCELMODE, 0, 0);
+        check(size_prefs.annotations.stroke.thickness == 3, "Lost capture cancels a slider gesture");
+        editor.mouse(WM_LBUTTONDOWN, point(2));
+        for (int size : {4, 8, 12, 20, 16}) editor.mouse(WM_MOUSEMOVE, point(size));
+        editor.key(VK_RETURN);
+        check(!editor.overlay.take_edit() && size_prefs.annotations.stroke.thickness == 3,
+              "Neither export nor persist an intermediate slider position");
+        editor.mouse(WM_LBUTTONUP, point(10));
+        check(size_prefs.annotations.stroke.thickness == 10, "Commit the release position once");
+        auto result = editor.apply();
+        const auto released_size = static_cast<float>(dip(10, editor.dpi));
+        check(result.document.marks().size() == 1 && result.document.marks().front()->size == released_size,
+              "A slider edits the selected arrow without adding a mark");
+        result.document.undo();
+        check(result.document.marks().size() == 1 && result.document.marks().front()->size == 8,
+              "One undo restores the entire drag");
+        result.document.redo();
+        check(result.document.marks().front()->size == released_size, "Redo restores the released size");
+    }
+    {
+        Preferences eraser_prefs;
+        eraser_prefs.annotations.select(Tool::Eraser);
+        eraser_prefs.annotations.stroke.thickness = 3;
+        AnnotationCanvas drawing{base, base->bounds(), {}, 0, {}};
+        Mark stroke;
+        stroke.tool = Tool::Pen;
+        stroke.from = {70, 70};
+        stroke.to = {250, 70};
+        stroke.path = {stroke.from, stroke.to};
+        stroke.size = 2;
+        drawing.document.push(stroke);
+        stroke.from.y = stroke.to.y = 120;
+        stroke.path = {stroke.from, stroke.to};
+        drawing.document.push(stroke);
+        const auto original = drawing.document.marks();
+        {
+            Editor precise(host, eraser_prefs, drawing);
+            precise.click(at(150, 70 + dip(13, precise.dpi)));
+            auto untouched = precise.apply();
+            check(untouched.document.marks() == original, "An eraser of radius nine leaves a stroke thirteen units away");
+        }
+        {
+            Editor precise(host, eraser_prefs, drawing);
+            precise.click(at(150, 70));
+            auto split = precise.apply();
+            check(split.document.marks().size() == 3 && !split.document.hit({150, 70}, 0) &&
+                  split.document.hit({150, 120}, 0).has_value(), "Only erase the touched segment");
+            split.document.undo();
+            check(split.document.marks() == original, "Restore both strokes after a partial erase");
+        }
+        Editor editor(host, eraser_prefs, drawing);
+        editor.button(Tool::Eraser, Item::ClearAnnotations);
+        editor.key('Z', true);
+        auto result = editor.apply();
+        check(result.document.marks() == original, "One undo restores all marks cleared by the eraser button");
+        result.document.redo();
+        check(result.document.marks().empty(), "The clear button produces exactly one undoable edit");
+    }
+    {
         Preferences mask_prefs;
         mask_prefs.language = Language::English;
         mask_prefs.capture_tool_id = 1;
@@ -565,6 +648,74 @@ bool save_toolbar_view(HWND window, Rect frame, const wchar_t* name, HWND popup 
            save_image(pixels, ImageFormat::PNG, std::wstring(L"window-views\\") + name + L".png");
 }
 
+void test_style_controls(HWND host, Rect frame, const Image& panel) {
+    Preferences prefs;
+    prefs.language = Language::English;
+    prefs.auto_snap_mode = AutoSnapMode::Off;
+    prefs.hints = false;
+    DwmFlush();
+    Overlay overlay(host, frame, {}, prefs, false);
+    check(overlay.open_capture() == Overlay::CaptureResult::Ready, "Open the stroke and color fixture");
+    const CanvasInput input{overlay.window()};
+    constexpr Rect selection{104, 42, 752, 176};
+    input.drag({selection.left, selection.top}, {selection.right, selection.bottom});
+    input.key('R');
+    const int dpi = static_cast<int>(GetDpiForWindow(input.window));
+    const auto layout = layout_toolbar(selection, panel.bounds(), dpi, Tool::Rectangle, false);
+    const auto choose = [&](Item item) {
+        const auto box = layout.frame(item);
+        check(!box.empty(), "Expose each referenced subbar control");
+        input.click(handle_point(box, Handle::None));
+    };
+    if (!layout.frame(Item::StrokeSmall).empty()) {
+        for (auto item : {Item::StrokeLarge, Item::StrokeSmall, Item::StrokeMedium}) {
+            choose(item);
+            check(prefs.annotations.stroke.thickness == stroke_preset(item), "Set the exact preset width");
+        }
+    }
+    const auto slider = layout.frame(Item::Thickness);
+    check(!slider.empty(), "Offer the size slider at the current capture DPI");
+    const int middle = (slider.top + slider.bottom) / 2;
+    input.drag({slider.left + 2, middle}, {slider.right + 45, middle + 23});
+    check(prefs.annotations.stroke.thickness == max_annotation_step(Tool::Rectangle),
+          "Follow a drag beyond the subbar without drawing on the page");
+    POINT wheel{slider.left + 10, middle};
+    check(ClientToScreen(input.window, &wheel), "Map the wheel event into screen pixels");
+    for (int i = 0; i < 2; ++i) {
+        SendMessageW(input.window, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA / 2), MAKELPARAM(wheel.x, wheel.y));
+        check(prefs.annotations.stroke.thickness == max_annotation_step(Tool::Rectangle) - i,
+              "Combine two precision wheel events into one step");
+    }
+    const auto focused = [&] { return accessible_text(input.window, false).find(L"Size ·") != std::wstring::npos; };
+    for (int i = 0; i < 72 && !focused(); ++i) input.key(VK_TAB);
+    check(focused(), "Reach the size slider through the keyboard");
+    input.key(VK_HOME);
+    input.key(VK_UP, false, true);
+    input.key(VK_RIGHT);
+    check(prefs.annotations.stroke.thickness == 5 && accessible_text(input.window, false).starts_with(L"5 ·"),
+          "Adjust the size and announce its new value");
+    const auto old = prefs.annotations.stroke.selected_color;
+    choose(Item::Eyedropper);
+    check(accessible_text(input.window, true).find(L"Eyedropper on") != std::wstring::npos, "Announce the active picker");
+    input.key(VK_ESCAPE);
+    check(prefs.annotations.stroke.selected_color == old &&
+          accessible_text(input.window, true).find(L"Eyedropper on") == std::wstring::npos,
+          "Escape cancels color picking while preserving the tool");
+    choose(Item::Eyedropper);
+    constexpr Point sample{121, 134};
+    input.click(sample);
+    const auto expected = panel.row(sample.y)[sample.x];
+    check(prefs.annotations.stroke.selected_color == expected, "Pick a pixel from the frozen image");
+    input.drag({215, 80}, {402, 135});
+    input.key('C');
+    auto result = overlay.take_result();
+    check(result && result->action == Output::Copy && result->image.width() == selection.width() &&
+          result->image.height() == selection.height(), "Keep the selection intact through subbar input");
+    check(result->image.row(80 - selection.top)[241 - selection.left] == expected,
+          "Draw the rectangle in the picked color");
+    std::puts("Stroke controls, keyboard, precision wheel and eyedropper passed.");
+}
+
 void test_save_menu(HWND host, Rect frame, const Image& panel, bool views) {
     if (!desktop_test::hosted()) return;
     constexpr Rect selection{104, 42, 752, 176};
@@ -630,14 +781,26 @@ void test_save_menu(HWND host, Rect frame, const Image& panel, bool views) {
         };
         choose(true, [&] { input.click(button); });
         check(IsWindowVisible(input.window) && !overlay.take_result(), "Escape closes the folder menu without exporting");
-        if (views && !chinese) {
+        if (views) {
+            const auto picture = [&](const wchar_t* suffix) {
+                const std::wstring name = std::wstring(chinese ? L"zh-dark-" : L"en-light-") + suffix;
+                UpdateWindow(input.window);
+                check(save_toolbar_view(input.window, frame, name.c_str()), "Inspect the localized subbar");
+            };
             input.click(handle_point(layout.frame(Item::ShapeGroup), Handle::None));
             input.drag({152, 67}, {340, 142});
-            UpdateWindow(input.window);
-            check(save_toolbar_view(input.window, frame, L"en-light-rectangle"), "Inspect the rectangle and undo controls");
+            picture(L"rectangle");
+            const auto shape = layout_toolbar(selection, panel.bounds(), dpi, Tool::Rectangle, false, ToolbarUse::Capture, true);
+            input.click(handle_point(shape.frame(Item::Eyedropper), Handle::None));
+            input.mouse(WM_MOUSEMOVE, {371, 103});
+            picture(L"picker");
+            input.key(VK_ESCAPE);
             input.click(handle_point(layout.frame(Item::MaskGroup), Handle::None));
-            UpdateWindow(input.window);
-            check(save_toolbar_view(input.window, frame, L"en-light-mosaic"), "Inspect the masking toolbar");
+            picture(L"mosaic");
+            input.click(handle_point(layout.frame(Item::Text), Handle::None));
+            picture(L"text-style");
+            input.click(handle_point(layout.frame(Item::Eraser), Handle::None));
+            picture(L"eraser");
             input.key('Z', true);
             input.key('0');
         }
@@ -673,6 +836,7 @@ void alignment_fixture(HWND host, bool views) {
     }
     with_test_image(alignment, [&](Rect frame) {
         test_crosshair(host, frame, alignment, views);
+        test_style_controls(host, frame, alignment);
         test_save_menu(host, frame, alignment, views);
     });
 }

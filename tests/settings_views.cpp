@@ -8,6 +8,7 @@
 #include "win/shelf_items.hpp"
 #include "win/translation_credentials.hpp"
 
+#include <cstdio>
 #include <exception>
 #include <future>
 #include <thread>
@@ -58,31 +59,48 @@ void inspect_model_form(Settings& settings, const std::wstring& prefix, bool com
         check(desktop_test::hosted_view_desktop() && !GetWindowTextLengthW(key) &&
               GetForegroundWindow() == window && copy_text(window, draft), "Stage the fixed key sample");
         click_settings_button(settings, button(PasteTranslationKey));
-        const auto check_draft = [&](std::wstring_view expected) {
+        const auto check_draft = [&](std::wstring_view expected, const char* reason) {
             check(GetFocus() == key, "Keep the pasted draft focused");
             check(SendMessageW(key, EM_GETPASSWORDCHAR, 0, 0) != 0, "Keep the pasted draft masked");
             TranslationSecret pasted;
             pasted.value.resize(expected.size() + 1);
             const int length = GetWindowTextW(key, pasted.value.data(), static_cast<int>(pasted.value.size()));
             check(GetWindowTextLengthW(key) == static_cast<int>(expected.size()) &&
-                  std::wstring_view(pasted.value.data(), static_cast<size_t>(length)) == expected, "Paste the entire fixed draft");
+                  std::wstring_view(pasted.value.data(), static_cast<size_t>(length)) == expected, reason);
         };
-        check_draft(draft);
+        check_draft(draft, "Paste the initial fixed draft by mouse");
         // Simulate a clipboard manager briefly opening the freshly copied text.
         // Keep this on the private hosted desktop with fixed test data only.
         constexpr std::wstring_view replacement = L"next-fixture";
         check(copy_text(window, replacement), "Stage the second fixed draft");
-        std::promise<bool> opened;
-        auto ready = opened.get_future();
-        std::jthread reader([&] {
-            const OpenedClipboard clipboard(nullptr, OpenedClipboard::Access::Read);
-            opened.set_value(clipboard.open);
-            if (clipboard.open) Sleep(20);
-        });
-        check(ready.get(), "Open the fixed sample from the concurrent reader");
+        const auto paste_while_busy = [&](bool hold) {
+            std::promise<bool> opened;
+            auto ready = opened.get_future();
+            std::jthread reader([&](std::stop_token stop) {
+                const OpenedClipboard clipboard(nullptr, OpenedClipboard::Access::Read);
+                opened.set_value(clipboard.open);
+                if (!clipboard.open) return;
+                if (!hold) Sleep(20);
+                else while (!stop.stop_requested()) Sleep(2);
+            });
+            check(ready.get(), "Open the fixed sample from the concurrent reader");
+            SendMessageW(button(PasteTranslationKey), BM_CLICK, 0, 0);
+            reader.request_stop();
+        };
+        paste_while_busy(true);
+        check_draft(draft, "Keep the old draft if the reader does not release the clipboard");
+        check(GetWindowTextLengthW(button(TranslationStatus)) != 0, "Tell the user about a clipboard timeout");
+        paste_while_busy(false);
+        check_draft(replacement, "Paste the entire replacement after a brief clipboard lock");
+        for (const auto& text : {std::wstring(L"first\r\nsecond"), std::wstring(translation_key_limit + 1, L'x')}) {
+            check(copy_text(window, text), "Stage a rejected paste");
+            SendMessageW(button(PasteTranslationKey), BM_CLICK, 0, 0);
+            check_draft(replacement, "Reject a multi-line or oversized key without changing the draft");
+        }
+        check(copy_text(window, L"fixture-only\r\n"), "Stage a fixed line with a trailing CRLF");
         SendMessageW(button(PasteTranslationKey), BM_CLICK, 0, 0);
-        reader.join();
-        check_draft(replacement);
+        check_draft(draft, "Strip the trailing CRLF from a copied key");
+        std::puts("Masked draft paste, timeout, short lock, invalid length and line endings passed.");
         click_settings_button(settings, button(RevealTranslationKey));
         check(!SendMessageW(key, EM_GETPASSWORDCHAR, 0, 0), "Read the typed draft on request");
         SetFocus(button(ModelAdvanced));

@@ -445,13 +445,13 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_RBUTTONUP:
         selection_click_ = {};
-        if (drag_ == Drag::MoveToolbar) { cancel_drag(); return 0; }
-        if (regular_capture() && drag_ == Drag::None && !radius_dialog_ && !editor_ && !measuring_ && !eyedropper_) {
+        if (drag_ == Drag::MoveToolbar || drag_ == Drag::Thickness) { cancel_drag(); return 0; }
+        if (regular_capture() && drag_ == Drag::None && !radius_dialog_ && !editor_ && !measuring_ && !tools_.eyedropper) {
             const auto item = layout_.hit(mouse_position());
             if (item == Item::Save || item == Item::SaveMenu) { show_save_menu(); return 0; }
         }
         if (tools_.in_place) { translation_menu(screen_cursor()); return 0; }
-        if (!radius_dialog_ && !editor_ && !measuring_ && !eyedropper_ && drag_ == Drag::None && !selection_.empty()) {
+        if (!radius_dialog_ && !editor_ && !measuring_ && !tools_.eyedropper && drag_ == Drag::None && !selection_.empty()) {
             if (const auto item = layout_.hit(mouse_position())) {
                 if (is_barcode_item(*item)) { show_barcode_menu(*item); return 0; }
                 if (*item == Item::Watermark) { edit_watermark(); return 0; }
@@ -474,9 +474,19 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         break;
-    case WM_MOUSEWHEEL:
+    case WM_MOUSEWHEEL: {
         color_shift_pressed_.reset();
-        if (tools_.in_place) return 0;
+        if (tools_.in_place || drag_ == Drag::Thickness) return 0;
+        POINT mouse{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (ScreenToClient(hwnd_, &mouse) && layout_.hit({mouse.x, mouse.y}) == Item::Thickness &&
+            tools_.enabled(Item::Thickness) && drag_ == Drag::None) {
+            thickness_wheel_ += GET_WHEEL_DELTA_WPARAM(wp);
+            const int steps = thickness_wheel_ / WHEEL_DELTA;
+            thickness_wheel_ %= WHEEL_DELTA;
+            if (steps) adjust_thickness(steps);
+            return 0;
+        }
+        thickness_wheel_ = 0;
         if (selection_.empty() && auto_snap_active()) {
             cycle_snap_layer(GET_WHEEL_DELTA_WPARAM(wp) > 0, client_cursor(hwnd_));
         } else if (layout_.hit(client_cursor(hwnd_)) == Item::Backdrop && regular_capture()) {
@@ -492,6 +502,7 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             scroll_viewport(viewport_.position - MulDiv(GET_WHEEL_DELTA_WPARAM(wp), dip(120, dpi()), WHEEL_DELTA));
         }
         return 0;
+    }
     case WM_KEYDOWN: {
         const bool repeat = (lp & (1LL << 30)) != 0;
         if (wp == VK_SHIFT) {
@@ -519,6 +530,8 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (tools_.in_place && wp == VK_SPACE) { compare_original(false); return 0; }
         break;
     case WM_KILLFOCUS:
+        if (drag_ == Drag::Thickness) cancel_drag();
+        thickness_wheel_ = 0;
         selection_click_ = {};
         color_shift_pressed_.reset();
         pointer_on_canvas_ = false;
@@ -563,9 +576,10 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
             const auto mouse = client_cursor(hwnd_);
             const auto p = image_point(mouse);
             auto value = LoadCursorW(nullptr, IDC_CROSS);
-            const bool inspecting = regular_capture() && (eyedropper_ || measuring_ || (!selection_.empty() && down(VK_MENU)));
+            const bool inspecting = regular_capture() && (tools_.eyedropper || measuring_ || (!selection_.empty() && down(VK_MENU)));
             const auto button = layout_.hit(mouse);
             if (drag_ == Drag::MoveToolbar || button == Item::MoveToolbar) value = LoadCursorW(nullptr, IDC_SIZEALL);
+            else if (drag_ == Drag::Thickness) value = LoadCursorW(nullptr, IDC_SIZEWE);
             else if (button) value = LoadCursorW(nullptr, IDC_HAND);
             else if (regular_capture() && (drag_ == Drag::MoveSelection || (selection_.contains(p) && down(VK_SPACE))))
                 value = LoadCursorW(nullptr, IDC_SIZEALL);
@@ -599,6 +613,13 @@ LRESULT Overlay::message(UINT msg, WPARAM wp, LPARAM lp) {
 
 std::wstring Overlay::toolbar_label(Item item) const {
     if (is_barcode_item(item)) return barcode_label(item);
+    if (item == Item::Thickness) {
+        const bool chinese = prefs_.chinese();
+        const auto value = toolbar_size_value(tools_.style_tool(), tools_.thickness);
+        return std::to_wstring(value) + L" · " + item_label(item, chinese, false, nullptr, false);
+    }
+    if (item == Item::Eyedropper && tools_.eyedropper)
+        return prefs_.label(L"取色中 · 单击画面取色，Esc 取消", L"Picking color · Click a pixel, Esc to cancel");
     if (item == Item::PolylineMode) {
         return tools_.polyline
             ? prefs_.label(L"折线模式已开启 · 单击加点，双击或 Enter 完成，Esc 取消",
@@ -736,7 +757,7 @@ void Overlay::announce_description() const {
         if (measuring_)
             description += prefs_.label(L" 像素卡尺已开启。未框选时按回车可选中测量区域。",
                 L" Pixel caliper on. Press Enter before selecting a region to select the measured area.");
-        else if (eyedropper_)
+        else if (tools_.eyedropper)
             description += prefs_.label(L" 吸管已开启。点击画面取色。", L" Eyedropper on. Click an image pixel to sample its color.");
         if (cropping_pin_ && scrollable())
             description += prefs_.label(L" 拖动时可滚动鼠标滚轮延长选区。翻页键浏览，方向键移动选区，Ctrl 加方向键调整大小。",
@@ -808,6 +829,7 @@ void Overlay::refresh_layout() {
     const bool had_codes = has_barcode_actions();
     tools_.undo = polyline_.active() || document_.can_undo();
     tools_.redo = !polyline_.active() && document_.can_redo();
+    tools_.can_clear = polyline_.active() || !document_.marks().empty();
     const bool has_history = tools_.undo || tools_.redo;
     if (scaled_canvas()) {
         RECT client{};
@@ -1030,7 +1052,7 @@ void Overlay::paint_area(ID2D1HwndRenderTarget& target, Rect clip) {
         if (rounded_corners_) target.FillGeometry(rounded_corners_.Get(), pen.brush(shade));
     }
     if (!selection_.empty()) {
-        const bool moving = drag_ == Drag::MoveMark || drag_ == Drag::ResizeMark;
+        const bool moving = drag_ == Drag::MoveMark || drag_ == Drag::ResizeMark || drag_ == Drag::Thickness;
         if (!rounding || !intersect(selection_, clip).empty()) {
             const bool masked = rounding && rounded_corners_ &&
                 (!document_.marks().empty() || draft_ || tools_.watermark || showing_translation());
@@ -1120,7 +1142,7 @@ void Overlay::paint_area(ID2D1HwndRenderTarget& target, Rect clip) {
             }
         }
         if (drag_ == Drag::Erase) {
-            const auto eraser = static_cast<float>(image_units(tools_.thickness * 3 + 7));
+            const auto eraser = static_cast<float>(image_units(annotation_block_size(tools_.thickness)));
             pen.ring(cursor_, eraser + 1, color(0xddffffff));
             pen.ring(cursor_, eraser, palette_.blue);
         }
@@ -1166,6 +1188,16 @@ void Overlay::press(Point mouse, bool double_click) {
     end_text(true);
     SetFocus(hwnd_);
     set_toolbar_focus({});
+    if (button == Item::Thickness && tools_.enabled(*button)) {
+        thickness_wheel_ = 0;
+        thickness_before_drag_ = tools_.thickness;
+        drag_ = Drag::Thickness;
+        SetCapture(hwnd_);
+        if (GetCapture() != hwnd_) { cancel_drag(); return; }
+        tools_.hover = Item::Thickness;
+        preview_thickness(mouse.x);
+        return;
+    }
     if (button == Item::MoveToolbar && !double_click) {
         toolbar_before_drag_ = toolbar_top_right_;
         toolbar_grab_offset_ = {layout_.main.right - mouse.x, layout_.main.top - mouse.y};
@@ -1340,6 +1372,7 @@ void Overlay::press(Point mouse, bool double_click) {
 
 void Overlay::move(Point mouse) {
     if (ended_) return;
+    if (drag_ == Drag::Thickness) { preview_thickness(mouse.x); return; }
     if (drag_ == Drag::MoveToolbar) {
         const Point target{mouse.x + toolbar_grab_offset_.x, mouse.y + toolbar_grab_offset_.y};
         if (target != Point{layout_.main.right, layout_.main.top}) position_toolbar(target);
@@ -1420,7 +1453,7 @@ void Overlay::move(Point mouse) {
     } else if (drag_ == Drag::Erase) {
         const auto next = clamped_to_selection(p);
         if (next != sweep_.back()) sweep_.push_back(next);
-        invalidate(between(old_cursor, p).inflated(dip(tools_.thickness * 3 + 12, dpi())));
+        invalidate(between(old_cursor, p).inflated(dip(annotation_block_size(tools_.thickness) + 5, dpi())));
     } else if (selected_ && (drag_ == Drag::MoveMark || drag_ == Drag::ResizeMark)) {
         const auto& existing = *document_.marks()[*selected_];
         const auto old = draft_ ? draft_->bounds() : hit_mark_box();
@@ -1467,6 +1500,11 @@ void Overlay::release(Point mouse) {
     move(mouse);
     drag_ = Drag::None;
     if (GetCapture() == hwnd_) ReleaseCapture();
+    if (prior == Drag::Thickness) {
+        finish_thickness(true);
+        move(mouse);
+        return;
+    }
     if (prior == Drag::MoveToolbar) {
         move(mouse);
         return;
@@ -1524,7 +1562,7 @@ void Overlay::release(Point mouse) {
         if (draft_->tool == Tool::Text && prior == Drag::ResizeMark) measure_text_mark(*draft_);
         document_.replace(*selected_, std::move(*draft_));
         select_mark(selected_);
-    } else if (prior == Drag::Erase) document_.erase(sweep_, static_cast<float>(image_units(tools_.thickness * 3 + 7)));
+    } else if (prior == Drag::Erase) document_.erase(sweep_, static_cast<float>(image_units(annotation_block_size(tools_.thickness))));
     endpoint_handle_ = EndpointHandle::None;
     draft_.reset();
     sweep_.clear();
@@ -1543,9 +1581,10 @@ void Overlay::cancel_drag() {
     if (drag_ == Drag::None) return;
     const auto prior = drag_;
     drag_ = Drag::None;
-    if (prior != Drag::MoveToolbar) draft_.reset();
+    if (prior != Drag::MoveToolbar && prior != Drag::Thickness) draft_.reset();
     sweep_.clear();
     if (GetCapture() == hwnd_) ReleaseCapture();
+    if (prior == Drag::Thickness) { finish_thickness(false); return; }
     if (prior == Drag::MoveToolbar) { position_toolbar(toolbar_before_drag_); return; }
     if (prior == Drag::MakeSelection || prior == Drag::MoveSelection || prior == Drag::ResizeSelection) {
         update_selection(before_);
@@ -1637,6 +1676,10 @@ Overlay::EndpointHandle Overlay::hit_mark_endpoint(const Mark& mark, Point p, si
 void Overlay::act(Item item, bool from_toolbar) {
     if (!tools_.enabled(item)) return;
     if (is_barcode_item(item)) { activate_barcode(item); return; }
+    if (const int preset = stroke_preset(item)) {
+        adjust_thickness(preset - tools_.thickness);
+        return;
+    }
     const auto icon = tools_.displayed_tool(item);
     if (const auto tool = tool_for(icon)) {
         crop_before_.reset();
@@ -1645,6 +1688,7 @@ void Overlay::act(Item item, bool from_toolbar) {
         return;
     }
     if (item >= Item::Color0 && item <= Item::Black) {
+        if (tools_.eyedropper) escape_inspection();
         tools_.selected_color = annotation_swatch(item);
         change_style(StyleField::Color);
     } else {
@@ -1654,6 +1698,12 @@ void Overlay::act(Item item, bool from_toolbar) {
             if (polyline_.active()) { undo_vertex(); return; }
             document_.undo(); select_mark({}); annotation_changed(); return;
         case Item::Redo: document_.redo(); select_mark({}); annotation_changed(); return;
+        case Item::ClearAnnotations:
+            finish_polyline(false, true);
+            document_.clear();
+            select_mark({});
+            annotation_changed();
+            return;
         case Item::Pin: finish(editing_pin_ && !embedded_ ? Output::Apply : Output::Pin); return;
         case Item::Shelve: finish(Output::Shelve); return;
         case Item::Copy: finish(editing_pin_ ? Output::Apply : Output::Copy); return;
@@ -1714,6 +1764,10 @@ void Overlay::act(Item item, bool from_toolbar) {
         }
         case Item::Thinner: adjust_thickness(-1); return;
         case Item::Thicker: adjust_thickness(1); return;
+        case Item::Thickness: return; // Arrow keys, Home and End adjust the focused slider.
+        case Item::Eyedropper:
+            inspection_key(CanvasAction::CopyColor, true, false);
+            return;
         case Item::Capsule:
             tools_.capsule = !tools_.capsule;
             change_style(StyleField::Capsule);
@@ -1776,13 +1830,22 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
     const auto action = canvas_action(canvas_keys(), key_code);
     // A held Enter may have just committed text or the last polyline. Never also export the canvas.
     if (key_code == VK_RETURN && repeated) return;
-    if (drag_ == Drag::MoveToolbar || drag_ == Drag::Draw || drag_ == Drag::MoveMark ||
+    if (drag_ == Drag::MoveToolbar || drag_ == Drag::Thickness || drag_ == Drag::Draw || drag_ == Drag::MoveMark ||
         drag_ == Drag::ResizeMark || drag_ == Drag::Erase) {
         // The preview is not in the document until button-up. Never submit
         // the previous image or replace the mark under the active drag.
         if (key_code == VK_ESCAPE && !repeated) cancel_drag();
         else if (!control && !alt && screenshot_canvas() && action == CanvasAction::Cancel) finish({});
         return;
+    }
+    if (tools_.focus == Item::Thickness && !control && !alt) {
+        const int step = shift ? 3 : 1;
+        switch (key_code) {
+        case VK_LEFT: case VK_DOWN: adjust_thickness(-step); return;
+        case VK_RIGHT: case VK_UP: adjust_thickness(step); return;
+        case VK_HOME: adjust_thickness(1 - tools_.thickness); return;
+        case VK_END: adjust_thickness(max_annotation_step(tools_.style_tool()) - tools_.thickness); return;
+        }
     }
     if (tools_.focus == Item::MoveToolbar && !control && !alt && key_code >= VK_LEFT && key_code <= VK_DOWN) {
         const int step = dip(shift ? 1 : 8, dpi());
@@ -1990,12 +2053,7 @@ void Overlay::key(UINT key_code, bool repeated, std::optional<UINT> registered_m
         if (key_code == 'Z') act(shift ? Item::Redo : Item::Undo);
         else if (key_code == 'Y') act(Item::Redo);
         else if (shift && !alt && (key_code == VK_DELETE || key_code == VK_BACK) && drag_ == Drag::None) {
-            if (!repeated) {
-                finish_polyline(false, true);
-                document_.clear();
-                select_mark({});
-                annotation_changed();
-            }
+            if (!repeated) act(Item::ClearAnnotations);
         } else if (key_code == 'S' && !embedded_.source) finish(shift ? Output::SaveAs : Output::Save);
         else if (key_code == 'C') {
             const ULONGLONG now = GetTickCount64();

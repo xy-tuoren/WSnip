@@ -79,6 +79,10 @@ void draw_tool_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F
     case Item::MatchWindow: outline(area(-7, -5, 7, 6)); line(-7, -1, 7, -1); break;
     case Item::Thinner: line(-5, 0, 5, 0); break;
     case Item::Thicker: line(-5, 0, 5, 0); line(0, -5, 0, 5); break;
+    case Item::Eyedropper:
+        line(-6, 6, -5, 2); line(-5, 2, 1, -4); line(-6, 6, -2, 5); line(-2, 5, 4, -1);
+        line(-1, -6, 6, 1); line(2, -4, 5, -7); line(5, -7, 7, -5); line(7, -5, 4, -2);
+        break;
     case Item::Capsule:
         outline(area(-8, -6, 8, 6)); pen.centered(area(-6, -7, 6, 6), L"T", 9 * scale, ink, true);
         break;
@@ -103,6 +107,22 @@ void draw_tool_icon(Painter& pen, Item item, Point middle, int dpi, D2D1_COLOR_F
 }
 
 int dip(int value, int dpi) { return MulDiv(value, dpi, 96); }
+
+// Positions are window pixels, including when the canvas is left of the
+// primary display. The last 21 DIP of the slider are reserved for the value.
+int slider_thumb(Rect slider, int dpi, Tool tool, int step) {
+    const int start = slider.left + dip(5, dpi);
+    const int span = dip(59, dpi) - dip(5, dpi);
+    const int limit = max_annotation_step(tool);
+    return start + MulDiv(std::clamp(step, 1, limit) - 1, span, limit - 1);
+}
+
+int slider_step(Rect slider, int dpi, Tool tool, int x) {
+    const int limit = max_annotation_step(tool);
+    const int start = slider_thumb(slider, dpi, tool, 1);
+    const int end = slider_thumb(slider, dpi, tool, limit);
+    return 1 + MulDiv(std::clamp(x, start, end) - start, limit - 1, std::max(1, end - start));
+}
 
 std::optional<Tool> tool_for(Item item) {
     if (item >= Item::Pointer && item <= Item::SolidRedaction)
@@ -140,8 +160,11 @@ Item ToolbarState::displayed_tool(Item item) const {
 bool ToolbarState::enabled(Item item) const {
     if (item == Item::Undo && !undo) return false;
     if (item == Item::Redo && !redo) return false;
+    if (item == Item::ClearAnnotations && !can_clear) return false;
     if (redacting) {
         switch (item) {
+        case Item::StrokeSmall: case Item::StrokeMedium: case Item::StrokeLarge: case Item::Thickness:
+        case Item::Thinner: case Item::Thicker: case Item::Eyedropper: case Item::ClearAnnotations:
         case Item::Copy: case Item::Pin: case Item::Shelve: case Item::Save: case Item::SaveMenu:
         case Item::Apply: case Item::Clipboard: case Item::Rotate: case Item::Flip:
         case Item::Ocr: case Item::Formula: case Item::Translate: case Item::LongShot: case Item::Record:
@@ -182,6 +205,8 @@ std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKey
                          : (chinese ? L"一键隐码 · 自动遮盖敏感信息" : L"Auto-redact sensitive text");
     case Item::Spotlight: return chinese ? L"聚光灯 · 9" : L"Spotlight · 9";
     case Item::Eraser: return caption(chinese ? L"橡皮擦" : L"Eraser", key(CanvasAction::Eraser));
+    case Item::ClearAnnotations: return chinese ? L"清空标注 · Ctrl+Shift+Delete，Ctrl+Z 撤销"
+                                               : L"Clear annotations · Ctrl+Shift+Delete, Ctrl+Z to undo";
     case Item::Undo: return chinese ? L"撤销 · Ctrl+Z" : L"Undo · Ctrl+Z";
     case Item::Redo: return chinese ? L"重做 · Ctrl+Shift+Z" : L"Redo · Ctrl+Shift+Z";
     case Item::Pin: return caption(chinese ? L"桌面贴图" : L"Pin to desktop", key(CanvasAction::Pin));
@@ -221,6 +246,11 @@ std::wstring item_label(Item item, bool chinese, bool redacting, const CanvasKey
             (chinese ? L" / 独立截图 · Alt+" : L" / Capture window · Alt+") + key(CanvasAction::MatchWindow);
     case Item::Thinner: return chinese ? L"减小笔触  [ / -" : L"Thinner  [ / -";
     case Item::Thicker: return chinese ? L"增大笔触  ] / =" : L"Thicker  ] / =";
+    case Item::StrokeSmall: return chinese ? L"小号 (2)" : L"Small (2)";
+    case Item::StrokeMedium: return chinese ? L"中号 (5)" : L"Medium (5)";
+    case Item::StrokeLarge: return chinese ? L"大号 (10)" : L"Large (10)";
+    case Item::Thickness: return chinese ? L"大小 · 拖动、方向键或滚轮" : L"Size · Drag, arrow keys or scroll";
+    case Item::Eyedropper: return chinese ? L"屏幕取色 · Alt + 单击" : L"Pick screen color · Alt + click";
     case Item::Capsule:
         return keys ? caption(chinese ? L"文字胶囊" : L"Text capsule", key(CanvasAction::Capsule)) :
             chinese ? L"文字胶囊" : L"Text capsule";
@@ -299,7 +329,9 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
     const int history_width = 2 * unit + pad;
     const bool redact = mask_tool(active);
     const bool solid = active == Tool::SolidRedaction;
-    const int style_height = active != Tool::Select && available.height() >= 2 * height + spacing ? height + spacing : 0;
+    const int subbar_height = dip(32, dpi);
+    const int style_height = active != Tool::Select && available.height() >= height + subbar_height + spacing
+        ? subbar_height + spacing : 0;
     const int below = selection.bottom + spacing;
     const int above = selection.top - spacing - height - style_height - dip(label_height + 4, dpi);
     const int right = std::clamp(manual_top_right ? manual_top_right->x : selection.right, available.left + width, available.right);
@@ -356,22 +388,39 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
         const int extra_style_buttons = (text ? 1 : 0) + (arrow ? 6 : 0) + (line ? 2 : 0) + (shape ? 3 : 0);
         const int variant_gap = (variants.empty() && extra_style_buttons == 0) ? 0 : pad;
         const int sub_divider_gap = (shape || arrow || line) ? pad : 0;
-        const int thickness_readout = solid ? 0 : std::min(dip(22, dpi), available.width() / 6);
-        const int redact_gap = redact ? dip(6, dpi) : 0;
-        const int redact_button = redact ? std::min(dip(96, dpi), available.width() / 2) : 0;
-        const int style_fixed = 2 * pad + thickness_readout + variant_gap + sub_divider_gap + redact_gap + redact_button;
+        const bool erase = active == Tool::Eraser;
+        const int action_gap = erase ? dip(7, dpi) : redact ? pad : 0;
+        const int action_width = std::min(dip(erase ? 64 : redact ? 96 : 0, dpi), available.width() / 2);
         const bool show_colors = !pixel_mask_tool(active) && active != Tool::Spotlight && active != Tool::Eraser;
-        const int style_slots = static_cast<int>(variants.size()) + (solid ? 1 : 2) + extra_style_buttons +
-            (show_colors ? static_cast<int>(annotation_colors.size()) : 0);
-        const int style_unit = std::max(1, std::min(dip(button, dpi), (available.width() - style_fixed) / style_slots));
-        const int style_width = style_slots * style_unit + style_fixed;
+        const int color_gap = show_colors && !solid ? pad : 0;
+        const int gaps = 2 * pad + variant_gap + sub_divider_gap + action_gap + color_gap;
+        const int controls = static_cast<int>(variants.size()) + extra_style_buttons;
+        const int colors = show_colors ? static_cast<int>(annotation_colors.size()) + (solid ? 1 : 0) : 0;
+        const int room = available.width() - gaps - action_width;
+        const int picker = show_colors && use == ToolbarUse::Capture && room >= (controls + colors + 2) * dip(12, dpi) + dip(25, dpi)
+            ? dip(25, dpi) : 0;
+        // Keep the slider usable at any DPI. Hide the three presets first,
+        // then use the compact stepper only on very narrow work areas.
+        const int control_unit = dip(text ? 47 : redact ? 22 : 24, dpi);
+        const int slider = !solid && room - picker >= (controls + colors) * dip(16, dpi) + dip(86, dpi) ? dip(86, dpi) : 0;
+        const int preset_width = 3 * dip(18, dpi) + dip(2, dpi);
+        const bool presets = slider && !embedded &&
+            room >= picker + controls * control_unit + colors * dip(19, dpi) + slider + preset_width;
+        const bool stepper = !solid && !slider;
+        const int readout = stepper ? std::min(dip(22, dpi), available.width() / 6) : 0;
+        const int size_width = readout + slider + (presets ? preset_width : 0);
+        const int slots_left = controls + (stepper ? 2 : 0);
+        const int flexible_width = room - picker - size_width;
+        const int color_unit = std::clamp(flexible_width / std::max(1, slots_left + colors), 1, dip(19, dpi));
+        const int style_unit = std::clamp((flexible_width - colors * color_unit) / std::max(1, slots_left), 1, control_unit);
+        const int style_width = gaps + slots_left * style_unit + colors * color_unit + size_width + picker + action_width;
         const int style_top = style_above ? top - style_height : top + height + spacing;
         const int left = std::clamp(main_tools_left + grip_width, available.left, std::max(available.left, available.right - style_width));
-        layout.style = {left, style_top, std::min(left + style_width, available.right), style_top + height};
+        layout.style = {left, style_top, std::min(left + style_width, available.right), style_top + subbar_height};
         x = left + pad;
         const auto add_style = [&](Item item, int width) {
             const auto end = std::min(x + width, layout.style.right - pad);
-            if (end > x) layout.buttons.push_back({item, {x, style_top + pad, end, style_top + height - pad}});
+            if (end > x) layout.buttons.push_back({item, {x, style_top + pad, end, layout.style.bottom - pad}});
             x += width;
         };
         for (const auto item : variants) add_style(item, style_unit);
@@ -396,20 +445,27 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
             add_style(Item::Capsule, style_unit);
         }
         x += variant_gap;
-        if (solid) {
-            add_style(Item::Black, style_unit);
-        } else {
+        if (presets) {
+            for (const auto item : {Item::StrokeSmall, Item::StrokeMedium, Item::StrokeLarge})
+                add_style(item, dip(18, dpi));
+            x += dip(2, dpi);
+        }
+        if (slider) add_style(Item::Thickness, slider);
+        if (stepper) {
             add_style(Item::Thinner, style_unit);
-            x += thickness_readout;
+            x += readout;
             add_style(Item::Thicker, style_unit);
         }
         if (show_colors) {
+            x += color_gap;
+            if (solid) add_style(Item::Black, color_unit);
             for (size_t i = 0; i < annotation_colors.size(); ++i)
-                add_style(static_cast<Item>(static_cast<int>(Item::Color0) + i), style_unit);
+                add_style(static_cast<Item>(static_cast<int>(Item::Color0) + i), color_unit);
+            if (picker) add_style(Item::Eyedropper, picker);
         }
-        if (redact) {
-            x += redact_gap;
-            add_style(Item::Redact, redact_button);
+        if (redact || erase) {
+            x += action_gap;
+            add_style(erase ? Item::ClearAnnotations : Item::Redact, action_width);
         }
     }
     const int side_width = dip(inline_recognition ? 28 : 30, dpi);
@@ -517,9 +573,17 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
         draw_style_divider(Item::Spotlight, Item::ShapeStroke);
         draw_style_divider(Item::Line, Item::PolylineMode);
         draw_style_divider(Item::ArrowDouble, Item::DashedLine);
-        draw_style_divider(Item::ShapeFilled, Item::Thinner);
-        draw_style_divider(Item::DashedLine, Item::Thinner);
-        draw_style_divider(Item::Capsule, Item::Thinner);
+        const auto sizes = !layout.frame(Item::StrokeSmall).empty() ? Item::StrokeSmall :
+            !layout.frame(Item::Thickness).empty() ? Item::Thickness : Item::Thinner;
+        for (const auto previous : {Item::ShapeFilled, Item::DashedLine, Item::Capsule, Item::SolidRedaction})
+            draw_style_divider(previous, sizes);
+        draw_style_divider(Item::Thickness, Item::Color0);
+        draw_style_divider(Item::Thicker, Item::Color0);
+        draw_style_divider(Item::Thickness, Item::Redact);
+        draw_style_divider(Item::Thicker, Item::Redact);
+        draw_style_divider(Item::Thickness, Item::ClearAnnotations);
+        draw_style_divider(Item::Thicker, Item::ClearAnnotations);
+        draw_style_divider(Item::SolidRedaction, Item::Black);
     }
     for (const auto& [item, r] : layout.buttons) {
         if (is_barcode_item(item)) continue;
@@ -529,6 +593,8 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
         const auto tool = tool_for(icon);
         const auto active_tool = layout.style.contains({r.left, r.top}) ? state.style_tool() : state.active;
         const bool active = (tool && *tool == active_tool && *tool != Tool::Select) ||
+            (item == Item::Eyedropper && state.eyedropper) ||
+            (stroke_preset(item) && stroke_preset(item) == state.thickness) ||
             (item == Item::Radius && state.rounded) || (item == Item::Backdrop && state.backdrop != BackdropStyle::None) ||
             (item == Item::Watermark && state.watermark) || (item == Item::Crop && state.cropping) ||
             (item == Item::Capsule && state.capsule) || (item == Item::Translate && state.in_place) ||
@@ -550,7 +616,7 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
             pen.round(r, 5 * scale, palette.blue_fill);
         } else if (!disabled && active) {
             pen.round(r, 5.5f * scale, palette.contrast ? palette.selected : theme.active_soft_fill);
-        } else if (!disabled && !palette.contrast && state.hover == item) {
+        } else if (!disabled && !palette.contrast && state.hover == item && item != Item::Thickness) {
             pen.round(r, 5.5f * scale, theme.hover_fill);
         }
         auto ink = disabled ? (palette.contrast ? palette.muted : theme.ink_muted)
@@ -574,10 +640,58 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
                 : theme.border_strong;
             pen.ring(center, 6 * scale, swatch_ring, std::max(1.0f, 1.1f * scale));
             if (selected_swatch) pen.ring(center, 8 * scale, filled ? palette.on_blue : (palette.contrast ? palette.blue : theme.accent), 1.4f * scale);
+        } else if (stroke_preset(item)) {
+            const float radius = item == Item::StrokeSmall ? 2.3f : item == Item::StrokeMedium ? 3.8f : 5.4f;
+            pen.circle(center, radius * scale, palette.contrast || active || disabled ? ink : theme.ink_secondary);
+        } else if (item == Item::Thickness) {
+            const auto style = state.style_tool();
+            const int first = slider_thumb(r, layout.dpi, style, 1);
+            const int end = slider_thumb(r, layout.dpi, style, max_annotation_step(style));
+            const int thumb = slider_thumb(r, layout.dpi, style, state.thickness);
+            const int half = dip(2, layout.dpi);
+            const Rect track{first, center.y - half, end, center.y + half};
+            const auto accent = disabled ? ink : palette.contrast ? palette.ink : theme.accent;
+            pen.round(track, 2.25f * scale, palette.contrast ? palette.panel : theme.seg_track_bg);
+            pen.round_border(track, 2.25f * scale, palette.contrast ? palette.edge : theme.border_hairline, scale);
+            if (thumb > first + 1) pen.round({first, track.top, thumb, track.bottom}, 2.25f * scale, accent);
+            const float radius = (state.hover == item || state.focus == item ? 6.5f : 5.5f) * scale;
+            pen.circle({thumb, center.y}, radius, palette.contrast ? palette.panel : theme.on_accent);
+            pen.ring({thumb, center.y}, radius, accent, 1.5f * scale);
+            pen.centered({r.left + dip(65, layout.dpi), r.top, r.right, r.bottom},
+                         std::to_wstring(toolbar_size_value(style, state.thickness)), 11.5f * scale, ink, true);
+        } else if (item == Item::Eyedropper) {
+            draw_tool_icon(pen, item, center, layout.dpi, ink);
+            if (std::ranges::find(annotation_colors, state.selected_color) == annotation_colors.end() &&
+                (state.selected_color != annotation_swatch(Item::Black) || layout.frame(Item::Black).empty())) {
+                const Point sample{center.x + dip(6, layout.dpi), center.y + dip(6, layout.dpi)};
+                pen.circle(sample, 3.75f * scale, color(state.selected_color));
+                pen.ring(sample, 3.75f * scale, palette.contrast ? palette.edge : theme.border_strong, scale);
+            }
+        } else if (item == Item::Capsule && r.width() >= dip(34, layout.dpi)) {
+            pen.centered(r, chinese ? L"胶囊" : L"Pill", 11.5f * scale, ink, true);
+        } else if (item == Item::ClearAnnotations) {
+            const auto accent = palette.contrast || disabled ? ink : theme.danger;
+            auto label = r;
+            if (r.width() >= dip(57, layout.dpi)) {
+                const float x = r.left + 12.0f * scale;
+                draw_ui_glyph(pen.target(), pen.brush(accent), nullptr, UiGlyph::Trash,
+                              {x - 9 * scale, center.y - 9 * scale, x + 9 * scale, center.y + 9 * scale}, accent, 1.25f * scale);
+                label.left += dip(20, layout.dpi);
+            }
+            pen.centered(label, chinese ? L"清空" : L"Clear", 11.5f * scale, accent, true);
         } else if (item == Item::Redact) {
-            const auto caption = state.redacting ? (chinese ? L"取消扫描" : L"Cancel scan")
-                                                 : (chinese ? L"一键隐码" : L"Auto-redact");
-            pen.centered(r, caption, 11.5f * scale, ink, true);
+            const auto caption = state.redacting ? (chinese ? L"取消扫描" : L"Cancel")
+                                                 : (chinese ? L"一键隐码" : L"Redact");
+            const auto accent = palette.contrast || disabled ? ink : state.redacting ? theme.danger : theme.accent;
+            auto label = r;
+            if (r.width() >= dip(79, layout.dpi)) {
+                const float x = center.x - (chinese ? 25.5f : 21.5f) * scale;
+                draw_ui_glyph(pen.target(), pen.brush(accent), nullptr,
+                              state.redacting ? UiGlyph::Close : UiGlyph::EyeOff,
+                              {x - 9 * scale, center.y - 9 * scale, x + 9 * scale, center.y + 9 * scale}, accent, 1.3f * scale);
+                label.left += dip(21, layout.dpi);
+            }
+            pen.centered(label, caption, 11.5f * scale, accent, true);
         } else if (primary && r.width() < dip(51, layout.dpi)) {
             draw_tool_icon(pen, item, center, layout.dpi, ink);
         } else if (primary) {
@@ -609,7 +723,8 @@ void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState
     if (!layout.frame(Item::Thinner).empty()) {
         const auto left = layout.frame(Item::Thinner);
         const auto right = layout.frame(Item::Thicker);
-        pen.centered({left.right, left.top, right.left, left.bottom}, std::to_wstring(state.thickness), 11 * scale,
+        pen.centered({left.right, left.top, right.left, left.bottom},
+                     std::to_wstring(toolbar_size_value(state.style_tool(), state.thickness)), 11 * scale,
                      palette.contrast ? palette.muted : theme.ink_secondary);
     }
 }

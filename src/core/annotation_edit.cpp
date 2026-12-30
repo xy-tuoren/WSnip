@@ -30,6 +30,7 @@ AnnotationStyle AnnotationDefaults::style_for(Tool tool) const {
     auto result = stroke;
     if (tool == Tool::Text) result.thickness = text_step;
     if (pixel_mask_tool(tool)) result.thickness = mask_step;
+    if (tool == Tool::Eraser) result.thickness = std::min(result.thickness, max_annotation_step(tool));
     if (tool == Tool::SolidRedaction) result.selected_color = redaction_color;
     return result;
 }

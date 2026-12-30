@@ -89,6 +89,8 @@ void Overlay::commit_mark(Mark mark, bool select) {
 
 void Overlay::switch_tool(Tool tool) {
     finish_polyline();
+    thickness_wheel_ = 0;
+    if (tools_.eyedropper) escape_inspection();
     const auto focus = tools_.focus;
     const auto old_icon = focus ? tools_.displayed_tool(*focus) : Item::Pointer;
     if (tools_.redacting && tools_.active != tool) cancel_redaction();
@@ -101,11 +103,39 @@ void Overlay::switch_tool(Tool tool) {
 }
 
 void Overlay::adjust_thickness(int delta) {
-    if (tools_.style_tool() == Tool::SolidRedaction) return;
+    if (tools_.style_tool() == Tool::SolidRedaction || !tools_.enabled(Item::Thickness)) return;
     const auto next = std::clamp(tools_.thickness + delta, 1, max_annotation_step(tools_.style_tool()));
     if (next == tools_.thickness) return;
     tools_.thickness = next;
     change_style(StyleField::Size);
+    if (tools_.focus == Item::Thickness) announce_focus();
+    invalidate(unite(selection_, ui_bounds()));
+}
+
+void Overlay::preview_thickness(int x) {
+    const auto slider = layout_.frame(Item::Thickness);
+    if (slider.empty()) return;
+    const auto next = slider_step(slider, dpi(), tools_.style_tool(), x);
+    if (tools_.thickness == next) return;
+    tools_.thickness = next;
+    if (polyline_.active()) {
+        update_polyline();
+    } else if (selected_) {
+        if (!draft_) draft_ = *document_.marks()[*selected_];
+        draft_->size = mark_size(draft_->tool, next);
+        if (draft_->tool == Tool::Text) measure_text_mark(*draft_);
+    }
+    invalidate(unite(selection_, ui_bounds()));
+}
+
+void Overlay::finish_thickness(bool commit) {
+    // A continuous drag is one edit. Leave the original mark and the
+    // remembered tool preference untouched until the pointer is released.
+    const int delta = tools_.thickness - thickness_before_drag_;
+    tools_.thickness = thickness_before_drag_;
+    if (!polyline_.active()) draft_.reset();
+    if (commit && delta) adjust_thickness(delta);
+    else if (polyline_.active()) update_polyline();
     invalidate(unite(selection_, ui_bounds()));
 }
 
