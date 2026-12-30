@@ -1,4 +1,5 @@
 #include "win/selection_view.hpp"
+#include "win/save_folders.hpp"
 
 namespace wsnip::win {
 namespace {
@@ -44,11 +45,53 @@ struct GlyphPath {
     }
 };
 
-Glyph build_glyph(ID2D1Factory& factory, Item item) {
-    Glyph glyph;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(factory.CreatePathGeometry(&glyph.path)) || FAILED(glyph.path->Open(&sink))) return {};
-    GlyphPath p{*sink.Get()};
+void trace_save_symbol(GlyphPath& p, Glyph& glyph, SaveSymbol symbol) {
+    glyph.width = 1.3f;
+    switch (symbol) {
+    case SaveSymbol::Preferred:
+        glyph.filled = true;
+        p.move(8, 0.8f); p.line(10.2f, 5.3f); p.line(15.4f, 6); p.line(11.6f, 9.6f);
+        p.line(12.5f, 14.8f); p.line(8, 12.35f); p.line(3.5f, 14.8f); p.line(4.4f, 9.6f);
+        p.line(0.6f, 6); p.line(5.8f, 5.3f); p.close();
+        break;
+    case SaveSymbol::Desktop:
+        p.box(1, 2.3f, 14, 11.4f, 1.9f);
+        p.move(1, 5.2f); p.line(15, 5.2f);
+        p.move(5.4f, 11.3f); p.line(10.6f, 11.3f);
+        break;
+    case SaveSymbol::Downloads:
+        p.ring(8, 8, 6.5f);
+        p.move(8, 4.5f); p.line(8, 11.1f);
+        p.move(5.2f, 8.45f); p.line(8, 11.3f); p.line(10.8f, 8.45f);
+        break;
+    case SaveSymbol::Pictures:
+        p.box(1, 2.25f, 14, 11.5f, 1.7f);
+        p.ring(5, 6.1f, 1.05f);
+        p.move(1.4f, 12.4f); p.line(5.1f, 9.3f); p.line(7.2f, 11);
+        p.line(10.8f, 7.25f); p.line(14.7f, 11.4f);
+        break;
+    case SaveSymbol::Documents:
+        p.move(9.3f, 1.5f); p.line(13, 5.2f); p.line(13, 13);
+        p.bend(13, 14.5f, 11.5f, 14.5f); p.line(4.5f, 14.5f); p.bend(3, 14.5f, 3, 13);
+        p.line(3, 3); p.bend(3, 1.5f, 4.5f, 1.5f); p.close();
+        p.move(9, 1.75f); p.line(9, 5.5f); p.line(12.8f, 5.5f);
+        break;
+    case SaveSymbol::Folder:
+    case SaveSymbol::SaveAs:
+        p.move(1, 4); p.bend(1, 2.5f, 2.5f, 2.5f); p.line(6, 2.5f);
+        p.line(7.8f, 4.3f); p.line(13.5f, 4.3f); p.bend(15, 4.3f, 15, 5.8f);
+        p.line(15, 12); p.bend(15, 13.5f, 13.5f, 13.5f); p.line(2.5f, 13.5f);
+        p.bend(1, 13.5f, 1, 12); p.close();
+        if (symbol == SaveSymbol::SaveAs) {
+            p.move(8, 6.3f); p.line(8, 11.5f); p.move(5.4f, 8.9f); p.line(10.6f, 8.9f);
+        } else {
+            p.move(1, 6.25f); p.line(15, 6.25f);
+        }
+        break;
+    }
+}
+
+void trace_capture_symbol(GlyphPath& p, Glyph& glyph, Item item) {
     switch (item) {
     case Item::Rectangle: p.box(1.25f, 2, 13.5f, 12, 2); break;
     case Item::Ellipse: p.ring(8, 8, 6.8f); break;
@@ -170,6 +213,15 @@ Glyph build_glyph(ID2D1Factory& factory, Item item) {
         break;
     default: break;
     }
+}
+
+template<class Symbol>
+Glyph build_glyph(ID2D1Factory& factory, Symbol item, void (*trace)(GlyphPath&, Glyph&, Symbol)) {
+    Glyph glyph;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(factory.CreatePathGeometry(&glyph.path)) || FAILED(glyph.path->Open(&sink))) return {};
+    GlyphPath p{*sink.Get()};
+    trace(p, glyph, item);
     p.end();
     if (FAILED(sink->Close())) return {};
     return glyph;
@@ -179,6 +231,7 @@ Glyph build_glyph(ID2D1Factory& factory, Item item) {
 
 struct ToolbarGlyphCache {
     std::array<Glyph, static_cast<size_t>(Item::BarcodeFirst)> glyphs;
+    std::array<Glyph, static_cast<size_t>(SaveSymbol::SaveAs) + 1> save;
     ComPtr<ID2D1StrokeStyle> round;
     ComPtr<ID2D1PathGeometry> corner;
 };
@@ -213,6 +266,22 @@ void draw_tool_corner(Painter& pen, Point corner, float scale, D2D1_COLOR_F ink)
     target.SetTransform(saved);
 }
 
+void draw_save_glyph(Painter& pen, SaveSymbol symbol, Point center, float scale, D2D1_COLOR_F ink) {
+    auto& cache = paths(pen.graphics());
+    auto& glyph = cache.save.at(static_cast<size_t>(symbol));
+    if (!glyph.path) glyph = build_glyph(*pen.graphics().d2d.Get(), symbol, trace_save_symbol);
+    if (!glyph.path) return;
+    auto& target = pen.target();
+    auto* brush = pen.brush(ink);
+    D2D1_MATRIX_3X2_F saved{};
+    target.GetTransform(&saved);
+    target.SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) *
+        D2D1::Matrix3x2F::Translation(center.x - 8 * scale, center.y - 8 * scale) * saved);
+    if (glyph.filled) target.FillGeometry(glyph.path.Get(), brush);
+    else target.DrawGeometry(glyph.path.Get(), brush, glyph.width, cache.round.Get());
+    target.SetTransform(saved);
+}
+
 void draw_capture_glyph(Painter& pen, Item item, Point center, float scale, D2D1_COLOR_F ink) {
     if (is_barcode_item(item)) return;
     auto& target = pen.target();
@@ -235,7 +304,7 @@ void draw_capture_glyph(Painter& pen, Item item, Point center, float scale, D2D1
     } else {
         auto& cache = paths(pen.graphics());
         auto& glyph = cache.glyphs[static_cast<size_t>(item)];
-        if (!glyph.path) glyph = build_glyph(*pen.graphics().d2d.Get(), item);
+        if (!glyph.path) glyph = build_glyph(*pen.graphics().d2d.Get(), item, trace_capture_symbol);
         if (glyph.path) {
             if (glyph.filled) target.FillGeometry(glyph.path.Get(), pen.brush(ink));
             else target.DrawGeometry(glyph.path.Get(), pen.brush(ink), glyph.width, cache.round.Get());

@@ -93,6 +93,8 @@ ToolbarLayout layout_toolbar(Rect selection, Rect available, int dpi, Tool activ
                              ToolbarUse use = ToolbarUse::Capture, bool has_history = false,
                              std::optional<Point> manual_top_right = {}, bool show_shelve = false);
 void draw_capture_glyph(Painter& pen, Item item, Point center, float scale, D2D1_COLOR_F ink);
+enum class SaveSymbol;
+void draw_save_glyph(Painter& pen, SaveSymbol symbol, Point center, float scale, D2D1_COLOR_F ink);
 void draw_tool_corner(Painter& pen, Point corner, float scale, D2D1_COLOR_F ink);
 void draw_tool_icon(Painter& pen, Item item, Point center, int dpi, D2D1_COLOR_F ink);
 void paint_toolbar(Painter& pen, const ToolbarLayout& layout, const ToolbarState& state,

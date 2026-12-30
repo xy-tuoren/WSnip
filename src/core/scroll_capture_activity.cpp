@@ -431,9 +431,10 @@ bool ScrollStitcher::mixed_scroll_positions(const Image& frame, Rect selected) c
         return axis_ == ScrollAxis::Horizontal ? pair(frame.row(x)[at], frame.row(x + 1)[at])
                                                : pair(frame.row(at)[x], frame.row(at)[x + 1]);
     };
-    // Each probe must identify a unique translation across the whole
-    // shared column. Bound repeated-pattern candidates on uniform pages.
-    const auto shift = [&](int x) -> std::optional<int> {
+    // The article must have a unique displacement. On the rim we only
+    // need to know whether that displacement is impossible and another
+    // one fits. Repeated glyphs can admit more than one alternative.
+    const auto shift = [&](int x, std::optional<int> article_step = {}) -> std::optional<int> {
         const int reach = (height_ - 2 * rim) / 3;
         const int first = rim + reach, last = height_ - first;
         int pivot = first, transitions = 0;
@@ -446,19 +447,31 @@ bool ScrollStitcher::mixed_scroll_positions(const Image& frame, Rect selected) c
             }
             prior = p;
         }
-        if (transitions < 6) return {};
-        const auto anchor = read(x, pivot);
-        const auto matches_shift = [&](int dy) {
+        if (!transitions) return {};
+        const auto anchor = read(x, pivot), before = read(x, pivot - 1);
+        const auto matches_shift = [&](int dy, bool require_edges = true) {
             const int begin = rim + std::max(0, -dy), end = height_ - rim - std::max(0, dy);
-            for (int y = begin; y < end; ++y) if (stored(x, y + dy) != read(x, y)) return false;
-            return true;
+            // Sparse text may supply a pivot but too few transitions in
+            // the middle third. Require the same evidence across the
+            // exact overlap before accepting a displacement.
+            int edges = !require_edges || transitions >= 6 ? 6 : 0;
+            uint64_t previous{};
+            for (int y = begin; y < end; ++y) {
+                const auto value = read(x, y);
+                if (stored(x, y + dy) != value) return false;
+                if (edges < 6 && y != begin && value != previous) ++edges;
+                previous = value;
+            }
+            return edges >= 6;
         };
+        if (article_step && matches_shift(*article_step, false)) return article_step;
         std::optional<int> result;
         int attempts = 0;
         for (int dy = -reach; dy <= reach; ++dy) {
-            if (stored(x, pivot + dy) != anchor || stored(x, pivot + dy - 1) != prior) continue;
+            if (stored(x, pivot + dy) != anchor || stored(x, pivot + dy - 1) != before) continue;
             if (++attempts > 24) return {};
             if (!matches_shift(dy)) continue;
+            if (article_step) return dy;
             if (result) return {};
             result = dy;
         }
@@ -468,10 +481,10 @@ bool ScrollStitcher::mixed_scroll_positions(const Image& frame, Rect selected) c
         if ((right ? sides.right : sides.left) > 0) continue;
         const int outer = right ? width_ - 2 : 0;
         const int inner = right ? outer - rim : rim;
-        const auto edge = shift(outer);
-        if (!edge) continue;
         const auto article_shift = shift(inner);
-        if (!article_shift || *article_shift == *edge || shift(width_ / 2) != article_shift) continue;
+        if (!article_shift) continue;
+        const auto edge = shift(outer, article_shift);
+        if (!edge || *article_shift == *edge || shift(width_ / 2) != article_shift) continue;
         const int start = rim + std::max(0, -last_step), end = height_ - rim - std::max(0, last_step);
         bool moved = true;
         for (int y = start; y < end && moved; ++y) {
@@ -570,7 +583,7 @@ std::optional<int> ScrollStitcher::repair_delayed_side(const Image& image) {
 // recently added strips still contain the same paper. Check all rows
 // before writing any of them, including when undo has shortened a strip.
 void ScrollStitcher::repair_corner_text(Rect tile, const scroll_detail::ContextSample& prior,
-                                        const scroll_detail::ContextSample& settled) {
+                                        const scroll_detail::ContextSample& settled, const Image& latest) {
     constexpr int max_rows = 96;
     if (tile.height() > max_rows || (tile.left > 2 && tile.right < width_ - 2)) return;
     const int side = tile.left <= 2 ? tile.right : tile.left - tile.width();
@@ -595,7 +608,9 @@ void ScrollStitcher::repair_corner_text(Rect tile, const scroll_detail::ContextS
         const auto* line = clean(y);
         bool printed = false;
         for (int x = tile.left; x < tile.right; ++x) {
-            if (original[x] != paper || output[x] != paper) return;
+            // A preceding strip may already contain the beginning of
+            // this line. Never change a previously printed pixel.
+            if (original[x] != paper || (output[x] != paper && output[x] != line[x])) return;
             if (line[x] == paper) continue;
             printed = true;
             ++ink;
@@ -608,7 +623,31 @@ void ScrollStitcher::repair_corner_text(Rect tile, const scroll_detail::ContextS
         }
         previous = printed;
     }
-    if (bands < 2 || ink * 2 > tile.height() * tile.width()) return;
+    int rows = tile.height();
+    if (bands == 1 && rows <= 16) {
+        // A seam can bisect the first glyph. Follow the continuing strokes
+        // beyond the old crop, still requiring two agreeing views, a gap
+        // and another band of text. These extra rows are never written.
+        const int step = settled.position - prior.position;
+        const int direction = step > 0 ? 1 : -1;
+        const int last = step > 0 ? tile.bottom - 1 : tile.top;
+        if (last != (step > 0 ? height_ - 1 : 0) || ink * 4 > rows * tile.width() * 3) return;
+        previous = true;
+        for (int i = 1; i <= std::min(32, std::abs(step)); ++i) {
+            const int y = last + direction * i;
+            const auto* line = clean(y);
+            const auto* check = latest.row(prior.selection.top + y + prior.position - position_);
+            if (!std::equal(line, line + width_, check)) return;
+            if (i == 1 && !std::equal(line + tile.left, line + tile.right, clean(last) + tile.left)) return;
+            const auto count = std::count_if(line + tile.left, line + tile.right,
+                                             [paper](uint32_t pixel) { return pixel != paper; });
+            if (count && !previous) ++bands;
+            previous = count != 0;
+            ink += static_cast<int>(count);
+            ++rows;
+        }
+    }
+    if (bands < 2 || ink * 2 > rows * tile.width()) return;
     for (int y = tile.top; y < tile.bottom; ++y)
         std::copy_n(clean(y) + tile.left, tile.width(), target[y - tile.top]);
 }
@@ -639,7 +678,26 @@ void ScrollStitcher::repair_shifted_tile(const Image& latest, Rect crop) {
     const auto bytes = static_cast<size_t>(width_) * sizeof(uint32_t);
     constexpr int edge_depth = 24;
     const int edge = down ? height_ - edge_depth : 0;
-    if (!std::memcmp(old(edge), clean(edge), edge_depth * bytes)) return;
+    const bool edge_changed = std::memcmp(old(edge), clean(edge), edge_depth * bytes) != 0;
+    const int top = std::max(0, total), bottom = height_ + std::min(0, total);
+    // A late glyph can be several strips behind the leading edge. Check
+    // only the outer three columns first. Keep room for an unchanged band
+    // and never extend the search beyond the two overlapping viewports.
+    const int depth = std::min(bottom - top, std::max({length, 96, std::min(192, bottom - top - 48)}));
+    const int begin = down ? height_ - depth : 0;
+    if (!edge_changed) {
+        bool delayed = false;
+        for (int y = begin; y < begin + depth; ++y) {
+            const auto* previous = old(y);
+            const auto* current = clean(y);
+            if (!std::equal(previous, previous + 3, current) ||
+                !std::equal(previous + width_ - 3, previous + width_, current + width_ - 3)) {
+                delayed = true;
+                break;
+            }
+        }
+        if (!delayed) return;
+    }
 
     // Exclude any saved illustration, menu, or scrollbar repairs. Both
     // later views must independently agree on every shared pixel.
@@ -648,15 +706,12 @@ void ScrollStitcher::repair_shifted_tile(const Image& latest, Rect crop) {
         !std::equal(strip->second.pixels().begin(), strip->second.pixels().end(), old(start))) return;
     const auto insets = panels_.repair_insets(width_, a.position, a.position + height_);
     if (insets.left || insets.right) return;
-    const int top = std::max(0, total), bottom = height_ + std::min(0, total);
-    const int depth = std::min(bottom - top, std::max(length, 96));
     const int unchanged = down ? top : depth;
     if (std::memcmp(clean(top), line(latest, top - total), (bottom - top) * bytes) ||
         std::memcmp(old(unchanged), clean(unchanged), (bottom - top - depth) * bytes)) return;
 
     Rect tile{width_, height_, 0, 0};
     int changed = 0;
-    const int begin = down ? height_ - depth : 0;
     for (int y = begin; y < begin + depth; ++y) {
         const auto* original = old(y);
         const auto* newer = clean(y);
@@ -671,10 +726,10 @@ void ScrollStitcher::repair_shifted_tile(const Image& latest, Rect crop) {
     }
     if (changed < 12 || tile.width() < 4 || tile.height() < 4 || tile.width() > std::min(96, width_ / 4)) return;
     if (tile.left < 4 || tile.right > scroll_detail::scrollbar_start(width_)) {
-        repair_corner_text(tile, a, b);
+        repair_corner_text(tile, a, b, latest);
         return;
     }
-    if (tile.top < start || tile.bottom > start + length || tile.height() > std::min(64, height_ / 4)) return;
+    if (!edge_changed || tile.top < start || tile.bottom > start + length || tile.height() > std::min(64, height_ / 4)) return;
     // A blinking caret or a new graphic is insufficient. Require exactly
     // one other translation of the entire rectangle, including its paper.
     bool found = false;

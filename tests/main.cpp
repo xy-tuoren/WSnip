@@ -320,7 +320,7 @@ void sensitive_regions() {
     }
     const auto field_from_pixels = [&](std::wstring text, std::wstring_view visible, bool dark,
                                        bool faint_dots = false, bool touching = false, std::wstring detail = {},
-                                       bool cropped = false) {
+                                       bool cropped = false, int left_cut = 0) {
         const uint32_t paper = dark ? 0xff101010 : 0xfffafafa;
         const uint32_t color = dark ? 0xfffafafa : 0xff101010;
         const uint32_t faint = dark ? 0xff606060 : 0xffaaaaaa;
@@ -372,7 +372,7 @@ void sensitive_regions() {
             if (!dot && touching) std::fill_n(source.row(57) + x + 7, 3, fringe);
             x += dot ? 6 : 10;
         }
-        std::vector<OcrLine> reads{{{75, 46, x - 6, 63}, std::move(text)}};
+        std::vector<OcrLine> reads{{{75 + left_cut, 46, x - 6, 63}, std::move(text)}};
         if (!detail.empty()) reads.push_back({{74, 45, x - 5, 63}, std::move(detail)});
         auto selection = region;
         if (cropped) selection.bottom = 61;
@@ -400,6 +400,33 @@ void sensitive_regions() {
               field_from_pixels(L"12 . 70 . 01", L"12.70.0.1", dark).size() == 1 &&
               field_from_pixels(L"192028", L"192.0.2.8", dark).empty(),
               "Recover a short address only with all digits and some punctuation in the reading");
+        check(field_from_pixels(L"192 . 02 . 8 : 80", L"192.0.2.8:80", dark).size() == 1 &&
+              field_from_pixels(L"192028:443", L"192.0.2.8:443", dark, true).size() == 1 &&
+              field_from_pixels(L"0 . 010:65535", L"0.0.1.0:65535", dark).size() == 1 &&
+              field_from_pixels(L"127.88.1:80", L"127.8.8.1:80", dark).size() == 1 &&
+              field_from_pixels(L"127.00.2:80", L"127.ø.ø.2:80", dark).size() == 1,
+              "Check address periods and the port colon independently when recognition joins octets");
+        for (const auto text : {L"IP: 192.02.8:80", L"IP: 192.0.2.8:80", L"IP:192.0.2.8:80"}) {
+            const auto labeled = field_from_pixels(text, L"IP:192.0.2.8:80", dark);
+            check(labeled.size() == 1 && labeled[0].left >= 96 && labeled[0].left <= 99 && labeled[0].right >= 174,
+                  "Cover every address digit without obscuring the adjacent field label");
+        }
+        check(field_from_pixels(L"IP: 192.02.8:80", L"IP:192.0.2.8.80", dark).empty() &&
+              field_from_pixels(L"IP: 192.02.8:80", L"IP:192.0.2.8:8", dark).empty() &&
+              field_from_pixels(L"91.2345.67:42", L"01.23.45.67:42", dark, false, false, L"01.23.45.67 : 42").empty(),
+              "Do not infer a host from a missing separator, unmatched port or confirmed padded number");
+        const auto clipped_address = field_from_pixels(L"192.0.2.8:443", L"192.0.2.8:443", dark, false, false, {}, false, 22);
+        check(clipped_address.size() == 1 && clipped_address.front().contains({73, 44}),
+              "Include the missing leading digit when a recognized address has an offset word box");
+        check(field_from_pixels(L"192.02.8:80", L"192.0.2.8.80", dark).empty() &&
+              field_from_pixels(L"192.02.8:80", L"192.0.2.880", dark).empty() &&
+              field_from_pixels(L"192.02.8:80", L"192.0.2.8:8", dark).empty() &&
+              field_from_pixels(L"192.02.8:65536", L"192.0.2.8:65536", dark).empty() &&
+              field_from_pixels(L"192.02.8:000080", L"192.0.2.8:000080", dark).empty() &&
+              field_from_pixels(L"127.00.1:80", L"127.0.0.1:80", dark).empty() &&
+              field_from_pixels(L"127.99.1:80", L"127.ø.ø.1:80", dark).empty() &&
+              field_from_pixels(L"0000:8000", L"0.0.0.0:8000", dark).empty(),
+              "Do not infer addresses from a missing colon, inconsistent port, local or wildcard field");
         check(field_from_pixels(L"127.9.9.1", L"127.ø.ø.1", dark).empty() &&
               field_from_pixels(L"127.9.9.1", L"127.ø.ø.1", dark, false, false, {}, true).size() == 1 &&
               field_from_pixels(L"127.9.9.1", L"127.8.8.1", dark).size() == 1 &&

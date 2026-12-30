@@ -563,6 +563,25 @@ bool printed_colon(OcrPixels image, Rect glyph, Rect ink, int base, int threshol
            std::abs(upper.height() - lower.height()) <= 1;
 }
 
+bool printed_zero(OcrPixels image, Rect box, int height, int base, int threshold, bool require_dot) {
+    if (box.height() < 8 || box.width() < 5 || box.width() > box.height() ||
+        box.height() * 4 < height * 3) return false;
+    const int inset = box.height() / 4;
+    bool dot = false;
+    for (int y = box.top + inset; y < box.bottom - inset; ++y) {
+        int strokes = 0;
+        bool prior = false;
+        for (int x = box.left; x < box.right; ++x) {
+            const bool filled = std::abs(OcrPixels::gray(image.row(y)[x]) - base) >= threshold;
+            if (filled && !prior) ++strokes;
+            prior = filled;
+        }
+        if (strokes == 3) dot = true;
+        else if (strokes != 2) return false;
+    }
+    return !require_dot || dot;
+}
+
 // A dotted zero in a monospace font can be read as an eight or nine
 // in every pass. Check every zero in 127.0.0.1 or 0.0.0.0, including
 // the outline and detached dot, before excluding a recognized address.
@@ -596,23 +615,8 @@ bool printed_local_address(OcrPixels image, Rect selection, Rect line, const std
         if (!period(glyphs[3]) || !period(glyphs[5]) || !period(glyphs[loopback ? 7 : 1])) continue;
         // OCR can omit the port separator. Verify it in the source image.
         if (port && !printed_colon(image, glyphs[host], ink, base, threshold)) continue;
-        const auto dotted_zero = [&](Rect digit_box) {
-            if (digit_box.height() < 8 || digit_box.width() < 5 || digit_box.width() > digit_box.height() ||
-                digit_box.height() * 4 < ink.height() * 3) return false;
-            const int inset = digit_box.height() / 4;
-            bool dot = false;
-            for (int y = digit_box.top + inset; y < digit_box.bottom - inset; ++y) {
-                int strokes = 0;
-                bool prior = false;
-                for (int x = digit_box.left; x < digit_box.right; ++x) {
-                    const bool filled = std::abs(OcrPixels::gray(image.row(y)[x]) - base) >= threshold;
-                    if (filled && !prior) ++strokes;
-                    prior = filled;
-                }
-                if (strokes == 3) dot = true;
-                else if (strokes != 2) return false;
-            }
-            return dot;
+        const auto dotted_zero = [&](Rect box) {
+            return printed_zero(image, box, ink.height(), base, threshold, true);
         };
         if (dotted_zero(glyphs[4]) && dotted_zero(glyphs[6]) &&
             (loopback || (dotted_zero(glyphs[0]) && dotted_zero(glyphs[2])))) return true;
@@ -621,17 +625,41 @@ bool printed_local_address(OcrPixels image, Rect selection, Rect line, const std
 }
 
 Rect address_glyphs(OcrPixels image, Rect selection, Rect line, Rect frame,
-                    std::wstring_view digits, int threshold) {
-    std::array<Rect, 15> glyphs{};
+                    std::wstring_view digits, size_t port_digits, int threshold, bool labeled) {
+    // Short field name, four octets, three dots, a colon and up to five digits.
+    std::array<Rect, 10 + 15 + 6> visible{};
     Rect ink;
-    const auto count = read_glyphs(image, frame, threshold, glyphs, ink);
-    if (count != digits.size() + 3 || intersect(ink, line).empty()) return {};
+    const auto seen = read_glyphs(image, frame, threshold, visible, ink);
+    const auto host = digits.size() + 3;
+    const auto count = host + (port_digits ? 1 + port_digits : 0);
+    if (seen < count) return {};
+    const auto skip = seen - count;
+    if (skip) {
+        // OCR can merge an adjacent label into the address or start a
+        // separate word at the first digit. Require space between fields.
+        if (!port_digits || skip > 10 || (!labeled && visible[skip - 1].right > line.left + 3) ||
+            visible[skip].left - visible[skip - 1].right < std::max(2, ink.height() / 6)) return {};
+        ink = {};
+        for (size_t i = skip; i < seen; ++i) ink = unite(ink, visible[i]);
+    }
+    if (intersect(ink, line).empty()) return {};
+    const auto glyphs = std::span(visible).subspan(skip, count);
+    const int base = OcrPixels::gray(image.row(frame.top)[frame.left]);
+    if (port_digits) {
+        if (!printed_colon(image, glyphs[host], ink, base, threshold)) return {};
+        for (size_t i = host + 1; i < count; ++i)
+            if (glyphs[i].height() * 2 <= ink.height()) return {};
+        ink.right = glyphs[host - 1].right;
+    }
+    int dots = 0;
     size_t first = 0;
     const auto valid = [&](size_t length) {
         if (!length || length > 3 || first + length > digits.size()) return false;
         const auto group = digits.substr(first, length);
+        if (length > 1 && (group.front() == L'0' ||
+            (port_digits && group.front() == L'?' &&
+             printed_zero(image, glyphs[first + dots], ink.height(), base, threshold, false)))) return false;
         first += length;
-        if (length > 1 && group.front() == L'0') return false;
         // Even with a dropped or confused character the octet has to
         // admit at least one valid reading. For example, 9?9 never does.
         int smallest = 0;
@@ -639,13 +667,20 @@ Rect address_glyphs(OcrPixels image, Rect selection, Rect line, Rect frame,
         return smallest <= 255;
     };
     size_t length = 0;
-    int dots = 0;
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < host; ++i) {
         const auto glyph = glyphs[i];
         if (glyph.height() * 5 <= ink.height() * 2 && glyph.width() * 2 <= ink.height() &&
             glyph.bottom >= ink.bottom - std::max(1, ink.height() / 6)) {
             // The visible group boundaries distinguish 127.0.0.1 from 12.70.0.1.
-            if (!dots && length == 3 && digits == L"127001") return {};
+            if (!dots && length == 3 && digits.size() == 6) {
+                if (digits == L"127001") return {};
+                // When punctuation was lost, don't infer a remote address
+                // from two hollow zeroes in a possible loopback field.
+                const auto could_be = [&](size_t at, wchar_t c) { return digits[at] == c || digits[at] == L'?'; };
+                if (port_digits && could_be(0, L'1') && could_be(1, L'2') && could_be(2, L'7') && could_be(5, L'1') &&
+                    printed_zero(image, glyphs[4], ink.height(), base, threshold, false) &&
+                    printed_zero(image, glyphs[6], ink.height(), base, threshold, false)) return {};
+            }
             if (!valid(length)) return {};
             ++dots;
             length = 0;
@@ -655,11 +690,34 @@ Rect address_glyphs(OcrPixels image, Rect selection, Rect line, Rect frame,
     return dots == 3 && valid(length) ? intersect(ink.inflated(3), selection) : Rect{};
 }
 
+size_t port_length(std::wstring_view suffix) {
+    int value = 0;
+    size_t count = 0;
+    for (const auto c : suffix) {
+        if (std::iswspace(c)) continue;
+        if (!digit(c) || ++count > 5) return 0;
+        value = value * 10 + c - L'0';
+    }
+    return value <= 65535 ? count : 0;
+}
+
 // A missing period can merge two address groups into one number. For a
 // short, isolated field require three visible baseline dots and four valid
 // groups in the source pixels before trusting an imperfect transcript.
-Rect address_from_pixels(OcrPixels image, Rect selection, Rect line, std::wstring_view text, int& budget) {
-    if (line.empty() || line.height() > 60 || line.width() > 900 || text.size() > 48) return {};
+Rect address_from_pixels(OcrPixels image, Rect selection, Rect line, std::wstring_view text, int& budget,
+                         bool check_bounds = false) {
+    if (!budget || line.empty() || line.height() > 60 || line.width() > 900 || text.size() > 48) return {};
+    const auto first = text.find_first_of(L"0123456789");
+    const bool labeled = first > 0 && first <= 10 && text.find(L':', first) != text.npos &&
+        (text[first - 1] == L':' || std::iswspace(text[first - 1])) &&
+        std::ranges::any_of(text.substr(0, first), [](wchar_t c) { return letter(c) || (c >= 0x4e00 && c <= 0x9fff); });
+    if (labeled) text.remove_prefix(first);
+    size_t port_digits = 0;
+    if (const auto colon = text.find(L':'); colon != text.npos) {
+        port_digits = port_length(text.substr(colon + 1));
+        if (!port_digits) return {};
+        text = text.substr(0, colon);
+    }
     int separators = 0, unknown = 0;
     std::wstring digits;
     for (const auto c : text) {
@@ -672,9 +730,13 @@ Rect address_from_pixels(OcrPixels image, Rect selection, Rect line, std::wstrin
             else if (letter(c) || c == L'&' || c > 255) digits.push_back(L'?');
         }
     }
-    if (digits.size() < 6 || digits.size() > 12 || separators > 3 || unknown > 3 ||
-        (digits.size() == 6 && (!separators || std::ranges::count_if(text, digit) != 6)) ||
-        (separators == 3 && !unknown && text.find(L' ') == text.npos)) return {};
+    if (digits.size() > 12 || separators > 3 || unknown > 3 ||
+        (!check_bounds && separators == 3 && !unknown && text.find(L' ') == text.npos)) return {};
+    if (port_digits) {
+        if ((!separators && unknown) || digits == L"0000" || std::ranges::count_if(text, digit) < 4) return {};
+    } else if (digits.size() < 6 || (digits.size() == 6 && (!separators || std::ranges::count_if(text, digit) != 6))) {
+        return {};
+    }
 
     --budget;
     const auto search = field_search(line, selection);
@@ -684,7 +746,7 @@ Rect address_from_pixels(OcrPixels image, Rect selection, Rect line, std::wstrin
     // Recheck the same bounded field at both contrasts. Each reading must
     // independently account for all glyphs, three dots and four octets.
     for (const int threshold : {100, 72, 128}) {
-        const auto box = address_glyphs(image, selection, line, frame, digits, threshold);
+        const auto box = address_glyphs(image, selection, line, frame, digits, port_digits, threshold, labeled);
         if (!box.empty()) return box;
     }
     return {};
@@ -692,6 +754,8 @@ Rect address_from_pixels(OcrPixels image, Rect selection, Rect line, std::wstrin
 
 bool padded_number(std::wstring_view text) {
     if (text.size() < 8 || text.size() > 48) return false;
+    if (const auto colon = text.find(L':'); colon != text.npos && port_length(text.substr(colon + 1)))
+        text = text.substr(0, colon);
     int separators = 0, length = 0;
     bool padded = false, zero = false;
     for (auto c : text) {
@@ -833,6 +897,7 @@ std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect imag
     constexpr size_t max_inspections = 32;
     int budget = pixels.data ? static_cast<int>(max_inspections) : 0;
     int prefix_budget = pixels.data ? 16 : 0;
+    int address_budget = pixels.data ? 16 : 0;
     for (size_t i = 0; i < count; ++i) {
         if (stop.stop_requested()) return {};
         const auto& line = field(i);
@@ -877,6 +942,21 @@ std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect imag
             if (crosses_columns) continue;
             if (ink.empty()) ink = line.bounds;
             if (ink.empty()) continue;
+            // A correct transcript can start a digit to the right of the
+            // printed host. Only trim a label after checking the printed field.
+            int address_left = image.left;
+            const bool with_port = inspection.text.find(L':', match.first) != inspection.text.npos;
+            if (address_budget && !mailbox && inspection.text.size() <= 32 && std::ranges::count(token, L'.') >= 2 &&
+                (match.first ? with_port : std::ranges::all_of(inspection.text, [](wchar_t c) {
+                    return digit(c) || c == L'.' || c == L',' || c == L':' || c == L' ';
+                }))) {
+                const auto host = address_from_pixels(pixels, image, intersect(line.bounds, image),
+                                                      inspection.text, address_budget, true);
+                if (!host.empty()) {
+                    ink = unite(ink, host);
+                    if (with_port) address_left = match.first ? host.left : std::min(line.bounds.left, host.left);
+                }
+            }
             // Large Windows OCR boxes can miss the tops and trailing edges
             // of digits. Scale the safety margin in physical pixels, keeping
             // small adjacent text and the selection boundary intact.
@@ -890,6 +970,7 @@ std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect imag
                 const int left = box.left;
                 cover_small_text(box, pixels, image);
                 if (mailbox) box.left = left;
+                box.left = std::max(box.left, address_left);
                 if (line.bounds.right - box.right <= 2 * box.height() &&
                     (std::ranges::count_if(token, digit) >= 15 || key_prefix(token) ||
                      (mailbox && token.size() == inspection.text.size())))
@@ -926,7 +1007,9 @@ std::vector<Rect> sensitive_text_boxes(std::span<const OcrLine> lines, Rect imag
         if (std::ranges::any_of(padded, same_field) ||
             (!localhost.empty() && compact_text(text).starts_with(L"127") &&
              std::ranges::any_of(localhost, same_field))) continue;
+        const int left = box.left;
         cover_small_text(box, pixels, image);
+        if (text.find(L':') != text.npos && text.find(L'@') == text.npos) box.left = left;
         add_box(boxes, box);
     }
     // When OCR missed the @ itself, only spend the remaining pixel checks.

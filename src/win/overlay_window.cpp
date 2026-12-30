@@ -116,10 +116,21 @@ void Overlay::show_save_menu() {
     }
     if (!folders.empty()) AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu.get(), MF_STRING, save_as, prefs_.label(L"另存为…\tCtrl+Shift+S", L"Save as…\tCtrl+Shift+S"));
-    const auto anchor = global({button.right, button.bottom});
-    const UINT choice = track_themed_popup_menu(menu.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_RIGHTALIGN,
+    const auto glyph = [&folders, accent = palette_.blue](Painter& pen, ID2D1StrokeStyle*, UINT command,
+                                                          bool, Point center, float scale, D2D1_COLOR_F ink) {
+        if (command != save_as && (!command || command > folders.size())) return;
+        const auto symbol = command == save_as ? SaveSymbol::SaveAs : folders[command - 1].symbol;
+        if (symbol == SaveSymbol::Preferred || symbol == SaveSymbol::SaveAs) ink = accent;
+        draw_save_glyph(pen, symbol, center, scale, ink);
+    };
+    // Keep the same gap on either side of the toolbars when Windows
+    // flips the menu near the bottom of the current monitor.
+    const auto bars = unite(layout_.main, layout_.style).offset(screen_.left, screen_.top).inflated(dip(6, dpi()));
+    const RECT exclude{bars.left, bars.top, bars.right, bars.bottom};
+    const Point anchor{screen_.left + layout_.main.right - dip(54, dpi()), bars.bottom};
+    const UINT choice = track_themed_popup_menu(menu.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_RIGHTALIGN | TPM_VERTICAL,
                                                  anchor.x, anchor.y, hwnd_, prefs_.appearance, prefs_.surface_style,
-                                                 {nullptr, prefs_.chinese()});
+                                                 {glyph, prefs_.chinese(), exclude});
     if (ended_ || !tools_.enabled(Item::SaveMenu)) return;
     if (choice == save_as) finish(Output::SaveAs);
     else if (choice && choice <= folders.size()) finish(Output::Save, {}, folders[choice - 1].path);

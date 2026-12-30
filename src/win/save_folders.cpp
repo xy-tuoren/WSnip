@@ -54,31 +54,31 @@ bool record_save_folder(RecentSaveFolders& recent, const Path& folder) {
 
 std::vector<SaveFolder> save_folder_options(const Path& preferred, const RecentSaveFolders& recent, bool chinese) {
     std::vector<SaveFolder> folders;
-    const auto add = [&](const Path& path, std::wstring label) {
+    const auto add = [&](const Path& path, std::wstring label, SaveSymbol symbol) {
         if (!available(path) || std::ranges::any_of(folders, [&](const SaveFolder& entry) {
                 return same(entry.path, path);
             })) return false;
-        folders.push_back({path, std::move(label)});
+        folders.push_back({path, std::move(label), symbol});
         return true;
     };
     // The preferred directory may be created by the first successful save.
     if (const auto path = normalized(preferred); !path.empty())
-        folders.push_back({path, (chinese ? L"默认 · " : L"Default · ") + name(path)});
-    const auto known = [&](REFKNOWNFOLDERID id, const wchar_t* zh, const wchar_t* en) {
+        folders.push_back({path, (chinese ? L"默认 · " : L"Default · ") + name(path), SaveSymbol::Preferred});
+    const auto known = [&](REFKNOWNFOLDERID id, const wchar_t* zh, const wchar_t* en, SaveSymbol symbol) {
         PWSTR value{};
         if (SUCCEEDED(SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, nullptr, &value))) {
             const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owner(value, CoTaskMemFree);
-            add(normalized(value), chinese ? zh : en);
+            add(normalized(value), chinese ? zh : en, symbol);
         }
     };
-    known(FOLDERID_Desktop, L"桌面", L"Desktop");
-    known(FOLDERID_Downloads, L"下载", L"Downloads");
-    known(FOLDERID_Pictures, L"图片", L"Pictures");
-    known(FOLDERID_Documents, L"文档", L"Documents");
+    known(FOLDERID_Desktop, L"桌面", L"Desktop", SaveSymbol::Desktop);
+    known(FOLDERID_Downloads, L"下载", L"Downloads", SaveSymbol::Downloads);
+    known(FOLDERID_Pictures, L"图片", L"Pictures", SaveSymbol::Pictures);
+    known(FOLDERID_Documents, L"文档", L"Documents", SaveSymbol::Documents);
     int extras = 0;
     for (const auto& entry : recent) {
         const auto path = normalized(entry);
-        if (add(path, name(path)) && ++extras == 3) break;
+        if (add(path, name(path), SaveSymbol::Folder) && ++extras == 3) break;
     }
     return folders;
 }

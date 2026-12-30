@@ -173,7 +173,7 @@ private:
     std::optional<int> repair_delayed_side(const Image& image);
     void repair_shifted_tile(const Image& latest, Rect crop);
     void repair_corner_text(Rect tile, const scroll_detail::ContextSample& prior,
-                            const scroll_detail::ContextSample& settled);
+                            const scroll_detail::ContextSample& settled, const Image& latest);
     std::optional<int> continued_motion(const Image& pixels, const Image* capture, Rect alignment) const;
     std::optional<scroll_detail::ContextBarTravel> check_context(
         const Frame& current, ContextProbe& probe, const std::optional<scroll_detail::Match>& next,

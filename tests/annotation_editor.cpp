@@ -600,6 +600,12 @@ void test_save_menu(HWND host, Rect frame, const Image& panel, bool views) {
                         const auto count = GetMenuItemCount(info.hMenu);
                         if (count < 3 || GetMenuItemID(info.hMenu, 0) != 1 ||
                             GetMenuItemID(info.hMenu, count - 1) != 100) continue;
+                        RECT bounds{};
+                        if (!GetWindowRect(popup, &bounds) || IsRectEmpty(&bounds)) continue;
+                        const auto toolbar = layout.main.offset(frame.left, frame.top);
+                        const bool unobscured = intersect(toolbar, rect(bounds)).empty();
+                        if (!unobscured)
+                            std::fprintf(stderr, "Save popup overlaps the capture toolbar at %d DPI\n", dpi);
                         bool captured = true;
                         if (cancel && views) {
                             Sleep(300); // Let the system menu animation finish.
@@ -613,7 +619,7 @@ void test_save_menu(HWND host, Rect frame, const Image& panel, bool views) {
                         const bool sent = cancel ? desktop_test::menu_key(input.window, popup, VK_ESCAPE)
                             : desktop_test::choose_menu_edge(input.window, popup, chinese, chinese ? 100 : 1);
                         if (!sent) PostMessageW(input.window, WM_CANCELMODE, 0, 0);
-                        return sent && captured;
+                        return sent && captured && unobscured;
                     }
                 } while (GetTickCount64() < until);
                 PostMessageW(input.window, WM_CANCELMODE, 0, 0);

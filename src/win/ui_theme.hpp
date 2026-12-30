@@ -3,6 +3,7 @@
 #include "win/graphics.hpp"
 
 #include <commctrl.h>
+#include <functional>
 #include <span>
 #include <string_view>
 
@@ -211,11 +212,12 @@ void update_modern_control_theme(HWND control, Appearance appearance, SurfaceSty
 void install_modern_dialog_theme(HWND dialog, Appearance appearance, SurfaceStyle style, int primary_button_id = IDOK);
 
 // Display a Win32 popup menu with modern Dark/Light styling (High Contrast falls back to native system rendering).
-using PopupMenuGlyph = void (*)(Painter&, ID2D1StrokeStyle*, UINT command, bool submenu, Point center,
-                                float scale, D2D1_COLOR_F ink);
+using PopupMenuGlyph = std::function<void(Painter&, ID2D1StrokeStyle*, UINT command, bool submenu,
+                                         Point center, float scale, D2D1_COLOR_F ink)>;
 struct PopupMenuOptions {
     PopupMenuGlyph glyph{};
     bool chinese{};
+    RECT exclude{};
 };
 UINT track_themed_popup_menu(HMENU menu, UINT flags, int x, int y, HWND owner,
                              Appearance appearance, SurfaceStyle style, PopupMenuOptions options = {});

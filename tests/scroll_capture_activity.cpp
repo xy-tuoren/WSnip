@@ -397,6 +397,66 @@ void delayed_side_after_takeover() {
     }
 }
 
+void sparse_repaint_after_small_step() {
+    // At 150% the desktop sometimes showed just 15 px of travel along
+    // a four-pixel rim even though the rest had advanced by 30 px.
+    const auto page = scroll_fixture::article(560, 800, 9876);
+    constexpr Rect crop{0, 16, 220, 304};
+    for (auto axis : {ScrollAxis::Horizontal, ScrollAxis::Vertical}) for (bool reverse : {false, true}) {
+        const auto orient = [axis, reverse](Image image) {
+            if (reverse) {
+                for (int y = 0; y < image.height() / 2; ++y)
+                    std::swap_ranges(image.row(y), image.row(y) + image.width(), image.row(image.height() - 1 - y));
+            }
+            return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+        };
+        const auto view = [&](int pos) { return page.crop({150, pos, 370, pos + 320}); };
+        const auto selection = scroll_axes(crop, axis);
+        ScrollStitcher stitch(axis);
+        for (int pos : {0, 24, 72, 96, 114, 162, 180, 216, 234, 240, 256, 272, 304, 320, 366, 368})
+            stitch.observe_capture(orient(view(pos)), selection, true);
+        auto partial = view(398);
+        const auto earlier = view(383);
+        for (int y = 0; y < partial.height(); ++y)
+            std::copy_n(earlier.row(y) + 216, 4, partial.row(y) + 216);
+        const auto torn = orient(std::move(partial));
+        check(stitch.needs_border_resample(torn, selection) && stitch.mixed_scroll_positions(torn, selection),
+              "recognize a sparse edge between the previous and the current scroll positions");
+        for (int pos : {398, 413, 428, 473, 480, 420, 440}) {
+            auto clean = orient(view(pos));
+            check(!stitch.mixed_scroll_positions(clean, selection), "accept each complete edge after the partial repaint");
+            stitch.observe_capture(std::move(clean), selection, true);
+        }
+        check(same(stitch.finish(), orient(page.crop({150, 16, 370, 784}))),
+              "preserve every pixel along the formerly mixed border through reversal");
+    }
+}
+
+void repeated_pattern_on_repainting_edge() {
+    const auto page = scroll_fixture::article(560, 1300, 9876);
+    constexpr Rect crop{0, 16, 220, 304};
+    for (auto axis : {ScrollAxis::Vertical, ScrollAxis::Horizontal}) {
+        const auto orient = [axis](Image image) {
+            return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+        };
+        const auto view = [&](int pos) { return page.crop({150, pos, 370, pos + 320}); };
+        const auto selection = scroll_axes(crop, axis);
+        ScrollStitcher stitch(axis);
+        for (int pos : {0, 64, 128, 176, 248, 320, 392, 416, 418})
+            stitch.observe_capture(orient(view(pos)), selection, true);
+        check(stitch.position() == 418, "reach the repeated two-pixel margin");
+        const auto full = orient(view(448));
+        check(!stitch.mixed_scroll_positions(full, selection), "allow a repeated pattern consistent with the article");
+        auto partial = view(448);
+        const auto earlier = view(433);
+        for (int y = 0; y < partial.height(); ++y)
+            std::copy_n(earlier.row(y), 2, partial.row(y));
+        const auto torn = orient(std::move(partial));
+        check(stitch.mixed_scroll_positions(torn, selection) && stitch.needs_border_resample(torn, selection),
+              "resample a repeated margin when none of its possible displacements match the article");
+    }
+}
+
 void blank_corner_during_takeover() {
     constexpr Rect crop{0, 16, 220, 304};
     for (bool genuine : {false, true}) for (bool reverse : {false, true})
@@ -478,6 +538,63 @@ void shifted_edge_tile() {
             check(stitch.position() == (reverse ? -223 : 223) && same(stitch.finish(), result),
                   shift ? "restore a shifted edge block before keyboard takeover" : "preserve an unrelated graphic");
             check(same(stitch.preview(900, 900).image, result), "preview and export agree after a partial refresh");
+        }
+    }
+}
+
+void delayed_text_across_repaints() {
+    constexpr Rect crop{0, 16, 220, 304};
+    const auto page = scroll_fixture::article(560, 800, 9876);
+    for (const auto axis : {ScrollAxis::Horizontal, ScrollAxis::Vertical}) for (bool reverse : {false, true}) {
+        const auto orient = [=](Image image) {
+            if (reverse) {
+                for (int y = 0; y < image.height() / 2; ++y)
+                    std::swap_ranges(image.row(y), image.row(y) + image.width(), image.row(image.height() - 1 - y));
+            }
+            return axis == ScrollAxis::Horizontal ? transpose(image) : std::move(image);
+        };
+        const auto selection = scroll_axes(crop, axis);
+        for (bool graphic : {false, true}) {
+            auto paper = page;
+            auto settled = page;
+            for (int y = 479; y < 539; ++y) {
+                std::fill_n(paper.row(y) + 150, 18, 0xfff7f4e8);
+                if (graphic) std::fill_n(settled.row(y) + 150, 18, 0xff48936c);
+            }
+            ScrollStitcher stitch(axis);
+            const auto feed = [&](int pos) {
+                const auto& source = pos <= 272 ? paper : settled;
+                stitch.observe_capture(orient(source.crop({150, pos, 370, pos + 320})), selection, true);
+            };
+            for (int pos : {0, 24, 48, 72, 96, 114, 132, 162, 180, 228, 240, 256, 272, 288}) feed(pos);
+            check(same(stitch.finish(), orient(paper.crop({150, 16, 370, 592}))),
+                  "keep blank paper until two independent views confirm the ink");
+            for (int pos : {334, 350, 366, 368, 398, 443, 473, 480, 420, 440}) feed(pos);
+            const auto expected = orient((graphic ? paper : page).crop({150, 16, 370, 784}));
+            check(same(stitch.finish(), expected) && same(stitch.preview(900, 900).image, expected),
+                  "recover late text behind the advancing edge without copying an unrelated graphic");
+            if (graphic) continue;
+            for (const auto& [from, to] : {std::pair{162, 180}, std::pair{228, 228}, std::pair{228, 272}}) {
+                // The first five rows of text were either cut in half at the
+                // seam or already committed before the rest of the tile went blank.
+                ScrollStitcher split(axis);
+                for (int pos : {0, 24, 48, 72, 96, 114, 132, 162, 180, 228, 240, 256, 272, 288, 334, 350, 366}) {
+                    const auto& source = pos >= from && pos <= to ? paper : page;
+                    split.observe_capture(orient(source.crop({150, pos, 370, pos + 320})), selection, true);
+                }
+                check(same(split.finish(), orient(page.crop({150, 16, 370, 670}))),
+                      "complete clipped glyphs without replacing the correctly committed part of a line");
+            }
+            ScrollStitcher changing(axis);
+            for (int pos : {0, 24, 48, 72, 96, 114, 132, 162, 180, 228, 240}) {
+                auto frame = (pos <= 180 ? paper : page).crop({150, pos, 370, pos + 320});
+                if (pos == 240) frame.row(484 - pos)[0] = 0xff006644;
+                changing.observe_capture(orient(std::move(frame)), selection, true);
+            }
+            auto intact = page.crop({150, 16, 370, 544});
+            for (int y = 479; y < 484; ++y) std::fill_n(intact.row(y - 16), 18, 0xfff7f4e8);
+            check(same(changing.finish(), orient(std::move(intact))),
+                  "ignore a changing graphic immediately outside the previously captured seam");
         }
     }
 }
@@ -696,8 +813,11 @@ void verify_scroll_capture_activity() {
     partial_composition();
     delayed_outline();
     delayed_side_after_takeover();
+    sparse_repaint_after_small_step();
+    repeated_pattern_on_repainting_edge();
     blank_corner_during_takeover();
     delayed_corner_text();
+    delayed_text_across_repaints();
     shifted_edge_tile();
     recovered_page_edge();
     stationary_reflow();

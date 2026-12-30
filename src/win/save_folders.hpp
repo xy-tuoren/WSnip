@@ -8,9 +8,11 @@
 namespace wsnip::win {
 
 using RecentSaveFolders = std::array<std::filesystem::path, 4>;
+enum class SaveSymbol { Preferred, Desktop, Downloads, Pictures, Documents, Folder, SaveAs };
 struct SaveFolder {
     std::filesystem::path path;
     std::wstring label;
+    SaveSymbol symbol{SaveSymbol::Folder};
 };
 
 // Only successful explicit choices enter this list. Quick save retains its default.

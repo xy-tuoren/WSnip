@@ -68,9 +68,14 @@ void file_round_trip() {
         for (bool chinese : {true, false}) {
             const auto choices = save_folder_options(preferred, recent, chinese);
             check(choices.size() >= 4 && choices.size() <= 8 && choices.front().path == preferred &&
+                  choices.front().symbol == SaveSymbol::Preferred && choices.back().symbol == SaveSymbol::Folder &&
                   choices.front().label.starts_with(chinese ? L"默认" : L"Default") &&
                   choices[choices.size() - 3].path == recent[0] && choices.back().path == recent[2],
                   "Offer a new default, available system folders and only the three latest additional folders");
+            for (size_t i = 1; i + 3 < choices.size(); ++i)
+                check(choices[i].symbol >= SaveSymbol::Desktop && choices[i].symbol <= SaveSymbol::Documents &&
+                      choices[i].symbol > choices[i - 1].symbol,
+                      "Keep each available system folder's own icon when a preceding location is unavailable");
         }
         std::filesystem::remove(recent.front());
         const auto choices = save_folder_options(recent[1], recent, false);

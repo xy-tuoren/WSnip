@@ -8,6 +8,7 @@
 #include <dwmapi.h>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <uxtheme.h>
 #include <vector>
 
@@ -2198,12 +2199,14 @@ UINT track_themed_popup_menu(HMENU menu, UINT flags, int x, int y, HWND owner,
                              Appearance appearance, SurfaceStyle style, PopupMenuOptions options) {
     if (!menu || !owner) return 0;
     const auto theme = UiTheme::load(appearance, style);
+    TPMPARAMS placement{sizeof(TPMPARAMS), options.exclude};
+    auto* constraints = IsRectEmpty(&placement.rcExclude) ? nullptr : &placement;
     if (theme.contrast) {
-        return static_cast<UINT>(TrackPopupMenuEx(menu, flags, x, y, owner, nullptr));
+        return static_cast<UINT>(TrackPopupMenuEx(menu, flags, x, y, owner, constraints));
     }
     ThemedMenuContext ctx{};
     ctx.theme = theme;
-    ctx.glyph = options.glyph;
+    ctx.glyph = std::move(options.glyph);
     const int pt_dpi = monitor_dpi({x, y});
     if (pt_dpi > 0) ctx.dpi = pt_dpi;
     else if (const UINT w_dpi = GetDpiForWindow(owner); w_dpi > 0) ctx.dpi = static_cast<int>(w_dpi);
@@ -2215,7 +2218,7 @@ UINT track_themed_popup_menu(HMENU menu, UINT flags, int x, int y, HWND owner,
     ctx.prepare_menu(menu);
 
     const bool subclassed = SetWindowSubclass(owner, themed_menu_proc, themed_menu_subclass_id, reinterpret_cast<DWORD_PTR>(&ctx)) != FALSE;
-    const auto selected = static_cast<UINT>(TrackPopupMenuEx(menu, flags, x, y, owner, nullptr));
+    const auto selected = static_cast<UINT>(TrackPopupMenuEx(menu, flags, x, y, owner, constraints));
     if (subclassed && IsWindow(owner)) RemoveWindowSubclass(owner, themed_menu_proc, themed_menu_subclass_id);
     return selected;
 }
