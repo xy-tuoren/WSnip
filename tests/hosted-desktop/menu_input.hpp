@@ -41,20 +41,25 @@ inline bool choose_menu_edge(HWND owner, HWND popup, bool last, UINT expected) {
         }
         return -1;
     };
+    // A newly opened submenu can have its first item highlighted but
+    // ignore Home/End. Observe each arrow before moving to the next item.
     const int prior = highlight();
-    if (prior != index) {
-        const WORD key = prior < 0 ? (last ? VK_UP : VK_DOWN) : (last ? VK_END : VK_HOME);
+    int current = prior;
+    const auto deadline = GetTickCount64() + 1500;
+    for (int step = 0; current != index && step < count; ++step) {
+        const WORD key = current < 0 ? (last ? VK_UP : VK_DOWN) : (last ? VK_DOWN : VK_UP);
         if (!menu_key(owner, popup, key)) return false;
-        const auto deadline = GetTickCount64() + 1500;
-        while (highlight() != index) {
+        const int previous = current;
+        while ((current = highlight()) < 0 || current == previous) {
             if (!IsWindowVisible(popup) || GetTickCount64() >= deadline) {
                 std::fprintf(stderr, "Menu navigation failed rows=%d before=%d after=%d expected=%d\n",
-                             count, prior, highlight(), index);
+                             count, previous, current, index);
                 return false;
             }
             Sleep(10);
         }
     }
+    if (current != index) return false;
     std::printf("Menu selection rows=%d before=%d highlighted=%d\n", count, prior, index);
     return menu_key(owner, popup, VK_RETURN);
 }
