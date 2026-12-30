@@ -16,6 +16,17 @@ std::optional<int> result_font_zoom(const MSG& message) {
     }
 }
 
+int editor_line_height(HWND edit) {
+    const auto dc = GetDC(edit);
+    if (!dc) return 0;
+    const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0)));
+    TEXTMETRICW metrics{};
+    GetTextMetricsW(dc, &metrics);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(edit, dc);
+    return metrics.tmHeight;
+}
+
 void update_editor_scrollbar(HWND edit) {
     if (!edit) return;
     // Unlike the RichEdit result, a standard multiline EDIT keeps an empty scroll gutter.
@@ -25,15 +36,9 @@ void update_editor_scrollbar(HWND edit) {
     if (lines > 1) {
         RECT area{};
         SendMessageW(edit, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&area));
-        const auto dc = GetDC(edit);
-        if (!dc) return;
-        const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0)));
-        TEXTMETRICW metrics{};
-        GetTextMetricsW(dc, &metrics);
-        if (old) SelectObject(dc, old);
-        ReleaseDC(edit, dc);
-        if (metrics.tmHeight <= 0 || area.bottom <= area.top) return;
-        needs_scroll = lines > (area.bottom - area.top) / metrics.tmHeight;
+        const auto line = editor_line_height(edit);
+        if (line <= 0 || area.bottom <= area.top) return;
+        needs_scroll = lines > (area.bottom - area.top) / line;
     }
     const bool visible = (GetWindowLongPtrW(edit, GWL_STYLE) & WS_VSCROLL) != 0;
     if (visible != needs_scroll) ShowScrollBar(edit, SB_VERT, needs_scroll);

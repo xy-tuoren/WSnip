@@ -35,6 +35,7 @@ void TranslateWindow::set_busy(bool running) {
 }
 
 void TranslateWindow::invalidate_result() {
+    if (!responses_.empty()) request_fit();
     if (speaking_ == SpeechPart::Result) stop_speech();
     translated_ready_ = false;
     InvalidateRect(translate_, nullptr, TRUE);
@@ -114,6 +115,7 @@ void TranslateWindow::show_result(size_t index) {
 
 void TranslateWindow::show_comparison(size_t index) {
     if (index >= responses_.size() || shown_comparison_ == index) return;
+    request_fit();
     shown_comparison_ = index;
     SendMessageW(comparison_services_, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
     if (comparison_visible_)
@@ -445,6 +447,7 @@ void TranslateWindow::remember_history() {
 }
 
 void TranslateWindow::refresh_result_status() {
+    request_fit();
     if (responses_.empty()) return;
     const auto& response = responses_[shown_response_];
     const auto result = response.result;

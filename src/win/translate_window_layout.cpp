@@ -6,11 +6,32 @@
 #include "win/selection_view.hpp"
 
 #include <algorithm>
+#include <richedit.h>
 
 namespace wsnip::win {
 namespace {
 void place(HWND control, int x, int y, int width, int height) {
     SetWindowPos(control, nullptr, x, y, std::max(1, width), std::max(1, height), SWP_NOACTIVATE | SWP_NOZORDER);
+}
+
+int wrapped_height(HWND edit, int dpi) {
+    if (!GetWindowTextLengthW(edit)) return 0;
+    const int lines = static_cast<int>(SendMessageW(edit, EM_GETLINECOUNT, 0, 0));
+    const int line = editor_line_height(edit);
+    int height = lines * line;
+    // RichEdit uses fallback fonts and mixed sizes. Measure wrapped line positions
+    // relative to the first line so scrolling never changes the requested height.
+    if (lines > 1 && height < dip(680, dpi) && is_result_richedit(edit)) {
+        const auto y = [&](int number) {
+            POINTL point{};
+            const auto start = SendMessageW(edit, EM_LINEINDEX, number, 0);
+            if (start >= 0) SendMessageW(edit, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&point), start);
+            return static_cast<int>(point.y);
+        };
+        const int first = y(0), last = y(lines - 1), previous = y(lines - 2);
+        if (first <= previous && previous < last) height = last - first + std::max(line, last - previous);
+    }
+    return height + dip(8, dpi);
 }
 } // namespace
 
@@ -77,25 +98,27 @@ int TranslateWindow::layout_languages(int width, int top, int edge, int height, 
     const bool polish = task_ == TextTask::Polish;
     const bool compact = width < u(610);
     const bool named = !accessibility_ || high_contrast();
+    const int gap = u(5);
+    const int swap = compact && !named ? u(26) : u(114);
+    const int source = combo_caption_width(from_, dpi_), target = combo_caption_width(to_, dpi_);
+    const int service = service_row_ ? std::max(u(118), combo_caption_width(services_, dpi_)) : u(118);
+    const int inline_space = width - 2 * u(12) - swap - 3 * gap;
     // MSAA supplies the three labels when the selectors share a row.
     // Keep explicit labels in high contrast and when that service is unavailable.
-    const bool inline_service = !named && !polish && (prefs_.chinese() || width >= u(460));
-    const int gap = u(5);
+    const bool inline_service = !named && !polish &&
+        (prefs_.chinese() || width >= u(460) || source + target + service <= inline_space);
     const int outer = compact || inline_service ? u(12) : edge;
     const int full = width - 2 * outer;
-    const int swap = compact && !named ? u(26) : u(114);
     const int selector_space = full - swap - 3 * gap;
     const int group = !inline_service ? (full - swap - 2 * gap) / 2
               : compact ? std::min(u(prefs_.chinese() ? 102 : 131), (selector_space - u(118)) / 2)
                         : selector_space / 3;
     int pair = 2 * group, first = group;
     if (inline_service) {
-        const int source = combo_caption_width(from_, dpi_), target = combo_caption_width(to_, dpi_);
         if (service_row_) {
             // The two names need their combined width, not twice the longer
             // name. Leave the remainder for the selected service.
             const int minimum = std::min(source + target, selector_space - u(118));
-            const int service = std::max(u(118), combo_caption_width(services_, dpi_));
             pair = std::max(minimum, std::min(pair, selector_space - service));
         }
         first = source_picker_width(pair, source, target, u(75));
@@ -172,12 +195,22 @@ void TranslateWindow::layout_results(int left, int top, int width, int bottom) {
     place(comparison_, left, comparison_edit_top, width, bottom - comparison_edit_top);
 }
 
-void TranslateWindow::layout() {
+int TranslateWindow::preferred_input_height() const {
+    return std::clamp(wrapped_height(source_, dpi_), dip(38, dpi_), dip(130, dpi_));
+}
+
+void TranslateWindow::request_fit() {
+    // Let the edit finish wrapping first. A burst of updates needs a single measurement.
+    if (automatic_height_ && !closing_ && !composing_ && !fit_pending_ && window_)
+        fit_pending_ = PostMessageW(window_, fit_content, 0, 0) != FALSE;
+}
+
+void TranslateWindow::layout(bool fit) {
     if (!close_ || IsIconic(window_) || laying_out_) return;
     // SetWindowPos and scrollbar changes can send WM_SIZE synchronously. Remeasure the client
     // after resizing, adding the scrollbar, and wrapping captions at the new width.
     laying_out_ = true;
-    for (int pass = 0; pass < 5; ++pass) if (layout_page()) break;
+    for (int pass = 0; pass < 5; ++pass) if (layout_page(fit && !composing_)) break;
     laying_out_ = false;
 }
 
@@ -201,7 +234,7 @@ void TranslateWindow::reveal_focus() {
     else if (child.bottom + pad > area.bottom) scroll_to(page_offset_ + child.bottom + pad - area.bottom);
 }
 
-bool TranslateWindow::layout_page() {
+bool TranslateWindow::layout_page(bool fit) {
     RECT area{};
     if (!GetClientRect(window_, &area) || area.right < 1 || area.bottom < 1) return true;
     const int w = area.right, page = area.bottom, h = page + page_extent_ - page_offset_;
@@ -246,16 +279,38 @@ bool TranslateWindow::layout_page() {
     minimum_client_height_ = h + page_offset_ + (prompt.missing_height ? prompt.missing_height :
                                                 panel_top + minimum - prompt.result_bottom);
     const int extent = std::max(0, minimum_client_height_ - page);
-    if (extent > 0) {
+    const bool adaptive = vertical && automatic_height_ && !IsZoomed(window_);
+    // Keep the input and glossary short. A long answer can then use all remaining space.
+    fitted_input_height_ = adaptive ? preferred_input_height() : 0;
+    const int glossary = adaptive && definition ? u(44) + std::clamp(wrapped_height(definition_, dpi_), u(36), u(82)) : 0;
+    const int wanted_source = heading + tool_row + fitted_input_height_ + glossary;
+    if (extent > 0 || (adaptive && fit)) {
         RECT bounds{};
         if (!IsZoomed(window_) && GetWindowRect(window_, &bounds)) {
             const auto frame = rect(bounds);
             const auto work = work_area(handle_point(frame, Handle::None));
-            const int new_height = std::min(frame.height() + extent, work.height());
-            if (new_height > frame.height() &&
-                SetWindowPos(window_, nullptr, frame.left, std::clamp(frame.bottom - new_height, work.top, work.bottom - new_height),
-                             frame.width(), new_height, SWP_NOACTIVATE | SWP_NOZORDER) &&
-                GetClientRect(window_, &area) && area.bottom > page) return false;
+            int new_height = std::min(frame.height() + extent, work.height());
+            if (adaptive && fit && !work.empty()) {
+                int output = std::max(wrapped_height(translated_, dpi_), u(45));
+                if (result_service_row_) {
+                    // The two result editors share their vertical space equally.
+                    output = u(32) + u(54) + 2 * std::max(output, wrapped_height(comparison_, dpi_));
+                }
+                const int required = minimum_client_height_ + frame.height() - page;
+                const int preferred = required + wanted_source - source_min + heading + output - result_min;
+                const int limit = std::min(u(680), work.height() * 4 / 5);
+                new_height = std::min(work.height(), std::max({u(minimum_height), required, std::min(preferred, limit)}));
+            }
+            if (new_height > 0 && new_height != frame.height()) {
+                const int y = adaptive ? frame.top : frame.bottom - new_height;
+                if (SetWindowPos(window_, nullptr, frame.left, std::clamp(y, work.top, work.bottom - new_height),
+                                 frame.width(), new_height, SWP_NOACTIVATE | SWP_NOZORDER)) {
+                    // A content-driven resize should never pass for a user-saved frame.
+                    if (adaptive && placement_frame_ == frame && GetWindowRect(window_, &bounds))
+                        placement_frame_ = rect(bounds);
+                    if (GetClientRect(window_, &area) && area.bottom != page) return false;
+                }
+            }
         }
     }
     if (extent != page_extent_ || extent > 0) {
@@ -277,7 +332,8 @@ bool TranslateWindow::layout_page() {
         const int room = prompt.result_bottom - panel_top - between;
         const int extra = std::max(0, room - source_min - result_min);
         // Extra room goes primarily to the translation. A dictionary entry always keeps its own line.
-        const int source_height = source_min + extra * 2 / 5;
+        const int source_height = adaptive ? std::clamp(wanted_source, source_min, source_min + extra)
+                                           : source_min + extra * 2 / 5;
         source_end = panel_top + source_height;
         result_top = source_end + between;
     }
@@ -300,7 +356,9 @@ bool TranslateWindow::layout_page() {
     place(read_result_, second + column - tool_width, result_top, tool_width, height);
 
     const int content_height = source_end - source_top;
-    const int source_height = definition ? std::clamp((content_height - u(44)) * 2 / 5, 1, u(125)) : content_height;
+    const int source_height = !definition ? content_height :
+        adaptive ? std::min(fitted_input_height_, content_height - u(80)) :
+        std::clamp((content_height - u(44)) * 2 / 5, 1, u(125));
     place(source_, edge, source_top, column, source_height);
     update_editor_scrollbar(source_);
     definition_card_ = {};

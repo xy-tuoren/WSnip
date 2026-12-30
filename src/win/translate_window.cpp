@@ -73,8 +73,10 @@ bool TranslateWindow::open(HWND foreground, Point anchor, std::wstring expected_
     const auto invocation_point = follow_cursor ? std::optional{anchor} : std::nullopt;
     // The 450 DIP palette stacks the source above the result. An explicitly
     // resized window keeps its saved frame and can still open in two columns.
-    const auto frame = resolve_result_window_frame(work_area(anchor), dpi_, {464, 370},
-        {minimum_width, minimum_height}, load_result_window_frame(kind), invocation_point);
+    const auto saved = load_result_window_frame(kind);
+    automatic_height_ = !saved;
+    const auto frame = resolve_result_window_frame(work_area(anchor), dpi_, {464, 278},
+        {minimum_width, minimum_height}, saved, invocation_point);
     if (frame.empty()) return false;
     const auto title = prefs_.label(L"WSnip 划词与文本翻译", L"WSnip Text Translation");
     window_ = CreateWindowExW(0, window_class, title, integrated_frame,
@@ -275,7 +277,7 @@ void TranslateWindow::reload_services() {
     if (GetFocus() == (service_row_ ? configure_service_ : services_)) SetFocus(source_);
     ShowWindow(configure_service_, service_row_ ? SW_HIDE : SW_SHOWNA);
     ShowWindow(services_, service_row_ ? SW_SHOWNA : SW_HIDE);
-    layout();
+    layout(true);
 }
 
 const wchar_t* TranslateWindow::task_caption() const {
@@ -487,6 +489,7 @@ LRESULT CALLBACK TranslateWindow::source_input(HWND edit, UINT msg, WPARAM wp, L
             SetWindowTextW(owner.status_, L"");
     } else if (!owner.closing_ && owner.composing_ && (msg == WM_IME_ENDCOMPOSITION || msg == WM_KILLFOCUS)) {
         owner.composing_ = false;
+        owner.request_fit();
         if (owner.job_ == Job::Idle && !GetWindowTextLengthW(owner.status_)) owner.task_hint();
     }
     return DefSubclassProc(edit, msg, wp, lp);
@@ -508,6 +511,7 @@ bool TranslateWindow::route(MSG& message) {
             render_visible_results();
         }
         update_editor_scrollbar(source_);
+        request_fit();
         return true;
     }
     if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && GetKeyState(VK_CONTROL) >= 0 &&
@@ -568,6 +572,13 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         break;
     case WM_NCCALCSIZE: return integrated_client(window_, wp, lp);
     case WM_NCHITTEST: return integrated_hit_test(window_, lp, dip(36, dpi_) - page_offset_, dpi_);
+    case fit_content:
+        fit_pending_ = false;
+        if (automatic_height_ && !composing_ && !closing_) layout(true);
+        return 0;
+    case WM_SIZING:
+        automatic_height_ = false;
+        break;
     case WM_SIZE: layout(); return 0;
     case WM_VSCROLL: {
         if (lp || !page_extent_) break;
@@ -619,13 +630,19 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
     }
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wp);
+        RECT current{};
+        // Carry a fresh palette over to the new display without turning the
+        // system's DPI suggestion into a remembered user resize.
+        const bool track = automatic_height_ && !moving_to_anchor_ && !IsZoomed(window_) &&
+                           GetWindowRect(window_, &current) && rect(current) == placement_frame_;
         // A move to the invocation display already supplies a scaled work-area frame.
         if (!moving_to_anchor_) {
             const auto bounds = rect(*reinterpret_cast<const RECT*>(lp));
             place(window_, bounds.left, bounds.top, bounds.width(), bounds.height());
         }
         appearance();
-        layout();
+        layout(track);
+        if (track && GetWindowRect(window_, &current)) placement_frame_ = rect(current);
         return 0;
     }
     case appearance_changed: case WM_SYSCOLORCHANGE: case WM_SETTINGCHANGE: case WM_THEMECHANGED:
@@ -721,7 +738,7 @@ LRESULT TranslateWindow::message(UINT message, WPARAM wp, LPARAM lp) {
         if (id == SourceLanguage || id == TargetLanguage || id == ServicePicker) {
             const auto picker = id == SourceLanguage ? from_ : id == TargetLanguage ? to_ : services_;
             if (event == CBN_CLOSEUP || (event == CBN_SELCHANGE && !SendMessageW(picker, CB_GETDROPPEDSTATE, 0, 0)))
-                layout();
+                layout(true);
         }
         if (event == EN_CHANGE && reinterpret_cast<HWND>(lp) == source_ && job_ == Job::Idle && !writing_source_) {
             reset_selection_prompt();

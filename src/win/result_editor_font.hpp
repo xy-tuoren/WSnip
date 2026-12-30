@@ -8,6 +8,7 @@
 namespace wsnip::win {
 
 std::optional<int> result_font_zoom(const MSG& message);
+int editor_line_height(HWND edit);
 void update_editor_scrollbar(HWND edit);
 
 class ResultEditorFont {

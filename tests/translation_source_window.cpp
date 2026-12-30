@@ -1,9 +1,11 @@
 #include "language_picker_fixture.hpp"
 #include "hosted-desktop/synthetic_view.hpp"
+#include "result_picker_layout.hpp"
 
 #include "win/screen.hpp"
 #include "win/language_picker.hpp"
 #include "win/messages.hpp"
+#include "win/result_window_frame.hpp"
 #include "win/service_json.hpp"
 #include "win/translate_window.hpp"
 #include "win/translation_direction.hpp"
@@ -156,11 +158,186 @@ LoopbackHttp::Exchange translation(std::wstring_view source, std::atomic<bool>* 
     }, [expected](std::string_view request) { return request.find(expected) != request.npos; }};
 }
 
+Rect window_bounds(HWND window) {
+    RECT bounds{};
+    check(GetWindowRect(window, &bounds), "Measure a text translation window");
+    return rect(bounds);
+}
+
+struct TestDictionary {
+    wchar_t name[MAX_PATH]{};
+    void install() {
+        wchar_t directory[MAX_PATH]{};
+        const auto length = GetTempPathW(MAX_PATH, directory);
+        check(length > 0 && length < MAX_PATH && GetTempFileNameW(directory, L"dic", 0, name), "Create the dictionary fixture");
+        std::ofstream file(std::filesystem::path{name}, std::ios::binary | std::ios::trunc);
+        file << "Compare\t/kəmˈpeə/\tinspect differences\n"
+                "serendipity\t/ˌserənˈdipədē/\tnoun the occurrence and development of events by chance in a happy or beneficial way.\n";
+        file.close();
+        check(file && store_local_dictionary_path(name), "Register the fixture in the isolated profile");
+    }
+    ~TestDictionary() {
+        store_local_dictionary_path({});
+        if (*name) DeleteFileW(name);
+    }
+};
+
+void text_height_cases(HWND owner, bool chinese, bool views) {
+    constexpr auto kind = ResultWindowKind::TextTranslation;
+    // Registry::isolate redirected HKCU to this process's temporary test key.
+    const auto reset = [] {
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\WSnip", L"TextTranslationFrameV1");
+        check(!load_result_window_frame(ResultWindowKind::TextTranslation), "Start from an unmodified text window");
+    };
+    reset();
+    TestDictionary dictionary;
+    dictionary.install();
+    constexpr auto sentence = L"When is the library open?";
+    constexpr auto word = L"serendipity";
+    constexpr auto meaning = L"机缘巧合；意外发现珍奇事物的运气。";
+    std::wstring original = L"Library schedule";
+    std::wstring translated = L"图书馆开放时间";
+    for (int i = 1; i <= 16; ++i) {
+        original += L"\r\nReading room " + std::to_wstring(i) + L" is open from nine until five.";
+        translated += L"\n第 " + std::to_wstring(i) + L" 阅览室，上午九点至下午五点。";
+    }
+    LoopbackHttp server(std::vector{translation(sentence, nullptr, translated), translation(word, nullptr, meaning)});
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    prefs.appearance = chinese ? Appearance::Dark : Appearance::Light;
+    prefs.surface_style = SurfaceStyle::Classic;
+    auto& service = prefs.translation_profiles.entries.front();
+    service.name = prefs.label(L"本地示例", L"Local sample");
+    service.connection = {true, server.origin() + L"/v1/chat/completions", L"fixture"};
+    TranslationHistory history;
+    TranslateWindow panel(owner, prefs, &history);
+    check(panel.open(nullptr, {120, 120}), "Open a new text window");
+    const auto window = panel.window();
+    const auto dpi = static_cast<int>(GetDpiForWindow(window));
+    const auto unit = [dpi](int n) { return MulDiv(n, dpi, 96); };
+    const auto area = work_area({120, 120});
+    const auto source = FindWindowExW(window, nullptr, L"EDIT", nullptr);
+    const auto result = GetNextDlgTabItem(window, named_button(window, prefs.label(L"朗读原文", L"Read source")), FALSE);
+    const auto caption = prefs.label(L"翻译", L"Translate");
+    const auto run = FindWindowExW(window, FindWindowExW(window, nullptr, L"BUTTON", caption), L"BUTTON", caption);
+    check(source && result && run, "Find the default translation controls");
+    const auto settle = [&] {
+        check(until(panel, [] { return true; }), "Apply pending layout changes");
+    };
+    const auto snapshot = [&](const wchar_t* label) {
+        if (!views) return;
+        check(until(panel, [&] { return GetForegroundWindow() == window; }), "The text fixture owns the foreground");
+        desktop_test::save_view(window, std::wstring(chinese ? L"zh-dark-" : L"en-light-") + label);
+    };
+    edit(source, sentence);
+    settle();
+    const auto compact = window_bounds(window), input = window_bounds(source), output = window_bounds(result);
+    check(input.bottom < output.top && compact.width() <= unit(466), "Open with two stacked cards");
+    snapshot(L"first-text");
+    if (chinese) SendMessageW(source, WM_IME_STARTCOMPOSITION, 0, 0);
+    edit(source, original.c_str());
+    settle();
+    if (chinese) {
+        check(window_bounds(window) == compact, "Keep the palette still during input method composition");
+        SendMessageW(source, WM_IME_ENDCOMPOSITION, 0, 0);
+        settle();
+    }
+    const auto expanded = window_bounds(window);
+    if (area.height() >= unit(600)) {
+        check(expanded.height() > compact.height() + unit(40) && window_bounds(source).height() > input.height() + unit(40),
+              "A long source must grow the compact window and its input card");
+    }
+    check(intersect(area, expanded) == expanded && expanded.width() == compact.width() &&
+          window_bounds(source).height() <= unit(168) && (GetWindowLongPtrW(source, GWL_STYLE) & WS_VSCROLL),
+          "Keep the long input bounded, scrollable and on screen");
+    snapshot(L"long-source");
+    edit(source, sentence);
+    settle();
+    check(window_bounds(window).height() == compact.height(), "Return to the short source height");
+    SendMessageW(run, BM_CLICK, 0, 0);
+    check(until(panel, [&] { return history.entries().size() == 1 && GetWindowTextLengthW(result) > 0; }),
+          "Receive the tall fixture through the isolated service");
+    settle();
+    const auto complete = window_bounds(window);
+    if (area.height() >= unit(600)) {
+        check(complete.height() > compact.height() + unit(66) && window_bounds(result).height() > output.height() + unit(66) &&
+              window_bounds(source).height() <= input.height() + unit(6), "Allocate long translations to the output card");
+    }
+    check(intersect(area, complete) == complete && complete.height() <= unit(680) &&
+          text(source) == sentence && server.request_count() == 1, "Fit a result without another request");
+    if (!high_contrast() && area.height() >= unit(850) && dpi == 96) {
+        SCROLLINFO info{};
+        info.cbSize = sizeof(info);
+        info.fMask = SIF_RANGE | SIF_PAGE;
+        check(!(GetWindowLongPtrW(result, GWL_STYLE) & WS_VSCROLL) ||
+              (GetScrollInfo(result, SB_VERT, &info) && info.nMax <= static_cast<int>(info.nPage)),
+              "Use the actual Chinese line spacing before making the translation scroll");
+        const auto from = FindWindowExW(window, nullptr, L"COMBOBOX", nullptr);
+        const auto to = FindWindowExW(window, from, L"COMBOBOX", nullptr);
+        const auto services = FindWindowExW(window, to, L"COMBOBOX", nullptr);
+        check(window_bounds(from).top == window_bounds(services).top, "Fit short selectors on one line at the default width");
+        for (auto combo : {from, to, services}) check_picker_width(combo, dpi);
+    }
+    snapshot(L"long-result");
+    SendMessageW(named_button(window, prefs.label(L"清空", L"Clear")), BM_CLICK, 0, 0);
+    settle();
+    check(window_bounds(window).height() == compact.height(), "Shrink the cleared window");
+    edit(source, word);
+    SendMessageW(run, BM_CLICK, 0, 0);
+    const auto definition = FindWindowExW(window, source, L"EDIT", nullptr);
+    check(until(panel, [&] { return history.entries().size() == 2 && text(result) == meaning &&
+          definition && text(definition).starts_with(L"noun the occurrence"); }), "Translate the dictionary sample");
+    settle();
+    check(window_bounds(source).bottom < window_bounds(definition).top &&
+          window_bounds(definition).bottom < window_bounds(result).top &&
+          SendMessageW(definition, EM_GETFIRSTVISIBLELINE, 0, 0) == 0, "Fit the word, first definition line and translation");
+    snapshot(L"word-text");
+    SendMessageW(named_button(window, prefs.label(L"收起释义", L"Hide definition")), BM_CLICK, 0, 0);
+    settle();
+    check(!(GetWindowLongPtrW(definition, GWL_STYLE) & WS_VISIBLE) && text(result) == meaning &&
+          window_bounds(window).height() == compact.height() && server.request_count() == 2,
+          "Closing a definition restores the small result without another request");
+    const int next = dpi == 144 ? 96 : 144;
+    const int height = MulDiv(compact.height(), next, dpi);
+    const RECT scaled{area.left, area.bottom - height, area.left + MulDiv(compact.width(), next, dpi), area.bottom};
+    SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(next, next), reinterpret_cast<LPARAM>(&scaled));
+    edit(source, original.c_str());
+    settle();
+    check(intersect(window_bounds(window), area) == window_bounds(window), "Fit a long input near the new display's lower edge");
+    SendMessageW(window, WM_CLOSE, 0, 0);
+    check(!load_result_window_frame(kind), "A DPI transition and automatic height must not become a user preference");
+
+    // Resize the next instance by hand. Both this window and a fresh instance must keep it.
+    Rect manual{};
+    for (const bool restore : {false, true}) {
+        TranslateWindow fixed(owner, prefs);
+        check(fixed.open(nullptr, {120, 120}), "Open a resizable text window");
+        const auto handle = fixed.window();
+        if (!restore) {
+            RECT target{area.left, area.top, area.left + unit(490), area.top + std::min(unit(510), area.height())};
+            SendMessageW(handle, WM_SIZING, WMSZ_BOTTOMRIGHT, reinterpret_cast<LPARAM>(&target));
+            check(SetWindowPos(handle, nullptr, target.left, target.top, target.right - target.left, target.bottom - target.top,
+                               SWP_NOZORDER | SWP_NOACTIVATE), "Set a manual frame");
+            SendMessageW(handle, WM_EXITSIZEMOVE, 0, 0);
+            manual = window_bounds(handle);
+        }
+        const auto field = FindWindowExW(handle, nullptr, L"EDIT", nullptr);
+        for (const auto value : {original.c_str(), sentence}) {
+            edit(field, value);
+            check(until(fixed, [] { return true; }) && window_bounds(handle) == manual, "Honor the user-selected frame");
+        }
+        SendMessageW(handle, WM_CLOSE, 0, 0);
+    }
+    reset();
+    std::puts("Compact input, tall result, dictionary, DPI and manual size passed.");
+}
+
 void hosted_translation_views(HWND owner) {
     check(desktop_test::hosted_view_desktop() && SetCursorPos(2, 2), "Require the hosted translation fixture desktop");
     constexpr auto sentence = L"The library closes at six on Friday. You can return books at the side entrance.";
     constexpr auto translated = L"图书馆本周五下午六点闭馆。你可以在侧门还书。";
     for (const bool chinese : {true, false}) {
+        text_height_cases(owner, chinese, true);
         LoopbackHttp server(std::vector{translation(sentence, nullptr, translated)});
         Preferences prefs;
         prefs.language = chinese ? Language::Chinese : Language::English;
@@ -610,17 +787,8 @@ void swap_compared_result(HWND owner, bool check_compact_layout = false) {
 }
 
 void parallel_with_dictionary(HWND owner) {
-    wchar_t directory[MAX_PATH]{}, name[MAX_PATH]{};
-    const auto length = GetTempPathW(MAX_PATH, directory);
-    check(length > 0 && length < MAX_PATH && GetTempFileNameW(directory, L"dic", 0, name), "Create the dictionary fixture");
-    struct Clean {
-        const wchar_t* file;
-        ~Clean() { store_local_dictionary_path({}); DeleteFileW(file); }
-    } clean{name};
-    std::ofstream file(std::filesystem::path{name}, std::ios::binary | std::ios::trunc);
-    file << "Compare\t/kəmˈpeə/\tinspect differences\n";
-    file.close();
-    check(file && store_local_dictionary_path(name), "Register the fixture in the isolated profile");
+    TestDictionary dictionary;
+    dictionary.install();
     swap_compared_result(owner, true);
 }
 } // namespace
@@ -648,6 +816,8 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (layout_only) {
+            text_height_cases(owner, false, false);
+            text_height_cases(owner, true, false);
             translation_window_layout_tests(owner);
             parallel_with_dictionary(owner);
             DestroyWindow(owner);

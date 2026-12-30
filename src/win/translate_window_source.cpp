@@ -50,6 +50,10 @@ void TranslateWindow::source_changed() {
     invalidate_result();
     update_source_speech();
     update_editor_scrollbar(source_);
+    // Most edits leave the number of visible lines unchanged. Avoid relaying out
+    // and repainting all the other controls on every keystroke.
+    if (fitted_input_height_ && !fit_pending_ && preferred_input_height() != fitted_input_height_)
+        request_fit();
 }
 
 void TranslateWindow::write_source(const std::wstring& text) {

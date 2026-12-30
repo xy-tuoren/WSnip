@@ -139,7 +139,7 @@ void TranslateWindow::show_definition(const DictionaryEntry& entry, bool focus) 
     SetWindowTextW(definition_, entry.definition.c_str());
     SendMessageW(definition_, EM_SETSEL, 0, 0);
     SendMessageW(definition_, EM_SCROLLCARET, 0, 0);
-    layout();
+    layout(true);
     for (auto control : {definition_label_, definition_, read_word_, hide_definition_}) ShowWindow(control, SW_SHOWNA);
     ShowWindow(pronunciation_, entry.pronunciation.empty() ? SW_HIDE : SW_SHOWNA);
     if (focus && GetActiveWindow() == window_ && GetFocus() == source_) SetFocus(definition_);
@@ -155,7 +155,7 @@ void TranslateWindow::hide_definition() {
     SetWindowTextW(pronunciation_, L"");
     SetWindowTextW(definition_, L"");
     dictionary_word_.clear();
-    layout();
+    layout(true);
 }
 
 } // namespace wsnip::win
